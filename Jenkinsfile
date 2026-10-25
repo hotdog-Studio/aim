@@ -7,7 +7,20 @@
 // so nothing leaks between apps. Recognised globals, all optional:
 //   AIM_APP_IMAGE          docker image name for the build (default: aim)
 //   AIM_SONAR_PROJECT_KEY  overrides sonar.projectKey from sonar-project.properties
+//   AIM_REGISTRY           where green main builds are published (default 127.0.0.1:5000 —
+//                          the tailnet registry runs on this controller; a host cannot hairpin
+//                          into its own tailnet service VIP, so the push goes over loopback)
+//   AIM_GIT_CREDENTIALS_ID fallback for the checkout credential when scm.userRemoteConfigs
+//                          is not script-approved (the Version/Release stages push tags with it)
 // Credentials: Secret text `ntfy-ci-token` (shared with the other jobs).
+//
+// VERSIONING + RELEASE (docs/versioning.md). scripts/ci-version.sh derives MAJOR.MINOR.PATCH
+// from the newest reachable v* tag plus the Conventional Commit subjects since it (feat →
+// minor, breaking → major, else patch; one step per build). Tags are the source of truth —
+// nothing is written back. A green build of `main` is a release: the Release stage pushes
+// the git tag FIRST (a number is consumed only once its tag exists), then — once a Dockerfile
+// exists — the image as <registry>/hotdogstudio/aim:<sha8>, :<version> and :latest. The
+// card-reader box pulls a :<version> from the registry; that is the deploy.
 //
 // The repo is built sprint by sprint (docs/superpowers/plans/). Stages whose
 // inputs do not exist yet are skipped on a fileExists() guard rather than
@@ -25,7 +38,8 @@ def notifyNtfy() {
     def fixed    = (result == 'SUCCESS' && previous != null && previous != 'SUCCESS')
     if (result == 'SUCCESS' && !fixed) { return }
     def priority = (result == 'SUCCESS') ? '1' : (result == 'UNSTABLE' ? '3' : '4')
-    def title    = fixed ? "${env.JOB_NAME} #${env.BUILD_NUMBER} fixed" : "${env.JOB_NAME} #${env.BUILD_NUMBER} ${result}"
+    def ver      = env.APP_VERSION ? " v${env.APP_VERSION}" : ''
+    def title    = fixed ? "${env.JOB_NAME} #${env.BUILD_NUMBER}${ver} fixed" : "${env.JOB_NAME} #${env.BUILD_NUMBER}${ver} ${result}"
     try {
         withCredentials([string(credentialsId: 'ntfy-ci-token', variable: 'NTFY_TOKEN')]) {
             sh """curl -fsS -m 15 -H "Authorization: Bearer \$NTFY_TOKEN" -H "Title: ${title}" -H "Priority: ${priority}" \\
@@ -51,16 +65,46 @@ def stopIfFailed(String what) {
     }
 }
 
+// one build at a time per branch: the Version/Release stages assume nobody else is minting the
+// same number (plan-versioning.md)
+properties([disableConcurrentBuilds()])
+
 node {
   try {
     def app
+    def scmVars   // what `checkout scm` reports (GIT_COMMIT) — labels + tags below
 
     env.APP_IMAGE = env.AIM_APP_IMAGE ?: 'aim'
+    def registry  = env.AIM_REGISTRY ?: '127.0.0.1:5000'
+    def target    = "${registry}/hotdogstudio/aim"
     env.CI = 'true'                      // vitest/cypress switch to junit + lcov reporters on CI (see vitest.config.ts)
 
     stage('Checkout') {
         deleteDir()                      // clean workspace, as in another-project
-        checkout scm
+        scmVars = checkout scm
+    }
+
+    def version = null
+    def sonarVersion = null
+    def gitCred = null   // the checkout credential, reused to fetch and push tags
+    stage('Version') {
+        // The checkout does not promise tags, so fetch v* with the job's own credential first.
+        try { gitCred = scm.userRemoteConfigs[0].credentialsId } catch (ignored) { gitCred = env.AIM_GIT_CREDENTIALS_ID }
+        if (gitCred) {
+            withCredentials([sshUserPrivateKey(credentialsId: gitCred, keyFileVariable: 'TAG_KEY')]) {
+                withEnv(['GIT_SSH_COMMAND=ssh -i "$TAG_KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new']) {
+                    sh 'git fetch --no-tags origin "+refs/tags/v*:refs/tags/v*"'
+                }
+            }
+        } else {
+            echo 'no checkout credential visible to the pipeline — relying on the tags the checkout brought; no tag will be pushed'
+        }
+        version = sh(returnStdout: true, script: 'bash scripts/ci-version.sh').trim()
+        if (!(version ==~ /\d+\.\d+\.\d+/)) { error "scripts/ci-version.sh did not produce a version: '${version}'" }
+        sonarVersion = version.tokenize('.')[0..1].join('.')
+        env.APP_VERSION = version
+        currentBuild.displayName = "#${env.BUILD_NUMBER} v${version}"
+        sh 'echo "version: $(bash scripts/ci-version.sh) (counting from $(bash scripts/ci-version.sh --base))"'
     }
 
     stage('Install') {
@@ -100,7 +144,9 @@ node {
 
     stage('Build image') {
         if (fileExists('Dockerfile')) {
-            app = docker.build(env.APP_IMAGE, '.')
+            // APP_VERSION reaches the worker (plain env), NEXT_PUBLIC_APP_VERSION the web bundle
+            // (footer, /api/health) — both build args, see docs/versioning.md
+            app = docker.build(env.APP_IMAGE, "--build-arg APP_VERSION=${version} --build-arg NEXT_PUBLIC_APP_VERSION=${version} --label org.opencontainers.image.revision=${scmVars?.GIT_COMMIT ?: 'unknown'} --label org.opencontainers.image.version=${version} --label org.opencontainers.image.source=https://github.com/hotdog-Studio/aim .")
         } else {
             echo 'Skipping image build — no Dockerfile yet (plan Task 56)'
         }
@@ -151,7 +197,8 @@ node {
         def scannerHome = tool 'SonarScanner'
         def keyArg = env.AIM_SONAR_PROJECT_KEY ? "-Dsonar.projectKey=${env.AIM_SONAR_PROJECT_KEY}" : ''
         withSonarQubeEnv() {
-            sh "${scannerHome}/bin/sonar-scanner ${keyArg}"
+            // MAJOR.MINOR: overrides sonar.projectVersion in sonar-project.properties (that line is the fallback for a hand-run scan)
+            sh "${scannerHome}/bin/sonar-scanner ${keyArg} -Dsonar.projectVersion=${sonarVersion}"
         }
     }
 
@@ -166,11 +213,57 @@ node {
         }
     }
 
-    // No deploy / promote stage: AIM needs real USB devices (/dev, privileged),
-    // so it is not deployed from this controller. Release is `docker compose up`
-    // on the box with the card reader (docs/deploy.md).
+    // No deploy stage: AIM needs real USB devices (/dev, privileged), so it is not
+    // deployed from this controller. A green build of `main` IS the release: the git
+    // tag first, then the image into the tailnet registry; the box with the card reader
+    // pulls registry.example.com/hotdogstudio/aim:<version> (docs/deploy.md).
+    stage('Release') {
+        if (currentBuild.result != null && currentBuild.result != 'SUCCESS') {
+            echo "Skipping release — build result is ${currentBuild.result}"
+        } else if (env.BRANCH_NAME != 'main') {
+            echo "Skipping release — '${env.BRANCH_NAME}' is not main (only main releases)"
+        } else if (!scmVars?.GIT_COMMIT) {
+            error 'checkout scm reported no GIT_COMMIT — cannot release'
+        } else if (!gitCred) {
+            currentBuild.result = 'UNSTABLE'
+            echo 'no checkout credential visible to the pipeline — no tag, no push (approve scm.userRemoteConfigs in Manage Jenkins > In-process Script Approval, or set AIM_GIT_CREDENTIALS_ID)'
+        } else {
+            withCredentials([sshUserPrivateKey(credentialsId: gitCred, keyFileVariable: 'TAG_KEY')]) {
+                withEnv(['GIT_SSH_COMMAND=ssh -i "$TAG_KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new',
+                         "TARGET=${target}", "SHA=${scmVars.GIT_COMMIT.substring(0, 8)}", "VERSION=${version}",
+                         "HAVE_IMAGE=${fileExists('Dockerfile') ? '1' : ''}"]) {
+                    sh '''
+                        set -e
+                        # 1. the git tag FIRST — a number is consumed only once its tag exists; a rebuild of
+                        #    the tagged commit finds it on HEAD and carries on; a tag on another commit is an error
+                        if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
+                          [ "$(git rev-parse "v$VERSION^{commit}")" = "$(git rev-parse HEAD)" ] || { echo "tag v$VERSION already exists on another commit"; exit 4; }
+                          echo "tag v$VERSION already on HEAD — a rebuild of the release"
+                        else
+                          base=$(bash scripts/ci-version.sh --base)
+                          { echo "aim v$VERSION"; echo; git log --no-merges --format='- %s' "$base..HEAD"; } > "$WORKSPACE/.tagmsg"
+                          git -c user.name=Jenkins -c user.email=jenkins@the-ci-host tag -a "v$VERSION" -F "$WORKSPACE/.tagmsg"
+                          rm -f "$WORKSPACE/.tagmsg"
+                          git push origin "refs/tags/v$VERSION"
+                        fi
+                        # 2. the image, once there is one: sha, version, latest last
+                        if [ -n "$HAVE_IMAGE" ]; then
+                          docker tag "$APP_IMAGE" "$TARGET:$SHA"     && docker push "$TARGET:$SHA"
+                          docker tag "$APP_IMAGE" "$TARGET:$VERSION" && docker push "$TARGET:$VERSION"
+                          docker tag "$APP_IMAGE" "$TARGET:latest"   && docker push "$TARGET:latest"
+                          echo "released v$VERSION ($SHA): git tag v$VERSION, registry :$VERSION + :latest"
+                        else
+                          echo "released v$VERSION ($SHA): git tag only — no Dockerfile yet (plan Task 56), nothing pushed to the registry"
+                        fi
+                    '''
+                }
+            }
+        }
+    }
 
     stage('Cleanup') {
+        // the registry copies were pushed; drop the local names so they do not pile up
+        sh 'docker image ls --format "{{.Repository}}:{{.Tag}}" | grep -E "/hotdogstudio/aim:" | xargs -r docker image rm >/dev/null 2>&1 || true'
         sh 'docker system prune -f || true'
         cleanWs(cleanWhenNotBuilt: false,
             deleteDirs: true,
