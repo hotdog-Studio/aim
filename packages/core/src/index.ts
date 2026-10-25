@@ -6,3 +6,4 @@ export * from './notifications.ts';
 export * from './settings.ts';
 export * from './secrets.ts';
 export * from './layout/index.ts';
+export * from './rules.ts';
