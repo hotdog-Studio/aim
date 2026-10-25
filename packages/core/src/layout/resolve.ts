@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { PRESET_IDS } from './presets.ts';
 import { SAMPLE_FILES } from './samples.ts';
-import { LayoutError, TOKEN_GROUPS, listTokens, renderTemplate } from './tokens.ts';
+import { LayoutError, TOKEN_GROUPS, listTokens, malformedTokens, renderTemplate, splitTemplate } from './tokens.ts';
 import type { TokenContext, WallClock } from './tokens.ts';
 
 export const FolderLayoutSchema = z.object({
@@ -19,16 +19,38 @@ export type FolderLayout = z.infer<typeof FolderLayoutSchema>;
 
 export const RAW_EXTENSIONS = new Set(['dng', 'cr2', 'cr3', 'nef', 'arw', 'raf', 'orf', 'rw2']);
 
-const MAX_SEGMENT = 200;
+/** Under the common 255-byte file-name limit, with room left for a collision suffix. */
+const MAX_SEGMENT_BYTES = 240;
+const FORBIDDEN = new Set(['/', '\\', ':', '<', '>', '"', '|', '?', '*']);
 
-/** Make one rendered value safe as a single path segment. */
+function utf8Length(codePoint: number): number {
+  if (codePoint < 0x80) return 1;
+  if (codePoint < 0x800) return 2;
+  return codePoint < 0x10000 ? 3 : 4;
+}
+
+const isTrailingJunk = (ch: string): boolean => ch === '.' || ch.trim() === '';
+
+/**
+ * Make one rendered value safe as a single path segment: drop separators,
+ * `<>"|?*` and control characters, cut to 240 UTF-8 bytes on a code-point
+ * boundary, then trim and strip trailing dots and spaces. Nothing left
+ * (which covers `.` and `..`) becomes `_`.
+ */
 export function sanitizeSegment(s: string): string {
-  const kept = [...s].filter((ch) => {
-    const code = ch.charCodeAt(0);
-    return !'/\\:'.includes(ch) && code > 0x1f && code !== 0x7f;
-  });
-  const cleaned = kept.join('').trim().slice(0, MAX_SEGMENT);
-  return cleaned === '' || cleaned === '.' || cleaned === '..' ? '_' : cleaned;
+  let kept = '';
+  let bytes = 0;
+  for (const ch of s) {
+    const cp = ch.codePointAt(0)!;
+    if (FORBIDDEN.has(ch) || cp <= 0x1f || cp === 0x7f) continue;
+    const size = utf8Length(cp);
+    if (bytes + size > MAX_SEGMENT_BYTES) break;
+    bytes += size;
+    kept += ch;
+  }
+  const chars = [...kept.trimStart()];
+  while (chars.length > 0 && isTrailingJunk(chars.at(-1)!)) chars.pop();
+  return chars.length === 0 ? '_' : chars.join('');
 }
 
 export function pickDate(layout: FolderLayout, ctx: TokenContext): WallClock | undefined {
@@ -69,23 +91,30 @@ function joinUnder(base: string, parts: string[]): string {
   return out;
 }
 
-/** Absolute destination path (POSIX) for one file; throws if it would leave `root`. */
+const DATE_TOKENS = new Set<string>(TOKEN_GROUPS.date);
+
+/**
+ * Absolute destination path (POSIX) for one file; throws if it would leave `root`.
+ * `ext` may carry a leading dot. A file with no usable date goes to
+ * `unknown_date_folder` only when the folder template needs a date.
+ */
 export function resolvePath(root: string, layout: FolderLayout, ctx: TokenContext, ext: string): string {
   const base = normaliseRoot(root);
   const date = pickDate(layout, ctx);
-  const folder = date === undefined
+  const needsDate = listTokens(layout.folder_template).some((t) => DATE_TOKENS.has(t));
+  const folder = date === undefined && needsDate
     ? [sanitizeSegment(layout.unknown_date_folder)]
-    : layout.folder_template
-      .split('/')
+    : splitTemplate(layout.folder_template)
       .map((piece) => renderTemplate(piece, { ...ctx, taken: date }))
       .filter((rendered) => rendered.trim() !== '')
       .map(sanitizeSegment);
   const rendered = sanitizeSegment(renderTemplate(layout.filename_template, { ...ctx, taken: date ?? ctx.mtime }));
   const filename = layout.lowercase_ext ? lowerExtension(rendered) : rendered;
+  const bareExt = ext.startsWith('.') ? ext.slice(1) : ext;
 
   const parts = [...folder];
   if (layout.split_kind) parts.push(ctx.kind === 'photo' ? 'Photos' : 'Videos');
-  if (layout.raw_subfolder !== '' && RAW_EXTENSIONS.has(ext.toLowerCase())) parts.push(sanitizeSegment(layout.raw_subfolder));
+  if (layout.raw_subfolder !== '' && RAW_EXTENSIONS.has(bareExt.toLowerCase())) parts.push(sanitizeSegment(layout.raw_subfolder));
   parts.push(filename);
 
   return joinUnder(base, parts);
@@ -95,21 +124,27 @@ const KNOWN_TOKENS = new Set<string>(Object.values(TOKEN_GROUPS).flat());
 
 export function validateLayout(layout: FolderLayout): string[] {
   const errors: string[] = [];
+  const add = (message: string): void => {
+    if (!errors.includes(message)) errors.push(message);
+  };
+  const templates = [layout.folder_template, layout.filename_template];
   if (!listTokens(layout.filename_template).some((t) => t === 'filename' || t === 'stem' || t === 'seq')) {
-    errors.push('Filename template must contain {filename}, {stem} or {seq}');
+    add('Filename template must contain {filename}, {stem} or {seq}');
   }
-  const all = [...listTokens(layout.folder_template), ...listTokens(layout.filename_template)];
-  const unknown = [...new Set(all.filter((t) => !KNOWN_TOKENS.has(t)))];
-  for (const t of unknown) errors.push(`Unknown token {${t}}`);
+  const malformed = templates.map((t) => malformedTokens(t));
+  for (const snippet of malformed.flat()) add(`Unbalanced or malformed token near "${snippet}"`);
+  const unknown = [...new Set(templates.flatMap((t) => listTokens(t)).filter((t) => !KNOWN_TOKENS.has(t)))];
+  for (const t of unknown) add(`Unknown token {${t}}`);
   if (unknown.length === 0) {
-    for (const template of [layout.folder_template, layout.filename_template]) {
+    templates.forEach((template, i) => {
+      if (malformed[i]!.length > 0) return; // already reported; rendering would only repeat it
       try {
         renderTemplate(template, SAMPLE_FILES[0]!);
       } catch (e) {
         if (!(e instanceof LayoutError)) throw e;
-        errors.push(e.message);
+        add(e.message);
       }
-    }
+    });
   }
   return errors;
 }

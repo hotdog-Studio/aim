@@ -1,4 +1,15 @@
-import { LayoutError, listTokens, renderTemplate, wallClockFromEpoch, wallClockToIso, weekdayOf, isoWeek } from './tokens.ts';
+import {
+  LayoutError,
+  isoWeek,
+  listTokens,
+  malformedTokens,
+  renderTemplate,
+  splitTemplate,
+  wallClockFromEpoch,
+  wallClockFromIso,
+  wallClockToIso,
+  weekdayOf,
+} from './tokens.ts';
 import type { TokenContext } from './tokens.ts';
 
 const same = { year: 2026, month: 10, day: 23, hour: 14, minute: 30, second: 12 };
@@ -31,7 +42,8 @@ test.each([
 ])('renders %s', (t, out) => expect(renderTemplate(t, ctx)).toBe(out));
 
 test('unknown token throws', () => expect(() => renderTemplate('{nope}', ctx)).toThrow(LayoutError));
-test('date token without taken throws no_date', () => expect(() => renderTemplate('{YYYY}', { ...ctx, taken: undefined })).toThrow(/no_date/));
+test('date token without taken throws no_date', () =>
+  expect(() => renderTemplate('{YYYY}', { ...ctx, taken: undefined })).toThrow(expect.objectContaining({ code: 'no_date' })));
 test('extra tokens are looked up', () => expect(renderTemplate('{files_done} files', { ...ctx, extra: { files_done: 340 } })).toBe('340 files'));
 test('lenient mode keeps unresolvable tokens as written', () =>
   expect(renderTemplate('{nope} {YYYY}', { ...ctx, taken: undefined }, { lenient: true })).toBe('{nope} {YYYY}'));
@@ -39,7 +51,7 @@ test('lenient mode keeps unknown filters as written', () =>
   expect(renderTemplate('{camera|slugg}', ctx, { lenient: true })).toBe('{camera|slugg}'));
 test('strict mode throws bad_template for unknown filters', () => {
   expect(() => renderTemplate('{camera|slugg}', ctx)).toThrow(LayoutError);
-  expect(() => renderTemplate('{camera|slugg}', ctx)).toThrow(/bad_template/);
+  expect(() => renderTemplate('{camera|slugg}', ctx)).toThrow(expect.objectContaining({ code: 'bad_template' }));
 });
 test('wall clock is never shifted by process TZ', () => {
   process.env.TZ = 'UTC';
@@ -52,4 +64,63 @@ test('wallClockToIso, weekdayOf, isoWeek and listTokens', () => {
   expect(weekdayOf(same)).toBe(5);
   expect(isoWeek({ year: 2021, month: 1, day: 3, hour: 0, minute: 0, second: 0 })).toBe(53);
   expect(listTokens('{YYYY}/{camera|slug}/{YYYY}{{x}}')).toEqual(['YYYY', 'camera', 'YYYY']);
+});
+
+describe('malformed tokens', () => {
+  it('strict render throws bad_template for a {...} run that is not a token', () => {
+    for (const t of ['{camera|lower|slug}', '{}', '{ YYYY }', '{camera|Lower}']) {
+      expect(() => renderTemplate(t, ctx)).toThrow(expect.objectContaining({ code: 'bad_template' }));
+    }
+    expect(() => renderTemplate('{camera|lower|slug}', ctx)).toThrow('Unbalanced or malformed token near "{camera|lower|slug}"');
+  });
+  it('lenient render keeps a malformed run as written; escapes are unchanged', () => {
+    expect(renderTemplate('{camera|lower|slug} {camera}', ctx, { lenient: true })).toBe('{camera|lower|slug} X-T4');
+    expect(renderTemplate('{{camera}} {{{camera}}}', ctx)).toBe('{camera} {X-T4}');
+  });
+  it('a filter argument may contain "/" and "|"', () => {
+    expect(renderTemplate('{make|default:a/b|c}', ctx)).toBe('a/b|c');
+  });
+  it('listTokens skips malformed runs', () => {
+    expect(listTokens('{camera|lower|slug}/{YYYY}')).toEqual(['YYYY']);
+  });
+  it('malformedTokens reports malformed runs and stray braces', () => {
+    expect(malformedTokens('{YYYY}/{MM}-{{x}}')).toEqual([]);
+    expect(malformedTokens('{camera|lower|slug}/{YYYY}')).toEqual(['{camera|lower|slug}']);
+    expect(malformedTokens('{YYYY/{MM}')).toEqual(['{YYYY/']);
+    expect(malformedTokens('{MM}abc}')).toEqual(['abc}']);
+  });
+  it('splitTemplate splits on "/" only outside tokens', () => {
+    expect(splitTemplate('{YYYY}/{make|default:a/b}/x')).toEqual(['{YYYY}', '{make|default:a/b}', 'x']);
+    expect(splitTemplate('')).toEqual(['']);
+    expect(splitTemplate('{{/}}')).toEqual(['{{', '}}']);
+  });
+});
+
+test('LayoutError keeps the code out of the message', () => {
+  const e = new LayoutError('no_date', 'Token {YYYY} needs a capture date');
+  expect(e.message).toBe('Token {YYYY} needs a capture date');
+  expect(e.code).toBe('no_date');
+  expect(() => renderTemplate('{nope}', ctx)).toThrow(new LayoutError('unknown_token', 'Unknown token {nope}'));
+});
+
+describe('wallClockFromIso', () => {
+  it('round-trips wallClockToIso', () => {
+    expect(wallClockFromIso(wallClockToIso(same))).toEqual(same);
+    const midnight = { year: 1999, month: 12, day: 31, hour: 0, minute: 0, second: 0 };
+    expect(wallClockFromIso(wallClockToIso(midnight))).toEqual(midnight);
+  });
+  it('ignores fractional seconds, Z and offsets', () => {
+    expect(wallClockFromIso('2026-10-23T14:30:12Z')).toEqual(same);
+    expect(wallClockFromIso('2026-10-23T14:30:12.123Z')).toEqual(same);
+    expect(wallClockFromIso('2026-10-23T14:30:12+02:00')).toEqual(same);
+    expect(wallClockFromIso('2026-10-23T14:30:12-0530')).toEqual(same);
+  });
+  it('reads a date-only string as midnight', () => {
+    expect(wallClockFromIso('2026-10-23')).toEqual({ year: 2026, month: 10, day: 23, hour: 0, minute: 0, second: 0 });
+  });
+  it('returns undefined for anything else', () => {
+    for (const s of ['', 'garbage', '2026-10-23T14:30', '2026-13-01', '2026-02-30', '2026-10-23T24:00:00', '2026-10-23T12:60:00', '2026-10-23 14:30:12']) {
+      expect(wallClockFromIso(s)).toBeUndefined();
+    }
+  });
 });

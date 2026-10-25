@@ -71,17 +71,49 @@ test('hostile camera name cannot escape the root', () => {
   expect(out).toBe('/import/....etc/DSC04512.ARW');
 });
 
-test('sanitizeSegment strips separators and control chars, caps at 200', () => {
+test('sanitizeSegment strips separators, reserved and control chars', () => {
   expect(sanitizeSegment('a/b\\c:d\u0000e\u001ff\u007fg')).toBe('abcdefg');
-  expect(sanitizeSegment('x'.repeat(250))).toHaveLength(200);
+  expect(sanitizeSegment('a<b>c')).toBe('abc');
+  expect(sanitizeSegment('a"b|c?d*e')).toBe('abcde');
   expect(sanitizeSegment('')).toBe('_');
+  expect(sanitizeSegment('.')).toBe('_');
   expect(sanitizeSegment('..')).toBe('_');
   expect(sanitizeSegment(' . ')).toBe('_');
 });
 
-test('250-char camera name is cut to 200', () => {
-  const out = resolvePath('/import', layout({ folder_template: '{camera}' }), { ...ctx, camera: 'c'.repeat(250) }, 'ARW');
-  expect(out).toBe(`/import/${'c'.repeat(200)}/DSC04512.ARW`);
+test('sanitizeSegment strips trailing dots and spaces', () => {
+  expect(sanitizeSegment('Card A.')).toBe('Card A');
+  expect(sanitizeSegment('  Card A . . ')).toBe('Card A');
+  expect(sanitizeSegment('.hidden')).toBe('.hidden');
+});
+
+test('sanitizeSegment caps a segment at 240 UTF-8 bytes without splitting a character', () => {
+  expect(sanitizeSegment('x'.repeat(300))).toBe('x'.repeat(240));
+  const cjk = sanitizeSegment('写'.repeat(100));
+  expect(Buffer.byteLength(cjk)).toBeLessThanOrEqual(240);
+  expect(cjk).toBe('写'.repeat(80));
+  expect(cjk.isWellFormed()).toBe(true);
+  const emoji = sanitizeSegment('📷'.repeat(100));
+  expect(Buffer.byteLength(emoji)).toBe(240);
+  expect(emoji.isWellFormed()).toBe(true);
+  // Cut first, then trim: the space left at the cut is not kept.
+  expect(sanitizeSegment(`${'y'.repeat(239)} tail`)).toBe('y'.repeat(239));
+});
+
+test('300-char camera name is cut to 240', () => {
+  const out = resolvePath('/import', layout({ folder_template: '{camera}' }), { ...ctx, camera: 'c'.repeat(300) }, 'ARW');
+  expect(out).toBe(`/import/${'c'.repeat(240)}/DSC04512.ARW`);
+});
+
+test('a "/" inside a filter argument does not split the folder template', () => {
+  expect(resolvePath('/import', layout({ folder_template: '{make|default:a/b}' }), ctx, 'ARW')).toBe('/import/ab/DSC04512.ARW');
+  expect(resolvePath('/import', layout({ folder_template: '{YYYY}/{make|default:No/Make}' }), ctx, 'ARW')).toBe('/import/2026/NoMake/DSC04512.ARW');
+});
+
+test('resolvePath accepts an extension with a leading dot', () => {
+  const l = layout({ raw_subfolder: 'RAW' });
+  expect(resolvePath('/import', l, ctx, '.ARW')).toBe('/import/2026/2026-10-23/RAW/DSC04512.ARW');
+  expect(resolvePath('/import', l, { ...ctx, filename: 'DSC04512.JPG' }, '.JPG')).toBe('/import/2026/2026-10-23/DSC04512.JPG');
 });
 
 test('split_kind inserts Photos or Videos', () => {
@@ -111,11 +143,37 @@ test('file without a usable date lands in the unknown date folder', () => {
   expect(resolvePath('/import', layout(), noexif, 'JPG')).toBe('/import/Unsorted/NOEXIF.JPG');
 });
 
+test('an undated file uses the unknown date folder only when the folder template has a date token', () => {
+  const noexif = SAMPLE_FILES.find((s) => s.filename === 'NOEXIF.JPG')!;
+  expect(resolvePath('/import', layout({ preset: 'flat', folder_template: LAYOUT_PRESETS.flat.folderTemplate }), noexif, 'JPG')).toBe('/import/NOEXIF.JPG');
+  expect(resolvePath('/import', layout({ folder_template: '{camera}' }), { ...noexif, camera: 'X-T4' }, 'JPG')).toBe('/import/X-T4/NOEXIF.JPG');
+  expect(resolvePath('/import', layout({ folder_template: '{card}/{camera}' }), noexif, 'JPG')).toBe('/import/Card A/NOEXIF.JPG');
+  expect(resolvePath('/import', layout({ folder_template: LAYOUT_PRESETS.year_date.folderTemplate }), noexif, 'JPG')).toBe('/import/Unsorted/NOEXIF.JPG');
+  expect(resolvePath('/import', layout({ folder_template: '{card}/{YYYY|lower}' }), noexif, 'JPG')).toBe('/import/Unsorted/NOEXIF.JPG');
+});
+
 test('validateLayout', () => {
   expect(validateLayout(layout())).toEqual([]);
   expect(validateLayout(layout({ filename_template: 'photo' }))).toEqual(['Filename template must contain {filename}, {stem} or {seq}']);
   expect(validateLayout(layout({ folder_template: '{nope}' }))).toContain('Unknown token {nope}');
-  expect(validateLayout(layout({ filename_template: '{filename|bogus}' })).length).toBeGreaterThan(0);
+  expect(validateLayout(layout({ filename_template: '{filename|bogus}' }))).toEqual(['Unknown filter "bogus"']);
+});
+
+test('validateLayout messages carry no error-code prefix', () => {
+  const messages = [
+    ...validateLayout(layout({ folder_template: '{camera|slugg}' })),
+    ...validateLayout(layout({ filename_template: '{filename|nope}' })),
+  ];
+  expect(messages).toEqual(['Unknown filter "slugg"', 'Unknown filter "nope"']);
+});
+
+test('validateLayout flags malformed tokens and stray braces once each', () => {
+  expect(validateLayout(layout({ folder_template: '{camera|lower|slug}' }))).toEqual([
+    'Unbalanced or malformed token near "{camera|lower|slug}"',
+  ]);
+  expect(validateLayout(layout({ folder_template: '{YYYY/{MM}' }))).toEqual(['Unbalanced or malformed token near "{YYYY/"']);
+  expect(validateLayout(layout({ filename_template: '{filename}}' }))).toEqual(['Unbalanced or malformed token near "}"']);
+  expect(validateLayout(layout({ folder_template: '{{literal}}/{YYYY}' }))).toEqual([]);
 });
 
 test('previewLayout builds paths and a counted tree', () => {

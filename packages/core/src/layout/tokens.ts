@@ -10,10 +10,11 @@ export const TOKEN_GROUPS = {
 
 export type LayoutErrorCode = 'unknown_token' | 'no_date' | 'escapes_root' | 'bad_template' | 'bad_root';
 
+/** `message` is the human sentence shown to users; `code` is the machine-readable kind. */
 export class LayoutError extends Error {
   code: LayoutErrorCode;
   constructor(code: LayoutErrorCode, message: string) {
-    super(`${code}: ${message}`);
+    super(message);
     this.name = 'LayoutError';
     this.code = code;
   }
@@ -54,6 +55,33 @@ export function wallClockFromEpoch(ms: number, tz?: string): WallClock {
 
 export function wallClockToIso(w: WallClock): string {
   return `${pad(w.year, 4)}-${pad(w.month)}-${pad(w.day)}T${pad(w.hour)}:${pad(w.minute)}:${pad(w.second)}`;
+}
+
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_TIME_RE = /^(\d{2}):(\d{2}):(\d{2})(\.\d+)?/;
+const ISO_ZONE_RE = /^(Z|[+-]\d{2}:?\d{2})?$/;
+
+/**
+ * Inverse of `wallClockToIso`: 'YYYY-MM-DDTHH:mm:ss', optionally with fractional
+ * seconds and a trailing `Z` or offset (ignored: the fields are taken as written),
+ * or a date-only 'YYYY-MM-DD' (midnight). Anything else, or an impossible date,
+ * gives undefined.
+ */
+export function wallClockFromIso(s: string): WallClock | undefined {
+  const [datePart = '', timePart, ...more] = s.split('T');
+  const d = ISO_DATE_RE.exec(datePart);
+  if (!d || more.length > 0) return undefined;
+  let clock = [0, 0, 0];
+  if (timePart !== undefined) {
+    const t = ISO_TIME_RE.exec(timePart);
+    if (!t || !ISO_ZONE_RE.test(timePart.slice(t[0].length))) return undefined;
+    clock = [Number(t[1]), Number(t[2]), Number(t[3])];
+  }
+  const [year, month, day] = [Number(d[1]), Number(d[2]), Number(d[3])];
+  const [hour = 0, minute = 0, second = 0] = clock;
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  if (month < 1 || month > 12 || day < 1 || day > daysInMonth || hour > 23 || minute > 59 || second > 59) return undefined;
+  return { year, month, day, hour, minute, second };
 }
 
 /** 0 = Sunday. */
@@ -132,27 +160,50 @@ function applyFilter(value: string, filter: string, arg: string | undefined): st
   }
 }
 
-const TOKEN_RE = /\{\{|\}\}|\{([A-Za-z_]+)(?:\|([a-z]+)(?::([^}]*))?)?\}/g;
+// One pass over a template: `{{` and `}}` escapes, or any brace-delimited run.
+// The run's body is then checked against TOKEN_BODY_RE (`name`, `name|filter`,
+// `name|filter:arg`); a run that fails it is a malformed token.
+const TOKEN_RE = /\{\{|\}\}|\{[^{}]*\}/g;
+const TOKEN_BODY_RE = /^([A-Za-z_]+)(?:\|([a-z]+)(?::([^]*))?)?$/;
+// Same scan plus the separator, or plus a stray brace: alternation order keeps
+// the token spans identical to TOKEN_RE's.
+const SPLIT_RE = new RegExp(`${TOKEN_RE.source}|/`, 'g');
+const STRAY_RE = new RegExp(`${TOKEN_RE.source}|[{}]`, 'g');
+
+interface ParsedToken { name: string; filter?: string; arg?: string }
+
+function parseToken(run: string): ParsedToken | undefined {
+  const m = TOKEN_BODY_RE.exec(run.slice(1, -1));
+  return m ? { name: m[1]!, filter: m[2], arg: m[3] } : undefined;
+}
+
+const isEscape = (run: string): boolean => run === '{{' || run === '}}';
 
 /**
  * Render a layout template. `{{` and `}}` are literal braces. With `lenient`,
- * unknown tokens and date tokens lacking a capture date render as written.
+ * unknown tokens, unknown filters, malformed `{...}` runs and date tokens
+ * lacking a capture date render as written; otherwise they throw LayoutError.
  */
 export function renderTemplate(template: string, ctx: TokenContext, opts?: { lenient?: boolean }): string {
   const lenient = opts?.lenient === true;
-  return template.replace(TOKEN_RE, (match, name?: string, filter?: string, arg?: string) => {
+  return template.replace(TOKEN_RE, (match) => {
     if (match === '{{') return '{';
     if (match === '}}') return '}';
-    const r = resolveToken(name!, ctx);
+    const token = parseToken(match);
+    if (!token) {
+      if (lenient) return match;
+      throw new LayoutError('bad_template', `Unbalanced or malformed token near "${match}"`);
+    }
+    const r = resolveToken(token.name, ctx);
     if ('error' in r) {
       if (lenient) return match;
-      throw new LayoutError(r.error, `${r.error === 'no_date' ? 'token needs a capture date' : 'unknown token'} {${name}}`);
+      throw new LayoutError(r.error, r.error === 'no_date' ? `Token {${token.name}} needs a capture date` : `Unknown token {${token.name}}`);
     }
-    if (filter === undefined) return r.value;
-    const filtered = applyFilter(r.value, filter, arg);
+    if (token.filter === undefined) return r.value;
+    const filtered = applyFilter(r.value, token.filter, token.arg);
     if (filtered !== undefined) return filtered;
     if (lenient) return match;
-    throw new LayoutError('bad_template', `unknown filter "${filter}"`);
+    throw new LayoutError('bad_template', `Unknown filter "${token.filter}"`);
   });
 }
 
@@ -167,7 +218,46 @@ function resolveToken(token: string, ctx: TokenContext): Resolved {
   return { error: 'unknown_token' };
 }
 
-/** Token names in order of appearance (filters stripped, duplicates kept). */
+/** Token names in order of appearance (filters stripped, duplicates kept, malformed runs skipped). */
 export function listTokens(template: string): string[] {
-  return [...template.matchAll(TOKEN_RE)].flatMap((m) => (m[1] === undefined ? [] : [m[1]]));
+  return [...template.matchAll(TOKEN_RE)].flatMap((m) => {
+    const token = isEscape(m[0]) ? undefined : parseToken(m[0]);
+    return token ? [token.name] : [];
+  });
+}
+
+/** Split on `/` outside tokens, so `{make|default:a/b}` stays one piece. */
+export function splitTemplate(template: string): string[] {
+  const pieces: string[] = [];
+  let start = 0;
+  for (const m of template.matchAll(SPLIT_RE)) {
+    if (m[0] !== '/') continue;
+    pieces.push(template.slice(start, m.index));
+    start = m.index + 1;
+  }
+  pieces.push(template.slice(start));
+  return pieces;
+}
+
+/**
+ * Snippets of every malformed `{...}` run and every unescaped stray `{` or `}`
+ * (a stray `{` with the text up to the next brace, a stray `}` with the text
+ * since the previous run). Empty for a well-formed template.
+ */
+export function malformedTokens(template: string): string[] {
+  const found: string[] = [];
+  let lastEnd = 0;
+  for (const m of template.matchAll(STRAY_RE)) {
+    const run = m[0];
+    if (run === '{') {
+      const next = template.slice(m.index + 1).search(/[{}]/);
+      found.push(template.slice(m.index, next < 0 ? undefined : m.index + 1 + next));
+    } else if (run === '}') {
+      found.push(template.slice(lastEnd, m.index + 1));
+    } else if (!isEscape(run) && !parseToken(run)) {
+      found.push(run);
+    }
+    lastEnd = m.index + run.length;
+  }
+  return found;
 }
