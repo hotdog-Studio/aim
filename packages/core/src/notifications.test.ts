@@ -1,0 +1,73 @@
+import { describe, expect, it } from 'vitest';
+import type { JobRow, VolumeRow } from './db/schema.ts';
+import {
+  DEFAULT_BODY,
+  formatBytes,
+  formatDuration,
+  formatRate,
+  jobTokens,
+  renderNotification,
+  type NotifyEvent,
+} from './notifications.ts';
+
+const job = {
+  id: 42,
+  volumeId: 'vol-1',
+  status: 'done',
+  filesDone: 340,
+  filesFailed: 0,
+  bytesDone: 6.4e9,
+  dateMin: '2026-10-21T08:00:00Z',
+  dateMax: '2026-10-23T17:00:00Z',
+  startedAt: '2026-10-25T10:00:00.000Z',
+  finishedAt: '2026-10-25T10:04:12.000Z',
+} as unknown as JobRow;
+const volume = { id: 'vol-1', label: 'EOS_DIGITAL', nickname: null } as unknown as VolumeRow;
+const ev: NotifyEvent = { name: 'job.finished', at: '2026-10-25T10:04:12.000Z', job, volume };
+
+describe('jobTokens', () => {
+  it('renders the default body', () => {
+    expect(renderNotification(DEFAULT_BODY, jobTokens(ev))).toBe('340 files (6.4 GB) in 4 min 12 s. 0 failed.');
+  });
+  it('builds job_url only with a public url', () => {
+    expect(jobTokens(ev, 'https://aim.local/').job_url).toBe('https://aim.local/jobs/42');
+    expect(jobTokens(ev).job_url).toBe('');
+  });
+  it('builds date_range', () => {
+    expect(jobTokens(ev).date_range).toBe('2026-10-21 – 2026-10-23');
+    expect(jobTokens({ ...ev, job: { ...job, dateMax: '2026-10-21T20:00:00Z' } }).date_range).toBe('2026-10-21');
+    expect(jobTokens({ name: 'system.error', at: 'x', message: 'boom' }).date_range).toBe('');
+  });
+  it('falls back for card and message', () => {
+    expect(jobTokens(ev).card).toBe('EOS_DIGITAL');
+    const t = jobTokens({ name: 'system.error', at: 'x', message: 'boom' });
+    expect(t).toMatchObject({ card: '', message: 'boom', event: 'system.error', duration: '', size: '0 B' });
+  });
+});
+
+describe('renderNotification', () => {
+  it('keeps unknown tokens literal and never throws', () => {
+    expect(renderNotification('{bogus}', {})).toBe('{bogus}');
+    expect(renderNotification('{card|nope} {', { card: 'A' })).toBeTypeOf('string');
+  });
+});
+
+describe('formatters', () => {
+  it('formatBytes', () => {
+    expect(formatBytes(0)).toBe('0 B');
+    expect(formatBytes(512000)).toBe('512 KB');
+    expect(formatBytes(2.1e9)).toBe('2.1 GB');
+    expect(formatBytes(84e6)).toBe('84 MB');
+    expect(formatBytes(-5)).toBe('0 B');
+    expect(formatBytes(Number.NaN)).toBe('0 B');
+  });
+  it('formatDuration', () => {
+    expect(formatDuration(51000)).toBe('51 s');
+    expect(formatDuration(252000)).toBe('4 min 12 s');
+    expect(formatDuration(3720000)).toBe('1 h 02 min');
+    expect(formatDuration(-1)).toBe('0 s');
+  });
+  it('formatRate', () => {
+    expect(formatRate(84e6)).toBe('84 MB/s');
+  });
+});
