@@ -35,6 +35,12 @@ test('date token without taken throws no_date', () => expect(() => renderTemplat
 test('extra tokens are looked up', () => expect(renderTemplate('{files_done} files', { ...ctx, extra: { files_done: 340 } })).toBe('340 files'));
 test('lenient mode keeps unresolvable tokens as written', () =>
   expect(renderTemplate('{nope} {YYYY}', { ...ctx, taken: undefined }, { lenient: true })).toBe('{nope} {YYYY}'));
+test('lenient mode keeps unknown filters as written', () =>
+  expect(renderTemplate('{camera|slugg}', ctx, { lenient: true })).toBe('{camera|slugg}'));
+test('strict mode throws bad_template for unknown filters', () => {
+  expect(() => renderTemplate('{camera|slugg}', ctx)).toThrow(LayoutError);
+  expect(() => renderTemplate('{camera|slugg}', ctx)).toThrow(/bad_template/);
+});
 test('wall clock is never shifted by process TZ', () => {
   process.env.TZ = 'UTC';
   expect(renderTemplate('{DD} {HH}', { ...ctx, taken: { ...ctx.taken!, hour: 23, minute: 30 } })).toBe('23 23');

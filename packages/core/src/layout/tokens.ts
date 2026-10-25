@@ -120,13 +120,13 @@ const RESOLVERS = new Map<string, Resolver>([
 
 const slug = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 
-function applyFilter(value: string, filter: string, arg: string | undefined): string {
+function applyFilter(value: string, filter: string, arg: string | undefined): string | undefined {
   switch (filter) {
     case 'lower': return value.toLowerCase();
     case 'upper': return value.toUpperCase();
     case 'slug': return slug(value);
     case 'default': return value === '' ? (arg ?? '') : value;
-    default: throw new LayoutError('bad_template', `unknown filter "${filter}"`);
+    default: return undefined;
   }
 }
 
@@ -146,7 +146,11 @@ export function renderTemplate(template: string, ctx: TokenContext, opts?: { len
       if (lenient) return match;
       throw new LayoutError(r.error, `${r.error === 'no_date' ? 'token needs a capture date' : 'unknown token'} {${name}}`);
     }
-    return filter === undefined ? r.value : applyFilter(r.value, filter, arg);
+    if (filter === undefined) return r.value;
+    const filtered = applyFilter(r.value, filter, arg);
+    if (filtered !== undefined) return filtered;
+    if (lenient) return match;
+    throw new LayoutError('bad_template', `unknown filter "${filter}"`);
   });
 }
 
