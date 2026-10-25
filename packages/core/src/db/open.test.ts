@@ -62,3 +62,41 @@ test('imported_files primary key rejects a duplicate dedupe key', () => {
 test('schemaVersion is 0 before migration', () => {
   expect(schemaVersion(openDb(':memory:'))).toBe(0);
 });
+
+test('migrateDb leaves foreign keys on and enforced', () => {
+  const db = openDb(':memory:');
+  migrateDb(db);
+  expect(db.sqlite.pragma('foreign_keys', { simple: true })).toBe(1);
+  expect(() => db.sqlite.prepare('insert into job_files (job_id, relpath) values (?, ?)').run(999, 'DCIM/a.jpg')).toThrow(
+    expect.objectContaining({ code: 'SQLITE_CONSTRAINT_FOREIGNKEY' }),
+  );
+});
+
+test('migrateDb creates the export_results and job_log indexes', () => {
+  const db = openDb(':memory:');
+  migrateDb(db);
+  const indexes = (
+    db.sqlite.prepare("select name from sqlite_master where type='index'").all() as { name: string }[]
+  ).map((r) => r.name);
+  expect(indexes).toEqual(expect.arrayContaining(['ix_export_results_job_file', 'ix_job_log_job']));
+});
+
+test('migrateDb runs a given migrations folder with foreign keys off and rejects a dangling reference', () => {
+  const folder = path.join(tmp, 'migrations');
+  fs.mkdirSync(path.join(folder, 'meta'), { recursive: true });
+  fs.writeFileSync(
+    path.join(folder, 'meta', '_journal.json'),
+    JSON.stringify({ version: '7', dialect: 'sqlite', entries: [{ idx: 0, version: '6', when: 1, tag: '0000_bad', breakpoints: true }] }),
+  );
+  fs.writeFileSync(
+    path.join(folder, '0000_bad.sql'),
+    [
+      'CREATE TABLE parent (id integer PRIMARY KEY);',
+      'CREATE TABLE child (parent_id integer REFERENCES parent(id));',
+      'INSERT INTO child (parent_id) VALUES (7);',
+    ].join('\n--> statement-breakpoint\n'),
+  );
+  const db = openDb(':memory:');
+  expect(() => migrateDb(db, { migrationsFolder: folder })).toThrow(/^foreign key check failed after migration: \[.*"child"/);
+  expect(db.sqlite.pragma('foreign_keys', { simple: true })).toBe(1);
+});

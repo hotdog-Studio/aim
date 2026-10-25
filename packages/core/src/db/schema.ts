@@ -89,15 +89,19 @@ export const jobFiles = sqliteTable(
   (t) => [index('ix_job_files_job').on(t.job_id), index('ix_job_files_relpath').on(t.relpath)],
 );
 
-export const exportResults = sqliteTable('export_results', {
-  job_id: integer('job_id'),
-  file_rowid: integer('file_rowid'),
-  exporter_id: text('exporter_id'),
-  status: text('status'),
-  location: text('location'),
-  verified: integer('verified'),
-  error: text('error'),
-});
+export const exportResults = sqliteTable(
+  'export_results',
+  {
+    job_id: integer('job_id'),
+    file_rowid: integer('file_rowid'),
+    exporter_id: text('exporter_id'),
+    status: text('status'),
+    location: text('location'),
+    verified: integer('verified'),
+    error: text('error'),
+  },
+  (t) => [index('ix_export_results_job_file').on(t.job_id, t.file_rowid)],
+);
 
 export const notificationLog = sqliteTable('notification_log', {
   ts: text('ts'),
@@ -124,12 +128,16 @@ export const importedFiles = sqliteTable(
   ],
 );
 
-export const jobLog = sqliteTable('job_log', {
-  job_id: integer('job_id'),
-  ts: text('ts'),
-  level: text('level'),
-  line: text('line'),
-});
+export const jobLog = sqliteTable(
+  'job_log',
+  {
+    job_id: integer('job_id'),
+    ts: text('ts'),
+    level: text('level'),
+    line: text('line'),
+  },
+  (t) => [index('ix_job_log_job').on(t.job_id)],
+);
 
 export type UserRow = typeof users.$inferSelect;
 export type SessionRow = typeof sessions.$inferSelect;

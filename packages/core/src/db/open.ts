@@ -9,8 +9,6 @@ export type Db = BetterSQLite3Database<typeof schema> & { sqlite: Database.Datab
 
 export const EXPECTED_SCHEMA_VERSION: number = journal.entries.length;
 
-const migrationsFolder = fileURLToPath(new URL('../../migrations', import.meta.url));
-
 export function openDb(path: string): Db {
   const sqlite = new Database(path);
   if (path !== ':memory:') sqlite.pragma('journal_mode = WAL');
@@ -19,8 +17,23 @@ export function openDb(path: string): Db {
   return Object.assign(drizzle(sqlite, { schema }), { sqlite });
 }
 
-export function migrateDb(db: Db): void {
-  migrate(db, { migrationsFolder });
+/**
+ * Run the drizzle migrations. Foreign keys are switched off for the run
+ * (the pragma is a no-op inside the migrator's transaction, so drizzle-kit's
+ * own table-rebuild pragmas cannot do it), checked afterwards and always
+ * switched back on. `migrationsFolder` defaults to `packages/core/migrations`
+ * beside this file; a bundled build passes the folder it copied them to.
+ */
+export function migrateDb(db: Db, opts?: { migrationsFolder?: string }): void {
+  const migrationsFolder = opts?.migrationsFolder ?? fileURLToPath(new URL('../../migrations', import.meta.url));
+  db.sqlite.pragma('foreign_keys = OFF');
+  try {
+    migrate(db, { migrationsFolder });
+    const rows = db.sqlite.pragma('foreign_key_check') as unknown[];
+    if (rows.length > 0) throw new Error('foreign key check failed after migration: ' + JSON.stringify(rows));
+  } finally {
+    db.sqlite.pragma('foreign_keys = ON');
+  }
 }
 
 export function schemaVersion(db: Db): number {

@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "fbeab135-c58b-4ca5-8999-0dd50cdd708a",
+  "id": "d01a6ca5-8a25-4eb3-b4f6-18cec58b9cbe",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "tables": {
     "export_results": {
@@ -57,7 +57,16 @@
           "autoincrement": false
         }
       },
-      "indexes": {},
+      "indexes": {
+        "ix_export_results_job_file": {
+          "name": "ix_export_results_job_file",
+          "columns": [
+            "job_id",
+            "file_rowid"
+          ],
+          "isUnique": false
+        }
+      },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
@@ -296,7 +305,15 @@
           "autoincrement": false
         }
       },
-      "indexes": {},
+      "indexes": {
+        "ix_job_log_job": {
+          "name": "ix_job_log_job",
+          "columns": [
+            "job_id"
+          ],
+          "isUnique": false
+        }
+      },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},

@@ -8,6 +8,7 @@ CREATE TABLE `export_results` (
 	`error` text
 );
 --> statement-breakpoint
+CREATE INDEX `ix_export_results_job_file` ON `export_results` (`job_id`,`file_rowid`);--> statement-breakpoint
 CREATE TABLE `imported_files` (
 	`volume_id` text NOT NULL,
 	`relpath` text NOT NULL,
@@ -45,6 +46,7 @@ CREATE TABLE `job_log` (
 	`line` text
 );
 --> statement-breakpoint
+CREATE INDEX `ix_job_log_job` ON `job_log` (`job_id`);--> statement-breakpoint
 CREATE TABLE `jobs` (
 	`id` integer PRIMARY KEY NOT NULL,
 	`volume_id` text,
