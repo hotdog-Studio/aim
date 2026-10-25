@@ -1,0 +1,914 @@
+# AIM — Automatic Import Machine: Spec
+
+Oct 23, 2026 · @Thomas
+
+## Overview
+
+AIM is a single Docker container that imports photos and videos from any camera or card plugged in over USB, with no clicks needed. It works like A.R.M. (Automatic Ripping Machine), but for camera storage: plug in, it mounts read-only, finds new files, and either copies them to a folder, uploads them to Immich, or both.
+
+**Goals**
+
+- Zero-touch import: insert a card and it's handled.
+- Never import the same file twice, even across camera counter resets.
+- Never write to the card. Mounts are read-only.
+- A small web UI with login, live job status, a catalogue of past imports, and settings.
+
+**Non-goals (v1)**
+
+- Deleting or formatting cards, ever. AIM never writes to a card. Dedupe makes re-inserting a card safe, so formatting stays a manual step the user does in the camera.
+- Multi-user accounts or roles.
+- Editing, culling or viewing photos. That's Immich's job.
+
+## Architecture
+
+AIM is one container running two Node processes from one TypeScript monorepo.
+
+- **Worker** (plain Node 24): owns the hardware and all long-running work, i.e. the poller, mounts, job queue, transforms, exporters and notifiers.
+- **Web** (Next.js, App Router): serves the UI and the public API, handles auth, and reads SQLite directly.
+
+Both share a `core` package and one SQLite file. Either process can restart without killing the other.
+
+&#91;embedded content: AIM architecture · one container, worker + web processes\]
+
+Inside the worker, the poller hands new volumes to the device manager, which mounts them read-only. The queue runs the importer, which hands files to the exporters and records every file in SQLite. The web app reads the same database for its pages, sends commands (import, cancel, unmount) to the worker's internal API, and relays the worker's event stream to the browser. An import keeps running while the UI restarts or redeploys.
+
+**Suggested layout**
+
+```
+pnpm-workspace.yaml
+packages/core/              # shared, no I/O side effects
+  src/db/schema.ts migrations/    # Drizzle schema + migrations
+  src/settings.ts            # zod settings schemas
+  src/layout.ts              # token engine, presets, sanitising
+  src/plugins.ts             # Exporter / Transformer / Notifier interfaces + MediaFile etc.
+  src/events.ts              # event + command types shared by worker and web
+apps/worker/                 # plain Node 24, runs .ts directly in dev
+  src/main.ts                # open DB, migrate, load plugins, start poller + queue + API
+  src/api.ts                 # internal HTTP API on 127.0.0.1 (commands + /events SSE)
+  src/sys.ts                 # execFile wrapper (lsblk, mount, …) — the seam tests mock
+  src/devices.ts  jobs.ts  importer.ts  bus.ts
+  src/exporters/  folder.ts immich.ts rclone.ts
+  src/transforms/  src/notifiers/  ntfy.ts gotify.ts webhook.ts
+apps/web/                    # Next.js
+  src/proxy.ts               # cookie gate → /login
+  src/app/  (auth)/  page.tsx  jobs/  cards/  settings/
+  src/app/api/**/route.ts    # queries read SQLite; commands forward to worker
+  src/server/  auth.ts db.ts worker-client.ts
+  src/components/  src/hooks/useEvents.ts
+scripts/start.mjs            # container entrypoint: runs both, exits if either dies
+```
+
+**Process model**
+
+- **Worker runtime:** Node 24 runs `src/main.ts` directly in dev (type stripping, `node --watch`). Use `erasableSyntaxOnly` in tsconfig, so no enums or namespaces. State is ordinary module state; no `globalThis` tricks needed.
+- **Internal API:** Fastify on `127.0.0.1:8001`, never published by the container. Every request carries a bearer token that the worker writes to `/config/worker.token` at startup (defence in depth even on loopback).
+
+  | Endpoint | Purpose |
+  | --- | --- |
+  | `GET /state` | Devices, running jobs, queue |
+  | `GET /events` | SSE stream of `device`, `job` and `log` events |
+  | `POST /devices/:id/import` | Start an import, with optional exporter override |
+  | `POST /devices/:id/unmount` | Unmount now |
+  | `POST /jobs/:id/cancel` | Cancel a job |
+  | `POST /jobs/:id/retry` | Retry failed files |
+  | `GET /plugins` | Plugin types, config JSON Schema, load errors |
+  | `POST /plugins/test` | Exporter, notifier or remote test |
+  | `POST /layout/preview` | Render a layout against sample files |
+  | `GET /fs/dirs` | Directory picker |
+  | `GET /rclone/remotes` | Remote list |
+  | `POST /settings/reload` | Pick up saved settings |
+- **Database ownership:**
+  - The worker is the only writer of `volumes`, `jobs`, `job_files`, `export_results`, `imported_files`, `job_log` and `notification_log`.
+  - The web app writes `users`, `sessions` and `settings`, then calls `/settings/reload`.
+  - Both open the database in WAL mode with `busy_timeout = 5000`.
+- **Migrations:** the worker runs them at startup. Web's `/api/health` reports unhealthy until the schema version matches.
+- **Web runtime:** a normal Next app, with no `instrumentation.ts` background work. Route handlers use the nodejs runtime. `serverExternalPackages`: `better-sqlite3`, `@node-rs/argon2`. Set `transpilePackages: ['@aim/core']`.
+- **Hardware:** only the worker calls the system, always via `sys.ts` (`execFile`, never a shell string).
+- **Dev:** `pnpm dev` runs `node --watch` for the worker and `next dev` for the web app. Editing UI code never interrupts an import.
+- **Container supervision:** `tini` runs `scripts/start.mjs`, which spawns both processes, forwards signals, and exits non-zero if either dies so Docker's restart policy recovers. On SIGTERM the worker gets 30 s to finish the current file; anything still running is marked `failed (interrupted)`.
+
+## Device detection and mounting
+
+A poller runs `lsblk` every 3 s and diffs the result against the last snapshot. Polling is used instead of udev events because udev delivery inside containers is unreliable.
+
+**Detection**
+
+1. Run `lsblk -J -b -o NAME,PATH,TYPE,FSTYPE,LABEL,UUID,SIZE,RM,HOTPLUG,TRAN,VENDOR,MODEL`.
+2. Walk the tree. Children inherit `tran`, `hotplug`, `rm`, `vendor` and `model` from their parent disk.
+3. Candidates are partitions, or a bare disk that has an `fstype` (some cards are unpartitioned).
+4. Keep a candidate only if `tran == usb`, or it is hotplug or removable.
+5. If `fstype` or `uuid` is empty, fall back to `blkid -o export <dev>`.
+6. Normalise booleans. Depending on the lsblk version, `rm` and `hotplug` come back as `true`/`false` or `"1"`/`"0"`.
+
+**Volume identity**
+
+- Volume ID = filesystem UUID. If there is none, use `label + size`.
+- Volumes in the ignore list are shown in the UI but never auto-imported.
+
+**Mounting**
+
+- Mount with `mount -o ro -t <fs> <dev> /media/aim/<volume-id>`.
+- Map `ntfs` to `ntfs3`. `vfat` and `exfat` use the kernel drivers.
+- If `require_dcim` is on and there's no `DCIM/` at the root, unmount and mark the device "Not a camera card". No job is created.
+- When a device disappears, run `umount -l` on its mountpoint and fail any running job with "Device removed".
+- Unmount after a job when `unmount_when_done` is on. Never power off the device.
+
+**Device states** (in memory, pushed to the UI)
+
+| State | Meaning |
+| --- | --- |
+| detected | Seen, not yet mounted |
+| not\_camera | No DCIM folder and `require_dcim` is on |
+| ignored | UUID is in the ignore list |
+| waiting | Auto-import is off; waiting for a manual import |
+| importing | A job is running |
+| done | Last job finished; safe to remove |
+| error | Mount or job failed; message shown |
+
+**Sources (mass storage and PTP/MTP)**
+
+Devices come from pluggable sources behind one interface, so the importer never cares whether files sit on a mounted card or inside a camera.
+
+```ts
+export interface Source {
+  kind: 'block' | 'ptp';
+  poll(): Promise<DeviceInfo[]>;                 // every poll_interval_s
+  open(dev: DeviceInfo): Promise<SourceSession>;
+}
+export interface SourceSession {
+  volumeId: string;                              // FS UUID, or camera serial
+  list(): AsyncIterable<SourceFile>;             // relpath, size, mtime
+  materialize(f: SourceFile, workDir: string): Promise<string>; // local path to read from
+  close(): Promise<void>;                        // umount / release camera
+}
+```
+
+- **Block source** (mass storage, card readers): everything above. `materialize` returns the path on the read-only mount, so nothing is read twice.
+- **PTP/MTP source** (cameras in PTP mode; phones and action cams in MTP / file-transfer mode), using the `gphoto2` CLI through `sys.ts`:
+  - **Detect:** run `gphoto2 --auto-detect` on each poll alongside `lsblk`. It lists the model and USB port.
+  - **Identity:** the serial number from `gphoto2 --port <port> --summary`, so the volume ID stays stable across ports. It falls back to model plus port.
+  - **List:** `--list-files` gives folder, name, size and time. The existing dedupe key works unchanged. `require_dcim` matches `/store_*/DCIM`.
+  - **Read:** download only the new files (`--get-file` in batches) into the per-job work dir, then run the normal pipeline from there. Work-dir files are deleted after the job.
+  - **Read-only:** never pass `--delete-*`, `--set-config` or capture commands.
+  - **Speed:** about 10–40 MB/s, shown as a `downloading` phase. A card reader is still faster for big video dumps.
+  - **One at a time:** only one process can talk to a camera, so a PTP device runs one job at a time.
+  - **Busy cameras:** the host desktop (gvfs or a photo app) may grab the camera first; the same advice as automount applies. Some phones must be unlocked with "File transfer" selected. The device row shows "Camera busy or locked" when gphoto2 can't claim it.
+- **Tests:** captured `--auto-detect`, `--summary` and `--list-files` outputs serve as unit fixtures. A fake `gphoto2` script on `PATH` serves fixture files for integration and e2e tests.
+- **Docker:** the image adds `gphoto2`. `/dev` is already mounted, which covers `/dev/bus/usb`.
+
+## Import pipeline
+
+Each job runs scan, then diff, then dates, then export, then record, then unmount. A file is marked imported only after every enabled output has succeeded for it.
+
+**1. Scan**
+
+- Walk `DCIM/` (or the whole volume if `require_dcim` is off). Skip hidden files.
+- Keep files whose extension (case-insensitive) is in the `extensions` setting.
+- Default extensions: `jpg jpeg heic heif png dng cr2 cr3 nef arw raf orf rw2 mp4 mov mts m2ts insv insp`. Leave out `lrv` and `thm` (GoPro proxies and thumbnails).
+
+**2. Diff (dedupe)**
+
+- Key = `(volume_id, relpath, size, mtime)`. Cameras reset counters, so `DSC_0001.JPG` repeats; size and mtime separate those.
+- Files whose key is already in `imported_files` count as skipped. Never re-import them.
+
+**File states**
+
+Every file found on the volume gets a `job_files` row, including skipped and ignored ones. Each job's history is therefore a full inventory of the card at import time, not just what was copied.
+
+| State | Reason | Meaning |
+| --- | --- | --- |
+| imported |  | New file; every enabled exporter succeeded (or found it already there) |
+| partial |  | New file; at least one exporter failed. Retryable |
+| failed | `read_error` or exporter errors | Couldn't be read, or every exporter failed |
+| skipped | `already_imported` | Dedupe key matched an earlier job; links to that job |
+| skipped | `at_destination` | An identical file was already at the destination or on the server |
+| ignored | `file_type` | Extension not in the import list (e.g. `.LRV`, `.THM`, `.XML`) |
+| ignored | `hidden` | Hidden or system files (`._*`, `.Trashes`, camera index files) |
+| cancelled |  | Not processed because the job was cancelled |
+
+- Ignored files are recorded with path and size only. EXIF is not read for them, so they cost almost nothing to log.
+- The job's counters (on card, imported, partial, skipped, ignored, failed, cancelled) are derived from these rows when the job finishes, and kept on `jobs` for fast catalogue queries.
+
+**3. Dates and metadata**
+
+- Use `exiftool-vendored`, which keeps a long-running exiftool process (`-stay_open`) so per-file reads are cheap. Read with a concurrency of about 4:
+
+```ts
+import { exiftool } from 'exiftool-vendored';
+const t = await exiftool.read(file.path, { readArgs: ['-fast'] });
+const taken = t.DateTimeOriginal ?? t.CreateDate ?? t.MediaCreateDate; // ExifDateTime | undefined
+const camera = t.Model;
+// on shutdown: await exiftool.end()
+```
+
+- Take the first of DateTimeOriginal, CreateDate and MediaCreateDate. Fall back to the file's mtime.
+
+**4. Export**
+
+- Hand the batch of new files and their metadata to each enabled exporter, in the configured order. See Exporters.
+- When the folder exporter runs first, later exporters receive the copied paths instead of card paths, so the card can be removed sooner.
+- If checksum verification is on, each copy is verified before the next exporter sees it. See Checksum verification.
+
+**5. Record and finish**
+
+- Insert rows into `imported_files` per file as each one succeeds, so a crash mid-job loses nothing.
+- Final job status: `success` (0 failed), `partial` (some failed), `failed` (all failed or a fatal error), or `cancelled`.
+- Cancelling sets a flag that is checked between files and between upload chunks. A cancelled job keeps whatever it already completed.
+- Run at most one job per volume at a time, with a global limit of 2 concurrent jobs.
+
+**6. Thumbnails (low-res)**
+
+- After the exporters finish, the worker makes a 160 px WebP (quality about 60, roughly 3–6 KB) for each imported or partial file. It runs as a low-priority step with a concurrency of 2, so it never slows the import itself. Skipped files reuse the thumbnail from the job that imported them.
+- Photos and RAW files: extract the camera's embedded preview with exiftool (`-PreviewImage`, falling back to `-ThumbnailImage`), so no RAW decoding is needed, then resize with `sharp`. HEIC and PNG files go straight through `sharp`.
+- Video: grab one frame at 1 s with `ffmpeg`, which is included in the image for this. If it fails, the UI shows a plain "video" tile.
+- Stored at `/config/thumbs/<job_id>/<file_rowid>.webp` and flagged on `job_files.thumb`. 10,000 files is roughly 50 MB.
+- The web app serves them from `GET /api/thumbs/{file_rowid}` with `Cache-Control: immutable` (session required).
+- Settings: `thumbnails` (on by default) and `thumb_size` (default 160). A "Clear thumbnails" button sits under Account and storage.
+
+## Exporters (plugin system)
+
+Every output is an exporter plugin behind one interface. v1 ships three: Folder, Immich and rclone. That includes the folder copy, so the core never special-cases a destination. Immich is a plugin like any other, and adding PhotoPrism, native S3 or Nextcloud later means adding one file.
+
+**Interface** (`packages/core/src/plugins.ts`)
+
+```ts
+export interface ExporterType<C extends z.ZodType = z.ZodType> {
+  typeId: string;                    // 'folder', 'immich'
+  displayName: string;               // 'Folder', 'Immich'
+  config: C;                         // zod schema -> validation + UI form (z.toJSONSchema)
+  producesLocalCopy?: boolean;
+  supportsTest?: boolean;
+  create(instanceId: string, config: z.infer<C>): Exporter;
+}
+
+export interface Exporter {
+  validate(): Promise<string[]>;                       // on save + before each job
+  test?(): Promise<TestResult>;                        // "Test connection" button
+  export(files: MediaFile[], ctx: ExportContext): AsyncIterable<FileResult>;
+}
+```
+
+- `MediaFile`: `path, relpath, size, mtime, taken_at, camera, kind (photo|video), checksum?`.
+- `ExportContext`: `job_id`, `volume`, `cancelled()`, `progress(bytes, current_file)`, `log`, and `render(template, file)` for the shared token engine.
+- `FileResult`: `file, status (done|skipped|failed), location, error`. `location` is the final path or remote ID shown in the job detail.
+- Exporters yield results as they go, so progress and `export_results` rows stream. Batching is internal (Immich chunks 100 files per CLI call).
+
+**Registry and discovery**
+
+- Built-ins live in `apps/worker/src/exporters/` and are listed in a static registry array. Plugins load only in the worker; the web app fetches their config JSON Schema from the worker to build the settings forms.
+- Third-party exporters: drop-in ESM files (`.mjs`, default export an `ExporterType`) in `/config/plugins/`, loaded at startup with `import(pathToFileURL(f))`. They are validated against the interface before registering.
+- Load errors are logged and shown on the Settings page; a broken plugin never stops the app.
+
+**Instances**
+
+- Settings hold a list of exporter instances, not one mode. You can run two folder exporters (NAS and backup drive) or two Immich servers.
+- Instance shape: `{id, type, name, enabled, order, config}`.
+- Run instances in `order`. An instance with `producesLocalCopy` replaces each file's `path` for the instances after it.
+- Secret fields are marked `.meta({ secret: true }) in their zod schema`: masked in the API and kept if the masked value is sent back.
+
+**Failure semantics**
+
+- Each instance's result is recorded per file in `export_results`.
+- A file goes into `imported_files` only when every enabled instance succeeded or skipped it.
+- "Retry failed" re-runs only the instances that failed for each file.
+- If an instance fails `validate()` at job start, that instance is skipped with an error and the others still run.
+
+**Built-in: Folder** (`folder`)
+
+- Config: `root`, `layout` (see Destination layout), `collision` (`suffix|skip|overwrite`, default `suffix`), `verify` (see Checksum verification).
+- Behaviour: stream-copy with fs.createReadStream / pipeline, hashing on the way. Write to `.part`, `fs.rename`, `fs.utimes (keep mtime)`, and skip if a same-size file already exists. `producesLocalCopy: true`.
+
+**Built-in: Immich** (`immich`)
+
+- Config: `url`, `api_key` (secret), `album_template`, `concurrency` (1–16, default 4), `visibility` (`timeline|archive`).
+- Client: `@immich/sdk`, the official TypeScript client. Pin it to the server's major version. `init({ baseUrl: url + '/api', apiKey })`.
+- Upload flow:
+  1. Immich dedupes by SHA-1, so compute SHA-1 per file. The folder exporter computes it during its copy pass alongside xxhash; otherwise compute it here.
+  2. Call `checkBulkUpload` in batches of up to 1,000 `{id, checksum}` items. Files the server already has become `skipped`, with the existing asset ID kept.
+  3. Call `uploadAsset` for the rest, with `assetData` from `fs.openAsBlob(path)` and `fileCreatedAt` from the capture date (`fileModifiedAt` from mtime). Pass `xImmichChecksum` so a race with another uploader still dedupes. Limit concurrency with `p-limit`.
+- Albums: render `album_template` per file. Find or create albums with `getAllAlbums` / `createAlbum`, cached per job. Then `addAssetsToAlbum` with the asset IDs, including skipped duplicates, so re-imports still land in the album.
+- `test()` calls `getServerVersion` and `getMyUser` (which proves the key works) and warns if the server's major version differs from the SDK's.
+- Never deletes anything, on the server or the card.
+- Optional `immich-cli` exporter: the same config, but shells out to `immich upload -j`. Useful as a fallback if the SDK and server drift apart.
+
+**Adding an exporter (checklist)**
+
+1. Write an `ExporterType`: a zod `config` schema and a `create()` that returns `validate`, optional `test`, and `export` as an async generator.
+2. Add it to the registry array, or drop it into `/config/plugins/` as an `.mjs` file.
+3. The UI form, validation, test button, catalogue columns and retry all work automatically.
+4. Copy the shared exporter contract test suite (see Testing) and point it at the new type.
+
+**Built-in: rclone** (`rclone`)
+
+Ships in v1 alongside Folder and Immich. One exporter reaches every rclone backend (NAS over SFTP/SMB, S3, B2, Drive, OneDrive and more), and it reuses the `rclone.conf` you already have.
+
+- Config:
+  - `remote`: a remote name, picked from a dropdown filled by `config/listremotes`.
+  - `layout`: the same folder and filename templates as the Folder exporter (see Destination layout).
+  - `transfers` (default 4), `checksum` (bool, default on), `bwlimit` (e.g. `20M`, or a timetable like `08:00,5M 23:00,off`).
+  - `extra_flags`: allowlisted flags only, e.g. `--s3-storage-class`, `--drive-chunk-size`.
+- Config file: mount yours at `/config/rclone/rclone.conf` (`RCLONE_CONFIG` points there). Mount it read-only if you'd rather AIM never touch it. Remotes with OAuth tokens that refresh need a writable file.
+- Engine: AIM starts `rclone rcd --rc-addr 127.0.0.1:5572 --rc-no-auth` as a child process on first use, then drives it over its HTTP API instead of parsing CLI output:
+  - `operations/copyfile` per file (`srcFs` = the local dir, `dstFs` = `remote:` + rendered dir), run with `_async: true` under a `p-limit` of `transfers`.
+  - `job/status` gives the per-file result, and `core/stats` (polled about 1 s) gives byte progress and the current file for the UI.
+  - `job/stop` handles cancel.
+- Source: the local copy when a Folder exporter ran earlier in the order (`producesLocalCopy`), otherwise the card.
+- Verify: with `checksum` on, rclone compares hashes where the backend supports one, and size plus modtime otherwise. The result is recorded in `export_results.verified`.
+- Collision: rely on rclone's own skip-if-identical behaviour, so a matching file counts as `skipped`. A different file with the same name gets the `_1` suffix rule, applied before the copy.
+- `test()`: `operations/list` on the destination root with `maxDepth: 1`. Shows the remote type and whether the path exists.
+- Docker: copy the binary from the official image rather than Debian's older package: `COPY --from=rclone/rclone:<pinned tag> /usr/local/bin/rclone /usr/local/bin/rclone`.
+- Tests: integration runs against a `local` remote and an in-process `rclone serve sftp` remote; no cloud credentials needed in CI.
+
+**Transform plugins**
+
+A second plugin type runs *before* the exporters and turns files into other files. Exporters don't need to know about it.
+
+**In v1:** the transform stage, its interface and plugin loading ship, but no built-in transforms do. With none configured, files go straight from the importer to the exporters and the stage costs nothing. A drop-in `.mjs` transform in `/config/plugins/` works from day one. Video proxies is the first planned built-in (see Candidate plugins).
+
+```ts
+export interface TransformerType<C extends z.ZodType = z.ZodType> {
+  typeId: string; displayName: string; config: C;
+  create(instanceId: string, config: z.infer<C>): Transformer;
+}
+export interface Transformer {
+  // yield the original (kept / dropped) plus any derived files
+  transform(files: MediaFile[], ctx: ExportContext): AsyncIterable<MediaFile>;
+}
+```
+
+- Output goes to a per-job work dir (`/config/work/<job>`), cleaned up after the exporters finish.
+- Derived files carry `derivedFrom` (the source relpath) and a `variant` token (`proxy`, `jpeg`, `dng`). Layouts can use it, e.g. `{YYYY}/{date}/{variant|default:originals}/{filename}`.
+- Each transform has an apply-to filter (photos / videos / extensions) and a `keep_original` flag.
+- Failures are per file. The original still flows on to the exporters, and the job is marked `partial`.
+- Settings shows one ordered pipeline: transforms, then exporters.
+
+**Candidate plugins (after v1)**
+
+| Plugin | Type | What it does | Priority |
+| --- | --- | --- | --- |
+| Webhook / script | exporter | POST the job manifest JSON, or run a user script with it; the escape hatch for anything else | High |
+| Video proxies | transform | ffmpeg makes 1080p H.264 copies of 4K/HEVC clips for scrubbing and sharing | High |
+| Jellyfin home videos | exporter | Folder copy of videos, then a call to Jellyfin's library refresh API | Medium |
+| HEIC → JPEG | transform | Compatible JPEG copies alongside the originals | Medium |
+| PhotoPrism | exporter | Upload via its API, then trigger an index | Medium |
+| Nextcloud | exporter | WebDAV upload into a user's Photos folder (rclone covers the plain copy) | Low |
+| S3 native | exporter | `@aws-sdk/client-s3` multipart with checksum metadata; only if rclone's progress isn't good enough | Low |
+| Restic | exporter | An encrypted, deduplicated snapshot per import | Low |
+| DNG conversion | transform | `dnglab` to standardise RAW files | Low |
+| Metadata stamp | transform | XMP sidecars with card nickname, job ID, or GPS from a GPX log | Low |
+| Google Photos | exporter | Upload into an app-created album; API limits make it backup-only | Low |
+| Manifest | exporter | Write a CSV/JSON of what was imported, per job | Low |
+
+## Per-card rules
+
+Any card can override the global pipeline. A camera card can go to Immich plus the NAS, while a drone card goes to a separate folder. Rules are keyed by the volume ID, so renaming the nickname keeps them.
+
+**What a card can override** (anything unset inherits the global setting):
+
+| Setting | Example |
+| --- | --- |
+| Exporters and transforms to run | Only Folder and rclone for this card |
+| Per-exporter layout | Folder template `Drone/{YYYY}/{date}` |
+| Per-exporter Immich album template | `{date} DJI` |
+| Per-exporter rclone destination path | `b2:photos/drone` |
+| Auto-import | Off: always wait for a manual import |
+| Require DCIM | Off, for recorders that write to the card root |
+| Extensions | Add `.wav` for an audio recorder |
+| Clock offset | `+1h` for a camera stuck on GMT |
+
+- Resolution: global settings, then the card's overrides on top. The resolved result is what's saved as the job's `settings_snapshot`, so job history shows exactly what ran.
+- New cards: an optional global setting, `ask_on_new_card`, holds a never-seen card in a `waiting` state. Its row offers "Import with defaults" or "Set rules first".
+- Validation: overrides are checked against the same zod schemas, and a rule that names a deleted exporter instance is flagged on the Cards page.
+- UI: the Cards page shows a card's rules form inline with "inherits: …" placeholders. Device rows on the dashboard show a small "rules" tag when a card has overrides.
+
+## Destination layout
+
+Each folder exporter has a root directory plus a layout, which is a folder template and a filename template. You can pick a preset or write your own. The same token engine also renders Immich album names.
+
+**Root directory**
+
+- `root`: any path inside the container, normally a bind mount such as `/import` or `/backup`.
+- Directory picker in the UI: `GET /api/fs/dirs?path=` lists subfolders, restricted to the paths in `AIM_ALLOWED_ROOTS` (default `/import`).
+- Options: create if missing; warn below N GB free; refuse to run if the root is not a mountpoint. That last one catches a NAS that failed to mount and stops files filling the container's disk.
+- `videos_root` (optional): send videos to a different root, e.g. a faster disk for editing.
+
+**Folder presets**
+
+| Preset | Folder template | Example |
+| --- | --- | --- |
+| Flat | (none) | `DSC04512.ARW` |
+| Year / Month | `{YYYY}/{MM}` | `2026/10/` |
+| Year / Month name | `{YYYY}/{MM} {MMMM}` | `2026/10 October/` |
+| Month-Year | `{MM}-{YY}` | `10-26/` |
+| Year / Date | `{YYYY}/{YYYY}-{MM}-{DD}` | `2026/2026-10-23/` |
+| Year / Month / Day | `{YYYY}/{MM}/{DD}` | `2026/10/23/` |
+| Camera / Year / Month | `{camera}/{YYYY}/{MM}` | `X-T4/2026/10/` |
+| Card / Date | `{card}/{date}` | `Card A/2026-10-23/` |
+| Import batch | `{import_date} {card}` | `2026-10-23 Card A/` |
+| Custom | anything |  |
+
+**Tokens**
+
+| Group | Tokens |
+| --- | --- |
+| Date (capture) | `{YYYY} {YY} {MM} {M} {MMM} {MMMM} {DD} {D} {ddd} {dddd} {HH} {mm} {ss} {date} {week} {quarter}` |
+| Import time | `{import_date} {import_YYYY} {import_MM} {import_DD}` |
+| Source | `{camera} {make} {card} {label} {job}` |
+| File | `{filename} {stem} {ext} {EXT} {kind} {seq}` |
+
+- `{MMM}` = Oct, `{MMMM}` = October, `{ddd}` = Fri, `{quarter}` = Q4, `{kind}` = photos or videos, `{seq}` = a 4-digit counter within the job.
+- Filters: `{camera|lower}`, `{camera|slug}`, `{camera|default:Unknown}`.
+- Use `{{` and `}}` for literal braces.
+
+**Filename template**
+
+- Default: `{filename}`, which keeps the camera's name.
+- Example rename: `{YYYY}{MM}{DD}_{HH}{mm}{ss}_{stem}.{ext}` gives `20261023_143012_DSC04512.ARW`.
+- RAW+JPEG pairs share a stem, so they stay paired after a rename.
+- `lowercase_ext`: write `.arw` instead of `.ARW`.
+
+**Splitting**
+
+- `split_kind`: insert `Photos/` or `Videos/` after the folder template.
+- `raw_subfolder`: put RAW files in a subfolder, e.g. `RAW/`, beside the JPEGs.
+- `sidecars`: copy `.xmp` and `.wav` files that share a stem with an imported file, next to it.
+
+**Dates**
+
+- `date_source`: `capture` (EXIF, falling back to mtime, the default), `mtime`, or `import`.
+- `clock_offset`: per-card correction such as `+1h` or `-3m`, set on the Cards page, for cameras with a wrong clock.
+- `unknown_date_folder`: where files with no usable date go (default `Unsorted`).
+
+**Validation and preview**
+
+- The full path must end in a filename token. Each segment is sanitised (`/`, `\`, `:`, control characters removed, trimmed, max 200 characters), and the resolved path must stay under the root.
+- Live preview in Settings (`POST /api/layout/preview`) renders the layout against files from the last job, or built-in samples. It shows a small folder tree, not just one path.
+
+## Checksum verification
+
+The folder exporter can prove every copy matches the card, using XXH3-128 from `@node-rs/xxhash` (`xxh3.Xxh3` streaming hasher). It runs at disk speed. The same read pass feeds Node's `crypto` SHA-1 for the Immich exporter, so the card is read once.
+
+- `verify`: `off`, `stream` or `reread` (default `stream`).
+  - `stream`: hash the source while copying; no extra read of the card.
+  - `reread`: also re-read the written file from the destination and compare. This catches bad writes and flaky NAS links, at the cost of one extra read of the destination.
+- On a mismatch: delete the destination file, retry once, then mark the file `failed` with "checksum mismatch". Never `fs.rename` an unverified `.part` file.
+- Store the source hash in `job_files.checksum`. Later exporters can reuse it (an S3 exporter can send it as metadata).
+- Optional `write_manifest`: write `.aim-manifest.xxh128` in each destination folder, in `xxhsum` format, so you can check it with standard tools.
+- Collision check upgrade: when a same-named file already exists at the destination, compare hashes instead of just sizes before deciding it's a duplicate.
+- Show verification status in the job summary as "340 verified", and per file in the file list.
+
+## Notifications
+
+Notifiers use the same plugin pattern as exporters: a `Notifier` base class with a zod `Config`, `test()` and `send(event)`, with instances configured in Settings. Built-ins are ntfy, Gotify and a generic webhook.
+
+**Events**
+
+| Event | Default | Fires when |
+| --- | --- | --- |
+| `job.finished` | on | Status is `success` |
+| `job.problem` | on | Status is `partial` or `failed` |
+| `card.removable` | off | All exporters done and unmounted ("safe to remove") |
+| `card.detected` | off | A camera card is detected |
+| `system.error` | on | Destination not mounted, disk nearly full, plugin failed to load |
+
+- Each notifier instance chooses which events it receives.
+- Message templates use the token engine plus job tokens: `{card} {status} {files_done} {files_failed} {size} {duration} {date_range} {job_url}`.
+- Default title: `AIM: {card} imported`. Default body: `{files_done} files ({size}) in {duration}. {files_failed} failed.`
+- `job_url` needs `AIM_PUBLIC_URL` set so the link opens the job detail page.
+
+**Built-ins**
+
+- `ntfy`: server URL, topic, optional token. Priority: high for `job.problem`, default otherwise. Adds a click action to `job_url`.
+- `gotify`: server URL and app token. Priority setting per event.
+- `webhook`: URL, method, extra headers (secret), plus an option to send the raw JSON event body. This covers Home Assistant, Discord via a bridge, and so on.
+- Optional plugin later: `apprise`, which covers 100+ services through one config URL.
+
+**Delivery**
+
+- Send asynchronously from a small queue. 3 retries with backoff, timeout 10 s.
+- Failures are logged to the job log and shown in Settings as "last delivery failed". They never fail the job.
+
+## Authentication
+
+There is one admin account. Login uses a username and password, with a server-side session in a cookie. Every route except `/login`, `/setup` and `/api/health` requires a valid session.
+
+**First run**
+
+- If `AIM_USERNAME` and `AIM_PASSWORD` are set, create or overwrite the user from them at startup.
+- Otherwise, if no user exists, redirect everything to `/setup`. That page creates the account once and then disables itself.
+
+**Passwords**
+
+- Hash with argon2id (`@node-rs/argon2`). Minimum length 8.
+- Users can change their password from Settings; the current password is required.
+
+**Sessions**
+
+- Generate a random 32-byte token. Store only its SHA-256 hash in the `sessions` table.
+- Cookie: `aim_session`, `HttpOnly`, `SameSite=Lax`, and `Secure` when the request came over HTTPS (honour `X-Forwarded-Proto`).
+- Lifetime: 30 days with "remember me", 12 h without. Slide the expiry on activity.
+- Logout deletes the session row. "Log out everywhere" deletes all of them.
+
+**Hardening**
+
+- Rate-limit logins: 5 failures per IP per 15 min, then return 429.
+- CSRF: every mutating `/api` call requires the `X-AIM-CSRF` header to match a token issued at login and embedded in the page.
+- The Immich API key is never returned to the browser. The API returns `"••••1a2b"`, and saving the masked value keeps the existing key.
+
+**Escape hatch**
+
+- `AIM_AUTH=off` disables login entirely, for setups behind an auth proxy such as Authelia or Tailscale. Log a warning at startup when it's set.
+
+**In Next.js**
+
+- `proxy.ts` (called `middleware.ts` before Next 16) only checks that the session cookie exists and redirects to `/login`. It does not touch the database.
+- The real check is a `requireSession()` helper, called at the top of every route handler and in the server layout. It looks up the session in SQLite and returns the user and CSRF token.
+- Pages render the CSRF token into the HTML. A small `api()` fetch wrapper on the client adds the `X-AIM-CSRF` header.
+- If your existing repos already have a tested session/argon2 module, reuse it as-is and keep it behind the `requireSession()` signature.
+
+## Data model
+
+One SQLite file at `/config/aim.db`, opened in WAL mode. Settings live in the `settings` table as JSON, so a single file holds all state.
+
+Both processes open the same file with `better-sqlite3`, through Drizzle, using the schema in `packages/core`. Migrations are generated by `drizzle-kit` and run by the worker at startup. Write ownership is split by table (see Process model), so the two processes rarely contend. The tables below show the target schema.
+
+```sql
+CREATE TABLE users (
+  id INTEGER PRIMARY KEY,
+  username TEXT UNIQUE NOT NULL,
+  password_hash TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  csrf TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  ip TEXT, user_agent TEXT
+);
+
+CREATE TABLE settings (
+  key TEXT PRIMARY KEY,          -- single row: 'app'
+  value TEXT NOT NULL            -- JSON: general, exporters[], notifiers[]
+);
+
+CREATE TABLE volumes (           -- every card ever seen
+  id TEXT PRIMARY KEY,           -- FS UUID
+  label TEXT, vendor TEXT, model TEXT, fstype TEXT, size INTEGER,
+  nickname TEXT,                 -- user-editable, e.g. "X-T4 card A"
+  ignored INTEGER DEFAULT 0,
+  rules TEXT,                    -- JSON per-card overrides (see Per-card rules)
+  first_seen TEXT, last_seen TEXT
+);
+
+CREATE TABLE jobs (
+  id INTEGER PRIMARY KEY,
+  volume_id TEXT REFERENCES volumes(id),
+  trigger TEXT,                  -- auto | manual
+  exporters TEXT,                -- JSON list of instance ids used
+  status TEXT,                   -- queued | running | success | partial | failed | cancelled
+  phase TEXT,                    -- mounting | downloading | scanning | reading_dates | copying | uploading | finishing
+  files_total INTEGER DEFAULT 0, files_done INTEGER DEFAULT 0,
+  files_skipped INTEGER DEFAULT 0, files_failed INTEGER DEFAULT 0,
+  files_ignored INTEGER DEFAULT 0, files_partial INTEGER DEFAULT 0,
+  bytes_total INTEGER DEFAULT 0, bytes_done INTEGER DEFAULT 0,
+  photos INTEGER DEFAULT 0, videos INTEGER DEFAULT 0,
+  date_min TEXT, date_max TEXT,  -- capture range, for the catalogue
+  settings_snapshot TEXT,        -- JSON of settings used
+  message TEXT,
+  started_at TEXT, finished_at TEXT
+);
+
+CREATE TABLE job_files (
+  job_id INTEGER REFERENCES jobs(id),
+  relpath TEXT, size INTEGER, mtime INTEGER,
+  taken_at TEXT, camera TEXT,
+  thumb INTEGER DEFAULT 0,       -- 1 when /config/thumbs/<job>/<rowid>.webp exists
+  checksum TEXT,                 -- xxh128 of source, if verified
+  status TEXT,                   -- imported | partial | failed | skipped | ignored | cancelled
+  reason TEXT,                   -- already_imported | at_destination | file_type | hidden | read_error
+  previous_job_id INTEGER,       -- for already_imported: the job that imported it
+  error TEXT
+);
+
+CREATE TABLE export_results (    -- one row per file per exporter instance
+  job_id INTEGER, file_rowid INTEGER,
+  exporter_id TEXT,
+  status TEXT,                   -- done | skipped | failed
+  location TEXT,                 -- path or remote asset id
+  verified INTEGER, error TEXT
+);
+
+CREATE TABLE notification_log (
+  ts TEXT, notifier_id TEXT, event TEXT, job_id INTEGER,
+  ok INTEGER, error TEXT
+);
+
+CREATE TABLE imported_files (    -- dedupe index
+  volume_id TEXT, relpath TEXT, size INTEGER, mtime INTEGER,
+  job_id INTEGER, imported_at TEXT,
+  PRIMARY KEY (volume_id, relpath, size, mtime)
+);
+
+CREATE TABLE job_log (
+  job_id INTEGER, ts TEXT, level TEXT, line TEXT
+);
+
+CREATE INDEX ix_jobs_started ON jobs(started_at DESC);
+CREATE INDEX ix_job_files_job ON job_files(job_id);
+```
+
+- Prune `job_log` for jobs older than 90 days. Keep `jobs` and `job_files` forever; they're the catalogue.
+- "Forget this card" in the UI deletes its `imported_files` rows, so the next import treats every file as new.
+
+## API
+
+The API is JSON under `/api`. All routes require a session unless marked public. Live status comes from a Server-Sent Events stream, which pushes changes instantly and is simpler than websockets. Polling `/api/state` is the fallback.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/health` | Public. Returns 200 plus version |
+| POST | `/api/auth/setup` | Public, first run only. Creates the user |
+| POST | `/api/auth/login` | Public. Body `{username, password, remember}`; sets cookie, returns CSRF token |
+| POST | `/api/auth/logout` | Ends this session; `?all=1` ends all sessions |
+| POST | `/api/auth/password` | Change password `{current, new}` |
+| GET | `/api/state` | Snapshot: devices, running jobs, queue |
+| GET | `/api/events` | SSE stream: `device`, `job`, `log` events |
+| POST | `/api/devices/{id}/import` | Start a manual import; optional `{exporters: [ids]}` override |
+| POST | `/api/devices/{id}/unmount` | Unmount now |
+| GET | `/api/volumes` | Every card ever seen, with job counts |
+| PATCH | `/api/volumes/{id}` | `{nickname, ignored, clock_offset, rules}` |
+| DELETE | `/api/volumes/{id}/history` | Forget the dedupe index for this card |
+| GET | `/api/jobs` | Catalogue. Query: `status, volume, exporter, q, from, to, page, per_page` |
+| GET | `/api/jobs/{id}` | Job detail plus summary per exporter |
+| GET | `/api/jobs/{id}/files` | Paged list of every file found on the card, with state, reason and per-exporter results (also format=csv, view=tree). Query: `status, exporter, page` |
+| GET | `/api/jobs/{id}/log` | Log lines; `?after=<ts>` for incremental reads |
+| POST | `/api/jobs/{id}/cancel` | Cancel a running or queued job |
+| POST | `/api/jobs/{id}/retry` | New job: failed files, failed exporters only |
+| GET | `/api/settings` | General settings plus exporter and notifier instances, secrets masked |
+| PUT | `/api/settings` | Validate and save; returns errors per field |
+| GET | `/api/plugins` | Exporter and notifier types, with config JSON Schema for the UI forms and load errors |
+| POST | `/api/exporters/test` | Body `{type, config}`. Runs that exporter's `test()` |
+| POST | `/api/notifiers/test` | Body `{type, config}`. Sends a test message |
+| POST | `/api/layout/preview` | Body `{layout}`. Rendered paths and a folder tree for sample files |
+| GET | `/api/fs/dirs` | `?path=`. Subfolders under the allowed roots, with free space |
+
+SSE payload shape (one event per change):
+
+```json
+{"type":"job","job":{"id":42,"status":"running","phase":"copying",
+ "files_done":118,"files_total":340,"bytes_done":2.1e9,"bytes_total":6.4e9,
+ "rate_bps":84000000,"eta_s":51,"current_file":"DCIM/100MSDCF/DSC04512.ARW"}}
+```
+
+Throttle progress events to 2 per second per job.
+
+- Each endpoint is an App Router route handler (`apps/web/src/app/api/**/route.ts`) using the nodejs runtime. Bodies are validated with the zod schemas from `@aim/core`.
+- Query endpoints (jobs, files, logs, volumes, `GET` settings) read SQLite directly.
+- Command endpoints (import, unmount, cancel, retry, tests, previews, the directory picker, plugins) check session and CSRF, then forward to the worker through `worker-client.ts`. A worker that's down becomes a clear 503 "Import service restarting".
+- `/api/events` checks the session, then pipes the worker's `/events` stream through with `Content-Type: text/event-stream`, `Cache-Control: no-cache` and `X-Accel-Buffering: no`. It closes the upstream when `request.signal` aborts. The worker sends a `: ping` every 15 s.
+- On the client, a `useEvents()` hook wraps `EventSource` and resyncs from `/api/state` on every (re)connect, including after a worker restart.
+
+## UI
+
+The UI is the Next.js App Router frontend, styled with plain Tailwind and no component library. Server components render the catalogue, cards and settings pages straight from SQLite. Client components handle anything live (device rows, progress, log tail) through `useEvents()`. There are four screens behind a simple top menu: Dashboard, Jobs, Cards, Settings.
+
+**Look and feel**
+
+Old-school dev-tool style: dense, plain, fast. Think a tidy Jenkins or router admin page, not a SaaS dashboard.
+
+- Tailwind CSS only. A handful of hand-written primitives live in `components/ui/`: Button, Badge, Table, Details, Field, ProgressBar.
+- Top bar, one line: "AIM" on the left, text links `Dashboard · Jobs · Cards · Settings` (active one bold), and username plus Log out on the right. No sidebar, no icon-only nav, no hamburger; on narrow screens the links wrap to a second line.
+- Type: the system UI font at 14px for text, and `font-mono` for paths, filenames, sizes, hashes, IDs and log lines.
+- Colour: neutral `zinc` greys, 1px borders, `rounded-sm` corners. No shadows, gradients or decorative animation; the progress bar is the only motion. One accent (blue) for links and primary buttons.
+- Status colour only on badges: green ok or safe to remove, amber partial or skipped, red failed, grey ignored.
+- Tables are the main layout primitive: compact rows (`py-1`), hairline dividers, sticky header, text left-aligned, numbers right-aligned.
+- Links look like links. Buttons are small and bordered. Destructive actions use red text and a plain confirm step.
+- Dark mode follows the OS, with the same layout.
+- **Mobile is zero extra work:**
+  - One centred column (`max-w-5xl px-4`).
+  - Wide tables sit in an `overflow-x-auto` wrapper and scroll sideways.
+  - The nav wraps onto a second line.
+  - No mobile-specific layouts, components or breakpoints.
+
+**See details… (progressive disclosure)**
+
+Show everything inline by default. "See details…" is used only on really long lists, where full rows would bury the page: the job Files tab, the job log, and Cards history.
+
+- In those lists, each row is one line, and "See details…" expands inline under it (a styled `<details>`, with the detail fetched from the API on open). Never a modal.
+- Everywhere else, device rows, settings, exporter forms, job summaries and errors show in full.
+
+**Login** (`/login`, `/setup`)
+
+- Username, password and a "Remember me" checkbox. Show errors inline, and a clear message when rate-limited.
+- `/setup` is the same form with a password confirmation field. It's only reachable when no user exists.
+
+**Dashboard** (`/`): live status
+
+- Status strip: service healthy, Immich reachable (checked every 60 s), free space on `dest_root`, and auto-import on/off (a toggle).
+- Device cards, one per connected volume:
+  - One bordered row per volume: nickname or label, model, size and a state badge, with actions on the right (Import ▾, Unmount, Ignore).
+  - While importing, the row gains a thin progress bar and one line: `copying · 118/340 · 84 MB/s · ETA 51 s` plus Cancel. Below that: the current file, and one progress line per exporter.
+  - Idle, the row shows "N new files" once scanned. When done, the badge reads "Safe to remove" in green.
+- If no exporter is enabled, a banner reads "No exporters enabled. Imports are paused." with a link to Settings.
+- Recent jobs: the last 5, linking into the catalogue.
+- Empty state: "Plug in a camera or card reader."
+
+**Jobs** (`/jobs`): catalogue
+
+- Table columns: date, card (nickname), exporters (icons, red if one failed), status badge, files (on card / imported / skipped / ignored / failed), size, capture date range, duration.
+- Filters: status, card, exporter, date range, and a filename search (searches `job_files`). Paginate 50 per page.
+- Job detail (`/jobs/:id`):
+  - Summary tiles: files on card, imported, skipped, ignored, failed, bytes, photos/videos, duration, average speed. Below them, a strip of low-res thumbnails (96 px square tiles, lazy-loaded, the first 60 then "Show all"). Clicking one jumps to its row in the Files tab.
+  - The settings used (from the snapshot), as a small key/value table.
+  - **Files tab**: every file found on the card in a compact table of path, size and state. Filter links with counts run across the top (`All 340 · Imported 118 · Skipped 210 · Ignored 12 · Failed 0`), and a toggle switches to a folder tree that mirrors the card. Each row's "See details…" expands inline: capture date, camera, checksum, reason, each exporter's result (destination path or Immich asset link, verified) and the full error. "Already imported" links to the job that imported it. Search by filename; download the current view as CSV.
+  - The full log, with a download link.
+  - Actions: Retry failed, and Open destination folder (shows the path to copy).
+
+**Cards** (`/cards`)
+
+- Every card ever seen: nickname (inline edit), label, model, last seen, number of imports, total files.
+- Per card: the rules form (see Per-card rules), an ignore toggle, and "Forget history" (with a confirmation dialog explaining it will re-import everything).
+
+**Settings** (`/settings`)
+
+- Grouped into sections, saved per section, with validation errors shown under each field. Groups:
+  1. **Import behaviour**: auto-import, require DCIM, unmount when done, extensions.
+  2. **Exporters**: an ordered list of instances (drag to reorder) with enable toggles and Add exporter (choose a type). Each instance shows its full form directly (enable toggle, name, fields, last test result), generated from its JSON Schema, with a Test button where supported. Plugin load errors show at the top. First run starts with no exporters enabled; until one is, auto-import never starts and the dashboard shows the paused banner.
+  3. **Folder layout** (inside a folder instance): a root picker with free space, a preset dropdown, folder and filename template fields with a clickable token palette, split and date options, verify mode, and a live tree preview.
+  4. **Notifications**: notifier instances, event checkboxes, title and body templates, and a Send test button.
+  5. **Account**: change password, log out everywhere.
+- Changes apply to the next job, not to a running one.
+
+## Settings reference
+
+All settings are editable in the UI. An env var of the same name in caps (e.g. `AIM_AUTO_IMPORT`) sets the value on first run only; after that the UI wins.
+
+| Key | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `auto_import` | bool | `true` | Start a job as soon as a card is detected. No job starts while no exporter is enabled |
+| `require_dcim` | bool | `true` | Only treat volumes with `DCIM/` as camera cards |
+| `unmount_when_done` | bool | `true` | Unmount after all exporters finish |
+| `extensions` | string | see Import pipeline | Comma-separated, case-insensitive |
+| `poll_interval_s` | int | `3` | 1–30 |
+| `max_concurrent_jobs` | int | `2` | 1–4 |
+| `exporters` | list | none | Ordered instances `{id, type, name, enabled, order, config}` |
+| folder `config` | object | root `/import`, preset Year / Date, verify `stream` | `root, videos_root, folder_template, filename_template, split_kind, raw_subfolder, sidecars, lowercase_ext, date_source, unknown_date_folder, collision, verify, write_manifest` |
+| immich `config` | object | none | `url, api_key, album_template, concurrency, visibility` |
+| `notifiers` | list | empty | Instances `{id, type, name, enabled, events, title, body, config}` |
+
+Env-only settings: `AIM_USERNAME`, `AIM_PASSWORD`, `AIM_AUTH` (`on`/`off`), `AIM_CONFIG_DIR` (default `/config`), `AIM_FAKE_DEVICES` (dev mode: a directory whose subfolders are treated as volumes, skipping mount), AIM\_ALLOWED\_ROOTS (colon-separated, for the directory picker), AIM\_PUBLIC\_URL (for links in notifications), `TZ`.
+
+## Deployment
+
+The image is Node only, built in stages: the Next standalone output for web, and a single bundled file for the worker. Expect roughly 250–300 MB, mostly Debian, Perl for exiftool, rclone and the native modules.
+
+```dockerfile
+FROM node:24-bookworm-slim AS deps
+WORKDIR /app
+RUN corepack enable \
+ && apt-get update && apt-get install -y --no-install-recommends python3 make g++ \
+ && rm -rf /var/lib/apt/lists/*          # only if a native prebuild is missing
+COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
+COPY packages/core/package.json packages/core/
+COPY apps/worker/package.json apps/worker/
+COPY apps/web/package.json apps/web/
+RUN pnpm install --frozen-lockfile
+
+FROM deps AS build
+COPY . .
+RUN pnpm --filter web build                 # output: 'standalone', outputFileTracingRoot = repo root
+RUN pnpm --filter worker build              # tsup -> dist/main.mjs (natives + exiftool-vendored external)
+RUN pnpm --filter worker deploy --prod /out/worker
+
+FROM node:24-bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      util-linux exfatprogs perl ffmpeg gphoto2 tini \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=rclone/rclone:<pinned tag> /usr/local/bin/rclone /usr/local/bin/rclone
+WORKDIR /app
+ENV NODE_ENV=production PORT=8000 HOSTNAME=0.0.0.0 AIM_WORKER_URL=http://127.0.0.1:8001
+COPY --from=build /app/apps/web/.next/standalone ./web
+COPY --from=build /app/apps/web/.next/static ./web/apps/web/.next/static
+COPY --from=build /app/apps/web/public ./web/apps/web/public
+COPY --from=build /out/worker ./worker
+COPY scripts/start.mjs ./
+EXPOSE 8000
+ENTRYPOINT ["tini","--"]
+CMD ["node","start.mjs"]               # worker/dist/main.mjs + web/apps/web/server.js
+HEALTHCHECK CMD node -e "fetch('http://localhost:8000/api/health').then(r=>process.exit(r.ok?0:1))"
+```
+
+```yaml
+services:
+  aim:
+    build: .
+    container_name: aim
+    privileged: true                # required for mount
+    restart: unless-stopped
+    ports: ["8090:8000"]
+    environment:
+      - TZ=Europe/London
+      - AIM_USERNAME=tom
+      - AIM_PASSWORD=change-me      # or omit and use /setup
+    volumes:
+      - ./config:/config            # db + settings
+      - ~/.config/rclone:/config/rclone   # your existing rclone.conf
+      - /srv/photos/inbox:/import   # copy destination
+      - /dev:/dev                   # hot-plugged devices appear
+      - /run/udev:/run/udev:ro      # lets lsblk read labels/UUIDs
+```
+
+- The worker is bundled for production because Node won't strip types from files inside `node_modules`, which is where `pnpm deploy` puts `@aim/core`. In dev, workspace symlinks resolve outside `node_modules`, so `.ts` runs as-is.
+- Only port 8000 (web) is exposed. The worker's 8001 stays on loopback inside the container.
+- If Immich runs on the same host, put both on a shared Docker network and use `http://immich-server:2283` as the URL.
+- Put it behind your reverse proxy for HTTPS. The session cookie is marked `Secure` automatically. On nginx, turn off buffering for `/api/events`.
+
+## Testing
+
+There are four layers. Vitest (one workspace config across core, worker and web) runs unit and integration, and Cypress runs component and e2e. Everything except the nightly Immich job runs on every push without hardware, using fake devices and loop images.
+
+| Layer | Tool | Runs | Covers |
+| --- | --- | --- | --- |
+| Unit | Vitest | every save, under 5 s | Pure logic: layout tokens, `lsblk` parsing, dedupe keys, zod schemas, SDK response mapping |
+| Integration / DB | Vitest + real SQLite + temp dirs | every push, under 1 min | Importer pipeline, exporters, DB queries, migrations, route handlers, SSE |
+| Component | Cypress component testing | every push | Client components in isolation, with props and mocked events |
+| E2E | Cypress against the built Docker image | every push (core), nightly (Immich + loop devices) | Real flows through the browser |
+
+**1. Unit (Vitest)**
+
+- `layout.ts`: every token and filter, every preset against fixed dates, sanitising, and path traversal (`{camera}` = `../../etc` must stay under the root).
+- `devices.ts` parsing: real `lsblk -J` captures as fixtures (card reader, camera, USB stick, NTFS drive, unpartitioned card, `rm`/`hotplug` as both bool and string). Assert the candidates, IDs and states.
+- Dedupe: counter reset (same name, different size or mtime), and the same file seen twice.
+- Settings zod schemas: defaults, migration of older settings JSON, secret masking round-trip.
+- Immich mapping: `checkBulkUpload` / `uploadAsset` responses mapped to `FileResult`, plus version-mismatch detection.
+- Notifier templates: rendering and per-event filtering.
+- Mock only at the edges: `sys.ts` (`execFile`), the clock and `fetch`. Pure modules need no mocks.
+
+**2. Integration / DB (Vitest)**
+
+- Each test gets a fresh SQLite file in a temp dir, with migrations applied (or `:memory:` where speed matters). The schema is real; no mocked DB.
+- Fake cards: `test/fixtures/cards/<name>/DCIM/...`, built by a script from tiny JPEG/MP4/ARW files with dates and models set by `exiftool` (no EXIF, 1970 date, RAW+JPEG pairs, duplicate names across folders). Run them through `AIM_FAKE_DEVICES`.
+- Importer: full jobs into a temp root, then assert the folder tree, `job_files`, `export_results` and `imported_files`. A second run imports nothing. Retry only re-runs failed exporters.
+- **Exporter contract suite**: a shared `describeExporter(type, setup)` that every exporter must pass (yields one result per file, honours cancel, reports progress, never throws on a per-file error, has a stable `validate()`). New plugins copy it in.
+- Folder exporter faults: a tiny tmpfs or a quota dir for disk full, a byte-flipping write stub for checksum mismatch, a root that isn't a mountpoint, name collisions.
+- Immich exporter: run against an MSW (Mock Service Worker) handler set mimicking the Immich API (duplicate, success, 500, auth failure, version mismatch). That gives fast, deterministic coverage of the HTTP behaviour.
+- Route handlers: call the exported `GET`/`POST` directly with a `Request` (no server needed). Check auth, CSRF, validation errors and pagination. Command routes run against a stub worker (a tiny HTTP server started in the test) to check forwarding, the 503 when the worker is down, and SSE pass-through.
+- Worker API: start the worker in-process on a random port with a temp config dir and fake devices, drive commands over HTTP, and read its events stream (frames, throttling, cleanup on abort). This is the contract the web app depends on.
+- Auth: login rate limit, session expiry and sliding, logout everywhere.
+- **Linux-only suite** (`describe.runIf(process.platform === 'linux' && isRoot)`): exFAT, FAT32 and NTFS loop images through the real `lsblk` → `blkid` → `mount -o ro` path, with `AIM_ALLOW_LOOP=1`. Detach mid-copy to simulate a card being pulled.
+
+**3. Component (Cypress component testing)**
+
+- Configure Cypress CT with the Next.js framework preset. It mounts client components; async server components aren't supported, so keep them thin and test their data functions in layer 2.
+- `DeviceCard`: every state badge, progress and ETA formatting, buttons per state, and the "Safe to remove" banner.
+- `JobTable`: filters, status badges, the per-exporter icons (red on failure), empty and paginated states.
+- `SchemaForm`: generated from exporter and notifier JSON Schema. Secret fields mask; validation errors land under the right field; the Test button shows the result.
+- `LayoutEditor`: preset to template sync, the token palette inserts at the cursor, the tree preview updates (with `cy.intercept` on `/api/layout/preview`).
+- `useEvents()`: a stubbed `EventSource` drives a live progress bar. A reconnect triggers the resync fetch.
+
+**4. E2E (Cypress)**
+
+- Target: the real Docker image, built once in CI, started with `AIM_FAKE_DEVICES` and fixture cards mounted. Use `cypress run` with `baseUrl` pointing at it.
+- Test hooks: in test builds only (`AIM_TEST_HOOKS=1`), expose `POST /api/test/plug` and `POST /api/test/unplug`, which move a fixture card into and out of the fake devices folder. Call them through `cy.request`. Use `cy.task` for DB resets and filesystem asserts.
+- Core flows (every push):
+  1. First run: `/setup`, then login, logout and the rate-limit message.
+  2. Plug a card, auto-import, watch live progress, "Safe to remove", then the job appears in the catalogue with the right counts.
+  3. Plug the same card again: zero new files.
+  4. Settings: change the layout preset, plug a new card, assert the folder tree on disk via `cy.task`.
+  5. Add a second folder exporter, run an import, then check the per-exporter results in the job detail.
+  6. A failed exporter goes red, then Retry failed succeeds after the fault is removed.
+  7. Cancel mid-job keeps the completed files.
+- Nightly:
+  - A real Immich stack (the official compose: server, Postgres, Redis). A `cy.task` bootstraps an admin and API key. Import, then assert the assets and album through the API.
+  - A privileged runner with loop devices instead of fake devices.
+- Phone viewport (`cy.viewport('iphone-x')`) runs for the dashboard and job detail.
+
+**CI (GitHub Actions)**
+
+- Every push: lint and typecheck, then Vitest unit and integration (including the Linux loop suite with `sudo`), then the Docker build, then Cypress component and e2e (core).
+- Nightly: e2e against real Immich, and the loop-device e2e.
+- Coverage gates on `src/server/` only (about 80% lines). UI coverage comes from the component layer.
+- Tests the existing repos already have (auth, sessions, form helpers) drop straight into layers 1 and 2 if they're Vitest or Jest. Vitest runs most Jest suites with `globals: true`.
+
+## Edge cases, risks and future ideas
+
+**Edge cases to handle**
+
+- Card pulled mid-copy: catch the I/O error, delete the `.part` file, and fail the job with "Device removed". Completed files stay recorded.
+- Destination disk full: check free space against `bytes_total` before copying. Fail fast with a clear message.
+- Two cards with the same UUID (cloned cards, or freshly formatted cards from the same camera): the size/mtime dedupe key still protects files. Show a warning in the UI.
+- Camera clock wrong or unset (dates in 1970 or 2000): files still import. Flag the job with "N files have suspicious dates".
+- Paired RAW+JPEG files: imported as independent files, which keeps them in the same folder via the template. Immich stacks them on its own.
+- Host automounter (desktop udisks) mounts the card too: document that you should run AIM on a headless box or disable automount for removable drives.
+- Container restarts mid-job: on startup, mark any `running` jobs as `failed (interrupted)`. Re-detected cards import again, and dedupe skips what was already done.
+
+**Risks**
+
+- `privileged: true` gives the container full device access. That's acceptable on a home server. A hardened setup could use `cap_add: [SYS_ADMIN]` with `device_cgroup_rules: ['b *:* rmw']` instead; test it per kernel.
+- `@immich/sdk` tracks the server API. A server upgrade can break uploads until the SDK is bumped. `test()` and the start of each job compare major versions and fail clearly. The `immich-cli` exporter is the fallback.
+- Two processes share one SQLite file. Keep write transactions short on both sides. Since the worker owns all job tables, contention is limited to settings saves and logins.
+
+**Future ideas:** everything earlier on this list has moved into v1. Post-v1 work is the Candidate plugins table under Exporters.
