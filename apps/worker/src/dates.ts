@@ -1,6 +1,6 @@
 import type { WallClock } from '@aim/core/layout';
 import { wallClockFromEpoch } from '@aim/core/layout';
-import { exiftool } from 'exiftool-vendored';
+import { ExifTool } from 'exiftool-vendored';
 import type { ExifDateTime, Tags } from 'exiftool-vendored';
 import pLimit from 'p-limit';
 
@@ -49,7 +49,15 @@ export function isSuspiciousDate(w: WallClock): boolean {
   return w.year < 2001;
 }
 
-const defaultRead = (path: string): Promise<Tags> => exiftool.read(path, { readArgs: ['-fast'] });
+let instance: ExifTool | null = null;
+
+/** The worker's exiftool, created on first use and again after endExiftool(). */
+export function getExiftool(): ExifTool {
+  instance ??= new ExifTool();
+  return instance;
+}
+
+const defaultRead = (path: string): Promise<Tags> => getExiftool().read(path, { readArgs: ['-fast'] });
 
 function exifDate(tags: Tags): ExifDateTime | undefined {
   const dt: unknown = tags.DateTimeOriginal ?? tags.CreateDate ?? tags.MediaCreateDate;
@@ -94,10 +102,12 @@ export async function readDates(
   );
 }
 
-let ended: Promise<void> | undefined;
-
-/** Stops the long-running exiftool process; safe to call more than once. */
-export function endExiftool(): Promise<void> {
-  ended ??= exiftool.end().then(() => undefined);
-  return ended;
+/**
+ * Stops the exiftool process, if one was created; the next read starts a new
+ * one. Safe to call when nothing was created and more than once.
+ */
+export async function endExiftool(): Promise<void> {
+  const current = instance;
+  instance = null;
+  await current?.end();
 }

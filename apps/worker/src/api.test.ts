@@ -105,6 +105,14 @@ describe('health and state', () => {
     expect(worker.settings.get().general.auto_import).toBe(true);
   });
 
+  it('waitFor rejects at once when /state is not 200', async () => {
+    worker = await startWorker();
+    vi.spyOn(worker.devices, 'list').mockImplementation(() => {
+      throw new Error('boom');
+    });
+    await expect(worker.waitFor(() => true)).rejects.toThrow(/GET \/state answered 500.*boom/);
+  });
+
   it('queue is a stub until the job queue lands', async () => {
     worker = await startWorker();
     await expect(worker.queue.enqueue('fake-basic', 'manual')).rejects.toThrow(

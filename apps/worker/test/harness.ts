@@ -71,7 +71,9 @@ export async function startWorker(overrides: StartOverrides = {}): Promise<TestW
   async function waitFor(pred: (s: StateSnapshot) => boolean, ms = 5000): Promise<StateSnapshot> {
     const deadline = Date.now() + ms;
     for (;;) {
-      const last = (await (await get('/state')).json()) as StateSnapshot;
+      const res = await get('/state');
+      if (!res.ok) throw new Error(`GET /state answered ${res.status}: ${await res.text()}`);
+      const last = (await res.json()) as StateSnapshot;
       if (pred(last)) return last;
       if (Date.now() >= deadline) {
         throw new Error(`waitFor timed out after ${ms} ms; last state: ${JSON.stringify(last)}`);

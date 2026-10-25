@@ -1,5 +1,6 @@
 import { writeFile, utimes } from 'node:fs/promises';
-import { exiftool } from 'exiftool-vendored';
+// The worker's own instance, so the caller's endExiftool() also stops what this helper started.
+import { getExiftool } from '../../apps/worker/src/dates.ts';
 
 /** A valid 1x1 baseline JPEG; exiftool can write EXIF into it. */
 export const TINY_JPEG = Buffer.from(
@@ -15,7 +16,7 @@ export async function writeTinyJpeg(
 ): Promise<void> {
   await writeFile(path, TINY_JPEG);
   if (tags !== undefined && Object.keys(tags).length > 0) {
-    await exiftool.write(path, tags, { writeArgs: ['-overwrite_original'] });
+    await getExiftool().write(path, tags, { writeArgs: ['-overwrite_original'] });
   }
   if (mtime !== undefined) await utimes(path, mtime, mtime);
 }

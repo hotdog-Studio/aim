@@ -1,11 +1,10 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { exiftool } from 'exiftool-vendored';
 import type { Tags } from 'exiftool-vendored';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { writeTinyJpeg, writeTinyMp4 } from '../../../test/helpers/media.ts';
-import { applyOffset, endExiftool, isSuspiciousDate, readDates, wallClockFromExif } from './dates.ts';
+import { applyOffset, endExiftool, getExiftool, isSuspiciousDate, readDates, wallClockFromExif } from './dates.ts';
 
 let dir: string;
 beforeEach(async () => {
@@ -106,7 +105,7 @@ describe('readDates', () => {
       inFlight++;
       max = Math.max(max, inFlight);
       try {
-        return await exiftool.read(p, { readArgs: ['-fast'] });
+        return await getExiftool().read(p, { readArgs: ['-fast'] });
       } finally {
         inFlight--;
       }
@@ -140,15 +139,32 @@ describe('writeTinyMp4', () => {
   it('is recognised by exiftool as MP4', async () => {
     const p = join(dir, 'clip.mp4');
     await writeTinyMp4(p);
-    const t = await exiftool.read(p);
+    const t = await getExiftool().read(p);
     expect(t.FileType).toBe('MP4');
     expect(t.errors ?? []).toEqual([]);
   });
 });
 
 describe('endExiftool', () => {
-  it('is safe to call twice', async () => {
+  it('is safe to call twice, and with nothing created', async () => {
+    await expect(endExiftool()).resolves.toBeUndefined();
+    await expect(endExiftool()).resolves.toBeUndefined();
+  });
+
+  it('hands out a new instance after ending the old one', async () => {
+    const first = getExiftool();
+    expect(getExiftool()).toBe(first);
     await endExiftool();
+    expect(getExiftool()).not.toBe(first);
+  });
+
+  it('a read after endExiftool starts a fresh exiftool', async () => {
+    const p = join(dir, 'after-end.jpg');
+    await writeTinyJpeg(p, { DateTimeOriginal: '2026:10:23 14:30:12' });
+    await readDates([{ path: p, mtime: MTIME_2024 }], { clockOffsetMs: 0 });
     await endExiftool();
+    const [r] = await readDates([{ path: p, mtime: MTIME_2024 }], { clockOffsetMs: 0 });
+    expect(r?.source).toBe('exif');
+    expect(r?.taken?.hour).toBe(14);
   });
 });
