@@ -24,7 +24,7 @@ export class PluginRegistry {
   transformers = new Map<string, TransformerType>();
   notifiers = new Map<string, NotifierType>();
   errors: PluginLoadError[] = [];
-  private builtins = new Set<PluginType>();
+  private readonly builtins = new Set<PluginType>();
 
   /** A second type with the same id for the same kind is recorded as an error; the first wins. */
   register(t: PluginType, builtin = false): void {

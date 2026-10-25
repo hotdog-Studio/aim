@@ -18,6 +18,33 @@ function failed(relpath: string, e: unknown): SourceFile {
   return { relpath, size: 0, mtime: 0, readError: errorText(e) };
 }
 
+/** Plain UTF-16 code-unit order (what a bare `sort()` does), never locale order. */
+export function compareCodeUnits(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+/** One directory entry: a readable file, the subtree under a directory, or a read failure. */
+async function* visit(
+  abs: string,
+  rel: string,
+  skipHidden: boolean,
+): AsyncGenerator<SourceFile, void, undefined> {
+  try {
+    const st = await lstat(abs);
+    if (st.isSymbolicLink()) return;
+    if (st.isDirectory()) {
+      yield* walk(abs, rel, skipHidden);
+    } else if (st.isFile()) {
+      await access(abs, constants.R_OK);
+      yield { relpath: rel, size: st.size, mtime: Math.round(st.mtimeMs) };
+    }
+  } catch (e) {
+    yield failed(rel, e);
+  }
+}
+
 async function* walk(
   abs: string,
   rel: string,
@@ -30,23 +57,11 @@ async function* walk(
     yield failed(rel === '' ? '.' : rel, e);
     return;
   }
-  names.sort();
+  names.sort(compareCodeUnits);
   for (const name of names) {
     const childRel = rel === '' ? name : `${rel}/${name}`;
     if (skipHidden && isHiddenPath(childRel)) continue;
-    const childAbs = path.join(abs, name);
-    try {
-      const st = await lstat(childAbs);
-      if (st.isSymbolicLink()) continue;
-      if (st.isDirectory()) {
-        yield* walk(childAbs, childRel, skipHidden);
-      } else if (st.isFile()) {
-        await access(childAbs, constants.R_OK);
-        yield { relpath: childRel, size: st.size, mtime: Math.round(st.mtimeMs) };
-      }
-    } catch (e) {
-      yield failed(childRel, e);
-    }
+    yield* visit(path.join(abs, name), childRel, skipHidden);
   }
 }
 
@@ -70,7 +85,8 @@ export async function* walkDir(
     return;
   }
   const wanted = opts.under.toLowerCase();
-  for (const name of names.sort()) {
+  names.sort(compareCodeUnits);
+  for (const name of names) {
     if (name.toLowerCase() !== wanted) continue;
     if (opts.skipHidden && isHiddenPath(name)) continue;
     try {

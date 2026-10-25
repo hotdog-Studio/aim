@@ -5,9 +5,9 @@ import type { DeviceState, DeviceView, JobStatus } from '@aim/core/events';
 import type { NotifyEvent } from '@aim/core/notifications';
 import type { DeviceInfo, Source, SourceSession } from '@aim/core/plugins';
 import { CardRulesSchema, resolveSettings } from '@aim/core/rules';
-import type { CardRules } from '@aim/core/rules';
+import type { CardRules, ResolvedSettings } from '@aim/core/rules';
 import type { AppSettings } from '@aim/core/settings';
-import type { Bus } from './bus.ts';
+import type { Bus, LogLevel } from './bus.ts';
 
 export interface Device {
   info: DeviceInfo;
@@ -33,7 +33,7 @@ export interface DeviceManagerDeps {
   onDeviceRemoved: (jobId: number) => void;
   notify?: (ev: NotifyEvent) => void;
   now?: () => number;
-  log?: (level: 'info' | 'warn' | 'error', line: string) => void;
+  log?: (level: LogLevel, line: string) => void;
 }
 
 /** Thrown when an operation clashes with a running import. */
@@ -46,6 +46,12 @@ export class ConflictError extends Error {
 
 const DUPLICATE_ID_WARNING = 'Another connected card has the same ID';
 
+/** A device seen in this poll, with the source that reported it. */
+interface PolledDevice {
+  info: DeviceInfo;
+  source: Source;
+}
+
 function keyOf(info: DeviceInfo): string {
   return info.devPath ?? info.port ?? info.id;
 }
@@ -54,7 +60,7 @@ function messageOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-function defaultLog(level: 'info' | 'warn' | 'error', line: string): void {
+function defaultLog(level: LogLevel, line: string): void {
   if (level === 'info') console.log(line);
   else console.error(line);
 }
@@ -72,12 +78,12 @@ function parseRules(text: string | null | undefined): CardRules | null {
 
 /** In-memory model of the plugged-in cards, driven by polling the sources. */
 export class DeviceManager {
-  private devices = new Map<string, Device>();
-  private sourceOf = new WeakMap<Device, Source>();
-  private failingSources = new Set<Source>();
-  private deps: DeviceManagerDeps;
-  private now: () => number;
-  private log: (level: 'info' | 'warn' | 'error', line: string) => void;
+  private readonly devices = new Map<string, Device>();
+  private readonly sourceOf = new WeakMap<Device, Source>();
+  private readonly failingSources = new Set<Source>();
+  private readonly deps: DeviceManagerDeps;
+  private readonly now: () => number;
+  private readonly log: (level: LogLevel, line: string) => void;
   private timer: ReturnType<typeof setInterval> | null = null;
   private ticking = false;
 
@@ -103,30 +109,15 @@ export class DeviceManager {
   }
 
   private async poll(): Promise<void> {
-    const present = new Map<string, { info: DeviceInfo; source: Source }>();
-    for (const source of this.deps.sources) {
-      let infos: DeviceInfo[];
-      try {
-        infos = await source.poll();
-      } catch (e) {
-        if (!this.failingSources.has(source)) {
-          this.failingSources.add(source);
-          this.log('error', `device poll failed (${source.kind}): ${messageOf(e)}`);
-        }
-        // Keep what this source reported before; a failed poll is not a removal.
-        for (const [key, d] of this.devices) {
-          if (this.sourceOf.get(d) === source) present.set(key, { info: d.info, source });
-        }
-        continue;
-      }
-      this.failingSources.delete(source);
-      for (const info of infos) present.set(keyOf(info), { info, source });
-    }
+    const present = new Map<string, PolledDevice>();
+    for (const source of this.deps.sources) await this.pollSource(source, present);
 
     // Removals go first, so an added card is never compared with one that has already left.
     // A different card on a known key (a reader slot swapped within one poll) is a removal
-    // of the old card here and an add of the new one below.
-    for (const [key, d] of [...this.devices]) {
+    // of the old card here and an add of the new one below. handleRemoved deletes from the
+    // map, so this walks a snapshot of it.
+    const snapshot = [...this.devices];
+    for (const [key, d] of snapshot) {
       const current = present.get(key);
       if (current?.info.id !== d.info.id) await this.handleRemoved(key, d);
     }
@@ -140,6 +131,26 @@ export class DeviceManager {
       }
     }
     this.updateWarnings();
+  }
+
+  /** Records what `source` reports in `present`. */
+  private async pollSource(source: Source, present: Map<string, PolledDevice>): Promise<void> {
+    let infos: DeviceInfo[];
+    try {
+      infos = await source.poll();
+    } catch (e) {
+      if (!this.failingSources.has(source)) {
+        this.failingSources.add(source);
+        this.log('error', `device poll failed (${source.kind}): ${messageOf(e)}`);
+      }
+      // Keep what this source reported before; a failed poll is not a removal.
+      for (const [key, d] of this.devices) {
+        if (this.sourceOf.get(d) === source) present.set(key, { info: d.info, source });
+      }
+      return;
+    }
+    this.failingSources.delete(source);
+    for (const info of infos) present.set(keyOf(info), { info, source });
   }
 
   /** Whether a connected device other than the one at `key` has volume id `id`. */
@@ -172,9 +183,14 @@ export class DeviceManager {
     let row = db.select().from(volumes).where(eq(volumes.id, info.id)).get();
     const isNew = row === undefined;
     if (row === undefined) {
-      db.insert(volumes).values({ id: info.id, ...meta, first_seen: at, last_seen: at }).run();
+      db.insert(volumes)
+        .values({ id: info.id, ...meta, first_seen: at, last_seen: at })
+        .run();
     } else {
-      db.update(volumes).set({ ...meta, last_seen: at }).where(eq(volumes.id, info.id)).run();
+      db.update(volumes)
+        .set({ ...meta, last_seen: at })
+        .where(eq(volumes.id, info.id))
+        .run();
     }
     row = db.select().from(volumes).where(eq(volumes.id, info.id)).get()!;
 
@@ -217,14 +233,23 @@ export class DeviceManager {
       return;
     }
     this.deps.notify?.({ name: 'card.detected', at, volume: row });
+    await this.startOrWait(device, info.id, resolved, isNew);
+  }
 
+  /** The last gate for an opened camera card: wait for the user, or start an auto-import. */
+  private async startOrWait(
+    device: Device,
+    volumeId: string,
+    resolved: ResolvedSettings,
+    isNew: boolean,
+  ): Promise<void> {
     if (resolved.exporters.length === 0) {
       this.wait(device, 'No exporters enabled');
     } else if (resolved.general.ask_on_new_card && isNew) {
       this.wait(device, 'New card: set rules or import');
     } else if (resolved.general.auto_import) {
       try {
-        device.jobId = await this.deps.enqueue(info.id, 'auto');
+        device.jobId = await this.deps.enqueue(volumeId, 'auto');
         device.state = 'importing';
         this.emitDevice(device);
       } catch (e) {

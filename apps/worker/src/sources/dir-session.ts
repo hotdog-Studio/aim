@@ -20,7 +20,7 @@ export async function dirHasDcim(root: string): Promise<boolean> {
 export class DirSession implements SourceSession {
   volumeId: string;
   root: string;
-  private onClose: () => Promise<void>;
+  private readonly onClose: () => Promise<void>;
   private closed = false;
 
   constructor(volumeId: string, root: string, onClose: () => Promise<void>) {
@@ -38,8 +38,8 @@ export class DirSession implements SourceSession {
     return walkDir(this.root, { skipHidden: false });
   }
 
-  async materialize(f: SourceFile, workDir?: string): Promise<string> {
-    void workDir; // files are read in place
+  /** Files are read in place, so no work directory is taken. */
+  async materialize(f: SourceFile): Promise<string> {
     return path.join(this.root, f.relpath);
   }
 

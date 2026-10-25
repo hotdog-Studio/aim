@@ -69,7 +69,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
   const stop = (): Promise<void> => {
     stopping ??= (async () => {
       let failure: unknown;
-      for (const step of undo.reverse()) {
+      for (const step of undo.toReversed()) {
         try {
           await step();
         } catch (e) {
@@ -108,11 +108,11 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     const firstTick = devices.tick().catch((e: unknown) => {
       log(`device tick failed: ${e instanceof Error ? e.message : String(e)}`);
     });
-    undo.push(async () => {
-      devices.stop();
-      await firstTick;
-    });
     undo.push(
+      async () => {
+        devices.stop();
+        await firstTick;
+      },
       settings.onChange((s) => {
         devices.stop();
         devices.start(s.general.poll_interval_s * 1000);

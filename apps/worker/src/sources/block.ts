@@ -26,9 +26,9 @@ async function removeMountDir(mp: string): Promise<void> {
 /** Removable block devices, mounted read-only under `mountRoot/<id>`. */
 export class BlockSource implements Source {
   kind = 'block' as const;
-  private run: Runner;
-  private mountRoot: string;
-  private allowLoop: boolean;
+  private readonly run: Runner;
+  private readonly mountRoot: string;
+  private readonly allowLoop: boolean;
 
   constructor(deps: { run: Runner; mountRoot: string; allowLoop?: boolean }) {
     this.run = deps.run;

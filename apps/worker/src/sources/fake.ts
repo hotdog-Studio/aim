@@ -7,7 +7,7 @@ import { walkDir } from './walk.ts';
 /** Subfolders of `dir` act as cards, for development and tests. */
 export class FakeSource implements Source {
   kind = 'fake' as const;
-  private dir: string;
+  private readonly dir: string;
 
   constructor(dir: string) {
     this.dir = dir;

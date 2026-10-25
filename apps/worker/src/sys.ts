@@ -64,12 +64,12 @@ async function realRun(cmd: string, args: string[], opts: RunOptions = {}): Prom
           return;
         }
         const text = stderr || (exitCode === null ? error.message : '');
-        const reason =
-          exitCode === null && error.killed && opts.timeoutMs !== undefined
-            ? `${cmd} ${args.join(' ')} timed out after ${opts.timeoutMs}ms`
-            : exitCode === null
-              ? `${cmd} ${args.join(' ')} failed`
-              : undefined;
+        let reason: string | undefined;
+        if (exitCode === null && error.killed && opts.timeoutMs !== undefined) {
+          reason = `${cmd} ${args.join(' ')} timed out after ${opts.timeoutMs}ms`;
+        } else if (exitCode === null) {
+          reason = `${cmd} ${args.join(' ')} failed`;
+        }
         reject(new SysError(cmd, args, exitCode, text, reason));
       },
     );

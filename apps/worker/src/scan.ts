@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import { importedFiles } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { SourceFile, SourceSession } from '@aim/core/plugins';
-import { isHiddenPath } from './sources/walk.ts';
+import { compareCodeUnits, isHiddenPath } from './sources/walk.ts';
 
 export type Classification =
   | { status: 'pending' }
@@ -57,15 +57,56 @@ export function classifyFile(
   return { status: 'pending' };
 }
 
-function compare(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
 /** Lower-cased directory + stem, used to pair sidecars with their media file. */
 function stemKey(relpath: string): string {
   const dot = relpath.lastIndexOf('.');
   const slash = relpath.lastIndexOf('/');
   return (dot > slash ? relpath.slice(0, dot) : relpath).toLowerCase();
+}
+
+/** True when the top-level directory is DCIM, in any letter case. */
+function inDcim(relpath: string): boolean {
+  return relpath.split('/')[0]?.toUpperCase() === 'DCIM';
+}
+
+/** One listed entry with its classification, extension and media kind; no sidecars yet. */
+function scanEntry(
+  f: SourceFile,
+  opts: { volumeId: string; extensions: Set<string>; imported: Map<string, number> },
+): ScannedFile {
+  const ext = extOf(f.relpath);
+  return {
+    ...f,
+    classification: classifyFile(f, opts),
+    ext,
+    kind: VIDEO_EXTENSIONS.has(ext) ? 'video' : 'photo',
+    sidecars: [],
+  };
+}
+
+/** Media files that can own sidecars, by stem key; the first in relpath order wins. */
+function sidecarParents(files: ScannedFile[], extensions: Set<string>): Map<string, ScannedFile> {
+  const parents = new Map<string, ScannedFile>();
+  for (const f of files) {
+    if (!extensions.has(f.ext) || f.classification.status === 'failed') continue;
+    if (isHiddenPath(f.relpath)) continue;
+    const key = stemKey(f.relpath);
+    if (!parents.has(key)) parents.set(key, f);
+  }
+  return parents;
+}
+
+/** Marks sidecar-type files that share a media file's stem; a pending parent lists them. */
+function attachSidecars(files: ScannedFile[], extensions: Set<string>): void {
+  const parents = sidecarParents(files, extensions);
+  for (const f of files) {
+    if (f.classification.status !== 'ignored' || f.classification.reason !== 'file_type') continue;
+    if (!SIDECAR_EXTENSIONS.has(f.ext)) continue;
+    const parent = parents.get(stemKey(f.relpath));
+    if (parent === undefined) continue;
+    f.classification = { status: 'ignored', reason: 'sidecar' };
+    if (parent.classification.status === 'pending') parent.sidecars.push(f.relpath);
+  }
 }
 
 /**
@@ -81,39 +122,13 @@ export async function scanVolume(
     imported: Map<string, number>;
   },
 ): Promise<ScannedFile[]> {
+  const entryOpts = { ...opts, volumeId: session.volumeId };
   const files: ScannedFile[] = [];
   for await (const f of session.list()) {
-    if (opts.requireDcim && f.relpath.split('/')[0]?.toUpperCase() !== 'DCIM') continue;
-    const ext = extOf(f.relpath);
-    files.push({
-      ...f,
-      classification: classifyFile(f, { ...opts, volumeId: session.volumeId }),
-      ext,
-      kind: VIDEO_EXTENSIONS.has(ext) ? 'video' : 'photo',
-      sidecars: [],
-    });
+    if (opts.requireDcim && !inDcim(f.relpath)) continue;
+    files.push(scanEntry(f, entryOpts));
   }
-  files.sort((a, b) => compare(a.relpath, b.relpath));
-
-  if (opts.sidecars) {
-    const parents = new Map<string, ScannedFile>();
-    for (const f of files) {
-      if (opts.extensions.has(f.ext) && f.classification.status !== 'failed') {
-        if (!isHiddenPath(f.relpath)) {
-          const key = stemKey(f.relpath);
-          if (!parents.has(key)) parents.set(key, f);
-        }
-      }
-    }
-    for (const f of files) {
-      if (f.classification.status !== 'ignored' || f.classification.reason !== 'file_type')
-        continue;
-      if (!SIDECAR_EXTENSIONS.has(f.ext)) continue;
-      const parent = parents.get(stemKey(f.relpath));
-      if (parent === undefined) continue;
-      f.classification = { status: 'ignored', reason: 'sidecar' };
-      if (parent.classification.status === 'pending') parent.sidecars.push(f.relpath);
-    }
-  }
+  files.sort((a, b) => compareCodeUnits(a.relpath, b.relpath));
+  if (opts.sidecars) attachSidecars(files, opts.extensions);
   return files;
 }

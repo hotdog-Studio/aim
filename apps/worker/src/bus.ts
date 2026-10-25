@@ -1,5 +1,7 @@
 import type { AimEvent, JobView } from '@aim/core/events';
 
+export type LogLevel = 'info' | 'warn' | 'error';
+
 export interface BusOptions {
   /** Minimum gap between progress events for one job. Default 500. */
   progressIntervalMs?: number;
@@ -16,10 +18,10 @@ const DEFAULT_PROGRESS_INTERVAL_MS = 500;
 
 /** In-process event bus. Progress is throttled per job id; everything else is immediate. */
 export class Bus {
-  private listeners = new Set<(e: AimEvent) => void>();
-  private progress = new Map<number, ProgressState>();
-  private intervalMs: number;
-  private now: () => number;
+  private readonly listeners = new Set<(e: AimEvent) => void>();
+  private readonly progress = new Map<number, ProgressState>();
+  private readonly intervalMs: number;
+  private readonly now: () => number;
 
   constructor(opts: BusOptions = {}) {
     this.intervalMs = opts.progressIntervalMs ?? DEFAULT_PROGRESS_INTERVAL_MS;
@@ -74,7 +76,7 @@ export class Bus {
     st.timer = timer;
   }
 
-  log(jobId: number, level: 'info' | 'warn' | 'error', line: string): void {
+  log(jobId: number, level: LogLevel, line: string): void {
     this.emit({ type: 'log', job_id: jobId, ts: new Date(this.now()).toISOString(), level, line });
   }
 
@@ -91,7 +93,9 @@ export class Bus {
   }
 
   private deliver(e: AimEvent): void {
-    for (const fn of [...this.listeners]) {
+    // A listener removed during delivery still gets this event; one added during it does not.
+    const snapshot = [...this.listeners];
+    for (const fn of snapshot) {
       try {
         fn(e);
       } catch (err) {
