@@ -2,7 +2,17 @@ import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['**/node_modules/**', '**/dist/**', '**/.next/**', 'coverage/**', 'results/**'] },
+  {
+    ignores: [
+      '**/node_modules/**',
+      '**/dist/**',
+      '**/.next/**',
+      '**/coverage/**',
+      '**/results/**',
+      '.claude/**',
+      '.superpowers/**',
+    ],
+  },
   js.configs.recommended,
   tseslint.configs.recommended,
 );
