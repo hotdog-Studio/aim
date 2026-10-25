@@ -1,0 +1,47 @@
+import type { z } from 'zod';
+import type { WallClock, TokenContext } from './layout/tokens.ts';
+import type { NotifyEvent } from './notifications.ts';
+
+export interface MediaFile { path: string; relpath: string; size: number; mtime: number; taken_at?: string; taken?: WallClock; camera?: string; make?: string; kind: 'photo' | 'video'; checksum?: string; sha1?: string; fileRowId: number; sidecars?: string[]; derivedFrom?: string; variant?: string }
+export interface FileResult { file: MediaFile; status: 'done' | 'skipped' | 'failed'; location?: string; verified?: boolean; error?: string }
+export interface TestResult { ok: boolean; message: string; warning?: string }
+export interface ExportContext {
+  jobId: number; volume: { id: string; label?: string; nickname?: string }; workDir: string; bytesTotal: number; wantSha1: boolean;
+  cancelled(): boolean; progress(bytes: number, currentFile?: string): void; log(level: 'info' | 'warn' | 'error', line: string): void;
+  render(template: string, file: MediaFile): string; tokenContext(file: MediaFile): TokenContext;
+}
+export interface Exporter { validate(ctx?: Pick<ExportContext, 'bytesTotal'>): Promise<string[]>; test?(): Promise<TestResult>; export(files: MediaFile[], ctx: ExportContext): AsyncIterable<FileResult> }
+export interface ExporterType<C extends z.ZodType = z.ZodType> { pluginKind: 'exporter'; typeId: string; displayName: string; config: C; producesLocalCopy?: boolean; supportsTest?: boolean; create(instanceId: string, config: z.infer<C>): Exporter }
+export interface Transformer { transform(files: MediaFile[], ctx: ExportContext): AsyncIterable<MediaFile> }
+export interface TransformerType<C extends z.ZodType = z.ZodType> { pluginKind: 'transformer'; typeId: string; displayName: string; config: C; create(instanceId: string, config: z.infer<C>): Transformer }
+export interface NotifyMessage { event: NotifyEvent; title: string; body: string; url?: string; priority: 'default' | 'high' }
+export interface Notifier { validate(): Promise<string[]>; test(): Promise<TestResult>; send(msg: NotifyMessage): Promise<void> }
+export interface NotifierType<C extends z.ZodType = z.ZodType> { pluginKind: 'notifier'; typeId: string; displayName: string; config: C; create(instanceId: string, config: z.infer<C>): Notifier }
+export type PluginType = ExporterType | TransformerType | NotifierType;
+
+function isPluginOfKind(x: unknown, kind: string): boolean {
+  if (typeof x !== 'object' || x === null || Array.isArray(x)) return false;
+  const o = x as Record<string, unknown>;
+  const config = o.config as { safeParse?: unknown } | null | undefined;
+  return o.pluginKind === kind
+    && typeof o.typeId === 'string'
+    && typeof o.displayName === 'string'
+    && typeof config === 'object' && config !== null && typeof config.safeParse === 'function'
+    && typeof o.create === 'function';
+}
+export function isExporterType(x: unknown): x is ExporterType { return isPluginOfKind(x, 'exporter'); }
+export function isTransformerType(x: unknown): x is TransformerType { return isPluginOfKind(x, 'transformer'); }
+export function isNotifierType(x: unknown): x is NotifierType { return isPluginOfKind(x, 'notifier'); }
+
+export interface DeviceInfo { id: string; sourceKind: 'block' | 'ptp' | 'fake'; devPath?: string; port?: string; label?: string; vendor?: string; model?: string; fstype?: string; size?: number; uuid?: string; busy?: boolean }
+export interface SourceFile { relpath: string; size: number; mtime: number; readError?: string }
+export interface SourceSession { volumeId: string; root?: string; hasDcim(): Promise<boolean>; list(): AsyncIterable<SourceFile>; materialize(f: SourceFile, workDir: string): Promise<string>; close(): Promise<void> }
+export interface Source { kind: 'block' | 'ptp' | 'fake'; poll(): Promise<DeviceInfo[]>; open(dev: DeviceInfo): Promise<SourceSession> }
+
+/** PTP: camera claimed by another process. */
+export class BusyError extends Error {
+  constructor(message?: string) {
+    super(message);
+    this.name = 'BusyError';
+  }
+}

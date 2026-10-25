@@ -1,0 +1,2 @@
+export interface WallClock { year: number; month: number; day: number; hour: number; minute: number; second: number }
+export interface TokenContext { taken?: WallClock; mtime: WallClock; imported: WallClock; camera?: string; make?: string; card: string; label?: string; job: number; filename: string; kind: 'photo' | 'video'; seq: number; variant?: string; extra?: Record<string, string | number | undefined> }

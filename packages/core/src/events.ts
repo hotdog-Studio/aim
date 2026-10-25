@@ -1,0 +1,66 @@
+import { z } from 'zod';
+
+export const JOB_STATUSES = ['queued', 'running', 'success', 'partial', 'failed', 'cancelled'] as const;
+export type JobStatus = (typeof JOB_STATUSES)[number];
+export const JOB_PHASES = ['mounting', 'downloading', 'scanning', 'reading_dates', 'transforming', 'copying', 'uploading', 'finishing'] as const;
+export type JobPhase = (typeof JOB_PHASES)[number];
+export const FILE_STATUSES = ['pending', 'imported', 'partial', 'failed', 'skipped', 'ignored', 'cancelled'] as const;
+export type FileStatus = (typeof FILE_STATUSES)[number];
+export const FILE_REASONS = ['already_imported', 'at_destination', 'file_type', 'hidden', 'sidecar', 'read_error'] as const;
+export type FileReason = (typeof FILE_REASONS)[number];
+
+export type DeviceState = 'detected' | 'not_camera' | 'ignored' | 'waiting' | 'importing' | 'done' | 'error';
+export interface DeviceView { id: string; state: DeviceState; message?: string; warning?: string; sourceKind: 'block' | 'ptp' | 'fake'; label?: string; nickname?: string; vendor?: string; model?: string; size?: number; fstype?: string; newFiles?: number; hasRules: boolean; jobId?: number }
+export interface ExporterProgress { id: string; name: string; status: 'pending' | 'running' | 'done' | 'failed' | 'skipped'; files_done: number; files_total: number; bytes_done: number }
+export interface JobView { id: number; volume_id: string; status: JobStatus; phase: JobPhase; files_done: number; files_total: number; bytes_done: number; bytes_total: number; rate_bps: number; eta_s: number | null; current_file?: string; exporters: ExporterProgress[] }
+export interface HealthView { worker_version: string; schema: number; immich: Record<string, { ok: boolean; message: string; checked_at: string }>; roots: Record<string, { path: string; free_bytes: number; mounted: boolean }>; notifiers: Record<string, { ok: boolean; error?: string; at: string }> }
+export interface StateSnapshot { devices: DeviceView[]; jobs: JobView[]; queue: number[]; paused: boolean; health: HealthView }
+export type AimEvent =
+  | { type: 'device'; device: DeviceView }
+  | { type: 'device_removed'; id: string }
+  | { type: 'job'; job: JobView }
+  | { type: 'log'; job_id: number; ts: string; level: string; line: string }
+  | { type: 'state'; state: StateSnapshot };
+
+export const ImportCommandSchema = z.object({ exporters: z.array(z.string()).optional() });
+export type ImportCommand = z.infer<typeof ImportCommandSchema>;
+
+export const JobsQuerySchema = z.object({
+  status: z.string().optional(),
+  volume: z.string().optional(),
+  exporter: z.string().optional(),
+  q: z.string().optional(),
+  from: z.string().optional(),
+  to: z.string().optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  per_page: z.coerce.number().int().min(1).max(200).default(50),
+});
+export type JobsQuery = z.infer<typeof JobsQuerySchema>;
+
+export const JobFilesQuerySchema = z.object({
+  status: z.string().optional(),
+  exporter: z.string().optional(),
+  q: z.string().optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  per_page: z.coerce.number().int().min(1).max(1000).default(200),
+  format: z.enum(['json', 'csv']).default('json'),
+  view: z.enum(['list', 'tree']).default('list'),
+});
+export type JobFilesQuery = z.infer<typeof JobFilesQuerySchema>;
+
+export const LayoutPreviewBodySchema = z.object({ layout: z.unknown(), root: z.string().optional() });
+export type LayoutPreviewBody = z.infer<typeof LayoutPreviewBodySchema>;
+
+export const PluginTestBodySchema = z.object({ kind: z.enum(['exporter', 'notifier']), type: z.string(), config: z.record(z.string(), z.unknown()) });
+export type PluginTestBody = z.infer<typeof PluginTestBodySchema>;
+
+export class HttpError extends Error {
+  status: number;
+  body?: unknown;
+  constructor(status: number, message: string, body?: unknown) {
+    super(message);
+    this.name = 'HttpError';
+    this.status = status;
+    this.body = body;
+  }
+}
