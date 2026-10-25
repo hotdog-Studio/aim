@@ -18,7 +18,7 @@ export const CardRulesSchema = z.object({
 export type CardRules = z.infer<typeof CardRulesSchema>;
 
 export const VolumePatchSchema = z.object({
-  nickname: z.string().max(80).nullable().optional(),
+  nickname: z.string().max(80).transform((s) => (s === '' ? null : s)).nullable().optional(), // '' clears it
   ignored: z.boolean().optional(),
   clock_offset: ClockOffsetSchema.nullable().optional(),
   rules: CardRulesSchema.nullable().optional(),

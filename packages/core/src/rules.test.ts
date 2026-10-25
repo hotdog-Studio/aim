@@ -132,4 +132,10 @@ describe('schemas', () => {
   it('volume patch accepts nulls', () => {
     expect(VolumePatchSchema.safeParse({ nickname: null, clock_offset: null, rules: null }).success).toBe(true);
   });
+  it('volume patch turns an empty nickname into null', () => {
+    expect(VolumePatchSchema.parse({ nickname: '' }).nickname).toBeNull();
+    expect(VolumePatchSchema.parse({ nickname: 'Drone' }).nickname).toBe('Drone');
+    expect(VolumePatchSchema.parse({}).nickname).toBeUndefined();
+    expect(VolumePatchSchema.safeParse({ nickname: 'x'.repeat(81) }).success).toBe(false);
+  });
 });

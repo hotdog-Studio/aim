@@ -24,11 +24,15 @@ export const ExporterInstanceSchema = z.object({
   config: z.record(z.string(), z.unknown()).default({}),
 });
 
+const bothKinds = (): Array<'photo' | 'video'> => ['photo', 'video'];
+
 export const TransformInstanceSchema = ExporterInstanceSchema.extend({
+  // Function defaults: zod clones a value default only shallowly, so a literal
+  // here would share one `kinds` array between every parsed instance.
   apply_to: z.object({
-    kinds: z.array(z.enum(['photo', 'video'])).default(['photo', 'video']),
+    kinds: z.array(z.enum(['photo', 'video'])).default(bothKinds),
     extensions: z.array(z.string()).optional(),
-  }).default({ kinds: ['photo', 'video'] }),
+  }).default(() => ({ kinds: bothKinds() })),
   keep_original: z.boolean().default(true),
 });
 
@@ -49,6 +53,18 @@ export const AppSettingsSchema = z.object({
   exporters: z.array(ExporterInstanceSchema).default([]),
   transforms: z.array(TransformInstanceSchema).default([]),
   notifiers: z.array(NotifierInstanceSchema).default([]),
+}).superRefine((doc, ctx) => {
+  // One id namespace across all instance lists: rules, export_results and
+  // notification_log refer to an instance by id alone.
+  const seen = new Set<string>();
+  for (const list of ['exporters', 'transforms', 'notifiers'] as const) {
+    doc[list].forEach((instance, i) => {
+      if (seen.has(instance.id)) {
+        ctx.addIssue({ code: 'custom', message: `Duplicate instance id "${instance.id}"`, path: [list, i, 'id'] });
+      }
+      seen.add(instance.id);
+    });
+  }
 });
 
 export type AppSettings = z.infer<typeof AppSettingsSchema>;
@@ -61,15 +77,33 @@ export function defaultSettings(): AppSettings {
   return AppSettingsSchema.parse({});
 }
 
-const GENERAL_KEYS = Object.keys(GeneralSettingsSchema.shape);
+const GENERAL_KEYS = new Set(Object.keys(GeneralSettingsSchema.shape));
 
-function normalise(json: unknown): unknown {
-  if (typeof json !== 'object' || json === null || Array.isArray(json)) return {};
-  const doc = json as Record<string, unknown>;
-  if (!('version' in doc) && GENERAL_KEYS.some((k) => k in doc)) return { general: doc };
-  return doc;
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined; // invalid JSON reads as "no document": defaults
+  }
 }
 
+function normalise(input: unknown): unknown {
+  const json = typeof input === 'string' ? parseJson(input) : input;
+  if (typeof json !== 'object' || json === null || Array.isArray(json)) return {};
+  const doc = json as Record<string, unknown>;
+  if (Object.hasOwn(doc, 'version') || !Object.keys(doc).some((k) => GENERAL_KEYS.has(k))) return doc;
+  // Legacy flat document: general keys move under `general`; the rest
+  // (exporters, transforms, notifiers) stays at the top level.
+  const general: Record<string, unknown> = {};
+  const rest: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(doc)) {
+    if (GENERAL_KEYS.has(k)) general[k] = v;
+    else rest[k] = v;
+  }
+  return { ...rest, general };
+}
+
+/** Parse a stored settings document (object or JSON text); see normalise for the legacy shape. */
 export function parseSettings(json: unknown): AppSettings {
   return AppSettingsSchema.parse(normalise(json));
 }
@@ -82,21 +116,37 @@ export function parseEnvBool(v: string | undefined): boolean | undefined {
   return undefined;
 }
 
-export function settingsFromEnv(env: NodeJS.ProcessEnv): Partial<GeneralSettings> {
-  const out: Record<string, unknown> = {};
+export interface EnvRejection { env: string; value: string; message: string }
+
+/**
+ * Like settingsFromEnv, plus every AIM_* value that was dropped and why, for
+ * the worker to log. Each value is checked with its field's own schema.
+ */
+export function settingsFromEnvReport(env: NodeJS.ProcessEnv): { values: Partial<GeneralSettings>; rejected: EnvRejection[] } {
+  const values: Record<string, unknown> = {};
+  const rejected: EnvRejection[] = [];
   for (const [key, field] of Object.entries(GeneralSettingsSchema.shape)) {
-    const raw = env[`AIM_${key.toUpperCase()}`];
+    const name = `AIM_${key.toUpperCase()}`;
+    const raw = env[name];
     if (raw === undefined) continue;
     const inner = field.def.innerType;
-    let value: unknown;
+    let value: unknown = raw;
     if (inner instanceof z.ZodBoolean) value = parseEnvBool(raw);
-    else if (inner instanceof z.ZodNumber) {
-      const n = Number(raw);
-      value = raw.trim() === '' || Number.isNaN(n) ? undefined : n;
-    } else value = raw;
-    if (value !== undefined) out[key] = value;
+    else if (inner instanceof z.ZodNumber) value = raw.trim() === '' ? Number.NaN : Number(raw);
+    if (value === undefined) {
+      rejected.push({ env: name, value: raw, message: 'Expected true/false, 1/0, on/off or yes/no' });
+      continue;
+    }
+    const result = field.safeParse(value);
+    if (result.success) values[key] = result.data;
+    else rejected.push({ env: name, value: raw, message: result.error.issues[0]?.message ?? 'Invalid value' });
   }
-  return out as Partial<GeneralSettings>;
+  return { values: values as Partial<GeneralSettings>, rejected };
+}
+
+/** AIM_<KEY_UPPER> seed values; anything its field schema rejects is dropped. */
+export function settingsFromEnv(env: NodeJS.ProcessEnv): Partial<GeneralSettings> {
+  return settingsFromEnvReport(env).values;
 }
 
 export function parseExtensions(s: string): Set<string> {

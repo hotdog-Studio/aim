@@ -1,4 +1,13 @@
-import { DEFAULT_EXTENSIONS, defaultSettings, parseExtensions, parseSettings, settingsFromEnv } from './settings.ts';
+import {
+  AppSettingsSchema,
+  DEFAULT_EXTENSIONS,
+  TransformInstanceSchema,
+  defaultSettings,
+  parseExtensions,
+  parseSettings,
+  settingsFromEnv,
+  settingsFromEnvReport,
+} from './settings.ts';
 
 test('defaults match the spec table', () => {
   const s = defaultSettings();
@@ -27,4 +36,63 @@ test('settingsFromEnv reads typed values', () => {
 });
 test('parseExtensions normalises', () => {
   expect([...parseExtensions('JPG, .arw mp4')]).toEqual(['jpg', 'arw', 'mp4']);
+});
+
+describe('hardening', () => {
+  it('apply_to defaults are fresh per parse', () => {
+    const base = { id: 't', type: 'convert', name: 'T' };
+    const a = TransformInstanceSchema.parse(base);
+    const b = TransformInstanceSchema.parse(base);
+    expect(a.apply_to).toEqual({ kinds: ['photo', 'video'] });
+    expect(a.apply_to.kinds).not.toBe(b.apply_to.kinds);
+    a.apply_to.kinds.pop();
+    expect(b.apply_to.kinds).toEqual(['photo', 'video']);
+    const c = TransformInstanceSchema.parse({ ...base, apply_to: {} });
+    const d = TransformInstanceSchema.parse({ ...base, apply_to: {} });
+    expect(c.apply_to.kinds).not.toBe(d.apply_to.kinds);
+  });
+
+  it('instance ids must be unique across exporters, transforms and notifiers', () => {
+    const inst = (id: string) => ({ id, type: 'x', name: id });
+    expect(AppSettingsSchema.safeParse({ exporters: [inst('a')], transforms: [inst('b')], notifiers: [inst('c')] }).success).toBe(true);
+    const dupInList = AppSettingsSchema.safeParse({ exporters: [inst('a'), inst('a')] });
+    expect(dupInList.success).toBe(false);
+    expect(dupInList.error!.issues).toEqual([expect.objectContaining({ path: ['exporters', 1, 'id'], message: 'Duplicate instance id "a"' })]);
+    const dupAcross = AppSettingsSchema.safeParse({ exporters: [inst('a')], transforms: [inst('b')], notifiers: [inst('b'), inst('a')] });
+    expect(dupAcross.error!.issues.map((i) => i.path)).toEqual([['notifiers', 0, 'id'], ['notifiers', 1, 'id']]);
+  });
+
+  it('settingsFromEnv drops values the field schema rejects and the report names them', () => {
+    const env = { AIM_POLL_INTERVAL_S: '60', AIM_AUTO_IMPORT: 'maybe', AIM_THUMB_SIZE: 'big', AIM_MAX_CONCURRENT_JOBS: '3', AIM_THUMBNAILS: 'off' };
+    expect(settingsFromEnv(env)).toEqual({ max_concurrent_jobs: 3, thumbnails: false });
+    const report = settingsFromEnvReport(env);
+    expect(report.values).toEqual({ max_concurrent_jobs: 3, thumbnails: false });
+    expect(report.rejected.map((r) => [r.env, r.value])).toEqual([
+      ['AIM_AUTO_IMPORT', 'maybe'],
+      ['AIM_POLL_INTERVAL_S', '60'],
+      ['AIM_THUMB_SIZE', 'big'],
+    ]);
+    for (const r of report.rejected) expect(r.message).not.toBe('');
+  });
+
+  it('parseSettings parses a JSON string and treats invalid JSON as defaults', () => {
+    expect(parseSettings('{"version":1,"general":{"auto_import":false}}').general.auto_import).toBe(false);
+    expect(parseSettings('{not json')).toEqual(defaultSettings());
+    expect(parseSettings('{"auto_import":false}').general.auto_import).toBe(false);
+  });
+
+  it('the legacy wrap moves only general keys and keeps top-level instance lists', () => {
+    const s = parseSettings({
+      auto_import: false,
+      poll_interval_s: 5,
+      exporters: [{ id: 'nas', type: 'folder', name: 'NAS' }],
+      transforms: [{ id: 'jpg', type: 'convert', name: 'JPG' }],
+      notifiers: [{ id: 'ntfy', type: 'ntfy', name: 'Phone' }],
+    });
+    expect(s.general).toMatchObject({ auto_import: false, poll_interval_s: 5 });
+    expect(Object.keys(s.general)).not.toContain('exporters');
+    expect(s.exporters.map((e) => e.id)).toEqual(['nas']);
+    expect(s.transforms.map((t) => t.id)).toEqual(['jpg']);
+    expect(s.notifiers.map((n) => n.id)).toEqual(['ntfy']);
+  });
 });
