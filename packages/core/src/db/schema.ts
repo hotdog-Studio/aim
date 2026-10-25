@@ -4,20 +4,20 @@ import { index, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlit
 export const users = sqliteTable('users', {
   id: integer('id').primaryKey(),
   username: text('username').notNull().unique(),
-  passwordHash: text('password_hash').notNull(),
-  createdAt: text('created_at').notNull(),
+  password_hash: text('password_hash').notNull(),
+  created_at: text('created_at').notNull(),
 });
 
 export const sessions = sqliteTable('sessions', {
-  tokenHash: text('token_hash').primaryKey(),
-  userId: integer('user_id')
+  token_hash: text('token_hash').primaryKey(),
+  user_id: integer('user_id')
     .notNull()
     .references(() => users.id),
   csrf: text('csrf').notNull(),
-  createdAt: text('created_at').notNull(),
-  expiresAt: text('expires_at').notNull(),
+  created_at: text('created_at').notNull(),
+  expires_at: text('expires_at').notNull(),
   ip: text('ip'),
-  userAgent: text('user_agent'),
+  user_agent: text('user_agent'),
 });
 
 export const settings = sqliteTable('settings', {
@@ -35,64 +35,64 @@ export const volumes = sqliteTable('volumes', {
   nickname: text('nickname'),
   ignored: integer('ignored').default(0),
   rules: text('rules'),
-  firstSeen: text('first_seen'),
-  lastSeen: text('last_seen'),
+  first_seen: text('first_seen'),
+  last_seen: text('last_seen'),
 });
 
 export const jobs = sqliteTable(
   'jobs',
   {
     id: integer('id').primaryKey(),
-    volumeId: text('volume_id').references(() => volumes.id),
+    volume_id: text('volume_id').references(() => volumes.id),
     trigger: text('trigger'),
     exporters: text('exporters'),
     status: text('status'),
     phase: text('phase'),
-    filesTotal: integer('files_total').default(0),
-    filesDone: integer('files_done').default(0),
-    filesSkipped: integer('files_skipped').default(0),
-    filesFailed: integer('files_failed').default(0),
-    filesIgnored: integer('files_ignored').default(0),
-    filesPartial: integer('files_partial').default(0),
-    bytesTotal: integer('bytes_total').default(0),
-    bytesDone: integer('bytes_done').default(0),
+    files_total: integer('files_total').default(0),
+    files_done: integer('files_done').default(0),
+    files_skipped: integer('files_skipped').default(0),
+    files_failed: integer('files_failed').default(0),
+    files_ignored: integer('files_ignored').default(0),
+    files_partial: integer('files_partial').default(0),
+    bytes_total: integer('bytes_total').default(0),
+    bytes_done: integer('bytes_done').default(0),
     photos: integer('photos').default(0),
     videos: integer('videos').default(0),
-    dateMin: text('date_min'),
-    dateMax: text('date_max'),
-    settingsSnapshot: text('settings_snapshot'),
+    date_min: text('date_min'),
+    date_max: text('date_max'),
+    settings_snapshot: text('settings_snapshot'),
     message: text('message'),
-    startedAt: text('started_at'),
-    finishedAt: text('finished_at'),
-    retryOf: integer('retry_of'),
+    started_at: text('started_at'),
+    finished_at: text('finished_at'),
+    retry_of: integer('retry_of'),
   },
-  (t) => [index('ix_jobs_started').on(sql`${t.startedAt} DESC`)],
+  (t) => [index('ix_jobs_started').on(sql`${t.started_at} DESC`)],
 );
 
 export const jobFiles = sqliteTable(
   'job_files',
   {
     id: integer('id').primaryKey(),
-    jobId: integer('job_id').references(() => jobs.id),
+    job_id: integer('job_id').references(() => jobs.id),
     relpath: text('relpath'),
     size: integer('size'),
     mtime: integer('mtime'),
-    takenAt: text('taken_at'),
+    taken_at: text('taken_at'),
     camera: text('camera'),
     thumb: integer('thumb').default(0),
     checksum: text('checksum'),
     status: text('status'),
     reason: text('reason'),
-    previousJobId: integer('previous_job_id'),
+    previous_job_id: integer('previous_job_id'),
     error: text('error'),
   },
-  (t) => [index('ix_job_files_job').on(t.jobId), index('ix_job_files_relpath').on(t.relpath)],
+  (t) => [index('ix_job_files_job').on(t.job_id), index('ix_job_files_relpath').on(t.relpath)],
 );
 
 export const exportResults = sqliteTable('export_results', {
-  jobId: integer('job_id'),
-  fileRowid: integer('file_rowid'),
-  exporterId: text('exporter_id'),
+  job_id: integer('job_id'),
+  file_rowid: integer('file_rowid'),
+  exporter_id: text('exporter_id'),
   status: text('status'),
   location: text('location'),
   verified: integer('verified'),
@@ -101,9 +101,9 @@ export const exportResults = sqliteTable('export_results', {
 
 export const notificationLog = sqliteTable('notification_log', {
   ts: text('ts'),
-  notifierId: text('notifier_id'),
+  notifier_id: text('notifier_id'),
   event: text('event'),
-  jobId: integer('job_id'),
+  job_id: integer('job_id'),
   ok: integer('ok'),
   error: text('error'),
 });
@@ -111,21 +111,21 @@ export const notificationLog = sqliteTable('notification_log', {
 export const importedFiles = sqliteTable(
   'imported_files',
   {
-    volumeId: text('volume_id').notNull(),
+    volume_id: text('volume_id').notNull(),
     relpath: text('relpath').notNull(),
     size: integer('size').notNull(),
     mtime: integer('mtime').notNull(),
-    jobId: integer('job_id'),
-    importedAt: text('imported_at'),
+    job_id: integer('job_id'),
+    imported_at: text('imported_at'),
   },
   (t) => [
-    primaryKey({ columns: [t.volumeId, t.relpath, t.size, t.mtime] }),
-    index('ix_imported_files_volume').on(t.volumeId),
+    primaryKey({ columns: [t.volume_id, t.relpath, t.size, t.mtime] }),
+    index('ix_imported_files_volume').on(t.volume_id),
   ],
 );
 
 export const jobLog = sqliteTable('job_log', {
-  jobId: integer('job_id'),
+  job_id: integer('job_id'),
   ts: text('ts'),
   level: text('level'),
   line: text('line'),

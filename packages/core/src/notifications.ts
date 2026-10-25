@@ -47,16 +47,16 @@ function dateRange(min: string | null | undefined, max: string | null | undefine
 /** Flat token map for a notification event; every key is always present. */
 export function jobTokens(ev: NotifyEvent, publicUrl?: string): Record<string, string> {
   const { job, volume } = ev;
-  const started = job?.startedAt ? Date.parse(job.startedAt) : Number.NaN;
-  const finished = job?.finishedAt ? Date.parse(job.finishedAt) : Number.NaN;
+  const started = job?.started_at ? Date.parse(job.started_at) : Number.NaN;
+  const finished = job?.finished_at ? Date.parse(job.finished_at) : Number.NaN;
   return {
-    card: volume?.nickname ?? volume?.label ?? job?.volumeId ?? '',
+    card: volume?.nickname ?? volume?.label ?? job?.volume_id ?? '',
     status: job?.status ?? '',
-    files_done: String(job?.filesDone ?? 0),
-    files_failed: String(job?.filesFailed ?? 0),
-    size: formatBytes(job?.bytesDone ?? 0),
+    files_done: String(job?.files_done ?? 0),
+    files_failed: String(job?.files_failed ?? 0),
+    size: formatBytes(job?.bytes_done ?? 0),
     duration: Number.isFinite(started) && Number.isFinite(finished) ? formatDuration(finished - started) : '',
-    date_range: dateRange(job?.dateMin, job?.dateMax),
+    date_range: dateRange(job?.date_min, job?.date_max),
     job_url: publicUrl && job ? `${publicUrl.replace(/\/$/, '')}/jobs/${job.id}` : '',
     message: ev.message ?? '',
     event: ev.name,

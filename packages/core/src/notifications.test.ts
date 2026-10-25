@@ -12,15 +12,15 @@ import {
 
 const job = {
   id: 42,
-  volumeId: 'vol-1',
+  volume_id: 'vol-1',
   status: 'done',
-  filesDone: 340,
-  filesFailed: 0,
-  bytesDone: 6.4e9,
-  dateMin: '2026-10-21T08:00:00Z',
-  dateMax: '2026-10-23T17:00:00Z',
-  startedAt: '2026-10-25T10:00:00.000Z',
-  finishedAt: '2026-10-25T10:04:12.000Z',
+  files_done: 340,
+  files_failed: 0,
+  bytes_done: 6.4e9,
+  date_min: '2026-10-21T08:00:00Z',
+  date_max: '2026-10-23T17:00:00Z',
+  started_at: '2026-10-25T10:00:00.000Z',
+  finished_at: '2026-10-25T10:04:12.000Z',
 } as unknown as JobRow;
 const volume = { id: 'vol-1', label: 'EOS_DIGITAL', nickname: null } as unknown as VolumeRow;
 const ev: NotifyEvent = { name: 'job.finished', at: '2026-10-25T10:04:12.000Z', job, volume };
@@ -35,7 +35,7 @@ describe('jobTokens', () => {
   });
   it('builds date_range', () => {
     expect(jobTokens(ev).date_range).toBe('2026-10-21 – 2026-10-23');
-    expect(jobTokens({ ...ev, job: { ...job, dateMax: '2026-10-21T20:00:00Z' } }).date_range).toBe('2026-10-21');
+    expect(jobTokens({ ...ev, job: { ...job, date_max: '2026-10-21T20:00:00Z' } }).date_range).toBe('2026-10-21');
     expect(jobTokens({ name: 'system.error', at: 'x', message: 'boom' }).date_range).toBe('');
   });
   it('falls back for card and message', () => {
