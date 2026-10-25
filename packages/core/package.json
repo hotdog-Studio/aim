@@ -3,8 +3,17 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "sideEffects": false,
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./db": "./src/db/index.ts",
+    "./plugins": "./src/plugins.ts",
+    "./events": "./src/events.ts",
+    "./settings": "./src/settings.ts",
+    "./secrets": "./src/secrets.ts",
+    "./rules": "./src/rules.ts",
+    "./notifications": "./src/notifications.ts",
+    "./layout": "./src/layout/index.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"

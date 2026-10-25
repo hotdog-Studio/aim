@@ -49,6 +49,22 @@ test('resolvePath builds root/folder/filename', () => {
   expect(resolvePath('/import', layout(), ctx, 'ARW')).toBe('/import/2026/2026-10-23/DSC04512.ARW');
 });
 
+test('resolvePath normalises the root as a POSIX path without node:path', () => {
+  expect(resolvePath('/', layout(), ctx, 'ARW')).toBe('/2026/2026-10-23/DSC04512.ARW');
+  expect(resolvePath('/import/', layout(), ctx, 'ARW')).toBe('/import/2026/2026-10-23/DSC04512.ARW');
+  expect(resolvePath('//import//nas///', layout(), ctx, 'ARW')).toBe('/import/nas/2026/2026-10-23/DSC04512.ARW');
+  expect(resolvePath('/import/./nas/../photos', layout(), ctx, 'ARW')).toBe('/import/photos/2026/2026-10-23/DSC04512.ARW');
+  expect(resolvePath('/', layout({ folder_template: '' }), ctx, 'ARW')).toBe('/DSC04512.ARW');
+});
+
+test('resolvePath requires an absolute POSIX root', () => {
+  for (const root of ['', 'relative', 'import/photos', 'C:\\import']) {
+    expect(() => resolvePath(root, layout(), ctx, 'ARW')).toThrow(
+      expect.objectContaining({ name: 'LayoutError', code: 'bad_root' }),
+    );
+  }
+});
+
 test('hostile camera name cannot escape the root', () => {
   const out = resolvePath('/import', layout({ folder_template: '{camera}' }), { ...ctx, camera: '../../etc' }, 'ARW');
   expect(out.startsWith('/import/')).toBe(true);
@@ -111,4 +127,11 @@ test('previewLayout builds paths and a counted tree', () => {
   expect(names).toContain('2026');
   expect(tree.children!.find((c) => c.name === '2026')!.count).toBe(4);
   expect(tree.children!.find((c) => c.name === 'Unsorted')!.children![0]).toEqual({ name: 'NOEXIF.JPG' });
+});
+
+test('previewLayout under a nested root builds the tree relative to that root', () => {
+  const { paths, tree } = previewLayout(layout(), SAMPLE_FILES, '/import/');
+  expect(paths[0]).toBe('/import/2026/2026-10-23/DSC04512.ARW');
+  expect(tree.name).toBe('/import/');
+  expect(tree.children!.map((c) => c.name)).toEqual(['2025', '2026', 'Unsorted']);
 });

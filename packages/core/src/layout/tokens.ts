@@ -8,9 +8,11 @@ export const TOKEN_GROUPS = {
   file: ['filename', 'stem', 'ext', 'EXT', 'kind', 'seq', 'variant'],
 } as const;
 
+export type LayoutErrorCode = 'unknown_token' | 'no_date' | 'escapes_root' | 'bad_template' | 'bad_root';
+
 export class LayoutError extends Error {
-  code: 'unknown_token' | 'no_date' | 'escapes_root' | 'bad_template';
-  constructor(code: 'unknown_token' | 'no_date' | 'escapes_root' | 'bad_template', message: string) {
+  code: LayoutErrorCode;
+  constructor(code: LayoutErrorCode, message: string) {
     super(`${code}: ${message}`);
     this.name = 'LayoutError';
     this.code = code;

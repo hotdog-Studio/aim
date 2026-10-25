@@ -26,10 +26,10 @@ function own(rec: unknown, key: string): unknown {
 }
 
 /** A node is secret when it, or any anyOf/oneOf/allOf branch of it, carries `secret: true`. */
-function isSecretNode(node: JsonSchema): boolean {
-  if (node['secret'] === true) return true;
+function isSecretNode(n: JsonSchema): boolean {
+  if (n['secret'] === true) return true;
   return BRANCHES.some((b) => {
-    const list = node[b];
+    const list = n[b];
     return Array.isArray(list) && list.some((x) => isRecord(x) && isSecretNode(x));
   });
 }
@@ -42,21 +42,21 @@ function isSecretNode(node: JsonSchema): boolean {
  */
 export function secretPaths(jsonSchema: JsonSchema, prefix: string[] = []): string[][] {
   const found = new Map<string, string[]>();
-  const walk = (node: unknown, path: string[]): void => {
-    if (!isRecord(node)) return;
-    if (isSecretNode(node)) {
+  const walk = (n: unknown, path: string[]): void => {
+    if (!isRecord(n)) return;
+    if (isSecretNode(n)) {
       found.set(JSON.stringify(path), path);
       return;
     }
-    const props = node['properties'];
+    const props = n['properties'];
     if (isRecord(props)) for (const [key, sub] of Object.entries(props)) walk(sub, [...path, key]);
     for (const b of BRANCHES) {
-      const list = node[b];
+      const list = n[b];
       if (Array.isArray(list)) for (const sub of list) walk(sub, path);
     }
-    const items = node['items'];
+    const items = n['items'];
     for (const sub of Array.isArray(items) ? items : [items]) walk(sub, [...path, ANY]);
-    walk(node['additionalProperties'], [...path, ANY]);
+    walk(n['additionalProperties'], [...path, ANY]);
   };
   walk(jsonSchema, prefix);
   return [...found.values()];

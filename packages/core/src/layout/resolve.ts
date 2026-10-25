@@ -1,4 +1,3 @@
-import { posix } from 'node:path';
 import { z } from 'zod';
 import { PRESET_IDS } from './presets.ts';
 import { SAMPLE_FILES } from './samples.ts';
@@ -45,8 +44,34 @@ function lowerExtension(filename: string): string {
   return i < 0 ? filename : filename.slice(0, i) + filename.slice(i).toLowerCase();
 }
 
+/**
+ * Normalise an absolute POSIX root as a plain string, so this module stays free
+ * of Node built-ins and ships to the browser: collapse repeated slashes, drop
+ * `.`, resolve `..`, strip a trailing slash except for `/` itself.
+ */
+function normaliseRoot(root: string): string {
+  if (!root.startsWith('/')) throw new LayoutError('bad_root', 'Root must be an absolute path');
+  const segments: string[] = [];
+  for (const seg of root.split('/')) {
+    if (seg === '..') segments.pop();
+    else if (seg !== '' && seg !== '.') segments.push(seg);
+  }
+  return `/${segments.join('/')}`;
+}
+
+/** Join sanitised segments under a normalised root; throws escapes_root if any could leave it. */
+function joinUnder(base: string, parts: string[]): string {
+  const out = `${base === '/' ? '' : base}/${parts.join('/')}`;
+  const structural = parts.every((p) => p !== '' && p !== '.' && p !== '..' && !p.includes('/'));
+  if (!structural || !(base === '/' || out.startsWith(`${base}/`))) {
+    throw new LayoutError('escapes_root', `${out} is outside ${base}`);
+  }
+  return out;
+}
+
 /** Absolute destination path (POSIX) for one file; throws if it would leave `root`. */
 export function resolvePath(root: string, layout: FolderLayout, ctx: TokenContext, ext: string): string {
+  const base = normaliseRoot(root);
   const date = pickDate(layout, ctx);
   const folder = date === undefined
     ? [sanitizeSegment(layout.unknown_date_folder)]
@@ -63,10 +88,7 @@ export function resolvePath(root: string, layout: FolderLayout, ctx: TokenContex
   if (layout.raw_subfolder !== '' && RAW_EXTENSIONS.has(ext.toLowerCase())) parts.push(sanitizeSegment(layout.raw_subfolder));
   parts.push(filename);
 
-  const out = posix.join(root, ...parts);
-  const rel = posix.relative(posix.resolve(root), posix.resolve(out));
-  if (rel === '..' || rel.startsWith('../') || posix.isAbsolute(rel)) throw new LayoutError('escapes_root', `${out} is outside ${root}`);
-  return out;
+  return joinUnder(base, parts);
 }
 
 const KNOWN_TOKENS = new Set<string>(Object.values(TOKEN_GROUPS).flat());
@@ -99,22 +121,24 @@ const extensionOf = (filename: string): string => {
   return i < 0 ? '' : filename.slice(i + 1);
 };
 
-function sortTree(node: TreeNode): void {
-  if (!node.children) return;
-  node.children.sort((a, b) => {
+function sortTree(branch: TreeNode): void {
+  if (!branch.children) return;
+  branch.children.sort((a, b) => {
     const aFolder = a.children !== undefined;
     const bFolder = b.children !== undefined;
     if (aFolder !== bFolder) return aFolder ? -1 : 1;
     return a.name.localeCompare(b.name, 'en');
   });
-  node.children.forEach(sortTree);
+  branch.children.forEach(sortTree);
 }
 
 export function previewLayout(layout: FolderLayout, samples: TokenContext[], root = '/'): { paths: string[]; tree: TreeNode } {
-  const paths = samples.map((s) => resolvePath(root, layout, s, extensionOf(s.filename)));
+  const base = normaliseRoot(root);
+  const prefix = base === '/' ? 1 : base.length + 1;
+  const paths = samples.map((s) => resolvePath(base, layout, s, extensionOf(s.filename)));
   const tree: TreeNode = { name: root, children: [] };
   for (const p of paths) {
-    const segments = posix.relative(root, p).split('/');
+    const segments = p.slice(prefix).split('/');
     let node = tree;
     segments.forEach((name, i) => {
       if (i === segments.length - 1) {
