@@ -69,6 +69,37 @@ describe('Bus', () => {
     expect(seen).toHaveLength(5);
   });
 
+  it('a job event cancels the pending progress flush, so it arrives last', () => {
+    const bus = new Bus();
+    const seen = collect(bus);
+    bus.emitProgress(job(1, 1));
+    bus.emitProgress(job(1, 2));
+    bus.emitProgress(job(1, 3));
+    bus.emit({ type: 'job', job: job(1, 99) });
+    vi.advanceTimersByTime(2000);
+    expect(seen.map(filesDone)).toEqual([1, 99]);
+  });
+
+  it('progress after a job event starts again with a leading edge', () => {
+    const bus = new Bus();
+    const seen = collect(bus);
+    bus.emitProgress(job(1, 1));
+    bus.emitProgress(job(1, 2));
+    bus.emit({ type: 'job', job: job(1, 99) });
+    bus.emitProgress(job(1, 100));
+    expect(seen.map(filesDone)).toEqual([1, 99, 100]);
+  });
+
+  it('a job event leaves the throttle of other jobs alone', () => {
+    const bus = new Bus();
+    const seen = collect(bus);
+    bus.emitProgress(job(1, 1));
+    bus.emitProgress(job(1, 2));
+    bus.emit({ type: 'job', job: job(2, 99) });
+    vi.advanceTimersByTime(500);
+    expect(seen.map(filesDone)).toEqual([1, 99, 2]);
+  });
+
   it('log adds an ISO ts', () => {
     vi.setSystemTime(new Date('2026-01-02T03:04:05.000Z'));
     const bus = new Bus();

@@ -36,15 +36,13 @@ export class Bus {
     };
   }
 
-  /** Deliver immediately to every listener. */
+  /**
+   * Deliver immediately to every listener. A job event supersedes that job's throttled
+   * progress: a pending flush is dropped, so it can never arrive after this event.
+   */
   emit(e: AimEvent): void {
-    for (const fn of [...this.listeners]) {
-      try {
-        fn(e);
-      } catch (err) {
-        console.error('bus listener threw', err);
-      }
-    }
+    if (e.type === 'job') this.resetProgress(e.job.id);
+    this.deliver(e);
   }
 
   /** Leading edge immediately, then coalesce to the latest view and flush on a trailing timer. */
@@ -57,7 +55,7 @@ export class Bus {
     const elapsed = this.now() - st.lastEmit;
     if (st.timer === null && elapsed >= this.intervalMs) {
       st.lastEmit = this.now();
-      this.emit({ type: 'job', job });
+      this.deliver({ type: 'job', job });
       return;
     }
     st.pending = job;
@@ -69,7 +67,7 @@ export class Bus {
       state.pending = null;
       if (latest) {
         state.lastEmit = this.now();
-        this.emit({ type: 'job', job: latest });
+        this.deliver({ type: 'job', job: latest });
       }
     }, this.intervalMs - elapsed);
     timer.unref?.();
@@ -82,5 +80,23 @@ export class Bus {
 
   listenerCount(): number {
     return this.listeners.size;
+  }
+
+  /** Forgets a job's throttle state; its next progress is a fresh leading edge. */
+  private resetProgress(jobId: number): void {
+    const st = this.progress.get(jobId);
+    if (!st) return;
+    if (st.timer !== null) clearTimeout(st.timer);
+    this.progress.delete(jobId);
+  }
+
+  private deliver(e: AimEvent): void {
+    for (const fn of [...this.listeners]) {
+      try {
+        fn(e);
+      } catch (err) {
+        console.error('bus listener threw', err);
+      }
+    }
   }
 }

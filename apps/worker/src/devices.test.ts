@@ -302,6 +302,118 @@ describe('DeviceManager', () => {
     expect(dm.list()[0]?.warning).toBeUndefined();
   });
 
+  it('treats a different card on the same devPath as a removal and a fresh add', async () => {
+    const closed: string[] = [];
+    let opens = 0;
+    let current: DeviceInfo = { id: 'A', sourceKind: 'block', devPath: '/dev/sdb1', label: 'A' };
+    const src: Source = {
+      kind: 'block',
+      poll: async () => [current],
+      open: async (d) => {
+        opens++;
+        return {
+          ...okSession(d.id),
+          close: async () => {
+            closed.push(d.id);
+          },
+        };
+      },
+    };
+    settingsDoc.general.unmount_when_done = false;
+    const dm = make([src]);
+    await dm.tick();
+    await dm.jobFinished('A', 'success'); // A now reads "safe to remove", its mount still open
+    expect(dm.list()).toMatchObject([{ id: 'A', state: 'done' }]);
+
+    current = { id: 'B', sourceKind: 'block', devPath: '/dev/sdb1', label: 'B' };
+    await dm.tick();
+    expect(events).toContainEqual({ type: 'device_removed', id: 'A' });
+    expect(closed).toEqual(['A']);
+    const views = dm.list();
+    expect(views).toHaveLength(1);
+    expect(views[0]).toMatchObject({ id: 'B', state: 'importing', jobId: 2, label: 'B' });
+    expect(opens).toBe(2);
+    expect(enqueued).toEqual([
+      ['A', 'auto'],
+      ['B', 'auto'],
+    ]);
+    expect(db.select().from(volumes).where(eq(volumes.id, 'B')).get()).toBeDefined();
+  });
+
+  it('holds a second card with the same id: one session, one import, both warned', async () => {
+    const dup = 'Another connected card has the same ID';
+    let opens = 0;
+    const mk = (devPath: string): DeviceInfo => ({ id: 'X', sourceKind: 'block', devPath });
+    const src: Source = {
+      kind: 'block',
+      poll: async () => [mk('/dev/sdb1'), mk('/dev/sdc1')],
+      open: async () => {
+        opens++;
+        return okSession('X');
+      },
+    };
+    const dm = make([src]);
+    await dm.tick();
+    await dm.tick();
+    expect(opens).toBe(1);
+    expect(enqueued).toEqual([['X', 'auto']]);
+    expect(notified.map((n) => n.name)).toEqual(['card.detected']);
+    const views = dm.list();
+    expect(views).toHaveLength(2);
+    expect(views[0]).toMatchObject({ state: 'importing', jobId: 1, warning: dup });
+    expect(views[1]).toMatchObject({ state: 'waiting', message: dup, warning: dup });
+    expect(views[1]?.jobId).toBeUndefined();
+  });
+
+  it('removing a held duplicate leaves the mount of the other card alone', async () => {
+    const calls: string[] = [];
+    const mk = (devPath: string): DeviceInfo => ({ id: 'X', sourceKind: 'block', devPath });
+    let present = [mk('/dev/sdb1'), mk('/dev/sdc1')];
+    const src = {
+      kind: 'block' as const,
+      poll: async () => present,
+      open: async (): Promise<SourceSession> => ({
+        ...okSession('X'),
+        close: async () => {
+          calls.push('close');
+        },
+      }),
+      forceUnmount: async (id: string) => {
+        calls.push(`force:${id}`);
+      },
+    };
+    const dm = make([src]);
+    await dm.tick();
+    present = [mk('/dev/sdb1')];
+    await dm.tick();
+    expect(calls).toEqual([]);
+    expect(removedJobs).toEqual([]);
+    expect(dm.list()).toHaveLength(1);
+    expect(dm.list()[0]).toMatchObject({ id: 'X', state: 'importing', warning: undefined });
+  });
+
+  it('opens a card that moves to another devPath within one poll instead of holding it', async () => {
+    let devPath = '/dev/sdb1';
+    let opens = 0;
+    const src: Source = {
+      kind: 'block',
+      poll: async () => [{ id: 'X', sourceKind: 'block', devPath }],
+      open: async () => {
+        opens++;
+        return okSession('X');
+      },
+    };
+    settingsDoc.general.auto_import = false;
+    const dm = make([src]);
+    await dm.tick();
+    devPath = '/dev/sdc1';
+    await dm.tick();
+    expect(opens).toBe(2);
+    expect(dm.list()).toHaveLength(1);
+    expect(dm.list()[0]).toMatchObject({ state: 'waiting', message: 'Auto-import is off' });
+    expect(dm.list()[0]?.warning).toBeUndefined();
+  });
+
   it('logs a failing source once and keeps its devices', async () => {
     await card('basic');
     let fail = false;

@@ -123,6 +123,13 @@ export class DeviceManager {
       for (const info of infos) present.set(keyOf(info), { info, source });
     }
 
+    // Removals go first, so an added card is never compared with one that has already left.
+    // A different card on a known key (a reader slot swapped within one poll) is a removal
+    // of the old card here and an add of the new one below.
+    for (const [key, d] of [...this.devices]) {
+      const current = present.get(key);
+      if (current?.info.id !== d.info.id) await this.handleRemoved(key, d);
+    }
     for (const [key, { info, source }] of present) {
       const known = this.devices.get(key);
       if (known) {
@@ -132,10 +139,13 @@ export class DeviceManager {
         await this.handleAdded(key, info, source);
       }
     }
-    for (const [key, d] of [...this.devices]) {
-      if (!present.has(key)) await this.handleRemoved(key, d);
-    }
     this.updateWarnings();
+  }
+
+  /** Whether a connected device other than the one at `key` has volume id `id`. */
+  private sharesId(key: string, id: string): boolean {
+    for (const [k, d] of this.devices) if (k !== key && d.info.id === id) return true;
+    return false;
   }
 
   private updateWarnings(): void {
@@ -175,6 +185,13 @@ export class DeviceManager {
     if (row.ignored) {
       device.state = 'ignored';
       this.emitDevice(device);
+      return;
+    }
+    // Mount points and imports are keyed by volume id, so a second card with a connected
+    // card's id is never opened. It waits until it is plugged in again.
+    if (this.sharesId(key, info.id)) {
+      device.warning = DUPLICATE_ID_WARNING;
+      this.wait(device, DUPLICATE_ID_WARNING);
       return;
     }
     this.emitDevice(device);
@@ -243,7 +260,14 @@ export class DeviceManager {
       // ignored
     }
     try {
-      if (source && 'forceUnmount' in source && typeof source.forceUnmount === 'function') {
+      // The mount point is keyed by volume id: while another card with this id is connected
+      // it may be that card's mount, so it is left alone.
+      if (
+        !this.sharesId(key, device.info.id) &&
+        source &&
+        'forceUnmount' in source &&
+        typeof source.forceUnmount === 'function'
+      ) {
         await (source.forceUnmount as (id: string) => Promise<void>)(device.info.id);
       }
     } catch {
