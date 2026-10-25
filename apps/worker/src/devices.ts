@@ -189,8 +189,12 @@ export class DeviceManager {
     const resolved = resolveSettings(this.deps.settings(), parseRules(row.rules));
 
     if (resolved.general.require_dcim && !(await session.hasDcim())) {
-      await session.close();
       device.session = undefined;
+      try {
+        await session.close();
+      } catch (e) {
+        this.log('warn', `unmount of ${info.id} failed: ${messageOf(e)}`);
+      }
       device.state = 'not_camera';
       this.emitDevice(device);
       return;
@@ -231,14 +235,19 @@ export class DeviceManager {
       this.deps.onDeviceRemoved(device.jobId);
     }
     const source = this.sourceOf.get(device);
+    // The device is gone, so errors from releasing it are not actionable.
+    // Closing the session first marks it closed for any later close() by the importer.
+    try {
+      await device.session?.close();
+    } catch {
+      // ignored
+    }
     try {
       if (source && 'forceUnmount' in source && typeof source.forceUnmount === 'function') {
         await (source.forceUnmount as (id: string) => Promise<void>)(device.info.id);
-      } else {
-        await device.session?.close();
       }
     } catch {
-      // the device is gone; there is nothing left to release
+      // ignored
     }
     this.devices.delete(key);
     this.deps.bus.emit({ type: 'device_removed', id: device.info.id });
@@ -306,13 +315,15 @@ export class DeviceManager {
   }
 
   setNewFiles(id: string, n: number): void {
-    const device = this.require(id);
+    const device = this.get(id);
+    if (!device) return;
     device.newFiles = n;
     this.emitDevice(device);
   }
 
   jobStarted(volumeId: string, jobId: number): void {
-    const device = this.require(volumeId);
+    const device = this.get(volumeId); // the card may have been pulled while the job was queued
+    if (!device) return;
     device.jobId = jobId;
     device.state = 'importing';
     device.message = undefined;
@@ -320,9 +331,14 @@ export class DeviceManager {
   }
 
   async jobFinished(volumeId: string, status: JobStatus, message?: string): Promise<void> {
-    const device = this.require(volumeId);
+    const device = this.get(volumeId); // the runner reports 'Device removed' after the entry is gone
+    if (!device) return;
+    let state: DeviceState;
+    if (status === 'success' || status === 'partial' || status === 'cancelled') state = 'done';
+    else if (status === 'failed') state = 'error';
+    else return;
     device.jobId = undefined;
-    device.state = status === 'failed' ? 'error' : 'done';
+    device.state = state;
     device.message = message;
 
     const row = this.deps.db.select().from(volumes).where(eq(volumes.id, volumeId)).get();

@@ -347,6 +347,71 @@ describe('DeviceManager', () => {
     expect(calls).toBe(1);
   });
 
+  it('tolerates job callbacks for a device that is gone', async () => {
+    await card('basic');
+    const dm = make();
+    await dm.tick();
+    await rm(path.join(root, 'cards', 'basic'), { recursive: true });
+    await dm.tick();
+    await expect(dm.jobFinished('fake-basic', 'failed', 'Device removed')).resolves.toBeUndefined();
+    expect(() => dm.jobStarted('fake-basic', 9)).not.toThrow();
+    expect(() => dm.setNewFiles('fake-basic', 1)).not.toThrow();
+    expect(dm.get('fake-basic')).toBeUndefined();
+  });
+
+  it('ignores non-terminal job statuses in jobFinished', async () => {
+    await card('basic');
+    const dm = make();
+    await dm.tick();
+    await dm.jobFinished('fake-basic', 'running');
+    const d = dm.get('fake-basic');
+    expect(d?.state).toBe('importing');
+    expect(d?.jobId).toBe(1);
+    expect(d?.session).toBeDefined();
+    expect(notified.map((n) => n.name)).toEqual(['card.detected']);
+  });
+
+  it('still reaches not_camera when closing the session throws', async () => {
+    const session: SourceSession = {
+      ...okSession('x'),
+      hasDcim: async () => false,
+      close: async () => {
+        throw new Error('umount busy');
+      },
+    };
+    const src: Source = { kind: 'fake', poll: async () => [{ id: 'x', sourceKind: 'fake' }], open: async () => session };
+    const dm = make([src]);
+    await dm.tick();
+    expect(dm.get('x')?.state).toBe('not_camera');
+    expect(logs).toHaveLength(1);
+  });
+
+  it('on removal closes the session and then force-unmounts', async () => {
+    const calls: string[] = [];
+    const session: SourceSession = {
+      ...okSession('x'),
+      close: async () => {
+        calls.push('close');
+      },
+    };
+    let present = true;
+    const src = {
+      kind: 'fake' as const,
+      poll: async () => (present ? [{ id: 'x', sourceKind: 'fake' as const }] : []),
+      open: async () => session,
+      forceUnmount: async (id: string) => {
+        calls.push(`force:${id}`);
+      },
+    };
+    settingsDoc.general.auto_import = false;
+    const dm = make([src]);
+    await dm.tick();
+    present = false;
+    await dm.tick();
+    expect(calls).toEqual(['close', 'force:x']);
+    expect(dm.get('x')).toBeUndefined();
+  });
+
   it('start polls on an interval and stop halts it', async () => {
     vi.useFakeTimers();
     try {
