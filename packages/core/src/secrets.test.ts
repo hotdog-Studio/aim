@@ -11,7 +11,7 @@ test('maskSecret keeps the last four characters', () => {
 });
 test('secretPaths finds nested secrets', () => {
   const nested = z.toJSONSchema(z.object({ auth: z.object({ token: z.string().meta({ secret: true }) }), url: z.string() }));
-  expect(secretPaths(nested)).toEqual(['auth.token']);
+  expect(secretPaths(nested)).toEqual([['auth', 'token']]);
 });
 test('maskConfig masks only secret paths', () => {
   expect(maskConfig({ url: 'u', api_key: 'abcdef1a2b' }, schema)).toEqual({ url: 'u', api_key: '••••1a2b' });
@@ -24,4 +24,80 @@ test('mergeMaskedConfig accepts a new plaintext secret', () => {
 });
 test('mergeMaskedConfig drops a masked secret with no stored value', () => {
   expect('api_key' in mergeMaskedConfig({ api_key: '••••1a2b' }, undefined, schema)).toBe(false);
+});
+
+describe('object-valued, nullable and empty secrets', () => {
+  // Task 47 webhook notifier: every header value is a secret.
+  const webhook = z.toJSONSchema(
+    z.object({ url: z.string(), headers: z.record(z.string(), z.string()).meta({ secret: true }).default({}) }),
+  );
+
+  it('secretPaths reports a secret record as one path', () => {
+    expect(secretPaths(webhook)).toEqual([['headers']]);
+  });
+  it('maskConfig masks every header value of a secret record', () => {
+    const config = { url: 'https://hook.example', headers: { Authorization: 'Bearer abcdef1234', 'X-Token': 'zz99yy88' } };
+    expect(maskConfig(config, webhook)).toEqual({
+      url: 'https://hook.example',
+      headers: { Authorization: '••••1234', 'X-Token': '••••yy88' },
+    });
+    expect(config.headers.Authorization).toBe('Bearer abcdef1234');
+  });
+  it('mergeMaskedConfig restores masked headers one by one and keeps new plaintext ones', () => {
+    const existing = { url: 'u', headers: { Authorization: 'Bearer abcdef1234', 'X-Old': 'gone-value' } };
+    const incoming = { url: 'u', headers: { Authorization: '••••1234', 'X-New': 'plain-new', 'X-Stale': '••••9999' } };
+    expect(mergeMaskedConfig(incoming, existing, webhook)).toEqual({
+      url: 'u',
+      headers: { Authorization: 'Bearer abcdef1234', 'X-New': 'plain-new' },
+    });
+  });
+
+  const nullable = z.toJSONSchema(z.object({ api_key: z.string().meta({ secret: true }).nullable() }));
+
+  it('a nullable secret string (anyOf branch) is masked and null passes through', () => {
+    expect(secretPaths(nullable)).toEqual([['api_key']]);
+    expect(maskConfig({ api_key: 'abcdef1a2b' }, nullable)).toEqual({ api_key: '••••1a2b' });
+    expect(maskConfig({ api_key: null }, nullable)).toEqual({ api_key: null });
+    expect(mergeMaskedConfig({ api_key: '••••1a2b' }, { api_key: 'abcdef1a2b' }, nullable)).toEqual({ api_key: 'abcdef1a2b' });
+  });
+
+  it('an empty-string secret is left as-is', () => {
+    expect(maskConfig({ url: 'u', api_key: '' }, schema)).toEqual({ url: 'u', api_key: '' });
+    expect(mergeMaskedConfig({ api_key: '' }, { api_key: 'old-secret' }, schema)).toEqual({ api_key: '' });
+  });
+
+  const nestedObject = z.toJSONSchema(
+    z.object({ auth: z.object({ user: z.string(), password: z.string(), port: z.number() }).meta({ secret: true }) }),
+  );
+
+  it('a nested object secret masks every string leaf and restores them one by one', () => {
+    const stored = { auth: { user: 'alice-admin', password: 'hunter2222', port: 22 } };
+    expect(maskConfig(stored, nestedObject)).toEqual({ auth: { user: '••••dmin', password: '••••2222', port: 22 } });
+    const incoming = { auth: { user: '••••dmin', password: 'changed-pw', port: 2222 } };
+    expect(mergeMaskedConfig(incoming, stored, nestedObject)).toEqual({ auth: { user: 'alice-admin', password: 'changed-pw', port: 2222 } });
+  });
+
+  it('secrets inside array items are masked per item and restored by index', () => {
+    const servers = z.toJSONSchema(z.object({ servers: z.array(z.object({ url: z.string(), token: z.string().meta({ secret: true }) })) }));
+    expect(secretPaths(servers)).toEqual([['servers', '*', 'token']]);
+    const stored = { servers: [{ url: 'a', token: 'token-aaaa' }, { url: 'b', token: 'token-bbbb' }] };
+    const masked = maskConfig(stored, servers);
+    expect(masked).toEqual({ servers: [{ url: 'a', token: '••••aaaa' }, { url: 'b', token: '••••bbbb' }] });
+    expect(mergeMaskedConfig(masked, stored, servers)).toEqual(stored);
+  });
+
+  it('non-string leaves under a secret pass through untouched', () => {
+    const loose = z.toJSONSchema(z.object({ extra: z.record(z.string(), z.unknown()).meta({ secret: true }) }));
+    expect(maskConfig({ extra: { n: 5, b: true, s: 'secret-value', list: ['abcdefgh'] } }, loose)).toEqual({
+      extra: { n: 5, b: true, s: '••••alue', list: ['••••efgh'] },
+    });
+  });
+
+  it('a secret list restores masked entries by index and drops masked entries with nothing stored', () => {
+    const keys = z.toJSONSchema(z.object({ keys: z.array(z.string()).meta({ secret: true }) }));
+    const stored = { keys: ['key-one-1111', 'key-two-2222'] };
+    expect(mergeMaskedConfig({ keys: ['••••1111', 'brand-new', '••••3333'] }, stored, keys)).toEqual({
+      keys: ['key-one-1111', 'brand-new'],
+    });
+  });
 });
