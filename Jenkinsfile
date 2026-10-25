@@ -14,10 +14,11 @@
 //                          is not script-approved (the Version/Release stages push tags with it)
 // Credentials: Secret text `ntfy-ci-token` (shared with the other jobs).
 //
-// VERSIONING + RELEASE (docs/versioning.md). scripts/ci-version.sh derives MAJOR.MINOR.PATCH
-// from the newest reachable v* tag plus the Conventional Commit subjects since it (feat →
-// minor, breaking → major, else patch; one step per build). Tags are the source of truth —
-// nothing is written back. A green build of `main` is a release: the Release stage pushes
+// VERSIONING + RELEASE (docs/versioning.md). scripts/ci-version.sh derives 1.<sprint>.<patch>:
+// MAJOR is pinned to 1, MINOR is the sprint number from the root package.json version, PATCH is
+// the newest reachable v1.<sprint>.* tag + 1 (one step per green main build; commit prefixes do
+// not move the number). Tags are the source of truth for the patch — nothing is written back by
+// CI. A green build of `main` is a release: the Release stage pushes
 // the git tag FIRST (a number is consumed only once its tag exists), then — once a Dockerfile
 // exists — the image as <registry>/hotdogstudio/aim:<sha8>, :<version> and :latest. The
 // card-reader box pulls a :<version> from the registry; that is the deploy.
@@ -241,6 +242,8 @@ node {
                           echo "tag v$VERSION already on HEAD — a rebuild of the release"
                         else
                           base=$(bash scripts/ci-version.sh --base)
+                          # a sprint's first release has no v1.<sprint>.* tag yet: describe the commits since the newest tag of any sprint (or the root commit)
+                          [ "$base" != "(none)" ] || base=$(git describe --tags --match 'v[0-9]*' --abbrev=0 2>/dev/null || git rev-list --max-parents=0 HEAD | tail -1)
                           { echo "aim v$VERSION"; echo; git log --no-merges --format='- %s' "$base..HEAD"; } > "$WORKSPACE/.tagmsg"
                           git -c user.name=Jenkins -c user.email=jenkins@the-ci-host tag -a "v$VERSION" -F "$WORKSPACE/.tagmsg"
                           rm -f "$WORKSPACE/.tagmsg"

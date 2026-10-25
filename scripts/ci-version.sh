@@ -1,71 +1,47 @@
 #!/usr/bin/env bash
-# scripts/ci-version.sh — the version of the commit being built, derived from git tags and Conventional
-# Commit subjects. Tags are the source of truth; nothing is written back to the repo.
+# scripts/ci-version.sh — the version of the commit being built, as 1.<sprint>.<patch>.
 #
-#   scripts/ci-version.sh                      next version: newest reachable v<M>.<m>.<p> tag + the commits since it
-#   scripts/ci-version.sh --base               the tag it counts from (debugging)
-#   scripts/ci-version.sh --replay <major> [<from-commit>]
-#                                              derive a version by replaying the whole history from <from-commit>
-#                                              (default: the root commit) with the major pinned — used ONCE to seed
-#                                              the first tag; a historical breaking change counts as a minor
+#   MAJOR  is pinned to 1 (EXPECTED_MAJOR below). Changing it is a deliberate edit of that constant
+#          and of the root package.json version, never something a commit prefix triggers.
+#   MINOR  is the sprint number, read from the root package.json "version" (1.<sprint>.0). The first
+#          commit of each sprint bumps it (docs/versioning.md).
+#   PATCH  comes from git tags: the newest reachable v1.<sprint>.<p> tag + 1, or 0 when the sprint has
+#          no tag yet. Tags are the source of truth for the patch; Jenkins pushes one per green main build.
 #
-# Rules, applied to the commits between the tag and HEAD (ONE increment per build, the biggest kind wins):
-#   a `type!:` subject or a "BREAKING CHANGE:" footer  -> MAJOR+1 .0.0
-#   any `feat:` / `feat(scope):`                       -> MINOR+1 .0
-#   anything else (fix, chore, docs, test, ci, ...)    -> PATCH+1
-# HEAD sitting exactly on the tag -> that tag's version (a rebuild of a release is the same release).
-# Merge commits carry no type and are skipped. Output: `1.4.2` (no `v`).
+# HEAD sitting exactly on the newest v1.<sprint>.* tag -> that tag's version (a rebuild of a release is the
+# same release). Commit prefixes (feat/fix/...) do not affect the number. Output: `1.0.4` (no `v`).
+#
+#   scripts/ci-version.sh          the version of HEAD
+#   scripts/ci-version.sh --base   the tag the patch counts from, or "(none)" for a sprint's first build
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
-RE_BREAKING='^[a-z]+(\([^)]*\))?!:'   # feat!: / fix(scope)!: — the "!" marks a breaking change
-RE_FOOTER=$'\nBREAKING[ -]CHANGE: '    # the footer form: a LINE that starts "BREAKING CHANGE: …" (prose mentioning the words does not count)
-RE_FEAT='^feat(\([^)]*\))?:'
+EXPECTED_MAJOR=1
 
-# reads NUL-separated "subject\nbody" records on stdin; prints major | minor | patch
-bump_of() {
-  local b=patch rec subj
-  while IFS= read -r -d '' rec; do
-    subj=${rec%%$'\n'*}
-    if [[ $subj =~ $RE_BREAKING ]] || [[ $rec =~ $RE_FOOTER ]]; then
-      b=major; break
-    fi
-    if [[ $subj =~ $RE_FEAT ]]; then b=minor; fi
-  done
-  echo "$b"
-}
+pkg_version=$(sed -nE 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"([0-9]+)\.([0-9]+)\.([0-9]+)".*/\1.\2.\3/p' package.json | head -1)
+[ -n "$pkg_version" ] || { echo "root package.json has no MAJOR.MINOR.PATCH \"version\"" >&2; exit 1; }
+IFS=. read -r major sprint _ <<<"$pkg_version"
+[ "$major" = "$EXPECTED_MAJOR" ] \
+  || { echo "root package.json major is $major, expected $EXPECTED_MAJOR (edit EXPECTED_MAJOR in $0 if that is deliberate)" >&2; exit 1; }
 
-# inc <M.m.p> <major|minor|patch>
-inc() {
-  local M m p; IFS=. read -r M m p <<<"$1"
-  case "$2" in
-    major) echo "$((M + 1)).0.0" ;;
-    minor) echo "$M.$((m + 1)).0" ;;
-    patch) echo "$M.$m.$((p + 1))" ;;
-  esac
-}
+prefix="v$major.$sprint."
+# every tag of this sprint that is reachable from HEAD, highest patch first
+last=$(git tag --merged HEAD --list "${prefix}[0-9]*" | sed "s/^${prefix}//" | grep -E '^[0-9]+$' | sort -rn | head -1 || true)
+
+if [ -z "$last" ]; then
+  base="(none)"
+  version="$major.$sprint.0"
+else
+  base="${prefix}${last}"
+  if [ "$(git rev-parse "$base^{commit}")" = "$(git rev-parse HEAD)" ]; then
+    version="$major.$sprint.$last"
+  else
+    version="$major.$sprint.$((last + 1))"
+  fi
+fi
 
 case "${1:-}" in
-  --replay)
-    major=${2:?usage: --replay <major> [<from-commit>]}
-    from=${3:-$(git rev-list --max-parents=0 HEAD | tail -1)}
-    v="$major.0.0"
-    while IFS= read -r -d '' rec; do
-      b=$(printf '%s\0' "$rec" | bump_of)
-      [ "$b" = major ] && b=minor      # the major is pinned by hand when seeding
-      v=$(inc "$v" "$b")
-    done < <(git log -z --reverse --no-merges --format='%s%n%b' "$from..HEAD")
-    echo "$v"; exit 0 ;;
-  --base)
-    git describe --tags --match 'v[0-9]*' --abbrev=0 2>/dev/null || echo "(none)"; exit 0 ;;
-  "") ;;
-  *) echo "usage: $0 [--base | --replay <major> [<from-commit>]]" >&2; exit 2 ;;
+  --base) echo "$base" ;;
+  "")     echo "$version" ;;
+  *)      echo "usage: $0 [--base]" >&2; exit 2 ;;
 esac
-
-base=$(git describe --tags --match 'v[0-9]*' --abbrev=0 2>/dev/null) \
-  || { echo "no v<major>.<minor>.<patch> tag is reachable from HEAD — seed one first (see SETUP.md 'Versioning')" >&2; exit 1; }
-if [ "$(git rev-parse "$base^{commit}")" = "$(git rev-parse HEAD)" ]; then
-  echo "${base#v}"; exit 0
-fi
-bump=$(git log -z --no-merges --format='%s%n%b' "$base..HEAD" | bump_of)
-inc "${base#v}" "$bump"

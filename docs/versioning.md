@@ -1,45 +1,53 @@
 # Versioning and releases
 
-Written 2026-10-25, the same scheme as another-project and npr (`(private notes)`).
+Written 2026-10-25. The release mechanics (tag first, then the image, one build at a time) are the same as
+another-project and npr (`(private notes)`); the number itself follows AIM's sprint plan.
 
 ## The number
 
-Every green build of `main` has a `MAJOR.MINOR.PATCH` number, derived by `scripts/ci-version.sh`
-from the newest reachable `v*` git tag plus the Conventional Commit subjects since it:
+Every green build of `main` has a `1.<sprint>.<patch>` number, derived by `scripts/ci-version.sh`:
 
-| commits since the last tag contain | bump |
+| part | where it comes from |
 |---|---|
-| a `type!:` subject or a footer line `BREAKING CHANGE: …` | MAJOR (minor and patch reset) |
-| any `feat:` / `feat(scope):` | MINOR (patch resets) |
-| only `fix`, `chore`, `docs`, `test`, `ci`, … | PATCH |
+| MAJOR | pinned to `1` (`EXPECTED_MAJOR` in the script; the script refuses any other value) |
+| MINOR | the sprint number: the root `package.json` `version` is `1.<sprint>.0` and the first commit of each sprint bumps it (Sprint 0 → `1.0.0`, Sprint 1 → `1.1.0`, …). The three workspace packages carry the same value |
+| PATCH | the newest reachable `v1.<sprint>.*` git tag plus one, or `0` for the sprint's first build |
 
-One step per build, the biggest kind wins, merge commits are skipped. **Tags are the source of
-truth**: nothing is written back to the repo (no `package.json` version, no release commits), and the
-tag is pushed by Jenkins only after a green build — FIRST, before anything is published under that
-number, so a failure after it leaves a gap, never a duplicate. Never push a `v*` tag by hand except
-to seed a fork (`git tag -a v0.1.0 -m 'seed' && git push origin v0.1.0`). Locally,
-`bash scripts/ci-version.sh` prints what the next build will be called; `--base` the tag it counts
-from; `--replay <major> [<from>]` derives a number by replaying history (how the seed was chosen).
+Commit prefixes (`feat`, `fix`, …) are still required by convention but no longer move the number. One
+step per build. HEAD sitting exactly on the newest tag of its sprint rebuilds that release under the same
+number. **Tags are the source of truth for the patch**: nothing is written back to the repo by CI, and the
+tag is pushed by Jenkins only after a green build — FIRST, before anything is published under that number,
+so a failure after it leaves a gap, never a duplicate. Never push a `v*` tag by hand. Locally,
+`bash scripts/ci-version.sh` prints what the next build will be called and `--base` the tag it counts from
+(`(none)` before a sprint's first release).
 
-AIM's seed is `v0.1.0` on the first pipeline commit: major 0 until the first release that someone
-other than the author runs; the first `feat:` makes it 0.2.0.
+History: the repo was seeded with `v0.1.0` on the first pipeline commit under an earlier scheme. That tag
+is ignored by the sprint scheme (wrong prefix) and stays as a record.
+
+## Starting a sprint
+
+The first commit of sprint N sets `"version": "1.N.0"` in `package.json`, `packages/core/package.json`,
+`apps/worker/package.json` and `apps/web/package.json`, and `sonar.projectVersion=1.N` in
+`sonar-project.properties` (the hand-run fallback; Jenkins overrides it). That is the whole ceremony: the
+first green `main` build of the sprint becomes `v1.N.0`.
 
 ## Where it goes
 
-- Jenkins: the build is named `#12 v0.3.4`; ntfy's build-outcome title carries it.
-- SonarQube: `-Dsonar.projectVersion=MAJOR.MINOR` (overrides `sonar-project.properties`, which stays
-  as the hand-run fallback) — Sonar's new-code window then resets per feature release, not per build.
+- Jenkins: the build is named `#12 v1.0.4`; ntfy's build-outcome title carries it.
+- SonarQube: `-Dsonar.projectVersion=1.<sprint>` (overrides `sonar-project.properties`) — Sonar's
+  new-code window resets per sprint, not per build.
 - The image (once `Dockerfile` exists, plan Task 56): build args `APP_VERSION` (the worker reads it from
   the environment and logs `aim vX.Y.Z` on start) and `NEXT_PUBLIC_APP_VERSION` (inlined into the web
   bundle: the footer shows `vX.Y.Z`, `/api/health` returns `"version"`); OCI labels
-  `org.opencontainers.image.{revision,version,source}`.
+  `org.opencontainers.image.{revision,version,source}`. `VERSION` from `@aim/core` is the package.json
+  value (`1.<sprint>.0`), the sprint baseline; `APP_VERSION` is the exact build.
 - The tailnet registry: `registry.example.com/hotdogstudio/aim:<sha8>`, `:<version>` and
   `:latest` (pushed over loopback on the controller, pulled over the tailnet).
-- The git tag `vX.Y.Z`, annotated with the commits it carries.
+- The git tag `v1.<sprint>.<patch>`, annotated with the commits it carries since the previous tag.
 
 ## Deploying a version
 
 The box with the card reader pins a version in its compose file —
-`image: registry.example.com/hotdogstudio/aim:0.3.4` — and `docker compose pull && up -d`.
+`image: registry.example.com/hotdogstudio/aim:1.0.4` — and `docker compose pull && up -d`.
 Rolling back is the same with the previous number. `:latest` is the newest green `main` build, for
 trying things, not for pinning.
