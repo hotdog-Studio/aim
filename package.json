@@ -6,14 +6,14 @@
   "packageManager": "pnpm@10.34.8",
   "engines": { "node": ">=24" },
   "scripts": {
-    "dev": "node apps/worker/src/main.ts",
+    "dev": "pnpm --filter @aim/worker dev",
     "build": "pnpm -r --if-present build",
     "test": "vitest run",
     "test:unit": "vitest run",
     "test:ci": "vitest run --coverage",
     "lint": "eslint .",
     "lint:report": "eslint . -f json -o results/eslint/eslint-report.json",
-    "typecheck": "tsc -p packages/core && tsc -p apps/worker"
+    "typecheck": "pnpm -r --if-present typecheck"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
