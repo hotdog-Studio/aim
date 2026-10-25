@@ -158,6 +158,33 @@ describe('parseLsblk', () => {
       expect(() => parseLsblk(bad)).toThrow(/lsblk/);
     }
   });
+
+  describe('loop partitions', () => {
+    const partitionedLoop = {
+      blockdevices: [
+        {
+          name: 'loop1',
+          path: '/dev/loop1',
+          type: 'loop',
+          rm: true,
+          hotplug: true,
+          children: [
+            { name: 'loop1p1', path: '/dev/loop1p1', type: 'part', fstype: 'vfat' },
+            { name: 'loop1p2', path: '/dev/loop1p2', type: 'part' },
+          ],
+        },
+      ],
+    };
+
+    it('never returns partitions under a loop device by default, even if flagged removable', () => {
+      expect(parseLsblk(partitionedLoop)).toEqual([]);
+    });
+
+    it('returns loop partitions that have a filesystem with allowLoop', () => {
+      const found = parseLsblk(partitionedLoop, { allowLoop: true });
+      expect(found.map((c) => c.devPath)).toEqual(['/dev/loop1p1']);
+    });
+  });
 });
 
 describe('volumeIdFor', () => {

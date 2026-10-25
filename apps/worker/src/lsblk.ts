@@ -68,7 +68,7 @@ export function parseLsblk(json: unknown, opts: { allowLoop?: boolean } = {}): B
     throw new TypeError('lsblk output is not an object with a blockdevices array');
   }
   const out: BlockCandidate[] = [];
-  const visit = (node: unknown, parent: Inherited | null): void => {
+  const visit = (node: unknown, parent: Inherited | null, inLoop: boolean): void => {
     if (!isRecord(node)) return;
     const pick = (key: keyof Inherited): unknown =>
       present(node[key]) ? node[key] : parent?.[key];
@@ -86,10 +86,14 @@ export function parseLsblk(json: unknown, opts: { allowLoop?: boolean } = {}): B
     const hotplug = normalizeBool(own.hotplug);
     const rm = normalizeBool(own.rm);
 
+    const isLoop = inLoop || type === 'loop';
     const shape = type === 'part' || (type === 'disk' && fstype !== undefined);
     const removable = tran === 'usb' || hotplug || rm;
-    const loop = opts.allowLoop === true && type === 'loop' && fstype !== undefined;
-    if ((shape && removable) || loop) {
+    // Loop images carry no usb/rm/hotplug flags, so with allowLoop they are kept regardless.
+    const keep = isLoop
+      ? opts.allowLoop === true && fstype !== undefined && (type === 'loop' || type === 'part')
+      : shape && removable;
+    if (keep) {
       out.push({
         devPath: typeof node.path === 'string' && node.path !== '' ? node.path : `/dev/${name}`,
         name,
@@ -106,10 +110,10 @@ export function parseLsblk(json: unknown, opts: { allowLoop?: boolean } = {}): B
       });
     }
     if (Array.isArray(node.children)) {
-      for (const child of node.children) visit(child, own);
+      for (const child of node.children) visit(child, own, isLoop);
     }
   };
-  for (const dev of json.blockdevices) visit(dev, null);
+  for (const dev of json.blockdevices) visit(dev, null, false);
   return out;
 }
 
