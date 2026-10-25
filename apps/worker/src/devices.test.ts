@@ -392,6 +392,34 @@ describe('DeviceManager', () => {
     expect(dm.list()[0]).toMatchObject({ id: 'X', state: 'importing', warning: undefined });
   });
 
+  it('removing the card that owns the mount force-unmounts it while a duplicate is held', async () => {
+    const dup = 'Another connected card has the same ID';
+    const calls: string[] = [];
+    const mk = (devPath: string): DeviceInfo => ({ id: 'X', sourceKind: 'block', devPath });
+    let present = [mk('/dev/sdb1'), mk('/dev/sdc1')];
+    const src = {
+      kind: 'block' as const,
+      poll: async () => present,
+      open: async (): Promise<SourceSession> => ({
+        ...okSession('X'),
+        close: async () => {
+          calls.push('close');
+        },
+      }),
+      forceUnmount: async (id: string) => {
+        calls.push(`force:${id}`);
+      },
+    };
+    const dm = make([src]);
+    await dm.tick();
+    present = [mk('/dev/sdc1')];
+    await dm.tick();
+    expect(calls).toEqual(['close', 'force:X']);
+    expect(removedJobs).toEqual([1]);
+    expect(dm.list()).toHaveLength(1);
+    expect(dm.list()[0]).toMatchObject({ id: 'X', state: 'waiting', message: dup });
+  });
+
   it('opens a card that moves to another devPath within one poll instead of holding it', async () => {
     let devPath = '/dev/sdb1';
     let opens = 0;

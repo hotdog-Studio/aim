@@ -252,6 +252,10 @@ export class DeviceManager {
       this.deps.onDeviceRemoved(device.jobId);
     }
     const source = this.sourceOf.get(device);
+    // The mount point is keyed by volume id. A card that never had a session while another
+    // card with its id is connected (a held duplicate) does not own it, so it is left alone.
+    const hadSession = device.session !== undefined;
+    const skipForce = !hadSession && this.sharesId(key, device.info.id);
     // The device is gone, so errors from releasing it are not actionable.
     // Closing the session first marks it closed for any later close() by the importer.
     try {
@@ -260,10 +264,8 @@ export class DeviceManager {
       // ignored
     }
     try {
-      // The mount point is keyed by volume id: while another card with this id is connected
-      // it may be that card's mount, so it is left alone.
       if (
-        !this.sharesId(key, device.info.id) &&
+        !skipForce &&
         source &&
         'forceUnmount' in source &&
         typeof source.forceUnmount === 'function'
