@@ -1,0 +1,58 @@
+#!/usr/bin/env node
+// Linux parity run for the Jenkins stages that a Windows checkout cannot prove:
+// pipes `git archive HEAD` (the COMMITTED tree, never the working copy) into a
+// node:24-bookworm-slim container, installs with the frozen lockfile, then runs
+// lint, typecheck and the coverage suite as the unprivileged `node` user so the
+// POSIX-only tests (chmod 000, symlink creation, 0o600 token mode) and
+// exiftool-vendored's Perl binary actually execute. Nothing is mounted from the
+// host, so the host's node_modules and SQLite files are never touched.
+//
+//   corepack pnpm preflight:linux            # uses node:24-bookworm-slim
+//   PREFLIGHT_IMAGE=node:24-bookworm corepack pnpm preflight:linux
+import { spawn } from 'node:child_process';
+import console from 'node:console';
+import process from 'node:process';
+
+const image = process.env.PREFLIGHT_IMAGE ?? 'node:24-bookworm-slim';
+
+// perl: exiftool-vendored runs the Perl exiftool on Linux and slim ships perl-base only.
+const inContainer = [
+  'set -eu',
+  'mkdir -p /w && cd /w && tar -xf -',
+  'apt-get update -qq >/dev/null',
+  'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends perl ca-certificates >/dev/null',
+  'corepack enable && corepack prepare --activate',
+  'pnpm install --frozen-lockfile',
+  'pnpm lint',
+  'pnpm -r --if-present typecheck',
+  'chown -R node:node /w',
+  'su node -c "cd /w && HOME=/home/node pnpm test:ci"',
+].join(' && ');
+
+const archive = spawn('git', ['archive', '--format=tar', 'HEAD'], {
+  stdio: ['ignore', 'pipe', 'inherit'],
+});
+const docker = spawn('docker', ['run', '--rm', '-i', image, 'sh', '-c', inContainer], {
+  stdio: ['pipe', 'inherit', 'inherit'],
+});
+
+archive.stdout.pipe(docker.stdin);
+archive.on('exit', (code) => {
+  if (code !== 0) {
+    console.error(`git archive exited with ${code}`);
+    docker.kill();
+    process.exitCode = 1;
+  }
+});
+docker.on('error', (err) => {
+  console.error(`docker could not start: ${err.message}`);
+  process.exitCode = 1;
+});
+docker.on('exit', (code) => {
+  console.log(
+    code === 0
+      ? `preflight:linux PASSED (${image})`
+      : `preflight:linux FAILED with exit ${code} (${image})`,
+  );
+  process.exitCode = code ?? 1;
+});

@@ -16,7 +16,9 @@
     "lint": "eslint .",
     "lint:report": "eslint . -f json -o results/eslint/eslint-report.json",
     "typecheck": "pnpm -r --if-present typecheck",
-    "sonar": "node --env-file-if-exists=../../../.env.sonar --env-file-if-exists=.env.sonar node_modules/@sonar/scan/bin/sonar-scanner.js -Dsonar.qualitygate.wait=true"
+    "sonar": "node --env-file-if-exists=../../../.env.sonar --env-file-if-exists=.env.sonar node_modules/@sonar/scan/bin/sonar-scanner.js -Dsonar.qualitygate.wait=true",
+    "preflight": "corepack pnpm lint && corepack pnpm -r --if-present typecheck && corepack pnpm test:ci && corepack pnpm lint:report && corepack pnpm sonar",
+    "preflight:linux": "node scripts/preflight-linux.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
