@@ -13,3 +13,4 @@ e2e/fake/
 e2e/import/
 test/fixtures/cards/*/
 results/
+.superpowers/

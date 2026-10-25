@@ -1,0 +1,28 @@
+{
+  "name": "aim",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.34.8",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "dev": "node apps/worker/src/main.ts",
+    "build": "pnpm -r --if-present build",
+    "test": "vitest run",
+    "test:unit": "vitest run",
+    "test:ci": "vitest run --coverage",
+    "lint": "eslint .",
+    "lint:report": "eslint . -f json -o results/eslint/eslint-report.json",
+    "typecheck": "tsc -p packages/core && tsc -p apps/worker"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "@types/node": "^24.19.2",
+    "@vitest/coverage-v8": "^3.2.7",
+    "eslint": "^9.39.5",
+    "prettier": "^3.9.10",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.72.0",
+    "vitest": "^3.2.7"
+  }
+}
