@@ -1,0 +1,250 @@
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { z } from 'zod';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { EXPECTED_SCHEMA_VERSION } from '@aim/core/db';
+import type { AimEvent, StateSnapshot } from '@aim/core/events';
+import type { ExporterType } from '@aim/core/plugins';
+import { startWorker } from '../test/harness.ts';
+import type { TestWorker } from '../test/harness.ts';
+
+const BASIC = { basic: { 'DCIM/100X/A.JPG': 'x' } };
+
+let worker: TestWorker | undefined;
+
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await worker?.stop();
+  worker = undefined;
+});
+
+/** Builds a card outside the fake dir and moves it in, so a poll never sees it half-written. */
+async function plugCard(w: TestWorker, name: string): Promise<void> {
+  const staging = path.join(w.configDir, 'staging', name);
+  await mkdir(path.join(staging, 'DCIM', '100X'), { recursive: true });
+  await writeFile(path.join(staging, 'DCIM', '100X', 'A.JPG'), 'x');
+  await rename(staging, path.join(w.fakeDir, name));
+}
+
+describe('auth', () => {
+  it('rejects every route without the bearer token', async () => {
+    worker = await startWorker();
+    for (const route of ['/health', '/state', '/plugins', '/events']) {
+      const res = await fetch(worker.url + route);
+      expect(res.status, route).toBe(401);
+      expect(await res.json()).toEqual({ error: 'unauthorized' });
+    }
+    for (const route of ['/settings/reload', '/settings/validate']) {
+      const res = await fetch(worker.url + route, { method: 'POST' });
+      expect(res.status, route).toBe(401);
+    }
+  });
+
+  it('rejects a wrong token, including one of the right length', async () => {
+    worker = await startWorker();
+    for (const header of ['Bearer nope', 'Bearer ' + 'f'.repeat(64), worker.token]) {
+      const res = await fetch(worker.url + '/health', { headers: { Authorization: header } });
+      expect(res.status, header).toBe(401);
+    }
+  });
+
+  it('writes the token to <configDir>/worker.token', async () => {
+    worker = await startWorker();
+    expect(worker.token).toMatch(/^[0-9a-f]{64}$/);
+    expect(await readFile(path.join(worker.configDir, 'worker.token'), 'utf8')).toBe(worker.token);
+  });
+});
+
+describe('health and state', () => {
+  it('GET /health reports the version and the schema version', async () => {
+    worker = await startWorker();
+    const res = await worker.get('/health');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ version: 'dev', schema: EXPECTED_SCHEMA_VERSION });
+  });
+
+  it('logs one start line and reports APP_VERSION', async () => {
+    const lines: string[] = [];
+    worker = await startWorker({ env: { APP_VERSION: '1.1.7' }, log: (line) => lines.push(line) });
+    expect(lines).toEqual(['aim v1.1.7 starting']);
+    expect(await (await worker.get('/health')).json()).toEqual({
+      version: '1.1.7',
+      schema: EXPECTED_SCHEMA_VERSION,
+    });
+    const state = (await (await worker.get('/state')).json()) as StateSnapshot;
+    expect(state.health).toEqual({
+      worker_version: '1.1.7',
+      schema: EXPECTED_SCHEMA_VERSION,
+      immich: {},
+      roots: {},
+      notifiers: {},
+    });
+  });
+
+  it('lists a fake card as waiting when no exporters are enabled', async () => {
+    worker = await startWorker({ fakeCards: BASIC });
+    const found = await worker.waitFor((s) => s.devices.length === 1);
+    expect(found.devices[0]?.id).toBe('fake-basic');
+    const state = await worker.waitFor((s) => s.devices[0]?.state === 'waiting');
+    expect(state.devices).toEqual([
+      expect.objectContaining({
+        id: 'fake-basic',
+        state: 'waiting',
+        message: 'No exporters enabled',
+        sourceKind: 'fake',
+        label: 'basic',
+      }),
+    ]);
+    expect(state).toMatchObject({ jobs: [], queue: [], paused: false });
+  }, 10_000);
+
+  it('does not inherit AIM_* values from the test process', async () => {
+    vi.stubEnv('AIM_AUTO_IMPORT', 'false');
+    worker = await startWorker();
+    expect(worker.settings.get().general.auto_import).toBe(true);
+  });
+
+  it('queue is a stub until the job queue lands', async () => {
+    worker = await startWorker();
+    await expect(worker.queue.enqueue('fake-basic', 'manual')).rejects.toThrow(
+      'queue not available',
+    );
+  });
+});
+
+describe('GET /events', () => {
+  it('sends a state frame first, then a device frame when a card is plugged', async () => {
+    worker = await startWorker({ env: { AIM_POLL_INTERVAL_S: '1' } });
+    const seen: AimEvent[] = [];
+    for await (const e of worker.events()) {
+      seen.push(e);
+      if (seen.length === 1) await plugCard(worker, 'second');
+      if (e.type === 'device' && e.device.id === 'fake-second') break;
+    }
+    expect(seen[0]).toMatchObject({ type: 'state', state: { devices: [], paused: false } });
+    expect(seen.at(-1)).toMatchObject({
+      type: 'device',
+      device: { id: 'fake-second', sourceKind: 'fake' },
+    });
+  }, 10_000);
+
+  it('sends a ping comment every pingMs', async () => {
+    worker = await startWorker({ pingMs: 50 });
+    const res = await worker.get('/events');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('text/event-stream');
+    expect(res.headers.get('cache-control')).toBe('no-cache');
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    let text = '';
+    try {
+      while (!text.includes(': ping\n\n')) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        text += decoder.decode(value, { stream: true });
+      }
+    } finally {
+      await reader.cancel();
+    }
+    expect(text.startsWith('data: {"type":"state"')).toBe(true);
+    expect(text).toContain('\n\n: ping\n\n');
+  });
+
+  it('unsubscribes from the bus when the client aborts', async () => {
+    worker = await startWorker();
+    const before = worker.bus.listenerCount();
+    const stream = worker.events()[Symbol.asyncIterator]();
+    const first = await stream.next();
+    expect(first.value).toMatchObject({ type: 'state' });
+    expect(worker.bus.listenerCount()).toBe(before + 1);
+    await stream.return?.();
+    const deadline = Date.now() + 1000;
+    while (worker.bus.listenerCount() !== before && Date.now() < deadline) await delay(20);
+    expect(worker.bus.listenerCount()).toBe(before);
+  });
+});
+
+describe('settings routes', () => {
+  it('POST /settings/reload re-reads the row and answers 204', async () => {
+    worker = await startWorker();
+    expect(worker.settings.get().general.auto_import).toBe(true);
+    worker.db.sqlite
+      .prepare("update settings set value = ? where key = 'app'")
+      .run(JSON.stringify({ version: 1, general: { auto_import: false } }));
+    const res = await worker.post('/settings/reload');
+    expect(res.status).toBe(204);
+    expect(worker.settings.get().general.auto_import).toBe(false);
+  });
+
+  it('POST /settings/validate accepts a valid document', async () => {
+    worker = await startWorker();
+    const res = await worker.post('/settings/validate', {});
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ errors: [] });
+  });
+
+  it('POST /settings/validate reports a schema error by path', async () => {
+    worker = await startWorker();
+    const res = await worker.post('/settings/validate', { general: { poll_interval_s: 99 } });
+    expect(res.status).toBe(200);
+    const { errors } = (await res.json()) as { errors: Array<{ path: string; message: string }> };
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.path).toBe('general.poll_interval_s');
+    expect(errors[0]?.message).toBeTruthy();
+  });
+
+  it('POST /settings/validate flags instances of unknown plugin types', async () => {
+    worker = await startWorker();
+    const one = await worker.post('/settings/validate', {
+      exporters: [{ id: 'nas', type: 'nope', name: 'NAS' }],
+    });
+    expect(await one.json()).toEqual({
+      errors: [{ path: 'exporters.0.type', message: 'Unknown exporter type "nope"' }],
+    });
+    const all = await worker.post('/settings/validate', {
+      exporters: [{ id: 'a', type: 'x', name: 'A' }],
+      transforms: [{ id: 'b', type: 'y', name: 'B' }],
+      notifiers: [{ id: 'c', type: 'z', name: 'C' }],
+    });
+    const { errors } = (await all.json()) as { errors: Array<{ path: string }> };
+    expect(errors.map((e) => e.path)).toEqual([
+      'exporters.0.type',
+      'transforms.0.type',
+      'notifiers.0.type',
+    ]);
+  });
+
+  it('POST /settings/validate checks instance configs against the plugin schema', async () => {
+    worker = await startWorker();
+    const sample: ExporterType = {
+      pluginKind: 'exporter',
+      typeId: 'sample',
+      displayName: 'Sample',
+      config: z.object({ path: z.string().min(1) }),
+      create: () => ({ validate: async () => [], export: async function* () {} }),
+    };
+    worker.plugins.register(sample);
+    const good = await worker.post('/settings/validate', {
+      exporters: [{ id: 'nas', type: 'sample', name: 'NAS', config: { path: '/import' } }],
+    });
+    expect(await good.json()).toEqual({ errors: [] });
+    const bad = await worker.post('/settings/validate', {
+      exporters: [
+        { id: 'nas', type: 'sample', name: 'NAS', config: { path: '/import' } },
+        { id: 'usb', type: 'sample', name: 'USB', config: { path: '' } },
+      ],
+    });
+    const { errors } = (await bad.json()) as { errors: Array<{ path: string }> };
+    expect(errors.map((e) => e.path)).toEqual(['exporters.1.config.path']);
+  });
+});
+
+describe('GET /plugins', () => {
+  it('lists no plugins and no load errors yet', async () => {
+    worker = await startWorker();
+    const res = await worker.get('/plugins');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ plugins: [], errors: [] });
+  });
+});

@@ -1,0 +1,52 @@
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { ensureWorkerToken } from './token.ts';
+
+let dir: string;
+
+beforeEach(async () => {
+  dir = await mkdtemp(path.join(tmpdir(), 'aim-token-'));
+});
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+const tokenFile = () => path.join(dir, 'worker.token');
+
+describe('ensureWorkerToken', () => {
+  it('writes a fresh token of 32 random bytes as lowercase hex, then keeps it', async () => {
+    const token = await ensureWorkerToken(dir);
+    expect(token).toMatch(/^[0-9a-f]{64}$/);
+    expect(await readFile(tokenFile(), 'utf8')).toBe(token);
+    expect(await ensureWorkerToken(dir)).toBe(token);
+  });
+
+  it.skipIf(process.platform === 'win32')('creates the file with mode 0600', async () => {
+    await ensureWorkerToken(dir);
+    expect((await stat(tokenFile())).mode & 0o777).toBe(0o600);
+  });
+
+  it('reuses an existing token and leaves the file alone', async () => {
+    await writeFile(tokenFile(), 'abc123\n');
+    expect(await ensureWorkerToken(dir)).toBe('abc123');
+    expect(await readFile(tokenFile(), 'utf8')).toBe('abc123\n');
+  });
+
+  it('replaces a blank token file', async () => {
+    await writeFile(tokenFile(), ' \n');
+    const token = await ensureWorkerToken(dir);
+    expect(token).toMatch(/^[0-9a-f]{64}$/);
+    expect(await readFile(tokenFile(), 'utf8')).toBe(token);
+  });
+
+  it('gives two fresh directories different tokens', async () => {
+    const other = await mkdtemp(path.join(tmpdir(), 'aim-token-'));
+    try {
+      expect(await ensureWorkerToken(dir)).not.toBe(await ensureWorkerToken(other));
+    } finally {
+      await rm(other, { recursive: true, force: true });
+    }
+  });
+});

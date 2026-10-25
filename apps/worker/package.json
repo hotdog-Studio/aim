@@ -11,6 +11,8 @@
     "@aim/core": "workspace:*",
     "drizzle-orm": "^0.45.4",
     "exiftool-vendored": "^39.0.1",
-    "p-limit": "^7.3.3"
+    "fastify": "^5.12.7",
+    "p-limit": "^7.3.3",
+    "zod": "^4.6.7"
   }
 }
