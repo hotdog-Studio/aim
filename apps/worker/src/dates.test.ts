@@ -1,0 +1,154 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { exiftool } from 'exiftool-vendored';
+import type { Tags } from 'exiftool-vendored';
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { writeTinyJpeg, writeTinyMp4 } from '../../../test/helpers/media.ts';
+import { applyOffset, endExiftool, isSuspiciousDate, readDates, wallClockFromExif } from './dates.ts';
+
+let dir: string;
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'aim-dates-'));
+});
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+afterAll(async () => {
+  await endExiftool();
+});
+
+const MTIME_2024 = Date.UTC(2024, 4, 1, 12, 0, 0);
+
+describe('readDates', () => {
+  it('reads EXIF wall-clock, camera and make', async () => {
+    const p = join(dir, 'a.jpg');
+    await writeTinyJpeg(p, { DateTimeOriginal: '2026:10:23 14:30:12', Model: 'X-T4', Make: 'FUJIFILM' });
+    const [r] = await readDates([{ path: p, mtime: MTIME_2024 }], { clockOffsetMs: 0 });
+    expect(r).toEqual({
+      taken: { year: 2026, month: 10, day: 23, hour: 14, minute: 30, second: 12 },
+      source: 'exif',
+      camera: 'X-T4',
+      make: 'FUJIFILM',
+      suspicious: false,
+    });
+  });
+
+  it('falls back to mtime when there is no EXIF', async () => {
+    const p = join(dir, 'b.jpg');
+    await writeTinyJpeg(p);
+    const [r] = await readDates([{ path: p, mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'UTC' });
+    expect(r?.source).toBe('mtime');
+    expect(r?.taken).toEqual({ year: 2024, month: 5, day: 1, hour: 12, minute: 0, second: 0 });
+    expect(r?.suspicious).toBe(false);
+    expect(r?.camera).toBeUndefined();
+  });
+
+  it('flags a 1970 mtime as suspicious with no usable date', async () => {
+    const p = join(dir, 'c.jpg');
+    await writeTinyJpeg(p);
+    const [r] = await readDates([{ path: p, mtime: 0 }], { clockOffsetMs: 0, tz: 'UTC' });
+    expect(r?.source).toBe('mtime');
+    expect(r?.taken).toBeUndefined();
+    expect(r?.suspicious).toBe(true);
+  });
+
+  it('flags an EXIF date before 2001 as suspicious but keeps it', async () => {
+    const p = join(dir, 'd.jpg');
+    await writeTinyJpeg(p, { DateTimeOriginal: '1999:12:31 10:00:00' });
+    const [r] = await readDates([{ path: p, mtime: MTIME_2024 }], { clockOffsetMs: 0 });
+    expect(r?.source).toBe('exif');
+    expect(r?.taken?.year).toBe(1999);
+    expect(r?.suspicious).toBe(true);
+  });
+
+  it('applies the clock offset across midnight', async () => {
+    const p = join(dir, 'e.jpg');
+    await writeTinyJpeg(p, { DateTimeOriginal: '2026:10:23 23:30:00' });
+    const [r] = await readDates([{ path: p, mtime: MTIME_2024 }], { clockOffsetMs: 3_600_000 });
+    expect(r?.taken).toEqual({ year: 2026, month: 10, day: 24, hour: 0, minute: 30, second: 0 });
+  });
+
+  it('applies the clock offset to mtime fallbacks too', async () => {
+    const p = join(dir, 'f.jpg');
+    await writeTinyJpeg(p);
+    const [r] = await readDates([{ path: p, mtime: Date.UTC(2024, 4, 1, 23, 30) }], {
+      clockOffsetMs: 3_600_000,
+      tz: 'UTC',
+    });
+    expect(r?.taken).toEqual({ year: 2024, month: 5, day: 2, hour: 0, minute: 30, second: 0 });
+  });
+
+  it('falls back to mtime for a corrupt file without throwing', async () => {
+    const p = join(dir, 'bad.jpg');
+    await writeFile(p, 'this is not an image');
+    const [r] = await readDates([{ path: p, mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'UTC' });
+    expect(r?.source).toBe('mtime');
+    expect(r?.taken?.year).toBe(2024);
+  });
+
+  it('falls back to mtime when the reader rejects', async () => {
+    const read = (): Promise<Tags> => Promise.reject(new Error('boom'));
+    const [r] = await readDates([{ path: 'x', mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'UTC', read });
+    expect(r?.source).toBe('mtime');
+  });
+
+  it('keeps input order and reads at most 4 files at once', async () => {
+    const files: Array<{ path: string; mtime: number }> = [];
+    for (let i = 0; i < 10; i++) {
+      const p = join(dir, `f${i}.jpg`);
+      await writeTinyJpeg(p, { DateTimeOriginal: `2026:10:23 10:00:0${i}` });
+      files.push({ path: p, mtime: MTIME_2024 });
+    }
+    let inFlight = 0;
+    let max = 0;
+    const read = async (p: string): Promise<Tags> => {
+      inFlight++;
+      max = Math.max(max, inFlight);
+      try {
+        return await exiftool.read(p, { readArgs: ['-fast'] });
+      } finally {
+        inFlight--;
+      }
+    };
+    const out = await readDates(files, { clockOffsetMs: 0, read });
+    expect(out.map((r) => r.taken?.second)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(max).toBeLessThanOrEqual(4);
+    expect(max).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('helpers', () => {
+  it('wallClockFromExif ignores zone and defaults missing seconds', () => {
+    const dt = { year: 2026, month: 1, day: 2, hour: 3, minute: 4, second: undefined, zone: 'UTC+5' };
+    expect(wallClockFromExif(dt as never)).toEqual({ year: 2026, month: 1, day: 2, hour: 3, minute: 4, second: 0 });
+  });
+
+  it('applyOffset is zone-independent and handles negative offsets', () => {
+    const w = { year: 2026, month: 1, day: 1, hour: 0, minute: 10, second: 0 };
+    expect(applyOffset(w, -3_600_000)).toEqual({ year: 2025, month: 12, day: 31, hour: 23, minute: 10, second: 0 });
+  });
+
+  it('isSuspiciousDate is year < 2001', () => {
+    const w = { year: 2000, month: 12, day: 31, hour: 0, minute: 0, second: 0 };
+    expect(isSuspiciousDate(w)).toBe(true);
+    expect(isSuspiciousDate({ ...w, year: 2001 })).toBe(false);
+  });
+});
+
+describe('writeTinyMp4', () => {
+  it('is recognised by exiftool as MP4', async () => {
+    const p = join(dir, 'clip.mp4');
+    await writeTinyMp4(p);
+    const t = await exiftool.read(p);
+    expect(t.FileType).toBe('MP4');
+    expect(t.errors ?? []).toEqual([]);
+  });
+});
+
+describe('endExiftool', () => {
+  it('is safe to call twice', async () => {
+    await endExiftool();
+    await endExiftool();
+  });
+});

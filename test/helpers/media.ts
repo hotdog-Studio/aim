@@ -1,0 +1,46 @@
+import { writeFile, utimes } from 'node:fs/promises';
+import { exiftool } from 'exiftool-vendored';
+
+/** A valid 1x1 baseline JPEG; exiftool can write EXIF into it. */
+export const TINY_JPEG = Buffer.from(
+  '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=',
+  'base64',
+);
+
+/** Writes the tiny JPEG, then optional EXIF tags, then optional mtime (set last: writing resets it). */
+export async function writeTinyJpeg(
+  path: string,
+  tags?: Record<string, string | number>,
+  mtime?: Date,
+): Promise<void> {
+  await writeFile(path, TINY_JPEG);
+  if (tags !== undefined && Object.keys(tags).length > 0) {
+    await exiftool.write(path, tags, { writeArgs: ['-overwrite_original'] });
+  }
+  if (mtime !== undefined) await utimes(path, mtime, mtime);
+}
+
+function box(type: string, payload: Buffer): Buffer {
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(8 + payload.length, 0);
+  head.write(type, 4, 'latin1');
+  return Buffer.concat([head, payload]);
+}
+
+/** Writes a structurally valid (not playable) MP4: ftyp(isom) + moov(mvhd). */
+export async function writeTinyMp4(path: string): Promise<void> {
+  const ftyp = Buffer.alloc(16);
+  ftyp.write('isom', 0, 'latin1'); // major brand
+  ftyp.writeUInt32BE(512, 4); // minor version
+  ftyp.write('isom', 8, 'latin1');
+  ftyp.write('mp41', 12, 'latin1');
+  const mvhd = Buffer.alloc(100); // version 0 + flags, then 96 bytes of fields
+  mvhd.writeUInt32BE(1000, 12); // timescale
+  mvhd.writeUInt32BE(0x00010000, 20); // rate 1.0
+  mvhd.writeUInt16BE(0x0100, 24); // volume 1.0
+  mvhd.writeUInt32BE(0x00010000, 36); // identity matrix
+  mvhd.writeUInt32BE(0x00010000, 52);
+  mvhd.writeUInt32BE(0x40000000, 68);
+  mvhd.writeUInt32BE(2, 96); // next track id
+  await writeFile(path, Buffer.concat([box('ftyp', ftyp), box('moov', box('mvhd', mvhd))]));
+}

@@ -9,6 +9,8 @@
   },
   "dependencies": {
     "@aim/core": "workspace:*",
-    "drizzle-orm": "^0.45.4"
+    "drizzle-orm": "^0.45.4",
+    "exiftool-vendored": "^39.0.1",
+    "p-limit": "^7.3.3"
   }
 }
