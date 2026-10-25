@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.34.8",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "dev": "pnpm --filter @aim/worker dev",
     "build": "pnpm -r --if-present build",
@@ -13,10 +15,12 @@
     "test:ci": "vitest run --coverage",
     "lint": "eslint .",
     "lint:report": "eslint . -f json -o results/eslint/eslint-report.json",
-    "typecheck": "pnpm -r --if-present typecheck"
+    "typecheck": "pnpm -r --if-present typecheck",
+    "sonar": "node --env-file-if-exists=../../../.env.sonar --env-file-if-exists=.env.sonar node_modules/@sonar/scan/bin/sonar-scanner.js -Dsonar.qualitygate.wait=true"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
+    "@sonar/scan": "^5.0.2",
     "@types/node": "^24.19.2",
     "@vitest/coverage-v8": "^3.2.7",
     "eslint": "^9.39.5",

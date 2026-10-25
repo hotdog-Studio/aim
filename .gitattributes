@@ -1,6 +1,9 @@
 # Linux container build: keep LF in the working tree on every platform.
 * text=auto eol=lf
 
-# Strip lines ending in `#gitignore` at commit time (git config filter.gitignore.clean),
-# so a local sonar.token= line in sonar-project.properties never ships.
+# Safety net: strip whole lines ending in `#gitignore` from *.properties at commit
+# time (git config filter.gitignore.clean). Do not rely on it for sonar.token —
+# the marker is not a comment inside a .properties value, so the scanner would
+# read it as part of the token. Local Sonar credentials live in `.env.sonar`
+# (gitignored); see the header of sonar-project.properties.
 *.properties filter=gitignore
