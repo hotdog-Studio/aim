@@ -1,0 +1,386 @@
+import { eq, inArray } from 'drizzle-orm';
+import { volumes } from '@aim/core/db';
+import type { Db } from '@aim/core/db';
+import type { DeviceState, DeviceView, JobStatus } from '@aim/core/events';
+import type { NotifyEvent } from '@aim/core/notifications';
+import type { DeviceInfo, Source, SourceSession } from '@aim/core/plugins';
+import { CardRulesSchema, resolveSettings } from '@aim/core/rules';
+import type { CardRules } from '@aim/core/rules';
+import type { AppSettings } from '@aim/core/settings';
+import type { Bus } from './bus.ts';
+
+export interface Device {
+  info: DeviceInfo;
+  state: DeviceState;
+  message?: string;
+  warning?: string;
+  session?: SourceSession;
+  jobId?: number;
+  newFiles?: number;
+  seenAt: number;
+}
+
+export interface DeviceManagerDeps {
+  sources: Source[];
+  db: Db;
+  bus: Bus;
+  settings: () => AppSettings;
+  enqueue: (
+    volumeId: string,
+    trigger: 'auto' | 'manual',
+    opts?: { exporters?: string[] },
+  ) => Promise<number>;
+  onDeviceRemoved: (jobId: number) => void;
+  notify?: (ev: NotifyEvent) => void;
+  now?: () => number;
+  log?: (level: 'info' | 'warn' | 'error', line: string) => void;
+}
+
+/** Thrown when an operation clashes with a running import. */
+export class ConflictError extends Error {
+  constructor(message?: string) {
+    super(message);
+    this.name = 'ConflictError';
+  }
+}
+
+const DUPLICATE_ID_WARNING = 'Another connected card has the same ID';
+
+function keyOf(info: DeviceInfo): string {
+  return info.devPath ?? info.port ?? info.id;
+}
+
+function messageOf(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+function defaultLog(level: 'info' | 'warn' | 'error', line: string): void {
+  if (level === 'info') console.log(line);
+  else console.error(line);
+}
+
+/** Text of `volumes.rules` as CardRules; anything unreadable counts as no rules. */
+function parseRules(text: string | null | undefined): CardRules | null {
+  if (!text) return null;
+  try {
+    const parsed = CardRulesSchema.safeParse(JSON.parse(text));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+/** In-memory model of the plugged-in cards, driven by polling the sources. */
+export class DeviceManager {
+  private devices = new Map<string, Device>();
+  private sourceOf = new WeakMap<Device, Source>();
+  private failingSources = new Set<Source>();
+  private deps: DeviceManagerDeps;
+  private now: () => number;
+  private log: (level: 'info' | 'warn' | 'error', line: string) => void;
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private ticking = false;
+
+  constructor(deps: DeviceManagerDeps) {
+    this.deps = deps;
+    this.now = deps.now ?? Date.now;
+    this.log = deps.log ?? defaultLog;
+  }
+
+  private iso(): string {
+    return new Date(this.now()).toISOString();
+  }
+
+  /** Polls every source and reconciles the device map. Overlapping calls return at once. */
+  async tick(): Promise<void> {
+    if (this.ticking) return;
+    this.ticking = true;
+    try {
+      await this.poll();
+    } finally {
+      this.ticking = false;
+    }
+  }
+
+  private async poll(): Promise<void> {
+    const present = new Map<string, { info: DeviceInfo; source: Source }>();
+    for (const source of this.deps.sources) {
+      let infos: DeviceInfo[];
+      try {
+        infos = await source.poll();
+      } catch (e) {
+        if (!this.failingSources.has(source)) {
+          this.failingSources.add(source);
+          this.log('error', `device poll failed (${source.kind}): ${messageOf(e)}`);
+        }
+        // Keep what this source reported before; a failed poll is not a removal.
+        for (const [key, d] of this.devices) {
+          if (this.sourceOf.get(d) === source) present.set(key, { info: d.info, source });
+        }
+        continue;
+      }
+      this.failingSources.delete(source);
+      for (const info of infos) present.set(keyOf(info), { info, source });
+    }
+
+    for (const [key, { info, source }] of present) {
+      const known = this.devices.get(key);
+      if (known) {
+        known.info = info;
+        known.seenAt = this.now();
+      } else {
+        await this.handleAdded(key, info, source);
+      }
+    }
+    for (const [key, d] of [...this.devices]) {
+      if (!present.has(key)) await this.handleRemoved(key, d);
+    }
+    this.updateWarnings();
+  }
+
+  private updateWarnings(): void {
+    const counts = new Map<string, number>();
+    for (const d of this.devices.values()) counts.set(d.info.id, (counts.get(d.info.id) ?? 0) + 1);
+    for (const d of this.devices.values()) {
+      const warning = (counts.get(d.info.id) ?? 0) > 1 ? DUPLICATE_ID_WARNING : undefined;
+      if (d.warning === warning) continue;
+      d.warning = warning;
+      this.emitDevice(d);
+    }
+  }
+
+  private async handleAdded(key: string, info: DeviceInfo, source: Source): Promise<void> {
+    const { db } = this.deps;
+    const at = this.iso();
+    const meta = {
+      label: info.label,
+      vendor: info.vendor,
+      model: info.model,
+      fstype: info.fstype,
+      size: info.size,
+    };
+    let row = db.select().from(volumes).where(eq(volumes.id, info.id)).get();
+    const isNew = row === undefined;
+    if (row === undefined) {
+      db.insert(volumes).values({ id: info.id, ...meta, first_seen: at, last_seen: at }).run();
+    } else {
+      db.update(volumes).set({ ...meta, last_seen: at }).where(eq(volumes.id, info.id)).run();
+    }
+    row = db.select().from(volumes).where(eq(volumes.id, info.id)).get()!;
+
+    const device: Device = { info, state: 'detected', seenAt: this.now() };
+    this.devices.set(key, device);
+    this.sourceOf.set(device, source);
+
+    if (row.ignored) {
+      device.state = 'ignored';
+      this.emitDevice(device);
+      return;
+    }
+    this.emitDevice(device);
+
+    try {
+      device.session = await source.open(info);
+    } catch (e) {
+      this.fail(device, messageOf(e));
+      return;
+    }
+    const session = device.session;
+    const resolved = resolveSettings(this.deps.settings(), parseRules(row.rules));
+
+    if (resolved.general.require_dcim && !(await session.hasDcim())) {
+      await session.close();
+      device.session = undefined;
+      device.state = 'not_camera';
+      this.emitDevice(device);
+      return;
+    }
+    this.deps.notify?.({ name: 'card.detected', at, volume: row });
+
+    if (resolved.exporters.length === 0) {
+      this.wait(device, 'No exporters enabled');
+    } else if (resolved.general.ask_on_new_card && isNew) {
+      this.wait(device, 'New card: set rules or import');
+    } else if (resolved.general.auto_import) {
+      try {
+        device.jobId = await this.deps.enqueue(info.id, 'auto');
+        device.state = 'importing';
+        this.emitDevice(device);
+      } catch (e) {
+        this.fail(device, messageOf(e));
+      }
+    } else {
+      this.wait(device, 'Auto-import is off');
+    }
+  }
+
+  private wait(device: Device, message: string): void {
+    device.state = 'waiting';
+    device.message = message;
+    this.emitDevice(device);
+  }
+
+  private fail(device: Device, message: string): void {
+    device.state = 'error';
+    device.message = message;
+    this.emitDevice(device);
+  }
+
+  private async handleRemoved(key: string, device: Device): Promise<void> {
+    if (device.state === 'importing' && device.jobId !== undefined) {
+      this.deps.onDeviceRemoved(device.jobId);
+    }
+    const source = this.sourceOf.get(device);
+    try {
+      if (source && 'forceUnmount' in source && typeof source.forceUnmount === 'function') {
+        await (source.forceUnmount as (id: string) => Promise<void>)(device.info.id);
+      } else {
+        await device.session?.close();
+      }
+    } catch {
+      // the device is gone; there is nothing left to release
+    }
+    this.devices.delete(key);
+    this.deps.bus.emit({ type: 'device_removed', id: device.info.id });
+  }
+
+  start(intervalMs: number): void {
+    this.stop();
+    this.timer = setInterval(() => {
+      this.tick().catch((e) => this.log('error', `device tick failed: ${messageOf(e)}`));
+    }, intervalMs);
+    this.timer.unref();
+  }
+
+  stop(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  list(): DeviceView[] {
+    return this.viewsOf([...this.devices.values()]);
+  }
+
+  get(id: string): Device | undefined {
+    for (const d of this.devices.values()) if (d.info.id === id) return d;
+    return undefined;
+  }
+
+  private require(id: string): Device {
+    const d = this.get(id);
+    if (!d) throw new Error(`Unknown device ${id}`);
+    return d;
+  }
+
+  /** Returns the open session, opening one when needed. */
+  async openSession(id: string): Promise<SourceSession> {
+    const device = this.require(id);
+    if (device.session) return device.session;
+    const source = this.sourceOf.get(device);
+    if (!source) throw new Error(`No source for device ${id}`);
+    try {
+      device.session = await source.open(device.info);
+      return device.session;
+    } catch (e) {
+      this.fail(device, messageOf(e));
+      throw e;
+    }
+  }
+
+  async unmount(id: string): Promise<void> {
+    const device = this.require(id);
+    if (device.state === 'importing') throw new ConflictError('Import in progress');
+    const session = device.session;
+    device.session = undefined;
+    await session?.close();
+    device.state = 'done';
+    device.message = 'Unmounted';
+    this.emitDevice(device);
+  }
+
+  setState(id: string, state: DeviceState, message?: string): void {
+    const device = this.require(id);
+    device.state = state;
+    device.message = message;
+    this.emitDevice(device);
+  }
+
+  setNewFiles(id: string, n: number): void {
+    const device = this.require(id);
+    device.newFiles = n;
+    this.emitDevice(device);
+  }
+
+  jobStarted(volumeId: string, jobId: number): void {
+    const device = this.require(volumeId);
+    device.jobId = jobId;
+    device.state = 'importing';
+    device.message = undefined;
+    this.emitDevice(device);
+  }
+
+  async jobFinished(volumeId: string, status: JobStatus, message?: string): Promise<void> {
+    const device = this.require(volumeId);
+    device.jobId = undefined;
+    device.state = status === 'failed' ? 'error' : 'done';
+    device.message = message;
+
+    const row = this.deps.db.select().from(volumes).where(eq(volumes.id, volumeId)).get();
+    const resolved = resolveSettings(this.deps.settings(), parseRules(row?.rules));
+    if (resolved.general.unmount_when_done && device.session) {
+      const session = device.session;
+      device.session = undefined;
+      try {
+        await session.close();
+      } catch (e) {
+        this.log('warn', `unmount of ${volumeId} failed: ${messageOf(e)}`);
+      }
+    }
+    if (device.state === 'done' && row) {
+      this.deps.notify?.({ name: 'card.removable', at: this.iso(), volume: row });
+    }
+    this.emitDevice(device);
+  }
+
+  hasExportersEnabled(): boolean {
+    return this.deps.settings().exporters.some((e) => e.enabled);
+  }
+
+  private emitDevice(device: Device): void {
+    const [view] = this.viewsOf([device]);
+    if (view) this.deps.bus.emit({ type: 'device', device: view });
+  }
+
+  /** Builds views; nickname and rules come fresh from the DB, which the web app edits. */
+  private viewsOf(devices: Device[]): DeviceView[] {
+    if (devices.length === 0) return [];
+    const ids = [...new Set(devices.map((d) => d.info.id))];
+    const rows = new Map(
+      this.deps.db
+        .select()
+        .from(volumes)
+        .where(inArray(volumes.id, ids))
+        .all()
+        .map((r) => [r.id, r]),
+    );
+    return devices.map((d) => {
+      const row = rows.get(d.info.id);
+      return {
+        id: d.info.id,
+        state: d.state,
+        message: d.message,
+        warning: d.warning,
+        sourceKind: d.info.sourceKind,
+        label: d.info.label,
+        nickname: row?.nickname ?? undefined,
+        vendor: d.info.vendor,
+        model: d.info.model,
+        size: d.info.size,
+        fstype: d.info.fstype,
+        newFiles: d.newFiles,
+        hasRules: row?.rules != null && row.rules !== '',
+        jobId: d.jobId,
+      };
+    });
+  }
+}

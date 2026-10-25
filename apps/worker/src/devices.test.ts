@@ -1,0 +1,385 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { eq } from 'drizzle-orm';
+import { migrateDb, openDb, volumes } from '@aim/core/db';
+import type { Db } from '@aim/core/db';
+import type { AimEvent } from '@aim/core/events';
+import type { NotifyEvent } from '@aim/core/notifications';
+import type { DeviceInfo, Source, SourceSession } from '@aim/core/plugins';
+import { defaultSettings } from '@aim/core/settings';
+import type { AppSettings } from '@aim/core/settings';
+import { Bus } from './bus.ts';
+import { ConflictError, DeviceManager } from './devices.ts';
+import { FakeSource } from './sources/fake.ts';
+
+const FOLDER = { id: 'f1', type: 'folder', name: 'Folder', enabled: true, order: 0, config: {} };
+
+let db: Db;
+let root: string;
+let settingsDoc: AppSettings;
+let events: AimEvent[];
+let notified: NotifyEvent[];
+let enqueued: Array<[string, string]>;
+let enqueueFails: string | null;
+let removedJobs: number[];
+let logs: string[];
+let nextJob: number;
+let clock: number;
+
+async function card(name: string, dcim = true): Promise<void> {
+  const dir = path.join(root, 'cards', name, dcim ? 'DCIM/100X' : 'docs');
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, dcim ? 'A.JPG' : 'a.txt'), 'x');
+}
+
+function make(sources?: Source[]): DeviceManager {
+  const bus = new Bus();
+  bus.on((e) => events.push(e));
+  return new DeviceManager({
+    sources: sources ?? [new FakeSource(path.join(root, 'cards'))],
+    db,
+    bus,
+    settings: () => settingsDoc,
+    enqueue: async (id, trigger) => {
+      enqueued.push([id, trigger]);
+      if (enqueueFails !== null) throw new Error(enqueueFails);
+      return nextJob++;
+    },
+    onDeviceRemoved: (jobId) => removedJobs.push(jobId),
+    notify: (ev) => notified.push(ev),
+    now: () => clock,
+    log: (_level, line) => logs.push(line),
+  });
+}
+
+beforeEach(async () => {
+  db = openDb(':memory:');
+  migrateDb(db);
+  root = await mkdtemp(path.join(tmpdir(), 'aim-devices-'));
+  settingsDoc = defaultSettings();
+  settingsDoc.exporters = [FOLDER];
+  events = [];
+  notified = [];
+  enqueued = [];
+  enqueueFails = null;
+  removedJobs = [];
+  logs = [];
+  nextJob = 1;
+  clock = Date.parse('2026-01-01T00:00:00Z');
+});
+
+afterEach(async () => {
+  db.sqlite.close();
+  await rm(root, { recursive: true, force: true });
+});
+
+describe('DeviceManager', () => {
+  it('auto-imports a DCIM card and records the volume', async () => {
+    await card('basic');
+    const dm = make();
+    await dm.tick();
+    expect(enqueued).toEqual([['fake-basic', 'auto']]);
+    const d = dm.get('fake-basic');
+    expect(d?.state).toBe('importing');
+    expect(d?.jobId).toBe(1);
+    const row = db.select().from(volumes).where(eq(volumes.id, 'fake-basic')).get();
+    expect(row?.first_seen).toBe('2026-01-01T00:00:00.000Z');
+    expect(row?.label).toBe('basic');
+    expect(notified.map((n) => n.name)).toEqual(['card.detected']);
+    expect(events.some((e) => e.type === 'device' && e.device.state === 'importing')).toBe(true);
+  });
+
+  it('keeps first_seen and refreshes last_seen for a known volume', async () => {
+    await card('basic');
+    await make().tick();
+    clock += 60_000;
+    await make().tick();
+    const row = db.select().from(volumes).where(eq(volumes.id, 'fake-basic')).get();
+    expect(row?.first_seen).toBe('2026-01-01T00:00:00.000Z');
+    expect(row?.last_seen).toBe('2026-01-01T00:01:00.000Z');
+  });
+
+  it('marks a card without DCIM as not_camera when require_dcim is on', async () => {
+    await card('docs', false);
+    const dm = make();
+    await dm.tick();
+    expect(dm.get('fake-docs')?.state).toBe('not_camera');
+    expect(dm.get('fake-docs')?.session).toBeUndefined();
+    expect(enqueued).toEqual([]);
+    expect(notified).toEqual([]);
+  });
+
+  it('marks ignored volumes and never opens them', async () => {
+    await card('basic');
+    db.insert(volumes).values({ id: 'fake-basic', ignored: 1 }).run();
+    const dm = make();
+    await dm.tick();
+    expect(dm.get('fake-basic')?.state).toBe('ignored');
+    expect(dm.get('fake-basic')?.session).toBeUndefined();
+    expect(enqueued).toEqual([]);
+  });
+
+  it('waits when no exporter is enabled', async () => {
+    await card('basic');
+    settingsDoc.exporters = [];
+    const dm = make();
+    await dm.tick();
+    expect(dm.hasExportersEnabled()).toBe(false);
+    expect(dm.get('fake-basic')?.state).toBe('waiting');
+    expect(dm.get('fake-basic')?.message).toBe('No exporters enabled');
+    expect(dm.get('fake-basic')?.session).toBeDefined();
+    expect(enqueued).toEqual([]);
+  });
+
+  it('asks on a new card but imports a known one', async () => {
+    await card('basic');
+    settingsDoc.general.ask_on_new_card = true;
+    const dm = make();
+    await dm.tick();
+    expect(dm.get('fake-basic')?.state).toBe('waiting');
+    expect(dm.get('fake-basic')?.message).toBe('New card: set rules or import');
+    expect(enqueued).toEqual([]);
+
+    const again = make();
+    await again.tick();
+    expect(again.get('fake-basic')?.state).toBe('importing');
+    expect(enqueued).toEqual([['fake-basic', 'auto']]);
+  });
+
+  it('waits when auto_import is off', async () => {
+    await card('basic');
+    settingsDoc.general.auto_import = false;
+    const dm = make();
+    await dm.tick();
+    expect(dm.get('fake-basic')?.state).toBe('waiting');
+    expect(dm.get('fake-basic')?.message).toBe('Auto-import is off');
+    expect(enqueued).toEqual([]);
+  });
+
+  it('applies per-card rules over app settings', async () => {
+    await card('basic');
+    db.insert(volumes)
+      .values({ id: 'fake-basic', rules: JSON.stringify({ auto_import: false }) })
+      .run();
+    const dm = make();
+    await dm.tick();
+    expect(dm.get('fake-basic')?.state).toBe('waiting');
+    expect(dm.list()[0]?.hasRules).toBe(true);
+  });
+
+  it('shows an enqueue failure as an error', async () => {
+    await card('basic');
+    enqueueFails = 'queue down';
+    const dm = make();
+    await dm.tick();
+    expect(dm.get('fake-basic')?.state).toBe('error');
+    expect(dm.get('fake-basic')?.message).toBe('queue down');
+  });
+
+  it('fails the job and emits device_removed when the card disappears while importing', async () => {
+    await card('basic');
+    const dm = make();
+    await dm.tick();
+    await rm(path.join(root, 'cards', 'basic'), { recursive: true });
+    await dm.tick();
+    expect(removedJobs).toEqual([1]);
+    expect(dm.get('fake-basic')).toBeUndefined();
+    expect(events).toContainEqual({ type: 'device_removed', id: 'fake-basic' });
+  });
+
+  it('finishes a job: done, session closed with unmount_when_done, card.removable', async () => {
+    await card('basic');
+    const dm = make();
+    await dm.tick();
+    await dm.jobFinished('fake-basic', 'success');
+    const d = dm.get('fake-basic');
+    expect(d?.state).toBe('done');
+    expect(d?.jobId).toBeUndefined();
+    expect(d?.session).toBeUndefined();
+    expect(notified.map((n) => n.name)).toEqual(['card.detected', 'card.removable']);
+  });
+
+  it('keeps the session when unmount_when_done is off, and reports failures as error', async () => {
+    await card('basic');
+    settingsDoc.general.unmount_when_done = false;
+    const dm = make();
+    await dm.tick();
+    await dm.jobFinished('fake-basic', 'failed', 'boom');
+    const d = dm.get('fake-basic');
+    expect(d?.state).toBe('error');
+    expect(d?.message).toBe('boom');
+    expect(d?.session).toBeDefined();
+    expect(notified.map((n) => n.name)).toEqual(['card.detected']);
+  });
+
+  it('jobStarted sets importing; unmount refuses while importing', async () => {
+    await card('basic');
+    settingsDoc.general.auto_import = false;
+    const dm = make();
+    await dm.tick();
+    dm.jobStarted('fake-basic', 7);
+    expect(dm.get('fake-basic')?.state).toBe('importing');
+    expect(dm.get('fake-basic')?.jobId).toBe(7);
+    await expect(dm.unmount('fake-basic')).rejects.toBeInstanceOf(ConflictError);
+    dm.setState('fake-basic', 'waiting');
+    await dm.unmount('fake-basic');
+    expect(dm.get('fake-basic')?.state).toBe('done');
+    expect(dm.get('fake-basic')?.message).toBe('Unmounted');
+    expect(dm.get('fake-basic')?.session).toBeUndefined();
+  });
+
+  it('openSession reuses the open session and reopens after unmount', async () => {
+    await card('basic');
+    settingsDoc.general.auto_import = false;
+    const dm = make();
+    await dm.tick();
+    const a = await dm.openSession('fake-basic');
+    expect(await dm.openSession('fake-basic')).toBe(a);
+    await dm.unmount('fake-basic');
+    expect(await dm.openSession('fake-basic')).not.toBe(a);
+  });
+
+  it('openSession failure sets error and rethrows', async () => {
+    const info: DeviceInfo = { id: 'bad', sourceKind: 'fake', label: 'Bad' };
+    let opens = 0;
+    const src: Source = {
+      kind: 'fake',
+      poll: async () => [info],
+      open: async () => {
+        opens++;
+        if (opens === 1) return okSession('bad');
+        throw new Error('mount failed');
+      },
+    };
+    settingsDoc.general.auto_import = false;
+    const dm = make([src]);
+    await dm.tick();
+    await dm.unmount('bad');
+    await expect(dm.openSession('bad')).rejects.toThrow('mount failed');
+    expect(dm.get('bad')?.state).toBe('error');
+    expect(dm.get('bad')?.message).toBe('mount failed');
+  });
+
+  it('shows an error state when the initial mount fails', async () => {
+    const src: Source = {
+      kind: 'fake',
+      poll: async () => [{ id: 'bad', sourceKind: 'fake' }],
+      open: async () => {
+        throw new Error('no filesystem');
+      },
+    };
+    const dm = make([src]);
+    await dm.tick();
+    expect(dm.get('bad')?.state).toBe('error');
+    expect(dm.get('bad')?.message).toBe('no filesystem');
+  });
+
+  it('setNewFiles shows in list(); nickname is read fresh', async () => {
+    await card('basic');
+    settingsDoc.general.auto_import = false;
+    const dm = make();
+    await dm.tick();
+    dm.setNewFiles('fake-basic', 12);
+    db.update(volumes).set({ nickname: 'Nikon' }).where(eq(volumes.id, 'fake-basic')).run();
+    const v = dm.list()[0];
+    expect(v).toMatchObject({ id: 'fake-basic', newFiles: 12, nickname: 'Nikon', hasRules: false, sourceKind: 'fake' });
+  });
+
+  it('warns both devices that share an id and clears it when one leaves', async () => {
+    const mk = (devPath: string): DeviceInfo => ({ id: 'dup', sourceKind: 'fake', devPath, label: 'X' });
+    let present = [mk('/dev/a'), mk('/dev/b')];
+    const stub: Source = { kind: 'fake', poll: async () => present, open: async () => okSession('dup') };
+    settingsDoc.general.auto_import = false;
+    const dm = make([stub]);
+    await dm.tick();
+    const views = dm.list();
+    expect(views).toHaveLength(2);
+    expect(views.every((v) => v.warning === 'Another connected card has the same ID')).toBe(true);
+    present = [mk('/dev/a')];
+    await dm.tick();
+    expect(dm.list()).toHaveLength(1);
+    expect(dm.list()[0]?.warning).toBeUndefined();
+  });
+
+  it('logs a failing source once and keeps its devices', async () => {
+    await card('basic');
+    let fail = false;
+    const inner = new FakeSource(path.join(root, 'cards'));
+    const flaky: Source = {
+      kind: 'fake',
+      poll: async () => {
+        if (fail) throw new Error('poll broke');
+        return inner.poll();
+      },
+      open: (d) => inner.open(d),
+    };
+    const dm = make([flaky]);
+    await dm.tick();
+    fail = true;
+    await dm.tick();
+    await dm.tick();
+    expect(logs).toHaveLength(1);
+    expect(dm.get('fake-basic')).toBeDefined();
+    expect(removedJobs).toEqual([]);
+  });
+
+  it('ignores a tick while another is running', async () => {
+    let calls = 0;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const slow: Source = {
+      kind: 'fake',
+      poll: async () => {
+        calls++;
+        await gate;
+        return [];
+      },
+      open: async () => {
+        throw new Error('unused');
+      },
+    };
+    const dm = make([slow]);
+    const first = dm.tick();
+    await dm.tick();
+    release();
+    await first;
+    expect(calls).toBe(1);
+  });
+
+  it('start polls on an interval and stop halts it', async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const src: Source = {
+        kind: 'fake',
+        poll: async () => {
+          calls++;
+          return [];
+        },
+        open: async () => {
+          throw new Error('unused');
+        },
+      };
+      const dm = make([src]);
+      dm.start(1000);
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(calls).toBe(2);
+      dm.stop();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(calls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+function okSession(volumeId: string): SourceSession {
+  return {
+    volumeId,
+    hasDcim: async () => true,
+    list: async function* () {},
+    materialize: async () => '',
+    close: async () => {},
+  };
+}

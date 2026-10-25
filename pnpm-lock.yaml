@@ -40,6 +40,9 @@ importers:
       '@aim/core':
         specifier: workspace:*
         version: link:../../packages/core
+      drizzle-orm:
+        specifier: ^0.45.4
+        version: 0.45.4(@types/better-sqlite3@9.6.0)(better-sqlite3@12.11.1)
 
   packages/core:
     dependencies:
