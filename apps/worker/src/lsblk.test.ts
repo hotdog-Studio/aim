@@ -1,0 +1,204 @@
+import { readFileSync } from 'node:fs';
+import { LSBLK_ARGS, normalizeBool, parseBlkidExport, parseLsblk, volumeIdFor } from './lsblk.ts';
+
+function fixture(name: string): unknown {
+  const url = new URL(`../../../test/fixtures/lsblk/${name}.json`, import.meta.url);
+  return JSON.parse(readFileSync(url, 'utf8'));
+}
+
+describe('LSBLK_ARGS', () => {
+  it('requests the columns the parser reads', () => {
+    expect(LSBLK_ARGS).toEqual([
+      '-J',
+      '-b',
+      '-o',
+      'NAME,PATH,TYPE,FSTYPE,LABEL,UUID,SIZE,RM,HOTPLUG,TRAN,VENDOR,MODEL',
+    ]);
+  });
+});
+
+describe('normalizeBool', () => {
+  it('accepts true, 1, "1" and "true"', () => {
+    for (const v of [true, 1, '1', 'true']) expect(normalizeBool(v)).toBe(true);
+  });
+
+  it('rejects everything else', () => {
+    for (const v of [false, 0, '0', 'false', '', null, undefined, 'yes', {}]) {
+      expect(normalizeBool(v)).toBe(false);
+    }
+  });
+});
+
+describe('parseLsblk', () => {
+  it('finds the single partition on a card reader and skips the internal disk', () => {
+    const found = parseLsblk(fixture('card-reader'));
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({
+      devPath: '/dev/sdb1',
+      name: 'sdb1',
+      type: 'part',
+      fstype: 'exfat',
+      uuid: '6A4B-1F2E',
+      label: 'CARD',
+      size: 31913934848,
+      tran: 'usb',
+      hotplug: true,
+      rm: true,
+    });
+  });
+
+  it('inherits vendor and model from the disk and trims their padding', () => {
+    const [c] = parseLsblk(fixture('card-reader'));
+    expect(c?.vendor).toBe('Generic');
+    expect(c?.model).toBe('STORAGE DEVICE');
+  });
+
+  it('returns an unpartitioned disk that carries a filesystem', () => {
+    const found = parseLsblk(fixture('camera-msc'));
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({
+      devPath: '/dev/sdc',
+      type: 'disk',
+      fstype: 'vfat',
+      uuid: '2C9D-7E41',
+    });
+  });
+
+  it('returns nothing when only internal disks exist', () => {
+    expect(parseLsblk(fixture('internal-only'))).toEqual([]);
+  });
+
+  it('keeps a removable but non-hotplug stick', () => {
+    const found = parseLsblk(fixture('usb-stick'));
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ devPath: '/dev/sdd1', rm: true, hotplug: false });
+  });
+
+  it('normalises "1"/"0" flags and inherits them into children without tran', () => {
+    const found = parseLsblk(fixture('bool-as-string'));
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ devPath: '/dev/sdg1', hotplug: true, rm: true });
+    expect(found[0]?.tran).toBeUndefined();
+  });
+
+  it('reads label and uuid of an NTFS drive and converts a string size to a number', () => {
+    const [c] = parseLsblk(fixture('ntfs-drive'));
+    expect(c).toMatchObject({ fstype: 'ntfs', label: 'Backup', uuid: '4A5B6C7D8E9F0A1B' });
+    expect(c?.size).toBe(1000203837440);
+  });
+
+  it('treats an unpartitioned card without uuid or label as having them absent', () => {
+    const [c] = parseLsblk(fixture('unpartitioned-card'));
+    expect(c).toMatchObject({ devPath: '/dev/sdf', fstype: 'vfat', size: 31914983424 });
+    expect(c?.uuid).toBeUndefined();
+    expect(c?.label).toBeUndefined();
+  });
+
+  it('ignores loop devices by default and keeps them with allowLoop', () => {
+    expect(parseLsblk(fixture('loop-device'))).toEqual([]);
+    const found = parseLsblk(fixture('loop-device'), { allowLoop: true });
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ devPath: '/dev/loop0', type: 'loop', fstype: 'squashfs' });
+  });
+
+  it('lets a child own value win over the parent', () => {
+    const found = parseLsblk({
+      blockdevices: [
+        {
+          name: 'sda',
+          path: '/dev/sda',
+          type: 'disk',
+          tran: 'usb',
+          rm: true,
+          hotplug: true,
+          vendor: 'A',
+          model: 'B',
+          children: [
+            {
+              name: 'sda1',
+              path: '/dev/sda1',
+              type: 'part',
+              fstype: 'vfat',
+              vendor: 'C',
+              rm: false,
+            },
+          ],
+        },
+      ],
+    });
+    expect(found[0]).toMatchObject({ vendor: 'C', model: 'B', rm: false, hotplug: true });
+  });
+
+  it('treats empty strings as absent and tolerates missing fields', () => {
+    const found = parseLsblk({
+      blockdevices: [
+        {
+          name: 'sda',
+          type: 'disk',
+          tran: 'usb',
+          fstype: 'vfat',
+          label: '',
+          uuid: '',
+          vendor: ' ',
+          model: '',
+        },
+      ],
+    });
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ devPath: '/dev/sda', size: 0 });
+    expect(found[0]?.label).toBeUndefined();
+    expect(found[0]?.uuid).toBeUndefined();
+    expect(found[0]?.vendor).toBeUndefined();
+    expect(found[0]?.model).toBeUndefined();
+  });
+
+  it('throws a TypeError naming lsblk on malformed input', () => {
+    for (const bad of [null, 'x', 42, [], {}, { blockdevices: 'nope' }]) {
+      expect(() => parseLsblk(bad)).toThrow(TypeError);
+      expect(() => parseLsblk(bad)).toThrow(/lsblk/);
+    }
+  });
+});
+
+describe('volumeIdFor', () => {
+  const base = {
+    devPath: '/dev/sdf',
+    name: 'sdf',
+    type: 'disk',
+    size: 31914983424,
+    hotplug: true,
+    rm: true,
+  };
+
+  it('prefers the filesystem uuid', () => {
+    expect(volumeIdFor({ ...base, uuid: '6A4B-1F2E', label: 'CARD' })).toBe('6A4B-1F2E');
+  });
+
+  it('falls back to label and size', () => {
+    expect(volumeIdFor({ ...base, label: 'CARD' })).toBe('CARD-31914983424');
+  });
+
+  it('uses nolabel when neither uuid nor label exist', () => {
+    const [c] = parseLsblk(fixture('unpartitioned-card'));
+    expect(volumeIdFor(c!)).toBe('nolabel-31914983424');
+  });
+});
+
+describe('parseBlkidExport', () => {
+  it('maps TYPE, UUID and LABEL', () => {
+    expect(parseBlkidExport('TYPE=vfat\nUUID=1234-ABCD\nLABEL=X\n')).toEqual({
+      fstype: 'vfat',
+      uuid: '1234-ABCD',
+      label: 'X',
+    });
+  });
+
+  it('ignores other keys, blank lines and CRLF, and unquotes values', () => {
+    const out = 'DEVNAME=/dev/sdb1\r\n\r\nLABEL="My Card"\r\nTYPE=exfat\r\nPARTUUID=abc\r\n';
+    expect(parseBlkidExport(out)).toEqual({ fstype: 'exfat', label: 'My Card' });
+  });
+
+  it('returns an empty object for empty output', () => {
+    expect(parseBlkidExport('')).toEqual({});
+  });
+});

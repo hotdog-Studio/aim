@@ -1,0 +1,92 @@
+{
+  "blockdevices": [
+    {
+      "name": "nvme0n1",
+      "path": "/dev/nvme0n1",
+      "type": "disk",
+      "fstype": null,
+      "label": null,
+      "uuid": null,
+      "size": 512110190592,
+      "rm": "0",
+      "hotplug": "0",
+      "tran": "nvme",
+      "vendor": null,
+      "model": "Samsung SSD 980 PRO 512GB",
+      "children": [
+        {
+          "name": "nvme0n1p1",
+          "path": "/dev/nvme0n1p1",
+          "type": "part",
+          "fstype": "vfat",
+          "label": "EFI",
+          "uuid": "A1B2-C3D4",
+          "size": 536870912,
+          "rm": "0",
+          "hotplug": "0",
+          "tran": null,
+          "vendor": null,
+          "model": null
+        },
+        {
+          "name": "nvme0n1p2",
+          "path": "/dev/nvme0n1p2",
+          "type": "part",
+          "fstype": "ext4",
+          "label": null,
+          "uuid": "5f0c7b9e-2a41-4b0e-9d52-3c1f8a6e7d10",
+          "size": 495000000000,
+          "rm": "0",
+          "hotplug": "0",
+          "tran": null,
+          "vendor": null,
+          "model": null
+        },
+        {
+          "name": "nvme0n1p3",
+          "path": "/dev/nvme0n1p3",
+          "type": "part",
+          "fstype": "swap",
+          "label": null,
+          "uuid": "8e3a1c52-77d0-4f6b-a0e9-1b2c3d4e5f60",
+          "size": 16573320192,
+          "rm": "0",
+          "hotplug": "0",
+          "tran": null,
+          "vendor": null,
+          "model": null
+        }
+      ]
+    },
+    {
+      "name": "sdg",
+      "path": "/dev/sdg",
+      "type": "disk",
+      "fstype": null,
+      "label": null,
+      "uuid": null,
+      "size": 31914983424,
+      "rm": "1",
+      "hotplug": "1",
+      "tran": null,
+      "vendor": "Generic ",
+      "model": "STORAGE DEVICE  ",
+      "children": [
+        {
+          "name": "sdg1",
+          "path": "/dev/sdg1",
+          "type": "part",
+          "fstype": "exfat",
+          "label": "CARD",
+          "uuid": "7B5C-2A3F",
+          "size": 31913934848,
+          "rm": null,
+          "hotplug": null,
+          "tran": null,
+          "vendor": null,
+          "model": null
+        }
+      ]
+    }
+  ]
+}
