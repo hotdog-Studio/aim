@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { CardRulesSchema, VolumePatchSchema, parseClockOffset, resolveSettings, validateRules } from './rules.ts';
-import { defaultSettings } from './settings.ts';
+import { z } from 'zod';
+import { CardRulesSchema, VolumePatchSchema, parseClockOffset, resolveSettings, snapshotSettings, validateRules } from './rules.ts';
+import { DEFAULT_EXTENSIONS, defaultSettings } from './settings.ts';
 import type { AppSettings } from './settings.ts';
 
 function makeApp(): AppSettings {
@@ -42,8 +43,57 @@ describe('resolveSettings', () => {
   it('extensions replace the set', () => {
     expect(resolveSettings(makeApp(), { extensions: 'jpg,wav' }).extensions).toEqual(new Set(['jpg', 'wav']));
   });
+  it('an extensions override also lands in general.extensions', () => {
+    const r = resolveSettings(makeApp(), { extensions: 'jpg,wav' });
+    expect(r.general.extensions).toBe('jpg,wav');
+    expect(resolveSettings(makeApp(), null).general.extensions).toBe(DEFAULT_EXTENSIONS);
+  });
   it('clock offset is parsed', () => {
     expect(resolveSettings(makeApp(), { clock_offset: '+1h' }).clockOffsetMs).toBe(3600000);
+  });
+});
+
+describe('snapshotSettings', () => {
+  const immichSchema = z.toJSONSchema(
+    z.object({ url: z.string(), api_key: z.string().meta({ secret: true }), album: z.string().optional() }),
+  );
+  const folderSchema = z.toJSONSchema(z.object({ folder_template: z.string(), root: z.string().optional() }));
+  const schemaFor = (kind: 'exporter' | 'transformer', typeId: string): Record<string, unknown> | undefined => {
+    if (kind !== 'exporter') return undefined;
+    if (typeId === 'immich') return immichSchema;
+    return typeId === 'folder' ? folderSchema : undefined;
+  };
+  function withImmich(): AppSettings {
+    const app = makeApp();
+    app.exporters.push({ id: 'immich', type: 'immich', name: 'Immich', enabled: true, order: 3, config: { url: 'http://immich:2283', api_key: 'abcdef123456' } });
+    app.transforms[0]!.config = { token: 'xyz-98765', quality: 80 };
+    return app;
+  }
+
+  it('masks secrets per plugin schema and sorts extensions', () => {
+    const snap = snapshotSettings(resolveSettings(withImmich(), { extensions: 'mp4 JPG arw' }), schemaFor);
+    expect(snap.exporters.find((e) => e.id === 'immich')!.config).toEqual({ url: 'http://immich:2283', api_key: '••••3456' });
+    expect(snap.exporters.find((e) => e.id === 'nas')!.config).toEqual({ folder_template: '{YYYY}', root: '/nas' });
+    expect(snap.extensions).toEqual(['arw', 'jpg', 'mp4']);
+    expect(snap.general.extensions).toBe('mp4 JPG arw');
+  });
+  it('masks every string of an instance whose type has no known schema', () => {
+    const snap = snapshotSettings(resolveSettings(withImmich(), null), schemaFor);
+    expect(snap.transforms[0]!.config).toEqual({ token: '••••8765', quality: 80 });
+  });
+  it('masks secrets in per-card exporter overrides without touching the resolved settings', () => {
+    const resolved = resolveSettings(withImmich(), { exporter_overrides: { immich: { api_key: 'card-key-4242', album: 'Drone' }, gone: { token: 'old-token-1111' } } });
+    const snap = snapshotSettings(resolved, schemaFor);
+    expect(snap.rules!.exporter_overrides).toEqual({ immich: { api_key: '••••4242', album: 'Drone' }, gone: { token: '••••1111' } });
+    expect(snap.exporters.find((e) => e.id === 'immich')!.config).toEqual({ url: 'http://immich:2283', api_key: '••••4242', album: 'Drone' });
+    expect(resolved.rules!.exporter_overrides!.immich!.api_key).toBe('card-key-4242');
+    expect(resolved.exporters.find((e) => e.id === 'immich')!.config.api_key).toBe('card-key-4242');
+  });
+  it('round-trips through JSON', () => {
+    const snap = snapshotSettings(resolveSettings(withImmich(), { clock_offset: '-3m' }), schemaFor);
+    expect(JSON.parse(JSON.stringify(snap))).toEqual(snap);
+    expect(snap.clockOffsetMs).toBe(-180000);
+    expect(snapshotSettings(resolveSettings(makeApp(), null), schemaFor).rules).toBeNull();
   });
 });
 
