@@ -1,0 +1,133 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
+import { migrateDb, openDb, settings } from '@aim/core/db';
+import type { Db } from '@aim/core/db';
+import { SettingsStore } from './settings-store.ts';
+
+let db: Db;
+let lines: string[];
+const log = (line: string) => void lines.push(line);
+
+beforeEach(() => {
+  db = openDb(':memory:');
+  migrateDb(db);
+  lines = [];
+});
+afterEach(() => {
+  db.sqlite.close();
+});
+
+const rowText = () => db.select().from(settings).where(eq(settings.key, 'app')).get()?.value;
+const writeRow = (value: unknown) => {
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  db.insert(settings)
+    .values({ key: 'app', value: text })
+    .onConflictDoUpdate({ target: settings.key, set: { value: text } })
+    .run();
+};
+const exporter = (id: string, extra: object = {}) => ({ id, type: 'local', name: id, ...extra });
+
+describe('SettingsStore', () => {
+  it('seeds the row from env on first load and then the UI wins', () => {
+    const first = new SettingsStore(db, { AIM_AUTO_IMPORT: 'false' }, { log });
+    expect(first.load().general.auto_import).toBe(false);
+    expect(JSON.parse(rowText()!).general.auto_import).toBe(false);
+    const second = new SettingsStore(db, { AIM_AUTO_IMPORT: 'true' }, { log });
+    expect(second.load().general.auto_import).toBe(false);
+  });
+
+  it('reload returns new JSON and fires onChange', () => {
+    const store = new SettingsStore(db, {}, { log });
+    store.load();
+    const seen: boolean[] = [];
+    const off = store.onChange((s) => seen.push(s.general.auto_import));
+    writeRow({ version: 1, general: { auto_import: false } });
+    expect(store.reload().general.auto_import).toBe(false);
+    expect(store.get().general.auto_import).toBe(false);
+    expect(seen).toEqual([false]);
+    off();
+    store.reload();
+    expect(seen).toEqual([false]);
+  });
+
+  it('a throwing listener is logged and does not stop the others', () => {
+    const store = new SettingsStore(db, {}, { log });
+    store.load();
+    let called = 0;
+    store.onChange(() => {
+      throw new Error('boom');
+    });
+    store.onChange(() => void called++);
+    store.reload();
+    expect(called).toBe(1);
+    expect(lines.some((l) => l.includes('boom'))).toBe(true);
+  });
+
+  it('loads a row with an unknown key without throwing', () => {
+    writeRow({ version: 1, general: { auto_import: false }, mystery: 1 });
+    const store = new SettingsStore(db, {}, { log });
+    expect(store.load().general.auto_import).toBe(false);
+    expect(lines).toEqual([]);
+  });
+
+  it('logs a rejected env value once and seeds the default', () => {
+    const store = new SettingsStore(db, { AIM_POLL_INTERVAL_S: '99' }, { log });
+    expect(store.load().general.poll_interval_s).toBe(3);
+    expect(JSON.parse(rowText()!).general.poll_interval_s).toBe(3);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('AIM_POLL_INTERVAL_S');
+  });
+
+  it('replaces an invalid stored field with its default, logs it, and leaves the row untouched', () => {
+    const text = JSON.stringify({ version: 1, general: { poll_interval_s: 99, auto_import: false } });
+    writeRow(text);
+    const store = new SettingsStore(db, {}, { log });
+    const s = store.load();
+    expect(s.general.poll_interval_s).toBe(3);
+    expect(s.general.auto_import).toBe(false);
+    expect(lines.filter((l) => l.includes('replaced'))).toHaveLength(1);
+    expect(rowText()).toBe(text);
+  });
+
+  it('drops an invalid exporter instance and keeps the valid one', () => {
+    const text = JSON.stringify({ version: 1, exporters: [{ id: 'bad', name: 'x' }, exporter('good')] });
+    writeRow(text);
+    const store = new SettingsStore(db, {}, { log });
+    expect(store.load().exporters.map((e) => e.id)).toEqual(['good']);
+    expect(rowText()).toBe(text);
+  });
+
+  it('loads defaults from non-JSON row text', () => {
+    writeRow('not json {');
+    const store = new SettingsStore(db, {}, { log });
+    expect(store.load().general.poll_interval_s).toBe(3);
+    expect(lines.some((l) => l.includes('not valid JSON'))).toBe(true);
+    expect(rowText()).toBe('not json {');
+  });
+
+  it('reload after the row is deleted re-seeds and re-inserts', () => {
+    const store = new SettingsStore(db, { AIM_THUMB_SIZE: '200' }, { log });
+    store.load();
+    db.delete(settings).run();
+    expect(rowText()).toBeUndefined();
+    expect(store.reload().general.thumb_size).toBe(200);
+    expect(JSON.parse(rowText()!).general.thumb_size).toBe(200);
+  });
+
+  it('get loads lazily and load is idempotent', () => {
+    const store = new SettingsStore(db, {}, { log });
+    expect(store.get().general.auto_import).toBe(true);
+    expect(store.load()).toEqual(store.get());
+  });
+
+  it('enabledExporters filters disabled and sorts by order', () => {
+    writeRow({
+      version: 1,
+      exporters: [exporter('c', { order: 3 }), exporter('off', { order: 0, enabled: false }), exporter('a', { order: 1 })],
+    });
+    const store = new SettingsStore(db, {}, { log });
+    const list = store.enabledExporters();
+    expect(list.map((e) => e.id)).toEqual(['a', 'c']);
+    expect(store.enabledExporters()).not.toBe(list);
+  });
+});
