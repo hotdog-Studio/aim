@@ -1,12 +1,13 @@
 import type { JobRow, VolumeRow } from './db/schema.ts';
-import { renderTemplate, wallClockFromEpoch, type TokenContext } from './layout/tokens.ts';
+import { TOKEN_GROUPS, renderTemplate, wallClockFromEpoch, type TokenContext } from './layout/tokens.ts';
 
 export const NOTIFY_EVENTS = ['job.finished', 'job.problem', 'card.removable', 'card.detected', 'system.error'] as const;
 export type NotifyEventName = (typeof NOTIFY_EVENTS)[number];
 export const DEFAULT_EVENTS: NotifyEventName[] = ['job.finished', 'job.problem', 'system.error'];
 export const DEFAULT_TITLE = 'AIM: {card} imported';
 export const DEFAULT_BODY = '{files_done} files ({size}) in {duration}. {files_failed} failed.';
-export interface NotifyEvent { name: NotifyEventName; at: string; job?: JobRow; volume?: VolumeRow; message?: string }
+/** `job` never carries `settings_snapshot`, so a raw_json webhook cannot leak it. */
+export interface NotifyEvent { name: NotifyEventName; at: string; job?: Omit<JobRow, 'settings_snapshot'>; volume?: VolumeRow; message?: string }
 
 const UNITS = ['KB', 'MB', 'GB', 'TB', 'PB'];
 
@@ -51,6 +52,8 @@ export function jobTokens(ev: NotifyEvent, publicUrl?: string): Record<string, s
   const finished = job?.finished_at ? Date.parse(job.finished_at) : Number.NaN;
   return {
     card: volume?.nickname ?? volume?.label ?? job?.volume_id ?? '',
+    label: volume?.label ?? '',
+    job: job ? String(job.id) : '',
     status: job?.status ?? '',
     files_done: String(job?.files_done ?? 0),
     files_failed: String(job?.files_failed ?? 0),
@@ -63,13 +66,17 @@ export function jobTokens(ev: NotifyEvent, publicUrl?: string): Record<string, s
   };
 }
 
-/** Lenient template render: unknown tokens stay literal; never throws. */
+// A notification has no file, so file tokens ({seq}, {kind}, ...) stay literal.
+const NOTIFY_OMIT: ReadonlySet<string> = new Set(TOKEN_GROUPS.file);
+
+/** Lenient template render: `tokens` win over built-ins, unknown and file tokens stay literal; never throws. */
 export function renderNotification(template: string, tokens: Record<string, string>): string {
   try {
     const now = wallClockFromEpoch(Date.now());
     const ctx: TokenContext = {
       card: tokens.card ?? '',
-      job: 0,
+      label: tokens.label ?? '',
+      job: Number(tokens.job) || 0,
       filename: '',
       kind: 'photo',
       seq: 0,
@@ -78,7 +85,7 @@ export function renderNotification(template: string, tokens: Record<string, stri
       taken: undefined,
       extra: tokens,
     };
-    return renderTemplate(template, ctx, { lenient: true });
+    return renderTemplate(template, ctx, { lenient: true, omit: NOTIFY_OMIT });
   } catch {
     return template;
   }

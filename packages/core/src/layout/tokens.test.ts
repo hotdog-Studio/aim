@@ -45,6 +45,16 @@ test('unknown token throws', () => expect(() => renderTemplate('{nope}', ctx)).t
 test('date token without taken throws no_date', () =>
   expect(() => renderTemplate('{YYYY}', { ...ctx, taken: undefined })).toThrow(expect.objectContaining({ code: 'no_date' })));
 test('extra tokens are looked up', () => expect(renderTemplate('{files_done} files', { ...ctx, extra: { files_done: 340 } })).toBe('340 files'));
+test('an extra token wins over the built-in of the same name', () => {
+  expect(renderTemplate('{camera}', { ...ctx, extra: { camera: 'Override' } })).toBe('Override');
+  expect(renderTemplate('{job} {YYYY}', { ...ctx, taken: undefined, extra: { job: '99', YYYY: 'year' } })).toBe('99 year');
+});
+test('omitted tokens are treated as unknown', () => {
+  const omit = new Set(['seq', 'kind']);
+  expect(() => renderTemplate('{seq}', ctx, { omit })).toThrow(expect.objectContaining({ code: 'unknown_token' }));
+  expect(renderTemplate('{seq} {kind|upper} {card}', ctx, { lenient: true, omit })).toBe('{seq} {kind|upper} Card A');
+  expect(renderTemplate('{seq}', { ...ctx, extra: { seq: '1' } }, { lenient: true, omit })).toBe('{seq}');
+});
 test('lenient mode keeps unresolvable tokens as written', () =>
   expect(renderTemplate('{nope} {YYYY}', { ...ctx, taken: undefined }, { lenient: true })).toBe('{nope} {YYYY}'));
 test('lenient mode keeps unknown filters as written', () =>

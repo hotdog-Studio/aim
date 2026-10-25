@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { JobRow, VolumeRow } from './db/schema.ts';
 import {
   DEFAULT_BODY,
@@ -43,12 +43,31 @@ describe('jobTokens', () => {
     const t = jobTokens({ name: 'system.error', at: 'x', message: 'boom' });
     expect(t).toMatchObject({ card: '', message: 'boom', event: 'system.error', duration: '', size: '0 B' });
   });
+  it('emits job and label', () => {
+    expect(jobTokens(ev)).toMatchObject({ job: '42', label: 'EOS_DIGITAL' });
+    expect(jobTokens({ name: 'system.error', at: 'x' })).toMatchObject({ job: '', label: '' });
+  });
+  it('NotifyEvent.job never carries the settings snapshot', () => {
+    expectTypeOf<NonNullable<NotifyEvent['job']>>().toEqualTypeOf<Omit<JobRow, 'settings_snapshot'>>();
+    expectTypeOf<NonNullable<NotifyEvent['job']>>().not.toHaveProperty('settings_snapshot');
+  });
 });
 
 describe('renderNotification', () => {
   it('keeps unknown tokens literal and never throws', () => {
     expect(renderNotification('{bogus}', {})).toBe('{bogus}');
-    expect(renderNotification('{card|nope} {', { card: 'A' })).toBeTypeOf('string');
+    expect(renderNotification('{card|nope} {', { card: 'A' })).toBe('{card|nope} {');
+  });
+  it('renders job, label and card from the event and keeps file tokens literal', () => {
+    const done = { ...job, status: 'success' } as JobRow;
+    const card = { id: 'vol-1', label: 'CARD_A', nickname: 'Card A' } as unknown as VolumeRow;
+    const finished: NotifyEvent = { name: 'job.finished', at: '2026-10-25T10:04:12.000Z', job: done, volume: card };
+    expect(renderNotification('{job}|{label}|{card}|{seq}|{kind}|{status}', jobTokens(finished))).toBe(
+      '42|CARD_A|Card A|{seq}|{kind}|success',
+    );
+  });
+  it('applies filters to notification tokens', () => {
+    expect(renderNotification('{card|upper} {missing|default:n/a}', { card: 'Card A' })).toBe('CARD A {missing|default:n/a}');
   });
 });
 
@@ -60,12 +79,17 @@ describe('formatters', () => {
     expect(formatBytes(84e6)).toBe('84 MB');
     expect(formatBytes(-5)).toBe('0 B');
     expect(formatBytes(Number.NaN)).toBe('0 B');
+    expect(formatBytes(1000)).toBe('1 KB');
+    expect(formatBytes(999950)).toBe('1 MB');
+    expect(formatBytes(1e15)).toBe('1 PB');
   });
   it('formatDuration', () => {
     expect(formatDuration(51000)).toBe('51 s');
     expect(formatDuration(252000)).toBe('4 min 12 s');
     expect(formatDuration(3720000)).toBe('1 h 02 min');
     expect(formatDuration(-1)).toBe('0 s');
+    expect(formatDuration(3599999)).toBe('1 h 00 min');
+    expect(formatDuration(3600000)).toBe('1 h 00 min');
   });
   it('formatRate', () => {
     expect(formatRate(84e6)).toBe('84 MB/s');

@@ -180,11 +180,17 @@ function parseToken(run: string): ParsedToken | undefined {
 const isEscape = (run: string): boolean => run === '{{' || run === '}}';
 
 /**
- * Render a layout template. `{{` and `}}` are literal braces. With `lenient`,
- * unknown tokens, unknown filters, malformed `{...}` runs and date tokens
- * lacking a capture date render as written; otherwise they throw LayoutError.
+ * Render a layout template. `{{` and `}}` are literal braces. `ctx.extra` is
+ * consulted before the built-in tokens (an extra of the same name wins); a
+ * token named in `omit` is treated as unknown. With `lenient`, unknown tokens,
+ * unknown filters, malformed `{...}` runs and date tokens lacking a capture
+ * date render as written; otherwise they throw LayoutError.
  */
-export function renderTemplate(template: string, ctx: TokenContext, opts?: { lenient?: boolean }): string {
+export function renderTemplate(
+  template: string,
+  ctx: TokenContext,
+  opts?: { lenient?: boolean; omit?: ReadonlySet<string> },
+): string {
   const lenient = opts?.lenient === true;
   return template.replace(TOKEN_RE, (match) => {
     if (match === '{{') return '{';
@@ -194,7 +200,7 @@ export function renderTemplate(template: string, ctx: TokenContext, opts?: { len
       if (lenient) return match;
       throw new LayoutError('bad_template', `Unbalanced or malformed token near "${match}"`);
     }
-    const r = resolveToken(token.name, ctx);
+    const r: Resolved = opts?.omit?.has(token.name) ? { error: 'unknown_token' } : resolveToken(token.name, ctx);
     if ('error' in r) {
       if (lenient) return match;
       throw new LayoutError(r.error, r.error === 'no_date' ? `Token {${token.name}} needs a capture date` : `Unknown token {${token.name}}`);
@@ -210,11 +216,11 @@ export function renderTemplate(template: string, ctx: TokenContext, opts?: { len
 type Resolved = { value: string } | { error: 'no_date' | 'unknown_token' };
 
 function resolveToken(token: string, ctx: TokenContext): Resolved {
+  if (ctx.extra && Object.hasOwn(ctx.extra, token)) return { value: String(ctx.extra[token] ?? '') };
   const dateResolver = DATE_RESOLVERS.get(token);
   if (dateResolver) return ctx.taken ? { value: dateResolver(ctx.taken) } : { error: 'no_date' };
   const resolver = RESOLVERS.get(token);
   if (resolver) return { value: resolver(ctx) };
-  if (ctx.extra && Object.hasOwn(ctx.extra, token)) return { value: String(ctx.extra[token] ?? '') };
   return { error: 'unknown_token' };
 }
 
