@@ -1,0 +1,96 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { ExportContext, Exporter, ExporterType, FileResult, MediaFile } from '@aim/core/plugins';
+
+export interface ExporterFixture {
+  type: ExporterType;
+  config: unknown;
+  /** At least three files, each readable until `breakFile` is called. */
+  files: MediaFile[];
+  ctx: ExportContext & { cancel(): void; progressCalls: unknown[] };
+  teardown(): Promise<void>;
+  /** Makes a file unreadable (the folder fixture removes it from disk). */
+  breakFile?(f: MediaFile): Promise<void>;
+}
+
+async function collect(exporter: Exporter, fixture: ExporterFixture): Promise<FileResult[]> {
+  const results: FileResult[] = [];
+  for await (const r of exporter.export(fixture.files, fixture.ctx)) results.push(r);
+  return results;
+}
+
+/**
+ * Behaviour every exporter must have. Copy this into a new plugin's tests and call it
+ * with a `setup()` that builds a fresh fixture (files, config, context) per case.
+ */
+export function describeExporter(name: string, setup: () => Promise<ExporterFixture>): void {
+  describe(`${name} exporter contract`, () => {
+    let fixture: ExporterFixture;
+    let exporter: Exporter;
+
+    beforeEach(async () => {
+      fixture = await setup();
+      exporter = fixture.type.create('contract', fixture.type.config.parse(fixture.config));
+    });
+
+    afterEach(async () => {
+      await fixture.teardown();
+    });
+
+    it('has a stable validate()', async () => {
+      const first = await exporter.validate(fixture.ctx);
+      const second = await exporter.validate(fixture.ctx);
+      expect(second).toEqual(first);
+    });
+
+    it('yields exactly one result per file, with a location unless failed', async () => {
+      const results = await collect(exporter, fixture);
+      expect(results).toHaveLength(fixture.files.length);
+      expect(results.map((r) => r.file.relpath).sort()).toEqual(fixture.files.map((f) => f.relpath).sort());
+      for (const r of results) {
+        expect(['done', 'skipped']).toContain(r.status);
+        expect(r.location).toBeTruthy();
+      }
+    });
+
+    it('reports a per-file error as failed without throwing', async () => {
+      const { breakFile, files } = fixture;
+      if (breakFile === undefined) return;
+      const broken = files[1];
+      await breakFile(broken);
+      const results = await collect(exporter, fixture);
+      expect(results).toHaveLength(files.length);
+      for (const r of results) {
+        if (r.file.relpath === broken.relpath) {
+          expect(r.status).toBe('failed');
+          expect(r.error).toBeTruthy();
+        } else {
+          expect(r.status).toBe('done');
+        }
+      }
+    });
+
+    it('reports progress at least once', async () => {
+      await collect(exporter, fixture);
+      expect(fixture.ctx.progressCalls.length).toBeGreaterThan(0);
+    });
+
+    it('stops without yielding the remaining files once cancelled', async () => {
+      const results: FileResult[] = [];
+      for await (const r of exporter.export(fixture.files, fixture.ctx)) {
+        results.push(r);
+        fixture.ctx.cancel();
+      }
+      expect(results).toHaveLength(1);
+    });
+
+    it('skips every file on a second export of the same files', async () => {
+      await collect(exporter, fixture);
+      const again = await collect(exporter, fixture);
+      expect(again).toHaveLength(fixture.files.length);
+      for (const r of again) {
+        expect(r.status).toBe('skipped');
+        expect(r.location).toBeTruthy();
+      }
+    });
+  });
+}
