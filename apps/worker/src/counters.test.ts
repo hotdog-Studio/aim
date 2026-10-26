@@ -1,0 +1,172 @@
+import type { ExportResultRow, JobFileRow } from '@aim/core/db';
+import { countsFromRows, dateRange, fileStatusFrom, finalStatus } from './counters.ts';
+import type { Counts } from './counters.ts';
+
+let nextId = 1;
+function row(relpath: string, status: string, extra: Partial<JobFileRow> = {}): JobFileRow {
+  return {
+    id: nextId++,
+    job_id: 1,
+    relpath,
+    size: 100,
+    mtime: 0,
+    taken_at: '2026-10-23T14:30:00',
+    camera: null,
+    thumb: 0,
+    checksum: null,
+    status,
+    reason: null,
+    previous_job_id: null,
+    error: null,
+    ...extra,
+  };
+}
+
+function result(fileRowId: number, exporterId: string, status: string, verified: number | null = 1): ExportResultRow {
+  return { job_id: 1, file_rowid: fileRowId, exporter_id: exporterId, status, location: '/x', verified, error: null };
+}
+
+const zero: Counts = {
+  total: 0,
+  imported: 0,
+  partial: 0,
+  skipped: 0,
+  ignored: 0,
+  failed: 0,
+  cancelled: 0,
+  photos: 0,
+  videos: 0,
+  bytes: 0,
+  verified: 0,
+  suspicious: 0,
+};
+
+describe('countsFromRows', () => {
+  it('counts a full inventory', () => {
+    const rows = [
+      row('DCIM/100/A.JPG', 'imported'),
+      row('DCIM/100/B.ARW', 'imported', { size: 300 }),
+      row('DCIM/100/C.MP4', 'partial', { size: 50 }),
+      row('DCIM/100/D.JPG', 'failed', { reason: 'read_error', taken_at: null }),
+      row('DCIM/100/E.JPG', 'skipped', { reason: 'already_imported', taken_at: null }),
+      row('DCIM/100/F.LRV', 'ignored', { reason: 'file_type', taken_at: null }),
+      row('DCIM/100/._A.JPG', 'ignored', { reason: 'hidden', taken_at: null }),
+      row('DCIM/100/G.MOV', 'cancelled', { taken_at: null }),
+    ];
+    const results = [result(rows[0].id, 'nas', 'done'), result(rows[1].id, 'nas', 'skipped', 0)];
+    expect(countsFromRows(rows, results)).toEqual({
+      total: 8,
+      imported: 2,
+      partial: 1,
+      skipped: 1,
+      ignored: 2,
+      failed: 1,
+      cancelled: 1,
+      photos: 4,
+      videos: 2,
+      bytes: 450,
+      verified: 1,
+      suspicious: 0,
+    });
+  });
+
+  it('is all zeros for an empty job', () => {
+    expect(countsFromRows([], [])).toEqual(zero);
+  });
+
+  it('counts a verified file once and only when it landed', () => {
+    const landed = row('A.JPG', 'partial');
+    const failed = row('B.JPG', 'failed');
+    const results = [
+      result(landed.id, 'nas', 'done'),
+      result(landed.id, 'usb', 'done'),
+      result(failed.id, 'nas', 'failed'),
+    ];
+    expect(countsFromRows([landed, failed], results).verified).toBe(1);
+  });
+
+  it('flags landed files with no capture date or one before 2001 as suspicious', () => {
+    const rows = [
+      row('A.JPG', 'imported', { taken_at: null }),
+      row('B.JPG', 'partial', { taken_at: '1999-12-31T10:00:00' }),
+      row('C.JPG', 'imported', { taken_at: '2001-01-01T00:00:00' }),
+      row('D.JPG', 'cancelled', { taken_at: null }),
+      row('E.JPG', 'failed', { taken_at: null }),
+    ];
+    expect(countsFromRows(rows, []).suspicious).toBe(2);
+  });
+});
+
+describe('dateRange', () => {
+  it('is the min and max capture time of the rows that have one', () => {
+    const rows = [
+      row('A.JPG', 'imported', { taken_at: '2026-10-23T14:30:00' }),
+      row('B.JPG', 'imported', { taken_at: '2026-10-21T09:00:00' }),
+      row('C.JPG', 'skipped', { taken_at: null }),
+      row('D.MP4', 'imported', { taken_at: '2026-10-24T01:30:00' }),
+    ];
+    expect(dateRange(rows)).toEqual({ date_min: '2026-10-21T09:00:00', date_max: '2026-10-24T01:30:00' });
+  });
+
+  it('is null at both ends when no row has a capture time', () => {
+    expect(dateRange([row('A.JPG', 'skipped', { taken_at: null })])).toEqual({ date_min: null, date_max: null });
+  });
+});
+
+describe('finalStatus', () => {
+  const c = (patch: Partial<Counts>): Counts => ({ ...zero, ...patch });
+
+  it('is cancelled whenever the job was cancelled', () => {
+    expect(finalStatus(c({ imported: 3 }), undefined, true)).toBe('cancelled');
+    expect(finalStatus(c({ failed: 3 }), 'boom', true)).toBe('cancelled');
+  });
+
+  it('is failed on a fatal error or when nothing landed and something failed', () => {
+    expect(finalStatus(c({ imported: 5 }), 'Mount failed')).toBe('failed');
+    expect(finalStatus(c({ failed: 2, skipped: 3 }))).toBe('failed');
+  });
+
+  it('is partial when some files failed or are partial', () => {
+    expect(finalStatus(c({ imported: 4, failed: 1 }))).toBe('partial');
+    expect(finalStatus(c({ partial: 5 }))).toBe('partial');
+  });
+
+  it('is success otherwise, including a card with nothing new', () => {
+    expect(finalStatus(c({ imported: 5, ignored: 2 }))).toBe('success');
+    expect(finalStatus(c({ skipped: 5 }))).toBe('success');
+    expect(finalStatus(zero)).toBe('success');
+  });
+});
+
+describe('fileStatusFrom', () => {
+  const ids = ['nas', 'usb'];
+  const r = (exporterId: string, status: string) => result(1, exporterId, status);
+
+  it('is imported when every instance did or skipped it', () => {
+    expect(fileStatusFrom([r('nas', 'done'), r('usb', 'skipped')], ids, false)).toBe('imported');
+  });
+
+  it('is partial when some instances failed and failed when all did', () => {
+    expect(fileStatusFrom([r('nas', 'done'), r('usb', 'failed')], ids, false)).toBe('partial');
+    expect(fileStatusFrom([r('nas', 'failed'), r('usb', 'failed')], ids, false)).toBe('failed');
+  });
+
+  it('is cancelled when results are missing because the job was cancelled', () => {
+    expect(fileStatusFrom([r('nas', 'done')], ids, true)).toBe('cancelled');
+    expect(fileStatusFrom([], ids, true)).toBe('cancelled');
+  });
+
+  it('counts a missing result as a failure when the job was not cancelled', () => {
+    expect(fileStatusFrom([r('nas', 'done')], ids, false)).toBe('partial');
+    expect(fileStatusFrom([], ids, false)).toBe('failed');
+  });
+
+  it('ignores results from instances that are not enabled', () => {
+    expect(fileStatusFrom([r('nas', 'done'), r('usb', 'done'), r('old', 'failed')], ids, false)).toBe('imported');
+  });
+
+  it('never calls a file imported when there was no instance to send it to', () => {
+    expect(fileStatusFrom([], [], false)).toBe('failed');
+    expect(fileStatusFrom([], [], true)).toBe('cancelled');
+  });
+});

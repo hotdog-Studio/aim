@@ -1,0 +1,251 @@
+import { mkdir, rm } from 'node:fs/promises';
+import path from 'node:path';
+import { eq } from 'drizzle-orm';
+import { z } from 'zod';
+import { jobFiles, volumes } from '@aim/core/db';
+import type { Db } from '@aim/core/db';
+import type { JobStatus } from '@aim/core/events';
+import { wallClockFromEpoch, wallClockToIso } from '@aim/core/layout';
+import type { MediaFile } from '@aim/core/plugins';
+import { resolveSettings, snapshotSettings } from '@aim/core/rules';
+import type { PluginSchemaLookup, ResolvedSettings } from '@aim/core/rules';
+import type { ExporterInstance } from '@aim/core/settings';
+import { jobLogger } from './context.ts';
+import { readDates } from './dates.ts';
+import type { FileDates } from './dates.ts';
+import { parseRules } from './devices.ts';
+import { messageOf } from './errors.ts';
+import { exportPhase } from './importer/export.ts';
+import { finishPhase } from './importer/finish.ts';
+import { JobProgress } from './importer/progress.ts';
+import { markReadError, setPhase, updateJob } from './importer/state.ts';
+import type { ImportDeps, JobState, MountedCard, PendingFile } from './importer/state.ts';
+import type { CancelToken, QueuedJob } from './jobs.ts';
+import type { PluginRegistry } from './plugins/registry.ts';
+import { loadImportedKeys, scanVolume } from './scan.ts';
+import type { ScannedFile } from './scan.ts';
+
+export type { ImportDeps } from './importer/state.ts';
+
+/** Files per `readDates` call, so a cancel is seen between batches. */
+const DATE_BATCH = 64;
+
+export function buildMediaFile(s: ScannedFile, d: FileDates, localPath: string, rowId: number): MediaFile {
+  const file: MediaFile = { path: localPath, relpath: s.relpath, size: s.size, mtime: s.mtime, kind: s.kind, fileRowId: rowId };
+  if (d.taken !== undefined) {
+    file.taken = d.taken;
+    file.taken_at = wallClockToIso(d.taken);
+  }
+  if (d.camera !== undefined) file.camera = d.camera;
+  if (d.make !== undefined) file.make = d.make;
+  if (s.sidecars.length > 0) file.sidecars = [...s.sidecars];
+  return file;
+}
+
+/** The secret-masked settings snapshot (R8), each config masked with its plugin type's schema. */
+function snapshotOf(plugins: PluginRegistry, resolved: ResolvedSettings): string {
+  const schemaFor: PluginSchemaLookup = (kind, typeId) => {
+    const type = plugins.get(kind, typeId);
+    if (type === undefined) return undefined;
+    try {
+      return z.toJSONSchema(type.config, { io: 'input' }) as Record<string, unknown>;
+    } catch {
+      return undefined; // masked as if unknown: every string leaf
+    }
+  };
+  return JSON.stringify(snapshotSettings(resolved, schemaFor));
+}
+
+/** The enabled instances (resolveSettings already filtered and ordered them), narrowed to the job's list. */
+function pickInstances(st: JobState, enabled: ExporterInstance[]): ExporterInstance[] {
+  const wanted = st.job.exporters;
+  if (wanted === undefined) return enabled;
+  for (const id of wanted) {
+    if (!enabled.some((i) => i.id === id)) st.log('warn', `Exporter "${id}" is not enabled; ignored`);
+  }
+  return enabled.filter((i) => wanted.includes(i.id));
+}
+
+async function mountPhase(st: JobState): Promise<MountedCard> {
+  const { deps, job } = st;
+  deps.devices.jobStarted(job.volumeId, job.id);
+  setPhase(st, 'mounting');
+  st.log('info', `Import of ${job.volumeId} started (${job.trigger})`);
+  const volume = deps.db.select().from(volumes).where(eq(volumes.id, job.volumeId)).get();
+  if (volume === undefined) throw new Error(`Unknown card ${job.volumeId}`);
+  const resolved = resolveSettings(deps.settings.get(), parseRules(volume.rules));
+  const instances = pickInstances(st, resolved.exporters);
+  updateJob(st, {
+    settings_snapshot: snapshotOf(deps.plugins, resolved),
+    exporters: JSON.stringify(instances.map((i) => i.id)),
+  });
+  if (instances.length === 0) throw new Error('No exporters enabled');
+  const session = await deps.devices.openSession(job.volumeId);
+  const wantSha1 = instances.some((i) => deps.plugins.exporters.get(i.type)?.producesLocalCopy !== true);
+  return { volume, resolved, session, instances, wantSha1 };
+}
+
+/** One `job_files` row per listed file: the job's full inventory of the card. */
+function inventoryRow(jobId: number, s: ScannedFile) {
+  const base = { job_id: jobId, relpath: s.relpath, size: s.size, mtime: s.mtime };
+  const c = s.classification;
+  switch (c.status) {
+    case 'pending':
+      return { ...base, status: 'pending' };
+    case 'ignored':
+      return { ...base, status: 'ignored', reason: c.reason };
+    case 'skipped':
+      return { ...base, status: 'skipped', reason: c.reason, previous_job_id: c.previousJobId > 0 ? c.previousJobId : null };
+    case 'failed':
+      return { ...base, status: 'failed', reason: c.reason, error: c.error };
+  }
+}
+
+function insertInventory(db: Db, jobId: number, scanned: ScannedFile[]): Array<{ s: ScannedFile; rowId: number }> {
+  return db.transaction((tx) =>
+    scanned.map((s) => ({ s, rowId: tx.insert(jobFiles).values(inventoryRow(jobId, s)).returning({ id: jobFiles.id }).get().id })),
+  );
+}
+
+function scanSummary(scanned: ScannedFile[], pending: number): string {
+  const count = (status: string) => scanned.filter((s) => s.classification.status === status).length;
+  return (
+    `Scanned ${scanned.length} files: ${pending} new, ${count('skipped')} already imported, ` +
+    `${count('ignored')} ignored, ${count('failed')} unreadable`
+  );
+}
+
+async function scanPhase(st: JobState, card: MountedCard): Promise<void> {
+  setPhase(st, 'scanning');
+  const { db } = st.deps;
+  const scanned = await scanVolume(card.session, {
+    requireDcim: card.resolved.general.require_dcim,
+    extensions: card.resolved.extensions,
+    // Sidecars ride along only when an instance copies them; otherwise they are plain ignored files.
+    sidecars: card.instances.some((i) => i.config.sidecars === true),
+    imported: loadImportedKeys(db, st.job.volumeId),
+  });
+  const pending: PendingFile[] = [];
+  for (const { s, rowId } of insertInventory(db, st.job.id, scanned)) {
+    if (s.classification.status === 'pending') {
+      pending.push({ scanned: s, rowId, seq: pending.length + 1, localPath: '', results: [] });
+    }
+  }
+  st.pending = pending;
+  const bytes = pending.reduce((sum, p) => sum + p.scanned.size, 0);
+  updateJob(st, { files_total: pending.length, bytes_total: bytes });
+  st.progress.totals(pending.length, bytes);
+  st.deps.devices.setNewFiles(st.job.volumeId, pending.length);
+  st.log('info', scanSummary(scanned, pending.length));
+}
+
+/**
+ * Makes each new file readable from disk. Directory sessions read in place, so this is only a
+ * visible phase for sessions that download (PTP) into the work dir.
+ */
+async function downloadPhase(st: JobState, card: MountedCard): Promise<void> {
+  if (card.session.root === undefined) {
+    setPhase(st, 'downloading');
+    await mkdir(st.workDir, { recursive: true });
+  }
+  for (const p of st.pending) {
+    if (st.token.cancelled) return;
+    try {
+      p.localPath = await card.session.materialize(p.scanned, st.workDir);
+    } catch (e) {
+      markReadError(st, p, messageOf(e));
+    }
+  }
+}
+
+/** `dates` is in `batch` order (readDates keeps input order). */
+function saveDates(st: JobState, batch: PendingFile[], dates: FileDates[]): void {
+  st.deps.db.transaction((tx) => {
+    batch.forEach((p, i) => {
+      const d = dates[i];
+      p.media = buildMediaFile(p.scanned, d, p.localPath, p.rowId);
+      tx.update(jobFiles)
+        .set({ taken_at: p.media.taken_at ?? null, camera: d.camera ?? null })
+        .where(eq(jobFiles.id, p.rowId))
+        .run();
+    });
+  });
+}
+
+async function datesPhase(st: JobState, card: MountedCard): Promise<void> {
+  const readable = st.pending.filter((p) => p.final === undefined);
+  if (readable.length === 0) return;
+  setPhase(st, 'reading_dates');
+  let suspicious = 0;
+  for (let i = 0; i < readable.length; i += DATE_BATCH) {
+    if (st.token.cancelled) return;
+    const batch = readable.slice(i, i + DATE_BATCH);
+    const dates = await readDates(
+      batch.map((p) => ({ path: p.localPath, mtime: p.scanned.mtime })),
+      { clockOffsetMs: card.resolved.clockOffsetMs, tz: st.deps.tz },
+    );
+    saveDates(st, batch, dates);
+    suspicious += dates.filter((d) => d.suspicious).length;
+  }
+  if (suspicious > 0) st.log('warn', `${suspicious} of ${readable.length} files have a suspicious or missing capture date`);
+  // Transforms (Task 52) would run here, in the 'transforming' phase.
+}
+
+const PHASES: ReadonlyArray<(st: JobState, card: MountedCard) => Promise<void>> = [
+  scanPhase,
+  downloadPhase,
+  datesPhase,
+  exportPhase,
+];
+
+async function runPhases(st: JobState): Promise<void> {
+  const card = await mountPhase(st);
+  st.card = card;
+  for (const phase of PHASES) {
+    if (st.token.cancelled) return;
+    await phase(st, card);
+  }
+}
+
+function newJobState(deps: ImportDeps, job: QueuedJob, token: CancelToken): JobState {
+  const now = deps.now ?? (() => new Date());
+  return {
+    deps,
+    job,
+    token,
+    log: jobLogger(deps.db, deps.bus, job.id, now),
+    now,
+    workDir: path.join(deps.configDir, 'work', String(job.id)),
+    importedAt: wallClockFromEpoch(now().getTime(), deps.tz),
+    progress: new JobProgress(
+      (patch) => deps.queue.updateView(job.id, patch),
+      () => now().getTime(),
+    ),
+    pending: [],
+  };
+}
+
+/**
+ * Runs one job end to end: mount, scan (inventory), download, dates, every exporter instance,
+ * then finish (statuses, dedupe index, counters, notification). Never rejects because of a
+ * cancel; a fatal error ends the job `failed` with its message.
+ */
+export async function runImport(deps: ImportDeps, job: QueuedJob, token: CancelToken): Promise<JobStatus> {
+  const st = newJobState(deps, job, token);
+  try {
+    await runPhases(st);
+  } catch (e) {
+    // Under a cancel, an error (an aborted copy, a closed session) is the cancel itself.
+    if (!token.cancelled) {
+      st.fatal = messageOf(e);
+      st.log('error', `Import failed: ${st.fatal}`);
+    }
+  }
+  try {
+    return await finishPhase(st);
+  } finally {
+    await rm(st.workDir, { recursive: true, force: true }).catch((e: unknown) => {
+      st.log('warn', `Could not remove ${st.workDir}: ${messageOf(e)}`);
+    });
+  }
+}

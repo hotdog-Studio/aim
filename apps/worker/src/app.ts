@@ -1,15 +1,22 @@
 import { mkdir } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
-import { migrateDb, openDb, schemaVersion } from '@aim/core/db';
+import { eq } from 'drizzle-orm';
+import { jobs, migrateDb, openDb, schemaVersion } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
-import type { StateSnapshot } from '@aim/core/events';
+import type { JobStatus, StateSnapshot } from '@aim/core/events';
 import type { Source } from '@aim/core/plugins';
 import { buildApi } from './api.ts';
 import { Bus } from './bus.ts';
 import { endExiftool } from './dates.ts';
 import { DeviceManager } from './devices.ts';
-import { PluginRegistry } from './plugins/registry.ts';
+import { messageOf } from './errors.ts';
+import { runImport } from './importer.ts';
+import type { ImportDeps } from './importer.ts';
+import { JobQueue } from './jobs.ts';
+import type { QueuedJob } from './jobs.ts';
+import { builtinRegistry, loadDropIns } from './plugins/load.ts';
+import type { PluginRegistry } from './plugins/registry.ts';
 import { SettingsStore } from './settings-store.ts';
 import { BlockSource } from './sources/block.ts';
 import { FakeSource } from './sources/fake.ts';
@@ -27,15 +34,8 @@ export interface WorkerOptions {
   pingMs?: number;
   /** Worker log lines; tests pass a no-op. Default: console logging. */
   log?: (line: string) => void;
-}
-
-/** Stands in for the job queue until Task 22. */
-export interface QueueStub {
-  enqueue(
-    volumeId: string,
-    trigger: 'auto' | 'manual',
-    opts?: { exporters?: string[] },
-  ): Promise<number>;
+  /** Card sources; default: fake cards under AIM_FAKE_DEVICES, else block devices. */
+  sources?: Source[];
 }
 
 export interface WorkerHandle {
@@ -46,11 +46,32 @@ export interface WorkerHandle {
   devices: DeviceManager;
   settings: SettingsStore;
   plugins: PluginRegistry;
-  queue: QueueStub;
+  queue: JobQueue;
   stop(graceMs?: number): Promise<void>;
 }
 
 const MOUNT_ROOT = '/media/aim';
+
+function defaultSources(env: NodeJS.ProcessEnv): Source[] {
+  return env.AIM_FAKE_DEVICES
+    ? [new FakeSource(env.AIM_FAKE_DEVICES)]
+    : [new BlockSource({ run, mountRoot: MOUNT_ROOT, allowLoop: env.AIM_ALLOW_LOOP === '1' })];
+}
+
+/**
+ * Reports a finished job to its card, unless the card has moved on: a late callback after a
+ * re-plug must not mark the new card done.
+ */
+async function reportToDevice(db: Db, devices: DeviceManager, job: QueuedJob, status: JobStatus): Promise<void> {
+  if (devices.get(job.volumeId)?.jobId !== job.id) return;
+  const row = db.select({ message: jobs.message }).from(jobs).where(eq(jobs.id, job.id)).get();
+  await devices.jobFinished(job.volumeId, status, row?.message ?? undefined);
+}
+
+/** Task 25 adds the grace period; for now running jobs are told to stop as the worker goes. */
+async function interruptRunning(queue: JobQueue): Promise<void> {
+  await Promise.all(queue.running().map((v) => queue.cancel(v.id, 'interrupted').catch(() => undefined)));
+}
 
 /** Opens the database, starts device polling and the loopback API. */
 export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
@@ -87,20 +108,43 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     const settings = new SettingsStore(db, env, { log: opts.log });
     settings.load();
     const bus = new Bus();
-    const plugins = new PluginRegistry();
-    const queue: QueueStub = { enqueue: () => Promise.reject(new Error('queue not available')) };
-    const sources: Source[] = env.AIM_FAKE_DEVICES
-      ? [new FakeSource(env.AIM_FAKE_DEVICES)]
-      : [new BlockSource({ run, mountRoot: MOUNT_ROOT, allowLoop: env.AIM_ALLOW_LOOP === '1' })];
+    const plugins = builtinRegistry();
+    await loadDropIns(path.join(opts.configDir, 'plugins'), plugins);
     const devices = new DeviceManager({
-      sources,
+      sources: opts.sources ?? defaultSources(env),
       db,
       bus,
       settings: () => settings.get(),
       enqueue: (volumeId, trigger, o) => queue.enqueue(volumeId, trigger, o),
-      onDeviceRemoved: () => {}, // the job queue arrives in Task 22
+      // The spec fails a job whose card is pulled (R6); a queued one never starts.
+      onDeviceRemoved: (jobId) => {
+        queue.cancel(jobId, 'Device removed').catch((e: unknown) => {
+          log(`cancel of job ${jobId} after removal failed: ${messageOf(e)}`);
+        });
+      },
       log: opts.log && ((_level, line) => opts.log?.(line)),
     });
+    const queue: JobQueue = new JobQueue({
+      db,
+      bus,
+      maxConcurrent: () => settings.get().general.max_concurrent_jobs,
+      run: (job, token) => runImport(importDeps, job, token),
+      onFinished: (job, status) => reportToDevice(db, devices, job, status),
+    });
+    const importDeps: ImportDeps = {
+      db,
+      bus,
+      devices,
+      settings,
+      plugins,
+      queue,
+      configDir: opts.configDir,
+      tz: env.TZ,
+      notify: () => {
+        // The notifier queue arrives in Sprint 5.
+      },
+    };
+    undo.push(() => interruptRunning(queue));
 
     log(`aim v${version} starting`);
     devices.start(settings.get().general.poll_interval_s * 1000);
@@ -121,8 +165,8 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
 
     const state = (): StateSnapshot => ({
       devices: devices.list(),
-      jobs: [],
-      queue: [],
+      jobs: queue.running(),
+      queue: queue.queued(),
       paused: false,
       health: {
         worker_version: version,

@@ -1,5 +1,6 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -113,12 +114,48 @@ describe('health and state', () => {
     await expect(worker.waitFor(() => true)).rejects.toThrow(/GET \/state answered 500.*boom/);
   });
 
-  it('queue is a stub until the job queue lands', async () => {
-    worker = await startWorker();
-    await expect(worker.queue.enqueue('fake-basic', 'manual')).rejects.toThrow(
-      'queue not available',
+  it('lists the running job and the queued ones from the job queue', async () => {
+    worker = await startWorker({
+      fakeCards: { a: { 'DCIM/100X/A.JPG': 'x' }, b: { 'DCIM/100X/B.JPG': 'y' } },
+    });
+    let release = (): void => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const gated: ExporterType = {
+      pluginKind: 'exporter',
+      typeId: 'gated',
+      displayName: 'Gated',
+      config: z.object({}),
+      create: () => ({
+        validate: async () => [],
+        export: async function* (files) {
+          await gate;
+          for (const file of files) yield { file, status: 'done' as const, location: 'x' };
+        },
+      }),
+    };
+    worker.plugins.register(gated);
+    await worker.waitFor((s) => s.devices.filter((d) => d.state === 'waiting').length === 2);
+    worker.db.sqlite.prepare("update settings set value = ? where key = 'app'").run(
+      JSON.stringify({
+        version: 1,
+        general: { max_concurrent_jobs: 1 },
+        exporters: [{ id: 'g', type: 'gated', name: 'G' }],
+      }),
     );
-  });
+    worker.settings.reload();
+    const first = await worker.queue.enqueue('fake-a', 'manual');
+    const second = await worker.queue.enqueue('fake-b', 'manual');
+
+    const busy = await worker.waitFor((s) => s.jobs[0]?.phase === 'uploading');
+    expect(busy.jobs).toEqual([expect.objectContaining({ id: first, volume_id: 'fake-a', status: 'running' })]);
+    expect(busy.queue).toEqual([second]);
+    expect(busy.devices.find((d) => d.id === 'fake-a')).toMatchObject({ state: 'importing', jobId: first });
+    release();
+    await worker.queue.drain();
+    expect(await (await worker.get('/state')).json()).toMatchObject({ jobs: [], queue: [] });
+  }, 10_000);
 });
 
 describe('GET /events', () => {
@@ -249,10 +286,25 @@ describe('settings routes', () => {
 });
 
 describe('GET /plugins', () => {
-  it('lists no plugins and no load errors yet', async () => {
+  it('lists the built-in folder exporter and no load errors', async () => {
     worker = await startWorker();
     const res = await worker.get('/plugins');
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ plugins: [], errors: [] });
+    const body = (await res.json()) as { plugins: Array<{ typeId: string; builtin: boolean }>; errors: unknown[] };
+    expect(body.plugins.map((p) => [p.typeId, p.builtin])).toEqual([['folder', true]]);
+    expect(body.errors).toEqual([]);
+  });
+
+  it('loads drop-ins from <configDir>/plugins at start-up', async () => {
+    const fixture = fileURLToPath(new URL('../test/fixtures/plugins/good-exporter.mjs', import.meta.url));
+    worker = await startWorker({
+      prepare: async (fakeDir) => {
+        const dir = path.join(path.dirname(fakeDir), 'plugins');
+        await mkdir(dir);
+        await copyFile(fixture, path.join(dir, 'good-exporter.mjs'));
+      },
+    });
+    const body = (await (await worker.get('/plugins')).json()) as { plugins: Array<{ typeId: string }> };
+    expect(body.plugins.map((p) => p.typeId)).toEqual(['folder', 'good-drop-in']);
   });
 });

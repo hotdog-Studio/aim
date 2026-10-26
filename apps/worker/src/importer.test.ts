@@ -1,0 +1,612 @@
+import { existsSync } from 'node:fs';
+import { copyFile, cp, mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { eq } from 'drizzle-orm';
+import { exportResults, importedFiles, jobFiles, jobLog, jobs, settings, volumes } from '@aim/core/db';
+import type { JobRow } from '@aim/core/db';
+import type { NotifyEvent } from '@aim/core/notifications';
+import type { ExportContext, ExporterType, FileResult, MediaFile, Source, SourceFile, SourceSession } from '@aim/core/plugins';
+import { z } from 'zod';
+import { writeTinyJpeg, writeTinyMp4 } from '../../../test/helpers/media.ts';
+import { startWorker } from '../test/harness.ts';
+import type { TestWorker } from '../test/harness.ts';
+import { getExiftool } from './dates.ts';
+import { folderExporter } from './exporters/folder.ts';
+import type { FolderConfigSchema } from './exporters/folder.ts';
+import { runImport } from './importer.ts';
+import type { ImportDeps } from './importer.ts';
+import { CancelToken } from './jobs.ts';
+import { DirSession } from './sources/dir-session.ts';
+import { walkDir } from './sources/walk.ts';
+
+const DCIM = 'DCIM/100MSDCF';
+const BASIC_MEDIA = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.ARW', 'DSC00003.JPG', 'MOV00004.MP4'];
+
+interface Instance {
+  id: string;
+  type: string;
+  name: string;
+  order: number;
+  config: Record<string, unknown>;
+}
+
+const folder = (id: string, root: string, order = 0, type = 'folder'): Instance => ({
+  id,
+  type,
+  name: id.toUpperCase(),
+  order,
+  config: { root },
+});
+
+/** The `basic` card: four photos (one RAW), a clip, a GoPro proxy and an AppleDouble file. */
+async function writeBasicCard(cardDir: string): Promise<void> {
+  const dir = path.join(cardDir, ...DCIM.split('/'));
+  await mkdir(dir, { recursive: true });
+  await writeTinyJpeg(path.join(dir, 'DSC00001.JPG'), { DateTimeOriginal: '2026:10:23 14:30:01', Model: 'ILCE-7M4' });
+  await writeTinyJpeg(path.join(dir, 'DSC00002.JPG'), { DateTimeOriginal: '2026:10:23 14:30:02' });
+  await writeTinyJpeg(path.join(dir, 'DSC00003.JPG'), { DateTimeOriginal: '2026:10:23 14:30:03' });
+  // A tagged JPEG under a RAW name: exiftool reads it by content.
+  await writeTinyJpeg(path.join(dir, 'raw.jpg'), { DateTimeOriginal: '2026:10:23 14:30:04' });
+  await rename(path.join(dir, 'raw.jpg'), path.join(dir, 'DSC00003.ARW'));
+  await writeTinyMp4(path.join(dir, 'MOV00004.MP4'));
+  await getExiftool().write(path.join(dir, 'MOV00004.MP4'), { CreateDate: '2026:10:23 10:30:00' }, {
+    writeArgs: ['-overwrite_original'],
+  });
+  await writeFile(path.join(dir, 'GOPR0005.LRV'), 'proxy');
+  await writeFile(path.join(dir, '._DSC00001.JPG'), 'appledouble');
+}
+
+async function configure(worker: TestWorker, exporters: Instance[]): Promise<void> {
+  const doc = { version: 1, exporters: exporters.map((e) => ({ enabled: true, ...e })) };
+  worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
+  worker.settings.reload();
+}
+
+/** Waits until every named card is connected and idle (no exporters yet, so they wait). */
+async function cardsReady(worker: TestWorker, names: string[]): Promise<void> {
+  await worker.waitFor(
+    (s) => names.every((n) => s.devices.some((d) => d.id === `fake-${n}` && d.state === 'waiting')),
+    15_000,
+  );
+}
+
+async function importCard(worker: TestWorker, volumeId: string, exporters?: string[]): Promise<JobRow> {
+  const id = await worker.queue.enqueue(volumeId, 'manual', exporters ? { exporters } : {});
+  await worker.queue.drain();
+  return worker.db.select().from(jobs).where(eq(jobs.id, id)).get()!;
+}
+
+const filesOf = (worker: TestWorker, jobId: number) =>
+  worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
+const resultsOf = (worker: TestWorker, jobId: number) =>
+  worker.db.select().from(exportResults).where(eq(exportResults.job_id, jobId)).all();
+const dedupeOf = (worker: TestWorker, volumeId: string) =>
+  worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, volumeId)).all();
+const logOf = (worker: TestWorker, jobId: number) =>
+  worker.db.select().from(jobLog).where(eq(jobLog.job_id, jobId)).all().map((r) => `${r.level}: ${r.line}`);
+
+function statusOf(worker: TestWorker, jobId: number): Record<string, string> {
+  return Object.fromEntries(filesOf(worker, jobId).map((f) => [path.posix.basename(f.relpath!), f.status!]));
+}
+
+/** Every file under `root`, as sorted POSIX paths relative to it. */
+async function tree(root: string): Promise<string[]> {
+  const entries = await readdir(root, { recursive: true, withFileTypes: true });
+  return entries
+    .filter((e) => e.isFile())
+    .map((e) => path.relative(root, path.join(e.parentPath, e.name)).split(path.sep).join('/'))
+    .sort((a, b) => a.localeCompare(b));
+}
+
+/** The folder exporter, with `after` awaited between each result and the next file. */
+function tapped(
+  typeId: string,
+  after: (r: FileResult, ctx: ExportContext) => Promise<void>,
+): ExporterType<typeof FolderConfigSchema> {
+  return {
+    ...folderExporter,
+    typeId,
+    create: (id, config) => {
+      const inner = folderExporter.create(id, config);
+      return {
+        ...inner,
+        export: async function* (files, ctx) {
+          for await (const r of inner.export(files, ctx)) {
+            yield r;
+            await after(r, ctx);
+          }
+        },
+      };
+    },
+  };
+}
+
+describe('runImport through the worker', () => {
+  const CARDS = ['basic', 'multi', 'broken', 'cancel', 'removed', 'offset', 'noexif', 'hooks'];
+  let worker: TestWorker;
+
+  beforeAll(async () => {
+    worker = await startWorker({
+      prepare: async (fakeDir) => {
+        await writeBasicCard(path.join(fakeDir, 'basic'));
+        for (const name of ['multi', 'broken', 'cancel', 'removed', 'hooks']) {
+          await cp(path.join(fakeDir, 'basic'), path.join(fakeDir, name), { recursive: true, preserveTimestamps: true });
+        }
+        await mkdir(path.join(fakeDir, 'offset', ...DCIM.split('/')), { recursive: true });
+        await writeTinyJpeg(path.join(fakeDir, 'offset', DCIM, 'DSC00001.JPG'), { DateTimeOriginal: '2026:10:23 14:30:12' });
+        await mkdir(path.join(fakeDir, 'noexif', ...DCIM.split('/')), { recursive: true });
+        await writeTinyJpeg(path.join(fakeDir, 'noexif', DCIM, 'DSC00001.JPG'), undefined, new Date(0));
+      },
+    });
+    await cardsReady(worker, CARDS);
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+  });
+
+  describe('the basic card', () => {
+    let first: JobRow;
+
+    it('imports every media file: inventory, export results, dedupe index and counters', async () => {
+      const root = path.join(worker.configDir, 'nas');
+      await configure(worker, [folder('nas', root)]);
+      first = await importCard(worker, 'fake-basic');
+
+      expect(first).toMatchObject({
+        status: 'success',
+        phase: 'finishing',
+        trigger: 'manual',
+        files_total: 5,
+        files_done: 5,
+        files_skipped: 0,
+        files_failed: 0,
+        files_partial: 0,
+        files_ignored: 2,
+        photos: 4,
+        videos: 1,
+        date_min: '2026-10-23T10:30:00',
+        date_max: '2026-10-23T14:30:04',
+        message: null,
+        exporters: JSON.stringify(['nas']),
+      });
+      expect(first.bytes_total).toBeGreaterThan(0);
+      expect(first.bytes_done).toBe(first.bytes_total);
+      expect(first.started_at).toBeTruthy();
+      expect(first.finished_at).toBeTruthy();
+      const snapshot = JSON.parse(first.settings_snapshot!) as { exporters: Array<{ id: string }> };
+      expect(snapshot.exporters.map((e) => e.id)).toEqual(['nas']);
+
+      const rows = filesOf(worker, first.id);
+      expect(rows).toHaveLength(7);
+      expect(statusOf(worker, first.id)).toEqual({
+        'DSC00001.JPG': 'imported',
+        'DSC00002.JPG': 'imported',
+        'DSC00003.ARW': 'imported',
+        'DSC00003.JPG': 'imported',
+        'MOV00004.MP4': 'imported',
+        'GOPR0005.LRV': 'ignored',
+        '._DSC00001.JPG': 'ignored',
+      });
+      const byName = new Map(rows.map((r) => [path.posix.basename(r.relpath!), r]));
+      expect(byName.get('GOPR0005.LRV')?.reason).toBe('file_type');
+      expect(byName.get('._DSC00001.JPG')?.reason).toBe('hidden');
+      expect(byName.get('DSC00001.JPG')).toMatchObject({ taken_at: '2026-10-23T14:30:01', camera: 'ILCE-7M4' });
+      expect(byName.get('DSC00001.JPG')?.checksum).toMatch(/^[0-9a-f]{32}$/);
+
+      const results = resultsOf(worker, first.id);
+      expect(results).toHaveLength(5);
+      expect(results.every((r) => r.status === 'done' && r.exporter_id === 'nas' && r.verified === 1)).toBe(true);
+      expect(dedupeOf(worker, 'fake-basic')).toHaveLength(5);
+      expect(dedupeOf(worker, 'fake-basic').every((r) => r.job_id === first.id)).toBe(true);
+      expect(await tree(root)).toEqual(BASIC_MEDIA.map((f) => `2026/2026-10-23/${f}`));
+      expect(logOf(worker, first.id).length).toBeGreaterThan(0);
+
+      const state = await worker.waitFor((s) => s.devices.find((d) => d.id === 'fake-basic')?.state === 'done');
+      expect(state.jobs).toEqual([]);
+      expect(state.queue).toEqual([]);
+    });
+
+    it('skips every file on a second run as already imported', async () => {
+      const second = await importCard(worker, 'fake-basic');
+      expect(second).toMatchObject({ status: 'success', files_total: 0, files_done: 0, files_skipped: 5, files_ignored: 2 });
+      expect(second).toMatchObject({ photos: 4, videos: 1 });
+      const skipped = filesOf(worker, second.id).filter((f) => f.status === 'skipped');
+      expect(skipped).toHaveLength(5);
+      expect(skipped.every((f) => f.reason === 'already_imported' && f.previous_job_id === first.id)).toBe(true);
+      expect(resultsOf(worker, second.id)).toEqual([]);
+      expect(dedupeOf(worker, 'fake-basic')).toHaveLength(5);
+    });
+  });
+
+  it('records a validate() failure of a second instance per file: partial files, partial job', async () => {
+    const notADir = path.join(worker.configDir, 'not-a-dir');
+    await writeFile(notADir, 'a regular file where the root should be');
+    await configure(worker, [folder('nas', path.join(worker.configDir, 'nas-multi')), folder('backup', notADir, 1)]);
+    const job = await importCard(worker, 'fake-multi');
+
+    expect(job).toMatchObject({ status: 'partial', files_total: 5, files_done: 0, files_partial: 5, files_failed: 0 });
+    const results = resultsOf(worker, job.id);
+    expect(results.filter((r) => r.exporter_id === 'nas').map((r) => r.status)).toEqual(Array(5).fill('done'));
+    const backup = results.filter((r) => r.exporter_id === 'backup');
+    expect(backup).toHaveLength(5);
+    expect(backup.every((r) => r.status === 'failed' && r.error?.includes('Root is not a directory'))).toBe(true);
+    expect(filesOf(worker, job.id).filter((f) => f.status === 'partial')).toHaveLength(5);
+    expect(dedupeOf(worker, 'fake-multi')).toEqual([]);
+    expect(logOf(worker, job.id).some((l) => l.startsWith('error:') && l.includes('BACKUP'))).toBe(true);
+  });
+
+  it('records every broken instance per file and still runs the others (Review Focus 4)', async () => {
+    const simple = (typeId: string, impl: Partial<ReturnType<ExporterType['create']>>): ExporterType => ({
+      pluginKind: 'exporter',
+      typeId,
+      displayName: typeId,
+      config: z.object({}),
+      create: () => ({ validate: async () => [], export: async function* () {}, ...impl }),
+    });
+    worker.plugins.register(
+      simple('grumpy', {
+        validate: async () => {
+          throw new Error('validate exploded');
+        },
+      }),
+    );
+    worker.plugins.register(
+      simple('flaky', {
+        export: async function* (files: MediaFile[]) {
+          yield { file: files[0], status: 'done' as const, location: 'remote-1' };
+          throw new Error('connection reset');
+        },
+      }),
+    );
+    worker.plugins.register(simple('silent', {}));
+    // Reads the NAS copy, not the card: its read error must not turn the file into a card read error.
+    worker.plugins.register(
+      simple('misread', {
+        export: async function* (files: MediaFile[]) {
+          for (const file of files) yield { file, status: 'failed' as const, error: `read error: EIO on ${file.path}` };
+        },
+      }),
+    );
+    const broken = (id: string, type: string, order: number, config: Record<string, unknown> = {}): Instance => ({
+      id,
+      type,
+      name: id,
+      order,
+      config,
+    });
+    await configure(worker, [
+      folder('nas', path.join(worker.configDir, 'nas-broken')),
+      broken('ghost', 'nope', 1),
+      broken('strict', 'folder', 2, { root: path.join(worker.configDir, 'strict'), collision: 'sideways' }),
+      broken('grumpy', 'grumpy', 3),
+      broken('flaky', 'flaky', 4),
+      broken('silent', 'silent', 5),
+      broken('misread', 'misread', 6),
+    ]);
+    const job = await importCard(worker, 'fake-broken');
+
+    expect(job).toMatchObject({ status: 'partial', files_partial: 5, files_done: 0 });
+    const results = resultsOf(worker, job.id);
+    const errorsOf = (id: string) => results.filter((r) => r.exporter_id === id).map((r) => r.error);
+    expect(results.filter((r) => r.exporter_id === 'nas' && r.status === 'done')).toHaveLength(5);
+    expect(errorsOf('ghost')).toEqual(Array(5).fill('Unknown exporter type "nope"'));
+    expect(errorsOf('strict').every((e) => e?.startsWith('Invalid settings: collision'))).toBe(true);
+    expect(errorsOf('grumpy')).toEqual(Array(5).fill('validate exploded'));
+    expect(errorsOf('flaky')).toEqual([null, ...Array(4).fill('Exporter error: connection reset')]);
+    expect(errorsOf('silent')).toEqual(Array(5).fill('No result from exporter'));
+    expect(errorsOf('misread').every((e) => e?.startsWith('read error: EIO on ') && e.includes('nas-broken'))).toBe(true);
+    expect(filesOf(worker, job.id).filter((f) => f.reason === 'read_error')).toEqual([]);
+    const log = logOf(worker, job.id);
+    for (const text of ['Unknown exporter type "nope"', 'Invalid settings', 'validate exploded', 'connection reset']) {
+      expect(log.some((l) => l.startsWith('error:') && l.includes(text)), text).toBe(true);
+    }
+    expect(filesOf(worker, job.id).find((f) => f.status === 'partial')?.error).toContain('ghost: Unknown exporter type');
+  });
+
+  it('runs only the instances a job names', async () => {
+    await configure(worker, [folder('nas', path.join(worker.configDir, 'nas-only')), folder('usb', path.join(worker.configDir, 'usb'), 1)]);
+    const job = await importCard(worker, 'fake-offset', ['usb', 'gone']);
+    expect(job.exporters).toBe(JSON.stringify(['usb']));
+    expect(new Set(resultsOf(worker, job.id).map((r) => r.exporter_id))).toEqual(new Set(['usb']));
+    expect(logOf(worker, job.id)).toContain('warn: Exporter "gone" is not enabled; ignored');
+    // Reset for the clock-offset case below, which imports this card again.
+    worker.db.delete(importedFiles).where(eq(importedFiles.volume_id, 'fake-offset')).run();
+  });
+
+  it('cancelled after the first result: that file imported and indexed, the rest cancelled', async () => {
+    let indexedBeforeFinish = -1;
+    worker.plugins.register(
+      tapped('tap-cancel', (_r, ctx) => {
+        // R23: the dedupe row is written as the file completes, not when the job finishes.
+        indexedBeforeFinish = dedupeOf(worker, 'fake-cancel').length;
+        return worker.queue.cancel(ctx.jobId);
+      }),
+    );
+    await configure(worker, [folder('nas', path.join(worker.configDir, 'nas-cancel'), 0, 'tap-cancel')]);
+    const job = await importCard(worker, 'fake-cancel');
+
+    expect(indexedBeforeFinish).toBe(1);
+    expect(job).toMatchObject({ status: 'cancelled', message: 'Cancelled', files_done: 1 });
+    expect(resultsOf(worker, job.id)).toHaveLength(1);
+    const statuses = Object.values(statusOf(worker, job.id));
+    expect(statuses.filter((s) => s === 'imported')).toHaveLength(1);
+    expect(statuses.filter((s) => s === 'cancelled')).toHaveLength(4);
+    expect(dedupeOf(worker, 'fake-cancel')).toHaveLength(1);
+  });
+
+  it('fails the job with "Device removed" when the card is pulled mid-copy', async () => {
+    worker.plugins.register(
+      tapped('tap-remove', async () => {
+        await rm(path.join(worker.fakeDir, 'removed'), { recursive: true, force: true });
+        while (worker.devices.get('fake-removed')) {
+          await worker.devices.tick();
+          await delay(20);
+        }
+      }),
+    );
+    await configure(worker, [folder('nas', path.join(worker.configDir, 'nas-removed'), 0, 'tap-remove')]);
+    const job = await importCard(worker, 'fake-removed');
+
+    expect(job).toMatchObject({ status: 'failed', message: 'Device removed', files_done: 1 });
+    const statuses = Object.values(statusOf(worker, job.id));
+    expect(statuses.filter((s) => s === 'imported')).toHaveLength(1);
+    expect(statuses.filter((s) => s === 'cancelled')).toHaveLength(4);
+    expect(dedupeOf(worker, 'fake-removed')).toHaveLength(1);
+  });
+
+  it('applies the card clock offset to taken_at', async () => {
+    await configure(worker, [folder('nas', path.join(worker.configDir, 'nas-offset'))]);
+    worker.db.update(volumes).set({ rules: JSON.stringify({ clock_offset: '+1h' }) }).where(eq(volumes.id, 'fake-offset')).run();
+    const job = await importCard(worker, 'fake-offset');
+    expect(job.status).toBe('success');
+    expect(filesOf(worker, job.id)[0]?.taken_at).toBe('2026-10-23T15:30:12');
+    expect(await tree(path.join(worker.configDir, 'nas-offset'))).toEqual(['2026/2026-10-23/DSC00001.JPG']);
+  });
+
+  it('reports suspicious dates for a card with no EXIF and a 1970 mtime', async () => {
+    await configure(worker, [folder('nas', path.join(worker.configDir, 'nas-noexif'))]);
+    const job = await importCard(worker, 'fake-noexif');
+    expect(job.status).toBe('success');
+    expect(job.message).toContain('suspicious');
+    expect(job.date_min).toBeNull();
+    expect(await tree(path.join(worker.configDir, 'nas-noexif'))).toEqual(['Unsorted/DSC00001.JPG']);
+  });
+
+  it('hands imported files to afterExport and notifies once the row is final', async () => {
+    await configure(worker, [folder('nas', path.join(worker.configDir, 'nas-hooks'))]);
+    const events: NotifyEvent[] = [];
+    const after: Array<[number, string[]]> = [];
+    const deps: ImportDeps = {
+      db: worker.db,
+      bus: worker.bus,
+      devices: worker.devices,
+      settings: worker.settings,
+      plugins: worker.plugins,
+      queue: worker.queue,
+      configDir: worker.configDir,
+      tz: 'UTC',
+      afterExport: async (jobId, files) => {
+        after.push([jobId, files.map((f) => path.posix.basename(f.relpath))]);
+      },
+      notify: (ev) => events.push(ev),
+    };
+    const run = async (d: ImportDeps) => {
+      const { id } = worker.db
+        .insert(jobs)
+        .values({ volume_id: 'fake-hooks', trigger: 'manual', status: 'running' })
+        .returning({ id: jobs.id })
+        .get();
+      return { id, status: await runImport(d, { id, volumeId: 'fake-hooks', trigger: 'manual' }, new CancelToken()) };
+    };
+
+    const first = await run(deps);
+    expect(first.status).toBe('success');
+    expect(after).toEqual([[first.id, BASIC_MEDIA]]);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      name: 'job.finished',
+      job: { id: first.id, status: 'success', files_done: 5 },
+      volume: { id: 'fake-hooks' },
+    });
+    expect(events[0]?.job).not.toHaveProperty('settings_snapshot');
+
+    // Hooks that throw are logged and never change the outcome.
+    worker.db.delete(importedFiles).where(eq(importedFiles.volume_id, 'fake-hooks')).run();
+    const second = await run({
+      ...deps,
+      afterExport: () => Promise.reject(new Error('thumbs down')),
+      notify: () => {
+        throw new Error('notifier down');
+      },
+    });
+    expect(second.status).toBe('success');
+    expect(logOf(worker, second.id)).toEqual(
+      expect.arrayContaining(['warn: After-export step failed: thumbs down', 'warn: Notification failed: notifier down']),
+    );
+  });
+
+  it('fails a job at once when no instance is enabled', async () => {
+    await configure(worker, []);
+    const job = await importCard(worker, 'fake-noexif');
+    expect(job).toMatchObject({ status: 'failed', message: 'No exporters enabled' });
+    expect(filesOf(worker, job.id)).toEqual([]);
+  });
+});
+
+describe('Review Focus 1: a worker in Pacific/Auckland', () => {
+  let worker: TestWorker;
+
+  afterAll(async () => {
+    await worker?.stop();
+  });
+
+  it('files a photo by its EXIF wall clock and a clip by its UTC instant in local time', async () => {
+    worker = await startWorker({
+      env: { TZ: 'Pacific/Auckland' },
+      prepare: async (fakeDir) => {
+        const dir = path.join(fakeDir, 'nz', ...DCIM.split('/'));
+        await mkdir(dir, { recursive: true });
+        await writeTinyJpeg(path.join(dir, 'DSC00001.JPG'), { DateTimeOriginal: '2026:10:23 23:30:00' });
+        await writeTinyMp4(path.join(dir, 'MOV00002.MP4'));
+        await getExiftool().write(path.join(dir, 'MOV00002.MP4'), { CreateDate: '2026:10:23 12:30:00' }, {
+          writeArgs: ['-overwrite_original'],
+        });
+      },
+    });
+    await cardsReady(worker, ['nz']);
+    const root = path.join(worker.configDir, 'nas');
+    await configure(worker, [folder('nas', root)]);
+    const job = await importCard(worker, 'fake-nz');
+
+    expect(job.status).toBe('success');
+    expect(await tree(root)).toEqual(['2026/2026-10-23/DSC00001.JPG', '2026/2026-10-24/MOV00002.MP4']);
+    const taken = Object.fromEntries(filesOf(worker, job.id).map((f) => [path.posix.basename(f.relpath!), f.taken_at]));
+    expect(taken).toEqual({ 'DSC00001.JPG': '2026-10-23T23:30:00', 'MOV00002.MP4': '2026-10-24T01:30:00' });
+  }, 30_000);
+});
+
+/** A card over a real directory that also lists entries the directory cannot back. */
+class StubSource implements Source {
+  kind = 'fake' as const;
+  private readonly dirs: Record<string, string>;
+  private readonly extra: Record<string, SourceFile[]>;
+
+  constructor(dirs: Record<string, string>, extra: Record<string, SourceFile[]>) {
+    this.dirs = dirs;
+    this.extra = extra;
+  }
+
+  async poll() {
+    return Object.keys(this.dirs).map((name) => ({ id: `stub-${name}`, sourceKind: 'fake' as const, label: name }));
+  }
+
+  async open(dev: { id: string; label?: string }) {
+    const name = dev.label!;
+    const session = new DirSession(dev.id, this.dirs[name], async () => {});
+    const listed = session.list.bind(session);
+    const extra = this.extra[name] ?? [];
+    session.list = async function* () {
+      for (const f of extra) yield f;
+      yield* listed();
+    };
+    return session;
+  }
+}
+
+/** A camera that is not a directory (PTP-like): each file is downloaded into the job's work dir. */
+class DownloadSource implements Source {
+  kind = 'fake' as const;
+  readonly downloads: Array<{ relpath: string; workDir: string; phase: string | null | undefined }> = [];
+  /** Reads the job's phase while a file downloads; set once the worker exists. */
+  phase: () => string | null | undefined = () => undefined;
+  private readonly dir: string;
+
+  constructor(dir: string) {
+    this.dir = dir;
+  }
+
+  async poll() {
+    return [{ id: 'cam-ptp', sourceKind: 'fake' as const, label: 'ptp' }];
+  }
+
+  async open(): Promise<SourceSession> {
+    const { dir, downloads } = this;
+    return {
+      volumeId: 'cam-ptp',
+      hasDcim: async () => true,
+      list: () => walkDir(dir, { skipHidden: false }),
+      materialize: async (f, workDir) => {
+        downloads.push({ relpath: f.relpath, workDir, phase: this.phase() });
+        if (f.relpath.endsWith('DSC00002.JPG')) throw new Error('PTP transfer failed');
+        const local = path.join(workDir, path.posix.basename(f.relpath));
+        await copyFile(path.join(dir, ...f.relpath.split('/')), local);
+        return local;
+      },
+      close: async () => {},
+    };
+  }
+}
+
+describe('source read errors', () => {
+  let worker: TestWorker;
+  let cards: string;
+  let ptp: DownloadSource;
+
+  beforeAll(async () => {
+    cards = await mkdtemp(path.join(tmpdir(), 'aim-stub-'));
+    const dir = path.join(cards, 'bad', ...DCIM.split('/'));
+    await mkdir(dir, { recursive: true });
+    await writeTinyJpeg(path.join(dir, 'DSC00001.JPG'), { DateTimeOriginal: '2026:10:23 14:30:01' });
+    await writeTinyJpeg(path.join(dir, 'DSC00002.JPG'), { DateTimeOriginal: '2026:10:23 14:30:02' });
+    // The root card has a DCIM folder (so it is a camera card) but its listing fails at the root.
+    await mkdir(path.join(cards, 'root', 'DCIM'), { recursive: true });
+    const source = new StubSource(
+      { bad: path.join(cards, 'bad'), root: path.join(cards, 'root') },
+      {
+        bad: [
+          { relpath: `${DCIM}/DSC00003.JPG`, size: 0, mtime: 0, readError: 'EIO' },
+          // Listed but gone by the time it is copied: the read fails inside the exporter.
+          { relpath: `${DCIM}/DSC00004.JPG`, size: 10, mtime: Date.UTC(2026, 9, 23) },
+        ],
+        root: [{ relpath: '.', size: 0, mtime: 0, readError: 'EACCES' }],
+      },
+    );
+    const camera = path.join(cards, 'ptp', ...DCIM.split('/'));
+    await mkdir(camera, { recursive: true });
+    await writeTinyJpeg(path.join(camera, 'DSC00001.JPG'), { DateTimeOriginal: '2026:10:23 14:30:01' });
+    await writeTinyJpeg(path.join(camera, 'DSC00002.JPG'), { DateTimeOriginal: '2026:10:23 14:30:02' });
+    ptp = new DownloadSource(path.join(cards, 'ptp'));
+    worker = await startWorker({ sources: [source, ptp] });
+    ptp.phase = () => worker.db.select({ phase: jobs.phase }).from(jobs).where(eq(jobs.volume_id, 'cam-ptp')).get()?.phase;
+    await worker.waitFor((s) => s.devices.length === 3 && s.devices.every((d) => d.state === 'waiting'), 15_000);
+    await configure(worker, [
+      folder('nas', path.join(worker.configDir, 'nas')),
+      folder('backup', path.join(worker.configDir, 'backup'), 1),
+    ]);
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+    await rm(cards, { recursive: true, force: true });
+  });
+
+  it('marks unreadable files failed read_error, never partial, and imports the rest', async () => {
+    const job = await importCard(worker, 'stub-bad');
+    expect(job).toMatchObject({ status: 'partial', files_total: 3, files_done: 2, files_failed: 2, files_partial: 0 });
+    const rows = new Map(filesOf(worker, job.id).map((f) => [path.posix.basename(f.relpath!), f]));
+    expect(rows.get('DSC00003.JPG')).toMatchObject({ status: 'failed', reason: 'read_error', error: 'EIO' });
+    expect(rows.get('DSC00004.JPG')).toMatchObject({ status: 'failed', reason: 'read_error' });
+    expect(rows.get('DSC00004.JPG')?.error).toMatch(/^read error: /);
+    expect(rows.get('DSC00001.JPG')?.status).toBe('imported');
+    expect(rows.get('DSC00002.JPG')?.status).toBe('imported');
+
+    // The copy-time read error is recorded for the instance that hit it; later instances never see the file.
+    const ghost = resultsOf(worker, job.id).filter((r) => r.file_rowid === rows.get('DSC00004.JPG')?.id);
+    expect(ghost).toEqual([expect.objectContaining({ exporter_id: 'nas', status: 'failed' })]);
+    expect(dedupeOf(worker, 'stub-bad')).toHaveLength(2);
+  });
+
+  it('downloads a non-directory card into the work dir, then removes the work dir', async () => {
+    const job = await importCard(worker, 'cam-ptp');
+    const workDir = path.join(worker.configDir, 'work', String(job.id));
+    expect(ptp.downloads).toEqual([
+      { relpath: `${DCIM}/DSC00001.JPG`, workDir, phase: 'downloading' },
+      { relpath: `${DCIM}/DSC00002.JPG`, workDir, phase: 'downloading' },
+    ]);
+    expect(job).toMatchObject({ status: 'partial', files_done: 1, files_failed: 1 });
+    expect(statusOf(worker, job.id)).toEqual({ 'DSC00001.JPG': 'imported', 'DSC00002.JPG': 'failed' });
+    expect(filesOf(worker, job.id)[1]).toMatchObject({ reason: 'read_error', error: 'PTP transfer failed' });
+    expect(await tree(path.join(worker.configDir, 'nas'))).toContain('2026/2026-10-23/DSC00001.JPG');
+    expect(existsSync(workDir)).toBe(false);
+  });
+
+  it('fails the job when the card root cannot be read', async () => {
+    const job = await importCard(worker, 'stub-root');
+    expect(job.status).toBe('failed');
+    expect(job.message).toContain('EACCES');
+    expect(filesOf(worker, job.id)).toEqual([]);
+  });
+});

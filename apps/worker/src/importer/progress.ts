@@ -1,0 +1,136 @@
+import type { ExporterProgress, JobPhase, JobView } from '@aim/core/events';
+
+interface Tally {
+  readonly entry: ExporterProgress;
+  /** Sizes of the files this instance did or skipped. */
+  committed: number;
+  /** Sizes of the files this instance reported in any way (or wrote off). */
+  processed: number;
+}
+
+/**
+ * The job's live view, pushed through the queue (the bus throttles it). Byte progress is
+ * averaged over the instances, so `bytes_done` runs from 0 to `bytes_total` once across all
+ * of them: a file's size counts for an instance once it reported the file, whatever the
+ * outcome, and the current file's chunks count as they move. `rate_bps` is the bytes actually
+ * moved since the first chunk; `eta_s` is the work left at that rate.
+ */
+export class JobProgress {
+  private readonly push: (patch: Partial<JobView>) => void;
+  private readonly clock: () => number;
+  private readonly tallies = new Map<string, Tally>();
+  private bytesTotal = 0;
+  private filesDone = 0;
+  private inFlight = 0;
+  private moved = 0;
+  private startedAt: number | undefined;
+
+  constructor(push: (patch: Partial<JobView>) => void, clock: () => number) {
+    this.push = push;
+    this.clock = clock;
+  }
+
+  phase(phase: JobPhase): void {
+    this.push({ phase });
+  }
+
+  totals(files: number, bytes: number): void {
+    this.bytesTotal = bytes;
+    this.push({ files_total: files, bytes_total: bytes });
+  }
+
+  /** One `pending` entry per instance, in run order. */
+  instances(list: Array<{ id: string; name: string }>, files: number): void {
+    for (const { id, name } of list) {
+      const entry: ExporterProgress = { id, name, status: 'pending', files_done: 0, files_total: files, bytes_done: 0 };
+      this.tallies.set(id, { entry, committed: 0, processed: 0 });
+    }
+    this.emit();
+  }
+
+  /** The instance starts on `files` files. */
+  begin(id: string, files: number): void {
+    const tally = this.tallies.get(id);
+    if (tally === undefined) return;
+    tally.entry.status = 'running';
+    tally.entry.files_total = files;
+    this.emit();
+  }
+
+  status(id: string, status: ExporterProgress['status']): void {
+    const tally = this.tallies.get(id);
+    if (tally === undefined) return;
+    tally.entry.status = status;
+    this.emit();
+  }
+
+  /** After a cancel: instances that had not finished are shown as skipped. */
+  skipUnfinished(): void {
+    for (const { entry } of this.tallies.values()) {
+      if (entry.status === 'pending' || entry.status === 'running') entry.status = 'skipped';
+    }
+    this.emit();
+  }
+
+  /** A per-chunk delta from the exporter. */
+  bytes(id: string, n: number, current?: string): void {
+    const tally = this.tallies.get(id);
+    if (tally === undefined) return;
+    this.startedAt ??= this.clock();
+    this.inFlight += n;
+    this.moved += n;
+    tally.entry.bytes_done = tally.committed + this.inFlight;
+    this.emit(current === undefined ? {} : { current_file: current });
+  }
+
+  /** The instance reported a file of `size` bytes; `ok` when it did or skipped it. */
+  reported(id: string, size: number, ok: boolean): void {
+    const tally = this.tallies.get(id);
+    if (tally === undefined) return;
+    this.inFlight = 0;
+    tally.processed += size;
+    if (ok) {
+      tally.committed += size;
+      tally.entry.files_done++;
+    }
+    tally.entry.bytes_done = tally.committed;
+    this.emit();
+  }
+
+  /** An instance that could not run: its whole share of `bytes` is written off. */
+  writeOff(id: string, bytes: number): void {
+    const tally = this.tallies.get(id);
+    if (tally === undefined) return;
+    tally.processed += bytes;
+    this.emit();
+  }
+
+  /** A file reached `imported`. */
+  fileImported(): void {
+    this.filesDone++;
+    this.emit();
+  }
+
+  /** The final numbers, as written to the job row. */
+  finish(filesDone: number, bytesDone: number): void {
+    this.filesDone = filesDone;
+    this.push({ files_done: filesDone, bytes_done: bytesDone, current_file: undefined, eta_s: null });
+  }
+
+  private emit(extra: Partial<JobView> = {}): void {
+    const n = Math.max(1, this.tallies.size);
+    let work = this.inFlight;
+    for (const t of this.tallies.values()) work += t.processed;
+    const elapsed = this.startedAt === undefined ? 0 : (this.clock() - this.startedAt) / 1000;
+    const rate = elapsed > 0 ? Math.round(this.moved / elapsed) : 0;
+    const left = Math.max(0, n * this.bytesTotal - work);
+    this.push({
+      files_done: this.filesDone,
+      bytes_done: Math.min(this.bytesTotal, Math.round(work / n)),
+      rate_bps: rate,
+      eta_s: rate > 0 ? Math.round(left / rate) : null,
+      exporters: [...this.tallies.values()].map((t) => ({ ...t.entry })),
+      ...extra,
+    });
+  }
+}

@@ -1,5 +1,10 @@
+import { jobLog, migrateDb, openDb } from '@aim/core/db';
+import type { VolumeRow } from '@aim/core/db';
+import type { AimEvent } from '@aim/core/events';
 import type { MediaFile } from '@aim/core/plugins';
-import { tokenContextFor } from './context.ts';
+import { Bus } from './bus.ts';
+import { jobLogger, makeExportContext, tokenContextFor } from './context.ts';
+import { CancelToken } from './jobs.ts';
 
 const imported = { year: 2026, month: 10, day: 25, hour: 9, minute: 0, second: 0 };
 const base = { job: 7, card: 'Card A', label: 'CARD_A', imported, tz: 'UTC', seq: 3 };
@@ -58,5 +63,76 @@ describe('tokenContextFor', () => {
       minute: 30,
       second: 0,
     });
+  });
+});
+
+describe('jobLogger', () => {
+  it('stores the line in job_log and sends it on the bus with the same timestamp', () => {
+    const db = openDb(':memory:');
+    migrateDb(db);
+    const bus = new Bus();
+    const events: AimEvent[] = [];
+    bus.on((e) => events.push(e));
+    const at = new Date('2026-10-25T10:00:00.000Z');
+    jobLogger(db, bus, 7, () => at)('warn', 'Root is full');
+    expect(db.select().from(jobLog).all()).toEqual([
+      { job_id: 7, ts: at.toISOString(), level: 'warn', line: 'Root is full' },
+    ]);
+    expect(events).toEqual([{ type: 'log', job_id: 7, ts: at.toISOString(), level: 'warn', line: 'Root is full' }]);
+    db.sqlite.close();
+  });
+});
+
+describe('makeExportContext', () => {
+  it('wires the token, progress, log and token rendering for one job', () => {
+    const db = openDb(':memory:');
+    migrateDb(db);
+    const token = new CancelToken();
+    const progress: Array<[number, string | undefined]> = [];
+    const volume: VolumeRow = {
+      id: 'v1',
+      label: 'CARD_A',
+      vendor: null,
+      model: null,
+      fstype: null,
+      size: null,
+      nickname: 'Card A',
+      ignored: 0,
+      rules: null,
+      first_seen: null,
+      last_seen: null,
+    };
+    const ctx = makeExportContext({
+      jobId: 7,
+      volume,
+      workDir: '/config/work/7',
+      bytesTotal: 99,
+      wantSha1: true,
+      token,
+      bus: new Bus(),
+      db,
+      importedAt: imported,
+      card: 'Card A',
+      tz: 'UTC',
+      seqOf: () => 3,
+      onProgress: (bytes, current) => progress.push([bytes, current]),
+    });
+    expect(ctx).toMatchObject({
+      jobId: 7,
+      volume: { id: 'v1', label: 'CARD_A', nickname: 'Card A' },
+      workDir: '/config/work/7',
+      bytesTotal: 99,
+      wantSha1: true,
+    });
+    expect(ctx.cancelled()).toBe(false);
+    token.cancel();
+    expect(ctx.cancelled()).toBe(true);
+    ctx.progress(512, 'DCIM/A.JPG');
+    expect(progress).toEqual([[512, 'DCIM/A.JPG']]);
+    ctx.log('info', 'hello');
+    expect(db.select().from(jobLog).all().map((r) => r.line)).toEqual(['hello']);
+    expect(ctx.tokenContext(file)).toMatchObject({ job: 7, card: 'Card A', label: 'CARD_A', seq: 3, imported });
+    expect(ctx.render('{card} {seq} {label}', file)).toBe('Card A 0003 CARD_A');
+    db.sqlite.close();
   });
 });

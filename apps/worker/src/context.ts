@@ -1,7 +1,11 @@
 import path from 'node:path';
-import { wallClockFromEpoch, wallClockFromIso } from '@aim/core/layout';
+import { jobLog } from '@aim/core/db';
+import type { Db, VolumeRow } from '@aim/core/db';
+import { renderTemplate, wallClockFromEpoch, wallClockFromIso } from '@aim/core/layout';
 import type { TokenContext, WallClock } from '@aim/core/layout';
-import type { MediaFile } from '@aim/core/plugins';
+import type { ExportContext, MediaFile } from '@aim/core/plugins';
+import type { Bus, LogLevel } from './bus.ts';
+import type { CancelToken } from './jobs.ts';
 
 /** The job-level half of a token context; `seq` is the file's 1-based position in the job. */
 export interface TokenBase {
@@ -34,5 +38,61 @@ export function tokenContextFor(file: MediaFile, base: TokenBase): TokenContext 
     kind: file.kind,
     seq: base.seq,
     variant: file.variant,
+  };
+}
+
+export type JobLogger = (level: LogLevel, line: string) => void;
+
+/** One call per notable step: the line is stored in `job_log` and sent on the bus, with one timestamp. */
+export function jobLogger(db: Db, bus: Bus, jobId: number, now: () => Date = () => new Date()): JobLogger {
+  return (level, line) => {
+    const ts = now().toISOString();
+    db.insert(jobLog).values({ job_id: jobId, ts, level, line }).run();
+    bus.emit({ type: 'log', job_id: jobId, ts, level, line });
+  };
+}
+
+export interface ExportContextArgs {
+  jobId: number;
+  volume: VolumeRow;
+  workDir: string;
+  bytesTotal: number;
+  wantSha1: boolean;
+  token: CancelToken;
+  bus: Bus;
+  db: Db;
+  importedAt: WallClock;
+  /** `{card}`: the nickname, else the label, else the volume id. */
+  card: string;
+  /** Zone for mtime wall clocks (the worker's `TZ`). */
+  tz?: string;
+  seqOf: (file: MediaFile) => number;
+  /** Per-chunk byte deltas from the exporter, with the file being moved. */
+  onProgress: (bytes: number, current?: string) => void;
+}
+
+/** The context one exporter instance gets for one job. */
+export function makeExportContext(args: ExportContextArgs): ExportContext {
+  const label = args.volume.label ?? undefined;
+  const tokenContext = (file: MediaFile): TokenContext =>
+    tokenContextFor(file, {
+      job: args.jobId,
+      card: args.card,
+      label,
+      imported: args.importedAt,
+      tz: args.tz,
+      seq: args.seqOf(file),
+    });
+  return {
+    jobId: args.jobId,
+    volume: { id: args.volume.id, label, nickname: args.volume.nickname ?? undefined },
+    workDir: args.workDir,
+    bytesTotal: args.bytesTotal,
+    wantSha1: args.wantSha1,
+    cancelled: () => args.token.cancelled,
+    progress: (bytes, currentFile) => args.onProgress(bytes, currentFile),
+    log: jobLogger(args.db, args.bus, args.jobId),
+    render: (template, file) => renderTemplate(template, tokenContext(file)),
+    tokenContext,
   };
 }

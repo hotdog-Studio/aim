@@ -1,0 +1,142 @@
+import { eq } from 'drizzle-orm';
+import { importedFiles, jobFiles, jobs } from '@aim/core/db';
+import type { Db, ExportResultRow, JobRow, VolumeRow } from '@aim/core/db';
+import type { JobPhase } from '@aim/core/events';
+import type { WallClock } from '@aim/core/layout';
+import type { NotifyEvent } from '@aim/core/notifications';
+import type { MediaFile, SourceSession } from '@aim/core/plugins';
+import type { ResolvedSettings } from '@aim/core/rules';
+import type { ExporterInstance } from '@aim/core/settings';
+import type { Bus } from '../bus.ts';
+import type { JobLogger } from '../context.ts';
+import { fileStatusFrom } from '../counters.ts';
+import type { FinalFileStatus } from '../counters.ts';
+import type { DeviceManager } from '../devices.ts';
+import type { CancelToken, JobQueue, QueuedJob } from '../jobs.ts';
+import type { PluginRegistry } from '../plugins/registry.ts';
+import type { ScannedFile } from '../scan.ts';
+import type { SettingsStore } from '../settings-store.ts';
+import type { JobProgress } from './progress.ts';
+
+export interface ImportDeps {
+  db: Db;
+  bus: Bus;
+  devices: DeviceManager;
+  settings: SettingsStore;
+  plugins: PluginRegistry;
+  queue: JobQueue;
+  configDir: string;
+  /** Zone for mtime-based dates and the import time (the worker's `TZ`). */
+  tz?: string;
+  now?: () => Date;
+  /** Thumbnails (Task 49): the imported and partial files, after the exporters ran. */
+  afterExport?: (jobId: number, files: MediaFile[]) => Promise<void>;
+  notify?: (ev: NotifyEvent) => void;
+}
+
+/** A file the scan found new: its inventory row and what the job learned about it. */
+export interface PendingFile {
+  readonly scanned: ScannedFile;
+  readonly rowId: number;
+  /** 1-based position in the job, for `{seq}`. */
+  readonly seq: number;
+  /** Where the file can be read: the card itself, or the work dir for a downloaded copy. */
+  localPath: string;
+  /** Set once its dates were read; only such files are exported. */
+  media?: MediaFile;
+  readonly results: ExportResultRow[];
+  /** Set once its row holds its final status. */
+  final?: FinalFileStatus;
+}
+
+/** What the mounting phase established. */
+export interface MountedCard {
+  readonly volume: VolumeRow;
+  readonly resolved: ResolvedSettings;
+  readonly session: SourceSession;
+  /** Enabled instances in `order`, narrowed to the job's own list when it names one. */
+  readonly instances: ExporterInstance[];
+  /** An uploader follows, so local copies compute SHA-1 on their read pass. */
+  readonly wantSha1: boolean;
+}
+
+export interface JobState {
+  readonly deps: ImportDeps;
+  readonly job: QueuedJob;
+  readonly token: CancelToken;
+  readonly log: JobLogger;
+  readonly now: () => Date;
+  readonly workDir: string;
+  readonly importedAt: WallClock;
+  readonly progress: JobProgress;
+  card?: MountedCard;
+  pending: PendingFile[];
+  fatal?: string;
+}
+
+export function updateJob(st: JobState, values: Partial<JobRow>): void {
+  st.deps.db.update(jobs).set(values).where(eq(jobs.id, st.job.id)).run();
+}
+
+/** Writes the phase to the row and the live view. */
+export function setPhase(st: JobState, phase: JobPhase): void {
+  updateJob(st, { phase });
+  st.progress.phase(phase);
+}
+
+/** `nas: checksum mismatch; usb: …` for the failed results, or null. */
+export function failureText(results: ExportResultRow[]): string | null {
+  const parts = results.filter((r) => r.status === 'failed').map((r) => `${r.exporter_id}: ${r.error ?? 'failed'}`);
+  return parts.length > 0 ? parts.join('; ') : null;
+}
+
+/**
+ * Writes a file's final status (its error: the instances' failures, else `fallback`); an
+ * imported file enters the dedupe index at once (R23).
+ */
+export function settleFile(st: JobState, p: PendingFile, status: FinalFileStatus, fallback?: string): void {
+  p.final = status;
+  st.deps.db
+    .update(jobFiles)
+    .set({ status, checksum: p.media?.checksum ?? null, error: failureText(p.results) ?? fallback ?? null })
+    .where(eq(jobFiles.id, p.rowId))
+    .run();
+  if (status !== 'imported') return;
+  st.deps.db
+    .insert(importedFiles)
+    .values({
+      volume_id: st.job.volumeId,
+      relpath: p.scanned.relpath,
+      size: p.scanned.size,
+      mtime: p.scanned.mtime,
+      job_id: st.job.id,
+      imported_at: st.now().toISOString(),
+    })
+    .onConflictDoNothing()
+    .run();
+  st.progress.fileImported();
+}
+
+/** Settles the file once every enabled instance has reported it. */
+export function settleIfComplete(st: JobState, card: MountedCard, p: PendingFile): void {
+  if (p.final !== undefined) return;
+  const ids = card.instances.map((i) => i.id);
+  if (!ids.every((id) => p.results.some((r) => r.exporter_id === id))) return;
+  settleFile(st, p, fileStatusFrom(p.results, ids, false));
+}
+
+/** The card could not be read for this file: `failed` / `read_error`, never partial (R22). */
+export function markReadError(st: JobState, p: PendingFile, error: string): void {
+  p.final = 'failed';
+  st.deps.db
+    .update(jobFiles)
+    .set({ status: 'failed', reason: 'read_error', error })
+    .where(eq(jobFiles.id, p.rowId))
+    .run();
+  st.log('warn', `Cannot read ${p.scanned.relpath}: ${error}`);
+}
+
+/** `{card}` for layouts: nickname, label, then id. */
+export function cardName(volume: VolumeRow): string {
+  return volume.nickname ?? volume.label ?? volume.id;
+}
