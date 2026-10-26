@@ -114,6 +114,20 @@ describe('SettingsStore', () => {
     expect(JSON.parse(rowText()!).general.thumb_size).toBe(200);
   });
 
+  it('reset drops the stored document, seeds a new one from env and fires onChange', () => {
+    const store = new SettingsStore(db, { AIM_AUTO_IMPORT: 'false' }, { log });
+    store.load();
+    writeRow({ version: 1, general: { auto_import: true }, exporters: [exporter('nas')] });
+    store.reload();
+    const seen: boolean[] = [];
+    store.onChange((s) => seen.push(s.general.auto_import));
+    const reset = store.reset();
+    expect(reset).toMatchObject({ general: { auto_import: false }, exporters: [] });
+    expect(store.get()).toBe(reset);
+    expect(JSON.parse(rowText()!)).toMatchObject({ general: { auto_import: false }, exporters: [] });
+    expect(seen).toEqual([false]);
+  });
+
   it('get loads lazily and load is idempotent', () => {
     const store = new SettingsStore(db, {}, { log });
     expect(store.get().general.auto_import).toBe(true);

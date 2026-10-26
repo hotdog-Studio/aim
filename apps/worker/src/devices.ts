@@ -1,6 +1,6 @@
 import { eq, inArray } from 'drizzle-orm';
 import { volumes } from '@aim/core/db';
-import type { Db } from '@aim/core/db';
+import type { Db, VolumeRow } from '@aim/core/db';
 import type { DeviceState, DeviceView, JobStatus } from '@aim/core/events';
 import type { NotifyEvent } from '@aim/core/notifications';
 import type { DeviceInfo, Source, SourceSession } from '@aim/core/plugins';
@@ -19,6 +19,8 @@ export interface Device {
   jobId?: number;
   newFiles?: number;
   seenAt: number;
+  /** The volume was first seen with this plug-in, so `ask_on_new_card` holds it until it has rules. */
+  isNew: boolean;
 }
 
 export interface DeviceManagerDeps {
@@ -72,6 +74,7 @@ export class DeviceManager {
   private readonly devices = new Map<string, Device>();
   private readonly sourceOf = new WeakMap<Device, Source>();
   private readonly opening = new WeakMap<Device, Promise<SourceSession>>();
+  private readonly reevaluating = new WeakSet<Device>();
   private readonly failingSources = new Set<Source>();
   private readonly deps: DeviceManagerDeps;
   private readonly now: () => number;
@@ -97,6 +100,13 @@ export class DeviceManager {
     });
     this.inflight = run;
     return run;
+  }
+
+  /** Waits for a poll in progress, then polls again, so a change made before the call is seen. */
+  async pollNow(): Promise<void> {
+    await this.inflight?.catch(() => undefined);
+    // A poll another caller started meanwhile began after this call, so joining it is enough.
+    await (this.inflight ?? this.tick());
   }
 
   private async poll(): Promise<void> {
@@ -185,10 +195,17 @@ export class DeviceManager {
     }
     row = db.select().from(volumes).where(eq(volumes.id, info.id)).get()!;
 
-    const device: Device = { info, state: 'detected', seenAt: this.now() };
+    const device: Device = { info, state: 'detected', seenAt: this.now(), isNew };
     this.devices.set(key, device);
     this.sourceOf.set(device, source);
+    await this.admit(key, device, source, row);
+  }
 
+  /**
+   * The add-time gate: an ignored card is left alone, a card sharing a connected card's id is
+   * held, any other is opened, checked for DCIM, then started or left waiting.
+   */
+  private async admit(key: string, device: Device, source: Source, row: VolumeRow): Promise<void> {
     if (row.ignored) {
       device.state = 'ignored';
       this.emitDevice(device);
@@ -196,7 +213,7 @@ export class DeviceManager {
     }
     // Mount points and imports are keyed by volume id, so a second card with a connected
     // card's id is never opened. It waits until it is plugged in again.
-    if (this.sharesId(key, info.id)) {
+    if (this.sharesId(key, device.info.id)) {
       device.warning = DUPLICATE_ID_WARNING;
       this.wait(device, DUPLICATE_ID_WARNING);
       return;
@@ -210,37 +227,31 @@ export class DeviceManager {
       this.fail(device, messageOf(e));
       return;
     }
-    const resolved = resolveSettings(this.deps.settings(), parseRules(row.rules));
+    const rules = parseRules(row.rules);
+    const resolved = resolveSettings(this.deps.settings(), rules);
 
     if (resolved.general.require_dcim && !(await session.hasDcim())) {
-      device.session = undefined;
-      try {
-        await session.close();
-      } catch (e) {
-        this.log('warn', `unmount of ${info.id} failed: ${messageOf(e)}`);
-      }
+      await this.release(device);
       device.state = 'not_camera';
       this.emitDevice(device);
       return;
     }
-    this.deps.notify?.({ name: 'card.detected', at, volume: row });
-    await this.startOrWait(device, info.id, resolved, isNew);
+    this.deps.notify?.({ name: 'card.detected', at: this.iso(), volume: row });
+    await this.startOrWait(device, resolved, rules);
   }
 
-  /** The last gate for an opened camera card: wait for the user, or start an auto-import. */
-  private async startOrWait(
-    device: Device,
-    volumeId: string,
-    resolved: ResolvedSettings,
-    isNew: boolean,
-  ): Promise<void> {
+  /**
+   * The last gate for an opened camera card: wait for the user, or start an auto-import. A card
+   * first seen with this plug-in is still new until it has rules.
+   */
+  private async startOrWait(device: Device, resolved: ResolvedSettings, rules: CardRules | null): Promise<void> {
     if (resolved.exporters.length === 0) {
       this.wait(device, 'No exporters enabled');
-    } else if (resolved.general.ask_on_new_card && isNew) {
+    } else if (resolved.general.ask_on_new_card && device.isNew && rules === null) {
       this.wait(device, 'New card: set rules or import');
     } else if (resolved.general.auto_import) {
       try {
-        device.jobId = await this.deps.enqueue(volumeId, 'auto');
+        device.jobId = await this.deps.enqueue(device.info.id, 'auto');
         device.state = 'importing';
         this.emitDevice(device);
       } catch (e) {
@@ -251,10 +262,69 @@ export class DeviceManager {
     }
   }
 
+  /** Waiting with `message`; a card already waiting with it is not announced again. */
   private wait(device: Device, message: string): void {
+    if (device.state === 'waiting' && device.message === message) return;
     device.state = 'waiting';
     device.message = message;
     this.emitDevice(device);
+  }
+
+  /** Drops the card's session and closes it; a failed close is only logged. */
+  private async release(device: Device): Promise<void> {
+    const session = device.session;
+    device.session = undefined;
+    if (!session) return;
+    try {
+      await session.close();
+    } catch (e) {
+      this.log('warn', `unmount of ${device.info.id} failed: ${messageOf(e)}`);
+    }
+  }
+
+  /**
+   * Runs the add-time gate again for the connected cards that wait or are ignored (all of them,
+   * or the one with volume id `id`), after the settings or a card's row changed (R33). A card
+   * ignored now is released; one no longer ignored is opened again; a waiting one starts or
+   * waits afresh. Each change is emitted. True when some card's state or message changed.
+   */
+  async reevaluate(id?: string): Promise<boolean> {
+    const targets = [...this.devices].filter(([, d]) => id === undefined || d.info.id === id);
+    const changed = await Promise.all(targets.map(([key, device]) => this.reevaluateOne(key, device)));
+    return changed.includes(true);
+  }
+
+  private async reevaluateOne(key: string, device: Device): Promise<boolean> {
+    // A card mid-gate (an overlapping call) is left to that call, so one card never starts twice.
+    if (this.reevaluating.has(device) || (device.state !== 'waiting' && device.state !== 'ignored')) return false;
+    const row = this.deps.db.select().from(volumes).where(eq(volumes.id, device.info.id)).get();
+    const source = this.sourceOf.get(device);
+    if (row === undefined || source === undefined) return false;
+    const before = `${device.state}:${device.message ?? ''}`;
+    this.reevaluating.add(device);
+    try {
+      await this.regate(key, device, source, row);
+    } finally {
+      this.reevaluating.delete(device);
+    }
+    return `${device.state}:${device.message ?? ''}` !== before;
+  }
+
+  private async regate(key: string, device: Device, source: Source, row: VolumeRow): Promise<void> {
+    if (row.ignored) {
+      if (device.state === 'ignored') return;
+      await this.release(device);
+      device.state = 'ignored';
+      device.message = undefined;
+      this.emitDevice(device);
+    } else if (device.state === 'ignored') {
+      device.state = 'detected';
+      await this.admit(key, device, source, row);
+    } else if (device.session) {
+      // A held duplicate has no session; it stays held until it is plugged in again.
+      const rules = parseRules(row.rules);
+      await this.startOrWait(device, resolveSettings(this.deps.settings(), rules), rules);
+    }
   }
 
   private fail(device: Device, message: string): void {
@@ -323,10 +393,16 @@ export class DeviceManager {
     return undefined;
   }
 
-  private require(id: string): Device {
+  require(id: string): Device {
     const d = this.get(id);
     if (!d) throw new NotFoundError(`Unknown device ${id}`);
     return d;
+  }
+
+  /** Emits the card's view again, after its row changed in the DB; a card not connected is skipped. */
+  announce(id: string): void {
+    const device = this.get(id);
+    if (device) this.emitDevice(device);
   }
 
   /** Returns the open session, opening one when needed (or joining an open in progress). */
@@ -410,15 +486,7 @@ export class DeviceManager {
 
     const row = this.deps.db.select().from(volumes).where(eq(volumes.id, volumeId)).get();
     const resolved = resolveSettings(this.deps.settings(), parseRules(row?.rules));
-    if (resolved.general.unmount_when_done && device.session) {
-      const session = device.session;
-      device.session = undefined;
-      try {
-        await session.close();
-      } catch (e) {
-        this.log('warn', `unmount of ${volumeId} failed: ${messageOf(e)}`);
-      }
-    }
+    if (resolved.general.unmount_when_done) await this.release(device);
     if (device.state === 'done' && row) {
       this.deps.notify?.({ name: 'card.removable', at: this.iso(), volume: row });
     }
@@ -461,7 +529,7 @@ export class DeviceManager {
         size: d.info.size,
         fstype: d.info.fstype,
         newFiles: d.newFiles,
-        hasRules: row?.rules != null && row.rules !== '',
+        hasRules: parseRules(row?.rules) !== null,
         jobId: d.jobId,
       };
     });

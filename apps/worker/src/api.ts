@@ -1,13 +1,21 @@
 import { timingSafeEqual } from 'node:crypto';
 import fastify from 'fastify';
 import type { FastifyInstance } from 'fastify';
+import { ZodError, z } from 'zod';
 import { schemaVersion } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
-import type { StateSnapshot } from '@aim/core/events';
+import type { ImportCommand, LayoutPreviewBody, PluginTestBody, StateSnapshot } from '@aim/core/events';
+import { LayoutError } from '@aim/core/layout';
+import type { VolumePatch } from '@aim/core/rules';
 import { AppSettingsSchema } from '@aim/core/settings';
 import type { Bus } from './bus.ts';
+import type { WorkerCommands } from './commands.ts';
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError, fieldErrors, messageOf } from './errors.ts';
+import type { FieldError } from './errors.ts';
 import type { PluginDescription, PluginLoadError, PluginRegistry } from './plugins/registry.ts';
 import type { SettingsStore } from './settings-store.ts';
+import { registerTestHooks } from './test-hooks.ts';
+import type { TestHookDeps } from './test-hooks.ts';
 
 export interface ApiDeps {
   token: string;
@@ -19,12 +27,16 @@ export interface ApiDeps {
   plugins: () => PluginDescription[];
   pluginErrors: () => PluginLoadError[];
   validateInstanceConfig: PluginRegistry['validateInstanceConfig'];
+  commands: WorkerCommands;
+  /** What the test hooks act on; they are only routed when `env.AIM_TEST_HOOKS` is '1'. */
+  testHooks: TestHookDeps;
+  /** Worker log lines: route errors that map to no status are written here. */
+  log: (line: string) => void;
   pingMs: number;
 }
 
-interface FieldError {
-  path: string;
-  message: string;
+interface IdParams {
+  id: string;
 }
 
 const INSTANCE_LISTS = [
@@ -32,6 +44,11 @@ const INSTANCE_LISTS = [
   { list: 'transforms', kind: 'transformer' },
   { list: 'notifiers', kind: 'notifier' },
 ] as const;
+
+const JobParamsSchema = z.object({ id: z.string().regex(/^\d+$/, 'Job id must be a whole number').transform(Number) });
+const DirsQuerySchema = z.object({ path: z.string().optional() });
+
+const jobIdOf = (params: unknown): number => JobParamsSchema.parse(params).id;
 
 /** Constant-time check of the Authorization header against `Bearer <token>`. */
 function authorized(header: string | undefined, expected: Buffer): boolean {
@@ -43,12 +60,7 @@ function authorized(header: string | undefined, expected: Buffer): boolean {
 /** The settings schema first; when that passes, each instance's config against its plugin type. */
 function validateSettings(body: unknown, deps: ApiDeps): FieldError[] {
   const parsed = AppSettingsSchema.safeParse(body);
-  if (!parsed.success) {
-    return parsed.error.issues.map((i) => ({
-      path: i.path.map(String).join('.'),
-      message: i.message,
-    }));
-  }
+  if (!parsed.success) return fieldErrors(parsed.error.issues);
   const errors: FieldError[] = [];
   for (const { list, kind } of INSTANCE_LISTS) {
     parsed.data[list].forEach((instance, i) => {
@@ -69,6 +81,77 @@ function validateSettings(body: unknown, deps: ApiDeps): FieldError[] {
   return errors;
 }
 
+/** Errors that carry their own status, answered `{ error: message }`. */
+const STATUS_OF: ReadonlyArray<readonly [new (message?: string) => Error, number]> = [
+  [ConflictError, 409],
+  [NotFoundError, 404],
+  [ForbiddenError, 403],
+];
+
+/** The rejected fields of a request error, or undefined when it is not one. */
+function fieldErrorsOf(e: unknown): FieldError[] | undefined {
+  if (e instanceof ValidationError) return e.errors;
+  if (e instanceof ZodError) return fieldErrors(e.issues);
+  if (e instanceof LayoutError) return [{ path: 'layout', message: e.message }];
+  return undefined;
+}
+
+/** Fastify's own client errors (a body that is not JSON, say) carry a 4xx `statusCode`. */
+function clientStatusOf(e: unknown): number | undefined {
+  const code = (e as { statusCode?: unknown } | undefined)?.statusCode;
+  return typeof code === 'number' && code >= 400 && code < 500 ? code : undefined;
+}
+
+/** The status and body for a route error, or undefined for an unexpected one. */
+function replyFor(e: unknown): { status: number; body: Record<string, unknown> } | undefined {
+  const status = STATUS_OF.find(([type]) => e instanceof type)?.[1] ?? clientStatusOf(e);
+  if (status !== undefined) return { status, body: { error: messageOf(e) } };
+  const errors = fieldErrorsOf(e);
+  return errors === undefined ? undefined : { status: 400, body: { errors } };
+}
+
+/** The commands the web app forwards; each handler maps the request onto one command and a status. */
+function commandRoutes(app: FastifyInstance, commands: WorkerCommands): void {
+  app.post<{ Params: IdParams; Body: ImportCommand | undefined }>('/devices/:id/import', async (request, reply) =>
+    reply.code(202).send(await commands.import(request.params.id, request.body ?? {})),
+  );
+
+  app.post<{ Params: IdParams }>('/devices/:id/unmount', async (request, reply) => {
+    await commands.unmount(request.params.id);
+    return reply.code(204).send();
+  });
+
+  app.post('/jobs/:id/cancel', async (request, reply) => {
+    await commands.cancel(jobIdOf(request.params));
+    return reply.code(204).send();
+  });
+
+  app.post('/jobs/:id/retry', async (request, reply) =>
+    reply.code(202).send(await commands.retry(jobIdOf(request.params))),
+  );
+
+  app.patch<{ Params: IdParams; Body: VolumePatch }>('/volumes/:id', async (request) =>
+    commands.patchVolume(request.params.id, request.body),
+  );
+
+  app.delete<{ Params: IdParams }>('/volumes/:id/history', async (request) =>
+    commands.forgetHistory(request.params.id),
+  );
+
+  app.post<{ Body: LayoutPreviewBody }>('/layout/preview', async (request) => commands.layoutPreview(request.body));
+
+  app.post<{ Body: PluginTestBody }>('/plugins/test', async (request) => commands.pluginTest(request.body));
+
+  app.get('/fs/dirs', async (request) => commands.listDirs(DirsQuerySchema.parse(request.query).path));
+
+  app.get('/rclone/remotes', async () => ({ remotes: await commands.rcloneRemotes() }));
+
+  app.post('/thumbs/clear', async (_request, reply) => {
+    await commands.clearThumbs();
+    return reply.code(204).send();
+  });
+}
+
 /** The loopback API the web app talks to. Every route needs the bearer token. */
 export function buildApi(deps: ApiDeps): FastifyInstance {
   // forceCloseConnections: close() would otherwise wait on open SSE streams.
@@ -86,6 +169,17 @@ export function buildApi(deps: ApiDeps): FastifyInstance {
       return reply.code(401).send({ error: 'unauthorized' });
     }
   });
+
+  app.setErrorHandler((error, request, reply) => {
+    const mapped = replyFor(error);
+    if (mapped) return reply.code(mapped.status).send(mapped.body);
+    deps.log(`${request.method} ${request.url} failed: ${messageOf(error)}`);
+    return reply.code(500).send({ error: 'Internal error' });
+  });
+
+  app.setNotFoundHandler((request, reply) =>
+    reply.code(404).send({ error: `Route ${request.method} ${request.url} not found` }),
+  );
 
   app.get('/health', async () => ({ version: deps.version, schema: schemaVersion(deps.db) }));
 
@@ -126,6 +220,9 @@ export function buildApi(deps: ApiDeps): FastifyInstance {
   }));
 
   app.get('/plugins', async () => ({ plugins: deps.plugins(), errors: deps.pluginErrors() }));
+
+  commandRoutes(app, deps.commands);
+  registerTestHooks(app, deps.testHooks);
 
   return app;
 }

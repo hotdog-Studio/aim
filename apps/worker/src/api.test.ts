@@ -111,7 +111,7 @@ describe('health and state', () => {
     vi.spyOn(worker.devices, 'list').mockImplementation(() => {
       throw new Error('boom');
     });
-    await expect(worker.waitFor(() => true)).rejects.toThrow(/GET \/state answered 500.*boom/);
+    await expect(worker.waitFor(() => true)).rejects.toThrow(/GET \/state answered 500.*Internal error/);
   });
 
   it('lists the running job and the queued ones from the job queue', async () => {
@@ -140,7 +140,8 @@ describe('health and state', () => {
     worker.db.sqlite.prepare("update settings set value = ? where key = 'app'").run(
       JSON.stringify({
         version: 1,
-        general: { max_concurrent_jobs: 1 },
+        // auto_import off: the reload re-evaluates the waiting cards (R33) and would start both.
+        general: { max_concurrent_jobs: 1, auto_import: false },
         exporters: [{ id: 'g', type: 'gated', name: 'G' }],
       }),
     );

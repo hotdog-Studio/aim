@@ -117,7 +117,8 @@ describe('retry failed files', () => {
     const nas = { root: path.join(worker.configDir, card), ...layout };
     const doc = {
       version: 1,
-      general: {},
+      // Jobs are started by hand; with auto_import on, the reload would start the waiting cards (R33).
+      general: { auto_import: false },
       exporters: [
         { id: 'nas', type: 'spy-folder', name: 'NAS', order: 0, enabled: true, config: nas },
         { id: 'backup', type: 'stub-backup', name: 'Backup', order: 1, enabled: true, config: {} },

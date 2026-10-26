@@ -62,6 +62,12 @@ export class SettingsStore {
     return this.current;
   }
 
+  /** Test hook: forgets the stored document, seeds a new one from env as on a first run, and notifies listeners. */
+  reset(): AppSettings {
+    this.db.delete(settings).where(eq(settings.key, KEY)).run();
+    return this.reload();
+  }
+
   onChange(fn: (s: AppSettings) => void): () => void {
     this.listeners.add(fn);
     return () => {

@@ -6,6 +6,7 @@ import { FolderLayoutSchema, resolvePath, validateLayout } from '@aim/core/layou
 import { formatBytes } from '@aim/core/notifications';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import type { ExportContext, ExporterType, FileResult, MediaFile, TestResult } from '@aim/core/plugins';
+import { freeBytes, isMountpoint } from '../fsutil.ts';
 import { hashFile, hashingCopy, isSourceError, markSourceError } from '../hash.ts';
 import type { CopyHashes, CopyOptions } from '../hash.ts';
 import { errorMessage } from '../plugins/registry.ts';
@@ -26,20 +27,6 @@ const MANIFEST = '.aim-manifest.xxh128';
 /** Where the name starts on a manifest line: 32 hex digits and two spaces. */
 const MANIFEST_NAME_AT = 34;
 const GB = 1e9;
-
-export async function freeBytes(p: string): Promise<number> {
-  const s = await fs.promises.statfs(p);
-  return s.bsize * s.bavail;
-}
-
-/** True when `p` sits on a different device than its parent, or is a filesystem root. */
-export async function isMountpoint(p: string): Promise<boolean> {
-  const full = path.resolve(p);
-  const parent = path.dirname(full);
-  if (parent === full) return true;
-  const [self, above] = await Promise.all([fs.promises.stat(full), fs.promises.stat(parent)]);
-  return self.dev !== above.dev;
-}
 
 /** `_n` before the extension of the last path segment: '/x/DSC.ARW' → '/x/DSC_1.ARW'. */
 export function withSuffix(p: string, n: number): string {

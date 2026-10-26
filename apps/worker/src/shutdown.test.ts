@@ -85,7 +85,8 @@ describe('stop() with a job running', () => {
     await until(() => worker.devices.list().some((d) => d.id === 'fake-card' && d.state === 'waiting'));
     const doc = {
       version: 1,
-      general: {},
+      // The job is started by hand; with auto_import on, the reload would start the card (R33).
+      general: { auto_import: false },
       exporters: [
         { id: 'nas', type: 'slow-folder', name: 'NAS', order: 0, enabled: true, config: { root: path.join(configDir, 'nas') } },
       ],

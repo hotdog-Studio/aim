@@ -11,6 +11,7 @@ import { defaultSettings } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
 import { Bus } from './bus.ts';
 import { ConflictError, DeviceManager } from './devices.ts';
+import { NotFoundError } from './errors.ts';
 import { FakeSource } from './sources/fake.ts';
 
 const FOLDER = { id: 'f1', type: 'folder', name: 'Folder', enabled: true, order: 0, config: {} };
@@ -605,6 +606,172 @@ describe('DeviceManager', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('hasRules is false for rules that cannot be read', async () => {
+    await card('basic');
+    db.insert(volumes).values({ id: 'fake-basic', rules: 'not json' }).run();
+    settingsDoc.general.auto_import = false;
+    const dm = make();
+    await dm.tick();
+    expect(dm.list()[0]?.hasRules).toBe(false);
+  });
+
+  it('pollNow waits for the poll in progress and then polls again', async () => {
+    let calls = 0;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const slow: Source = {
+      kind: 'fake',
+      poll: async () => {
+        calls++;
+        if (calls === 1) await gate;
+        return [];
+      },
+      open: async () => {
+        throw new Error('unused');
+      },
+    };
+    const dm = make([slow]);
+    const first = dm.tick();
+    const now = dm.pollNow();
+    release();
+    await first;
+    await now;
+    expect(calls).toBe(2);
+  });
+
+  it('announce re-emits a connected card and skips an unknown one', async () => {
+    await card('basic');
+    settingsDoc.general.auto_import = false;
+    const dm = make();
+    await dm.tick();
+    db.update(volumes).set({ nickname: 'Nikon' }).where(eq(volumes.id, 'fake-basic')).run();
+    events = [];
+    dm.announce('fake-basic');
+    dm.announce('fake-nope');
+    expect(events).toEqual([{ type: 'device', device: expect.objectContaining({ id: 'fake-basic', nickname: 'Nikon' }) }]);
+  });
+
+  it('require returns a connected card and throws NotFoundError for an unknown one', async () => {
+    await card('basic');
+    const dm = make();
+    await dm.tick();
+    expect(dm.require('fake-basic').info.id).toBe('fake-basic');
+    expect(() => dm.require('fake-nope')).toThrow(NotFoundError);
+  });
+});
+
+describe('DeviceManager.reevaluate (R33)', () => {
+  it('starts a card that waited for an exporter once one is enabled', async () => {
+    await card('basic');
+    settingsDoc.exporters = [];
+    const dm = make();
+    await dm.tick();
+    expect(dm.get('fake-basic')?.message).toBe('No exporters enabled');
+    settingsDoc.exporters = [FOLDER];
+    expect(await dm.reevaluate()).toBe(true);
+    expect(enqueued).toEqual([['fake-basic', 'auto']]);
+    expect(dm.get('fake-basic')).toMatchObject({ state: 'importing', jobId: 1 });
+  });
+
+  it('leaves a card whose gate gives the same answer alone, without an event', async () => {
+    await card('basic');
+    settingsDoc.general.auto_import = false;
+    const dm = make();
+    await dm.tick();
+    events = [];
+    expect(await dm.reevaluate()).toBe(false);
+    expect(dm.get('fake-basic')).toMatchObject({ state: 'waiting', message: 'Auto-import is off' });
+    expect(events).toEqual([]);
+  });
+
+  it('skips cards that are not waiting or ignored', async () => {
+    await card('basic');
+    const dm = make();
+    await dm.tick();
+    expect(dm.get('fake-basic')?.state).toBe('importing');
+    expect(await dm.reevaluate('fake-basic')).toBe(false);
+    expect(enqueued).toHaveLength(1);
+  });
+
+  it('releases a card that is now ignored and opens it again once it is not', async () => {
+    await card('basic');
+    settingsDoc.general.auto_import = false;
+    const dm = make();
+    await dm.tick();
+    expect(dm.get('fake-basic')?.session).toBeDefined();
+
+    db.update(volumes).set({ ignored: 1 }).where(eq(volumes.id, 'fake-basic')).run();
+    expect(await dm.reevaluate('fake-basic')).toBe(true);
+    expect(dm.get('fake-basic')).toMatchObject({ state: 'ignored', message: undefined, session: undefined });
+    expect(await dm.reevaluate('fake-basic')).toBe(false);
+
+    db.update(volumes).set({ ignored: 0 }).where(eq(volumes.id, 'fake-basic')).run();
+    expect(await dm.reevaluate('fake-basic')).toBe(true);
+    expect(dm.get('fake-basic')).toMatchObject({ state: 'waiting', message: 'Auto-import is off' });
+    expect(dm.get('fake-basic')?.session).toBeDefined();
+  });
+
+  it('checks DCIM when it opens a card that is no longer ignored', async () => {
+    await card('docs', false);
+    db.insert(volumes).values({ id: 'fake-docs', ignored: 1 }).run();
+    const dm = make();
+    await dm.tick();
+    expect(dm.get('fake-docs')?.state).toBe('ignored');
+    db.update(volumes).set({ ignored: 0 }).where(eq(volumes.id, 'fake-docs')).run();
+    await dm.reevaluate();
+    expect(dm.get('fake-docs')).toMatchObject({ state: 'not_camera', session: undefined });
+    expect(enqueued).toEqual([]);
+  });
+
+  it('keeps a new card on its question until it has rules', async () => {
+    await card('basic');
+    settingsDoc.general.ask_on_new_card = true;
+    const dm = make();
+    await dm.tick();
+    expect(dm.get('fake-basic')?.message).toBe('New card: set rules or import');
+    expect(await dm.reevaluate()).toBe(false);
+    db.update(volumes).set({ rules: JSON.stringify({ clock_offset: '+1h' }) }).where(eq(volumes.id, 'fake-basic')).run();
+    expect(await dm.reevaluate('fake-basic')).toBe(true);
+    expect(enqueued).toEqual([['fake-basic', 'auto']]);
+  });
+
+  it('keeps a held duplicate held while the card it shares an id with starts', async () => {
+    const dup = 'Another connected card has the same ID';
+    let opens = 0;
+    const mk = (devPath: string): DeviceInfo => ({ id: 'X', sourceKind: 'block', devPath });
+    const src: Source = {
+      kind: 'block',
+      poll: async () => [mk('/dev/sdb1'), mk('/dev/sdc1')],
+      open: async () => {
+        opens++;
+        return okSession('X');
+      },
+    };
+    settingsDoc.general.auto_import = false;
+    const dm = make([src]);
+    await dm.tick();
+    settingsDoc.general.auto_import = true;
+    expect(await dm.reevaluate()).toBe(true);
+    expect(opens).toBe(1);
+    expect(enqueued).toEqual([['X', 'auto']]);
+    expect(dm.list()).toMatchObject([
+      { state: 'importing', jobId: 1 },
+      { state: 'waiting', message: dup },
+    ]);
+  });
+
+  it('runs one gate per card when two re-evaluations overlap', async () => {
+    await card('basic');
+    settingsDoc.exporters = [];
+    const dm = make();
+    await dm.tick();
+    settingsDoc.exporters = [FOLDER];
+    const results = await Promise.all([dm.reevaluate(), dm.reevaluate('fake-basic')]);
+    expect(results).toEqual([true, false]);
+    expect(enqueued).toEqual([['fake-basic', 'auto']]);
+    expect(dm.get('fake-basic')?.state).toBe('importing');
   });
 });
 

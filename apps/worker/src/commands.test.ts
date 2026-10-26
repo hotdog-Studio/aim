@@ -1,0 +1,629 @@
+import { cp, mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { eq } from 'drizzle-orm';
+import { z } from 'zod';
+import { exportResults, importedFiles, jobFiles, jobLog, jobs, settings, volumes } from '@aim/core/db';
+import type { JobRow, VolumeRow } from '@aim/core/db';
+import type { DeviceView, StateSnapshot } from '@aim/core/events';
+import type { TreeNode } from '@aim/core/layout';
+import type { ExporterType } from '@aim/core/plugins';
+import { writeTinyJpeg } from '../../../test/helpers/media.ts';
+import { startWorker } from '../test/harness.ts';
+import type { TestWorker } from '../test/harness.ts';
+import { ForbiddenError } from './errors.ts';
+import { allowedRoots, listDirs } from './fsdirs.ts';
+
+const DCIM = 'DCIM/100MSDCF';
+const NAMES = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.JPG', 'DSC00004.JPG', 'DSC00005.JPG'];
+/** Whole seconds, so a copy that keeps mtimes compares equal. */
+const MTIME = Date.parse('2026-10-23T14:30:00Z');
+
+/** Five dated JPEGs under DCIM, the `five` test card. */
+async function writeFiveCard(dir: string): Promise<void> {
+  const dcim = path.join(dir, ...DCIM.split('/'));
+  await mkdir(dcim, { recursive: true });
+  for (const [i, name] of NAMES.entries()) {
+    await writeTinyJpeg(
+      path.join(dcim, name),
+      { DateTimeOriginal: `2026:10:23 14:30:0${i + 1}`, Model: 'ILCE-7M4' },
+      new Date(MTIME + i * 1000),
+    );
+  }
+}
+
+/** Test cards under `cards`: `five` and a copy of it per name. */
+async function writeCards(cards: string, names: string[]): Promise<void> {
+  await writeFiveCard(path.join(cards, 'five'));
+  for (const name of names) {
+    await cp(path.join(cards, 'five'), path.join(cards, name), { recursive: true, preserveTimestamps: true });
+  }
+}
+
+/** While false, the `gated` exporter holds its job in `uploading` until the job is cancelled. */
+let gateOpen = false;
+
+const gated: ExporterType = {
+  pluginKind: 'exporter',
+  typeId: 'gated',
+  displayName: 'Gated',
+  config: z.object({}),
+  create: () => ({
+    validate: async () => [],
+    export: async function* (files, ctx) {
+      while (!gateOpen && !ctx.cancelled()) await delay(20);
+      for (const file of files) {
+        if (ctx.cancelled()) return;
+        yield { file, status: 'done' as const, location: `gate:${file.relpath}` };
+      }
+    },
+  }),
+};
+
+/** Fails every file, so its jobs leave something to retry. */
+const broken: ExporterType = {
+  pluginKind: 'exporter',
+  typeId: 'broken',
+  displayName: 'Broken',
+  config: z.object({}),
+  create: () => ({
+    validate: async () => [],
+    export: async function* (files) {
+      for (const file of files) yield { file, status: 'failed' as const, error: 'offline' };
+    },
+  }),
+};
+
+/** A connection test that throws. */
+const flaky: ExporterType = {
+  pluginKind: 'exporter',
+  typeId: 'flaky',
+  displayName: 'Flaky',
+  supportsTest: true,
+  config: z.object({}),
+  create: () => ({
+    validate: async () => [],
+    export: async function* () {},
+    test: async () => {
+      throw new Error('host unreachable');
+    },
+  }),
+};
+
+function configure(worker: TestWorker, doc: Record<string, unknown>): void {
+  worker.db.update(settings).set({ value: JSON.stringify({ version: 1, ...doc }) }).where(eq(settings.key, 'app')).run();
+  worker.settings.reload();
+}
+
+/** A request with the bearer token; a body is sent as JSON. */
+function send(worker: TestWorker, method: string, route: string, body?: unknown): Promise<Response> {
+  const auth = { Authorization: `Bearer ${worker.token}` };
+  if (body === undefined) return fetch(worker.url + route, { method, headers: auth });
+  return fetch(worker.url + route, {
+    method,
+    headers: { ...auth, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+async function json<T>(res: Response | Promise<Response>): Promise<T> {
+  return (await (await res).json()) as T;
+}
+
+async function stateOf(worker: TestWorker): Promise<StateSnapshot> {
+  return json<StateSnapshot>(worker.get('/state'));
+}
+
+const deviceIn = (s: StateSnapshot, id: string): DeviceView | undefined => s.devices.find((d) => d.id === id);
+const jobOf = (worker: TestWorker, id: number): JobRow | undefined =>
+  worker.db.select().from(jobs).where(eq(jobs.id, id)).get();
+const dedupeOf = (worker: TestWorker, volumeId: string) =>
+  worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, volumeId)).all();
+
+/** Plugs a test card through the hook and waits until it is waiting. */
+async function plug(worker: TestWorker, name: string): Promise<DeviceView> {
+  const res = await worker.post('/test/plug', { name });
+  expect(res.status, await res.clone().text()).toBe(204);
+  const s = await worker.waitFor((st) => deviceIn(st, `fake-${name}`)?.state === 'waiting');
+  return deviceIn(s, `fake-${name}`)!;
+}
+
+/** POSTs a manual import and returns the new job's id. */
+async function startImport(worker: TestWorker, card: string, exporters: string[]): Promise<number> {
+  const res = await worker.post(`/devices/fake-${card}/import`, { exporters });
+  expect(res.status, await res.clone().text()).toBe(202);
+  const { job_id } = await json<{ job_id: number }>(res);
+  expect(job_id).toEqual(expect.any(Number));
+  return job_id;
+}
+
+async function jobEnds(worker: TestWorker, id: number, status: string): Promise<JobRow> {
+  await worker.waitFor(() => jobOf(worker, id)?.status === status, 15_000);
+  return jobOf(worker, id)!;
+}
+
+/** Waits until the gated job `id` is running in its exporter. */
+async function held(worker: TestWorker, id: number): Promise<void> {
+  await worker.waitFor((s) => s.jobs.some((j) => j.id === id && j.phase === 'uploading'));
+}
+
+describe('worker commands', () => {
+  const CARDS = ['import', 'busy', 'holder', 'queued', 'pulled', 'failing', 'retry', 'patch', 'rules', 'ignore', 'skipped', 'history', 'preview', 'unmount', 'plugme'];
+  let scratch: string;
+  let cards: string;
+  let roots: string;
+  let worker: TestWorker;
+  const lines: string[] = [];
+
+  beforeAll(async () => {
+    scratch = await mkdtemp(path.join(tmpdir(), 'aim-commands-'));
+    cards = path.join(scratch, 'cards');
+    roots = path.join(scratch, 'roots');
+    await writeCards(cards, CARDS);
+    await mkdir(roots);
+    worker = await startWorker({
+      env: { AIM_TEST_HOOKS: '1', AIM_TEST_CARDS: cards, AIM_ALLOWED_ROOTS: roots, AIM_AUTO_IMPORT: '0' },
+      log: (line) => lines.push(line),
+    });
+    worker.plugins.register(gated);
+    worker.plugins.register(broken);
+    worker.plugins.register(flaky);
+    // Each card lands in its own folder, so no import collides with another card's files.
+    const nas = { root: path.join(scratch, 'nas'), folder_template: '{label}/{YYYY}-{MM}-{DD}' };
+    configure(worker, {
+      general: { auto_import: false, max_concurrent_jobs: 1 },
+      exporters: [
+        { id: 'nas', type: 'folder', name: 'NAS', order: 0, enabled: true, config: nas },
+        { id: 'gate', type: 'gated', name: 'Gate', order: 1, enabled: true, config: {} },
+        { id: 'broken', type: 'broken', name: 'Broken', order: 2, enabled: true, config: {} },
+      ],
+    });
+  }, 60_000);
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    gateOpen = true;
+    await worker.queue.drain();
+    gateOpen = false;
+  });
+
+  afterAll(async () => {
+    await worker?.stop();
+    await rm(scratch, { recursive: true, force: true });
+  });
+
+  describe('POST /devices/:id/import', () => {
+    it('imports a waiting card: 202 with the job id, then the job succeeds', async () => {
+      expect(await plug(worker, 'import')).toMatchObject({ state: 'waiting', message: 'Auto-import is off' });
+      const id = await startImport(worker, 'import', ['nas']);
+      const job = await jobEnds(worker, id, 'success');
+      expect(job).toMatchObject({ volume_id: 'fake-import', trigger: 'manual', files_done: 5, exporters: JSON.stringify(['nas']) });
+    });
+
+    it('answers 409 while the card is importing; POST /jobs/:id/cancel cancels the running job', async () => {
+      await plug(worker, 'busy');
+      const id = await startImport(worker, 'busy', ['gate']);
+      await held(worker, id);
+      const again = await worker.post('/devices/fake-busy/import', {});
+      expect(again.status).toBe(409);
+      expect(await again.json()).toEqual({ error: 'Import in progress' });
+
+      const cancel = await worker.post(`/jobs/${id}/cancel`);
+      expect(cancel.status).toBe(204);
+      expect(await jobEnds(worker, id, 'cancelled')).toMatchObject({ message: 'Cancelled' });
+    });
+
+    it('cancels a queued job, and a queued manual job fails when its card is pulled', async () => {
+      await plug(worker, 'holder');
+      await plug(worker, 'queued');
+      await plug(worker, 'pulled');
+      const running = await startImport(worker, 'holder', ['gate']);
+      await held(worker, running);
+      const queued = await startImport(worker, 'queued', ['nas']);
+      const pulled = await startImport(worker, 'pulled', ['nas']);
+      expect((await stateOf(worker)).queue).toEqual([queued, pulled]);
+
+      expect((await worker.post(`/jobs/${queued}/cancel`)).status).toBe(204);
+      expect(jobOf(worker, queued)).toMatchObject({ status: 'cancelled', message: 'Cancelled' });
+      expect(deviceIn(await stateOf(worker), 'fake-queued')).toMatchObject({ state: 'done', message: 'Cancelled' });
+
+      expect((await worker.post('/test/unplug', { name: 'pulled' })).status).toBe(204);
+      expect(await jobEnds(worker, pulled, 'failed')).toMatchObject({ message: 'Device removed' });
+      expect((await stateOf(worker)).queue).toEqual([]);
+    });
+
+    it('answers 409 for an ignored card and 404 for an unknown one', async () => {
+      await plug(worker, 'skipped');
+      expect((await send(worker, 'PATCH', '/volumes/fake-skipped', { ignored: true })).status).toBe(200);
+      const ignored = await worker.post('/devices/fake-skipped/import');
+      expect(ignored.status).toBe(409);
+      expect(await ignored.json()).toEqual({ error: 'Card is ignored' });
+      const unknown = await worker.post('/devices/fake-nope/import', {});
+      expect(unknown.status).toBe(404);
+      expect(await unknown.json()).toEqual({ error: 'Unknown device fake-nope' });
+      expect((await worker.post('/devices/fake-nope/import', { exporters: 'nas' })).status).toBe(400);
+    });
+  });
+
+  describe('POST /jobs/:id/retry and /cancel', () => {
+    it('queues a retry of failed files: 202 with the new job id', async () => {
+      await plug(worker, 'failing');
+      const id = await startImport(worker, 'failing', ['broken']);
+      await jobEnds(worker, id, 'failed');
+      const res = await worker.post(`/jobs/${id}/retry`);
+      expect(res.status).toBe(202);
+      const { job_id } = await json<{ job_id: number }>(res);
+      expect(jobOf(worker, job_id)).toMatchObject({ retry_of: id, trigger: 'manual' });
+    });
+
+    it('answers 409 with nothing to retry, 400 for a bad id and 404 for an unknown job', async () => {
+      await plug(worker, 'retry');
+      const id = await startImport(worker, 'retry', ['nas']);
+      await jobEnds(worker, id, 'success');
+      const nothing = await worker.post(`/jobs/${id}/retry`);
+      expect(nothing.status).toBe(409);
+      expect(await nothing.json()).toEqual({ error: 'Nothing to retry' });
+
+      const bad = await worker.post('/jobs/abc/cancel');
+      expect(bad.status).toBe(400);
+      expect(await bad.json()).toEqual({ errors: [{ path: 'id', message: expect.any(String) }] });
+      const unknown = await worker.post('/jobs/9999/cancel');
+      expect(unknown.status).toBe(404);
+      expect(await unknown.json()).toEqual({ error: 'Unknown job 9999' });
+      const finished = await worker.post(`/jobs/${id}/cancel`);
+      expect(finished.status).toBe(409);
+    });
+  });
+
+  describe('POST /devices/:id/unmount', () => {
+    it('unmounts a waiting card with 204; 404 for an unknown card', async () => {
+      await plug(worker, 'unmount');
+      expect((await worker.post('/devices/fake-unmount/unmount')).status).toBe(204);
+      expect(deviceIn(await stateOf(worker), 'fake-unmount')).toMatchObject({ state: 'done', message: 'Unmounted' });
+      expect((await worker.post('/devices/fake-nope/unmount')).status).toBe(404);
+    });
+  });
+
+  describe('PATCH /volumes/:id', () => {
+    it('stores the nickname, and the clock offset inside the rules', async () => {
+      await plug(worker, 'patch');
+      const res = await send(worker, 'PATCH', '/volumes/fake-patch', { nickname: 'Card A', clock_offset: '+1h' });
+      expect(res.status).toBe(200);
+      const row = await json<VolumeRow>(res);
+      expect(row).toMatchObject({ id: 'fake-patch', nickname: 'Card A', ignored: 0 });
+      expect(JSON.parse(row.rules ?? 'null')).toEqual({ clock_offset: '+1h' });
+      expect(deviceIn(await stateOf(worker), 'fake-patch')).toMatchObject({ nickname: 'Card A', hasRules: true });
+
+      const replaced = await json<VolumeRow>(send(worker, 'PATCH', '/volumes/fake-patch', { rules: { auto_import: false } }));
+      expect(JSON.parse(replaced.rules ?? 'null')).toEqual({ auto_import: false, clock_offset: '+1h' });
+      const noOffset = await json<VolumeRow>(send(worker, 'PATCH', '/volumes/fake-patch', { clock_offset: null }));
+      expect(JSON.parse(noOffset.rules ?? 'null')).toEqual({ auto_import: false });
+      const cleared = await json<VolumeRow>(send(worker, 'PATCH', '/volumes/fake-patch', { rules: null, nickname: '' }));
+      expect(cleared).toMatchObject({ rules: null, nickname: null });
+      expect(deviceIn(await stateOf(worker), 'fake-patch')).toMatchObject({ hasRules: false });
+    });
+
+    it('answers 400 { errors } for a rule naming an unknown exporter or a bad offset, 404 for an unknown card', async () => {
+      await plug(worker, 'rules');
+      const unknown = await send(worker, 'PATCH', '/volumes/fake-rules', { rules: { exporters: ['nope'] } });
+      expect(unknown.status).toBe(400);
+      expect(await unknown.json()).toEqual({ errors: [{ path: 'rules', message: 'Exporter "nope" no longer exists' }] });
+      const offset = await send(worker, 'PATCH', '/volumes/fake-rules', { clock_offset: 'soon' });
+      expect(offset.status).toBe(400);
+      expect(await offset.json()).toEqual({ errors: [{ path: 'clock_offset', message: expect.any(String) }] });
+      expect(worker.db.select().from(volumes).where(eq(volumes.id, 'fake-rules')).get()?.rules).toBeNull();
+      const missing = await send(worker, 'PATCH', '/volumes/fake-nope', { nickname: 'X' });
+      expect(missing.status).toBe(404);
+
+      // Stored rules that went stale (their exporter was deleted) do not block a rename.
+      const stale = JSON.stringify({ exporters: ['gone'] });
+      worker.db.update(volumes).set({ rules: stale }).where(eq(volumes.id, 'fake-rules')).run();
+      const renamed = await send(worker, 'PATCH', '/volumes/fake-rules', { nickname: 'Old card' });
+      expect(renamed.status).toBe(200);
+      expect(await renamed.json()).toMatchObject({ nickname: 'Old card', rules: stale });
+    });
+
+    it('ignores a waiting card and lets it wait again when the flag is cleared (R33)', async () => {
+      await plug(worker, 'ignore');
+      const on = await json<VolumeRow>(send(worker, 'PATCH', '/volumes/fake-ignore', { ignored: true }));
+      expect(on.ignored).toBe(1);
+      expect(deviceIn(await stateOf(worker), 'fake-ignore')).toMatchObject({ state: 'ignored' });
+      await send(worker, 'PATCH', '/volumes/fake-ignore', { ignored: false });
+      expect(deviceIn(await stateOf(worker), 'fake-ignore')).toMatchObject({ state: 'waiting', message: 'Auto-import is off' });
+    });
+  });
+
+  describe('DELETE /volumes/:id/history', () => {
+    it('answers 409 while a job runs, then deletes the dedupe index: { deleted: 5 }', async () => {
+      await plug(worker, 'history');
+      const running = await startImport(worker, 'history', ['gate']);
+      await held(worker, running);
+      const busy = await send(worker, 'DELETE', '/volumes/fake-history/history');
+      expect(busy.status).toBe(409);
+      expect(await busy.json()).toEqual({ error: 'Import in progress' });
+      await worker.post(`/jobs/${running}/cancel`);
+      await jobEnds(worker, running, 'cancelled');
+
+      await jobEnds(worker, await startImport(worker, 'history', ['nas']), 'success');
+      expect(dedupeOf(worker, 'fake-history')).toHaveLength(5);
+      const res = await send(worker, 'DELETE', '/volumes/fake-history/history');
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ deleted: 5 });
+      expect(dedupeOf(worker, 'fake-history')).toEqual([]);
+      expect((await send(worker, 'DELETE', '/volumes/fake-nope/history')).status).toBe(404);
+    });
+  });
+
+  describe('POST /layout/preview', () => {
+    const YEAR_DATE = { preset: 'year_date', folder_template: '{YYYY}/{YYYY}-{MM}-{DD}' };
+
+    it('renders the year_date layout over the last successful job’s files', async () => {
+      await plug(worker, 'preview');
+      await jobEnds(worker, await startImport(worker, 'preview', ['nas']), 'success');
+      const res = await worker.post('/layout/preview', { layout: YEAR_DATE });
+      expect(res.status).toBe(200);
+      const { paths, tree } = await json<{ paths: string[]; tree: TreeNode }>(res);
+      expect(paths).toEqual(NAMES.map((n) => `/2026/2026-10-23/${n}`));
+      expect(tree.children?.map((c) => c.name)).toEqual(['2026']);
+
+      const under = await json<{ paths: string[] }>(worker.post('/layout/preview', { layout: YEAR_DATE, root: '/photos' }));
+      expect(under.paths[0]).toBe('/photos/2026/2026-10-23/DSC00001.JPG');
+    });
+
+    it('answers 400 { errors } for a bad layout', async () => {
+      const token = await worker.post('/layout/preview', { layout: { folder_template: '{nope}' } });
+      expect(token.status).toBe(400);
+      expect(await token.json()).toEqual({ errors: [{ path: 'layout', message: 'Unknown token {nope}' }] });
+      const field = await worker.post('/layout/preview', { layout: { date_source: 'never' } });
+      expect(field.status).toBe(400);
+      expect(await field.json()).toEqual({ errors: [{ path: 'layout.date_source', message: expect.any(String) }] });
+    });
+  });
+
+  describe('POST /plugins/test', () => {
+    it('runs the folder exporter’s test against a temp root', async () => {
+      const res = await worker.post('/plugins/test', { kind: 'exporter', type: 'folder', config: { root: path.join(scratch, 'probe') } });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true, message: expect.stringMatching(/^Writable, /) });
+    });
+
+    it('answers 404 for an unknown type and 400 for a config its schema rejects', async () => {
+      const unknown = await worker.post('/plugins/test', { kind: 'exporter', type: 'nope', config: {} });
+      expect(unknown.status).toBe(404);
+      expect(await unknown.json()).toEqual({ error: 'Unknown exporter type "nope"' });
+      const bad = await worker.post('/plugins/test', { kind: 'exporter', type: 'folder', config: { root: 5 } });
+      expect(bad.status).toBe(400);
+      expect(await bad.json()).toEqual({ errors: [{ path: 'config.root', message: expect.any(String) }] });
+      expect((await worker.post('/plugins/test', { kind: 'transformer', type: 'x', config: {} })).status).toBe(400);
+    });
+
+    it('reports a type without a test, and a test that throws, as not ok', async () => {
+      expect(await json(worker.post('/plugins/test', { kind: 'exporter', type: 'gated', config: {} }))).toEqual({
+        ok: false,
+        message: 'No connection test for this type',
+      });
+      expect(await json(worker.post('/plugins/test', { kind: 'exporter', type: 'flaky', config: {} }))).toEqual({
+        ok: false,
+        message: 'host unreachable',
+      });
+    });
+  });
+
+  describe('GET /fs/dirs', () => {
+    it('lists the allowed roots without a path', async () => {
+      const res = await worker.get('/fs/dirs');
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ path: '', dirs: [{ name: roots, path: roots }], free_bytes: 0, is_mountpoint: false, roots: [roots] });
+    });
+
+    it('lists the subfolders of a root, hidden ones and files left out, with its free space', async () => {
+      for (const name of ['b', 'a', '.hidden']) await mkdir(path.join(roots, name), { recursive: true });
+      await writeFile(path.join(roots, 'f.txt'), 'x');
+      const res = await worker.get(`/fs/dirs?path=${encodeURIComponent(roots)}`);
+      expect(res.status).toBe(200);
+      const listing = await json<{ path: string; dirs: unknown[]; free_bytes: number; is_mountpoint: boolean; roots: string[] }>(res);
+      expect(listing).toMatchObject({
+        path: path.resolve(roots),
+        dirs: [
+          { name: 'a', path: path.join(path.resolve(roots), 'a') },
+          { name: 'b', path: path.join(path.resolve(roots), 'b') },
+        ],
+        is_mountpoint: false,
+        roots: [roots],
+      });
+      expect(listing.free_bytes).toBeGreaterThan(0);
+    });
+
+    it('answers 403 outside the roots (a climb out included) and 404 for a missing folder', async () => {
+      for (const p of ['/etc', '/import/../etc', `${roots}/../outside`, `${roots}/a/../../outside`]) {
+        const res = await worker.get(`/fs/dirs?path=${encodeURIComponent(p)}`);
+        expect(res.status, p).toBe(403);
+        expect(await res.json(), p).toEqual({ error: 'Path is outside the allowed roots' });
+      }
+      const missing = await worker.get(`/fs/dirs?path=${encodeURIComponent(path.join(roots, 'missing'))}`);
+      expect(missing.status).toBe(404);
+    });
+  });
+
+  describe('other routes', () => {
+    it('GET /rclone/remotes lists none yet', async () => {
+      const res = await worker.get('/rclone/remotes');
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ remotes: [] });
+    });
+
+    it('POST /thumbs/clear empties thumbs/ and resets job_files.thumb', async () => {
+      const thumbs = path.join(worker.configDir, 'thumbs');
+      await mkdir(path.join(thumbs, '7'), { recursive: true });
+      await writeFile(path.join(thumbs, '7', '1.webp'), 'x');
+      const job = worker.db.insert(jobs).values({ status: 'success' }).returning({ id: jobs.id }).get();
+      worker.db.insert(jobFiles).values({ job_id: job.id, relpath: 'A.JPG', thumb: 1 }).run();
+      const res = await worker.post('/thumbs/clear');
+      expect(res.status).toBe(204);
+      expect(await readdir(thumbs)).toEqual([]);
+      expect(worker.db.select({ thumb: jobFiles.thumb }).from(jobFiles).all().every((r) => r.thumb === 0)).toBe(true);
+    });
+  });
+
+  describe('test hooks', () => {
+    it('plug copies a test card in with its mtimes; unplug takes it out', async () => {
+      const res = await worker.post('/test/plug', { name: 'plugme' });
+      expect(res.status).toBe(204);
+      // The hook polls before it answers, so the card is listed at once.
+      expect(deviceIn(await stateOf(worker), 'fake-plugme')).toMatchObject({ sourceKind: 'fake', label: 'plugme' });
+      const file = path.join(...DCIM.split('/'), 'DSC00003.JPG');
+      const copied = await stat(path.join(worker.fakeDir, 'plugme', file));
+      expect(copied.mtimeMs).toBe((await stat(path.join(cards, 'plugme', file))).mtimeMs);
+      expect(await readdir(worker.fakeDir)).not.toContain('.plug-plugme');
+
+      const again = await worker.post('/test/plug', { name: 'plugme' });
+      expect(again.status).toBe(409);
+      expect(await again.json()).toEqual({ error: 'Card "plugme" is already plugged in' });
+
+      expect((await worker.post('/test/unplug', { name: 'plugme' })).status).toBe(204);
+      expect(deviceIn(await stateOf(worker), 'fake-plugme')).toBeUndefined();
+      expect((await worker.post('/test/unplug', { name: 'plugme' })).status).toBe(404);
+    });
+
+    it('plug answers 404 for an unknown test card and 400 for a bad name', async () => {
+      expect((await worker.post('/test/plug', { name: 'nope' })).status).toBe(404);
+      for (const body of [{ name: '../five' }, { name: '.five' }, { name: '' }, undefined]) {
+        const res = await worker.post('/test/plug', body);
+        expect(res.status, JSON.stringify(body)).toBe(400);
+        expect(await res.json()).toEqual({ errors: [expect.objectContaining({ message: expect.any(String) })] });
+      }
+    });
+  });
+
+  describe('errors', () => {
+    it('answers 500 { error: "Internal error" } to an unmapped error and logs it', async () => {
+      vi.spyOn(worker.devices, 'list').mockImplementationOnce(() => {
+        throw new Error('boom');
+      });
+      const res = await worker.get('/state');
+      expect(res.status).toBe(500);
+      expect(await res.json()).toEqual({ error: 'Internal error' });
+      expect(lines).toContain('GET /state failed: boom');
+    });
+
+    it('passes Fastify’s own 4xx through as { error }', async () => {
+      const badJson = await fetch(`${worker.url}/layout/preview`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${worker.token}`, 'Content-Type': 'application/json' },
+        body: '{',
+      });
+      expect(badJson.status).toBe(400);
+      expect(await badJson.json()).toEqual({ error: expect.any(String) });
+      const route = await worker.get('/nope');
+      expect(route.status).toBe(404);
+      expect(await route.json()).toEqual({ error: 'Route GET /nope not found' });
+      expect((await fetch(`${worker.url}/nope`)).status).toBe(401);
+    });
+  });
+});
+
+describe('fsdirs', () => {
+  it('allowedRoots splits AIM_ALLOWED_ROOTS on the path delimiter, /import by default', () => {
+    expect(allowedRoots({})).toEqual(['/import']);
+    expect(allowedRoots({ AIM_ALLOWED_ROOTS: ' ' })).toEqual(['/import']);
+    const roots = ['/import', '/backup'];
+    expect(allowedRoots({ AIM_ALLOWED_ROOTS: ` ${roots.join(`${path.delimiter} `)}${path.delimiter}` })).toEqual(roots);
+  });
+
+  it('listDirs refuses a path that climbs out of a root or only shares its prefix', async () => {
+    await expect(listDirs('/import/../etc', ['/import'])).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(listDirs('/importer', ['/import'])).rejects.toBeInstanceOf(ForbiddenError);
+  });
+});
+
+describe('without AIM_TEST_HOOKS', () => {
+  let worker: TestWorker;
+
+  beforeAll(async () => {
+    worker = await startWorker();
+  });
+
+  afterAll(async () => {
+    await worker?.stop();
+  });
+
+  it('has no test hook routes', async () => {
+    for (const route of ['/test/plug', '/test/unplug', '/test/reset']) {
+      const res = await worker.post(route, { name: 'five' });
+      expect(res.status, route).toBe(404);
+      expect(await res.json(), route).toEqual({ error: `Route POST ${route} not found` });
+    }
+  });
+
+  it('previews a layout over the built-in samples while no job has succeeded', async () => {
+    const res = await worker.post('/layout/preview', { layout: { preset: 'year_date' } });
+    expect(res.status).toBe(200);
+    const { paths, tree } = await json<{ paths: string[]; tree: TreeNode }>(res);
+    expect(paths).toHaveLength(6);
+    expect(paths).toContain('/2026/2026-10-23/DSC04512.ARW');
+    expect(tree.children?.map((c) => c.name)).toContain('2026');
+  });
+});
+
+describe('settings reload and POST /test/reset', () => {
+  let scratch: string;
+  let worker: TestWorker;
+
+  beforeAll(async () => {
+    scratch = await mkdtemp(path.join(tmpdir(), 'aim-reset-'));
+    await writeCards(path.join(scratch, 'cards'), ['one', 'two']);
+    worker = await startWorker({
+      env: { AIM_TEST_HOOKS: '1', AIM_TEST_CARDS: path.join(scratch, 'cards'), AIM_AUTO_IMPORT: '0' },
+    });
+    worker.plugins.register(gated);
+  }, 60_000);
+
+  afterAll(async () => {
+    gateOpen = true;
+    await worker?.stop();
+    gateOpen = false;
+    await rm(scratch, { recursive: true, force: true });
+  });
+
+  it('starts a card that waits for an exporter once a reload enables one (R33)', async () => {
+    configure(worker, { general: { auto_import: true } });
+    expect(await plug(worker, 'one')).toMatchObject({ message: 'No exporters enabled' });
+    configure(worker, {
+      general: { auto_import: true },
+      exporters: [{ id: 'nas', type: 'folder', name: 'NAS', config: { root: path.join(scratch, 'nas') } }],
+    });
+    const s = await worker.waitFor((st) => deviceIn(st, 'fake-one')?.state === 'done', 15_000);
+    const jobId = deviceIn(s, 'fake-one')?.jobId;
+    const row = worker.db.select().from(jobs).where(eq(jobs.volume_id, 'fake-one')).get();
+    expect(row).toMatchObject({ trigger: 'auto', status: 'success' });
+    expect(jobId).toBeUndefined();
+  });
+
+  it('fails running jobs, removes every card and row, re-seeds settings from env and empties thumbs/ and work/', async () => {
+    configure(worker, {
+      general: { auto_import: true },
+      exporters: [{ id: 'gate', type: 'gated', name: 'Gate', config: {} }],
+    });
+    await worker.post('/test/plug', { name: 'two' });
+    await worker.waitFor((s) => s.jobs.some((j) => j.volume_id === 'fake-two' && j.phase === 'uploading'));
+    for (const dir of ['thumbs', 'work']) {
+      await mkdir(path.join(worker.configDir, dir, '1'), { recursive: true });
+      await writeFile(path.join(worker.configDir, dir, '1', 'x'), 'x');
+    }
+
+    const res = await worker.post('/test/reset');
+    expect(res.status).toBe(204);
+    for (const table of [jobs, jobFiles, exportResults, jobLog, importedFiles, volumes]) {
+      expect(worker.db.select().from(table).all()).toEqual([]);
+    }
+    expect(worker.settings.get()).toMatchObject({ general: { auto_import: false }, exporters: [] });
+    const stored = worker.db.select().from(settings).all();
+    expect(stored).toHaveLength(1);
+    expect(JSON.parse(stored[0]?.value ?? '{}')).toMatchObject({ general: { auto_import: false }, exporters: [] });
+    expect(await readdir(worker.fakeDir)).toEqual([]);
+    expect(await readdir(path.join(worker.configDir, 'thumbs'))).toEqual([]);
+    expect(await readdir(path.join(worker.configDir, 'work'))).toEqual([]);
+    expect(await stateOf(worker)).toMatchObject({ devices: [], jobs: [], queue: [] });
+  });
+});

@@ -8,6 +8,7 @@ import type { JobStatus, StateSnapshot } from '@aim/core/events';
 import type { Source } from '@aim/core/plugins';
 import { buildApi } from './api.ts';
 import { Bus } from './bus.ts';
+import { makeCommands } from './commands.ts';
 import { endExiftool } from './dates.ts';
 import { DeviceManager } from './devices.ts';
 import { messageOf } from './errors.ts';
@@ -195,6 +196,8 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       },
       settings.onChange((s) => {
         devices.start(s.general.poll_interval_s * 1000);
+        // A card left waiting by the old settings (no exporter yet, say) gets the new answer (R33).
+        devices.reevaluate().catch((e: unknown) => log(`re-evaluating cards failed: ${messageOf(e)}`));
       }),
     );
 
@@ -212,6 +215,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       },
     });
 
+    const configDir = opts.configDir;
     const api = buildApi({
       token,
       version,
@@ -223,6 +227,9 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       pluginErrors: () => plugins.errors,
       validateInstanceConfig: (kind, typeId, config) =>
         plugins.validateInstanceConfig(kind, typeId, config),
+      commands: makeCommands({ db, devices, queue, settings, plugins, configDir, env, tz: env.TZ }),
+      testHooks: { db, devices, queue, settings, configDir, env },
+      log,
       pingMs: opts.pingMs ?? 15000,
     });
     undo.push(() => api.close());

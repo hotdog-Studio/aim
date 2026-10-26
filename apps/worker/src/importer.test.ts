@@ -58,8 +58,16 @@ async function writeBasicCard(cardDir: string): Promise<void> {
   await writeFile(path.join(dir, '._DSC00001.JPG'), 'appledouble');
 }
 
+/**
+ * Jobs here are started by hand: with auto_import on, the reload would start every waiting card
+ * (R33), so it is off unless `general` turns it on.
+ */
 async function configure(worker: TestWorker, exporters: Instance[], general: Record<string, unknown> = {}): Promise<void> {
-  const doc = { version: 1, general, exporters: exporters.map((e) => ({ enabled: true, ...e })) };
+  const doc = {
+    version: 1,
+    general: { auto_import: false, ...general },
+    exporters: exporters.map((e) => ({ enabled: true, ...e })),
+  };
   worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
   worker.settings.reload();
 }
@@ -425,9 +433,7 @@ describe('runImport through the worker', () => {
         await tickUntil(() => worker.devices.get('fake-removed')?.state === 'waiting');
       }),
     );
-    await configure(worker, [folder('nas', path.join(worker.configDir, 'nas-removed'), 0, 'tap-remove')], {
-      auto_import: false,
-    });
+    await configure(worker, [folder('nas', path.join(worker.configDir, 'nas-removed'), 0, 'tap-remove')]);
     const job = await importCard(worker, 'fake-removed');
 
     expect(job).toMatchObject({ status: 'failed', message: 'Device removed', files_done: 1 });

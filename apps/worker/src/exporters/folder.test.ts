@@ -5,8 +5,9 @@ import path from 'node:path';
 import type { FileResult, MediaFile } from '@aim/core/plugins';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestContextOptions, TestExportContext } from '../../test/helpers/context.ts';
+import { freeBytes, isMountpoint } from '../fsutil.ts';
 import { hashFile } from '../hash.ts';
-import { FolderConfigSchema, folderExporter, freeBytes, isMountpoint, withSuffix } from './folder.ts';
+import { FolderConfigSchema, folderExporter, withSuffix } from './folder.ts';
 
 const MTIME = Date.UTC(2026, 9, 23, 14, 30, 12);
 const TAKEN = { year: 2026, month: 10, day: 23, hour: 14, minute: 30, second: 12 };

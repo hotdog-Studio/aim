@@ -1,9 +1,9 @@
-import { readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { and, inArray } from 'drizzle-orm';
 import { jobs } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import { messageOf } from './errors.ts';
+import { emptyDir } from './fsutil.ts';
 
 export const INTERRUPTED = 'interrupted';
 const DAY_MS = 86_400_000;
@@ -30,16 +30,8 @@ export function markInterruptedJobs(db: Db, now: Date = new Date()): number {
 }
 
 /** Removes every per-job work dir left behind by a crash; a missing `work` dir is fine. */
-export async function cleanWorkDirs(configDir: string): Promise<void> {
-  const root = path.join(configDir, 'work');
-  let entries: string[];
-  try {
-    entries = await readdir(root);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return;
-    throw e;
-  }
-  await Promise.all(entries.map((name) => rm(path.join(root, name), { recursive: true, force: true })));
+export function cleanWorkDirs(configDir: string): Promise<void> {
+  return emptyDir(path.join(configDir, 'work'));
 }
 
 /**
