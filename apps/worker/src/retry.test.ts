@@ -1,0 +1,304 @@
+import { cp, mkdir, rm, utimes } from 'node:fs/promises';
+import path from 'node:path';
+import { eq } from 'drizzle-orm';
+import { z } from 'zod';
+import { exportResults, importedFiles, jobFiles, jobs, settings } from '@aim/core/db';
+import type { JobRow } from '@aim/core/db';
+import type { StateSnapshot } from '@aim/core/events';
+import type { ExporterType, FileResult, MediaFile } from '@aim/core/plugins';
+import { writeTinyJpeg } from '../../../test/helpers/media.ts';
+import { startWorker } from '../test/harness.ts';
+import type { TestWorker } from '../test/harness.ts';
+import { ConflictError, NotFoundError } from './errors.ts';
+import { folderExporter } from './exporters/folder.ts';
+import type { FolderConfigSchema } from './exporters/folder.ts';
+import { planRetry, requestRetry } from './retry.ts';
+
+const DCIM = 'DCIM/100MSDCF';
+const NAMES = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.JPG', 'DSC00004.JPG', 'DSC00005.JPG'];
+const relpathOf = (name: string): string => `${DCIM}/${name}`;
+/** The files the backup instance fails on a first import. */
+const FAILING = [relpathOf('DSC00002.JPG'), relpathOf('DSC00004.JPG')];
+
+interface ExportCall {
+  jobId: number;
+  files: string[];
+}
+
+async function writeCard(cardDir: string): Promise<void> {
+  const dir = path.join(cardDir, ...DCIM.split('/'));
+  await mkdir(dir, { recursive: true });
+  for (const [i, name] of NAMES.entries()) {
+    await writeTinyJpeg(path.join(dir, name), { DateTimeOriginal: `2026:10:23 14:30:0${i + 1}`, Model: 'ILCE-7M4' });
+  }
+}
+
+/** A worker-side path on the fake card `card`. */
+const onCard = (worker: TestWorker, card: string, relpath: string): string =>
+  path.join(worker.fakeDir, card, ...relpath.split('/'));
+
+const jobOf = (worker: TestWorker, jobId: number): JobRow | undefined =>
+  worker.db.select().from(jobs).where(eq(jobs.id, jobId)).get();
+const filesOf = (worker: TestWorker, jobId: number) =>
+  worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
+const resultsOf = (worker: TestWorker, jobId: number) =>
+  worker.db.select().from(exportResults).where(eq(exportResults.job_id, jobId)).all();
+const dedupeOf = (worker: TestWorker, volumeId: string) =>
+  worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, volumeId)).all();
+
+/** A job's own rows, serialised, so a later read can be compared byte for byte. */
+function snapshotOf(worker: TestWorker, jobId: number): string {
+  return JSON.stringify({ job: jobOf(worker, jobId), files: filesOf(worker, jobId), results: resultsOf(worker, jobId) });
+}
+
+/** What `p` rejects with, so a test can check both the class and the message. */
+function rejectionOf(p: Promise<unknown>): Promise<unknown> {
+  return p.then(
+    () => {
+      throw new Error('expected a rejection');
+    },
+    (e: unknown) => e,
+  );
+}
+
+describe('retry failed files', () => {
+  let worker: TestWorker;
+  let deps: Parameters<typeof requestRetry>[0];
+  /** Relpaths each instance fails while set; cleared after each first import. */
+  const failing = { nas: new Set<string>(), backup: new Set<string>() };
+  const nasCalls: ExportCall[] = [];
+  const backupCalls: ExportCall[] = [];
+
+  /** The folder exporter, recording each `export()` call and failing the relpaths in `failing.nas`. */
+  const spyFolder: ExporterType<typeof FolderConfigSchema> = {
+    ...folderExporter,
+    typeId: 'spy-folder',
+    create: (id, config) => {
+      const inner = folderExporter.create(id, config);
+      return {
+        ...inner,
+        export: async function* (files, ctx) {
+          nasCalls.push({ jobId: ctx.jobId, files: files.map((f) => f.relpath) });
+          for (const file of files.filter((f) => failing.nas.has(f.relpath))) {
+            yield { file, status: 'failed', error: 'nas offline' };
+          }
+          yield* inner.export(files.filter((f) => !failing.nas.has(f.relpath)), ctx);
+        },
+      };
+    },
+  };
+
+  /** A backup that fails the relpaths in `failing.backup` and does every other file. */
+  const stubBackup: ExporterType = {
+    pluginKind: 'exporter',
+    typeId: 'stub-backup',
+    displayName: 'Stub backup',
+    config: z.object({}),
+    create: () => ({
+      validate: async () => [],
+      export: async function* (files: MediaFile[], ctx) {
+        backupCalls.push({ jobId: ctx.jobId, files: files.map((f) => f.relpath) });
+        for (const file of files) {
+          const result: FileResult = failing.backup.has(file.relpath)
+            ? { file, status: 'failed', error: 'backup disk full' }
+            : { file, status: 'done', location: `backup:${file.relpath}` };
+          yield result;
+        }
+      },
+    }),
+  };
+
+  function configure(card: string): void {
+    const doc = {
+      version: 1,
+      general: {},
+      exporters: [
+        { id: 'nas', type: 'spy-folder', name: 'NAS', order: 0, enabled: true, config: { root: path.join(worker.configDir, card) } },
+        { id: 'backup', type: 'stub-backup', name: 'Backup', order: 1, enabled: true, config: {} },
+      ],
+    };
+    worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
+    worker.settings.reload();
+  }
+
+  /** A first import of `card` in which each instance fails the relpaths given for it. */
+  async function failedImport(card: string, fail: { nas?: string[]; backup?: string[] } = {}): Promise<JobRow> {
+    configure(card);
+    for (const relpath of fail.nas ?? []) failing.nas.add(relpath);
+    for (const relpath of fail.backup ?? FAILING) failing.backup.add(relpath);
+    const id = await worker.queue.enqueue(`fake-${card}`, 'manual');
+    await worker.queue.drain();
+    failing.nas.clear();
+    failing.backup.clear();
+    return jobOf(worker, id)!;
+  }
+
+  async function retried(jobId: number): Promise<JobRow> {
+    nasCalls.length = 0;
+    backupCalls.length = 0;
+    const id = await requestRetry(deps, jobId);
+    await worker.queue.drain();
+    return jobOf(worker, id)!;
+  }
+
+  beforeAll(async () => {
+    worker = await startWorker({
+      prepare: async (fakeDir) => {
+        await writeCard(path.join(fakeDir, 'retry'));
+        for (const name of ['mixed', 'missing', 'gone']) {
+          await cp(path.join(fakeDir, 'retry'), path.join(fakeDir, name), { recursive: true, preserveTimestamps: true });
+        }
+      },
+    });
+    worker.plugins.register(spyFolder);
+    worker.plugins.register(stubBackup);
+    deps = { db: worker.db, devices: worker.devices, queue: worker.queue };
+    // No exporters are configured yet, so every card waits instead of importing itself.
+    const waiting = (s: StateSnapshot, card: string) => s.devices.some((d) => d.id === `fake-${card}` && d.state === 'waiting');
+    await worker.waitFor((s) => ['retry', 'mixed', 'missing', 'gone'].every((card) => waiting(s, card)), 15_000);
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+  });
+
+  describe('a job whose backup instance failed 2 of 5 files', () => {
+    let original: JobRow;
+    let retry: JobRow;
+
+    it('plans those 2 files against the backup instance only', async () => {
+      original = await failedImport('retry');
+      expect(original).toMatchObject({ status: 'partial', files_total: 5, files_done: 3, files_partial: 2, files_failed: 0 });
+
+      const rows = new Map(filesOf(worker, original.id).map((r) => [r.relpath, r]));
+      expect(planRetry(worker.db, original.id)).toEqual({
+        files: FAILING.map((relpath) => ({
+          fileRowId: rows.get(relpath)?.id,
+          relpath,
+          size: rows.get(relpath)?.size,
+          mtime: rows.get(relpath)?.mtime,
+          instances: ['backup'],
+        })),
+      });
+    });
+
+    it('re-runs only the backup instance, with only those files, and indexes them', async () => {
+      const before = snapshotOf(worker, original.id);
+      nasCalls.length = 0;
+      backupCalls.length = 0;
+      const id = await requestRetry(deps, original.id);
+      // Tracked on the card while queued, so pulling the card cancels it.
+      expect(worker.devices.get('fake-retry')?.jobId).toBe(id);
+      await worker.queue.drain();
+      retry = jobOf(worker, id)!;
+
+      expect(retry).toMatchObject({
+        retry_of: original.id,
+        trigger: 'manual',
+        status: 'success',
+        files_total: 2,
+        files_done: 2,
+        files_partial: 0,
+        files_failed: 0,
+        exporters: JSON.stringify(['backup']),
+      });
+      expect(nasCalls).toEqual([]);
+      expect(backupCalls).toEqual([{ jobId: id, files: FAILING }]);
+
+      const originals = new Map(filesOf(worker, original.id).map((r) => [r.relpath, r]));
+      const rows = filesOf(worker, id);
+      expect(rows.map((r) => r.relpath)).toEqual(FAILING);
+      for (const row of rows) {
+        const from = originals.get(row.relpath);
+        expect(from?.checksum).toMatch(/^[0-9a-f]{32}$/);
+        expect(row).toMatchObject({
+          status: 'imported',
+          reason: null,
+          error: null,
+          size: from?.size,
+          mtime: from?.mtime,
+          taken_at: from?.taken_at,
+          camera: 'ILCE-7M4',
+          checksum: from?.checksum,
+        });
+      }
+      expect(resultsOf(worker, id)).toEqual(
+        rows.map((r) => expect.objectContaining({ job_id: id, file_rowid: r.id, exporter_id: 'backup', status: 'done' })),
+      );
+
+      const index = dedupeOf(worker, 'fake-retry');
+      expect(index).toHaveLength(5);
+      expect(index.filter((r) => r.job_id === id).map((r) => r.relpath)).toEqual(FAILING);
+      expect(snapshotOf(worker, original.id)).toBe(before);
+    });
+
+    it('has nothing left to retry once the retry succeeded', async () => {
+      expect(planRetry(worker.db, retry.id)).toEqual({ files: [] });
+      const e = await rejectionOf(requestRetry(deps, retry.id));
+      expect(e).toBeInstanceOf(ConflictError);
+      expect(e).toHaveProperty('message', 'Nothing to retry');
+    });
+  });
+
+  it('gives each instance only the files it failed', async () => {
+    const nasFailed = relpathOf('DSC00001.JPG');
+    const original = await failedImport('mixed', { nas: [nasFailed] });
+    expect(original).toMatchObject({ status: 'partial', files_done: 2, files_partial: 3 });
+    expect(planRetry(worker.db, original.id).files.map((f) => [f.relpath, f.instances])).toEqual([
+      [nasFailed, ['nas']],
+      [FAILING[0], ['backup']],
+      [FAILING[1], ['backup']],
+    ]);
+
+    const job = await retried(original.id);
+    expect(job).toMatchObject({ status: 'success', files_total: 3, files_done: 3, exporters: JSON.stringify(['nas', 'backup']) });
+    expect(nasCalls).toEqual([{ jobId: job.id, files: [nasFailed] }]);
+    expect(backupCalls).toEqual([{ jobId: job.id, files: FAILING }]);
+    expect(resultsOf(worker, job.id).map((r) => r.exporter_id)).toEqual(['nas', 'backup', 'backup']);
+    expect(dedupeOf(worker, 'fake-mixed')).toHaveLength(5);
+  });
+
+  it('fails a planned file that left the card or changed as missing from card, and keeps it retryable', async () => {
+    const changed = relpathOf('DSC00005.JPG');
+    const original = await failedImport('missing', { backup: [...FAILING, changed] });
+    expect(original).toMatchObject({ status: 'partial', files_partial: 3 });
+    const [gone, kept] = FAILING;
+    await rm(onCard(worker, 'missing', gone));
+    // Same name and size, another mtime: not the file the job saw.
+    await utimes(onCard(worker, 'missing', changed), new Date('2026-10-24T08:00:00Z'), new Date('2026-10-24T08:00:00Z'));
+
+    const job = await retried(original.id);
+    expect(job).toMatchObject({ status: 'partial', files_total: 3, files_done: 1, files_failed: 2 });
+    const rows = new Map(filesOf(worker, job.id).map((r) => [r.relpath, r]));
+    for (const relpath of [gone, changed]) {
+      expect(rows.get(relpath)).toMatchObject({ status: 'failed', reason: null, error: 'missing from card' });
+    }
+    expect(rows.get(kept)).toMatchObject({ status: 'imported', error: null });
+    expect(nasCalls).toEqual([]);
+    expect(backupCalls).toEqual([{ jobId: job.id, files: [kept] }]);
+    expect(dedupeOf(worker, 'fake-missing').map((r) => r.relpath)).not.toContain(gone);
+
+    // No instance had them in the retry, so retrying the retry offers them to every enabled instance.
+    expect(planRetry(worker.db, job.id).files.map((f) => [f.relpath, f.instances])).toEqual([
+      [gone, ['nas', 'backup']],
+      [changed, ['nas', 'backup']],
+    ]);
+  });
+
+  it('refuses to retry when the card is not connected', async () => {
+    const original = await failedImport('gone');
+    expect(original.status).toBe('partial');
+    await rm(path.join(worker.fakeDir, 'gone'), { recursive: true, force: true });
+    await worker.devices.tick(); // no need to wait for the next poll
+    await worker.waitFor((s) => !s.devices.some((d) => d.id === 'fake-gone'), 15_000);
+
+    const e = await rejectionOf(requestRetry(deps, original.id));
+    expect(e).toBeInstanceOf(ConflictError);
+    expect(e).toHaveProperty('message', 'Card not connected');
+    expect(worker.db.select().from(jobs).where(eq(jobs.retry_of, original.id)).all()).toEqual([]);
+  });
+
+  it('rejects an unknown job with NotFoundError', async () => {
+    await expect(requestRetry(deps, 99_999)).rejects.toBeInstanceOf(NotFoundError);
+  });
+});

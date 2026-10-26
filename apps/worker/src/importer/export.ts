@@ -5,7 +5,7 @@ import type { ExportContext, Exporter, FileResult, MediaFile } from '@aim/core/p
 import type { ExporterInstance } from '@aim/core/settings';
 import { makeExportContext } from '../context.ts';
 import { messageOf } from '../errors.ts';
-import { cardName, markReadError, setPhase, settleIfComplete } from './state.ts';
+import { cardName, markReadError, runsFor, setPhase, settleIfComplete } from './state.ts';
 import type { JobState, MountedCard, PendingFile } from './state.ts';
 
 type Exportable = PendingFile & { media: MediaFile };
@@ -16,9 +16,15 @@ interface Ready {
   readonly local: boolean;
 }
 
-/** Files that still go to the next instance: dated, and not already settled (a read error). */
-function exportable(st: JobState): Exportable[] {
-  return st.pending.filter((p): p is Exportable => p.media !== undefined && p.final === undefined);
+/**
+ * Files that still go to an instance: dated, not already settled (a read error) and, given an
+ * instance, run for it (a retried file goes only to the instances it is retried against).
+ */
+function exportable(st: JobState, instanceId?: string): Exportable[] {
+  return st.pending.filter(
+    (p): p is Exportable =>
+      p.media !== undefined && p.final === undefined && (instanceId === undefined || runsFor(p, instanceId)),
+  );
 }
 
 const sizeOf = (files: PendingFile[]): number => files.reduce((sum, p) => sum + p.scanned.size, 0);
@@ -36,7 +42,7 @@ export async function exportPhase(st: JobState, card: MountedCard): Promise<void
 }
 
 async function runInstance(st: JobState, card: MountedCard, instance: ExporterInstance): Promise<void> {
-  const files = exportable(st);
+  const files = exportable(st, instance.id);
   st.progress.begin(instance.id, files.length);
   const ready = await prepare(st, card, instance, files);
   if (typeof ready === 'string') {

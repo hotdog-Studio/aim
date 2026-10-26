@@ -7,7 +7,7 @@ import { countsFromRows, dateRange, fileStatusFrom, finalStatus } from '../count
 import type { Counts } from '../counters.ts';
 import { messageOf } from '../errors.ts';
 import { cancelOutcome } from '../jobs.ts';
-import { setPhase, settleFile, updateJob } from './state.ts';
+import { instanceIdsFor, setPhase, settleFile, updateJob } from './state.ts';
 import type { JobState } from './state.ts';
 
 interface Outcome {
@@ -17,11 +17,10 @@ interface Outcome {
 
 /** Files the job never got to: cancelled under a cancel, else failed (with the fatal error). */
 function settleRemaining(st: JobState): void {
-  const ids = st.card?.instances.map((i) => i.id) ?? [];
   const cancelled = st.token.cancelled;
   for (const p of st.pending) {
     if (p.final !== undefined) continue;
-    const status = fileStatusFrom(p.results, ids, cancelled);
+    const status = fileStatusFrom(p.results, instanceIdsFor(st.card, p), cancelled);
     settleFile(st, p, status, status === 'failed' ? st.fatal : undefined);
   }
 }

@@ -1,0 +1,212 @@
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { exportResults, jobFiles, jobs, volumes } from '@aim/core/db';
+import type { Db, JobFileRow } from '@aim/core/db';
+import { wallClockFromIso } from '@aim/core/layout';
+import { resolveSettings } from '@aim/core/rules';
+import type { AppSettings, ExporterInstance } from '@aim/core/settings';
+import { parseRules } from './devices.ts';
+import type { DeviceManager } from './devices.ts';
+import { ConflictError, NotFoundError } from './errors.ts';
+import type { JobState, MountedCard, PendingFile, RetriedFile, RetryPlan } from './importer/state.ts';
+import type { JobQueue } from './jobs.ts';
+import { VIDEO_EXTENSIONS, extOf, loadImportedKeys, scanVolume } from './scan.ts';
+import type { ScannedFile } from './scan.ts';
+import { SettingsStore } from './settings-store.ts';
+
+export type { RetryPlan } from './importer/state.ts';
+
+type PlannedFile = RetryPlan['files'][number];
+
+/** A planned file the card no longer holds as the same file. */
+const MISSING_FROM_CARD = 'missing from card';
+
+/** Retryable rows: `partial`, and `failed` with no reason (a `read_error` is not retryable). */
+function retryableRows(db: Db, jobId: number): JobFileRow[] {
+  return db
+    .select()
+    .from(jobFiles)
+    .where(and(eq(jobFiles.job_id, jobId), inArray(jobFiles.status, ['partial', 'failed']), isNull(jobFiles.reason)))
+    .orderBy(jobFiles.id)
+    .all();
+}
+
+/** Each file's failed instances in the job, in the order they were recorded. */
+function failedInstances(db: Db, jobId: number): Map<number, string[]> {
+  const rows = db
+    .select({ file: exportResults.file_rowid, instance: exportResults.exporter_id })
+    .from(exportResults)
+    .where(and(eq(exportResults.job_id, jobId), eq(exportResults.status, 'failed')))
+    .orderBy(sql`rowid`)
+    .all();
+  const byFile = new Map<number, string[]>();
+  for (const { file, instance } of rows) {
+    if (file === null || instance === null) continue;
+    const ids = byFile.get(file) ?? [];
+    if (!ids.includes(instance)) ids.push(instance);
+    byFile.set(file, ids);
+  }
+  return byFile;
+}
+
+/** The settings as stored, parsed (and repaired) the way the worker's store does it. */
+function storedSettings(db: Db): AppSettings {
+  return new SettingsStore(db, {}, {
+    log: () => {
+      // The worker's own store reports a damaged document when it reads it.
+    },
+  }).get();
+}
+
+/** The ids of the instances now enabled for the job's card, in run order. */
+function enabledInstanceIds(db: Db, jobId: number, app: AppSettings): string[] {
+  const row = db
+    .select({ rules: volumes.rules })
+    .from(jobs)
+    .leftJoin(volumes, eq(volumes.id, jobs.volume_id))
+    .where(eq(jobs.id, jobId))
+    .get();
+  return resolveSettings(app, parseRules(row?.rules)).exporters.map((i) => i.id);
+}
+
+/**
+ * What a retry of `jobId` re-runs: each retryable file with the instances that failed it, or
+ * every instance now enabled for the card when none was recorded (the job never got to it).
+ * `app` defaults to the stored settings.
+ */
+export function planRetry(db: Db, jobId: number, app?: AppSettings): RetryPlan {
+  const rows = retryableRows(db, jobId);
+  if (rows.length === 0) return { files: [] };
+  const failed = failedInstances(db, jobId);
+  let enabled: string[] | undefined;
+  const instancesOf = (row: JobFileRow): string[] => {
+    const recorded = failed.get(row.id);
+    if (recorded !== undefined) return recorded;
+    enabled ??= enabledInstanceIds(db, jobId, app ?? storedSettings(db));
+    return [...enabled];
+  };
+  return {
+    files: rows.map((row) => ({
+      fileRowId: row.id,
+      relpath: row.relpath ?? '',
+      size: row.size ?? 0,
+      mtime: row.mtime ?? 0,
+      instances: instancesOf(row),
+    })),
+  };
+}
+
+/**
+ * Queues a retry of `jobId` on its card and returns the new job's id. NotFoundError for an
+ * unknown job; ConflictError when the card is not connected, when nothing is retryable, or
+ * (from the queue) when the card is busy.
+ */
+export async function requestRetry(
+  deps: { db: Db; devices: DeviceManager; queue: JobQueue },
+  jobId: number,
+): Promise<number> {
+  const job = deps.db.select({ volumeId: jobs.volume_id }).from(jobs).where(eq(jobs.id, jobId)).get();
+  if (job === undefined) throw new NotFoundError(`Unknown job ${jobId}`);
+  const { volumeId } = job;
+  if (volumeId === null || deps.devices.get(volumeId) === undefined) throw new ConflictError('Card not connected');
+  // The plan's files, without resolving their instances.
+  if (retryableRows(deps.db, jobId).length === 0) throw new ConflictError('Nothing to retry');
+  const id = await deps.queue.enqueue(volumeId, 'manual', { retryOf: jobId });
+  // The card tracks auto imports by itself; tracking this one too cancels it if the card is pulled.
+  deps.devices.jobStarted(volumeId, id);
+  return id;
+}
+
+/**
+ * The instances a retry runs: the picked ones that some planned file failed. A failed instance
+ * that is not picked any more is logged; its files are left for a later retry.
+ */
+export function retryInstances(st: JobState, picked: ExporterInstance[], plan: RetryPlan): ExporterInstance[] {
+  const wanted = new Set(plan.files.flatMap((f) => f.instances));
+  for (const id of wanted) {
+    if (!picked.some((i) => i.id === id)) st.log('warn', `Exporter "${id}" is not enabled; its failed files are not retried`);
+  }
+  return picked.filter((i) => wanted.has(i.id));
+}
+
+/** A listed file is the planned one only with the same relpath, size and mtime (the dedupe key). */
+function isSameFile(f: PlannedFile, listed: ScannedFile | undefined): listed is ScannedFile {
+  return listed !== undefined && listed.size === f.size && listed.mtime === f.mtime;
+}
+
+/** A planned file the card no longer has, described from its plan. */
+function unlisted(f: PlannedFile): ScannedFile {
+  const ext = extOf(f.relpath);
+  const kind = VIDEO_EXTENSIONS.has(ext) ? 'video' : 'photo';
+  return { relpath: f.relpath, size: f.size, mtime: f.mtime, classification: { status: 'pending' }, ext, kind, sidecars: [] };
+}
+
+/** The new job's row: the original's dates and checksum, pending, or failed when not on the card. */
+function copiedRow(jobId: number, f: PlannedFile, from: JobFileRow | undefined, onCard: boolean) {
+  return {
+    job_id: jobId,
+    relpath: f.relpath,
+    size: f.size,
+    mtime: f.mtime,
+    taken_at: from?.taken_at ?? null,
+    camera: from?.camera ?? null,
+    checksum: from?.checksum ?? null,
+    ...(onCard ? { status: 'pending' } : { status: 'failed', error: MISSING_FROM_CARD }),
+  };
+}
+
+function retriedFrom(from: JobFileRow | undefined, instances: string[]): RetriedFile {
+  const takenAt = from?.taken_at;
+  return {
+    instances,
+    taken: takenAt ? wallClockFromIso(takenAt) : undefined,
+    camera: from?.camera ?? undefined,
+    checksum: from?.checksum ?? undefined,
+  };
+}
+
+/**
+ * A retry's inventory, in place of the scan: one `job_files` row per planned file that an
+ * instance of this job retries, copied from the original row. The card is listed once (as a
+ * scan lists it, so sidecars still go with their media file, R26); a planned file it no longer
+ * holds as the same file fails `missing from card` with no reason, so it stays retryable.
+ */
+export async function retryInventory(st: JobState, card: MountedCard, plan: RetryPlan): Promise<PendingFile[]> {
+  const { db } = st.deps;
+  const listed = await scanVolume(card.session, {
+    requireDcim: false,
+    extensions: card.resolved.extensions,
+    sidecars: true,
+    imported: loadImportedKeys(db, st.job.volumeId),
+  });
+  const byRelpath = new Map(listed.map((s) => [s.relpath, s]));
+  const running = new Set(card.instances.map((i) => i.id));
+  const work = plan.files.flatMap((f) => {
+    const instances = f.instances.filter((id) => running.has(id));
+    if (instances.length === 0) return [];
+    const s = byRelpath.get(f.relpath);
+    const found: ScannedFile | undefined = isSameFile(f, s)
+      ? { ...s, classification: { status: 'pending' } }
+      : undefined;
+    return [{ f, instances, found }];
+  });
+  const pending = db.transaction((tx) =>
+    work.map(({ f, instances, found }, i): PendingFile => {
+      const from = tx.select().from(jobFiles).where(eq(jobFiles.id, f.fileRowId)).get();
+      const row = copiedRow(st.job.id, f, from, found !== undefined);
+      const rowId = tx.insert(jobFiles).values(row).returning({ id: jobFiles.id }).get().id;
+      const p: PendingFile = {
+        scanned: found ?? unlisted(f),
+        rowId,
+        seq: i + 1,
+        localPath: '',
+        results: [],
+        retry: retriedFrom(from, instances),
+      };
+      if (found === undefined) p.final = 'failed';
+      return p;
+    }),
+  );
+  const missing = pending.filter((p) => p.final !== undefined).length;
+  st.log('info', `Retrying ${pending.length} files: ${missing} missing from card`);
+  return pending;
+}

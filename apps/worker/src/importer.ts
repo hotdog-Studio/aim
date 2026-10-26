@@ -22,6 +22,7 @@ import { markReadError, setPhase, updateJob } from './importer/state.ts';
 import type { ImportDeps, JobState, MountedCard, PendingFile } from './importer/state.ts';
 import type { CancelToken, QueuedJob } from './jobs.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
+import { planRetry, retryInstances, retryInventory } from './retry.ts';
 import { loadImportedKeys, scanVolume } from './scan.ts';
 import type { ScannedFile } from './scan.ts';
 
@@ -30,7 +31,10 @@ export type { ImportDeps } from './importer/state.ts';
 /** Files per `readDates` call, so a cancel is seen between batches. */
 const DATE_BATCH = 64;
 
-export function buildMediaFile(s: ScannedFile, d: FileDates, localPath: string, rowId: number): MediaFile {
+/** The date fields a MediaFile takes: freshly read, or carried over by a retry. */
+type KnownDates = Pick<FileDates, 'taken' | 'camera' | 'make'>;
+
+export function buildMediaFile(s: ScannedFile, d: KnownDates, localPath: string, rowId: number): MediaFile {
   const file: MediaFile = { path: localPath, relpath: s.relpath, size: s.size, mtime: s.mtime, kind: s.kind, fileRowId: rowId };
   if (d.taken !== undefined) {
     file.taken = d.taken;
@@ -73,16 +77,21 @@ async function mountPhase(st: JobState): Promise<MountedCard> {
   st.log('info', `Import of ${job.volumeId} started (${job.trigger})`);
   const volume = deps.db.select().from(volumes).where(eq(volumes.id, job.volumeId)).get();
   if (volume === undefined) throw new Error(`Unknown card ${job.volumeId}`);
-  const resolved = resolveSettings(deps.settings.get(), parseRules(volume.rules));
-  const instances = pickInstances(st, resolved.exporters);
+  const app = deps.settings.get();
+  const resolved = resolveSettings(app, parseRules(volume.rules));
+  // A retry plans again from its original job, whose rows are the source of truth.
+  const retry = job.retryOf === undefined ? undefined : planRetry(deps.db, job.retryOf, app);
+  const picked = pickInstances(st, resolved.exporters);
+  const instances = retry === undefined ? picked : retryInstances(st, picked, retry);
   updateJob(st, {
     settings_snapshot: snapshotOf(deps.plugins, resolved),
     exporters: JSON.stringify(instances.map((i) => i.id)),
   });
+  if (retry?.files.length === 0) throw new Error('Nothing to retry');
   if (instances.length === 0) throw new Error('No exporters enabled');
   const session = await deps.devices.openSession(job.volumeId);
   const wantSha1 = instances.some((i) => deps.plugins.exporters.get(i.type)?.producesLocalCopy !== true);
-  return { volume, resolved, session, instances, wantSha1 };
+  return { volume, resolved, session, instances, wantSha1, retry };
 }
 
 /** One `job_files` row per listed file: the job's full inventory of the card. */
@@ -115,8 +124,8 @@ function scanSummary(scanned: ScannedFile[], pending: number): string {
   );
 }
 
-async function scanPhase(st: JobState, card: MountedCard): Promise<void> {
-  setPhase(st, 'scanning');
+/** The full scan: every listed file gets a row; the new ones are the job's work. */
+async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]> {
   const { db } = st.deps;
   const scanned = await scanVolume(card.session, {
     requireDcim: card.resolved.general.require_dcim,
@@ -131,12 +140,19 @@ async function scanPhase(st: JobState, card: MountedCard): Promise<void> {
       pending.push({ scanned: s, rowId, seq: pending.length + 1, localPath: '', results: [] });
     }
   }
+  st.log('info', scanSummary(scanned, pending.length));
+  return pending;
+}
+
+async function scanPhase(st: JobState, card: MountedCard): Promise<void> {
+  setPhase(st, 'scanning');
+  // A retry inventories only the files it re-runs.
+  const pending = card.retry === undefined ? await scanCard(st, card) : await retryInventory(st, card, card.retry);
   st.pending = pending;
   const bytes = pending.reduce((sum, p) => sum + p.scanned.size, 0);
   updateJob(st, { files_total: pending.length, bytes_total: bytes });
   st.progress.totals(pending.length, bytes);
   st.deps.devices.setNewFiles(st.job.volumeId, pending.length);
-  st.log('info', scanSummary(scanned, pending.length));
 }
 
 /**
@@ -150,6 +166,7 @@ async function downloadPhase(st: JobState, card: MountedCard): Promise<void> {
   }
   for (const p of st.pending) {
     if (st.token.cancelled) return;
+    if (p.final !== undefined) continue; // a retried file missing from the card
     try {
       p.localPath = await card.session.materialize(p.scanned, st.workDir);
     } catch (e) {
@@ -158,12 +175,19 @@ async function downloadPhase(st: JobState, card: MountedCard): Promise<void> {
   }
 }
 
+/** The file as exporters get it; a retried file keeps the checksum its original job recorded. */
+function mediaOf(p: PendingFile, d: KnownDates): MediaFile {
+  const media = buildMediaFile(p.scanned, d, p.localPath, p.rowId);
+  if (p.retry?.checksum !== undefined) media.checksum = p.retry.checksum;
+  return media;
+}
+
 /** `dates` is in `batch` order (readDates keeps input order). */
 function saveDates(st: JobState, batch: PendingFile[], dates: FileDates[]): void {
   st.deps.db.transaction((tx) => {
     batch.forEach((p, i) => {
       const d = dates[i];
-      p.media = buildMediaFile(p.scanned, d, p.localPath, p.rowId);
+      p.media = mediaOf(p, d);
       tx.update(jobFiles)
         .set({ taken_at: p.media.taken_at ?? null, camera: d.camera ?? null })
         .where(eq(jobFiles.id, p.rowId))
@@ -173,7 +197,11 @@ function saveDates(st: JobState, batch: PendingFile[], dates: FileDates[]): void
 }
 
 async function datesPhase(st: JobState, card: MountedCard): Promise<void> {
-  const readable = st.pending.filter((p) => p.final === undefined);
+  // A retried file keeps the capture date its original job read.
+  for (const p of st.pending) {
+    if (p.final === undefined && p.retry?.taken !== undefined) p.media = mediaOf(p, p.retry);
+  }
+  const readable = st.pending.filter((p) => p.final === undefined && p.media === undefined);
   if (readable.length === 0) return;
   setPhase(st, 'reading_dates');
   let suspicious = 0;
@@ -227,8 +255,9 @@ function newJobState(deps: ImportDeps, job: QueuedJob, token: CancelToken): JobS
 
 /**
  * Runs one job end to end: mount, scan (inventory), download, dates, every exporter instance,
- * then finish (statuses, dedupe index, counters, notification). Never rejects because of a
- * cancel; a fatal error ends the job `failed` with its message.
+ * then finish (statuses, dedupe index, counters, notification). A retry (`job.retryOf`) takes
+ * the original job's retryable files instead of a scan, each to the instances that failed it.
+ * Never rejects because of a cancel; a fatal error ends the job `failed` with its message.
  */
 export async function runImport(deps: ImportDeps, job: QueuedJob, token: CancelToken): Promise<JobStatus> {
   const st = newJobState(deps, job, token);

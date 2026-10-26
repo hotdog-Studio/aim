@@ -34,6 +34,23 @@ export interface ImportDeps {
   notify?: (ev: NotifyEvent) => void;
 }
 
+/**
+ * The files a retry re-runs (see `planRetry`): a file `partial`, or `failed` with no reason, in
+ * the original job, with the instances to run for it.
+ */
+export interface RetryPlan {
+  files: Array<{ fileRowId: number; relpath: string; size: number; mtime: number; instances: string[] }>;
+}
+
+/** A retried file: the instances it is retried against, and what its original row already knew. */
+export interface RetriedFile {
+  /** Only these instances run for the file, and only they settle it. */
+  readonly instances: readonly string[];
+  readonly taken?: WallClock;
+  readonly camera?: string;
+  readonly checksum?: string;
+}
+
 /** A file the scan found new: its inventory row and what the job learned about it. */
 export interface PendingFile {
   readonly scanned: ScannedFile;
@@ -47,6 +64,8 @@ export interface PendingFile {
   readonly results: ExportResultRow[];
   /** Set once its row holds its final status. */
   final?: FinalFileStatus;
+  /** Set in a retry job. */
+  readonly retry?: RetriedFile;
 }
 
 /** What the mounting phase established. */
@@ -58,6 +77,8 @@ export interface MountedCard {
   readonly instances: ExporterInstance[];
   /** An uploader follows, so local copies compute SHA-1 on their read pass. */
   readonly wantSha1: boolean;
+  /** A retry job's plan, read from its original job at mount. */
+  readonly retry?: RetryPlan;
 }
 
 export interface JobState {
@@ -123,10 +144,20 @@ export function settleFile(st: JobState, p: PendingFile, status: FinalFileStatus
   if (status === 'imported') st.progress.fileImported();
 }
 
-/** Settles the file once every enabled instance has reported it. */
+/** Whether `instanceId` runs for the file: every instance does, except in a retry. */
+export function runsFor(p: PendingFile, instanceId: string): boolean {
+  return p.retry === undefined || p.retry.instances.includes(instanceId);
+}
+
+/** The job's instances that run for the file, and so settle it. */
+export function instanceIdsFor(card: MountedCard | undefined, p: PendingFile): string[] {
+  return (card?.instances ?? []).map((i) => i.id).filter((id) => runsFor(p, id));
+}
+
+/** Settles the file once every instance that runs for it has reported it. */
 export function settleIfComplete(st: JobState, card: MountedCard, p: PendingFile): void {
   if (p.final !== undefined) return;
-  const ids = card.instances.map((i) => i.id);
+  const ids = instanceIdsFor(card, p);
   if (!ids.every((id) => p.results.some((r) => r.exporter_id === id))) return;
   settleFile(st, p, fileStatusFrom(p.results, ids, false));
 }
