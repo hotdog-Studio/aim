@@ -377,8 +377,24 @@ describe('export', () => {
     await rm(gone.path);
     const results = await runExport({}, [gone, await cardFile(ARW, 'raw')]);
     expect(results.map((r) => r.status)).toEqual(['failed', 'done']);
-    expect(results[0]!.error).toMatch(/ENOENT/);
+    // The source could not be read: the importer maps this prefix to read_error (R22).
+    expect(results[0].error).toMatch(/^read error: .*ENOENT/);
     expect(existsSync(dated('GONE.JPG'))).toBe(false);
+  });
+
+  it('says read error when hashing the source for a same-size destination fails', async () => {
+    const first = await cardFile(ARW, 'same size');
+    await runExport({}, [first]);
+    const again = await cardFile(ARW, 'same size');
+    await rm(again.path);
+    const [result] = await runExport({}, [again]);
+    expect(result).toMatchObject({ status: 'failed' });
+    expect(result.error).toMatch(/^read error: .*ENOENT/);
+  });
+
+  it('reports a destination problem without the read error prefix', async () => {
+    const [result] = await runExport({ create_root: false }, [await cardFile(ARW, 'raw')]);
+    expect(result.error).not.toMatch(/^read error/);
   });
 
   it('fails a file without creating the root when create_root is off', async () => {

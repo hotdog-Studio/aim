@@ -117,6 +117,44 @@ describe('readDates', () => {
   });
 });
 
+describe('readDates zones and tag choice', () => {
+  it('renders a zoneless QuickTime date (stored as UTC) in the worker zone', async () => {
+    const p = join(dir, 'clip.mp4');
+    await writeTinyMp4(p);
+    await getExiftool().write(p, { CreateDate: '2026:10:23 12:30:00' }, { writeArgs: ['-overwrite_original'] });
+    const [nz] = await readDates([{ path: p, mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'Pacific/Auckland' });
+    expect(nz?.taken).toEqual({ year: 2026, month: 10, day: 24, hour: 1, minute: 30, second: 0 });
+    const [utc] = await readDates([{ path: p, mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'UTC' });
+    expect(utc?.taken).toEqual({ year: 2026, month: 10, day: 23, hour: 12, minute: 30, second: 0 });
+  });
+
+  it('keeps a photo with an explicit offset at its written wall clock', async () => {
+    const p = join(dir, 'zoned.jpg');
+    await writeTinyJpeg(p, { DateTimeOriginal: '2026:10:23 23:30:00', OffsetTimeOriginal: '+13:00' });
+    const [r] = await readDates([{ path: p, mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'UTC' });
+    expect(r?.taken).toEqual({ year: 2026, month: 10, day: 23, hour: 23, minute: 30, second: 0 });
+  });
+
+  it('takes the first tag that parses as a date and time, skipping strings and date-only values', async () => {
+    const createDate = { year: 2026, month: 10, day: 22, hour: 8, minute: 15, second: 0 };
+    const read = async (): Promise<Tags> =>
+      ({
+        DateTimeOriginal: '0000:00:00 00:00:00',
+        CreateDate: { year: 2026, month: 10, day: 21 },
+        MediaCreateDate: createDate,
+      }) as unknown as Tags;
+    const [r] = await readDates([{ path: 'x', mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'UTC', read });
+    expect(r).toMatchObject({ source: 'exif', taken: createDate });
+  });
+
+  it('falls back to mtime when no tag carries a time', async () => {
+    const read = async (): Promise<Tags> => ({ DateTimeOriginal: { year: 2026, month: 10, day: 21 } }) as unknown as Tags;
+    const [r] = await readDates([{ path: 'x', mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'UTC', read });
+    expect(r?.source).toBe('mtime');
+    expect(r?.taken?.year).toBe(2024);
+  });
+});
+
 describe('helpers', () => {
   it('wallClockFromExif ignores zone and defaults missing seconds', () => {
     const dt = { year: 2026, month: 1, day: 2, hour: 3, minute: 4, second: undefined, zone: 'UTC+5' };

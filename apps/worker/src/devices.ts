@@ -8,7 +8,7 @@ import { CardRulesSchema, resolveSettings } from '@aim/core/rules';
 import type { CardRules, ResolvedSettings } from '@aim/core/rules';
 import type { AppSettings } from '@aim/core/settings';
 import type { Bus, LogLevel } from './bus.ts';
-import { ConflictError, NotFoundError } from './errors.ts';
+import { ConflictError, NotFoundError, messageOf } from './errors.ts';
 
 export interface Device {
   info: DeviceInfo;
@@ -51,17 +51,13 @@ function keyOf(info: DeviceInfo): string {
   return info.devPath ?? info.port ?? info.id;
 }
 
-function messageOf(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
-}
-
 function defaultLog(level: LogLevel, line: string): void {
   if (level === 'info') console.log(line);
   else console.error(line);
 }
 
 /** Text of `volumes.rules` as CardRules; anything unreadable counts as no rules. */
-function parseRules(text: string | null | undefined): CardRules | null {
+export function parseRules(text: string | null | undefined): CardRules | null {
   if (!text) return null;
   try {
     const parsed = CardRulesSchema.safeParse(JSON.parse(text));
@@ -75,6 +71,7 @@ function parseRules(text: string | null | undefined): CardRules | null {
 export class DeviceManager {
   private readonly devices = new Map<string, Device>();
   private readonly sourceOf = new WeakMap<Device, Source>();
+  private readonly opening = new WeakMap<Device, Promise<SourceSession>>();
   private readonly failingSources = new Set<Source>();
   private readonly deps: DeviceManagerDeps;
   private readonly now: () => number;
@@ -207,13 +204,13 @@ export class DeviceManager {
     }
     this.emitDevice(device);
 
+    let session: SourceSession;
     try {
-      device.session = await source.open(info);
+      session = await this.openOnce(device, source);
     } catch (e) {
       this.fail(device, messageOf(e));
       return;
     }
-    const session = device.session;
     const resolved = resolveSettings(this.deps.settings(), parseRules(row.rules));
 
     if (resolved.general.require_dcim && !(await session.hasDcim())) {
@@ -327,19 +324,38 @@ export class DeviceManager {
     return d;
   }
 
-  /** Returns the open session, opening one when needed. */
+  /** Returns the open session, opening one when needed (or joining an open in progress). */
   async openSession(id: string): Promise<SourceSession> {
     const device = this.require(id);
     if (device.session) return device.session;
     const source = this.sourceOf.get(device);
     if (!source) throw new Error(`No source for device ${id}`);
     try {
-      device.session = await source.open(device.info);
-      return device.session;
+      return await this.openOnce(device, source);
     } catch (e) {
       this.fail(device, messageOf(e));
       throw e;
     }
+  }
+
+  /**
+   * One `source.open` per device at a time: a manual import during the auto mount joins the
+   * pending open instead of mounting the card a second time.
+   */
+  private openOnce(device: Device, source: Source): Promise<SourceSession> {
+    const pending = this.opening.get(device);
+    if (pending) return pending;
+    const opened = source
+      .open(device.info)
+      .then((session) => {
+        device.session = session;
+        return session;
+      })
+      .finally(() => {
+        this.opening.delete(device);
+      });
+    this.opening.set(device, opened);
+    return opened;
   }
 
   async unmount(id: string): Promise<void> {

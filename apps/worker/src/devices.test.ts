@@ -240,6 +240,35 @@ describe('DeviceManager', () => {
     expect(await dm.openSession('fake-basic')).not.toBe(a);
   });
 
+  it('openSession during the first mount joins it instead of opening the card twice', async () => {
+    const info: DeviceInfo = { id: 'slow', sourceKind: 'fake', label: 'Slow' };
+    let opens = 0;
+    let finishOpen = (): void => {};
+    const session = okSession('slow');
+    const src: Source = {
+      kind: 'fake',
+      poll: async () => [info],
+      open: () => {
+        opens++;
+        return new Promise<SourceSession>((resolve) => {
+          finishOpen = () => resolve(session);
+        });
+      },
+    };
+    settingsDoc.general.auto_import = false;
+    const dm = make([src]);
+    const ticking = dm.tick();
+    while (dm.get('slow') === undefined || opens === 0) await new Promise((r) => setImmediate(r));
+    const manual = dm.openSession('slow');
+    finishOpen();
+    await ticking;
+    expect(await manual).toBe(session);
+    expect(opens).toBe(1);
+    expect(dm.get('slow')?.session).toBe(session);
+    expect(await dm.openSession('slow')).toBe(session);
+    expect(opens).toBe(1);
+  });
+
   it('openSession failure sets error and rethrows', async () => {
     const info: DeviceInfo = { id: 'bad', sourceKind: 'fake', label: 'Bad' };
     let opens = 0;

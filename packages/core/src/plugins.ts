@@ -4,6 +4,11 @@ import type { NotifyEvent } from './notifications.ts';
 
 export interface MediaFile { path: string; relpath: string; size: number; mtime: number; taken_at?: string; taken?: WallClock; camera?: string; make?: string; kind: 'photo' | 'video'; checksum?: string; sha1?: string; fileRowId: number; sidecars?: string[]; derivedFrom?: string; variant?: string }
 export interface FileResult { file: MediaFile; status: 'done' | 'skipped' | 'failed'; location?: string; verified?: boolean; error?: string }
+/**
+ * A `failed` result whose `error` starts with this was caused by reading the source (the card),
+ * not by the destination: the importer records the file as `failed` / `read_error`.
+ */
+export const READ_ERROR_PREFIX = 'read error: ';
 export interface TestResult { ok: boolean; message: string; warning?: string }
 export interface ExportContext {
   jobId: number; volume: { id: string; label?: string; nickname?: string }; workDir: string; bytesTotal: number; wantSha1: boolean;

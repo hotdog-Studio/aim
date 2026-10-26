@@ -4,7 +4,7 @@ import { mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { hashFile, hashingCopy, xxh128Hex } from './hash.ts';
+import { hashFile, hashingCopy, isSourceError, markSourceError, xxh128Hex } from './hash.ts';
 
 let dir: string;
 
@@ -107,5 +107,34 @@ describe('hashingCopy', () => {
     ).rejects.toMatchObject({ name: 'AbortError' });
     const left = await readdir(dir);
     expect(left).toEqual(['src.bin']);
+  });
+
+  it('tags an error reading the source, keeping its code', async () => {
+    const err: unknown = await hashingCopy(path.join(dir, 'missing.bin'), path.join(dir, 'dst.bin')).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: 'ENOENT', source: 'src' });
+    expect(isSourceError(err)).toBe(true);
+    expect(await readdir(dir)).toEqual([]);
+  });
+
+  it('does not tag an error writing the destination, nor an abort', async () => {
+    const src = path.join(dir, 'src.bin');
+    await writeFile(src, 'abc');
+    const err: unknown = await hashingCopy(src, path.join(dir, 'no-such-dir', 'dst.bin')).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: 'ENOENT' });
+    expect(isSourceError(err)).toBe(false);
+
+    const ctrl = new AbortController();
+    ctrl.abort();
+    const aborted: unknown = await hashingCopy(src, path.join(dir, 'dst.bin'), { signal: ctrl.signal }).catch((e: unknown) => e);
+    expect(aborted).toMatchObject({ name: 'AbortError' });
+    expect(isSourceError(aborted)).toBe(false);
+  });
+});
+
+describe('markSourceError', () => {
+  it('ignores values that are not objects', () => {
+    expect(() => markSourceError('boom')).not.toThrow();
+    expect(isSourceError('boom')).toBe(false);
+    expect(isSourceError(null)).toBe(false);
   });
 });

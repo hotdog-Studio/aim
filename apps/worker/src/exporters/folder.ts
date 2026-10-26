@@ -4,8 +4,9 @@ import path from 'node:path';
 import { z } from 'zod';
 import { FolderLayoutSchema, resolvePath, validateLayout } from '@aim/core/layout';
 import { formatBytes } from '@aim/core/notifications';
+import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import type { ExportContext, ExporterType, FileResult, MediaFile, TestResult } from '@aim/core/plugins';
-import { hashFile, hashingCopy } from '../hash.ts';
+import { hashFile, hashingCopy, isSourceError, markSourceError } from '../hash.ts';
 import type { CopyHashes, CopyOptions } from '../hash.ts';
 import { errorMessage } from '../plugins/registry.ts';
 
@@ -188,12 +189,13 @@ class FolderExport {
     this.ctx = ctx;
   }
 
-  /** Never throws: any per-file error becomes a `failed` result. */
+  /** Never throws: any per-file error becomes a `failed` result; a source read error says so. */
   async exportFile(file: MediaFile): Promise<FileResult> {
     try {
       return await this.place(file);
     } catch (err) {
-      return { file, status: 'failed', error: errorMessage(err) };
+      const message = errorMessage(err);
+      return { file, status: 'failed', error: isSourceError(err) ? READ_ERROR_PREFIX + message : message };
     }
   }
 
@@ -269,7 +271,14 @@ class FolderExport {
   /** The source's XXH3-128, read once per file (reused when an earlier step already set it). */
   private async sourceChecksum(file: MediaFile): Promise<string> {
     if (file.checksum !== undefined) return file.checksum;
-    const hashes = await hashFile(file.path, { sha1: this.ctx.wantSha1 });
+    let hashes: CopyHashes;
+    try {
+      hashes = await hashFile(file.path, { sha1: this.ctx.wantSha1 });
+    } catch (err) {
+      // hashFile also reads destinations; only this call reads the source.
+      markSourceError(err);
+      throw err;
+    }
     fillHashes(file, hashes);
     return hashes.xxh128;
   }

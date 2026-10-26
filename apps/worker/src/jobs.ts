@@ -3,7 +3,7 @@ import { jobs } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { JobStatus, JobView } from '@aim/core/events';
 import type { Bus } from './bus.ts';
-import { ConflictError, NotFoundError } from './errors.ts';
+import { ConflictError, NotFoundError, messageOf } from './errors.ts';
 
 export interface QueuedJob {
   id: number;
@@ -20,6 +20,15 @@ export interface JobQueueDeps {
   run: (job: QueuedJob, token: CancelToken) => Promise<JobStatus>;
   onFinished: (job: QueuedJob, status: JobStatus) => Promise<void>;
   now?: () => Date;
+}
+
+/** The reason a user cancel carries; any other reason (a pulled card, a shutdown) fails the job. */
+export const USER_CANCEL = 'Cancelled';
+
+/** How a cancelled job ends (R6): a user cancel is `cancelled`, anything else `failed` with the reason. */
+export function cancelOutcome(reason: string | undefined): { status: 'cancelled' | 'failed'; message: string } {
+  const message = reason ?? USER_CANCEL;
+  return { status: message === USER_CANCEL ? 'cancelled' : 'failed', message };
 }
 
 /** Cooperative cancellation: the importer polls it between files, copies watch its signal. */
@@ -48,7 +57,14 @@ export class CancelToken {
     this.isCancelled = true;
     this.cancelReason = reason;
     this.controller.abort(reason);
-    for (const fn of this.listeners.splice(0)) fn(reason);
+    for (const fn of this.listeners.splice(0)) {
+      try {
+        fn(reason);
+      } catch (err) {
+        // One throwing listener must not keep the others from hearing the cancel.
+        console.error('cancel listener threw', err);
+      }
+    }
   }
 
   /** Runs `fn` on cancellation, or at once when already cancelled. */
@@ -61,10 +77,6 @@ export class CancelToken {
 interface RunningEntry {
   job: QueuedJob;
   token: CancelToken;
-}
-
-function messageOf(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
 }
 
 /** In-process queue: one job per volume, a global concurrency limit, FIFO picks. */
@@ -127,27 +139,28 @@ export class JobQueue {
   }
 
   /**
-   * A queued job is cancelled here and never runs; a running one is only asked to stop (the
-   * importer finishes its row).
+   * A queued job ends here and never runs; a running one is only asked to stop (the importer
+   * finishes its row). `reason` other than `USER_CANCEL` (a pulled card) fails the job (R6).
    */
-  async cancel(jobId: number): Promise<void> {
+  async cancel(jobId: number, reason = USER_CANCEL): Promise<void> {
     const index = this.waiting.findIndex((j) => j.id === jobId);
     const queued = this.waiting[index];
     if (queued) {
       this.waiting.splice(index, 1);
+      const { status, message } = cancelOutcome(reason);
       this.deps.db
         .update(jobs)
-        .set({ status: 'cancelled', finished_at: this.now().toISOString() })
+        .set({ status, message, finished_at: this.now().toISOString() })
         .where(eq(jobs.id, jobId))
         .run();
-      this.emitTerminal(jobId, 'cancelled');
-      await this.finish(queued, 'cancelled');
+      this.emitTerminal(jobId, status);
+      await this.finish(queued, status);
       this.notifyIfIdle();
       return;
     }
     const running = this.active.get(jobId);
     if (running) {
-      running.token.cancel('Cancelled');
+      running.token.cancel(reason);
       return;
     }
     const row = this.deps.db.select({ id: jobs.id }).from(jobs).where(eq(jobs.id, jobId)).get();
@@ -210,12 +223,23 @@ export class JobQueue {
 
   /** Starts queued jobs while there is room; the limit is read afresh on every call. */
   private pump(): void {
-    while (this.waiting.length > 0 && this.active.size < this.deps.maxConcurrent()) {
+    while (this.waiting.length > 0 && this.active.size < this.limit()) {
       const job = this.waiting.shift();
       if (!job) break;
       this.start(job).catch((e: unknown) => {
         this.deps.bus.log(job.id, 'error', `Job queue error: ${messageOf(e)}`);
       });
+    }
+  }
+
+  /** `maxConcurrent()`, or 1 when reading it throws, so a broken setting never stalls the queue. */
+  private limit(): number {
+    try {
+      return this.deps.maxConcurrent();
+    } catch (e) {
+      const head = this.waiting[0];
+      if (head) this.deps.bus.log(head.id, 'error', `Cannot read the job limit (${messageOf(e)}); running one job at a time`);
+      return 1;
     }
   }
 
@@ -232,29 +256,35 @@ export class JobQueue {
       this.updateStatus(job.id, 'running');
       status = await this.deps.run(job, token);
     } catch (e) {
-      status = this.markFailed(job, e);
+      status = this.recordRejection(job, token, e);
     }
     await this.finish(job, status);
-    this.emitTerminal(job.id, status);
+    // Off the running list before the terminal event, so isBusy() is already false for its listeners.
     this.active.delete(job.id);
+    this.emitTerminal(job.id, status);
     this.pump();
     this.notifyIfIdle();
   }
 
-  /** Safety net: the importer normally writes its own terminal row. */
-  private markFailed(job: QueuedJob, e: unknown): JobStatus {
-    const message = messageOf(e);
-    this.deps.bus.log(job.id, 'error', `Job failed: ${message}`);
+  /**
+   * Safety net when `run` rejects (the importer normally writes its own terminal row): the
+   * failure, or for a job that was cancelled the R6 outcome of its cancel reason.
+   */
+  private recordRejection(job: QueuedJob, token: CancelToken, e: unknown): JobStatus {
+    const { status, message } = token.cancelled
+      ? cancelOutcome(token.reason)
+      : { status: 'failed' as const, message: messageOf(e) };
+    this.deps.bus.log(job.id, 'error', `Job ended by an error: ${messageOf(e)}`);
     try {
       this.deps.db
         .update(jobs)
-        .set({ status: 'failed', message, finished_at: this.now().toISOString() })
+        .set({ status, message, finished_at: this.now().toISOString() })
         .where(eq(jobs.id, job.id))
         .run();
     } catch (dbErr) {
       this.deps.bus.log(job.id, 'error', `Could not record the failure: ${messageOf(dbErr)}`);
     }
-    return 'failed';
+    return status;
   }
 
   private async finish(job: QueuedJob, status: JobStatus): Promise<void> {

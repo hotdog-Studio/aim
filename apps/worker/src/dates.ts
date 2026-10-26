@@ -59,12 +59,33 @@ export function getExiftool(): ExifTool {
 
 const defaultRead = (path: string): Promise<Tags> => getExiftool().read(path, { readArgs: ['-fast'] });
 
+const DATE_TAGS = ['DateTimeOriginal', 'CreateDate', 'MediaCreateDate'] as const;
+
+/** A parsed date and time; a date-only value or an unparsed string is not one. */
+function isDateTime(v: unknown): v is ExifDateTime {
+  if (typeof v !== 'object' || v === null) return false;
+  const { year, hour } = v as { year?: unknown; hour?: unknown };
+  return typeof year === 'number' && Number.isFinite(year) && typeof hour === 'number' && Number.isFinite(hour);
+}
+
+/** The first capture tag that parses as a date and time. */
 function exifDate(tags: Tags): ExifDateTime | undefined {
-  const dt: unknown = tags.DateTimeOriginal ?? tags.CreateDate ?? tags.MediaCreateDate;
-  if (typeof dt === 'object' && dt !== null && typeof (dt as { year?: unknown }).year === 'number') {
-    return dt as ExifDateTime;
+  for (const name of DATE_TAGS) {
+    const dt: unknown = tags[name];
+    if (isDateTime(dt)) return dt;
   }
   return undefined;
+}
+
+/**
+ * The capture wall clock. Photos keep the time as written, whatever zone the tag carries.
+ * QuickTime stores zoneless UTC; when exiftool-vendored inferred the zone for a video
+ * (its `defaultVideosToUTC` path), the instant is rendered in `tz` instead.
+ */
+function takenWallClock(dt: ExifDateTime, tags: Tags, tz?: string): WallClock {
+  const video = typeof tags.MIMEType === 'string' && tags.MIMEType.startsWith('video/');
+  if (video && dt.inferredZone === true) return wallClockFromEpoch(dt.toMillis(), tz);
+  return wallClockFromExif(dt);
 }
 
 const text = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined);
@@ -90,7 +111,7 @@ export async function readDates(
         const extra = { ...(camera === undefined ? {} : { camera }), ...(make === undefined ? {} : { make }) };
         const dt = exifDate(tags);
         if (dt !== undefined) {
-          const taken = applyOffset(wallClockFromExif(dt), opts.clockOffsetMs);
+          const taken = applyOffset(takenWallClock(dt, tags, opts.tz), opts.clockOffsetMs);
           return { taken, source: 'exif', ...extra, suspicious: isSuspiciousDate(taken) };
         }
         const m = wallClockFromEpoch(file.mtime, opts.tz);

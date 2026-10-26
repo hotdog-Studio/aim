@@ -4,7 +4,7 @@ import type { Db } from '@aim/core/db';
 import type { AimEvent, JobStatus } from '@aim/core/events';
 import { Bus } from './bus.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
-import { CancelToken, JobQueue } from './jobs.ts';
+import { CancelToken, JobQueue, cancelOutcome } from './jobs.ts';
 import type { QueuedJob } from './jobs.ts';
 
 interface Deferred {
@@ -60,6 +60,20 @@ describe('CancelToken', () => {
     expect(token.signal.aborted).toBe(true);
     expect(token.signal.reason).toBe('first');
     expect(seen).toEqual(['first']);
+  });
+
+  it('keeps calling listeners after one throws', () => {
+    const token = new CancelToken();
+    const seen: string[] = [];
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+    token.onCancel(() => {
+      throw new Error('listener down');
+    });
+    token.onCancel((r) => seen.push(r ?? ''));
+    token.cancel('Device removed');
+    expect(seen).toEqual(['Device removed']);
+    expect(quiet).toHaveBeenCalledOnce();
+    quiet.mockRestore();
   });
 
   it('runs a listener added after cancellation immediately', () => {
@@ -265,5 +279,112 @@ describe('JobQueue', () => {
     await queue.drain();
     expect(ran).toHaveLength(2);
     expect(events.some((e) => e.type === 'log' && e.level === 'error' && e.line.includes('notify down'))).toBe(true);
+  });
+});
+
+describe('cancelOutcome (R6)', () => {
+  it('is cancelled for a user cancel and failed with the reason otherwise', () => {
+    expect(cancelOutcome('Cancelled')).toEqual({ status: 'cancelled', message: 'Cancelled' });
+    expect(cancelOutcome(undefined)).toEqual({ status: 'cancelled', message: 'Cancelled' });
+    expect(cancelOutcome('Device removed')).toEqual({ status: 'failed', message: 'Device removed' });
+    expect(cancelOutcome('interrupted')).toEqual({ status: 'failed', message: 'interrupted' });
+  });
+});
+
+describe('JobQueue cancel reasons and safety net', () => {
+  it('fails a queued job cancelled for another reason, with that reason as the message', async () => {
+    const t = setup(1);
+    await t.queue.enqueue('v1', 'auto');
+    const b = await t.queue.enqueue('v2', 'auto');
+    await settle();
+    await t.queue.cancel(b, 'Device removed');
+    expect(t.row(b)).toMatchObject({ status: 'failed', message: 'Device removed', finished_at: NOW.toISOString() });
+    expect(t.finished).toEqual([[b, 'failed']]);
+    const last = t.events.filter((e) => e.type === 'job' && e.job.id === b).at(-1);
+    expect(last).toMatchObject({ job: { status: 'failed' } });
+    t.started[0]?.resolve('success');
+    await t.queue.drain();
+  });
+
+  it('records a user cancel of a queued job with the message Cancelled', async () => {
+    const t = setup(1);
+    await t.queue.enqueue('v1', 'auto');
+    const b = await t.queue.enqueue('v2', 'auto');
+    await settle();
+    await t.queue.cancel(b);
+    expect(t.row(b)).toMatchObject({ status: 'cancelled', message: 'Cancelled' });
+    t.started[0]?.resolve('success');
+    await t.queue.drain();
+  });
+
+  it('passes the reason to a running job token', async () => {
+    const t = setup(1);
+    const a = await t.queue.enqueue('v1', 'auto');
+    await settle();
+    await t.queue.cancel(a, 'Device removed');
+    expect(t.started[0]?.token.reason).toBe('Device removed');
+    t.started[0]?.resolve('failed');
+    await t.queue.drain();
+  });
+
+  it('writes the cancel outcome, not a bare failure, when a cancelled run rejects', async () => {
+    const t = setup(2);
+    const a = await t.queue.enqueue('v1', 'auto');
+    const b = await t.queue.enqueue('v2', 'auto');
+    await settle();
+    await t.queue.cancel(a, 'Device removed');
+    await t.queue.cancel(b);
+    t.started[0]?.reject(new Error('read failed'));
+    t.started[1]?.reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+    await t.queue.drain();
+    expect(t.row(a)).toMatchObject({ status: 'failed', message: 'Device removed' });
+    expect(t.row(b)).toMatchObject({ status: 'cancelled', message: 'Cancelled' });
+    expect(t.finished).toEqual(expect.arrayContaining([[a, 'failed'], [b, 'cancelled']]));
+  });
+
+  it('is no longer busy for the volume when the terminal event is delivered', async () => {
+    const t = setup(1);
+    const a = await t.queue.enqueue('v1', 'auto');
+    await settle();
+    const busyAtTerminal: boolean[] = [];
+    t.bus.on((e) => {
+      if (e.type === 'job' && e.job.id === a && e.job.status === 'success') busyAtTerminal.push(t.queue.isBusy('v1'));
+    });
+    t.started[0]?.resolve('success');
+    await t.queue.drain();
+    expect(busyAtTerminal).toEqual([false]);
+  });
+
+  it('runs one job at a time and logs when maxConcurrent throws', async () => {
+    const db: Db = openDb(':memory:');
+    migrateDb(db);
+    db.insert(volumes).values({ id: 'v1' }).run();
+    db.insert(volumes).values({ id: 'v2' }).run();
+    const bus = new Bus();
+    const events: AimEvent[] = [];
+    bus.on((e) => events.push(e));
+    const started: Array<() => void> = [];
+    const queue = new JobQueue({
+      db,
+      bus,
+      maxConcurrent: () => {
+        throw new Error('settings unreadable');
+      },
+      run: () =>
+        new Promise<JobStatus>((resolve) => {
+          started.push(() => resolve('success'));
+        }),
+      onFinished: () => Promise.resolve(),
+    });
+    await queue.enqueue('v1', 'auto');
+    await queue.enqueue('v2', 'auto');
+    await settle();
+    expect(started).toHaveLength(1);
+    expect(events.some((e) => e.type === 'log' && e.line.includes('settings unreadable'))).toBe(true);
+    started[0]?.();
+    await settle();
+    expect(started).toHaveLength(2);
+    started[1]?.();
+    await queue.drain();
   });
 });

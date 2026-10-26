@@ -130,6 +130,19 @@ describe('scanVolume', () => {
     expect(out[1]?.classification).toEqual({ status: 'ignored', reason: 'sidecar' });
   });
 
+  it('gives the sidecar to a pending parent over a skipped one with the same stem', async () => {
+    const imported = new Map([[dedupeKey('vol', 'DCIM/100/DSC.ARW', 10, 100), 3]]);
+    const out = await scanVolume(stub([f('DCIM/100/DSC.ARW'), f('DCIM/100/DSC.JPG'), f('DCIM/100/DSC.xmp')]), {
+      ...base,
+      imported,
+    });
+    expect(out.map((x) => [x.relpath, x.classification.status, x.sidecars])).toEqual([
+      ['DCIM/100/DSC.ARW', 'skipped', []],
+      ['DCIM/100/DSC.JPG', 'pending', ['DCIM/100/DSC.xmp']],
+      ['DCIM/100/DSC.xmp', 'ignored', []],
+    ]);
+  });
+
   it('keeps an orphan sidecar as file_type', async () => {
     const out = await scanVolume(stub([f('DCIM/100/LONE.xmp')]), base);
     expect(out[0]?.classification).toEqual({ status: 'ignored', reason: 'file_type' });
@@ -153,6 +166,11 @@ describe('scanVolume', () => {
     });
     expect(out[1]?.classification).toEqual({ status: 'pending' });
     expect(out[0]?.sidecars).toEqual([]);
+  });
+
+  it('throws when the card root itself cannot be read', async () => {
+    await expect(scanVolume(stub([f('.', 0, 0, 'EACCES')]), base)).rejects.toThrow('Cannot read the card: EACCES');
+    await expect(scanVolume(stub([f('', 0, 0, 'EIO')]), { ...base, requireDcim: false })).rejects.toThrow('EIO');
   });
 
   it('inventories an unreadable directory as failed', async () => {

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { Transform, Writable } from 'node:stream';
+import type { Readable, Stream } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createXXHash128 } from 'hash-wasm';
 
@@ -21,6 +22,22 @@ export interface CopyOptions {
    * Throwing removes the `.part`, leaves `dst` untouched and rejects with that error.
    */
   verify?: (partPath: string, hashes: CopyHashes) => Promise<void>;
+}
+
+/**
+ * Tags an error as raised while reading the source (`source: 'src'`, `code` kept), so a
+ * caller can tell a bad card from a bad destination. An abort is the caller's own doing
+ * and is never tagged.
+ */
+export function markSourceError(err: unknown): void {
+  if (typeof err !== 'object' || err === null) return;
+  if ((err as { name?: unknown }).name === 'AbortError') return;
+  (err as { source?: string }).source = 'src';
+}
+
+/** True for an error `markSourceError` tagged. */
+export function isSourceError(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && (err as { source?: unknown }).source === 'src';
 }
 
 /** Lower-case, zero-padded 32 hex characters (the canonical XXH128 text form, `xxhsum -H2`). */
@@ -50,6 +67,23 @@ async function createHasher(opts: { sha1?: boolean; onBytes?: (n: number) => voi
   return { stream, result };
 }
 
+/**
+ * Which side of a pipeline failed first. A failure on one stream is passed on to the others
+ * (pipeline destroys them with the same error), so only the first `error` event says where it began.
+ */
+function firstFailure(input: Readable, rest: Stream[]): () => 'src' | 'other' | undefined {
+  let origin: 'src' | 'other' | undefined;
+  input.on('error', () => {
+    origin ??= 'src';
+  });
+  for (const stream of rest) {
+    stream.on('error', () => {
+      origin ??= 'other';
+    });
+  }
+  return () => origin;
+}
+
 async function fsyncFile(file: string): Promise<void> {
   const handle = await fs.promises.open(file, 'r+');
   try {
@@ -62,7 +96,8 @@ async function fsyncFile(file: string): Promise<void> {
 /**
  * Streams src to `dst.part` while hashing, fsyncs, runs `verify`, then renames to dst and
  * restores mtime. On any error or abort before the rename the .part is removed and dst is
- * left untouched, so an unverified .part never takes the final name.
+ * left untouched, so an unverified .part never takes the final name. Errors from reading
+ * `src` are tagged with `markSourceError`.
  */
 export async function hashingCopy(
   src: string,
@@ -71,13 +106,11 @@ export async function hashingCopy(
 ): Promise<CopyHashes> {
   const part = `${dst}.part`;
   const hasher = await createHasher(opts);
+  const input = fs.createReadStream(src, { highWaterMark: opts.highWaterMark });
+  const output = fs.createWriteStream(part);
+  const origin = firstFailure(input, [hasher.stream, output]);
   try {
-    await pipeline(
-      fs.createReadStream(src, { highWaterMark: opts.highWaterMark }),
-      hasher.stream,
-      fs.createWriteStream(part),
-      { signal: opts.signal },
-    );
+    await pipeline(input, hasher.stream, output, { signal: opts.signal });
     await fsyncFile(part);
     const hashes = hasher.result();
     await opts.verify?.(part, hashes);
@@ -88,6 +121,7 @@ export async function hashingCopy(
     }
     return hashes;
   } catch (error) {
+    if (origin() === 'src') markSourceError(error);
     await fs.promises.unlink(part).catch(() => undefined);
     throw error;
   }

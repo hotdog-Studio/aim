@@ -9,6 +9,11 @@ import type { WorkerHandle, WorkerOptions } from '../src/app.ts';
 export type StartOverrides = Partial<WorkerOptions> & {
   /** card name → relative path → contents, written under `<fakeDir>/<card>/`. */
   fakeCards?: Record<string, Record<string, Buffer | string>>;
+  /**
+   * Runs once the fake dir and `fakeCards` exist and before the worker starts, so a test can
+   * build cards with real EXIF (`writeTinyJpeg`) that the first poll already sees.
+   */
+  prepare?: (fakeDir: string) => Promise<void>;
 };
 
 export interface TestWorker extends WorkerHandle {
@@ -23,16 +28,7 @@ export interface TestWorker extends WorkerHandle {
   waitFor(pred: (s: StateSnapshot) => boolean, ms?: number): Promise<StateSnapshot>;
 }
 
-/**
- * A real worker on a random loopback port with a temp config dir and fake
- * cards. The env is built from scratch so the developer's AIM_* values never
- * reach a test. `stop()` stops the worker, then removes the temp dir.
- */
-export async function startWorker(overrides: StartOverrides = {}): Promise<TestWorker> {
-  const { fakeCards = {}, env: extraEnv, ...rest } = overrides;
-  const tempDir = await mkdtemp(path.join(tmpdir(), 'aim-worker-'));
-  const fakeDir = path.join(tempDir, 'fake');
-  await mkdir(fakeDir);
+async function writeFakeCards(fakeDir: string, fakeCards: NonNullable<StartOverrides['fakeCards']>): Promise<void> {
   for (const [card, files] of Object.entries(fakeCards)) {
     for (const [relpath, contents] of Object.entries(files)) {
       const file = path.join(fakeDir, card, relpath);
@@ -40,6 +36,18 @@ export async function startWorker(overrides: StartOverrides = {}): Promise<TestW
       await writeFile(file, contents);
     }
   }
+}
+
+/**
+ * A real worker on a random loopback port with a temp config dir and fake
+ * cards. The env is built from scratch so the developer's AIM_* values never
+ * reach a test; `TZ` defaults to UTC and can be overridden. `stop()` stops the
+ * worker, then removes the temp dir.
+ */
+export async function startWorker(overrides: StartOverrides = {}): Promise<TestWorker> {
+  const { fakeCards = {}, env: extraEnv, prepare, ...rest } = overrides;
+  const tempDir = await mkdtemp(path.join(tmpdir(), 'aim-worker-'));
+  const fakeDir = path.join(tempDir, 'fake');
 
   const options: WorkerOptions = {
     configDir: tempDir,
@@ -50,6 +58,9 @@ export async function startWorker(overrides: StartOverrides = {}): Promise<TestW
   };
   let handle: WorkerHandle;
   try {
+    await mkdir(fakeDir);
+    await writeFakeCards(fakeDir, fakeCards);
+    await prepare?.(fakeDir);
     handle = await createWorker(options);
   } catch (e) {
     await rm(tempDir, { recursive: true, force: true });

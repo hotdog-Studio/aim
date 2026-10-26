@@ -84,14 +84,20 @@ function scanEntry(
   };
 }
 
-/** Media files that can own sidecars, by stem key; the first in relpath order wins. */
+/**
+ * Media files that can own sidecars, by stem key. The first pending file in relpath order
+ * wins, else the first one: a RAW already imported must not take the sidecar of a new JPEG.
+ */
 function sidecarParents(files: ScannedFile[], extensions: Set<string>): Map<string, ScannedFile> {
   const parents = new Map<string, ScannedFile>();
   for (const f of files) {
     if (!extensions.has(f.ext) || f.classification.status === 'failed') continue;
     if (isHiddenPath(f.relpath)) continue;
     const key = stemKey(f.relpath);
-    if (!parents.has(key)) parents.set(key, f);
+    const current = parents.get(key);
+    if (current === undefined || (current.classification.status !== 'pending' && f.classification.status === 'pending')) {
+      parents.set(key, f);
+    }
   }
   return parents;
 }
@@ -109,9 +115,14 @@ function attachSidecars(files: ScannedFile[], extensions: Set<string>): void {
   }
 }
 
+/** The listing reports the card root itself (`.`) as unreadable: nothing on the card can be trusted. */
+function isRootFailure(f: SourceFile): boolean {
+  return f.readError !== undefined && (f.relpath === '.' || f.relpath === '');
+}
+
 /**
  * Lists the volume (DCIM only when `requireDcim`), classifies every entry and attaches sidecars
- * to their pending parents. Output is sorted by relpath.
+ * to their pending parents. Output is sorted by relpath. Throws when the card root cannot be read.
  */
 export async function scanVolume(
   session: SourceSession,
@@ -125,6 +136,7 @@ export async function scanVolume(
   const entryOpts = { ...opts, volumeId: session.volumeId };
   const files: ScannedFile[] = [];
   for await (const f of session.list()) {
+    if (isRootFailure(f)) throw new Error(`Cannot read the card: ${f.readError}`);
     if (opts.requireDcim && !inDcim(f.relpath)) continue;
     files.push(scanEntry(f, entryOpts));
   }
