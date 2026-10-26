@@ -1,0 +1,269 @@
+import { eq } from 'drizzle-orm';
+import { jobs, migrateDb, openDb, volumes } from '@aim/core/db';
+import type { Db } from '@aim/core/db';
+import type { AimEvent, JobStatus } from '@aim/core/events';
+import { Bus } from './bus.ts';
+import { ConflictError, NotFoundError } from './errors.ts';
+import { CancelToken, JobQueue } from './jobs.ts';
+import type { QueuedJob } from './jobs.ts';
+
+interface Deferred {
+  job: QueuedJob;
+  token: CancelToken;
+  resolve: (status: JobStatus) => void;
+  reject: (err: unknown) => void;
+}
+
+const NOW = new Date('2026-10-25T10:00:00.000Z');
+
+function setup(initialMax = 2) {
+  const db: Db = openDb(':memory:');
+  migrateDb(db);
+  for (const id of ['v1', 'v2', 'v3', 'v4']) db.insert(volumes).values({ id }).run();
+  const bus = new Bus();
+  const events: AimEvent[] = [];
+  bus.on((e) => events.push(e));
+  let max = initialMax;
+  const started: Deferred[] = [];
+  const finished: Array<[number, JobStatus]> = [];
+  const queue = new JobQueue({
+    db,
+    bus,
+    maxConcurrent: () => max,
+    run: (job, token) =>
+      new Promise<JobStatus>((resolve, reject) => {
+        started.push({ job, token, resolve, reject });
+      }),
+    onFinished: (job, status) => {
+      finished.push([job.id, status]);
+      return Promise.resolve();
+    },
+    now: () => NOW,
+  });
+  const row = (id: number) => db.select().from(jobs).where(eq(jobs.id, id)).get();
+  return { db, bus, events, queue, started, finished, row, setMax: (n: number) => (max = n) };
+}
+
+/** Lets scheduled picks and promise continuations run. */
+const settle = () => new Promise<void>((r) => setImmediate(r));
+
+describe('CancelToken', () => {
+  it('is idempotent, first reason wins, aborts the signal and runs listeners', () => {
+    const token = new CancelToken();
+    const seen: Array<string | undefined> = [];
+    token.onCancel((r) => seen.push(r));
+    expect(token.cancelled).toBe(false);
+    token.cancel('first');
+    token.cancel('second');
+    expect(token.cancelled).toBe(true);
+    expect(token.reason).toBe('first');
+    expect(token.signal.aborted).toBe(true);
+    expect(token.signal.reason).toBe('first');
+    expect(seen).toEqual(['first']);
+  });
+
+  it('runs a listener added after cancellation immediately', () => {
+    const token = new CancelToken();
+    token.cancel('late');
+    const seen: Array<string | undefined> = [];
+    token.onCancel((r) => seen.push(r));
+    expect(seen).toEqual(['late']);
+  });
+});
+
+describe('JobQueue', () => {
+  it('runs up to maxConcurrent jobs and starts the third when one finishes', async () => {
+    const t = setup(2);
+    const a = await t.queue.enqueue('v1', 'auto');
+    const b = await t.queue.enqueue('v2', 'auto');
+    const c = await t.queue.enqueue('v3', 'manual');
+    await settle();
+    expect(t.started.map((s) => s.job.id)).toEqual([a, b]);
+    expect(t.queue.queued()).toEqual([c]);
+    expect(t.queue.running().map((v) => v.id)).toEqual([a, b]);
+    expect(t.row(a)?.status).toBe('running');
+    expect(t.row(a)?.started_at).toBe(NOW.toISOString());
+    expect(t.row(c)?.status).toBe('queued');
+
+    t.started[0]?.resolve('success');
+    await settle();
+    expect(t.started.map((s) => s.job.id)).toEqual([a, b, c]);
+    expect(t.queue.queued()).toEqual([]);
+    t.started[1]?.resolve('success');
+    t.started[2]?.resolve('success');
+    await t.queue.drain();
+    expect(t.queue.running()).toEqual([]);
+  });
+
+  it('resolves enqueue before run starts', async () => {
+    const t = setup(2);
+    const id = await t.queue.enqueue('v1', 'auto');
+    expect(t.started).toHaveLength(0);
+    expect(t.queue.queued()).toEqual([id]);
+    await settle();
+    expect(t.started).toHaveLength(1);
+  });
+
+  it('stores trigger, exporters and retry_of and emits a queued job event', async () => {
+    const t = setup(2);
+    const first = await t.queue.enqueue('v1', 'auto');
+    const id = await t.queue.enqueue('v2', 'manual', { exporters: ['folder'], retryOf: first });
+    const row = t.row(id);
+    expect(row?.volume_id).toBe('v2');
+    expect(row?.trigger).toBe('manual');
+    expect(row?.exporters).toBe(JSON.stringify(['folder']));
+    expect(row?.retry_of).toBe(first);
+    expect(t.row(first)?.exporters).toBeNull();
+    const ev = t.events.find((e) => e.type === 'job' && e.job.id === id);
+    expect(ev).toMatchObject({ type: 'job', job: { id, volume_id: 'v2', status: 'queued', phase: 'mounting' } });
+    expect(t.queue.view(id)).toMatchObject({
+      status: 'queued',
+      files_done: 0,
+      rate_bps: 0,
+      eta_s: null,
+      exporters: [],
+    });
+    expect(t.queue.view(9999)).toBeUndefined();
+  });
+
+  it('rejects a second job for a busy volume with ConflictError', async () => {
+    const t = setup(1);
+    await t.queue.enqueue('v1', 'auto');
+    expect(t.queue.isBusy('v1')).toBe(true);
+    expect(t.queue.isBusy('v2')).toBe(false);
+    await expect(t.queue.enqueue('v1', 'manual')).rejects.toBeInstanceOf(ConflictError);
+    await settle();
+    await expect(t.queue.enqueue('v1', 'manual')).rejects.toBeInstanceOf(ConflictError);
+    t.started[0]?.resolve('success');
+    await t.queue.drain();
+    expect(t.queue.isBusy('v1')).toBe(false);
+    await expect(t.queue.enqueue('v1', 'manual')).resolves.toBeGreaterThan(0);
+  });
+
+  it('cancels a queued job: row cancelled, run never called, onFinished cancelled', async () => {
+    const t = setup(1);
+    const a = await t.queue.enqueue('v1', 'auto');
+    const b = await t.queue.enqueue('v2', 'auto');
+    await settle();
+    await t.queue.cancel(b);
+    expect(t.row(b)?.status).toBe('cancelled');
+    expect(t.row(b)?.finished_at).toBe(NOW.toISOString());
+    expect(t.queue.queued()).toEqual([]);
+    expect(t.queue.isBusy('v2')).toBe(false);
+    expect(t.finished).toEqual([[b, 'cancelled']]);
+    const last = t.events.filter((e) => e.type === 'job' && e.job.id === b).at(-1);
+    expect(last).toMatchObject({ job: { status: 'cancelled' } });
+    t.started[0]?.resolve('success');
+    await t.queue.drain();
+    expect(t.started.map((s) => s.job.id)).toEqual([a]);
+  });
+
+  it('cancels a running job through its token only', async () => {
+    const t = setup(1);
+    const a = await t.queue.enqueue('v1', 'auto');
+    await settle();
+    await t.queue.cancel(a);
+    const token = t.started[0]?.token;
+    expect(token?.cancelled).toBe(true);
+    expect(token?.reason).toBe('Cancelled');
+    expect(t.row(a)?.status).toBe('running');
+    expect(t.finished).toEqual([]);
+    t.started[0]?.resolve('cancelled');
+    await t.queue.drain();
+    expect(t.finished).toEqual([[a, 'cancelled']]);
+  });
+
+  it('cancel on a finished job is a ConflictError and an unknown id a NotFoundError', async () => {
+    const t = setup(1);
+    const a = await t.queue.enqueue('v1', 'auto');
+    await settle();
+    t.started[0]?.resolve('success');
+    await t.queue.drain();
+    await expect(t.queue.cancel(a)).rejects.toBeInstanceOf(ConflictError);
+    await expect(t.queue.cancel(4242)).rejects.toBeInstanceOf(NotFoundError);
+  });
+
+  it('calls onFinished with the status run returned and emits a terminal job event', async () => {
+    const t = setup(1);
+    const a = await t.queue.enqueue('v1', 'auto');
+    await settle();
+    t.queue.updateView(a, { files_total: 3 });
+    t.started[0]?.resolve('partial');
+    await t.queue.drain();
+    expect(t.finished).toEqual([[a, 'partial']]);
+    const last = t.events.filter((e) => e.type === 'job' && e.job.id === a).at(-1);
+    expect(last).toMatchObject({ job: { id: a, status: 'partial', files_total: 3 } });
+    expect(t.queue.view(a)).toBeUndefined();
+  });
+
+  it('raising maxConcurrent lets the next pick start more jobs', async () => {
+    const t = setup(1);
+    await t.queue.enqueue('v1', 'auto');
+    await t.queue.enqueue('v2', 'auto');
+    await t.queue.enqueue('v3', 'auto');
+    await t.queue.enqueue('v4', 'auto');
+    await settle();
+    expect(t.started).toHaveLength(1);
+    t.setMax(3);
+    t.started[0]?.resolve('success');
+    await settle();
+    expect(t.started).toHaveLength(4);
+    expect(t.queue.running()).toHaveLength(3);
+  });
+
+  it('updateView merges into the live view and emits progress', async () => {
+    const t = setup(1);
+    const a = await t.queue.enqueue('v1', 'auto');
+    await settle();
+    t.queue.updateView(a, { phase: 'copying', files_done: 2, current_file: 'IMG_1.CR3' });
+    expect(t.queue.view(a)).toMatchObject({ status: 'running', phase: 'copying', files_done: 2 });
+    const last = t.events.at(-1);
+    expect(last).toMatchObject({ type: 'job', job: { id: a, phase: 'copying', current_file: 'IMG_1.CR3' } });
+    t.queue.updateView(9999, { files_done: 1 });
+    t.started[0]?.resolve('success');
+    await t.queue.drain();
+  });
+
+  it('marks the row failed when run rejects, and the next job still runs', async () => {
+    const t = setup(1);
+    const a = await t.queue.enqueue('v1', 'auto');
+    const b = await t.queue.enqueue('v2', 'auto');
+    await settle();
+    t.started[0]?.reject(new Error('disk on fire'));
+    await settle();
+    expect(t.row(a)?.status).toBe('failed');
+    expect(t.row(a)?.message).toBe('disk on fire');
+    expect(t.row(a)?.finished_at).toBe(NOW.toISOString());
+    expect(t.finished).toEqual([[a, 'failed']]);
+    expect(t.events.some((e) => e.type === 'log' && e.job_id === a && e.level === 'error')).toBe(true);
+    expect(t.started.map((s) => s.job.id)).toEqual([a, b]);
+    t.started[1]?.resolve('success');
+    await t.queue.drain();
+  });
+
+  it('does not throw when onFinished rejects', async () => {
+    const db: Db = openDb(':memory:');
+    migrateDb(db);
+    db.insert(volumes).values({ id: 'v1' }).run();
+    db.insert(volumes).values({ id: 'v2' }).run();
+    const bus = new Bus();
+    const events: AimEvent[] = [];
+    bus.on((e) => events.push(e));
+    const ran: number[] = [];
+    const queue = new JobQueue({
+      db,
+      bus,
+      maxConcurrent: () => 1,
+      run: (job) => {
+        ran.push(job.id);
+        return Promise.resolve('success');
+      },
+      onFinished: () => Promise.reject(new Error('notify down')),
+    });
+    await queue.enqueue('v1', 'auto');
+    await queue.enqueue('v2', 'auto');
+    await queue.drain();
+    expect(ran).toHaveLength(2);
+    expect(events.some((e) => e.type === 'log' && e.level === 'error' && e.line.includes('notify down'))).toBe(true);
+  });
+});

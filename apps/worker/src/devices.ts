@@ -8,6 +8,7 @@ import { CardRulesSchema, resolveSettings } from '@aim/core/rules';
 import type { CardRules, ResolvedSettings } from '@aim/core/rules';
 import type { AppSettings } from '@aim/core/settings';
 import type { Bus, LogLevel } from './bus.ts';
+import { ConflictError, NotFoundError } from './errors.ts';
 
 export interface Device {
   info: DeviceInfo;
@@ -36,13 +37,7 @@ export interface DeviceManagerDeps {
   log?: (level: LogLevel, line: string) => void;
 }
 
-/** Thrown when an operation clashes with a running import. */
-export class ConflictError extends Error {
-  constructor(message?: string) {
-    super(message);
-    this.name = 'ConflictError';
-  }
-}
+export { ConflictError } from './errors.ts';
 
 const DUPLICATE_ID_WARNING = 'Another connected card has the same ID';
 
@@ -328,7 +323,7 @@ export class DeviceManager {
 
   private require(id: string): Device {
     const d = this.get(id);
-    if (!d) throw new Error(`Unknown device ${id}`);
+    if (!d) throw new NotFoundError(`Unknown device ${id}`);
     return d;
   }
 
