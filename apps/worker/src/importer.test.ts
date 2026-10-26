@@ -58,8 +58,8 @@ async function writeBasicCard(cardDir: string): Promise<void> {
   await writeFile(path.join(dir, '._DSC00001.JPG'), 'appledouble');
 }
 
-async function configure(worker: TestWorker, exporters: Instance[]): Promise<void> {
-  const doc = { version: 1, exporters: exporters.map((e) => ({ enabled: true, ...e })) };
+async function configure(worker: TestWorker, exporters: Instance[], general: Record<string, unknown> = {}): Promise<void> {
+  const doc = { version: 1, general, exporters: exporters.map((e) => ({ enabled: true, ...e })) };
   worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
   worker.settings.reload();
 }
@@ -338,19 +338,30 @@ describe('runImport through the worker', () => {
   });
 
   it('fails the job with "Device removed" when the card is pulled mid-copy', async () => {
+    const card = path.join(worker.fakeDir, 'removed');
+    const tickUntil = async (done: () => boolean) => {
+      while (!done()) {
+        await worker.devices.tick();
+        await delay(20);
+      }
+    };
     worker.plugins.register(
       tapped('tap-remove', async () => {
-        await rm(path.join(worker.fakeDir, 'removed'), { recursive: true, force: true });
-        while (worker.devices.get('fake-removed')) {
-          await worker.devices.tick();
-          await delay(20);
-        }
+        await rm(card, { recursive: true, force: true });
+        await tickUntil(() => worker.devices.get('fake-removed') === undefined);
+        // Plugged straight back in while the old job winds down.
+        await cp(path.join(worker.fakeDir, 'basic'), card, { recursive: true, preserveTimestamps: true });
+        await tickUntil(() => worker.devices.get('fake-removed')?.state === 'waiting');
       }),
     );
-    await configure(worker, [folder('nas', path.join(worker.configDir, 'nas-removed'), 0, 'tap-remove')]);
+    await configure(worker, [folder('nas', path.join(worker.configDir, 'nas-removed'), 0, 'tap-remove')], {
+      auto_import: false,
+    });
     const job = await importCard(worker, 'fake-removed');
 
     expect(job).toMatchObject({ status: 'failed', message: 'Device removed', files_done: 1 });
+    // The old job's late finish must not mark the re-plugged card as done or failed.
+    expect(worker.devices.get('fake-removed')).toMatchObject({ state: 'waiting', message: 'Auto-import is off' });
     const statuses = Object.values(statusOf(worker, job.id));
     expect(statuses.filter((s) => s === 'imported')).toHaveLength(1);
     expect(statuses.filter((s) => s === 'cancelled')).toHaveLength(4);
