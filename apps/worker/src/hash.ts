@@ -16,6 +16,11 @@ export interface CopyOptions {
   /** Epoch milliseconds applied to the destination as both atime and mtime. */
   mtime?: number;
   highWaterMark?: number;
+  /**
+   * Runs after the fsync and before the rename, with the `.part` path and the stream hashes.
+   * Throwing removes the `.part`, leaves `dst` untouched and rejects with that error.
+   */
+  verify?: (partPath: string, hashes: CopyHashes) => Promise<void>;
 }
 
 /** Lower-case, zero-padded 32 hex characters (the canonical XXH128 text form, `xxhsum -H2`). */
@@ -55,8 +60,9 @@ async function fsyncFile(file: string): Promise<void> {
 }
 
 /**
- * Streams src to `dst.part` while hashing, fsyncs, then renames to dst and restores mtime.
- * On any error or abort the .part is removed and dst is left untouched.
+ * Streams src to `dst.part` while hashing, fsyncs, runs `verify`, then renames to dst and
+ * restores mtime. On any error or abort before the rename the .part is removed and dst is
+ * left untouched, so an unverified .part never takes the final name.
  */
 export async function hashingCopy(
   src: string,
@@ -73,12 +79,14 @@ export async function hashingCopy(
       { signal: opts.signal },
     );
     await fsyncFile(part);
+    const hashes = hasher.result();
+    await opts.verify?.(part, hashes);
     await fs.promises.rename(part, dst);
     if (opts.mtime !== undefined) {
       const seconds = opts.mtime / 1000;
       await fs.promises.utimes(dst, seconds, seconds);
     }
-    return hasher.result();
+    return hashes;
   } catch (error) {
     await fs.promises.unlink(part).catch(() => undefined);
     throw error;

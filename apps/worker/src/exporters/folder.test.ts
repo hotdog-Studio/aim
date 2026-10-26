@@ -68,6 +68,28 @@ async function runExport(
   return results;
 }
 
+/**
+ * The spec's byte-flipping write stub: every write stream created from here on flips the
+ * first byte it is given. `hashingCopy` reaches `fs.createWriteStream` through the default export.
+ */
+function flipFirstWrittenByte() {
+  const create = fs.createWriteStream;
+  return vi.spyOn(fs, 'createWriteStream').mockImplementation((file, options) => {
+    const stream = create(file, options);
+    const write = stream.write.bind(stream) as (chunk: unknown, ...rest: unknown[]) => boolean;
+    let flipped = false;
+    const flipping = (chunk: unknown, ...rest: unknown[]): boolean => {
+      if (flipped || !Buffer.isBuffer(chunk) || chunk.length === 0) return write(chunk, ...rest);
+      flipped = true;
+      const bad = Buffer.from(chunk);
+      bad[0] = bad[0]! ^ 0xff;
+      return write(bad, ...rest);
+    };
+    stream.write = flipping as typeof stream.write;
+    return stream;
+  });
+}
+
 const dated = (...names: string[]) => path.join(root, '2026', '2026-10-23', ...names);
 const text = (file: string) => readFile(file, 'utf8');
 
@@ -184,61 +206,83 @@ describe('export', () => {
     });
   });
 
-  it('writes two files that render to one path in a job as name and name_1 (Review Focus 2)', async () => {
-    const config = { filename_template: '{YYYY}{MM}{DD}_{HH}{mm}{ss}.{ext}' };
-    const burst = async () => [
-      await cardFile('DCIM/100MSDCF/DSC04512.ARW', 'shot one'),
-      await cardFile('DCIM/100MSDCF/DSC04513.ARW', 'shot two'),
-    ];
-    const first = await runExport(config, await burst());
-    expect(first.map((r) => [r.status, r.location])).toEqual([
-      ['done', dated('20261023_143012.ARW')],
-      ['done', dated('20261023_143012_1.ARW')],
-    ]);
-    expect(await text(dated('20261023_143012.ARW'))).toBe('shot one');
-    expect(await text(dated('20261023_143012_1.ARW'))).toBe('shot two');
+  /** Same name in two camera folders (a counter reset): both render to `DSC04512.ARW` under `{filename}`. */
+  const sameNameTwice = async () => [
+    await cardFile('DCIM/100MSDCF/DSC04512.ARW', 'shot one'),
+    await cardFile('DCIM/101MSDCF/DSC04512.ARW', 'shot two'),
+  ];
 
-    const again = await runExport(config, await burst());
+  it('writes two files that render to one path in a job as name and name_1 (Review Focus 2)', async () => {
+    const first = await runExport({}, await sameNameTwice());
+    expect(first.map((r) => [r.status, r.location])).toEqual([
+      ['done', dated('DSC04512.ARW')],
+      ['done', dated('DSC04512_1.ARW')],
+    ]);
+    expect(await text(dated('DSC04512.ARW'))).toBe('shot one');
+    expect(await text(dated('DSC04512_1.ARW'))).toBe('shot two');
+
+    const again = await runExport({}, await sameNameTwice());
     expect(again.map((r) => [r.status, r.location])).toEqual([
-      ['skipped', dated('20261023_143012.ARW')],
-      ['skipped', dated('20261023_143012_1.ARW')],
+      ['skipped', dated('DSC04512.ARW')],
+      ['skipped', dated('DSC04512_1.ARW')],
     ]);
   });
 
   it.each(['skip', 'overwrite'])(
     'suffixes an in-job duplicate under collision %s instead of applying the policy (R16)',
     async (collision) => {
-      const config = { collision, filename_template: '{YYYY}{MM}{DD}_{HH}{mm}{ss}.{ext}' };
-      const results = await runExport(config, [
-        await cardFile('DCIM/100MSDCF/DSC04512.ARW', 'shot one'),
-        await cardFile('DCIM/100MSDCF/DSC04513.ARW', 'shot two'),
-      ]);
+      const results = await runExport({ collision }, await sameNameTwice());
       expect(results.map((r) => [r.status, r.location])).toEqual([
-        ['done', dated('20261023_143012.ARW')],
-        ['done', dated('20261023_143012_1.ARW')],
+        ['done', dated('DSC04512.ARW')],
+        ['done', dated('DSC04512_1.ARW')],
       ]);
-      expect(await text(dated('20261023_143012.ARW'))).toBe('shot one');
-      expect(await text(dated('20261023_143012_1.ARW'))).toBe('shot two');
+      expect(await text(dated('DSC04512.ARW'))).toBe('shot one');
+      expect(await text(dated('DSC04512_1.ARW'))).toBe('shot two');
     },
   );
 
-  it('re-reads under verify reread, retries once on a mismatch, then fails and removes the copy', async () => {
-    const realRename = fs.promises.rename;
-    const rename = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
-      await realRename(from, to);
-      const bytes = await readFile(to);
-      bytes[0] = bytes[0]! ^ 0xff;
-      await writeFile(to, bytes);
+  describe('verification before the rename (R18)', () => {
+    it('retries a bad write once under reread, then fails with nothing left behind', async () => {
+      const file = await cardFile(ARW, 'raw bytes');
+      const src = file.path;
+      const writes = flipFirstWrittenByte();
+      const ctx = context();
+      const [result] = await runExport({ verify: 'reread' }, [file], ctx);
+      expect(result).toMatchObject({ status: 'failed', error: 'checksum mismatch' });
+      expect(writes).toHaveBeenCalledTimes(2);
+      expect(await readdir(dated())).toEqual([]);
+      expect(file.path).toBe(src);
+      expect(ctx.logs.filter((line) => line.startsWith('warn: '))).toHaveLength(2);
+      expect(ctx.progressCalls.reduce((sum, [n]) => sum + n, 0)).toBe(file.size);
     });
-    const file = await cardFile(ARW, 'raw bytes');
-    const src = file.path;
-    const ctx = context();
-    const [result] = await runExport({ verify: 'reread' }, [file], ctx);
-    expect(result).toMatchObject({ status: 'failed', error: 'checksum mismatch' });
-    expect(rename).toHaveBeenCalledTimes(2);
-    expect(await readdir(dated())).toEqual([]);
-    expect(file.path).toBe(src);
-    expect(ctx.logs.filter((line) => line.startsWith('warn: '))).toHaveLength(2);
+
+    it('keeps the existing file when an overwrite fails its re-read', async () => {
+      await runExport({}, [await cardFile(ARW, 'first')]);
+      const file = await cardFile(ARW, 'second, longer');
+      flipFirstWrittenByte();
+      const [result] = await runExport({ verify: 'reread', collision: 'overwrite' }, [file]);
+      expect(result).toMatchObject({ status: 'failed', error: 'checksum mismatch' });
+      expect(await readdir(dated())).toEqual(['DSC04512.ARW']);
+      expect(await text(dated('DSC04512.ARW'))).toBe('first');
+    });
+
+    it('fails a copy whose bytes differ from an already known checksum and keeps that checksum', async () => {
+      const known = '0'.repeat(32);
+      const file = await cardFile(ARW, 'raw bytes', { checksum: known });
+      const [result] = await runExport({}, [file]);
+      expect(result).toMatchObject({ status: 'failed', error: 'checksum mismatch' });
+      expect(await readdir(dated())).toEqual([]);
+      expect(file.checksum).toBe(known);
+    });
+
+    it('accepts a copy that matches the known checksum without replacing it', async () => {
+      const file = await cardFile(ARW, 'raw bytes');
+      const known = (await hashFile(file.path)).xxh128;
+      file.checksum = known;
+      const [result] = await runExport({}, [file]);
+      expect(result).toMatchObject({ status: 'done', verified: true });
+      expect(file.checksum).toBe(known);
+    });
   });
 
   it('routes videos to videos_root', async () => {
@@ -352,6 +396,13 @@ describe('validate', () => {
     expect(await validate({})).toEqual([]);
     expect((await stat(root)).isDirectory()).toBe(true);
     expect(await validate({})).toEqual([]);
+  });
+
+  it('reports layout problems, the same way twice', async () => {
+    const config = { filename_template: '{YYYY}' };
+    const messages = await validate(config);
+    expect(messages).toEqual(['Filename template must contain {filename}, {stem} or {seq}']);
+    expect(await validate(config)).toEqual(messages);
   });
 
   it('reports a missing root when create_root is off', async () => {

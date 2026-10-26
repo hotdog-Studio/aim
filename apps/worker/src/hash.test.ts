@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -57,6 +58,38 @@ describe('hashingCopy', () => {
     expect(sizes.length).toBeGreaterThan(1);
     const again = await hashFile(src, { sha1: true });
     expect(hashes).toEqual(again);
+  });
+
+  it('runs verify on the fsynced .part before the rename', async () => {
+    const src = path.join(dir, 'src.bin');
+    const dst = path.join(dir, 'dst.bin');
+    await writeFile(src, 'abc');
+    const seen: Array<{ part: string; content: string; dstExists: boolean; xxh128: string }> = [];
+    const hashes = await hashingCopy(src, dst, {
+      verify: async (part, h) => {
+        seen.push({ part, content: await readFile(part, 'utf8'), dstExists: existsSync(dst), xxh128: h.xxh128 });
+      },
+    });
+    expect(seen).toEqual([{ part: `${dst}.part`, content: 'abc', dstExists: false, xxh128: hashes.xxh128 }]);
+    expect(await readFile(dst, 'utf8')).toBe('abc');
+    expect(await readdir(dir)).not.toContain('dst.bin.part');
+  });
+
+  it('rejects with the error a throwing verify raises, removing the .part and leaving dst untouched', async () => {
+    const src = path.join(dir, 'src.bin');
+    const dst = path.join(dir, 'dst.bin');
+    await writeFile(src, 'new bytes');
+    await writeFile(dst, 'old');
+    const bad = new Error('bad copy');
+    await expect(
+      hashingCopy(src, dst, {
+        verify: async () => {
+          throw bad;
+        },
+      }),
+    ).rejects.toBe(bad);
+    expect((await readdir(dir)).sort((a, b) => a.localeCompare(b))).toEqual(['dst.bin', 'src.bin']);
+    expect(await readFile(dst, 'utf8')).toBe('old');
   });
 
   it('rejects with AbortError after the first chunk and cleans up', async () => {

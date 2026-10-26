@@ -2,11 +2,11 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { FolderLayoutSchema, resolvePath } from '@aim/core/layout';
+import { FolderLayoutSchema, resolvePath, validateLayout } from '@aim/core/layout';
 import { formatBytes } from '@aim/core/notifications';
 import type { ExportContext, ExporterType, FileResult, MediaFile, TestResult } from '@aim/core/plugins';
 import { hashFile, hashingCopy } from '../hash.ts';
-import type { CopyHashes } from '../hash.ts';
+import type { CopyHashes, CopyOptions } from '../hash.ts';
 import { errorMessage } from '../plugins/registry.ts';
 
 export const FolderConfigSchema = FolderLayoutSchema.extend({
@@ -98,7 +98,7 @@ async function validateFolder(cfg: FolderConfig, ctx?: Pick<ExportContext, 'byte
   const problems = await Promise.all(
     rootsOf(cfg).map(async (root) => (await rootProblem(root, cfg)) ?? (await spaceProblem(root, need))),
   );
-  return problems.filter((p) => p !== undefined);
+  return [...validateLayout(cfg), ...problems.filter((p) => p !== undefined)];
 }
 
 async function writeProbe(root: string): Promise<string | undefined> {
@@ -155,9 +155,17 @@ async function addManifestLine(dest: string, xxh128: string, replacing: boolean)
 
 const stemOf = (name: string): string => name.slice(0, name.length - path.extname(name).length);
 
-function setHashes(file: MediaFile, hashes: CopyHashes): void {
-  file.checksum = hashes.xxh128;
-  if (hashes.sha1 !== undefined) file.sha1 = hashes.sha1;
+/** Fills in hashes the file does not carry yet; a known checksum is compared, never replaced. */
+function fillHashes(file: MediaFile, hashes: CopyHashes): void {
+  file.checksum ??= hashes.xxh128;
+  if (hashes.sha1 !== undefined) file.sha1 ??= hashes.sha1;
+}
+
+class ChecksumMismatchError extends Error {
+  constructor() {
+    super('checksum mismatch');
+    this.name = 'ChecksumMismatchError';
+  }
 }
 
 /** What is at a candidate destination: nothing, the same file, or something else (a collision). */
@@ -262,7 +270,7 @@ class FolderExport {
   private async sourceChecksum(file: MediaFile): Promise<string> {
     if (file.checksum !== undefined) return file.checksum;
     const hashes = await hashFile(file.path, { sha1: this.ctx.wantSha1 });
-    setHashes(file, hashes);
+    fillHashes(file, hashes);
     return hashes.xxh128;
   }
 
@@ -270,7 +278,7 @@ class FolderExport {
     const src = file.path;
     await fs.promises.mkdir(path.dirname(dest), { recursive: true });
     const hashes = await this.copyVerified(file, src, dest);
-    setHashes(file, hashes);
+    fillHashes(file, hashes);
     this.claimed.add(dest);
     file.path = dest;
     await this.copySidecars(file, src, dest);
@@ -278,27 +286,50 @@ class FolderExport {
     return { file, status: 'done', location: dest, verified: this.cfg.verify !== 'off' };
   }
 
-  /** Under `reread` a copy whose re-read hash differs is removed and copied once more. */
+  /** A copy that fails verification never reaches `dest`; it is retried once. */
   private async copyVerified(file: MediaFile, src: string, dest: string): Promise<CopyHashes> {
-    const first = await this.copyOnce(file, src, dest, 1);
+    const verify = this.verifier(file.checksum);
+    const first = await this.copyOnce(file, src, dest, verify, 1);
     if (first !== undefined) return first;
     // The retry re-sends bytes the job already counted, so it reports no progress.
-    const second = await this.copyOnce(file, src, dest, 2);
+    const second = await this.copyOnce(file, src, dest, verify, 2);
     if (second !== undefined) return second;
-    throw new Error('checksum mismatch');
+    throw new ChecksumMismatchError();
   }
 
-  /** The copy's hashes, or undefined after removing a copy that failed its re-read. */
-  private async copyOnce(file: MediaFile, src: string, dest: string, attempt: 1 | 2): Promise<CopyHashes | undefined> {
-    const hashes = await hashingCopy(src, dest, {
-      sha1: this.ctx.wantSha1,
-      mtime: file.mtime,
-      onBytes: attempt === 1 ? (n) => this.ctx.progress(n, file.relpath) : undefined,
-    });
-    if (this.cfg.verify !== 'reread' || (await hashFile(dest)).xxh128 === hashes.xxh128) return hashes;
-    await fs.promises.unlink(dest);
-    this.ctx.log('warn', `Checksum mismatch on ${dest} (attempt ${attempt} of 2)`);
-    return undefined;
+  /**
+   * The pre-rename check: the stream hash must equal a checksum the file already carries
+   * (unless `verify` is off), and under `reread` the `.part` read back must equal the stream hash.
+   */
+  private verifier(expected: string | undefined): CopyOptions['verify'] {
+    const mode = this.cfg.verify;
+    if (mode === 'off' || (mode === 'stream' && expected === undefined)) return undefined;
+    return async (part, hashes) => {
+      if (expected !== undefined && hashes.xxh128 !== expected) throw new ChecksumMismatchError();
+      if (mode === 'reread' && (await hashFile(part)).xxh128 !== hashes.xxh128) throw new ChecksumMismatchError();
+    };
+  }
+
+  /** The copy's hashes, or undefined when it failed verification (its `.part` already removed). */
+  private async copyOnce(
+    file: MediaFile,
+    src: string,
+    dest: string,
+    verify: CopyOptions['verify'],
+    attempt: 1 | 2,
+  ): Promise<CopyHashes | undefined> {
+    try {
+      return await hashingCopy(src, dest, {
+        sha1: this.ctx.wantSha1,
+        mtime: file.mtime,
+        onBytes: attempt === 1 ? (n) => this.ctx.progress(n, file.relpath) : undefined,
+        verify,
+      });
+    } catch (err) {
+      if (!(err instanceof ChecksumMismatchError)) throw err;
+      this.ctx.log('warn', `Checksum mismatch copying ${file.relpath} to ${dest} (attempt ${attempt} of 2)`);
+      return undefined;
+    }
   }
 
   /** Sidecars are auxiliary: a failed copy is logged and never fails the file. */
