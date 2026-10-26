@@ -1,0 +1,1 @@
+Not a plugin: the loader must ignore anything that is not a .mjs file.

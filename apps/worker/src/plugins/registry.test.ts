@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { describe, expect, it } from 'vitest';
 import type { ExporterType, NotifierType } from '@aim/core/plugins';
+import { fileURLToPath } from 'node:url';
 import { PluginRegistry } from './registry.ts';
+import { builtinRegistry, loadDropIns } from './load.ts';
 
 const sampleExporter: ExporterType = {
   pluginKind: 'exporter',
@@ -86,6 +88,87 @@ describe('PluginRegistry', () => {
     reg.register(sampleExporter);
     reg.register(second);
     expect(reg.exporters.get('sample')?.displayName).toBe('Sample');
-    expect(reg.errors).toEqual([{ file: 'sample', error: 'Duplicate plugin type id' }]);
+    expect(reg.errors).toEqual([
+      { file: 'builtin', error: 'Duplicate plugin type id "sample"' },
+    ]);
+  });
+
+  it('names the drop-in file on a duplicate registered from disk', () => {
+    const reg = new PluginRegistry();
+    reg.register(sampleExporter);
+    reg.register(sampleExporter, false, '/plugins/dup.mjs');
+    expect(reg.errors).toEqual([
+      { file: '/plugins/dup.mjs', error: 'Duplicate plugin type id "sample"' },
+    ]);
+  });
+
+  it('marks secret properties in the described schema', () => {
+    const reg = new PluginRegistry();
+    reg.register({
+      ...sampleNotifier,
+      typeId: 'secretive',
+      config: z.object({ token: z.string().meta({ secret: true }), name: z.string() }),
+    });
+    const props = reg.describe()[0]!.schema.properties as Record<string, Record<string, unknown>>;
+    expect(props.token!.secret).toBe(true);
+    expect(props.name!.secret).toBeUndefined();
+  });
+
+  it('omits a type whose schema cannot be described and records an error', () => {
+    const reg = new PluginRegistry();
+    reg.register(sampleExporter);
+    reg.register({ ...sampleNotifier, typeId: 'dated', config: z.object({ at: z.date() }) });
+    const described = reg.describe();
+    expect(described.map((d) => d.typeId)).toEqual(['sample']);
+    expect(reg.errors).toHaveLength(1);
+    expect(reg.errors[0]!.file).toBe('builtin');
+    expect(reg.errors[0]!.error).toContain('"dated"');
+    // describing again must not pile up repeated errors
+    reg.describe();
+    expect(reg.errors).toHaveLength(1);
+  });
+
+  it('exposes a type by kind and id through get', () => {
+    const reg = new PluginRegistry();
+    reg.register(sampleExporter);
+    expect(reg.get('exporter', 'sample')).toBe(sampleExporter);
+    expect(reg.get('notifier', 'sample')).toBeUndefined();
+  });
+});
+
+describe('loadDropIns', () => {
+  const dir = fileURLToPath(new URL('../../test/fixtures/plugins', import.meta.url));
+
+  it('registers good drop-ins and captures failures per file', async () => {
+    const reg = new PluginRegistry();
+    await loadDropIns(dir, reg);
+    expect(reg.exporters.get('good-drop-in')?.displayName).toBe('Good drop-in');
+    expect(reg.describe().find((d) => d.typeId === 'good-drop-in')?.builtin).toBe(false);
+    expect(reg.errors).toHaveLength(2);
+    const byFile = (name: string) => reg.errors.filter((e) => e.file.endsWith(name));
+    expect(byFile('missing-create.mjs')).toHaveLength(1);
+    expect(byFile('throws-on-import.mjs')[0]!.error).toContain('boom at import');
+    expect(reg.errors.some((e) => e.file.endsWith('notes.txt'))).toBe(false);
+  });
+
+  it('treats a missing directory as empty', async () => {
+    const reg = new PluginRegistry();
+    await expect(loadDropIns(`${dir}/does-not-exist`, reg)).resolves.toBeUndefined();
+    expect(reg.errors).toEqual([]);
+  });
+
+  it('records a duplicate drop-in against its file', async () => {
+    const reg = new PluginRegistry();
+    await loadDropIns(dir, reg);
+    await loadDropIns(dir, reg);
+    const dup = reg.errors.find((e) => e.error.startsWith('Duplicate'));
+    expect(dup?.file.endsWith('good-exporter.mjs')).toBe(true);
+    expect(dup?.error).toContain('"good-drop-in"');
+  });
+});
+
+describe('builtinRegistry', () => {
+  it('starts with no errors', () => {
+    expect(builtinRegistry().errors).toEqual([]);
   });
 });
