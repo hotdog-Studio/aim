@@ -69,10 +69,24 @@ export interface Stoppable {
 /** The one shutdown sequence: stop taking work, give running jobs `graceMs` to end, then close. */
 export async function shutdown(target: Stoppable, graceMs: number): Promise<void> {
   target.stopAccepting();
-  if (target.runningJobs() > 0 && !(await target.waitForFileBoundary(graceMs))) {
+  if (target.runningJobs() > 0 && !(await endedWithin(target, graceMs))) {
     await target.failRunning(INTERRUPTED);
   }
   await target.close();
+}
+
+/** The target's own wait, held to `graceMs` here too: a timeout or a rejection counts as not ended. */
+async function endedWithin(target: Stoppable, graceMs: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), graceMs);
+    timer.unref();
+  });
+  try {
+    return await Promise.race([target.waitForFileBoundary(graceMs).catch(() => false), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export interface SignalSeam {

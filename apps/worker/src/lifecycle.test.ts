@@ -119,7 +119,7 @@ describe('shutdown and signal handlers', () => {
 
   it('closes without failing the jobs when they end inside the grace period', async () => {
     const { calls, target } = stub({
-      waitForFileBoundary: (ms) => new Promise((resolve) => setTimeout(() => resolve(ms >= 2000), 2000)),
+      waitForFileBoundary: () => new Promise((resolve) => setTimeout(() => resolve(true), 2000)),
     });
     const { exit, handlers } = install(target, 30_000);
     handlers.get('SIGTERM')!();
@@ -129,11 +129,8 @@ describe('shutdown and signal handlers', () => {
   });
 
   it('fails the running jobs once the grace period passes', async () => {
-    const grace = (ms: number) =>
-      new Promise<boolean>((resolve) => {
-        setTimeout(() => resolve(false), ms);
-      });
-    const { calls, target } = stub({ waitForFileBoundary: grace.bind(null, 30_000) });
+    // A wait that never settles: shutdown's own grace bound must still fire.
+    const { calls, target } = stub({ waitForFileBoundary: () => new Promise<boolean>(() => {}) });
     const { exit, handlers } = install(target, 30_000);
     handlers.get('SIGINT')!();
     await vi.advanceTimersByTimeAsync(29_999);
