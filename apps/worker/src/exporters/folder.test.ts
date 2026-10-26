@@ -1,0 +1,388 @@
+import fs, { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type { FileResult, MediaFile } from '@aim/core/plugins';
+import { makeTestContext } from '../../test/helpers/context.ts';
+import type { TestContextOptions, TestExportContext } from '../../test/helpers/context.ts';
+import { hashFile } from '../hash.ts';
+import { FolderConfigSchema, folderExporter, freeBytes, isMountpoint, withSuffix } from './folder.ts';
+
+const MTIME = Date.UTC(2026, 9, 23, 14, 30, 12);
+const TAKEN = { year: 2026, month: 10, day: 23, hour: 14, minute: 30, second: 12 };
+const ARW = 'DCIM/100MSDCF/DSC04512.ARW';
+const posix = process.platform !== 'win32';
+
+let dir: string;
+let card: string;
+let root: string;
+let nextRowId = 1;
+const contexts: TestExportContext[] = [];
+
+beforeEach(async () => {
+  dir = await mkdtemp(path.join(tmpdir(), 'aim-folder-'));
+  card = path.join(dir, 'card');
+  root = path.join(dir, 'import');
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await Promise.all(contexts.splice(0).map((c) => c.cleanup()));
+  await rm(dir, { recursive: true, force: true });
+});
+
+function context(opts?: TestContextOptions): TestExportContext {
+  const ctx = makeTestContext(opts);
+  contexts.push(ctx);
+  return ctx;
+}
+
+/** Writes `content` at `relpath` on the fake card (mtime MTIME) and describes it as a MediaFile. */
+async function cardFile(relpath: string, content: string, extra: Partial<MediaFile> = {}): Promise<MediaFile> {
+  const file = path.join(card, ...relpath.split('/'));
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, content);
+  await utimes(file, MTIME / 1000, MTIME / 1000);
+  return {
+    path: file,
+    relpath,
+    size: Buffer.byteLength(content),
+    mtime: MTIME,
+    taken: TAKEN,
+    kind: 'photo',
+    fileRowId: nextRowId++,
+    ...extra,
+  };
+}
+
+const exporterFor = (config: Record<string, unknown>) =>
+  folderExporter.create('nas', FolderConfigSchema.parse({ root, ...config }));
+
+async function runExport(
+  config: Record<string, unknown>,
+  files: MediaFile[],
+  ctx: TestExportContext = context(),
+): Promise<FileResult[]> {
+  const results: FileResult[] = [];
+  for await (const r of exporterFor(config).export(files, ctx)) results.push(r);
+  return results;
+}
+
+const dated = (...names: string[]) => path.join(root, '2026', '2026-10-23', ...names);
+const text = (file: string) => readFile(file, 'utf8');
+
+describe('folderExporter', () => {
+  it('is the built-in folder type with schema defaults', () => {
+    expect(folderExporter).toMatchObject({
+      pluginKind: 'exporter',
+      typeId: 'folder',
+      displayName: 'Folder',
+      producesLocalCopy: true,
+      supportsTest: true,
+    });
+    expect(FolderConfigSchema.parse({})).toMatchObject({
+      root: '/import',
+      preset: 'year_date',
+      create_root: true,
+      require_mountpoint: false,
+      min_free_gb: 0,
+      collision: 'suffix',
+      verify: 'stream',
+      write_manifest: false,
+    });
+  });
+});
+
+describe('export', () => {
+  it('copies into the year_date layout with the source mtime and a verified checksum', async () => {
+    const file = await cardFile(ARW, 'raw bytes');
+    const src = file.path;
+    const ctx = context();
+    const results = await runExport({}, [file], ctx);
+    const dest = dated('DSC04512.ARW');
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ status: 'done', location: dest, verified: true });
+    expect(results[0]!.error).toBeUndefined();
+    expect(await text(dest)).toBe('raw bytes');
+    expect(Math.round((await stat(dest)).mtimeMs)).toBe(MTIME);
+    expect(await readdir(dated())).toEqual(['DSC04512.ARW']);
+    expect(file.checksum).toMatch(/^[0-9a-f]{32}$/);
+    expect(file.checksum).toBe((await hashFile(src)).xxh128);
+    expect(file.sha1).toBeUndefined();
+    expect(file.path).toBe(dest);
+    expect(ctx.progressCalls.reduce((sum, [n]) => sum + n, 0)).toBe(file.size);
+    expect(ctx.progressCalls.every(([, current]) => current === ARW)).toBe(true);
+  });
+
+  it('computes sha1 in the same pass when the context asks for it', async () => {
+    const file = await cardFile(ARW, 'raw bytes');
+    await runExport({}, [file], context({ wantSha1: true }));
+    expect(file.sha1).toMatch(/^[0-9a-f]{40}$/);
+  });
+
+  it('passes a clean re-read under verify reread', async () => {
+    const [result] = await runExport({ verify: 'reread' }, [await cardFile(ARW, 'raw bytes')]);
+    expect(result).toMatchObject({ status: 'done', location: dated('DSC04512.ARW'), verified: true });
+  });
+
+  it('marks a copy unverified when verify is off', async () => {
+    const [result] = await runExport({ verify: 'off' }, [await cardFile(ARW, 'raw bytes')]);
+    expect(result).toMatchObject({ status: 'done', verified: false });
+  });
+
+  it('skips a file that is already at the destination', async () => {
+    await runExport({}, [await cardFile(ARW, 'raw bytes')]);
+    const again = await cardFile(ARW, 'raw bytes');
+    const [result] = await runExport({}, [again]);
+    expect(result).toMatchObject({ status: 'skipped', location: dated('DSC04512.ARW'), verified: true });
+    expect(result!.error).toBeUndefined();
+    expect(again.path).toBe(dated('DSC04512.ARW'));
+    expect(again.checksum).toMatch(/^[0-9a-f]{32}$/);
+    expect(await readdir(dated())).toEqual(['DSC04512.ARW']);
+  });
+
+  describe('a different file under the same name', () => {
+    beforeEach(async () => {
+      await runExport({}, [await cardFile(ARW, 'first')]);
+    });
+
+    it('gets the first free _n suffix by default', async () => {
+      const [result] = await runExport({}, [await cardFile(ARW, 'second, longer')]);
+      expect(result).toMatchObject({ status: 'done', location: dated('DSC04512_1.ARW') });
+      expect(await text(dated('DSC04512.ARW'))).toBe('first');
+      expect(await text(dated('DSC04512_1.ARW'))).toBe('second, longer');
+    });
+
+    it('compares hashes when the sizes match', async () => {
+      const [result] = await runExport({}, [await cardFile(ARW, 'FIRST')]);
+      expect(result).toMatchObject({ status: 'done', location: dated('DSC04512_1.ARW') });
+    });
+
+    it('is skipped in place under collision skip', async () => {
+      const file = await cardFile(ARW, 'second, longer');
+      const src = file.path;
+      const ctx = context();
+      const [result] = await runExport({ collision: 'skip' }, [file], ctx);
+      expect(result).toMatchObject({ status: 'skipped', location: dated('DSC04512.ARW') });
+      expect(await text(dated('DSC04512.ARW'))).toBe('first');
+      expect(await readdir(dated())).toEqual(['DSC04512.ARW']);
+      expect(file.path).toBe(src);
+      expect(ctx.logs.some((line) => line.includes(ARW))).toBe(true);
+    });
+
+    it('replaces the existing file under collision overwrite', async () => {
+      const [result] = await runExport({ collision: 'overwrite' }, [await cardFile(ARW, 'second, longer')]);
+      expect(result).toMatchObject({ status: 'done', location: dated('DSC04512.ARW') });
+      expect(await text(dated('DSC04512.ARW'))).toBe('second, longer');
+      expect(await readdir(dated())).toEqual(['DSC04512.ARW']);
+    });
+
+    it('trusts a same-size file without hashing when verify is off', async () => {
+      const [result] = await runExport({ verify: 'off' }, [await cardFile(ARW, 'FIRST')]);
+      expect(result).toMatchObject({ status: 'skipped', location: dated('DSC04512.ARW'), verified: false });
+      expect(await text(dated('DSC04512.ARW'))).toBe('first');
+    });
+  });
+
+  it('writes two files that render to one path in a job as name and name_1 (Review Focus 2)', async () => {
+    const config = { filename_template: '{YYYY}{MM}{DD}_{HH}{mm}{ss}.{ext}' };
+    const burst = async () => [
+      await cardFile('DCIM/100MSDCF/DSC04512.ARW', 'shot one'),
+      await cardFile('DCIM/100MSDCF/DSC04513.ARW', 'shot two'),
+    ];
+    const first = await runExport(config, await burst());
+    expect(first.map((r) => [r.status, r.location])).toEqual([
+      ['done', dated('20261023_143012.ARW')],
+      ['done', dated('20261023_143012_1.ARW')],
+    ]);
+    expect(await text(dated('20261023_143012.ARW'))).toBe('shot one');
+    expect(await text(dated('20261023_143012_1.ARW'))).toBe('shot two');
+
+    const again = await runExport(config, await burst());
+    expect(again.map((r) => [r.status, r.location])).toEqual([
+      ['skipped', dated('20261023_143012.ARW')],
+      ['skipped', dated('20261023_143012_1.ARW')],
+    ]);
+  });
+
+  it('re-reads under verify reread, retries once on a mismatch, then fails and removes the copy', async () => {
+    const realRename = fs.promises.rename;
+    const rename = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      await realRename(from, to);
+      const bytes = await readFile(to);
+      bytes[0] = bytes[0]! ^ 0xff;
+      await writeFile(to, bytes);
+    });
+    const file = await cardFile(ARW, 'raw bytes');
+    const src = file.path;
+    const ctx = context();
+    const [result] = await runExport({ verify: 'reread' }, [file], ctx);
+    expect(result).toMatchObject({ status: 'failed', error: 'checksum mismatch' });
+    expect(rename).toHaveBeenCalledTimes(2);
+    expect(await readdir(dated())).toEqual([]);
+    expect(file.path).toBe(src);
+    expect(ctx.logs.filter((line) => line.startsWith('warn: '))).toHaveLength(2);
+  });
+
+  it('routes videos to videos_root', async () => {
+    const videos = path.join(dir, 'videos');
+    const clip = await cardFile('DCIM/100MSDCF/C0001.MP4', 'video', { kind: 'video' });
+    const photo = await cardFile(ARW, 'raw');
+    const results = await runExport({ videos_root: videos }, [clip, photo]);
+    expect(results.map((r) => r.location)).toEqual([
+      path.join(videos, '2026', '2026-10-23', 'C0001.MP4'),
+      dated('DSC04512.ARW'),
+    ]);
+    expect(await text(path.join(videos, '2026', '2026-10-23', 'C0001.MP4'))).toBe('video');
+  });
+
+  describe('sidecars', () => {
+    const renamed = { sidecars: true, filename_template: '{YYYY}{MM}{DD}_{stem}.{ext}' };
+
+    it('copies a sidecar beside its file under the rendered stem', async () => {
+      const xmp = await cardFile('DCIM/100MSDCF/DSC04512.xmp', '<xmp/>');
+      const file = await cardFile(ARW, 'raw', { sidecars: [xmp.relpath] });
+      const [result] = await runExport(renamed, [file]);
+      expect(result).toMatchObject({ status: 'done', location: dated('20261023_DSC04512.ARW') });
+      expect(await text(dated('20261023_DSC04512.xmp'))).toBe('<xmp/>');
+      expect(Math.round((await stat(dated('20261023_DSC04512.xmp'))).mtimeMs)).toBe(MTIME);
+    });
+
+    it('leaves sidecars behind when the layout turns them off', async () => {
+      const xmp = await cardFile('DCIM/100MSDCF/DSC04512.xmp', '<xmp/>');
+      await runExport({ ...renamed, sidecars: false }, [await cardFile(ARW, 'raw', { sidecars: [xmp.relpath] })]);
+      expect(await readdir(dated())).toEqual(['20261023_DSC04512.ARW']);
+    });
+
+    it('logs a sidecar that cannot be copied and still imports the file', async () => {
+      const ctx = context();
+      const file = await cardFile(ARW, 'raw', { sidecars: ['DCIM/100MSDCF/DSC04512.XMP'] });
+      const [result] = await runExport(renamed, [file], ctx);
+      expect(result).toMatchObject({ status: 'done' });
+      expect(ctx.logs.some((line) => line.startsWith('warn: ') && line.includes('DSC04512.XMP'))).toBe(true);
+    });
+  });
+
+  describe('write_manifest', () => {
+    const manifest = () => text(dated('.aim-manifest.xxh128'));
+
+    it('appends an xxhsum line per copied file', async () => {
+      const file = await cardFile(ARW, 'raw bytes');
+      await runExport({ write_manifest: true }, [file]);
+      const lines = (await manifest()).split('\n');
+      expect(lines).toEqual([`${file.checksum}  DSC04512.ARW`, '']);
+      expect(lines[0]).toMatch(/^[0-9a-f]{32} {2}DSC04512\.ARW$/);
+    });
+
+    it('keeps one line per name when a file is overwritten', async () => {
+      const other = await cardFile('DCIM/100MSDCF/DSC04513.ARW', 'other');
+      await runExport({ write_manifest: true }, [other, await cardFile(ARW, 'first')]);
+      const second = await cardFile(ARW, 'second, longer');
+      await runExport({ write_manifest: true, collision: 'overwrite' }, [second]);
+      expect(await manifest()).toBe(`${other.checksum}  DSC04513.ARW\n${second.checksum}  DSC04512.ARW\n`);
+    });
+  });
+
+  it('stops before the next file once cancelled', async () => {
+    const files = [await cardFile('DCIM/100MSDCF/A.JPG', 'a'), await cardFile('DCIM/100MSDCF/B.JPG', 'b')];
+    const results = await runExport({}, files, context({ cancelAfter: 1 }));
+    expect(results.map((r) => r.file.relpath)).toEqual(['DCIM/100MSDCF/A.JPG']);
+  });
+
+  it('reports a per-file error as failed and carries on', async () => {
+    const gone = await cardFile('DCIM/100MSDCF/GONE.JPG', 'x');
+    await rm(gone.path);
+    const results = await runExport({}, [gone, await cardFile(ARW, 'raw')]);
+    expect(results.map((r) => r.status)).toEqual(['failed', 'done']);
+    expect(results[0]!.error).toMatch(/ENOENT/);
+    expect(existsSync(dated('GONE.JPG'))).toBe(false);
+  });
+
+  it('fails a file without creating the root when create_root is off', async () => {
+    const results = await runExport({ create_root: false }, [await cardFile(ARW, 'raw')]);
+    expect(results).toMatchObject([{ status: 'failed', error: `Root does not exist: ${root}` }]);
+    expect(existsSync(root)).toBe(false);
+  });
+});
+
+describe('validate', () => {
+  const validate = (config: Record<string, unknown>, ctx?: { bytesTotal: number }) =>
+    exporterFor(config).validate(ctx);
+
+  it('creates a missing root and passes, the same way twice', async () => {
+    expect(await validate({})).toEqual([]);
+    expect((await stat(root)).isDirectory()).toBe(true);
+    expect(await validate({})).toEqual([]);
+  });
+
+  it('reports a missing root when create_root is off', async () => {
+    const messages = await validate({ create_root: false });
+    expect(messages).toEqual([`Root does not exist: ${root}`]);
+    expect(await validate({ create_root: false })).toEqual(messages);
+    expect(existsSync(root)).toBe(false);
+  });
+
+  it('reports a root that is not a directory', async () => {
+    await writeFile(root, 'not a folder');
+    expect(await validate({})).toEqual([`Root is not a directory: ${root}`]);
+  });
+
+  it('reports too little free space for min_free_gb or for the job', async () => {
+    await mkdir(root);
+    const short = /^Not enough free space: need 1000 PB, [\d.]+ [KMGTP]?B free$/;
+    const byMinimum = await validate({ min_free_gb: 1e9 });
+    expect(byMinimum).toHaveLength(1);
+    expect(byMinimum[0]).toMatch(short);
+    const byJob = await validate({}, { bytesTotal: 1e18 });
+    expect(byJob).toHaveLength(1);
+    expect(byJob[0]).toMatch(short);
+    expect(await validate({}, { bytesTotal: 1 })).toEqual([]);
+  });
+
+  it('checks videos_root as well', async () => {
+    await mkdir(root);
+    const videos = path.join(dir, 'videos');
+    expect(await validate({ create_root: false, videos_root: videos })).toEqual([`Root does not exist: ${videos}`]);
+  });
+
+  it.runIf(posix)('reports a root that is not a mountpoint', async () => {
+    await mkdir(root);
+    expect(await validate({ require_mountpoint: true })).toEqual([`Root is not a mountpoint: ${root}`]);
+  });
+});
+
+describe('test()', () => {
+  it('writes and removes a probe file and reports the free space', async () => {
+    const result = await exporterFor({}).test!();
+    expect(result).toEqual({ ok: true, message: expect.stringMatching(/^Writable, [\d.]+ [KMGTP]?B free$/) });
+    expect(await readdir(root)).toEqual([]);
+  });
+
+  it('fails when the root cannot take files', async () => {
+    await writeFile(root, 'not a folder');
+    expect(await exporterFor({}).test!()).toEqual({ ok: false, message: `Root is not a directory: ${root}` });
+  });
+});
+
+describe('withSuffix', () => {
+  it('inserts _n before the extension', () => {
+    expect(withSuffix('/x/DSC.ARW', 1)).toBe('/x/DSC_1.ARW');
+    expect(withSuffix(String.raw`C:\x\DSC.tar.gz`, 2)).toBe(String.raw`C:\x\DSC.tar_2.gz`);
+  });
+
+  it('appends _n to a name without an extension', () => {
+    expect(withSuffix('/x.y/README', 3)).toBe('/x.y/README_3');
+    expect(withSuffix('/x/.hidden', 1)).toBe('/x/.hidden_1');
+  });
+});
+
+describe('freeBytes and isMountpoint', () => {
+  it('reads a positive free-space figure', async () => {
+    expect(await freeBytes(dir)).toBeGreaterThan(0);
+  });
+
+  it.runIf(posix)('tells a mountpoint from a plain directory', async () => {
+    expect(await isMountpoint('/')).toBe(true);
+    expect(await isMountpoint(dir)).toBe(false);
+  });
+});

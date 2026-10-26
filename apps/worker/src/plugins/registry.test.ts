@@ -168,7 +168,18 @@ describe('loadDropIns', () => {
 });
 
 describe('builtinRegistry', () => {
-  it('starts with no errors', () => {
-    expect(builtinRegistry().errors).toEqual([]);
+  it('registers the folder exporter as a built-in and describes it without errors', () => {
+    const reg = builtinRegistry();
+    const folder = reg.describe().find((d) => d.kind === 'exporter' && d.typeId === 'folder');
+    expect(folder).toMatchObject({
+      displayName: 'Folder',
+      builtin: true,
+      producesLocalCopy: true,
+      supportsTest: true,
+    });
+    const properties = folder!.schema.properties as Record<string, unknown>;
+    expect(properties.root).toMatchObject({ type: 'string', default: '/import', widget: 'dir' });
+    expect(properties.videos_root).toMatchObject({ type: 'string', widget: 'dir' });
+    expect(reg.errors).toEqual([]);
   });
 });

@@ -1,0 +1,74 @@
+import { mkdtempSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { renderTemplate, wallClockFromEpoch } from '@aim/core/layout';
+import type { ExportContext, MediaFile } from '@aim/core/plugins';
+import { tokenContextFor } from '../../src/context.ts';
+
+export interface TestContextOptions {
+  jobId?: number;
+  wantSha1?: boolean;
+  bytesTotal?: number;
+  /** `cancelled()` turns true once `progress()` has been called this many times. */
+  cancelAfter?: number;
+}
+
+export type TestExportContext = ExportContext & {
+  cancel(): void;
+  progressCalls: Array<[number, string | undefined]>;
+  /** `level: line`, in call order. */
+  logs: string[];
+  /** Removes the temp `workDir`. */
+  cleanup(): Promise<void>;
+};
+
+/**
+ * An ExportContext for exporter tests: volume `fake-test` (card `TEST`), a fresh
+ * temp `workDir`, mtimes and import time in UTC, and `seq` = the 1-based order in
+ * which each file was first seen. Token rendering goes through `tokenContextFor`.
+ */
+export function makeTestContext(opts: TestContextOptions = {}): TestExportContext {
+  const jobId = opts.jobId ?? 1;
+  const imported = wallClockFromEpoch(Date.now(), 'UTC');
+  const workDir = mkdtempSync(path.join(tmpdir(), 'aim-work-'));
+  const seqs = new Map<MediaFile, number>();
+  const progressCalls: Array<[number, string | undefined]> = [];
+  const logs: string[] = [];
+  let cancelledNow = false;
+
+  const seqOf = (file: MediaFile): number => {
+    let seq = seqs.get(file);
+    if (seq === undefined) {
+      seq = seqs.size + 1;
+      seqs.set(file, seq);
+    }
+    return seq;
+  };
+  const tokenContext = (file: MediaFile) =>
+    tokenContextFor(file, { job: jobId, card: 'TEST', label: 'TEST', imported, tz: 'UTC', seq: seqOf(file) });
+
+  return {
+    jobId,
+    volume: { id: 'fake-test', label: 'TEST' },
+    workDir,
+    bytesTotal: opts.bytesTotal ?? 0,
+    wantSha1: opts.wantSha1 ?? false,
+    cancelled: () =>
+      cancelledNow || (opts.cancelAfter !== undefined && progressCalls.length >= opts.cancelAfter),
+    progress: (bytes, currentFile) => {
+      progressCalls.push([bytes, currentFile]);
+    },
+    log: (level, line) => {
+      logs.push(`${level}: ${line}`);
+    },
+    render: (template, file) => renderTemplate(template, tokenContext(file)),
+    tokenContext,
+    cancel: () => {
+      cancelledNow = true;
+    },
+    progressCalls,
+    logs,
+    cleanup: () => rm(workDir, { recursive: true, force: true }),
+  };
+}
