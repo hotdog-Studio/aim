@@ -1,0 +1,170 @@
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { eq } from 'drizzle-orm';
+import { jobLog, jobs, migrateDb, openDb, volumes } from '@aim/core/db';
+import type { Db } from '@aim/core/db';
+import { cleanWorkDirs, installSignalHandlers, markInterruptedJobs, pruneJobLog, shutdown } from './lifecycle.ts';
+import type { Stoppable } from './lifecycle.ts';
+
+const NOW = new Date('2026-10-25T10:00:00.000Z');
+const daysAgo = (n: number) => new Date(NOW.getTime() - n * 86_400_000).toISOString();
+
+function memoryDb(): Db {
+  const db = openDb(':memory:');
+  migrateDb(db);
+  db.insert(volumes).values({ id: 'v1' }).run();
+  return db;
+}
+
+describe('markInterruptedJobs', () => {
+  it('fails running and queued jobs and leaves finished ones alone', () => {
+    const db = memoryDb();
+    const add = (status: string) =>
+      db.insert(jobs).values({ volume_id: 'v1', status }).returning({ id: jobs.id }).get().id;
+    const running = add('running');
+    const queued = add('queued');
+    const done = add('done');
+    expect(markInterruptedJobs(db, NOW)).toBe(2);
+    for (const id of [running, queued]) {
+      const row = db.select().from(jobs).where(eq(jobs.id, id)).get()!;
+      expect(row).toMatchObject({ status: 'failed', message: 'interrupted', finished_at: NOW.toISOString() });
+    }
+    expect(db.select().from(jobs).where(eq(jobs.id, done)).get()!.status).toBe('done');
+    expect(markInterruptedJobs(db, NOW)).toBe(0);
+  });
+});
+
+describe('pruneJobLog', () => {
+  it('drops log lines of jobs older than 90 days and keeps every jobs row', () => {
+    const db = memoryDb();
+    const add = (finished: string | null, started: string | null) =>
+      db
+        .insert(jobs)
+        .values({ volume_id: 'v1', status: 'done', finished_at: finished, started_at: started })
+        .returning({ id: jobs.id })
+        .get().id;
+    const old = add(daysAgo(91), daysAgo(91));
+    const recent = add(daysAgo(89), daysAgo(90));
+    const startedOnly = add(null, daysAgo(120));
+    for (const id of [old, recent, startedOnly]) {
+      db.insert(jobLog).values({ job_id: id, ts: daysAgo(1), level: 'info', line: `job ${id}` }).run();
+    }
+    expect(pruneJobLog(db, 90, NOW)).toBe(2);
+    expect(db.select().from(jobLog).all().map((r) => r.job_id)).toEqual([recent]);
+    expect(db.select().from(jobs).all()).toHaveLength(3);
+  });
+});
+
+describe('cleanWorkDirs', () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'aim-life-'));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('removes every job work dir', async () => {
+    await mkdir(path.join(dir, 'work', '7'), { recursive: true });
+    await writeFile(path.join(dir, 'work', '7', 'a.tmp'), 'x');
+    await mkdir(path.join(dir, 'work', '8'), { recursive: true });
+    await cleanWorkDirs(dir);
+    expect(await readdir(path.join(dir, 'work'))).toEqual([]);
+  });
+
+  it('is fine without a work dir', async () => {
+    await expect(cleanWorkDirs(dir)).resolves.toBeUndefined();
+  });
+});
+
+function stub(over: Partial<Stoppable> = {}) {
+  const calls: string[] = [];
+  const target: Stoppable = {
+    stopAccepting: () => calls.push('stopAccepting'),
+    runningJobs: () => 1,
+    waitForFileBoundary: () => Promise.resolve(true),
+    failRunning: (m) => {
+      calls.push(`failRunning:${m}`);
+      return Promise.resolve();
+    },
+    close: () => {
+      calls.push('close');
+      return Promise.resolve();
+    },
+    ...over,
+  };
+  return { calls, target };
+}
+
+describe('shutdown and signal handlers', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function install(target: Stoppable, graceMs: number) {
+    const exit = vi.fn<(code: number) => void>();
+    const handlers = new Map<string, () => void>();
+    const uninstall = installSignalHandlers(target, graceMs, ['SIGTERM', 'SIGINT'], {
+      exit,
+      log: () => {},
+      on: (s, fn) => handlers.set(s, fn),
+      off: (s) => handlers.delete(s),
+    });
+    return { exit, handlers, uninstall };
+  }
+
+  it('closes without failing the jobs when they end inside the grace period', async () => {
+    const { calls, target } = stub({
+      waitForFileBoundary: (ms) => new Promise((resolve) => setTimeout(() => resolve(ms >= 2000), 2000)),
+    });
+    const { exit, handlers } = install(target, 30_000);
+    handlers.get('SIGTERM')!();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(calls).toEqual(['stopAccepting', 'close']);
+    expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it('fails the running jobs once the grace period passes', async () => {
+    const grace = (ms: number) =>
+      new Promise<boolean>((resolve) => {
+        setTimeout(() => resolve(false), ms);
+      });
+    const { calls, target } = stub({ waitForFileBoundary: grace.bind(null, 30_000) });
+    const { exit, handlers } = install(target, 30_000);
+    handlers.get('SIGINT')!();
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(calls).toEqual(['stopAccepting']);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toEqual(['stopAccepting', 'failRunning:interrupted', 'close']);
+    expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it('skips the wait when nothing is running', async () => {
+    const { calls, target } = stub({ runningJobs: () => 0 });
+    await shutdown(target, 30_000);
+    expect(calls).toEqual(['stopAccepting', 'close']);
+  });
+
+  it('runs once for a second signal and exits 1 when shutdown throws', async () => {
+    const { calls, target } = stub({ close: () => Promise.reject(new Error('db busy')) });
+    const { exit, handlers } = install(target, 1000);
+    handlers.get('SIGTERM')!();
+    handlers.get('SIGINT')!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toEqual(['stopAccepting']);
+    expect(exit).toHaveBeenCalledTimes(1);
+    expect(exit).toHaveBeenCalledWith(1);
+  });
+
+  it('uninstalls its handlers', () => {
+    const { target } = stub();
+    const { handlers, uninstall } = install(target, 1000);
+    expect(handlers.size).toBe(2);
+    uninstall();
+    expect(handlers.size).toBe(0);
+  });
+});

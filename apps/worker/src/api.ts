@@ -74,6 +74,12 @@ export function buildApi(deps: ApiDeps): FastifyInstance {
   // forceCloseConnections: close() would otherwise wait on open SSE streams.
   const app = fastify({ logger: false, forceCloseConnections: true });
   const expected = Buffer.from(`Bearer ${deps.token}`);
+  // Open SSE streams. The sockets are destroyed by close(), and their close events (and so the
+  // handlers) arrive later, so close() releases the streams itself, first.
+  const streams = new Set<() => void>();
+  app.addHook('preClose', async () => {
+    for (const release of [...streams]) release();
+  });
 
   app.addHook('onRequest', async (request, reply) => {
     if (!authorized(request.headers.authorization, expected)) {
@@ -100,11 +106,14 @@ export function buildApi(deps: ApiDeps): FastifyInstance {
     write(`data: ${JSON.stringify({ type: 'state', state: deps.state() })}\n\n`);
     const off = deps.bus.on((e) => write(`data: ${JSON.stringify(e)}\n\n`));
     const ping = setInterval(() => write(': ping\n\n'), deps.pingMs);
-    request.raw.on('close', () => {
+    const release = () => {
       off();
       clearInterval(ping);
+      streams.delete(release);
       if (!res.writableEnded) res.end();
-    });
+    };
+    streams.add(release);
+    request.raw.on('close', release);
   });
 
   app.post('/settings/reload', async (_request, reply) => {

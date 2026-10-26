@@ -1,6 +1,7 @@
-import { mkdir, rmdir } from 'node:fs/promises';
+import { mkdir, readdir, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { DeviceInfo, Source } from '@aim/core/plugins';
+import { messageOf } from '../errors.ts';
 import { LSBLK_ARGS, parseBlkidExport, parseLsblk, volumeIdFor } from '../lsblk.ts';
 import type { Runner } from '../sys.ts';
 import { DirSession } from './dir-session.ts';
@@ -91,5 +92,30 @@ export class BlockSource implements Source {
     } catch {
       // best effort
     }
+  }
+
+  /**
+   * Start-up clean-up: lazily unmounts and removes every directory a process that died left
+   * under the mount root. A missing root is fine; failures go to `log`, never out.
+   */
+  async cleanupMountRoot(log: (line: string) => void = () => {}): Promise<void> {
+    let names: string[];
+    try {
+      names = await readdir(this.mountRoot);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') log(`cannot list ${this.mountRoot}: ${messageOf(e)}`);
+      return;
+    }
+    await Promise.all(
+      names.map(async (name) => {
+        const mp = path.join(this.mountRoot, name);
+        try {
+          await this.run('umount', ['-l', mp], { allowNonZero: true });
+          await removeMountDir(mp);
+        } catch (e) {
+          log(`cannot clean up ${mp}: ${messageOf(e)}`);
+        }
+      }),
+    );
   }
 }

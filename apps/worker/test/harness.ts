@@ -102,7 +102,7 @@ export async function startWorker(overrides: StartOverrides = {}): Promise<TestW
     post,
     events: () => ({ [Symbol.asyncIterator]: () => eventStream(url + '/events', auth) }),
     waitFor,
-    stop: async (graceMs?: number) => {
+    stop: async (graceMs = 2000) => {
       await handle.stop(graceMs);
       await rm(tempDir, { recursive: true, force: true });
     },

@@ -1,0 +1,171 @@
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { eq } from 'drizzle-orm';
+import { importedFiles, jobFiles, jobLog, jobs, openDb, settings, volumes } from '@aim/core/db';
+import type { Db } from '@aim/core/db';
+import type { ExporterType, Source } from '@aim/core/plugins';
+import { writeTinyJpeg } from '../../../test/helpers/media.ts';
+import { startWorker } from '../test/harness.ts';
+import { createWorker } from './app.ts';
+import type { WorkerHandle } from './app.ts';
+import { folderExporter } from './exporters/folder.ts';
+import type { FolderConfigSchema } from './exporters/folder.ts';
+
+const DCIM = path.join('DCIM', '100MSDCF');
+
+/** The folder exporter, slowed down so a test can stop the worker while a job is part way. */
+const slowFolder: ExporterType<typeof FolderConfigSchema> = {
+  ...folderExporter,
+  typeId: 'slow-folder',
+  create: (id, config) => {
+    const inner = folderExporter.create(id, config);
+    return {
+      ...inner,
+      export: async function* (files, ctx) {
+        for await (const r of inner.export(files, ctx)) {
+          yield r;
+          await delay(150);
+        }
+      },
+    };
+  },
+};
+
+let dirs: string[] = [];
+let workers: WorkerHandle[] = [];
+
+async function tempDir(): Promise<string> {
+  const dir = await mkdtemp(path.join(tmpdir(), 'aim-shutdown-'));
+  dirs.push(dir);
+  return dir;
+}
+
+async function startRaw(configDir: string, env: NodeJS.ProcessEnv = {}, sources?: Source[]): Promise<WorkerHandle> {
+  const worker = await createWorker({
+    configDir,
+    port: 0,
+    log: () => {},
+    env: { TZ: 'UTC', ...env },
+    ...(sources ? { sources } : {}),
+  });
+  workers.push(worker);
+  return worker;
+}
+
+afterEach(async () => {
+  for (const w of workers) await w.stop(1000).catch(() => {});
+  for (const d of dirs) await rm(d, { recursive: true, force: true });
+  workers = [];
+  dirs = [];
+});
+
+describe('stop() with a job running', () => {
+  it('ends the job failed/interrupted at a file boundary and leaves no work dir', async () => {
+    const configDir = await tempDir();
+    const fakeDir = path.join(configDir, 'fake');
+    const dir = path.join(fakeDir, 'card', DCIM);
+    await mkdir(dir, { recursive: true });
+    for (let i = 1; i <= 10; i++) {
+      const sec = String(i).padStart(2, '0');
+      await writeTinyJpeg(path.join(dir, `DSC${sec}.JPG`), { DateTimeOriginal: `2026:10:23 14:30:${sec}` });
+    }
+    const worker = await startRaw(configDir, { AIM_FAKE_DEVICES: fakeDir });
+    worker.plugins.register(slowFolder);
+    const until = async (pred: () => boolean) => {
+      const deadline = Date.now() + 15_000;
+      while (!pred()) {
+        if (Date.now() > deadline) throw new Error('timed out');
+        await worker.devices.tick();
+        await delay(25);
+      }
+    };
+    await until(() => worker.devices.list().some((d) => d.id === 'fake-card' && d.state === 'waiting'));
+    const doc = {
+      version: 1,
+      general: {},
+      exporters: [
+        { id: 'nas', type: 'slow-folder', name: 'NAS', order: 0, enabled: true, config: { root: path.join(configDir, 'nas') } },
+      ],
+    };
+    worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
+    worker.settings.reload();
+    const jobId = await worker.queue.enqueue('fake-card', 'manual');
+    await until(() => (worker.queue.view(jobId)?.files_done ?? 0) >= 1);
+
+    await worker.stop(5000);
+
+    const db: Db = openDb(path.join(configDir, 'aim.db'));
+    try {
+      const job = db.select().from(jobs).where(eq(jobs.id, jobId)).get()!;
+      expect(job).toMatchObject({ status: 'failed', message: 'interrupted' });
+      expect(job.finished_at).toBeTruthy();
+      const files = db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
+      const imported = files.filter((f) => f.status === 'imported');
+      expect(imported.length).toBeGreaterThanOrEqual(1);
+      expect(imported.length).toBeLessThan(10);
+      expect(files.filter((f) => f.status === 'cancelled')).toHaveLength(10 - imported.length);
+      const indexed = db.select().from(importedFiles).where(eq(importedFiles.volume_id, 'fake-card')).all();
+      expect(indexed).toHaveLength(imported.length);
+    } finally {
+      db.sqlite.close();
+    }
+    expect(existsSync(path.join(configDir, 'work', String(jobId)))).toBe(false);
+  }, 60_000);
+});
+
+describe('start-up recovery', () => {
+  it('fails running and queued jobs, clears work dirs and prunes old log lines', async () => {
+    const configDir = await tempDir();
+    const first = await startRaw(configDir, {}, []);
+    const old = new Date(Date.now() - 100 * 86_400_000).toISOString();
+    first.db.insert(volumes).values({ id: 'v1' }).run();
+    const add = (status: string, finished_at: string | null) =>
+      first.db.insert(jobs).values({ volume_id: 'v1', status, finished_at, started_at: old }).returning({ id: jobs.id }).get().id;
+    const running = add('running', null);
+    const queued = add('queued', null);
+    const ancient = add('success', old);
+    first.db.insert(jobLog).values({ job_id: ancient, ts: old, level: 'info', line: 'old' }).run();
+    await mkdir(path.join(configDir, 'work', String(running)), { recursive: true });
+    await writeFile(path.join(configDir, 'work', String(running), 'half.tmp'), 'x');
+    await first.stop(1000);
+
+    const second = await startRaw(configDir, {}, []);
+    for (const id of [running, queued]) {
+      expect(second.db.select().from(jobs).where(eq(jobs.id, id)).get()).toMatchObject({
+        status: 'failed',
+        message: 'interrupted',
+      });
+      expect(second.db.select().from(jobs).where(eq(jobs.id, id)).get()!.finished_at).toBeTruthy();
+    }
+    expect(second.db.select().from(jobs).where(eq(jobs.id, ancient)).get()).toBeDefined();
+    expect(second.db.select().from(jobLog).where(eq(jobLog.job_id, ancient)).all()).toEqual([]);
+    expect(existsSync(path.join(configDir, 'work', String(running)))).toBe(false);
+  });
+});
+
+describe('stop() and the event stream', () => {
+  it('closes /events before it resolves', async () => {
+    const worker = await startWorker();
+    const res = await worker.get('/events');
+    const reader = res.body!.getReader();
+    await reader.read();
+    expect(worker.bus.listenerCount()).toBe(1);
+
+    await worker.stop();
+
+    expect(worker.bus.listenerCount()).toBe(0);
+    const next = await Promise.race([reader.read(), delay(2000).then(() => 'hung' as const)]);
+    expect(next).not.toBe('hung');
+    expect(next !== 'hung' && next.done).toBe(true);
+  });
+
+  it('refuses new jobs once stopping', async () => {
+    const worker = await startWorker();
+    worker.stopAccepting();
+    await expect(worker.queue.enqueue('fake-x', 'manual')).rejects.toThrow('Worker is stopping');
+    await worker.stop();
+  });
+});

@@ -77,7 +77,7 @@ export class DeviceManager {
   private readonly now: () => number;
   private readonly log: (level: LogLevel, line: string) => void;
   private timer: ReturnType<typeof setInterval> | null = null;
-  private ticking = false;
+  private inflight: Promise<void> | null = null;
 
   constructor(deps: DeviceManagerDeps) {
     this.deps = deps;
@@ -90,14 +90,13 @@ export class DeviceManager {
   }
 
   /** Polls every source and reconciles the device map. Overlapping calls return at once. */
-  async tick(): Promise<void> {
-    if (this.ticking) return;
-    this.ticking = true;
-    try {
-      await this.poll();
-    } finally {
-      this.ticking = false;
-    }
+  tick(): Promise<void> {
+    if (this.inflight) return Promise.resolve();
+    const run = this.poll().finally(() => {
+      this.inflight = null;
+    });
+    this.inflight = run;
+    return run;
   }
 
   private async poll(): Promise<void> {
@@ -297,14 +296,20 @@ export class DeviceManager {
   }
 
   start(intervalMs: number): void {
-    this.stop();
+    this.clearTimer();
     this.timer = setInterval(() => {
       this.tick().catch((e) => this.log('error', `device tick failed: ${messageOf(e)}`));
     }, intervalMs);
     this.timer.unref();
   }
 
-  stop(): void {
+  /** Stops polling; resolves once a poll that is already running has ended (its failure is not reported here). */
+  async stop(): Promise<void> {
+    this.clearTimer();
+    await this.inflight?.catch(() => undefined);
+  }
+
+  private clearTimer(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
   }

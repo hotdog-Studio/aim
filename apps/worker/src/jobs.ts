@@ -87,6 +87,7 @@ export class JobQueue {
   private readonly active = new Map<number, RunningEntry>();
   private readonly views = new Map<number, JobView>();
   private idleWaiters: Array<() => void> = [];
+  private stopped = false;
 
   constructor(deps: JobQueueDeps) {
     this.deps = deps;
@@ -102,6 +103,7 @@ export class JobQueue {
     trigger: 'auto' | 'manual',
     opts: { exporters?: string[]; retryOf?: number } = {},
   ): Promise<number> {
+    if (this.stopped) throw new ConflictError('Worker is stopping');
     if (this.isBusy(volumeId)) throw new ConflictError('A job for this card is already queued or running');
     const row = this.deps.db
       .insert(jobs)
@@ -202,7 +204,16 @@ export class JobQueue {
     this.deps.bus.emitProgress({ ...view });
   }
 
-  /** Resolves once nothing is queued or running. */
+  /**
+   * Shutdown: no further job starts and `enqueue` throws. Jobs still waiting keep their `queued`
+   * rows (the next start-up marks them interrupted); `drain()` no longer waits for them.
+   */
+  stopAccepting(): void {
+    this.stopped = true;
+    this.notifyIfIdle();
+  }
+
+  /** Resolves once nothing is running and, unless stopped, nothing is queued. */
   drain(): Promise<void> {
     if (this.isIdle()) return Promise.resolve();
     return new Promise<void>((resolve) => {
@@ -211,7 +222,7 @@ export class JobQueue {
   }
 
   private isIdle(): boolean {
-    return this.waiting.length === 0 && this.active.size === 0;
+    return this.active.size === 0 && (this.stopped || this.waiting.length === 0);
   }
 
   private notifyIfIdle(): void {
@@ -223,6 +234,7 @@ export class JobQueue {
 
   /** Starts queued jobs while there is room; the limit is read afresh on every call. */
   private pump(): void {
+    if (this.stopped) return;
     while (this.waiting.length > 0 && this.active.size < this.limit()) {
       const job = this.waiting.shift();
       if (!job) break;

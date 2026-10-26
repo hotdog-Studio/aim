@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { access, mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { DeviceInfo } from '@aim/core/plugins';
@@ -162,6 +162,51 @@ describe('BlockSource.open', () => {
     const src = new BlockSource({ run: runner, mountRoot });
     await expect(src.open(dev({ fstype: undefined }))).rejects.toThrow();
     await expect(src.open(dev({ devPath: undefined }))).rejects.toThrow();
+  });
+});
+
+describe('BlockSource.cleanupMountRoot', () => {
+  it('unmounts lazily and removes each leftover directory', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'aim-mnt-'));
+    try {
+      await mkdir(path.join(root, 'A'));
+      await mkdir(path.join(root, 'B'));
+      const calls: Call[] = [];
+      const runner: Runner = async (cmd, args, opts) => {
+        calls.push({ cmd, args, allowNonZero: opts?.allowNonZero });
+        return { stdout: '', stderr: '', code: 0 };
+      };
+      await new BlockSource({ run: runner, mountRoot: root }).cleanupMountRoot();
+      expect(calls.map((c) => c.args).sort((a, b) => String(a[1]).localeCompare(String(b[1])))).toEqual([
+        ['-l', path.join(root, 'A')],
+        ['-l', path.join(root, 'B')],
+      ]);
+      expect(calls.every((c) => c.cmd === 'umount' && c.allowNonZero)).toBe(true);
+      expect(await readdir(root)).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('logs a failing entry and carries on; a missing root does nothing', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'aim-mnt-'));
+    try {
+      await mkdir(path.join(root, 'A'));
+      await mkdir(path.join(root, 'B'));
+      const runner: Runner = async (_cmd, args) => {
+        if (args[1]?.endsWith('A')) throw new Error('boom');
+        return { stdout: '', stderr: '', code: 0 };
+      };
+      const lines: string[] = [];
+      const src = new BlockSource({ run: runner, mountRoot: root });
+      await src.cleanupMountRoot((l) => lines.push(l));
+      expect(lines).toHaveLength(1);
+      expect(await readdir(root)).toEqual(['A']);
+      await new BlockSource({ run: runner, mountRoot: path.join(root, 'nope') }).cleanupMountRoot((l) => lines.push(l));
+      expect(lines).toHaveLength(1);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
 

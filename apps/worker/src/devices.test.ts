@@ -599,7 +599,7 @@ describe('DeviceManager', () => {
       dm.start(1000);
       await vi.advanceTimersByTimeAsync(2500);
       expect(calls).toBe(2);
-      dm.stop();
+      await dm.stop();
       await vi.advanceTimersByTimeAsync(5000);
       expect(calls).toBe(2);
     } finally {

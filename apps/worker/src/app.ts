@@ -15,6 +15,8 @@ import { runImport } from './importer.ts';
 import type { ImportDeps } from './importer.ts';
 import { JobQueue } from './jobs.ts';
 import type { QueuedJob } from './jobs.ts';
+import { INTERRUPTED, cleanWorkDirs, failUnfinished, markInterruptedJobs, pruneJobLog, shutdown } from './lifecycle.ts';
+import type { Stoppable } from './lifecycle.ts';
 import { builtinRegistry, loadDropIns } from './plugins/load.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
 import { SettingsStore } from './settings-store.ts';
@@ -38,7 +40,7 @@ export interface WorkerOptions {
   sources?: Source[];
 }
 
-export interface WorkerHandle {
+export interface WorkerHandle extends Stoppable {
   port: number;
   token: string;
   db: Db;
@@ -47,7 +49,19 @@ export interface WorkerHandle {
   settings: SettingsStore;
   plugins: PluginRegistry;
   queue: JobQueue;
+  /** The whole shutdown: running jobs get `graceMs` (default 30 s) to end, then everything closes. */
   stop(graceMs?: number): Promise<void>;
+}
+
+const DEFAULT_GRACE_MS = 30_000;
+
+/** A source that can unmount what a dead process left under its mount root. */
+interface MountCleaner {
+  cleanupMountRoot(log: (line: string) => void): Promise<void>;
+}
+
+function cleansMounts(source: Source): source is Source & MountCleaner {
+  return 'cleanupMountRoot' in source && typeof source.cleanupMountRoot === 'function';
 }
 
 const MOUNT_ROOT = '/media/aim';
@@ -68,9 +82,32 @@ async function reportToDevice(db: Db, devices: DeviceManager, job: QueuedJob, st
   await devices.jobFinished(job.volumeId, status, row?.message ?? undefined);
 }
 
-/** Task 25 adds the grace period; for now running jobs are told to stop as the worker goes. */
+/** Cancels every running job with the reason `interrupted`; each ends at its next file boundary. */
 async function interruptRunning(queue: JobQueue): Promise<void> {
-  await Promise.all(queue.running().map((v) => queue.cancel(v.id, 'interrupted').catch(() => undefined)));
+  await Promise.all(queue.running().map((v) => queue.cancel(v.id, INTERRUPTED).catch(() => undefined)));
+}
+
+/** True when nothing is running within `ms`; the timer never outlives the wait. */
+async function drainedWithin(queue: JobQueue, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), ms);
+  });
+  try {
+    return await Promise.race([queue.drain().then(() => true), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Start-up recovery: a crash leaves running jobs, work dirs and mounts behind, and old log lines pile up. */
+async function recover(db: Db, configDir: string, sources: Source[], log: (line: string) => void): Promise<void> {
+  const interrupted = markInterruptedJobs(db);
+  if (interrupted > 0) log(`${interrupted} interrupted jobs marked failed`);
+  await cleanWorkDirs(configDir);
+  const pruned = pruneJobLog(db);
+  if (pruned > 0) log(`${pruned} job log lines older than 90 days pruned`);
+  await Promise.all(sources.filter(cleansMounts).map((source) => source.cleanupMountRoot(log)));
 }
 
 /** Opens the database, starts device polling and the loopback API. */
@@ -85,10 +122,9 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
   // Each part pushes its undo as it starts; stop() runs them newest first, so a
   // start-up that fails part way still releases what it got, above all the DB file.
   const undo: Array<() => unknown> = [() => db.sqlite.close(), () => endExiftool()];
-  let stopping: Promise<void> | undefined;
-  // graceMs is accepted for the handle's signature; Task 25 uses it to wait for running jobs.
-  const stop = (): Promise<void> => {
-    stopping ??= (async () => {
+  let closing: Promise<void> | undefined;
+  const close = (): Promise<void> => {
+    closing ??= (async () => {
       let failure: unknown;
       for (const step of undo.toReversed()) {
         try {
@@ -99,11 +135,13 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       }
       if (failure !== undefined) throw failure;
     })();
-    return stopping;
+    return closing;
   };
 
   try {
     migrateDb(db);
+    const sources = opts.sources ?? defaultSources(env);
+    await recover(db, opts.configDir, sources, log);
     const token = await ensureWorkerToken(opts.configDir);
     const settings = new SettingsStore(db, env, { log: opts.log });
     settings.load();
@@ -111,7 +149,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     const plugins = builtinRegistry();
     await loadDropIns(path.join(opts.configDir, 'plugins'), plugins);
     const devices = new DeviceManager({
-      sources: opts.sources ?? defaultSources(env),
+      sources,
       db,
       bus,
       settings: () => settings.get(),
@@ -144,8 +182,6 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
         // The notifier queue arrives in Sprint 5.
       },
     };
-    undo.push(() => interruptRunning(queue));
-
     log(`aim v${version} starting`);
     devices.start(settings.get().general.poll_interval_s * 1000);
     // One poll now, so a card that is already plugged in shows up without waiting an interval.
@@ -154,11 +190,10 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     });
     undo.push(
       async () => {
-        devices.stop();
+        await devices.stop();
         await firstTick;
       },
       settings.onChange((s) => {
-        devices.stop();
         devices.start(s.general.poll_interval_s * 1000);
       }),
     );
@@ -194,9 +229,41 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     await api.listen({ port: opts.port ?? 8001, host: opts.host ?? '127.0.0.1' });
     const { port } = api.server.address() as AddressInfo;
 
-    return { port, token, db, bus, devices, settings, plugins, queue, stop };
+    const handle: WorkerHandle = {
+      port,
+      token,
+      db,
+      bus,
+      devices,
+      settings,
+      plugins,
+      queue,
+      stopAccepting: () => {
+        devices.stop().catch((e: unknown) => log(`device poll ended with an error: ${messageOf(e)}`));
+        queue.stopAccepting();
+      },
+      runningJobs: () => queue.running().length,
+      waitForFileBoundary: async (ms) => {
+        try {
+          await interruptRunning(queue);
+          return await drainedWithin(queue, ms);
+        } catch {
+          return false;
+        }
+      },
+      failRunning: async (message) => {
+        const views = queue.running();
+        const ids = failUnfinished(db, message, new Date(), views.map((v) => v.id));
+        for (const view of views.filter((v) => ids.includes(v.id))) {
+          bus.emit({ type: 'job', job: { ...view, status: 'failed' } });
+        }
+      },
+      close,
+      stop: (graceMs = DEFAULT_GRACE_MS) => shutdown(handle, graceMs),
+    };
+    return handle;
   } catch (e) {
-    await stop().catch(() => {}); // report the start-up error, not a clean-up one
+    await close().catch(() => {}); // report the start-up error, not a clean-up one
     throw e;
   }
 }

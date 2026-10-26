@@ -172,6 +172,22 @@ describe('JobQueue', () => {
     expect(t.started.map((s) => s.job.id)).toEqual([a]);
   });
 
+  it('stopAccepting starts nothing more, refuses enqueue and lets drain finish with jobs still queued', async () => {
+    const t = setup(1);
+    const a = await t.queue.enqueue('v1', 'auto');
+    const b = await t.queue.enqueue('v2', 'auto');
+    await settle();
+    t.queue.stopAccepting();
+    await expect(t.queue.enqueue('v3', 'auto')).rejects.toThrow('Worker is stopping');
+    t.started[0]?.resolve('success');
+    await t.queue.drain();
+    await settle();
+    expect(t.started).toHaveLength(1);
+    expect(t.row(a)?.status).toBe('running');
+    expect(t.row(b)?.status).toBe('queued');
+    expect(t.queue.queued()).toEqual([b]);
+  });
+
   it('cancels a running job through its token only', async () => {
     const t = setup(1);
     const a = await t.queue.enqueue('v1', 'auto');
