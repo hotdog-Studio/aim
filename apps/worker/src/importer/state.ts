@@ -42,12 +42,10 @@ export interface RetryPlan {
   files: Array<{ fileRowId: number; relpath: string; size: number; mtime: number; instances: string[] }>;
 }
 
-/** A retried file: the instances it is retried against, and what its original row already knew. */
+/** A retried file: the instances it is retried against, and the checksum its original job recorded. */
 export interface RetriedFile {
   /** Only these instances run for the file, and only they settle it. */
   readonly instances: readonly string[];
-  readonly taken?: WallClock;
-  readonly camera?: string;
   readonly checksum?: string;
 }
 

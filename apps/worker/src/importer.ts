@@ -31,10 +31,7 @@ export type { ImportDeps } from './importer/state.ts';
 /** Files per `readDates` call, so a cancel is seen between batches. */
 const DATE_BATCH = 64;
 
-/** The date fields a MediaFile takes: freshly read, or carried over by a retry. */
-type KnownDates = Pick<FileDates, 'taken' | 'camera' | 'make'>;
-
-export function buildMediaFile(s: ScannedFile, d: KnownDates, localPath: string, rowId: number): MediaFile {
+export function buildMediaFile(s: ScannedFile, d: FileDates, localPath: string, rowId: number): MediaFile {
   const file: MediaFile = { path: localPath, relpath: s.relpath, size: s.size, mtime: s.mtime, kind: s.kind, fileRowId: rowId };
   if (d.taken !== undefined) {
     file.taken = d.taken;
@@ -176,7 +173,7 @@ async function downloadPhase(st: JobState, card: MountedCard): Promise<void> {
 }
 
 /** The file as exporters get it; a retried file keeps the checksum its original job recorded. */
-function mediaOf(p: PendingFile, d: KnownDates): MediaFile {
+function mediaOf(p: PendingFile, d: FileDates): MediaFile {
   const media = buildMediaFile(p.scanned, d, p.localPath, p.rowId);
   if (p.retry?.checksum !== undefined) media.checksum = p.retry.checksum;
   return media;
@@ -197,11 +194,7 @@ function saveDates(st: JobState, batch: PendingFile[], dates: FileDates[]): void
 }
 
 async function datesPhase(st: JobState, card: MountedCard): Promise<void> {
-  // A retried file keeps the capture date its original job read.
-  for (const p of st.pending) {
-    if (p.final === undefined && p.retry?.taken !== undefined) p.media = mediaOf(p, p.retry);
-  }
-  const readable = st.pending.filter((p) => p.final === undefined && p.media === undefined);
+  const readable = st.pending.filter((p) => p.final === undefined);
   if (readable.length === 0) return;
   setPhase(st, 'reading_dates');
   let suspicious = 0;

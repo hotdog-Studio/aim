@@ -1,13 +1,12 @@
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { exportResults, jobFiles, jobs, volumes } from '@aim/core/db';
-import type { Db, JobFileRow } from '@aim/core/db';
-import { wallClockFromIso } from '@aim/core/layout';
+import type { Db, ExportResultRow, JobFileRow } from '@aim/core/db';
 import { resolveSettings } from '@aim/core/rules';
 import type { AppSettings, ExporterInstance } from '@aim/core/settings';
 import { parseRules } from './devices.ts';
 import type { DeviceManager } from './devices.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
-import type { JobState, MountedCard, PendingFile, RetriedFile, RetryPlan } from './importer/state.ts';
+import type { JobState, MountedCard, PendingFile, RetryPlan } from './importer/state.ts';
 import type { JobQueue } from './jobs.ts';
 import { VIDEO_EXTENSIONS, extOf, loadImportedKeys, scanVolume } from './scan.ts';
 import type { ScannedFile } from './scan.ts';
@@ -130,7 +129,7 @@ export function retryInstances(st: JobState, picked: ExporterInstance[], plan: R
 
 /** A listed file is the planned one only with the same relpath, size and mtime (the dedupe key). */
 function isSameFile(f: PlannedFile, listed: ScannedFile | undefined): listed is ScannedFile {
-  return listed !== undefined && listed.size === f.size && listed.mtime === f.mtime;
+  return listed?.size === f.size && listed.mtime === f.mtime;
 }
 
 /** A planned file the card no longer has, described from its plan. */
@@ -140,35 +139,40 @@ function unlisted(f: PlannedFile): ScannedFile {
   return { relpath: f.relpath, size: f.size, mtime: f.mtime, classification: { status: 'pending' }, ext, kind, sidecars: [] };
 }
 
-/** The new job's row: the original's dates and checksum, pending, or failed when not on the card. */
-function copiedRow(jobId: number, f: PlannedFile, from: JobFileRow | undefined, onCard: boolean) {
+/**
+ * The new job's row: pending, or failed when not on the card. Only the checksum is carried over
+ * (the copy still verifies against it); dates and camera are read again (R28).
+ */
+function copiedRow(jobId: number, f: PlannedFile, checksum: string | null, onCard: boolean) {
   return {
     job_id: jobId,
     relpath: f.relpath,
     size: f.size,
     mtime: f.mtime,
-    taken_at: from?.taken_at ?? null,
-    camera: from?.camera ?? null,
-    checksum: from?.checksum ?? null,
+    checksum,
     ...(onCard ? { status: 'pending' } : { status: 'failed', error: MISSING_FROM_CARD }),
   };
 }
 
-function retriedFrom(from: JobFileRow | undefined, instances: string[]): RetriedFile {
-  const takenAt = from?.taken_at;
+/** A missing file's failure for one instance it was retried against (R29). */
+function missingResult(jobId: number, rowId: number, instanceId: string): ExportResultRow {
   return {
-    instances,
-    taken: takenAt ? wallClockFromIso(takenAt) : undefined,
-    camera: from?.camera ?? undefined,
-    checksum: from?.checksum ?? undefined,
+    job_id: jobId,
+    file_rowid: rowId,
+    exporter_id: instanceId,
+    status: 'failed',
+    location: null,
+    verified: null,
+    error: MISSING_FROM_CARD,
   };
 }
 
 /**
  * A retry's inventory, in place of the scan: one `job_files` row per planned file that an
- * instance of this job retries, copied from the original row. The card is listed once (as a
- * scan lists it, so sidecars still go with their media file, R26); a planned file it no longer
- * holds as the same file fails `missing from card` with no reason, so it stays retryable.
+ * instance of this job retries. The card is listed once (as a scan lists it, so sidecars still
+ * go with their media file, R26). A planned file it no longer holds as the same file fails
+ * `missing from card` with no reason, so it stays retryable, and gets a failed result for each
+ * of its instances, so a later retry asks only them again (R29).
  */
 export async function retryInventory(st: JobState, card: MountedCard, plan: RetryPlan): Promise<PendingFile[]> {
   const { db } = st.deps;
@@ -191,8 +195,13 @@ export async function retryInventory(st: JobState, card: MountedCard, plan: Retr
   });
   const pending = db.transaction((tx) =>
     work.map(({ f, instances, found }, i): PendingFile => {
-      const from = tx.select().from(jobFiles).where(eq(jobFiles.id, f.fileRowId)).get();
-      const row = copiedRow(st.job.id, f, from, found !== undefined);
+      const from = tx
+        .select({ checksum: jobFiles.checksum })
+        .from(jobFiles)
+        .where(eq(jobFiles.id, f.fileRowId))
+        .get();
+      const checksum = from?.checksum ?? null;
+      const row = copiedRow(st.job.id, f, checksum, found !== undefined);
       const rowId = tx.insert(jobFiles).values(row).returning({ id: jobFiles.id }).get().id;
       const p: PendingFile = {
         scanned: found ?? unlisted(f),
@@ -200,9 +209,15 @@ export async function retryInventory(st: JobState, card: MountedCard, plan: Retr
         seq: i + 1,
         localPath: '',
         results: [],
-        retry: retriedFrom(from, instances),
+        retry: { instances, checksum: checksum ?? undefined },
       };
-      if (found === undefined) p.final = 'failed';
+      if (found === undefined) {
+        // `instances` is never empty here: files no instance of this job retries were left out.
+        const failures = instances.map((id) => missingResult(st.job.id, rowId, id));
+        tx.insert(exportResults).values(failures).run();
+        p.results.push(...failures);
+        p.final = 'failed';
+      }
       return p;
     }),
   );
