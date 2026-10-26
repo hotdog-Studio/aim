@@ -31,6 +31,7 @@ const zero: Counts = {
   imported: 0,
   partial: 0,
   skipped: 0,
+  atDestination: 0,
   ignored: 0,
   failed: 0,
   cancelled: 0,
@@ -59,6 +60,7 @@ describe('countsFromRows', () => {
       imported: 2,
       partial: 1,
       skipped: 1,
+      atDestination: 0,
       ignored: 2,
       failed: 1,
       cancelled: 1,
@@ -126,6 +128,11 @@ describe('finalStatus', () => {
     expect(finalStatus(c({ failed: 2, skipped: 3 }))).toBe('failed');
   });
 
+  it('counts files found at the destination as landed: partial, not failed', () => {
+    expect(finalStatus(c({ skipped: 4, atDestination: 4, failed: 1 }))).toBe('partial');
+    expect(finalStatus(c({ skipped: 5, atDestination: 5 }))).toBe('success');
+  });
+
   it('is partial when some files failed or are partial', () => {
     expect(finalStatus(c({ imported: 4, failed: 1 }))).toBe('partial');
     expect(finalStatus(c({ partial: 5 }))).toBe('partial');
@@ -144,6 +151,19 @@ describe('fileStatusFrom', () => {
 
   it('is imported when every instance did or skipped it', () => {
     expect(fileStatusFrom([r('nas', 'done'), r('usb', 'skipped')], ids, false)).toBe('imported');
+  });
+
+  it('is skipped (at_destination) only when every instance skipped it (R25)', () => {
+    expect(fileStatusFrom([r('nas', 'skipped'), r('usb', 'skipped')], ids, false)).toBe('skipped');
+    expect(fileStatusFrom([r('nas', 'skipped'), r('usb', 'skipped')], ids, true)).toBe('skipped');
+    expect(fileStatusFrom([r('nas', 'skipped'), r('usb', 'done')], ids, false)).toBe('imported');
+    expect(fileStatusFrom([r('nas', 'skipped'), r('usb', 'failed')], ids, false)).toBe('partial');
+  });
+
+  it('counts an at_destination skip as skipped, not as landed', () => {
+    const skipped = row('A.JPG', 'skipped', { reason: 'at_destination' });
+    const c = countsFromRows([skipped], [result(skipped.id, 'nas', 'skipped')]);
+    expect(c).toMatchObject({ skipped: 1, atDestination: 1, imported: 0, photos: 1, bytes: 0, verified: 0 });
   });
 
   it('is partial when some instances failed and failed when all did', () => {

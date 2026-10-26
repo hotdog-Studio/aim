@@ -124,18 +124,23 @@ function tapped(
 }
 
 describe('runImport through the worker', () => {
-  const CARDS = ['basic', 'multi', 'broken', 'cancel', 'removed', 'offset', 'noexif', 'hooks'];
+  const CARDS = ['basic', 'multi', 'broken', 'cancel', 'removed', 'offset', 'noexif', 'hooks', 'landed', 'sidecar'];
   let worker: TestWorker;
 
   beforeAll(async () => {
     worker = await startWorker({
       prepare: async (fakeDir) => {
         await writeBasicCard(path.join(fakeDir, 'basic'));
-        for (const name of ['multi', 'broken', 'cancel', 'removed', 'hooks']) {
+        for (const name of ['multi', 'broken', 'cancel', 'removed', 'hooks', 'landed']) {
           await cp(path.join(fakeDir, 'basic'), path.join(fakeDir, name), { recursive: true, preserveTimestamps: true });
         }
         await mkdir(path.join(fakeDir, 'offset', ...DCIM.split('/')), { recursive: true });
         await writeTinyJpeg(path.join(fakeDir, 'offset', DCIM, 'DSC00001.JPG'), { DateTimeOriginal: '2026:10:23 14:30:12' });
+        const sidecarDir = path.join(fakeDir, 'sidecar', ...DCIM.split('/'));
+        await mkdir(sidecarDir, { recursive: true });
+        await writeTinyJpeg(path.join(sidecarDir, 'raw.jpg'), { DateTimeOriginal: '2026:10:23 14:30:04' });
+        await rename(path.join(sidecarDir, 'raw.jpg'), path.join(sidecarDir, 'DSC00003.ARW'));
+        await writeFile(path.join(sidecarDir, 'DSC00003.xmp'), '<x:xmpmeta/>');
         await mkdir(path.join(fakeDir, 'noexif', ...DCIM.split('/')), { recursive: true });
         await writeTinyJpeg(path.join(fakeDir, 'noexif', DCIM, 'DSC00001.JPG'), undefined, new Date(0));
       },
@@ -218,6 +223,23 @@ describe('runImport through the worker', () => {
       expect(skipped.every((f) => f.reason === 'already_imported' && f.previous_job_id === first.id)).toBe(true);
       expect(resultsOf(worker, second.id)).toEqual([]);
       expect(dedupeOf(worker, 'fake-basic')).toHaveLength(5);
+    });
+
+    it('records files already at the destination as skipped at_destination and indexes them again (R25)', async () => {
+      // "Forget this card": the dedupe rows go, the copies stay.
+      worker.db.delete(importedFiles).where(eq(importedFiles.volume_id, 'fake-basic')).run();
+      const third = await importCard(worker, 'fake-basic');
+
+      expect(third).toMatchObject({ status: 'success', files_total: 5, files_done: 0, files_skipped: 5, files_partial: 0 });
+      const skipped = filesOf(worker, third.id).filter((f) => f.status === 'skipped');
+      expect(skipped).toHaveLength(5);
+      expect(skipped.every((f) => f.reason === 'at_destination' && f.previous_job_id === null)).toBe(true);
+      const results = resultsOf(worker, third.id);
+      expect(results).toHaveLength(5);
+      expect(results.every((r) => r.status === 'skipped' && r.location?.includes('2026-10-23'))).toBe(true);
+      const index = dedupeOf(worker, 'fake-basic');
+      expect(index).toHaveLength(5);
+      expect(index.every((r) => r.job_id === third.id)).toBe(true);
     });
   });
 
@@ -304,6 +326,55 @@ describe('runImport through the worker', () => {
       expect(log.some((l) => l.startsWith('error:') && l.includes(text)), text).toBe(true);
     }
     expect(filesOf(worker, job.id).find((f) => f.status === 'partial')?.error).toContain('ghost: Unknown exporter type');
+  });
+
+  it('keeps a file another instance already has partial when a later instance cannot read it', async () => {
+    // An uploader (no local copy) takes every file; it removes one from the card after sending it.
+    worker.plugins.register({
+      pluginKind: 'exporter',
+      typeId: 'uploader',
+      displayName: 'Uploader',
+      config: z.object({}),
+      create: () => ({
+        validate: async () => [],
+        export: async function* (files: MediaFile[]) {
+          for (const file of files) {
+            yield { file, status: 'done' as const, location: `asset-${file.fileRowId}` };
+            if (file.relpath.endsWith('DSC00002.JPG')) await rm(file.path);
+          }
+        },
+      }),
+    });
+    await configure(worker, [
+      { id: 'cloud', type: 'uploader', name: 'Cloud', order: 0, config: {} },
+      folder('nas', path.join(worker.configDir, 'nas-landed'), 1),
+    ]);
+    const job = await importCard(worker, 'fake-landed');
+
+    expect(job).toMatchObject({ status: 'partial', files_done: 4, files_partial: 1, files_failed: 0 });
+    const row = filesOf(worker, job.id).find((f) => f.relpath?.endsWith('DSC00002.JPG'));
+    expect(row).toMatchObject({ status: 'partial', reason: null });
+    expect(row?.error).toMatch(/^nas: read error: /);
+    expect(dedupeOf(worker, 'fake-landed').map((r) => path.posix.basename(r.relpath))).not.toContain('DSC00002.JPG');
+    expect(dedupeOf(worker, 'fake-landed')).toHaveLength(4);
+  });
+
+  it('inventories a sidecar as such and copies it only when the instance asks (R26)', async () => {
+    const off = path.join(worker.configDir, 'nas-sidecar-off');
+    await configure(worker, [folder('nas', off)]);
+    const first = await importCard(worker, 'fake-sidecar');
+    expect(first.status).toBe('success');
+    const xmp = filesOf(worker, first.id).find((f) => f.relpath?.endsWith('.xmp'));
+    expect(xmp).toMatchObject({ status: 'ignored', reason: 'sidecar' });
+    expect(await tree(off)).toEqual(['2026/2026-10-23/DSC00003.ARW']);
+
+    worker.db.delete(importedFiles).where(eq(importedFiles.volume_id, 'fake-sidecar')).run();
+    const on = path.join(worker.configDir, 'nas-sidecar-on');
+    await configure(worker, [{ ...folder('nas', on), config: { root: on, sidecars: true } }]);
+    const second = await importCard(worker, 'fake-sidecar');
+    expect(second.status).toBe('success');
+    expect(filesOf(worker, second.id).find((f) => f.relpath?.endsWith('.xmp'))).toMatchObject({ reason: 'sidecar' });
+    expect(await tree(on)).toEqual(['2026/2026-10-23/DSC00003.ARW', '2026/2026-10-23/DSC00003.xmp']);
   });
 
   it('runs only the instances a job names', async () => {
@@ -424,8 +495,9 @@ describe('runImport through the worker', () => {
     });
     expect(events[0]?.job).not.toHaveProperty('settings_snapshot');
 
-    // Hooks that throw are logged and never change the outcome.
+    // Hooks that throw are logged and never change the outcome (a fresh root, so the files are copied again).
     worker.db.delete(importedFiles).where(eq(importedFiles.volume_id, 'fake-hooks')).run();
+    await configure(worker, [folder('nas', path.join(worker.configDir, 'nas-hooks-again'))]);
     const second = await run({
       ...deps,
       afterExport: () => Promise.reject(new Error('thumbs down')),
@@ -531,7 +603,7 @@ class DownloadSource implements Source {
       list: () => walkDir(dir, { skipHidden: false }),
       materialize: async (f, workDir) => {
         downloads.push({ relpath: f.relpath, workDir, phase: this.phase() });
-        if (f.relpath.endsWith('DSC00002.JPG')) throw new Error('PTP transfer failed');
+        if (f.relpath.endsWith('IMG_0002.JPG')) throw new Error('PTP transfer failed');
         const local = path.join(workDir, path.posix.basename(f.relpath));
         await copyFile(path.join(dir, ...f.relpath.split('/')), local);
         return local;
@@ -567,8 +639,9 @@ describe('source read errors', () => {
     );
     const camera = path.join(cards, 'ptp', ...DCIM.split('/'));
     await mkdir(camera, { recursive: true });
-    await writeTinyJpeg(path.join(camera, 'DSC00001.JPG'), { DateTimeOriginal: '2026:10:23 14:30:01' });
-    await writeTinyJpeg(path.join(camera, 'DSC00002.JPG'), { DateTimeOriginal: '2026:10:23 14:30:02' });
+    // Own names, so nothing the other cards put in the same roots is already at the destination.
+    await writeTinyJpeg(path.join(camera, 'IMG_0001.JPG'), { DateTimeOriginal: '2026:10:23 14:30:01' });
+    await writeTinyJpeg(path.join(camera, 'IMG_0002.JPG'), { DateTimeOriginal: '2026:10:23 14:30:02' });
     ptp = new DownloadSource(path.join(cards, 'ptp'));
     worker = await startWorker({ sources: [source, ptp] });
     ptp.phase = () => worker.db.select({ phase: jobs.phase }).from(jobs).where(eq(jobs.volume_id, 'cam-ptp')).get()?.phase;
@@ -604,13 +677,13 @@ describe('source read errors', () => {
     const job = await importCard(worker, 'cam-ptp');
     const workDir = path.join(worker.configDir, 'work', String(job.id));
     expect(ptp.downloads).toEqual([
-      { relpath: `${DCIM}/DSC00001.JPG`, workDir, phase: 'downloading' },
-      { relpath: `${DCIM}/DSC00002.JPG`, workDir, phase: 'downloading' },
+      { relpath: `${DCIM}/IMG_0001.JPG`, workDir, phase: 'downloading' },
+      { relpath: `${DCIM}/IMG_0002.JPG`, workDir, phase: 'downloading' },
     ]);
     expect(job).toMatchObject({ status: 'partial', files_done: 1, files_failed: 1 });
-    expect(statusOf(worker, job.id)).toEqual({ 'DSC00001.JPG': 'imported', 'DSC00002.JPG': 'failed' });
+    expect(statusOf(worker, job.id)).toEqual({ 'IMG_0001.JPG': 'imported', 'IMG_0002.JPG': 'failed' });
     expect(filesOf(worker, job.id)[1]).toMatchObject({ reason: 'read_error', error: 'PTP transfer failed' });
-    expect(await tree(path.join(worker.configDir, 'nas'))).toContain('2026/2026-10-23/DSC00001.JPG');
+    expect(await tree(path.join(worker.configDir, 'nas'))).toContain('2026/2026-10-23/IMG_0001.JPG');
     expect(existsSync(workDir)).toBe(false);
   });
 

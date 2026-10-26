@@ -91,17 +91,23 @@ export function failureText(results: ExportResultRow[]): string | null {
 }
 
 /**
- * Writes a file's final status (its error: the instances' failures, else `fallback`); an
- * imported file enters the dedupe index at once (R23).
+ * Writes a file's final status (its error: the instances' failures, else `fallback`). A file every
+ * instance did or skipped enters the dedupe index at once (R23); one they all skipped is
+ * `skipped` / `at_destination` (R25).
  */
 export function settleFile(st: JobState, p: PendingFile, status: FinalFileStatus, fallback?: string): void {
   p.final = status;
   st.deps.db
     .update(jobFiles)
-    .set({ status, checksum: p.media?.checksum ?? null, error: failureText(p.results) ?? fallback ?? null })
+    .set({
+      status,
+      reason: status === 'skipped' ? 'at_destination' : null,
+      checksum: p.media?.checksum ?? null,
+      error: failureText(p.results) ?? fallback ?? null,
+    })
     .where(eq(jobFiles.id, p.rowId))
     .run();
-  if (status !== 'imported') return;
+  if (status !== 'imported' && status !== 'skipped') return;
   st.deps.db
     .insert(importedFiles)
     .values({
@@ -114,7 +120,7 @@ export function settleFile(st: JobState, p: PendingFile, status: FinalFileStatus
     })
     .onConflictDoNothing()
     .run();
-  st.progress.fileImported();
+  if (status === 'imported') st.progress.fileImported();
 }
 
 /** Settles the file once every enabled instance has reported it. */

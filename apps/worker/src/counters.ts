@@ -5,13 +5,15 @@ import { VIDEO_EXTENSIONS, extOf } from './scan.ts';
 /**
  * A finished job's inventory. `total` is every row (the card as found); `bytes` is the size of
  * the files that landed somewhere (imported or partial); `verified` and `suspicious` count
- * landed files with a verified copy and with no capture date or one before 2001.
+ * landed files with a verified copy and with no capture date or one before 2001;
+ * `atDestination` is the part of `skipped` that every instance found already there (R25).
  */
 export interface Counts {
   total: number;
   imported: number;
   partial: number;
   skipped: number;
+  atDestination: number;
   ignored: number;
   failed: number;
   cancelled: number;
@@ -22,8 +24,8 @@ export interface Counts {
   suspicious: number;
 }
 
-/** What a processed file ends as. */
-export type FinalFileStatus = 'imported' | 'partial' | 'failed' | 'cancelled';
+/** What a processed file ends as; `skipped` means every instance found it already there (R25). */
+export type FinalFileStatus = 'imported' | 'skipped' | 'partial' | 'failed' | 'cancelled';
 
 type StatusCount = 'imported' | 'partial' | 'skipped' | 'ignored' | 'failed' | 'cancelled';
 
@@ -46,6 +48,7 @@ function hasSuspiciousDate(takenAt: string | null): boolean {
 function tally(c: Counts, row: JobFileRow): void {
   const key = STATUS_COUNTS.get(row.status ?? '');
   if (key !== undefined) c[key]++;
+  if (row.reason === 'at_destination') c.atDestination++;
   // Every media file on the card counts, skipped ones included; ignored files are not media.
   if (row.status !== 'ignored') {
     if (VIDEO_EXTENSIONS.has(extOf(row.relpath ?? ''))) c.videos++;
@@ -74,6 +77,7 @@ export function countsFromRows(rows: JobFileRow[], results: ExportResultRow[]): 
     imported: 0,
     partial: 0,
     skipped: 0,
+    atDestination: 0,
     ignored: 0,
     failed: 0,
     cancelled: 0,
@@ -102,20 +106,22 @@ export function dateRange(rows: JobFileRow[]): { date_min: string | null; date_m
 }
 
 /**
- * `cancelled` wins; a fatal error, or failures with nothing landed, is `failed`; any partial or
- * failed file makes the job `partial`; otherwise `success`.
+ * `cancelled` wins; a fatal error, or failures with nothing landed (a file found already at the
+ * destination counts as landed), is `failed`; any partial or failed file makes the job
+ * `partial`; otherwise `success`.
  */
 export function finalStatus(c: Counts, fatal?: string, cancelled?: boolean): JobStatus {
   if (cancelled) return 'cancelled';
-  if (fatal || (c.imported + c.partial === 0 && c.failed > 0)) return 'failed';
+  if (fatal || (c.imported + c.partial + c.atDestination === 0 && c.failed > 0)) return 'failed';
   if (c.partial > 0 || c.failed > 0) return 'partial';
   return 'success';
 }
 
 /**
- * One file's status from its export results. Only the enabled instances count. A missing result
- * means the file was not processed: `cancelled` when the job was cancelled, else a failure.
- * With no instance at all a file was sent nowhere, so it is never `imported`.
+ * One file's status from its export results. Only the enabled instances count. Every instance
+ * did or skipped it: `imported`, or `skipped` (at_destination) when all of them skipped it. A
+ * missing result means the file was not processed: `cancelled` when the job was cancelled, else
+ * a failure. With no instance at all a file was sent nowhere, so it is never `imported`.
  */
 export function fileStatusFrom(
   results: ExportResultRow[],
@@ -123,14 +129,17 @@ export function fileStatusFrom(
   cancelled: boolean,
 ): FinalFileStatus {
   const byInstance = new Map(results.map((r) => [r.exporter_id, r.status]));
+  const all = enabledInstanceIds.length;
   let ok = 0;
+  let skipped = 0;
   let missing = 0;
   for (const id of enabledInstanceIds) {
     const status = byInstance.get(id);
     if (status === undefined) missing++;
     else if (status !== 'failed') ok++;
+    if (status === 'skipped') skipped++;
   }
-  if (cancelled && (missing > 0 || enabledInstanceIds.length === 0)) return 'cancelled';
-  if (enabledInstanceIds.length > 0 && ok === enabledInstanceIds.length) return 'imported';
+  if (cancelled && (missing > 0 || all === 0)) return 'cancelled';
+  if (all > 0 && ok === all) return skipped === all ? 'skipped' : 'imported';
   return ok > 0 ? 'partial' : 'failed';
 }

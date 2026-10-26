@@ -152,16 +152,18 @@ function recordResult(
     p.media.checksum ??= r.file.checksum;
   }
   st.progress.reported(instance.id, p.scanned.size, r.status !== 'failed');
-  if (isCardReadError(p, r)) markReadError(st, p, r.error ?? READ_ERROR_PREFIX);
+  if (isCardReadError(p, instance.id, r)) markReadError(st, p, r.error ?? READ_ERROR_PREFIX);
   else settleIfComplete(st, card, p);
 }
 
 /**
- * A read error is the card's only while the file is still read from where the session put it.
- * Once an earlier instance made a local copy, a failed read is that instance's problem (partial).
+ * A read error makes the file unreadable (`failed` / `read_error`) only while no other instance
+ * has it. Once another instance did or skipped it, the file landed somewhere: the failed read is
+ * this instance's problem and the file ends `partial`, so it stays retryable.
  */
-function isCardReadError(p: Exportable, r: FileResult): boolean {
-  return r.status === 'failed' && r.error?.startsWith(READ_ERROR_PREFIX) === true && p.media.path === p.localPath;
+function isCardReadError(p: PendingFile, instanceId: string, r: FileResult): boolean {
+  if (r.status !== 'failed' || r.error?.startsWith(READ_ERROR_PREFIX) !== true) return false;
+  return !p.results.some((x) => x.exporter_id !== instanceId && x.status !== 'failed');
 }
 
 /** One `failed` row per file for this instance, then settle whatever that completes. */

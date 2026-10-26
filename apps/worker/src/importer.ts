@@ -121,8 +121,8 @@ async function scanPhase(st: JobState, card: MountedCard): Promise<void> {
   const scanned = await scanVolume(card.session, {
     requireDcim: card.resolved.general.require_dcim,
     extensions: card.resolved.extensions,
-    // Sidecars ride along only when an instance copies them; otherwise they are plain ignored files.
-    sidecars: card.instances.some((i) => i.config.sidecars === true),
+    // Always inventoried as sidecars of their media file (R26); copying them is each exporter's choice.
+    sidecars: true,
     imported: loadImportedKeys(db, st.job.volumeId),
   });
   const pending: PendingFile[] = [];
