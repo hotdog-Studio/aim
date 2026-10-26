@@ -223,7 +223,9 @@ class FolderExport {
     return check;
   }
 
+  /** `collision` governs only files that were on disk before this job; a path this job produced always takes `_n`. */
   private async target(file: MediaFile, dest: string): Promise<Target> {
+    if (this.claimed.has(dest)) return this.firstFreeSuffix(file, dest);
     const found = await this.probe(file, dest);
     if (found.state === 'free') return { kind: 'copy', dest, replacing: false };
     if (found.state === 'same') return { kind: 'present', dest, verified: found.verified };
@@ -306,11 +308,15 @@ class FolderExport {
     await Promise.all((file.sidecars ?? []).map((relpath) => this.copySidecar(relpath, src, dest, stem)));
   }
 
-  /** Source: beside `src` under the sidecar's own name; destination: beside `dest` under its stem. */
+  /**
+   * A sidecar shares its media file's stem, so it is found beside `src` under `src`'s stem
+   * (on the card, or after an earlier exporter renamed the copy) with the sidecar's own
+   * extension, and lands beside `dest` under `dest`'s stem.
+   */
   private async copySidecar(relpath: string, src: string, dest: string, stem: string): Promise<void> {
-    const name = path.posix.basename(relpath);
-    const from = path.join(path.dirname(src), name);
-    const to = path.join(path.dirname(dest), stem + path.posix.extname(name));
+    const ext = path.posix.extname(relpath);
+    const from = path.join(path.dirname(src), stemOf(path.basename(src)) + ext);
+    const to = path.join(path.dirname(dest), stem + ext);
     try {
       const st = await fs.promises.stat(from);
       await hashingCopy(from, to, { mtime: st.mtimeMs });

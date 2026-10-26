@@ -205,6 +205,23 @@ describe('export', () => {
     ]);
   });
 
+  it.each(['skip', 'overwrite'])(
+    'suffixes an in-job duplicate under collision %s instead of applying the policy (R16)',
+    async (collision) => {
+      const config = { collision, filename_template: '{YYYY}{MM}{DD}_{HH}{mm}{ss}.{ext}' };
+      const results = await runExport(config, [
+        await cardFile('DCIM/100MSDCF/DSC04512.ARW', 'shot one'),
+        await cardFile('DCIM/100MSDCF/DSC04513.ARW', 'shot two'),
+      ]);
+      expect(results.map((r) => [r.status, r.location])).toEqual([
+        ['done', dated('20261023_143012.ARW')],
+        ['done', dated('20261023_143012_1.ARW')],
+      ]);
+      expect(await text(dated('20261023_143012.ARW'))).toBe('shot one');
+      expect(await text(dated('20261023_143012_1.ARW'))).toBe('shot two');
+    },
+  );
+
   it('re-reads under verify reread, retries once on a mismatch, then fails and removes the copy', async () => {
     const realRename = fs.promises.rename;
     const rename = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
@@ -246,6 +263,28 @@ describe('export', () => {
       expect(result).toMatchObject({ status: 'done', location: dated('20261023_DSC04512.ARW') });
       expect(await text(dated('20261023_DSC04512.xmp'))).toBe('<xmp/>');
       expect(Math.round((await stat(dated('20261023_DSC04512.xmp'))).mtimeMs)).toBe(MTIME);
+    });
+
+    it('finds the sidecar under the stem of a local copy an earlier exporter renamed (R17)', async () => {
+      const prev = path.join(dir, 'prev', '2026');
+      await mkdir(prev, { recursive: true });
+      await writeFile(path.join(prev, 'RENAMED_1.ARW'), 'raw');
+      await writeFile(path.join(prev, 'RENAMED_1.xmp'), '<xmp renamed/>');
+      const file: MediaFile = {
+        path: path.join(prev, 'RENAMED_1.ARW'),
+        relpath: 'DCIM/100MSDCF/DSC.ARW',
+        size: 3,
+        mtime: MTIME,
+        taken: TAKEN,
+        kind: 'photo',
+        fileRowId: nextRowId++,
+        sidecars: ['DCIM/100MSDCF/DSC.xmp'],
+      };
+      const ctx = context();
+      const [result] = await runExport(renamed, [file], ctx);
+      expect(result).toMatchObject({ status: 'done', location: dated('20261023_DSC.ARW') });
+      expect(await text(dated('20261023_DSC.xmp'))).toBe('<xmp renamed/>');
+      expect(ctx.logs).toEqual([]);
     });
 
     it('leaves sidecars behind when the layout turns them off', async () => {
