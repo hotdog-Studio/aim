@@ -42,5 +42,5 @@ test.each(CLIENT_SAFE)('%s reaches no node:* module or native driver at runtime'
 });
 
 test('the full barrel does reach the SQLite driver (guards the import scan itself)', () => {
-  expect(runtimeImports(exportsMap['.']!)).toEqual(expect.arrayContaining(['node:url', 'better-sqlite3']));
+  expect(runtimeImports(exportsMap['.']!)).toEqual(expect.arrayContaining(['node:path', 'better-sqlite3']));
 });

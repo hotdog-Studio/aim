@@ -1,4 +1,4 @@
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
@@ -23,9 +23,12 @@ export function openDb(path: string): Db {
  * own table-rebuild pragmas cannot do it), checked afterwards and always
  * switched back on. `migrationsFolder` defaults to `packages/core/migrations`
  * beside this file; a bundled build passes the folder it copied them to.
+ * The default is built with `join(import.meta.dirname, …)`, not
+ * `new URL('…', import.meta.url)`: Next's bundler (the web imports this
+ * module) resolves the URL form as an asset and fails on a directory.
  */
 export function migrateDb(db: Db, opts?: { migrationsFolder?: string }): void {
-  const migrationsFolder = opts?.migrationsFolder ?? fileURLToPath(new URL('../../migrations', import.meta.url));
+  const migrationsFolder = opts?.migrationsFolder ?? join(import.meta.dirname, '..', '..', 'migrations');
   db.sqlite.pragma('foreign_keys = OFF');
   try {
     migrate(db, { migrationsFolder });

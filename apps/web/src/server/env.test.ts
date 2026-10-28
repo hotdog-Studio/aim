@@ -1,0 +1,36 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { authDisabled, configDir, publicUrl, workerUrl } from './env.ts';
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+describe('env', () => {
+  it('falls back to the container defaults', () => {
+    for (const name of ['AIM_CONFIG_DIR', 'AIM_WORKER_URL', 'AIM_AUTH', 'AIM_PUBLIC_URL']) {
+      vi.stubEnv(name, undefined);
+    }
+    expect(configDir()).toBe('/config');
+    expect(workerUrl()).toBe('http://127.0.0.1:8001');
+    expect(authDisabled()).toBe(false);
+    expect(publicUrl()).toBeUndefined();
+  });
+
+  it('reads the AIM_* overrides on every call', () => {
+    vi.stubEnv('AIM_CONFIG_DIR', '/tmp/aim');
+    vi.stubEnv('AIM_WORKER_URL', 'http://127.0.0.1:9001');
+    vi.stubEnv('AIM_AUTH', 'off');
+    vi.stubEnv('AIM_PUBLIC_URL', 'https://aim.local');
+    expect(configDir()).toBe('/tmp/aim');
+    expect(workerUrl()).toBe('http://127.0.0.1:9001');
+    expect(authDisabled()).toBe(true);
+    expect(publicUrl()).toBe('https://aim.local');
+  });
+
+  it('disables auth only for AIM_AUTH=off and treats an empty AIM_PUBLIC_URL as unset', () => {
+    vi.stubEnv('AIM_AUTH', 'on');
+    vi.stubEnv('AIM_PUBLIC_URL', '');
+    expect(authDisabled()).toBe(false);
+    expect(publicUrl()).toBeUndefined();
+  });
+});
