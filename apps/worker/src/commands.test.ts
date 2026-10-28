@@ -8,12 +8,13 @@ import { exportResults, importedFiles, jobFiles, jobLog, jobs, settings, volumes
 import type { JobRow, VolumeRow } from '@aim/core/db';
 import type { DeviceView, StateSnapshot } from '@aim/core/events';
 import type { TreeNode } from '@aim/core/layout';
-import type { ExporterType } from '@aim/core/plugins';
+import type { ExporterType, Source } from '@aim/core/plugins';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { ForbiddenError } from './errors.ts';
 import { allowedRoots, listDirs } from './fsdirs.ts';
+import { DirSession } from './sources/dir-session.ts';
 
 const DCIM = 'DCIM/100MSDCF';
 const NAMES = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.JPG', 'DSC00004.JPG', 'DSC00005.JPG'];
@@ -563,6 +564,72 @@ describe('without AIM_TEST_HOOKS', () => {
     expect(paths).toHaveLength(6);
     expect(paths).toContain('/2026/2026-10-23/DSC04512.ARW');
     expect(tree.children?.map((c) => c.name)).toContain('2026');
+  });
+});
+
+describe('a manual import while the card is still being opened', () => {
+  const ID = 'stub-card';
+  let scratch: string;
+  let worker: TestWorker;
+  let opens = 0;
+  let finishOpen = (): void => {};
+  /** The card's states as device events reported them. */
+  const states: string[] = [];
+
+  beforeAll(async () => {
+    scratch = await mkdtemp(path.join(tmpdir(), 'aim-opening-'));
+    const card = path.join(scratch, 'card');
+    await writeFiveCard(card);
+    const opened = new Promise<void>((resolve) => {
+      finishOpen = resolve;
+    });
+    // The first open, the add-time one, waits until the test lets it finish.
+    const source: Source = {
+      kind: 'fake',
+      poll: async () => [{ id: ID, sourceKind: 'fake', label: 'stub' }],
+      open: async (dev) => {
+        opens++;
+        if (opens === 1) await opened;
+        return new DirSession(dev.id, card, async () => {});
+      },
+    };
+    worker = await startWorker({ sources: [source], env: { AIM_AUTO_IMPORT: '0' } });
+    worker.bus.on((e) => {
+      if (e.type === 'device' && e.device.id === ID) states.push(e.device.state);
+    });
+  }, 60_000);
+
+  afterAll(async () => {
+    finishOpen();
+    await worker?.stop();
+    await rm(scratch, { recursive: true, force: true });
+  });
+
+  it('answers 409, then the card waits per its settings and never shows an error', async () => {
+    await worker.waitFor((s) => deviceIn(s, ID)?.state === 'detected' && opens === 1);
+    configure(worker, {
+      general: { auto_import: false },
+      exporters: [{ id: 'nas', type: 'folder', name: 'NAS', config: { root: path.join(scratch, 'nas') } }],
+    });
+
+    const early = await worker.post(`/devices/${ID}/import`, { exporters: ['nas'] });
+    expect(early.status).toBe(409);
+    expect(await early.json()).toEqual({ error: 'Card is still being detected' });
+    expect(worker.db.select().from(jobs).all()).toEqual([]);
+
+    finishOpen();
+    const s = await worker.waitFor((st) => deviceIn(st, ID)?.state === 'waiting');
+    expect(deviceIn(s, ID)).toMatchObject({ state: 'waiting', message: 'Auto-import is off' });
+
+    // Once the gate has run, the import goes ahead and the card follows its job.
+    const res = await worker.post(`/devices/${ID}/import`, { exporters: ['nas'] });
+    expect(res.status).toBe(202);
+    const { job_id } = await json<{ job_id: number }>(res);
+    expect(await jobEnds(worker, job_id, 'success')).toMatchObject({ files_done: 5 });
+    await worker.waitFor((st) => deviceIn(st, ID)?.state === 'done');
+    // The listener may join after the first `detected` frame; repeats (progress) are folded.
+    const seen = states.filter((st, i) => st !== 'detected' && st !== states[i - 1]);
+    expect(seen).toEqual(['waiting', 'importing', 'done']);
   });
 });
 

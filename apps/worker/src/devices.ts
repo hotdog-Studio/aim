@@ -202,8 +202,17 @@ export class DeviceManager {
   }
 
   /**
+   * Whether the gate still owns the card after an await: it is still connected at `key` and still
+   * `detected`. A job that started meanwhile (a retry), an unmount or a removal takes it over.
+   */
+  private stillGating(key: string, device: Device): boolean {
+    return this.devices.get(key) === device && device.state === 'detected';
+  }
+
+  /**
    * The add-time gate: an ignored card is left alone, a card sharing a connected card's id is
-   * held, any other is opened, checked for DCIM, then started or left waiting.
+   * held, any other is opened, checked for DCIM, then started or left waiting. After each await
+   * the gate stops if something else took the card over.
    */
   private async admit(key: string, device: Device, source: Source, row: VolumeRow): Promise<void> {
     if (row.ignored) {
@@ -224,16 +233,19 @@ export class DeviceManager {
     try {
       session = await this.openOnce(device, source);
     } catch (e) {
-      this.fail(device, messageOf(e));
+      if (this.stillGating(key, device)) this.fail(device, messageOf(e));
       return;
     }
+    if (!this.stillGating(key, device)) return;
     const rules = parseRules(row.rules);
     const resolved = resolveSettings(this.deps.settings(), rules);
+    const camera = !resolved.general.require_dcim || (await session.hasDcim());
+    if (!this.stillGating(key, device)) return;
 
-    if (resolved.general.require_dcim && !(await session.hasDcim())) {
-      await this.release(device);
+    if (!camera) {
       device.state = 'not_camera';
       this.emitDevice(device);
+      await this.release(device);
       return;
     }
     this.deps.notify?.({ name: 'card.detected', at: this.iso(), volume: row });
@@ -313,11 +325,13 @@ export class DeviceManager {
   private async regate(key: string, device: Device, source: Source, row: VolumeRow): Promise<void> {
     if (row.ignored) {
       if (device.state === 'ignored') return;
-      await this.release(device);
+      // The state changes before the release awaits, so nothing can start the card meanwhile.
       device.state = 'ignored';
       device.message = undefined;
       this.emitDevice(device);
+      await this.release(device);
     } else if (device.state === 'ignored') {
+      // `admit` re-checks the card after each await, as on a plug-in.
       device.state = 'detected';
       await this.admit(key, device, source, row);
     } else if (device.session) {

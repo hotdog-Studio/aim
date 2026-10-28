@@ -168,6 +168,8 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
     async import(deviceId, body) {
       const { exporters } = ImportCommandSchema.parse(body);
       const device = devices.require(deviceId);
+      // The add-time gate is still opening and checking the card; it decides first.
+      if (device.state === 'detected') throw new ConflictError('Card is still being detected');
       if (device.state === 'importing') throw new ConflictError('Import in progress');
       if (device.state === 'ignored') throw new ConflictError('Card is ignored');
       const jobId = await queue.enqueue(deviceId, 'manual', { exporters });

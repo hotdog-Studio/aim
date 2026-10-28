@@ -662,6 +662,70 @@ describe('DeviceManager', () => {
   });
 });
 
+describe('the add-time gate after its open resolves', () => {
+  /** A source whose opens wait until the test settles them; `present` drives what poll reports. */
+  function slowSource(info: DeviceInfo) {
+    const pending: Array<{ resolve: (s: SourceSession) => void; reject: (e: Error) => void }> = [];
+    const src = {
+      present: true,
+      kind: 'fake' as const,
+      poll: async () => (src.present ? [info] : []),
+      open: () =>
+        new Promise<SourceSession>((resolve, reject) => {
+          pending.push({ resolve, reject });
+        }),
+    };
+    const opened = async (): Promise<void> => {
+      while (pending.length === 0) await new Promise((r) => setImmediate(r));
+    };
+    return { src, pending, opened };
+  }
+
+  it('leaves a card a job took over during the open alone: no auto enqueue, still importing', async () => {
+    const { src, pending, opened } = slowSource({ id: 'slow', sourceKind: 'fake' });
+    const dm = make([src]);
+    const ticking = dm.tick();
+    await opened();
+    expect(dm.get('slow')?.state).toBe('detected');
+    dm.jobStarted('slow', 7);
+    pending[0]?.resolve(okSession('slow'));
+    await ticking;
+    expect(dm.get('slow')).toMatchObject({ state: 'importing', jobId: 7 });
+    expect(enqueued).toEqual([]);
+    expect(notified).toEqual([]);
+  });
+
+  it('does not mark a card a job took over as error when the open fails', async () => {
+    const { src, pending, opened } = slowSource({ id: 'slow', sourceKind: 'fake' });
+    const dm = make([src]);
+    const ticking = dm.tick();
+    await opened();
+    dm.jobStarted('slow', 7);
+    pending[0]?.reject(new Error('mount failed'));
+    await ticking;
+    expect(dm.get('slow')).toMatchObject({ state: 'importing', jobId: 7 });
+  });
+
+  it('does not gate a card that was pulled while it was being opened again (R33)', async () => {
+    const { src, pending, opened } = slowSource({ id: 'slow', sourceKind: 'fake' });
+    db.insert(volumes).values({ id: 'slow', ignored: 1 }).run();
+    const dm = make([src]);
+    await dm.tick();
+    expect(dm.get('slow')?.state).toBe('ignored');
+    db.update(volumes).set({ ignored: 0 }).where(eq(volumes.id, 'slow')).run();
+    const reevaluating = dm.reevaluate('slow');
+    await opened();
+    src.present = false;
+    await dm.tick();
+    expect(dm.get('slow')).toBeUndefined();
+    events = [];
+    pending[0]?.resolve(okSession('slow'));
+    await reevaluating;
+    expect(enqueued).toEqual([]);
+    expect(events).toEqual([]);
+  });
+});
+
 describe('DeviceManager.reevaluate (R33)', () => {
   it('starts a card that waited for an exporter once one is enabled', async () => {
     await card('basic');
