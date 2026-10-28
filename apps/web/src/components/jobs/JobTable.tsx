@@ -1,0 +1,74 @@
+import type { ReactElement } from 'react';
+import { formatBytes, formatCaptureRange, formatElapsed, formatTimestamp } from '../../lib/format.ts';
+import type { ExporterRef } from '../../lib/types.ts';
+import type { JobListItem } from '../../server/queries.ts';
+import { Link } from '../ui/Link.ts';
+import { Table } from '../ui/Table.tsx';
+import { ExporterChips } from './ExporterChips.tsx';
+import { StatusBadge } from './StatusBadge.tsx';
+
+const FILES_ORDER = 'On card / imported / skipped / ignored / failed';
+
+/** `340 / 118 / 210 / 12 / 0`: on card, imported, skipped, ignored, failed. */
+function filesCell(job: JobListItem): string {
+  return [job.files_total, job.files_done, job.files_skipped, job.files_ignored, job.files_failed]
+    .map((n) => n ?? 0)
+    .join(' / ');
+}
+
+/**
+ * The jobs catalogue, newest first as given. Start times show in the container's zone `tz`
+ * (R78) and link to the job; capture dates are wall-clock days, cut rather than converted.
+ */
+export function JobTable({
+  items,
+  exporters,
+  tz,
+}: Readonly<{ items: JobListItem[]; exporters: ExporterRef[]; tz: string }>): ReactElement {
+  if (items.length === 0) return <p className="text-zinc-600 dark:text-zinc-400">No imports yet</p>;
+  return (
+    <Table>
+      <thead>
+        <tr>
+          <th>Date</th>
+          <th>Card</th>
+          <th>Exporters</th>
+          <th>Status</th>
+          <th className="num" title={FILES_ORDER}>
+            Files
+          </th>
+          <th className="num">Size</th>
+          <th>Capture range</th>
+          <th className="num">Duration</th>
+        </tr>
+      </thead>
+      <tbody>
+        {items.map((job) => (
+          <tr key={job.id}>
+            <td className="font-mono whitespace-nowrap">
+              <Link href={`/jobs/${job.id}`}>{formatTimestamp(job.started_at, tz)}</Link>
+            </td>
+            <td>
+              {job.nickname ?? job.label ?? job.volume_id ?? '—'}
+              {job.retry_of !== null && (
+                <div className="text-xs text-zinc-500">
+                  retry of <Link href={`/jobs/${job.retry_of}`}>#{job.retry_of}</Link>
+                </div>
+              )}
+            </td>
+            <td>
+              <ExporterChips summary={job.exporter_summary} exporters={exporters} />
+            </td>
+            <td>
+              <StatusBadge status={job.status} />
+            </td>
+            <td className="num whitespace-nowrap">{filesCell(job)}</td>
+            <td className="num whitespace-nowrap">{formatBytes(job.bytes_done ?? 0)}</td>
+            <td className="font-mono whitespace-nowrap">{formatCaptureRange(job.date_min, job.date_max)}</td>
+            <td className="num whitespace-nowrap">{formatElapsed(job.started_at, job.finished_at)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </Table>
+  );
+}

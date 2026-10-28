@@ -1,10 +1,25 @@
-import { formatDuration } from '@aim/core/notifications';
+import { formatDateRange, formatDuration } from '@aim/core/notifications';
 
 export { formatBytes, formatDuration, formatRate } from '@aim/core/notifications';
 
 /** A job's ETA in seconds as '51 s' or '4 min 12 s'; '—' while it is unknown. */
 export function formatEta(s: number | null): string {
   return s === null ? '—' : formatDuration(s * 1000);
+}
+
+/**
+ * A job's capture dates (`date_min`, `date_max`) as days: '2026-10-01 – 2026-10-03', one date
+ * when they share a day or one is missing, '—' when there are none. These are wall-clock EXIF
+ * values, so they are cut, never converted (R78); notifications print the same range.
+ */
+export function formatCaptureRange(min: string | null | undefined, max: string | null | undefined): string {
+  return formatDateRange(min, max) || '—';
+}
+
+/** The time between two instants ('4 min 12 s'); '—' until both are known and readable. */
+export function formatElapsed(from: string | null | undefined, to: string | null | undefined): string {
+  const ms = Date.parse(to ?? '') - Date.parse(from ?? '');
+  return Number.isNaN(ms) ? '—' : formatDuration(ms);
 }
 
 const minuteFormats = new Map<string, Intl.DateTimeFormat>();

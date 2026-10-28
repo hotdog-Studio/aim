@@ -38,7 +38,11 @@ export function formatRate(bps: number): string {
   return `${formatBytes(bps)}/s`;
 }
 
-function dateRange(min: string | null | undefined, max: string | null | undefined): string {
+/**
+ * EXIF capture dates as days, cut and never converted: '2026-10-01 – 2026-10-03', one date
+ * when they share a day or one is missing, '' when both are.
+ */
+export function formatDateRange(min: string | null | undefined, max: string | null | undefined): string {
   const a = min ? min.slice(0, 10) : '';
   const b = max ? max.slice(0, 10) : '';
   if (a && b && a !== b) return `${a} – ${b}`;
@@ -59,7 +63,7 @@ export function jobTokens(ev: NotifyEvent, publicUrl?: string): Record<string, s
     files_failed: String(job?.files_failed ?? 0),
     size: formatBytes(job?.bytes_done ?? 0),
     duration: Number.isFinite(started) && Number.isFinite(finished) ? formatDuration(finished - started) : '',
-    date_range: dateRange(job?.date_min, job?.date_max),
+    date_range: formatDateRange(job?.date_min, job?.date_max),
     job_url: publicUrl && job ? `${publicUrl.replace(/\/$/, '')}/jobs/${job.id}` : '',
     message: ev.message ?? '',
     event: ev.name,
