@@ -1,0 +1,307 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { migrateDb, sessions, users } from '@aim/core/db';
+import type { Db } from '@aim/core/db';
+import { HttpError } from '@aim/core/events';
+import { eq } from 'drizzle-orm';
+import {
+  CSRF_HEADER,
+  PasswordSchema,
+  SESSION_COOKIE,
+  SESSION_LONG_MS,
+  SESSION_SHORT_MS,
+  clearSessionCookie,
+  createSession,
+  deleteAllSessions,
+  deleteSession,
+  ensureEnvUser,
+  getSession,
+  getSessionByToken,
+  hashPassword,
+  hashToken,
+  isSecureRequest,
+  requireCsrf,
+  requireSession,
+  sessionCookie,
+  userCount,
+  verifyPassword,
+} from './auth.ts';
+import { getDb, resetDbForTests } from './db.ts';
+
+let configDir: string;
+let db: Db;
+const T0 = new Date('2026-01-01T00:00:00.000Z');
+const at = (ms: number) => new Date(T0.getTime() + ms);
+const MIN = 60_000;
+
+beforeEach(async () => {
+  configDir = await mkdtemp(path.join(tmpdir(), 'aim-web-auth-'));
+  vi.stubEnv('AIM_CONFIG_DIR', configDir);
+  resetDbForTests();
+  db = getDb();
+  migrateDb(db);
+});
+
+afterEach(async () => {
+  resetDbForTests();
+  vi.unstubAllEnvs();
+  await rm(configDir, { recursive: true, force: true });
+});
+
+function addUser(username = 'admin'): number {
+  return db
+    .insert(users)
+    .values({ username, password_hash: 'x', created_at: T0.toISOString() })
+    .returning({ id: users.id })
+    .get().id;
+}
+
+const withCookie = (token: string, init: RequestInit = {}, url = 'http://localhost/api/x') =>
+  new Request(url, {
+    ...init,
+    headers: { ...(init.headers as Record<string, string>), cookie: `${SESSION_COOKIE}=${token}` },
+  });
+
+describe('passwords', () => {
+  it('verifies the right password and rejects a wrong one', async () => {
+    const hash = await hashPassword('secret12');
+    expect(hash).toMatch(/^\$argon2id\$/);
+    expect(await verifyPassword(hash, 'secret12')).toBe(true);
+    expect(await verifyPassword(hash, 'secret13')).toBe(false);
+  });
+
+  it('PasswordSchema requires 8 characters', () => {
+    expect(PasswordSchema.safeParse('1234567').success).toBe(false);
+    expect(PasswordSchema.safeParse('12345678').success).toBe(true);
+  });
+});
+
+describe('createSession', () => {
+  it('stores only the token hash, with a csrf token and metadata', async () => {
+    const uid = addUser();
+    const s = await createSession(db, uid, { remember: false, ip: '1.2.3.4', userAgent: 'ua', now: T0 });
+    expect(s.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(s.csrf).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    const rows = db.select().from(sessions).all();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      token_hash: hashToken(s.token),
+      user_id: uid,
+      csrf: s.csrf,
+      ip: '1.2.3.4',
+      user_agent: 'ua',
+      remember: 0,
+    });
+    expect(JSON.stringify(rows)).not.toContain(s.token);
+    expect(hashToken('abc')).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('expires in 12 h without remember and 30 d with it', async () => {
+    const uid = addUser();
+    const short = await createSession(db, uid, { remember: false, now: T0 });
+    const long = await createSession(db, uid, { remember: true, now: T0 });
+    expect(short.expiresAt).toBe(at(SESSION_SHORT_MS).toISOString());
+    expect(long.expiresAt).toBe(at(SESSION_LONG_MS).toISOString());
+    expect(SESSION_SHORT_MS).toBe(12 * 3600_000);
+    expect(SESSION_LONG_MS).toBe(30 * 86400_000);
+    const rows = db.select().from(sessions).where(eq(sessions.token_hash, hashToken(long.token))).all();
+    expect(rows[0]?.remember).toBe(1);
+  });
+});
+
+describe('getSession', () => {
+  it('returns the user, csrf, hash and expiry for a live session', async () => {
+    const uid = addUser('alice');
+    const s = await createSession(db, uid, { remember: false, now: T0 });
+    const info = await getSession(withCookie(s.token), at(MIN));
+    expect(info).toEqual({
+      user: { id: uid, username: 'alice' },
+      csrf: s.csrf,
+      tokenHash: hashToken(s.token),
+      expiresAt: s.expiresAt,
+    });
+  });
+
+  it('is null without a cookie, with other cookies, or with an unknown token', async () => {
+    expect(await getSession(new Request('http://localhost/'), T0)).toBeNull();
+    expect(
+      await getSession(new Request('http://localhost/', { headers: { cookie: 'other=1' } }), T0),
+    ).toBeNull();
+    expect(await getSession(withCookie('nope'), T0)).toBeNull();
+    expect(await getSessionByToken('nope', T0)).toBeNull();
+  });
+
+  it('finds the session cookie among several', async () => {
+    const uid = addUser();
+    const s = await createSession(db, uid, { remember: false, now: T0 });
+    const req = new Request('http://localhost/', {
+      headers: { cookie: `a=1; ${SESSION_COOKIE}=${s.token}; b=2` },
+    });
+    expect((await getSession(req, at(MIN)))?.user.id).toBe(uid);
+  });
+
+  it('deletes an expired row and returns null', async () => {
+    const uid = addUser();
+    const s = await createSession(db, uid, { remember: false, now: T0 });
+    expect(await getSession(withCookie(s.token), at(SESSION_SHORT_MS))).toBeNull();
+    expect(db.select().from(sessions).all()).toHaveLength(0);
+  });
+
+  it('does not slide within 5 minutes of the last slide', async () => {
+    const uid = addUser();
+    const s = await createSession(db, uid, { remember: false, now: T0 });
+    const info = await getSession(withCookie(s.token), at(5 * MIN));
+    expect(info?.expiresAt).toBe(s.expiresAt);
+  });
+
+  it('slides by the short lifetime after more than 5 minutes', async () => {
+    const uid = addUser();
+    const s = await createSession(db, uid, { remember: false, now: T0 });
+    const info = await getSession(withCookie(s.token), at(10 * MIN));
+    expect(info?.expiresAt).toBe(at(10 * MIN + SESSION_SHORT_MS).toISOString());
+    const row = db.select().from(sessions).get();
+    expect(row?.expires_at).toBe(info?.expiresAt);
+    // measured from the new slide, so a hit 3 min later does not slide again
+    const again = await getSession(withCookie(s.token), at(13 * MIN));
+    expect(again?.expiresAt).toBe(info?.expiresAt);
+  });
+
+  it('slides a remembered session by 30 days, even after an earlier slide', async () => {
+    const uid = addUser();
+    const s = await createSession(db, uid, { remember: true, now: T0 });
+    const first = await getSession(withCookie(s.token), at(10 * MIN));
+    expect(first?.expiresAt).toBe(at(10 * MIN + SESSION_LONG_MS).toISOString());
+    const second = await getSession(withCookie(s.token), at(20 * MIN));
+    expect(second?.expiresAt).toBe(at(20 * MIN + SESSION_LONG_MS).toISOString());
+  });
+});
+
+describe('requireSession', () => {
+  it('is 401 without a cookie or with a bad token', async () => {
+    const err = await requireSession(new Request('http://localhost/api/x')).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(HttpError);
+    expect(err).toMatchObject({ status: 401, message: 'Unauthorized' });
+    await expect(requireSession(withCookie('bad'))).rejects.toMatchObject({ status: 401 });
+  });
+
+  it('resolves the session for a valid cookie', async () => {
+    const uid = addUser();
+    const s = await createSession(db, uid, { remember: false });
+    expect((await requireSession(withCookie(s.token))).user.id).toBe(uid);
+  });
+
+  it('resolves the anonymous user when AIM_AUTH=off', async () => {
+    vi.stubEnv('AIM_AUTH', 'off');
+    expect(await requireSession(new Request('http://localhost/api/x'))).toEqual({
+      user: { id: 0, username: 'anonymous' },
+      csrf: 'off',
+      tokenHash: '',
+      expiresAt: '',
+    });
+  });
+});
+
+describe('requireCsrf', () => {
+  const session = { user: { id: 1, username: 'a' }, csrf: 'tok-123', tokenHash: 'h', expiresAt: '' };
+  const req = (method: string, csrf?: string) =>
+    new Request('http://localhost/api/x', {
+      method,
+      headers: csrf === undefined ? {} : { [CSRF_HEADER]: csrf },
+    });
+
+  it('rejects a wrong or missing header on mutating methods with 403', () => {
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+      expect(() => requireCsrf(req(method, 'wrong'), session)).toThrow(HttpError);
+      expect(() => requireCsrf(req(method), session)).toThrow('CSRF token mismatch');
+      expect(() => requireCsrf(req(method, 'tok-12x'), session)).toThrow(
+        expect.objectContaining({ status: 403 }),
+      );
+    }
+  });
+
+  it('passes with the right header', () => {
+    expect(() => requireCsrf(req('POST', 'tok-123'), session)).not.toThrow();
+  });
+
+  it('never checks GET', () => {
+    expect(() => requireCsrf(req('GET'), session)).not.toThrow();
+    expect(() => requireCsrf(req('GET', 'wrong'), session)).not.toThrow();
+  });
+
+  it('is skipped when AIM_AUTH=off', () => {
+    vi.stubEnv('AIM_AUTH', 'off');
+    expect(() => requireCsrf(req('POST', 'wrong'), session)).not.toThrow();
+  });
+});
+
+describe('cookies', () => {
+  const exp = '2026-02-01T00:00:00.000Z';
+
+  it('sessionCookie has HttpOnly, SameSite=Lax, Expires and Secure only when asked', () => {
+    const plain = sessionCookie('tok', exp, false);
+    expect(plain).toBe(`aim_session=tok; Path=/; HttpOnly; SameSite=Lax; Expires=${new Date(exp).toUTCString()}`);
+    expect(plain).not.toContain('Secure');
+    expect(sessionCookie('tok', exp, true)).toBe(`${plain}; Secure`);
+  });
+
+  it('clearSessionCookie expires immediately', () => {
+    expect(clearSessionCookie()).toBe('aim_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
+  });
+
+  it('isSecureRequest honours X-Forwarded-Proto and the URL protocol', () => {
+    expect(isSecureRequest(new Request('http://x/'))).toBe(false);
+    expect(isSecureRequest(new Request('https://x/'))).toBe(true);
+    expect(isSecureRequest(new Request('http://x/', { headers: { 'x-forwarded-proto': 'https' } }))).toBe(true);
+    expect(
+      isSecureRequest(new Request('http://x/', { headers: { 'x-forwarded-proto': 'https, http' } })),
+    ).toBe(true);
+    expect(
+      isSecureRequest(new Request('http://x/', { headers: { 'x-forwarded-proto': 'http, https' } })),
+    ).toBe(false);
+  });
+});
+
+describe('deleting sessions', () => {
+  it("deleteSession removes one row; deleteAllSessions removes a user's and counts them", async () => {
+    const a = addUser('a');
+    const b = addUser('b');
+    const s1 = await createSession(db, a, { remember: false });
+    await createSession(db, a, { remember: true });
+    await createSession(db, b, { remember: false });
+    await deleteSession(db, hashToken(s1.token));
+    expect(db.select().from(sessions).all()).toHaveLength(2);
+    expect(await deleteAllSessions(db, a)).toBe(1);
+    expect(await deleteAllSessions(db, a)).toBe(0);
+    expect(db.select().from(sessions).all()).toHaveLength(1);
+  });
+});
+
+describe('ensureEnvUser and userCount', () => {
+  it('creates the user, then overwrites the hash keeping the id and sessions', async () => {
+    expect(await userCount(db)).toBe(0);
+    await ensureEnvUser(db, { AIM_USERNAME: 'root', AIM_PASSWORD: 'first-pass' });
+    expect(await userCount(db)).toBe(1);
+    const first = db.select().from(users).get()!;
+    expect(await verifyPassword(first.password_hash, 'first-pass')).toBe(true);
+    const s = await createSession(db, first.id, { remember: false });
+
+    await ensureEnvUser(db, { AIM_USERNAME: 'root', AIM_PASSWORD: 'second-pass' });
+    expect(await userCount(db)).toBe(1);
+    const second = db.select().from(users).get()!;
+    expect(second.id).toBe(first.id);
+    expect(await verifyPassword(second.password_hash, 'second-pass')).toBe(true);
+    expect(await verifyPassword(second.password_hash, 'first-pass')).toBe(false);
+    expect((await getSessionByToken(s.token))?.user.id).toBe(first.id);
+  });
+
+  it('does nothing unless both variables are set and non-empty', async () => {
+    await ensureEnvUser(db, {});
+    await ensureEnvUser(db, { AIM_USERNAME: 'root' });
+    await ensureEnvUser(db, { AIM_PASSWORD: 'first-pass' });
+    await ensureEnvUser(db, { AIM_USERNAME: '', AIM_PASSWORD: 'first-pass' });
+    await ensureEnvUser(db, { AIM_USERNAME: 'root', AIM_PASSWORD: '' });
+    expect(await userCount(db)).toBe(0);
+  });
+});

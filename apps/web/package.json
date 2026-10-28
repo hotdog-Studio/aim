@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@aim/core": "workspace:*",
+    "@node-rs/argon2": "2.2.2",
     "drizzle-orm": "^0.45.4",
     "next": "16.4.3",
     "react": "19.3.1",

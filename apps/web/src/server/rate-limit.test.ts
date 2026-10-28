@@ -1,0 +1,61 @@
+import { describe, expect, it } from 'vitest';
+import { LoginRateLimiter, loginLimiter } from './rate-limit.ts';
+
+const MIN = 60_000;
+
+function make() {
+  let t = 1_000_000;
+  const limiter = new LoginRateLimiter(5, 15 * MIN, () => t);
+  return {
+    limiter,
+    advance: (ms: number) => {
+      t += ms;
+    },
+  };
+}
+
+describe('LoginRateLimiter', () => {
+  it('allows 5 failures, blocks on the 6th, and unblocks after the window', () => {
+    const { limiter, advance } = make();
+    for (let i = 0; i < 5; i++) limiter.fail('1.1.1.1');
+    expect(limiter.blocked('1.1.1.1')).toBe(false);
+    limiter.fail('1.1.1.1');
+    expect(limiter.blocked('1.1.1.1')).toBe(true);
+    advance(15 * MIN + 1);
+    expect(limiter.blocked('1.1.1.1')).toBe(false);
+  });
+
+  it('tracks each ip separately', () => {
+    const { limiter } = make();
+    for (let i = 0; i < 6; i++) limiter.fail('a');
+    expect(limiter.blocked('a')).toBe(true);
+    expect(limiter.blocked('b')).toBe(false);
+  });
+
+  it('retryAfterMs is the time until the count drops back to max', () => {
+    const { limiter, advance } = make();
+    expect(limiter.retryAfterMs('a')).toBe(0);
+    for (let i = 0; i < 5; i++) {
+      limiter.fail('a');
+      advance(MIN);
+    }
+    expect(limiter.retryAfterMs('a')).toBe(0);
+    limiter.fail('a'); // the first failure is 5 min old, the sixth is fresh
+    expect(limiter.retryAfterMs('a')).toBe(10 * MIN);
+    advance(10 * MIN);
+    expect(limiter.blocked('a')).toBe(false);
+  });
+
+  it('reset forgets the ip', () => {
+    const { limiter } = make();
+    for (let i = 0; i < 6; i++) limiter.fail('a');
+    limiter.reset('a');
+    expect(limiter.blocked('a')).toBe(false);
+    expect(limiter.retryAfterMs('a')).toBe(0);
+  });
+
+  it('exports a default singleton', () => {
+    expect(loginLimiter).toBeInstanceOf(LoginRateLimiter);
+    expect(loginLimiter.blocked('singleton-test')).toBe(false);
+  });
+});

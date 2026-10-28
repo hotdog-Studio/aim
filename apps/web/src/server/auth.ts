@@ -1,0 +1,194 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { hash, verify } from '@node-rs/argon2';
+import type { Algorithm } from '@node-rs/argon2';
+import { sessions, users } from '@aim/core/db';
+import type { Db } from '@aim/core/db';
+import { HttpError } from '@aim/core/events';
+import { count, eq } from 'drizzle-orm';
+import { z } from 'zod';
+import { getDb } from './db.ts';
+import { authDisabled } from './env.ts';
+
+// `Algorithm` is an ambient const enum, unusable under verbatimModuleSyntax: 2 is Algorithm.Argon2id.
+const ARGON2ID = 2 as Algorithm;
+
+export const PasswordSchema = z.string().min(8);
+
+export async function hashPassword(pw: string): Promise<string> {
+  return hash(pw, { algorithm: ARGON2ID });
+}
+
+export async function verifyPassword(passwordHash: string, pw: string): Promise<boolean> {
+  try {
+    return await verify(passwordHash, pw);
+  } catch {
+    return false; // a malformed stored hash never verifies
+  }
+}
+
+export function hashToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+export const SESSION_COOKIE = 'aim_session';
+export const CSRF_HEADER = 'x-aim-csrf';
+export const SESSION_SHORT_MS = 12 * 3600_000;
+export const SESSION_LONG_MS = 30 * 86400_000;
+const SLIDE_AFTER_MS = 5 * 60_000;
+
+export interface NewSession {
+  token: string;
+  csrf: string;
+  expiresAt: string;
+}
+
+export interface SessionInfo {
+  user: { id: number; username: string };
+  csrf: string;
+  tokenHash: string;
+  expiresAt: string;
+}
+
+const randomToken = (): string => randomBytes(32).toString('base64url');
+
+export async function createSession(
+  db: Db,
+  userId: number,
+  opts: { remember: boolean; ip?: string; userAgent?: string; now?: Date },
+): Promise<NewSession> {
+  const now = opts.now ?? new Date();
+  const token = randomToken();
+  const csrf = randomToken();
+  const lifetime = opts.remember ? SESSION_LONG_MS : SESSION_SHORT_MS;
+  const expiresAt = new Date(now.getTime() + lifetime).toISOString();
+  db.insert(sessions)
+    .values({
+      token_hash: hashToken(token),
+      user_id: userId,
+      csrf,
+      created_at: now.toISOString(),
+      expires_at: expiresAt,
+      ip: opts.ip ?? null,
+      user_agent: opts.userAgent ?? null,
+      remember: opts.remember ? 1 : 0,
+    })
+    .run();
+  return { token, csrf, expiresAt };
+}
+
+/** Looks the session up by its raw token; deletes it when expired, slides its expiry when stale. */
+export async function getSessionByToken(
+  token: string,
+  now: Date = new Date(),
+): Promise<SessionInfo | null> {
+  const db = getDb();
+  const tokenHash = hashToken(token);
+  const row = db
+    .select({
+      csrf: sessions.csrf,
+      expires_at: sessions.expires_at,
+      remember: sessions.remember,
+      user_id: users.id,
+      username: users.username,
+    })
+    .from(sessions)
+    .innerJoin(users, eq(users.id, sessions.user_id))
+    .where(eq(sessions.token_hash, tokenHash))
+    .get();
+  if (!row) return null;
+
+  const expiresMs = Date.parse(row.expires_at);
+  if (expiresMs <= now.getTime()) {
+    await deleteSession(db, tokenHash);
+    return null;
+  }
+
+  let expiresAt = row.expires_at;
+  const lifetime = row.remember ? SESSION_LONG_MS : SESSION_SHORT_MS;
+  const lastSlide = expiresMs - lifetime;
+  if (now.getTime() - lastSlide > SLIDE_AFTER_MS) {
+    expiresAt = new Date(now.getTime() + lifetime).toISOString();
+    db.update(sessions).set({ expires_at: expiresAt }).where(eq(sessions.token_hash, tokenHash)).run();
+  }
+  return {
+    user: { id: row.user_id, username: row.username },
+    csrf: row.csrf,
+    tokenHash,
+    expiresAt,
+  };
+}
+
+function cookieValue(header: string | null, name: string): string | undefined {
+  for (const part of (header ?? '').split(';')) {
+    const eq = part.indexOf('=');
+    if (eq > 0 && part.slice(0, eq).trim() === name) return part.slice(eq + 1).trim();
+  }
+  return undefined;
+}
+
+export async function getSession(req: Request, now?: Date): Promise<SessionInfo | null> {
+  const token = cookieValue(req.headers.get('cookie'), SESSION_COOKIE);
+  return token ? getSessionByToken(token, now) : null;
+}
+
+export async function requireSession(req: Request): Promise<SessionInfo> {
+  if (authDisabled()) {
+    return { user: { id: 0, username: 'anonymous' }, csrf: 'off', tokenHash: '', expiresAt: '' };
+  }
+  const session = await getSession(req);
+  if (!session) throw new HttpError(401, 'Unauthorized');
+  return session;
+}
+
+const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+export function requireCsrf(req: Request, s: SessionInfo): void {
+  if (authDisabled() || !MUTATING.has(req.method.toUpperCase())) return;
+  const given = Buffer.from(req.headers.get(CSRF_HEADER) ?? '');
+  const expected = Buffer.from(s.csrf);
+  if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
+    throw new HttpError(403, 'CSRF token mismatch');
+  }
+}
+
+export function isSecureRequest(req: Request): boolean {
+  const proto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+  return proto === 'https' || new URL(req.url).protocol === 'https:';
+}
+
+export function sessionCookie(token: string, expiresAt: string, secure: boolean): string {
+  const base = `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Expires=${new Date(expiresAt).toUTCString()}`;
+  return secure ? `${base}; Secure` : base;
+}
+
+export function clearSessionCookie(): string {
+  return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
+}
+
+export async function deleteSession(db: Db, tokenHash: string): Promise<void> {
+  db.delete(sessions).where(eq(sessions.token_hash, tokenHash)).run();
+}
+
+export async function deleteAllSessions(db: Db, userId: number): Promise<number> {
+  return db.delete(sessions).where(eq(sessions.user_id, userId)).run().changes;
+}
+
+/** Creates the AIM_USERNAME user or overwrites its password hash; never deletes (sessions reference it). */
+export async function ensureEnvUser(db: Db, env: Record<string, string | undefined>): Promise<void> {
+  const username = env.AIM_USERNAME;
+  const password = env.AIM_PASSWORD;
+  if (!username || !password) return;
+  const passwordHash = await hashPassword(password);
+  const existing = db.select({ id: users.id }).from(users).where(eq(users.username, username)).get();
+  if (existing) {
+    db.update(users).set({ password_hash: passwordHash }).where(eq(users.id, existing.id)).run();
+  } else {
+    db.insert(users)
+      .values({ username, password_hash: passwordHash, created_at: new Date().toISOString() })
+      .run();
+  }
+}
+
+export async function userCount(db: Db): Promise<number> {
+  return db.select({ n: count() }).from(users).get()?.n ?? 0;
+}

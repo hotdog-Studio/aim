@@ -18,6 +18,7 @@ export const sessions = sqliteTable('sessions', {
   expires_at: text('expires_at').notNull(),
   ip: text('ip'),
   user_agent: text('user_agent'),
+  remember: integer('remember').notNull().default(0),
 });
 
 export const settings = sqliteTable('settings', {
