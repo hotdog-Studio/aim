@@ -1,0 +1,231 @@
+import { DEFAULT_BODY, DEFAULT_EVENTS, DEFAULT_TITLE, jobTokens } from '@aim/core/notifications';
+import type { PluginDescription, PluginKind } from '@aim/core/plugins';
+import type {
+  AppSettings,
+  ExporterInstance,
+  GeneralSettings,
+  NotifierInstance,
+  TransformInstance,
+} from '@aim/core/settings';
+import type { FieldError } from './api.ts';
+import { claimed, schemaClaims } from './schema-form.ts';
+import type { Claim } from './schema-form.ts';
+
+/** The Settings sections that save the document; each owns the paths under its lists. */
+export type SectionName = 'general' | 'pipeline' | 'notifiers';
+export type PipelineLists = Pick<AppSettings, 'transforms' | 'exporters'>;
+type InstanceLists = Pick<AppSettings, 'exporters' | 'transforms' | 'notifiers'>;
+
+// ── Import behaviour ─────────────────────────────────────────────────────────
+
+const FLAGS = ['auto_import', 'require_dcim', 'unmount_when_done', 'ask_on_new_card', 'thumbnails'] as const;
+const NUMBERS = ['poll_interval_s', 'max_concurrent_jobs', 'thumb_size'] as const;
+export type GeneralFlag = (typeof FLAGS)[number];
+export type GeneralNumber = (typeof NUMBERS)[number];
+
+/** The Import behaviour form: the general settings, numbers as the text typed. */
+export type GeneralForm = Record<GeneralFlag, boolean> & Record<GeneralNumber, string> & { extensions: string };
+
+export function generalFormOf(general: GeneralSettings): GeneralForm {
+  return {
+    auto_import: general.auto_import,
+    require_dcim: general.require_dcim,
+    unmount_when_done: general.unmount_when_done,
+    ask_on_new_card: general.ask_on_new_card,
+    thumbnails: general.thumbnails,
+    extensions: general.extensions,
+    poll_interval_s: String(general.poll_interval_s),
+    max_concurrent_jobs: String(general.max_concurrent_jobs),
+    thumb_size: String(general.thumb_size),
+  };
+}
+
+/**
+ * The general settings the form holds: extensions trimmed, an emptied number left out so its
+ * default applies, and a number that does not parse kept as NaN for the schema to refuse.
+ */
+export function generalFrom(form: GeneralForm): Partial<GeneralSettings> {
+  const general: Partial<GeneralSettings> = {};
+  for (const key of FLAGS) general[key] = form[key];
+  general.extensions = form.extensions.trim();
+  for (const key of NUMBERS) {
+    const text = form[key].trim();
+    if (text !== '') general[key] = Number(text);
+  }
+  return general;
+}
+
+// ── Pipeline and instances ───────────────────────────────────────────────────
+
+const KIND_OF = { exporters: 'exporter', transforms: 'transformer', notifiers: 'notifier' } as const;
+
+/** The plugin that describes `type` for `kind`, if one does. */
+export function pluginFor(plugins: readonly PluginDescription[], kind: PluginKind, type: string): PluginDescription | undefined {
+  return plugins.find((p) => p.kind === kind && p.typeId === type);
+}
+
+const byOrder = <T extends { order: number }>(list: T[]): T[] => list.toSorted((a, b) => a.order - b.order);
+
+/** The settings with the exporters and transforms in pipeline order (list order between equal orders). */
+export function inPipelineOrder(settings: AppSettings): AppSettings {
+  return { ...settings, exporters: byOrder(settings.exporters), transforms: byOrder(settings.transforms) };
+}
+
+const renumbered = <T extends { order: number }>(list: T[]): T[] =>
+  list.map((item, i) => (item.order === i ? item : { ...item, order: i }));
+
+/** `list` with the instance at `from` moved to `to`, orders dense (0..n-1); the list itself when nothing moves. */
+export function moved<T extends { order: number }>(list: T[], from: number, to: number): T[] {
+  const inRange = (i: number): boolean => i >= 0 && i < list.length;
+  if (from === to || !inRange(from) || !inRange(to)) return list;
+  const next = [...list];
+  const [item] = next.splice(from, 1);
+  next.splice(to, 0, item!);
+  return renumbered(next);
+}
+
+/** `list` without the instance at `index`, orders dense. */
+export function removedAt<T extends { order: number }>(list: T[], index: number): T[] {
+  return renumbered(list.filter((_, i) => i !== index));
+}
+
+/** Which instance stands at which index of each list: it changes on a move, an add or a remove, not on an edit. */
+export function structureOf(lists: Readonly<Record<string, ReadonlyArray<{ id: string }>>>): string {
+  return JSON.stringify(Object.entries(lists).map(([list, items]) => [list, items.map((i) => i.id)]));
+}
+
+const randomBytes = (): Uint8Array => crypto.getRandomValues(new Uint8Array(3));
+
+/** A new instance id: the type, a dash and six random hex digits (`immich-3fa2c1`). */
+export function instanceId(typeId: string, random: () => Uint8Array = randomBytes): string {
+  const hex = [...random()].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return `${typeId}-${hex}`;
+}
+
+const nextOrder = (list: ReadonlyArray<{ order: number }>): number =>
+  list.reduce((max, item) => Math.max(max, item.order + 1), 0);
+
+/** A new enabled exporter of `plugin`'s type, named after it, last in the pipeline, with an empty config. */
+export function newExporter(plugin: PluginDescription, list: readonly ExporterInstance[]): ExporterInstance {
+  return { id: instanceId(plugin.typeId), type: plugin.typeId, name: plugin.displayName, enabled: true, order: nextOrder(list), config: {} };
+}
+
+/** A new transform, as newExporter, applied to photos and videos and keeping the originals. */
+export function newTransform(plugin: PluginDescription, list: readonly TransformInstance[]): TransformInstance {
+  return { ...newExporter(plugin, list), apply_to: { kinds: ['photo', 'video'] }, keep_original: true };
+}
+
+/** A new enabled notifier with the default events, title and body. */
+export function newNotifier(plugin: PluginDescription): NotifierInstance {
+  return {
+    id: instanceId(plugin.typeId),
+    type: plugin.typeId,
+    name: plugin.displayName,
+    enabled: true,
+    events: [...DEFAULT_EVENTS],
+    title: DEFAULT_TITLE,
+    body: DEFAULT_BODY,
+    config: {},
+  };
+}
+
+/** The tokens a notification title or body may use: those of `jobTokens`, braced. */
+export const TEMPLATE_TOKENS: readonly string[] = Object.keys(jobTokens({ name: 'job.finished', at: '' })).map(
+  (key) => `{${key}}`,
+);
+
+// ── Account ──────────────────────────────────────────────────────────────────
+
+export interface PasswordForm {
+  current: string;
+  next: string;
+  confirm: string;
+}
+
+/** What is wrong with a password change before it is sent, per field (8 characters, as the server's rule). */
+export function passwordProblems(form: PasswordForm): Partial<Record<keyof PasswordForm, string>> {
+  const problems: Partial<Record<keyof PasswordForm, string>> = {};
+  if (form.current === '') problems.current = 'Enter your current password';
+  if (form.next.length < 8) problems.next = 'Use at least 8 characters';
+  else if (form.confirm !== form.next) problems.confirm = 'The passwords do not match';
+  return problems;
+}
+
+// ── Errors ───────────────────────────────────────────────────────────────────
+
+/** The section that owns a dotted error path, by its first segment. */
+export function sectionOf(path: string): SectionName | undefined {
+  const head = path.split('.')[0];
+  if (head === 'general') return 'general';
+  if (head === 'exporters' || head === 'transforms') return 'pipeline';
+  if (head === 'notifiers') return 'notifiers';
+  return undefined;
+}
+
+/** Schema issues as the field errors the API answers: dotted paths. */
+export function issuesOf(error: { issues: ReadonlyArray<{ path: readonly PropertyKey[]; message: string }> }): FieldError[] {
+  return error.issues.map((i) => ({ path: i.path.map(String).join('.'), message: i.message }));
+}
+
+/** The fields Import behaviour shows. */
+export function generalClaims(): Claim[] {
+  return [...FLAGS, 'extensions', ...NUMBERS].map((key) => ({ path: `general.${key}`, nested: false }));
+}
+
+/** An instance row's own fields, and its config's when its type is known (an unknown one is read-only). */
+function instanceClaims(prefix: string, plugin: PluginDescription | undefined, registered: readonly string[]): Claim[] {
+  const own = [
+    { path: `${prefix}.name`, nested: false },
+    { path: `${prefix}.type`, nested: false },
+  ];
+  return plugin ? [...own, ...schemaClaims(plugin.schema, `${prefix}.config`, registered)] : own;
+}
+
+/** The fields the pipeline shows, transforms then exporters. */
+export function pipelineClaims(lists: PipelineLists, plugins: readonly PluginDescription[], registered: readonly string[] = []): Claim[] {
+  const transforms = lists.transforms.flatMap((t, i) => [
+    ...instanceClaims(`transforms.${i}`, pluginFor(plugins, KIND_OF.transforms, t.type), registered),
+    { path: `transforms.${i}.apply_to.kinds`, nested: true },
+    { path: `transforms.${i}.apply_to.extensions`, nested: true },
+    { path: `transforms.${i}.keep_original`, nested: false },
+  ]);
+  const exporters = lists.exporters.flatMap((e, i) =>
+    instanceClaims(`exporters.${i}`, pluginFor(plugins, KIND_OF.exporters, e.type), registered),
+  );
+  return [...transforms, ...exporters];
+}
+
+/** The fields the notifier forms show. */
+export function notifierClaims(
+  notifiers: readonly NotifierInstance[],
+  plugins: readonly PluginDescription[],
+  registered: readonly string[] = [],
+): Claim[] {
+  return notifiers.flatMap((n, i) => [
+    ...instanceClaims(`notifiers.${i}`, pluginFor(plugins, KIND_OF.notifiers, n.type), registered),
+    { path: `notifiers.${i}.events`, nested: true },
+    { path: `notifiers.${i}.title`, nested: false },
+    { path: `notifiers.${i}.body`, nested: false },
+  ]);
+}
+
+/** The errors `section` cannot show at a field: another section's, or a path none of its fields claims. */
+export function unclaimed(errors: readonly FieldError[], section: SectionName, claims: readonly Claim[]): FieldError[] {
+  return errors.filter((e) => sectionOf(e.path) !== section || !claimed(claims, e.path));
+}
+
+const INSTANCE_PATH = /^(exporters|transforms|notifiers)\.(\d+)(?:\.(.+))?$/;
+
+/**
+ * A summary line for an error: an instance's by its name (`NAS · reject: rejected`, `config.`
+ * left out), anything else by its path.
+ */
+export function errorLine(error: FieldError, doc: InstanceLists): string {
+  const match = INSTANCE_PATH.exec(error.path);
+  const instance = match ? doc[match[1] as keyof InstanceLists][Number(match[2])] : undefined;
+  if (match && instance) {
+    const rest = match[3]?.replace(/^config\./, '');
+    return rest ? `${instance.name} · ${rest}: ${error.message}` : `${instance.name}: ${error.message}`;
+  }
+  return error.path ? `${error.path}: ${error.message}` : error.message;
+}

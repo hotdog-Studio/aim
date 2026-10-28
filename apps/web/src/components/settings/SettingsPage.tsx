@@ -1,0 +1,300 @@
+'use client';
+
+import { useId, useState } from 'react';
+import type { ReactElement, ReactNode } from 'react';
+import { AppSettingsSchema } from '@aim/core/settings';
+import type { AppSettings, GeneralSettings, NotifierInstance } from '@aim/core/settings';
+import { ApiError, api, errorMessages } from '../../lib/api.ts';
+import type { FieldError } from '../../lib/api.ts';
+import type { Claim } from '../../lib/schema-form.ts';
+import {
+  errorLine,
+  generalClaims,
+  generalFormOf,
+  generalFrom,
+  inPipelineOrder,
+  issuesOf,
+  newNotifier,
+  notifierClaims,
+  pipelineClaims,
+  pluginFor,
+  structureOf,
+  unclaimed,
+} from '../../lib/settings-form.ts';
+import type { GeneralForm, PipelineLists, SectionName } from '../../lib/settings-form.ts';
+import type { MaskedSettings } from '../../server/settings.ts';
+import { Button } from '../ui/Button.tsx';
+import { AccountSection } from './AccountSection.tsx';
+import { AddInstance } from './AddInstance.tsx';
+import { ImportBehaviour } from './ImportBehaviour.tsx';
+import { NotifierInstanceForm } from './NotifierInstanceForm.tsx';
+import { PipelineList } from './PipelineList.tsx';
+import type { Widgets } from './SchemaForm.tsx';
+
+/** Custom SchemaForm widgets by their `widget` meta name. Task 41 registers `dir` (the root picker) here. */
+const WIDGETS: Widgets = {};
+const REGISTERED = Object.keys(WIDGETS);
+
+/** What a PUT of the whole document came to. */
+type PutResult =
+  | { kind: 'saved' }
+  /** 503: the row is written but the worker did not reload it (ruling R53). */
+  | { kind: 'not-reloaded' }
+  | { kind: 'refused'; errors: FieldError[] }
+  | { kind: 'failed'; lines: string[] };
+
+/** A section's last save; a refusal keeps its errors for the fields and the summary lines for the rest. */
+type Outcome = Exclude<PutResult, { kind: 'refused' }> | { kind: 'refused'; errors: FieldError[]; lines: string[] };
+
+async function putSettings(doc: AppSettings): Promise<PutResult> {
+  try {
+    await api('/api/settings', { method: 'PUT', json: doc });
+    return { kind: 'saved' };
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 503) return { kind: 'not-reloaded' };
+    if (err instanceof ApiError && err.errors?.length) return { kind: 'refused', errors: err.errors };
+    return { kind: 'failed', lines: [...new Set(errorMessages(err))] };
+  }
+}
+
+const ALERT = 'text-red-700 dark:text-red-400';
+
+function SaveBar({ dirty, busy, locked, outcome }: Readonly<{ dirty: boolean; busy: boolean; locked: boolean; outcome?: Outcome }>): ReactElement {
+  return (
+    <div className="space-y-1">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="submit" variant="primary" loading={busy} disabled={!dirty || locked}>
+          Save
+        </Button>
+        {outcome?.kind === 'saved' && <output className="text-zinc-600 dark:text-zinc-400">Saved</output>}
+      </div>
+      {outcome?.kind === 'not-reloaded' && (
+        <p className="text-amber-700 dark:text-amber-400">
+          Saved, but the worker did not reload; it picks the change up at its next start.
+        </p>
+      )}
+      {outcome?.kind === 'refused' && (
+        <div role="alert" className={ALERT}>
+          <p>Not saved.</p>
+          {outcome.lines.length > 0 && (
+            <ul className="list-disc pl-5">
+              {outcome.lines.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      {outcome?.kind === 'failed' && (
+        <div role="alert" className={ALERT}>
+          {outcome.lines.map((line) => (
+            <p key={line}>{line}</p>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** One saved section: its heading, its form, and its own Save. Nothing saves on its own. */
+function SettingsSection({
+  title,
+  dirty,
+  busy,
+  locked,
+  outcome,
+  onSave,
+  children,
+}: Readonly<{
+  title: string;
+  dirty: boolean;
+  busy: boolean;
+  locked: boolean;
+  outcome?: Outcome;
+  onSave(): void;
+  children: ReactNode;
+}>): ReactElement {
+  const id = useId();
+  return (
+    <section aria-labelledby={id} className="space-y-3 border-t border-zinc-200 pt-3 dark:border-zinc-800">
+      <h2 id={id} className="font-semibold">
+        {title}
+      </h2>
+      <form
+        noValidate
+        className="space-y-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSave();
+        }}
+      >
+        {children}
+        <SaveBar dirty={dirty} busy={busy} locked={locked} outcome={outcome} />
+      </form>
+    </section>
+  );
+}
+
+const pipelineOf = (doc: AppSettings): PipelineLists => ({ transforms: doc.transforms, exporters: doc.exporters });
+const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+export interface SettingsPageProps {
+  /** The masked document from `readSettingsMasked`: the only settings a client component gets (R68). */
+  initial: MaskedSettings;
+  username: string;
+  /** The account is the AIM_USERNAME one, whose password the env resets at every start. */
+  envUser: boolean;
+}
+
+/**
+ * Settings (`/settings`): Import behaviour, the pipeline, notifications, each saved on its own,
+ * and the account. A section's Save PUTs the whole document: the last saved one with that
+ * section's edits, so another section's unsaved edits never go with it. The document is checked
+ * against the schema first; a refusal's errors show under the section's fields and the rest,
+ * with a "Not saved." line, by its Save. Saves wait for each other.
+ */
+export function SettingsPage({ initial, username, envUser }: Readonly<SettingsPageProps>): ReactElement {
+  const { plugins, plugin_errors } = initial;
+  const [doc, setDoc] = useState(() => inPipelineOrder(initial.settings));
+  const [general, setGeneral] = useState(() => generalFormOf(doc.general));
+  const [pipeline, setPipeline] = useState(() => pipelineOf(doc));
+  const [notifiers, setNotifiers] = useState(() => doc.notifiers);
+  const [outcomes, setOutcomes] = useState<Partial<Record<SectionName, Outcome>>>({});
+  const [saving, setSaving] = useState<SectionName>();
+
+  const setOutcome = (section: SectionName, outcome: Outcome | undefined): void =>
+    setOutcomes((all) => ({ ...all, [section]: outcome }));
+
+  /**
+   * An edit drops the section's last outcome, except a refusal's field errors while every
+   * instance stays where it was: after a move, an add or a remove their indexes are stale.
+   */
+  function edited(section: SectionName, moved: boolean): void {
+    setOutcomes((all) => {
+      const last = all[section];
+      if (last === undefined || (last.kind === 'refused' && !moved)) return all;
+      return { ...all, [section]: undefined };
+    });
+  }
+
+  async function save(section: SectionName, next: AppSettings, claims: readonly Claim[], reset: (saved: AppSettings) => void): Promise<void> {
+    setSaving(section);
+    setOutcome(section, undefined);
+    try {
+      const parsed = AppSettingsSchema.safeParse(next);
+      const result: PutResult = parsed.success
+        ? await putSettings(parsed.data)
+        : { kind: 'refused', errors: issuesOf(parsed.error) };
+      if (result.kind === 'refused') {
+        const lines = unclaimed(result.errors, section, claims).map((e) => errorLine(e, next));
+        setOutcome(section, { ...result, lines: [...new Set(lines)] });
+      } else if (result.kind === 'failed') {
+        setOutcome(section, result);
+      } else if (parsed.success) {
+        setDoc(parsed.data);
+        reset(parsed.data);
+        setOutcome(section, result);
+      }
+    } finally {
+      setSaving(undefined);
+    }
+  }
+
+  const errorsOf = (section: SectionName): FieldError[] => {
+    const last = outcomes[section];
+    return last?.kind === 'refused' ? last.errors : [];
+  };
+  const sectionProps = (section: SectionName, dirty: boolean) => ({
+    dirty,
+    busy: saving === section,
+    locked: saving !== undefined && saving !== section,
+    outcome: outcomes[section],
+  });
+
+  const changeGeneral = (next: GeneralForm): void => {
+    setGeneral(next);
+    edited('general', false);
+  };
+  const changePipeline = (next: PipelineLists): void => {
+    edited('pipeline', structureOf(next) !== structureOf(pipeline));
+    setPipeline(next);
+  };
+  const changeNotifiers = (next: NotifierInstance[]): void => {
+    edited('notifiers', structureOf({ notifiers: next }) !== structureOf({ notifiers }));
+    setNotifiers(next);
+  };
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="font-semibold">Settings</h1>
+        <p className="text-zinc-600 dark:text-zinc-400">Changes apply to the next job.</p>
+      </div>
+      <SettingsSection
+        title="Import behaviour"
+        {...sectionProps('general', !same(general, generalFormOf(doc.general)))}
+        onSave={() =>
+          void save(
+            'general',
+            // An emptied number is left out: the schema fills in its default.
+            { ...doc, general: generalFrom(general) as GeneralSettings },
+            generalClaims(),
+            (saved) => setGeneral(generalFormOf(saved.general)),
+          )
+        }
+      >
+        <ImportBehaviour form={general} errors={errorsOf('general')} onChange={changeGeneral} />
+      </SettingsSection>
+      <SettingsSection
+        title="Pipeline"
+        {...sectionProps('pipeline', !same(pipeline, pipelineOf(doc)))}
+        onSave={() =>
+          void save('pipeline', { ...doc, ...pipeline }, pipelineClaims(pipeline, plugins, REGISTERED), (saved) =>
+            setPipeline(pipelineOf(saved)),
+          )
+        }
+      >
+        <PipelineList
+          transforms={pipeline.transforms}
+          exporters={pipeline.exporters}
+          plugins={plugins}
+          pluginErrors={plugin_errors}
+          errors={errorsOf('pipeline')}
+          widgets={WIDGETS}
+          onChange={changePipeline}
+        />
+      </SettingsSection>
+      <SettingsSection
+        title="Notifications"
+        {...sectionProps('notifiers', !same(notifiers, doc.notifiers))}
+        onSave={() =>
+          void save('notifiers', { ...doc, notifiers }, notifierClaims(notifiers, plugins, REGISTERED), (saved) =>
+            setNotifiers(saved.notifiers),
+          )
+        }
+      >
+        {notifiers.length === 0 ? (
+          <p className="text-xs text-zinc-500">No notifiers yet.</p>
+        ) : (
+          <ul className="space-y-2">
+            {notifiers.map((notifier, index) => (
+              <li key={notifier.id} aria-label={notifier.name}>
+                <NotifierInstanceForm
+                  instance={notifier}
+                  index={index}
+                  plugin={pluginFor(plugins, 'notifier', notifier.type)}
+                  errors={errorsOf('notifiers')}
+                  widgets={WIDGETS}
+                  onChange={(next) => changeNotifiers(notifiers.map((n, i) => (i === index ? next : n)))}
+                  onRemove={() => changeNotifiers(notifiers.filter((_, i) => i !== index))}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+        <AddInstance kind="notifier" plugins={plugins} onAdd={(p) => changeNotifiers([...notifiers, newNotifier(p)])} />
+      </SettingsSection>
+      <AccountSection username={username} envUser={envUser} />
+    </div>
+  );
+}

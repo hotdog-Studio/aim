@@ -220,6 +220,15 @@ export async function ensureEnvUser(db: Db, env: Record<string, string | undefin
   }
 }
 
+/**
+ * Whether `username` is the user ensureEnvUser resets at every start (it is AIM_USERNAME and
+ * AIM_PASSWORD is set and long enough), so a password changed in the UI does not last.
+ */
+export function envUserResets(username: string, env: Record<string, string | undefined> = process.env): boolean {
+  const password = env.AIM_PASSWORD;
+  return username !== '' && env.AIM_USERNAME === username && !!password && PasswordSchema.safeParse(password).success;
+}
+
 export async function userCount(db: Db): Promise<number> {
   return db.select({ n: count() }).from(users).get()?.n ?? 0;
 }

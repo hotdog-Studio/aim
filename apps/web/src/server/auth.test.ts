@@ -18,6 +18,7 @@ import {
   deleteAllSessions,
   deleteSession,
   ensureEnvUser,
+  envUserResets,
   getSession,
   getSessionByToken,
   hashPassword,
@@ -446,6 +447,22 @@ describe('ensureEnvUser and userCount', () => {
       expect(JSON.stringify(warn.mock.calls)).not.toContain('abc123');
     } finally {
       warn.mockRestore();
+    }
+  });
+
+  it('tells which user it resets at every start, so the Settings page can say so', () => {
+    const env = { AIM_USERNAME: 'root', AIM_PASSWORD: 'long-enough' };
+    expect(envUserResets('root', env)).toBe(true);
+    expect(envUserResets('admin', env)).toBe(false);
+    expect(envUserResets('root', { AIM_USERNAME: 'root' })).toBe(false);
+    expect(envUserResets('root', { AIM_USERNAME: 'root', AIM_PASSWORD: 'abc123' })).toBe(false); // refused, so never applied
+    expect(envUserResets('', { AIM_USERNAME: '', AIM_PASSWORD: 'long-enough' })).toBe(false);
+    vi.stubEnv('AIM_USERNAME', 'root');
+    vi.stubEnv('AIM_PASSWORD', 'long-enough');
+    try {
+      expect(envUserResets('root')).toBe(true); // reads the process env by default
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 

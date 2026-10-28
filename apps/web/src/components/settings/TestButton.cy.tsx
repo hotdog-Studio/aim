@@ -1,0 +1,49 @@
+import type { TestResult } from '@aim/core/plugins';
+import { ApiError } from '../../lib/api.ts';
+import { TestButton } from './TestButton.tsx';
+
+describe('<TestButton>', () => {
+  it('shows ok and the message from a resolved test', () => {
+    cy.mount(<TestButton run={() => Promise.resolve({ ok: true, message: 'Connected' })} />);
+    cy.contains('[data-tone]', 'ok').should('not.exist');
+    cy.contains('button', 'Test').click();
+    cy.contains('[data-tone=ok]', 'ok').parent().should('contain.text', 'Connected');
+  });
+
+  it('shows a failure and a warning inline', () => {
+    const result: TestResult = { ok: false, message: 'Path does not exist', warning: 'Server is v2, client v1' };
+    cy.mount(<TestButton run={() => Promise.resolve(result)} />);
+    cy.contains('button', 'Test').click();
+    cy.contains('[data-tone=fail]', 'failed').parent().should('contain.text', 'Path does not exist');
+    cy.contains('Server is v2, client v1').should('have.class', 'text-amber-700');
+  });
+
+  it('shows a refused or unanswered test as a failure, with the fields the worker named', () => {
+    const refused = new ApiError(400, 'Bad Request', [{ path: 'url', message: 'Invalid URL' }]);
+    cy.mount(<TestButton run={() => Promise.reject(refused)} />);
+    cy.contains('button', 'Test').click();
+    cy.contains('[data-tone=fail]', 'failed').parent().should('contain.text', 'url: Invalid URL');
+    cy.mount(<TestButton run={() => Promise.reject(new TypeError('Failed to fetch'))} />);
+    cy.contains('button', 'Test').click();
+    cy.contains('[data-tone=fail]', 'failed').parent().should('contain.text', 'Cannot reach AIM. Try again.');
+  });
+
+  it('is busy while the test runs, and clears the last result when it runs again', () => {
+    let finish: (r: TestResult) => void = () => undefined;
+    const run = cy
+      .stub()
+      .onFirstCall()
+      .resolves({ ok: true, message: 'Connected' })
+      .onSecondCall()
+      .callsFake(() => new Promise<TestResult>((resolve) => (finish = resolve)));
+    cy.mount(<TestButton run={run} />);
+    cy.contains('button', 'Test').click();
+    cy.contains('Connected').should('be.visible');
+    cy.contains('button', 'Test').click();
+    cy.contains('button', 'Test').should('be.disabled').and('have.attr', 'aria-busy', 'true');
+    cy.contains('Connected').should('not.exist');
+    cy.then(() => finish({ ok: true, message: 'Connected again' }));
+    cy.contains('button', 'Test').should('be.enabled');
+    cy.contains('Connected again').should('be.visible');
+  });
+});

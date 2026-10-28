@@ -1,0 +1,196 @@
+import { DEFAULT_BODY, DEFAULT_EVENTS, DEFAULT_TITLE } from '@aim/core/notifications';
+import type { PluginDescription } from '@aim/core/plugins';
+import { AppSettingsSchema } from '@aim/core/settings';
+import type { AppSettings } from '@aim/core/settings';
+import type { MaskedSettings } from '../../server/settings.ts';
+import { SettingsPage } from './SettingsPage.tsx';
+
+const described = (kind: PluginDescription['kind'], typeId: string, properties: Record<string, unknown>): PluginDescription => ({
+  kind,
+  typeId,
+  displayName: typeId === 'folder' ? 'Folder' : typeId,
+  schema: { type: 'object', properties },
+  producesLocalCopy: typeId === 'folder',
+  supportsTest: kind === 'notifier',
+  builtin: true,
+});
+const plugins = [
+  described('exporter', 'folder', { root: { default: '/import', type: 'string' } }),
+  described('notifier', 'ntfy', { topic: { type: 'string' } }),
+];
+
+/** The masked document as GET /api/settings answers it: a folder exporter, and one whose plugin is gone. */
+const doc: AppSettings = AppSettingsSchema.parse({
+  exporters: [
+    { id: 'nas', type: 'folder', name: 'NAS', order: 0, config: { root: '/mnt/nas' } },
+    { id: 'old', type: 'gone', name: 'Old', enabled: false, order: 1, config: { token: '••••9876' } },
+  ],
+});
+const initial: MaskedSettings = { settings: doc, plugins, plugin_errors: [] };
+
+const PUT = { method: 'PUT', pathname: '/api/settings' };
+
+function mount(): void {
+  cy.mount(<SettingsPage initial={initial} username="admin" envUser={false} />);
+}
+
+/** A section by its heading, as a selector, so every assertion starts at `cy` (Sonar S2699 reads only those). */
+const section = (title: string): string => `section:has(h2:contains("${title}"))`;
+
+/** Spies on the page's own fetch: a request the page never makes is then provably absent. */
+function spyFetch(): void {
+  cy.window().then((win) => {
+    cy.spy(win, 'fetch').as('fetch');
+  });
+}
+
+describe('<SettingsPage>', () => {
+  it('renders and edits every section without a React warning', () => {
+    cy.window().then((win) => {
+      cy.spy(win.console, 'error').as('consoleError');
+    });
+    mount();
+    cy.get(section('Import behaviour')).contains('label', 'Poll interval').find('input').clear().type('7');
+    cy.get(section('Pipeline')).find('li[aria-label="NAS"]').contains('label', 'Root').find('input').type('/x');
+    cy.get(section('Pipeline')).find('button[aria-label="Move down"]').first().click();
+    cy.get(section('Notifications')).contains('button', 'Add notifier').click();
+    cy.get(section('Notifications')).find('li[aria-label="ntfy"]').contains('label', 'Card detected').find('input').check();
+    cy.get(section('Account and storage')).contains('button', 'Clear thumbnails').click();
+    cy.get(section('Account and storage')).contains('button', 'Cancel').click();
+    // The CT dev server's own HMR client may log at any time; nothing else may.
+    cy.get('@consoleError')
+      .its('args')
+      .should((args: unknown[][]) => {
+        const logged = args.map((a) => a.map(String).join(' ')).filter((line) => !line.startsWith('[webpack-dev-server]'));
+        expect(logged).to.deep.equal([]);
+      });
+  });
+
+  it('shows the four sections in order, says when changes apply, and starts with nothing to save', () => {
+    mount();
+    cy.contains('h1', 'Settings');
+    cy.contains('Changes apply to the next job.').should('be.visible');
+    cy.get('h2')
+      .then((h) => [...h].map((e) => e.textContent))
+      .should('deep.equal', ['Import behaviour', 'Pipeline', 'Notifications', 'Account and storage']);
+    for (const title of ['Import behaviour', 'Pipeline', 'Notifications']) {
+      cy.get(section(title)).contains('button', 'Save').should('be.disabled');
+    }
+    cy.get(section('Notifications')).should('contain.text', 'No notifiers yet.');
+    cy.get(section('Pipeline')).find('li[aria-label="Old"]').should('contain.text', 'Unknown exporter type "gone"');
+  });
+
+  it('saves Import behaviour as the whole document, then says Saved until the next edit', () => {
+    cy.intercept(PUT, { body: { ok: true } }).as('put');
+    mount();
+    cy.get(section('Import behaviour')).contains('label', 'Auto-import').find('input').should('be.checked').uncheck();
+    cy.get(section('Import behaviour')).contains('button', 'Save').should('be.enabled').click();
+    cy.wait('@put').its('request.body').should('deep.equal', { ...doc, general: { ...doc.general, auto_import: false } });
+    cy.get(section('Import behaviour')).find('output').should('have.text', 'Saved');
+    cy.get(section('Import behaviour')).contains('button', 'Save').should('be.disabled');
+    cy.get(section('Import behaviour')).contains('label', 'Auto-import').find('input').check();
+    cy.get(section('Import behaviour')).find('output').should('not.exist');
+    cy.get(section('Import behaviour')).contains('button', 'Save').should('be.enabled');
+  });
+
+  it("leaves another section's unsaved edits out of a save", () => {
+    cy.intercept(PUT, { body: { ok: true } }).as('put');
+    mount();
+    cy.get(section('Pipeline')).find('li[aria-label="NAS"]').contains('label', 'Name').find('input').type(' 2');
+    cy.get(section('Import behaviour')).contains('label', 'Poll interval').find('input').clear().type('5');
+    cy.get(section('Import behaviour')).contains('button', 'Save').click();
+    cy.wait('@put')
+      .its('request.body')
+      .should((body: AppSettings) => {
+        expect(body.general.poll_interval_s).to.equal(5);
+        expect(body.exporters).to.deep.equal(doc.exporters);
+      });
+    cy.get(section('Pipeline')).contains('button', 'Save').should('be.enabled');
+    cy.get(section('Pipeline')).find('li[aria-label="NAS 2"]').should('exist');
+  });
+
+  it('checks a section before sending it: a number out of range shows under its field', () => {
+    mount();
+    spyFetch();
+    cy.get(section('Import behaviour')).contains('label', 'Poll interval').find('input').should('have.attr', 'max', '30').clear().type('99');
+    cy.get(section('Import behaviour')).contains('button', 'Save').click();
+    cy.get(section('Import behaviour')).contains('label', 'Poll interval').parent().should('contain.text', 'Too big');
+    cy.get(section('Import behaviour')).find('[role=alert]').should('contain.text', 'Not saved.');
+    cy.get('@fetch').should('not.have.been.called');
+  });
+
+  it("puts a refusal at the section's fields, and what no field shows in its summary", () => {
+    cy.intercept(PUT, {
+      statusCode: 400,
+      body: {
+        error: 'validation',
+        errors: [
+          { path: 'exporters.0.config.root', message: 'Does not exist' },
+          { path: 'exporters.0.config.reject', message: 'rejected' },
+          { path: 'exporters.1.type', message: 'Unknown exporter type "gone"' },
+        ],
+      },
+    }).as('put');
+    mount();
+    cy.get(section('Pipeline')).find('li[aria-label="NAS"]').contains('label', 'Root').find('input').clear().type('/mnt/gone');
+    cy.get(section('Pipeline')).contains('button', 'Save').click();
+    cy.wait('@put').its('request.body.exporters.0.config').should('deep.equal', { root: '/mnt/gone' });
+    cy.get(section('Pipeline')).find('li[aria-label="NAS"]').contains('label', 'Root').parent().should('contain.text', 'Does not exist');
+    cy.get(section('Pipeline'))
+      .find('[role=alert]')
+      .should('contain.text', 'Not saved.')
+      .and('contain.text', 'NAS · reject: rejected')
+      .and('not.contain.text', 'Does not exist')
+      .and('not.contain.text', 'type:');
+    cy.get(section('Pipeline')).contains('button', 'Save').should('be.enabled');
+    // Moving an instance makes the refusal's indexes stale, so its field errors go.
+    cy.get(section('Pipeline')).find('li[aria-label="NAS"]').find('button[aria-label="Move down"]').click();
+    cy.get(section('Pipeline')).contains('Does not exist').should('not.exist');
+  });
+
+  it("names another section's instance in the saving section's summary", () => {
+    cy.intercept(PUT, {
+      statusCode: 400,
+      body: { error: 'validation', errors: [{ path: 'exporters.1.type', message: 'Unknown exporter type "gone"' }] },
+    });
+    mount();
+    cy.get(section('Import behaviour')).contains('label', 'Thumbnails').find('input').uncheck();
+    cy.get(section('Import behaviour')).contains('button', 'Save').click();
+    cy.get(section('Import behaviour')).find('[role=alert]').should('contain.text', 'Old · type: Unknown exporter type "gone"');
+    cy.get(section('Pipeline')).find('[role=alert]').should('not.exist');
+  });
+
+  it('says a 503 saved the change but the worker did not reload it (R53)', () => {
+    cy.intercept(PUT, { statusCode: 503, body: { error: 'Import service restarting' } });
+    mount();
+    cy.get(section('Import behaviour')).contains('label', 'Require DCIM').find('input').uncheck();
+    cy.get(section('Import behaviour')).contains('button', 'Save').click();
+    cy.get(section('Import behaviour'))
+      .contains('Saved, but the worker did not reload; it picks the change up at its next start.')
+      .should('have.class', 'text-amber-700');
+    cy.get(section('Import behaviour')).contains('button', 'Save').should('be.disabled');
+  });
+
+  it('keeps the edits when AIM cannot be reached', () => {
+    cy.intercept(PUT, { forceNetworkError: true });
+    mount();
+    cy.get(section('Import behaviour')).contains('label', 'Extensions').find('input').clear().type('jpg,arw');
+    cy.get(section('Import behaviour')).contains('button', 'Save').click();
+    cy.get(section('Import behaviour')).find('[role=alert]').should('contain.text', 'Cannot reach AIM. Try again.');
+    cy.get(section('Import behaviour')).contains('label', 'Extensions').find('input').should('have.value', 'jpg,arw');
+    cy.get(section('Import behaviour')).contains('button', 'Save').should('be.enabled');
+  });
+
+  it('adds a notifier and saves it with the default events, title and body', () => {
+    cy.intercept(PUT, { body: { ok: true } }).as('put');
+    mount();
+    cy.get(section('Notifications')).find('select[aria-label="Notifier type"]').should('have.value', 'ntfy');
+    cy.get(section('Notifications')).contains('button', 'Add notifier').click();
+    cy.get(section('Notifications')).find('li[aria-label="ntfy"]').contains('label', 'Topic').find('input').type('aim');
+    cy.get(section('Notifications')).contains('button', 'Save').click();
+    cy.wait('@put')
+      .its('request.body.notifiers.0')
+      .should('deep.include', { type: 'ntfy', enabled: true, events: DEFAULT_EVENTS, title: DEFAULT_TITLE, body: DEFAULT_BODY, config: { topic: 'aim' } });
+    cy.get(section('Notifications')).find('output').should('have.text', 'Saved');
+  });
+});

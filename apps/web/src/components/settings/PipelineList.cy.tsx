@@ -1,0 +1,223 @@
+import { useState } from 'react';
+import type { PluginDescription, PluginLoadError } from '@aim/core/plugins';
+import type { ExporterInstance, TransformInstance } from '@aim/core/settings';
+import type { FieldError } from '../../lib/api.ts';
+import type { PipelineLists } from '../../lib/settings-form.ts';
+import { PipelineList } from './PipelineList.tsx';
+
+const plugin = (p: Partial<PluginDescription> & Pick<PluginDescription, 'kind' | 'typeId' | 'displayName'>): PluginDescription => ({
+  schema: { type: 'object', properties: {} },
+  producesLocalCopy: false,
+  supportsTest: false,
+  builtin: true,
+  ...p,
+});
+const folder = plugin({
+  kind: 'exporter',
+  typeId: 'folder',
+  displayName: 'Folder',
+  producesLocalCopy: true,
+  schema: { type: 'object', properties: { root: { default: '/import', type: 'string' } } },
+});
+const immich = plugin({
+  kind: 'exporter',
+  typeId: 'immich',
+  displayName: 'Immich',
+  supportsTest: true,
+  builtin: false,
+  schema: { type: 'object', properties: { url: { type: 'string' }, api_key: { type: 'string', secret: true } } },
+});
+const heic = plugin({
+  kind: 'transformer',
+  typeId: 'heic',
+  displayName: 'HEIC to JPEG',
+  schema: { type: 'object', properties: { quality: { default: 90, type: 'integer', minimum: 1, maximum: 100 } } },
+});
+const plugins = [folder, immich, heic];
+
+const nas: ExporterInstance = { id: 'nas', type: 'folder', name: 'NAS', enabled: true, order: 0, config: { root: '/mnt/nas' } };
+const photos: ExporterInstance = {
+  id: 'photos',
+  type: 'immich',
+  name: 'Photos',
+  enabled: true,
+  order: 1,
+  config: { url: 'http://immich.lan', api_key: '••••1a2b' },
+};
+const jpg: TransformInstance = {
+  id: 'jpg',
+  type: 'heic',
+  name: 'JPG copies',
+  enabled: true,
+  order: 0,
+  config: {},
+  apply_to: { kinds: ['photo', 'video'] },
+  keep_original: true,
+};
+
+/** PipelineList is controlled: this holds the lists, as the Settings page does, and reports each change. */
+function Harness({
+  initial,
+  errors = [],
+  pluginErrors = [],
+  onChange,
+}: Readonly<{ initial: PipelineLists; errors?: FieldError[]; pluginErrors?: PluginLoadError[]; onChange(v: PipelineLists): void }>) {
+  const [lists, setLists] = useState(initial);
+  return (
+    <PipelineList
+      transforms={lists.transforms}
+      exporters={lists.exporters}
+      plugins={plugins}
+      pluginErrors={pluginErrors}
+      errors={errors}
+      onChange={(next) => {
+        setLists(next);
+        onChange(next);
+      }}
+    />
+  );
+}
+
+function mount(initial: Partial<PipelineLists> = {}, more: { errors?: FieldError[]; pluginErrors?: PluginLoadError[] } = {}): void {
+  const lists = { transforms: [], exporters: [nas, photos], ...initial };
+  cy.mount(<Harness initial={lists} onChange={cy.stub().as('change')} {...more} />);
+}
+
+// Selectors and paths rather than chains, so every assertion starts at `cy` (Sonar S2699 reads only those).
+/** `its()` path into the lists the last onChange carried. */
+const last = (path: string): string => `lastCall.args.0.${path}`;
+/** An instance row, by its name. */
+const row = (name: string): string => `li[aria-label="${name}"]`;
+
+describe('<PipelineList>', () => {
+  it('lists the transforms above the exporters, with the plugin load errors at the top', () => {
+    mount({ transforms: [jpg] }, { pluginErrors: [{ file: '/config/plugins/broken.mjs', error: 'Unexpected token' }] });
+    cy.get('h3').then((h) => [...h].map((e) => e.textContent)).should('deep.equal', ['Transforms', 'Exporters']);
+    cy.contains('/config/plugins/broken.mjs').should('have.class', 'font-mono').parent().should('contain.text', 'Unexpected token');
+    cy.get('li[aria-label]').then((rows) => [...rows].map((r) => r.getAttribute('aria-label'))).should('deep.equal', ['JPG copies', 'NAS', 'Photos']);
+    cy.get(row('NAS')).should('contain.text', 'Folder');
+    cy.get(row('Photos')).should('contain.text', 'Immich');
+    cy.get(row('JPG copies')).should('contain.text', 'HEIC to JPEG');
+  });
+
+  it('moves the second exporter up by swapping the order values', () => {
+    mount();
+    cy.get(row('NAS')).find('button[aria-label="Move up"]').should('be.disabled');
+    cy.get(row('Photos')).find('button[aria-label="Move down"]').should('be.disabled');
+    cy.get(row('Photos')).find('button[aria-label="Move up"]').click();
+    cy.get('@change').its(last('exporters')).should('deep.equal', [{ ...photos, order: 0 }, { ...nas, order: 1 }]);
+    cy.get('li[aria-label]').first().should('have.attr', 'aria-label', 'Photos');
+  });
+
+  it('reorders by dragging a row by its handle onto another of the same list', () => {
+    mount({ transforms: [jpg] });
+    const dataTransfer = new DataTransfer();
+    cy.get(row('Photos')).find('[aria-label="Drag to reorder"]').should('have.attr', 'draggable', 'true').trigger('dragstart', { dataTransfer });
+    cy.get(row('JPG copies')).trigger('dragover', { dataTransfer }).trigger('drop', { dataTransfer }); // another list: ignored
+    cy.get('@change').should('not.have.been.called');
+    cy.get(row('Photos')).find('[aria-label="Drag to reorder"]').trigger('dragstart', { dataTransfer });
+    cy.get(row('NAS')).trigger('dragover', { dataTransfer }).trigger('drop', { dataTransfer });
+    cy.get('@change').its(last('exporters')).should('deep.equal', [{ ...photos, order: 0 }, { ...nas, order: 1 }]);
+  });
+
+  it('toggles enabled with the row checkbox', () => {
+    mount();
+    cy.get(row('NAS')).contains('label', 'Enabled').find('input').should('be.checked').uncheck();
+    cy.get('@change').its(last('exporters.0')).should('deep.equal', { ...nas, enabled: false });
+    cy.contains('No exporter is enabled').should('not.exist');
+    cy.get(row('Photos')).contains('label', 'Enabled').find('input').uncheck();
+    cy.contains('No exporter is enabled: auto-import waits until one is.').should('be.visible');
+  });
+
+  it('adds an exporter of the picked type, last, with an empty config', () => {
+    mount();
+    cy.get('select[aria-label="Exporter type"]').select('Immich');
+    cy.contains('button', 'Add exporter').click();
+    cy.get('@change')
+      .its(last('exporters'))
+      .should((exporters: ExporterInstance[]) => {
+        expect(exporters.slice(0, 2)).to.deep.equal([nas, photos]);
+        expect(exporters[2]).to.deep.include({ type: 'immich', name: 'Immich', enabled: true, order: 2, config: {} });
+        expect(exporters[2]!.id).to.match(/^immich-[0-9a-f]{6}$/);
+      });
+    cy.get('li[aria-label="Immich"]').should('exist');
+  });
+
+  it('adds a transform with both kinds and the originals kept', () => {
+    mount();
+    cy.contains('No transforms.').should('be.visible');
+    cy.get('select[aria-label="Transform type"]').should('have.value', 'heic');
+    cy.contains('button', 'Add transform').click();
+    cy.get('@change')
+      .its(last('transforms.0'))
+      .should('deep.include', { type: 'heic', order: 0, config: {}, apply_to: { kinds: ['photo', 'video'] }, keep_original: true });
+  });
+
+  it("tests an instance with its id, type and config as held, the secret's mask included (R66), and shows ok", () => {
+    cy.intercept('POST', '/api/exporters/test', { body: { ok: true, message: 'Connected to Immich v1.135' } }).as('pluginTest');
+    mount();
+    cy.get(row('NAS')).contains('button', 'Test').should('not.exist'); // folder does not support a test
+    cy.get(row('Photos')).contains('button', 'Test').click();
+    cy.wait('@pluginTest').its('request.body').should('deep.equal', { id: 'photos', type: 'immich', config: photos.config });
+    cy.get(row('Photos')).contains('[data-tone=ok]', 'ok').should('be.visible');
+    cy.get(row('Photos')).should('contain.text', 'Connected to Immich v1.135');
+  });
+
+  it('removes an instance only after the inline confirm, keeping the orders dense', () => {
+    mount();
+    cy.get(row('NAS')).contains('button', 'Remove').should('have.class', 'text-red-700').click();
+    cy.get(row('NAS')).should('contain.text', 'Remove "NAS"?').contains('button', 'Cancel').click();
+    cy.get('@change').should('not.have.been.called');
+    cy.get(row('NAS')).contains('button', 'Remove').click();
+    cy.get(row('NAS')).contains('button', 'Yes, remove').click();
+    cy.get('@change').its(last('exporters')).should('deep.equal', [{ ...photos, order: 0 }]);
+    cy.get(row('NAS')).should('not.exist');
+  });
+
+  it('shows an instance of an unknown type with an error, its config read-only, and still lets it go', () => {
+    const old: ExporterInstance = { id: 'old', type: 'gone', name: 'Old', enabled: false, order: 2, config: { token: '••••9876' } };
+    mount({ exporters: [nas, photos, old] });
+    cy.get(row('Old')).contains('[data-tone=fail]', 'Unknown exporter type "gone"').should('be.visible');
+    cy.get(row('Old')).find('pre').should('contain.text', '"token": "••••9876"');
+    cy.get(row('Old')).should('contain.text', 'Settings cannot be saved while it is here');
+    cy.get(row('Old')).contains('button', 'Test').should('not.exist');
+    cy.get(row('Old')).contains('button', 'Remove').click();
+    cy.get(row('Old')).contains('button', 'Yes, remove').click();
+    cy.get('@change').its(last('exporters')).should('have.length', 2);
+  });
+
+  it('edits names and configs, and shows each error at its field', () => {
+    mount(
+      { transforms: [jpg] },
+      {
+        errors: [
+          { path: 'exporters.1.config.url', message: 'Invalid URL' },
+          { path: 'exporters.0.name', message: 'Too small' },
+          { path: 'transforms.0.apply_to.kinds', message: 'Pick one' },
+          { path: 'exporters.1.type', message: 'Unknown exporter type "immich"' },
+        ],
+      },
+    );
+    cy.get(row('Photos')).contains('label', 'Url').parent().should('contain.text', 'Invalid URL');
+    cy.get(row('NAS')).contains('label', 'Name').parent().should('contain.text', 'Too small');
+    cy.get(row('Photos')).should('contain.text', 'Unknown exporter type "immich"');
+    cy.get(row('JPG copies')).contains('legend', 'Applies to').parent().should('contain.text', 'Pick one');
+    cy.get(row('NAS')).contains('label', 'Root').find('input').clear().type('/mnt/backup');
+    cy.get('@change').its(last('exporters.0.config')).should('deep.equal', { root: '/mnt/backup' });
+    cy.get(row('NAS')).contains('label', 'Name').find('input').type(' 2');
+    cy.get('@change').its(last('exporters.0.name')).should('equal', 'NAS 2');
+  });
+
+  it("edits a transform's filter", () => {
+    mount({ transforms: [jpg] });
+    cy.get(row('JPG copies')).contains('label', 'Videos').find('input').uncheck();
+    cy.get('@change').its(last('transforms.0.apply_to')).should('deep.equal', { kinds: ['photo'] });
+    cy.get(row('JPG copies')).contains('label', 'Extensions').find('textarea').type('heic{enter}HEIF');
+    cy.get('@change').its(last('transforms.0.apply_to')).should('deep.equal', { kinds: ['photo'], extensions: ['heic', 'HEIF'] });
+    cy.get(row('JPG copies')).contains('label', 'Extensions').find('textarea').clear();
+    cy.get('@change').its(last('transforms.0.apply_to')).should('deep.equal', { kinds: ['photo'] });
+    cy.get(row('JPG copies')).contains('label', 'Keep the original').find('input').uncheck();
+    cy.get('@change').its(last('transforms.0.keep_original')).should('equal', false);
+    cy.get(row('JPG copies')).contains('label', 'Quality').find('input').should('have.value', '90');
+  });
+});

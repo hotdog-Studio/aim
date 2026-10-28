@@ -1,0 +1,137 @@
+import type { ReactElement } from 'react';
+import type { PluginDescription, TestResult } from '@aim/core/plugins';
+import type { ExporterInstance, TransformInstance } from '@aim/core/settings';
+import { useDraftText } from '../../hooks/useDraftText.ts';
+import { api } from '../../lib/api.ts';
+import type { FieldError } from '../../lib/api.ts';
+import { linesOf, messagesAt, textOf } from '../../lib/schema-form.ts';
+import { Checkbox } from '../ui/Checkbox.tsx';
+import { Field } from '../ui/Field.tsx';
+import { SchemaForm } from './SchemaForm.tsx';
+import type { Widgets } from './SchemaForm.tsx';
+import { TestButton } from './TestButton.tsx';
+
+/** The pipeline lists an instance can sit in; its error paths start `<list>.<index>`. */
+export type PipelineListName = 'exporters' | 'transforms';
+
+export interface ExporterInstanceFormProps<T extends ExporterInstance> {
+  list: PipelineListName;
+  instance: T;
+  index: number;
+  /** The plugin describing the instance's type; an instance of an unknown type gets no form. */
+  plugin: PluginDescription;
+  errors: readonly FieldError[];
+  widgets?: Widgets;
+  onChange(next: T): void;
+}
+
+const isTransform = (instance: ExporterInstance): instance is TransformInstance => 'apply_to' in instance;
+
+const KINDS = [
+  { kind: 'photo', label: 'Photos' },
+  { kind: 'video', label: 'Videos' },
+] as const;
+const ERROR = 'mt-0.5 text-xs text-red-700 dark:text-red-400';
+
+type TransformPatch = Partial<Pick<TransformInstance, 'apply_to' | 'keep_original'>>;
+
+/** A transform's filter (spec "Transform plugins"): the kinds and extensions it applies to, and whether originals are kept. */
+function TransformFilter({
+  instance,
+  prefix,
+  errors,
+  onPatch,
+}: Readonly<{ instance: TransformInstance; prefix: string; errors: readonly FieldError[]; onPatch(patch: TransformPatch): void }>): ReactElement {
+  const { kinds, extensions } = instance.apply_to;
+  const typed = useDraftText(textOf(extensions ?? []));
+  const kindsError = messagesAt(errors, `${prefix}.apply_to.kinds`);
+  return (
+    <>
+      <fieldset className="space-y-2 rounded-sm border border-zinc-300 p-2 dark:border-zinc-700">
+        <legend className="px-1 font-semibold">Applies to</legend>
+        <div className="flex flex-wrap gap-x-3">
+          {KINDS.map(({ kind, label }) => (
+            <Checkbox
+              key={kind}
+              label={label}
+              checked={kinds.includes(kind)}
+              onChange={(on) =>
+                onPatch({
+                  apply_to: { ...instance.apply_to, kinds: KINDS.map((k) => k.kind).filter((k) => (k === kind ? on : kinds.includes(k))) },
+                })
+              }
+            />
+          ))}
+        </div>
+        {kindsError && <p className={ERROR}>{kindsError}</p>}
+        <Field
+          label="Extensions"
+          help="One per line; leave empty for every file of those kinds."
+          error={messagesAt(errors, `${prefix}.apply_to.extensions`)}
+        >
+          <textarea
+            rows={2}
+            className="w-full font-mono"
+            value={typed.value}
+            onFocus={typed.onFocus}
+            onBlur={typed.onBlur}
+            onChange={(e) => {
+              typed.onType(e.target.value);
+              const lines = linesOf(e.target.value);
+              onPatch({ apply_to: lines.length > 0 ? { kinds, extensions: lines } : { kinds } });
+            }}
+          />
+        </Field>
+      </fieldset>
+      <Checkbox
+        label="Keep the original"
+        checked={instance.keep_original}
+        error={messagesAt(errors, `${prefix}.keep_original`, false)}
+        onChange={(on) => onPatch({ keep_original: on })}
+      />
+    </>
+  );
+}
+
+/**
+ * One pipeline instance's settings: its config, generated from the type's JSON Schema; for a
+ * transform, the filter; and a Test button when the type supports one, which tests the config as
+ * held here (masked secrets included) under the instance's id, so the server restores the saved
+ * secrets (R66).
+ *
+ * Task 41 seam: this renders the whole config through SchemaForm. A folder-like type (one whose
+ * schema has `folder_template`) gets its layout editor here instead, beside a SchemaForm of the
+ * remaining fields; `widgets` carries the custom widgets (such as `dir`) down to SchemaForm.
+ */
+export function ExporterInstanceForm<T extends ExporterInstance>({
+  list,
+  instance,
+  index,
+  plugin,
+  errors,
+  widgets,
+  onChange,
+}: Readonly<ExporterInstanceFormProps<T>>): ReactElement {
+  const prefix = `${list}.${index}`;
+  const test = (): Promise<TestResult> =>
+    api<TestResult>('/api/exporters/test', {
+      method: 'POST',
+      json: { id: instance.id, type: instance.type, config: instance.config },
+    });
+  return (
+    <div className="space-y-2">
+      <SchemaForm
+        schema={plugin.schema}
+        value={instance.config}
+        errors={errors}
+        pathPrefix={`${prefix}.config`}
+        widgets={widgets}
+        onChange={(config) => onChange({ ...instance, config })}
+      />
+      {list === 'transforms' && isTransform(instance) && (
+        <TransformFilter instance={instance} prefix={prefix} errors={errors} onPatch={(patch) => onChange({ ...instance, ...patch })} />
+      )}
+      {list === 'exporters' && plugin.supportsTest && <TestButton run={test} />}
+    </div>
+  );
+}

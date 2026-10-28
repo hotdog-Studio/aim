@@ -1,0 +1,203 @@
+import { useState } from 'react';
+import type { FieldError } from '../../lib/api.ts';
+import { SchemaForm } from './SchemaForm.tsx';
+import type { Widgets } from './SchemaForm.tsx';
+
+type Config = Record<string, unknown>;
+
+/** The brief's schema as the worker emits it (`z.toJSONSchema(config, { io: 'input' })`). */
+const immich = {
+  type: 'object',
+  properties: {
+    url: { type: 'string', description: 'Where Immich answers' },
+    api_key: { type: 'string', secret: true },
+    concurrency: { default: 4, type: 'integer', minimum: 1, maximum: 16 },
+    visibility: { default: 'timeline', type: 'string', enum: ['timeline', 'archive'] },
+  },
+  required: ['url', 'api_key'],
+};
+
+const rclone = { type: 'object', properties: { remote: { type: 'string', options: 'rclone/remotes' } } };
+
+const folder = {
+  type: 'object',
+  properties: {
+    root: { default: '/import', widget: 'dir', type: 'string' },
+    folder_template: { default: '{YYYY}/{YYYY}-{MM}-{DD}', type: 'string' },
+    raw_subfolder: { default: '', type: 'string' },
+    verify: { default: true, type: 'boolean' },
+    tags: { default: [], type: 'array', items: { type: 'string' } },
+    auth: {
+      type: 'object',
+      properties: { user: { type: 'string' }, password: { type: 'string', secret: true } },
+      required: ['user', 'password'],
+    },
+    headers: { type: 'object', propertyNames: { type: 'string' }, additionalProperties: { type: 'string' } },
+  },
+};
+
+/** SchemaForm is controlled: this holds its value, as the instance form does, and reports each change. */
+function Harness({
+  schema,
+  initial,
+  errors = [],
+  widgets,
+  onChange,
+}: Readonly<{ schema: Config; initial: Config; errors?: FieldError[]; widgets?: Widgets; onChange(v: Config): void }>) {
+  const [value, setValue] = useState(initial);
+  return (
+    <SchemaForm
+      schema={schema}
+      value={value}
+      errors={errors}
+      pathPrefix="exporters.0.config"
+      widgets={widgets}
+      onChange={(next) => {
+        setValue(next);
+        onChange(next);
+      }}
+    />
+  );
+}
+
+function mount(schema: Config, initial: Config, more: { errors?: FieldError[]; widgets?: Widgets } = {}): void {
+  cy.mount(<Harness schema={schema} initial={initial} onChange={cy.stub().as('change')} {...more} />);
+}
+
+
+describe('<SchemaForm>', () => {
+  it('shows a secret as a password input holding its mask; untouched, the mask travels on', () => {
+    mount(immich, { url: 'http://immich.lan', api_key: '••••1a2b' });
+    cy.contains('label', 'Api key').find('input')
+      .should('have.attr', 'type', 'password')
+      .and('have.attr', 'autocomplete', 'new-password')
+      .and('have.value', '••••1a2b');
+    cy.contains('label', 'Api key').find('input').focus();
+    cy.contains('label', 'Api key').find('input').should('have.value', '');
+    cy.contains('label', 'Api key').find('input').blur();
+    cy.contains('label', 'Api key').find('input').should('have.value', '••••1a2b');
+    cy.contains('label', 'Url').find('input').should('have.value', 'http://immich.lan').clear().type('http://photos.lan');
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { url: 'http://photos.lan', api_key: '••••1a2b' });
+    cy.contains('Where Immich answers').should('be.visible');
+  });
+
+  it('replaces the secret with what is typed, and an emptied secret is removed', () => {
+    mount(immich, { url: 'http://immich.lan', api_key: '••••1a2b' });
+    cy.contains('label', 'Api key').find('input').type('new-key');
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { url: 'http://immich.lan', api_key: 'new-key' });
+    cy.contains('label', 'Api key').find('input').blur();
+    cy.contains('label', 'Api key').find('input').should('have.value', 'new-key').clear();
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { url: 'http://immich.lan' });
+    cy.contains('label', 'Api key').find('input').blur();
+    cy.contains('label', 'Api key').find('input').should('have.value', '');
+  });
+
+  it('puts an error under its own field only', () => {
+    mount(immich, { url: 'immich' }, {
+      errors: [
+        { path: 'exporters.0.config.url', message: 'Invalid URL' },
+        { path: 'exporters.1.config.url', message: 'Another instance' },
+        { path: 'exporters.0.config.urls', message: 'Another field' },
+      ],
+    });
+    cy.contains('label', 'Url').parent().should('contain.text', 'Invalid URL').and('not.contain.text', 'Another');
+    cy.contains('label', 'Url').find('input').should('have.attr', 'aria-invalid', 'true');
+    cy.contains('label', 'Api key').find('input').should('not.have.attr', 'aria-invalid');
+    cy.contains('Another instance').should('not.exist');
+  });
+
+  it('renders the enum as a select with its default chosen, and the integer within its range', () => {
+    mount(immich, {});
+    cy.contains('label', 'Visibility').find('select').should('have.value', 'timeline');
+    cy.contains('label', 'Visibility').find('select')
+      .find('option')
+      .then((options) => [...options].map((o) => o.textContent))
+      .should('deep.equal', ['timeline', 'archive']);
+    cy.contains('label', 'Visibility').find('select').select('archive');
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { visibility: 'archive' });
+    cy.contains('label', 'Concurrency').find('input')
+      .should('have.attr', 'type', 'number')
+      .and('have.attr', 'min', '1')
+      .and('have.attr', 'max', '16')
+      .and('have.attr', 'step', '1')
+      .and('have.value', '4');
+    cy.contains('label', 'Concurrency').find('input').clear().type('8');
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { visibility: 'archive', concurrency: 8 });
+    cy.contains('label', 'Concurrency').find('input').clear();
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { visibility: 'archive' }); // left out: the default applies
+    cy.contains('label', 'Concurrency').find('input').blur();
+    cy.contains('label', 'Concurrency').find('input').should('have.value', '4');
+  });
+
+  it('fills an options select from its source once, keeping a stored value it does not list', () => {
+    cy.intercept('GET', '/api/rclone/remotes', { body: { remotes: ['b2', 'nas-sftp'] } }).as('remotes');
+    mount(rclone, { remote: 'old-remote' });
+    cy.wait('@remotes');
+    cy.contains('label', 'Remote').find('select').should('have.value', 'old-remote');
+    cy.contains('label', 'Remote').find('select')
+      .find('option')
+      .then((options) => [...options].map((o) => o.value))
+      .should('deep.equal', ['', 'old-remote', 'b2', 'nas-sftp']);
+    cy.contains('label', 'Remote').find('select').select('nas-sftp');
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { remote: 'nas-sftp' });
+    cy.get('@remotes.all').should('have.length', 1);
+  });
+
+  it('says so inline when the options cannot be loaded', () => {
+    cy.intercept('GET', '/api/rclone/remotes', { statusCode: 503, body: { error: 'Import service restarting' } });
+    mount(rclone, {});
+    cy.get('[role=alert]').should('contain.text', 'Import service restarting');
+    cy.contains('label', 'Remote').find('select').should('have.value', '');
+  });
+
+  it('renders checkboxes, line lists, fieldsets, read-only JSON and mono paths, defaults shown', () => {
+    cy.window().then((win) => {
+      cy.spy(win.console, 'error').as('consoleError');
+    });
+    mount(
+      folder,
+      { headers: { 'X-Token': '••••abcd' } },
+      { errors: [{ path: 'exporters.0.config.auth.user', message: 'Required' }] },
+    );
+    cy.contains('label', 'Root').find('input').should('have.value', '/import').and('have.class', 'font-mono'); // `dir` unregistered: plain input
+    cy.contains('label', 'Folder template').find('input').should('have.value', '{YYYY}/{YYYY}-{MM}-{DD}').and('have.class', 'font-mono');
+    cy.contains('label', 'Raw subfolder').find('input').should('have.value', '').and('not.have.class', 'font-mono');
+    cy.contains('label', 'Verify').find('input').should('be.checked').uncheck();
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { headers: { 'X-Token': '••••abcd' }, verify: false });
+    cy.contains('label', 'Tags').find('textarea').type('a {enter}{enter} b');
+    cy.contains('label', 'Tags').find('textarea').should('have.value', 'a \n\n b'); // as typed while editing
+    cy.get('@change').its('lastCall.args.0').its('tags').should('deep.equal', ['a', 'b']);
+    cy.contains('label', 'Tags').find('textarea').blur();
+    cy.contains('label', 'Tags').find('textarea').should('have.value', 'a\nb');
+    cy.contains('legend', 'Auth').parent().within(() => {
+      cy.contains('label', 'User').find('input').should('have.attr', 'aria-invalid', 'true').type('me');
+      cy.contains('Required').should('be.visible');
+      cy.contains('label', 'Password').find('input').should('have.attr', 'type', 'password');
+    });
+    cy.get('@change').its('lastCall.args.0').its('auth').should('deep.equal', { user: 'me' });
+    cy.contains('Headers').parent().find('pre').should('contain.text', '"X-Token": "••••abcd"');
+    cy.contains('label', 'Raw subfolder').find('input').type('RAW').clear();
+    cy.get('@change').its('lastCall.args.0').its('raw_subfolder').should('equal', ''); // its default is '': kept, not removed
+    // No controlled/uncontrolled or key warning. The CT dev server's own HMR client may log at any time.
+    cy.get('@consoleError')
+      .its('args')
+      .should((args: unknown[][]) => {
+        const logged = args.map((a) => a.map(String).join(' ')).filter((line) => !line.startsWith('[webpack-dev-server]'));
+        expect(logged).to.deep.equal([]);
+      });
+  });
+
+  it('hands a registered widget its value, error, schema, path and label', () => {
+    const widgets: Widgets = {
+      dir: ({ value, onChange, error, schema, path, label }) => (
+        <button type="button" onClick={() => onChange('/picked')}>
+          {`${label}|${String(value)}|${String(schema.default)}|${path}|${error}`}
+        </button>
+      ),
+    };
+    mount(folder, {}, { widgets, errors: [{ path: 'exporters.0.config.root', message: 'Not allowed' }] });
+    cy.contains('button', 'Root|/import|/import|exporters.0.config.root|Not allowed').click();
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { root: '/picked' });
+    cy.contains('button', 'Root|/picked|');
+  });
+});

@@ -1,0 +1,31 @@
+import { connection } from 'next/server.js';
+import { AccountSection } from '../../../components/settings/AccountSection.tsx';
+import { SettingsPage } from '../../../components/settings/SettingsPage.tsx';
+import { envUserResets } from '../../../server/auth.ts';
+import { getDb } from '../../../server/db.ts';
+import { requireSessionRSC } from '../../../server/session-rsc.ts';
+import { settingsForPage } from '../../../server/settings.ts';
+
+/**
+ * Settings (`/settings`). The client gets only the masked document (R68). Without the worker
+ * nothing can be masked, so the page then offers the account section alone (R79).
+ */
+export default async function SettingsRoute() {
+  await connection(); // never prerendered: reads SQLite and the worker
+  const session = await requireSessionRSC();
+  const username = session.user.username;
+  const envUser = envUserResets(username);
+  const initial = await settingsForPage(getDb());
+  if (initial === null) {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h1 className="font-semibold">Settings</h1>
+          <p className="text-amber-700 dark:text-amber-400">Worker unreachable: settings cannot be edited right now.</p>
+        </div>
+        <AccountSection username={username} envUser={envUser} />
+      </div>
+    );
+  }
+  return <SettingsPage initial={initial} username={username} envUser={envUser} />;
+}

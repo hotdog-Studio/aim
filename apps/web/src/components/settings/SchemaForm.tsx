@@ -1,0 +1,335 @@
+import { useEffect, useState } from 'react';
+import type { ChangeEvent, ReactElement } from 'react';
+import { isMasked } from '@aim/core/secrets';
+import { useDraftText } from '../../hooks/useDraftText.ts';
+import { api, errorMessages } from '../../lib/api.ts';
+import type { FieldError } from '../../lib/api.ts';
+import {
+  isPathKey,
+  labelOf,
+  messagesAt,
+  optionsFrom,
+  optionsUrl,
+  propertiesOf,
+  textOf,
+  valueFromText,
+  widgetOf,
+  withValue,
+} from '../../lib/schema-form.ts';
+import type { Control, JsonSchema } from '../../lib/schema-form.ts';
+import { Checkbox } from '../ui/Checkbox.tsx';
+import { Field } from '../ui/Field.tsx';
+
+/**
+ * What a custom widget gets. `value` is the stored value, or the schema default while there is
+ * none; `onChange(undefined)` removes the key so the default applies on save. `error` holds the
+ * messages at `path` (the dotted path errors use, e.g. `exporters.0.config.root`) and the paths
+ * under it. The widget renders its own label and error; `schema` is its property's JSON Schema
+ * (`description`, `default` and any meta such as `widget`).
+ */
+export interface WidgetProps {
+  value: unknown;
+  onChange(v: unknown): void;
+  error?: string;
+  schema: Record<string, unknown>;
+  path: string;
+  label: string;
+}
+export type Widget = (props: WidgetProps) => ReactElement;
+/** Custom widgets by the name a property's `widget` meta gives (Task 41 registers `dir`). */
+export type Widgets = Readonly<Record<string, Widget>>;
+
+export interface SchemaFormProps {
+  schema: Record<string, unknown>;
+  value: Record<string, unknown>;
+  onChange(next: Record<string, unknown>): void;
+  errors: readonly FieldError[];
+  /** The dotted path of `value` in the settings document, e.g. `exporters.0.config`. */
+  pathPrefix: string;
+  widgets?: Widgets;
+}
+
+const NO_WIDGETS: Widgets = {};
+const ERROR = 'mt-0.5 text-xs text-red-700 dark:text-red-400';
+const MUTED = 'text-xs text-zinc-500';
+
+interface FieldProps {
+  name: string;
+  prop: JsonSchema;
+  /** The stored value, or the property's default while there is none. */
+  value: unknown;
+  label: string;
+  help?: string;
+  error?: string;
+  onChange(next: unknown): void;
+}
+
+type TextControl = Extract<Control, 'text' | 'integer' | 'number' | 'lines'>;
+
+/** Text, numbers and line lists: what is typed is shown as typed while focused (useDraftText). */
+function TextInput({ control, name, prop, value, label, help, error, onChange }: Readonly<FieldProps & { control: TextControl }>): ReactElement {
+  const draft = useDraftText(textOf(value));
+  const handlers = {
+    value: draft.value,
+    onFocus: draft.onFocus,
+    onBlur: draft.onBlur,
+    onChange: (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      draft.onType(e.target.value);
+      onChange(valueFromText(control, e.target.value, prop));
+    },
+  };
+  if (control === 'lines') {
+    return (
+      <Field label={label} help={help ?? 'One per line.'} error={error}>
+        <textarea rows={3} className="w-full font-mono" {...handlers} />
+      </Field>
+    );
+  }
+  if (control === 'text') {
+    return (
+      <Field label={label} help={help} error={error}>
+        <input className={isPathKey(name) ? 'w-full font-mono' : 'w-full'} {...handlers} />
+      </Field>
+    );
+  }
+  const bound = (key: 'minimum' | 'maximum'): number | undefined => {
+    const n = prop[key];
+    return typeof n === 'number' ? n : undefined;
+  };
+  return (
+    <Field label={label} help={help} error={error}>
+      <input
+        type="number"
+        className="w-full"
+        min={bound('minimum')}
+        max={bound('maximum')}
+        step={control === 'integer' ? 1 : 'any'}
+        {...handlers}
+      />
+    </Field>
+  );
+}
+
+/**
+ * A secret: a password input holding the mask the API sent. Focusing it clears it for a new
+ * value; left empty, the mask comes back and stays the stored value, so an untouched secret is
+ * saved as its mask and the server keeps the real one. Typing replaces it; emptying a typed
+ * value removes the key.
+ */
+function SecretInput({ prop, value, label, help, error, onChange }: Readonly<FieldProps>): ReactElement {
+  const shown = textOf(value);
+  const masked = isMasked(shown);
+  const draft = useDraftText(shown, masked);
+  return (
+    <Field label={label} help={help} error={error}>
+      <input
+        type="password"
+        autoComplete="new-password"
+        className="w-full"
+        value={draft.value}
+        placeholder={masked ? 'Leave empty to keep the saved secret' : undefined}
+        onFocus={draft.onFocus}
+        onBlur={draft.onBlur}
+        onChange={(e) => {
+          draft.onType(e.target.value);
+          onChange(valueFromText('secret', e.target.value, prop));
+        }}
+      />
+    </Field>
+  );
+}
+
+function EnumSelect({ prop, value, label, help, error, onChange }: Readonly<FieldProps>): ReactElement {
+  const options = (prop['enum'] as unknown[]).map(textOf);
+  const current = value === undefined ? '' : textOf(value);
+  const hasDefault = prop['default'] !== undefined;
+  return (
+    <Field label={label} help={help} error={error}>
+      <select
+        className="w-full"
+        value={current}
+        onChange={(e) => {
+          const picked = (prop['enum'] as unknown[]).find((o) => textOf(o) === e.target.value);
+          onChange(picked ?? (e.target.value === '' ? undefined : e.target.value));
+        }}
+      >
+        {!hasDefault && <option value="">—</option>}
+        {current !== '' && !options.includes(current) && <option value={current}>{current}</option>}
+        {options.map((o) => (
+          <option key={o} value={o}>
+            {o}
+          </option>
+        ))}
+      </select>
+    </Field>
+  );
+}
+
+/** A select filled once from `GET /api/<options>`; a stored value the list lacks stays offered. */
+function OptionsSelect({ value, label, help, error, onChange, source }: Readonly<FieldProps & { source: string }>): ReactElement {
+  const [options, setOptions] = useState<string[]>();
+  const [loadError, setLoadError] = useState<string>();
+  useEffect(() => {
+    const url = optionsUrl(source);
+    if (url === undefined) {
+      setOptions([]);
+      setLoadError(`"${source}" is not a list AIM serves`);
+      return;
+    }
+    let live = true;
+    api<unknown>(url).then(
+      (body) => {
+        if (live) setOptions(optionsFrom(body));
+      },
+      (err: unknown) => {
+        if (!live) return;
+        setOptions([]);
+        setLoadError(errorMessages(err).join(' '));
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [source]);
+  const current = textOf(value);
+  const listed = options ?? [];
+  return (
+    <div>
+      <Field label={label} help={help} error={error}>
+        <select className="w-full" value={current} onChange={(e) => onChange(e.target.value === '' ? undefined : e.target.value)}>
+          <option value="">{options === undefined ? 'Loading…' : 'Choose…'}</option>
+          {current !== '' && !listed.includes(current) && <option value={current}>{current}</option>}
+          {listed.map((o) => (
+            <option key={o} value={o}>
+              {o}
+            </option>
+          ))}
+        </select>
+      </Field>
+      {loadError && (
+        <p role="alert" className={ERROR}>
+          {`Could not load the choices: ${loadError}`}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** A value no control edits (a record, a list of objects, a secret that is not text), shown as JSON. */
+function ReadOnly({ value, label, help, error }: Readonly<FieldProps>): ReactElement {
+  return (
+    <div>
+      <span className="mb-0.5 block text-zinc-600 dark:text-zinc-400">{label}</span>
+      <pre className="overflow-x-auto rounded-sm border border-zinc-200 p-1 font-mono text-xs dark:border-zinc-800">
+        {value === undefined ? '—' : JSON.stringify(value, null, 2)}
+      </pre>
+      <p className={MUTED}>{help ? `${help} Not editable here.` : 'Not editable here.'}</p>
+      {error && <p className={ERROR}>{error}</p>}
+    </div>
+  );
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/** Controls that take the full width of the form's two columns. */
+const WIDE: ReadonlySet<Control> = new Set(['lines', 'fieldset', 'json', 'widget']);
+
+function SchemaField({
+  name,
+  prop,
+  stored,
+  path,
+  errors,
+  widgets,
+  registered,
+  onChange,
+}: Readonly<{
+  name: string;
+  prop: JsonSchema;
+  stored: unknown;
+  path: string;
+  errors: readonly FieldError[];
+  widgets: Widgets;
+  registered: readonly string[];
+  onChange(next: unknown): void;
+}>): ReactElement {
+  const control = widgetOf(prop, registered);
+  const description = prop['description'];
+  const field: FieldProps = {
+    name,
+    prop,
+    value: stored ?? prop['default'],
+    label: labelOf(name, prop),
+    help: typeof description === 'string' ? description : undefined,
+    error: messagesAt(errors, path, control !== 'fieldset'),
+    onChange,
+  };
+  switch (control) {
+    case 'widget': {
+      const Custom = widgets[prop['widget'] as string]!;
+      return <Custom value={field.value} onChange={onChange} error={field.error} schema={prop} path={path} label={field.label} />;
+    }
+    case 'secret':
+      return <SecretInput {...field} />;
+    case 'options':
+      return <OptionsSelect {...field} source={prop['options'] as string} />;
+    case 'enum':
+      return <EnumSelect {...field} />;
+    case 'checkbox':
+      return <Checkbox label={field.label} help={field.help} error={field.error} checked={field.value === true} onChange={onChange} />;
+    case 'fieldset':
+      return (
+        <fieldset className="space-y-2 rounded-sm border border-zinc-300 p-2 dark:border-zinc-700">
+          <legend className="px-1 font-semibold">{field.label}</legend>
+          {field.help && <p className={MUTED}>{field.help}</p>}
+          <SchemaForm
+            schema={prop}
+            value={isRecord(field.value) ? field.value : {}}
+            onChange={onChange}
+            errors={errors}
+            pathPrefix={path}
+            widgets={widgets}
+          />
+          {field.error && <p className={ERROR}>{field.error}</p>}
+        </fieldset>
+      );
+    case 'json':
+      return <ReadOnly {...field} />;
+    default:
+      return <TextInput {...field} control={control} />;
+  }
+}
+
+/**
+ * A plugin config's form, generated from its JSON Schema: one control per declared property, in
+ * declaration order (see `widgetOf` for which), labelled by `title` or the key in words, with the
+ * `description` as help and the errors at `pathPrefix.<key>` under each. Every change emits the
+ * whole config: an emptied text or number field removes its key so the default applies, other
+ * keys (undeclared ones too) pass through untouched.
+ */
+export function SchemaForm({ schema, value, onChange, errors, pathPrefix, widgets = NO_WIDGETS }: Readonly<SchemaFormProps>): ReactElement {
+  const registered = Object.keys(widgets);
+  return (
+    <div className="grid gap-x-3 gap-y-2 sm:grid-cols-2">
+      {propertiesOf(schema).map(([key, prop]) => {
+        const wide = WIDE.has(widgetOf(prop, registered)) || isPathKey(key);
+        return (
+          <div key={key} className={wide ? 'sm:col-span-2' : undefined}>
+            <SchemaField
+              name={key}
+              prop={prop}
+              stored={Object.hasOwn(value, key) ? value[key] : undefined}
+              path={`${pathPrefix}.${key}`}
+              errors={errors}
+              widgets={widgets}
+              registered={registered}
+              onChange={(next) => onChange(withValue(value, key, next))}
+            />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
