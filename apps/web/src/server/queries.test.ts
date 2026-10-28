@@ -26,6 +26,13 @@ let db: Db;
 const fq = (o: Partial<JobFilesQuery> = {}): JobFilesQuery => ({ page: 1, per_page: 200, format: 'json', view: 'list', ...o });
 const jq = (o: Partial<JobsQuery> = {}): JobsQuery => ({ page: 1, per_page: 50, ...o });
 
+// What a list row carries besides the volume join and the exporter summary: every jobs column but the snapshot.
+const JOB_COLUMNS = [
+  'id', 'volume_id', 'trigger', 'exporters', 'status', 'phase', 'files_total', 'files_done', 'files_skipped',
+  'files_failed', 'files_ignored', 'files_partial', 'bytes_total', 'bytes_done', 'photos', 'videos', 'date_min',
+  'date_max', 'message', 'started_at', 'finished_at', 'retry_of', 'nickname', 'label', 'exporter_summary',
+];
+
 const snapshot = {
   general: {},
   exporters: [
@@ -162,6 +169,15 @@ describe('listJobs', () => {
     expect(listJobs(db, jq({ volume: 'v2' })).items.map((j) => j.id)).toEqual([3]);
     expect(listJobs(db, jq({ from: '2026-10-02T00:00:00Z', to: '2026-10-02T23:59:59Z' })).items.map((j) => j.id)).toEqual([2]);
   });
+
+  it('leaves the settings snapshot out of every row but keeps the other job columns (R69)', () => {
+    const items = listJobs(db, jq()).items;
+    expect(items).toHaveLength(3);
+    for (const item of items) {
+      expect(item).not.toHaveProperty('settings_snapshot');
+      expect(Object.keys(item)).toEqual(expect.arrayContaining(JOB_COLUMNS));
+    }
+  });
 });
 
 describe('getJob', () => {
@@ -177,6 +193,13 @@ describe('getJob', () => {
       { exporter_id: 'cloud', name: 'Cloud', type: 's3', done: 0, skipped: 0, failed: 1, verified: 0 },
     ]);
     expect(getJob(db, 1)!.exporter_summary[0]!.verified).toBe(1);
+  });
+
+  it('parses the settings snapshot into snapshot and does not repeat the raw column', () => {
+    const j = getJob(db, 1)!;
+    expect(j.snapshot).toEqual(snapshot);
+    expect(j).not.toHaveProperty('settings_snapshot');
+    expect(j).toMatchObject({ id: 1, status: 'success', nickname: 'Sony', label: 'SONY_A7' });
   });
 
   it('falls back when there is no snapshot', () => {
@@ -265,5 +288,12 @@ describe('recentJobs', () => {
   it('returns the newest n jobs', () => {
     expect(recentJobs(db, 2).map((j) => j.id)).toEqual([3, 2]);
     expect(recentJobs(db).map((j) => j.id)).toEqual([3, 2, 1]);
+  });
+
+  it('ships no settings snapshot to the dashboard (R69)', () => {
+    for (const item of recentJobs(db)) {
+      expect(item).not.toHaveProperty('settings_snapshot');
+      expect(Object.keys(item)).toEqual(expect.arrayContaining(JOB_COLUMNS));
+    }
   });
 });

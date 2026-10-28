@@ -4,7 +4,7 @@ import NextLink from 'next/link.js';
 import { usePathname } from 'next/navigation.js';
 import { Fragment, useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
-import { ApiError, api } from '../lib/api.ts';
+import { ApiError, api, sessionExpired } from '../lib/api.ts';
 import { Button } from './ui/Button.tsx';
 
 // Under nodenext the default import is typed as the CJS module object; Next's compiled
@@ -33,12 +33,7 @@ export function sectionOf(pathname: string | null): Section | undefined {
  * A 401 means the session is gone; every other outcome is ignored.
  */
 async function touchSession(): Promise<void> {
-  try {
-    const res = await fetch('/api/state', { credentials: 'same-origin' });
-    if (res.status === 401) window.location.assign('/login');
-  } catch {
-    // Offline or restarting: the next page load tries again.
-  }
+  if (await sessionExpired()) window.location.assign('/login');
 }
 
 /**

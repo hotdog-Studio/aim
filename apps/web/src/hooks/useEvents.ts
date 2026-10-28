@@ -1,8 +1,9 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import type { AimEvent, StateSnapshot } from '@aim/core/events';
-import { applyEvent, emptyState } from './applyEvent.ts';
+import { sessionExpired } from '../lib/api.ts';
+import { applyEvent, emptyState, parseFrame } from './applyEvent.ts';
 
 export interface LogLine {
   job_id: number;
@@ -16,6 +17,11 @@ export interface LiveState extends StateSnapshot {
   lastLog: LogLine[];
 }
 
+export interface EventsOptions {
+  /** Runs instead of a reconnect when the stream failed because the session is gone. Default: go to /login. */
+  onUnauthorized?: () => void;
+}
+
 const LOG_RING = 200;
 const BACKOFF_START_MS = 1000;
 const BACKOFF_MAX_MS = 10_000;
@@ -27,6 +33,8 @@ const withConnected = (connected: boolean): Update => (s) => ({ ...s, connected 
 const withSnapshot = (snap: StateSnapshot): Update => (s) => ({ ...snap, connected: s.connected, lastLog: s.lastLog });
 const withLog = (entry: LogLine): Update => (s) => ({ ...s, lastLog: [...s.lastLog, entry].slice(-LOG_RING) });
 const withEvent = (e: AimEvent): Update => (s) => ({ ...applyEvent(s, e), connected: s.connected, lastLog: s.lastLog });
+
+const toLogin = (): void => window.location.assign('/login');
 
 /** `GET /api/state`; undefined when it fails or answers non-2xx. */
 async function fetchSnapshot(): Promise<StateSnapshot | undefined> {
@@ -44,31 +52,57 @@ function updateFor(e: AimEvent): Update {
   return withLog({ job_id: e.job_id, ts: e.ts, level: e.level, line: e.line });
 }
 
-export function useEvents(initial: StateSnapshot = emptyState): LiveState {
+/**
+ * The worker's live state over `/api/events`. Each open also fetches `/api/state`; that
+ * snapshot is applied only if no `state` frame has arrived since the open (the worker's stream
+ * starts with one, which is fresher). A dropped stream is retried with a backoff of 1 s doubling
+ * to 10 s, unless `/api/state` then answers 401: the session is gone, so `onUnauthorized` runs.
+ */
+export function useEvents(initial: StateSnapshot = emptyState, options: EventsOptions = {}): LiveState {
   const [live, setLive] = useState<LiveState>({ ...initial, connected: false, lastLog: [] });
   const backoff = useRef(BACKOFF_START_MS);
+  const sessionGone = useEffectEvent(() => (options.onUnauthorized ?? toLogin)());
 
   useEffect(() => {
     let cancelled = false;
     let es: EventSource | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // The current open, and whether a state frame has arrived since it.
+    let current: { stateFrame: boolean } | undefined;
 
     const onOpen = () => {
+      const open = { stateFrame: false };
+      current = open;
       backoff.current = BACKOFF_START_MS;
       setLive(withConnected(true));
       fetchSnapshot()
         .then((snap) => {
-          if (!cancelled && snap) setLive(withSnapshot(snap));
+          if (!cancelled && snap && current === open && !open.stateFrame) setLive(withSnapshot(snap));
         })
         .catch(() => undefined);
     };
-    const onMessage = (m: MessageEvent<string>) => setLive(updateFor(JSON.parse(m.data) as AimEvent));
-    const onError = () => {
-      es?.close();
-      setLive(withConnected(false));
+    const onMessage = (m: MessageEvent<string>) => {
+      const e = parseFrame(m.data);
+      if (!e) return;
+      if (e.type === 'state' && current) current.stateFrame = true;
+      setLive(updateFor(e));
+    };
+    const reconnectLater = () => {
       const delay = backoff.current;
       backoff.current = Math.min(delay * 2, BACKOFF_MAX_MS);
       timer = setTimeout(connect, delay);
+    };
+    const onError = () => {
+      es?.close();
+      setLive(withConnected(false));
+      // An EventSource cannot see the status code, so ask whether the session is what failed.
+      sessionExpired()
+        .then((expired) => {
+          if (cancelled) return;
+          if (expired) sessionGone();
+          else reconnectLater();
+        })
+        .catch(() => undefined);
     };
     function connect() {
       es = new EventSource('/api/events');

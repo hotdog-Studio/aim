@@ -1,3 +1,5 @@
+import { getTableColumns } from 'drizzle-orm';
+import { jobs } from '@aim/core/db';
 import type { Db, ExportResultRow, JobFileRow, JobLogRow, JobRow, VolumeRow } from '@aim/core/db';
 import type { JobFilesQuery, JobsQuery } from '@aim/core/events';
 import type { TreeNode } from '@aim/core/layout';
@@ -21,7 +23,8 @@ export interface ExporterSummary {
   failed: number;
 }
 
-export interface JobListItem extends JobRow {
+/** A job row for the lists. No `settings_snapshot`: list rows reach the browser, and only the detail reads it (R69). */
+export interface JobListItem extends Omit<JobRow, 'settings_snapshot'> {
   nickname: string | null;
   label: string | null;
   exporter_summary: ExporterSummary[];
@@ -94,10 +97,15 @@ function countResults(db: Db, jobId: number, exporterId: string): ExporterSummar
   return { exporter_id: exporterId, ...row };
 }
 
-const JOB_SELECT = `SELECT j.*, v.nickname AS nickname, v.label AS label
-                      FROM jobs j LEFT JOIN volumes v ON v.id = j.volume_id`;
+/** Every jobs column except the settings snapshot, which only `getJob` reads. */
+const JOB_COLUMNS = Object.values(getTableColumns(jobs))
+  .filter((column) => column.name !== 'settings_snapshot')
+  .map((column) => `j.${column.name}`)
+  .join(', ');
+const JOB_FROM = 'FROM jobs j LEFT JOIN volumes v ON v.id = j.volume_id';
+const JOB_SELECT = `SELECT ${JOB_COLUMNS}, v.nickname AS nickname, v.label AS label ${JOB_FROM}`;
 
-type JobBase = JobRow & { nickname: string | null; label: string | null };
+type JobBase = Omit<JobRow, 'settings_snapshot'> & { nickname: string | null; label: string | null };
 
 function withSummary(db: Db, job: JobBase): JobListItem {
   const exporter_summary = exporterIdsOf(job).map((id) => {
@@ -175,9 +183,13 @@ export function recentJobs(db: Db, n = 5): JobListItem[] {
 }
 
 export function getJob(db: Db, id: number): JobDetail | null {
-  const row = db.sqlite.prepare(`${JOB_SELECT} WHERE j.id = ?`).get(id) as JobBase | undefined;
-  if (!row) return null;
-  const parsed = parseJson(row.settings_snapshot);
+  const found = db.sqlite
+    .prepare(`SELECT ${JOB_COLUMNS}, j.settings_snapshot, v.nickname AS nickname, v.label AS label ${JOB_FROM} WHERE j.id = ?`)
+    .get(id) as (JobBase & Pick<JobRow, 'settings_snapshot'>) | undefined;
+  if (!found) return null;
+  // The raw text is parsed into `snapshot`; the response does not carry it twice.
+  const { settings_snapshot, ...row } = found;
+  const parsed = parseJson(settings_snapshot);
   const snapshot = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
   const instances = Array.isArray(snapshot?.exporters) ? (snapshot.exporters as Array<{ id?: unknown; name?: unknown; type?: unknown }>) : [];
   const exporter_summary = exporterIdsOf(row).map((id) => {

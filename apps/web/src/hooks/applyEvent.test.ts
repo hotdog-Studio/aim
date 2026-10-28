@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DeviceView, JobView, StateSnapshot } from '@aim/core/events';
-import { applyEvent, emptyState } from './applyEvent.ts';
+import { applyEvent, emptyState, parseFrame } from './applyEvent.ts';
 
 const device = (id: string, extra: Partial<DeviceView> = {}): DeviceView => ({ id, state: 'waiting', sourceKind: 'fake', hasRules: true, ...extra });
 const job = (id: number, extra: Partial<JobView> = {}): JobView => ({
@@ -52,4 +52,19 @@ describe('applyEvent', () => {
     applyEvent(s, { type: 'job', job: job(1, { status: 'success' }) });
     expect(s).toEqual(copy);
   });
+});
+
+describe('parseFrame', () => {
+  it('reads a frame of a known event type', () => {
+    expect(parseFrame('{"type":"device_removed","id":"a"}')).toEqual({ type: 'device_removed', id: 'a' });
+    const state = base({ paused: true });
+    expect(parseFrame(JSON.stringify({ type: 'state', state }))).toEqual({ type: 'state', state });
+  });
+
+  it.each(['', 'not json', '{"type":', 'null', '42', '"state"', '[]', '{}', '{"type":"bogus"}', '{"type":7}'])(
+    'skips the malformed or unknown frame %j',
+    (data) => {
+      expect(parseFrame(data)).toBeUndefined();
+    },
+  );
 });

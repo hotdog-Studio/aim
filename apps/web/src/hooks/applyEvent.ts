@@ -9,12 +9,32 @@ export const emptyState: StateSnapshot = Object.freeze({
 });
 
 const FINISHED: ReadonlySet<JobView['status']> = new Set(['success', 'partial', 'failed', 'cancelled']);
+const EVENT_TYPES: ReadonlySet<string> = new Set<AimEvent['type']>(['device', 'device_removed', 'job', 'log', 'state']);
+
+/**
+ * One SSE frame's data as an event. A frame that is not JSON, or not an event this UI knows
+ * (a newer worker's, say), is undefined: the stream skips it rather than failing.
+ */
+export function parseFrame(data: string): AimEvent | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(data);
+  } catch {
+    return undefined;
+  }
+  const type = (parsed as { type?: unknown } | null)?.type;
+  return typeof type === 'string' && EVENT_TYPES.has(type) ? (parsed as AimEvent) : undefined;
+}
 
 function upsert<T extends { id: string | number }>(list: T[], item: T): T[] {
   return list.some((x) => x.id === item.id) ? list.map((x) => (x.id === item.id ? item : x)) : [...list, item];
 }
 
-/** Pure reducer for worker events; `log` is the hook's concern, not part of the snapshot. */
+/**
+ * Pure reducer for worker events; `log` is the hook's concern, not part of the snapshot.
+ * `health` and `paused` (and `queue`, but for dropping a finished job's id) change only
+ * through a `state` frame: the worker sends no event of their own.
+ */
 export function applyEvent(state: StateSnapshot, e: AimEvent): StateSnapshot {
   switch (e.type) {
     case 'device':

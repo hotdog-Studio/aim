@@ -38,3 +38,16 @@ export async function api<T>(path: string, init: Omit<RequestInit, 'body'> & { j
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
+
+/**
+ * Whether the session is gone: `/api/state` answers 401. Any other answer, or no answer at all
+ * (offline, the web app restarting), is not proof of that, so it is false.
+ */
+export async function sessionExpired(): Promise<boolean> {
+  try {
+    const res = await fetch('/api/state', { credentials: 'same-origin' });
+    return res.status === 401;
+  } catch {
+    return false;
+  }
+}

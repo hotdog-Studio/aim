@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, api } from './api.ts';
+import { ApiError, api, sessionExpired } from './api.ts';
 
 const fetchMock = vi.fn();
 
@@ -71,5 +71,25 @@ describe('api', () => {
     expect(err).toBeInstanceOf(ApiError);
     expect(err).toMatchObject({ status: 502, message: 'Bad Gateway' });
     expect((err as ApiError).errors).toBeUndefined();
+  });
+});
+
+describe('sessionExpired', () => {
+  it('is true when /api/state answers 401', async () => {
+    stubFetch(reply(401, { error: 'Not signed in' }));
+    expect(await sessionExpired()).toBe(true);
+    expect(fetchMock).toHaveBeenCalledWith('/api/state', { credentials: 'same-origin' });
+  });
+
+  it.each([200, 403, 502, 503])('is false when it answers %i', async (status) => {
+    stubFetch(reply(status, {}));
+    expect(await sessionExpired()).toBe(false);
+  });
+
+  it('is false when the request itself fails', async () => {
+    fetchMock.mockReset();
+    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await sessionExpired()).toBe(false);
   });
 });
