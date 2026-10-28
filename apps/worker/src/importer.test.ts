@@ -141,13 +141,14 @@ async function writeTwoJpegs(cardDir: string): Promise<void> {
 }
 
 describe('runImport through the worker', () => {
-  const CARDS = ['basic', 'multi', 'broken', 'cancel', 'removed', 'offset', 'noexif', 'hooks', 'landed', 'sidecar', 'clash'];
+  const CARDS = ['basic', 'multi', 'broken', 'cancel', 'removed', 'offset', 'noexif', 'hooks', 'landed', 'sidecar', 'clash', 'secret'];
   let worker: TestWorker;
 
   beforeAll(async () => {
     worker = await startWorker({
       prepare: async (fakeDir) => {
         await writeTwoJpegs(path.join(fakeDir, 'clash'));
+        await writeTwoJpegs(path.join(fakeDir, 'secret'));
         await writeBasicCard(path.join(fakeDir, 'basic'));
         for (const name of ['multi', 'broken', 'cancel', 'removed', 'hooks', 'landed']) {
           await cp(path.join(fakeDir, 'basic'), path.join(fakeDir, name), { recursive: true, preserveTimestamps: true });
@@ -414,6 +415,31 @@ describe('runImport through the worker', () => {
     expect(dedupeOf(worker, 'fake-clash').map((r) => path.posix.basename(r.relpath))).toEqual(['DSC00002.JPG']);
     expect(await readFile(taken, 'utf8')).toBe('a different photo, same name');
     expect(planRetry(worker.db, job.id).files.map((f) => path.posix.basename(f.relpath))).toEqual(['DSC00001.JPG']);
+  });
+
+  it('masks a secret config field in the settings snapshot (R8)', async () => {
+    worker.plugins.register({
+      pluginKind: 'exporter',
+      typeId: 'vault',
+      displayName: 'Vault',
+      config: z.object({ host: z.string(), token: z.string().meta({ secret: true }) }),
+      create: () => ({
+        validate: async () => [],
+        export: async function* (files: MediaFile[]) {
+          for (const file of files) yield { file, status: 'done' as const, location: `vault:${file.relpath}` };
+        },
+      }),
+    });
+    const token = 'tok-supersecret-7f3a';
+    await configure(worker, [{ id: 'vault', type: 'vault', name: 'Vault', order: 0, config: { host: 'vault.local', token } }]);
+    const job = await importCard(worker, 'fake-secret');
+
+    expect(job.status).toBe('success');
+    expect(job.settings_snapshot).not.toContain('supersecret');
+    const snapshot = JSON.parse(job.settings_snapshot!) as { exporters: Array<{ id: string; config: unknown }> };
+    expect(snapshot.exporters).toEqual([
+      expect.objectContaining({ id: 'vault', config: { host: 'vault.local', token: '••••7f3a' } }),
+    ]);
   });
 
   it('runs only the instances a job names', async () => {

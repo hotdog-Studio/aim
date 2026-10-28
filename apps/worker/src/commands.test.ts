@@ -139,8 +139,16 @@ async function startImport(worker: TestWorker, card: string, exporters: string[]
   return job_id;
 }
 
+/**
+ * Waits for the job's terminal row and for the queue to let the job go: the importer writes the
+ * row before the queue runs `onFinished` and drops its running entry, and a command issued in
+ * between still finds the card busy (R37).
+ */
 async function jobEnds(worker: TestWorker, id: number, status: string): Promise<JobRow> {
-  await worker.waitFor(() => jobOf(worker, id)?.status === status, 15_000);
+  await worker.waitFor(
+    (s) => jobOf(worker, id)?.status === status && !s.jobs.some((j) => j.id === id) && !s.queue.includes(id),
+    15_000,
+  );
   return jobOf(worker, id)!;
 }
 
