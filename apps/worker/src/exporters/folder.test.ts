@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import fs, { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,6 +8,7 @@ import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestContextOptions, TestExportContext } from '../../test/helpers/context.ts';
 import { freeBytes, isMountpoint } from '../fsutil.ts';
 import { hashFile } from '../hash.ts';
+import { claimedCount } from './claims.ts';
 import { FolderConfigSchema, folderExporter, withSuffix } from './folder.ts';
 
 const MTIME = Date.UTC(2026, 9, 23, 14, 30, 12);
@@ -38,9 +40,14 @@ function context(opts?: TestContextOptions): TestExportContext {
   return ctx;
 }
 
-/** Writes `content` at `relpath` on the fake card (mtime MTIME) and describes it as a MediaFile. */
-async function cardFile(relpath: string, content: string, extra: Partial<MediaFile> = {}): Promise<MediaFile> {
-  const file = path.join(card, ...relpath.split('/'));
+/** Writes `content` at `relpath` on the fake card `on` (mtime MTIME) and describes it as a MediaFile. */
+async function cardFile(
+  relpath: string,
+  content: string | Buffer,
+  extra: Partial<MediaFile> = {},
+  on: string = card,
+): Promise<MediaFile> {
+  const file = path.join(on, ...relpath.split('/'));
   await mkdir(path.dirname(file), { recursive: true });
   await writeFile(file, content);
   await utimes(file, MTIME / 1000, MTIME / 1000);
@@ -241,6 +248,100 @@ describe('export', () => {
       expect(await text(dated('DSC04512_1.ARW'))).toBe('shot two');
     },
   );
+
+  it('writes a third file that renders to the same path as name_2', async () => {
+    const files = [...(await sameNameTwice()), await cardFile('DCIM/102MSDCF/DSC04512.ARW', 'shot three')];
+    const results = await runExport({}, files);
+    expect(results.map((r) => [r.status, r.location])).toEqual([
+      ['done', dated('DSC04512.ARW')],
+      ['done', dated('DSC04512_1.ARW')],
+      ['done', dated('DSC04512_2.ARW')],
+    ]);
+    expect(await text(dated('DSC04512_2.ARW'))).toBe('shot three');
+  });
+
+  describe('destinations shared by concurrent exports (R38)', () => {
+    const sorted = (names: string[]) => [...names].sort((a, b) => a.localeCompare(b));
+
+    it('keeps two jobs writing one destination apart: both files intact, the second as _1', async () => {
+      // Two cards, each with a different file under the same name, exported at once into one root.
+      const sources = [
+        await cardFile(ARW, randomBytes(3_000_000), {}, path.join(dir, 'card-a')),
+        await cardFile(ARW, randomBytes(2_000_000), {}, path.join(dir, 'card-b')),
+      ];
+      const expected = await Promise.all(sources.map(async (f) => (await hashFile(f.path)).xxh128));
+      const runs = await Promise.all(sources.map((f, i) => runExport({}, [f], context({ jobId: i + 1 }))));
+      const placed = runs.map(([r]) => r!);
+
+      expect(placed.map((r) => [r.status, r.verified])).toEqual([
+        ['done', true],
+        ['done', true],
+      ]);
+      expect(sorted(placed.map((r) => r.location!))).toEqual(sorted([dated('DSC04512.ARW'), dated('DSC04512_1.ARW')]));
+      const landed = await Promise.all(placed.map(async (r) => (await hashFile(r.location!)).xxh128));
+      expect(landed).toEqual(expected);
+      expect(sorted(await readdir(dated()))).toEqual(sorted(['DSC04512.ARW', 'DSC04512_1.ARW']));
+      expect(claimedCount()).toBe(0);
+    });
+
+    it('gives its claims back when the call ends, also on a cancel or an early stop', async () => {
+      const files = [await cardFile('DCIM/100MSDCF/A.JPG', 'a'), await cardFile('DCIM/100MSDCF/B.JPG', 'b')];
+      await runExport({}, files, context({ cancelAfter: 1 }));
+      expect(claimedCount()).toBe(0);
+
+      const held: number[] = [];
+      for await (const r of exporterFor({}).export([await cardFile('DCIM/100MSDCF/C.JPG', 'c')], context())) {
+        held.push(claimedCount());
+        expect(r.status).toBe('done');
+        break;
+      }
+      expect(held).toEqual([1]);
+      expect(claimedCount()).toBe(0);
+      // A later job sees the produced file on disk: the same file is skipped, not suffixed.
+      const [again] = await runExport({}, [await cardFile('DCIM/100MSDCF/C.JPG', 'c')]);
+      expect(again).toMatchObject({ status: 'skipped', location: dated('C.JPG') });
+    });
+
+    it('moves a copy to the next free name when its name is taken on disk during the copy', async () => {
+      const link = fs.promises.link;
+      let intruded = false;
+      vi.spyOn(fs.promises, 'link').mockImplementation(async (existing, target) => {
+        if (!intruded) {
+          intruded = true;
+          await writeFile(target, 'another process');
+        }
+        return link(existing, target);
+      });
+      const file = await cardFile(ARW, 'raw bytes');
+      const ctx = context();
+      const [result] = await runExport({}, [file], ctx);
+      expect(result).toMatchObject({ status: 'done', location: dated('DSC04512_1.ARW'), verified: true });
+      expect(await text(dated('DSC04512.ARW'))).toBe('another process');
+      expect(await text(dated('DSC04512_1.ARW'))).toBe('raw bytes');
+      expect(sorted(await readdir(dated()))).toEqual(sorted(['DSC04512.ARW', 'DSC04512_1.ARW']));
+      // The second copy re-sends bytes the job already counted.
+      expect(ctx.progressCalls.reduce((sum, [n]) => sum + n, 0)).toBe(file.size);
+    });
+
+    const failedCopies: Array<[string, Record<string, unknown>, (f: MediaFile) => Promise<unknown>]> = [
+      ['a re-read mismatch', { verify: 'reread' }, async () => flipFirstWrittenByte()],
+      ['a source read error', {}, (f) => rm(f.path)],
+    ];
+
+    it.each(failedCopies)('keeps an existing file byte for byte when an overwrite fails on %s', async (_why, config, breakCopy) => {
+      const old = randomBytes(64 * 1024);
+      await mkdir(dated(), { recursive: true });
+      await writeFile(dated('DSC04512.ARW'), old);
+      const before = await stat(dated('DSC04512.ARW'));
+      const file = await cardFile(ARW, randomBytes(32 * 1024));
+      await breakCopy(file);
+      const [result] = await runExport({ ...config, collision: 'overwrite' }, [file]);
+      expect(result).toMatchObject({ status: 'failed' });
+      expect((await readFile(dated('DSC04512.ARW'))).equals(old)).toBe(true);
+      expect((await stat(dated('DSC04512.ARW'))).mtimeMs).toBe(before.mtimeMs);
+      expect(await readdir(dated())).toEqual(['DSC04512.ARW']);
+    });
+  });
 
   describe('verification before the rename (R18)', () => {
     it('retries a bad write once under reread, then fails with nothing left behind', async () => {

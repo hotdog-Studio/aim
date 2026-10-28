@@ -1,5 +1,6 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import { Transform, Writable } from 'node:stream';
 import type { Readable, Stream } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -18,10 +19,85 @@ export interface CopyOptions {
   mtime?: number;
   highWaterMark?: number;
   /**
-   * Runs after the fsync and before the rename, with the `.part` path and the stream hashes.
-   * Throwing removes the `.part`, leaves `dst` untouched and rejects with that error.
+   * Runs after the fsync and before the `.part` takes the final name, with the `.part` path and
+   * the stream hashes. Throwing removes the `.part`, leaves `dst` untouched and rejects with that error.
    */
   verify?: (partPath: string, hashes: CopyHashes) => Promise<void>;
+  /**
+   * How the verified copy takes the name `dst`. `exclusive` (the default) never replaces a file:
+   * when `dst` exists the copy rejects with `EEXIST` (see `isDestinationTaken`), its `.part`
+   * removed. `replace` renames over whatever is there (`collision: 'overwrite'`).
+   */
+  place?: 'exclusive' | 'replace';
+}
+
+/**
+ * `link` errors that mean the filesystem has no hard links: EPERM (vfat and exFAT on Linux),
+ * ENOTSUP / EOPNOTSUPP (SMB and some FUSE mounts), ENOSYS, EXDEV, and EISDIR, which is how libuv
+ * reports the ERROR_INVALID_FUNCTION some Windows volumes return.
+ */
+const NO_HARD_LINKS: ReadonlySet<string> = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EISDIR']);
+
+const codeOf = (err: unknown): string | undefined => (err as NodeJS.ErrnoException | undefined)?.code;
+
+/** True for the error an `exclusive` placement raises when another file already has the name. */
+export function isDestinationTaken(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && (err as { taken?: unknown }).taken === true;
+}
+
+function markTaken(err: unknown): void {
+  if (codeOf(err) === 'EEXIST') (err as { taken?: boolean }).taken = true;
+}
+
+/** A hidden `.part` beside `dst` with a random name, so two writers of one `dst` never share it. */
+function partPathFor(dst: string): string {
+  return path.join(path.dirname(dst), `.${path.basename(dst)}.${randomBytes(6).toString('hex')}.part`);
+}
+
+/**
+ * The fallback without hard links: an exclusive create reserves `dst` (EEXIST when the name is
+ * taken) and the rename then replaces only that empty placeholder. That leaves a small window: a
+ * writer that renames over `dst` between the two (another process, or an `overwrite` copy) loses
+ * its file to this one, and a reader may see the empty placeholder.
+ */
+async function reserveAndRename(part: string, dst: string): Promise<void> {
+  const handle = await fs.promises.open(dst, 'wx');
+  await handle.close();
+  try {
+    await fs.promises.rename(part, dst);
+  } catch (err) {
+    await fs.promises.unlink(dst).catch(() => undefined); // only the empty placeholder
+    throw err;
+  }
+}
+
+/**
+ * Gives the verified `part` the name `dst` without replacing a file: a hard link fails with
+ * EEXIST when the name is taken; once it holds, the `.part` name is dropped.
+ */
+async function placeExclusive(part: string, dst: string): Promise<void> {
+  try {
+    await fs.promises.link(part, dst);
+  } catch (err) {
+    if (!NO_HARD_LINKS.has(codeOf(err) ?? '')) throw err;
+    await reserveAndRename(part, dst);
+    return;
+  }
+  // `dst` holds the bytes now; a `.part` that cannot be removed is only a second name for them.
+  await fs.promises.unlink(part).catch(() => undefined);
+}
+
+async function placeFinal(part: string, dst: string, mode: CopyOptions['place']): Promise<void> {
+  if (mode === 'replace') {
+    await fs.promises.rename(part, dst);
+    return;
+  }
+  try {
+    await placeExclusive(part, dst);
+  } catch (err) {
+    markTaken(err);
+    throw err;
+  }
 }
 
 /**
@@ -94,27 +170,27 @@ async function fsyncFile(file: string): Promise<void> {
 }
 
 /**
- * Streams src to `dst.part` while hashing, fsyncs, runs `verify`, then renames to dst and
- * restores mtime. On any error or abort before the rename the .part is removed and dst is
- * left untouched, so an unverified .part never takes the final name. Errors from reading
- * `src` are tagged with `markSourceError`.
+ * Streams src to a hidden, uniquely named `.part` beside dst while hashing, fsyncs, runs
+ * `verify`, then gives it the name dst (see `place`) and restores mtime. On any error or abort
+ * before that the .part is removed and dst is left untouched, so an unverified .part never takes
+ * the final name. Errors from reading `src` are tagged with `markSourceError`.
  */
 export async function hashingCopy(
   src: string,
   dst: string,
   opts: CopyOptions = {},
 ): Promise<CopyHashes> {
-  const part = `${dst}.part`;
+  const part = partPathFor(dst);
   const hasher = await createHasher(opts);
   const input = fs.createReadStream(src, { highWaterMark: opts.highWaterMark });
-  const output = fs.createWriteStream(part);
+  const output = fs.createWriteStream(part, { flags: 'wx' });
   const origin = firstFailure(input, [hasher.stream, output]);
   try {
     await pipeline(input, hasher.stream, output, { signal: opts.signal });
     await fsyncFile(part);
     const hashes = hasher.result();
     await opts.verify?.(part, hashes);
-    await fs.promises.rename(part, dst);
+    await placeFinal(part, dst, opts.place);
     if (opts.mtime !== undefined) {
       const seconds = opts.mtime / 1000;
       await fs.promises.utimes(dst, seconds, seconds);

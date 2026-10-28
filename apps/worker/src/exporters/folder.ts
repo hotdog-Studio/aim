@@ -7,9 +7,10 @@ import { formatBytes } from '@aim/core/notifications';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import type { ExportContext, ExporterType, FileResult, MediaFile, TestResult } from '@aim/core/plugins';
 import { freeBytes, isMountpoint } from '../fsutil.ts';
-import { hashFile, hashingCopy, isSourceError, markSourceError } from '../hash.ts';
+import { hashFile, hashingCopy, isDestinationTaken, isSourceError, markSourceError } from '../hash.ts';
 import type { CopyHashes, CopyOptions } from '../hash.ts';
 import { errorMessage } from '../plugins/registry.ts';
+import { DestinationClaims } from './claims.ts';
 
 export const FolderConfigSchema = FolderLayoutSchema.extend({
   root: z.string().default('/import').meta({ widget: 'dir' }),
@@ -27,6 +28,8 @@ const MANIFEST = '.aim-manifest.xxh128';
 /** Where the name starts on a manifest line: 32 hex digits and two spaces. */
 const MANIFEST_NAME_AT = 34;
 const GB = 1e9;
+/** Copies of one file whose final name was taken on disk meanwhile, before it fails. */
+const PLACE_ATTEMPTS = 3;
 
 /** `_n` before the extension of the last path segment: '/x/DSC.ARW' → '/x/DSC_1.ARW'. */
 export function withSuffix(p: string, n: number): string {
@@ -156,17 +159,41 @@ class ChecksumMismatchError extends Error {
   }
 }
 
-/** What is at a candidate destination: nothing, the same file, or something else (a collision). */
-type Probe = { state: 'free' } | { state: 'same'; verified: boolean } | { state: 'different' };
+/**
+ * What is at a candidate destination: a path some export in the process claimed, nothing, the
+ * same file, or something else (a collision).
+ */
+type Probe = { state: 'claimed' } | { state: 'free' } | { state: 'same'; verified: boolean } | { state: 'different' };
 
-type Target =
-  | { kind: 'copy'; dest: string; replacing: boolean }
-  | { kind: 'present'; dest: string; verified: boolean }
-  | { kind: 'occupied'; dest: string };
+/** How a copy takes its final name, and whether its bytes count as job progress. */
+interface CopyHow {
+  readonly place: NonNullable<CopyOptions['place']>;
+  readonly report: boolean;
+}
 
-/** One `export()` call: remembers the destinations this job produced and which roots were checked. */
+interface SidecarCopy {
+  readonly src: string;
+  readonly dest: string;
+  readonly stem: string;
+  readonly place: CopyHow['place'];
+}
+
+type CopyTarget = { kind: 'copy'; dest: string; replacing: boolean };
+type Target = CopyTarget | { kind: 'present'; dest: string; verified: boolean } | { kind: 'occupied'; dest: string };
+
+/** A free name takes the copy; a name that holds this very file is where the file already is. */
+function freeOrSame(found: Probe, dest: string): Target | undefined {
+  if (found.state === 'free') return { kind: 'copy', dest, replacing: false };
+  if (found.state === 'same') return { kind: 'present', dest, verified: found.verified };
+  return undefined;
+}
+
+/**
+ * One `export()` call: claims each destination it picks in the process-wide registry (R38) and
+ * remembers which roots were checked. `release()` gives the claims back when the call ends.
+ */
 class FolderExport {
-  private readonly claimed = new Set<string>();
+  private readonly claims = new DestinationClaims();
   private readonly rootChecks = new Map<string, Promise<string | undefined>>();
   private readonly cfg: FolderConfig;
   private readonly ctx: ExportContext;
@@ -174,6 +201,10 @@ class FolderExport {
   constructor(cfg: FolderConfig, ctx: ExportContext) {
     this.cfg = cfg;
     this.ctx = ctx;
+  }
+
+  release(): void {
+    this.claims.release();
   }
 
   /** Never throws: any per-file error becomes a `failed` result; a source read error says so. */
@@ -190,17 +221,36 @@ class FolderExport {
     const { root, dest } = this.destination(file);
     const problem = await this.checkRoot(root);
     if (problem !== undefined) return { file, status: 'failed', error: problem };
+    return this.placeAt(file, dest, 1);
+  }
+
+  /** Picks the target for the rendered `dest` and acts on it; `attempt` counts copies whose name was taken. */
+  private async placeAt(file: MediaFile, dest: string, attempt: number): Promise<FileResult> {
     const target = await this.target(file, dest);
     switch (target.kind) {
       case 'occupied':
         this.ctx.log('info', `${file.relpath}: ${target.dest} already holds a different file; skipped`);
         return { file, status: 'skipped', location: target.dest };
       case 'present':
-        this.claimed.add(target.dest);
         file.path = target.dest;
         return { file, status: 'skipped', location: target.dest, verified: target.verified };
       case 'copy':
-        return this.copy(file, target.dest, target.replacing);
+        return this.copyOrMove(file, dest, target, attempt);
+    }
+  }
+
+  /**
+   * A file that took the target's name on disk during the copy is never replaced; the copy goes
+   * to the next free name instead. Claims rule that out inside the process, so this is another
+   * process, or a name that differs only in case on a case-insensitive destination.
+   */
+  private async copyOrMove(file: MediaFile, dest: string, target: CopyTarget, attempt: number): Promise<FileResult> {
+    try {
+      return await this.copy(file, target.dest, target.replacing, attempt === 1);
+    } catch (err) {
+      if (!isDestinationTaken(err) || attempt >= PLACE_ATTEMPTS) throw err;
+      this.ctx.log('warn', `${file.relpath}: ${target.dest} appeared during the copy; trying the next free name`);
+      return this.placeAt(file, dest, attempt + 1);
     }
   }
 
@@ -220,32 +270,36 @@ class FolderExport {
     return check;
   }
 
-  /** `collision` governs only files that were on disk before this job; a path this job produced always takes `_n`. */
+  /**
+   * `collision` governs only files that were on disk before; a path any export in the process
+   * claimed (this job's own included: R16, R38) always takes `_n`. A target is claimed after the
+   * probe's last await and before it is returned, so two exports never pick the same path.
+   */
   private async target(file: MediaFile, dest: string): Promise<Target> {
-    if (this.claimed.has(dest)) return this.firstFreeSuffix(file, dest);
     const found = await this.probe(file, dest);
-    if (found.state === 'free') return { kind: 'copy', dest, replacing: false };
-    if (found.state === 'same') return { kind: 'present', dest, verified: found.verified };
-    if (this.cfg.collision === 'skip') return { kind: 'occupied', dest };
-    if (this.cfg.collision === 'overwrite') return { kind: 'copy', dest, replacing: true };
+    if (found.state === 'different' && this.cfg.collision === 'skip') return { kind: 'occupied', dest };
+    const target: Target | undefined =
+      found.state === 'different' && this.cfg.collision === 'overwrite'
+        ? { kind: 'copy', dest, replacing: true }
+        : freeOrSame(found, dest);
+    if (target !== undefined && this.claims.tryClaim(dest)) return target;
     return this.firstFreeSuffix(file, dest);
   }
 
-  /** `_n`, `_n+1`, …: the first name that is free, or that already holds this very file. */
+  /** `_n`, `_n+1`, …: the first unclaimed name that is free, or that already holds this very file. */
   private async firstFreeSuffix(file: MediaFile, dest: string, n = 1): Promise<Target> {
     const candidate = withSuffix(dest, n);
-    const found = await this.probe(file, candidate);
-    if (found.state === 'free') return { kind: 'copy', dest: candidate, replacing: false };
-    if (found.state === 'same') return { kind: 'present', dest: candidate, verified: found.verified };
+    const target = freeOrSame(await this.probe(file, candidate), candidate);
+    if (target !== undefined && this.claims.tryClaim(candidate)) return target;
     return this.firstFreeSuffix(file, dest, n + 1);
   }
 
   /**
-   * A path this job already produced is always a collision. An existing file of the same
+   * A path some export in the process claimed is never looked at. An existing file of the same
    * size is the same file by size alone when `verify` is off, otherwise only if the hashes match.
    */
   private async probe(file: MediaFile, candidate: string): Promise<Probe> {
-    if (this.claimed.has(candidate)) return { state: 'different' };
+    if (this.claims.isClaimed(candidate)) return { state: 'claimed' };
     const st = await statOrUndefined(candidate);
     if (st === undefined) return { state: 'free' };
     if (!st.isFile() || st.size !== file.size) return { state: 'different' };
@@ -270,25 +324,26 @@ class FolderExport {
     return hashes.xxh128;
   }
 
-  private async copy(file: MediaFile, dest: string, replacing: boolean): Promise<FileResult> {
+  /** `report`: this copy's bytes count as job progress (false once an earlier copy of the file sent them). */
+  private async copy(file: MediaFile, dest: string, replacing: boolean, report: boolean): Promise<FileResult> {
     const src = file.path;
+    const place = replacing ? 'replace' : 'exclusive';
     await fs.promises.mkdir(path.dirname(dest), { recursive: true });
-    const hashes = await this.copyVerified(file, src, dest);
+    const hashes = await this.copyVerified(file, src, dest, { place, report });
     fillHashes(file, hashes);
-    this.claimed.add(dest);
     file.path = dest;
-    await this.copySidecars(file, src, dest);
+    await this.copySidecars(file, src, dest, place);
     if (this.cfg.write_manifest) await this.writeManifest(dest, hashes.xxh128, replacing);
     return { file, status: 'done', location: dest, verified: this.cfg.verify !== 'off' };
   }
 
   /** A copy that fails verification never reaches `dest`; it is retried once. */
-  private async copyVerified(file: MediaFile, src: string, dest: string): Promise<CopyHashes> {
+  private async copyVerified(file: MediaFile, src: string, dest: string, how: CopyHow): Promise<CopyHashes> {
     const verify = this.verifier(file.checksum);
-    const first = await this.copyOnce(file, src, dest, verify, 1);
+    const first = await this.copyOnce(file, src, dest, verify, how, 1);
     if (first !== undefined) return first;
     // The retry re-sends bytes the job already counted, so it reports no progress.
-    const second = await this.copyOnce(file, src, dest, verify, 2);
+    const second = await this.copyOnce(file, src, dest, verify, how, 2);
     if (second !== undefined) return second;
     throw new ChecksumMismatchError();
   }
@@ -312,14 +367,16 @@ class FolderExport {
     src: string,
     dest: string,
     verify: CopyOptions['verify'],
+    how: CopyHow,
     attempt: 1 | 2,
   ): Promise<CopyHashes | undefined> {
     try {
       return await hashingCopy(src, dest, {
         sha1: this.ctx.wantSha1,
         mtime: file.mtime,
-        onBytes: attempt === 1 ? (n) => this.ctx.progress(n, file.relpath) : undefined,
+        onBytes: how.report && attempt === 1 ? (n) => this.ctx.progress(n, file.relpath) : undefined,
         verify,
+        place: how.place,
       });
     } catch (err) {
       if (!(err instanceof ChecksumMismatchError)) throw err;
@@ -328,11 +385,14 @@ class FolderExport {
     }
   }
 
-  /** Sidecars are auxiliary: a failed copy is logged and never fails the file. */
-  private async copySidecars(file: MediaFile, src: string, dest: string): Promise<void> {
+  /**
+   * Sidecars are auxiliary: a failed copy is logged and never fails the file. They are placed
+   * like their media file, so only an overwrite replaces a sidecar already there.
+   */
+  private async copySidecars(file: MediaFile, src: string, dest: string, place: CopyHow['place']): Promise<void> {
     if (!this.cfg.sidecars) return;
     const stem = stemOf(path.basename(dest));
-    await Promise.all((file.sidecars ?? []).map((relpath) => this.copySidecar(relpath, src, dest, stem)));
+    await Promise.all((file.sidecars ?? []).map((relpath) => this.copySidecar(relpath, { src, dest, stem, place })));
   }
 
   /**
@@ -340,13 +400,13 @@ class FolderExport {
    * (on the card, or after an earlier exporter renamed the copy) with the sidecar's own
    * extension, and lands beside `dest` under `dest`'s stem.
    */
-  private async copySidecar(relpath: string, src: string, dest: string, stem: string): Promise<void> {
+  private async copySidecar(relpath: string, at: SidecarCopy): Promise<void> {
     const ext = path.posix.extname(relpath);
-    const from = path.join(path.dirname(src), stemOf(path.basename(src)) + ext);
-    const to = path.join(path.dirname(dest), stem + ext);
+    const from = path.join(path.dirname(at.src), stemOf(path.basename(at.src)) + ext);
+    const to = path.join(path.dirname(at.dest), at.stem + ext);
     try {
       const st = await fs.promises.stat(from);
-      await hashingCopy(from, to, { mtime: st.mtimeMs });
+      await hashingCopy(from, to, { mtime: st.mtimeMs, place: at.place });
     } catch (err) {
       this.ctx.log('warn', `Sidecar ${relpath} not copied: ${errorMessage(err)}`);
     }
@@ -363,11 +423,16 @@ class FolderExport {
 
 async function* exportFiles(cfg: FolderConfig, files: MediaFile[], ctx: ExportContext): AsyncGenerator<FileResult> {
   const run = new FolderExport(cfg, ctx);
-  for (const file of files) {
-    if (ctx.cancelled()) return;
-    // One file at a time, on purpose: suffixes follow file order and cancel lands between files.
-    // An async generator awaits a yielded promise before handing the value out.
-    yield run.exportFile(file);
+  try {
+    for (const file of files) {
+      if (ctx.cancelled()) return;
+      // One file at a time, on purpose: suffixes follow file order and cancel lands between files.
+      // An async generator awaits a yielded promise before handing the value out.
+      yield run.exportFile(file);
+    }
+  } finally {
+    // Also on a cancel, an error or a consumer that stops early; what was produced stays on disk.
+    run.release();
   }
 }
 

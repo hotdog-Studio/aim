@@ -1,10 +1,10 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import fs, { existsSync } from 'node:fs';
 import { mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { hashFile, hashingCopy, isSourceError, markSourceError, xxh128Hex } from './hash.ts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { hashFile, hashingCopy, isDestinationTaken, isSourceError, markSourceError, xxh128Hex } from './hash.ts';
 
 let dir: string;
 
@@ -70,9 +70,86 @@ describe('hashingCopy', () => {
         seen.push({ part, content: await readFile(part, 'utf8'), dstExists: existsSync(dst), xxh128: h.xxh128 });
       },
     });
-    expect(seen).toEqual([{ part: `${dst}.part`, content: 'abc', dstExists: false, xxh128: hashes.xxh128 }]);
+    expect(seen).toEqual([{ part: expect.any(String), content: 'abc', dstExists: false, xxh128: hashes.xxh128 }]);
     expect(await readFile(dst, 'utf8')).toBe('abc');
-    expect(await readdir(dir)).not.toContain('dst.bin.part');
+    expect((await readdir(dir)).sort((a, b) => a.localeCompare(b))).toEqual(['dst.bin', 'src.bin']);
+  });
+
+  it('writes each copy to its own hidden .part beside dst (R38)', async () => {
+    const src = path.join(dir, 'src.bin');
+    await writeFile(src, 'abc');
+    const parts: string[] = [];
+    const verify = async (part: string) => {
+      parts.push(part);
+    };
+    // Two writes of one name never share a `.part` (a shared `dst.part` let concurrent jobs corrupt each other).
+    await hashingCopy(src, path.join(dir, 'a.bin'), { verify });
+    await hashingCopy(src, path.join(dir, 'a.bin'), { verify, place: 'replace' });
+    expect(parts).toHaveLength(2);
+    expect(parts[0]).not.toBe(parts[1]);
+    for (const part of parts) {
+      expect(path.dirname(part)).toBe(dir);
+      expect(path.basename(part)).toMatch(/^\.a\.bin\.[0-9a-f]{12}\.part$/);
+    }
+    expect((await readdir(dir)).sort((a, b) => a.localeCompare(b))).toEqual(['a.bin', 'src.bin']);
+  });
+
+  describe('final placement', () => {
+    let src: string;
+    let dst: string;
+
+    beforeEach(async () => {
+      src = path.join(dir, 'src.bin');
+      dst = path.join(dir, 'dst.bin');
+      await writeFile(src, 'new bytes');
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    const leftOver = async () => (await readdir(dir)).sort((a, b) => a.localeCompare(b));
+
+    it('never replaces an existing dst by default: EEXIST, dst untouched, no .part', async () => {
+      await writeFile(dst, 'old');
+      const err: unknown = await hashingCopy(src, dst).catch((e: unknown) => e);
+      expect(err).toMatchObject({ code: 'EEXIST' });
+      expect(isDestinationTaken(err)).toBe(true);
+      expect(isSourceError(err)).toBe(false);
+      expect(await readFile(dst, 'utf8')).toBe('old');
+      expect(await leftOver()).toEqual(['dst.bin', 'src.bin']);
+    });
+
+    it('replaces an existing dst under place replace', async () => {
+      await writeFile(dst, 'old');
+      await hashingCopy(src, dst, { place: 'replace' });
+      expect(await readFile(dst, 'utf8')).toBe('new bytes');
+      expect(await leftOver()).toEqual(['dst.bin', 'src.bin']);
+    });
+
+    it('falls back to an exclusive create and a rename where hard links are unsupported', async () => {
+      const link = vi.spyOn(fs.promises, 'link').mockRejectedValue(Object.assign(new Error('EPERM'), { code: 'EPERM' }));
+      await hashingCopy(src, dst, { mtime: 1_700_000_000_000 });
+      expect(link).toHaveBeenCalledTimes(1);
+      expect(await readFile(dst, 'utf8')).toBe('new bytes');
+      expect(Math.round((await stat(dst)).mtimeMs)).toBe(1_700_000_000_000);
+      expect(await leftOver()).toEqual(['dst.bin', 'src.bin']);
+
+      await writeFile(dst, 'old');
+      const err: unknown = await hashingCopy(src, dst).catch((e: unknown) => e);
+      expect(err).toMatchObject({ code: 'EEXIST' });
+      expect(isDestinationTaken(err)).toBe(true);
+      expect(await readFile(dst, 'utf8')).toBe('old');
+      expect(await leftOver()).toEqual(['dst.bin', 'src.bin']);
+    });
+
+    it('passes on any other link error, removing the .part', async () => {
+      vi.spyOn(fs.promises, 'link').mockRejectedValue(Object.assign(new Error('EIO'), { code: 'EIO' }));
+      const err: unknown = await hashingCopy(src, dst).catch((e: unknown) => e);
+      expect(err).toMatchObject({ code: 'EIO' });
+      expect(isDestinationTaken(err)).toBe(false);
+      expect(await leftOver()).toEqual(['src.bin']);
+    });
   });
 
   it('rejects with the error a throwing verify raises, removing the .part and leaving dst untouched', async () => {
