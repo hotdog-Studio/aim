@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { authDisabled, configDir, publicUrl, workerUrl } from './env.ts';
+import { authDisabled, configDir, publicUrl, timeZone, workerUrl } from './env.ts';
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -25,6 +25,15 @@ describe('env', () => {
     expect(workerUrl()).toBe('http://127.0.0.1:9001');
     expect(authDisabled()).toBe(true);
     expect(publicUrl()).toBe('https://aim.local');
+  });
+
+  it('reads the time zone from TZ, UTC when unset or empty', () => {
+    vi.stubEnv('TZ', 'Europe/Berlin');
+    expect(timeZone()).toBe('Europe/Berlin');
+    vi.stubEnv('TZ', '');
+    expect(timeZone()).toBe('UTC');
+    vi.stubEnv('TZ', undefined);
+    expect(timeZone()).toBe('UTC');
   });
 
   it('disables auth only for AIM_AUTH=off and treats an empty AIM_PUBLIC_URL as unset', () => {

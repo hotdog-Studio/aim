@@ -7,8 +7,8 @@ import { Table } from '../ui/Table.tsx';
 
 const Link = NextLink.default; // see TopBar.tsx
 
-/** The last few jobs, each date linking to the job in the catalogue. */
-export function RecentJobs({ jobs }: Readonly<{ jobs: JobListItem[] }>): ReactElement {
+/** The last few jobs, each start time (in the container's zone `tz`) linking to the job in the catalogue. */
+export function RecentJobs({ jobs, tz }: Readonly<{ jobs: JobListItem[]; tz: string }>): ReactElement {
   return (
     <section>
       <div className="mb-1 flex items-baseline gap-3">
@@ -32,7 +32,7 @@ export function RecentJobs({ jobs }: Readonly<{ jobs: JobListItem[] }>): ReactEl
             {jobs.map((job) => (
               <tr key={job.id}>
                 <td className="font-mono whitespace-nowrap">
-                  <Link href={`/jobs/${job.id}`}>{formatTimestamp(job.started_at)}</Link>
+                  <Link href={`/jobs/${job.id}`}>{formatTimestamp(job.started_at, tz)}</Link>
                 </td>
                 <td>{job.nickname ?? job.label ?? job.volume_id ?? '—'}</td>
                 <td>

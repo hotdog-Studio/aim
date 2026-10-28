@@ -14,13 +14,28 @@ describe('formatEta', () => {
 });
 
 describe('formatTimestamp', () => {
-  it('cuts an ISO timestamp to the minute', () => {
-    expect(formatTimestamp('2026-10-01T10:04:59.123Z')).toBe('2026-10-01 10:04');
+  it('shows an instant to the minute in the given time zone', () => {
+    expect(formatTimestamp('2026-10-01T10:04:59.123Z', 'UTC')).toBe('2026-10-01 10:04');
+    expect(formatTimestamp('2026-07-01T16:42:10Z', 'Europe/Berlin')).toBe('2026-07-01 18:42'); // CEST, +02:00
+    expect(formatTimestamp('2026-10-27T18:42:10Z', 'Europe/Berlin')).toBe('2026-10-27 19:42'); // CET, +01:00
+    expect(formatTimestamp('2026-10-27T18:42:10Z', 'America/New_York')).toBe('2026-10-27 14:42');
   });
 
-  it('is a dash when there is none', () => {
-    expect(formatTimestamp(null)).toBe('—');
-    expect(formatTimestamp('')).toBe('—');
+  it('crosses midnight into the zone’s date, on a 24-hour clock', () => {
+    expect(formatTimestamp('2026-07-01T22:05:00Z', 'Europe/Berlin')).toBe('2026-07-02 00:05');
+    expect(formatTimestamp('2026-07-02T00:05:00+02:00', 'UTC')).toBe('2026-07-01 22:05');
+  });
+
+  it('falls back to UTC for an invalid or empty time zone', () => {
+    expect(formatTimestamp('2026-07-01T16:42:10Z', 'Not/AZone')).toBe('2026-07-01 16:42');
+    expect(formatTimestamp('2026-07-01T16:42:10Z', '')).toBe('2026-07-01 16:42');
+  });
+
+  it('is a dash when there is no instant or it cannot be read', () => {
+    expect(formatTimestamp(null, 'UTC')).toBe('—');
+    expect(formatTimestamp(undefined, 'UTC')).toBe('—');
+    expect(formatTimestamp('', 'UTC')).toBe('—');
+    expect(formatTimestamp('not a date', 'Europe/Berlin')).toBe('—');
   });
 });
 

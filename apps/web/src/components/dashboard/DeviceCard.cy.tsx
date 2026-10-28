@@ -168,19 +168,27 @@ describe('<DeviceCard> actions', () => {
     cy.contains('button', 'Import ▾').click();
     cy.contains('label', 'NAS').find('input').should('be.checked');
     cy.contains('label', 'Immich').find('input').should('be.checked');
-    cy.contains('label', 'Cold storage').find('input').should('not.be.checked');
+    // The worker never runs a disabled exporter, so it is not offered.
+    cy.contains('Cold storage').should('not.exist');
     cy.contains('button', /^Import$/).click();
     cy.get('@import').should('have.been.calledOnceWithExactly');
     cy.contains('label', 'NAS').should('not.exist');
   });
 
-  it('imports the checked exporters as an override', () => {
+  it('imports a narrower set of the enabled exporters as an override', () => {
     mountCard();
     cy.contains('button', 'Import ▾').click();
     cy.contains('label', 'Immich').find('input').uncheck();
-    cy.contains('label', 'Cold storage').find('input').check();
     cy.contains('button', /^Import$/).click();
-    cy.get('@import').should('have.been.calledOnceWithExactly', ['nas', 'cold']);
+    cy.get('@import').should('have.been.calledOnceWithExactly', ['nas']);
+  });
+
+  it('offers no import but the way to Settings when no exporter is enabled', () => {
+    mountCard({ exporters: exporters.map((e) => ({ ...e, enabled: false })) });
+    cy.contains('button', 'Import ▾').click();
+    cy.contains('No exporter is enabled.').find('a').should('have.attr', 'href', '/settings');
+    cy.get('input[type=checkbox]').should('not.exist');
+    cy.contains('button', /^Import$/).should('not.exist');
   });
 
   it('cannot import with nothing checked', () => {

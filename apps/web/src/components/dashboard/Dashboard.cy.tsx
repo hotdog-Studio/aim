@@ -54,7 +54,7 @@ const recent = (o: Partial<JobListItem> = {}): JobListItem => ({
 });
 
 function mountDashboard(props: Partial<DashboardProps> = {}): void {
-  cy.mount(<Dashboard initial={state()} recent={[]} exporters={[nas]} autoImport serviceOk {...props} />);
+  cy.mount(<Dashboard initial={state()} recent={[]} exporters={[nas]} autoImport serviceOk tz="UTC" {...props} />);
 }
 
 describe('<Dashboard>', () => {
@@ -78,15 +78,18 @@ describe('<Dashboard>', () => {
   });
 
   it('lists recent jobs linking into the catalogue', () => {
-    mountDashboard({ recent: [recent(), recent({ id: 2, nickname: null, status: 'success', started_at: '2026-10-26T09:00:00Z' })] });
-    cy.contains('a', '2026-10-27 18:42').should('have.attr', 'href', '/jobs/3');
-    cy.contains('tr', '2026-10-27 18:42').within(() => {
+    mountDashboard({
+      recent: [recent(), recent({ id: 2, nickname: null, status: 'success', started_at: '2026-10-26T09:00:00Z' })],
+      tz: 'Europe/Berlin', // the container's zone: CET, one hour ahead of UTC on these dates
+    });
+    cy.contains('a', '2026-10-27 19:42').should('have.attr', 'href', '/jobs/3');
+    cy.contains('tr', '2026-10-27 19:42').within(() => {
       cy.contains('Holiday card');
       cy.contains('[data-tone]', 'partial').should('have.attr', 'data-tone', 'warn');
       cy.contains('330/340');
       cy.contains('5.9 GB').should('have.css', 'font-family').and('match', /monospace/);
     });
-    cy.contains('tr', '2026-10-26 09:00').within(() => {
+    cy.contains('tr', '2026-10-26 10:00').within(() => {
       cy.contains('SONY_A7');
       cy.contains('[data-tone]', 'success').should('have.attr', 'data-tone', 'ok');
     });
@@ -108,13 +111,13 @@ describe('<Dashboard>', () => {
   });
 
   it('sends an exporter override and shows a refusal inline', () => {
-    const other: ExporterRef = { id: 'cold', type: 'folder', name: 'Cold storage', enabled: false, order: 1 };
+    const photos: ExporterRef = { id: 'photos', type: 'immich', name: 'Immich', enabled: true, order: 1 };
     cy.intercept('POST', '/api/devices/SONY-1/import', { statusCode: 409, body: { error: 'Already importing' } }).as('import');
-    mountDashboard({ initial: state({ devices: [card] }), exporters: [nas, other] });
+    mountDashboard({ initial: state({ devices: [card] }), exporters: [nas, photos] });
     cy.contains('button', 'Import ▾').click();
-    cy.contains('label', 'Cold storage').find('input').check();
+    cy.contains('label', 'NAS').find('input').uncheck();
     cy.contains('button', /^Import$/).click();
-    cy.wait('@import').its('request.body').should('deep.equal', { exporters: ['nas', 'cold'] });
+    cy.wait('@import').its('request.body').should('deep.equal', { exporters: ['photos'] });
     cy.get('[role=alert]').should('have.text', 'Already importing');
   });
 

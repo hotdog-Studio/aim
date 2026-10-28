@@ -20,6 +20,8 @@ export interface DashboardProps {
   autoImport: boolean;
   /** Whether the worker answered when the page was rendered. */
   serviceOk: boolean;
+  /** The container's time zone, for timestamps (R78). */
+  tz: string;
 }
 
 const devicePath = (d: DeviceView, action: string): string => `/api/devices/${encodeURIComponent(d.id)}/${action}`;
@@ -59,7 +61,7 @@ function commandsFor(d: DeviceView) {
  * The live dashboard: status strip, the paused banner, one row per connected volume (or the
  * empty state) and the recent jobs.
  */
-export function Dashboard({ initial, recent, exporters, autoImport, serviceOk }: Readonly<DashboardProps>): ReactElement {
+export function Dashboard({ initial, recent, exporters, autoImport, serviceOk, tz }: Readonly<DashboardProps>): ReactElement {
   const live = useEvents(initial);
   const [auto, setAuto] = useState(autoImport);
   const [autoError, setAutoError] = useState<string>();
@@ -114,7 +116,7 @@ export function Dashboard({ initial, recent, exporters, autoImport, serviceOk }:
           ))}
         </ul>
       )}
-      <RecentJobs jobs={recent} />
+      <RecentJobs jobs={recent} tz={tz} />
     </div>
   );
 }
