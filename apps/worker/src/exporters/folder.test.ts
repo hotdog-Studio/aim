@@ -9,7 +9,7 @@ import type { TestContextOptions, TestExportContext } from '../../test/helpers/c
 import { freeBytes, isMountpoint } from '../fsutil.ts';
 import { hashFile } from '../hash.ts';
 import { claimedCount } from './claims.ts';
-import { FolderConfigSchema, folderExporter, withSuffix } from './folder.ts';
+import { FolderConfigSchema, SKIP_COLLISION_ERROR, folderExporter, withSuffix } from './folder.ts';
 
 const MTIME = Date.UTC(2026, 9, 23, 14, 30, 12);
 const TAKEN = { year: 2026, month: 10, day: 23, hour: 14, minute: 30, second: 12 };
@@ -188,16 +188,22 @@ describe('export', () => {
       expect(result).toMatchObject({ status: 'done', location: dated('DSC04512_1.ARW') });
     });
 
-    it('is skipped in place under collision skip', async () => {
+    it('fails, leaving the existing file alone, under collision skip (R39)', async () => {
       const file = await cardFile(ARW, 'second, longer');
       const src = file.path;
       const ctx = context();
       const [result] = await runExport({ collision: 'skip' }, [file], ctx);
-      expect(result).toMatchObject({ status: 'skipped', location: dated('DSC04512.ARW') });
+      expect(result).toMatchObject({ status: 'failed', error: SKIP_COLLISION_ERROR });
+      expect(result!.location).toBeUndefined();
       expect(await text(dated('DSC04512.ARW'))).toBe('first');
       expect(await readdir(dated())).toEqual(['DSC04512.ARW']);
       expect(file.path).toBe(src);
-      expect(ctx.logs.some((line) => line.includes(ARW))).toBe(true);
+      expect(ctx.logs.some((line) => line.startsWith('warn: ') && line.includes(ARW))).toBe(true);
+    });
+
+    it('still skips an identical file under collision skip', async () => {
+      const [result] = await runExport({ collision: 'skip' }, [await cardFile(ARW, 'first')]);
+      expect(result).toMatchObject({ status: 'skipped', location: dated('DSC04512.ARW'), verified: true });
     });
 
     it('replaces the existing file under collision overwrite', async () => {

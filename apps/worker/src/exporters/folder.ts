@@ -28,6 +28,8 @@ const MANIFEST = '.aim-manifest.xxh128';
 /** Where the name starts on a manifest line: 32 hex digits and two spaces. */
 const MANIFEST_NAME_AT = 34;
 const GB = 1e9;
+/** A policy skip leaves the file retryable and out of the dedupe index (R39). */
+export const SKIP_COLLISION_ERROR = 'A different file already has this name (collision: skip)';
 /** Copies of one file whose final name was taken on disk meanwhile, before it fails. */
 const PLACE_ATTEMPTS = 3;
 
@@ -229,8 +231,8 @@ class FolderExport {
     const target = await this.target(file, dest);
     switch (target.kind) {
       case 'occupied':
-        this.ctx.log('info', `${file.relpath}: ${target.dest} already holds a different file; skipped`);
-        return { file, status: 'skipped', location: target.dest };
+        this.ctx.log('warn', `${file.relpath}: ${target.dest} already holds a different file; not copied (collision: skip)`);
+        return { file, status: 'failed', error: SKIP_COLLISION_ERROR };
       case 'present':
         file.path = target.dest;
         return { file, status: 'skipped', location: target.dest, verified: target.verified };

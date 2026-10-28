@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { copyFile, cp, mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -13,11 +13,12 @@ import { writeTinyJpeg, writeTinyMp4 } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { getExiftool } from './dates.ts';
-import { folderExporter } from './exporters/folder.ts';
+import { SKIP_COLLISION_ERROR, folderExporter } from './exporters/folder.ts';
 import type { FolderConfigSchema } from './exporters/folder.ts';
 import { runImport } from './importer.ts';
 import type { ImportDeps } from './importer.ts';
 import { CancelToken } from './jobs.ts';
+import { planRetry } from './retry.ts';
 import { DirSession } from './sources/dir-session.ts';
 import { walkDir } from './sources/walk.ts';
 
@@ -131,13 +132,22 @@ function tapped(
   };
 }
 
+/** Two dated JPEGs, DSC00001 and DSC00002, under DCIM. */
+async function writeTwoJpegs(cardDir: string): Promise<void> {
+  const dir = path.join(cardDir, ...DCIM.split('/'));
+  await mkdir(dir, { recursive: true });
+  await writeTinyJpeg(path.join(dir, 'DSC00001.JPG'), { DateTimeOriginal: '2026:10:23 14:30:01' });
+  await writeTinyJpeg(path.join(dir, 'DSC00002.JPG'), { DateTimeOriginal: '2026:10:23 14:30:02' });
+}
+
 describe('runImport through the worker', () => {
-  const CARDS = ['basic', 'multi', 'broken', 'cancel', 'removed', 'offset', 'noexif', 'hooks', 'landed', 'sidecar'];
+  const CARDS = ['basic', 'multi', 'broken', 'cancel', 'removed', 'offset', 'noexif', 'hooks', 'landed', 'sidecar', 'clash'];
   let worker: TestWorker;
 
   beforeAll(async () => {
     worker = await startWorker({
       prepare: async (fakeDir) => {
+        await writeTwoJpegs(path.join(fakeDir, 'clash'));
         await writeBasicCard(path.join(fakeDir, 'basic'));
         for (const name of ['multi', 'broken', 'cancel', 'removed', 'hooks', 'landed']) {
           await cp(path.join(fakeDir, 'basic'), path.join(fakeDir, name), { recursive: true, preserveTimestamps: true });
@@ -383,6 +393,27 @@ describe('runImport through the worker', () => {
     expect(second.status).toBe('success');
     expect(filesOf(worker, second.id).find((f) => f.relpath?.endsWith('.xmp'))).toMatchObject({ reason: 'sidecar' });
     expect(await tree(on)).toEqual(['2026/2026-10-23/DSC00003.ARW', '2026/2026-10-23/DSC00003.xmp']);
+  });
+
+  it('leaves a file whose name holds a different file under collision skip failed, unindexed and retryable (R39)', async () => {
+    const root = path.join(worker.configDir, 'nas-clash');
+    const taken = path.join(root, '2026', '2026-10-23', 'DSC00001.JPG');
+    await mkdir(path.dirname(taken), { recursive: true });
+    await writeFile(taken, 'a different photo, same name');
+    await configure(worker, [{ ...folder('nas', root), config: { root, collision: 'skip' } }]);
+    const job = await importCard(worker, 'fake-clash');
+
+    expect(job).toMatchObject({ status: 'partial', files_total: 2, files_done: 1, files_failed: 1, files_skipped: 0 });
+    const row = filesOf(worker, job.id).find((f) => f.relpath?.endsWith('DSC00001.JPG'));
+    expect(row).toMatchObject({ status: 'failed', reason: null, error: `nas: ${SKIP_COLLISION_ERROR}` });
+    expect(resultsOf(worker, job.id).find((r) => r.file_rowid === row?.id)).toMatchObject({
+      status: 'failed',
+      location: null,
+      error: SKIP_COLLISION_ERROR,
+    });
+    expect(dedupeOf(worker, 'fake-clash').map((r) => path.posix.basename(r.relpath))).toEqual(['DSC00002.JPG']);
+    expect(await readFile(taken, 'utf8')).toBe('a different photo, same name');
+    expect(planRetry(worker.db, job.id).files.map((f) => path.posix.basename(f.relpath))).toEqual(['DSC00001.JPG']);
   });
 
   it('runs only the instances a job names', async () => {
