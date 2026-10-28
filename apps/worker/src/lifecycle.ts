@@ -1,27 +1,51 @@
 import path from 'node:path';
-import { and, inArray } from 'drizzle-orm';
-import { jobs } from '@aim/core/db';
+import { and, eq, inArray } from 'drizzle-orm';
+import { exportResults, jobFiles, jobs } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
+import { counterColumns, countsFromRows } from './counters.ts';
 import { messageOf } from './errors.ts';
 import { emptyDir } from './fsutil.ts';
 
 export const INTERRUPTED = 'interrupted';
 const DAY_MS = 86_400_000;
 
+/** The database or a transaction on it. */
+type Queries = Pick<Db, 'select' | 'update'>;
+
 /**
- * Marks unfinished jobs `failed` with `message` and returns the ids it changed. Without `ids`
- * that is every `running` or `queued` row (start-up recovery); with them, only those still running.
+ * An interrupted job's files still `pending` never got their results: they end `cancelled`. The
+ * counters and capture range are then derived from the rows, which already hold every file the
+ * job finished (R23), as the importer's own finish would have (R40).
+ */
+function settleInterrupted(db: Queries, jobId: number): void {
+  db.update(jobFiles)
+    .set({ status: 'cancelled' })
+    .where(and(eq(jobFiles.job_id, jobId), eq(jobFiles.status, 'pending')))
+    .run();
+  const rows = db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
+  const results = db.select().from(exportResults).where(eq(exportResults.job_id, jobId)).all();
+  db.update(jobs).set(counterColumns(countsFromRows(rows, results), rows)).where(eq(jobs.id, jobId)).run();
+}
+
+/**
+ * Marks unfinished jobs `failed` with `message`, settles their files and counters in the same
+ * transaction, and returns the ids it changed. Without `ids` that is every `running` or `queued`
+ * row (start-up recovery); with them, only those still running.
  */
 export function failUnfinished(db: Db, message: string, now: Date = new Date(), ids?: number[]): number[] {
   if (ids?.length === 0) return [];
   const unfinished = inArray(jobs.status, ['running', 'queued']);
-  return db
-    .update(jobs)
-    .set({ status: 'failed', message, finished_at: now.toISOString() })
-    .where(ids ? and(unfinished, inArray(jobs.id, ids)) : unfinished)
-    .returning({ id: jobs.id })
-    .all()
-    .map((r) => r.id);
+  return db.transaction((tx) => {
+    const failed = tx
+      .update(jobs)
+      .set({ status: 'failed', message, finished_at: now.toISOString() })
+      .where(ids ? and(unfinished, inArray(jobs.id, ids)) : unfinished)
+      .returning({ id: jobs.id })
+      .all()
+      .map((r) => r.id);
+    for (const id of failed) settleInterrupted(tx, id);
+    return failed;
+  });
 }
 
 /** Start-up recovery: whatever was running or queued when the last process died has failed. */

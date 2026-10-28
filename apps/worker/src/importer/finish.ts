@@ -3,7 +3,7 @@ import { exportResults, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import type { JobStatus } from '@aim/core/events';
 import type { MediaFile } from '@aim/core/plugins';
-import { countsFromRows, dateRange, fileStatusFrom, finalStatus } from '../counters.ts';
+import { counterColumns, countsFromRows, fileStatusFrom, finalStatus } from '../counters.ts';
 import type { Counts } from '../counters.ts';
 import { messageOf } from '../errors.ts';
 import { cancelOutcome } from '../jobs.ts';
@@ -102,15 +102,7 @@ export async function finishPhase(st: JobState): Promise<JobStatus> {
   updateJob(st, {
     status: outcome.status,
     message: outcome.message,
-    files_done: counts.imported,
-    files_skipped: counts.skipped,
-    files_failed: counts.failed,
-    files_ignored: counts.ignored,
-    files_partial: counts.partial,
-    bytes_done: counts.bytes,
-    photos: counts.photos,
-    videos: counts.videos,
-    ...dateRange(rows),
+    ...counterColumns(counts, rows),
     finished_at: st.now().toISOString(),
   });
   st.progress.finish(counts.imported, counts.bytes);

@@ -2,9 +2,9 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { jobLog, jobs, migrateDb, openDb, volumes } from '@aim/core/db';
+import { jobFiles, jobLog, jobs, migrateDb, openDb, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
-import { cleanWorkDirs, installSignalHandlers, markInterruptedJobs, pruneJobLog, shutdown } from './lifecycle.ts';
+import { cleanWorkDirs, failUnfinished, installSignalHandlers, markInterruptedJobs, pruneJobLog, shutdown } from './lifecycle.ts';
 import type { Stoppable } from './lifecycle.ts';
 
 const NOW = new Date('2026-10-25T10:00:00.000Z');
@@ -32,6 +32,37 @@ describe('markInterruptedJobs', () => {
     }
     expect(db.select().from(jobs).where(eq(jobs.id, done)).get()!.status).toBe('done');
     expect(markInterruptedJobs(db, NOW)).toBe(0);
+  });
+});
+
+describe('failUnfinished with ids (the forced shutdown path)', () => {
+  it('fails and settles only the named running jobs: pending rows cancelled, counters from the rows (R40)', () => {
+    const db = memoryDb();
+    const running = () => db.insert(jobs).values({ volume_id: 'v1', status: 'running' }).returning({ id: jobs.id }).get().id;
+    const named = running();
+    const other = running();
+    for (const jobId of [named, other]) {
+      db.insert(jobFiles).values({ job_id: jobId, relpath: 'A.JPG', status: 'imported', size: 10, taken_at: '2026-10-23T14:30:01' }).run();
+      db.insert(jobFiles).values({ job_id: jobId, relpath: 'B.JPG', status: 'pending', size: 20 }).run();
+    }
+
+    expect(failUnfinished(db, 'interrupted', NOW, [named])).toEqual([named]);
+
+    const statusesOf = (jobId: number) =>
+      db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all().map((f) => f.status);
+    expect(statusesOf(named)).toEqual(['imported', 'cancelled']);
+    expect(db.select().from(jobs).where(eq(jobs.id, named)).get()).toMatchObject({
+      status: 'failed',
+      message: 'interrupted',
+      files_done: 1,
+      bytes_done: 10,
+      photos: 2,
+      date_min: '2026-10-23T14:30:01',
+      date_max: '2026-10-23T14:30:01',
+    });
+    expect(statusesOf(other)).toEqual(['imported', 'pending']);
+    expect(db.select().from(jobs).where(eq(jobs.id, other)).get()).toMatchObject({ status: 'running', files_done: 0 });
+    expect(failUnfinished(db, 'interrupted', NOW, [])).toEqual([]);
   });
 });
 

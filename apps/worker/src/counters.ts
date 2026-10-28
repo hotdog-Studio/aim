@@ -1,4 +1,4 @@
-import type { ExportResultRow, JobFileRow } from '@aim/core/db';
+import type { ExportResultRow, JobFileRow, JobRow } from '@aim/core/db';
 import type { JobStatus } from '@aim/core/events';
 import { VIDEO_EXTENSIONS, extOf } from './scan.ts';
 
@@ -103,6 +103,35 @@ export function dateRange(rows: JobFileRow[]): { date_min: string | null; date_m
     if (max === null || t > max) max = t;
   }
   return { date_min: min, date_max: max };
+}
+
+export type CounterColumns = Pick<
+  JobRow,
+  | 'files_done'
+  | 'files_skipped'
+  | 'files_failed'
+  | 'files_ignored'
+  | 'files_partial'
+  | 'bytes_done'
+  | 'photos'
+  | 'videos'
+  | 'date_min'
+  | 'date_max'
+>;
+
+/** The `jobs` counter and capture-range columns for `c`, the counts of `rows`. */
+export function counterColumns(c: Counts, rows: JobFileRow[]): CounterColumns {
+  return {
+    files_done: c.imported,
+    files_skipped: c.skipped,
+    files_failed: c.failed,
+    files_ignored: c.ignored,
+    files_partial: c.partial,
+    bytes_done: c.bytes,
+    photos: c.photos,
+    videos: c.videos,
+    ...dateRange(rows),
+  };
 }
 
 /**

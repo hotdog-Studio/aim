@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { eq } from 'drizzle-orm';
-import { importedFiles, jobFiles, jobLog, jobs, openDb, settings, volumes } from '@aim/core/db';
+import { exportResults, importedFiles, jobFiles, jobLog, jobs, openDb, settings, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { ExporterType, Source } from '@aim/core/plugins';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
@@ -129,6 +129,16 @@ describe('start-up recovery', () => {
     const queued = add('queued', null);
     const ancient = add('success', old);
     first.db.insert(jobLog).values({ job_id: ancient, ts: old, level: 'info', line: 'old' }).run();
+    // The running job had finished two files (R23 wrote them as they completed) when the process died.
+    const file = (relpath: string, status: string, size: number, taken_at: string | null, reason: string | null = null) =>
+      first.db.insert(jobFiles).values({ job_id: running, relpath, status, size, taken_at, reason }).returning({ id: jobFiles.id }).get().id;
+    for (const id of [file('DCIM/A.JPG', 'imported', 100, '2026-10-23T14:30:01'), file('DCIM/B.JPG', 'imported', 200, '2026-10-23T14:30:05')]) {
+      first.db.insert(exportResults).values({ job_id: running, file_rowid: id, exporter_id: 'nas', status: 'done', verified: 1 }).run();
+    }
+    file('DCIM/C.MP4', 'pending', 300, '2026-10-23T10:00:00');
+    file('DCIM/D.JPG', 'pending', 50, null);
+    file('DCIM/E.LRV', 'ignored', 5, null, 'file_type');
+    file('DCIM/F.JPG', 'skipped', 70, null, 'already_imported');
     await mkdir(path.join(configDir, 'work', String(running)), { recursive: true });
     await writeFile(path.join(configDir, 'work', String(running), 'half.tmp'), 'x');
     await first.stop(1000);
@@ -144,6 +154,32 @@ describe('start-up recovery', () => {
     expect(second.db.select().from(jobs).where(eq(jobs.id, ancient)).get()).toBeDefined();
     expect(second.db.select().from(jobLog).where(eq(jobLog.job_id, ancient)).all()).toEqual([]);
     expect(existsSync(path.join(configDir, 'work', String(running)))).toBe(false);
+
+    // R40: the files it never got to are cancelled and the counters come from the rows.
+    const statuses = Object.fromEntries(
+      second.db.select().from(jobFiles).where(eq(jobFiles.job_id, running)).all().map((f) => [f.relpath, f.status]),
+    );
+    expect(statuses).toEqual({
+      'DCIM/A.JPG': 'imported',
+      'DCIM/B.JPG': 'imported',
+      'DCIM/C.MP4': 'cancelled',
+      'DCIM/D.JPG': 'cancelled',
+      'DCIM/E.LRV': 'ignored',
+      'DCIM/F.JPG': 'skipped',
+    });
+    expect(second.db.select().from(jobs).where(eq(jobs.id, running)).get()).toMatchObject({
+      files_done: 2,
+      files_skipped: 1,
+      files_failed: 0,
+      files_ignored: 1,
+      files_partial: 0,
+      bytes_done: 300,
+      photos: 4,
+      videos: 1,
+      date_min: '2026-10-23T10:00:00',
+      date_max: '2026-10-23T14:30:05',
+    });
+    expect(second.db.select().from(jobs).where(eq(jobs.id, queued)).get()).toMatchObject({ files_done: 0, date_min: null });
   });
 });
 
