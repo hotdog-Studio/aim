@@ -1,15 +1,11 @@
 'use client';
 
-import NextLink from 'next/link.js';
 import { usePathname } from 'next/navigation.js';
 import { Fragment, useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import { ApiError, api, sessionExpired } from '../lib/api.ts';
 import { Button } from './ui/Button.tsx';
-
-// Under nodenext the default import is typed as the CJS module object; Next's compiled
-// module.exports is the component with `.default` pointing back at itself, so this is Link everywhere.
-const Link = NextLink.default;
+import { Link } from './ui/Link.ts';
 
 export type Section = 'dashboard' | 'jobs' | 'cards' | 'settings';
 

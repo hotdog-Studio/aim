@@ -1,11 +1,9 @@
-import NextLink from 'next/link.js';
 import type { ReactElement } from 'react';
 import { formatBytes, formatTimestamp } from '../../lib/format.ts';
 import type { JobListItem } from '../../server/queries.ts';
 import { StatusBadge } from '../jobs/StatusBadge.tsx';
+import { Link } from '../ui/Link.ts';
 import { Table } from '../ui/Table.tsx';
-
-const Link = NextLink.default; // see TopBar.tsx
 
 /** The last few jobs, each start time (in the container's zone `tz`) linking to the job in the catalogue. */
 export function RecentJobs({ jobs, tz }: Readonly<{ jobs: JobListItem[]; tz: string }>): ReactElement {

@@ -1,10 +1,8 @@
-import NextLink from 'next/link.js';
 import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { ExporterRef } from '../../lib/types.ts';
 import { Button } from '../ui/Button.tsx';
-
-const Link = NextLink.default; // see TopBar.tsx
+import { Link } from '../ui/Link.ts';
 
 export interface ExporterMenuProps {
   exporters: ExporterRef[];

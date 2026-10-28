@@ -1,7 +1,5 @@
-import NextLink from 'next/link.js';
 import type { ReactElement } from 'react';
-
-const Link = NextLink.default; // see TopBar.tsx
+import { Link } from '../ui/Link.ts';
 
 /** Shown while no exporter is enabled: auto-import never starts until one is. */
 export function PausedBanner(): ReactElement {
