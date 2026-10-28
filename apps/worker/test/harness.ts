@@ -3,12 +3,15 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { AimEvent, StateSnapshot } from '@aim/core/events';
+import { copyCard, fixtureCard } from '../../../test/helpers/cards.ts';
 import { createWorker } from '../src/app.ts';
 import type { WorkerHandle, WorkerOptions } from '../src/app.ts';
 
 export type StartOverrides = Partial<WorkerOptions> & {
   /** card name → relative path → contents, written under `<fakeDir>/<card>/`. */
   fakeCards?: Record<string, Record<string, Buffer | string>>;
+  /** Generated fixture card names (`test/fixtures/cards`), copied to `<fakeDir>/<name>` after `fakeCards`. */
+  fixtureCards?: string[];
   /**
    * Runs once the fake dir and `fakeCards` exist and before the worker starts, so a test can
    * build cards with real EXIF (`writeTinyJpeg`) that the first poll already sees.
@@ -45,7 +48,7 @@ async function writeFakeCards(fakeDir: string, fakeCards: NonNullable<StartOverr
  * worker, then removes the temp dir.
  */
 export async function startWorker(overrides: StartOverrides = {}): Promise<TestWorker> {
-  const { fakeCards = {}, env: extraEnv, prepare, ...rest } = overrides;
+  const { fakeCards = {}, fixtureCards = [], env: extraEnv, prepare, ...rest } = overrides;
   const tempDir = await mkdtemp(path.join(tmpdir(), 'aim-worker-'));
   const fakeDir = path.join(tempDir, 'fake');
 
@@ -60,6 +63,7 @@ export async function startWorker(overrides: StartOverrides = {}): Promise<TestW
   try {
     await mkdir(fakeDir);
     await writeFakeCards(fakeDir, fakeCards);
+    await Promise.all(fixtureCards.map((name) => copyCard(fixtureCard(name), path.join(fakeDir, name))));
     await prepare?.(fakeDir);
     handle = await createWorker(options);
   } catch (e) {

@@ -1,0 +1,21 @@
+# Fixture cards
+
+Fake camera cards for the worker tests, run through `AIM_FAKE_DEVICES`. The card directories next to this file are generated and gitignored (`test/fixtures/cards/*/`); only this README is committed.
+
+They are built from a 1x1 JPEG and a stub MP4, with dates and models written by `exiftool` and file mtimes fixed, so dedupe keys are stable across regenerations. The Vitest `globalSetup` (`test/global-setup.ts`) builds any card that is missing before the worker tests start.
+
+Regenerate everything:
+
+    node scripts/make-fixture-cards.mjs --force
+
+or one card: `node scripts/make-fixture-cards.mjs --force dupes`. Definitions live in `test/fixtures/cards.ts`.
+
+| Card | Purpose |
+| --- | --- |
+| `basic` | Four photos (one RAW), a clip, a GoPro `.LRV` proxy and an AppleDouble file, all dated 2026-10-23. Imports to five files. |
+| `noexif` | One JPEG with no EXIF and a 1970 mtime: date fallback. |
+| `dupes` | `DCIM/100A/DSC_0001.JPG` (1 KiB) and `DCIM/101A/DSC_0001.JPG` (2 KiB): the in-job duplicate rule (`_1`). |
+| `nodcim` | `REC001.MP4` at the card root, no `DCIM`. |
+| `second-camera` | Three JPEGs from a `DJI Mini 4`, dated 2026-10-24. |
+| `big` | Twenty 2 MiB JPEGs, long enough to cancel or interrupt an import. |
+| `pair-sidecar` | `DSC.ARW`, `DSC.JPG` and `DSC.xmp`: a RAW+JPEG pair with a sidecar. |

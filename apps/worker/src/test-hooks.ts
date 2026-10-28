@@ -1,5 +1,5 @@
 import type { Stats } from 'node:fs';
-import { cp, rename, rm, stat } from 'node:fs/promises';
+import { rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import type { FastifyInstance } from 'fastify';
@@ -18,6 +18,7 @@ import {
 } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { DeviceManager } from './devices.ts';
+import { copyCard } from '../../../test/helpers/cards.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
 import { emptyDir } from './fsutil.ts';
 import type { JobQueue } from './jobs.ts';
@@ -92,7 +93,7 @@ async function plugCard(deps: TestHookDeps, name: string): Promise<void> {
   if ((await statOf(to)) !== undefined) throw new ConflictError(`Card "${name}" is already plugged in`);
   const staging = path.join(fake, `.plug-${name}`);
   await rm(staging, { recursive: true, force: true });
-  await cp(from, staging, { recursive: true, preserveTimestamps: true });
+  await copyCard(from, staging);
   await rename(staging, to);
   await deps.devices.pollNow();
 }

@@ -1,0 +1,163 @@
+import { appendFile, mkdir, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { CARDS_ROOT } from '../helpers/cards.ts';
+import { writeTinyJpeg, writeTinyMp4 } from '../helpers/media.ts';
+
+const KIB = 1024;
+const MIB = 1024 * KIB;
+const OCT_23 = new Date('2026-10-23T10:00:00Z');
+const OCT_24 = new Date('2026-10-24T10:00:00Z');
+
+type Tags = Record<string, string | number>;
+
+/** One file of a card: where it goes, what it holds and the mtime it ends up with. */
+export interface FileSpec {
+  path: string;
+  mtime: Date;
+  /** A tiny JPEG; `size` pads it with trailing zeros to exactly that many bytes. */
+  jpeg?: { tags?: Tags; size?: number };
+  mp4?: true;
+  /** Opaque contents for files the importer ignores or only carries along. */
+  bytes?: string;
+}
+
+export interface CardSpec {
+  /** What the card is for (the README says the same). */
+  purpose: string;
+  files: FileSpec[];
+}
+
+const sonyTags = (second: number): Tags => ({
+  DateTimeOriginal: `2026:10:23 10:00:${String(second).padStart(2, '0')}`,
+  Make: 'SONY',
+  Model: 'ILCE-7M4',
+});
+
+const dji = (n: number): FileSpec => ({
+  path: `DCIM/100DJI/DJI_000${n}.JPG`,
+  mtime: OCT_24,
+  jpeg: { tags: { DateTimeOriginal: `2026:10:24 09:00:0${n}`, Make: 'DJI', Model: 'DJI Mini 4' } },
+});
+
+const bigFile = (n: number): FileSpec => ({
+  path: `DCIM/100BIG/BIG_${String(n).padStart(4, '0')}.JPG`,
+  mtime: OCT_23,
+  jpeg: { tags: { DateTimeOriginal: '2026:10:23 10:00:00' }, size: 2 * MIB },
+});
+
+export const CARDS: Record<string, CardSpec> = {
+  basic: {
+    purpose: 'Four photos (one RAW), a clip, a GoPro proxy and an AppleDouble file: the happy path.',
+    files: [
+      { path: 'DCIM/100MSDCF/DSC00001.JPG', mtime: OCT_23, jpeg: { tags: sonyTags(1) } },
+      { path: 'DCIM/100MSDCF/DSC00002.JPG', mtime: OCT_23, jpeg: { tags: sonyTags(2) } },
+      { path: 'DCIM/100MSDCF/DSC00003.JPG', mtime: OCT_23, jpeg: { tags: sonyTags(3) } },
+      { path: 'DCIM/100MSDCF/DSC00003.ARW', mtime: OCT_23, jpeg: { tags: sonyTags(4) } },
+      { path: 'DCIM/100MSDCF/MOV00004.MP4', mtime: OCT_23, mp4: true },
+      { path: 'DCIM/100MSDCF/GOPR0005.LRV', mtime: OCT_23, bytes: 'proxy' },
+      { path: 'DCIM/100MSDCF/._DSC00001.JPG', mtime: OCT_23, bytes: 'appledouble' },
+    ],
+  },
+  noexif: {
+    purpose: 'One JPEG without EXIF and with a 1970 mtime: the date fallback and undated handling.',
+    files: [{ path: 'DCIM/100MSDCF/DSC00001.JPG', mtime: new Date(0), jpeg: {} }],
+  },
+  dupes: {
+    purpose: 'Two different files named DSC_0001.JPG in different folders: the in-job duplicate rule (_1).',
+    files: [
+      { path: 'DCIM/100A/DSC_0001.JPG', mtime: OCT_23, jpeg: { size: KIB } },
+      { path: 'DCIM/101A/DSC_0001.JPG', mtime: OCT_23, jpeg: { size: 2 * KIB } },
+    ],
+  },
+  nodcim: {
+    purpose: 'A clip at the card root, no DCIM folder: the source walk without a camera layout.',
+    files: [{ path: 'REC001.MP4', mtime: OCT_23, mp4: true }],
+  },
+  'second-camera': {
+    purpose: 'Three drone photos from a different model, dated a day later: per-camera grouping.',
+    files: [dji(1), dji(2), dji(3)],
+  },
+  big: {
+    purpose: 'Twenty 2 MiB JPEGs: an import long enough to cancel or interrupt.',
+    files: Array.from({ length: 20 }, (_, i) => bigFile(i + 1)),
+  },
+  'pair-sidecar': {
+    purpose: 'A RAW+JPEG pair with an XMP sidecar: pairing and sidecar handling.',
+    files: [
+      { path: 'DCIM/100MSDCF/DSC.ARW', mtime: OCT_23, jpeg: { tags: sonyTags(1) } },
+      { path: 'DCIM/100MSDCF/DSC.JPG', mtime: OCT_23, jpeg: { tags: sonyTags(1) } },
+      { path: 'DCIM/100MSDCF/DSC.xmp', mtime: OCT_23, bytes: '<x:xmpmeta xmlns:x="adobe:ns:meta/"/>' },
+    ],
+  },
+};
+
+async function writeJpeg(file: string, spec: NonNullable<FileSpec['jpeg']>): Promise<void> {
+  // A JPEG body under a RAW extension: exiftool will not write tags into it, so it is written
+  // under a .jpg name and renamed (exiftool still reads it by content).
+  const raw = /\.arw$/i.test(file);
+  const target = raw ? `${file}.jpg` : file;
+  await writeTinyJpeg(target, spec.tags);
+  if (spec.size !== undefined) {
+    // After the tags, so exiftool never rewrites the padded file; trailing bytes follow the EOI marker.
+    await appendFile(target, Buffer.alloc(spec.size - (await stat(target)).size));
+  }
+  if (raw) await rename(target, file);
+}
+
+async function writeFileSpec(root: string, spec: FileSpec): Promise<void> {
+  const file = path.join(root, ...spec.path.split('/'));
+  await mkdir(path.dirname(file), { recursive: true });
+  if (spec.jpeg) await writeJpeg(file, spec.jpeg);
+  else if (spec.mp4) await writeTinyMp4(file);
+  else await writeFile(file, spec.bytes ?? '');
+  // Last, because writing tags resets the mtime; the mtime is part of the dedupe key.
+  await utimes(file, spec.mtime, spec.mtime);
+}
+
+/** Writes the named card's files into `dir`. */
+export async function buildCard(name: string, dir: string): Promise<void> {
+  const card = CARDS[name];
+  if (!card) throw new Error(`No fixture card "${name}"; known: ${Object.keys(CARDS).join(', ')}`);
+  await mkdir(dir, { recursive: true });
+  await Promise.all(card.files.map((f) => writeFileSpec(dir, f)));
+}
+
+const exists = (p: string): Promise<boolean> =>
+  stat(p).then(
+    () => true,
+    () => false,
+  );
+
+async function buildInto(root: string, name: string): Promise<boolean> {
+  const final = path.join(root, name);
+  if (await exists(final)) return false;
+  const staging = path.join(root, `.build-${name}`);
+  await rm(staging, { recursive: true, force: true });
+  await buildCard(name, staging);
+  try {
+    await rename(staging, final);
+    return true;
+  } catch (e) {
+    // A concurrent run may have won the rename; its card is as good as ours.
+    await rm(staging, { recursive: true, force: true });
+    if (await exists(final)) return false;
+    throw e;
+  }
+}
+
+/**
+ * Builds the named cards that are missing under `root` and returns the names it built. Each is
+ * built in `.build-<name>` and renamed into place, so a concurrent or interrupted run never
+ * leaves a half-built card where a test would look.
+ */
+export async function ensureCards(root: string = CARDS_ROOT, names: string[] = Object.keys(CARDS)): Promise<string[]> {
+  await mkdir(root, { recursive: true });
+  const results = await Promise.all(names.map(async (n) => ((await buildInto(root, n)) ? n : undefined)));
+  return results.filter((n): n is string => n !== undefined).sort((a, b) => a.localeCompare(b));
+}
+
+/** Removes the named cards and any stale build dirs under `root`. */
+export async function removeCards(root: string = CARDS_ROOT, names: string[] = Object.keys(CARDS)): Promise<void> {
+  const stale = (await readdir(root).catch(() => [] as string[])).filter((e) => e.startsWith('.build-'));
+  await Promise.all([...names, ...stale].map((n) => rm(path.join(root, n), { recursive: true, force: true })));
+}

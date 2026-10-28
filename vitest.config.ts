@@ -1,8 +1,8 @@
 import { defineConfig } from 'vitest/config';
 
-const project = (dir: string) => ({
+const project = (dir: string, globalSetup: string[] = []) => ({
   extends: true as const,
-  test: { name: dir.split('/')[1], root: dir },
+  test: { name: dir.split('/')[1], root: dir, globalSetup },
 });
 
 export default defineConfig({
@@ -10,7 +10,7 @@ export default defineConfig({
     globals: true,
     environment: 'node',
     passWithNoTests: true,
-    projects: [project('packages/core'), project('apps/worker'), project('apps/web')],
+    projects: [project('packages/core'), project('apps/worker', ['../../test/global-setup.ts']), project('apps/web')],
     reporters: process.env.CI
       ? ['default', ['junit', { outputFile: 'results/vitest/test-results.xml' }]]
       : ['default'],
