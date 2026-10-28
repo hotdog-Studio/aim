@@ -1,0 +1,43 @@
+import type { ReactElement } from 'react';
+import { formatAverageRate, formatBytes, formatElapsed } from '../../lib/format.ts';
+import type { JobDetail } from '../../server/queries.ts';
+
+/** Whether a job's message is the worker's flag for files with suspicious capture dates. */
+export function mentionsSuspiciousDates(message: string | null): boolean {
+  return message !== null && /suspicious date/i.test(message);
+}
+
+/**
+ * The job at a glance: one small bordered tile per figure (label muted, value mono), wrapping
+ * on narrow screens. "Verified" counts each exporter's verified copies. The worker's
+ * suspicious-dates flag shows in amber under the tiles.
+ */
+export function SummaryTiles({ job }: Readonly<{ job: JobDetail }>): ReactElement {
+  const count = (n: number | null): string => String(n ?? 0);
+  const verified = job.exporter_summary.reduce((sum, e) => sum + e.verified, 0);
+  const tiles: Array<[label: string, value: string]> = [
+    ['Files on card', count(job.files_total)],
+    ['Imported', count(job.files_done)],
+    ['Skipped', count(job.files_skipped)],
+    ['Ignored', count(job.files_ignored)],
+    ['Failed', count(job.files_failed)],
+    ['Verified', `${verified} verified`],
+    ['Bytes', formatBytes(job.bytes_done ?? 0)],
+    ['Photos / videos', `${count(job.photos)} / ${count(job.videos)}`],
+    ['Duration', formatElapsed(job.started_at, job.finished_at)],
+    ['Average speed', formatAverageRate(job.bytes_done ?? 0, job.started_at, job.finished_at)],
+  ];
+  return (
+    <section className="mb-4">
+      <dl className="flex flex-wrap gap-2">
+        {tiles.map(([label, value]) => (
+          <div key={label} className="rounded-sm border border-zinc-300 px-2 py-1 dark:border-zinc-700">
+            <dt className="text-xs text-zinc-600 dark:text-zinc-400">{label}</dt>
+            <dd className="font-mono">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {mentionsSuspiciousDates(job.message) && <p className="mt-1 text-amber-700 dark:text-amber-400">{job.message}</p>}
+    </section>
+  );
+}

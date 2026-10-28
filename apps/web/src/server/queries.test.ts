@@ -9,6 +9,7 @@ import { defaultSettings } from '@aim/core/settings';
 import { getDb, resetDbForTests } from './db.ts';
 import {
   allJobFiles,
+  destinationFolder,
   getJob,
   getJobFile,
   jobFileCounts,
@@ -434,6 +435,74 @@ describe('jobLog', () => {
     expect(readJobLog(db, 1, '2026-10-01T10:00:02Z').map((l) => [l.rowid, l.line])).toEqual([[2, 'two'], [3, 'three']]);
     expect(readJobLog(db, 1, '2026-10-01T10:00:01Z').map((l) => l.line)).toEqual(['one', 'two', 'three']);
     expect(readJobLog(db, 1, '2026-10-01T10:00:03Z')).toEqual([]);
+  });
+});
+
+describe('destinationFolder', () => {
+  const folders = {
+    ...snapshot,
+    exporters: [
+      { id: 'nas', type: 'folder', name: 'NAS', enabled: true, order: 0, config: {} },
+      { id: 'usb', type: 'folder', name: 'USB', enabled: true, order: 1, config: {} },
+      { id: 'cloud', type: 'immich', name: 'Cloud', enabled: true, order: 2, config: {} },
+    ],
+  };
+  type Result = typeof exportResults.$inferInsert;
+  const destinationOf = (...rows: Result[]): string | undefined => {
+    if (rows.length > 0) db.insert(exportResults).values(rows.map((r) => ({ job_id: 4, ...r }))).run();
+    return destinationFolder(db, getJob(db, 4)!);
+  };
+
+  beforeEach(() => {
+    db.insert(jobs)
+      .values({
+        id: 4, volume_id: 'v1', status: 'partial', exporters: JSON.stringify(['nas', 'usb', 'cloud']),
+        started_at: '2026-10-04T10:00:00Z', settings_snapshot: JSON.stringify(folders),
+      })
+      .run();
+    db.insert(jobFiles)
+      .values([40, 41, 42].map((id) => ({ id, job_id: 4, relpath: `DCIM/${id}.JPG`, status: 'imported' })))
+      .run();
+  });
+
+  it('is the deepest directory shared by every done location of a folder exporter', () => {
+    expect(
+      destinationOf(
+        { file_rowid: 40, exporter_id: 'nas', status: 'done', location: '/photos/2026/10/01/40.JPG' },
+        { file_rowid: 41, exporter_id: 'nas', status: 'done', location: '/photos/2026/10/02/41.JPG' },
+        { file_rowid: 42, exporter_id: 'nas', status: 'skipped', location: '/old/42.JPG' },
+        { file_rowid: 42, exporter_id: 'nas', status: 'failed', location: '/tmp/42.JPG' },
+        { file_rowid: 40, exporter_id: 'cloud', status: 'done', location: 'asset-40' },
+      ),
+    ).toBe('/photos/2026/10');
+  });
+
+  it('is the file’s own directory when one file landed', () => {
+    expect(destinationOf({ file_rowid: 40, exporter_id: 'usb', status: 'done', location: '/mnt/usb/2026/40.JPG' })).toBe('/mnt/usb/2026');
+  });
+
+  it('spans every folder exporter of the job, down to the root', () => {
+    expect(
+      destinationOf(
+        { file_rowid: 40, exporter_id: 'nas', status: 'done', location: '/mnt/nas/2026/40.JPG' },
+        { file_rowid: 40, exporter_id: 'usb', status: 'done', location: '/mnt/usb/2026/40.JPG' },
+      ),
+    ).toBe('/mnt');
+    expect(destinationOf({ file_rowid: 41, exporter_id: 'usb', status: 'done', location: '/srv/41.JPG' })).toBe('/');
+  });
+
+  it('is undefined until a folder exporter has a done location', () => {
+    expect(destinationOf()).toBeUndefined();
+    expect(
+      destinationOf(
+        { file_rowid: 40, exporter_id: 'cloud', status: 'done', location: 'asset-40' },
+        { file_rowid: 41, exporter_id: 'nas', status: 'failed', location: '/photos/41.JPG' },
+        { file_rowid: 42, exporter_id: 'nas', status: 'done', location: null },
+      ),
+    ).toBeUndefined();
+    // Job 1's only exporter is not a folder; job 3 has none.
+    expect(destinationFolder(db, getJob(db, 1)!)).toBeUndefined();
+    expect(destinationFolder(db, getJob(db, 3)!)).toBeUndefined();
   });
 });
 

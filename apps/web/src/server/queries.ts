@@ -383,6 +383,39 @@ export function jobLog(db: Db, jobId: number, after?: string): JobLogEntry[] {
     .all(...params) as JobLogEntry[];
 }
 
+// --- destination ----------------------------------------------------------
+
+/** The directories shared by `a` and `b` from the start, as path segments. */
+function commonSegments(a: string[], b: string[]): string[] {
+  let n = 0;
+  while (n < a.length && n < b.length && a[n] === b[n]) n++;
+  return a.slice(0, n);
+}
+
+/**
+ * Where the job's files landed on disk, for "Open destination folder": the deepest directory
+ * that holds every location a folder exporter of the job wrote (`done`). Undefined when no
+ * folder exporter wrote any. Exporters are typed by the job's snapshot (`exporter_summary`).
+ */
+export function destinationFolder(db: Db, job: Pick<JobDetail, 'id' | 'exporter_summary'>): string | undefined {
+  const folderIds = job.exporter_summary.filter((e) => e.type === 'folder').map((e) => e.exporter_id);
+  if (folderIds.length === 0) return undefined;
+  const rows = db.sqlite
+    .prepare(
+      `SELECT DISTINCT location FROM export_results
+        WHERE job_id = ? AND status = 'done' AND location IS NOT NULL AND exporter_id IN (${placeholders(folderIds)})`,
+    )
+    .all(job.id, ...folderIds) as Array<{ location: string }>;
+  let common: string[] | undefined;
+  for (const { location } of rows) {
+    const dir = location.split('/').slice(0, -1);
+    common = common === undefined ? dir : commonSegments(common, dir);
+  }
+  if (common === undefined || common.length === 0) return undefined;
+  // An absolute path splits into a leading '' segment: only that left is the root.
+  return common.length === 1 && common[0] === '' ? '/' : common.join('/');
+}
+
 /** A route id segment as an integer, or null when it is not a plain non-negative integer. */
 export function parseRowId(raw: string): number | null {
   return /^\d+$/.test(raw) ? Number(raw) : null;

@@ -1,0 +1,76 @@
+import { notFound } from 'next/navigation.js';
+import { connection } from 'next/server.js';
+import { FilesTab } from '../../../../components/job/FilesTab.tsx';
+import { JobActions } from '../../../../components/job/JobActions.tsx';
+import { LogView } from '../../../../components/job/LogView.tsx';
+import { SettingsUsed } from '../../../../components/job/SettingsUsed.tsx';
+import { SummaryTiles, mentionsSuspiciousDates } from '../../../../components/job/SummaryTiles.tsx';
+import { ThumbStrip } from '../../../../components/job/ThumbStrip.tsx';
+import { ExporterChips } from '../../../../components/jobs/ExporterChips.tsx';
+import { StatusBadge } from '../../../../components/jobs/StatusBadge.tsx';
+import { Link } from '../../../../components/ui/Link.ts';
+import { formatCaptureRange, formatTimestamp } from '../../../../lib/format.ts';
+import { exporterRefs } from '../../../../lib/types.ts';
+import { getDb } from '../../../../server/db.ts';
+import { timeZone } from '../../../../server/env.ts';
+import { destinationFolder, getJob, jobFileCounts, parseRowId, readStoredSettings } from '../../../../server/queries.ts';
+import { requireSessionRSC } from '../../../../server/session-rsc.ts';
+
+/**
+ * Job detail (`/jobs/:id`): the summary, the settings it ran with, every file found on the
+ * card, the log and the actions. An unknown id is a 404: `retry of #N` can name a deleted job.
+ */
+export default async function JobPage({ params }: Readonly<{ params: Promise<{ id: string }> }>) {
+  await connection(); // never prerendered: reads SQLite
+  await requireSessionRSC();
+  const jobId = parseRowId((await params).id);
+  const db = getDb();
+  const job = jobId === null ? null : getJob(db, jobId);
+  if (!job) notFound();
+
+  const tz = timeZone(); // instants show in TZ (R78)
+  const live = job.status === 'running' || job.status === 'queued';
+  // Names from the job's snapshot: the exporters it ran, as they were named then (R68: no config).
+  const exporters = job.exporter_summary.map(({ exporter_id, name }) => ({ id: exporter_id, name }));
+  const captured = formatCaptureRange(job.date_min, job.date_max);
+  return (
+    <>
+      <header className="mb-3 space-y-0.5">
+        <h1 className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+          <span className="font-semibold">Job #{job.id}</span>
+          <span>{job.nickname ?? job.label ?? job.volume_id ?? '—'}</span>
+          <StatusBadge status={job.status} />
+          <ExporterChips summary={job.exporter_summary} exporters={exporterRefs(readStoredSettings(db))} />
+        </h1>
+        <p className="text-zinc-600 dark:text-zinc-400">
+          Started <span className="font-mono">{formatTimestamp(job.started_at, tz)}</span> · finished{' '}
+          <span className="font-mono">{formatTimestamp(job.finished_at, tz)}</span>
+          {captured !== '—' && (
+            <>
+              {' '}
+              · captured <span className="font-mono">{captured}</span>
+            </>
+          )}
+        </p>
+        {job.retry_of !== null && (
+          <p className="text-zinc-600 dark:text-zinc-400">
+            retry of <Link href={`/jobs/${job.retry_of}`}>#{job.retry_of}</Link>
+          </p>
+        )}
+        {/* The suspicious-dates flag shows in amber under the tiles; any other message here. */}
+        {job.message && !mentionsSuspiciousDates(job.message) && (
+          <p className="text-zinc-600 dark:text-zinc-400">{job.message}</p>
+        )}
+      </header>
+      <JobActions
+        job={{ id: job.id, files_failed: job.files_failed, files_partial: job.files_partial }}
+        destination={destinationFolder(db, job)}
+      />
+      <SummaryTiles job={job} />
+      <ThumbStrip jobId={job.id} />
+      <SettingsUsed snapshot={job.snapshot} />
+      <FilesTab jobId={job.id} counts={jobFileCounts(db, job.id)} exporters={exporters} />
+      <LogView jobId={job.id} live={live} tz={tz} />
+    </>
+  );
+}

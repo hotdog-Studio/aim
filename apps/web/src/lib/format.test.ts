@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  formatAverageRate,
   formatBytes,
   formatCaptureRange,
+  formatCaptureTime,
   formatDuration,
   formatElapsed,
   formatEta,
@@ -44,6 +46,42 @@ describe('formatTimestamp', () => {
     expect(formatTimestamp(undefined, 'UTC')).toBe('—');
     expect(formatTimestamp('', 'UTC')).toBe('—');
     expect(formatTimestamp('not a date', 'Europe/Berlin')).toBe('—');
+  });
+
+  it('shows the seconds when asked, for log lines', () => {
+    expect(formatTimestamp('2026-10-27T18:42:10.999Z', 'Europe/Berlin', { seconds: true })).toBe('2026-10-27 19:42:10');
+    expect(formatTimestamp('2026-07-01T22:05:03Z', 'Europe/Berlin', { seconds: true })).toBe('2026-07-02 00:05:03');
+    expect(formatTimestamp('2026-10-27T18:42:10Z', 'UTC', { seconds: false })).toBe('2026-10-27 18:42');
+    expect(formatTimestamp('not a date', 'UTC', { seconds: true })).toBe('—');
+  });
+});
+
+describe('formatCaptureTime', () => {
+  it('cuts a wall-clock capture time to the second, never converting it', () => {
+    expect(formatCaptureTime('2026-10-01T23:30:59')).toBe('2026-10-01 23:30:59');
+    expect(formatCaptureTime('2026-10-01T23:30:59.250+02:00')).toBe('2026-10-01 23:30:59');
+    expect(formatCaptureTime('2026-10-01')).toBe('2026-10-01');
+  });
+
+  it('is a dash when there is no capture time', () => {
+    expect(formatCaptureTime(null)).toBe('—');
+    expect(formatCaptureTime(undefined)).toBe('—');
+    expect(formatCaptureTime('')).toBe('—');
+  });
+});
+
+describe('formatAverageRate', () => {
+  it('is the bytes over the time between two instants', () => {
+    expect(formatAverageRate(6e9, '2026-10-27T18:42:00Z', '2026-10-27T18:43:40Z')).toBe('60 MB/s');
+    expect(formatAverageRate(0, '2026-10-27T18:42:00Z', '2026-10-27T18:43:40Z')).toBe('0 B/s');
+  });
+
+  it('is a dash without a finished duration', () => {
+    expect(formatAverageRate(6e9, '2026-10-27T18:42:00Z', null)).toBe('—');
+    expect(formatAverageRate(6e9, undefined, '2026-10-27T18:42:00Z')).toBe('—');
+    expect(formatAverageRate(6e9, 'not a date', '2026-10-27T18:42:00Z')).toBe('—');
+    expect(formatAverageRate(6e9, '2026-10-27T18:42:00Z', '2026-10-27T18:42:00Z')).toBe('—');
+    expect(formatAverageRate(6e9, '2026-10-27T18:43:00Z', '2026-10-27T18:42:00Z')).toBe('—');
   });
 });
 

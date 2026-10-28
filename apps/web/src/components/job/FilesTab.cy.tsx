@@ -1,0 +1,223 @@
+import type { TreeNode } from '@aim/core/layout';
+import type { JobFileItem } from '../../server/queries.ts';
+import { FilesTab } from './FilesTab.tsx';
+
+type ExportResult = JobFileItem['results'][number];
+
+const counts = { all: 340, pending: 0, imported: 118, partial: 0, failed: 0, skipped: 210, ignored: 12, cancelled: 0 };
+const exporters = [
+  { id: 'nas', name: 'NAS' },
+  { id: 'photos', name: 'Immich' },
+];
+const FILES = { method: 'GET', pathname: '/api/jobs/1/files' };
+
+const file = (o: Partial<JobFileItem> = {}): JobFileItem => ({
+  id: 7,
+  job_id: 1,
+  relpath: 'DCIM/100MSDCF/DSC04512.ARW',
+  size: 24_100_000,
+  mtime: null,
+  taken_at: '2026-10-01T10:04:59',
+  camera: 'ILCE-7M3',
+  thumb: 0,
+  checksum: '3f2a9c',
+  status: 'imported',
+  reason: null,
+  previous_job_id: null,
+  error: null,
+  results: [],
+  ...o,
+});
+const result = (o: Partial<ExportResult>): ExportResult => ({
+  job_id: 1,
+  file_rowid: 7,
+  exporter_id: 'nas',
+  status: 'done',
+  location: null,
+  verified: 0,
+  error: null,
+  ...o,
+});
+const page = (items: JobFileItem[], o: Record<string, unknown> = {}) => ({
+  items,
+  total: items.length,
+  counts,
+  page: 1,
+  per_page: 200,
+  ...o,
+});
+const skipped = file({ id: 8, relpath: 'DCIM/100MSDCF/DSC04513.ARW', status: 'skipped', reason: 'already_imported', previous_job_id: 3 });
+const tree: TreeNode = {
+  name: '/',
+  count: 3,
+  children: [
+    {
+      name: 'DCIM',
+      count: 3,
+      children: [
+        { name: '100MSDCF', count: 2 },
+        { name: '101MSDCF', count: 1 },
+      ],
+    },
+  ],
+};
+
+function mountTab(o: Partial<{ counts: Record<string, number> }> = {}): void {
+  cy.mount(<FilesTab jobId={1} counts={o.counts ?? counts} exporters={exporters} />);
+}
+
+describe('<FilesTab>', () => {
+  it('shows the counts line exactly, with All pressed', () => {
+    cy.intercept(FILES, { body: page([file()]) }).as('files');
+    mountTab();
+    cy.wait('@files').its('request.url').should('not.match', /status=|q=|view=/);
+    cy.get('[aria-label="Filter by state"]').should('have.text', 'All 340 · Imported 118 · Skipped 210 · Ignored 12 · Failed 0');
+    cy.contains('button', 'All 340').should('have.attr', 'aria-pressed', 'true');
+    cy.contains('button', 'Skipped 210').should('have.attr', 'aria-pressed', 'false');
+    cy.contains('a', 'Download CSV').should('have.attr', 'href', '/api/jobs/1/files?format=csv');
+  });
+
+  it('adds Partial to the counts line only when some files are partial', () => {
+    cy.intercept(FILES, { body: page([]) });
+    mountTab({ counts: { ...counts, partial: 3 } });
+    cy.get('[aria-label="Filter by state"]').should(
+      'have.text',
+      'All 340 · Imported 118 · Partial 3 · Skipped 210 · Ignored 12 · Failed 0',
+    );
+  });
+
+  it('lists the files one line each: path in mono, size, state badge and reason, anchored by rowid', () => {
+    cy.intercept(FILES, { body: page([file(), skipped, file({ id: 9, relpath: 'DCIM/x.MP4', status: 'failed' })]) });
+    mountTab();
+    cy.get('#file-7 td').then((cells) => {
+      expect([...cells].slice(0, 4).map((c) => c.textContent)).to.deep.equal([
+        'DCIM/100MSDCF/DSC04512.ARW',
+        '24.1 MB',
+        'imported',
+        '',
+      ]);
+    });
+    cy.get('#file-7 td').first().should('have.class', 'font-mono');
+    cy.get('#file-7 td').eq(1).should('have.class', 'num');
+    cy.get('#file-7 [data-tone]').should('have.attr', 'data-tone', 'ok');
+    cy.get('#file-8 [data-tone]').should('have.attr', 'data-tone', 'warn');
+    cy.get('#file-8').should('contain.text', 'already_imported');
+    cy.get('#file-9 [data-tone]').should('have.attr', 'data-tone', 'fail');
+  });
+
+  it('requests status=skipped when Skipped is clicked, and the csv link follows', () => {
+    cy.intercept(FILES, (req) => req.reply(page(req.query.status === 'skipped' ? [skipped] : [file()]))).as('files');
+    mountTab();
+    cy.wait('@files');
+    cy.contains('button', 'Skipped 210').click();
+    cy.wait('@files').its('request.url').should('include', 'status=skipped');
+    cy.contains('button', 'Skipped 210').should('have.attr', 'aria-pressed', 'true');
+    cy.contains('button', 'All 340').should('have.attr', 'aria-pressed', 'false');
+    cy.get('#file-8').should('exist');
+    cy.get('#file-7').should('not.exist');
+    cy.contains('a', 'Download CSV').should('have.attr', 'href', '/api/jobs/1/files?format=csv&status=skipped');
+  });
+
+  it('requests q= once typing in the search box settles', () => {
+    cy.intercept(FILES, { body: page([file()]) }).as('files');
+    mountTab();
+    cy.wait('@files');
+    cy.get('input[placeholder="Filename contains…"]').type('DSC0451');
+    cy.wait('@files').its('request.url').should('include', 'q=DSC0451');
+    cy.get('@files.all').should('have.length', 2); // debounced: one request for the whole word
+    cy.contains('a', 'Download CSV').should('have.attr', 'href', '/api/jobs/1/files?format=csv&q=DSC0451');
+  });
+
+  it('requests view=tree on the toggle and renders the nested folders', () => {
+    cy.intercept(FILES, (req) => req.reply(req.query.view === 'tree' ? { tree, counts } : page([file()]))).as('files');
+    mountTab();
+    cy.wait('@files');
+    cy.contains('button', 'Tree').click();
+    cy.wait('@files').its('request.url').should('include', 'view=tree');
+    cy.contains('button', 'Tree').should('have.attr', 'aria-pressed', 'true');
+    cy.get('table').should('not.exist');
+    cy.contains('li', 'DCIM/').within(() => {
+      cy.get('ul > li').should('have.length', 2);
+      cy.contains('li', '100MSDCF/').should('contain.text', '2');
+      cy.contains('li', '101MSDCF/').should('contain.text', '1');
+    });
+    cy.contains('li', 'DCIM/').should('have.class', 'font-mono');
+    cy.contains(/^\/$/).should('not.exist'); // the root's own name
+    cy.contains('button', 'List').click();
+    cy.get('#file-7').should('exist');
+  });
+
+  it('opens a row’s details from the API: capture date, camera, checksum and each exporter’s result', () => {
+    cy.intercept(FILES, { body: page([file()]) });
+    cy.intercept(
+      { method: 'GET', pathname: '/api/jobs/1/files/7' },
+      {
+        body: file({
+          error: 'Immich: HTTP 500\nupload refused',
+          results: [
+            result({ location: '/photos/2026/10/01/DSC04512.ARW', verified: 1 }),
+            result({ exporter_id: 'photos', status: 'failed', error: 'HTTP 500' }),
+          ],
+        }),
+      },
+    ).as('detail');
+    mountTab();
+    cy.get('#file-7').contains('See details…').click();
+    cy.wait('@detail');
+    cy.get('#file-7').within(() => {
+      cy.contains('2026-10-01 10:04:59').should('be.visible');
+      cy.contains('ILCE-7M3').should('be.visible');
+      cy.contains('3f2a9c').should('have.class', 'font-mono');
+      cy.contains('th', 'Verified').should('be.visible');
+      cy.contains('tr', 'NAS').within(() => {
+        cy.contains('/photos/2026/10/01/DSC04512.ARW').should('have.class', 'font-mono');
+        cy.contains('td', 'done').should('exist');
+        cy.contains('td', 'yes').should('exist');
+      });
+      cy.contains('tr', 'Immich').should('contain.text', 'failed').and('contain.text', 'HTTP 500');
+      cy.contains('Immich: HTTP 500').should('have.class', 'whitespace-pre-wrap').and('have.class', 'font-mono');
+    });
+    // Closing and opening again does not fetch again.
+    cy.get('#file-7').contains('See details…').click().click();
+    cy.get('@detail.all').should('have.length', 1);
+  });
+
+  it('links an already imported file to the job that imported it', () => {
+    cy.intercept(FILES, { body: page([skipped]) });
+    cy.intercept({ method: 'GET', pathname: '/api/jobs/1/files/8' }, { body: skipped }).as('detail');
+    mountTab();
+    cy.get('#file-8').contains('See details…').click();
+    cy.wait('@detail');
+    cy.get('#file-8').contains('a', 'Already imported in job #3').should('have.attr', 'href', '/jobs/3');
+  });
+
+  it('shows a failed detail fetch inline', () => {
+    cy.intercept(FILES, { body: page([file()]) });
+    cy.intercept({ method: 'GET', pathname: '/api/jobs/1/files/7' }, { statusCode: 404, body: { error: 'File not found' } });
+    mountTab();
+    cy.get('#file-7').contains('See details…').click();
+    cy.get('#file-7 [role=alert]').should('contain.text', 'File not found');
+  });
+
+  it('pages a long list with Prev and Next', () => {
+    cy.intercept(FILES, (req) =>
+      req.reply(page([file({ id: req.query.page === '2' ? 207 : 7 })], { total: 340, page: Number(req.query.page ?? 1) })),
+    ).as('files');
+    mountTab();
+    cy.wait('@files');
+    cy.contains('Showing 1–200 of 340').should('be.visible');
+    cy.contains('button', 'Prev').should('be.disabled');
+    cy.contains('button', 'Next').click();
+    cy.wait('@files').its('request.url').should('include', 'page=2');
+    cy.contains('Showing 201–340 of 340').should('be.visible');
+    cy.get('#file-207').should('exist');
+    cy.contains('button', 'Next').should('be.disabled');
+    cy.contains('button', 'Prev').should('be.enabled');
+  });
+
+  it('shows a failed list fetch inline', () => {
+    cy.intercept(FILES, { statusCode: 503, body: { error: 'Database busy' } });
+    mountTab();
+    cy.get('[role=alert]').should('contain.text', 'Database busy');
+  });
+});
