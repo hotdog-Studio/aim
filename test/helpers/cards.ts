@@ -1,5 +1,5 @@
-import { cp } from 'node:fs/promises';
 import path from 'node:path';
+import { copyDirPreservingMtimes } from '../../apps/worker/src/fsutil.ts';
 
 /** Where the generated fixture cards live. */
 export const CARDS_ROOT = path.resolve(import.meta.dirname, '..', 'fixtures', 'cards');
@@ -8,6 +8,4 @@ export const CARDS_ROOT = path.resolve(import.meta.dirname, '..', 'fixtures', 'c
 export const fixtureCard = (name: string): string => path.join(CARDS_ROOT, name);
 
 /** Recursive copy that keeps file mtimes, which are part of the dedupe key. */
-export async function copyCard(srcDir: string, dstDir: string): Promise<void> {
-  await cp(srcDir, dstDir, { recursive: true, preserveTimestamps: true });
-}
+export const copyCard = copyDirPreservingMtimes;

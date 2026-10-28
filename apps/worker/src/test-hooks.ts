@@ -18,9 +18,8 @@ import {
 } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { DeviceManager } from './devices.ts';
-import { copyCard } from '../../../test/helpers/cards.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
-import { emptyDir } from './fsutil.ts';
+import { copyDirPreservingMtimes, emptyDir } from './fsutil.ts';
 import type { JobQueue } from './jobs.ts';
 import type { SettingsStore } from './settings-store.ts';
 
@@ -93,7 +92,7 @@ async function plugCard(deps: TestHookDeps, name: string): Promise<void> {
   if ((await statOf(to)) !== undefined) throw new ConflictError(`Card "${name}" is already plugged in`);
   const staging = path.join(fake, `.plug-${name}`);
   await rm(staging, { recursive: true, force: true });
-  await copyCard(from, staging);
+  await copyDirPreservingMtimes(from, staging);
   await rename(staging, to);
   await deps.devices.pollNow();
 }

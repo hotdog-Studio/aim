@@ -27,3 +27,8 @@ export async function emptyDir(dir: string): Promise<void> {
   }
   await Promise.all(entries.map((name) => fs.promises.rm(path.join(dir, name), { recursive: true, force: true })));
 }
+
+/** Recursive copy of `src` to `dst` that keeps file mtimes, which are part of the dedupe key. */
+export async function copyDirPreservingMtimes(src: string, dst: string): Promise<void> {
+  await fs.promises.cp(src, dst, { recursive: true, preserveTimestamps: true });
+}
