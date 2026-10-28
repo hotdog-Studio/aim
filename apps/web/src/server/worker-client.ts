@@ -1,0 +1,153 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { z } from 'zod';
+import { HttpError } from '@aim/core/events';
+import { requireCsrf, requireSession } from './auth.ts';
+import { configDir, workerUrl } from './env.ts';
+import { WorkerDownError } from './errors.ts';
+import { handle, json, readJson } from './http.ts';
+import type { RouteHandler } from './http.ts';
+
+export { WorkerDownError } from './errors.ts';
+
+/** `fetch` options plus a timeout in ms: 10 s when omitted, 0 for none (the SSE stream). */
+export type WorkerInit = RequestInit & { timeoutMs?: number };
+
+const DEFAULT_TIMEOUT_MS = 10_000;
+const DOWN_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND']);
+
+let cachedToken: string | undefined;
+
+/** The worker's bearer token from `<configDir>/worker.token`, cached until the worker answers 401. */
+export async function workerToken(): Promise<string> {
+  if (cachedToken !== undefined) return cachedToken;
+  let token: string;
+  try {
+    token = (await readFile(join(configDir(), 'worker.token'), 'utf8')).trim();
+  } catch (e) {
+    // The worker writes the file when it first starts; until then it is not up.
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') throw new WorkerDownError('Worker token file not found');
+    throw e;
+  }
+  if (token === '') throw new WorkerDownError('Worker token file is empty');
+  cachedToken = token;
+  return token;
+}
+
+export function resetWorkerClientForTests(): void {
+  cachedToken = undefined;
+}
+
+const codeOf = (e: unknown): unknown => (e as { code?: unknown } | null | undefined)?.code;
+
+/** A refused, reset or unresolvable connection; undici reports each as `TypeError('fetch failed')`. */
+function isConnectionFailure(e: unknown): boolean {
+  if (e instanceof TypeError && e.message === 'fetch failed') return true;
+  const code = codeOf(e) ?? codeOf((e as { cause?: unknown } | null | undefined)?.cause);
+  return typeof code === 'string' && DOWN_CODES.has(code);
+}
+
+/**
+ * What a failed worker call throws: the caller's own abort untouched (the SSE relay ends on it),
+ * our timeout or a dead connection as WorkerDownError (`handle` answers 503), anything else as is.
+ */
+function failureOf(e: unknown, caller: AbortSignal | undefined, timeout: AbortSignal | undefined): unknown {
+  if (caller?.aborted) return e;
+  if (timeout?.aborted) return new WorkerDownError('Worker did not answer in time', { cause: e });
+  if (isConnectionFailure(e)) return new WorkerDownError('Worker is not reachable', { cause: e });
+  return e;
+}
+
+/** One request with the bearer token. A body is labelled JSON; a bodiless one carries no type. */
+function send(url: string, init: RequestInit, token: string): Promise<Response> {
+  const headers = new Headers(init.headers);
+  headers.set('authorization', `Bearer ${token}`);
+  if (init.body != null && !headers.has('content-type')) headers.set('content-type', 'application/json');
+  return fetch(url, { ...init, headers });
+}
+
+/**
+ * Calls the worker's loopback API at `workerUrl() + path`. A 401 means the token was rotated: the
+ * file is read again and the request sent once more (so a body must be re-sendable, e.g. a string);
+ * a second 401 is a 502. Down or timed out: WorkerDownError.
+ */
+export async function workerFetch(path: string, init: WorkerInit = {}): Promise<Response> {
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, ...rest } = init;
+  const caller = rest.signal ?? undefined;
+  const timeout = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
+  const signals = [caller, timeout].filter((s) => s !== undefined);
+  const request: RequestInit = { ...rest, signal: signals.length > 0 ? AbortSignal.any(signals) : undefined };
+  const url = workerUrl() + path;
+  try {
+    const first = await send(url, request, await workerToken());
+    if (first.status !== 401) return first;
+    await first.body?.cancel();
+    cachedToken = undefined;
+    const retried = await send(url, request, await workerToken());
+    if (retried.status !== 401) return retried;
+    await retried.body?.cancel();
+    throw new HttpError(502, 'Import service rejected the worker token');
+  } catch (e) {
+    throw failureOf(e, caller, timeout);
+  }
+}
+
+/** The body as parsed JSON, its text when it is not JSON, undefined when empty. A cut-off body: WorkerDownError. */
+async function bodyOf(res: Response, caller?: AbortSignal | null): Promise<unknown> {
+  let text: string;
+  try {
+    text = await res.text();
+  } catch (e) {
+    if (caller?.aborted) throw e;
+    throw new WorkerDownError('Worker response was cut off', { cause: e });
+  }
+  if (text === '') return undefined;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return text;
+  }
+}
+
+/** Ruling R48: the worker's `error` text, 'validation' for its `{ errors }`, else the bare status. */
+function errorMessage(status: number, body: unknown): string {
+  const b = typeof body === 'object' && body !== null ? (body as { error?: unknown; errors?: unknown }) : {};
+  if (typeof b.error === 'string') return b.error;
+  if (b.errors !== undefined) return 'validation';
+  return `Worker returned ${status}`;
+}
+
+/** `workerFetch` and its body: a 204 resolves undefined, a non-2xx throws HttpError(status, message, body). */
+export async function workerJson<T>(path: string, init?: WorkerInit): Promise<T> {
+  const res = await workerFetch(path, init);
+  const body = await bodyOf(res, init?.signal);
+  if (!res.ok) throw new HttpError(res.status, errorMessage(res.status, body), body);
+  return body as T;
+}
+
+export interface ForwardOptions {
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  /** The worker path, with any query, for this request's route params and URL. */
+  path: (params: Record<string, string>, url: URL) => string;
+  /** Validates the JSON body; the schema's OUTPUT is what the worker receives. None: the worker gets no body. */
+  body?: z.ZodType;
+  /** Whether the CSRF header is checked; every method but GET by default. */
+  mutating?: boolean;
+}
+
+/**
+ * A command route: session, CSRF when mutating, body validation, then the worker's status and JSON
+ * relayed as they are (its `{ error }` and `{ errors }` bodies are what the UI shows).
+ */
+export function forward(opts: ForwardOptions): RouteHandler {
+  const mutating = opts.mutating ?? opts.method !== 'GET';
+  return handle(async (req, ctx) => {
+    const session = await requireSession(req);
+    if (mutating) requireCsrf(req, session);
+    const params = await ctx.params;
+    const body = opts.body ? JSON.stringify(await readJson(req, opts.body)) : undefined;
+    const res = await workerFetch(opts.path(params, new URL(req.url)), { method: opts.method, body });
+    const data = await bodyOf(res);
+    return data === undefined ? new Response(null, { status: res.status }) : json(data, { status: res.status });
+  });
+}
