@@ -33,7 +33,10 @@ export interface JobListItem extends Omit<JobRow, 'settings_snapshot'> {
 }
 
 export interface JobDetail extends Omit<JobListItem, 'exporter_summary'> {
+  /** Per exporter; `verified` counts that exporter's verified copies, skipped ones included. */
   exporter_summary: Array<ExporterSummary & { name: string; type: string; verified: number }>;
+  /** Files that landed (imported or partial) with at least one verified copy that did not fail: the worker's `Counts.verified`. */
+  files_verified: number;
   snapshot: Record<string, unknown> | null;
 }
 
@@ -108,6 +111,22 @@ function countResults(db: Db, jobId: number, exporterId: string): ExporterSummar
     )
     .get(jobId, exporterId) as { done: number; skipped: number; failed: number; verified: number };
   return { exporter_id: exporterId, ...row };
+}
+
+/**
+ * The job's verified files, each counted once however many exporters verified it: as the
+ * worker's `verifiedFiles` (counters.ts), landed files (imported or partial) of this job with a
+ * result that is verified and not failed (`IS NOT`, so a result with no status counts, as there).
+ */
+function countVerifiedFiles(db: Db, jobId: number): number {
+  const row = db.sqlite
+    .prepare(
+      `SELECT COUNT(DISTINCT r.file_rowid) AS n
+         FROM export_results r JOIN job_files f ON f.id = r.file_rowid AND f.job_id = r.job_id
+        WHERE r.job_id = ? AND r.verified = 1 AND r.status IS NOT 'failed' AND f.status IN ('imported', 'partial')`,
+    )
+    .get(jobId) as { n: number };
+  return row.n;
 }
 
 /** Every jobs column except the settings snapshot, which only `getJob` reads. */
@@ -222,7 +241,7 @@ export function getJob(db: Db, id: number): JobDetail | null {
       type: typeof instance?.type === 'string' ? instance.type : 'unknown',
     };
   });
-  return { ...row, exporter_summary, snapshot };
+  return { ...row, exporter_summary, files_verified: countVerifiedFiles(db, row.id), snapshot };
 }
 
 // --- job files ------------------------------------------------------------

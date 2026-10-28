@@ -92,7 +92,7 @@ describe('query routes', () => {
 
     it('returns a job or 404', async () => {
       const ok = await call(getJob, '/api/jobs/1', { id: '1' });
-      expect(await ok.json()).toMatchObject({ id: 1, exporter_summary: [{ exporter_id: 'nas', done: 1 }] });
+      expect(await ok.json()).toMatchObject({ id: 1, exporter_summary: [{ exporter_id: 'nas', done: 1 }], files_verified: 1 });
       for (const id of ['99', 'abc', '1.5']) {
         const res = await call(getJob, `/api/jobs/${id}`, { id });
         expect(res.status).toBe(404);

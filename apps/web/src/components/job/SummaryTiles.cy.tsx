@@ -27,10 +27,12 @@ const job = (o: Partial<JobDetail> = {}): JobDetail => ({
   retry_of: null,
   nickname: 'Holiday card',
   label: 'SONY_A7',
+  // 218 verified copies over two exporters, but 118 verified files.
   exporter_summary: [
     { exporter_id: 'nas', name: 'NAS', type: 'folder', done: 118, skipped: 210, failed: 0, verified: 118 },
     { exporter_id: 'photos', name: 'Immich', type: 'immich', done: 100, skipped: 18, failed: 0, verified: 100 },
   ],
+  files_verified: 118,
   snapshot: null,
   ...o,
 });
@@ -43,7 +45,7 @@ function readTiles(): Cypress.Chainable<string[][]> {
 }
 
 describe('<SummaryTiles>', () => {
-  it('shows the counts, verified checks, bytes, photos/videos, duration and average speed', () => {
+  it('shows the counts, verified files (not copies), bytes, photos/videos, duration and average speed', () => {
     cy.mount(<SummaryTiles job={job()} />);
     readTiles().should('deep.equal', [
       ['Files on card', '340'],
@@ -51,7 +53,7 @@ describe('<SummaryTiles>', () => {
       ['Skipped', '210'],
       ['Ignored', '12'],
       ['Failed', '0'],
-      ['Verified', '218 verified'],
+      ['Verified', '118 verified'],
       ['Bytes', '5.9 GB'],
       ['Photos / videos', '118 / 0'],
       ['Duration', '4 min 12 s'],

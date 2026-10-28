@@ -277,6 +277,35 @@ describe('getJob', () => {
     const j = getJob(db, 3)!;
     expect(j.snapshot).toBeNull();
     expect(j.exporter_summary).toEqual([{ exporter_id: 'x', name: 'x', type: 'unknown', done: 0, skipped: 0, failed: 0, verified: 0 }]);
+    expect(j.files_verified).toBe(0);
+  });
+
+  it('counts verified files once each, as the worker does: landed, with a verified copy that did not fail', () => {
+    db.insert(jobs).values({ id: 6, volume_id: 'v1', status: 'partial', exporters: JSON.stringify(['nas', 'usb']) }).run();
+    const files: Array<[number, string]> = [
+      [60, 'imported'], [61, 'partial'], [62, 'imported'], [63, 'imported'], [64, 'skipped'], [65, 'imported'], [66, 'imported'],
+    ];
+    db.insert(jobFiles).values(files.map(([id, status]) => ({ id, job_id: 6, relpath: `DCIM/${id}.JPG`, status }))).run();
+    db.insert(exportResults)
+      .values([
+        { file_rowid: 60, exporter_id: 'nas', status: 'done', verified: 1 }, // two verified copies: one file
+        { file_rowid: 60, exporter_id: 'usb', status: 'done', verified: 1 },
+        { file_rowid: 61, exporter_id: 'nas', status: 'done', verified: 1 }, // partial still landed
+        { file_rowid: 61, exporter_id: 'usb', status: 'failed', verified: 0 },
+        { file_rowid: 62, exporter_id: 'nas', status: 'skipped', verified: 1 }, // already there, verified
+        { file_rowid: 62, exporter_id: 'usb', status: 'done', verified: 0 },
+        { file_rowid: 63, exporter_id: 'nas', status: 'failed', verified: 1 }, // a failed copy does not count
+        { file_rowid: 64, exporter_id: 'nas', status: 'skipped', verified: 1 }, // the file did not land
+        { file_rowid: 65, exporter_id: 'nas', status: 'done', verified: 0 },
+        { file_rowid: 66, exporter_id: 'nas', status: null, verified: 1 }, // no status is not 'failed'
+        { file_rowid: 60, exporter_id: 'nas', status: 'done', verified: 1, job_id: 1 }, // another job's row
+      ].map((r) => ({ job_id: 6, ...r })))
+      .run();
+    const j = getJob(db, 6)!;
+    expect(j.files_verified).toBe(4); // 60, 61, 62 and 66
+    expect(j.exporter_summary.map((e) => e.verified)).toEqual([6, 1]); // copies per exporter, unchanged
+    expect(getJob(db, 1)!.files_verified).toBe(1);
+    expect(getJob(db, 2)!.files_verified).toBe(0);
   });
 });
 
