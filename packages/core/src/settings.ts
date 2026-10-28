@@ -78,6 +78,14 @@ export function defaultSettings(): AppSettings {
 }
 
 const GENERAL_KEYS = new Set(Object.keys(GeneralSettingsSchema.shape));
+const INSTANCE_LISTS = new Set(['exporters', 'transforms', 'notifiers']);
+const MAX_REPAIR_ROUNDS = 10;
+
+type Json = Record<string, unknown>;
+
+function isObject(v: unknown): v is Json {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
 
 function parseJson(text: string): unknown {
   try {
@@ -87,15 +95,14 @@ function parseJson(text: string): unknown {
   }
 }
 
-function normalise(input: unknown): unknown {
-  const json = typeof input === 'string' ? parseJson(input) : input;
-  if (typeof json !== 'object' || json === null || Array.isArray(json)) return {};
-  const doc = json as Record<string, unknown>;
+/**
+ * Legacy flat document: general keys move under `general`; the rest
+ * (exporters, transforms, notifiers) stays at the top level.
+ */
+function liftGeneralKeys(doc: Json): Json {
   if (Object.hasOwn(doc, 'version') || !Object.keys(doc).some((k) => GENERAL_KEYS.has(k))) return doc;
-  // Legacy flat document: general keys move under `general`; the rest
-  // (exporters, transforms, notifiers) stays at the top level.
-  const general: Record<string, unknown> = {};
-  const rest: Record<string, unknown> = {};
+  const general: Json = {};
+  const rest: Json = {};
   for (const [k, v] of Object.entries(doc)) {
     if (GENERAL_KEYS.has(k)) general[k] = v;
     else rest[k] = v;
@@ -103,9 +110,95 @@ function normalise(input: unknown): unknown {
   return { ...rest, general };
 }
 
-/** Parse a stored settings document (object or JSON text); see normalise for the legacy shape. */
+function normalise(input: unknown): unknown {
+  const json = typeof input === 'string' ? parseJson(input) : input;
+  return isObject(json) ? liftGeneralKeys(json) : {};
+}
+
+/** Parse a stored settings document (object or JSON text); see liftGeneralKeys for the legacy shape. */
 export function parseSettings(json: unknown): AppSettings {
   return AppSettingsSchema.parse(normalise(json));
+}
+
+export interface NormalisedSettings {
+  settings: AppSettings;
+  /** One line per thing that was wrong with the document and what was used instead. */
+  replaced: string[];
+}
+
+/**
+ * The lenient read of a stored settings document (JSON text or a parsed object), shared by the
+ * worker and the web. A legacy flat document is lifted as by parseSettings; then each invalid
+ * field is replaced by its default and each invalid instance-list entry dropped, round by round.
+ * Text that is not JSON, a document that is not an object, or one that cannot be repaired reads
+ * as the defaults; no document at all (undefined) is the defaults with nothing to report.
+ * `input` is never changed, and nothing is written back.
+ */
+export function normaliseSettings(input: unknown): NormalisedSettings {
+  if (input === undefined) return { settings: defaultSettings(), replaced: [] };
+  let json = input;
+  if (typeof input === 'string') {
+    try {
+      json = JSON.parse(input);
+    } catch {
+      return { settings: defaultSettings(), replaced: ['stored document is not valid JSON; using defaults'] };
+    }
+  }
+  if (!isObject(json)) {
+    return { settings: defaultSettings(), replaced: ['stored document is not an object; using defaults'] };
+  }
+  return repair(structuredClone(liftGeneralKeys(json)));
+}
+
+/** Parses `doc` (a copy: it is changed), removing what each round's issues point at. */
+function repair(doc: Json): NormalisedSettings {
+  const replaced: string[] = [];
+  for (let round = 0; round < MAX_REPAIR_ROUNDS; round++) {
+    const result = AppSettingsSchema.safeParse(doc);
+    if (result.success) return { settings: result.data, replaced };
+    const dropped = new Map<string, Set<number>>();
+    let changed = false;
+    for (const issue of result.error.issues) {
+      const path = issue.path.map(String);
+      replaced.push(`replaced ${path.join('.')} (${issue.message}) with default`);
+      changed = applyIssue(doc, path, dropped) || changed;
+    }
+    dropFlagged(doc, dropped);
+    if (!changed) break;
+  }
+  replaced.push('stored document could not be repaired; using defaults');
+  return { settings: defaultSettings(), replaced };
+}
+
+/**
+ * Removes the field one schema issue points at, so its default applies on the next round.
+ * Instance-list entries are only collected in `dropped`. Returns whether `doc` changed.
+ */
+function applyIssue(doc: Json, path: string[], dropped: Map<string, Set<number>>): boolean {
+  const [top, second] = path;
+  if (top === undefined) return false;
+  if (top === 'general' && second !== undefined && isObject(doc.general)) {
+    return delete doc.general[second];
+  }
+  if (INSTANCE_LISTS.has(top) && second !== undefined && /^\d+$/.test(second)) {
+    const set = dropped.get(top) ?? new Set<number>();
+    set.add(Number(second));
+    dropped.set(top, set);
+    return true;
+  }
+  if (top in doc) {
+    delete doc[top];
+    return true;
+  }
+  return false;
+}
+
+/** Drops the flagged entries of each instance list in one pass, so the indexes stay valid. */
+function dropFlagged(doc: Json, dropped: Map<string, Set<number>>): void {
+  for (const [list, indexes] of dropped) {
+    const items = doc[list];
+    if (Array.isArray(items)) doc[list] = items.filter((_, i) => !indexes.has(i));
+  }
 }
 
 export function parseEnvBool(v: string | undefined): boolean | undefined {

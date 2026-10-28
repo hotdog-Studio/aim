@@ -105,6 +105,15 @@ describe('SettingsStore', () => {
     expect(rowText()).toBe('not json {');
   });
 
+  it('a row written after the first read wins over the seed', () => {
+    const store = new SettingsStore(db, { AIM_AUTO_IMPORT: 'false' }, { log });
+    const web = JSON.stringify({ version: 1, general: { auto_import: true, thumb_size: 300 } });
+    writeRow(web); // the web saved between read() finding no row and seed() inserting one
+    const seeded = store['seed']();
+    expect(seeded.general).toMatchObject({ auto_import: true, thumb_size: 300 });
+    expect(rowText()).toBe(web);
+  });
+
   it('reload after the row is deleted re-seeds and re-inserts', () => {
     const store = new SettingsStore(db, { AIM_THUMB_SIZE: '200' }, { log });
     store.load();

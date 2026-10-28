@@ -23,6 +23,11 @@ export interface NotifyMessage { event: NotifyEvent; title: string; body: string
 export interface Notifier { validate(): Promise<string[]>; test(): Promise<TestResult>; send(msg: NotifyMessage): Promise<void> }
 export interface NotifierType<C extends z.ZodType = z.ZodType> { pluginKind: 'notifier'; typeId: string; displayName: string; config: C; create(instanceId: string, config: z.infer<C>): Notifier }
 export type PluginType = ExporterType | TransformerType | NotifierType;
+export type PluginKind = 'exporter' | 'transformer' | 'notifier';
+/** A plugin file that failed to load, or a type whose config schema cannot be described. */
+export interface PluginLoadError { file: string; error: string }
+/** A plugin type as the worker's `GET /plugins` describes it; `schema` is its config's input JSON Schema, secret fields marked `secret: true`. */
+export interface PluginDescription { kind: PluginKind; typeId: string; displayName: string; schema: Record<string, unknown>; producesLocalCopy: boolean; supportsTest: boolean; builtin: boolean }
 
 function isPluginOfKind(x: unknown, kind: string): boolean {
   if (typeof x !== 'object' || x === null || Array.isArray(x)) return false;

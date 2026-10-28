@@ -1,22 +1,15 @@
 import { z } from 'zod';
-import type { ExporterType, NotifierType, PluginType, TransformerType } from '@aim/core/plugins';
+import type {
+  ExporterType,
+  NotifierType,
+  PluginDescription,
+  PluginKind,
+  PluginLoadError,
+  PluginType,
+  TransformerType,
+} from '@aim/core/plugins';
 
-export type PluginKind = 'exporter' | 'transformer' | 'notifier';
-
-export interface PluginLoadError {
-  file: string;
-  error: string;
-}
-
-export interface PluginDescription {
-  kind: PluginKind;
-  typeId: string;
-  displayName: string;
-  schema: Record<string, unknown>;
-  producesLocalCopy: boolean;
-  supportsTest: boolean;
-  builtin: boolean;
-}
+export type { PluginDescription, PluginLoadError, PluginKind } from '@aim/core/plugins';
 
 /** The exporter, transformer and notifier types the worker knows, by kind and type id. */
 export class PluginRegistry {

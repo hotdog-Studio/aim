@@ -3,6 +3,7 @@ import {
   DEFAULT_EXTENSIONS,
   TransformInstanceSchema,
   defaultSettings,
+  normaliseSettings,
   parseExtensions,
   parseSettings,
   settingsFromEnv,
@@ -94,5 +95,80 @@ describe('hardening', () => {
     expect(s.exporters.map((e) => e.id)).toEqual(['nas']);
     expect(s.transforms.map((t) => t.id)).toEqual(['jpg']);
     expect(s.notifiers.map((n) => n.id)).toEqual(['ntfy']);
+  });
+});
+
+describe('normaliseSettings', () => {
+  const inst = (id: string, extra: object = {}) => ({ id, type: 'folder', name: id, ...extra });
+
+  it('reads a valid document, as an object or as JSON text, and reports nothing', () => {
+    const doc = { version: 1, general: { auto_import: false }, exporters: [inst('nas')] };
+    for (const input of [doc, JSON.stringify(doc)]) {
+      const { settings, replaced } = normaliseSettings(input);
+      expect(settings.general.auto_import).toBe(false);
+      expect(settings.exporters.map((e) => e.id)).toEqual(['nas']);
+      expect(replaced).toEqual([]);
+    }
+  });
+
+  it('moves the general keys of a legacy flat document under general', () => {
+    const { settings, replaced } = normaliseSettings({ auto_import: false, thumb_size: 200, exporters: [inst('nas')] });
+    expect(settings.general).toMatchObject({ auto_import: false, thumb_size: 200 });
+    expect(settings.exporters.map((e) => e.id)).toEqual(['nas']);
+    expect(replaced).toEqual([]);
+  });
+
+  it('replaces an invalid field with its default, keeps the rest and reports the field', () => {
+    const { settings, replaced } = normaliseSettings({ version: 1, general: { poll_interval_s: 99, auto_import: false } });
+    expect(settings.general.poll_interval_s).toBe(3);
+    expect(settings.general.auto_import).toBe(false);
+    expect(replaced).toEqual([expect.stringMatching(/^replaced general\.poll_interval_s \(.+\) with default$/)]);
+  });
+
+  it('repairs a legacy flat document with an invalid general key', () => {
+    const { settings, replaced } = normaliseSettings('{"poll_interval_s":0,"auto_import":false}');
+    expect(settings.general).toMatchObject({ poll_interval_s: 3, auto_import: false });
+    expect(replaced).toEqual([expect.stringMatching(/^replaced general\.poll_interval_s /)]);
+  });
+
+  it('drops invalid instance-list entries in one pass and keeps the valid ones', () => {
+    const { settings, replaced } = normaliseSettings({
+      version: 1,
+      exporters: [{ id: 'bad', name: 'x' }, inst('good'), { id: 'worse' }],
+      notifiers: [inst('good')],
+    });
+    expect(settings.exporters.map((e) => e.id)).toEqual(['good']);
+    // The duplicate id only surfaces once the broken entries are gone: a second round drops it.
+    expect(settings.notifiers).toEqual([]);
+    expect(replaced.some((l) => l.startsWith('replaced exporters.0.type '))).toBe(true);
+    expect(replaced.some((l) => l.startsWith('replaced exporters.2.'))).toBe(true);
+    expect(replaced.at(-1)).toBe('replaced notifiers.0.id (Duplicate instance id "good") with default');
+  });
+
+  it('does not change the object it is given', () => {
+    const doc = { version: 1, general: { poll_interval_s: 99 }, exporters: [{ id: 'bad' }] };
+    const copy = structuredClone(doc);
+    normaliseSettings(doc);
+    expect(doc).toEqual(copy);
+  });
+
+  it('answers the defaults and says so for text that is not JSON', () => {
+    expect(normaliseSettings('not json {')).toEqual({
+      settings: defaultSettings(),
+      replaced: ['stored document is not valid JSON; using defaults'],
+    });
+  });
+
+  it('answers the defaults and says so for JSON that is not an object', () => {
+    for (const input of ['[1,2]', 'null', '"text"', [], 7]) {
+      expect(normaliseSettings(input)).toEqual({
+        settings: defaultSettings(),
+        replaced: ['stored document is not an object; using defaults'],
+      });
+    }
+  });
+
+  it('answers the defaults with nothing reported when there is no document', () => {
+    expect(normaliseSettings(undefined)).toEqual({ settings: defaultSettings(), replaced: [] });
   });
 });

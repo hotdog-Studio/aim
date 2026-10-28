@@ -1,23 +1,10 @@
 import { eq } from 'drizzle-orm';
 import { settings } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
-import {
-  AppSettingsSchema,
-  GeneralSettingsSchema,
-  defaultSettings,
-  parseSettings,
-  settingsFromEnvReport,
-} from '@aim/core/settings';
+import { normaliseSettings, parseSettings, settingsFromEnvReport } from '@aim/core/settings';
 import type { AppSettings, ExporterInstance } from '@aim/core/settings';
 
 const KEY = 'app';
-const MAX_REPAIR_ROUNDS = 10;
-const INSTANCE_LISTS = new Set(['exporters', 'transforms', 'notifiers']);
-const GENERAL_KEYS = new Set(Object.keys(GeneralSettingsSchema.shape));
-
-type Json = Record<string, unknown>;
-const isObject = (v: unknown): v is Json =>
-  typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /**
  * Settings are one JSON document in the `settings` table; the web app is its
@@ -86,7 +73,10 @@ export class SettingsStore {
     return row ? this.parseStored(row.value) : this.seed();
   }
 
-  /** First run: defaults plus env, inserted as the settings row. */
+  /**
+   * First run: defaults plus env, inserted as the settings row unless one appeared since the
+   * read (the web saved in between); the row is then read back so that save wins.
+   */
   private seed(): AppSettings {
     const report = settingsFromEnvReport(this.env);
     for (const r of report.rejected) {
@@ -96,88 +86,16 @@ export class SettingsStore {
     this.db
       .insert(settings)
       .values({ key: KEY, value: JSON.stringify(doc) })
+      .onConflictDoNothing()
       .run();
-    return doc;
+    const row = this.db.select().from(settings).where(eq(settings.key, KEY)).get();
+    return row ? this.parseStored(row.value) : doc;
   }
 
-  /** Parse the stored text; on failure repair field by field. Never writes back. */
+  /** Parse the stored text, repairing it field by field and logging each repair. Never writes back. */
   private parseStored(text: string): AppSettings {
-    try {
-      JSON.parse(text);
-      return parseSettings(text);
-    } catch {
-      return this.repair(text);
-    }
+    const { settings: parsed, replaced } = normaliseSettings(text);
+    for (const line of replaced) this.log('settings: ' + line);
+    return parsed;
   }
-
-  private repair(text: string): AppSettings {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      this.log('settings: stored document is not valid JSON; using defaults');
-      return defaultSettings();
-    }
-    if (!isObject(parsed)) {
-      this.log('settings: stored document is not an object; using defaults');
-      return defaultSettings();
-    }
-    let doc = structuredClone(parsed);
-    if (!('version' in doc) && Object.keys(doc).some((k) => GENERAL_KEYS.has(k)))
-      doc = moveGeneralKeys(doc);
-
-    for (let round = 0; round < MAX_REPAIR_ROUNDS; round++) {
-      const result = AppSettingsSchema.safeParse(doc);
-      if (result.success) return result.data;
-      const dropped = new Map<string, Set<number>>();
-      let changed = false;
-      for (const issue of result.error.issues) {
-        const path = issue.path.map(String);
-        this.log(`settings: replaced ${path.join('.')} (${issue.message}) with default`);
-        changed = applyIssue(doc, path, dropped) || changed;
-      }
-      dropFlagged(doc, dropped);
-      if (!changed) break;
-    }
-    this.log('settings: stored document could not be repaired; using defaults');
-    return defaultSettings();
-  }
-}
-
-/**
- * Removes the field one schema issue points at, so its default applies on the next round.
- * Instance-list entries are only collected in `dropped`. Returns whether `doc` changed.
- */
-function applyIssue(doc: Json, path: string[], dropped: Map<string, Set<number>>): boolean {
-  const [top, second] = path;
-  if (top === undefined) return false;
-  if (top === 'general' && second !== undefined && isObject(doc.general)) {
-    return delete doc.general[second];
-  }
-  if (INSTANCE_LISTS.has(top) && second !== undefined && /^\d+$/.test(second)) {
-    const set = dropped.get(top) ?? new Set<number>();
-    set.add(Number(second));
-    dropped.set(top, set);
-    return true;
-  }
-  if (top in doc) {
-    delete doc[top];
-    return true;
-  }
-  return false;
-}
-
-/** Drops the flagged entries of each instance list in one pass, so the indexes stay valid. */
-function dropFlagged(doc: Json, dropped: Map<string, Set<number>>): void {
-  for (const [list, indexes] of dropped) {
-    const items = doc[list];
-    if (Array.isArray(items)) doc[list] = items.filter((_, i) => !indexes.has(i));
-  }
-}
-
-function moveGeneralKeys(doc: Json): Json {
-  const general: Json = {};
-  const rest: Json = {};
-  for (const [k, v] of Object.entries(doc)) (GENERAL_KEYS.has(k) ? general : rest)[k] = v;
-  return { ...rest, general };
 }
