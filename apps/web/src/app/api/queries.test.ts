@@ -1,0 +1,129 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { exportResults, jobFiles, jobLog, jobs, migrateDb, volumes } from '@aim/core/db';
+import { getDb, resetDbForTests } from '../../server/db.ts';
+import { GET as getFile, runtime as fileRuntime } from './jobs/[id]/files/[rowid]/route.ts';
+import { GET as getFiles, runtime as filesRuntime } from './jobs/[id]/files/route.ts';
+import { GET as getLog, runtime as logRuntime } from './jobs/[id]/log/route.ts';
+import { GET as getJob, runtime as jobRuntime } from './jobs/[id]/route.ts';
+import { GET as getJobs, runtime as jobsRuntime } from './jobs/route.ts';
+import { GET as getVolumes, runtime as volumesRuntime } from './volumes/route.ts';
+
+let configDir: string;
+
+type Route = typeof getJobs;
+const call = (route: Route, url: string, params: Record<string, string> = {}): Promise<Response> =>
+  route(new Request(`http://localhost${url}`), { params: Promise.resolve(params) });
+
+beforeEach(async () => {
+  configDir = await mkdtemp(path.join(tmpdir(), 'aim-web-queryroutes-'));
+  vi.stubEnv('AIM_CONFIG_DIR', configDir);
+  resetDbForTests();
+  const db = getDb();
+  migrateDb(db);
+  db.insert(volumes).values({ id: 'v1', label: 'SONY', last_seen: '2026-10-01T00:00:00Z' }).run();
+  db.insert(jobs)
+    .values({ id: 1, volume_id: 'v1', status: 'success', exporters: JSON.stringify(['nas']), started_at: '2026-10-01T10:00:00Z' })
+    .run();
+  db.insert(jobFiles)
+    .values([
+      { id: 10, job_id: 1, relpath: 'DCIM/100MSDCF/A.ARW', size: 1, status: 'imported' },
+      { id: 11, job_id: 1, relpath: 'DCIM/100MSDCF/B.ARW', size: 2, status: 'skipped' },
+    ])
+    .run();
+  db.insert(exportResults).values({ job_id: 1, file_rowid: 10, exporter_id: 'nas', status: 'done', location: '/x', verified: 1 }).run();
+  db.insert(jobLog)
+    .values([
+      { job_id: 1, ts: '2026-10-01T10:00:01Z', level: 'info', line: 'first' },
+      { job_id: 1, ts: '2026-10-01T10:00:02Z', level: 'warn', line: 'second' },
+    ])
+    .run();
+});
+
+afterEach(async () => {
+  resetDbForTests();
+  vi.unstubAllEnvs();
+  await rm(configDir, { recursive: true, force: true });
+});
+
+describe('query routes', () => {
+  it('run on the nodejs runtime', () => {
+    expect([volumesRuntime, jobsRuntime, jobRuntime, filesRuntime, fileRuntime, logRuntime]).toEqual(Array(6).fill('nodejs'));
+  });
+
+  it('answer 401 without a session', async () => {
+    const calls = [
+      call(getVolumes, '/api/volumes'),
+      call(getJobs, '/api/jobs'),
+      call(getJob, '/api/jobs/1', { id: '1' }),
+      call(getFiles, '/api/jobs/1/files', { id: '1' }),
+      call(getFile, '/api/jobs/1/files/10', { id: '1', rowid: '10' }),
+      call(getLog, '/api/jobs/1/log', { id: '1' }),
+    ];
+    expect((await Promise.all(calls)).map((r) => r.status)).toEqual(Array(6).fill(401));
+  });
+
+  describe('with auth off', () => {
+    beforeEach(() => {
+      vi.stubEnv('AIM_AUTH', 'off');
+    });
+
+    it('lists volumes and jobs', async () => {
+      const vols = (await (await call(getVolumes, '/api/volumes')).json()) as Array<{ id: string; job_count: number }>;
+      expect(vols).toMatchObject([{ id: 'v1', job_count: 1 }]);
+      const list = (await (await call(getJobs, '/api/jobs?status=success&per_page=5')).json()) as { total: number; per_page: number };
+      expect(list).toMatchObject({ total: 1, per_page: 5 });
+      expect((await call(getJobs, '/api/jobs?per_page=0')).status).toBe(400);
+    });
+
+    it('returns a job or 404', async () => {
+      const ok = await call(getJob, '/api/jobs/1', { id: '1' });
+      expect(await ok.json()).toMatchObject({ id: 1, exporter_summary: [{ exporter_id: 'nas', done: 1 }] });
+      for (const id of ['99', 'abc', '1.5']) {
+        const res = await call(getJob, `/api/jobs/${id}`, { id });
+        expect(res.status).toBe(404);
+        expect(await res.json()).toEqual({ error: 'Job not found' });
+      }
+    });
+
+    it('lists files, as a tree, or as a csv attachment', async () => {
+      const list = (await (await call(getFiles, '/api/jobs/1/files?per_page=1', { id: '1' })).json()) as Record<string, unknown>;
+      expect(list).toMatchObject({ total: 2, page: 1, per_page: 1, counts: { all: 2, imported: 1, skipped: 1 } });
+      expect(list.items).toHaveLength(1);
+
+      const tree = await (await call(getFiles, '/api/jobs/1/files?view=tree&per_page=1', { id: '1' })).json();
+      expect(tree).toMatchObject({
+        tree: { name: '/', count: 2, children: [{ name: 'DCIM', children: [{ name: '100MSDCF', count: 2 }] }] },
+        counts: { all: 2 },
+      });
+
+      const csv = await call(getFiles, '/api/jobs/1/files?format=csv&per_page=1', { id: '1' });
+      expect(csv.status).toBe(200);
+      expect(csv.headers.get('content-type')).toBe('text/csv; charset=utf-8');
+      expect(csv.headers.get('content-disposition')).toBe('attachment; filename="job-1-files.csv"');
+      const lines = (await csv.text()).split('\r\n');
+      expect(lines[0]).toBe('relpath,size,status,reason,taken_at,camera,checksum,nas_status,nas_location');
+      expect(lines).toHaveLength(4);
+
+      expect((await call(getFiles, '/api/jobs/99/files', { id: '99' })).status).toBe(404);
+    });
+
+    it('returns one file or 404', async () => {
+      const ok = await call(getFile, '/api/jobs/1/files/10', { id: '1', rowid: '10' });
+      expect(await ok.json()).toMatchObject({ id: 10, results: [{ exporter_id: 'nas' }] });
+      const missing = await call(getFile, '/api/jobs/1/files/99', { id: '1', rowid: '99' });
+      expect(missing.status).toBe(404);
+      expect(await missing.json()).toEqual({ error: 'File not found' });
+    });
+
+    it('serves the log as json or text', async () => {
+      const rows = (await (await call(getLog, '/api/jobs/1/log?after=2026-10-01T10:00:01Z', { id: '1' })).json()) as Array<{ line: string }>;
+      expect(rows.map((r) => r.line)).toEqual(['second']);
+      const text = await call(getLog, '/api/jobs/1/log?format=text', { id: '1' });
+      expect(text.headers.get('content-type')).toBe('text/plain; charset=utf-8');
+      expect(await text.text()).toBe('2026-10-01T10:00:01Z [info] first\n2026-10-01T10:00:02Z [warn] second');
+    });
+  });
+});
