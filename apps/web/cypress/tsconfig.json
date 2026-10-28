@@ -1,0 +1,11 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["es2024", "dom", "dom.iterable"],
+    "jsx": "preserve",
+    "esModuleInterop": true,
+    "isolatedModules": true,
+    "types": ["cypress", "node"]
+  },
+  "include": ["**/*.ts", "**/*.tsx", "../src/**/*.cy.tsx", "../cypress.config.ts"]
+}

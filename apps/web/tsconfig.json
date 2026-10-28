@@ -7,5 +7,6 @@
     "isolatedModules": true,
     "plugins": [{ "name": "next" }]
   },
-  "include": ["next-env.d.ts", ".next/types/**/*.ts", "next.config.ts", "src"]
+  "include": ["next-env.d.ts", ".next/types/**/*.ts", "next.config.ts", "src"],
+  "exclude": ["node_modules", "cypress", "src/**/*.cy.tsx"]
 }

@@ -16,13 +16,15 @@ import process from 'node:process';
 const image = process.env.PREFLIGHT_IMAGE ?? 'node:24-bookworm-slim';
 
 // perl: exiftool-vendored runs the Perl exiftool on Linux and slim ships perl-base only.
+// CYPRESS_INSTALL_BINARY=0: no component tests run here, so skip the binary download
+// (typecheck only needs the npm package's types).
 const inContainer = [
   'set -eu',
   'mkdir -p /w && cd /w && tar -xf -',
   'apt-get update -qq >/dev/null',
   'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends perl ca-certificates >/dev/null',
   'corepack enable && corepack prepare --activate',
-  'pnpm install --frozen-lockfile',
+  'CYPRESS_INSTALL_BINARY=0 pnpm install --frozen-lockfile',
   'pnpm lint',
   'pnpm -r --if-present typecheck',
   'chown -R node:node /w',
