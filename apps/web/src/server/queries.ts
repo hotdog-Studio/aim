@@ -138,6 +138,23 @@ export function listVolumes(db: Db, settings: AppSettings): VolumeListItem[] {
 
 // --- jobs -----------------------------------------------------------------
 
+const DAY_MS = 86_400_000;
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * The UTC day after a `YYYY-MM-DD` date, as `YYYY-MM-DD`; undefined for anything else: a full
+ * instant, a date that does not exist (Date.parse would roll 30 February over to March), or
+ * 9999-12-31, whose next day has no four-digit year to compare as text.
+ * `started_at` is a UTC ISO string, so `started_at < dayAfter(d)` covers all of day `d`.
+ */
+function dayAfter(value: string): string | undefined {
+  if (!DATE_ONLY.test(value)) return undefined;
+  const start = Date.parse(`${value}T00:00:00Z`);
+  if (Number.isNaN(start) || new Date(start).toISOString().slice(0, 10) !== value) return undefined;
+  const next = new Date(start + DAY_MS).toISOString().slice(0, 10);
+  return DATE_ONLY.test(next) ? next : undefined;
+}
+
 export function listJobs(
   db: Db,
   q: JobsQuery,
@@ -165,8 +182,10 @@ export function listJobs(
     params.push(q.from);
   }
   if (q.to !== undefined) {
-    clauses.push('j.started_at <= ?');
-    params.push(q.to);
+    // A date-only `to` (the filter form's) includes that whole day: before the next one starts (R70).
+    const next = dayAfter(q.to);
+    clauses.push(next === undefined ? 'j.started_at <= ?' : 'j.started_at < ?');
+    params.push(next ?? q.to);
   }
   const where = whereOf(clauses);
   const total = (db.sqlite.prepare(`SELECT COUNT(*) AS n FROM jobs j ${where}`).get(...params) as { n: number }).n;

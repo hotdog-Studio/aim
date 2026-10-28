@@ -170,6 +170,29 @@ describe('listJobs', () => {
     expect(listJobs(db, jq({ from: '2026-10-02T00:00:00Z', to: '2026-10-02T23:59:59Z' })).items.map((j) => j.id)).toEqual([2]);
   });
 
+  it('takes a date-only `to` as the whole of that day (R70)', () => {
+    db.insert(jobs).values({ id: 4, volume_id: 'v2', status: 'success', started_at: '2026-10-27T18:42:00.000Z' }).run();
+    expect(listJobs(db, jq({ to: '2026-10-27' })).items.map((j) => j.id)).toEqual([4, 3, 2, 1]);
+    expect(listJobs(db, jq({ to: '2026-10-26' })).items.map((j) => j.id)).toEqual([3, 2, 1]);
+    // A job at midnight UTC belongs to the next day, also at a month's end.
+    db.insert(jobs).values({ id: 5, volume_id: 'v2', status: 'success', started_at: '2026-11-01T00:00:00.000Z' }).run();
+    expect(listJobs(db, jq({ from: '2026-10-27', to: '2026-10-31' })).items.map((j) => j.id)).toEqual([4]);
+    expect(listJobs(db, jq({ from: '2026-11-01', to: '2026-11-01' })).items.map((j) => j.id)).toEqual([5]);
+    // A full instant keeps its exact, inclusive bound.
+    expect(listJobs(db, jq({ to: '2026-10-27T18:42:00.000Z' })).items.map((j) => j.id)).toEqual([4, 3, 2, 1]);
+    expect(listJobs(db, jq({ to: '2026-10-27T18:41:59.999Z' })).items.map((j) => j.id)).toEqual([3, 2, 1]);
+  });
+
+  it('compares a date-shaped `to` that is no real date as given, without throwing', () => {
+    expect(listJobs(db, jq({ to: '2026-13-45' })).total).toBe(3);
+    expect(listJobs(db, jq({ to: '2026-00-01' })).total).toBe(0);
+    expect(listJobs(db, jq({ to: '9999-12-31' })).total).toBe(3); // the next day's year has five digits
+    // Date.parse rolls 30 February over to 2 March; the bound must not.
+    db.insert(jobs).values({ id: 4, volume_id: 'v2', status: 'success', started_at: '2026-03-01T12:00:00.000Z' }).run();
+    expect(listJobs(db, jq({ to: '2026-02-30' })).total).toBe(0);
+    expect(listJobs(db, jq({ to: '2026-03-01' })).items.map((j) => j.id)).toEqual([4]);
+  });
+
   it('leaves the settings snapshot out of every row but keeps the other job columns (R69)', () => {
     const items = listJobs(db, jq()).items;
     expect(items).toHaveLength(3);
