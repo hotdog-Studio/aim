@@ -23,6 +23,7 @@ import * as plugins from './plugins/route.ts';
 import * as rcloneRemotes from './rclone/remotes/route.ts';
 import * as settingsRoute from './settings/route.ts';
 import * as state from './state/route.ts';
+import * as thumbsClear from './thumbs/clear/route.ts';
 import * as volume from './volumes/[id]/route.ts';
 import * as volumeHistory from './volumes/[id]/history/route.ts';
 
@@ -98,7 +99,7 @@ describe('command routes', () => {
   it('run on the nodejs runtime', () => {
     const routes = [
       importRoute, unmountRoute, exportersTest, fsDirs, cancelRoute, retryRoute, layoutPreview,
-      notifiersTest, plugins, rcloneRemotes, state, volume, volumeHistory,
+      notifiersTest, plugins, rcloneRemotes, state, thumbsClear, volume, volumeHistory,
     ];
     expect(routes.map((r) => r.runtime)).toEqual(Array(routes.length).fill('nodejs'));
   });
@@ -119,6 +120,7 @@ describe('command routes', () => {
     { name: 'POST /api/jobs/{id}/retry', route: retryRoute.POST, method: 'POST' },
     { name: 'PATCH /api/volumes/{id}', route: volume.PATCH, method: 'PATCH', body: { nickname: 'Drone' } },
     { name: 'DELETE /api/volumes/{id}/history', route: volumeHistory.DELETE, method: 'DELETE' },
+    { name: 'POST /api/thumbs/clear', route: thumbsClear.POST, method: 'POST' },
     {
       name: 'POST /api/layout/preview',
       route: layoutPreview.POST,
@@ -293,6 +295,7 @@ describe('command routes', () => {
       body: { layout: { folder_template: '{YYYY}' }, root: '/import' },
     },
     { route: cancelRoute.POST, upstream: 'POST /jobs/12/cancel', status: 204, params: { id: '12' } },
+    { route: thumbsClear.POST, upstream: 'POST /thumbs/clear', status: 204 },
     { route: retryRoute.POST, upstream: 'POST /jobs/12/retry', status: 202, reply: { job_id: 13 }, params: { id: '12' } },
     {
       route: volume.PATCH,

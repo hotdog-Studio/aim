@@ -12,7 +12,7 @@ import type { StubHandler, StubRoutes, StubWorker } from '../../test/stub-worker
 import * as route from '../app/api/settings/route.ts';
 import { CSRF_HEADER, SESSION_COOKIE, createSession } from './auth.ts';
 import { getDb, resetDbForTests } from './db.ts';
-import { readSettingsMasked, saveSettings } from './settings.ts';
+import { readSettingsMasked, saveSettings, settingsForPage } from './settings.ts';
 import { resetWorkerClientForTests } from './worker-client.ts';
 
 const API_KEY = 'immich-secret-1a2b';
@@ -37,8 +37,20 @@ const described = (kind: PluginDescription['kind'], typeId: string, config: z.Zo
   supportsTest: kind === 'notifier',
   builtin: true,
 });
+// Nested objects, an array of objects and an object that allows keys it does not list.
+const deep = described(
+  'exporter',
+  'deep',
+  z.object({
+    auth: z.object({ user: z.string(), password: z.string().meta({ secret: true }) }),
+    targets: z.array(z.object({ name: z.string() })),
+    labels: z.looseObject({ main: z.string() }),
+    tags: z.array(z.string()),
+  }),
+);
 const plugins = [
   demo,
+  deep,
   described('exporter', 'cloud', z.object({ api_key: z.string().meta({ secret: true }) })),
   described('transformer', 'convert', z.object({ profile: z.string(), quality: z.number() })),
   described('notifier', 'ntfy', z.object({ topic: z.string(), token: z.string().meta({ secret: true }) })),
@@ -191,6 +203,77 @@ describe('readSettingsMasked', () => {
   it('reads the defaults before the worker has seeded the row', async () => {
     await startStub();
     expect((await readSettingsMasked(getDb())).settings).toEqual(defaultSettings());
+  });
+
+  it("drops config keys a known type's schema does not declare, at every depth it declares", async () => {
+    await startStub();
+    const doc = withTransformAndNotifier();
+    doc.exporters[0]!.config = { ...nas.config, legacy_token: 'stray-7777' };
+    doc.exporters.push({
+      id: 'deep',
+      type: 'deep',
+      name: 'Deep',
+      enabled: true,
+      order: 2,
+      config: {
+        auth: { user: 'u', password: 'pw-1234', session: 'stray-5555' },
+        targets: [{ name: 'a', key: 'stray-4444' }, 'not-an-object'],
+        labels: { main: 'm', extra: 'kept' }, // the schema allows keys it does not list
+        tags: ['x'],
+        dropped: { nested: 'stray-3333' },
+      },
+    });
+    doc.transforms[0]!.config = { ...doc.transforms[0]!.config, cache: 'stray-2222' };
+    doc.notifiers[0]!.config = { ...doc.notifiers[0]!.config, password: 'stray-1111' };
+    writeRow(doc);
+    const read = await readSettingsMasked(getDb());
+    expect(read.settings.exporters.map((e) => e.config)).toEqual([
+      { root: '/mnt/nas', api_key: '••••1a2b' },
+      oldMasked, // an unknown type keeps every key, masked (UNKNOWN_CONFIG_SCHEMA)
+      {
+        auth: { user: 'u', password: '••••1234' },
+        targets: [{ name: 'a' }, 'not-an-object'],
+        labels: { main: 'm', extra: 'kept' },
+        tags: ['x'],
+      },
+    ]);
+    expect(read.settings.transforms[0]?.config).toEqual({ profile: 'srgb-small', quality: 90 });
+    expect(read.settings.notifiers[0]?.config).toEqual({ topic: 'aim-alerts', token: '••••wxyz' });
+    expect(JSON.stringify(read)).not.toContain('stray-');
+  });
+
+  it('lets the next save drop the undeclared keys it no longer returns', async () => {
+    await startStub();
+    writeRow({ ...storedDoc(), exporters: [{ ...nas, config: { ...nas.config, legacy_token: 'stray-7777' } }] });
+    const { settings: masked } = await readSettingsMasked(getDb());
+    expect(await saveSettings(getDb(), masked)).toEqual({ ok: true });
+    expect((row() as AppSettings).exporters[0]?.config).toEqual(nas.config);
+  });
+});
+
+describe('settingsForPage (R79)', () => {
+  it('is the masked settings while the worker answers', async () => {
+    await startStub();
+    writeRow(storedDoc());
+    expect(await settingsForPage(getDb())).toEqual(await readSettingsMasked(getDb()));
+  });
+
+  it('is null when the worker is down or answers an error, since nothing can be masked', async () => {
+    const s = await startStub({ 'GET /plugins': () => ({ status: 500, body: { error: 'boom' } }) });
+    writeRow(storedDoc());
+    expect(await settingsForPage(getDb())).toBeNull();
+    await s.close();
+    expect(await settingsForPage(getDb())).toBeNull();
+  });
+
+  it('lets any other failure through', async () => {
+    await startStub();
+    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('unexpected'));
+    try {
+      await expect(settingsForPage(getDb())).rejects.toThrow('unexpected');
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });
 

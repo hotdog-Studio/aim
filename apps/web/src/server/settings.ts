@@ -1,11 +1,12 @@
 import { settings as settingsTable } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
+import { HttpError } from '@aim/core/events';
 import type { PluginDescription, PluginKind, PluginLoadError } from '@aim/core/plugins';
 import { UNKNOWN_CONFIG_SCHEMA, maskConfig, mergeMaskedConfig } from '@aim/core/secrets';
 import { AppSettingsSchema } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
 import { readStoredSettings } from './queries.ts';
-import { workerJson } from './worker-client.ts';
+import { WorkerDownError, workerJson } from './worker-client.ts';
 
 export interface FieldError {
   path: string;
@@ -41,19 +42,64 @@ function schemaOf(plugins: PluginDescription[], kind: PluginKind, type: string):
   return plugins.find((p) => p.kind === kind && p.typeId === type)?.schema ?? UNKNOWN_CONFIG_SCHEMA;
 }
 
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/**
+ * `value` with only the keys `schema` declares: at every object node that lists `properties`, a
+ * key it does not list is dropped, unless the node allows more (`additionalProperties` other than
+ * false, which maskConfig walks). Array items follow `items`. A node that lists no properties
+ * (UNKNOWN_CONFIG_SCHEMA among them) keeps its value whole.
+ */
+function declaredOnly(value: unknown, schema: JsonSchema): unknown {
+  if (Array.isArray(value)) {
+    const items = schema['items'];
+    return isRecord(items) ? value.map((v) => declaredOnly(v, items)) : value;
+  }
+  const props = schema['properties'];
+  if (!isRecord(value) || !isRecord(props)) return value;
+  const extra = schema['additionalProperties'];
+  const keepExtra = extra !== undefined && extra !== false;
+  const out: Record<string, unknown> = {};
+  for (const [key, v] of Object.entries(value)) {
+    const sub = Object.hasOwn(props, key) ? props[key] : undefined;
+    if (isRecord(sub)) out[key] = declaredOnly(v, sub);
+    else if (keepExtra) out[key] = v;
+  }
+  return out;
+}
+
 /**
  * The stored settings with every secret masked by its instance type's schema (from the worker's
- * `GET /plugins`, also returned).
+ * `GET /plugins`, also returned). Config keys a known type's schema does not declare are left
+ * out (stored by an older version of the plugin, say): they would otherwise reach the browser
+ * unmasked, and the next save, which sends only what this returned, drops them.
  */
 export async function readSettingsMasked(db: Db): Promise<MaskedSettings> {
   const { plugins, errors } = await workerJson<PluginsReply>('/plugins');
   const settings = readStoredSettings(db);
   for (const { list, kind } of INSTANCE_LISTS) {
     for (const instance of settings[list]) {
-      instance.config = maskConfig(instance.config, schemaOf(plugins, kind, instance.type));
+      const schema = schemaOf(plugins, kind, instance.type);
+      instance.config = maskConfig(declaredOnly(instance.config, schema) as Config, schema);
     }
   }
   return { settings, plugins, plugin_errors: errors };
+}
+
+/**
+ * The Settings page's first read (R79): the masked settings, or null when the worker is down,
+ * answers an error or rejects the web's token. Without the worker's schemas no secret can be
+ * masked, so the page then offers no settings to edit. Any other failure propagates.
+ */
+export async function settingsForPage(db: Db): Promise<MaskedSettings | null> {
+  try {
+    return await readSettingsMasked(db);
+  } catch (e) {
+    if (e instanceof WorkerDownError || e instanceof HttpError) return null;
+    throw e;
+  }
 }
 
 interface InstanceConfig {
