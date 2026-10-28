@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -48,3 +49,18 @@ async function setup(): Promise<ExporterFixture> {
 }
 
 describeExporter('folder', setup);
+
+describe('the folder contract fixture', () => {
+  it('builds at least three files of distinct sizes and its teardown leaves no temp dirs', async () => {
+    const fixture = await setup();
+    const sizes = fixture.files.map((f) => f.size);
+    expect(sizes.length).toBeGreaterThanOrEqual(3);
+    expect(new Set(sizes).size).toBe(sizes.length);
+    const card = path.resolve(fixture.files[0]!.path, '..', '..', '..');
+    const { root } = fixture.config as { root: string };
+    expect([card, root, fixture.ctx.workDir].map((dir) => existsSync(dir))).toEqual([true, true, true]);
+
+    await fixture.teardown();
+    expect([card, root, fixture.ctx.workDir].map((dir) => existsSync(dir))).toEqual([false, false, false]);
+  });
+});

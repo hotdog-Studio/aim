@@ -32,13 +32,15 @@ export interface TestWorker extends WorkerHandle {
 }
 
 async function writeFakeCards(fakeDir: string, fakeCards: NonNullable<StartOverrides['fakeCards']>): Promise<void> {
-  for (const [card, files] of Object.entries(fakeCards)) {
-    for (const [relpath, contents] of Object.entries(files)) {
-      const file = path.join(fakeDir, card, relpath);
+  const files = Object.entries(fakeCards).flatMap(([card, byPath]) =>
+    Object.entries(byPath).map(([relpath, contents]) => ({ file: path.join(fakeDir, card, relpath), contents })),
+  );
+  await Promise.all(
+    files.map(async ({ file, contents }) => {
       await mkdir(path.dirname(file), { recursive: true });
       await writeFile(file, contents);
-    }
-  }
+    }),
+  );
 }
 
 /**
@@ -126,8 +128,7 @@ function eventStream(
     let buffer = '';
     for await (const chunk of res.body) {
       buffer += decoder.decode(chunk, { stream: true });
-      let end: number;
-      while ((end = buffer.indexOf('\n\n')) !== -1) {
+      for (let end = buffer.indexOf('\n\n'); end !== -1; end = buffer.indexOf('\n\n')) {
         const frame = buffer.slice(0, end);
         buffer = buffer.slice(end + 2);
         const data = frame

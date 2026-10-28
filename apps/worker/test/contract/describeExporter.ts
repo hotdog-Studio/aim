@@ -45,7 +45,8 @@ export function describeExporter(name: string, setup: () => Promise<ExporterFixt
     it('yields exactly one result per file, with a location unless failed', async () => {
       const results = await collect(exporter, fixture);
       expect(results).toHaveLength(fixture.files.length);
-      expect(results.map((r) => r.file.relpath).sort()).toEqual(fixture.files.map((f) => f.relpath).sort());
+      const byPath = (a: string, b: string): number => a.localeCompare(b);
+      expect(results.map((r) => r.file.relpath).sort(byPath)).toEqual(fixture.files.map((f) => f.relpath).sort(byPath));
       for (const r of results) {
         expect(['done', 'skipped']).toContain(r.status);
         expect(r.location).toBeTruthy();

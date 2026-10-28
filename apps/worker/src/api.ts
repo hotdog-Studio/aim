@@ -161,7 +161,9 @@ export function buildApi(deps: ApiDeps): FastifyInstance {
   // handlers) arrive later, so close() releases the streams itself, first.
   const streams = new Set<() => void>();
   app.addHook('preClose', async () => {
-    for (const release of [...streams]) release();
+    // Each release deletes its own entry. Deleting the current entry while iterating a Set is
+    // well defined: the iteration goes on with the entries not visited yet.
+    for (const release of streams) release();
   });
 
   app.addHook('onRequest', async (request, reply) => {
