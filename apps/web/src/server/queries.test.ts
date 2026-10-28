@@ -8,8 +8,10 @@ import type { JobFilesQuery, JobsQuery } from '@aim/core/events';
 import { defaultSettings } from '@aim/core/settings';
 import { getDb, resetDbForTests } from './db.ts';
 import {
+  allJobFiles,
   getJob,
   getJobFile,
+  jobFileCounts,
   jobFilesCsv,
   jobFilesTree,
   jobLog as readJobLog,
@@ -19,6 +21,7 @@ import {
   readStoredSettings,
   recentJobs,
 } from './queries.ts';
+import type { JobFileItem } from './queries.ts';
 
 let configDir: string;
 let db: Db;
@@ -299,6 +302,58 @@ describe('listJobFiles', () => {
     expect(r.total).toBe(3);
     expect(listJobFiles(db, 2, fq({ per_page: 2, page: 5 }))).toMatchObject({ items: [], total: 3 });
   });
+
+  it('reads the export results of the page’s own files only', () => {
+    const prepare = vi.spyOn(db.sqlite, 'prepare');
+    const r = listJobFiles(db, 2, fq({ per_page: 1 }));
+    expect(r.items.map((f) => [f.id, f.results.map((x) => x.exporter_id)])).toEqual([[12, ['nas', 'cloud']]]);
+    const reads = prepare.mock.calls.map(([sql]) => sql).filter((sql) => sql.includes('export_results'));
+    expect(reads).toHaveLength(1);
+    expect(reads[0]).toMatch(/file_rowid IN \(\?\)/);
+  });
+});
+
+describe('jobFileCounts', () => {
+  const none = { all: 0, pending: 0, imported: 0, partial: 0, failed: 0, skipped: 0, ignored: 0, cancelled: 0 };
+
+  it('counts every state of the job, zero for those it has none of', () => {
+    expect(jobFileCounts(db, 2)).toEqual({ ...none, all: 3, imported: 1, partial: 1, ignored: 1 });
+    expect(jobFileCounts(db, 1)).toEqual({ ...none, all: 2, imported: 1, skipped: 1 });
+    expect(jobFileCounts(db, 99)).toEqual(none);
+  });
+
+  it('is what a filtered page of files reports', () => {
+    expect(listJobFiles(db, 1, fq({ q: 'nothing like it' })).counts).toEqual(jobFileCounts(db, 1));
+  });
+});
+
+describe('allJobFiles', () => {
+  it('returns every file matching the filters, unpaged, with its results', () => {
+    const all = allJobFiles(db, 2, {});
+    expect(all.map((f) => f.id)).toEqual([12, 13, 14]);
+    expect(all.find((f) => f.id === 12)!.results.map((r) => r.exporter_id)).toEqual(['nas', 'cloud']);
+    expect(allJobFiles(db, 2, { status: 'imported' }).map((f) => f.id)).toEqual([13]);
+    expect(allJobFiles(db, 2, { exporter: 'cloud' }).map((f) => f.id)).toEqual([12]);
+    expect(allJobFiles(db, 2, { q: 'README' }).map((f) => f.id)).toEqual([14]);
+    expect(allJobFiles(db, 99, {})).toEqual([]);
+  });
+
+  it('attaches results across more files than one IN list holds', () => {
+    db.insert(jobs).values({ id: 5, volume_id: 'v1', status: 'success', exporters: JSON.stringify(['nas']) }).run();
+    const file = db.sqlite.prepare("INSERT INTO job_files (id, job_id, relpath, size, status) VALUES (?, 5, ?, 1, 'imported')");
+    const result = db.sqlite.prepare(
+      "INSERT INTO export_results (job_id, file_rowid, exporter_id, status, location, verified) VALUES (5, ?, 'nas', 'done', ?, 1)",
+    );
+    db.sqlite.transaction(() => {
+      for (let i = 0; i < 1203; i++) {
+        file.run(1000 + i, `DCIM/${String(i).padStart(4, '0')}.JPG`);
+        result.run(1000 + i, `/dest/${1000 + i}`);
+      }
+    })();
+    const items = allJobFiles(db, 5, {});
+    expect(items).toHaveLength(1203);
+    expect(items.filter((f) => f.results.length !== 1 || f.results[0]!.location !== `/dest/${f.id}`)).toEqual([]);
+  });
 });
 
 describe('getJobFile', () => {
@@ -341,12 +396,44 @@ describe('jobFilesCsv', () => {
     expect(lines[1]).toBe('DCIM/101MSDCF/IMG_1.JPG,5,partial,,,,,done,/nas/b,failed,');
     expect(lines[4]).toBe('');
   });
+
+  it("prefixes a cell a spreadsheet would read as a formula with '", () => {
+    const file = (o: Partial<JobFileItem>): JobFileItem => ({
+      id: 1, job_id: 1, relpath: null, size: 5, mtime: null, taken_at: null, camera: null, thumb: 0, checksum: null,
+      status: 'imported', reason: null, previous_job_id: null, error: null, results: [], ...o,
+    });
+    const result = { job_id: 1, file_rowid: 1, exporter_id: 'nas', status: 'done', verified: 1, error: null };
+    const csv = jobFilesCsv(
+      [
+        file({ relpath: '=HYPERLINK("http://x")', camera: '+cmd' }),
+        file({ relpath: '-2+3', camera: '@SUM(A1)', results: [{ ...result, location: '=evil' }] }),
+        file({ relpath: '\tTAB', camera: '\rCR' }),
+        file({ relpath: 'DCIM/=ok.JPG', camera: 'A7 -2', size: -1, results: [{ ...result, location: '/nas/a' }] }),
+      ],
+      ['nas'],
+    );
+    expect(csv.split('\r\n')).toEqual([
+      'relpath,size,status,reason,taken_at,camera,checksum,nas_status,nas_location',
+      `"'=HYPERLINK(""http://x"")",5,imported,,,'+cmd,,,`,
+      "'-2+3,5,imported,,,'@SUM(A1),,done,'=evil",
+      `'\tTAB,5,imported,,,"'\rCR",,,`,
+      'DCIM/=ok.JPG,-1,imported,,,A7 -2,,done,/nas/a',
+      '',
+    ]);
+  });
 });
 
 describe('jobLog', () => {
-  it('orders by ts then insertion and filters after', () => {
-    expect(readJobLog(db, 1).map((l) => l.line)).toEqual(['one', 'two', 'three']);
-    expect(readJobLog(db, 1, '2026-10-01T10:00:01Z').map((l) => l.line)).toEqual(['two', 'three']);
+  it('orders by ts then insertion, each row with its rowid', () => {
+    const rows = readJobLog(db, 1);
+    expect(rows.map((l) => [l.rowid, l.line])).toEqual([[1, 'one'], [2, 'two'], [3, 'three']]);
+    expect(rows[0]).toEqual({ rowid: 1, job_id: 1, ts: '2026-10-01T10:00:01Z', level: 'info', line: 'one' });
+  });
+
+  it('keeps the lines written in the cursor’s own millisecond (R71)', () => {
+    expect(readJobLog(db, 1, '2026-10-01T10:00:02Z').map((l) => [l.rowid, l.line])).toEqual([[2, 'two'], [3, 'three']]);
+    expect(readJobLog(db, 1, '2026-10-01T10:00:01Z').map((l) => l.line)).toEqual(['one', 'two', 'three']);
+    expect(readJobLog(db, 1, '2026-10-01T10:00:03Z')).toEqual([]);
   });
 });
 

@@ -122,6 +122,20 @@ describe('query routes', () => {
       expect((await call(getFiles, '/api/jobs/99/files', { id: '99' })).status).toBe(404);
     });
 
+    it('filters the tree and the csv like the list, and counts the whole job', async () => {
+      const tree = await (await call(getFiles, '/api/jobs/1/files?view=tree&status=skipped', { id: '1' })).json();
+      expect(tree).toEqual({
+        tree: { name: '/', count: 1, children: [{ name: 'DCIM', count: 1, children: [{ name: '100MSDCF', count: 1 }] }] },
+        counts: { all: 2, pending: 0, imported: 1, partial: 0, failed: 0, skipped: 1, ignored: 0, cancelled: 0 },
+      });
+      const csv = await (await call(getFiles, '/api/jobs/1/files?format=csv&q=A.ARW', { id: '1' })).text();
+      expect(csv.split('\r\n')).toEqual([
+        'relpath,size,status,reason,taken_at,camera,checksum,nas_status,nas_location',
+        'DCIM/100MSDCF/A.ARW,1,imported,,,,,done,/x',
+        '',
+      ]);
+    });
+
     it('returns one file or 404', async () => {
       const ok = await call(getFile, '/api/jobs/1/files/10', { id: '1', rowid: '10' });
       expect(await ok.json()).toMatchObject({ id: 10, results: [{ exporter_id: 'nas' }] });
@@ -141,8 +155,14 @@ describe('query routes', () => {
     });
 
     it('serves the log as json or text', async () => {
-      const rows = (await (await call(getLog, '/api/jobs/1/log?after=2026-10-01T10:00:01Z', { id: '1' })).json()) as Array<{ line: string }>;
-      expect(rows.map((r) => r.line)).toEqual(['second']);
+      const all = await (await call(getLog, '/api/jobs/1/log', { id: '1' })).json();
+      expect(all).toEqual([
+        { rowid: 1, job_id: 1, ts: '2026-10-01T10:00:01Z', level: 'info', line: 'first' },
+        { rowid: 2, job_id: 1, ts: '2026-10-01T10:00:02Z', level: 'warn', line: 'second' },
+      ]);
+      // `after` keeps the cursor's own millisecond (R71); the reader de-duplicates by rowid.
+      const rows = (await (await call(getLog, '/api/jobs/1/log?after=2026-10-01T10:00:02Z', { id: '1' })).json()) as Array<{ rowid: number; line: string }>;
+      expect(rows.map((r) => [r.rowid, r.line])).toEqual([[2, 'second']]);
       const text = await call(getLog, '/api/jobs/1/log?format=text', { id: '1' });
       expect(text.headers.get('content-type')).toBe('text/plain; charset=utf-8');
       expect(await text.text()).toBe('2026-10-01T10:00:01Z [info] first\n2026-10-01T10:00:02Z [warn] second');

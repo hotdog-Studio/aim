@@ -1,6 +1,7 @@
 import { getTableColumns } from 'drizzle-orm';
 import { jobs } from '@aim/core/db';
 import type { Db, ExportResultRow, JobFileRow, JobLogRow, JobRow, VolumeRow } from '@aim/core/db';
+import { FILE_STATUSES } from '@aim/core/events';
 import type { JobFilesQuery, JobsQuery } from '@aim/core/events';
 import type { TreeNode } from '@aim/core/layout';
 import { CardRulesSchema, validateRules } from '@aim/core/rules';
@@ -40,7 +41,13 @@ export interface JobFileItem extends JobFileRow {
   results: ExportResultRow[];
 }
 
-const FILE_STATUSES = ['pending', 'imported', 'partial', 'failed', 'skipped', 'ignored', 'cancelled'];
+/** The files filters the list, the tree and the csv share; paging and format are the list's own. */
+export type JobFilesFilter = Pick<JobFilesQuery, 'status' | 'exporter' | 'q'>;
+
+/** A `job_log` row with SQLite's rowid, the reader's key for de-duplicating a polled log (R71). */
+export interface JobLogEntry extends JobLogRow {
+  rowid: number;
+}
 
 /**
  * The settings document stored under key 'app', read as leniently as the worker reads it:
@@ -69,6 +76,11 @@ function whereOf(clauses: string[]): string {
 
 function pageClause(page: number, perPage: number): { sql: string; params: number[] } {
   return { sql: 'LIMIT ? OFFSET ?', params: [perPage, (page - 1) * perPage] };
+}
+
+/** `?, ?, ?` for an `IN (…)` list of `values`. */
+function placeholders(values: readonly unknown[]): string {
+  return values.map(() => '?').join(', ');
 }
 
 function parseJson(text: string | null): unknown {
@@ -215,24 +227,30 @@ export function getJob(db: Db, id: number): JobDetail | null {
 
 // --- job files ------------------------------------------------------------
 
+/** Files per `IN (…)` list when reading their export results: well under SQLite's bound-parameter limit. */
+const RESULTS_CHUNK = 500;
+
+/** Each file with its export results, read for these files only (a page, not the whole job). */
 function attachResults(db: Db, jobId: number, files: JobFileRow[]): JobFileItem[] {
-  if (files.length === 0) return [];
-  const results = db.sqlite.prepare('SELECT * FROM export_results WHERE job_id = ?').all(jobId) as ExportResultRow[];
   const byFile = new Map<number, ExportResultRow[]>();
-  for (const r of results) {
-    if (r.file_rowid === null) continue;
-    const list = byFile.get(r.file_rowid) ?? [];
-    list.push(r);
-    byFile.set(r.file_rowid, list);
+  for (let start = 0; start < files.length; start += RESULTS_CHUNK) {
+    const ids = files.slice(start, start + RESULTS_CHUNK).map((f) => f.id);
+    const results = db.sqlite
+      .prepare(`SELECT * FROM export_results WHERE job_id = ? AND file_rowid IN (${placeholders(ids)}) ORDER BY rowid`)
+      .all(jobId, ...ids) as ExportResultRow[];
+    for (const r of results) {
+      if (r.file_rowid === null) continue; // never: IN matches no NULL; this narrows the type
+      const list = byFile.get(r.file_rowid) ?? [];
+      list.push(r);
+      byFile.set(r.file_rowid, list);
+    }
   }
   return files.map((f) => ({ ...f, results: byFile.get(f.id) ?? [] }));
 }
 
-export function listJobFiles(
-  db: Db,
-  jobId: number,
-  q: JobFilesQuery,
-): { items: JobFileItem[]; total: number; counts: Record<string, number> } {
+const FILE_ORDER = 'ORDER BY f.relpath, f.id';
+
+function filesWhere(jobId: number, q: JobFilesFilter): { where: string; params: Param[] } {
   const clauses = ['f.job_id = ?'];
   const params: Param[] = [jobId];
   if (q.status !== undefined) {
@@ -247,13 +265,11 @@ export function listJobFiles(
     clauses.push(`f.relpath ${LIKE_ESCAPED}`);
     params.push(likeContains(q.q));
   }
-  const where = whereOf(clauses);
-  const total = (db.sqlite.prepare(`SELECT COUNT(*) AS n FROM job_files f ${where}`).get(...params) as { n: number }).n;
-  const page = pageClause(q.page, q.per_page);
-  const files = db.sqlite
-    .prepare(`SELECT f.* FROM job_files f ${where} ORDER BY f.relpath, f.id ${page.sql}`)
-    .all(...params, ...page.params) as JobFileRow[];
+  return { where: whereOf(clauses), params };
+}
 
+/** The job's files per state, and `all`: every state is a key, zero when the job has none. */
+export function jobFileCounts(db: Db, jobId: number): Record<string, number> {
   const counts: Record<string, number> = { all: 0 };
   for (const status of FILE_STATUSES) counts[status] = 0;
   const grouped = db.sqlite
@@ -263,7 +279,29 @@ export function listJobFiles(
     counts.all = (counts.all ?? 0) + g.n;
     if (g.status !== null) counts[g.status] = g.n;
   }
-  return { items: attachResults(db, jobId, files), total, counts };
+  return counts;
+}
+
+/** A page of the job's files that match the filters; `counts` are the whole job's. */
+export function listJobFiles(
+  db: Db,
+  jobId: number,
+  q: JobFilesQuery,
+): { items: JobFileItem[]; total: number; counts: Record<string, number> } {
+  const { where, params } = filesWhere(jobId, q);
+  const total = (db.sqlite.prepare(`SELECT COUNT(*) AS n FROM job_files f ${where}`).get(...params) as { n: number }).n;
+  const page = pageClause(q.page, q.per_page);
+  const files = db.sqlite
+    .prepare(`SELECT f.* FROM job_files f ${where} ${FILE_ORDER} ${page.sql}`)
+    .all(...params, ...page.params) as JobFileRow[];
+  return { items: attachResults(db, jobId, files), total, counts: jobFileCounts(db, jobId) };
+}
+
+/** Every file of the job that matches the filters, unpaged, with its results: the tree's and the csv's input. */
+export function allJobFiles(db: Db, jobId: number, q: JobFilesFilter): JobFileItem[] {
+  const { where, params } = filesWhere(jobId, q);
+  const files = db.sqlite.prepare(`SELECT f.* FROM job_files f ${where} ${FILE_ORDER}`).all(...params) as JobFileRow[];
+  return attachResults(db, jobId, files);
 }
 
 export function getJobFile(db: Db, jobId: number, rowid: number): JobFileItem | null {
@@ -305,8 +343,13 @@ export function jobFilesTree(items: JobFileItem[]): TreeNode {
   return toNode('/', root);
 }
 
+/** Text a spreadsheet would run as a formula. The relpath and camera come from the card, so anyone can plant one. */
+const FORMULA_START = /^[=+\-@\t\r]/;
+
+/** One csv cell: text that starts like a formula gets a leading `'`; quoted when it holds `"`, `,` or a line break. */
 function csvField(value: string | number | null | undefined): string {
-  const text = value === null || value === undefined ? '' : String(value);
+  if (value === null || value === undefined) return '';
+  const text = typeof value === 'string' && FORMULA_START.test(value) ? `'${value}` : String(value);
   return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 
@@ -327,12 +370,17 @@ export function jobFilesCsv(items: JobFileItem[], exporterIds: string[]): string
 
 // --- log ------------------------------------------------------------------
 
-export function jobLog(db: Db, jobId: number, after?: string): JobLogRow[] {
-  const afterClause = after === undefined ? '' : 'AND ts > ?';
+/**
+ * The job's log lines, oldest first, each with its rowid. `after` (an ISO timestamp) keeps the
+ * lines at or after it: `>=`, so a line written in the cursor's own millisecond is never
+ * skipped; the reader drops the ones it has by rowid (R71).
+ */
+export function jobLog(db: Db, jobId: number, after?: string): JobLogEntry[] {
+  const afterClause = after === undefined ? '' : 'AND ts >= ?';
   const params: Param[] = after === undefined ? [jobId] : [jobId, after];
   return db.sqlite
-    .prepare(`SELECT * FROM job_log WHERE job_id = ? ${afterClause} ORDER BY ts, rowid`)
-    .all(...params) as JobLogRow[];
+    .prepare(`SELECT rowid, job_id, ts, level, line FROM job_log WHERE job_id = ? ${afterClause} ORDER BY ts, rowid`)
+    .all(...params) as JobLogEntry[];
 }
 
 /** A route id segment as an integer, or null when it is not a plain non-negative integer. */
