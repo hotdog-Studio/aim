@@ -59,6 +59,15 @@ describe('workerToken', () => {
     vi.stubEnv('AIM_CONFIG_DIR', path.join(s.configDir, 'missing'));
     expect(await failure(workerToken())).toBeInstanceOf(WorkerDownError);
   });
+
+  it('treats an empty token file as a worker still starting, and does not cache it', async () => {
+    const s = await start({});
+    const file = path.join(s.configDir, 'worker.token');
+    await writeFile(file, '\n');
+    expect(await failure(workerToken())).toBeInstanceOf(WorkerDownError);
+    await writeFile(file, s.token);
+    expect(await workerToken()).toBe(s.token);
+  });
 });
 
 describe('workerFetch', () => {
@@ -201,5 +210,16 @@ describe('workerJson', () => {
     expect(await workerJson('/state')).toBe('plain words');
     const err = await failure(workerJson('/state'));
     expect(err).toMatchObject({ status: 502, message: 'Worker returned 502', body: '<h1>Bad gateway</h1>' });
+  });
+
+  it('throws WorkerDownError when the body is cut off, but rethrows a caller abort', async () => {
+    await start({});
+    const cutOff = () =>
+      new Response(new ReadableStream({ start: (c) => c.error(new TypeError('terminated')) }), { status: 200 });
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(cutOff()).mockResolvedValueOnce(cutOff());
+    expect(await failure(workerJson('/state'))).toBeInstanceOf(WorkerDownError);
+    const ac = new AbortController();
+    ac.abort();
+    expect(await failure(workerJson('/state', { signal: ac.signal }))).toBeInstanceOf(TypeError);
   });
 });
