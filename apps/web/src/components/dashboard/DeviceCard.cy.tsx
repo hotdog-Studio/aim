@@ -1,0 +1,208 @@
+import type { DeviceState, DeviceView, JobView } from '@aim/core/events';
+import { ApiError } from '../../lib/api.ts';
+import type { ExporterRef } from '../../lib/types.ts';
+import type { Tone } from '../ui/Badge.tsx';
+import { DeviceCard } from './DeviceCard.tsx';
+import type { DeviceCardProps } from './DeviceCard.tsx';
+
+const device = (o: Partial<DeviceView> = {}): DeviceView => ({
+  id: 'SONY-1',
+  state: 'waiting',
+  sourceKind: 'fake',
+  label: 'SONY_A7',
+  vendor: 'Sony',
+  model: 'ILCE-7M3',
+  size: 128e9,
+  hasRules: false,
+  ...o,
+});
+
+const exporters: ExporterRef[] = [
+  { id: 'nas', type: 'folder', name: 'NAS', enabled: true, order: 0 },
+  { id: 'photos', type: 'immich', name: 'Immich', enabled: true, order: 1 },
+  { id: 'cold', type: 'folder', name: 'Cold storage', enabled: false, order: 2 },
+];
+
+const importing: JobView = {
+  id: 12,
+  volume_id: 'SONY-1',
+  status: 'running',
+  phase: 'copying',
+  files_done: 118,
+  files_total: 340,
+  bytes_done: 2e9,
+  bytes_total: 6e9,
+  rate_bps: 84e6,
+  eta_s: 51,
+  current_file: 'DCIM/100MSDCF/DSC04512.ARW',
+  exporters: [
+    { id: 'nas', name: 'NAS', status: 'running', files_done: 118, files_total: 340, bytes_done: 2e9 },
+    { id: 'photos', name: 'Immich', status: 'pending', files_done: 0, files_total: 340, bytes_done: 0 },
+  ],
+};
+
+/** Mounts one row; every action is a stub that resolves, aliased by its name. */
+function mountCard(props: Partial<DeviceCardProps> = {}): void {
+  cy.mount(
+    <ul>
+      <DeviceCard
+        device={device()}
+        exporters={exporters}
+        onImport={cy.stub().as('import').resolves()}
+        onUnmount={cy.stub().as('unmount').resolves()}
+        onIgnore={cy.stub().as('ignore').resolves()}
+        onCancel={cy.stub().as('cancel').resolves()}
+        {...props}
+      />
+    </ul>,
+  );
+}
+
+const buttonsShouldBe = (labels: string[]): void => {
+  cy.get('button').should(($b) => {
+    expect([...$b].map((b) => b.textContent)).to.deep.equal(labels);
+  });
+};
+
+const badgeShouldBe = (text: string, tone: Tone): void => {
+  cy.contains('[data-tone]', text).should('have.attr', 'data-tone', tone);
+};
+
+describe('<DeviceCard> states', () => {
+  const full = ['Import ▾', 'Unmount', 'Ignore'];
+  const cases: Array<{ state: DeviceState; text: string; tone: Tone; buttons: string[]; extra?: Partial<DeviceView> }> = [
+    { state: 'detected', text: 'Detected', tone: 'muted', buttons: full },
+    { state: 'not_camera', text: 'Not a camera card', tone: 'muted', buttons: ['Unmount', 'Ignore'] },
+    { state: 'ignored', text: 'Ignored', tone: 'muted', buttons: ['Unmount', 'Ignore'] },
+    { state: 'waiting', text: 'Waiting', tone: 'info', buttons: full },
+    { state: 'importing', text: 'Importing', tone: 'info', buttons: ['Cancel'], extra: { jobId: 12 } },
+    { state: 'done', text: 'Safe to remove', tone: 'ok', buttons: full },
+    { state: 'error', text: 'Mount failed: EIO', tone: 'fail', buttons: full, extra: { message: 'Mount failed: EIO' } },
+  ];
+
+  for (const c of cases) {
+    it(`${c.state}: '${c.text}' (${c.tone}) with ${c.buttons.join(', ')}`, () => {
+      mountCard({ device: device({ state: c.state, ...c.extra }), job: c.state === 'importing' ? importing : undefined });
+      badgeShouldBe(c.text, c.tone);
+      buttonsShouldBe(c.buttons);
+    });
+  }
+
+  it('error without a message reads Error', () => {
+    mountCard({ device: device({ state: 'error' }) });
+    badgeShouldBe('Error', 'fail');
+  });
+});
+
+describe('<DeviceCard> row', () => {
+  it('shows the nickname over the label, then the model and the size', () => {
+    mountCard({ device: device({ nickname: 'Holiday card' }) });
+    cy.contains('Holiday card');
+    cy.contains('SONY_A7').should('not.exist');
+    cy.contains('Sony ILCE-7M3');
+    cy.contains('128 GB').should('have.class', 'font-mono');
+  });
+
+  it('falls back to the label, then the id', () => {
+    mountCard({ device: device({ label: undefined, vendor: undefined, model: undefined, size: undefined }) });
+    cy.contains('SONY-1').should('be.visible');
+  });
+
+  it('tags a card that has rules', () => {
+    mountCard({ device: device({ hasRules: true }) });
+    badgeShouldBe('rules', 'muted');
+  });
+
+  it('has no rules tag without rules', () => {
+    mountCard({ device: device({ hasRules: false }) });
+    cy.contains('[data-tone]', 'Waiting');
+    cy.contains('[data-tone]', 'rules').should('not.exist');
+  });
+
+  it('renders a warning in amber under the row', () => {
+    mountCard({ device: device({ warning: 'Another connected card has the same ID' }) });
+    cy.contains('Another connected card has the same ID').should('have.attr', 'class').and('match', /text-amber/);
+  });
+
+  it('shows the worker message for a waiting card', () => {
+    mountCard({ device: device({ message: 'Auto-import is off' }) });
+    cy.contains('Auto-import is off').should('be.visible');
+  });
+
+  it('counts new files while idle', () => {
+    mountCard({ device: device({ newFiles: 42 }) });
+    cy.contains('42 new files').should('be.visible');
+  });
+});
+
+describe('<DeviceCard> importing', () => {
+  beforeEach(() => {
+    mountCard({ device: device({ state: 'importing', jobId: 12, newFiles: 340 }), job: importing });
+  });
+
+  it('shows the progress bar and the status line', () => {
+    cy.contains('copying · 118/340 · 84 MB/s · ETA 51 s');
+    cy.get('progress').should('exist');
+    cy.contains('new files').should('not.exist');
+  });
+
+  it('shows the current file in mono and one line per exporter', () => {
+    cy.contains('DCIM/100MSDCF/DSC04512.ARW').should('have.class', 'font-mono');
+    cy.contains('NAS: running · 118/340 · 2 GB');
+    cy.contains('Immich: pending · 0/340 · 0 B');
+  });
+
+  it('cancels only after a plain confirm step', () => {
+    cy.contains('button', 'Cancel').click();
+    cy.get('@cancel').should('not.have.been.called');
+    cy.contains('button', 'No').click();
+    cy.contains('button', 'Cancel').click();
+    cy.contains('button', 'Yes, cancel').click();
+    cy.get('@cancel').should('have.been.calledOnce');
+  });
+});
+
+describe('<DeviceCard> actions', () => {
+  it('imports the enabled exporters by default, sending no override', () => {
+    mountCard();
+    cy.contains('button', 'Import ▾').click();
+    cy.contains('label', 'NAS').find('input').should('be.checked');
+    cy.contains('label', 'Immich').find('input').should('be.checked');
+    cy.contains('label', 'Cold storage').find('input').should('not.be.checked');
+    cy.contains('button', /^Import$/).click();
+    cy.get('@import').should('have.been.calledOnceWithExactly');
+    cy.contains('label', 'NAS').should('not.exist');
+  });
+
+  it('imports the checked exporters as an override', () => {
+    mountCard();
+    cy.contains('button', 'Import ▾').click();
+    cy.contains('label', 'Immich').find('input').uncheck();
+    cy.contains('label', 'Cold storage').find('input').check();
+    cy.contains('button', /^Import$/).click();
+    cy.get('@import').should('have.been.calledOnceWithExactly', ['nas', 'cold']);
+  });
+
+  it('cannot import with nothing checked', () => {
+    mountCard();
+    cy.contains('button', 'Import ▾').click();
+    cy.contains('label', 'NAS').find('input').uncheck();
+    cy.contains('label', 'Immich').find('input').uncheck();
+    cy.contains('button', /^Import$/).should('be.disabled');
+  });
+
+  it('unmounts and ignores', () => {
+    mountCard();
+    cy.contains('button', 'Unmount').click();
+    cy.get('@unmount').should('have.been.calledOnce');
+    cy.contains('button', 'Ignore').click();
+    cy.get('@ignore').should('have.been.calledOnce');
+  });
+
+  it('shows a failed action inline and lets it be tried again', () => {
+    mountCard({ onUnmount: cy.stub().as('unmount').rejects(new ApiError(409, 'Import in progress')) });
+    cy.contains('button', 'Unmount').click();
+    cy.get('[role=alert]').should('have.text', 'Import in progress');
+    cy.contains('button', 'Unmount').should('be.enabled');
+  });
+});

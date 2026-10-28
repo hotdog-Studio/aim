@@ -1,0 +1,179 @@
+import type { DeviceView, JobView, StateSnapshot } from '@aim/core/events';
+import { defaultSettings } from '@aim/core/settings';
+import { FakeEventSource, installFakeEventSource, streamsOpened } from '../../../cypress/support/fake-event-source.ts';
+import { emptyState } from '../../hooks/applyEvent.ts';
+import type { ExporterRef } from '../../lib/types.ts';
+import type { JobListItem } from '../../server/queries.ts';
+import { Dashboard } from './Dashboard.tsx';
+import type { DashboardProps } from './Dashboard.tsx';
+
+const nas: ExporterRef = { id: 'nas', type: 'folder', name: 'NAS', enabled: true, order: 0 };
+const card: DeviceView = { id: 'SONY-1', state: 'waiting', sourceKind: 'fake', label: 'SONY_A7', hasRules: false };
+const running: JobView = {
+  id: 12,
+  volume_id: 'SONY-1',
+  status: 'running',
+  phase: 'copying',
+  files_done: 1,
+  files_total: 2,
+  bytes_done: 0,
+  bytes_total: 0,
+  rate_bps: 0,
+  eta_s: null,
+  exporters: [],
+};
+const state = (o: Partial<StateSnapshot> = {}): StateSnapshot => ({ ...emptyState, ...o });
+
+const recent = (o: Partial<JobListItem> = {}): JobListItem => ({
+  id: 3,
+  volume_id: 'SONY-1',
+  trigger: 'auto',
+  exporters: '["nas"]',
+  status: 'partial',
+  phase: 'finishing',
+  files_total: 340,
+  files_done: 330,
+  files_skipped: 0,
+  files_failed: 10,
+  files_ignored: 0,
+  files_partial: 0,
+  bytes_total: 6e9,
+  bytes_done: 5.9e9,
+  photos: 300,
+  videos: 40,
+  date_min: null,
+  date_max: null,
+  message: null,
+  started_at: '2026-10-27T18:42:10.000Z',
+  finished_at: '2026-10-27T18:50:00.000Z',
+  retry_of: null,
+  nickname: 'Holiday card',
+  label: 'SONY_A7',
+  exporter_summary: [],
+  ...o,
+});
+
+function mountDashboard(props: Partial<DashboardProps> = {}): void {
+  cy.mount(<Dashboard initial={state()} recent={[]} exporters={[nas]} autoImport serviceOk {...props} />);
+}
+
+describe('<Dashboard>', () => {
+  installFakeEventSource();
+
+  it('shows the empty state and no recent jobs', () => {
+    mountDashboard();
+    cy.contains('Plug in a camera or card reader.').should('be.visible');
+    cy.contains('No imports yet').should('be.visible');
+    cy.contains('Imports are paused').should('not.exist');
+  });
+
+  it('shows the paused banner with a link to Settings when no exporter is enabled', () => {
+    mountDashboard({ exporters: [{ ...nas, enabled: false }] });
+    cy.contains('No exporters enabled. Imports are paused.').find('a').should('have.attr', 'href', '/settings');
+  });
+
+  it('shows the paused banner when the worker reports paused', () => {
+    mountDashboard({ initial: state({ paused: true }) });
+    cy.contains('No exporters enabled. Imports are paused.').should('be.visible');
+  });
+
+  it('lists recent jobs linking into the catalogue', () => {
+    mountDashboard({ recent: [recent(), recent({ id: 2, nickname: null, status: 'success', started_at: '2026-10-26T09:00:00Z' })] });
+    cy.contains('a', '2026-10-27 18:42').should('have.attr', 'href', '/jobs/3');
+    cy.contains('tr', '2026-10-27 18:42').within(() => {
+      cy.contains('Holiday card');
+      cy.contains('[data-tone]', 'partial').should('have.attr', 'data-tone', 'warn');
+      cy.contains('330/340');
+      cy.contains('5.9 GB').should('have.css', 'font-family').and('match', /monospace/);
+    });
+    cy.contains('tr', '2026-10-26 09:00').within(() => {
+      cy.contains('SONY_A7');
+      cy.contains('[data-tone]', 'success').should('have.attr', 'data-tone', 'ok');
+    });
+    cy.contains('a', 'All jobs').should('have.attr', 'href', '/jobs');
+  });
+
+  it('sends each device command to its route', () => {
+    cy.intercept('POST', '/api/devices/SONY-1/import', { statusCode: 202, body: { job_id: 12 } }).as('import');
+    cy.intercept('POST', '/api/devices/SONY-1/unmount', { statusCode: 204 }).as('unmount');
+    cy.intercept('PATCH', '/api/volumes/SONY-1', { statusCode: 200, body: {} }).as('ignore');
+    mountDashboard({ initial: state({ devices: [card] }) });
+    cy.contains('button', 'Import ▾').click();
+    cy.contains('button', /^Import$/).click();
+    cy.wait('@import').its('request.body').should('deep.equal', {});
+    cy.contains('button', 'Unmount').click();
+    cy.wait('@unmount');
+    cy.contains('button', 'Ignore').click();
+    cy.wait('@ignore').its('request.body').should('deep.equal', { ignored: true });
+  });
+
+  it('sends an exporter override and shows a refusal inline', () => {
+    const other: ExporterRef = { id: 'cold', type: 'folder', name: 'Cold storage', enabled: false, order: 1 };
+    cy.intercept('POST', '/api/devices/SONY-1/import', { statusCode: 409, body: { error: 'Already importing' } }).as('import');
+    mountDashboard({ initial: state({ devices: [card] }), exporters: [nas, other] });
+    cy.contains('button', 'Import ▾').click();
+    cy.contains('label', 'Cold storage').find('input').check();
+    cy.contains('button', /^Import$/).click();
+    cy.wait('@import').its('request.body').should('deep.equal', { exporters: ['nas', 'cold'] });
+    cy.get('[role=alert]').should('have.text', 'Already importing');
+  });
+
+  it('cancels the running job of an importing card', () => {
+    cy.intercept('POST', '/api/jobs/12/cancel', { statusCode: 204 }).as('cancel');
+    mountDashboard({ initial: state({ devices: [{ ...card, state: 'importing', jobId: 12 }], jobs: [running] }) });
+    cy.contains('copying · 1/2').should('be.visible');
+    cy.contains('button', 'Cancel').click();
+    cy.contains('button', 'Yes, cancel').click();
+    cy.wait('@cancel').its('request.method').should('equal', 'POST');
+  });
+
+  it('turns auto-import off by saving the whole settings document', () => {
+    const settings = { ...defaultSettings(), exporters: [{ ...nas, config: { root: '/mnt/nas' } }] };
+    cy.intercept('GET', '/api/settings', { body: { settings, plugins: [], plugin_errors: [] } }).as('get');
+    cy.intercept('PUT', '/api/settings', { body: { ok: true } }).as('put');
+    mountDashboard();
+    cy.contains('label', 'Auto-import').find('input').uncheck();
+    cy.wait('@get');
+    cy.wait('@put')
+      .its('request.body')
+      .should('deep.equal', { ...settings, general: { ...settings.general, auto_import: false } });
+    cy.contains('label', 'Auto-import').find('input').should('not.be.checked');
+    cy.get('[role=alert]').should('not.exist');
+  });
+
+  it('puts the toggle back and says why when the save fails', () => {
+    cy.intercept('GET', '/api/settings', { body: { settings: defaultSettings(), plugins: [], plugin_errors: [] } });
+    cy.intercept('PUT', '/api/settings', { statusCode: 503, body: { error: 'Import service restarting' } }).as('put');
+    mountDashboard();
+    cy.contains('label', 'Auto-import').find('input').uncheck();
+    cy.wait('@put');
+    cy.get('[role=alert]').should('contain', 'Import service restarting');
+    cy.contains('label', 'Auto-import').find('input').should('be.checked');
+  });
+
+  it('shows both rows when two cards share an id, the held one with its warning', () => {
+    const held = { ...card, nickname: 'Second card', warning: 'Another connected card has the same ID' };
+    cy.spy(window.console, 'error').as('consoleError'); // React reports duplicate keys here
+    mountDashboard({ initial: state({ devices: [card, held] }) });
+    cy.contains('li', 'SONY_A7').should('be.visible');
+    cy.contains('li', 'Second card').should('contain', 'Another connected card has the same ID');
+    cy.get('@consoleError').should('not.have.been.called');
+  });
+
+  it('follows the live stream: new device rows and the service status', () => {
+    cy.intercept('GET', '/api/state', { statusCode: 503, body: { error: 'Import service restarting' } });
+    mountDashboard({ serviceOk: false });
+    cy.contains('Service').find('[data-tone]').should('have.text', 'down');
+    streamsOpened(1).then(() => {
+      const es = FakeEventSource.latest();
+      es.open();
+      es.emit({ type: 'device', device: { ...card, newFiles: 42 } });
+    });
+    cy.contains('Service').find('[data-tone]').should('have.text', 'ok');
+    cy.contains('SONY_A7');
+    cy.contains('42 new files');
+    cy.contains('Plug in a camera or card reader.').should('not.exist');
+    cy.then(() => FakeEventSource.latest().fail());
+    cy.contains('Service').find('[data-tone]').should('have.text', 'down');
+  });
+});

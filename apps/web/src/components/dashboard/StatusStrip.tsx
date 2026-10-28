@@ -1,0 +1,45 @@
+import type { ReactElement } from 'react';
+import type { HealthView } from '@aim/core/events';
+import { formatBytes } from '../../lib/format.ts';
+import { Badge } from '../ui/Badge.tsx';
+
+export interface StatusStripProps {
+  health: HealthView;
+  autoImport: boolean;
+  onToggleAutoImport(v: boolean): void;
+  serviceOk: boolean;
+}
+
+/**
+ * One wrapping line: the import service, each Immich instance, the free space of each
+ * destination root, and the auto-import toggle on the right.
+ */
+export function StatusStrip({ health, autoImport, onToggleAutoImport, serviceOk }: Readonly<StatusStripProps>): ReactElement {
+  const immich = Object.entries(health.immich);
+  const roots = Object.entries(health.roots);
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-zinc-200 pb-2 dark:border-zinc-800">
+      <span>
+        Service <Badge tone={serviceOk ? 'ok' : 'fail'}>{serviceOk ? 'ok' : 'down'}</Badge>
+      </span>
+      {immich.map(([id, check]) => (
+        <span key={id} title={check.message}>
+          {immich.length > 1 ? `Immich (${id})` : 'Immich'}{' '}
+          <Badge tone={check.ok ? 'ok' : 'fail'}>{check.ok ? 'reachable' : 'unreachable'}</Badge>
+        </span>
+      ))}
+      {roots.map(([id, root]) => (
+        <span key={id}>
+          <span className="font-mono">{root.path}</span>{' '}
+          <Badge tone={root.mounted ? 'muted' : 'warn'}>
+            {`${formatBytes(root.free_bytes)} free${root.mounted ? '' : ' · not mounted'}`}
+          </Badge>
+        </span>
+      ))}
+      <label className="ml-auto flex items-center gap-1.5">
+        <input type="checkbox" checked={autoImport} onChange={(e) => onToggleAutoImport(e.target.checked)} />
+        Auto-import
+      </label>
+    </div>
+  );
+}
