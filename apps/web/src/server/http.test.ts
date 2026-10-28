@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z, ZodError } from 'zod';
 import { HttpError } from '@aim/core/events';
 import { WorkerDownError } from './errors.ts';
-import { clientIp, handle, json, readJson } from './http.ts';
+import { MAX_BODY_BYTES, clientIp, handle, json, readJson } from './http.ts';
 
 const noParams = { params: Promise.resolve({}) };
 
@@ -12,6 +12,20 @@ function post(body: string): Request {
     body,
     headers: { 'content-type': 'application/json' },
   });
+}
+
+/** A POST whose body never ends, in 64 KB chunks; `pulled` counts the chunks read from it. */
+function endless(): { req: Request; pulled: () => number } {
+  let pulled = 0;
+  const chunk = new TextEncoder().encode('"' + 'a'.repeat(64 * 1024 - 1));
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulled++;
+      controller.enqueue(chunk);
+    },
+  });
+  const req = new Request('http://localhost/api/x', { method: 'POST', body, duplex: 'half' } as RequestInit);
+  return { req, pulled: () => pulled };
 }
 
 /** Runs a handler that throws `err` and returns the mapped response. */
@@ -127,6 +141,63 @@ describe('readJson', () => {
     );
     expect(res.status).toBe(400);
     expect(await res.json()).toMatchObject({ error: 'validation', errors: [{ path: 'name' }] });
+  });
+
+  describe('with optional', () => {
+    const Optional = z.object({ exporters: z.array(z.string()).optional() });
+
+    it('parses an empty or absent body as {} through the schema', async () => {
+      await expect(readJson(post(''), Optional, { optional: true })).resolves.toEqual({});
+      const bodiless = new Request('http://localhost/api/x', { method: 'POST' });
+      await expect(readJson(bodiless, Optional, { optional: true })).resolves.toEqual({});
+      await expect(readJson(post(''), Body, { optional: true })).rejects.toBeInstanceOf(ZodError);
+    });
+
+    it('still parses a body that is there, and still rejects one that is not JSON', async () => {
+      await expect(readJson(post('{"exporters":["nas"]}'), Optional, { optional: true })).resolves.toEqual({
+        exporters: ['nas'],
+      });
+      await expect(readJson(post('nope'), Optional, { optional: true })).rejects.toMatchObject({
+        status: 400,
+        message: 'Invalid JSON body',
+      });
+    });
+  });
+
+  describe('size cap', () => {
+    it('reads a body of exactly MAX_BODY_BYTES', async () => {
+      const text = JSON.stringify('a'.repeat(MAX_BODY_BYTES - 2));
+      expect(text).toHaveLength(MAX_BODY_BYTES);
+      await expect(readJson(post(text), z.string())).resolves.toHaveLength(MAX_BODY_BYTES - 2);
+    });
+
+    it('answers 413 for a streamed body past the cap and stops reading it', async () => {
+      const { req, pulled } = endless();
+      const err = await readJson(req, Body).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(HttpError);
+      expect(err).toMatchObject({ status: 413, message: 'Body too large' });
+      // 16 chunks fill the cap and the 17th passes it; the stream may have queued one more.
+      expect(pulled()).toBeLessThanOrEqual(18);
+    });
+
+    it('answers 413 for a declared Content-Length past the cap before reading the body', async () => {
+      // The body itself is small and valid: only the declared length can refuse it.
+      const req = new Request('http://localhost/api/x', {
+        method: 'POST',
+        body: '{"name":"nas"}',
+        headers: { 'content-type': 'application/json', 'content-length': String(MAX_BODY_BYTES + 1) },
+      });
+      const res = await handle(async (r) => json(await readJson(r, Body)))(req, noParams);
+      expect(res.status).toBe(413);
+      expect(await res.json()).toEqual({ error: 'Body too large' });
+      expect(req.bodyUsed).toBe(false);
+    });
+
+    it('answers 413 through handle for a plain oversized body', async () => {
+      const res = await handle(async (r) => json(await readJson(r, Body)))(post('x'.repeat(MAX_BODY_BYTES + 1)), noParams);
+      expect(res.status).toBe(413);
+      expect(await res.json()).toEqual({ error: 'Body too large' });
+    });
   });
 });
 

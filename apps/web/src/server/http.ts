@@ -45,23 +45,70 @@ export function handle(
 ): RouteHandler {
   return async (req, ctx) => {
     try {
-      const res = await fn(req, ctx);
-      const refresh = sessionOf(req)?.refreshCookie;
-      const sets = res.headers.getSetCookie();
-      // A route that already set or cleared the session cookie (logout) wins over the slide refresh.
-      if (refresh && !sets.some((c) => c.startsWith('aim_session='))) res.headers.append('set-cookie', refresh);
-      return res;
+      return withRefreshCookie(req, await fn(req, ctx));
     } catch (err) {
-      return errorResponse(err);
+      // An error answer carries the refresh too: the session may have slid before the throw.
+      return withRefreshCookie(req, errorResponse(err));
     }
   };
 }
 
-/** Parses the JSON body against `schema`; a schema failure throws the ZodError for `handle`. */
-export async function readJson<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
+/**
+ * Appends the slid session's refresh cookie (ruling R57) unless the response already sets or
+ * clears the session cookie itself (logout), which wins.
+ */
+function withRefreshCookie(req: Request, res: Response): Response {
+  const refresh = sessionOf(req)?.refreshCookie;
+  const sets = res.headers.getSetCookie();
+  if (refresh && !sets.some((c) => c.startsWith('aim_session='))) res.headers.append('set-cookie', refresh);
+  return res;
+}
+
+/** The largest body `readJson` reads (1 MB); a longer one is 413, so no POST, not even an unauthenticated login, is buffered whole. */
+export const MAX_BODY_BYTES = 1024 * 1024;
+
+const tooLarge = (): HttpError => new HttpError(413, 'Body too large');
+
+/** One chunk of the body; a stream that fails (the client went away) is a 400, as before the cap. */
+async function readChunk(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<ReadableStreamReadResult<Uint8Array>> {
+  try {
+    return await reader.read();
+  } catch {
+    throw new HttpError(400, 'Invalid JSON body');
+  }
+}
+
+/**
+ * The body as text, read no further than MAX_BODY_BYTES: a larger declared Content-Length is
+ * refused before reading, a longer stream as soon as it passes the cap.
+ */
+async function readBodyText(req: Request): Promise<string> {
+  if (Number(req.headers.get('content-length')) > MAX_BODY_BYTES) throw tooLarge();
+  if (req.body === null) return '';
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (let r = await readChunk(reader); !r.done; r = await readChunk(reader)) {
+    size += r.value.byteLength;
+    if (size > MAX_BODY_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      throw tooLarge();
+    }
+    chunks.push(r.value);
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks));
+}
+
+/**
+ * Parses the JSON body (at most MAX_BODY_BYTES) against `schema`; a schema failure throws the
+ * ZodError for `handle`. With `optional`, an empty body parses as `{}`.
+ */
+export async function readJson<T>(req: Request, schema: z.ZodType<T>, opts: { optional?: boolean } = {}): Promise<T> {
+  const text = await readBodyText(req);
+  if (text === '' && opts.optional) return schema.parse({});
   let body: unknown;
   try {
-    body = await req.json();
+    body = JSON.parse(text);
   } catch {
     throw new HttpError(400, 'Invalid JSON body');
   }
