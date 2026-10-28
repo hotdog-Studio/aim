@@ -24,11 +24,13 @@ import {
   isSecureRequest,
   requireCsrf,
   requireSession,
+  sessionOf,
   sessionCookie,
   userCount,
   verifyPassword,
 } from './auth.ts';
 import { getDb, resetDbForTests } from './db.ts';
+import { handle, json } from './http.ts';
 
 let configDir: string;
 let db: Db;
@@ -70,6 +72,10 @@ describe('passwords', () => {
     expect(hash).toMatch(/^\$argon2id\$/);
     expect(await verifyPassword(hash, 'secret12')).toBe(true);
     expect(await verifyPassword(hash, 'secret13')).toBe(false);
+  });
+
+  it('verifyPassword is false for a malformed stored hash', async () => {
+    expect(await verifyPassword('x', 'secret12')).toBe(false);
   });
 
   it('PasswordSchema requires 8 characters', () => {
@@ -121,6 +127,7 @@ describe('getSession', () => {
       csrf: s.csrf,
       tokenHash: hashToken(s.token),
       expiresAt: s.expiresAt,
+      slid: false,
     });
   });
 
@@ -131,6 +138,14 @@ describe('getSession', () => {
     ).toBeNull();
     expect(await getSession(withCookie('nope'), T0)).toBeNull();
     expect(await getSessionByToken('nope', T0)).toBeNull();
+  });
+
+  it('treats an unparsable expires_at as expired and deletes the row', async () => {
+    const uid = addUser();
+    const s = await createSession(db, uid, { remember: false, now: T0 });
+    db.update(sessions).set({ expires_at: 'garbage' }).run();
+    expect(await getSession(withCookie(s.token), at(MIN))).toBeNull();
+    expect(db.select().from(sessions).all()).toHaveLength(0);
   });
 
   it('finds the session cookie among several', async () => {
@@ -178,6 +193,58 @@ describe('getSession', () => {
   });
 });
 
+describe('sliding cookie refresh', () => {
+  it('a slid lookup returns slid and a refreshCookie with the new Expires, Secure only over https', async () => {
+    const uid = addUser();
+    const s = await createSession(db, uid, { remember: false, now: T0 });
+    const info = await getSession(withCookie(s.token), at(10 * MIN));
+    expect(info?.slid).toBe(true);
+    expect(info?.refreshCookie).toBe(sessionCookie(s.token, info!.expiresAt, false));
+    expect(info?.refreshCookie).toContain(`Expires=${new Date(info!.expiresAt).toUTCString()}`);
+    expect(info?.refreshCookie).not.toContain('Secure');
+
+    const secure = await getSession(withCookie(s.token, {}, 'https://localhost/api/x'), at(20 * MIN));
+    expect(secure?.refreshCookie).toMatch(/; Secure$/);
+  });
+
+  it('a lookup within 5 minutes does not slide and has no refreshCookie', async () => {
+    const uid = addUser();
+    const s = await createSession(db, uid, { remember: false, now: T0 });
+    const info = await getSession(withCookie(s.token), at(2 * MIN));
+    expect(info?.slid).toBe(false);
+    expect(info?.refreshCookie).toBeUndefined();
+  });
+
+  it('getSessionByToken reports slid but sets no cookie itself', async () => {
+    const uid = addUser();
+    const s = await createSession(db, uid, { remember: false, now: T0 });
+    const info = await getSessionByToken(s.token, at(10 * MIN));
+    expect(info?.slid).toBe(true);
+    expect(info?.refreshCookie).toBeUndefined();
+  });
+
+  it('handle() appends the refresh cookie only when the session slid', async () => {
+    const uid = addUser();
+    const s = await createSession(db, uid, { remember: false, now: T0 });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const route = handle(async (req) => {
+        await requireSession(req);
+        return json({ ok: true });
+      });
+      const ctx = { params: Promise.resolve({}) };
+      vi.setSystemTime(at(10 * MIN));
+      const slid = await route(withCookie(s.token), ctx);
+      expect(slid.headers.get('set-cookie')).toMatch(/^aim_session=.+; Expires=.+/);
+      vi.setSystemTime(at(12 * MIN));
+      const fresh = await route(withCookie(s.token), ctx);
+      expect(fresh.headers.get('set-cookie')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('requireSession', () => {
   it('is 401 without a cookie or with a bad token', async () => {
     const err = await requireSession(new Request('http://localhost/api/x')).catch((e: unknown) => e);
@@ -199,12 +266,22 @@ describe('requireSession', () => {
       csrf: 'off',
       tokenHash: '',
       expiresAt: '',
+      slid: false,
     });
+  });
+
+  it('records the resolved session for sessionOf', async () => {
+    const uid = addUser();
+    const s = await createSession(db, uid, { remember: false });
+    const req = withCookie(s.token);
+    expect(sessionOf(req)).toBeUndefined();
+    const info = await requireSession(req);
+    expect(sessionOf(req)).toBe(info);
   });
 });
 
 describe('requireCsrf', () => {
-  const session = { user: { id: 1, username: 'a' }, csrf: 'tok-123', tokenHash: 'h', expiresAt: '' };
+  const session = { user: { id: 1, username: 'a' }, csrf: 'tok-123', tokenHash: 'h', expiresAt: '', slid: false };
   const req = (method: string, csrf?: string) =>
     new Request('http://localhost/api/x', {
       method,
@@ -294,6 +371,23 @@ describe('ensureEnvUser and userCount', () => {
     expect(await verifyPassword(second.password_hash, 'second-pass')).toBe(true);
     expect(await verifyPassword(second.password_hash, 'first-pass')).toBe(false);
     expect((await getSessionByToken(s.token))?.user.id).toBe(first.id);
+  });
+
+  it('refuses a password under 8 characters: warns without the value, creates and overwrites nothing', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await ensureEnvUser(db, { AIM_USERNAME: 'root', AIM_PASSWORD: 'abc123' });
+      expect(await userCount(db)).toBe(0);
+      await ensureEnvUser(db, { AIM_USERNAME: 'root', AIM_PASSWORD: 'long-enough' });
+      const before = db.select().from(users).get()!.password_hash;
+      await ensureEnvUser(db, { AIM_USERNAME: 'root', AIM_PASSWORD: 'abc123' });
+      expect(db.select().from(users).get()!.password_hash).toBe(before);
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(String(warn.mock.calls[0]![0])).toContain('AIM_PASSWORD');
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('abc123');
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('does nothing unless both variables are set and non-empty', async () => {

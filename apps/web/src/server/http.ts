@@ -1,6 +1,7 @@
 import { ZodError } from 'zod';
 import type { z } from 'zod';
 import { HttpError } from '@aim/core/events';
+import { sessionOf } from './auth.ts';
 import { WorkerDownError } from './errors.ts';
 
 export type RouteHandler = (
@@ -44,7 +45,10 @@ export function handle(
 ): RouteHandler {
   return async (req, ctx) => {
     try {
-      return await fn(req, ctx);
+      const res = await fn(req, ctx);
+      const refresh = sessionOf(req)?.refreshCookie;
+      if (refresh) res.headers.append('set-cookie', refresh);
+      return res;
     } catch (err) {
       return errorResponse(err);
     }

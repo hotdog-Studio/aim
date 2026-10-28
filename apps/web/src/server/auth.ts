@@ -47,6 +47,10 @@ export interface SessionInfo {
   csrf: string;
   tokenHash: string;
   expiresAt: string;
+  /** True only when this lookup moved `expires_at`. */
+  slid: boolean;
+  /** Set-Cookie value carrying the slid expiry to the browser; `getSession` sets it when `slid`. */
+  refreshCookie?: string;
 }
 
 const randomToken = (): string => randomBytes(32).toString('base64url');
@@ -98,16 +102,18 @@ export async function getSessionByToken(
   if (!row) return null;
 
   const expiresMs = Date.parse(row.expires_at);
-  if (expiresMs <= now.getTime()) {
+  if (!(expiresMs > now.getTime())) {
     await deleteSession(db, tokenHash);
     return null;
   }
 
   let expiresAt = row.expires_at;
+  let slid = false;
   const lifetime = row.remember ? SESSION_LONG_MS : SESSION_SHORT_MS;
   const lastSlide = expiresMs - lifetime;
   if (now.getTime() - lastSlide > SLIDE_AFTER_MS) {
     expiresAt = new Date(now.getTime() + lifetime).toISOString();
+    slid = true;
     db.update(sessions).set({ expires_at: expiresAt }).where(eq(sessions.token_hash, tokenHash)).run();
   }
   return {
@@ -115,28 +121,39 @@ export async function getSessionByToken(
     csrf: row.csrf,
     tokenHash,
     expiresAt,
+    slid,
   };
 }
 
 function cookieValue(header: string | null, name: string): string | undefined {
   for (const part of (header ?? '').split(';')) {
-    const eq = part.indexOf('=');
-    if (eq > 0 && part.slice(0, eq).trim() === name) return part.slice(eq + 1).trim();
+    const sep = part.indexOf('=');
+    if (sep > 0 && part.slice(0, sep).trim() === name) return part.slice(sep + 1).trim();
   }
   return undefined;
 }
 
 export async function getSession(req: Request, now?: Date): Promise<SessionInfo | null> {
   const token = cookieValue(req.headers.get('cookie'), SESSION_COOKIE);
-  return token ? getSessionByToken(token, now) : null;
+  if (!token) return null;
+  const info = await getSessionByToken(token, now);
+  if (info?.slid) info.refreshCookie = sessionCookie(token, info.expiresAt, isSecureRequest(req));
+  return info;
+}
+
+const resolved = new WeakMap<Request, SessionInfo>();
+
+/** The session `requireSession` resolved for this request, if it has run. */
+export function sessionOf(req: Request): SessionInfo | undefined {
+  return resolved.get(req);
 }
 
 export async function requireSession(req: Request): Promise<SessionInfo> {
-  if (authDisabled()) {
-    return { user: { id: 0, username: 'anonymous' }, csrf: 'off', tokenHash: '', expiresAt: '' };
-  }
-  const session = await getSession(req);
+  const session: SessionInfo | null = authDisabled()
+    ? { user: { id: 0, username: 'anonymous' }, csrf: 'off', tokenHash: '', expiresAt: '', slid: false }
+    : await getSession(req);
   if (!session) throw new HttpError(401, 'Unauthorized');
+  resolved.set(req, session);
   return session;
 }
 
@@ -178,6 +195,10 @@ export async function ensureEnvUser(db: Db, env: Record<string, string | undefin
   const username = env.AIM_USERNAME;
   const password = env.AIM_PASSWORD;
   if (!username || !password) return;
+  if (!PasswordSchema.safeParse(password).success) {
+    console.warn('AIM_PASSWORD is shorter than 8 characters; not creating or updating the AIM_USERNAME user');
+    return;
+  }
   const passwordHash = await hashPassword(password);
   const existing = db.select({ id: users.id }).from(users).where(eq(users.username, username)).get();
   if (existing) {
