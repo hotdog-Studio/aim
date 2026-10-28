@@ -1,0 +1,356 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { migrateDb, settings, users } from '@aim/core/db';
+import type { PluginDescription, PluginLoadError } from '@aim/core/plugins';
+import { NotifierInstanceSchema, TransformInstanceSchema, defaultSettings } from '@aim/core/settings';
+import type { AppSettings } from '@aim/core/settings';
+import { startStubWorker } from '../../test/stub-worker.ts';
+import type { StubHandler, StubRoutes, StubWorker } from '../../test/stub-worker.ts';
+import * as route from '../app/api/settings/route.ts';
+import { CSRF_HEADER, SESSION_COOKIE, createSession } from './auth.ts';
+import { getDb, resetDbForTests } from './db.ts';
+import { readSettingsMasked, saveSettings, syntheticSecretSchema } from './settings.ts';
+import { resetWorkerClientForTests } from './worker-client.ts';
+
+const API_KEY = 'immich-secret-1a2b';
+
+const demo: PluginDescription = {
+  kind: 'exporter',
+  typeId: 'demo',
+  displayName: 'Demo NAS',
+  schema: z.toJSONSchema(z.object({ root: z.string(), api_key: z.string().meta({ secret: true }) }), {
+    io: 'input',
+  }) as Record<string, unknown>,
+  producesLocalCopy: true,
+  supportsTest: true,
+  builtin: true,
+};
+const described = (kind: PluginDescription['kind'], typeId: string, config: z.ZodType): PluginDescription => ({
+  kind,
+  typeId,
+  displayName: typeId,
+  schema: z.toJSONSchema(config, { io: 'input' }) as Record<string, unknown>,
+  producesLocalCopy: false,
+  supportsTest: kind === 'notifier',
+  builtin: true,
+});
+const plugins = [
+  demo,
+  described('transformer', 'convert', z.object({ profile: z.string(), quality: z.number() })),
+  described('notifier', 'ntfy', z.object({ topic: z.string(), token: z.string().meta({ secret: true }) })),
+];
+const loadError: PluginLoadError = { file: '/config/plugins/broken.mjs', error: 'Unexpected token' };
+
+const nas = { id: 'nas', type: 'demo', name: 'NAS', enabled: true, order: 0, config: { root: '/mnt/nas', api_key: API_KEY } };
+// An instance whose type no plugin describes any more (its drop-in file was removed).
+const old = {
+  id: 'old',
+  type: 'gone',
+  name: 'Old',
+  enabled: false,
+  order: 1,
+  config: { url: 'http://old.lan', token: 'tok-9876', port: 8080 },
+};
+const storedDoc = (): AppSettings => ({ ...defaultSettings(), exporters: [structuredClone(nas), structuredClone(old)] });
+const withTransformAndNotifier = (): AppSettings => ({
+  ...storedDoc(),
+  transforms: [{ ...TransformInstanceSchema.parse({ id: 'jpg', type: 'convert', name: 'JPG' }), config: { profile: 'srgb-small', quality: 90 } }],
+  notifiers: [{ ...NotifierInstanceSchema.parse({ id: 'phone', type: 'ntfy', name: 'Phone' }), config: { topic: 'aim-alerts', token: 'tok-wxyz' } }],
+});
+
+/** The validate stub rejects a document whose first exporter config carries `reject: true`. */
+const rejection = { path: 'exporters.0.config.reject', message: 'rejected' };
+const marksRejection = (body: unknown): boolean =>
+  (body as { exporters?: Array<{ config?: { reject?: unknown } }> }).exporters?.[0]?.config?.reject === true;
+
+/** A worker that dies mid-request: the connection is dropped before any answer. */
+const hangUp: StubHandler = (req) => {
+  req.socket.destroy();
+  return { status: 500 };
+};
+
+let stub: StubWorker | undefined;
+let dbDir: string;
+let cookie: string;
+let csrf: string;
+
+async function startStub(overrides: StubRoutes = {}): Promise<StubWorker> {
+  stub = await startStubWorker({
+    'GET /plugins': () => ({ status: 200, body: { plugins, errors: [loadError] } }),
+    'POST /settings/validate': (_req, body) => ({
+      status: 200,
+      body: { errors: marksRejection(body) ? [rejection] : [] },
+    }),
+    'POST /settings/reload': () => ({ status: 204 }),
+    ...overrides,
+  });
+  vi.stubEnv('AIM_WORKER_URL', stub.url);
+  vi.stubEnv('AIM_CONFIG_DIR', stub.configDir);
+  return stub;
+}
+
+const writeRow = (doc: unknown): void => {
+  getDb().insert(settings).values({ key: 'app', value: JSON.stringify(doc) }).run();
+};
+const rowText = (): string | undefined => getDb().select().from(settings).get()?.value;
+const row = (): unknown => JSON.parse(rowText() ?? 'null');
+const callsOf = (s: StubWorker) => s.calls.map((c) => `${c.method} ${c.path}`);
+
+interface CallOpts {
+  body?: unknown;
+  /** false sends no X-AIM-CSRF header. */
+  csrf?: boolean;
+  /** false sends no session cookie. */
+  session?: boolean;
+}
+
+function call(method: 'GET' | 'PUT', o: CallOpts = {}): Promise<Response> {
+  const headers: Record<string, string> = {};
+  if (o.session !== false) headers.cookie = cookie;
+  if (o.csrf !== false) headers[CSRF_HEADER] = csrf;
+  const init: RequestInit = { method, headers };
+  if (o.body !== undefined) {
+    headers['content-type'] = 'application/json';
+    init.body = JSON.stringify(o.body);
+  }
+  return route[method](new Request('http://localhost/api/settings', init), { params: Promise.resolve({}) });
+}
+
+beforeEach(async () => {
+  // The database lives apart from the stub's config dir, which close() removes.
+  dbDir = await mkdtemp(path.join(tmpdir(), 'aim-web-settings-'));
+  resetDbForTests(path.join(dbDir, 'aim.db'));
+  migrateDb(getDb());
+  const user = getDb()
+    .insert(users)
+    .values({ username: 'admin', password_hash: 'unused', created_at: new Date().toISOString() })
+    .returning({ id: users.id })
+    .get();
+  const session = await createSession(getDb(), user.id, { remember: false });
+  cookie = `${SESSION_COOKIE}=${session.token}`;
+  csrf = session.csrf;
+  resetWorkerClientForTests();
+});
+
+afterEach(async () => {
+  await stub?.close();
+  stub = undefined;
+  resetWorkerClientForTests();
+  resetDbForTests();
+  vi.unstubAllEnvs();
+  await rm(dbDir, { recursive: true, force: true });
+});
+
+describe('syntheticSecretSchema', () => {
+  it('marks every string-valued key secret and leaves the other keys out', () => {
+    expect(syntheticSecretSchema({ url: 'http://x', token: 't', port: 1, tls: true, nested: { a: 'b' } })).toEqual({
+      type: 'object',
+      properties: { url: { type: 'string', secret: true }, token: { type: 'string', secret: true } },
+    });
+    expect(syntheticSecretSchema({})).toEqual({ type: 'object', properties: {} });
+  });
+});
+
+describe('readSettingsMasked', () => {
+  it("masks each secret by its type's schema and returns the plugin list and load errors", async () => {
+    const s = await startStub();
+    writeRow(storedDoc());
+    const read = await readSettingsMasked(getDb());
+    expect(read.settings.exporters[0]).toEqual({ ...nas, config: { root: '/mnt/nas', api_key: '••••1a2b' } });
+    expect(read.settings.general).toEqual(defaultSettings().general);
+    expect(read.plugins).toEqual(plugins);
+    expect(read.plugin_errors).toEqual([loadError]);
+    expect(callsOf(s)).toEqual(['GET /plugins']);
+  });
+
+  it('masks every string value of an instance whose type is unknown', async () => {
+    await startStub();
+    writeRow(storedDoc());
+    const read = await readSettingsMasked(getDb());
+    expect(read.settings.exporters[1]).toEqual({ ...old, config: { url: '••••.lan', token: '••••9876', port: 8080 } });
+    expect(JSON.stringify(read)).not.toContain(API_KEY);
+    expect(JSON.stringify(read)).not.toContain('tok-9876');
+  });
+
+  it('masks transform and notifier instances by the schema of their own kind', async () => {
+    await startStub();
+    writeRow(withTransformAndNotifier());
+    const read = await readSettingsMasked(getDb());
+    expect(read.settings.transforms[0]?.config).toEqual({ profile: 'srgb-small', quality: 90 });
+    expect(read.settings.notifiers[0]?.config).toEqual({ topic: 'aim-alerts', token: '••••wxyz' });
+  });
+
+  it('reads the defaults before the worker has seeded the row', async () => {
+    await startStub();
+    expect((await readSettingsMasked(getDb())).settings).toEqual(defaultSettings());
+  });
+});
+
+describe('saveSettings', () => {
+  it('stores the original key when the masked value comes back', async () => {
+    const s = await startStub();
+    writeRow(storedDoc());
+    const { settings: masked } = await readSettingsMasked(getDb());
+    s.calls.length = 0;
+    expect(await saveSettings(getDb(), masked)).toEqual({ ok: true });
+    expect(row()).toEqual(storedDoc());
+    expect(s.calls[1]?.body).toEqual(storedDoc()); // the worker validates the merged document
+  });
+
+  it('restores transform and notifier secrets by the schema of their own kind', async () => {
+    await startStub();
+    writeRow(withTransformAndNotifier());
+    const { settings: masked } = await readSettingsMasked(getDb());
+    expect(await saveSettings(getDb(), masked)).toEqual({ ok: true });
+    expect(row()).toEqual(withTransformAndNotifier());
+  });
+
+  it('stores a new key typed over the mask, and the other fields as sent', async () => {
+    await startStub();
+    writeRow(storedDoc());
+    const incoming = storedDoc();
+    incoming.exporters[0]!.config = { root: '/mnt/other', api_key: 'brand-new-key' };
+    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true });
+    expect(row()).toEqual(incoming);
+  });
+
+  it('restores the masked strings of an unknown-type instance from the stored one', async () => {
+    await startStub();
+    writeRow(storedDoc());
+    const incoming = storedDoc();
+    incoming.exporters[1]!.config = { url: '••••.lan', token: '••••9876', port: 9090 };
+    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true });
+    expect((row() as typeof incoming).exporters[1]!.config).toEqual({ url: 'http://old.lan', token: 'tok-9876', port: 9090 });
+  });
+
+  it('never stores a masked value for a new instance, which has nothing to restore from', async () => {
+    await startStub();
+    writeRow(storedDoc());
+    const incoming = storedDoc();
+    incoming.exporters.push({ ...structuredClone(nas), id: 'copy', name: 'Copy', config: { root: '/mnt/c', api_key: '••••1a2b' } });
+    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true });
+    expect((row() as typeof incoming).exporters[2]!.config).toEqual({ root: '/mnt/c' });
+  });
+
+  it('inserts the row when the worker has not seeded it yet', async () => {
+    const s = await startStub();
+    expect(rowText()).toBeUndefined();
+    expect(await saveSettings(getDb(), { general: { auto_import: false } })).toEqual({ ok: true });
+    expect(row()).toEqual({ ...defaultSettings(), general: { ...defaultSettings().general, auto_import: false } });
+    expect(callsOf(s)).toEqual(['GET /plugins', 'POST /settings/validate', 'POST /settings/reload']);
+  });
+
+  it('answers the schema errors with dotted paths and never calls the worker', async () => {
+    const s = await startStub();
+    const result = await saveSettings(getDb(), { general: { poll_interval_s: 99 }, exporters: [{ id: 'x' }] });
+    expect(result).toEqual({
+      ok: false,
+      errors: [
+        { path: 'general.poll_interval_s', message: expect.any(String) },
+        { path: 'exporters.0.type', message: expect.any(String) },
+        { path: 'exporters.0.name', message: expect.any(String) },
+      ],
+    });
+    expect(s.calls).toEqual([]);
+  });
+});
+
+describe('/api/settings', () => {
+  it('runs on the nodejs runtime', () => {
+    expect(route.runtime).toBe('nodejs');
+  });
+
+  it('GET answers the masked settings, the plugins and their load errors', async () => {
+    await startStub();
+    writeRow(storedDoc());
+    const res = await call('GET');
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { settings: { exporters: Array<{ config: unknown }> }; plugins: unknown; plugin_errors: unknown };
+    expect(body.settings.exporters[0]?.config).toEqual({ root: '/mnt/nas', api_key: '••••1a2b' });
+    expect(body.plugins).toEqual(plugins);
+    expect(body.plugin_errors).toEqual([loadError]);
+  });
+
+  it('GET and PUT answer 401 without a session and never call the worker', async () => {
+    const s = await startStub();
+    expect((await call('GET', { session: false })).status).toBe(401);
+    expect((await call('PUT', { session: false, body: storedDoc() })).status).toBe(401);
+    expect(s.calls).toEqual([]);
+    expect(rowText()).toBeUndefined();
+  });
+
+  it('PUT answers 403 without X-AIM-CSRF and never calls the worker', async () => {
+    const s = await startStub();
+    const res = await call('PUT', { csrf: false, body: storedDoc() });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: 'CSRF token mismatch' });
+    expect(s.calls).toEqual([]);
+    expect(rowText()).toBeUndefined();
+  });
+
+  it('PUT keeps the stored key for the masked value: one validate, then one reload', async () => {
+    const s = await startStub();
+    writeRow(storedDoc());
+    const { settings: masked } = (await (await call('GET')).json()) as { settings: unknown };
+    s.calls.length = 0;
+    const res = await call('PUT', { body: masked });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(row()).toEqual(storedDoc());
+    expect(callsOf(s)).toEqual(['GET /plugins', 'POST /settings/validate', 'POST /settings/reload']);
+  });
+
+  it('PUT answers 400 with the field path for poll_interval_s 99 and the worker sees no reload', async () => {
+    const s = await startStub();
+    writeRow(storedDoc());
+    const res = await call('PUT', { body: { ...storedDoc(), general: { poll_interval_s: 99 } } });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      error: 'validation',
+      errors: [{ path: 'general.poll_interval_s', message: expect.any(String) }],
+    });
+    expect(s.calls).toEqual([]); // no validate, and so no reload
+    expect(row()).toEqual(storedDoc());
+  });
+
+  it("PUT answers 400 with the worker's validation errors and writes nothing", async () => {
+    const s = await startStub();
+    writeRow(storedDoc());
+    const incoming = storedDoc();
+    incoming.exporters[0]!.config = { ...nas.config, reject: true };
+    const res = await call('PUT', { body: incoming });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'validation', errors: [rejection] });
+    expect(row()).toEqual(storedDoc());
+    expect(callsOf(s)).toEqual(['GET /plugins', 'POST /settings/validate']);
+  });
+
+  it('PUT answers 503 and leaves the row unchanged when the worker goes down during validate', async () => {
+    await startStub({ 'POST /settings/validate': hangUp });
+    writeRow(storedDoc());
+    const res = await call('PUT', { body: { ...storedDoc(), general: { auto_import: false } } });
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'Import service restarting' });
+    expect(row()).toEqual(storedDoc());
+  });
+
+  it('PUT answers 503 when the reload fails, the row keeps the new document, and a retry succeeds', async () => {
+    let reloadUp = false;
+    const s = await startStub({
+      'POST /settings/reload': (req, body) => (reloadUp ? { status: 204 } : hangUp(req, body)),
+    });
+    writeRow(storedDoc());
+    const incoming = { ...storedDoc(), general: { ...defaultSettings().general, auto_import: false } };
+    const res = await call('PUT', { body: incoming });
+    expect(res.status).toBe(503);
+    expect(row()).toEqual(incoming);
+    reloadUp = true;
+    const retry = await call('PUT', { body: incoming });
+    expect(retry.status).toBe(200);
+    expect(row()).toEqual(incoming);
+    expect(callsOf(s).filter((c) => c === 'POST /settings/reload')).toHaveLength(2);
+  });
+});

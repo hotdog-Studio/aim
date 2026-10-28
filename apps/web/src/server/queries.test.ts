@@ -110,6 +110,15 @@ describe('readStoredSettings', () => {
     expect(read).not.toEqual(defaultSettings());
     expect(read.exporters.map((e) => e.id)).toEqual(['nas']);
   });
+
+  it('replaces an invalid field with its default and keeps the rest, as the worker does', () => {
+    const stored = { ...defaultSettings(), general: { ...defaultSettings().general, poll_interval_s: 99, auto_import: false } };
+    stored.exporters = [{ id: 'nas', type: 'rclone', name: 'NAS', enabled: true, order: 0, config: {} }];
+    db.insert(settings).values({ key: 'app', value: JSON.stringify(stored) }).run();
+    const read = readStoredSettings(db);
+    expect(read.general).toMatchObject({ poll_interval_s: 3, auto_import: false });
+    expect(read.exporters.map((e) => e.id)).toEqual(['nas']);
+  });
 });
 
 describe('listVolumes', () => {

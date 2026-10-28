@@ -2,7 +2,7 @@ import type { Db, ExportResultRow, JobFileRow, JobLogRow, JobRow, VolumeRow } fr
 import type { JobFilesQuery, JobsQuery } from '@aim/core/events';
 import type { TreeNode } from '@aim/core/layout';
 import { CardRulesSchema, validateRules } from '@aim/core/rules';
-import { defaultSettings, parseSettings } from '@aim/core/settings';
+import { normaliseSettings } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
 
 // The read side of the catalogue. The web never writes these tables; the worker does.
@@ -38,15 +38,13 @@ export interface JobFileItem extends JobFileRow {
 
 const FILE_STATUSES = ['pending', 'imported', 'partial', 'failed', 'skipped', 'ignored', 'cancelled'];
 
-/** The settings document the worker stores under key 'app'; defaults when missing or unreadable. */
+/**
+ * The settings document stored under key 'app', read as leniently as the worker reads it:
+ * invalid fields fall back to their defaults, and a missing or unreadable row is the defaults.
+ */
 export function readStoredSettings(db: Db): AppSettings {
   const row = db.sqlite.prepare("SELECT value FROM settings WHERE key = 'app'").get() as { value: string } | undefined;
-  if (!row) return defaultSettings();
-  try {
-    return parseSettings(row.value);
-  } catch {
-    return defaultSettings();
-  }
+  return normaliseSettings(row?.value).settings;
 }
 
 // --- shared helpers -------------------------------------------------------
