@@ -5,6 +5,7 @@ import { FILE_STATUSES } from '@aim/core/events';
 import type { JobFilesQuery, JobsQuery } from '@aim/core/events';
 import type { TreeNode } from '@aim/core/layout';
 import { CardRulesSchema, validateRules } from '@aim/core/rules';
+import type { CardRules } from '@aim/core/rules';
 import { normaliseSettings } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
 import { localMidnightUtc, nextDate } from '../lib/zone.ts';
@@ -149,10 +150,16 @@ function withSummary(db: Db, job: JobBase): JobListItem {
 
 // --- volumes --------------------------------------------------------------
 
+/** A volume's stored `rules` text as rules; null when it has none, or none that can be read. */
+export function parseCardRules(rules: string | null): CardRules | null {
+  const parsed = CardRulesSchema.safeParse(parseJson(rules));
+  return parsed.success ? parsed.data : null;
+}
+
 function rulesErrors(rules: string | null, settings: AppSettings): string[] {
   if (rules === null) return [];
-  const parsed = CardRulesSchema.safeParse(parseJson(rules));
-  return parsed.success ? validateRules(parsed.data, settings) : ['Rules could not be read'];
+  const parsed = parseCardRules(rules);
+  return parsed === null ? ['Rules could not be read'] : validateRules(parsed, settings);
 }
 
 export function listVolumes(db: Db, settings: AppSettings): VolumeListItem[] {

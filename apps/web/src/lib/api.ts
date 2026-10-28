@@ -39,6 +39,25 @@ export async function api<T>(path: string, init: Omit<RequestInit, 'body'> & { j
   return (await res.json()) as T;
 }
 
+const UNREACHABLE = 'Cannot reach AIM. Try again.';
+
+/**
+ * What to tell the user about a failed call, one line each. A refusal with field errors gives
+ * each field's message, prefixed by its path below `scope` (a path equal to `scope` gets no
+ * prefix: `'rules.clock_offset'` reads `clock_offset: …` and `'rules'` just the message). Any
+ * other refusal gives its own message, and a call that got no answer from AIM says so.
+ */
+export function errorMessages(err: unknown, scope?: string): string[] {
+  if (!(err instanceof ApiError)) return [UNREACHABLE];
+  if (!err.errors?.length) return [err.message];
+  return err.errors.map(({ path, message }) => {
+    let field = path;
+    if (scope !== undefined && path === scope) field = '';
+    else if (scope !== undefined && path.startsWith(`${scope}.`)) field = path.slice(scope.length + 1);
+    return field ? `${field}: ${message}` : message;
+  });
+}
+
 /**
  * Whether the session is gone: `/api/state` answers 401. Any other answer, or no answer at all
  * (offline, the web app restarting), is not proof of that, so it is false.

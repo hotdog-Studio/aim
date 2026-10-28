@@ -1,0 +1,285 @@
+import { useEffect, useState } from 'react';
+import type { ReactElement, SubmitEvent } from 'react';
+import { CardRulesSchema } from '@aim/core/rules';
+import type { CardRules } from '@aim/core/rules';
+import { api, errorMessages } from '../../lib/api.ts';
+import { overrideKeyOf } from '../../lib/types.ts';
+import type { ExporterRef, OverrideKey, RulesContext, RulesExporter } from '../../lib/types.ts';
+import { Button } from '../ui/Button.tsx';
+import { Field } from '../ui/Field.tsx';
+
+/** A boolean a card may override: left to the global setting, or forced on or off. */
+type Tri = 'inherit' | 'on' | 'off';
+
+interface FormState {
+  exporters: string[];
+  transforms: string[];
+  /** Exporter id → the text typed for its type's override. */
+  overrides: Partial<Record<string, string>>;
+  auto_import: Tri;
+  require_dcim: Tri;
+  extensions: string;
+  clock_offset: string;
+}
+
+const OVERRIDE_LABELS: Record<OverrideKey, string> = {
+  folder_template: 'Folder template',
+  album_template: 'Album template',
+  path: 'Path',
+};
+
+const OFFSET_ERROR = 'Use a value like +1h, -30m or +90s';
+const SAVED_FOR_MS = 3000;
+const LEGEND = 'mb-1 font-semibold';
+const HINT = 'text-xs text-zinc-500';
+
+function triOf(value: boolean | undefined): Tri {
+  if (value === undefined) return 'inherit';
+  return value ? 'on' : 'off';
+}
+
+/** The enabled exporters that offer an override, each with its key. */
+function overridable(context: RulesContext): Array<{ exporter: RulesExporter; key: OverrideKey }> {
+  return context.exporters.flatMap((exporter) => {
+    const key = overrideKeyOf(exporter.type);
+    return key === undefined ? [] : [{ exporter, key }];
+  });
+}
+
+function formOf(rules: CardRules | null, context: RulesContext): FormState {
+  const overrides: FormState['overrides'] = {};
+  for (const { exporter, key } of overridable(context)) {
+    const value = rules?.exporter_overrides?.[exporter.id]?.[key];
+    if (typeof value === 'string') overrides[exporter.id] = value;
+  }
+  return {
+    exporters: rules?.exporters ?? [],
+    transforms: rules?.transforms ?? [],
+    overrides,
+    auto_import: triOf(rules?.auto_import),
+    require_dcim: triOf(rules?.require_dcim),
+    extensions: rules?.extensions ?? '',
+    clock_offset: rules?.clock_offset ?? '',
+  };
+}
+
+/** The ids checked, in pipeline order; only instances the form offers. */
+const checkedIds = (items: ExporterRef[], checked: string[]): string[] =>
+  items.filter((item) => checked.includes(item.id)).map((item) => item.id);
+
+/**
+ * The rules the form holds: only what differs from inheriting, with text trimmed and blanks
+ * left out. `{}` means the card inherits everything.
+ */
+function rulesFrom(form: FormState, context: RulesContext): CardRules {
+  const rules: CardRules = {};
+  const exporters = checkedIds(context.exporters, form.exporters);
+  if (exporters.length > 0) rules.exporters = exporters;
+  const transforms = checkedIds(context.transforms, form.transforms);
+  if (transforms.length > 0) rules.transforms = transforms;
+  const overrides: Record<string, Record<string, string>> = {};
+  for (const { exporter, key } of overridable(context)) {
+    const value = form.overrides[exporter.id]?.trim();
+    if (value) overrides[exporter.id] = { [key]: value };
+  }
+  if (Object.keys(overrides).length > 0) rules.exporter_overrides = overrides;
+  if (form.auto_import !== 'inherit') rules.auto_import = form.auto_import === 'on';
+  if (form.require_dcim !== 'inherit') rules.require_dcim = form.require_dcim === 'on';
+  const extensions = form.extensions.trim();
+  if (extensions) rules.extensions = extensions;
+  const offset = form.clock_offset.trim();
+  if (offset) rules.clock_offset = offset;
+  return rules;
+}
+
+/** One checkbox per enabled instance; none checked inherits the global pipeline. */
+function CheckList({
+  legend,
+  items,
+  checked,
+  onChange,
+}: Readonly<{ legend: string; items: ExporterRef[]; checked: string[]; onChange(ids: string[]): void }>): ReactElement {
+  return (
+    <fieldset>
+      <legend className={LEGEND}>{legend}</legend>
+      <div className="flex flex-wrap gap-x-3 gap-y-1">
+        {items.map((item) => (
+          <label key={item.id} className="flex items-center gap-1.5">
+            <input
+              type="checkbox"
+              checked={checked.includes(item.id)}
+              onChange={(e) => onChange(e.target.checked ? [...checked, item.id] : checked.filter((id) => id !== item.id))}
+            />
+            <span>{item.name}</span>
+          </label>
+        ))}
+      </div>
+      {checkedIds(items, checked).length === 0 && <p className={HINT}>inherits: all enabled</p>}
+    </fieldset>
+  );
+}
+
+function TriSelect({
+  label,
+  value,
+  inherited,
+  onChange,
+}: Readonly<{ label: string; value: Tri; inherited: boolean; onChange(value: Tri): void }>): ReactElement {
+  return (
+    <Field label={label}>
+      <select value={value} onChange={(e) => onChange(e.target.value as Tri)}>
+        <option value="inherit">{`inherits: ${inherited ? 'on' : 'off'}`}</option>
+        <option value="on">on</option>
+        <option value="off">off</option>
+      </select>
+    </Field>
+  );
+}
+
+export interface RulesFormProps {
+  volumeId: string;
+  rules: CardRules | null;
+  context: RulesContext;
+  /** Runs once the worker has stored the rules, with what it stored: null when the card inherits everything. */
+  onSaved(rules: CardRules | null): void;
+}
+
+/**
+ * A card's rules (spec "Per-card rules"): exporters and transforms to run, one override per
+ * exporter that offers one, auto-import and Require DCIM, extensions and the clock offset.
+ * Anything left blank or on "inherits" is not part of the rules, and a form with nothing set
+ * saves `rules: null`. The offset is checked here first; the worker checks the rest.
+ */
+export function RulesForm({ volumeId, rules, context, onSaved }: Readonly<RulesFormProps>): ReactElement {
+  const [form, setForm] = useState(() => formOf(rules, context));
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [offsetError, setOffsetError] = useState<string>();
+  const [errors, setErrors] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!saved) return;
+    const timer = setTimeout(() => setSaved(false), SAVED_FOR_MS);
+    return () => clearTimeout(timer);
+  }, [saved]);
+
+  function set<K extends keyof FormState>(key: K, value: FormState[K]): void {
+    setForm((f) => ({ ...f, [key]: value }));
+  }
+
+  function setOverride(exporterId: string, value: string): void {
+    setForm((f) => ({ ...f, overrides: { ...f.overrides, [exporterId]: value } }));
+  }
+
+  async function save(e: SubmitEvent<HTMLFormElement>): Promise<void> {
+    e.preventDefault();
+    setSaved(false);
+    setOffsetError(undefined);
+    setErrors([]);
+    const held = rulesFrom(form, context);
+    let next: CardRules | null = null;
+    if (Object.keys(held).length > 0) {
+      const parsed = CardRulesSchema.safeParse(held);
+      if (!parsed.success) {
+        const issues = parsed.error.issues;
+        if (issues.some((i) => i.path[0] === 'clock_offset')) setOffsetError(OFFSET_ERROR);
+        setErrors(issues.filter((i) => i.path[0] !== 'clock_offset').map((i) => `${i.path.join('.')}: ${i.message}`));
+        return;
+      }
+      next = parsed.data;
+    }
+    setBusy(true);
+    try {
+      await api(`/api/volumes/${encodeURIComponent(volumeId)}`, { method: 'PATCH', json: { rules: next } });
+      setForm(formOf(next, context));
+      setSaved(true);
+      onSaved(next);
+    } catch (err) {
+      setErrors(errorMessages(err, 'rules'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const overrides = overridable(context);
+  return (
+    <form onSubmit={(e) => void save(e)} className="max-w-xl space-y-3 py-1">
+      <CheckList
+        legend="Exporters"
+        items={context.exporters}
+        checked={form.exporters}
+        onChange={(ids) => set('exporters', ids)}
+      />
+      {context.transforms.length > 0 && (
+        <CheckList
+          legend="Transforms"
+          items={context.transforms}
+          checked={form.transforms}
+          onChange={(ids) => set('transforms', ids)}
+        />
+      )}
+      {overrides.length > 0 && (
+        <fieldset className="space-y-2">
+          <legend className={LEGEND}>Per-exporter overrides</legend>
+          {overrides.map(({ exporter, key }) => (
+            <Field key={exporter.id} label={`${exporter.name} · ${OVERRIDE_LABELS[key]}`}>
+              <input
+                className="w-full font-mono"
+                value={form.overrides[exporter.id] ?? ''}
+                placeholder={`inherits: ${exporter[key] ?? '(default)'}`}
+                onChange={(e) => setOverride(exporter.id, e.target.value)}
+              />
+            </Field>
+          ))}
+        </fieldset>
+      )}
+      <fieldset className="grid gap-2 sm:grid-cols-2">
+        <legend className={LEGEND}>Behaviour</legend>
+        <TriSelect
+          label="Auto-import"
+          value={form.auto_import}
+          inherited={context.general.auto_import}
+          onChange={(value) => set('auto_import', value)}
+        />
+        <TriSelect
+          label="Require DCIM"
+          value={form.require_dcim}
+          inherited={context.general.require_dcim}
+          onChange={(value) => set('require_dcim', value)}
+        />
+        <Field label="Extensions">
+          <input
+            className="w-full"
+            value={form.extensions}
+            placeholder={`inherits: ${context.general.extensions}`}
+            onChange={(e) => set('extensions', e.target.value)}
+          />
+        </Field>
+        <Field label="Clock offset" help="e.g. +1h, -30m, +90s" error={offsetError}>
+          <input
+            className="w-full"
+            value={form.clock_offset}
+            placeholder="+1h"
+            aria-invalid={offsetError ? true : undefined}
+            onChange={(e) => set('clock_offset', e.target.value)}
+          />
+        </Field>
+      </fieldset>
+      <div className="flex items-center gap-2">
+        <Button type="submit" variant="primary" loading={busy}>
+          Save
+        </Button>
+        {saved && (
+          <output className="text-zinc-600 dark:text-zinc-400">Saved</output>
+        )}
+      </div>
+      {errors.length > 0 && (
+        <ul role="alert" className="text-red-700 dark:text-red-400">
+          {errors.map((message) => (
+            <li key={message}>{message}</li>
+          ))}
+        </ul>
+      )}
+    </form>
+  );
+}

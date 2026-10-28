@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, api, sessionExpired } from './api.ts';
+import { ApiError, api, errorMessages, sessionExpired } from './api.ts';
 
 const fetchMock = vi.fn();
 
@@ -91,5 +91,41 @@ describe('sessionExpired', () => {
     fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
     vi.stubGlobal('fetch', fetchMock);
     expect(await sessionExpired()).toBe(false);
+  });
+});
+
+describe('errorMessages', () => {
+  const rejected = new ApiError(400, 'validation', [
+    { path: 'rules', message: 'Exporter "gone" no longer exists' },
+    { path: 'rules.clock_offset', message: 'Invalid string' },
+    { path: 'rulesets', message: 'Not a sibling' },
+    { path: 'nickname', message: 'Too long' },
+    { path: '', message: 'Whole body' },
+  ]);
+
+  it('gives each rejected field its message, prefixed by the field’s path below the scope', () => {
+    expect(errorMessages(rejected, 'rules')).toEqual([
+      'Exporter "gone" no longer exists',
+      'clock_offset: Invalid string',
+      'rulesets: Not a sibling',
+      'nickname: Too long',
+      'Whole body',
+    ]);
+  });
+
+  it('prefixes every path without a scope', () => {
+    expect(errorMessages(new ApiError(400, 'validation', [{ path: 'nickname', message: 'Too long' }]))).toEqual([
+      'nickname: Too long',
+    ]);
+  });
+
+  it('is the error’s own message when no field was rejected', () => {
+    expect(errorMessages(new ApiError(409, 'Import in progress'))).toEqual(['Import in progress']);
+    expect(errorMessages(new ApiError(400, 'Bad Request', []), 'rules')).toEqual(['Bad Request']);
+  });
+
+  it('says AIM cannot be reached for anything but an answer from it', () => {
+    expect(errorMessages(new TypeError('Failed to fetch'))).toEqual(['Cannot reach AIM. Try again.']);
+    expect(errorMessages(undefined)).toEqual(['Cannot reach AIM. Try again.']);
   });
 });

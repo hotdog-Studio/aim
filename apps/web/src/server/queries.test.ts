@@ -19,6 +19,7 @@ import {
   listJobFiles,
   listJobs,
   listVolumes,
+  parseCardRules,
   readStoredSettings,
   recentJobs,
 } from './queries.ts';
@@ -141,6 +142,26 @@ describe('listVolumes', () => {
     expect(v1!.rules_errors).toEqual(['Exporter "gone" no longer exists']);
     expect(v2!.rules_errors).toEqual(['Rules could not be read']);
     expect(v3).toMatchObject({ job_count: 0, file_count: 0, last_job_at: null, rules_errors: [] });
+  });
+
+  it('flags a stored rule document that is not a rules object as unreadable', () => {
+    db.sqlite.prepare("UPDATE volumes SET rules = 'null' WHERE id = 'v3'").run();
+    expect(listVolumes(db, defaultSettings())[2]!.rules_errors).toEqual(['Rules could not be read']);
+  });
+});
+
+describe('parseCardRules', () => {
+  it('reads a volume’s stored rules text', () => {
+    expect(parseCardRules(JSON.stringify({ exporters: ['nas'], clock_offset: '+1h' }))).toEqual({
+      exporters: ['nas'],
+      clock_offset: '+1h',
+    });
+  });
+
+  it('is null for no rules and for text that is not valid rules', () => {
+    for (const text of [null, '{nope', 'null', '[]', '{"color":"red"}', '{"clock_offset":"abc"}']) {
+      expect(parseCardRules(text)).toBeNull();
+    }
   });
 });
 
