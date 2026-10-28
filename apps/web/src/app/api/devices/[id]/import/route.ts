@@ -7,4 +7,5 @@ export const POST = forward({
   method: 'POST',
   path: ({ id }) => `/devices/${encodeURIComponent(id)}/import`,
   body: ImportCommandSchema,
+  optionalBody: true,
 });

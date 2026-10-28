@@ -1,10 +1,5 @@
-import { PluginTestBodySchema } from '@aim/core/events';
-import { forward } from '../../../../server/worker-client.ts';
+import { pluginTestRoute } from '../../../../server/plugin-test.ts';
 
 export const runtime = 'nodejs';
 
-export const POST = forward({
-  method: 'POST',
-  path: () => '/plugins/test',
-  body: PluginTestBodySchema.omit({ kind: true }).transform((b) => ({ kind: 'notifier' as const, ...b })),
-});
+export const POST = pluginTestRoute('notifier');

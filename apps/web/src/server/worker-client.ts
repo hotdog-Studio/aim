@@ -133,6 +133,14 @@ export interface ForwardOptions {
   body?: z.ZodType;
   /** Whether the CSRF header is checked; every method but GET by default. */
   mutating?: boolean;
+  /** An empty request body is parsed as `{}` (a schema whose fields are all optional, ruling R63). */
+  optionalBody?: boolean;
+}
+
+/** The worker's status and body as this route's response: JSON relayed as is, an empty body (204) as none. */
+export async function relay(res: Response): Promise<Response> {
+  const data = await bodyOf(res);
+  return data === undefined ? new Response(null, { status: res.status }) : json(data, { status: res.status });
 }
 
 /**
@@ -145,9 +153,10 @@ export function forward(opts: ForwardOptions): RouteHandler {
     const session = await requireSession(req);
     if (mutating) requireCsrf(req, session);
     const params = await ctx.params;
-    const body = opts.body ? JSON.stringify(await readJson(req, opts.body)) : undefined;
+    const body = opts.body
+      ? JSON.stringify(await readJson(req, opts.body, { optional: opts.optionalBody }))
+      : undefined;
     const res = await workerFetch(opts.path(params, new URL(req.url)), { method: opts.method, body });
-    const data = await bodyOf(res);
-    return data === undefined ? new Response(null, { status: res.status }) : json(data, { status: res.status });
+    return relay(res);
   });
 }

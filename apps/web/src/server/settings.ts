@@ -56,22 +56,58 @@ export async function readSettingsMasked(db: Db): Promise<MaskedSettings> {
   return { settings, plugins, plugin_errors: errors };
 }
 
+interface InstanceConfig {
+  type: string;
+  config: Config;
+}
+
+/**
+ * `incoming`'s config with its masked values restored from `prior`, the stored instance with the
+ * same id, by the schema of `incoming.type`. With no prior, or a prior of another type, there is
+ * nothing to restore from, so a masked value is dropped: one plugin type never inherits another's
+ * secret.
+ */
+function restoreConfig(
+  incoming: InstanceConfig,
+  prior: InstanceConfig | undefined,
+  kind: PluginKind,
+  plugins: PluginDescription[],
+): Config {
+  const existing = prior?.type === incoming.type ? prior.config : undefined;
+  return mergeMaskedConfig(incoming.config, existing, schemaOf(plugins, kind, incoming.type));
+}
+
 /**
  * Each incoming instance's masked values restored from the stored instance with the same id and
- * type in the same list. A new instance, or one whose type changed, has nothing to restore from,
- * so a masked value in it is dropped: one plugin type never inherits another's secret.
+ * type in the same list; a new instance, or one whose type changed, keeps no masked value.
  */
 function restoreSecrets(incoming: AppSettings, stored: AppSettings, plugins: PluginDescription[]): AppSettings {
   const merged = structuredClone(incoming);
   for (const { list, kind } of INSTANCE_LISTS) {
-    const before = new Map<string, { type: string; config: Config }>(stored[list].map((i) => [i.id, i]));
+    const before = new Map<string, InstanceConfig>(stored[list].map((i) => [i.id, i]));
     for (const instance of merged[list]) {
-      const prior = before.get(instance.id);
-      const existing = prior?.type === instance.type ? prior.config : undefined;
-      instance.config = mergeMaskedConfig(instance.config, existing, schemaOf(plugins, kind, instance.type));
+      instance.config = restoreConfig(instance, before.get(instance.id), kind, plugins);
     }
   }
   return merged;
+}
+
+/**
+ * Ruling R66: the config for testing the saved instance `id` of `kind` with the values the browser
+ * sent. Its masked values are restored from the stored instance of that id and type in `kind`'s
+ * list (exporters or notifiers), by the type's schema from the worker's `GET /plugins` (or
+ * UNKNOWN_CONFIG_SCHEMA), exactly as a save restores them.
+ */
+export async function restoreTestConfig(
+  db: Db,
+  kind: 'exporter' | 'notifier',
+  id: string,
+  incoming: InstanceConfig,
+): Promise<Config> {
+  const { plugins } = await workerJson<PluginsReply>('/plugins');
+  const stored = readStoredSettings(db);
+  const list: Array<InstanceConfig & { id: string }> = kind === 'exporter' ? stored.exporters : stored.notifiers;
+  return restoreConfig(incoming, list.find((i) => i.id === id), kind, plugins);
 }
 
 /** Ruling R52: an upsert, so a save before the worker's first run (no row yet) persists. */

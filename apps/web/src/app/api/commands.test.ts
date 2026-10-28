@@ -2,10 +2,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { migrateDb, users } from '@aim/core/db';
+import { migrateDb, sessions, settings, users } from '@aim/core/db';
+import type { PluginDescription } from '@aim/core/plugins';
+import { AppSettingsSchema } from '@aim/core/settings';
 import { startStubWorker } from '../../../test/stub-worker.ts';
 import type { StubRoutes, StubWorker } from '../../../test/stub-worker.ts';
-import { CSRF_HEADER, SESSION_COOKIE, createSession } from '../../server/auth.ts';
+import { CSRF_HEADER, SESSION_COOKIE, SESSION_SHORT_MS, createSession } from '../../server/auth.ts';
 import { getDb, resetDbForTests } from '../../server/db.ts';
 import type { RouteHandler } from '../../server/http.ts';
 import { resetWorkerClientForTests, workerToken } from '../../server/worker-client.ts';
@@ -19,6 +21,7 @@ import * as layoutPreview from './layout/preview/route.ts';
 import * as notifiersTest from './notifiers/test/route.ts';
 import * as plugins from './plugins/route.ts';
 import * as rcloneRemotes from './rclone/remotes/route.ts';
+import * as settingsRoute from './settings/route.ts';
 import * as state from './state/route.ts';
 import * as volume from './volumes/[id]/route.ts';
 import * as volumeHistory from './volumes/[id]/history/route.ts';
@@ -38,8 +41,10 @@ async function startStub(routes: StubRoutes): Promise<StubWorker> {
 interface CallOpts {
   params?: Record<string, string>;
   body?: unknown;
-  /** false sends no X-AIM-CSRF header. */
-  csrf?: boolean;
+  /** A body sent as is instead of `body` JSON-encoded. */
+  raw?: string;
+  /** false sends no X-AIM-CSRF header; a string sends that value instead of the session's token. */
+  csrf?: boolean | string;
   /** false sends no session cookie. */
   session?: boolean;
 }
@@ -47,15 +52,22 @@ interface CallOpts {
 function call(route: RouteHandler, method: string, url: string, o: CallOpts = {}): Promise<Response> {
   const headers: Record<string, string> = {};
   if (o.session !== false) headers.cookie = cookie;
-  if (o.csrf !== false) headers[CSRF_HEADER] = csrf;
-  if (o.body !== undefined) headers['content-type'] = 'application/json';
+  if (o.csrf !== false) headers[CSRF_HEADER] = typeof o.csrf === 'string' ? o.csrf : csrf;
   const init: RequestInit = { method, headers };
-  if (o.body !== undefined) init.body = JSON.stringify(o.body);
+  const body = o.raw ?? (o.body === undefined ? undefined : JSON.stringify(o.body));
+  if (body !== undefined) {
+    headers['content-type'] = 'application/json';
+    init.body = body;
+  }
   return route(new Request(`http://localhost${url}`, init), { params: Promise.resolve(o.params ?? {}) });
 }
 
 const importCard = (o: CallOpts = {}) =>
   call(importRoute.POST, 'POST', '/api/devices/fake-basic/import', { params: { id: 'fake-basic' }, ...o });
+
+const callsOf = (s: StubWorker): string[] => s.calls.map((c) => `${c.method} ${c.path}`);
+/** The body the stub's `POST /plugins/test` received. */
+const sentToTest = (s: StubWorker): unknown => s.calls.find((c) => c.path === '/plugins/test')?.body;
 
 beforeEach(async () => {
   // The session database lives apart from the stub's config dir, which close() removes mid-test.
@@ -99,6 +111,59 @@ describe('command routes', () => {
     expect(s.calls).toEqual([]);
   });
 
+  // Every mutating route the web serves for the UI; each must refuse a missing or wrong token.
+  it.each([
+    { name: 'POST /api/devices/{id}/import', route: importRoute.POST, method: 'POST', body: { exporters: ['nas'] } },
+    { name: 'POST /api/devices/{id}/unmount', route: unmountRoute.POST, method: 'POST' },
+    { name: 'POST /api/jobs/{id}/cancel', route: cancelRoute.POST, method: 'POST' },
+    { name: 'POST /api/jobs/{id}/retry', route: retryRoute.POST, method: 'POST' },
+    { name: 'PATCH /api/volumes/{id}', route: volume.PATCH, method: 'PATCH', body: { nickname: 'Drone' } },
+    { name: 'DELETE /api/volumes/{id}/history', route: volumeHistory.DELETE, method: 'DELETE' },
+    {
+      name: 'POST /api/layout/preview',
+      route: layoutPreview.POST,
+      method: 'POST',
+      body: { layout: { folder_template: '{YYYY}' }, root: '/import' },
+    },
+    { name: 'POST /api/exporters/test', route: exportersTest.POST, method: 'POST', body: { id: 'nas', type: 'folder', config: {} } },
+    { name: 'POST /api/notifiers/test', route: notifiersTest.POST, method: 'POST', body: { id: 'phone', type: 'ntfy', config: {} } },
+    { name: 'PUT /api/settings', route: settingsRoute.PUT, method: 'PUT', body: {} },
+  ])('$name answers 403 without the right X-AIM-CSRF and never calls the worker', async ({ route, method, body }) => {
+    const s = await startStub({});
+    for (const given of [false, 'not-the-token'] as const) {
+      const res = await call(route, method, '/api/x', { params: { id: '12' }, body, csrf: given });
+      expect(res.status, String(given)).toBe(403);
+      expect(await res.json()).toEqual({ error: 'CSRF token mismatch' });
+    }
+    expect(s.calls).toEqual([]);
+  });
+
+  it("under AIM_AUTH=off still answers 403 without X-AIM-CSRF, and forwards with 'off' (R65)", async () => {
+    vi.stubEnv('AIM_AUTH', 'off');
+    const s = await startStub({ 'POST /devices/fake-basic/import': () => ({ status: 202, body: { job_id: 3 } }) });
+    expect((await importCard({ body: {}, session: false, csrf: false })).status).toBe(403);
+    expect((await importCard({ body: {}, session: false, csrf: 'not-off' })).status).toBe(403);
+    expect(s.calls).toEqual([]);
+    const res = await importCard({ body: {}, session: false, csrf: 'off' });
+    expect(res.status).toBe(202);
+    expect(s.calls).toHaveLength(1);
+  });
+
+  it('sends the slid session its refresh cookie on an error answer too', async () => {
+    const s = await startStub({});
+    await workerToken();
+    await s.close();
+    const due = new Date(Date.now() + SESSION_SHORT_MS - 10 * 60_000).toISOString();
+    getDb().update(sessions).set({ expires_at: due }).run();
+    const res = await importCard({ body: {} });
+    expect(res.status).toBe(503);
+    const slid = getDb().select().from(sessions).get()!.expires_at;
+    expect(Date.parse(slid)).toBeGreaterThan(Date.parse(due));
+    expect(res.headers.getSetCookie()).toEqual([
+      `${cookie}; Path=/; HttpOnly; SameSite=Lax; Expires=${new Date(slid).toUTCString()}`,
+    ]);
+  });
+
   it('answers 401 without a session and never calls the worker', async () => {
     const s = await startStub({ 'GET /state': () => ({ status: 200, body: {} }) });
     const res = await call(state.GET, 'GET', '/api/state', { session: false });
@@ -112,6 +177,26 @@ describe('command routes', () => {
     expect(res.status).toBe(202);
     expect(await res.json()).toEqual({ job_id: 7 });
     expect(s.calls).toEqual([{ method: 'POST', path: '/devices/fake-basic/import', body: { exporters: ['nas'] } }]);
+  });
+
+  it('forwards a bodiless import as {} and relays 202 (R63)', async () => {
+    const s = await startStub({ 'POST /devices/fake-basic/import': () => ({ status: 202, body: { job_id: 8 } }) });
+    const res = await importCard();
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({ job_id: 8 });
+    expect(s.calls).toEqual([{ method: 'POST', path: '/devices/fake-basic/import', body: {} }]);
+  });
+
+  it('answers 400 for an import body that is not JSON, and for a bodiless PATCH, and never calls the worker', async () => {
+    const s = await startStub({});
+    const res = await importCard({ raw: 'exporters=nas' });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'Invalid JSON body' });
+    // optionalBody is the import route's alone: another route with a body schema still needs one.
+    const patch = await call(volume.PATCH, 'PATCH', '/api/volumes/v1', { params: { id: 'v1' } });
+    expect(patch.status).toBe(400);
+    expect(await patch.json()).toEqual({ error: 'Invalid JSON body' });
+    expect(s.calls).toEqual([]);
   });
 
   it('answers 400 for a body that fails the schema and never calls the worker', async () => {
@@ -237,5 +322,103 @@ describe('command routes', () => {
     const s = await startStub({});
     await call(unmountRoute.POST, 'POST', '/api/devices/x/unmount', { params: { id: 'a/b c' } });
     expect(s.calls.map((c) => c.path)).toEqual(['/devices/a%2Fb%20c/unmount']);
+  });
+});
+
+describe('plugin tests of a saved instance (R66)', () => {
+  const SECRET = 'secret-1a2b';
+  const MASKED = '••••1a2b';
+  const schema = { type: 'object', properties: { url: { type: 'string' }, api_key: { type: 'string', secret: true } } };
+  const plugin = (kind: 'exporter' | 'notifier', typeId: string): PluginDescription => ({
+    kind,
+    typeId,
+    displayName: typeId,
+    schema,
+    producesLocalCopy: false,
+    supportsTest: true,
+    builtin: true,
+  });
+  const plugins = [plugin('exporter', 'immich'), plugin('exporter', 'cloud'), plugin('notifier', 'ntfy'), plugin('notifier', 'gotify')];
+  const routes = [
+    { url: '/api/exporters/test', route: exportersTest, kind: 'exporter', id: 'photos', type: 'immich', otherType: 'cloud', otherListId: 'phone' },
+    { url: '/api/notifiers/test', route: notifiersTest, kind: 'notifier', id: 'phone', type: 'ntfy', otherType: 'gotify', otherListId: 'photos' },
+  ] as const;
+
+  beforeEach(() => {
+    const doc = AppSettingsSchema.parse({
+      exporters: [
+        { id: 'photos', type: 'immich', name: 'Photos', config: { url: 'http://immich.lan', api_key: SECRET } },
+        // A type the worker no longer describes: every string of its config counts as secret.
+        { id: 'legacy', type: 'gone', name: 'Legacy', config: { token: 'tok-9876', auth: { password: 'pw-5678' }, port: 1 } },
+      ],
+      notifiers: [{ id: 'phone', type: 'ntfy', name: 'Phone', config: { url: 'https://ntfy.sh/aim', api_key: SECRET } }],
+    });
+    getDb().insert(settings).values({ key: 'app', value: JSON.stringify(doc) }).run();
+  });
+
+  const pluginStub = () =>
+    startStub({
+      'GET /plugins': () => ({ status: 200, body: { plugins, errors: [] } }),
+      'POST /plugins/test': () => ({ status: 200, body: { ok: true, message: 'Connected' } }),
+    });
+  it.each(routes)('$url restores the masked secret from the stored instance $id', async ({ route, url, kind, id, type }) => {
+    const s = await pluginStub();
+    const res = await call(route.POST, 'POST', url, { body: { id, type, config: { url: 'http://new.lan', api_key: MASKED } } });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, message: 'Connected' });
+    expect(callsOf(s)).toEqual(['GET /plugins', 'POST /plugins/test']);
+    expect(sentToTest(s)).toEqual({ kind, type, config: { url: 'http://new.lan', api_key: SECRET } });
+  });
+
+  it.each(routes)('$url drops the masked value when the stored instance has another type', async ({ route, url, kind, id, otherType }) => {
+    const s = await pluginStub();
+    const res = await call(route.POST, 'POST', url, { body: { id, type: otherType, config: { url: 'u', api_key: MASKED } } });
+    expect(res.status).toBe(200);
+    expect(sentToTest(s)).toEqual({ kind, type: otherType, config: { url: 'u' } });
+  });
+
+  it.each(routes)("$url looks only in its own kind's list", async ({ route, url, kind, type, otherListId }) => {
+    const s = await pluginStub();
+    await call(route.POST, 'POST', url, { body: { id: otherListId, type, config: { url: 'u', api_key: MASKED } } });
+    expect(sentToTest(s)).toEqual({ kind, type, config: { url: 'u' } });
+  });
+
+  it.each(routes)('$url passes the config through as sent without an id', async ({ route, url, kind, type }) => {
+    const s = await pluginStub();
+    const config = { url: 'http://new.lan', api_key: MASKED };
+    const res = await call(route.POST, 'POST', url, { body: { type, config } });
+    expect(res.status).toBe(200);
+    expect(callsOf(s)).toEqual(['POST /plugins/test']);
+    expect(sentToTest(s)).toEqual({ kind, type, config });
+  });
+
+  it('restores every masked string of an instance whose type the worker does not describe', async () => {
+    const s = await pluginStub();
+    const config = { token: '••••9876', auth: { password: '••••5678' }, port: 2, extra: 'plain' };
+    await call(exportersTest.POST, 'POST', '/api/exporters/test', { body: { id: 'legacy', type: 'gone', config } });
+    expect(sentToTest(s)).toEqual({
+      kind: 'exporter',
+      type: 'gone',
+      config: { token: 'tok-9876', auth: { password: 'pw-5678' }, port: 2, extra: 'plain' },
+    });
+  });
+
+  it("relays the worker's answer when the test fails", async () => {
+    await startStub({
+      'GET /plugins': () => ({ status: 200, body: { plugins, errors: [] } }),
+      'POST /plugins/test': () => ({ status: 400, body: { errors: [{ path: 'url', message: 'Required' }] } }),
+    });
+    const res = await call(notifiersTest.POST, 'POST', '/api/notifiers/test', { body: { id: 'phone', type: 'ntfy', config: {} } });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ errors: [{ path: 'url', message: 'Required' }] });
+  });
+
+  it("answers 503 when the worker is down for the plugin list, before any test", async () => {
+    const s = await pluginStub();
+    await workerToken();
+    await s.close();
+    const res = await call(exportersTest.POST, 'POST', '/api/exporters/test', { body: { id: 'photos', type: 'immich', config: {} } });
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'Import service restarting' });
   });
 });
