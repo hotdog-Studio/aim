@@ -103,8 +103,12 @@ describe('readStoredSettings', () => {
     expect(readStoredSettings(db)).toEqual(defaultSettings());
     db.insert(settings).values({ key: 'app', value: '{bad' }).run();
     expect(readStoredSettings(db)).toEqual(defaultSettings());
-    db.update(settings).set({ value: JSON.stringify(defaultSettings()) }).run();
-    expect(readStoredSettings(db)).toEqual(defaultSettings());
+    const stored = defaultSettings();
+    stored.exporters = [{ id: 'nas', type: 'rclone', name: 'NAS', enabled: true, order: 0, config: {} }];
+    db.update(settings).set({ value: JSON.stringify(stored) }).run();
+    const read = readStoredSettings(db);
+    expect(read).not.toEqual(defaultSettings());
+    expect(read.exporters.map((e) => e.id)).toEqual(['nas']);
   });
 });
 
@@ -126,6 +130,7 @@ describe('listJobs', () => {
     expect(r.items.map((j) => j.id)).toEqual([3, 2]);
     expect(r).toMatchObject({ total: 3, page: 1, per_page: 2 });
     expect(listJobs(db, jq({ per_page: 2, page: 2 })).items.map((j) => j.id)).toEqual([1]);
+    expect(listJobs(db, jq({ per_page: 2, page: 3 }))).toMatchObject({ items: [], total: 3, page: 3 });
   });
 
   it('joins the volume and summarises exporters in order', () => {
@@ -194,6 +199,7 @@ describe('listJobFiles', () => {
     const r = listJobFiles(db, 2, fq({ per_page: 1, page: 2 }));
     expect(r.items).toHaveLength(1);
     expect(r.total).toBe(3);
+    expect(listJobFiles(db, 2, fq({ per_page: 2, page: 5 }))).toMatchObject({ items: [], total: 3 });
   });
 });
 

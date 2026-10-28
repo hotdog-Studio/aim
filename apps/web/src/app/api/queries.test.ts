@@ -118,6 +118,16 @@ describe('query routes', () => {
       expect(await missing.json()).toEqual({ error: 'File not found' });
     });
 
+    it('answers 404 for the log of an unknown or malformed job id', async () => {
+      for (const id of ['99', 'abc']) {
+        for (const query of ['', '?format=text']) {
+          const res = await call(getLog, `/api/jobs/${id}/log${query}`, { id });
+          expect(res.status).toBe(404);
+          expect(await res.json()).toEqual({ error: 'Job not found' });
+        }
+      }
+    });
+
     it('serves the log as json or text', async () => {
       const rows = (await (await call(getLog, '/api/jobs/1/log?after=2026-10-01T10:00:01Z', { id: '1' })).json()) as Array<{ line: string }>;
       expect(rows.map((r) => r.line)).toEqual(['second']);
