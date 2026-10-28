@@ -24,8 +24,9 @@ export default async function CardsPage() {
         <>
           <p className="mb-1 text-zinc-600 dark:text-zinc-400">{volumes.length === 1 ? '1 card' : `${volumes.length} cards`}</p>
           <ul className="space-y-2">
-            {volumes.map((volume) => (
-              <CardRow key={volume.id} volume={volume} rules={parseCardRules(volume.rules)} context={context} tz={tz} />
+            {/* The raw rules text stays on the server: the row gets them parsed (R82). */}
+            {volumes.map(({ rules, ...volume }) => (
+              <CardRow key={volume.id} volume={volume} rules={parseCardRules(rules)} context={context} tz={tz} />
             ))}
           </ul>
         </>

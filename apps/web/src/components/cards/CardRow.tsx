@@ -14,6 +14,9 @@ import { ForgetHistory } from './ForgetHistory.tsx';
 import { NicknameEdit } from './NicknameEdit.tsx';
 import { RulesForm } from './RulesForm.tsx';
 
+/** A listed card without its raw `rules` text: the row gets the rules parsed, and nothing in the browser reads the text (R82). */
+export type CardVolume = Omit<VolumeListItem, 'rules'>;
+
 /** What the worker answers to a PATCH: the volume row, without the list's counts. */
 type VolumeRow = Omit<VolumeListItem, 'job_count' | 'file_count' | 'last_job_at' | 'rules_errors'>;
 
@@ -23,7 +26,7 @@ const ERROR = 'text-red-700 dark:text-red-400';
 const counted = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? '' : 's'}`;
 
 export interface CardRowProps {
-  volume: VolumeListItem;
+  volume: CardVolume;
   /** The card's stored rules, parsed on the server: null when it has none, or none that can be read. */
   rules: CardRules | null;
   context: RulesContext;
@@ -45,7 +48,8 @@ export function CardRow({ volume: initial, rules: initialRules, context, tz }: R
 
   async function patch(body: { nickname: string } | { ignored: boolean }): Promise<void> {
     const row = await api<VolumeRow>(`/api/volumes/${encodeURIComponent(volume.id)}`, { method: 'PATCH', json: body });
-    setVolume((v) => ({ ...v, ...row }));
+    // The two fields these PATCHes change; the answer's raw rules text stays out of the state.
+    setVolume((v) => ({ ...v, nickname: row.nickname, ignored: row.ignored }));
   }
 
   async function setIgnored(ignored: boolean): Promise<void> {

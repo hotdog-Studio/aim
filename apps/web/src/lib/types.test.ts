@@ -48,13 +48,20 @@ describe('overrideKeyOf', () => {
   });
 });
 
-describe('rulesContext (R72)', () => {
+describe('rulesContext (R72, R82)', () => {
   const settings = AppSettingsSchema.parse({
     general: { auto_import: false, require_dcim: true, extensions: 'jpg,wav', poll_interval_s: 5, ask_on_new_card: true },
     exporters: [
       { id: 'b2', type: 'rclone', name: 'B2', order: 2, config: { path: 'b2:photos', remote: 'b2', token: 'r-secret' } },
       { id: 'nas', type: 'folder', name: 'NAS', order: 0, config: { root: '/import', folder_template: '{YYYY}/{YYYY}-{MM}-{DD}' } },
-      { id: 'cold', type: 'folder', name: 'Cold', enabled: false, order: 1, config: { folder_template: 'cold/{YYYY}' } },
+      {
+        id: 'cold',
+        type: 'folder',
+        name: 'Cold',
+        enabled: false,
+        order: 1,
+        config: { folder_template: 'cold/{YYYY}', root: '/cold-root', password: 'c-secret' },
+      },
       {
         id: 'photos',
         type: 'immich',
@@ -73,16 +80,19 @@ describe('rulesContext (R72)', () => {
     notifiers: [{ id: 'ntfy', type: 'ntfy', name: 'Phone', config: { token: 'n-secret' } }],
   });
 
-  it('lists the enabled exporters and transforms in order, copying each type’s override default only', () => {
+  it('lists every exporter and transform, disabled ones too, in order, copying each type’s override default only', () => {
     expect(rulesContext(settings)).toStrictEqual({
       exporters: [
         { id: 'nas', type: 'folder', name: 'NAS', enabled: true, order: 0, folder_template: '{YYYY}/{YYYY}-{MM}-{DD}' },
+        // Equal orders keep list order: cold comes before photos in the settings.
+        { id: 'cold', type: 'folder', name: 'Cold', enabled: false, order: 1, folder_template: 'cold/{YYYY}' },
         { id: 'photos', type: 'immich', name: 'Immich', enabled: true, order: 1, album_template: '{date} DJI' },
         { id: 'b2', type: 'rclone', name: 'B2', enabled: true, order: 2, path: 'b2:photos' },
         { id: 'odd', type: 'folder', name: 'Odd', enabled: true, order: 3 },
         { id: 'bucket', type: 's3', name: 'S3', enabled: true, order: 4 },
       ],
       transforms: [
+        { id: 'dng', type: 'dng', name: 'DNG', enabled: false, order: 0 },
         { id: 'strip', type: 'exif-strip', name: 'Strip GPS', enabled: true, order: 0 },
         { id: 'heic', type: 'heic-to-jpeg', name: 'HEIC to JPEG', enabled: true, order: 1 },
       ],
@@ -90,9 +100,9 @@ describe('rulesContext (R72)', () => {
     });
   });
 
-  it('carries nothing else of any config, so no secret reaches the browser', () => {
+  it('carries nothing else of any config, enabled or not, so no secret reaches the browser', () => {
     const text = JSON.stringify(rulesContext(settings));
-    for (const leak of ['secret', 'immich.lan', '/import', 'remote', 'quality', 'cold', 'b/x', 'poll_interval_s', 'ntfy']) {
+    for (const leak of ['secret', 'immich.lan', '/import', '/cold-root', 'password', 'remote', 'quality', 'b/x', 'poll_interval_s', 'ntfy']) {
       expect(text).not.toContain(leak);
     }
   });

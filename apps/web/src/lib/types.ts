@@ -28,10 +28,14 @@ export function overrideKeyOf(type: string): OverrideKey | undefined {
   return OVERRIDE_KEYS.get(type);
 }
 
-/** An enabled exporter as the rules form sees it: its ref, plus the global value of its type's override. */
+/** An exporter as the rules form sees it: its ref, plus the global value of its type's override. */
 export type RulesExporter = ExporterRef & Partial<Record<OverrideKey, string>>;
 
-/** What the Cards rules form needs of the settings, and nothing more: client components never get `AppSettings` (R72). */
+/**
+ * What the Cards rules form needs of the settings, and nothing more: client components never get
+ * `AppSettings` (R72). Every instance is listed, disabled ones too (`enabled: false`), so stored
+ * rules that name a disabled instance can be shown and kept (R82).
+ */
 export interface RulesContext {
   exporters: RulesExporter[];
   transforms: ExporterRef[];
@@ -46,15 +50,15 @@ function rulesExporter(exporter: ExporterInstance): RulesExporter {
 }
 
 /**
- * The rules form's context: the enabled exporters and transforms in pipeline order, and the
- * three behaviour defaults a card can override. Of an exporter's config it copies only the
- * value of its type's override key (see `overrideKeyOf`), and only when that is a string.
+ * The rules form's context: every exporter and transform, enabled or not, in pipeline order, and
+ * the three behaviour defaults a card can override (R82). Of an exporter's config it copies only
+ * the value of its type's override key (see `overrideKeyOf`), and only when that is a string.
  */
 export function rulesContext(settings: AppSettings): RulesContext {
   const { auto_import, require_dcim, extensions } = settings.general;
   return {
-    exporters: settings.exporters.filter((e) => e.enabled).toSorted(byOrder).map(rulesExporter),
-    transforms: settings.transforms.filter((t) => t.enabled).toSorted(byOrder).map(refOf),
+    exporters: settings.exporters.toSorted(byOrder).map(rulesExporter),
+    transforms: settings.transforms.toSorted(byOrder).map(refOf),
     general: { auto_import, require_dcim, extensions },
   };
 }

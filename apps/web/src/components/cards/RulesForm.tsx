@@ -11,9 +11,21 @@ import { Field } from '../ui/Field.tsx';
 /** A boolean a card may override: left to the global setting, or forced on or off. */
 type Tri = 'inherit' | 'on' | 'off';
 
+/** The form's part of one instance list (exporters or transforms). */
+interface ListState {
+  /** The ids checked: instances the context lists, enabled or not. */
+  checked: string[];
+  /** Stored ids the settings no longer hold (deleted instances): shown, and left out of the next save. */
+  removed: string[];
+  /** The stored rules listed none (`[]`), which runs none; saving normalises that to inherit. */
+  storedEmpty: boolean;
+}
+
+type ListName = 'exporters' | 'transforms';
+
 interface FormState {
-  exporters: string[];
-  transforms: string[];
+  exporters: ListState;
+  transforms: ListState;
   /** Exporter id → the text typed for its type's override. */
   overrides: Partial<Record<string, string>>;
   auto_import: Tri;
@@ -38,12 +50,26 @@ function triOf(value: boolean | undefined): Tri {
   return value ? 'on' : 'off';
 }
 
-/** The enabled exporters that offer an override, each with its key. */
+/** An instance's name, marked when it is disabled: its box still works, so a rule naming it is kept (R82). */
+const labelOf = (item: ExporterRef): string => (item.enabled ? item.name : `${item.name} (disabled)`);
+
+/** The exporters, enabled or not, that offer an override, each with its key. */
 function overridable(context: RulesContext): Array<{ exporter: RulesExporter; key: OverrideKey }> {
   return context.exporters.flatMap((exporter) => {
     const key = overrideKeyOf(exporter.type);
     return key === undefined ? [] : [{ exporter, key }];
   });
+}
+
+/** One list's state from the stored ids; `alsoNamed` are further stored ids (override keys) to report if unknown. */
+function listOf(stored: string[] | undefined, items: ExporterRef[], alsoNamed: string[] = []): ListState {
+  const known = new Set(items.map((item) => item.id));
+  const ids = stored ?? [];
+  return {
+    checked: ids.filter((id) => known.has(id)),
+    removed: [...new Set([...ids, ...alsoNamed])].filter((id) => !known.has(id)),
+    storedEmpty: stored?.length === 0,
+  };
 }
 
 function formOf(rules: CardRules | null, context: RulesContext): FormState {
@@ -53,8 +79,8 @@ function formOf(rules: CardRules | null, context: RulesContext): FormState {
     if (typeof value === 'string') overrides[exporter.id] = value;
   }
   return {
-    exporters: rules?.exporters ?? [],
-    transforms: rules?.transforms ?? [],
+    exporters: listOf(rules?.exporters, context.exporters, Object.keys(rules?.exporter_overrides ?? {})),
+    transforms: listOf(rules?.transforms, context.transforms),
     overrides,
     auto_import: triOf(rules?.auto_import),
     require_dcim: triOf(rules?.require_dcim),
@@ -69,13 +95,13 @@ const checkedIds = (items: ExporterRef[], checked: string[]): string[] =>
 
 /**
  * The rules the form holds: only what differs from inheriting, with text trimmed and blanks
- * left out. `{}` means the card inherits everything.
+ * left out. `{}` means the card inherits everything. Ids of deleted instances are left out.
  */
 function rulesFrom(form: FormState, context: RulesContext): CardRules {
   const rules: CardRules = {};
-  const exporters = checkedIds(context.exporters, form.exporters);
+  const exporters = checkedIds(context.exporters, form.exporters.checked);
   if (exporters.length > 0) rules.exporters = exporters;
-  const transforms = checkedIds(context.transforms, form.transforms);
+  const transforms = checkedIds(context.transforms, form.transforms.checked);
   if (transforms.length > 0) rules.transforms = transforms;
   const overrides: Record<string, Record<string, string>> = {};
   for (const { exporter, key } of overridable(context)) {
@@ -92,16 +118,21 @@ function rulesFrom(form: FormState, context: RulesContext): CardRules {
   return rules;
 }
 
-/** One checkbox per enabled instance; none checked inherits the global pipeline. */
+/**
+ * One checkbox per instance, disabled ones marked; none checked inherits the global pipeline.
+ * Under it: what a stored empty list means, and the stored ids a save will drop.
+ */
 function CheckList({
-  legend,
+  name,
   items,
-  checked,
+  list,
   onChange,
-}: Readonly<{ legend: string; items: ExporterRef[]; checked: string[]; onChange(ids: string[]): void }>): ReactElement {
+}: Readonly<{ name: ListName; items: ExporterRef[]; list: ListState; onChange(checked: string[]): void }>): ReactElement {
+  const { checked, removed, storedEmpty } = list;
+  const none = checked.length === 0;
   return (
     <fieldset>
-      <legend className={LEGEND}>{legend}</legend>
+      <legend className={LEGEND}>{name === 'exporters' ? 'Exporters' : 'Transforms'}</legend>
       <div className="flex flex-wrap gap-x-3 gap-y-1">
         {items.map((item) => (
           <label key={item.id} className="flex items-center gap-1.5">
@@ -110,11 +141,13 @@ function CheckList({
               checked={checked.includes(item.id)}
               onChange={(e) => onChange(e.target.checked ? [...checked, item.id] : checked.filter((id) => id !== item.id))}
             />
-            <span>{item.name}</span>
+            <span>{labelOf(item)}</span>
           </label>
         ))}
       </div>
-      {checkedIds(items, checked).length === 0 && <p className={HINT}>inherits: all enabled</p>}
+      {none && <p className={HINT}>inherits: all enabled</p>}
+      {none && storedEmpty && <p className={HINT}>{`Stored rule lists no ${name}; saving inherits all enabled.`}</p>}
+      {removed.length > 0 && <p className={HINT}>{`removed on save: ${removed.join(', ')}`}</p>}
     </fieldset>
   );
 }
@@ -149,6 +182,8 @@ export interface RulesFormProps {
  * exporter that offers one, auto-import and Require DCIM, extensions and the clock offset.
  * Anything left blank or on "inherits" is not part of the rules, and a form with nothing set
  * saves `rules: null`. The offset is checked here first; the worker checks the rest.
+ * Disabled instances are offered too, so a rule that names one survives an unrelated save; ids
+ * of deleted instances are listed as "removed on save" and dropped (R82).
  */
 export function RulesForm({ volumeId, rules, context, onSaved }: Readonly<RulesFormProps>): ReactElement {
   const [form, setForm] = useState(() => formOf(rules, context));
@@ -169,6 +204,10 @@ export function RulesForm({ volumeId, rules, context, onSaved }: Readonly<RulesF
 
   function setOverride(exporterId: string, value: string): void {
     setForm((f) => ({ ...f, overrides: { ...f.overrides, [exporterId]: value } }));
+  }
+
+  function setChecked(name: ListName, checked: string[]): void {
+    setForm((f) => ({ ...f, [name]: { ...f[name], checked } }));
   }
 
   async function save(e: SubmitEvent<HTMLFormElement>): Promise<void> {
@@ -202,27 +241,30 @@ export function RulesForm({ volumeId, rules, context, onSaved }: Readonly<RulesF
   }
 
   const overrides = overridable(context);
+  // No transforms at all: the section shows only to say what a save does to the stored ones.
+  const showTransforms =
+    context.transforms.length > 0 || form.transforms.removed.length > 0 || form.transforms.storedEmpty;
   return (
     <form onSubmit={(e) => void save(e)} className="max-w-xl space-y-3 py-1">
       <CheckList
-        legend="Exporters"
+        name="exporters"
         items={context.exporters}
-        checked={form.exporters}
-        onChange={(ids) => set('exporters', ids)}
+        list={form.exporters}
+        onChange={(checked) => setChecked('exporters', checked)}
       />
-      {context.transforms.length > 0 && (
+      {showTransforms && (
         <CheckList
-          legend="Transforms"
+          name="transforms"
           items={context.transforms}
-          checked={form.transforms}
-          onChange={(ids) => set('transforms', ids)}
+          list={form.transforms}
+          onChange={(checked) => setChecked('transforms', checked)}
         />
       )}
       {overrides.length > 0 && (
         <fieldset className="space-y-2">
           <legend className={LEGEND}>Per-exporter overrides</legend>
           {overrides.map(({ exporter, key }) => (
-            <Field key={exporter.id} label={`${exporter.name} · ${OVERRIDE_LABELS[key]}`}>
+            <Field key={exporter.id} label={`${labelOf(exporter)} · ${OVERRIDE_LABELS[key]}`}>
               <input
                 className="w-full font-mono"
                 value={form.overrides[exporter.id] ?? ''}

@@ -1,9 +1,10 @@
 import type { CardRules } from '@aim/core/rules';
 import type { RulesContext } from '../../lib/types.ts';
-import type { JobListItem, VolumeListItem } from '../../server/queries.ts';
+import type { JobListItem } from '../../server/queries.ts';
 import { CardRow } from './CardRow.tsx';
+import type { CardVolume } from './CardRow.tsx';
 
-const volume = (o: Partial<VolumeListItem> = {}): VolumeListItem => ({
+const volume = (o: Partial<CardVolume> = {}): CardVolume => ({
   id: 'v1',
   label: 'SONY_A7',
   vendor: 'Sony',
@@ -12,7 +13,6 @@ const volume = (o: Partial<VolumeListItem> = {}): VolumeListItem => ({
   size: 64_000_000_000,
   nickname: null,
   ignored: 0,
-  rules: null,
   first_seen: '2026-09-01T10:00:00.000Z',
   last_seen: '2026-10-27T18:42:00.000Z',
   job_count: 3,
@@ -22,10 +22,12 @@ const volume = (o: Partial<VolumeListItem> = {}): VolumeListItem => ({
   ...o,
 });
 
-// What the worker answers to a PATCH: the volume row, without the list's counts.
+// What the worker answers to a PATCH: the volume row with its raw rules text, without the list's counts.
 const LIST_ONLY = new Set(['job_count', 'file_count', 'last_job_at', 'rules_errors']);
-const row = (o: Partial<VolumeListItem> = {}) =>
-  Object.fromEntries(Object.entries(volume(o)).filter(([key]) => !LIST_ONLY.has(key)));
+const row = (o: Partial<CardVolume> = {}) => ({
+  ...Object.fromEntries(Object.entries(volume(o)).filter(([key]) => !LIST_ONLY.has(key))),
+  rules: null,
+});
 
 const job = (o: Partial<JobListItem> = {}): JobListItem => ({
   id: 3,
@@ -66,7 +68,7 @@ const PATCH = { method: 'PATCH', pathname: '/api/volumes/v1' };
 const HISTORY = { method: 'GET', pathname: '/api/jobs' };
 const FORGET = { method: 'DELETE', pathname: '/api/volumes/v1/history' };
 
-function mountRow(o: Partial<VolumeListItem> = {}, rules: CardRules | null = null): void {
+function mountRow(o: Partial<CardVolume> = {}, rules: CardRules | null = null): void {
   cy.mount(
     <ul>
       <CardRow volume={volume(o)} rules={rules} context={context} tz="Europe/Berlin" />
@@ -157,7 +159,7 @@ describe('<CardRow>', () => {
 
   it('tags a card with rules, and flags rules that name a deleted exporter', () => {
     mountRow(
-      { rules: '{"exporters":["gone"]}', rules_errors: ['Exporter "gone" no longer exists'] },
+      { rules_errors: ['Exporter "gone" no longer exists'] },
       { exporters: ['gone'] },
     );
     cy.contains('[data-tone]', /^rules$/).should('have.attr', 'data-tone', 'muted');

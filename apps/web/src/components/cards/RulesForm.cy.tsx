@@ -8,10 +8,17 @@ const context: RulesContext = {
     { id: 'photos', type: 'immich', name: 'Immich', enabled: true, order: 1 },
     { id: 'b2', type: 'rclone', name: 'B2', enabled: true, order: 2, path: 'b2:photos' },
     { id: 'bucket', type: 's3', name: 'S3', enabled: true, order: 3 },
+    { id: 'cold', type: 'rclone', name: 'Cold', enabled: false, order: 4, path: 'b2:cold' },
   ],
-  transforms: [{ id: 'heic', type: 'heic-to-jpeg', name: 'HEIC to JPEG', enabled: true, order: 0 }],
+  transforms: [
+    { id: 'heic', type: 'heic-to-jpeg', name: 'HEIC to JPEG', enabled: true, order: 0 },
+    { id: 'dng', type: 'dng', name: 'DNG', enabled: false, order: 1 },
+  ],
   general: { auto_import: true, require_dcim: false, extensions: 'jpg,arw,mp4' },
 };
+
+const exportersBox = () => cy.contains('legend', 'Exporters').parent();
+const transformsBox = () => cy.contains('legend', 'Transforms').parent();
 
 const PATCH = { method: 'PATCH', pathname: '/api/volumes/v1' };
 
@@ -29,10 +36,16 @@ function spyFetch(): void {
 describe('<RulesForm>', () => {
   it('shows what every field inherits', () => {
     mountForm();
-    cy.contains('legend', 'Exporters').parent().should('contain.text', 'inherits: all enabled');
-    cy.contains('legend', 'Transforms').parent().should('contain.text', 'inherits: all enabled');
+    exportersBox().should('contain.text', 'inherits: all enabled');
+    transformsBox().should('contain.text', 'inherits: all enabled');
     cy.contains('label', 'NAS').find('input[type=checkbox]').should('not.be.checked');
     cy.contains('label', 'HEIC to JPEG').find('input[type=checkbox]').should('not.be.checked');
+    // Disabled instances are listed too, marked, with working checkboxes and override fields (R82).
+    cy.contains('label', 'Cold (disabled)').find('input[type=checkbox]').should('not.be.checked').and('be.enabled');
+    cy.contains('label', 'DNG (disabled)').find('input[type=checkbox]').should('not.be.checked').and('be.enabled');
+    cy.contains('label', 'Cold (disabled) · Path').find('input').should('have.attr', 'placeholder', 'inherits: b2:cold');
+    cy.contains('removed on save').should('not.exist');
+    cy.contains('Stored rule lists').should('not.exist');
     cy.get('input[placeholder="inherits: {YYYY}/{YYYY}-{MM}-{DD}"]').should('have.value', '').and('have.class', 'font-mono');
     cy.contains('label', 'NAS · Folder template').find('input').should('have.attr', 'placeholder', 'inherits: {YYYY}/{YYYY}-{MM}-{DD}');
     cy.contains('label', 'Immich · Album template').find('input').should('have.attr', 'placeholder', 'inherits: (default)');
@@ -45,10 +58,70 @@ describe('<RulesForm>', () => {
     cy.contains('e.g. +1h, -30m, +90s').should('be.visible');
   });
 
-  it('leaves out the transforms when none is enabled', () => {
+  it('leaves out the transforms when there are none, unless the rules name one', () => {
     mountForm(null, { ...context, transforms: [] });
     cy.contains('Exporters').should('be.visible');
     cy.contains('Transforms').should('not.exist');
+    mountForm({ transforms: ['old'] }, { ...context, transforms: [] });
+    transformsBox().should('contain.text', 'removed on save: old');
+  });
+
+  it('keeps rules that name disabled instances through a save of another field (R82)', () => {
+    const rules: CardRules = {
+      exporters: ['nas', 'cold'],
+      transforms: ['dng'],
+      exporter_overrides: { cold: { path: 'b2:cold/drone' } },
+    };
+    cy.intercept(PATCH, { body: { id: 'v1' } }).as('patch');
+    mountForm(rules);
+    cy.contains('label', 'Cold (disabled)').find('input[type=checkbox]').should('be.checked');
+    cy.contains('label', 'DNG (disabled)').find('input[type=checkbox]').should('be.checked');
+    cy.contains('label', 'Cold (disabled) · Path').find('input').should('have.value', 'b2:cold/drone');
+    cy.contains('inherits: all enabled').should('not.exist');
+    cy.contains('label', 'Clock offset').find('input').type('+1h');
+    cy.contains('button', 'Save').click();
+    cy.wait('@patch').its('request.body').should('deep.equal', { rules: { ...rules, clock_offset: '+1h' } });
+  });
+
+  it('treats a disabled instance checked alone as a choice, not as inherit', () => {
+    cy.intercept(PATCH, { body: { id: 'v1' } }).as('patch');
+    mountForm();
+    cy.contains('label', 'Cold (disabled)').find('input[type=checkbox]').check();
+    exportersBox().should('not.contain.text', 'inherits: all enabled');
+    cy.contains('button', 'Save').click();
+    cy.wait('@patch').its('request.body').should('deep.equal', { rules: { exporters: ['cold'] } });
+  });
+
+  it('lists stored ids the settings no longer hold as removed on save, and drops them', () => {
+    cy.intercept(PATCH, { body: { id: 'v1' } }).as('patch');
+    mountForm({
+      exporters: ['gone', 'nas'],
+      transforms: ['old'],
+      exporter_overrides: { gone: { path: 'b2:x' }, lost: { folder_template: 'y' }, nas: { folder_template: 'Drone' } },
+    });
+    exportersBox().should('contain.text', 'removed on save: gone, lost');
+    transformsBox().should('contain.text', 'removed on save: old').and('contain.text', 'inherits: all enabled');
+    cy.contains('button', 'Save').click();
+    cy.wait('@patch')
+      .its('request.body')
+      .should('deep.equal', { rules: { exporters: ['nas'], exporter_overrides: { nas: { folder_template: 'Drone' } } } });
+    cy.contains('removed on save').should('not.exist');
+  });
+
+  it('shows a stored empty list as inherit with a note, and saves it as inherit', () => {
+    cy.intercept(PATCH, { body: { id: 'v1' } }).as('patch');
+    mountForm({ exporters: [], transforms: [], auto_import: false });
+    exportersBox()
+      .should('contain.text', 'inherits: all enabled')
+      .and('contain.text', 'Stored rule lists no exporters; saving inherits all enabled.');
+    transformsBox().should('contain.text', 'Stored rule lists no transforms; saving inherits all enabled.');
+    cy.contains('label', 'NAS').find('input[type=checkbox]').check();
+    exportersBox().should('not.contain.text', 'Stored rule lists no exporters');
+    cy.contains('label', 'NAS').find('input[type=checkbox]').uncheck();
+    exportersBox().should('contain.text', 'Stored rule lists no exporters; saving inherits all enabled.');
+    cy.contains('button', 'Save').click();
+    cy.wait('@patch').its('request.body').should('deep.equal', { rules: { auto_import: false } });
+    cy.contains('Stored rule lists').should('not.exist');
   });
 
   it('saves rules: null when everything inherits', () => {
@@ -64,8 +137,8 @@ describe('<RulesForm>', () => {
     cy.intercept(PATCH, { body: { id: 'v1' } }).as('patch');
     mountForm();
     cy.contains('label', 'NAS').find('input[type=checkbox]').check();
-    cy.contains('legend', 'Exporters').parent().should('not.contain.text', 'inherits: all enabled');
-    cy.contains('legend', 'Transforms').parent().should('contain.text', 'inherits: all enabled');
+    exportersBox().should('not.contain.text', 'inherits: all enabled');
+    transformsBox().should('contain.text', 'inherits: all enabled');
     cy.contains('label', 'Auto-import').find('select').select('off');
     cy.contains('button', 'Save').click();
     cy.wait('@patch').its('request.body').should('deep.equal', { rules: { exporters: ['nas'], auto_import: false } });
