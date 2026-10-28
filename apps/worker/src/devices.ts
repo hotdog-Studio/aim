@@ -237,9 +237,8 @@ export class DeviceManager {
       return;
     }
     if (!this.stillGating(key, device)) return;
-    const rules = parseRules(row.rules);
-    const resolved = resolveSettings(this.deps.settings(), rules);
-    const camera = !resolved.general.require_dcim || (await session.hasDcim());
+    const requireDcim = resolveSettings(this.deps.settings(), parseRules(row.rules)).general.require_dcim;
+    const camera = !requireDcim || (await session.hasDcim());
     if (!this.stillGating(key, device)) return;
 
     if (!camera) {
@@ -249,7 +248,14 @@ export class DeviceManager {
       return;
     }
     this.deps.notify?.({ name: 'card.detected', at: this.iso(), volume: row });
-    await this.startOrWait(device, resolved, rules);
+    // Read again after the last await: `reevaluate` leaves a card in the gate to this call, so a
+    // settings reload or a rules change during the DCIM check is only seen here.
+    const rules = parseRules((this.currentRow(device.info.id) ?? row).rules);
+    await this.startOrWait(device, resolveSettings(this.deps.settings(), rules), rules);
+  }
+
+  private currentRow(volumeId: string): VolumeRow | undefined {
+    return this.deps.db.select().from(volumes).where(eq(volumes.id, volumeId)).get();
   }
 
   /**
@@ -309,7 +315,7 @@ export class DeviceManager {
   private async reevaluateOne(key: string, device: Device): Promise<boolean> {
     // A card mid-gate (an overlapping call) is left to that call, so one card never starts twice.
     if (this.reevaluating.has(device) || (device.state !== 'waiting' && device.state !== 'ignored')) return false;
-    const row = this.deps.db.select().from(volumes).where(eq(volumes.id, device.info.id)).get();
+    const row = this.currentRow(device.info.id);
     const source = this.sourceOf.get(device);
     if (row === undefined || source === undefined) return false;
     const before = `${device.state}:${device.message ?? ''}`;
@@ -498,7 +504,7 @@ export class DeviceManager {
     device.state = state;
     device.message = message;
 
-    const row = this.deps.db.select().from(volumes).where(eq(volumes.id, volumeId)).get();
+    const row = this.currentRow(volumeId);
     const resolved = resolveSettings(this.deps.settings(), parseRules(row?.rules));
     if (resolved.general.unmount_when_done) await this.release(device);
     if (device.state === 'done' && row) {

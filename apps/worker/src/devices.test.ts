@@ -706,6 +706,54 @@ describe('the add-time gate after its open resolves', () => {
     expect(dm.get('slow')).toMatchObject({ state: 'importing', jobId: 7 });
   });
 
+  /** A card whose DCIM check waits until the test ends it; `checking()` resolves once it started. */
+  function slowDcim(id: string) {
+    let finish = (): void => {};
+    let started = false;
+    const result = new Promise<boolean>((resolve) => {
+      finish = () => resolve(true);
+    });
+    const session: SourceSession = {
+      ...okSession(id),
+      hasDcim: () => {
+        started = true;
+        return result;
+      },
+    };
+    const src: Source = { kind: 'fake', poll: async () => [{ id, sourceKind: 'fake' }], open: async () => session };
+    const checking = async (): Promise<void> => {
+      while (!started) await new Promise((r) => setImmediate(r));
+    };
+    return { src, checking, finish: () => finish() };
+  }
+
+  it('answers with the settings of the moment the DCIM check ends, not of its start', async () => {
+    const { src, checking, finish } = slowDcim('slow');
+    settingsDoc.exporters = [];
+    const dm = make([src]);
+    const ticking = dm.tick();
+    await checking();
+    // A reload during the check; reevaluate leaves a card in the gate to the gate.
+    settingsDoc.exporters = [FOLDER];
+    expect(await dm.reevaluate()).toBe(false);
+    finish();
+    await ticking;
+    expect(enqueued).toEqual([['slow', 'auto']]);
+    expect(dm.get('slow')).toMatchObject({ state: 'importing', jobId: 1 });
+  });
+
+  it('answers with the card rules of the moment the DCIM check ends', async () => {
+    const { src, checking, finish } = slowDcim('slow');
+    const dm = make([src]);
+    const ticking = dm.tick();
+    await checking();
+    db.update(volumes).set({ rules: JSON.stringify({ auto_import: false }) }).where(eq(volumes.id, 'slow')).run();
+    finish();
+    await ticking;
+    expect(enqueued).toEqual([]);
+    expect(dm.get('slow')).toMatchObject({ state: 'waiting', message: 'Auto-import is off' });
+  });
+
   it('does not gate a card that was pulled while it was being opened again (R33)', async () => {
     const { src, pending, opened } = slowSource({ id: 'slow', sourceKind: 'fake' });
     db.insert(volumes).values({ id: 'slow', ignored: 1 }).run();
