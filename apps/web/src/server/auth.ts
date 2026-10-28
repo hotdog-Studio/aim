@@ -32,8 +32,8 @@ export function hashToken(token: string): string {
 
 export const SESSION_COOKIE = 'aim_session';
 export const CSRF_HEADER = 'x-aim-csrf';
-export const SESSION_SHORT_MS = 12 * 3600_000;
-export const SESSION_LONG_MS = 30 * 86400_000;
+export const SESSION_SHORT_MS = 12 * 3_600_000;
+export const SESSION_LONG_MS = 30 * 86_400_000;
 const SLIDE_AFTER_MS = 5 * 60_000;
 
 export interface NewSession {
@@ -104,7 +104,8 @@ export async function getSessionByToken(
   if (!row) return null;
 
   const expiresMs = Date.parse(row.expires_at);
-  if (!(expiresMs > now.getTime())) {
+  // An unparsable expires_at (NaN) counts as expired: fail closed.
+  if (Number.isNaN(expiresMs) || expiresMs <= now.getTime()) {
     await deleteSession(db, tokenHash);
     return null;
   }
@@ -163,8 +164,13 @@ export async function requireSession(req: Request): Promise<SessionInfo> {
 
 const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
+/**
+ * A mutating method must carry X-AIM-CSRF equal to the session's token (constant-time compare);
+ * GET and HEAD are never checked. It runs under AIM_AUTH=off too (ruling R65): the anonymous
+ * session's token is 'off', so callers send `X-AIM-CSRF: off`, which a cross-site form cannot.
+ */
 export function requireCsrf(req: Request, s: SessionInfo): void {
-  if (authDisabled() || !MUTATING.has(req.method.toUpperCase())) return;
+  if (!MUTATING.has(req.method.toUpperCase())) return;
   const given = Buffer.from(req.headers.get(CSRF_HEADER) ?? '');
   const expected = Buffer.from(s.csrf);
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) {

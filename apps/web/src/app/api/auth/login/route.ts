@@ -42,19 +42,22 @@ export const POST = handle(async (req) => {
   const body = await readJson(req, Body);
   const ip = clientIp(req);
   if (isBlocked(ip)) return tooMany(ip);
+  // Charged before the verify, with no await between check and charge: a parallel burst cannot
+  // pass the check again while its earlier guesses are still in argon2. A success takes it back.
+  loginLimiter.fail(ip);
+  globalLoginLimiter.fail(GLOBAL_KEY);
 
   await bootstrap();
   const db = getDb();
   const user = db.select().from(users).where(eq(users.username, body.username)).get();
   const ok = await verifyPassword(user?.password_hash ?? (await getDummyHash()), body.password);
   if (!user || !ok) {
-    loginLimiter.fail(ip);
-    globalLoginLimiter.fail(GLOBAL_KEY);
     if (isBlocked(ip)) return tooMany(ip);
     return json({ error: 'Invalid username or password' }, { status: 401 });
   }
 
   loginLimiter.reset(ip);
+  globalLoginLimiter.undo(GLOBAL_KEY);
   const session = await createSession(db, user.id, {
     remember: body.remember,
     ip,

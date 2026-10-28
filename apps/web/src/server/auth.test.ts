@@ -12,6 +12,7 @@ import {
   SESSION_COOKIE,
   SESSION_LONG_MS,
   SESSION_SHORT_MS,
+  anonymousSession,
   clearSessionCookie,
   createSession,
   deleteAllSessions,
@@ -30,6 +31,7 @@ import {
   verifyPassword,
 } from './auth.ts';
 import { getDb, resetDbForTests } from './db.ts';
+import { WorkerDownError } from './errors.ts';
 import { handle, json } from './http.ts';
 
 let configDir: string;
@@ -64,6 +66,13 @@ const withCookie = (token: string, init: RequestInit = {}, url = 'http://localho
   new Request(url, {
     ...init,
     headers: { ...(init.headers as Record<string, string>), cookie: `${SESSION_COOKIE}=${token}` },
+  });
+
+/** A route that resolves the session, then throws `err`. */
+const failing = (err: unknown) =>
+  handle(async (req) => {
+    await requireSession(req);
+    throw err;
   });
 
 describe('passwords', () => {
@@ -110,8 +119,8 @@ describe('createSession', () => {
     const long = await createSession(db, uid, { remember: true, now: T0 });
     expect(short.expiresAt).toBe(at(SESSION_SHORT_MS).toISOString());
     expect(long.expiresAt).toBe(at(SESSION_LONG_MS).toISOString());
-    expect(SESSION_SHORT_MS).toBe(12 * 3600_000);
-    expect(SESSION_LONG_MS).toBe(30 * 86400_000);
+    expect(SESSION_SHORT_MS).toBe(12 * 3_600_000);
+    expect(SESSION_LONG_MS).toBe(30 * 86_400_000);
     const rows = db.select().from(sessions).where(eq(sessions.token_hash, hashToken(long.token))).all();
     expect(rows[0]?.remember).toBe(1);
   });
@@ -259,6 +268,33 @@ describe('sliding cookie refresh', () => {
       vi.useRealTimers();
     }
   });
+
+  it('handle() appends the refresh cookie to an error answer when the session slid before the throw', async () => {
+    const uid = addUser();
+    const s = await createSession(db, uid, { remember: false, now: T0 });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const ctx = { params: Promise.resolve({}) };
+      vi.setSystemTime(at(10 * MIN));
+      const busy = await failing(new HttpError(409, 'busy'))(withCookie(s.token), ctx);
+      expect(busy.status).toBe(409);
+      expect(await busy.json()).toEqual({ error: 'busy' });
+      const slidTo = db.select().from(sessions).get()!.expires_at;
+      expect(busy.headers.getSetCookie()).toEqual([sessionCookie(s.token, slidTo, false)]);
+
+      vi.setSystemTime(at(20 * MIN));
+      const down = await failing(new WorkerDownError('gone'))(withCookie(s.token), ctx);
+      expect(down.status).toBe(503);
+      expect(down.headers.get('set-cookie')).toMatch(/^aim_session=.+; Expires=.+/);
+
+      vi.setSystemTime(at(22 * MIN)); // within 5 min of the last slide: no refresh to send
+      const quiet = await failing(new HttpError(409, 'busy'))(withCookie(s.token), ctx);
+      expect(quiet.status).toBe(409);
+      expect(quiet.headers.get('set-cookie')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('requireSession', () => {
@@ -323,9 +359,16 @@ describe('requireCsrf', () => {
     expect(() => requireCsrf(req('GET', 'wrong'), session)).not.toThrow();
   });
 
-  it('is skipped when AIM_AUTH=off', () => {
+  it("still runs under AIM_AUTH=off, where the anonymous session's token is 'off' (R65)", () => {
     vi.stubEnv('AIM_AUTH', 'off');
-    expect(() => requireCsrf(req('POST', 'wrong'), session)).not.toThrow();
+    const anon = anonymousSession();
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+      expect(() => requireCsrf(req(method), anon)).toThrow(expect.objectContaining({ status: 403 }));
+      expect(() => requireCsrf(req(method, 'wrong'), anon)).toThrow('CSRF token mismatch');
+      expect(() => requireCsrf(req(method, 'off'), anon)).not.toThrow();
+    }
+    expect(() => requireCsrf(req('POST', 'wrong'), session)).toThrow(HttpError);
+    expect(() => requireCsrf(req('GET'), anon)).not.toThrow();
   });
 });
 

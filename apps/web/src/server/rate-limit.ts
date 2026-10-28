@@ -40,6 +40,13 @@ export class LoginRateLimiter {
   reset(ip: string): void {
     this.failures.delete(ip);
   }
+
+  /** Takes back the most recent failure for `key`: an attempt charged before it was checked, which then succeeded. */
+  undo(key: string): void {
+    const kept = this.recent(key);
+    kept.pop();
+    if (kept.length === 0) this.failures.delete(key);
+  }
 }
 
 export const loginLimiter = new LoginRateLimiter();

@@ -7,6 +7,7 @@ import { count, eq } from 'drizzle-orm';
 import { CSRF_HEADER, SESSION_COOKIE, requireSession, verifyPassword } from '../../../server/auth.ts';
 import { bootstrap, resetBootstrapForTests } from '../../../server/bootstrap.ts';
 import { getDb, resetDbForTests } from '../../../server/db.ts';
+import { MAX_BODY_BYTES } from '../../../server/http.ts';
 import { globalLoginLimiter, loginLimiter } from '../../../server/rate-limit.ts';
 import { POST as login, runtime as loginRuntime } from './login/route.ts';
 import { POST as logout, runtime as logoutRuntime } from './logout/route.ts';
@@ -152,6 +153,54 @@ describe('auth routes', () => {
       expect(res.status).toBe(200);
     });
 
+    it('still logs in with the right password after 5 failures', async () => {
+      await doSetup();
+      for (let i = 0; i < 5; i++) expect((await doLogin('wrong password')).status).toBe(401);
+      expect((await doLogin()).status).toBe(200);
+      expect(loginLimiter.blocked(ip)).toBe(false);
+    });
+
+    it('lets a parallel burst of 20 wrong logins from one ip make at most 6 guesses', async () => {
+      await doSetup();
+      const statuses = (await Promise.all(Array.from({ length: 20 }, () => doLogin('wrong password')))).map(
+        (r) => r.status,
+      );
+      expect(statuses.filter((s) => s === 401).length).toBeLessThanOrEqual(6);
+      expect(statuses.filter((s) => s !== 401).every((s) => s === 429)).toBe(true);
+      expect((await doLogin()).status).toBe(429);
+    });
+
+    it('never logs in a burst whose right password comes after the first 6 guesses', async () => {
+      await doSetup();
+      const guesses = [...Array.from({ length: 19 }, () => 'wrong password'), 'correct horse'];
+      const statuses = (await Promise.all(guesses.map((pw) => doLogin(pw)))).map((r) => r.status);
+      expect(statuses).not.toContain(200);
+      expect(statuses.at(-1)).toBe(429);
+      expect(sessionRows()).toBe(1); // only the setup session
+    });
+
+    it('takes back the global charge of a successful login', async () => {
+      await doSetup();
+      for (let i = 0; i < 50; i++) globalLoginLimiter.fail('*');
+      expect((await doLogin()).status).toBe(200);
+      expect(globalLoginLimiter.blocked('*')).toBe(false);
+    });
+
+    it('answers 413 for a body over the cap before it is parsed or charged', async () => {
+      const res = await login(
+        new Request('http://localhost/api/auth/login', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-forwarded-for': ip },
+          body: JSON.stringify({ username: 'admin', password: 'x'.repeat(MAX_BODY_BYTES) }),
+        }),
+        noParams,
+      );
+      expect(res.status).toBe(413);
+      expect(await res.json()).toEqual({ error: 'Body too large' });
+      for (let i = 0; i < 5; i++) loginLimiter.fail(ip);
+      expect(loginLimiter.blocked(ip)).toBe(false); // the oversized request left no failure behind
+    });
+
     it('resets the limiter on success', async () => {
       await doSetup();
       for (let i = 0; i < 3; i++) await doLogin('wrong password');
@@ -234,7 +283,7 @@ describe('auth routes', () => {
     it('sends only the clear cookie even when the session was due to slide', async () => {
       const a = await doSetup();
       const csrf = ((await a.json()) as { csrf: string }).csrf;
-      const soon = new Date(Date.now() + 12 * 3600_000 - 10 * 60_000).toISOString();
+      const soon = new Date(Date.now() + 12 * 3_600_000 - 10 * 60_000).toISOString();
       getDb().update(sessions).set({ expires_at: soon }).run();
       const res = await post(logout, 'logout', {}, { cookie: cookieOf(a), csrf });
       expect(res.status).toBe(204);
@@ -244,9 +293,10 @@ describe('auth routes', () => {
       expect(sessionRows()).toBe(0);
     });
 
-    it('answers 204 under AIM_AUTH=off', async () => {
+    it("answers 204 under AIM_AUTH=off with X-AIM-CSRF: off, and 403 without it (R65)", async () => {
       vi.stubEnv('AIM_AUTH', 'off');
-      expect((await post(logout, 'logout', {})).status).toBe(204);
+      expect((await post(logout, 'logout', {})).status).toBe(403);
+      expect((await post(logout, 'logout', {}, { csrf: 'off' })).status).toBe(204);
     });
   });
 
@@ -283,9 +333,11 @@ describe('auth routes', () => {
       expect((await doLogin()).status).toBe(401);
     });
 
-    it('answers 400 Login is disabled under AIM_AUTH=off', async () => {
+    it('answers 400 Login is disabled under AIM_AUTH=off (after the CSRF check, R65)', async () => {
       vi.stubEnv('AIM_AUTH', 'off');
-      const res = await post(password, 'password', { current: 'x', new: 'brand new pass' });
+      const body = { current: 'x', new: 'brand new pass' };
+      expect((await post(password, 'password', body)).status).toBe(403);
+      const res = await post(password, 'password', body, { csrf: 'off' });
       expect(res.status).toBe(400);
       expect(await res.json()).toEqual({ error: 'Login is disabled' });
     });

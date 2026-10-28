@@ -54,6 +54,28 @@ describe('LoginRateLimiter', () => {
     expect(limiter.retryAfterMs('a')).toBe(0);
   });
 
+  it('undo takes back only the most recent failure, and is a no-op for a key with none', () => {
+    let t = 0;
+    const limiter = new LoginRateLimiter(1, 15 * MIN, () => t);
+    limiter.undo('a');
+    expect(limiter.blocked('a')).toBe(false);
+    limiter.fail('a');
+    t += 10 * MIN;
+    limiter.fail('a');
+    expect(limiter.blocked('a')).toBe(true);
+    limiter.undo('a');
+    expect(limiter.blocked('a')).toBe(false);
+    limiter.fail('a');
+    // The failure left is the first (t = 0), so the block lifts 5 min on, not 15.
+    expect(limiter.retryAfterMs('a')).toBe(5 * MIN);
+    limiter.undo('a');
+    limiter.undo('a');
+    expect(limiter.retryAfterMs('a')).toBe(0);
+    limiter.fail('a');
+    limiter.fail('a');
+    expect(limiter.blocked('a')).toBe(true); // the emptied key counts afresh
+  });
+
   it('exports a default singleton', () => {
     expect(loginLimiter).toBeInstanceOf(LoginRateLimiter);
     expect(loginLimiter.blocked('singleton-test')).toBe(false);
