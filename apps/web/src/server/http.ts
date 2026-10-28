@@ -47,7 +47,9 @@ export function handle(
     try {
       const res = await fn(req, ctx);
       const refresh = sessionOf(req)?.refreshCookie;
-      if (refresh) res.headers.append('set-cookie', refresh);
+      const sets = res.headers.getSetCookie();
+      // A route that already set or cleared the session cookie (logout) wins over the slide refresh.
+      if (refresh && !sets.some((c) => c.startsWith('aim_session='))) res.headers.append('set-cookie', refresh);
       return res;
     } catch (err) {
       return errorResponse(err);
@@ -66,8 +68,11 @@ export async function readJson<T>(req: Request, schema: z.ZodType<T>): Promise<T
   return schema.parse(body);
 }
 
-/** The first X-Forwarded-For entry (the reverse proxy's client), else 'local'. */
+/**
+ * The rightmost non-empty X-Forwarded-For entry (the one the nearest proxy appended;
+ * earlier entries are client-controlled), else 'local'.
+ */
 export function clientIp(req: Request): string {
-  const first = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
-  return first || 'local';
+  const parts = (req.headers.get('x-forwarded-for') ?? '').split(',').map((p) => p.trim());
+  return parts.findLast((p) => p !== '') ?? 'local';
 }

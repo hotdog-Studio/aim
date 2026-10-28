@@ -25,8 +25,8 @@ describe('proxy', () => {
 
   it('matches pages but not api, login, setup or assets', () => {
     const re = new RegExp(`^${config.matcher[0]}$`);
-    for (const p of ['/', '/library', '/settings/account']) expect(re.test(p), p).toBe(true);
-    for (const p of ['/api/auth/login', '/api/health', '/login', '/setup', '/_next/static/x.js', '/favicon.ico']) {
+    for (const p of ['/', '/library', '/settings/account', '/loginx', '/setup-wizard']) expect(re.test(p), p).toBe(true);
+    for (const p of ['/api/auth/login', '/api/health', '/login', '/login/', '/login/x', '/setup', '/_next/static/x.js', '/favicon.ico']) {
       expect(re.test(p), p).toBe(false);
     }
   });

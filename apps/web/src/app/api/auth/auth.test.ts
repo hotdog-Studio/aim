@@ -1,13 +1,13 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { migrateDb, sessions, users } from '@aim/core/db';
-import { count } from 'drizzle-orm';
+import { count, eq } from 'drizzle-orm';
 import { CSRF_HEADER, SESSION_COOKIE, requireSession, verifyPassword } from '../../../server/auth.ts';
 import { bootstrap, resetBootstrapForTests } from '../../../server/bootstrap.ts';
 import { getDb, resetDbForTests } from '../../../server/db.ts';
-import { loginLimiter } from '../../../server/rate-limit.ts';
+import { globalLoginLimiter, loginLimiter } from '../../../server/rate-limit.ts';
 import { POST as login, runtime as loginRuntime } from './login/route.ts';
 import { POST as logout, runtime as logoutRuntime } from './logout/route.ts';
 import { POST as password, runtime as passwordRuntime } from './password/route.ts';
@@ -25,10 +25,12 @@ beforeEach(async () => {
   resetBootstrapForTests();
   migrateDb(getDb());
   ip = `10.0.0.${++n}`;
+  globalLoginLimiter.reset('*');
 });
 
 afterEach(async () => {
   loginLimiter.reset(ip);
+  globalLoginLimiter.reset('*');
   resetDbForTests();
   resetBootstrapForTests();
   vi.unstubAllEnvs();
@@ -40,9 +42,10 @@ interface Opts {
   cookie?: string;
   csrf?: string;
   query?: string;
+  ip?: string;
 }
 function post(route: typeof login, name: string, body: unknown, o: Opts = {}): Promise<Response> {
-  const headers: Record<string, string> = { 'content-type': 'application/json', 'x-forwarded-for': ip };
+  const headers: Record<string, string> = { 'content-type': 'application/json', 'x-forwarded-for': o.ip ?? ip };
   if (o.cookie) headers.cookie = o.cookie;
   if (o.csrf) headers[CSRF_HEADER] = o.csrf;
   return route(
@@ -67,6 +70,12 @@ describe('auth routes', () => {
   });
 
   describe('setup', () => {
+    it('lets exactly one of two concurrent setups win', async () => {
+      const results = await Promise.all([doSetup(), doSetup()]);
+      expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+      expect(getDb().select({ n: count() }).from(users).get()!.n).toBe(1);
+    });
+
     it('creates the first user, a session cookie and a csrf token', async () => {
       const res = await doSetup();
       expect(res.status).toBe(201);
@@ -128,6 +137,21 @@ describe('auth routes', () => {
       expect((await doLogin()).status).toBe(429);
     });
 
+    it('caps failures across all ips with a global bucket', async () => {
+      for (let i = 0; i < 51; i++) {
+        const res = await post(login, 'login', { username: 'ghost', password: 'whatever1' }, { ip: `192.0.2.${i}` });
+        expect(res.status).toBe(i < 50 ? 401 : 429);
+      }
+      const fresh = await post(login, 'login', { username: 'ghost', password: 'whatever1' }, { ip: '198.51.100.9' });
+      expect(fresh.status).toBe(429);
+    });
+
+    it('trims the username', async () => {
+      await doSetup();
+      const res = await post(login, 'login', { username: '  admin ', password: 'correct horse' });
+      expect(res.status).toBe(200);
+    });
+
     it('resets the limiter on success', async () => {
       await doSetup();
       for (let i = 0; i < 3; i++) await doLogin('wrong password');
@@ -146,6 +170,19 @@ describe('auth routes', () => {
   });
 
   describe('bootstrap', () => {
+    it('does not cache a failure: a retry after migration succeeds', async () => {
+      const fresh = path.join(configDir, 'fresh');
+      await mkdir(fresh);
+      vi.stubEnv('AIM_CONFIG_DIR', fresh);
+      vi.stubEnv('AIM_USERNAME', 'envuser');
+      vi.stubEnv('AIM_PASSWORD', 'env password 1');
+      resetDbForTests();
+      await expect(bootstrap()).rejects.toThrow();
+      migrateDb(getDb());
+      await expect(bootstrap()).resolves.toBeUndefined();
+      expect(getDb().select().from(users).where(eq(users.username, 'envuser')).all()).toHaveLength(1);
+    });
+
     it('runs once and warns when AIM_AUTH=off', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       vi.stubEnv('AIM_AUTH', 'off');
@@ -186,8 +223,25 @@ describe('auth routes', () => {
       expect(sessionRows()).toBe(0);
     });
 
-    it('answers 401 without a session', async () => {
-      expect((await post(logout, 'logout', {})).status).toBe(401);
+    it('answers 204 with the clear cookie, no csrf needed, without a valid session', async () => {
+      for (const cookie of [undefined, `${SESSION_COOKIE}=unknown-token`]) {
+        const res = await post(logout, 'logout', {}, { cookie });
+        expect(res.status).toBe(204);
+        expect(res.headers.get('set-cookie')).toContain('Max-Age=0');
+      }
+    });
+
+    it('sends only the clear cookie even when the session was due to slide', async () => {
+      const a = await doSetup();
+      const csrf = ((await a.json()) as { csrf: string }).csrf;
+      const soon = new Date(Date.now() + 12 * 3600_000 - 10 * 60_000).toISOString();
+      getDb().update(sessions).set({ expires_at: soon }).run();
+      const res = await post(logout, 'logout', {}, { cookie: cookieOf(a), csrf });
+      expect(res.status).toBe(204);
+      const cookies = res.headers.getSetCookie();
+      expect(cookies).toHaveLength(1);
+      expect(cookies[0]).toContain('Max-Age=0');
+      expect(sessionRows()).toBe(0);
     });
 
     it('answers 204 under AIM_AUTH=off', async () => {

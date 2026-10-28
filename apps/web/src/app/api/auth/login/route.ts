@@ -11,12 +11,12 @@ import {
 import { bootstrap } from '../../../../server/bootstrap.ts';
 import { getDb } from '../../../../server/db.ts';
 import { clientIp, handle, json, readJson } from '../../../../server/http.ts';
-import { loginLimiter } from '../../../../server/rate-limit.ts';
+import { globalLoginLimiter, loginLimiter } from '../../../../server/rate-limit.ts';
 
 export const runtime = 'nodejs';
 
 const Body = z.object({
-  username: z.string(),
+  username: z.string().trim(),
   password: z.string(),
   remember: z.boolean().default(false),
 });
@@ -25,8 +25,12 @@ const Body = z.object({
 let dummyHash: Promise<string> | undefined;
 const getDummyHash = (): Promise<string> => (dummyHash ??= hashPassword('aim-dummy-password'));
 
+const GLOBAL_KEY = '*';
+
+const isBlocked = (ip: string): boolean => loginLimiter.blocked(ip) || globalLoginLimiter.blocked(GLOBAL_KEY);
+
 function tooMany(ip: string): Response {
-  const ms = loginLimiter.retryAfterMs(ip);
+  const ms = Math.max(loginLimiter.retryAfterMs(ip), globalLoginLimiter.retryAfterMs(GLOBAL_KEY));
   const retryAfterS = Math.ceil(ms / 1000);
   return json(
     { error: `Too many attempts. Try again in ${Math.ceil(ms / 60_000)} min`, retry_after_s: retryAfterS },
@@ -37,7 +41,7 @@ function tooMany(ip: string): Response {
 export const POST = handle(async (req) => {
   const body = await readJson(req, Body);
   const ip = clientIp(req);
-  if (loginLimiter.blocked(ip)) return tooMany(ip);
+  if (isBlocked(ip)) return tooMany(ip);
 
   await bootstrap();
   const db = getDb();
@@ -45,7 +49,8 @@ export const POST = handle(async (req) => {
   const ok = await verifyPassword(user?.password_hash ?? (await getDummyHash()), body.password);
   if (!user || !ok) {
     loginLimiter.fail(ip);
-    if (loginLimiter.blocked(ip)) return tooMany(ip);
+    globalLoginLimiter.fail(GLOBAL_KEY);
+    if (isBlocked(ip)) return tooMany(ip);
     return json({ error: 'Invalid username or password' }, { status: 401 });
   }
 

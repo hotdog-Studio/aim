@@ -131,9 +131,9 @@ describe('readJson', () => {
 });
 
 describe('clientIp', () => {
-  it('takes the first X-Forwarded-For entry', () => {
+  it('takes the rightmost X-Forwarded-For entry', () => {
     const req = new Request('http://localhost/', {
-      headers: { 'x-forwarded-for': ' 203.0.113.7 , 10.0.0.1' },
+      headers: { 'x-forwarded-for': '1.2.3.4, 10.0.0.1 , 203.0.113.7 , ' },
     });
     expect(clientIp(req)).toBe('203.0.113.7');
   });

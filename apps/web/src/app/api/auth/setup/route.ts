@@ -1,5 +1,6 @@
 import { users } from '@aim/core/db';
 import { HttpError } from '@aim/core/events';
+import { count } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   PasswordSchema,
@@ -26,13 +27,14 @@ export const POST = handle(async (req) => {
   if (!PasswordSchema.safeParse(body.password).success) {
     throw new HttpError(400, 'Password must be at least 8 characters');
   }
+  const passwordHash = await hashPassword(body.password);
+  // No await between this re-check and the insert: synchronous SQLite makes the pair atomic in-process.
+  if ((db.select({ n: count() }).from(users).get()?.n ?? 0) > 0) {
+    throw new HttpError(409, 'Setup is already complete');
+  }
   const created = db
     .insert(users)
-    .values({
-      username: body.username,
-      password_hash: await hashPassword(body.password),
-      created_at: new Date().toISOString(),
-    })
+    .values({ username: body.username, password_hash: passwordHash, created_at: new Date().toISOString() })
     .returning({ id: users.id })
     .get();
   const session = await createSession(db, created.id, {

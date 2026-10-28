@@ -223,6 +223,22 @@ describe('sliding cookie refresh', () => {
     expect(info?.refreshCookie).toBeUndefined();
   });
 
+  it('getSessionByToken with slide:false never moves expires_at', async () => {
+    const uid = addUser();
+    const s = await createSession(db, uid, { remember: false, now: T0 });
+    const before = db.select().from(sessions).get()!.expires_at;
+    const info = await getSessionByToken(s.token, at(10 * MIN), { slide: false });
+    expect(info?.slid).toBe(false);
+    expect(db.select().from(sessions).get()!.expires_at).toBe(before);
+  });
+
+  it('getSessionByToken with slide:false still deletes an expired session', async () => {
+    const uid = addUser();
+    const s = await createSession(db, uid, { remember: false, now: T0 });
+    expect(await getSessionByToken(s.token, at(SESSION_SHORT_MS + MIN), { slide: false })).toBeNull();
+    expect(db.select().from(sessions).all()).toHaveLength(0);
+  });
+
   it('handle() appends the refresh cookie only when the session slid', async () => {
     const uid = addUser();
     const s = await createSession(db, uid, { remember: false, now: T0 });

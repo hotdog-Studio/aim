@@ -43,3 +43,6 @@ export class LoginRateLimiter {
 }
 
 export const loginLimiter = new LoginRateLimiter();
+
+/** Backstop for a directly exposed port, where X-Forwarded-For is spoofable: one bucket for all clients. */
+export const globalLoginLimiter = new LoginRateLimiter(50);

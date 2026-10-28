@@ -84,7 +84,9 @@ export async function createSession(
 export async function getSessionByToken(
   token: string,
   now: Date = new Date(),
+  opts: { slide?: boolean } = {},
 ): Promise<SessionInfo | null> {
+  const slide = opts.slide ?? true;
   const db = getDb();
   const tokenHash = hashToken(token);
   const row = db
@@ -111,7 +113,7 @@ export async function getSessionByToken(
   let slid = false;
   const lifetime = row.remember ? SESSION_LONG_MS : SESSION_SHORT_MS;
   const lastSlide = expiresMs - lifetime;
-  if (now.getTime() - lastSlide > SLIDE_AFTER_MS) {
+  if (slide && now.getTime() - lastSlide > SLIDE_AFTER_MS) {
     expiresAt = new Date(now.getTime() + lifetime).toISOString();
     slid = true;
     db.update(sessions).set({ expires_at: expiresAt }).where(eq(sessions.token_hash, tokenHash)).run();
@@ -148,10 +150,12 @@ export function sessionOf(req: Request): SessionInfo | undefined {
   return resolved.get(req);
 }
 
+export function anonymousSession(): SessionInfo {
+  return { user: { id: 0, username: 'anonymous' }, csrf: 'off', tokenHash: '', expiresAt: '', slid: false };
+}
+
 export async function requireSession(req: Request): Promise<SessionInfo> {
-  const session: SessionInfo | null = authDisabled()
-    ? { user: { id: 0, username: 'anonymous' }, csrf: 'off', tokenHash: '', expiresAt: '', slid: false }
-    : await getSession(req);
+  const session: SessionInfo | null = authDisabled() ? anonymousSession() : await getSession(req);
   if (!session) throw new HttpError(401, 'Unauthorized');
   resolved.set(req, session);
   return session;
