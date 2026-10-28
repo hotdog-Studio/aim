@@ -112,13 +112,14 @@ function TextInput({ control, name, prop, value, label, help, error, onChange }:
 
 /**
  * A secret: a password input holding the mask the API sent. Focusing it clears it for a new
- * value; left empty, the mask comes back and stays the stored value, so an untouched secret is
- * saved as its mask and the server keeps the real one. Typing replaces it; emptying a typed
- * value removes the key.
+ * value; typing replaces it. Emptying it never deletes a saved secret (R86): the mask it mounted
+ * with is emitted again and shows on blur, so the key stays and the server keeps the stored
+ * value. A secret that was never saved (no mask on mount) is removed when emptied.
  */
 function SecretInput({ prop, value, label, help, error, onChange }: Readonly<FieldProps>): ReactElement {
   const shown = textOf(value);
   const masked = isMasked(shown);
+  const [savedMask] = useState(masked ? shown : undefined);
   const draft = useDraftText(shown, masked);
   return (
     <Field label={label} help={help} error={error}>
@@ -127,12 +128,13 @@ function SecretInput({ prop, value, label, help, error, onChange }: Readonly<Fie
         autoComplete="new-password"
         className="w-full"
         value={draft.value}
-        placeholder={masked ? 'Leave empty to keep the saved secret' : undefined}
+        placeholder={savedMask === undefined ? undefined : 'Leave empty to keep the saved secret'}
         onFocus={draft.onFocus}
         onBlur={draft.onBlur}
         onChange={(e) => {
-          draft.onType(e.target.value);
-          onChange(valueFromText('secret', e.target.value, prop));
+          const text = e.target.value;
+          draft.onType(text);
+          onChange(text === '' && savedMask !== undefined ? savedMask : valueFromText('secret', text, prop));
         }}
       />
     </Field>

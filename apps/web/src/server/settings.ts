@@ -165,13 +165,17 @@ function writeSettings(db: Db, doc: AppSettings): void {
     .run();
 }
 
+/** A save's answer: written (and whether the worker reloaded it), or refused with field errors. */
+export type SaveResult = { ok: true; reloaded: boolean } | { ok: false; errors: FieldError[] };
+
 /**
  * Validates `incoming` (the schema here, then each instance config by the worker), restores the
  * masked secrets from the stored document, writes it and has the worker reload it. A worker that
- * is down throws WorkerDownError (503); when that happens on the reload the row is already written
- * and a retried save is idempotent (ruling R53).
+ * is down before the write (plugins, validate) throws WorkerDownError (503): nothing is saved. On
+ * the reload the row is already written, so a worker down then answers `reloaded: false`, and the
+ * worker picks the document up at its next start; a retried save is idempotent (rulings R53, R85).
  */
-export async function saveSettings(db: Db, incoming: unknown): Promise<{ ok: true } | { ok: false; errors: FieldError[] }> {
+export async function saveSettings(db: Db, incoming: unknown): Promise<SaveResult> {
   const parsed = AppSettingsSchema.safeParse(incoming);
   if (!parsed.success) {
     return {
@@ -187,6 +191,11 @@ export async function saveSettings(db: Db, incoming: unknown): Promise<{ ok: tru
   });
   if (errors.length > 0) return { ok: false, errors };
   writeSettings(db, merged);
-  await workerJson<undefined>('/settings/reload', { method: 'POST' });
-  return { ok: true };
+  try {
+    await workerJson<undefined>('/settings/reload', { method: 'POST' });
+  } catch (e) {
+    if (e instanceof WorkerDownError) return { ok: true, reloaded: false };
+    throw e;
+  }
+  return { ok: true, reloaded: true };
 }

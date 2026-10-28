@@ -81,12 +81,26 @@ describe('<SchemaForm>', () => {
     cy.contains('Where Immich answers').should('be.visible');
   });
 
-  it('replaces the secret with what is typed, and an emptied secret is removed', () => {
+  it('replaces the secret with what is typed, and emptying it keeps the saved one (R86)', () => {
     mount(immich, { url: 'http://immich.lan', api_key: '••••1a2b' });
+    cy.contains('label', 'Api key').find('input').should('have.attr', 'placeholder', 'Leave empty to keep the saved secret');
     cy.contains('label', 'Api key').find('input').type('new-key');
     cy.get('@change').its('lastCall.args.0').should('deep.equal', { url: 'http://immich.lan', api_key: 'new-key' });
     cy.contains('label', 'Api key').find('input').blur();
-    cy.contains('label', 'Api key').find('input').should('have.value', 'new-key').clear();
+    cy.contains('label', 'Api key').find('input').should('have.value', 'new-key');
+    // Focus, type, clear, blur: the mask comes back and travels on, so the server keeps the stored key.
+    cy.contains('label', 'Api key').find('input').focus().type('x').clear();
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { url: 'http://immich.lan', api_key: '••••1a2b' });
+    cy.contains('label', 'Api key').find('input').blur();
+    cy.contains('label', 'Api key').find('input').should('have.value', '••••1a2b');
+  });
+
+  it('removes a secret that was never saved when it is emptied', () => {
+    mount(immich, { url: 'http://immich.lan' });
+    cy.contains('label', 'Api key').find('input').should('not.have.attr', 'placeholder');
+    cy.contains('label', 'Api key').find('input').type('first-key');
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { url: 'http://immich.lan', api_key: 'first-key' });
+    cy.contains('label', 'Api key').find('input').clear();
     cy.get('@change').its('lastCall.args.0').should('deep.equal', { url: 'http://immich.lan' });
     cy.contains('label', 'Api key').find('input').blur();
     cy.contains('label', 'Api key').find('input').should('have.value', '');

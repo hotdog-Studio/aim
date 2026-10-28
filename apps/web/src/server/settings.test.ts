@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { migrateDb, settings, users } from '@aim/core/db';
+import { HttpError } from '@aim/core/events';
 import type { PluginDescription, PluginLoadError } from '@aim/core/plugins';
 import { NotifierInstanceSchema, TransformInstanceSchema, defaultSettings } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
@@ -13,7 +14,7 @@ import * as route from '../app/api/settings/route.ts';
 import { CSRF_HEADER, SESSION_COOKIE, createSession } from './auth.ts';
 import { getDb, resetDbForTests } from './db.ts';
 import { readSettingsMasked, saveSettings, settingsForPage } from './settings.ts';
-import { resetWorkerClientForTests } from './worker-client.ts';
+import { WorkerDownError, resetWorkerClientForTests } from './worker-client.ts';
 
 const API_KEY = 'immich-secret-1a2b';
 
@@ -246,7 +247,7 @@ describe('readSettingsMasked', () => {
     await startStub();
     writeRow({ ...storedDoc(), exporters: [{ ...nas, config: { ...nas.config, legacy_token: 'stray-7777' } }] });
     const { settings: masked } = await readSettingsMasked(getDb());
-    expect(await saveSettings(getDb(), masked)).toEqual({ ok: true });
+    expect(await saveSettings(getDb(), masked)).toEqual({ ok: true, reloaded: true });
     expect((row() as AppSettings).exporters[0]?.config).toEqual(nas.config);
   });
 });
@@ -283,7 +284,7 @@ describe('saveSettings', () => {
     writeRow(storedDoc());
     const { settings: masked } = await readSettingsMasked(getDb());
     s.calls.length = 0;
-    expect(await saveSettings(getDb(), masked)).toEqual({ ok: true });
+    expect(await saveSettings(getDb(), masked)).toEqual({ ok: true, reloaded: true });
     expect(row()).toEqual(storedDoc());
     expect(s.calls[1]?.body).toEqual(storedDoc()); // the worker validates the merged document
   });
@@ -292,7 +293,7 @@ describe('saveSettings', () => {
     await startStub();
     writeRow(withTransformAndNotifier());
     const { settings: masked } = await readSettingsMasked(getDb());
-    expect(await saveSettings(getDb(), masked)).toEqual({ ok: true });
+    expect(await saveSettings(getDb(), masked)).toEqual({ ok: true, reloaded: true });
     expect(row()).toEqual(withTransformAndNotifier());
   });
 
@@ -301,7 +302,7 @@ describe('saveSettings', () => {
     writeRow(storedDoc());
     const incoming = storedDoc();
     incoming.exporters[0]!.config = { root: '/mnt/other', api_key: 'brand-new-key' };
-    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true });
+    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true, reloaded: true });
     expect(row()).toEqual(incoming);
   });
 
@@ -310,7 +311,7 @@ describe('saveSettings', () => {
     writeRow(storedDoc());
     const incoming = storedDoc();
     incoming.exporters[1]!.config = { ...structuredClone(oldMasked), port: 9090, headers: ['••••4321', 'X-Plain: yes'] };
-    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true });
+    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true, reloaded: true });
     expect((row() as typeof incoming).exporters[1]!.config).toEqual({
       ...old.config,
       port: 9090,
@@ -331,7 +332,7 @@ describe('saveSettings', () => {
         config: { host: 'h.lan', token: '••••9876', auth: { password: '••••5678' }, headers: ['••••4321', 'X-Plain: yes'] },
       },
     );
-    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true });
+    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true, reloaded: true });
     const saved = (row() as typeof incoming).exporters;
     expect(saved[2]!.config).toEqual({ root: '/mnt/c' });
     expect(saved[3]!.config).toEqual({ host: 'h.lan', auth: {}, headers: ['X-Plain: yes'] });
@@ -343,7 +344,7 @@ describe('saveSettings', () => {
     const incoming = storedDoc();
     incoming.exporters[0] = { ...structuredClone(nas), type: 'cloud', config: { api_key: '••••1a2b' } };
     incoming.exporters[1] = { ...structuredClone(old), type: 'vanished', config: { token: '••••9876', port: 8080 } };
-    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true });
+    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true, reloaded: true });
     const saved = (row() as typeof incoming).exporters;
     expect(saved.map((e) => [e.type, e.config])).toEqual([
       ['cloud', {}],
@@ -354,9 +355,36 @@ describe('saveSettings', () => {
   it('inserts the row when the worker has not seeded it yet', async () => {
     const s = await startStub();
     expect(rowText()).toBeUndefined();
-    expect(await saveSettings(getDb(), { general: { auto_import: false } })).toEqual({ ok: true });
+    expect(await saveSettings(getDb(), { general: { auto_import: false } })).toEqual({ ok: true, reloaded: true });
     expect(row()).toEqual({ ...defaultSettings(), general: { ...defaultSettings().general, auto_import: false } });
     expect(callsOf(s)).toEqual(['GET /plugins', 'POST /settings/validate', 'POST /settings/reload']);
+  });
+
+  it('reports a reload the worker missed apart: the document is written, reloaded: false (R85)', async () => {
+    const s = await startStub({ 'POST /settings/reload': hangUp });
+    writeRow(storedDoc());
+    const incoming = { ...storedDoc(), general: { ...defaultSettings().general, thumbnails: false } };
+    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true, reloaded: false });
+    expect(row()).toEqual(incoming);
+    expect(callsOf(s)).toEqual(['GET /plugins', 'POST /settings/validate', 'POST /settings/reload']);
+  });
+
+  it.each([
+    { down: 'GET /plugins', calls: ['GET /plugins'] },
+    { down: 'POST /settings/validate', calls: ['GET /plugins', 'POST /settings/validate'] },
+  ])('throws WorkerDownError and writes nothing when the worker is down for $down', async ({ down, calls }) => {
+    const s = await startStub({ [down]: hangUp });
+    writeRow(storedDoc());
+    const incoming = { ...storedDoc(), general: { ...defaultSettings().general, thumbnails: false } };
+    await expect(saveSettings(getDb(), incoming)).rejects.toBeInstanceOf(WorkerDownError);
+    expect(row()).toEqual(storedDoc());
+    expect(callsOf(s)).toEqual(calls);
+  });
+
+  it('lets an error answer to the reload through: only an unreachable worker means "not reloaded"', async () => {
+    await startStub({ 'POST /settings/reload': () => ({ status: 500, body: { error: 'boom' } }) });
+    writeRow(storedDoc());
+    await expect(saveSettings(getDb(), storedDoc())).rejects.toBeInstanceOf(HttpError);
   });
 
   it('answers the schema errors with dotted paths and never calls the worker', async () => {
@@ -414,7 +442,7 @@ describe('/api/settings', () => {
     s.calls.length = 0;
     const res = await call('PUT', { body: masked });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true });
+    expect(await res.json()).toEqual({ ok: true, reloaded: true });
     expect(row()).toEqual(storedDoc());
     expect(callsOf(s)).toEqual(['GET /plugins', 'POST /settings/validate', 'POST /settings/reload']);
   });
@@ -453,7 +481,16 @@ describe('/api/settings', () => {
     expect(row()).toEqual(storedDoc());
   });
 
-  it('PUT answers 503 when the reload fails, the row keeps the new document, and a retry succeeds', async () => {
+  it('PUT answers 503 and leaves the row unchanged when the worker is down for the plugin list', async () => {
+    await startStub({ 'GET /plugins': hangUp });
+    writeRow(storedDoc());
+    const res = await call('PUT', { body: { ...storedDoc(), general: { auto_import: false } } });
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'Import service restarting' });
+    expect(row()).toEqual(storedDoc());
+  });
+
+  it('PUT answers 200 reloaded: false when the reload fails, the row keeps the new document, and a retry reloads (R85)', async () => {
     let reloadUp = false;
     const s = await startStub({
       'POST /settings/reload': (req, body) => (reloadUp ? { status: 204 } : hangUp(req, body)),
@@ -461,11 +498,13 @@ describe('/api/settings', () => {
     writeRow(storedDoc());
     const incoming = { ...storedDoc(), general: { ...defaultSettings().general, auto_import: false } };
     const res = await call('PUT', { body: incoming });
-    expect(res.status).toBe(503);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, reloaded: false });
     expect(row()).toEqual(incoming);
     reloadUp = true;
     const retry = await call('PUT', { body: incoming });
     expect(retry.status).toBe(200);
+    expect(await retry.json()).toEqual({ ok: true, reloaded: true });
     expect(row()).toEqual(incoming);
     expect(callsOf(s).filter((c) => c === 'POST /settings/reload')).toHaveLength(2);
   });

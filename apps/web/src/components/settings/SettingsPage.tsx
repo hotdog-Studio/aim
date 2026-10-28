@@ -38,7 +38,7 @@ const REGISTERED = Object.keys(WIDGETS);
 /** What a PUT of the whole document came to. */
 type PutResult =
   | { kind: 'saved' }
-  /** 503: the row is written but the worker did not reload it (ruling R53). */
+  /** Written, but the worker was down for the reload: it reads it at its next start (R85). */
   | { kind: 'not-reloaded' }
   | { kind: 'refused'; errors: FieldError[] }
   | { kind: 'failed'; lines: string[] };
@@ -46,12 +46,15 @@ type PutResult =
 /** A section's last save; a refusal keeps its errors for the fields and the summary lines for the rest. */
 type Outcome = Exclude<PutResult, { kind: 'refused' }> | { kind: 'refused'; errors: FieldError[]; lines: string[] };
 
+/** A 503 comes only from before the write (R85): nothing was saved. */
+const WORKER_DOWN = 'Not saved: the worker is unreachable. Try again.';
+
 async function putSettings(doc: AppSettings): Promise<PutResult> {
   try {
-    await api('/api/settings', { method: 'PUT', json: doc });
-    return { kind: 'saved' };
+    const answer = await api<{ ok: true; reloaded?: boolean } | undefined>('/api/settings', { method: 'PUT', json: doc });
+    return answer?.reloaded === false ? { kind: 'not-reloaded' } : { kind: 'saved' };
   } catch (err) {
-    if (err instanceof ApiError && err.status === 503) return { kind: 'not-reloaded' };
+    if (err instanceof ApiError && err.status === 503) return { kind: 'failed', lines: [WORKER_DOWN] };
     if (err instanceof ApiError && err.errors?.length) return { kind: 'refused', errors: err.errors };
     return { kind: 'failed', lines: [...new Set(errorMessages(err))] };
   }
@@ -138,6 +141,14 @@ function SettingsSection({
 const pipelineOf = (doc: AppSettings): PipelineLists => ({ transforms: doc.transforms, exporters: doc.exporters });
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
+/**
+ * A section's draft once its save succeeded: `saved` (the stored form of `sent`), unless it was
+ * edited while the save was in flight; then the newer edit stays, and the section stays dirty.
+ */
+function afterSave<T>(sent: T, saved: T): (current: T) => T {
+  return (current) => (same(current, sent) ? saved : current);
+}
+
 export interface SettingsPageProps {
   /** The masked document from `readSettingsMasked`: the only settings a client component gets (R68). */
   initial: MaskedSettings;
@@ -177,6 +188,11 @@ export function SettingsPage({ initial, username, envUser }: Readonly<SettingsPa
     });
   }
 
+  /**
+   * Saves `next` (the saved document with `section`'s draft as it is now). On success `reset`
+   * hands the section its draft back from the stored form, through `afterSave`, so an edit made
+   * while the request was in flight is kept.
+   */
   async function save(section: SectionName, next: AppSettings, claims: readonly Claim[], reset: (saved: AppSettings) => void): Promise<void> {
     setSaving(section);
     setOutcome(section, undefined);
@@ -239,7 +255,7 @@ export function SettingsPage({ initial, username, envUser }: Readonly<SettingsPa
             // An emptied number is left out: the schema fills in its default.
             { ...doc, general: generalFrom(general) as GeneralSettings },
             generalClaims(),
-            (saved) => setGeneral(generalFormOf(saved.general)),
+            (saved) => setGeneral(afterSave(general, generalFormOf(saved.general))),
           )
         }
       >
@@ -250,7 +266,7 @@ export function SettingsPage({ initial, username, envUser }: Readonly<SettingsPa
         {...sectionProps('pipeline', !same(pipeline, pipelineOf(doc)))}
         onSave={() =>
           void save('pipeline', { ...doc, ...pipeline }, pipelineClaims(pipeline, plugins, REGISTERED), (saved) =>
-            setPipeline(pipelineOf(saved)),
+            setPipeline(afterSave(pipeline, pipelineOf(saved))),
           )
         }
       >
@@ -269,7 +285,7 @@ export function SettingsPage({ initial, username, envUser }: Readonly<SettingsPa
         {...sectionProps('notifiers', !same(notifiers, doc.notifiers))}
         onSave={() =>
           void save('notifiers', { ...doc, notifiers }, notifierClaims(notifiers, plugins, REGISTERED), (saved) =>
-            setNotifiers(saved.notifiers),
+            setNotifiers(afterSave(notifiers, saved.notifiers)),
           )
         }
       >

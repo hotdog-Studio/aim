@@ -81,7 +81,7 @@ describe('<SettingsPage>', () => {
   });
 
   it('saves Import behaviour as the whole document, then says Saved until the next edit', () => {
-    cy.intercept(PUT, { body: { ok: true } }).as('put');
+    cy.intercept(PUT, { body: { ok: true, reloaded: true } }).as('put');
     mount();
     cy.get(section('Import behaviour')).contains('label', 'Auto-import').find('input').should('be.checked').uncheck();
     cy.get(section('Import behaviour')).contains('button', 'Save').should('be.enabled').click();
@@ -94,7 +94,7 @@ describe('<SettingsPage>', () => {
   });
 
   it("leaves another section's unsaved edits out of a save", () => {
-    cy.intercept(PUT, { body: { ok: true } }).as('put');
+    cy.intercept(PUT, { body: { ok: true, reloaded: true } }).as('put');
     mount();
     cy.get(section('Pipeline')).find('li[aria-label="NAS"]').contains('label', 'Name').find('input').type(' 2');
     cy.get(section('Import behaviour')).contains('label', 'Poll interval').find('input').clear().type('5');
@@ -160,15 +160,41 @@ describe('<SettingsPage>', () => {
     cy.get(section('Pipeline')).find('[role=alert]').should('not.exist');
   });
 
-  it('says a 503 saved the change but the worker did not reload it (R53)', () => {
-    cy.intercept(PUT, { statusCode: 503, body: { error: 'Import service restarting' } });
+  it('says when the change is saved but the worker did not reload it (R85)', () => {
+    cy.intercept(PUT, { body: { ok: true, reloaded: false } });
     mount();
     cy.get(section('Import behaviour')).contains('label', 'Require DCIM').find('input').uncheck();
     cy.get(section('Import behaviour')).contains('button', 'Save').click();
     cy.get(section('Import behaviour'))
       .contains('Saved, but the worker did not reload; it picks the change up at its next start.')
       .should('have.class', 'text-amber-700');
+    cy.get(section('Import behaviour')).find('[role=alert]').should('not.exist');
     cy.get(section('Import behaviour')).contains('button', 'Save').should('be.disabled');
+  });
+
+  it('reads a 503 as not saved: the edits stay and the section stays dirty (R85)', () => {
+    cy.intercept(PUT, { statusCode: 503, body: { error: 'Import service restarting' } });
+    mount();
+    cy.get(section('Import behaviour')).contains('label', 'Require DCIM').find('input').uncheck();
+    cy.get(section('Import behaviour')).contains('button', 'Save').click();
+    cy.get(section('Import behaviour')).find('[role=alert]').should('have.text', 'Not saved: the worker is unreachable. Try again.');
+    cy.get(section('Import behaviour')).contains('did not reload').should('not.exist');
+    cy.get(section('Import behaviour')).contains('label', 'Require DCIM').find('input').should('not.be.checked');
+    cy.get(section('Import behaviour')).contains('button', 'Save').should('be.enabled');
+  });
+
+  it('keeps an edit made while its own save is in flight, and stays dirty', () => {
+    cy.intercept(PUT, (req) => req.reply({ delay: 500, body: { ok: true, reloaded: true } })).as('put');
+    mount();
+    cy.get(section('Import behaviour')).contains('label', 'Auto-import').find('input').uncheck();
+    cy.get(section('Import behaviour')).contains('button', 'Save').click();
+    cy.get(section('Import behaviour')).contains('button', 'Save').should('have.attr', 'aria-busy', 'true');
+    cy.get(section('Import behaviour')).contains('label', 'Extensions').find('input').type(',raw').blur();
+    cy.wait('@put').its('request.body.general').should('deep.include', { auto_import: false, extensions: doc.general.extensions });
+    cy.get(section('Import behaviour')).contains('button', 'Save').should('not.have.attr', 'aria-busy');
+    cy.get(section('Import behaviour')).contains('label', 'Extensions').find('input').should('have.value', `${doc.general.extensions},raw`);
+    cy.get(section('Import behaviour')).contains('label', 'Auto-import').find('input').should('not.be.checked');
+    cy.get(section('Import behaviour')).contains('button', 'Save').should('be.enabled');
   });
 
   it('keeps the edits when AIM cannot be reached', () => {
@@ -182,7 +208,7 @@ describe('<SettingsPage>', () => {
   });
 
   it('adds a notifier and saves it with the default events, title and body', () => {
-    cy.intercept(PUT, { body: { ok: true } }).as('put');
+    cy.intercept(PUT, { body: { ok: true, reloaded: true } }).as('put');
     mount();
     cy.get(section('Notifications')).find('select[aria-label="Notifier type"]').should('have.value', 'ntfy');
     cy.get(section('Notifications')).contains('button', 'Add notifier').click();
