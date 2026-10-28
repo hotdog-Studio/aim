@@ -10,5 +10,5 @@ export function proxy(req: NextRequest): NextResponse {
 
 // Pages only: /api/* answers 401 JSON itself and the login/setup posts carry no cookie yet.
 export const config = {
-  matcher: ['/((?!api/|_next/|(?:login|setup|favicon\\.ico)(?:/|$)).*)'],
+  matcher: ['/((?!api/|_next/|(?:login|setup|favicon[.]ico)(?:/|$)).*)'],
 };
