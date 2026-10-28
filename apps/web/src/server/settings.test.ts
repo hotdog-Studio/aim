@@ -12,7 +12,7 @@ import type { StubHandler, StubRoutes, StubWorker } from '../../test/stub-worker
 import * as route from '../app/api/settings/route.ts';
 import { CSRF_HEADER, SESSION_COOKIE, createSession } from './auth.ts';
 import { getDb, resetDbForTests } from './db.ts';
-import { readSettingsMasked, saveSettings, syntheticSecretSchema } from './settings.ts';
+import { readSettingsMasked, saveSettings } from './settings.ts';
 import { resetWorkerClientForTests } from './worker-client.ts';
 
 const API_KEY = 'immich-secret-1a2b';
@@ -39,6 +39,7 @@ const described = (kind: PluginDescription['kind'], typeId: string, config: z.Zo
 });
 const plugins = [
   demo,
+  described('exporter', 'cloud', z.object({ api_key: z.string().meta({ secret: true }) })),
   described('transformer', 'convert', z.object({ profile: z.string(), quality: z.number() })),
   described('notifier', 'ntfy', z.object({ topic: z.string(), token: z.string().meta({ secret: true }) })),
 ];
@@ -52,7 +53,21 @@ const old = {
   name: 'Old',
   enabled: false,
   order: 1,
-  config: { url: 'http://old.lan', token: 'tok-9876', port: 8080 },
+  config: {
+    url: 'http://old.lan',
+    token: 'tok-9876',
+    port: 8080,
+    auth: { user: 'admin', password: 'pw-5678' },
+    headers: ['Bearer abc-4321'],
+  },
+};
+/** `old.config` as GET answers it: every string at any depth masked. */
+const oldMasked = {
+  url: '••••.lan',
+  token: '••••9876',
+  port: 8080,
+  auth: { user: '••••dmin', password: '••••5678' },
+  headers: ['••••4321'],
 };
 const storedDoc = (): AppSettings => ({ ...defaultSettings(), exporters: [structuredClone(nas), structuredClone(old)] });
 const withTransformAndNotifier = (): AppSettings => ({
@@ -144,16 +159,6 @@ afterEach(async () => {
   await rm(dbDir, { recursive: true, force: true });
 });
 
-describe('syntheticSecretSchema', () => {
-  it('marks every string-valued key secret and leaves the other keys out', () => {
-    expect(syntheticSecretSchema({ url: 'http://x', token: 't', port: 1, tls: true, nested: { a: 'b' } })).toEqual({
-      type: 'object',
-      properties: { url: { type: 'string', secret: true }, token: { type: 'string', secret: true } },
-    });
-    expect(syntheticSecretSchema({})).toEqual({ type: 'object', properties: {} });
-  });
-});
-
 describe('readSettingsMasked', () => {
   it("masks each secret by its type's schema and returns the plugin list and load errors", async () => {
     const s = await startStub();
@@ -166,13 +171,13 @@ describe('readSettingsMasked', () => {
     expect(callsOf(s)).toEqual(['GET /plugins']);
   });
 
-  it('masks every string value of an instance whose type is unknown', async () => {
+  it('masks every string at any depth of an instance whose type is unknown', async () => {
     await startStub();
     writeRow(storedDoc());
     const read = await readSettingsMasked(getDb());
-    expect(read.settings.exporters[1]).toEqual({ ...old, config: { url: '••••.lan', token: '••••9876', port: 8080 } });
-    expect(JSON.stringify(read)).not.toContain(API_KEY);
-    expect(JSON.stringify(read)).not.toContain('tok-9876');
+    expect(read.settings.exporters[1]).toEqual({ ...old, config: oldMasked });
+    const text = JSON.stringify(read);
+    for (const secret of [API_KEY, 'tok-9876', 'pw-5678', 'Bearer abc-4321']) expect(text).not.toContain(secret);
   });
 
   it('masks transform and notifier instances by the schema of their own kind', async () => {
@@ -217,22 +222,50 @@ describe('saveSettings', () => {
     expect(row()).toEqual(incoming);
   });
 
-  it('restores the masked strings of an unknown-type instance from the stored one', async () => {
+  it('restores the masked strings of an unknown-type instance at any depth from the stored one', async () => {
     await startStub();
     writeRow(storedDoc());
     const incoming = storedDoc();
-    incoming.exporters[1]!.config = { url: '••••.lan', token: '••••9876', port: 9090 };
+    incoming.exporters[1]!.config = { ...structuredClone(oldMasked), port: 9090, headers: ['••••4321', 'X-Plain: yes'] };
     expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true });
-    expect((row() as typeof incoming).exporters[1]!.config).toEqual({ url: 'http://old.lan', token: 'tok-9876', port: 9090 });
+    expect((row() as typeof incoming).exporters[1]!.config).toEqual({
+      ...old.config,
+      port: 9090,
+      headers: ['Bearer abc-4321', 'X-Plain: yes'],
+    });
   });
 
   it('never stores a masked value for a new instance, which has nothing to restore from', async () => {
     await startStub();
     writeRow(storedDoc());
     const incoming = storedDoc();
-    incoming.exporters.push({ ...structuredClone(nas), id: 'copy', name: 'Copy', config: { root: '/mnt/c', api_key: '••••1a2b' } });
+    incoming.exporters.push(
+      { ...structuredClone(nas), id: 'copy', name: 'Copy', config: { root: '/mnt/c', api_key: '••••1a2b' } },
+      {
+        ...structuredClone(old),
+        id: 'fresh',
+        name: 'Fresh',
+        config: { host: 'h.lan', token: '••••9876', auth: { password: '••••5678' }, headers: ['••••4321', 'X-Plain: yes'] },
+      },
+    );
     expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true });
-    expect((row() as typeof incoming).exporters[2]!.config).toEqual({ root: '/mnt/c' });
+    const saved = (row() as typeof incoming).exporters;
+    expect(saved[2]!.config).toEqual({ root: '/mnt/c' });
+    expect(saved[3]!.config).toEqual({ host: 'h.lan', auth: {}, headers: ['X-Plain: yes'] });
+  });
+
+  it("restores nothing from an instance whose type changed: another type's secret is never copied in", async () => {
+    await startStub();
+    writeRow(storedDoc());
+    const incoming = storedDoc();
+    incoming.exporters[0] = { ...structuredClone(nas), type: 'cloud', config: { api_key: '••••1a2b' } };
+    incoming.exporters[1] = { ...structuredClone(old), type: 'vanished', config: { token: '••••9876', port: 8080 } };
+    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true });
+    const saved = (row() as typeof incoming).exporters;
+    expect(saved.map((e) => [e.type, e.config])).toEqual([
+      ['cloud', {}],
+      ['vanished', { port: 8080 }],
+    ]);
   });
 
   it('inserts the row when the worker has not seeded it yet', async () => {

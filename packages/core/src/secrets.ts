@@ -3,6 +3,13 @@ export const MASK_PREFIX = '••••';
 type JsonSchema = Record<string, unknown>;
 type Config = Record<string, unknown>;
 
+/**
+ * The schema for a config whose plugin type is unknown: with nothing to say which fields are
+ * secret, the whole config is, so maskConfig masks every string at any depth and
+ * mergeMaskedConfig restores each masked one by position (fail closed).
+ */
+export const UNKNOWN_CONFIG_SCHEMA: JsonSchema = Object.freeze({ secret: true });
+
 /** Path segment in `secretPaths` output that matches every array index or record key. */
 const ANY = '*';
 const BRANCHES = ['anyOf', 'oneOf', 'allOf'] as const;

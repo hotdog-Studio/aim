@@ -1,7 +1,7 @@
 import { settings as settingsTable } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { PluginDescription, PluginKind, PluginLoadError } from '@aim/core/plugins';
-import { maskConfig, mergeMaskedConfig } from '@aim/core/secrets';
+import { UNKNOWN_CONFIG_SCHEMA, maskConfig, mergeMaskedConfig } from '@aim/core/secrets';
 import { AppSettingsSchema } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
 import { readStoredSettings } from './queries.ts';
@@ -33,51 +33,42 @@ const INSTANCE_LISTS = [
 ] as const;
 
 /**
- * Ruling R51: an instance whose type no plugin describes has no schema to say which fields are
- * secret, so every string-valued key of `config` is treated as one.
+ * The config schema of `type` as the worker describes it. A type it does not describe (its drop-in
+ * is gone, or its schema could not be described) gets UNKNOWN_CONFIG_SCHEMA: every string of the
+ * config, at any depth, is treated as a secret (ruling R51).
  */
-export function syntheticSecretSchema(config: Config): JsonSchema {
-  const properties = Object.fromEntries(
-    Object.entries(config)
-      .filter(([, value]) => typeof value === 'string')
-      .map(([key]) => [key, { type: 'string', secret: true }]),
-  );
-  return { type: 'object', properties };
-}
-
-/** The config schema of `type`, or undefined when the worker describes no such type of that kind. */
-function schemaOf(plugins: PluginDescription[], kind: PluginKind, type: string): JsonSchema | undefined {
-  return plugins.find((p) => p.kind === kind && p.typeId === type)?.schema;
+function schemaOf(plugins: PluginDescription[], kind: PluginKind, type: string): JsonSchema {
+  return plugins.find((p) => p.kind === kind && p.typeId === type)?.schema ?? UNKNOWN_CONFIG_SCHEMA;
 }
 
 /**
  * The stored settings with every secret masked by its instance type's schema (from the worker's
- * `GET /plugins`, also returned), or by `syntheticSecretSchema` for a type it does not describe.
+ * `GET /plugins`, also returned).
  */
 export async function readSettingsMasked(db: Db): Promise<MaskedSettings> {
   const { plugins, errors } = await workerJson<PluginsReply>('/plugins');
   const settings = readStoredSettings(db);
   for (const { list, kind } of INSTANCE_LISTS) {
     for (const instance of settings[list]) {
-      const schema = schemaOf(plugins, kind, instance.type) ?? syntheticSecretSchema(instance.config);
-      instance.config = maskConfig(instance.config, schema);
+      instance.config = maskConfig(instance.config, schemaOf(plugins, kind, instance.type));
     }
   }
   return { settings, plugins, plugin_errors: errors };
 }
 
 /**
- * Each incoming instance's masked values restored from the stored instance with the same id in the
- * same list. A new instance has nothing to restore from, so a masked value in it is dropped.
+ * Each incoming instance's masked values restored from the stored instance with the same id and
+ * type in the same list. A new instance, or one whose type changed, has nothing to restore from,
+ * so a masked value in it is dropped: one plugin type never inherits another's secret.
  */
 function restoreSecrets(incoming: AppSettings, stored: AppSettings, plugins: PluginDescription[]): AppSettings {
   const merged = structuredClone(incoming);
   for (const { list, kind } of INSTANCE_LISTS) {
-    const before = new Map<string, Config>(stored[list].map((i) => [i.id, i.config]));
+    const before = new Map<string, { type: string; config: Config }>(stored[list].map((i) => [i.id, i]));
     for (const instance of merged[list]) {
       const prior = before.get(instance.id);
-      const schema = schemaOf(plugins, kind, instance.type) ?? syntheticSecretSchema(prior ?? {});
-      instance.config = mergeMaskedConfig(instance.config, prior, schema);
+      const existing = prior?.type === instance.type ? prior.config : undefined;
+      instance.config = mergeMaskedConfig(instance.config, existing, schemaOf(plugins, kind, instance.type));
     }
   }
   return merged;

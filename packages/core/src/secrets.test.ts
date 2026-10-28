@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { isMasked, maskConfig, maskSecret, mergeMaskedConfig, secretPaths } from './secrets.ts';
+import { UNKNOWN_CONFIG_SCHEMA, isMasked, maskConfig, maskSecret, mergeMaskedConfig, secretPaths } from './secrets.ts';
 
 const schema = z.toJSONSchema(z.object({ url: z.string(), api_key: z.string().meta({ secret: true }) }));
 
@@ -100,4 +100,13 @@ describe('object-valued, nullable and empty secrets', () => {
       keys: ['key-one-1111', 'brand-new'],
     });
   });
+});
+
+test('UNKNOWN_CONFIG_SCHEMA masks every string at any depth and restores each by position', () => {
+  const stored = { url: 'http://h.lan', port: 80, auth: { password: 'pw-5678' }, headers: ['Bearer abc-4321'] };
+  const masked = maskConfig(stored, UNKNOWN_CONFIG_SCHEMA);
+  expect(masked).toEqual({ url: '••••.lan', port: 80, auth: { password: '••••5678' }, headers: ['••••4321'] });
+  expect(mergeMaskedConfig({ ...masked, port: 81 }, stored, UNKNOWN_CONFIG_SCHEMA)).toEqual({ ...stored, port: 81 });
+  expect(mergeMaskedConfig(masked, undefined, UNKNOWN_CONFIG_SCHEMA)).toEqual({ port: 80, auth: {}, headers: [] });
+  expect(Object.isFrozen(UNKNOWN_CONFIG_SCHEMA)).toBe(true);
 });

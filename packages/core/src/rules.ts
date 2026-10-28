@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { maskConfig } from './secrets.ts';
+import { UNKNOWN_CONFIG_SCHEMA, maskConfig } from './secrets.ts';
 import { parseExtensions } from './settings.ts';
 import type { AppSettings, ExporterInstance, GeneralSettings, TransformInstance } from './settings.ts';
 
@@ -87,10 +87,6 @@ export function resolveSettings(app: AppSettings, rules: CardRules | null): Reso
   };
 }
 
-// With no schema for a type nothing says which fields are secret, so every
-// string leaf of its config is masked (fail closed).
-const UNKNOWN_SCHEMA: Record<string, unknown> = { secret: true };
-
 /**
  * Snapshot for `jobs.settings_snapshot`: every instance config, and every
  * per-card exporter override, is passed through maskConfig with its plugin
@@ -98,7 +94,7 @@ const UNKNOWN_SCHEMA: Record<string, unknown> = { secret: true };
  */
 export function snapshotSettings(resolved: ResolvedSettings, schemaFor: PluginSchemaLookup): SettingsSnapshot {
   const mask = (kind: 'exporter' | 'transformer', typeId: string | undefined, config: Record<string, unknown>): Record<string, unknown> =>
-    maskConfig(config, (typeId === undefined ? undefined : schemaFor(kind, typeId)) ?? UNKNOWN_SCHEMA);
+    maskConfig(config, (typeId === undefined ? undefined : schemaFor(kind, typeId)) ?? UNKNOWN_CONFIG_SCHEMA);
   const exporterTypes = new Map(resolved.exporters.map((e) => [e.id, e.type]));
   const rules = resolved.rules === null ? null : structuredClone(resolved.rules);
   if (rules?.exporter_overrides) {
