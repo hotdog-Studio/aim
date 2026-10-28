@@ -1,4 +1,5 @@
 import { formatDateRange, formatDuration } from '@aim/core/notifications';
+import { wallClock } from './zone.ts';
 
 export { formatBytes, formatDuration, formatRate } from '@aim/core/notifications';
 
@@ -22,36 +23,6 @@ export function formatElapsed(from: string | null | undefined, to: string | null
   return Number.isNaN(ms) ? '—' : formatDuration(ms);
 }
 
-const minuteFormats = new Map<string, Intl.DateTimeFormat>();
-
-/** Year to minute on a 24-hour clock in `zone`; undefined when Intl rejects the zone (a RangeError). */
-function createMinuteFormat(zone: string): Intl.DateTimeFormat | undefined {
-  try {
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone: zone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hourCycle: 'h23',
-    });
-  } catch (e) {
-    if (e instanceof RangeError) return undefined;
-    throw e;
-  }
-}
-
-/** The cached formatter for `zone`; an invalid one gets UTC's (every Intl supports UTC). */
-function minuteFormat(zone: string): Intl.DateTimeFormat {
-  let format = minuteFormats.get(zone);
-  if (!format) {
-    format = createMinuteFormat(zone) ?? minuteFormat('UTC');
-    minuteFormats.set(zone, format);
-  }
-  return format;
-}
-
 /**
  * An instant (`started_at`, `finished_at`, `last_seen`, a log `ts`) to the minute in the time
  * zone `tz`: '2026-10-27 19:42'. '—' when it is missing or unreadable. The server passes its
@@ -63,7 +34,6 @@ export function formatTimestamp(iso: string | null | undefined, tz: string): str
   if (!iso) return '—';
   const instant = new Date(iso);
   if (Number.isNaN(instant.getTime())) return '—';
-  const part: Partial<Record<Intl.DateTimeFormatPartTypes, string>> = {};
-  for (const { type, value } of minuteFormat(tz || 'UTC').formatToParts(instant)) part[type] = value;
+  const part = wallClock(instant, tz);
   return `${part.year}-${part.month}-${part.day} ${part.hour}:${part.minute}`;
 }

@@ -191,6 +191,49 @@ describe('listJobs', () => {
     db.insert(jobs).values({ id: 4, volume_id: 'v2', status: 'success', started_at: '2026-03-01T12:00:00.000Z' }).run();
     expect(listJobs(db, jq({ to: '2026-02-30' })).total).toBe(0);
     expect(listJobs(db, jq({ to: '2026-03-01' })).items.map((j) => j.id)).toEqual([4]);
+    // The same in any zone, and for `from`: '2026-03-01T…' >= '2026-02-30' as text.
+    expect(listJobs(db, jq({ to: '2026-02-30' }), 'America/New_York').total).toBe(0);
+    expect(listJobs(db, jq({ from: '2026-02-30' }), 'America/New_York').total).toBe(4);
+  });
+
+  describe('in a time zone (R80)', () => {
+    const ids = (o: Partial<JobsQuery>, tz?: string) => listJobs(db, jq(o), tz).items.map((j) => j.id);
+
+    it('reads a date-only bound as that calendar day in the zone', () => {
+      // 20:30 on 27 October in New York (EDT, UTC-4), already the 28th in UTC.
+      db.insert(jobs).values({ id: 4, volume_id: 'v2', status: 'success', started_at: '2026-10-28T00:30:00.000Z' }).run();
+      expect(ids({ from: '2026-10-27', to: '2026-10-27' }, 'America/New_York')).toEqual([4]);
+      expect(ids({ to: '2026-10-27' }, 'America/New_York')).toEqual([4, 3, 2, 1]);
+      expect(ids({ to: '2026-10-26' }, 'America/New_York')).toEqual([3, 2, 1]);
+      expect(ids({ from: '2026-10-28' }, 'America/New_York')).toEqual([]);
+      // UTC, the default, puts it on the 28th.
+      expect(ids({ from: '2026-10-27', to: '2026-10-27' })).toEqual([]);
+      expect(ids({ from: '2026-10-28' })).toEqual([4]);
+      // A full instant is compared as given, whatever the zone.
+      expect(ids({ to: '2026-10-28T00:29:59.999Z' }, 'America/New_York')).toEqual([3, 2, 1]);
+      expect(ids({ from: '2026-10-28T00:30:00.000Z' }, 'America/New_York')).toEqual([4]);
+    });
+
+    it('gives a DST change day its own length', () => {
+      // Europe/Berlin springs forward on 29 March 2026: that day runs 23:00Z on the 28th to 22:00Z on the 29th.
+      db.insert(jobs)
+        .values([
+          { id: 4, volume_id: 'v2', status: 'success', started_at: '2026-03-28T22:59:00.000Z' }, // 23:59 on the 28th (CET)
+          { id: 5, volume_id: 'v2', status: 'success', started_at: '2026-03-28T23:00:00.000Z' }, // 00:00 on the 29th
+          { id: 6, volume_id: 'v2', status: 'success', started_at: '2026-03-29T21:59:00.000Z' }, // 23:59 on the 29th (CEST)
+          { id: 7, volume_id: 'v2', status: 'success', started_at: '2026-03-29T22:00:00.000Z' }, // 00:00 on the 30th
+        ])
+        .run();
+      expect(ids({ from: '2026-03-29', to: '2026-03-29' }, 'Europe/Berlin')).toEqual([6, 5]);
+      expect(ids({ from: '2026-03-28', to: '2026-03-28' }, 'Europe/Berlin')).toEqual([4]);
+      expect(ids({ from: '2026-03-30', to: '2026-03-30' }, 'Europe/Berlin')).toEqual([7]);
+    });
+
+    it('falls back to UTC for a zone it does not know', () => {
+      db.insert(jobs).values({ id: 4, volume_id: 'v2', status: 'success', started_at: '2026-10-28T00:30:00.000Z' }).run();
+      expect(ids({ from: '2026-10-28', to: '2026-10-28' }, 'Not/AZone')).toEqual([4]);
+      expect(ids({ from: '2026-10-27', to: '2026-10-27' }, 'Not/AZone')).toEqual([]);
+    });
   });
 
   it('leaves the settings snapshot out of every row but keeps the other job columns (R69)', () => {

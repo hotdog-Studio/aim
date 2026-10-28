@@ -6,6 +6,7 @@ import type { TreeNode } from '@aim/core/layout';
 import { CardRulesSchema, validateRules } from '@aim/core/rules';
 import { normaliseSettings } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
+import { localMidnightUtc, nextDate } from '../lib/zone.ts';
 
 // The read side of the catalogue. The web never writes these tables; the worker does.
 
@@ -138,26 +139,16 @@ export function listVolumes(db: Db, settings: AppSettings): VolumeListItem[] {
 
 // --- jobs -----------------------------------------------------------------
 
-const DAY_MS = 86_400_000;
-const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
-
 /**
- * The UTC day after a `YYYY-MM-DD` date, as `YYYY-MM-DD`; undefined for anything else: a full
- * instant, a date that does not exist (Date.parse would roll 30 February over to March), or
- * 9999-12-31, whose next day has no four-digit year to compare as text.
- * `started_at` is a UTC ISO string, so `started_at < dayAfter(d)` covers all of day `d`.
+ * A page of jobs, newest first. A date-only `from`/`to` (YYYY-MM-DD, the filter form's) is a
+ * calendar day in `tz`, the container's zone in which the UI shows times (R80): `from` starts
+ * at that day's local midnight, `to` ends before the next day's. A full instant is compared as
+ * given, and so is a date-shaped value that is no real date (2026-02-30).
  */
-function dayAfter(value: string): string | undefined {
-  if (!DATE_ONLY.test(value)) return undefined;
-  const start = Date.parse(`${value}T00:00:00Z`);
-  if (Number.isNaN(start) || new Date(start).toISOString().slice(0, 10) !== value) return undefined;
-  const next = new Date(start + DAY_MS).toISOString().slice(0, 10);
-  return DATE_ONLY.test(next) ? next : undefined;
-}
-
 export function listJobs(
   db: Db,
   q: JobsQuery,
+  tz = 'UTC',
 ): { items: JobListItem[]; total: number; page: number; per_page: number } {
   const clauses: string[] = [];
   const params: Param[] = [];
@@ -179,13 +170,13 @@ export function listJobs(
   }
   if (q.from !== undefined) {
     clauses.push('j.started_at >= ?');
-    params.push(q.from);
+    params.push(localMidnightUtc(q.from, tz) ?? q.from);
   }
   if (q.to !== undefined) {
-    // A date-only `to` (the filter form's) includes that whole day: before the next one starts (R70).
-    const next = dayAfter(q.to);
-    clauses.push(next === undefined ? 'j.started_at <= ?' : 'j.started_at < ?');
-    params.push(next ?? q.to);
+    const next = nextDate(q.to);
+    const end = next === undefined ? undefined : localMidnightUtc(next, tz);
+    clauses.push(end === undefined ? 'j.started_at <= ?' : 'j.started_at < ?');
+    params.push(end ?? q.to);
   }
   const where = whereOf(clauses);
   const total = (db.sqlite.prepare(`SELECT COUNT(*) AS n FROM jobs j ${where}`).get(...params) as { n: number }).n;

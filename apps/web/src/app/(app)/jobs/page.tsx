@@ -15,16 +15,17 @@ export default async function JobsPage({ searchParams }: Readonly<{ searchParams
   await connection(); // never prerendered: reads SQLite
   await requireSessionRSC();
   const query = catalogueQuery(await searchParams);
+  const tz = timeZone(); // dates show in TZ, and the date filters are TZ days (R78, R80)
   const db = getDb();
   const settings = readStoredSettings(db);
   const exporters = exporterRefs(settings);
-  const { items, total, page, per_page } = listJobs(db, query);
+  const { items, total, page, per_page } = listJobs(db, query, tz);
   return (
     <>
       <h1 className="mb-2 font-semibold">Jobs</h1>
       <JobFilters query={query} volumes={listVolumes(db, settings)} exporters={exporters} />
       <p className="mb-1 text-zinc-600 dark:text-zinc-400">{total === 1 ? '1 import' : `${total} imports`}</p>
-      <JobTable items={items} exporters={exporters} tz={timeZone()} />
+      <JobTable items={items} exporters={exporters} tz={tz} />
       {total > per_page && <Pagination page={page} per_page={per_page} total={total} href={(p) => jobsHref(query, p)} />}
     </>
   );

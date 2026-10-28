@@ -78,6 +78,18 @@ describe('query routes', () => {
       expect((await call(getJobs, '/api/jobs?per_page=0')).status).toBe(400);
     });
 
+    it('reads a date-only job filter as a calendar day in TZ (R80)', async () => {
+      // 20:30 on 27 October in New York, already the 28th in UTC.
+      getDb().insert(jobs).values({ id: 2, volume_id: 'v1', status: 'success', started_at: '2026-10-28T00:30:00.000Z' }).run();
+      const ids = async (url: string) =>
+        ((await (await call(getJobs, url)).json()) as { items: Array<{ id: number }> }).items.map((j) => j.id);
+      vi.stubEnv('TZ', 'America/New_York');
+      expect(await ids('/api/jobs?from=2026-10-27&to=2026-10-27')).toEqual([2]);
+      vi.stubEnv('TZ', '');
+      expect(await ids('/api/jobs?from=2026-10-27&to=2026-10-27')).toEqual([]);
+      expect(await ids('/api/jobs?from=2026-10-28&to=2026-10-28')).toEqual([2]);
+    });
+
     it('returns a job or 404', async () => {
       const ok = await call(getJob, '/api/jobs/1', { id: '1' });
       expect(await ok.json()).toMatchObject({ id: 1, exporter_summary: [{ exporter_id: 'nas', done: 1 }] });
