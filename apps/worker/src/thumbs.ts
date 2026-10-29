@@ -39,8 +39,26 @@ export interface ThumbsDeps {
 const DEFAULT_SIZE = 160;
 const DEFAULT_CONCURRENCY = 2;
 const WEBP_QUALITY = 60;
-/** Formats sharp reads directly (HEIC only where its libvips has an HEVC decoder). */
+/**
+ * Formats sharp reads directly. One it cannot decode (HEVC-coded HEIC on the prebuilt libvips)
+ * falls back to the file's embedded preview.
+ */
 const SHARP_EXTENSIONS = new Set(['jpg', 'jpeg', 'heic', 'heif', 'png']);
+/**
+ * EXIF orientation → whether to mirror the image left to right and the clockwise turn after it
+ * that shows it upright. sharp mirrors first and then turns, whatever the call order (its typings
+ * say otherwise; the orientation test checks this table against libvips' own auto-orient).
+ */
+const UPRIGHT: ReadonlyMap<number, { flop: boolean; angle: number }> = new Map([
+  [1, { flop: false, angle: 0 }],
+  [2, { flop: true, angle: 0 }],
+  [3, { flop: false, angle: 180 }],
+  [4, { flop: true, angle: 180 }],
+  [5, { flop: true, angle: 270 }],
+  [6, { flop: false, angle: 90 }],
+  [7, { flop: true, angle: 90 }],
+  [8, { flop: false, angle: 270 }],
+]);
 const FFMPEG_TIMEOUT_MS = 30_000;
 /** Room for one PNG frame of an 8K clip. */
 const FRAME_MAX_BYTES = 128 * 1024 * 1024;
@@ -51,17 +69,40 @@ export function thumbPath(configDir: string, jobId: number, rowid: number): stri
 }
 
 /**
- * Writes the WebP from image bytes. Always from a buffer, never a path: libvips keeps the files
- * it read open in its cache, which would hold the card busy at unmount. A truncated or damaged
- * image still gives a thumbnail of what decodes (`failOn: 'none'`), as photo galleries do.
+ * Writes the WebP from image bytes, upright by `orientation` when given, else by the image's own
+ * EXIF orientation. Always from a buffer, never a path: libvips keeps the files it read open in
+ * its cache, which would hold the card busy at unmount. A truncated or damaged image still gives
+ * a thumbnail of what decodes (`failOn: 'none'`), as photo galleries do.
  */
-async function writeWebp(image: Buffer, out: string, size: number): Promise<void> {
+async function writeWebp(image: Buffer, out: string, size: number, orientation?: number): Promise<void> {
   await mkdir(path.dirname(out), { recursive: true });
-  await sharp(image, { failOn: 'none' })
-    .rotate()
+  const turn = orientation === undefined ? undefined : UPRIGHT.get(orientation);
+  const input = sharp(image, { failOn: 'none' });
+  const upright = turn === undefined ? input.rotate() : input.flop(turn.flop).rotate(turn.angle);
+  await upright
     .resize(size, size, { fit: 'inside' })
     .webp({ quality: WEBP_QUALITY })
     .toFile(out);
+}
+
+/** The photo as sharp decodes it; false when it cannot (the caller then tries the embedded preview). */
+async function fromImage(src: string, out: string, size: number): Promise<boolean> {
+  try {
+    await writeWebp(await readFile(src), out, size);
+    return true;
+  } catch {
+    return false; // a format this libvips cannot decode (HEVC HEIC), or unreadable
+  }
+}
+
+/** The file's EXIF Orientation (1–8); its embedded preview is stored as the sensor saw it. */
+async function orientationOf(src: string): Promise<number | undefined> {
+  try {
+    const { Orientation } = await getExiftool().read(src, { readArgs: ['-fast'] });
+    return typeof Orientation === 'number' ? Orientation : undefined;
+  } catch {
+    return undefined; // unreadable tags: the preview's own orientation, if any, is used
+  }
 }
 
 async function extracted(tag: 'PreviewImage' | 'ThumbnailImage', src: string, dest: string): Promise<boolean> {
@@ -75,15 +116,16 @@ async function extracted(tag: 'PreviewImage' | 'ThumbnailImage', src: string, de
 }
 
 /**
- * The camera's embedded JPEG, so no RAW decoding is needed: `PreviewImage`, else the smaller
- * `ThumbnailImage`. R121: exiftool writes it to a temp file beside the thumb, removed here.
+ * The camera's embedded JPEG, so no RAW (or HEVC) decoding is needed: `PreviewImage`, else the
+ * smaller `ThumbnailImage`, turned upright by the file's own orientation, which the preview does
+ * not carry. R121: exiftool writes it to a temp file beside the thumb, removed here.
  */
 async function fromPreview(src: string, out: string, size: number): Promise<boolean> {
   const temp = `${out}.preview`;
   try {
     const found = (await extracted('PreviewImage', src, temp)) || (await extracted('ThumbnailImage', src, temp));
     if (!found) return false;
-    await writeWebp(await readFile(temp), out, size);
+    await writeWebp(await readFile(temp), out, size, await orientationOf(src));
     return true;
   } finally {
     await rm(temp, { force: true });
@@ -107,8 +149,7 @@ async function render(input: ThumbInput, out: string, size: number): Promise<boo
   const ext = input.ext.toLowerCase();
   if (RAW_EXTENSIONS.has(ext)) return fromPreview(input.path, out, size);
   if (!SHARP_EXTENSIONS.has(ext)) return false;
-  await writeWebp(await readFile(input.path), out, size);
-  return true;
+  return (await fromImage(input.path, out, size)) || fromPreview(input.path, out, size);
 }
 
 /**

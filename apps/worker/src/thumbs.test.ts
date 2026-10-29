@@ -48,15 +48,62 @@ async function solidImage(file: string, width: number, height: number, format: '
   await writeFile(file, await sharp({ create: { width, height, channels: 3, background: '#2563eb' } })[format]().toBuffer());
 }
 
-/** A JPEG body under a RAW name, optionally with an embedded EXIF `ThumbnailImage` of `thumb`. */
-async function writeRaw(file: string, thumb?: string): Promise<void> {
+/**
+ * The tiny JPEG with an embedded EXIF `ThumbnailImage` of `thumb` and an `Orientation`, when
+ * given, under `file`'s name. exiftool cannot write a `PreviewImage` into a JPEG, so the
+ * ThumbnailImage stands in for a camera's preview.
+ */
+async function writeTagged(file: string, opts: { thumb?: string; orientation?: number } = {}): Promise<void> {
   const jpeg = path.join(path.dirname(file), 'body.jpg');
   await writeFile(jpeg, TINY_JPEG);
-  if (thumb !== undefined) {
-    await getExiftool().write(jpeg, {}, { writeArgs: [`-ThumbnailImage<=${thumb}`, '-overwrite_original'] });
-  }
-  // exiftool refuses to write into a JPEG under a RAW name, so the name comes last.
+  const args = [
+    ...(opts.thumb === undefined ? [] : [`-ThumbnailImage<=${opts.thumb}`]),
+    ...(opts.orientation === undefined ? [] : [`-Orientation#=${opts.orientation}`]),
+  ];
+  if (args.length > 0) await getExiftool().write(jpeg, {}, { writeArgs: [...args, '-overwrite_original'] });
+  // exiftool refuses to write into a JPEG under a RAW or HEIC name, so the name comes last.
   await rename(jpeg, file);
+}
+
+const writeRaw = (file: string, thumb?: string): Promise<void> => writeTagged(file, { thumb });
+
+/**
+ * Cuts a tagged JPEG right after its APP1 (EXIF) segment and closes it: the metadata is whole
+ * but there is no image data, so sharp cannot decode it while exiftool still reads its tags.
+ */
+async function dropImageData(file: string): Promise<void> {
+  const data = await readFile(file);
+  let at = 2; // after SOI
+  while (data[at + 1] !== 0xe1) at += 2 + data.readUInt16BE(at + 2);
+  const app1End = at + 2 + data.readUInt16BE(at + 2);
+  await writeFile(file, Buffer.concat([data.subarray(0, app1End), Buffer.from([0xff, 0xd9])]));
+}
+
+/** 200x100, red in the top-left quadrant and blue elsewhere: every orientation looks different. */
+async function quadrantImage(file: string): Promise<Buffer> {
+  const red = await sharp({ create: { width: 100, height: 50, channels: 3, background: '#ff0000' } }).png().toBuffer();
+  const image = await sharp({ create: { width: 200, height: 100, channels: 3, background: '#0000ff' } })
+    .composite([{ input: red, left: 0, top: 0 }])
+    .jpeg()
+    .toBuffer();
+  await writeFile(file, image);
+  return image;
+}
+
+/** Which corner of an image is red. */
+async function redCorner(image: Buffer): Promise<string> {
+  const { data, info } = await sharp(image).raw().toBuffer({ resolveWithObject: true });
+  const corners: Array<[string, number, number]> = [
+    ['top-left', 0.1, 0.1],
+    ['top-right', 0.9, 0.1],
+    ['bottom-left', 0.1, 0.9],
+    ['bottom-right', 0.9, 0.9],
+  ];
+  const red = corners.filter(([, fx, fy]) => {
+    const i = (Math.floor(fy * info.height) * info.width + Math.floor(fx * info.width)) * info.channels;
+    return data[i] > 128 && data[i + 2] < 128;
+  });
+  return red.map(([name]) => name).join(',');
 }
 
 /** Runs `fn` with PATH set to `dirs` only. */
@@ -163,6 +210,71 @@ describe('makeThumb for a RAW file', () => {
 
     expect(await makeThumb({ path: src, kind: 'photo', ext: 'arw' }, out)).toBe(false);
     expect(await readdir(path.dirname(out)).catch(() => [])).toEqual([]);
+  });
+
+  it("turns the preview upright from the RAW's own orientation", async () => {
+    const preview = path.join(dir, 'preview.jpg');
+    await solidImage(preview, 320, 240, 'jpeg');
+    const src = path.join(dir, 'DSC00005.ARW');
+    await writeTagged(src, { thumb: preview, orientation: 6 });
+    const out = path.join(dir, 'thumbs', '1', '5.webp');
+
+    expect(await makeThumb({ path: src, kind: 'photo', ext: 'arw' }, out)).toBe(true);
+
+    // The 320x240 preview carries no orientation of its own; the RAW's 6 turns it 90°.
+    expect(await metaOf(out)).toMatchObject({ width: 120, height: 160 });
+  });
+
+  it('applies every orientation, mirrored ones included, as libvips does for the same tag', async () => {
+    const preview = path.join(dir, 'quadrants.jpg');
+    const image = await quadrantImage(preview);
+    for (let orientation = 1; orientation <= 8; orientation++) {
+      const src = path.join(dir, `O${orientation}.ARW`);
+      await writeTagged(src, { thumb: preview, orientation });
+      const out = path.join(dir, 'thumbs', '1', `o${orientation}.webp`);
+      const tagged = await sharp(image).withMetadata({ orientation }).jpeg().toBuffer();
+      const expected = await sharp(tagged).rotate().resize(160, 160, { fit: 'inside' }).png().toBuffer();
+
+      expect(await makeThumb({ path: src, kind: 'photo', ext: 'arw' }, out)).toBe(true);
+
+      const thumb = await readFile(out);
+      const [got, want] = await Promise.all([sharp(thumb).metadata(), sharp(expected).metadata()]);
+      expect({ orientation, width: got.width, height: got.height, red: await redCorner(thumb) }).toEqual({
+        orientation,
+        width: want.width,
+        height: want.height,
+        red: await redCorner(expected),
+      });
+    }
+  });
+});
+
+describe('makeThumb for a photo sharp cannot decode', () => {
+  it("falls back to the file's embedded preview, as for a HEIC on the prebuilt sharp", async () => {
+    const preview = path.join(dir, 'preview.jpg');
+    await solidImage(preview, 320, 240, 'jpeg');
+    const src = path.join(dir, 'IMG_0001.HEIC');
+    await writeTagged(src, { thumb: preview });
+    await dropImageData(src);
+    await expect(sharp(await readFile(src), { failOn: 'none' }).toBuffer()).rejects.toThrow();
+    const out = path.join(dir, 'thumbs', '1', '9.webp');
+
+    expect(await makeThumb({ path: src, kind: 'photo', ext: 'heic' }, out)).toBe(true);
+
+    expect(await metaOf(out)).toMatchObject({ format: 'webp', width: 160, height: 120 });
+    expect(await readdir(path.dirname(out))).toEqual(['9.webp']);
+  });
+
+  it('turns the fallback preview upright from the photo\'s orientation', async () => {
+    const preview = path.join(dir, 'preview.jpg');
+    await solidImage(preview, 320, 240, 'jpeg');
+    const src = path.join(dir, 'IMG_0002.HEIC');
+    await writeTagged(src, { thumb: preview, orientation: 8 });
+    await dropImageData(src);
+    const out = path.join(dir, 'thumbs', '1', '10.webp');
+
+    expect(await makeThumb({ path: src, kind: 'photo', ext: 'heic' }, out)).toBe(true);
+    expect(await metaOf(out)).toMatchObject({ width: 120, height: 160 });
   });
 });
 

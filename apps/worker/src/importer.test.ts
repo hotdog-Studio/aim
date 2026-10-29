@@ -599,48 +599,86 @@ describe('runImport through the worker', () => {
     expect(events).toEqual([]);
   });
 
+  /**
+   * Imports the `late` card (two JPEGs) with `afterExport`, under `token`, into a fresh `root`
+   * through an exporter of `type`, so both files are copied again rather than found there.
+   */
+  async function runLate(
+    root: string,
+    token: CancelToken,
+    afterExport: NonNullable<ImportDeps['afterExport']>,
+    type = 'folder',
+  ): Promise<{ id: number; status: string; events: NotifyEvent[] }> {
+    worker.db.delete(importedFiles).where(eq(importedFiles.volume_id, 'fake-late')).run();
+    await configure(worker, [folder('nas', path.join(worker.configDir, root), 0, type)]);
+    const events: NotifyEvent[] = [];
+    const deps: ImportDeps = {
+      db: worker.db,
+      bus: worker.bus,
+      devices: worker.devices,
+      settings: worker.settings,
+      plugins: worker.plugins,
+      queue: worker.queue,
+      configDir: worker.configDir,
+      tz: 'UTC',
+      afterExport,
+      notify: (ev) => events.push(ev),
+    };
+    const { id } = worker.db
+      .insert(jobs)
+      .values({ volume_id: 'fake-late', trigger: 'manual', status: 'running' })
+      .returning({ id: jobs.id })
+      .get();
+    const status = await runImport(deps, { id, volumeId: 'fake-late', trigger: 'manual' }, token);
+    return { id, status, events };
+  }
+
   it('a cancel or a pulled card while afterExport runs stops it and leaves the outcome to the files (R120)', async () => {
     for (const reason of ['Device removed', USER_CANCEL]) {
-      // A fresh root each time, so the files are copied (not found at the destination) again.
-      worker.db.delete(importedFiles).where(eq(importedFiles.volume_id, 'fake-late')).run();
-      await configure(worker, [folder('nas', path.join(worker.configDir, `nas-late-${reason}`))]);
       const token = new CancelToken();
       // Recorded, not asserted, in the hook: the importer logs a throwing hook and goes on.
       const aborted: boolean[] = [];
-      const events: NotifyEvent[] = [];
-      const deps: ImportDeps = {
-        db: worker.db,
-        bus: worker.bus,
-        devices: worker.devices,
-        settings: worker.settings,
-        plugins: worker.plugins,
-        queue: worker.queue,
-        configDir: worker.configDir,
-        tz: 'UTC',
-        afterExport: async (_jobId, _files, signal) => {
-          aborted.push(signal.aborted);
-          token.cancel(reason);
-          aborted.push(signal.aborted);
-        },
-        notify: (ev) => events.push(ev),
-      };
-      const { id } = worker.db
-        .insert(jobs)
-        .values({ volume_id: 'fake-late', trigger: 'manual', status: 'running' })
-        .returning({ id: jobs.id })
-        .get();
-
-      const status = await runImport(deps, { id, volumeId: 'fake-late', trigger: 'manual' }, token);
+      const job = await runLate(`nas-late-${reason}`, token, async (_jobId, _files, signal) => {
+        aborted.push(signal.aborted);
+        token.cancel(reason);
+        aborted.push(signal.aborted);
+      });
 
       expect(aborted).toEqual([false, true]);
-      expect(status).toBe('success');
-      expect(worker.db.select().from(jobs).where(eq(jobs.id, id)).get()).toMatchObject({
+      expect(job.status).toBe('success');
+      expect(worker.db.select().from(jobs).where(eq(jobs.id, job.id)).get()).toMatchObject({
         status: 'success',
         message: null,
         files_done: 2,
       });
-      expect(Object.values(statusOf(worker, id))).toEqual(['imported', 'imported']);
-      expect(events.map((e) => e.name)).toEqual(['job.finished']);
+      expect(Object.values(statusOf(worker, job.id))).toEqual(['imported', 'imported']);
+      expect(job.events.map((e) => e.name)).toEqual(['job.finished']);
+    }
+  });
+
+  it('a job cancelled or failed by a pulled card before it finishes skips the after-export step (R134)', async () => {
+    let afterFirstResult: (() => void) | undefined;
+    worker.plugins.register(
+      tapped('tap-late', async () => {
+        afterFirstResult?.();
+      }),
+    );
+    const cases = [
+      { reason: USER_CANCEL, status: 'cancelled' },
+      { reason: 'Device removed', status: 'failed' },
+    ];
+    for (const { reason, status } of cases) {
+      const token = new CancelToken();
+      afterFirstResult = () => token.cancel(reason);
+      const calls: number[] = [];
+      const job = await runLate(`nas-late-cut-${reason}`, token, async (jobId) => {
+        calls.push(jobId);
+      }, 'tap-late');
+
+      expect(job.status).toBe(status);
+      // The first file landed before the cancel, yet it gets no after-export step.
+      expect(Object.values(statusOf(worker, job.id)).sort((a, b) => a.localeCompare(b))).toEqual(['cancelled', 'imported']);
+      expect(calls).toEqual([]);
     }
   });
 

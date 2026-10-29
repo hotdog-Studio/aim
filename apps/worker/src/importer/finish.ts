@@ -27,7 +27,8 @@ function settleRemaining(st: JobState): void {
 
 async function runAfterExport(st: JobState): Promise<void> {
   const { afterExport } = st.deps;
-  if (afterExport === undefined) return;
+  // R134: a job that ends cancelled (a user cancel, a pulled card, a shutdown) skips the step.
+  if (afterExport === undefined || st.token.cancelled) return;
   const files = st.pending
     .filter((p) => p.final === 'imported' || p.final === 'partial')
     .flatMap((p): MediaFile[] => (p.media === undefined ? [] : [p.media]));
