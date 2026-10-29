@@ -4,7 +4,7 @@ import type { ExporterType, TestResult } from '@aim/core/plugins';
 import type { AppSettings, ExporterInstance } from '@aim/core/settings';
 import { fieldErrors, messageOf } from './errors.ts';
 import type { FolderConfig } from './exporters/folder.ts';
-import { freeBytes, isMountpoint } from './fsutil.ts';
+import { freeBytes, onMountedFilesystem } from './fsutil.ts';
 import type { NotifyQueue } from './notifiers/queue.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
 
@@ -62,6 +62,15 @@ async function bounded(test: () => Promise<TestResult>, ms: number): Promise<Tes
   }
 }
 
+/**
+ * The view as `announce()` compares it: without the Immich `checked_at`, which moves on every
+ * check, so an unchanged result pushes no state frame each interval.
+ */
+function comparable(view: HealthView): string {
+  const immich = Object.fromEntries(Object.entries(view.immich).map(([id, { ok, message }]) => [id, { ok, message }]));
+  return JSON.stringify({ ...view, immich });
+}
+
 /** The entries that have a value, as a map by instance id. */
 function byId<T>(entries: ReadonlyArray<readonly [string, T | undefined]>): Record<string, T> {
   return Object.fromEntries(entries.filter((e): e is readonly [string, T] => e[1] !== undefined));
@@ -90,7 +99,7 @@ export class HealthMonitor {
     this.intervalMs = deps.intervalMs ?? DEFAULT_INTERVAL_MS;
     this.lowDiskBytes = deps.lowDiskBytes ?? DEFAULT_LOW_DISK_BYTES;
     this.now = deps.now ?? (() => new Date());
-    this.shown = JSON.stringify(this.view());
+    this.shown = comparable(this.view());
   }
 
   /** One check now, then one every interval; the timer never keeps the process alive. */
@@ -163,14 +172,16 @@ export class HealthMonitor {
   }
 
   /**
-   * Free space and mount state of the instance's root; a root that cannot be read is empty and
-   * unmounted and raises no alert. A folder instance whose config does not parse is left out.
+   * Free space of the instance's root, and whether it sits on a mounted filesystem other than the
+   * root one (R114, R117: not the folder exporter's literal `require_mountpoint`); a root that
+   * cannot be read is empty and unmounted and raises no alert. A folder instance whose config
+   * does not parse is left out.
    */
   private async checkRoot(instance: ExporterInstance): Promise<RootHealth | undefined> {
     const root = this.rootOf(instance);
     if (root === undefined) return undefined;
     try {
-      const [free, mounted] = await Promise.all([freeBytes(root), isMountpoint(root)]);
+      const [free, mounted] = await Promise.all([freeBytes(root), onMountedFilesystem(root)]);
       this.warnLowDisk(instance.id, root, free);
       return { path: root, free_bytes: free, mounted };
     } catch {
@@ -200,12 +211,12 @@ export class HealthMonitor {
     });
   }
 
-  /** Tells `onChange` when the view differs from the last one it saw; never throws. */
+  /** Tells `onChange` when the view differs from the last one it saw, `checked_at` aside; never throws. */
   private announce(): void {
     if (this.stopped) return;
     try {
       const view = this.view();
-      const text = JSON.stringify(view);
+      const text = comparable(view);
       if (text === this.shown) return;
       this.shown = text;
       this.deps.onChange?.(view);

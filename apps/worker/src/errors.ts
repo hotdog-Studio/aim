@@ -50,7 +50,16 @@ export function fieldErrors(
   });
 }
 
-/** The message of an Error, or the value as text. */
+/** A Node or undici error code such as `ECONNREFUSED` or `UND_ERR_CONNECT_TIMEOUT`. */
+const ERROR_CODE = /^[A-Z][A-Z0-9_]*$/;
+
+/**
+ * The message of an Error, or the value as text. When the error's cause carries a code, the code
+ * follows in brackets, `fetch failed (ECONNREFUSED)`: nothing else of the cause, whose message
+ * may name addresses.
+ */
 export function messageOf(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
+  if (!(e instanceof Error)) return String(e);
+  const code = (e.cause as { code?: unknown } | null | undefined)?.code;
+  return typeof code === 'string' && ERROR_CODE.test(code) ? `${e.message} (${code})` : e.message;
 }

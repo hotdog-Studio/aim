@@ -131,8 +131,9 @@ function describeError(err: unknown): string {
     const detail = serverMessage(err.data);
     return detail === undefined || detail === '' ? head : `${head}: ${detail}`;
   }
-  const cause = err instanceof Error && err.cause instanceof Error ? `: ${err.cause.message}` : '';
-  return errorMessage(err) + cause;
+  // The cause's own message already names its code: errorMessage's `(CODE)` would repeat it.
+  if (err instanceof Error && err.cause instanceof Error) return `${err.message}: ${err.cause.message}`;
+  return errorMessage(err);
 }
 
 /** The URL and key checks both Immich exporters make in validate(); never contacts the server. */

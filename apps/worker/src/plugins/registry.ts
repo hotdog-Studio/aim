@@ -8,6 +8,7 @@ import type {
   PluginType,
   TransformerType,
 } from '@aim/core/plugins';
+import { messageOf } from '../errors.ts';
 
 export type { PluginDescription, PluginLoadError, PluginKind } from '@aim/core/plugins';
 
@@ -102,8 +103,9 @@ export class PluginRegistry {
   }
 }
 
+/** An Error as `messageOf` words it (its cause's code included), a string as is, anything else as Unknown error. */
 export function errorMessage(err: unknown): string {
-  if (err instanceof Error) return err.message;
+  if (err instanceof Error) return messageOf(err);
   return typeof err === 'string' ? err : 'Unknown error';
 }
 

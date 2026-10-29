@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { migrateDb, openDb, settings as settingsTable } from '@aim/core/db';
@@ -166,9 +167,17 @@ describe('HealthMonitor', () => {
   it('reports each enabled folder root with its free space and mount state', async () => {
     const m = monitorWith([nas(dir), nas(dir, { id: 'off', enabled: false })], { lowDiskBytes: 0 });
     await m.check();
+    // A temp dir sits on the filesystem the root is mounted from, not on a mount of its own (R114).
     expect(m.view().roots).toEqual({ nas: { path: dir, free_bytes: expect.any(Number), mounted: false } });
     expect(m.view().roots.nas?.free_bytes).toBeGreaterThan(0);
     expect(dispatched).toEqual([]);
+  });
+
+  it('reports a root that is the filesystem root itself as not mounted: that is the container disk (R114)', async () => {
+    const top = path.parse(dir).root;
+    const m = monitorWith([nas(top)], { lowDiskBytes: 0 });
+    await m.check();
+    expect(m.view().roots).toEqual({ nas: { path: top, free_bytes: expect.any(Number), mounted: false } });
   });
 
   it('a root that cannot be read is free_bytes 0 and unmounted, and raises no alert', async () => {
@@ -256,6 +265,24 @@ describe('HealthMonitor', () => {
     expect(changes[1]?.notifiers).toEqual(notifierResults);
   });
 
+  it('calls no onChange for a check whose only change is checked_at, so no state frame goes out every interval', async () => {
+    const changes: HealthView[] = [];
+    const m = monitorWith([immich()], { onChange: (v) => changes.push(v) });
+    await m.check();
+    expect(changes).toHaveLength(1);
+
+    clock = T0 + MINUTE;
+    await m.check();
+    expect(changes).toHaveLength(1);
+    expect(m.view().immich.im1?.checked_at).toBe(iso(T0 + MINUTE));
+
+    testImpl = async () => ({ ok: false, message: 'connect ECONNREFUSED' });
+    clock = T0 + 2 * MINUTE;
+    await m.check();
+    expect(changes).toHaveLength(2);
+    expect(changes[1]?.immich.im1).toEqual({ ok: false, message: 'connect ECONNREFUSED', checked_at: iso(T0 + 2 * MINUTE) });
+  });
+
   it('a check that ends after stop() calls no onChange; a throwing onChange does not fail check()', async () => {
     const gate = Promise.withResolvers<TestResult>();
     testImpl = () => gate.promise;
@@ -300,12 +327,22 @@ describe('health in the worker', () => {
     expect((await w.post('/settings/reload')).status).toBe(204);
   }
 
-  /** The next `state` frame; other frames are skipped. */
-  async function nextState(stream: AsyncIterator<AimEvent>): Promise<StateSnapshot> {
+  /** The next `state` frame for which `pred` holds, within `ms`; other frames are skipped. */
+  async function stateWhere(
+    stream: AsyncIterator<AimEvent>,
+    pred: (s: StateSnapshot) => boolean = () => true,
+    ms = 5000,
+  ): Promise<StateSnapshot> {
+    const deadline = Date.now() + ms;
     for (;;) {
-      const { value, done } = await stream.next();
-      if (done) throw new Error('the event stream ended');
-      if (value.type === 'state') return value.state;
+      const timer = new AbortController();
+      const next = await Promise.race([
+        stream.next(),
+        delay(Math.max(0, deadline - Date.now()), 'late' as const, { signal: timer.signal }),
+      ]).finally(() => timer.abort());
+      if (next === 'late') throw new Error(`no matching state frame within ${ms} ms`);
+      if (next.done) throw new Error('the event stream ended');
+      if (next.value.type === 'state' && pred(next.value.state)) return next.value.state;
     }
   }
 
@@ -331,13 +368,39 @@ describe('health in the worker', () => {
 
     const stream = worker.events()[Symbol.asyncIterator]();
     try {
-      expect(await nextState(stream)).toMatchObject({ paused: false });
+      expect(await stateWhere(stream)).toMatchObject({ paused: false });
       await reloadWith(worker, docWith(false));
-      expect(await nextState(stream)).toMatchObject({ paused: true });
+      await stateWhere(stream, (s) => s.paused);
       await reloadWith(worker, docWith(true));
-      expect(await nextState(stream)).toMatchObject({ paused: false, health: { roots: { nas: { path: root } } } });
+      expect(await stateWhere(stream, (s) => !s.paused && s.health.roots.nas !== undefined)).toMatchObject({
+        health: { roots: { nas: { path: root } } },
+      });
     } finally {
       await stream.return?.();
     }
-  }, 10_000);
+  }, 15_000);
+
+  it('re-checks health on a settings change: a reload adding a folder instance pushes its root at once', async () => {
+    let configDir = '';
+    const folder = (id: string) => ({ id, type: 'folder', name: id.toUpperCase(), config: { root: path.join(configDir, id) } });
+    worker = await startWorker({
+      prepare: async (fakeDir) => {
+        configDir = path.dirname(fakeDir);
+        await Promise.all(['nas', 'usb'].map((id) => mkdir(path.join(configDir, id))));
+        seedSettings(configDir, { version: 1, exporters: [folder('nas')] });
+      },
+    });
+    await worker.waitFor((s) => s.health.roots.nas !== undefined);
+
+    const stream = worker.events()[Symbol.asyncIterator]();
+    try {
+      expect((await stateWhere(stream)).health.roots.usb).toBeUndefined();
+      // Paused stays false, so only the health re-check can push this frame; the interval is 60 s.
+      await reloadWith(worker, { version: 1, exporters: [folder('nas'), folder('usb')] });
+      const state = await stateWhere(stream, (s) => s.health.roots.usb !== undefined);
+      expect(state.health.roots.usb).toEqual({ path: path.join(configDir, 'usb'), free_bytes: expect.any(Number), mounted: false });
+    } finally {
+      await stream.return?.();
+    }
+  }, 15_000);
 });

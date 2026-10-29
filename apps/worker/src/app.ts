@@ -268,6 +268,8 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
         rcd.refresh();
         // A card left waiting by the old settings (no exporter yet, say) gets the new answer (R33).
         devices.reevaluate().catch((e: unknown) => log(`re-evaluating cards failed: ${messageOf(e)}`));
+        // An added or changed exporter shows in /state.health now, not at the next interval.
+        health.check().catch((e: unknown) => log(`health check failed: ${messageOf(e)}`));
       }),
     );
 

@@ -16,6 +16,30 @@ export async function isMountpoint(p: string): Promise<boolean> {
   return self.dev !== above.dev;
 }
 
+/**
+ * True when `p` sits on a mounted filesystem other than the root one (R114): the nearest
+ * mountpoint at or above `p` is not the filesystem root (`/`, `C:\`). So `/import/photos` on a
+ * mounted `/import` is true, and a folder on the container's own disk is false. A path that cannot
+ * be read is false. `probe` is `isMountpoint`; tests pass their own.
+ */
+export async function onMountedFilesystem(
+  p: string,
+  probe: (dir: string) => Promise<boolean> = isMountpoint,
+): Promise<boolean> {
+  try {
+    return await mountedFrom(path.resolve(p), probe);
+  } catch {
+    return false;
+  }
+}
+
+/** Walks up from `dir` to the first mountpoint; true unless that is the filesystem root. */
+async function mountedFrom(dir: string, probe: (dir: string) => Promise<boolean>): Promise<boolean> {
+  if (await probe(dir)) return dir !== path.parse(dir).root;
+  const parent = path.dirname(dir);
+  return parent !== dir && mountedFrom(parent, probe);
+}
+
 /** Removes everything inside `dir` and keeps `dir` itself; a missing `dir` is fine. */
 export async function emptyDir(dir: string): Promise<void> {
   let entries: string[];
