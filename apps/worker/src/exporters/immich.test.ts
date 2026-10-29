@@ -1,0 +1,434 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { defaults, init } from '@immich/sdk';
+import { http, HttpResponse } from 'msw';
+import { setupServer } from 'msw/node';
+import { wallClockToIso } from '@aim/core/layout';
+import { READ_ERROR_PREFIX } from '@aim/core/plugins';
+import type { FileResult, MediaFile } from '@aim/core/plugins';
+import { makeTestContext } from '../../test/helpers/context.ts';
+import type { TestExportContext } from '../../test/helpers/context.ts';
+import { immichHandlers, immichState } from '../../test/msw/immich.ts';
+import type { ImmichState } from '../../test/msw/immich.ts';
+import { builtinRegistry } from '../plugins/load.ts';
+import {
+  IMMICH_SDK_MAJOR,
+  ImmichConfigSchema,
+  fileCreatedAt,
+  immichExporter,
+  majorOf,
+  mapBulkCheck,
+} from './immich.ts';
+import type { ImmichConfig } from './immich.ts';
+
+const BASE = 'http://immich.test';
+const KEY = 'test-key';
+const TAKEN = { year: 2026, month: 10, day: 23, hour: 14, minute: 30, second: 12 };
+const MTIME = Date.UTC(2026, 9, 24, 8, 15, 0);
+
+const server = setupServer();
+beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
+afterAll(() => server.close());
+
+let dir: string;
+let state: ImmichState;
+let ctx: TestExportContext;
+
+beforeEach(async () => {
+  dir = await mkdtemp(path.join(tmpdir(), 'aim-immich-'));
+  state = immichState({ apiKey: KEY, serverVersion: `${IMMICH_SDK_MAJOR}.3.1` });
+  server.resetHandlers(...immichHandlers(state));
+  ctx = makeTestContext();
+});
+
+afterEach(async () => {
+  await Promise.all([rm(dir, { recursive: true, force: true }), ctx.cleanup()]);
+  expect(state.violations).toEqual([]);
+});
+
+const nameOf = (relpath: string): string => path.posix.basename(relpath);
+
+/** `count` photos with distinct bytes, all taken at TAKEN; `DSC00001.JPG` first. */
+async function cardFiles(count: number): Promise<MediaFile[]> {
+  const files: MediaFile[] = [];
+  for (let i = 1; i <= count; i++) {
+    const relpath = `DCIM/100MSDCF/DSC${String(i).padStart(5, '0')}.JPG`;
+    const file = path.join(dir, ...relpath.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, `photo ${i} `.repeat(i));
+    const size = (await stat(file)).size;
+    files.push({ path: file, relpath, size, mtime: MTIME, kind: 'photo', fileRowId: i, taken: TAKEN, taken_at: wallClockToIso(TAKEN) });
+  }
+  return files;
+}
+
+const sha1Of = async (file: MediaFile): Promise<string> =>
+  createHash('sha1').update(await readFile(file.path)).digest('hex');
+
+function exporterWith(config: Partial<ImmichConfig> = {}) {
+  return immichExporter.create('immich-test', ImmichConfigSchema.parse({ url: BASE, api_key: KEY, ...config }));
+}
+
+async function run(files: MediaFile[], config: Partial<ImmichConfig> = {}): Promise<Map<string, FileResult>> {
+  const results = new Map<string, FileResult>();
+  for await (const r of exporterWith(config).export(files, ctx)) results.set(nameOf(r.file.relpath), r);
+  return results;
+}
+
+const uploadOf = (filename: string) => state.uploads.find((u) => u.filename === filename);
+
+describe('the Immich mock', () => {
+  it('answers any DELETE with 500 and records it as a violation', async () => {
+    const res = await fetch(`${BASE}/api/assets`, { method: 'DELETE', headers: { 'x-api-key': KEY } });
+    expect(res.status).toBe(500);
+    expect(state.violations).toEqual(['DELETE /api/assets']);
+    state.violations.length = 0; // seen; the afterEach guard checks the exporter tests
+  });
+});
+
+describe('immichExporter', () => {
+  it('is the built-in immich type with schema defaults', () => {
+    expect(immichExporter).toMatchObject({ pluginKind: 'exporter', typeId: 'immich', displayName: 'Immich', supportsTest: true });
+    expect(immichExporter.producesLocalCopy).not.toBe(true);
+    expect(ImmichConfigSchema.parse({ url: BASE, api_key: KEY })).toEqual({
+      url: BASE,
+      api_key: KEY,
+      album_template: '',
+      concurrency: 4,
+      visibility: 'timeline',
+    });
+    for (const concurrency of [0, 17, 2.5]) {
+      expect(ImmichConfigSchema.safeParse({ url: BASE, api_key: KEY, concurrency }).success).toBe(false);
+    }
+    expect(ImmichConfigSchema.safeParse({ url: 'immich', api_key: KEY }).success).toBe(false);
+    expect(ImmichConfigSchema.safeParse({ url: BASE, api_key: '' }).success).toBe(false);
+  });
+
+  it('is registered as a built-in whose API key is a secret', () => {
+    const reg = builtinRegistry();
+    const immich = reg.describe().find((d) => d.kind === 'exporter' && d.typeId === 'immich');
+    expect(immich).toMatchObject({ displayName: 'Immich', builtin: true, producesLocalCopy: false, supportsTest: true });
+    const properties = immich!.schema.properties as Record<string, unknown>;
+    expect(properties.api_key).toMatchObject({ type: 'string', secret: true });
+    expect(reg.errors).toEqual([]);
+  });
+});
+
+describe('export', () => {
+  it('skips a file whose sha1 Immich already holds, with that asset id, and never uploads it', async () => {
+    const files = await cardFiles(3);
+    const known = await sha1Of(files[0]!);
+    state.assets.set(known, 'existing-asset');
+
+    const results = await run(files);
+
+    expect(results.get('DSC00001.JPG')).toMatchObject({ status: 'skipped', location: 'existing-asset' });
+    expect(state.uploads.map((u) => u.sha1)).not.toContain(known);
+    expect(state.uploads).toHaveLength(2);
+  });
+
+  it('uploads new files with the capture date, the mtime, the filename and the checksum header', async () => {
+    const files = await cardFiles(2);
+
+    const results = await run(files);
+
+    const ids = [...results.values()].map((r) => r.location);
+    expect([...results.values()].map((r) => r.status)).toEqual(['done', 'done']);
+    expect(new Set(ids).size).toBe(2);
+    expect(ids.every((id) => [...state.assets.values()].includes(id!))).toBe(true);
+    for (const file of files) {
+      const upload = uploadOf(nameOf(file.relpath));
+      expect(upload).toBeDefined();
+      expect(upload!.checksum).toBe(upload!.sha1);
+      expect(upload!.checksum).toBe(await sha1Of(file));
+      expect(upload!.fileCreatedAt).toBe(new Date(2026, 9, 23, 14, 30, 12).toISOString());
+      expect(upload!.fileModifiedAt).toBe(new Date(MTIME).toISOString());
+      expect(upload!.visibility).toBe('timeline');
+      expect(file.sha1).toBe(upload!.sha1);
+    }
+    expect(ctx.progressCalls).toEqual(expect.arrayContaining(files.map((f) => [f.size, f.relpath])));
+    expect(ctx.progressCalls).toHaveLength(2);
+  });
+
+  it('uploads into the archive when visibility is archive', async () => {
+    await run(await cardFiles(1), { visibility: 'archive' });
+    expect(state.uploads.map((u) => u.visibility)).toEqual(['archive']);
+  });
+
+  it('sends the sha1 an earlier exporter left on the file instead of reading it again', async () => {
+    const [file] = await cardFiles(1);
+    file!.sha1 = 'a'.repeat(40);
+    await run([file!]);
+    expect(state.uploads.map((u) => u.checksum)).toEqual(['a'.repeat(40)]);
+  });
+
+  it('puts every file, duplicates included, into one album rendered from the template', async () => {
+    const files = await cardFiles(3);
+    state.assets.set(await sha1Of(files[0]!), 'existing-asset');
+
+    const results = await run(files, { album_template: '{date} Fixture' });
+
+    expect([...state.albums.keys()]).toEqual(['2026-10-23 Fixture']);
+    const album = state.albums.get('2026-10-23 Fixture')!;
+    expect(state.albumAdds).toEqual([{ albumId: album.id, ids: expect.any(Array) }]);
+    const ids = [...results.values()].map((r) => r.location!);
+    expect(ids).toContain('existing-asset');
+    expect([...state.albumAdds[0]!.ids].sort()).toEqual([...ids].sort());
+    expect([...album.assetIds].sort()).toEqual([...ids].sort());
+  });
+
+  it('adds to an album that already exists instead of creating another', async () => {
+    state.albums.set('2026-10-23 Fixture', { id: 'album-1', assetIds: [] });
+
+    await run(await cardFiles(2), { album_template: '{date} Fixture' });
+
+    expect([...state.albums.keys()]).toEqual(['2026-10-23 Fixture']);
+    expect(state.albumAdds.map((a) => a.albumId)).toEqual(['album-1']);
+    expect(state.albums.get('2026-10-23 Fixture')!.assetIds).toHaveLength(2);
+  });
+
+  it('leaves out of the album a file whose album name cannot be rendered, with a warning', async () => {
+    const files = await cardFiles(2);
+    delete files[1]!.taken;
+    delete files[1]!.taken_at;
+
+    const results = await run(files, { album_template: '{date}' });
+
+    expect(results.get('DSC00002.JPG')).toMatchObject({ status: 'done' });
+    expect(state.albums.get('2026-10-23')!.assetIds).toEqual([results.get('DSC00001.JPG')!.location]);
+    expect(ctx.logs.some((l) => l.startsWith('warn: ') && l.includes('DSC00002.JPG'))).toBe(true);
+  });
+
+  it('logs an album it could not fill and still reports the files done', async () => {
+    server.use(http.put('*/api/albums/:id/assets', () => HttpResponse.json({ message: 'nope' }, { status: 500 })));
+
+    const results = await run(await cardFiles(2), { album_template: '{date} Fixture' });
+
+    expect([...results.values()].map((r) => r.status)).toEqual(['done', 'done']);
+    expect(ctx.logs.some((l) => l.startsWith('warn: ') && l.includes('2026-10-23 Fixture') && l.includes('500'))).toBe(true);
+  });
+
+  it('fails only the uploads the server refuses, with the HTTP status, and throws nothing', async () => {
+    state.failUploads = 500;
+    state.failOnly = ['DSC00002.JPG'];
+
+    const results = await run(await cardFiles(3));
+
+    expect(results.get('DSC00001.JPG')).toMatchObject({ status: 'done' });
+    expect(results.get('DSC00003.JPG')).toMatchObject({ status: 'done' });
+    const failed = results.get('DSC00002.JPG')!;
+    expect(failed.status).toBe('failed');
+    expect(failed.error).toContain('HTTP 500 Internal Server Error');
+    expect(failed.location).toBeUndefined();
+  });
+
+  it('counts an upload the server answers as a duplicate as skipped, with the existing id', async () => {
+    const files = await cardFiles(2);
+    await writeFile(files[1]!.path, await readFile(files[0]!.path));
+    files[1]!.size = files[0]!.size;
+
+    const results = [...(await run(files)).values()];
+
+    expect(results.map((r) => r.status).sort()).toEqual(['done', 'skipped']);
+    expect(results[0]!.location).toBe(results[1]!.location);
+  });
+
+  it('fails every file with Invalid API key and uploads nothing when the key is refused', async () => {
+    const results = await run(await cardFiles(3), { api_key: 'wrong-key' });
+
+    expect([...results.values()].map((r) => [r.status, r.error])).toEqual([
+      ['failed', 'Invalid API key'],
+      ['failed', 'Invalid API key'],
+      ['failed', 'Invalid API key'],
+    ]);
+    expect(state.uploads).toEqual([]);
+  });
+
+  it('fails the files of a batch whose duplicate check fails', async () => {
+    server.use(http.post('*/api/assets/bulk-upload-check', () => HttpResponse.json({ message: 'busy' }, { status: 503 })));
+
+    const results = await run(await cardFiles(2));
+
+    for (const r of results.values()) {
+      expect(r.status).toBe('failed');
+      expect(r.error).toBe('HTTP 503 Service Unavailable: busy');
+    }
+    expect(state.uploads).toEqual([]);
+  });
+
+  it('checks duplicates in batches of 1,000', async () => {
+    const sizes: number[] = [];
+    server.use(
+      http.post('*/api/assets/bulk-upload-check', async ({ request }) => {
+        const body = (await request.clone().json()) as { assets: unknown[] };
+        sizes.push(body.assets.length);
+      }),
+    );
+    const files: MediaFile[] = Array.from({ length: 1001 }, (_, i) => {
+      const sha1 = i.toString(16).padStart(40, '0');
+      state.assets.set(sha1, `asset-${i}`);
+      return { path: path.join(dir, `missing-${i}.JPG`), relpath: `DCIM/${i}.JPG`, size: 1, mtime: MTIME, kind: 'photo', fileRowId: i + 1, sha1 };
+    });
+
+    const results = await run(files);
+
+    expect(sizes).toEqual([1000, 1]);
+    expect([...results.values()].every((r) => r.status === 'skipped')).toBe(true);
+    expect(results.get('1000.JPG')).toMatchObject({ location: 'asset-1000' });
+  });
+
+  it('keeps at most `concurrency` uploads in flight', async () => {
+    const results = await run(await cardFiles(6), { concurrency: 2 });
+
+    expect([...results.values()].map((r) => r.status)).toEqual(Array(6).fill('done'));
+    expect(state.inFlight.max).toBe(2);
+    expect(state.inFlight.now).toBe(0);
+  });
+
+  it('reports a file it cannot read from the card as a read error', async () => {
+    const files = await cardFiles(2);
+    await rm(files[0]!.path);
+
+    const results = await run(files);
+
+    const broken = results.get('DSC00001.JPG')!;
+    expect(broken.status).toBe('failed');
+    expect(broken.error?.startsWith(READ_ERROR_PREFIX)).toBe(true);
+    expect(results.get('DSC00002.JPG')).toMatchObject({ status: 'done' });
+  });
+
+  it('passes its own URL and key on every call, whatever the SDK globals say', async () => {
+    const saved = { baseUrl: defaults.baseUrl, headers: defaults.headers };
+    init({ baseUrl: 'http://elsewhere.test/api', apiKey: 'someone-else' });
+    try {
+      const results = await run(await cardFiles(2), { album_template: '{date}' });
+      expect([...results.values()].map((r) => r.status)).toEqual(['done', 'done']);
+      expect(state.albums.get('2026-10-23')!.assetIds).toHaveLength(2);
+    } finally {
+      defaults.baseUrl = saved.baseUrl;
+      defaults.headers = saved.headers;
+    }
+  });
+});
+
+describe('validate', () => {
+  it('accepts a parseable URL and a key', async () => {
+    expect(await exporterWith().validate()).toEqual([]);
+  });
+
+  it('reports a URL that does not parse and an empty key', async () => {
+    const exporter = immichExporter.create('immich-test', { ...ImmichConfigSchema.parse({ url: BASE, api_key: KEY }), url: 'not a url', api_key: '  ' });
+    const problems = await exporter.validate();
+    expect(problems).toHaveLength(2);
+    expect(problems[0]).toContain('not a url');
+    expect(problems[1]).toContain('API key');
+  });
+});
+
+describe('test()', () => {
+  it('names the server version and the user', async () => {
+    expect(await exporterWith().test!()).toEqual({ ok: true, message: `Immich ${IMMICH_SDK_MAJOR}.3.1 as tom` });
+  });
+
+  it('warns when the server major differs from the SDK major', async () => {
+    state.serverVersion = `${IMMICH_SDK_MAJOR + 1}.0.0`;
+    expect(await exporterWith().test!()).toEqual({
+      ok: true,
+      message: `Immich ${IMMICH_SDK_MAJOR + 1}.0.0 as tom`,
+      warning: `Server major ${IMMICH_SDK_MAJOR + 1} differs from SDK major ${IMMICH_SDK_MAJOR}`,
+    });
+  });
+
+  it('is not ok with Invalid API key when the key is refused', async () => {
+    expect(await exporterWith({ api_key: 'wrong-key' }).test!()).toEqual({ ok: false, message: 'Invalid API key' });
+  });
+
+  it('is not ok with the reason when the server cannot be reached', async () => {
+    server.use(http.get('*/api/server/version', () => HttpResponse.error()));
+    const result = await exporterWith().test!();
+    expect(result.ok).toBe(false);
+    expect(result.message).toBeTruthy();
+  });
+});
+
+describe('majorOf', () => {
+  it.each([
+    ['2.3.1', 2],
+    ['v1.136.0', 1],
+    ['10.0.0-rc.1', 10],
+    [' 3 ', 3],
+  ])('%s → %d', (version, major) => {
+    expect(majorOf(version)).toBe(major);
+  });
+
+  it('is NaN for something that is not a version', () => {
+    expect(majorOf('latest')).toBeNaN();
+  });
+
+  it('reads IMMICH_SDK_MAJOR from the installed @immich/sdk', () => {
+    const pkgPath = path.resolve(import.meta.dirname, '../../node_modules/@immich/sdk/package.json');
+    const { version } = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version: string };
+    expect(IMMICH_SDK_MAJOR).toBe(majorOf(version));
+    expect(Number.isInteger(IMMICH_SDK_MAJOR)).toBe(true);
+  });
+});
+
+describe('mapBulkCheck', () => {
+  it('maps each result id to whether it is a duplicate, with the existing asset id', () => {
+    const map = mapBulkCheck({
+      results: [
+        { id: 'a.jpg', action: 'accept' },
+        { id: 'b.jpg', action: 'reject', reason: 'duplicate', assetId: 'asset-b' },
+        { id: 'c.mov', action: 'reject', reason: 'unsupported-format' },
+      ],
+    });
+    expect([...map]).toEqual([
+      ['a.jpg', { duplicate: false }],
+      ['b.jpg', { duplicate: true, assetId: 'asset-b' }],
+      ['c.mov', { duplicate: false }],
+    ]);
+  });
+
+  it('is empty for no results', () => {
+    expect(mapBulkCheck({ results: [] }).size).toBe(0);
+  });
+});
+
+describe('fileCreatedAt', () => {
+  const photo = (over: Partial<MediaFile> = {}): MediaFile => ({
+    path: '/card/DSC00001.JPG',
+    relpath: 'DCIM/100MSDCF/DSC00001.JPG',
+    size: 1,
+    mtime: MTIME,
+    kind: 'photo',
+    fileRowId: 1,
+    taken: TAKEN,
+    ...over,
+  });
+
+  it.each([
+    ['UTC', '2026-10-23T14:30:12.000Z'],
+    ['Europe/Berlin', '2026-10-23T12:30:12.000Z'],
+    ['America/New_York', '2026-10-23T18:30:12.000Z'],
+    ['Asia/Kolkata', '2026-10-23T09:00:12.000Z'],
+  ])('reads the capture wall clock in %s', (tz, iso) => {
+    expect(fileCreatedAt(photo(), tz).toISOString()).toBe(iso);
+  });
+
+  it('follows the zone offset of the capture date, not of today', () => {
+    const winter = { year: 2026, month: 1, day: 15, hour: 12, minute: 0, second: 0 };
+    expect(fileCreatedAt(photo({ taken: winter }), 'Europe/Berlin').toISOString()).toBe('2026-01-15T11:00:00.000Z');
+  });
+
+  it('uses the process zone without a tz', () => {
+    expect(fileCreatedAt(photo()).getTime()).toBe(new Date(2026, 9, 23, 14, 30, 12).getTime());
+  });
+
+  it('falls back to taken_at, then to the mtime', () => {
+    expect(fileCreatedAt(photo({ taken: undefined, taken_at: '2026-10-23T14:30:12' }), 'UTC').toISOString()).toBe('2026-10-23T14:30:12.000Z');
+    expect(fileCreatedAt(photo({ taken: undefined }), 'UTC').getTime()).toBe(MTIME);
+  });
+});

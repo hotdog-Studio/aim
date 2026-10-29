@@ -287,12 +287,15 @@ describe('settings routes', () => {
 });
 
 describe('GET /plugins', () => {
-  it('lists the built-in folder exporter and no load errors', async () => {
+  it('lists the built-in folder and immich exporters and no load errors', async () => {
     worker = await startWorker();
     const res = await worker.get('/plugins');
     expect(res.status).toBe(200);
     const body = (await res.json()) as { plugins: Array<{ typeId: string; builtin: boolean }>; errors: unknown[] };
-    expect(body.plugins.map((p) => [p.typeId, p.builtin])).toEqual([['folder', true]]);
+    expect(body.plugins.map((p) => [p.typeId, p.builtin])).toEqual([
+      ['folder', true],
+      ['immich', true],
+    ]);
     expect(body.errors).toEqual([]);
   });
 
@@ -306,6 +309,6 @@ describe('GET /plugins', () => {
       },
     });
     const body = (await (await worker.get('/plugins')).json()) as { plugins: Array<{ typeId: string }> };
-    expect(body.plugins.map((p) => p.typeId)).toEqual(['folder', 'good-drop-in']);
+    expect(body.plugins.map((p) => p.typeId)).toEqual(['folder', 'immich', 'good-drop-in']);
   });
 });
