@@ -75,9 +75,14 @@ describe('<SummaryTiles>', () => {
     });
   });
 
-  it('notes suspicious dates in amber under the tiles', () => {
+  it('notes suspicious dates in amber under the tiles, in each form the worker writes', () => {
     cy.mount(<SummaryTiles job={job({ message: '2 files have suspicious dates' })} />);
     cy.contains('p', '2 files have suspicious dates').should('have.class', 'text-amber-700');
+    cy.mount(<SummaryTiles job={job({ message: '1 file has a suspicious date' })} />);
+    cy.contains('p', '1 file has a suspicious date').should('have.class', 'text-amber-700');
+    // Beside transform failures the worker joins its notes with '; '.
+    cy.mount(<SummaryTiles job={job({ message: '3 transform failures; 1 file has a suspicious date' })} />);
+    cy.contains('p', '3 transform failures; 1 file has a suspicious date').should('have.class', 'text-amber-700');
     cy.mount(<SummaryTiles job={job({ message: 'Card removed during the import' })} />);
     cy.contains('Card removed').should('not.exist');
   });
