@@ -60,6 +60,28 @@ function Harness({
   );
 }
 
+/** The Immich form held like the Harness, plus a "Read back" button that puts `readBack` in, as a save's re-read does. */
+function ReadBackHarness({ initial, readBack, onChange }: Readonly<{ initial: Config; readBack: Config; onChange(v: Config): void }>) {
+  const [value, setValue] = useState(initial);
+  return (
+    <>
+      <SchemaForm
+        schema={immich}
+        value={value}
+        errors={[]}
+        pathPrefix="exporters.0.config"
+        onChange={(next) => {
+          setValue(next);
+          onChange(next);
+        }}
+      />
+      <button type="button" onClick={() => setValue(readBack)}>
+        Read back
+      </button>
+    </>
+  );
+}
+
 function mount(schema: Config, initial: Config, more: { errors?: FieldError[]; widgets?: Widgets } = {}): void {
   cy.mount(<Harness schema={schema} initial={initial} onChange={cy.stub().as('change')} {...more} />);
 }
@@ -95,9 +117,40 @@ describe('<SchemaForm>', () => {
     cy.contains('label', 'Api key').find('input').should('have.value', '••••1a2b');
   });
 
+  it('says which secret is saved under the field, also while a new one is typed', () => {
+    mount(immich, { url: 'http://immich.lan', api_key: '••••1a2b' });
+    // A password input hides the mask's last four characters; the help spells them out.
+    cy.contains('label', 'Api key').parent().find('p').should('have.text', 'Saved: ••••1a2b');
+    cy.contains('label', 'Api key').find('input').should('have.attr', 'aria-describedby');
+    cy.contains('label', 'Api key').find('input').type('new-key-wxyz');
+    cy.contains('label', 'Api key').parent().find('p').should('have.text', 'Saved: ••••1a2b');
+  });
+
+  it('puts the saved mask after the secret’s own description', () => {
+    const described = { ...immich, properties: { ...immich.properties, api_key: { type: 'string', secret: true, description: 'From Account settings.' } } };
+    mount(described, { api_key: '••••1a2b' });
+    cy.contains('label', 'Api key').parent().find('p').should('have.text', 'From Account settings. Saved: ••••1a2b');
+    mount(described, {});
+    cy.contains('label', 'Api key').parent().find('p').should('have.text', 'From Account settings.');
+  });
+
+  it('takes a new mask handed down after a save as the saved secret', () => {
+    cy.mount(<ReadBackHarness initial={{ api_key: '••••1a2b' }} readBack={{ api_key: '••••wxyz' }} onChange={cy.stub().as('change')} />);
+    cy.contains('label', 'Api key').find('input').type('new-key-wxyz').blur();
+    cy.contains('label', 'Api key').parent().find('p').should('have.text', 'Saved: ••••1a2b');
+    cy.contains('button', 'Read back').click(); // the stored form, read back after the save
+    cy.contains('label', 'Api key').parent().find('p').should('have.text', 'Saved: ••••wxyz');
+    cy.contains('label', 'Api key').find('input').should('have.value', '••••wxyz');
+    // Emptied now, it keeps the newly saved secret (R86).
+    cy.contains('label', 'Api key').find('input').focus();
+    cy.contains('label', 'Api key').find('input').should('have.value', '').type('x').clear();
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { api_key: '••••wxyz' });
+  });
+
   it('removes a secret that was never saved when it is emptied', () => {
     mount(immich, { url: 'http://immich.lan' });
     cy.contains('label', 'Api key').find('input').should('not.have.attr', 'placeholder');
+    cy.contains('label', 'Api key').parent().find('p').should('not.exist');
     cy.contains('label', 'Api key').find('input').type('first-key');
     cy.get('@change').its('lastCall.args.0').should('deep.equal', { url: 'http://immich.lan', api_key: 'first-key' });
     cy.contains('label', 'Api key').find('input').clear();

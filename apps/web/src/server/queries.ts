@@ -34,8 +34,12 @@ export interface JobListItem extends Omit<JobRow, 'settings_snapshot'> {
 }
 
 export interface JobDetail extends Omit<JobListItem, 'exporter_summary'> {
-  /** Per exporter; `verified` counts that exporter's verified copies, skipped ones included. */
-  exporter_summary: Array<ExporterSummary & { name: string; type: string; verified: number }>;
+  /**
+   * Per exporter; `verified` counts that exporter's verified copies, skipped ones included. `url`
+   * is the instance's `config.url` in the snapshot when it has one (not a secret): an Immich
+   * result's asset link starts from it (R110).
+   */
+  exporter_summary: Array<ExporterSummary & { name: string; type: string; url?: string; verified: number }>;
   /** Files that landed (imported or partial) with at least one verified copy that did not fail: the worker's `Counts.verified`. */
   files_verified: number;
   snapshot: Record<string, unknown> | null;
@@ -230,6 +234,14 @@ export function recentJobs(db: Db, n = 5): JobListItem[] {
   return rows.map((row) => withSummary(db, row));
 }
 
+/** An exporter instance as a job's settings snapshot holds it; read leniently, every field may be off. */
+interface SnapshotInstance {
+  id?: unknown;
+  name?: unknown;
+  type?: unknown;
+  config?: { url?: unknown } | null;
+}
+
 export function getJob(db: Db, id: number): JobDetail | null {
   const found = db.sqlite
     .prepare(`SELECT ${JOB_COLUMNS}, j.settings_snapshot, v.nickname AS nickname, v.label AS label ${JOB_FROM} WHERE j.id = ?`)
@@ -239,13 +251,15 @@ export function getJob(db: Db, id: number): JobDetail | null {
   const { settings_snapshot, ...row } = found;
   const parsed = parseJson(settings_snapshot);
   const snapshot = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
-  const instances = Array.isArray(snapshot?.exporters) ? (snapshot.exporters as Array<{ id?: unknown; name?: unknown; type?: unknown }>) : [];
+  const instances = Array.isArray(snapshot?.exporters) ? (snapshot.exporters as SnapshotInstance[]) : [];
   const exporter_summary = exporterIdsOf(row).map((id) => {
     const instance = instances.find((e) => e.id === id);
+    const url = instance?.config?.url;
     return {
       ...countResults(db, row.id, id),
       name: typeof instance?.name === 'string' ? instance.name : id,
       type: typeof instance?.type === 'string' ? instance.type : 'unknown',
+      ...(typeof url === 'string' ? { url } : {}),
     };
   });
   return { ...row, exporter_summary, files_verified: countVerifiedFiles(db, row.id), snapshot };

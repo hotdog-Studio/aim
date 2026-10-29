@@ -6,8 +6,11 @@ type ExportResult = JobFileItem['results'][number];
 
 const counts = { all: 340, pending: 0, imported: 118, partial: 0, failed: 0, skipped: 210, ignored: 12, cancelled: 0 };
 const exporters = [
-  { id: 'nas', name: 'NAS' },
-  { id: 'photos', name: 'Immich' },
+  { id: 'nas', name: 'NAS', type: 'folder' },
+  { id: 'photos', name: 'Immich', type: 'immich', url: 'http://immich.lan:2283' },
+  { id: 'cli', name: 'CLI', type: 'immich-cli', url: 'https://photos.example.org/' },
+  { id: 'old', name: 'Old', type: 'immich' },
+  { id: 'b2', name: 'B2', type: 'rclone' },
 ];
 const FILES = { method: 'GET', pathname: '/api/jobs/1/files' };
 
@@ -191,6 +194,46 @@ describe('<FilesTab>', () => {
     // Closing and opening again does not fetch again.
     cy.get('#file-7').contains('See details…').click().click();
     cy.get('@detail.all').should('have.length', 1);
+  });
+
+  it('links an Immich result to its asset, and any http(s) location; a path stays mono text (R110)', () => {
+    const asset = '5f1c9b2e-0d4a-4c1e-9f3a-2b7d8e6c4a10';
+    const b2 = 'https://f000.backblazeb2.com/file/photos/DSC04512.ARW';
+    cy.intercept(FILES, { body: page([file()]) });
+    cy.intercept(
+      { method: 'GET', pathname: '/api/jobs/1/files/7' },
+      {
+        body: file({
+          results: [
+            result({ location: '/photos/2026/10/01/DSC04512.ARW', verified: 1 }),
+            result({ exporter_id: 'photos', location: asset, verified: 1 }),
+            result({ exporter_id: 'cli', location: 'c0ffee' }),
+            result({ exporter_id: 'old', location: 'beef' }),
+            result({ exporter_id: 'b2', location: b2 }),
+          ],
+        }),
+      },
+    ).as('detail');
+    mountTab();
+    cy.get('#file-7').contains('See details…').click();
+    cy.wait('@detail');
+    cy.get('#file-7').within(() => {
+      cy.contains('tr', 'Immich')
+        .find('a')
+        .should('have.text', asset)
+        .and('have.attr', 'href', `http://immich.lan:2283/photos/${asset}`)
+        .and('have.attr', 'target', '_blank')
+        .and('have.attr', 'rel', 'noreferrer');
+      cy.contains('tr', 'Immich').find('td').eq(2).should('have.class', 'font-mono');
+      // The CLI twin links the same way; a trailing slash on the instance url is not doubled.
+      cy.contains('tr', 'CLI').find('a').should('have.attr', 'href', 'https://photos.example.org/photos/c0ffee');
+      // Without an instance url there is nothing to link to.
+      cy.contains('tr', 'Old').find('a').should('not.exist');
+      cy.contains('tr', 'Old').should('contain.text', 'beef');
+      cy.contains('tr', 'B2').find('a').should('have.attr', 'href', b2).and('have.attr', 'target', '_blank').and('have.text', b2);
+      cy.contains('tr', 'NAS').find('a').should('not.exist');
+      cy.contains('tr', 'NAS').contains('td', '/photos/2026/10/01/DSC04512.ARW').should('have.class', 'font-mono');
+    });
   });
 
   it('links an already imported file to the job that imported it', () => {

@@ -112,17 +112,21 @@ function TextInput({ control, name, prop, value, label, help, error, onChange }:
 
 /**
  * A secret: a password input holding the mask the API sent. Focusing it clears it for a new
- * value; typing replaces it. Emptying it never deletes a saved secret (R86): the mask it mounted
- * with is emitted again and shows on blur, so the key stays and the server keeps the stored
- * value. A secret that was never saved (no mask on mount) is removed when emptied.
+ * value; typing replaces it. Emptying it never deletes a saved secret (R86): the saved mask is
+ * emitted again and shows on blur, so the key stays and the server keeps the stored value. A
+ * secret that was never saved (no mask yet) is removed when emptied. The saved mask is the one it
+ * mounted with, or a newer one handed down (a save's read-back); the help spells it out, since
+ * the password input hides its last four characters, until the next save.
  */
 function SecretInput({ prop, value, label, help, error, onChange }: Readonly<FieldProps>): ReactElement {
   const shown = textOf(value);
   const masked = isMasked(shown);
-  const [savedMask] = useState(masked ? shown : undefined);
+  const [savedMask, setSavedMask] = useState(masked ? shown : undefined);
+  if (masked && shown !== savedMask) setSavedMask(shown);
   const draft = useDraftText(shown, masked);
+  const hint = savedMask === undefined ? help : [help, `Saved: ${savedMask}`].filter(Boolean).join(' ');
   return (
-    <Field label={label} help={help} error={error}>
+    <Field label={label} help={hint} error={error}>
       <input
         type="password"
         autoComplete="new-password"

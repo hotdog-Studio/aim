@@ -328,6 +328,32 @@ describe('command routes', () => {
   });
 });
 
+describe('worker timeouts (R64)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  // A plugin test can take seconds against a slow remote, and an unmount can exceed 10 s.
+  it.each([
+    { url: '/api/exporters/test', route: exportersTest.POST, upstream: 'POST /plugins/test', body: { type: 'immich', config: {} } },
+    { url: '/api/notifiers/test', route: notifiersTest.POST, upstream: 'POST /plugins/test', body: { type: 'ntfy', config: {} } },
+    { url: '/api/devices/fake-basic/unmount', route: unmountRoute.POST, upstream: 'POST /devices/fake-basic/unmount', params: { id: 'fake-basic' } },
+  ])('$url gives the worker 30 s', async ({ url, route, upstream, body, params }) => {
+    await startStub({ [upstream]: () => ({ status: 200, body: { ok: true, message: 'Connected' } }) });
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    const res = await call(route, 'POST', url, { body, params });
+    expect(res.status).toBe(200);
+    expect(timeout.mock.calls).toEqual([[30_000]]);
+  });
+
+  it('keeps the 10 s default on the other routes', async () => {
+    await startStub({ 'POST /jobs/12/cancel': () => ({ status: 204 }) });
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    await call(cancelRoute.POST, 'POST', '/api/jobs/12/cancel', { params: { id: '12' } });
+    expect(timeout.mock.calls).toEqual([[10_000]]);
+  });
+});
+
 describe('plugin tests of a saved instance (R66)', () => {
   const SECRET = 'secret-1a2b';
   const MASKED = '••••1a2b';

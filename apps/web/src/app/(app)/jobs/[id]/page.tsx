@@ -29,9 +29,10 @@ export default async function JobPage({ params }: Readonly<{ params: Promise<{ i
 
   const tz = timeZone(); // instants show in TZ (R78)
   const live = job.status === 'running' || job.status === 'queued';
-  // Names from the job's snapshot: the exporters it ran, as they were named then (R68: no config).
-  // The header chips and the file rows share them, so both agree after a rename.
-  const exporters = job.exporter_summary.map(({ exporter_id, name }) => ({ id: exporter_id, name }));
+  // Names from the job's snapshot: the exporters it ran, as they were named then (R68: no config,
+  // only the type and the url an Immich asset link starts from, R110). The header chips and the
+  // file rows share them, so both agree after a rename.
+  const exporters = job.exporter_summary.map(({ exporter_id, name, type, url }) => ({ id: exporter_id, name, type, url }));
   const captured = formatCaptureRange(job.date_min, job.date_max);
   return (
     <>

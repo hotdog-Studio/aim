@@ -8,10 +8,45 @@ import type { Tone } from '../ui/Badge.tsx';
 import { Details } from '../ui/Details.tsx';
 import { Link } from '../ui/Link.ts';
 
-/** What a file row needs to know of an exporter: its name, from the job's snapshot. */
+/** What a file row needs to know of an exporter, from the job's snapshot: its name and type, and its url when it has one. */
 export interface ExporterName {
   id: string;
   name: string;
+  type: string;
+  /** The instance's `config.url` (not a secret): an Immich result's asset page is under it (R110). */
+  url?: string;
+}
+
+/** The types whose result location is an Immich asset id. */
+const IMMICH_TYPES: ReadonlySet<string> = new Set(['immich', 'immich-cli']);
+const WEB_URL = /^https?:\/\//i;
+
+/** The asset's page in the Immich instance at `base`; undefined when `base` is not an http(s) URL. */
+function assetPage(base: string, assetId: string): string | undefined {
+  try {
+    const page = new URL(`photos/${encodeURIComponent(assetId)}`, base.endsWith('/') ? base : `${base}/`);
+    return page.protocol === 'http:' || page.protocol === 'https:' ? page.href : undefined;
+  } catch {
+    return undefined; // not a URL at all
+  }
+}
+
+/** Where a result's location opens: itself when it is an http(s) URL, an Immich exporter's asset page, else nowhere. */
+function locationHref(location: string, exporter: ExporterName | undefined): string | undefined {
+  if (WEB_URL.test(location)) return location;
+  const base = exporter !== undefined && IMMICH_TYPES.has(exporter.type) ? exporter.url : undefined;
+  return base === undefined ? undefined : assetPage(base, location);
+}
+
+/** A result's location: a path as text, an asset or a URL as a link that opens in a new tab. */
+function Location({ location, exporter }: Readonly<{ location: string | null; exporter: ExporterName | undefined }>): ReactElement {
+  const href = location === null ? undefined : locationHref(location, exporter);
+  if (href === undefined) return <>{location ?? '—'}</>;
+  return (
+    <a href={href} target="_blank" rel="noreferrer">
+      {location}
+    </a>
+  );
 }
 
 const TONES: Record<string, Tone> = {
@@ -27,9 +62,9 @@ const TONES: Record<string, Tone> = {
 const MUTED = 'text-zinc-600 dark:text-zinc-400';
 const ERROR = 'text-red-700 dark:text-red-400';
 
-/** The detail behind "See details…": capture date, camera, checksum, each exporter's result and the error. */
+/** The detail behind "See details…": capture date, camera, checksum, each exporter's result (an asset as a link) and the error. */
 function FileDetail({ file, exporters }: Readonly<{ file: JobFileItem; exporters: ExporterName[] }>): ReactElement {
-  const nameOf = (id: string | null): string => exporters.find((e) => e.id === id)?.name ?? id ?? '—';
+  const exporterOf = (id: string | null): ExporterName | undefined => exporters.find((e) => e.id === id);
   return (
     <div className="space-y-1">
       <dl className="grid grid-cols-[max-content_1fr] gap-x-3">
@@ -55,9 +90,11 @@ function FileDetail({ file, exporters }: Readonly<{ file: JobFileItem; exporters
           <tbody>
             {file.results.map((r) => (
               <tr key={r.exporter_id ?? ''}>
-                <td>{nameOf(r.exporter_id)}</td>
+                <td>{exporterOf(r.exporter_id)?.name ?? r.exporter_id ?? '—'}</td>
                 <td>{r.status ?? '—'}</td>
-                <td className="font-mono break-all">{r.location ?? '—'}</td>
+                <td className="font-mono break-all">
+                  <Location location={r.location} exporter={exporterOf(r.exporter_id)} />
+                </td>
                 <td>{r.verified ? 'yes' : '—'}</td>
                 <td className={r.error ? ERROR : undefined}>{r.error ?? ''}</td>
               </tr>

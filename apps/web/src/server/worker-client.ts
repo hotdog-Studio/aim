@@ -14,6 +14,8 @@ export { WorkerDownError } from './errors.ts';
 export type WorkerInit = RequestInit & { timeoutMs?: number };
 
 const DEFAULT_TIMEOUT_MS = 10_000;
+/** For worker calls that can take longer (R64): a plugin test against a slow remote, an unmount. */
+export const SLOW_TIMEOUT_MS = 30_000;
 const DOWN_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND']);
 
 let cachedToken: string | undefined;
@@ -135,6 +137,8 @@ export interface ForwardOptions {
   mutating?: boolean;
   /** An empty request body is parsed as `{}` (a schema whose fields are all optional, ruling R63). */
   optionalBody?: boolean;
+  /** How long the worker has to answer, in ms (`workerFetch`'s 10 s when omitted, R64). */
+  timeoutMs?: number;
 }
 
 /** The worker's status and body as this route's response: JSON relayed as is, an empty body (204) as none. */
@@ -156,7 +160,7 @@ export function forward(opts: ForwardOptions): RouteHandler {
     const body = opts.body
       ? JSON.stringify(await readJson(req, opts.body, { optional: opts.optionalBody }))
       : undefined;
-    const res = await workerFetch(opts.path(params, new URL(req.url)), { method: opts.method, body });
+    const res = await workerFetch(opts.path(params, new URL(req.url)), { method: opts.method, body, timeoutMs: opts.timeoutMs });
     return relay(res);
   });
 }

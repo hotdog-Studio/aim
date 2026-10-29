@@ -286,6 +286,26 @@ describe('getJob', () => {
     expect(getJob(db, 1)!.exporter_summary[0]!.verified).toBe(1);
   });
 
+  it("adds each instance's snapshot url, which an Immich result's link starts from (R110)", () => {
+    const immich = {
+      ...snapshot,
+      exporters: [
+        { id: 'photos', type: 'immich', name: 'Photos', enabled: true, order: 0, config: { url: 'http://immich.lan:2283', api_key: '••••1a2b' } },
+        { id: 'nas', type: 'folder', name: 'NAS', enabled: true, order: 1, config: { root: '/mnt/nas' } },
+        { id: 'odd', type: 'immich', name: 'Odd', enabled: true, order: 2, config: { url: 42 } },
+      ],
+    };
+    db.insert(jobs)
+      .values({ id: 4, volume_id: 'v1', status: 'success', exporters: JSON.stringify(['photos', 'nas', 'odd']), settings_snapshot: JSON.stringify(immich) })
+      .run();
+    expect(getJob(db, 4)!.exporter_summary.map(({ exporter_id, url }) => ({ exporter_id, url }))).toEqual([
+      { exporter_id: 'photos', url: 'http://immich.lan:2283' },
+      { exporter_id: 'nas', url: undefined },
+      { exporter_id: 'odd', url: undefined },
+    ]);
+    expect(getJob(db, 1)!.exporter_summary[0]).not.toHaveProperty('url');
+  });
+
   it('parses the settings snapshot into snapshot and does not repeat the raw column', () => {
     const j = getJob(db, 1)!;
     expect(j.snapshot).toEqual(snapshot);
