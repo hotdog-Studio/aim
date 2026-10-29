@@ -45,6 +45,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all([rm(dir, { recursive: true, force: true }), ctx.cleanup()]);
   expect(state.violations).toEqual([]);
 });
@@ -314,6 +315,28 @@ describe('export', () => {
     expect(broken.status).toBe('failed');
     expect(broken.error?.startsWith(READ_ERROR_PREFIX)).toBe(true);
     expect(results.get('DSC00002.JPG')).toMatchObject({ status: 'done' });
+  });
+
+  it('reports a card that fails under the lazy upload read as a read error, but not for a derived file (R130)', async () => {
+    const [original, other, proxy] = await cardFiles(3);
+    proxy!.derivedFrom = proxy!.relpath;
+    proxy!.variant = 'proxy';
+    const upload = globalThis.fetch;
+    // undici's words when the request body (the file, opened lazily) cannot be read: the card was pulled.
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      const name = request.method === 'POST' && request.url.endsWith('/api/assets') ? (await request.formData()).get('filename') : null;
+      if (name === 'DSC00001.JPG' || name === 'DSC00003.JPG') throw new TypeError('fetch failed', { cause: { code: 'EIO' } });
+      if (name === 'DSC00002.JPG') throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } });
+      return upload(request);
+    });
+
+    const results = await run([original!, other!, proxy!]);
+
+    expect(results.get('DSC00001.JPG')).toMatchObject({ status: 'failed', error: `${READ_ERROR_PREFIX}fetch failed (EIO)` });
+    // A failure on the way to the server, and a derived file read from the work dir, are not card read errors.
+    expect(results.get('DSC00002.JPG')).toMatchObject({ status: 'failed', error: 'fetch failed (ECONNRESET)' });
+    expect(results.get('DSC00003.JPG')).toMatchObject({ status: 'failed', error: 'fetch failed (EIO)' });
   });
 
   it('passes its own URL and key on every call, whatever the SDK globals say', async () => {

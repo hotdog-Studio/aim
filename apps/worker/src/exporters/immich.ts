@@ -136,6 +136,19 @@ function describeError(err: unknown): string {
   return errorMessage(err);
 }
 
+/** The codes of a file that cannot be read: gone, unreadable, or its device removed. */
+const READ_FAILURE_CODES: ReadonlySet<string> = new Set(['ENOENT', 'EIO', 'EACCES', 'ENXIO', 'ENODEV', 'EBADF']);
+
+/**
+ * A `fetch failed` whose cause is a read failure (R130): the request body, a blob that reads its
+ * file only as it is sent, could not be read.
+ */
+function isLazyReadError(err: unknown): boolean {
+  if (!(err instanceof TypeError) || err.message !== 'fetch failed') return false;
+  const code = (err.cause as { code?: unknown } | null | undefined)?.code;
+  return typeof code === 'string' && READ_FAILURE_CODES.has(code);
+}
+
 /** The URL and key checks both Immich exporters make in validate(); never contacts the server. */
 export function validateImmich(cfg: ImmichConfig): Promise<string[]> {
   const problems: string[] = [];
@@ -297,7 +310,9 @@ class ImmichExport {
       this.ctx.progress(file.size, file.relpath);
       return this.landed(file, res.id, res.status === AssetMediaStatus.Duplicate ? 'skipped' : 'done');
     } catch (err) {
-      return failure(file, describeError(err));
+      // The blob reads the file only while the request is sent: a card pulled then fails the fetch.
+      const fromCard = file.derivedFrom === undefined && isLazyReadError(err);
+      return failure(file, (fromCard ? READ_ERROR_PREFIX : '') + describeError(err));
     }
   }
 
