@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import { importedFiles, jobFiles, jobs, volumes } from '@aim/core/db';
+import { importedFiles, jobFiles, jobs } from '@aim/core/db';
 import type { Db, ExportResultRow, JobRow, VolumeRow } from '@aim/core/db';
 import type { JobPhase } from '@aim/core/events';
 import type { WallClock } from '@aim/core/layout';
@@ -13,6 +13,7 @@ import { fileStatusFrom } from '../counters.ts';
 import type { FinalFileStatus } from '../counters.ts';
 import type { DeviceManager } from '../devices.ts';
 import { messageOf } from '../errors.ts';
+import { jobEvent } from '../jobs.ts';
 import type { CancelToken, JobQueue, QueuedJob } from '../jobs.ts';
 import type { PluginRegistry } from '../plugins/registry.ts';
 import type { ScannedFile } from '../scan.ts';
@@ -197,27 +198,12 @@ export function cardName(volume: VolumeRow): string {
   return volume.nickname ?? volume.label ?? volume.id;
 }
 
-/** `NotifyEvent.job` never carries the settings snapshot. */
-function withoutSnapshot(row: JobRow): Omit<JobRow, 'settings_snapshot'> {
-  const job: Partial<JobRow> = { ...row };
-  delete job.settings_snapshot;
-  return job as Omit<JobRow, 'settings_snapshot'>;
-}
-
 /** Hands an event about this job (its current row and volume) to `notify`; a throwing hook is logged. */
 export function notifyJob(st: JobState, name: NotifyEventName, message?: string): void {
   const { notify, db } = st.deps;
   if (notify === undefined) return;
-  const row = db.select().from(jobs).where(eq(jobs.id, st.job.id)).get();
-  const volume = db.select().from(volumes).where(eq(volumes.id, st.job.volumeId)).get();
   try {
-    notify({
-      name,
-      at: st.now().toISOString(),
-      job: row === undefined ? undefined : withoutSnapshot(row),
-      volume,
-      message,
-    });
+    notify(jobEvent(db, st.job, name, st.now(), message));
   } catch (e) {
     st.log('warn', `Notification failed: ${messageOf(e)}`);
   }

@@ -255,6 +255,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       maxConcurrent: () => settings.get().general.max_concurrent_jobs,
       run: (job, token) => runImport(importDeps, job, token),
       onFinished: (job, status) => reportToDevice(db, devices, job, status),
+      notify: (ev) => notify.dispatch(ev),
     });
     const importDeps: ImportDeps = {
       db,

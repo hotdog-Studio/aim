@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm';
 import { jobs, migrateDb, openDb, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { AimEvent, JobStatus } from '@aim/core/events';
+import type { NotifyEvent } from '@aim/core/notifications';
 import { Bus } from './bus.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
 import { CancelToken, JobQueue, cancelOutcome } from './jobs.ts';
@@ -26,6 +27,7 @@ function setup(initialMax = 2) {
   let max = initialMax;
   const started: Deferred[] = [];
   const finished: Array<[number, JobStatus]> = [];
+  const notified: NotifyEvent[] = [];
   const queue = new JobQueue({
     db,
     bus,
@@ -38,10 +40,11 @@ function setup(initialMax = 2) {
       finished.push([job.id, status]);
       return Promise.resolve();
     },
+    notify: (ev) => notified.push(ev),
     now: () => NOW,
   });
   const row = (id: number) => db.select().from(jobs).where(eq(jobs.id, id)).get();
-  return { db, bus, events, queue, started, finished, row, setMax: (n: number) => (max = n) };
+  return { db, bus, events, queue, started, finished, notified, row, setMax: (n: number) => (max = n) };
 }
 
 /** Lets scheduled picks and promise continuations run. */
@@ -356,6 +359,64 @@ describe('JobQueue cancel reasons and safety net', () => {
     expect(t.row(a)).toMatchObject({ status: 'failed', message: 'Device removed' });
     expect(t.row(b)).toMatchObject({ status: 'cancelled', message: 'Cancelled' });
     expect(t.finished).toEqual(expect.arrayContaining([[a, 'failed'], [b, 'cancelled']]));
+  });
+
+  it('sends job.problem with the message for a job failed by a rejecting run or by a pulled card while queued', async () => {
+    const t = setup(1);
+    const a = await t.queue.enqueue('v1', 'auto');
+    const b = await t.queue.enqueue('v2', 'auto');
+    await settle();
+    await t.queue.cancel(b, 'Device removed');
+    t.started[0]?.reject(new Error('disk on fire'));
+    await t.queue.drain();
+
+    expect(t.notified.map((ev) => [ev.name, ev.message, ev.job?.id, ev.job?.status, ev.volume?.id])).toEqual([
+      ['job.problem', 'Device removed', b, 'failed', 'v2'],
+      ['job.problem', 'disk on fire', a, 'failed', 'v1'],
+    ]);
+    expect(t.notified.every((ev) => ev.at === NOW.toISOString() && ev.job !== undefined && !('settings_snapshot' in ev.job))).toBe(true);
+  });
+
+  it('sends nothing for a cancelled job, and nothing of its own when the run ends normally', async () => {
+    const t = setup(1);
+    const a = await t.queue.enqueue('v1', 'auto');
+    const b = await t.queue.enqueue('v2', 'auto');
+    const c = await t.queue.enqueue('v3', 'auto');
+    await settle();
+    await t.queue.cancel(b);
+    await t.queue.cancel(a);
+    t.started[0]?.reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+    await settle();
+    t.started[1]?.resolve('failed');
+    await t.queue.drain();
+
+    expect(t.row(a)).toMatchObject({ status: 'cancelled' });
+    expect(t.row(b)).toMatchObject({ status: 'cancelled' });
+    expect(t.finished).toContainEqual([c, 'failed']);
+    expect(t.notified).toEqual([]);
+  });
+
+  it('logs a notify hook that throws and still finishes the job', async () => {
+    const db: Db = openDb(':memory:');
+    migrateDb(db);
+    db.insert(volumes).values({ id: 'v1' }).run();
+    const bus = new Bus();
+    const events: AimEvent[] = [];
+    bus.on((e) => events.push(e));
+    const queue = new JobQueue({
+      db,
+      bus,
+      maxConcurrent: () => 1,
+      run: () => Promise.reject(new Error('boom')),
+      onFinished: () => Promise.resolve(),
+      notify: () => {
+        throw new Error('queue full');
+      },
+    });
+    const id = await queue.enqueue('v1', 'auto');
+    await queue.drain();
+    expect(db.select().from(jobs).where(eq(jobs.id, id)).get()).toMatchObject({ status: 'failed', message: 'boom' });
+    expect(events.some((e) => e.type === 'log' && e.level === 'warn' && e.line === 'Notification failed: queue full')).toBe(true);
   });
 
   it('is no longer busy for the volume when the terminal event is delivered', async () => {

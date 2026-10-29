@@ -1,7 +1,8 @@
 import { eq } from 'drizzle-orm';
-import { jobs } from '@aim/core/db';
-import type { Db } from '@aim/core/db';
+import { jobs, volumes } from '@aim/core/db';
+import type { Db, JobRow } from '@aim/core/db';
 import type { JobStatus, JobView } from '@aim/core/events';
+import type { NotifyEvent, NotifyEventName } from '@aim/core/notifications';
 import type { Bus } from './bus.ts';
 import { ConflictError, NotFoundError, messageOf } from './errors.ts';
 
@@ -19,11 +20,33 @@ export interface JobQueueDeps {
   maxConcurrent: () => number;
   run: (job: QueuedJob, token: CancelToken) => Promise<JobStatus>;
   onFinished: (job: QueuedJob, status: JobStatus) => Promise<void>;
+  /** `job.problem` for a job the queue itself fails: a rejecting `run`, or a queued job a pulled card fails. */
+  notify?: (ev: NotifyEvent) => void;
   now?: () => Date;
 }
 
 /** The reason a user cancel carries; any other reason (a pulled card, a shutdown) fails the job. */
 export const USER_CANCEL = 'Cancelled';
+
+/** `NotifyEvent.job` never carries the settings snapshot. */
+function withoutSnapshot(row: JobRow): Omit<JobRow, 'settings_snapshot'> {
+  const job: Partial<JobRow> = { ...row };
+  delete job.settings_snapshot;
+  return job as Omit<JobRow, 'settings_snapshot'>;
+}
+
+/** An event about the job: its current row (without the settings snapshot) and its card's volume. */
+export function jobEvent(
+  db: Db,
+  job: Pick<QueuedJob, 'id' | 'volumeId'>,
+  name: NotifyEventName,
+  at: Date,
+  message?: string,
+): NotifyEvent {
+  const row = db.select().from(jobs).where(eq(jobs.id, job.id)).get();
+  const volume = db.select().from(volumes).where(eq(volumes.id, job.volumeId)).get();
+  return { name, at: at.toISOString(), job: row === undefined ? undefined : withoutSnapshot(row), volume, message };
+}
 
 /** How a cancelled job ends (R6): a user cancel is `cancelled`, anything else `failed` with the reason. */
 export function cancelOutcome(reason: string | undefined): { status: 'cancelled' | 'failed'; message: string } {
@@ -155,6 +178,7 @@ export class JobQueue {
         .set({ status, message, finished_at: this.now().toISOString() })
         .where(eq(jobs.id, jobId))
         .run();
+      this.notifyFailure(queued, status, message);
       this.emitTerminal(jobId, status);
       await this.finish(queued, status);
       this.notifyIfIdle();
@@ -296,7 +320,22 @@ export class JobQueue {
     } catch (dbErr) {
       this.deps.bus.log(job.id, 'error', `Could not record the failure: ${messageOf(dbErr)}`);
     }
+    this.notifyFailure(job, status, message);
     return status;
+  }
+
+  /**
+   * `job.problem` for a job the queue failed without the importer's finish, as the finish sends it
+   * for a failed job; a cancelled one sends nothing. A throwing hook is logged.
+   */
+  private notifyFailure(job: QueuedJob, status: JobStatus, message: string): void {
+    const { notify } = this.deps;
+    if (notify === undefined || status !== 'failed') return;
+    try {
+      notify(jobEvent(this.deps.db, job, 'job.problem', this.now(), message));
+    } catch (e) {
+      this.deps.bus.log(job.id, 'warn', `Notification failed: ${messageOf(e)}`);
+    }
   }
 
   private async finish(job: QueuedJob, status: JobStatus): Promise<void> {
