@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, open, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import pLimit from 'p-limit';
@@ -58,6 +58,23 @@ const UPRIGHT: ReadonlyMap<number, { flop: boolean; angle: number }> = new Map([
 const FFMPEG_TIMEOUT_MS = 30_000;
 /** Room for one PNG frame of an 8K clip. */
 const FRAME_MAX_BYTES = 128 * 1024 * 1024;
+/** The most a photo is read whole for sharp: generous for any still, short of a recording or a clip under a photo extension. */
+const STILL_MAX_BYTES = 256 * 1024 * 1024;
+/**
+ * How each still format sharp may decode starts: every part at its offset, in latin1 (one char
+ * per byte). ISO-BMFF (`ftyp`) is HEIC, HEIF and AVIF, and also MP4: the size cap stops a clip.
+ */
+const STILL_SIGNATURES: ReadonlyArray<ReadonlyArray<readonly [offset: number, bytes: string]>> = [
+  [[0, '\xff\xd8\xff']], // JPEG
+  [[0, '\x89PNG']],
+  [[0, 'GIF8']],
+  [[0, 'RIFF'], [8, 'WEBP']],
+  [[0, 'II*\x00']], // TIFF, little-endian
+  [[0, 'MM\x00*']], // TIFF, big-endian
+  [[0, 'BM']],
+  [[4, 'ftyp']],
+];
+const SIGNATURE_BYTES = 12;
 
 /**
  * Writes the WebP from image bytes, upright by `orientation` when given, else by the image's own
@@ -76,10 +93,30 @@ async function writeWebp(image: Buffer, out: string, size: number, orientation?:
     .toFile(out);
 }
 
-/** The photo as sharp decodes it; false when it cannot (the caller then tries the embedded preview). */
+/**
+ * The photo's bytes when they are a still worth handing to sharp: a still image's signature and
+ * at most STILL_MAX_BYTES. Anything else (a `.wav` or `.webm` added to the extensions) is never
+ * read whole, so a 2 GB recording is no 2 GB buffer.
+ */
+async function stillBytes(src: string): Promise<Buffer | undefined> {
+  const handle = await open(src);
+  try {
+    if ((await handle.stat()).size > STILL_MAX_BYTES) return undefined;
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(SIGNATURE_BYTES), 0, SIGNATURE_BYTES, 0);
+    const head = buffer.toString('latin1', 0, bytesRead);
+    if (!STILL_SIGNATURES.some((parts) => parts.every(([at, bytes]) => head.startsWith(bytes, at)))) return undefined;
+  } finally {
+    await handle.close();
+  }
+  return readFile(src);
+}
+
+/** The photo as sharp decodes it; false when it is no still or sharp cannot decode it (the caller then tries the embedded preview). */
 async function fromImage(src: string, out: string, size: number): Promise<boolean> {
   try {
-    await writeWebp(await readFile(src), out, size);
+    const image = await stillBytes(src);
+    if (image === undefined) return false;
+    await writeWebp(image, out, size);
     return true;
   } catch {
     return false; // a format this libvips cannot decode (HEVC HEIC), or unreadable
@@ -138,8 +175,9 @@ async function fromVideo(src: string, out: string, size: number): Promise<boolea
 async function render(input: ThumbInput, out: string, size: number): Promise<boolean> {
   if (input.kind === 'video') return fromVideo(input.path, out, size);
   if (RAW_EXTENSIONS.has(input.ext.toLowerCase())) return fromPreview(input.path, out, size);
-  // Any other photo by its content (sharp sniffs the format, so `.insp` reads as the JPEG it is);
-  // one sharp cannot decode (HEVC HEIC on the prebuilt libvips) gives its embedded preview.
+  // Any other photo by its content (a still's signature, so `.insp` reads as the JPEG it is); one
+  // that is no still, or that sharp cannot decode (HEVC HEIC on the prebuilt libvips), gives its
+  // embedded preview.
   return (await fromImage(input.path, out, size)) || fromPreview(input.path, out, size);
 }
 

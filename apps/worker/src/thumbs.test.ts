@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -18,6 +18,15 @@ import { SysError, commandExists, run, setRunner } from './sys.ts';
 import type { RunOptions } from './sys.ts';
 import { clearThumbs, makeThumb, thumbsForJob } from './thumbs.ts';
 
+// A pass-through spy, so a test can tell whether a file was read whole.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, readFile: vi.fn(actual.readFile) };
+});
+
+/** Every file read whole so far in this test. */
+const readWhole = (): unknown[] => vi.mocked(readFile).mock.calls.map(([file]) => file);
+
 const FFMPEG_FRAME_ARGS = (src: string) => [
   '-hide_banner', '-loglevel', 'error', '-ss', '1', '-i', src, '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', '-',
 ];
@@ -28,6 +37,7 @@ const HAS_FFMPEG = await commandExists('ffmpeg');
 let dir: string;
 
 beforeEach(async () => {
+  vi.mocked(readFile).mockClear();
   dir = await mkdtemp(path.join(tmpdir(), 'aim-thumbs-'));
 });
 
@@ -126,6 +136,25 @@ async function fakeFfmpegDir(): Promise<string> {
   return bin;
 }
 
+/** A PCM WAV header whose data chunk runs to `size` bytes, the file grown (sparse where the filesystem can) to match. */
+async function writeLargeWav(file: string, size: number): Promise<void> {
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0, 'latin1');
+  header.writeUInt32LE(size - 8, 4);
+  header.write('WAVEfmt ', 8, 'latin1');
+  header.writeUInt32LE(16, 16); // fmt chunk size
+  header.writeUInt16LE(1, 20); // PCM
+  header.writeUInt16LE(2, 22); // stereo
+  header.writeUInt32LE(48_000, 24); // sample rate
+  header.writeUInt32LE(48_000 * 4, 28); // byte rate
+  header.writeUInt16LE(4, 32); // block align
+  header.writeUInt16LE(16, 34); // bits per sample
+  header.write('data', 36, 'latin1');
+  header.writeUInt32LE(size - 44, 40);
+  await writeFile(file, header);
+  await truncate(file, size);
+}
+
 describe('makeThumb', () => {
   it('turns a tiny JPEG into a WebP of at most 160 px and under 10 KiB', async () => {
     const src = path.join(dir, 'DSC00001.JPG');
@@ -188,6 +217,39 @@ describe('makeThumb', () => {
   it('is false, never a throw, for a file that is not there', async () => {
     const out = path.join(dir, 'gone.webp');
     await expect(makeThumb({ path: path.join(dir, 'gone.jpg'), kind: 'photo', ext: 'jpg' }, out)).resolves.toBe(false);
+    expect(existsSync(out)).toBe(false);
+  });
+
+  it.each(['webp', 'gif', 'tiff', 'avif'] as const)('reads a still by its signature: %s', async (format) => {
+    const src = path.join(dir, `still.${format}`);
+    await writeFile(src, await sharp({ create: { width: 64, height: 48, channels: 3, background: '#2563eb' } })[format]().toBuffer());
+    const out = path.join(dir, `${format}.webp`);
+
+    expect(await makeThumb({ path: src, kind: 'photo', ext: format }, out)).toBe(true);
+    expect(await metaOf(out)).toMatchObject({ format: 'webp', width: 160, height: 120 });
+    expect(readWhole()).toContain(src);
+  });
+});
+
+describe('makeThumb for a large file under a photo extension', () => {
+  it('is false for a 1 GiB recording (a .wav added to the extensions), never reading it whole', async () => {
+    const src = path.join(dir, 'ZOOM0001.WAV');
+    await writeLargeWav(src, 1024 ** 3);
+    const out = path.join(dir, 'thumbs', '1', '12.webp');
+
+    expect(await makeThumb({ path: src, kind: 'photo', ext: 'wav' }, out)).toBe(false);
+    expect(readWhole()).not.toContain(src);
+    expect(existsSync(out)).toBe(false);
+  });
+
+  it('is false for a JPEG past 256 MiB, never reading it whole', async () => {
+    const src = path.join(dir, 'HUGE.JPG');
+    await writeFile(src, TINY_JPEG); // decodable: only its size keeps it from sharp
+    await truncate(src, 256 * 1024 * 1024 + 1);
+    const out = path.join(dir, 'thumbs', '1', '13.webp');
+
+    expect(await makeThumb({ path: src, kind: 'photo', ext: 'jpg' }, out)).toBe(false);
+    expect(readWhole()).not.toContain(src);
     expect(existsSync(out)).toBe(false);
   });
 });
