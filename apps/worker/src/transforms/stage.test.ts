@@ -191,17 +191,22 @@ describe('runTransforms', () => {
   it("gives a derived file its source's dates and camera unless it has its own, its own size and kind, no sidecars", async () => {
     // From a plugin that names only its path and relpath, and from one that spreads its source in.
     for (const type of ['still', 'spread-still']) {
+      // The clip carries the hashes its original job recorded, as in a retry.
+      const files = cardFiles();
+      Object.assign(files[2]!, { checksum: 'c'.repeat(32), sha1: 's'.repeat(40) });
       const out = await runTransforms(
         [transform({ id: 'still', type, apply_to: { kinds: ['video'] } })],
         registry,
-        cardFiles(),
+        files,
         ctx,
       );
       const derived = out.files[3]!;
       expect(derived).toMatchObject({ taken: TAKEN, taken_at: '2026-10-23T14:30:01', camera: 'ILCE-7M4', make: 'Sony' });
-      // The clip is 10 bytes with a sidecar; the still is 3 bytes with none.
+      // The clip is 10 bytes with a sidecar and hashes; the still is 3 bytes with none of them.
       expect(derived).toMatchObject({ mtime: 1_761_229_801_000, size: 3, kind: 'photo' });
       expect(derived.sidecars).toBeUndefined();
+      expect(derived.checksum).toBeUndefined();
+      expect(derived.sha1).toBeUndefined();
       // R140: the clip's relpath with the still's own extension, so `{filename}` names a JPEG.
       expect(derived.relpath).toBe(`${DCIM}/C.jpg`);
       expect(ctx.render('{filename}', derived)).toBe('C.jpg');
