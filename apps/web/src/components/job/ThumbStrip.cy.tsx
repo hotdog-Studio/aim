@@ -1,10 +1,13 @@
 import type { StripFile } from '../../server/queries.ts';
 import { ThumbStrip } from './ThumbStrip.tsx';
 
-/** Any image does: the route sends WebP, the strip only points an <img> at it. */
+/**
+ * Any image does: the route sends WebP, the strip only points an <img> at it. Never stored (the
+ * real route's is immutable), so no test's image comes from an earlier test's load.
+ */
 const IMAGE = {
   body: '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120"><rect width="160" height="120" fill="#888"/></svg>',
-  headers: { 'content-type': 'image/svg+xml' },
+  headers: { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' },
 };
 
 const photos = (count: number, from = 1): StripFile[] =>
@@ -18,9 +21,14 @@ function isSquareTile($tile: JQuery): void {
   expect([box.width, box.height]).to.deep.equal([96, 96]);
 }
 
+/** The image has loaded and decoded, wherever its bytes came from. */
+function hasLoaded($img: JQuery): void {
+  expect(($img[0] as HTMLImageElement).naturalWidth).to.be.greaterThan(0);
+}
+
 describe('<ThumbStrip>', () => {
   beforeEach(() => {
-    cy.intercept('GET', '/api/thumbs/*', IMAGE).as('thumb');
+    cy.intercept('GET', '/api/thumbs/*', IMAGE);
   });
 
   it('shows the first 60 thumbnails, then all of them after "Show all (N)"', () => {
@@ -41,12 +49,13 @@ describe('<ThumbStrip>', () => {
   });
 
   it('draws each thumbnail lazily from /api/thumbs/<rowid> in a 96 px square tile', () => {
-    cy.mount(<ThumbStrip jobId={7} files={photos(2, 41)} />);
-    tile(41).find('img').should('have.attr', 'src', '/api/thumbs/41').and('have.attr', 'loading', 'lazy');
-    tile(42).find('img').should('have.attr', 'src', '/api/thumbs/42');
-    cy.wait('@thumb');
-    tile(41).find('img').should('be.visible').and(($img) => expect(($img[0] as HTMLImageElement).naturalWidth).to.be.greaterThan(0));
-    tile(41).should(isSquareTile);
+    // Rowids no other test loads, and no wait for a request: the image having loaded is what counts.
+    cy.mount(<ThumbStrip jobId={7} files={photos(2, 241)} />);
+    tile(241).find('img').should('have.attr', 'src', '/api/thumbs/241').and('have.attr', 'loading', 'lazy');
+    tile(242).find('img').should('have.attr', 'src', '/api/thumbs/242');
+    tile(241).find('img').should('be.visible').and(hasLoaded);
+    tile(242).find('img').should(hasLoaded);
+    tile(241).should(isSquareTile);
   });
 
   it('shows a plain tile reading "video" or "photo" for a file without a thumbnail', () => {
@@ -62,16 +71,19 @@ describe('<ThumbStrip>', () => {
 
   it('falls back to the plain tile when the thumbnail is gone (404 after a clear)', () => {
     // Rowids no other test loads: the spec's document reuses any image URL it has loaded.
-    cy.intercept('GET', '/api/thumbs/108', { statusCode: 404, body: { error: 'Thumbnail not found' } }).as('gone');
+    cy.intercept('GET', '/api/thumbs/108', {
+      statusCode: 404,
+      body: { error: 'Thumbnail not found' },
+      headers: { 'cache-control': 'no-store' },
+    });
     const files: StripFile[] = [
       { rowid: 108, kind: 'video', thumb: true },
       { rowid: 109, kind: 'photo', thumb: true },
     ];
     cy.mount(<ThumbStrip jobId={7} files={files} />);
-    cy.wait('@gone');
+    tile(108).should('have.text', 'video'); // once the failed load has been reported
     cy.get('img').should('have.length', 1);
-    tile(108).should('have.text', 'video');
-    tile(109).find('img').should('be.visible');
+    tile(109).find('img').should('be.visible').and(hasLoaded);
   });
 
   it('jumps to the file’s row: a click sets location.hash to file-<rowid>', () => {
