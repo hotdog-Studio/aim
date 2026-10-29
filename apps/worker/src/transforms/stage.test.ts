@@ -111,6 +111,7 @@ describe('runTransforms', () => {
     await loadDropIns(PLUGINS, registry);
     registry.register(still('still', {}));
     registry.register(still('dated-still', { taken_at: '2001-02-03T04:05:06', camera: 'Still cam', mtime: 5 }));
+    registry.register(still('nameless-still', { variant: undefined }));
     registry.register({
       pluginKind: 'transformer',
       typeId: 'sized',
@@ -197,6 +198,22 @@ describe('runTransforms', () => {
     expect(own.files[3]).toMatchObject({ taken_at: '2001-02-03T04:05:06', camera: 'Still cam', make: 'Sony', mtime: 5 });
     // Its own capture time comes whole: the source's `taken` would win over its `taken_at` in the tokens.
     expect(own.files[3]!.taken).toBeUndefined();
+  });
+
+  it('names a derived file without a variant after its instance, warning once per instance (R138)', async () => {
+    const out = await runTransforms(
+      [transform({ id: 'stills', type: 'nameless-still', name: 'Stills' })],
+      registry,
+      cardFiles(),
+      ctx,
+    );
+    const derived = out.files.filter((f) => f.derivedFrom !== undefined);
+    expect(derived.map((f) => [path.basename(f.path), f.variant])).toEqual([
+      ['A.still.jpg', 'stills'],
+      ['B.still.jpg', 'stills'],
+      ['C.still.jpg', 'stills'],
+    ]);
+    expect(ctx.logs).toEqual(['warn: Transform "Stills" (stills) gave a derived file no variant; using "stills"']);
   });
 
   it('drops the clip for its proxy when keep_original is off', async () => {
@@ -305,7 +322,7 @@ async function tree(root: string): Promise<string[]> {
 }
 
 describe('transforms through the worker', { timeout: 30_000 }, () => {
-  const CARDS = ['proxy', 'dropped', 'flaky', 'ghost', 'clash', 'phase'];
+  const CARDS = ['proxy', 'dropped', 'flaky', 'ghost', 'clash', 'phase', 'nameless'];
   let worker: TestWorker;
   /** What the recorder instance was given: each file as it reached it, and its row's status once reported. */
   const recorded: { bytesTotal: number; files: Array<{ variant?: string; path: string; row: string | null }> } = {
@@ -344,6 +361,25 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
       transform: async function* (_files, ctx) {
         phases.push(worker.db.select().from(jobs).where(eq(jobs.id, ctx.jobId)).get()?.phase ?? null);
         yield* [];
+      },
+    }),
+  };
+
+  /** Copies each file to `<stem>.copy<ext>` in the work dir and names no variant. */
+  const nameless: TransformerType = {
+    pluginKind: 'transformer',
+    typeId: 'nameless',
+    displayName: 'Nameless',
+    config: z.object({}),
+    create: () => ({
+      transform: async function* (files, ctx) {
+        await mkdir(ctx.workDir, { recursive: true });
+        for (const f of files) {
+          const { name, ext } = path.parse(f.path);
+          const copy = path.join(ctx.workDir, `${name}.copy${ext}`);
+          await copyFile(f.path, copy);
+          yield { path: copy, relpath: f.relpath } as MediaFile;
+        }
       },
     }),
   };
@@ -402,6 +438,7 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     });
     worker.plugins.register(recorder);
     worker.plugins.register(probe);
+    worker.plugins.register(nameless);
     await worker.waitFor(
       (s) => CARDS.every((n) => s.devices.some((d) => d.id === `fake-${n}` && d.state === 'waiting')),
       15_000,
@@ -531,6 +568,19 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
       ['nas', 'failed', null],
       ['nas', 'done', `proxy:${path.join(root, 'proxy', 'MOV00004.MP4')}`],
     ]);
+  });
+
+  it("stores a nameless derived file's location under its instance's id (R138)", async () => {
+    const root = path.join(worker.configDir, 'nas-nameless');
+    configure([nas(root)], [{ id: 'copies', type: 'nameless', name: 'Copies', apply_to: { kinds: ['video'] } }]);
+    const job = await importCard('fake-nameless');
+
+    expect(job).toMatchObject({ status: 'success', message: null, files_done: 5 });
+    expect(resultsOf(job.id, clipOf(job.id).id)).toEqual([
+      ['nas', 'done', path.join(root, 'originals', 'MOV00004.MP4')],
+      ['nas', 'done', `copies:${path.join(root, 'copies', 'MOV00004.MP4')}`],
+    ]);
+    expect(logOf(job.id)).toContain('warn: Transform "Copies" (copies) gave a derived file no variant; using "copies"');
   });
 
   it('shows the transforming phase while the transforms run', async () => {

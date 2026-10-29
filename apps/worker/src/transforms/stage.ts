@@ -80,11 +80,17 @@ async function runInstance(
     return files;
   }
   const derived = new Map<MediaFile, MediaFile[]>();
+  let warned = false;
   for (const file of input) {
     if (ctx.cancelled()) break;
     ctx.progress(0, file.relpath);
     try {
-      derived.set(file, await transformFile(transformer, file, ctx));
+      const made = await transformFile(transformer, file, ctx);
+      if (nameUnnamed(made, instance.id) && !warned) {
+        warned = true;
+        ctx.log('warn', `Transform "${instance.name}" (${instance.id}) gave a derived file no variant; using "${instance.id}"`);
+      }
+      derived.set(file, made);
     } catch (e) {
       fail(file, errorMessage(e));
     }
@@ -94,6 +100,20 @@ async function runInstance(
     if (made.length === 0) return [f];
     return instance.keep_original ? [f, ...made] : made;
   });
+}
+
+/**
+ * R138: a derived file without a variant takes the instance's id, so its location is still
+ * stored as `<variant>:…` and `{variant}` renders in layouts. True when one had none.
+ */
+function nameUnnamed(derived: MediaFile[], instanceId: string): boolean {
+  let named = false;
+  for (const file of derived) {
+    if (file.variant) continue;
+    file.variant = instanceId;
+    named = true;
+  }
+  return named;
 }
 
 /** The instance's transformer, or what keeps it from running. */
