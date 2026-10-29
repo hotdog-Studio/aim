@@ -288,15 +288,20 @@ export class DeviceManager {
     this.emitDevice(device);
   }
 
-  /** Drops the card's session and closes it; a failed close is only logged. */
-  private async release(device: Device): Promise<void> {
+  /**
+   * Drops the card's session and closes it; a failed close is only logged. True when there was a
+   * session and it closed, so the card is unmounted.
+   */
+  private async release(device: Device): Promise<boolean> {
     const session = device.session;
     device.session = undefined;
-    if (!session) return;
+    if (!session) return false;
     try {
       await session.close();
+      return true;
     } catch (e) {
       this.log('warn', `unmount of ${device.info.id} failed: ${messageOf(e)}`);
+      return false;
     }
   }
 
@@ -506,8 +511,9 @@ export class DeviceManager {
 
     const row = this.currentRow(volumeId);
     const resolved = resolveSettings(this.deps.settings(), parseRules(row?.rules));
-    if (resolved.general.unmount_when_done) await this.release(device);
-    if (device.state === 'done' && row) {
+    // "Safe to remove" (R111): only once this finish actually unmounted the card.
+    const unmounted = resolved.general.unmount_when_done && (await this.release(device));
+    if (unmounted && device.state === 'done' && row) {
       this.deps.notify?.({ name: 'card.removable', at: this.iso(), volume: row });
     }
     this.emitDevice(device);

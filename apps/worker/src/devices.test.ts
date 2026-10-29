@@ -201,6 +201,37 @@ describe('DeviceManager', () => {
     expect(notified.map((n) => n.name)).toEqual(['card.detected', 'card.removable']);
   });
 
+  it('sends no card.removable for a finished card that stays mounted (unmount_when_done off)', async () => {
+    await card('basic');
+    settingsDoc.general.unmount_when_done = false;
+    const dm = make();
+    await dm.tick();
+    await dm.jobFinished('fake-basic', 'success');
+    const d = dm.get('fake-basic');
+    expect(d?.state).toBe('done');
+    expect(d?.session).toBeDefined();
+    expect(notified.map((n) => n.name)).toEqual(['card.detected']);
+  });
+
+  it('sends no card.removable when the unmount after the job fails', async () => {
+    const src: Source = {
+      kind: 'block',
+      poll: async () => [{ id: 'A', sourceKind: 'block', devPath: '/dev/sdb1', label: 'A' }],
+      open: async (dev) => ({
+        ...okSession(dev.id),
+        close: async () => {
+          throw new Error('target is busy');
+        },
+      }),
+    };
+    const dm = make([src]);
+    await dm.tick();
+    await dm.jobFinished('A', 'success');
+    expect(dm.get('A')?.state).toBe('done');
+    expect(logs).toContain('unmount of A failed: target is busy');
+    expect(notified.map((n) => n.name)).toEqual(['card.detected']);
+  });
+
   it('keeps the session when unmount_when_done is off, and reports failures as error', async () => {
     await card('basic');
     settingsDoc.general.unmount_when_done = false;

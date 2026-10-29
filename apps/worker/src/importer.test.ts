@@ -26,7 +26,7 @@ import { SKIP_COLLISION_ERROR, folderExporter } from './exporters/folder.ts';
 import type { FolderConfigSchema } from './exporters/folder.ts';
 import { runImport } from './importer.ts';
 import type { ImportDeps } from './importer.ts';
-import { CancelToken } from './jobs.ts';
+import { CancelToken, USER_CANCEL } from './jobs.ts';
 import { planRetry } from './retry.ts';
 import { DirSession } from './sources/dir-session.ts';
 import { walkDir } from './sources/walk.ts';
@@ -536,7 +536,7 @@ describe('runImport through the worker', () => {
     expect(await tree(path.join(worker.configDir, 'nas-noexif'))).toEqual(['Unsorted/DSC00001.JPG']);
   });
 
-  it('hands imported files to afterExport and notifies once the row is final', async () => {
+  it('hands imported files to afterExport and notifies once the row is final, never for a cancel', async () => {
     await configure(worker, [folder('nas', path.join(worker.configDir, 'nas-hooks'))]);
     const events: NotifyEvent[] = [];
     const after: Array<[number, string[]]> = [];
@@ -554,13 +554,13 @@ describe('runImport through the worker', () => {
       },
       notify: (ev) => events.push(ev),
     };
-    const run = async (d: ImportDeps) => {
+    const run = async (d: ImportDeps, token = new CancelToken()) => {
       const { id } = worker.db
         .insert(jobs)
         .values({ volume_id: 'fake-hooks', trigger: 'manual', status: 'running' })
         .returning({ id: jobs.id })
         .get();
-      return { id, status: await runImport(d, { id, volumeId: 'fake-hooks', trigger: 'manual' }, new CancelToken()) };
+      return { id, status: await runImport(d, { id, volumeId: 'fake-hooks', trigger: 'manual' }, token) };
     };
 
     const first = await run(deps);
@@ -588,6 +588,14 @@ describe('runImport through the worker', () => {
     expect(logOf(worker, second.id)).toEqual(
       expect.arrayContaining(['warn: After-export step failed: thumbs down', 'warn: Notification failed: notifier down']),
     );
+
+    // A job the user cancelled is neither finished nor a problem: nothing is sent.
+    events.length = 0;
+    const cancel = new CancelToken();
+    cancel.cancel(USER_CANCEL);
+    const third = await run(deps, cancel);
+    expect(third.status).toBe('cancelled');
+    expect(events).toEqual([]);
   });
 
   it('hands a finished job, an instance that cannot run and the removable card to the notifier queue', async () => {

@@ -1,6 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { exportResults, jobFiles } from '@aim/core/db';
 import type { JobStatus } from '@aim/core/events';
+import type { NotifyEventName } from '@aim/core/notifications';
 import type { MediaFile } from '@aim/core/plugins';
 import { counterColumns, countsFromRows, fileStatusFrom, finalStatus } from '../counters.ts';
 import type { Counts } from '../counters.ts';
@@ -60,6 +61,13 @@ function summaryLine(status: JobStatus, c: Counts): string {
   );
 }
 
+/** `job.finished` for a success, `job.problem` for partial or failed; a cancelled job sends nothing. */
+function finishEvent(status: JobStatus): NotifyEventName | undefined {
+  if (status === 'success') return 'job.finished';
+  if (status === 'partial' || status === 'failed') return 'job.problem';
+  return undefined;
+}
+
 /**
  * Settles every file, derives the counters from the rows, writes the terminal row and notifies.
  * The work dir is removed by the caller.
@@ -81,7 +89,7 @@ export async function finishPhase(st: JobState): Promise<JobStatus> {
   });
   st.progress.finish(counts.imported, counts.bytes);
   st.log(outcome.status === 'success' ? 'info' : 'warn', summaryLine(outcome.status, counts));
-  const event = outcome.status === 'success' ? 'job.finished' : 'job.problem';
-  notifyJob(st, event, outcome.message ?? undefined);
+  const event = finishEvent(outcome.status);
+  if (event !== undefined) notifyJob(st, event, outcome.message ?? undefined);
   return outcome.status;
 }
