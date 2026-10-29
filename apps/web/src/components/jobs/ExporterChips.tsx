@@ -18,14 +18,14 @@ function initials(id: string, name: string | undefined): string {
 }
 
 /**
- * One small chip per exporter of a job, in pipeline order (exporters no longer in the settings
- * last): the instance name's initials, red when any file failed there. The title spells out
- * the name and its done, skipped and failed counts.
+ * One small chip per exporter of a job, in the order of `exporters` (the pipeline's, or the
+ * job's own snapshot; ids not in it last): the instance name's initials, red when any file
+ * failed there. The title spells out the name and its done, skipped and failed counts.
  */
 export function ExporterChips({
   summary,
   exporters,
-}: Readonly<{ summary: ExporterSummary[]; exporters: ExporterRef[] }>): ReactElement {
+}: Readonly<{ summary: ExporterSummary[]; exporters: Array<Pick<ExporterRef, 'id' | 'name'>> }>): ReactElement {
   const rank = (id: string): number => {
     const index = exporters.findIndex((e) => e.id === id);
     return index === -1 ? exporters.length : index;

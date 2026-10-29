@@ -30,6 +30,16 @@ describe('<AccountSection>', () => {
       .should('have.class', 'text-amber-700');
   });
 
+  it('says login is disabled under AIM_AUTH=off, with no password or sessions to manage, and keeps Clear thumbnails', () => {
+    cy.mount(<AccountSection username="anonymous" envUser={false} authDisabled />);
+    cy.contains('h2', 'Account and storage').should('be.visible');
+    cy.contains('p', 'Login is disabled').should('have.text', 'Login is disabled (AIM_AUTH=off).');
+    cy.contains('Signed in as').should('not.exist');
+    cy.contains('Change password').should('not.exist');
+    cy.contains('button', 'Log out everywhere').should('not.exist');
+    cy.contains('button', 'Clear thumbnails').should('be.visible');
+  });
+
   it('checks the new password before sending anything', () => {
     mount();
     spyFetch();

@@ -86,6 +86,9 @@ describe('<DeviceCard> states', () => {
       mountCard({ device: device({ state: c.state, ...c.extra }), job: c.state === 'importing' ? importing : undefined });
       badgeShouldBe(c.text, c.tone);
       buttonsShouldBe(c.buttons);
+      // A card held for the user offers its rules next to Import ▾.
+      if (c.state === 'waiting') cy.contains('a', 'Set rules first').should('have.attr', 'href', '/cards');
+      else cy.contains('a', 'Set rules first').should('not.exist');
     });
   }
 

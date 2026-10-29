@@ -108,41 +108,51 @@ const goToLogin = (): void => window.location.assign('/login');
  * Account and storage (spec "Settings", group 5): who is signed in, change password, log out
  * everywhere and clear thumbnails, each destructive one behind an inline confirm. `envUser`
  * says the account is the AIM_USERNAME one, whose password the env resets at every start.
- * `onLoggedOut` runs after the sessions are gone (default: go to /login).
+ * `onLoggedOut` runs after the sessions are gone (default: go to /login). Under `AIM_AUTH=off`
+ * (`authDisabled`) there is no login: one line says so in place of the account and sessions.
  */
 export function AccountSection({
   username,
   envUser,
+  authDisabled = false,
   onLoggedOut = goToLogin,
-}: Readonly<{ username: string; envUser: boolean; onLoggedOut?: () => void }>): ReactElement {
+}: Readonly<{ username: string; envUser: boolean; authDisabled?: boolean; onLoggedOut?: () => void }>): ReactElement {
   const id = useId();
   return (
     <section aria-labelledby={id} className="space-y-3 border-t border-zinc-200 pt-3 dark:border-zinc-800">
       <h2 id={id} className="font-semibold">
         Account and storage
       </h2>
-      <p>
-        Signed in as <span className="font-semibold">{username}</span>
-      </p>
-      {envUser && (
-        <p className="text-amber-700 dark:text-amber-400">
-          This account comes from <span className="font-mono">AIM_USERNAME</span>. A password changed here is reset at the
-          next restart.
+      {authDisabled ? (
+        <p className="text-zinc-600 dark:text-zinc-400">
+          Login is disabled (<span className="font-mono">AIM_AUTH=off</span>).
         </p>
+      ) : (
+        <>
+          <p>
+            Signed in as <span className="font-semibold">{username}</span>
+          </p>
+          {envUser && (
+            <p className="text-amber-700 dark:text-amber-400">
+              This account comes from <span className="font-mono">AIM_USERNAME</span>. A password changed here is reset at
+              the next restart.
+            </p>
+          )}
+          <ChangePassword />
+          <div className="space-y-1">
+            <h3 className={SUBHEAD}>Sessions</h3>
+            <ConfirmAction
+              label="Log out everywhere"
+              prompt="Log out on every device, this one too?"
+              confirm="Yes, log out everywhere"
+              onConfirm={async () => {
+                await api('/api/auth/logout?all=1', { method: 'POST' });
+                onLoggedOut();
+              }}
+            />
+          </div>
+        </>
       )}
-      <ChangePassword />
-      <div className="space-y-1">
-        <h3 className={SUBHEAD}>Sessions</h3>
-        <ConfirmAction
-          label="Log out everywhere"
-          prompt="Log out on every device, this one too?"
-          confirm="Yes, log out everywhere"
-          onConfirm={async () => {
-            await api('/api/auth/logout?all=1', { method: 'POST' });
-            onLoggedOut();
-          }}
-        />
-      </div>
       <ClearThumbnails />
     </section>
   );

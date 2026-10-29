@@ -7,6 +7,7 @@ import type { ExporterRef } from '../../lib/types.ts';
 import { Badge } from '../ui/Badge.tsx';
 import type { Tone } from '../ui/Badge.tsx';
 import { Button } from '../ui/Button.tsx';
+import { Link } from '../ui/Link.ts';
 import { ProgressBar } from '../ui/ProgressBar.tsx';
 import { ExporterMenu } from './ExporterMenu.tsx';
 
@@ -122,6 +123,12 @@ export function DeviceCard({
               busy={busy === 'import'}
               onImport={(ids) => void run('import', () => (ids ? onImport(ids) : onImport()))}
             />
+          )}
+          {device.state === 'waiting' && (
+            // A card held for the user (ask_on_new_card): import with the defaults, or set its rules first.
+            <Link href="/cards" className="py-px text-xs leading-5">
+              Set rules first
+            </Link>
           )}
           {!importing && (
             <Button size="sm" loading={busy === 'unmount'} onClick={() => void run('unmount', onUnmount)}>

@@ -89,6 +89,12 @@ describe('<SettingsPage>', () => {
     cy.get(section('Pipeline')).find('li[aria-label="Old"]').should('contain.text', 'Unknown exporter type "gone"');
   });
 
+  it('hands AIM_AUTH=off to the account section', () => {
+    cy.mount(<SettingsPage initial={initial} username="anonymous" envUser={false} authDisabled />);
+    cy.get(section('Account and storage')).should('contain.text', 'Login is disabled (AIM_AUTH=off).');
+    cy.get(section('Account and storage')).contains('button', 'Log out everywhere').should('not.exist');
+  });
+
   it('saves Import behaviour as the whole document, then says Saved until the next edit', () => {
     cy.intercept(PUT, { body: { ok: true, reloaded: true } }).as('put');
     mount();

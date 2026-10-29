@@ -168,6 +168,8 @@ export interface SettingsPageProps {
   username: string;
   /** The account is the AIM_USERNAME one, whose password the env resets at every start. */
   envUser: boolean;
+  /** `AIM_AUTH=off`: there is no login, so no password or sessions to manage. */
+  authDisabled?: boolean;
 }
 
 /**
@@ -177,7 +179,7 @@ export interface SettingsPageProps {
  * against the schema first; a refusal's errors show under the section's fields and the rest,
  * with a "Not saved." line, by its Save. Saves wait for each other.
  */
-export function SettingsPage({ initial, username, envUser }: Readonly<SettingsPageProps>): ReactElement {
+export function SettingsPage({ initial, username, envUser, authDisabled = false }: Readonly<SettingsPageProps>): ReactElement {
   const { plugins, plugin_errors } = initial;
   const [doc, setDoc] = useState(() => inPipelineOrder(initial.settings));
   const [general, setGeneral] = useState(() => generalFormOf(doc.general));
@@ -344,7 +346,7 @@ export function SettingsPage({ initial, username, envUser }: Readonly<SettingsPa
         )}
         <AddInstance kind="notifier" plugins={plugins} onAdd={(p) => changeNotifiers([...notifiers, newNotifier(p)])} />
       </SettingsSection>
-      <AccountSection username={username} envUser={envUser} />
+      <AccountSection username={username} envUser={envUser} authDisabled={authDisabled} />
     </div>
   );
 }

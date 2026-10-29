@@ -10,10 +10,9 @@ import { ExporterChips } from '../../../../components/jobs/ExporterChips.tsx';
 import { StatusBadge } from '../../../../components/jobs/StatusBadge.tsx';
 import { Link } from '../../../../components/ui/Link.ts';
 import { formatCaptureRange, formatTimestamp } from '../../../../lib/format.ts';
-import { exporterRefs } from '../../../../lib/types.ts';
 import { getDb } from '../../../../server/db.ts';
 import { timeZone } from '../../../../server/env.ts';
-import { destinationFolder, getJob, jobFileCounts, parseRowId, readStoredSettings } from '../../../../server/queries.ts';
+import { destinationFolder, getJob, jobFileCounts, parseRowId } from '../../../../server/queries.ts';
 import { requireSessionRSC } from '../../../../server/session-rsc.ts';
 
 /**
@@ -31,6 +30,7 @@ export default async function JobPage({ params }: Readonly<{ params: Promise<{ i
   const tz = timeZone(); // instants show in TZ (R78)
   const live = job.status === 'running' || job.status === 'queued';
   // Names from the job's snapshot: the exporters it ran, as they were named then (R68: no config).
+  // The header chips and the file rows share them, so both agree after a rename.
   const exporters = job.exporter_summary.map(({ exporter_id, name }) => ({ id: exporter_id, name }));
   const captured = formatCaptureRange(job.date_min, job.date_max);
   return (
@@ -40,7 +40,7 @@ export default async function JobPage({ params }: Readonly<{ params: Promise<{ i
           <span className="font-semibold">Job #{job.id}</span>
           <span>{job.nickname ?? job.label ?? job.volume_id ?? '—'}</span>
           <StatusBadge status={job.status} />
-          <ExporterChips summary={job.exporter_summary} exporters={exporterRefs(readStoredSettings(db))} />
+          <ExporterChips summary={job.exporter_summary} exporters={exporters} />
         </h1>
         <p className="text-zinc-600 dark:text-zinc-400">
           Started <span className="font-mono">{formatTimestamp(job.started_at, tz)}</span> · finished{' '}

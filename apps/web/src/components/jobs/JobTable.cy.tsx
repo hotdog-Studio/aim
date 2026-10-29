@@ -162,6 +162,26 @@ describe('<ExporterChips>', () => {
     cy.mount(<ExporterChips summary={[{ exporter_id: 'im', done: 0, skipped: 0, failed: 0 }]} exporters={[immich]} />);
     cy.get('[title]').should('have.text', 'IP');
   });
+
+  it("names the chips from a job's own snapshot: id and name, in the job's order", () => {
+    // The job detail header passes the snapshot's names, so a later rename does not change them.
+    const summary = [
+      { exporter_id: 'nas', done: 3, skipped: 0, failed: 1 },
+      { exporter_id: 'cold', done: 2, skipped: 1, failed: 0 },
+    ];
+    const snapshot = [
+      { id: 'nas', name: 'Old NAS' },
+      { id: 'cold', name: 'cold' }, // a name the snapshot lacked falls back to the id
+    ];
+    cy.mount(<ExporterChips summary={summary} exporters={snapshot} />);
+    cy.get('[title]').should((chips) => {
+      expect([...chips].map((chip) => chip.textContent)).to.deep.equal(['ON', 'C']);
+      expect([...chips].map((chip) => chip.title)).to.deep.equal([
+        'Old NAS: 3 done · 0 skipped · 1 failed',
+        'cold: 2 done · 1 skipped · 0 failed',
+      ]);
+    });
+  });
 });
 
 describe('<Pagination>', () => {

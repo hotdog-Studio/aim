@@ -3,6 +3,7 @@ import { AccountSection } from '../../../components/settings/AccountSection.tsx'
 import { SettingsPage } from '../../../components/settings/SettingsPage.tsx';
 import { envUserResets } from '../../../server/auth.ts';
 import { getDb } from '../../../server/db.ts';
+import { authDisabled } from '../../../server/env.ts';
 import { requireSessionRSC } from '../../../server/session-rsc.ts';
 import { settingsForPage } from '../../../server/settings.ts';
 
@@ -15,6 +16,7 @@ export default async function SettingsRoute() {
   const session = await requireSessionRSC();
   const username = session.user.username;
   const envUser = envUserResets(username);
+  const noLogin = authDisabled();
   const initial = await settingsForPage(getDb());
   if (initial === null) {
     return (
@@ -23,9 +25,9 @@ export default async function SettingsRoute() {
           <h1 className="font-semibold">Settings</h1>
           <p className="text-amber-700 dark:text-amber-400">Worker unreachable: settings cannot be edited right now.</p>
         </div>
-        <AccountSection username={username} envUser={envUser} />
+        <AccountSection username={username} envUser={envUser} authDisabled={noLogin} />
       </div>
     );
   }
-  return <SettingsPage initial={initial} username={username} envUser={envUser} />;
+  return <SettingsPage initial={initial} username={username} envUser={envUser} authDisabled={noLogin} />;
 }
