@@ -26,7 +26,7 @@ import { hashFile } from '../hash.ts';
 import { errorMessage } from '../plugins/registry.ts';
 
 export const ImmichConfigSchema = z.object({
-  url: z.url(),
+  url: z.url({ protocol: /^https?$/ }),
   api_key: z.string().min(1).meta({ secret: true }),
   album_template: z.string().default(''),
   concurrency: z.number().int().min(1).max(16).default(4),

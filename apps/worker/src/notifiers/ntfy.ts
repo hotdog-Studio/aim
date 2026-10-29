@@ -1,11 +1,11 @@
 import { z } from 'zod';
 import type { Notifier, NotifierType, NotifyMessage, TestResult } from '@aim/core/plugins';
-import { joinUrl, sendRequest, sendTest } from './http.ts';
+import { HeaderValueSchema, joinUrl, sendRequest, sendTest } from './http.ts';
 
 export const NtfyConfigSchema = z.object({
-  server: z.url().default('https://ntfy.sh'),
+  server: z.url({ protocol: /^https?$/ }).default('https://ntfy.sh'),
   topic: z.string().min(1),
-  token: z.string().optional().meta({ secret: true }),
+  token: HeaderValueSchema.optional().meta({ secret: true }),
 });
 export type NtfyConfig = z.infer<typeof NtfyConfigSchema>;
 

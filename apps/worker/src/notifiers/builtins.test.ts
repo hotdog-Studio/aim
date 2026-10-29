@@ -30,7 +30,16 @@ beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
 afterAll(() => server.close());
 
 let requests: Captured[];
-let answer: { status: number; statusText: string };
+/** The mock server's answer; with `brokenBody` its body breaks off before the first byte. */
+let answer: { status: number; statusText: string; brokenBody?: boolean };
+
+/** A body whose read fails, as a connection reset after the status line would. */
+const brokenBody = () =>
+  new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.error(new Error('socket reset'));
+    },
+  });
 
 beforeEach(() => {
   requests = [];
@@ -44,7 +53,8 @@ beforeEach(() => {
           headers: Object.fromEntries(request.headers),
           body: await request.text(),
         });
-        return new HttpResponse('{}', answer);
+        const { brokenBody: broken, ...init } = answer;
+        return new HttpResponse(broken ? brokenBody() : '{}', init);
       }),
     ),
   );
@@ -145,6 +155,33 @@ describe('built-in notifiers', () => {
     expect(WebhookConfigSchema.safeParse({ url: 'hooks' }).success).toBe(false);
   });
 
+  it('take http and https URLs only', () => {
+    for (const url of ['ftp://ntfy.test/', 'file:///etc/passwd']) {
+      expect(NtfyConfigSchema.safeParse({ server: url, topic: 'aim' }).success).toBe(false);
+      expect(GotifyConfigSchema.safeParse({ server: url, app_token: 'A' }).success).toBe(false);
+      expect(WebhookConfigSchema.safeParse({ url }).success).toBe(false);
+    }
+    expect(NtfyConfigSchema.safeParse({ server: 'http://ntfy.lan', topic: 'aim' }).success).toBe(true);
+    expect(GotifyConfigSchema.safeParse({ server: 'http://gotify.lan', app_token: 'A' }).success).toBe(true);
+    expect(WebhookConfigSchema.safeParse({ url: 'http://ha.lan/hook' }).success).toBe(true);
+  });
+
+  it('trim a token, an app token and header values, and refuse one with a control character inside', () => {
+    expect(NtfyConfigSchema.parse({ topic: 'aim', token: ' tk_secret\n' }).token).toBe('tk_secret');
+    expect(GotifyConfigSchema.parse({ server: GOTIFY, app_token: 'app-token\r\n' }).app_token).toBe('app-token');
+    expect(WebhookConfigSchema.parse({ url: HOOK, headers: { 'X-Token': 'ha-token\n' } }).headers).toEqual({ 'X-Token': 'ha-token' });
+    const issues = (r: { error?: { issues: Array<{ path: PropertyKey[]; message: string }> } }) =>
+      r.error?.issues.map((i) => [i.path.join('.'), i.message]);
+    expect(issues(NtfyConfigSchema.safeParse({ topic: 'aim', token: 'tk\nsecret' }))).toEqual([['token', 'Not a valid header value']]);
+    expect(issues(GotifyConfigSchema.safeParse({ server: GOTIFY, app_token: 'app\u0000token' }))).toEqual([
+      ['app_token', 'Not a valid header value'],
+    ]);
+    expect(issues(WebhookConfigSchema.safeParse({ url: HOOK, headers: { 'X-Token': 'abc\ndef', 'Bad Header': 'x' } }))).toEqual([
+      ['headers.X-Token', 'Not a valid header value'],
+      ['headers.Bad Header', 'Not a valid header name'],
+    ]);
+  });
+
   it('validate() finds nothing wrong with parsed settings and never contacts the server', async () => {
     for (const notifier of [ntfy({ topic: 'aim' }), gotify(), webhook()]) {
       await expect(notifier.validate()).resolves.toEqual([]);
@@ -170,6 +207,21 @@ describe('built-in notifiers', () => {
     answer = { status: 401, statusText: 'Unauthorized' };
     await expect(make().test()).resolves.toEqual({ ok: false, message: '401 Unauthorized' });
   });
+
+  it.each([
+    ['ntfy', () => ntfy({ server: NTFY, topic: 'aim' })],
+    ['gotify', () => gotify()],
+    ['webhook', () => webhook()],
+  ])('%s: a 2xx whose body breaks off counts as delivered, so no retry pushes it twice', async (_name, make) => {
+    answer = { status: 200, statusText: 'OK', brokenBody: true };
+    await expect(make().send(PROBLEM)).resolves.toBeUndefined();
+    expect(requests).toHaveLength(1);
+  });
+
+  it('a non-2xx whose body breaks off still rejects with its status', async () => {
+    answer = { status: 502, statusText: 'Bad Gateway', brokenBody: true };
+    await expect(webhook().send(PROBLEM)).rejects.toThrow(new Error('502 Bad Gateway'));
+  });
 });
 
 describe('ntfy', () => {
@@ -187,6 +239,18 @@ describe('ntfy', () => {
     expect(req.url).toBe(`${NTFY}/aim`);
     expect(req.headers).toMatchObject({ title: DETECTED.title, priority: 'default', authorization: 'Bearer tk_secret' });
     expect(req.headers.click).toBeUndefined();
+  });
+
+  it('sends the token the schema trimmed', async () => {
+    await ntfy({ server: NTFY, topic: 'aim', token: 'tk_secret\n' }).send(DETECTED);
+    expect(only().headers.authorization).toBe('Bearer tk_secret');
+  });
+
+  it('rejects a token that skipped the schema with a control character, naming the header but never the token', async () => {
+    const notifier = ntfyNotifier.create('phone', { server: NTFY, topic: 'aim', token: 'tk\nsecret' });
+    await expect(notifier.send(DETECTED)).rejects.toThrow(new Error('Header "Authorization" has an invalid value'));
+    await expect(notifier.test()).resolves.toEqual({ ok: false, message: 'Header "Authorization" has an invalid value' });
+    expect(requests).toEqual([]);
   });
 
   it('sends no Authorization for an empty token', async () => {
@@ -210,11 +274,11 @@ describe('ntfy', () => {
 });
 
 describe('gotify', () => {
-  it('posts JSON to /message with the app token in the query; a problem gets priority_problem', async () => {
+  it('posts JSON to /message with the app token in X-Gotify-Key, never in the query (R113); a problem gets priority_problem', async () => {
     await gotify({ server: `${GOTIFY}/`, app_token: 'A/b&c' }).send(PROBLEM);
     const req = only();
-    expect(req).toMatchObject({ method: 'POST', url: `${GOTIFY}/message?token=A%2Fb%26c` });
-    expect(new URL(req.url).searchParams.get('token')).toBe('A/b&c');
+    expect(req).toMatchObject({ method: 'POST', url: `${GOTIFY}/message` });
+    expect(req.headers['x-gotify-key']).toBe('A/b&c');
     expect(req.headers['content-type']).toBe('application/json');
     expect(JSON.parse(req.body)).toEqual({ title: PROBLEM.title, message: PROBLEM.body, priority: 8 });
   });
@@ -222,8 +286,20 @@ describe('gotify', () => {
   it('uses priority_default for any other message, under a server path', async () => {
     await gotify({ server: 'https://gotify.test/push', priority_default: 3 }).send(DETECTED);
     const req = only();
-    expect(req.url).toBe('https://gotify.test/push/message?token=app-token');
+    expect(req.url).toBe('https://gotify.test/push/message');
     expect(JSON.parse(req.body)).toEqual({ title: DETECTED.title, message: DETECTED.body, priority: 3 });
+  });
+
+  it('puts message under a server path that ends in a slash, and keeps a query string the server has', async () => {
+    await gotify({ server: `${GOTIFY}/gotify/` }).send(DETECTED);
+    await gotify({ server: `${GOTIFY}/gotify?via=proxy` }).send(DETECTED);
+    expect(requests.map((r) => r.url)).toEqual([`${GOTIFY}/gotify/message`, `${GOTIFY}/gotify/message?via=proxy`]);
+  });
+
+  it('fails an app token that skipped the schema with a control character, naming the header but never the token', async () => {
+    const notifier = gotifyNotifier.create('desk', { server: GOTIFY, app_token: 'app\ntoken', priority_default: 5, priority_problem: 8 });
+    await expect(notifier.test()).resolves.toEqual({ ok: false, message: 'Header "X-Gotify-Key" has an invalid value' });
+    expect(requests).toEqual([]);
   });
 
   it('test() sends the fixed test message', async () => {
@@ -276,14 +352,27 @@ describe('webhook', () => {
     expect(only().headers['content-type']).toBe('application/vnd.aim+json');
   });
 
-  it('rejects, without sending, when a configured header name is not a valid HTTP header', async () => {
-    const notifier = webhook({ headers: { 'Bad Header': 'x' } });
+  /** A webhook built from a config that skipped the schema, as a caller of `create` could. */
+  const unchecked = (headers: Record<string, string>) =>
+    webhookNotifier.create('ha', { url: HOOK, method: 'POST', headers, raw_json: false });
+
+  it('rejects, without sending, when a header name that skipped the schema is not a valid HTTP header', async () => {
+    const notifier = unchecked({ 'Bad Header': 'x' });
     let sending: Promise<void> | undefined;
     expect(() => {
       sending = notifier.send(DETECTED);
     }).not.toThrow();
-    await expect(sending).rejects.toThrow(TypeError);
+    await expect(sending).rejects.toThrow(new Error('Header "Bad Header" has an invalid value'));
     await expect(notifier.test()).resolves.toMatchObject({ ok: false });
+    expect(requests).toEqual([]);
+  });
+
+  it('fails a header value that skipped the schema with a newline inside naming the header, never echoing the value', async () => {
+    const notifier = unchecked({ 'X-Source': 'aim', 'X-Token': 'abc\ndef-secret' });
+    await expect(notifier.send(DETECTED)).rejects.toThrow(new Error('Header "X-Token" has an invalid value'));
+    const result = await notifier.test();
+    expect(result).toEqual({ ok: false, message: 'Header "X-Token" has an invalid value' });
+    expect(JSON.stringify(result)).not.toContain('def-secret');
     expect(requests).toEqual([]);
   });
 

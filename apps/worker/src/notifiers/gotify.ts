@@ -1,16 +1,19 @@
 import { z } from 'zod';
 import type { Notifier, NotifierType, NotifyMessage, TestResult } from '@aim/core/plugins';
-import { joinUrl, sendJson, sendTest } from './http.ts';
+import { HeaderValueSchema, joinUrl, sendJson, sendTest } from './http.ts';
 
 export const GotifyConfigSchema = z.object({
-  server: z.url(),
-  app_token: z.string().min(1).meta({ secret: true }),
+  server: z.url({ protocol: /^https?$/ }),
+  app_token: HeaderValueSchema.min(1).meta({ secret: true }),
   priority_default: z.number().int().default(5),
   priority_problem: z.number().int().default(8),
 });
 export type GotifyConfig = z.infer<typeof GotifyConfigSchema>;
 
-/** Pushes through one Gotify application; a problem gets its own priority. */
+/**
+ * Pushes through one Gotify application; a problem gets its own priority. The app token goes in
+ * the `X-Gotify-Key` header, so no proxy's access log records it with the URL (R113).
+ */
 class GotifyNotifier implements Notifier {
   private readonly cfg: GotifyConfig;
 
@@ -27,9 +30,12 @@ class GotifyNotifier implements Notifier {
   }
 
   async send(msg: NotifyMessage): Promise<void> {
-    const url = joinUrl(this.cfg.server, `message?token=${encodeURIComponent(this.cfg.app_token)}`);
     const priority = msg.priority === 'high' ? this.cfg.priority_problem : this.cfg.priority_default;
-    await sendJson(url, { title: msg.title, message: msg.body, priority });
+    await sendJson(
+      joinUrl(this.cfg.server, 'message'),
+      { title: msg.title, message: msg.body, priority },
+      { headers: { 'X-Gotify-Key': this.cfg.app_token } },
+    );
   }
 }
 

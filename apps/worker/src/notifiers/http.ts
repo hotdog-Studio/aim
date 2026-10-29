@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { NotifyMessage, TestResult } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 
@@ -10,17 +11,65 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const TEST_TITLE = 'AIM test notification';
 const TEST_BODY = 'If you can read this, notifications work.';
 
-/** `base` (one trailing slash dropped) and `rest`, joined by a slash. */
-export function joinUrl(base: string, rest: string): string {
-  const root = base.endsWith('/') ? base.slice(0, -1) : base;
-  return `${root}/${rest}`;
+/** What an HTTP header value may hold: tab, printable ASCII and obs-text, no control character. */
+const HEADER_VALUE = /^[\t\x20-\x7e\u0080-ÿ]*$/;
+/** An HTTP header name: an RFC 7230 token. */
+const HEADER_NAME = /^[\w!#$%&'*+.^`|~-]+$/;
+
+/** A header value in a notifier's settings: trimmed (a pasted token's newline goes), then no control character. */
+export const HeaderValueSchema = z.string().trim().regex(HEADER_VALUE, 'Not a valid header value');
+
+/** A notifier's custom headers: each name an HTTP token, each value as `HeaderValueSchema`. */
+export const HeaderRecordSchema = z.record(z.string().regex(HEADER_NAME), HeaderValueSchema, {
+  error: (issue) => (issue.code === 'invalid_key' ? 'Not a valid header name' : undefined),
+});
+
+/** `base` with `segment` appended to its path; a query string `base` has is kept. */
+export function joinUrl(base: string, segment: string): string {
+  const url = new URL(base);
+  url.pathname = url.pathname.endsWith('/') ? url.pathname + segment : `${url.pathname}/${segment}`;
+  url.hash = '';
+  return url.href;
 }
 
-/** Sends one request; a non-2xx answer throws `<status> <statusText>`. The answer's body is not used. */
-export async function sendRequest(url: string, init: RequestInit): Promise<void> {
-  const res = await fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
-  // Read to the end so the connection is released (the timeout covers the body too).
-  await res.arrayBuffer();
+/**
+ * `entries` as fetch headers. A name or value fetch refuses fails naming the header only: fetch's
+ * own error repeats the value, which may be a token, into the notification log.
+ */
+function headersOf(entries: Readonly<Record<string, string>>): Headers {
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(entries)) {
+    try {
+      headers.set(name, value);
+    } catch {
+      throw new Error(`Header ${JSON.stringify(name)} has an invalid value`);
+    }
+  }
+  return headers;
+}
+
+/** One request as a notifier sends it. */
+export interface HttpRequest {
+  readonly method: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: string;
+}
+
+/**
+ * Sends one request; a non-2xx answer throws `<status> <statusText>`. The answer's body is read to
+ * the end so the connection is released, and not used: once a 2xx came, the message was
+ * delivered, so a body that breaks off is no failure, and no retry pushes it twice.
+ */
+export async function sendRequest(url: string, req: HttpRequest): Promise<void> {
+  const headers = headersOf(req.headers);
+  const res = await fetch(url, {
+    method: req.method,
+    headers,
+    body: req.body,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  // The timeout covers the body too; whatever it ends with, the status has decided.
+  await res.arrayBuffer().catch(() => undefined);
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
 }
 
@@ -31,10 +80,9 @@ export async function sendRequest(url: string, init: RequestInit): Promise<void>
 export async function sendJson(
   url: string,
   body: unknown,
-  opts: { method?: string; headers?: Record<string, string> } = {},
+  opts: { method?: string; headers?: Readonly<Record<string, string>> } = {},
 ): Promise<void> {
-  const headers = new Headers({ 'Content-Type': 'application/json' });
-  for (const [name, value] of Object.entries(opts.headers ?? {})) headers.set(name, value);
+  const headers = { 'Content-Type': 'application/json', ...opts.headers };
   await sendRequest(url, { method: opts.method ?? 'POST', headers, body: JSON.stringify(body) });
 }
 

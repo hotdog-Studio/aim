@@ -104,6 +104,7 @@ describe('immichExporter', () => {
       expect(ImmichConfigSchema.safeParse({ url: BASE, api_key: KEY, concurrency }).success).toBe(false);
     }
     expect(ImmichConfigSchema.safeParse({ url: 'immich', api_key: KEY }).success).toBe(false);
+    expect(ImmichConfigSchema.safeParse({ url: 'ftp://immich.local', api_key: KEY }).success).toBe(false);
     expect(ImmichConfigSchema.safeParse({ url: BASE, api_key: '' }).success).toBe(false);
   });
 
