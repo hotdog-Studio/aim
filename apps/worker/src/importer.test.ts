@@ -625,7 +625,7 @@ describe('runImport through the worker', () => {
     await worker.notify.drain();
     expect(sent.map((m) => [m.event.name, m.title, m.priority])).toEqual([
       ['job.finished', 'AIM: notify imported', 'default'],
-      ['card.removable', 'AIM: notify imported', 'default'],
+      ['card.removable', 'AIM: notify safe to remove', 'default'],
     ]);
     expect(sent[0]?.event.job).toMatchObject({ id: done.id, status: 'success', files_done: 2 });
 

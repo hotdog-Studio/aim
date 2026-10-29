@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { jobLog, jobs, migrateDb, notificationLog, openDb, volumes } from '@aim/core/db';
-import type { Db, JobRow } from '@aim/core/db';
+import type { Db, JobRow, VolumeRow } from '@aim/core/db';
 import type { AimEvent } from '@aim/core/events';
 import type { NotifyEvent, NotifyEventName } from '@aim/core/notifications';
 import type { NotifierType, NotifyMessage } from '@aim/core/plugins';
@@ -76,9 +76,17 @@ function queueWith(notifiers: unknown[], extra: Partial<NotifyQueueDeps> = {}): 
 
 const phone = (extra: Record<string, unknown> = {}) => ({ id: 'phone', type: 'rec', name: 'Phone', ...extra });
 
+/** The volume row of card "Card A" (label CARD). */
+function cardA(): VolumeRow {
+  db.insert(volumes).values({ id: 'v1', label: 'CARD', nickname: 'Card A' }).onConflictDoNothing().run();
+  const volume = db.select().from(volumes).where(eq(volumes.id, 'v1')).get();
+  if (volume === undefined) throw new Error('volume v1 was not stored');
+  return volume;
+}
+
 /** A finished job of card "Card A" (12 files, 6.4 GB in 4 min 12 s), as the importer would send it. */
 function jobEvent(name: NotifyEventName, status: string): NotifyEvent {
-  db.insert(volumes).values({ id: 'v1', label: 'CARD', nickname: 'Card A' }).onConflictDoNothing().run();
+  const volume = cardA();
   const row = db
     .insert(jobs)
     .values({
@@ -96,7 +104,6 @@ function jobEvent(name: NotifyEventName, status: string): NotifyEvent {
     .get();
   const job: Partial<JobRow> = { ...row };
   delete job.settings_snapshot;
-  const volume = db.select().from(volumes).where(eq(volumes.id, 'v1')).get();
   return { name, at: iso(0), job: job as Omit<JobRow, 'settings_snapshot'>, volume };
 }
 
@@ -288,6 +295,39 @@ describe('NotifyQueue', () => {
     ]);
     expect(jobLogLines()).toEqual([]);
     expect(busEvents.filter((e) => e.type === 'log')).toEqual([]);
+  });
+
+  it('gives system and card events their own text while an instance keeps the default templates', async () => {
+    const q = queueWith([phone({ events: ['job.finished', 'system.error', 'card.detected', 'card.removable'] })]);
+    const volume = cardA();
+    q.dispatch({ name: 'system.error', at: iso(0), message: 'Only 3.2 GB free on /import' });
+    q.dispatch({ name: 'card.detected', at: iso(0), volume });
+    q.dispatch({ name: 'card.removable', at: iso(0), volume });
+    q.dispatch(jobEvent('job.finished', 'success'));
+    await q.drain();
+    expect(sends.map((s) => [s.msg.event.name, s.msg.title, s.msg.body])).toEqual([
+      ['system.error', 'AIM: system error', 'Only 3.2 GB free on /import'],
+      ['card.detected', 'AIM: Card A detected', ''],
+      ['card.removable', 'AIM: Card A safe to remove', ''],
+      ['job.finished', 'AIM: Card A imported', '12 files (6.4 GB) in 4 min 12 s. 0 failed.'],
+    ]);
+  });
+
+  it('renders an edited template as written for every event; a field left at its default still gets the event text', async () => {
+    const both = ['system.error', 'card.removable'];
+    const q = queueWith([
+      phone({ events: both, title: 'AIM {event}' }),
+      { id: 'mail', type: 'rec', name: 'Mail', events: both, title: 'AIM {event}', body: '{card}: {message}' },
+    ]);
+    q.dispatch({ name: 'system.error', at: iso(0), message: 'boom' });
+    q.dispatch({ name: 'card.removable', at: iso(0), volume: cardA() });
+    await q.drain();
+    expect(sends.map((s) => [s.instance, s.msg.title, s.msg.body])).toEqual([
+      ['phone', 'AIM system.error', 'boom'],
+      ['mail', 'AIM system.error', ': boom'],
+      ['phone', 'AIM card.removable', ''],
+      ['mail', 'AIM card.removable', 'Card A: '],
+    ]);
   });
 
   it('keeps delivering when the database cannot be written', async () => {

@@ -1,8 +1,8 @@
 import { notificationLog } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { HealthView } from '@aim/core/events';
-import { jobTokens, renderNotification } from '@aim/core/notifications';
-import type { NotifyEvent } from '@aim/core/notifications';
+import { DEFAULT_BODY, DEFAULT_TITLE, jobTokens, renderNotification } from '@aim/core/notifications';
+import type { NotifyEvent, NotifyEventName } from '@aim/core/notifications';
 import type { Notifier, NotifyMessage } from '@aim/core/plugins';
 import type { AppSettings, NotifierInstance } from '@aim/core/settings';
 import type { Bus } from '../bus.ts';
@@ -39,6 +39,28 @@ interface Delivery {
 const DEFAULT_RETRIES = 3;
 const DEFAULT_BACKOFF_MS = [1000, 5000, 20000];
 const DEFAULT_TIMEOUT_MS = 10_000;
+
+interface Templates {
+  readonly title: string;
+  readonly body: string;
+}
+
+/** The core default templates describe a finished job; these replace them for the other events. */
+const EVENT_TEMPLATES: Partial<Record<NotifyEventName, Templates>> = {
+  'system.error': { title: 'AIM: system error', body: '{message}' },
+  'card.detected': { title: 'AIM: {card} detected', body: '' },
+  'card.removable': { title: 'AIM: {card} safe to remove', body: '' },
+};
+
+/** The instance's templates for `event`; a field still at its core default gets the event's own text. */
+function templatesFor(instance: NotifierInstance, event: NotifyEventName): Templates {
+  const own = EVENT_TEMPLATES[event];
+  if (own === undefined) return instance;
+  return {
+    title: instance.title === DEFAULT_TITLE ? own.title : instance.title,
+    body: instance.body === DEFAULT_BODY ? own.body : instance.body,
+  };
+}
 
 /** The notifier's `send`; a synchronous throw becomes a rejection like any other failure. */
 async function sendOnce(d: Delivery): Promise<void> {
@@ -109,13 +131,14 @@ export class NotifyQueue {
       return;
     }
     const tokens = jobTokens(ev, this.deps.publicUrl);
+    const { title, body } = templatesFor(instance, ev.name);
     this.waiting.push({
       instance,
       notifier,
       msg: {
         event: ev,
-        title: renderNotification(instance.title, tokens),
-        body: renderNotification(instance.body, tokens),
+        title: renderNotification(title, tokens),
+        body: renderNotification(body, tokens),
         url: tokens.job_url || undefined,
         priority: ev.name === 'job.problem' ? 'high' : 'default',
       },
