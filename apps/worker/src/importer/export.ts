@@ -215,10 +215,13 @@ async function consume(
   }
 }
 
-/** The row of `item`'s result; a derived file's location carries its variant (`proxy:/photos/…`, R127). */
+/**
+ * The row of `item`'s result; a derived file's location carries its variant (`proxy:/photos/…`,
+ * R127), and a failed one's is the variant alone (`proxy:`, R143), so it never reads as the original's.
+ */
 function resultRow(st: JobState, item: Item, instanceId: string, r: Omit<FileResult, 'file'>): ExportResultRow {
   const { variant } = item.file;
-  const location = r.location === undefined || variant === undefined ? r.location : `${variant}:${r.location}`;
+  const location = variant === undefined ? r.location : `${variant}:${r.location ?? ''}`;
   return {
     job_id: st.job.id,
     file_rowid: item.p.rowId,

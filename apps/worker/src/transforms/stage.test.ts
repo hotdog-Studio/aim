@@ -353,7 +353,7 @@ async function tree(root: string): Promise<string[]> {
 }
 
 describe('transforms through the worker', { timeout: 30_000 }, () => {
-  const CARDS = ['proxy', 'dropped', 'flaky', 'ghost', 'clash', 'phase', 'nameless', 'still'];
+  const CARDS = ['proxy', 'dropped', 'flaky', 'ghost', 'clash', 'refused', 'phase', 'nameless', 'still'];
   let worker: TestWorker;
   /** What the recorder instance was given: each file as it reached it, and its row's status once reported. */
   const recorded: { bytesTotal: number; files: Array<{ variant?: string; path: string; row: string | null }> } = {
@@ -617,6 +617,22 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     expect(resultsOf(job.id, clip.id)).toEqual([
       ['nas', 'failed', null],
       ['nas', 'done', `proxy:${path.join(root, 'proxy', 'MOV00004.MP4')}`],
+    ]);
+  });
+
+  it("stores a failed proxy's location as its variant alone, so its result reads as the proxy's (R143)", async () => {
+    const root = path.join(worker.configDir, 'nas-refused');
+    await mkdir(path.join(root, 'proxy'), { recursive: true });
+    await writeFile(path.join(root, 'proxy', 'MOV00004.MP4'), 'another proxy');
+    configure(
+      [nas(root, { collision: 'skip' })],
+      [{ id: 'proxy', type: 'proxy-transform', name: 'Proxy', apply_to: { kinds: ['video'] } }],
+    );
+    const job = await importCard('fake-refused');
+
+    expect(resultsOf(job.id, clipOf(job.id).id)).toEqual([
+      ['nas', 'done', path.join(root, 'originals', 'MOV00004.MP4')],
+      ['nas', 'failed', 'proxy:'],
     ]);
   });
 

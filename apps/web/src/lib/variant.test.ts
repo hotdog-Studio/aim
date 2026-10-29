@@ -39,4 +39,10 @@ describe('splitVariant', () => {
     });
     expect(splitVariant('proxy:My Drive:2026/a.mp4', 'rclone')).toEqual({ variant: 'proxy', location: 'My Drive:2026/a.mp4' });
   });
+
+  it("reads a failed derived file's bare <variant>: as its variant with no location, for any type (R143)", () => {
+    for (const type of ['folder', 'immich', 'rclone', undefined]) {
+      expect(splitVariant('proxy:', type)).toEqual({ variant: 'proxy', location: null });
+    }
+  });
 });

@@ -290,6 +290,42 @@ describe('<FilesTab>', () => {
       });
   });
 
+  it('labels a failed derived file’s result by its variant, with no location and no link (R143)', () => {
+    cy.intercept(FILES, { body: page([file({ relpath: 'DCIM/100MSDCF/MOV00004.MP4', status: 'failed' })]) });
+    cy.intercept(
+      { method: 'GET', pathname: '/api/jobs/1/files/7' },
+      {
+        body: file({
+          relpath: 'DCIM/100MSDCF/MOV00004.MP4',
+          status: 'failed',
+          results: [
+            result({ location: '/photos/2026/10/01/MOV00004.MP4', verified: 1 }),
+            result({ status: 'failed', location: 'proxy:', error: 'No space left on device' }),
+            result({ exporter_id: 'photos', status: 'failed', location: 'proxy:', error: 'HTTP 500' }),
+          ],
+        }),
+      },
+    ).as('detail');
+    mountTab();
+    cy.get('#file-7').contains('See details…').click();
+    cy.wait('@detail');
+    cy.get('#file-7').within(() => {
+      cy.get('tbody tr').should('have.length', 3);
+      cy.contains('tr', '/photos/2026/10/01/MOV00004.MP4').find('td').eq(2).should('have.text', '/photos/2026/10/01/MOV00004.MP4');
+      cy.contains('tr', 'No space left on device').within(() => {
+        cy.get('td').eq(0).should('have.text', 'NAS');
+        cy.get('td').eq(2).should('have.text', 'proxy—').find('span').should('have.text', 'proxy');
+      });
+      // An Immich exporter links an asset id: an empty one would link the instance's /photos/ page.
+      cy.contains('tr', 'HTTP 500').within(() => {
+        cy.get('td').eq(0).should('have.text', 'Immich');
+        cy.get('td').eq(2).should('have.text', 'proxy—');
+        cy.get('a').should('not.exist');
+      });
+      cy.contains('proxy:').should('not.exist');
+    });
+  });
+
   it('links an already imported file to the job that imported it', () => {
     cy.intercept(FILES, { body: page([skipped]) });
     cy.intercept({ method: 'GET', pathname: '/api/jobs/1/files/8' }, { body: skipped }).as('detail');

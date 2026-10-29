@@ -582,8 +582,8 @@ describe('jobFilesCsv', () => {
         { file_rowid: 40, exporter_id: 'b2', status: 'done', location: 'b2:photos/2026/MOV00004.MOV' },
         { file_rowid: 40, exporter_id: 'nas', status: 'done', location: 'proxy:/nas/proxy/2026/MOV00004.mp4' },
         { file_rowid: 40, exporter_id: 'photos', status: 'done', location: 'proxy:asset-2' },
-        // A failed result has no location, so nothing names the variant of the proxy that failed here.
-        { file_rowid: 40, exporter_id: 'b2', status: 'failed', location: null, error: 'quota exceeded' },
+        // A failed derived result is stored as its bare variant (R143), so it lands on that variant's line.
+        { file_rowid: 40, exporter_id: 'b2', status: 'failed', location: 'proxy:', error: 'quota exceeded' },
         { file_rowid: 40, exporter_id: 'gone', status: 'done', location: 'proxy:elsewhere' },
       ].map((r) => ({ job_id: 4, verified: 0, ...r })))
       .run();
@@ -596,8 +596,24 @@ describe('jobFilesCsv', () => {
       'relpath,size,status,reason,taken_at,camera,checksum,variant,nas_status,nas_location,photos_status,photos_location,b2_status,b2_location',
       'DCIM/DSC04512.JPG,5,skipped,already_imported,,,,,,,,,,',
       'DCIM/MOV00004.MOV,9,imported,,,,,,done,/nas/2026/MOV00004.MOV,done,asset-1,done,b2:photos/2026/MOV00004.MOV',
-      'DCIM/MOV00004.MOV,9,imported,,,,,proxy,done,/nas/proxy/2026/MOV00004.mp4,done,asset-2,,',
-      'DCIM/MOV00004.MOV,9,imported,,,,,,,,,,failed,',
+      'DCIM/MOV00004.MOV,9,imported,,,,,proxy,done,/nas/proxy/2026/MOV00004.mp4,done,asset-2,failed,',
+      '',
+    ]);
+  });
+
+  it("keeps the original's line for its own results when a derived file's failure came first (R143)", () => {
+    db.insert(jobs).values({ id: 4, volume_id: 'v1', status: 'partial', exporters: JSON.stringify(['nas']) }).run();
+    db.insert(jobFiles).values({ id: 40, job_id: 4, relpath: 'DCIM/MOV00004.MOV', size: 9, status: 'failed' }).run();
+    db.insert(exportResults)
+      .values([
+        { file_rowid: 40, exporter_id: 'nas', status: 'failed', location: 'proxy:', error: 'disk full' },
+        { file_rowid: 40, exporter_id: 'nas', status: 'done', location: '/nas/2026/MOV00004.MOV' },
+      ].map((r) => ({ job_id: 4, verified: 0, ...r })))
+      .run();
+    expect(jobFilesCsv(allJobFiles(db, 4, {}), [{ id: 'nas', type: 'folder' }]).split('\r\n')).toEqual([
+      'relpath,size,status,reason,taken_at,camera,checksum,variant,nas_status,nas_location',
+      'DCIM/MOV00004.MOV,9,failed,,,,,,done,/nas/2026/MOV00004.MOV',
+      'DCIM/MOV00004.MOV,9,failed,,,,,proxy,failed,',
       '',
     ]);
   });

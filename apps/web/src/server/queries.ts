@@ -425,8 +425,9 @@ interface CsvLine {
 /**
  * A file's csv lines (R139): the original's first, always there, then one for each variant of a
  * derived file, in the order its results came; a second derived file of a variant at the same
- * exporter takes a line of its own. A failed result has no location to name its variant by, so a
- * derived file's failure lands on a line without one. Results of exporters without columns are left out.
+ * exporter takes a line of its own. A derived file's failure is stored as its variant alone
+ * (`proxy:`, R143), so it lands on its variant's line too, never on the original's. Results of
+ * exporters without columns are left out.
  */
 function csvLines(results: readonly ExportResultRow[], exporters: readonly CsvExporter[]): CsvLine[] {
   const typeOf = new Map(exporters.map((e) => [e.id, e.type]));
@@ -578,7 +579,7 @@ export function destinationFolders(db: Db, job: Pick<JobDetail, 'id' | 'exporter
     )
     .all(job.id, ...ids) as Array<{ exporter_id: string; location: string }>;
   return folders.flatMap(({ exporter_id, name, type }) => {
-    const locations = rows.filter((r) => r.exporter_id === exporter_id).map((r) => splitVariant(r.location, type).location);
+    const locations = rows.filter((r) => r.exporter_id === exporter_id).flatMap((r) => splitVariant(r.location, type).location ?? []);
     const path = commonDirectory(locations);
     return path === undefined ? [] : [{ exporterId: exporter_id, name, path }];
   });
