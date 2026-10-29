@@ -54,6 +54,23 @@ describe('<StatusStrip>', () => {
       .and('have.attr', 'data-tone', 'warn');
   });
 
+  it('shows an Immich badge and a free-space badge from the health the worker reports', () => {
+    // As the worker fills it: immich and roots keyed by exporter id, and the notifiers, which the strip does not show.
+    const reported: HealthView = {
+      worker_version: '1.5.0',
+      schema: 7,
+      immich: { photos: { ok: false, message: 'Invalid API key', checked_at } },
+      roots: { nas: { path: '/mnt/nas', free_bytes: 412e9, mounted: true } },
+      notifiers: { phone: { ok: false, error: 'HTTP 502', at: checked_at } },
+    };
+    cy.mount(<StatusStrip health={reported} serviceOk autoImport onToggleAutoImport={cy.stub()} />);
+    cy.get('[data-tone]')
+      .then((badges) => [...badges].map((b) => b.textContent))
+      .should('deep.equal', ['ok', 'unreachable', '412 GB free']);
+    cy.contains('[title]', 'Immich').should('have.attr', 'title', 'Invalid API key').find('[data-tone]').should('have.attr', 'data-tone', 'fail');
+    cy.contains('.font-mono', '/mnt/nas').parent().find('[data-tone]').should('have.attr', 'data-tone', 'muted');
+  });
+
   it('reports the auto-import toggle', () => {
     cy.mount(<StatusStrip health={health()} serviceOk autoImport onToggleAutoImport={cy.stub().as('toggle')} />);
     cy.contains('label', 'Auto-import').find('input').should('be.checked').and('be.enabled').uncheck();

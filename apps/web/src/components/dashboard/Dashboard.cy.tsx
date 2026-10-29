@@ -1,6 +1,7 @@
-import type { DeviceView, JobView, StateSnapshot } from '@aim/core/events';
+import type { DeviceView, HealthView, JobView, StateSnapshot } from '@aim/core/events';
 import { defaultSettings } from '@aim/core/settings';
 import { FakeEventSource, installFakeEventSource, streamsOpened } from '../../../cypress/support/fake-event-source.ts';
+import { WithRouter, stubRouter } from '../../../cypress/support/router.tsx';
 import { emptyState } from '../../hooks/applyEvent.ts';
 import type { ExporterRef } from '../../lib/types.ts';
 import type { JobListItem } from '../../server/queries.ts';
@@ -54,8 +55,21 @@ const recent = (o: Partial<JobListItem> = {}): JobListItem => ({
 });
 
 function mountDashboard(props: Partial<DashboardProps> = {}): void {
-  cy.mount(<Dashboard initial={state()} recent={[]} exporters={[nas]} autoImport serviceOk tz="UTC" {...props} />);
+  cy.mount(
+    <WithRouter router={stubRouter()}>
+      <Dashboard initial={state()} recent={[]} exporters={[nas]} autoImport serviceOk tz="UTC" {...props} />
+    </WithRouter>,
+  );
 }
+
+/** The health the worker reports (`HealthView`): one Immich instance, one destination root, one notifier. */
+const health: HealthView = {
+  worker_version: '1.5.0',
+  schema: 7,
+  immich: { photos: { ok: true, message: 'Immich v1.135.3', checked_at: '2026-10-29T10:00:00.000Z' } },
+  roots: { nas: { path: '/mnt/nas', free_bytes: 412e9, mounted: true } },
+  notifiers: { phone: { ok: true, at: '2026-10-29T09:58:00.000Z' } },
+};
 
 describe('<Dashboard>', () => {
   installFakeEventSource();
@@ -197,6 +211,32 @@ describe('<Dashboard>', () => {
     cy.contains('li', 'SONY_A7').should('be.visible');
     cy.contains('li', 'Second card').should('contain', 'Another connected card has the same ID');
     cy.get('@consoleError').should('not.have.been.called');
+  });
+
+  it('refreshes the page when a job finishes, so Recent jobs lists it', () => {
+    cy.intercept('GET', '/api/state', { body: state({ jobs: [running] }) }).as('state');
+    mountDashboard({ initial: state({ jobs: [running] }) });
+    streamsOpened(1).then(() => FakeEventSource.latest().open());
+    cy.wait('@state');
+    cy.get('@refresh').should('not.have.been.called');
+    cy.then(() => FakeEventSource.latest().emit({ type: 'job', job: { ...running, status: 'partial', files_done: 2 } }));
+    cy.get('@refresh').should('have.been.calledOnce');
+  });
+
+  it("follows the worker's paused flag and health from its state frames", () => {
+    cy.intercept('GET', '/api/state', { body: state() }).as('state');
+    mountDashboard();
+    streamsOpened(1).then(() => FakeEventSource.latest().open());
+    cy.wait('@state');
+    cy.contains('Imports are paused').should('not.exist');
+    // The worker sends a state frame when paused or health changes (its own `paused`: no exporter enabled).
+    cy.then(() => FakeEventSource.latest().emit({ type: 'state', state: state({ paused: true, health }) }));
+    cy.contains('No exporters enabled. Imports are paused.').should('be.visible');
+    cy.contains('[title]', 'Immich').should('have.attr', 'title', 'Immich v1.135.3').find('[data-tone]').should('have.text', 'reachable');
+    cy.contains('.font-mono', '/mnt/nas').parent().find('[data-tone]').should('have.text', '412 GB free');
+    cy.then(() => FakeEventSource.latest().emit({ type: 'state', state: state({ paused: false, health }) }));
+    cy.contains('Imports are paused').should('not.exist');
+    cy.get('@refresh').should('not.have.been.called');
   });
 
   it('follows the live stream: new device rows and the service status', () => {

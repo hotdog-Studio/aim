@@ -1,9 +1,41 @@
+import type { AppRouterInstance } from 'next/dist/shared/lib/app-router-context.shared-runtime.js';
+import type { JobView } from '@aim/core/events';
 import { FakeEventSource, installFakeEventSource, streamsOpened } from '../../../cypress/support/fake-event-source.ts';
+import { WithRouter, stubRouter } from '../../../cypress/support/router.tsx';
 import { emptyState } from '../../hooks/applyEvent.ts';
 import type { JobLogEntry } from '../../server/queries.ts';
 import { LogView } from './LogView.tsx';
 
 const LOG = { method: 'GET', pathname: '/api/jobs/1/log' };
+
+/** The job page's log as rendered under the App Router (a live log follows the event stream, which refreshes the page). */
+function log(router: AppRouterInstance, live: boolean) {
+  return (
+    <WithRouter router={router}>
+      <LogView jobId={1} live={live} tz="UTC" />
+    </WithRouter>
+  );
+}
+
+const runningJob: JobView = {
+  id: 1,
+  volume_id: 'SONY-1',
+  status: 'running',
+  phase: 'copying',
+  files_done: 1,
+  files_total: 2,
+  bytes_done: 0,
+  bytes_total: 0,
+  rate_bps: 0,
+  eta_s: null,
+  exporters: [],
+};
+
+/** Whether the log box is scrolled to its end. */
+function atBottom($box: JQuery): boolean {
+  const box = $box[0]!;
+  return Math.abs(box.scrollTop + box.clientHeight - box.scrollHeight) <= 1;
+}
 
 /**
  * Spies on the page's fetch from here on. A poll calls fetch inside the timer callback, so the
@@ -81,7 +113,7 @@ describe('<LogView>', () => {
       cy.intercept('GET', '/api/state', { body: emptyState });
       cy.intercept(LOG, (req) => req.reply(req.query.after ? [suspicious, copied] : [scanning, suspicious])).as('log');
       cy.clock(Date.now(), ['setInterval', 'clearInterval']);
-      cy.mount(<LogView jobId={1} live tz="UTC" />);
+      cy.mount(log(stubRouter(), true));
       cy.wait('@log');
       cy.get('li').should('have.length', 2);
       streamsOpened(1).then(() => {
@@ -113,10 +145,11 @@ describe('<LogView>', () => {
       cy.intercept('GET', '/api/state', { body: emptyState });
       cy.intercept(LOG, { body: [scanning] }).as('log');
       cy.clock(Date.now(), ['setInterval', 'clearInterval']);
-      cy.mount(<LogView jobId={1} live tz="UTC" />).then(({ rerender }) => {
+      const router = stubRouter();
+      cy.mount(log(router, true)).then(({ rerender }) => {
         streamsOpened(1);
         cy.wait('@log');
-        rerender(<LogView jobId={1} live={false} tz="UTC" />);
+        rerender(log(router, false));
       });
       cy.wait('@log').its('request.url').should('not.include', 'after='); // the whole log, read once more
       cy.wrap(FakeEventSource).its('instances.0.closed').should('equal', true);
@@ -124,6 +157,70 @@ describe('<LogView>', () => {
       cy.tick(20_000);
       cy.get('@fetch').should('not.have.been.called');
       cy.get('@log.all').should('have.length', 2);
+    });
+
+    it('marks a streamed line that the stored log never gets as Live only', () => {
+      cy.intercept('GET', '/api/state', { body: emptyState });
+      cy.intercept(LOG, (req) => req.reply(req.query.after ? [scanning, copied] : [scanning])).as('log');
+      cy.clock(Date.now(), ['setInterval', 'clearInterval']);
+      cy.mount(log(stubRouter(), true));
+      cy.wait('@log');
+      streamsOpened(1).then(() => {
+        const es = FakeEventSource.latest();
+        es.open();
+        // A queue-level line: the worker sends it over the stream only, with no job_log row.
+        es.emit({ type: 'log', job_id: 1, ts: '2026-10-27T18:42:11.000Z', level: 'error', line: 'Job queue error: database is locked' });
+        es.emit({ type: 'log', job_id: 1, ts: copied.ts, level: copied.level, line: copied.line });
+      });
+      // Until a read has had the chance to bring them, both are just not stored yet.
+      cy.contains('li', 'Job queue error').should('have.attr', 'data-pending', 'true').and('have.attr', 'title', 'Not stored yet');
+      cy.contains('Live only').should('not.exist');
+      cy.tick(5000);
+      cy.wait('@log');
+      cy.contains('li', 'Copied DSC04512.ARW').should('not.have.attr', 'data-pending');
+      // The read sent after it came back without it: it is not in the stored log, so a reload loses it.
+      cy.contains('li', 'Job queue error')
+        .should('have.attr', 'data-pending', 'true')
+        .and('have.class', 'text-zinc-500')
+        .find('span')
+        .should('have.text', 'Live only');
+      cy.get('li span').should('have.length', 1);
+    });
+
+    it('scrolls to new lines only while the box is scrolled to the bottom', () => {
+      const many = Array.from({ length: 200 }, (_, i) => ({ ...scanning, rowid: i + 1, line: `line ${i + 1}` }));
+      const line = (text: string) => ({ type: 'log', job_id: 1, ts: '2026-10-27T18:43:00.000Z', level: 'info', line: text }) as const;
+      cy.intercept('GET', '/api/state', { body: emptyState });
+      cy.intercept(LOG, { body: many });
+      cy.clock(Date.now(), ['setInterval', 'clearInterval']);
+      cy.mount(log(stubRouter(), true));
+      streamsOpened(1).then(() => FakeEventSource.latest().open());
+      cy.contains('li', 'line 200').parents('[data-log]').should(($box) => expect(atBottom($box)).to.equal(true));
+      // Someone reading older lines is not pulled down by a new one.
+      cy.get('[data-log]').scrollTo('top');
+      cy.then(() => FakeEventSource.latest().emit(line('new while reading')));
+      cy.contains('li', 'new while reading');
+      cy.get('[data-log]').should(($box) => expect($box[0]!.scrollTop).to.equal(0));
+      // Back at the bottom, the next line is followed again.
+      cy.get('[data-log]').scrollTo('bottom');
+      cy.then(() => FakeEventSource.latest().emit(line('new at the bottom')));
+      cy.contains('li', 'new at the bottom');
+      cy.get('[data-log]').should(($box) => expect(atBottom($box)).to.equal(true));
+    });
+
+    it('refreshes the job page once the job leaves the live set', () => {
+      cy.intercept('GET', '/api/state', { body: { ...emptyState, jobs: [runningJob] } });
+      cy.intercept(LOG, { body: [scanning] }).as('log');
+      cy.mount(log(stubRouter(), true));
+      cy.wait('@log');
+      streamsOpened(1).then(() => {
+        const es = FakeEventSource.latest();
+        es.open();
+        es.emit({ type: 'state', state: { ...emptyState, jobs: [runningJob] } });
+      });
+      cy.get('@refresh').should('not.have.been.called');
+      cy.then(() => FakeEventSource.latest().emit({ type: 'job', job: { ...runningJob, status: 'success', files_done: 2 } }));
+      cy.get('@refresh').should('have.been.calledOnce');
     });
   });
 });

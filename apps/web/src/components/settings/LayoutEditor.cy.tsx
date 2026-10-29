@@ -3,6 +3,7 @@ import type { TreeNode } from '@aim/core/layout';
 import type { PluginDescription } from '@aim/core/plugins';
 import type { ExporterInstance } from '@aim/core/settings';
 import type { FieldError } from '../../lib/api.ts';
+import { layoutSchemaSplit } from '../../lib/layout-editor.ts';
 import { ExporterInstanceForm } from './ExporterInstanceForm.tsx';
 import { LayoutEditor } from './LayoutEditor.tsx';
 import { RootPicker } from './RootPicker.tsx';
@@ -65,20 +66,56 @@ function spyFetch(): void {
   });
 }
 
+/** The folder schema without its roots: the editor then shows no root pickers. */
+const folderNoRoots = {
+  ...folderSchema,
+  properties: Object.fromEntries(Object.entries(folderSchema.properties).filter(([key]) => key !== 'root' && key !== 'videos_root')),
+};
+
+/** The rclone exporter's config schema as the worker emits it (`RcloneConfigSchema`: the layout without sidecars, no roots, no collision or verify). */
+const rcloneSchema = {
+  type: 'object',
+  properties: {
+    preset: folderSchema.properties.preset,
+    folder_template: folderSchema.properties.folder_template,
+    filename_template: folderSchema.properties.filename_template,
+    split_kind: folderSchema.properties.split_kind,
+    raw_subfolder: folderSchema.properties.raw_subfolder,
+    lowercase_ext: folderSchema.properties.lowercase_ext,
+    date_source: folderSchema.properties.date_source,
+    unknown_date_folder: folderSchema.properties.unknown_date_folder,
+    remote: { type: 'string', pattern: String.raw`^\w[\w .@+-]*$`, options: 'rclone/remotes' },
+    path: { default: '', type: 'string' },
+    transfers: { default: 4, type: 'integer', minimum: 1, maximum: 32 },
+    checksum: { default: true, type: 'boolean' },
+    bwlimit: { default: '', description: 'Bandwidth limit shared by every rclone instance, e.g. 20M or a timetable 08:00,5M 23:00,off', type: 'string' },
+    extra_flags: { default: [], type: 'array', items: { type: 'string', pattern: '^--(fast-list|no-check-dest|ignore-checksum|size-only)$' } },
+  },
+  required: ['remote'],
+};
+
+/** The labels of the layout keys every folder-like type has (core's FolderLayoutSchema but sidecars). */
+const LAYOUT_LABELS = [
+  'Preset', 'Folder template', 'Filename template', 'Videos in a separate tree', 'RAW subfolder', 'Lowercase extensions',
+  'Date source', 'Unknown date folder',
+];
+/** The labels of the folder exporter's own keys, which an rclone instance has none of. */
+const FOLDER_ONLY_LABELS = ['Root', 'Videos root', 'Collision', 'Verify', 'Copy sidecar files', 'Write manifest'];
+
 /** LayoutEditor is controlled: this holds the config, as the instance form does, and reports each change. */
 function Harness({
   initial,
   errors = [],
-  showRoot = false,
+  schema,
   onChange,
-}: Readonly<{ initial: Config; errors?: FieldError[]; showRoot?: boolean; onChange(v: Config): void }>) {
+}: Readonly<{ initial: Config; errors?: FieldError[]; schema: Config; onChange(v: Config): void }>) {
   const [value, setValue] = useState(initial);
   return (
     <LayoutEditor
       value={value}
       errors={errors}
       pathPrefix={PREFIX}
-      showRoot={showRoot}
+      fields={layoutSchemaSplit(schema)?.fields ?? {}}
       onChange={(next) => {
         setValue(next);
         onChange(next);
@@ -87,8 +124,10 @@ function Harness({
   );
 }
 
-function mount(initial: Config = {}, more: { errors?: FieldError[]; showRoot?: boolean } = {}): void {
-  cy.mount(<Harness initial={initial} onChange={cy.stub().as('change')} {...more} />);
+/** Mounts the editor for the folder schema (`showRoot`: with its roots), or for `schema`. */
+function mount(initial: Config = {}, more: { errors?: FieldError[]; showRoot?: boolean; schema?: Config } = {}): void {
+  const schema = more.schema ?? (more.showRoot ? folderSchema : folderNoRoots);
+  cy.mount(<Harness initial={initial} errors={more.errors} schema={schema} onChange={cy.stub().as('change')} />);
 }
 
 const field = (label: string): string => `label:contains("${label}")`;
@@ -380,6 +419,46 @@ describe('<LayoutEditor>', () => {
     cy.get('@change').its('lastCall.args.0').should('deep.equal', { videos_root: '/fast', root: '/import/photos' });
   });
 
+  it('shows only the layout keys an rclone schema declares, and emits none of the others', () => {
+    // A config that somehow holds folder-only keys: they go with the next edit.
+    mount({ remote: 'b2', collision: 'skip', sidecars: true, write_manifest: true }, { schema: rcloneSchema });
+    for (const label of LAYOUT_LABELS) cy.get(field(label)).should('have.length', 1);
+    for (const label of FOLDER_ONLY_LABELS) cy.get(field(label)).should('not.exist');
+    cy.contains('button', 'Browse').should('not.exist');
+    cy.contains('label', 'Lowercase extensions').find('input').check();
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { remote: 'b2', lowercase_ext: true });
+    cy.contains('label', 'Preset').find('select').select('Year / Month');
+    cy.get('@change')
+      .its('lastCall.args.0')
+      .should('deep.equal', { remote: 'b2', lowercase_ext: true, preset: 'year_month', folder_template: '{YYYY}/{MM}' });
+  });
+
+  it('reads the choices, their defaults and the root default from the schema', () => {
+    const p = folderSchema.properties;
+    mount({}, {
+      schema: {
+        ...folderSchema,
+        properties: {
+          ...p,
+          root: { ...p.root, default: '/photos' },
+          date_source: { default: 'mtime', type: 'string', enum: ['mtime', 'capture'] },
+          collision: { default: 'skip', type: 'string', enum: ['skip', 'overwrite'] },
+          verify: { default: 'off', type: 'string', enum: ['off', 'reread'] },
+        },
+      },
+    });
+    cy.contains('label', 'Root').find('input').should('have.value', '/photos');
+    const choices = { 'Date source': ['mtime', 'capture'], Collision: ['skip', 'overwrite'], Verify: ['off', 'reread'] };
+    for (const [label, options] of Object.entries(choices)) {
+      cy.contains('label', label).find('select').should('have.value', options[0]);
+      cy.contains('label', label)
+        .find('option')
+        .then((found) => [...found].map((o) => o.textContent))
+        .should('deep.equal', options);
+    }
+    cy.get('@change').should('not.have.been.called');
+  });
+
   it('renders without a React warning', () => {
     cy.window().then((win) => {
       cy.spy(win.console, 'error').as('consoleError');
@@ -551,14 +630,21 @@ const nas: ExporterInstance = {
   config: { root: '/mnt/nas', preset: 'year_month', folder_template: '{YYYY}/{MM}' },
 };
 
-function InstanceHarness({ onChange }: Readonly<{ onChange(v: ExporterInstance): void }>) {
-  const [instance, setInstance] = useState(nas);
+const rclone: PluginDescription = { ...folder, typeId: 'rclone', displayName: 'rclone', schema: rcloneSchema, producesLocalCopy: false };
+const b2: ExporterInstance = { id: 'b2', type: 'rclone', name: 'B2', enabled: true, order: 1, config: { remote: 'b2', path: 'photos' } };
+
+function InstanceHarness({
+  initial = nas,
+  plugin = folder,
+  onChange,
+}: Readonly<{ initial?: ExporterInstance; plugin?: PluginDescription; onChange(v: ExporterInstance): void }>) {
+  const [instance, setInstance] = useState(initial);
   return (
     <ExporterInstanceForm
       list="exporters"
       instance={instance}
       index={0}
-      plugin={folder}
+      plugin={plugin}
       errors={[]}
       widgets={{ dir: RootPicker }}
       onChange={(next) => {
@@ -596,5 +682,31 @@ describe('<ExporterInstanceForm> for a folder type', () => {
       folder_template: '{card}/{date}',
       create_root: false,
     });
+  });
+});
+
+describe('<ExporterInstanceForm> for an rclone type', () => {
+  it('edits the layout in the editor and the remote and transfer settings in the generated form, each field once', () => {
+    cy.intercept('POST', PREVIEW, { body: answer(yearDate) });
+    cy.intercept('GET', '/api/rclone/remotes', { body: { remotes: ['b2', 'nas-sftp'] } }).as('remotes');
+    cy.mount(<InstanceHarness initial={b2} plugin={rclone} onChange={cy.stub().as('change')} />);
+    cy.wait('@remotes');
+    for (const label of [...LAYOUT_LABELS, 'Remote', 'Path', 'Transfers', 'Checksum', 'Bwlimit', 'Extra flags']) {
+      cy.get(field(label)).should('have.length', 1);
+    }
+    for (const label of FOLDER_ONLY_LABELS) cy.get(field(label)).should('not.exist');
+    cy.contains('label', 'Sidecars').should('not.exist');
+    cy.contains('label', 'Remote').find('select').should('have.value', 'b2');
+    cy.contains('label', 'Path').find('input').should('have.value', 'photos').and('have.class', 'font-mono');
+    cy.contains('label', 'Transfers').find('input').should('have.value', '4').and('have.attr', 'max', '32');
+    cy.contains('label', 'Checksum').find('input[type=checkbox]').should('be.checked');
+    cy.contains('label', 'Extra flags').find('textarea').should('have.value', '');
+    cy.contains('label', 'Bwlimit')
+      .parent()
+      .should('contain.text', 'Bandwidth limit shared by every rclone instance, e.g. 20M or a timetable 08:00,5M 23:00,off');
+    cy.contains('label', 'Bwlimit').find('input').type('20M');
+    cy.get('@change').its('lastCall.args.0.config').should('deep.equal', { remote: 'b2', path: 'photos', bwlimit: '20M' });
+    cy.contains('label', 'Remote').find('select').select('nas-sftp');
+    cy.get('@change').its('lastCall.args.0.config').should('deep.equal', { remote: 'nas-sftp', path: 'photos', bwlimit: '20M' });
   });
 });

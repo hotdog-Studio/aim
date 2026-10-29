@@ -1,6 +1,7 @@
 import type { ReactElement } from 'react';
 import type { JobView, StateSnapshot } from '@aim/core/events';
 import { FakeEventSource, installFakeEventSource, streamsOpened } from '../../cypress/support/fake-event-source.ts';
+import { WithRouter, stubRouter } from '../../cypress/support/router.tsx';
 import { ProgressBar } from '../components/ui/ProgressBar.tsx';
 import { emptyState } from './applyEvent.ts';
 import { useEvents } from './useEvents.ts';
@@ -41,7 +42,11 @@ function mountAndOpen(
   initial: StateSnapshot,
   { onUnauthorized, onSnapshot }: { onUnauthorized?: () => void; onSnapshot?: (applied: boolean) => void } = {},
 ): void {
-  cy.mount(<Harness initial={initial} onUnauthorized={onUnauthorized} onSnapshot={onSnapshot} />);
+  cy.mount(
+    <WithRouter router={stubRouter()}>
+      <Harness initial={initial} onUnauthorized={onUnauthorized} onSnapshot={onSnapshot} />
+    </WithRouter>,
+  );
   streamsOpened(1).then(() => {
     expect(FakeEventSource.latest().url).to.equal('/api/events');
     FakeEventSource.latest().open();
@@ -102,7 +107,11 @@ describe('useEvents', () => {
 
   it('ignores a late /api/state snapshot once a state frame has arrived', () => {
     cy.intercept('GET', '/api/state', { body: withJob(20), delay: 300 }).as('state');
-    cy.mount(<Harness initial={withJob(10)} onSnapshot={cy.stub().as('snapshot')} />);
+    cy.mount(
+      <WithRouter router={stubRouter()}>
+        <Harness initial={withJob(10)} onSnapshot={cy.stub().as('snapshot')} />
+      </WithRouter>,
+    );
     streamsOpened(1).then(() => {
       const es = FakeEventSource.latest();
       es.open();
@@ -113,6 +122,29 @@ describe('useEvents', () => {
     // The hook reports the late answer dealt with, and not applied.
     cy.get('@snapshot').should('have.been.calledOnceWithExactly', false);
     cy.get('progress').should('have.prop', 'value', 50);
+  });
+
+  it('refreshes the page once for each job that leaves the live set', () => {
+    const live = { ...withJob(10), queue: [8, 9] };
+    cy.intercept('GET', '/api/state', { body: live }).as('state');
+    mountAndOpen(live);
+    cy.wait('@state');
+    // Queued job 8 starts running: it stays live.
+    cy.then(() => FakeEventSource.latest().emit({ type: 'state', state: { ...emptyState, jobs: [job(10), { ...job(0), id: 8 }], queue: [9] } }));
+    cy.get('progress').should('have.prop', 'value', 10);
+    cy.get('@refresh').should('not.have.been.called');
+    // Job 7 finishes: its job frame takes it out of the live set.
+    cy.then(() => FakeEventSource.latest().emit({ type: 'job', job: { ...job(340), status: 'success' } }));
+    cy.get('progress').should('have.prop', 'value', 0); // job 8 is now the first
+    cy.get('@refresh').should('have.been.calledOnce');
+    // The next state frame does not have job 7 either: it left once.
+    cy.then(() => FakeEventSource.latest().emit({ type: 'state', state: { ...emptyState, jobs: [{ ...job(5), id: 8 }], queue: [9] } }));
+    cy.get('progress').should('have.prop', 'value', 5);
+    cy.get('@refresh').should('have.been.calledOnce');
+    // Jobs 8 and 9 end together: one refresh each.
+    cy.then(() => FakeEventSource.latest().emit({ type: 'state', state: emptyState }));
+    cy.get('progress').should('not.exist');
+    cy.get('@refresh').should('have.been.calledThrice');
   });
 
   it('skips a malformed or unknown frame and keeps reading the stream', () => {

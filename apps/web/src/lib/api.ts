@@ -40,6 +40,8 @@ export async function api<T>(path: string, init: Omit<RequestInit, 'body'> & { j
 }
 
 const UNREACHABLE = 'Cannot reach AIM. Try again.';
+/** How long the session probe waits for `/api/state`. */
+const SESSION_PROBE_MS = 5000;
 
 /**
  * What to tell the user about a failed call, one line each. A refusal with field errors gives
@@ -60,11 +62,11 @@ export function errorMessages(err: unknown, scope?: string): string[] {
 
 /**
  * Whether the session is gone: `/api/state` answers 401. Any other answer, or no answer at all
- * (offline, the web app restarting), is not proof of that, so it is false.
+ * (offline, the web app restarting, nothing within 5 s), is not proof of that, so it is false.
  */
 export async function sessionExpired(): Promise<boolean> {
   try {
-    const res = await fetch('/api/state', { credentials: 'same-origin' });
+    const res = await fetch('/api/state', { credentials: 'same-origin', signal: AbortSignal.timeout(SESSION_PROBE_MS) });
     return res.status === 401;
   } catch {
     return false;

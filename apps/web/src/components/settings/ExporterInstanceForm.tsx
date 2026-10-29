@@ -101,10 +101,10 @@ function TransformFilter({
  * held here (masked secrets included) under the instance's id, so the server restores the saved
  * secrets (R66).
  *
- * A folder-like type (one whose schema has `folder_template`) edits its layout keys, and its
- * roots when it declares `root`, in the LayoutEditor; a SchemaForm of the remaining fields
- * follows. Both emit the whole config, so neither drops the other's keys. `widgets` carries the
- * custom widgets (such as `dir`) down to SchemaForm.
+ * A folder-like type (one whose schema has `folder_template`) edits the layout keys it declares,
+ * and its roots when it declares `root`, in the LayoutEditor; a SchemaForm of the remaining
+ * fields follows. Both emit the whole config, so neither drops the other's keys. `widgets`
+ * carries the custom widgets (such as `dir`) down to SchemaForm.
  */
 export function ExporterInstanceForm<T extends ExporterInstance>({
   list,
@@ -126,7 +126,7 @@ export function ExporterInstanceForm<T extends ExporterInstance>({
   return (
     <div className="space-y-2">
       {layout && (
-        <LayoutEditor value={instance.config} errors={errors} pathPrefix={`${prefix}.config`} showRoot={layout.showRoot} onChange={setConfig} />
+        <LayoutEditor value={instance.config} errors={errors} pathPrefix={`${prefix}.config`} fields={layout.fields} onChange={setConfig} />
       )}
       <SchemaForm
         schema={layout?.rest ?? plugin.schema}

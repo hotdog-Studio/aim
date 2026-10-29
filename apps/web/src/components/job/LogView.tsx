@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import { useEvents } from '../../hooks/useEvents.ts';
 import type { LogLine } from '../../hooks/useEvents.ts';
@@ -10,6 +10,9 @@ import type { JobLogEntry } from '../../server/queries.ts';
 
 const POLL_MS = 5000;
 const NO_LINES: LogLine[] = [];
+const NONE_CHECKED: ReadonlySet<LogLine> = new Set();
+/** How far from the end the box may be scrolled and still count as at the bottom. */
+const NEAR_BOTTOM_PX = 4;
 
 export interface LogViewProps {
   jobId: number;
@@ -56,6 +59,21 @@ function logUrl(jobId: number, after?: string | null): string {
 }
 
 /**
+ * A streamed line no stored row matches. The worker writes a job's line to `job_log` before it
+ * streams it, so a read sent after the line arrived brings its row; one still unmatched after
+ * such a read was only ever streamed (a queue-level line) and is marked Live only: a reload
+ * loses it. Before that read it is simply not stored yet.
+ */
+function PendingLine({ line, liveOnly, tz }: Readonly<{ line: LogLine; liveOnly: boolean; tz: string }>): ReactElement {
+  return (
+    <li data-pending="true" title={liveOnly ? 'Not in the stored log: gone on reload' : 'Not stored yet'} className="text-zinc-500">
+      {lineText(line, tz)}
+      {liveOnly && <span className="ml-2 text-zinc-400 dark:text-zinc-500">Live only</span>}
+    </li>
+  );
+}
+
+/**
  * The stored log, and while `live` this job's streamed lines too. Streamed lines show at
  * once, marked pending, and give way to the stored row with the same ts and line when a poll
  * (every 5 s, from the last stored line's ts) brings it.
@@ -63,30 +81,34 @@ function logUrl(jobId: number, after?: string | null): string {
 function LogPanel({ jobId, live, tz, streamed }: Readonly<LogViewProps & { streamed: LogLine[] }>): ReactElement {
   const [rows, setRows] = useState<JobLogEntry[]>();
   const [error, setError] = useState<string>();
+  // The streamed lines as they stood when the last answered read was sent: any still pending is Live only.
+  const [checked, setChecked] = useState(NONE_CHECKED);
+  const streamedNow = useRef(streamed);
   const box = useRef<HTMLDivElement>(null);
+  /** The box's scroll height once it last showed the newest lines. */
+  const shownHeight = useRef(0);
+
+  useEffect(() => {
+    streamedNow.current = streamed;
+  }, [streamed]);
 
   useEffect(() => {
     let stale = false;
     let held: JobLogEntry[] = [];
-    const take = (fresh: JobLogEntry[]): void => {
+    const read = async (url: string): Promise<void> => {
+      const asked = new Set(streamedNow.current);
+      const fresh = await api<JobLogEntry[]>(url);
       if (stale) return;
       held = mergeRows(held, fresh);
       setRows(held);
       setError(undefined);
+      setChecked(asked);
     };
-    api<JobLogEntry[]>(logUrl(jobId))
-      .then(take)
-      .catch((err: unknown) => {
-        if (!stale) setError(`Could not load the log: ${err instanceof ApiError ? err.message : 'cannot reach AIM'}`);
-      });
+    read(logUrl(jobId)).catch((err: unknown) => {
+      if (!stale) setError(`Could not load the log: ${err instanceof ApiError ? err.message : 'cannot reach AIM'}`);
+    });
     // A failed poll is simply tried again by the next one.
-    const timer = live
-      ? setInterval(() => {
-          api<JobLogEntry[]>(logUrl(jobId, held.at(-1)?.ts))
-            .then(take)
-            .catch(() => undefined);
-        }, POLL_MS)
-      : undefined;
+    const timer = live ? setInterval(() => void read(logUrl(jobId, held.at(-1)?.ts)).catch(() => undefined), POLL_MS) : undefined;
     return () => {
       stale = true;
       clearInterval(timer);
@@ -95,10 +117,12 @@ function LogPanel({ jobId, live, tz, streamed }: Readonly<LogViewProps & { strea
 
   const pending = useMemo(() => pendingLines(streamed, rows ?? [], jobId), [streamed, rows, jobId]);
 
-  // Newest at the bottom, kept in view.
-  useEffect(() => {
+  // Newest at the bottom, kept in view while the box was at the bottom: someone reading older lines stays put.
+  useLayoutEffect(() => {
     const el = box.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    if (el.scrollTop + el.clientHeight >= shownHeight.current - NEAR_BOTTOM_PX) el.scrollTop = el.scrollHeight;
+    shownHeight.current = el.scrollHeight;
   }, [rows, pending]);
 
   const empty = rows?.length === 0 && pending.length === 0;
@@ -124,9 +148,7 @@ function LogPanel({ jobId, live, tz, streamed }: Readonly<LogViewProps & { strea
               <li key={r.rowid}>{lineText(r, tz)}</li>
             ))}
             {pending.map(({ key, line }) => (
-              <li key={key} data-pending="true" title="Not stored yet" className="text-zinc-500">
-                {lineText(line, tz)}
-              </li>
+              <PendingLine key={key} line={line} liveOnly={checked.has(line)} tz={tz} />
             ))}
           </ol>
         )}
@@ -144,7 +166,8 @@ function LiveLog(props: Readonly<LogViewProps>): ReactElement {
 /**
  * The job's full log in mono, newest at the bottom, with a download link. While `live`, this
  * job's lines arrive over the event stream and the stored log is polled; when `live` turns
- * false the stream closes, polling stops and the whole log is read once more.
+ * false the stream closes, polling stops and the whole log is read once more. The job leaving
+ * the live set refreshes the page (useEvents), which turns `live` false.
  */
 export function LogView(props: Readonly<LogViewProps>): ReactElement {
   return props.live ? <LiveLog {...props} /> : <LogPanel {...props} streamed={NO_LINES} />;

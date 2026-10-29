@@ -6,9 +6,7 @@ import { useDraftText } from '../../hooks/useDraftText.ts';
 import { api } from '../../lib/api.ts';
 import type { FieldError } from '../../lib/api.ts';
 import {
-  COLLISIONS,
-  DATE_SOURCES,
-  VERIFY_MODES,
+  choicesOf,
   flagSetting,
   insertAt,
   layoutProblems,
@@ -18,7 +16,9 @@ import {
   textSetting,
   withFolderTemplate,
   withPreset,
+  withoutUndeclared,
 } from '../../lib/layout-editor.ts';
+import type { LayoutFields } from '../../lib/layout-editor.ts';
 import { messagesAt, withValue } from '../../lib/schema-form.ts';
 import { Checkbox } from '../ui/Checkbox.tsx';
 import { Field } from '../ui/Field.tsx';
@@ -35,16 +35,19 @@ export interface LayoutEditorProps {
   errors: readonly FieldError[];
   /** The dotted path of `value` in the settings document, e.g. `exporters.0.config`. */
   pathPrefix: string;
-  /** Whether to show the `root` and `videos_root` pickers. */
-  showRoot: boolean;
+  /**
+   * The editor's keys the type's schema declares (`layoutSchemaSplit`): only those are shown and
+   * emitted, with the choices and defaults their schemas give; the root pickers come with `root`.
+   */
+  fields: LayoutFields;
 }
 
 const PREVIEW_DEBOUNCE_MS = 300;
 const ERROR = 'mt-0.5 text-xs text-red-700 dark:text-red-400';
 
-/** The root pickers, with their property schemas (the folder exporter's `root` and `videos_root`). */
+/** The root pickers, with what the editor adds to their property schemas: the directory widget and help. */
 const ROOTS: ReadonlyArray<{ key: string; label: string; schema: Record<string, unknown> }> = [
-  { key: 'root', label: 'Root', schema: { type: 'string', default: '/import', widget: 'dir' } },
+  { key: 'root', label: 'Root', schema: { type: 'string', widget: 'dir' } },
   { key: 'videos_root', label: 'Videos root', schema: { type: 'string', widget: 'dir', description: 'Optional: videos go here instead' } },
 ];
 
@@ -52,6 +55,14 @@ interface Preview {
   tree: TreeNode | null;
   paths: string[];
   problem?: string;
+}
+
+/** What the editor's parts share: the config, the declared keys, each key's errors and a setter that emits. */
+interface PartProps {
+  value: Readonly<Record<string, unknown>>;
+  fields: LayoutFields;
+  errorAt(key: string): string | undefined;
+  set(key: string, next: unknown): void;
 }
 
 /**
@@ -132,15 +143,92 @@ function FolderName({
   );
 }
 
+/** The root pickers, when the type declares `root`; each with its default from the schema. */
+function RootPickers({ value, fields, errorAt, set, pathPrefix }: Readonly<PartProps & { pathPrefix: string }>): ReactElement | null {
+  if (!Object.hasOwn(fields, 'root')) return null;
+  const props = ({ key, label, schema }: (typeof ROOTS)[number]): WidgetProps => {
+    const merged = { ...schema, ...fields[key] };
+    return {
+      value: Object.hasOwn(value, key) ? value[key] : merged['default'],
+      onChange: (next) => set(key, next),
+      error: errorAt(key),
+      schema: merged,
+      path: `${pathPrefix}.${key}`,
+      label,
+    };
+  };
+  return (
+    <div className="space-y-2">
+      {ROOTS.filter((root) => Object.hasOwn(fields, root.key)).map((root) => (
+        <RootPicker key={root.key} {...props(root)} />
+      ))}
+    </div>
+  );
+}
+
+/** The split, date and copy options the type declares; a choice's options and default come from its schema. */
+function LayoutOptions({ value, fields, errorAt, set }: Readonly<PartProps>): ReactElement {
+  const has = (key: string): boolean => Object.hasOwn(fields, key);
+  const flag = (key: string, label: string, help: string) =>
+    has(key) && <Checkbox label={label} help={help} checked={flagSetting(value, key)} error={errorAt(key)} onChange={(on) => set(key, on)} />;
+  const choice = (key: string, label: string, help: string) =>
+    has(key) && (
+      <Choice
+        label={label}
+        help={help}
+        error={errorAt(key)}
+        value={textSetting(value, key, fields[key])}
+        options={choicesOf(fields[key])}
+        onChange={(v) => set(key, v)}
+      />
+    );
+  return (
+    <div className="grid gap-x-3 gap-y-2 sm:grid-cols-2">
+      {flag('split_kind', 'Videos in a separate tree', 'Adds Photos/ or Videos/ after the folder template.')}
+      {has('raw_subfolder') && (
+        <Field label="RAW subfolder" help="RAW files go into this subfolder; empty keeps them beside the JPEGs" error={errorAt('raw_subfolder')}>
+          <input
+            className="w-full"
+            placeholder="RAW"
+            value={textSetting(value, 'raw_subfolder')}
+            onChange={(e) => set('raw_subfolder', e.target.value)}
+          />
+        </Field>
+      )}
+      {flag('sidecars', 'Copy sidecar files (.xmp, .wav)', 'Those sharing a stem with an imported file go beside it.')}
+      {flag('lowercase_ext', 'Lowercase extensions', 'Writes .arw instead of .ARW.')}
+      {choice(
+        'date_source',
+        'Date source',
+        "capture: the EXIF date, else the file's modified time; mtime: the modified time; import: the import's time.",
+      )}
+      {has('unknown_date_folder') && (
+        <FolderName
+          label="Unknown date folder"
+          help="Where files with no usable date go."
+          error={errorAt('unknown_date_folder')}
+          shown={textSetting(value, 'unknown_date_folder')}
+          onChange={(v) => set('unknown_date_folder', v)}
+        />
+      )}
+      {choice('collision', 'Collision', 'A different file has the name: suffix saves as name_1, skip leaves it out, overwrite replaces it.')}
+      {choice('verify', 'Verify', 'off: no check; stream: hash while copying; reread: also re-read the copy and compare.')}
+      {flag('write_manifest', 'Write manifest', 'An .aim-manifest.xxh128 in each folder, to check with xxhsum.')}
+    </div>
+  );
+}
+
 type Template = 'folder' | 'filename';
 
 /**
- * A folder exporter's layout (spec "Destination layout"): the root pickers when asked, a preset,
- * the folder and filename templates with a token palette, the split, date and copy options, and
- * a live tree preview. Everything is derived from `value`, the instance's config; every edit
- * emits the whole config. Each key's errors show under its own field at `<pathPrefix>.<key>`.
+ * A folder-like exporter's layout (spec "Destination layout"): the root pickers, a preset, the
+ * folder and filename templates with a token palette, the split, date and copy options, and a
+ * live tree preview, each only when the type's schema declares it (`fields`). Everything is
+ * derived from `value`, the instance's config; every edit emits the whole config, without the
+ * editor's keys the type does not declare. Each key's errors show under its own field at
+ * `<pathPrefix>.<key>`.
  */
-export function LayoutEditor({ value, onChange, errors, pathPrefix, showRoot }: Readonly<LayoutEditorProps>): ReactElement {
+export function LayoutEditor({ value, onChange, errors, pathPrefix, fields }: Readonly<LayoutEditorProps>): ReactElement {
   const problemsId = useId();
   const folderInput = useRef<HTMLInputElement>(null);
   const filenameInput = useRef<HTMLInputElement>(null);
@@ -164,9 +252,10 @@ export function LayoutEditor({ value, onChange, errors, pathPrefix, showRoot }: 
   const preview = useLayoutPreview(problems.length === 0 ? JSON.stringify(previewRequest(value)) : undefined);
 
   const errorAt = (key: string): string | undefined => messagesAt(errors, `${pathPrefix}.${key}`);
-  const set = (key: string, next: unknown): void => onChange(withValue(value, key, next));
+  const emit = (next: Record<string, unknown>): void => onChange(withoutUndeclared(next, fields));
+  const set = (key: string, next: unknown): void => emit(withValue(value, key, next));
   function setTemplate(which: Template, text: string): void {
-    if (which === 'folder') onChange(withFolderTemplate(value, text));
+    if (which === 'folder') emit(withFolderTemplate(value, text));
     else set('filename_template', text);
   }
 
@@ -183,15 +272,6 @@ export function LayoutEditor({ value, onChange, errors, pathPrefix, showRoot }: 
     setTemplate(which, next.text);
   }
 
-  const rootProps = ({ key, label, schema }: (typeof ROOTS)[number]): WidgetProps => ({
-    value: Object.hasOwn(value, key) ? value[key] : schema['default'],
-    onChange: (next) => set(key, next),
-    error: errorAt(key),
-    schema,
-    path: `${pathPrefix}.${key}`,
-    label,
-  });
-
   const templateInput = (which: Template, key: string) => ({
     ref: inputOf(which),
     className: 'w-full font-mono',
@@ -201,34 +281,33 @@ export function LayoutEditor({ value, onChange, errors, pathPrefix, showRoot }: 
       target.current = which;
     },
   });
+  const parts: PartProps = { value, fields, errorAt, set };
 
   return (
     <div className="space-y-3">
-      {showRoot && (
-        <div className="space-y-2">
-          {ROOTS.map((root) => (
-            <RootPicker key={root.key} {...rootProps(root)} />
-          ))}
-        </div>
-      )}
+      <RootPickers {...parts} pathPrefix={pathPrefix} />
       {/* min-w-0: a fieldset's UA min-inline-size (min-content) would widen the page at phone width. */}
       <fieldset className="min-w-0 space-y-2 rounded-sm border border-zinc-300 p-2 dark:border-zinc-700">
         <legend className="px-1 font-semibold">Folder layout</legend>
-        <Field label="Preset" error={errorAt('preset')}>
-          <select className="w-full" value={preset} onChange={(e) => onChange(withPreset(value, e.target.value as PresetId))}>
-            {PRESET_IDS.map((id) => (
-              <option key={id} value={id}>
-                {LAYOUT_PRESETS[id].name}
-              </option>
-            ))}
-          </select>
-        </Field>
+        {Object.hasOwn(fields, 'preset') && (
+          <Field label="Preset" error={errorAt('preset')}>
+            <select className="w-full" value={preset} onChange={(e) => emit(withPreset(value, e.target.value as PresetId))}>
+              {PRESET_IDS.map((id) => (
+                <option key={id} value={id}>
+                  {LAYOUT_PRESETS[id].name}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
         <Field label="Folder template" error={errorAt('folder_template')}>
           <input {...templateInput('folder', 'folder_template')} onChange={(e) => setTemplate('folder', e.target.value)} />
         </Field>
-        <Field label="Filename template" error={errorAt('filename_template')}>
-          <input {...templateInput('filename', 'filename_template')} onChange={(e) => setTemplate('filename', e.target.value)} />
-        </Field>
+        {Object.hasOwn(fields, 'filename_template') && (
+          <Field label="Filename template" error={errorAt('filename_template')}>
+            <input {...templateInput('filename', 'filename_template')} onChange={(e) => setTemplate('filename', e.target.value)} />
+          </Field>
+        )}
         {problems.length > 0 && (
           <ul id={problemsId} className={ERROR}>
             {problems.map((p) => (
@@ -237,75 +316,7 @@ export function LayoutEditor({ value, onChange, errors, pathPrefix, showRoot }: 
           </ul>
         )}
         <TokenPalette onInsert={insert} />
-        <div className="grid gap-x-3 gap-y-2 sm:grid-cols-2">
-          <Checkbox
-            label="Videos in a separate tree"
-            help="Adds Photos/ or Videos/ after the folder template."
-            checked={flagSetting(value, 'split_kind')}
-            error={errorAt('split_kind')}
-            onChange={(on) => set('split_kind', on)}
-          />
-          <Field label="RAW subfolder" help="RAW files go into this subfolder; empty keeps them beside the JPEGs" error={errorAt('raw_subfolder')}>
-            <input
-              className="w-full"
-              placeholder="RAW"
-              value={textSetting(value, 'raw_subfolder')}
-              onChange={(e) => set('raw_subfolder', e.target.value)}
-            />
-          </Field>
-          <Checkbox
-            label="Copy sidecar files (.xmp, .wav)"
-            help="Those sharing a stem with an imported file go beside it."
-            checked={flagSetting(value, 'sidecars')}
-            error={errorAt('sidecars')}
-            onChange={(on) => set('sidecars', on)}
-          />
-          <Checkbox
-            label="Lowercase extensions"
-            help="Writes .arw instead of .ARW."
-            checked={flagSetting(value, 'lowercase_ext')}
-            error={errorAt('lowercase_ext')}
-            onChange={(on) => set('lowercase_ext', on)}
-          />
-          <Choice
-            label="Date source"
-            help="capture: the EXIF date, else the file's modified time; mtime: the modified time; import: the import's time."
-            error={errorAt('date_source')}
-            value={textSetting(value, 'date_source')}
-            options={DATE_SOURCES}
-            onChange={(v) => set('date_source', v)}
-          />
-          <FolderName
-            label="Unknown date folder"
-            help="Where files with no usable date go."
-            error={errorAt('unknown_date_folder')}
-            shown={textSetting(value, 'unknown_date_folder')}
-            onChange={(v) => set('unknown_date_folder', v)}
-          />
-          <Choice
-            label="Collision"
-            help="A different file has the name: suffix saves as name_1, skip leaves it out, overwrite replaces it."
-            error={errorAt('collision')}
-            value={textSetting(value, 'collision')}
-            options={COLLISIONS}
-            onChange={(v) => set('collision', v)}
-          />
-          <Choice
-            label="Verify"
-            help="off: no check; stream: hash while copying; reread: also re-read the copy and compare."
-            error={errorAt('verify')}
-            value={textSetting(value, 'verify')}
-            options={VERIFY_MODES}
-            onChange={(v) => set('verify', v)}
-          />
-          <Checkbox
-            label="Write manifest"
-            help="An .aim-manifest.xxh128 in each folder, to check with xxhsum."
-            checked={flagSetting(value, 'write_manifest')}
-            error={errorAt('write_manifest')}
-            onChange={(on) => set('write_manifest', on)}
-          />
-        </div>
+        <LayoutOptions {...parts} />
         <div className="space-y-1 border-t border-zinc-200 pt-2 dark:border-zinc-800">
           <h4 className="font-semibold">Preview</h4>
           {preview.problem && (

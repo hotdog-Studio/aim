@@ -1,11 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from './api.ts';
 import {
-  COLLISIONS,
-  DATE_SOURCES,
   LAYOUT_DEFAULTS,
   LAYOUT_KEYS,
-  VERIFY_MODES,
+  choicesOf,
   flagSetting,
   insertAt,
   layoutPart,
@@ -17,6 +15,7 @@ import {
   textSetting,
   withFolderTemplate,
   withPreset,
+  withoutUndeclared,
 } from './layout-editor.ts';
 
 describe('the layout keys and their defaults', () => {
@@ -42,9 +41,6 @@ describe('the layout keys and their defaults', () => {
       verify: 'stream',
       write_manifest: false,
     });
-    expect(DATE_SOURCES).toEqual(['capture', 'mtime', 'import']);
-    expect(COLLISIONS).toEqual(['suffix', 'skip', 'overwrite']);
-    expect(VERIFY_MODES).toEqual(['off', 'stream', 'reread']);
   });
 });
 
@@ -56,6 +52,21 @@ describe('settings as shown', () => {
     expect(textSetting({ verify: true }, 'verify')).toBe('stream');
     expect(textSetting({}, 'raw_subfolder')).toBe('');
     expect(textSetting({}, 'videos_root')).toBe(''); // no default
+  });
+
+  it('takes the default the property declares over the editor’s own', () => {
+    const verify = { default: 'off', type: 'string', enum: ['off', 'reread'] };
+    expect(textSetting({}, 'verify', verify)).toBe('off');
+    expect(textSetting({ verify: 'reread' }, 'verify', verify)).toBe('reread');
+    expect(textSetting({}, 'verify', { type: 'string' })).toBe('stream'); // none declared
+    expect(textSetting({}, 'verify', { default: 3 })).toBe('stream'); // not text
+  });
+
+  it('reads a property’s choices from its enum', () => {
+    expect(choicesOf({ type: 'string', enum: ['suffix', 'skip'] })).toEqual(['suffix', 'skip']);
+    expect(choicesOf({ enum: [1, true] })).toEqual(['1', 'true']);
+    expect(choicesOf({ type: 'string' })).toEqual([]);
+    expect(choicesOf(undefined)).toEqual([]);
   });
 
   it('shows a stored flag, else the default', () => {
@@ -158,7 +169,16 @@ describe('layoutSchemaSplit', () => {
 
   it('leaves the layout keys and the roots to the editor, and the rest to the generated form', () => {
     const split = layoutSchemaSplit(folder);
-    expect(split?.showRoot).toBe(true);
+    expect(split?.fields).toEqual({
+      preset: { type: 'string' },
+      folder_template: { type: 'string' },
+      filename_template: { type: 'string' },
+      root: { type: 'string', widget: 'dir' },
+      videos_root: { type: 'string', widget: 'dir' },
+      collision: { type: 'string' },
+      verify: { type: 'string' },
+      write_manifest: { type: 'boolean' },
+    });
     expect(split?.rest).toEqual({
       type: 'object',
       properties: { create_root: { type: 'boolean' }, min_free_gb: { type: 'number' } },
@@ -167,8 +187,43 @@ describe('layoutSchemaSplit', () => {
     expect(Object.keys(folder.properties)).toHaveLength(10); // the schema itself is left alone
   });
 
+  it('gives the editor only the keys the schema declares: rclone has no root, collision, verify, sidecars or manifest', () => {
+    const rclone = {
+      type: 'object',
+      properties: {
+        folder_template: { type: 'string' },
+        lowercase_ext: { type: 'boolean' },
+        remote: { type: 'string', options: 'rclone/remotes' },
+        path: { type: 'string' },
+      },
+      required: ['remote'],
+    };
+    expect(layoutSchemaSplit(rclone)).toEqual({
+      fields: { folder_template: { type: 'string' }, lowercase_ext: { type: 'boolean' } },
+      rest: { type: 'object', properties: { remote: { type: 'string', options: 'rclone/remotes' }, path: { type: 'string' } }, required: ['remote'] },
+    });
+  });
+
   it('keeps the roots in the generated form for a type whose schema has no root', () => {
     const split = layoutSchemaSplit({ type: 'object', properties: { folder_template: { type: 'string' }, videos_root: { type: 'string' } } });
-    expect(split).toEqual({ showRoot: false, rest: { type: 'object', properties: { videos_root: { type: 'string' } } } });
+    expect(split).toEqual({
+      fields: { folder_template: { type: 'string' } },
+      rest: { type: 'object', properties: { videos_root: { type: 'string' } } },
+    });
+  });
+});
+
+describe('withoutUndeclared', () => {
+  const rcloneFields = { folder_template: { type: 'string' }, lowercase_ext: { type: 'boolean' } };
+
+  it('leaves out the editor’s keys the type does not declare, and keeps every other key', () => {
+    const config = { remote: 'b2', path: 'photos', folder_template: '{YYYY}', preset: 'custom', collision: 'skip', sidecars: true, write_manifest: false };
+    expect(withoutUndeclared(config, rcloneFields)).toEqual({ remote: 'b2', path: 'photos', folder_template: '{YYYY}' });
+    expect(config).toHaveProperty('collision'); // the config itself is left alone
+  });
+
+  it('leaves videos_root to the generated form when the type has no root, and drops it when it has a root but no videos_root', () => {
+    expect(withoutUndeclared({ videos_root: '/v' }, rcloneFields)).toEqual({ videos_root: '/v' });
+    expect(withoutUndeclared({ videos_root: '/v', root: '/r' }, { ...rcloneFields, root: { type: 'string' } })).toEqual({ root: '/r' });
   });
 });

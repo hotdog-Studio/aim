@@ -1,9 +1,10 @@
 'use client';
 
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation.js';
 import type { AimEvent, StateSnapshot } from '@aim/core/events';
 import { sessionExpired } from '../lib/api.ts';
-import { applyEvent, emptyState, parseFrame } from './applyEvent.ts';
+import { applyEvent, departedJobs, emptyState, liveJobIds, parseFrame } from './applyEvent.ts';
 
 export interface LogLine {
   job_id: number;
@@ -15,6 +16,8 @@ export interface LogLine {
 export interface LiveState extends StateSnapshot {
   connected: boolean;
   lastLog: LogLine[];
+  /** How many jobs have left the live set (ended) since the hook started, each counted once. */
+  jobsEnded: number;
 }
 
 export interface EventsOptions {
@@ -30,11 +33,21 @@ const BACKOFF_MAX_MS = 10_000;
 
 type Update = (s: LiveState) => LiveState;
 
+/**
+ * `next` as the live state after `s`, counting the jobs that left the live set between the two.
+ * Counted here, on every transition, so two frames that React renders together (a job that
+ * appears and ends at once) still count their job.
+ */
+function advance(s: LiveState, next: StateSnapshot): LiveState {
+  const ended = departedJobs(liveJobIds(s), liveJobIds(next)).length;
+  return { ...next, connected: s.connected, lastLog: s.lastLog, jobsEnded: s.jobsEnded + ended };
+}
+
 // State updaters, kept at module level so the effect's handlers stay shallow.
 const withConnected = (connected: boolean): Update => (s) => ({ ...s, connected });
-const withSnapshot = (snap: StateSnapshot): Update => (s) => ({ ...snap, connected: s.connected, lastLog: s.lastLog });
+const withSnapshot = (snap: StateSnapshot): Update => (s) => advance(s, snap);
 const withLog = (entry: LogLine): Update => (s) => ({ ...s, lastLog: [...s.lastLog, entry].slice(-LOG_RING) });
-const withEvent = (e: AimEvent): Update => (s) => ({ ...applyEvent(s, e), connected: s.connected, lastLog: s.lastLog });
+const withEvent = (e: AimEvent): Update => (s) => advance(s, applyEvent(s, e));
 
 const toLogin = (): void => window.location.assign('/login');
 
@@ -59,12 +72,24 @@ function updateFor(e: AimEvent): Update {
  * snapshot is applied only if no `state` frame has arrived since the open (the worker's stream
  * starts with one, which is fresher). A dropped stream is retried with a backoff of 1 s doubling
  * to 10 s, unless `/api/state` then answers 401: the session is gone, so `onUnauthorized` runs.
+ * A job that leaves the live set (a `job` or `state` frame drops it: it ended) leaves the page's
+ * server-rendered parts stale, the recent jobs or the job's own page: `router.refresh()` runs once
+ * for each such job.
  */
 export function useEvents(initial: StateSnapshot = emptyState, options: EventsOptions = {}): LiveState {
-  const [live, setLive] = useState<LiveState>({ ...initial, connected: false, lastLog: [] });
+  const [live, setLive] = useState<LiveState>({ ...initial, connected: false, lastLog: [], jobsEnded: 0 });
   const backoff = useRef(BACKOFF_START_MS);
   const sessionGone = useEffectEvent(() => (options.onUnauthorized ?? toLogin)());
   const snapshotDone = useEffectEvent((applied: boolean) => options.onSnapshot?.(applied));
+  const router = useRouter();
+  const refreshed = useRef(0);
+
+  useEffect(() => {
+    while (refreshed.current < live.jobsEnded) {
+      refreshed.current += 1;
+      router.refresh();
+    }
+  }, [live.jobsEnded, router]);
 
   useEffect(() => {
     let cancelled = false;

@@ -16,6 +16,7 @@ function stubFetch(res: Response) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('api', () => {
@@ -78,7 +79,23 @@ describe('sessionExpired', () => {
   it('is true when /api/state answers 401', async () => {
     stubFetch(reply(401, { error: 'Not signed in' }));
     expect(await sessionExpired()).toBe(true);
-    expect(fetchMock).toHaveBeenCalledWith('/api/state', { credentials: 'same-origin' });
+    expect(fetchMock).toHaveBeenCalledWith('/api/state', { credentials: 'same-origin', signal: expect.any(AbortSignal) });
+  });
+
+  it('gives up after 5 s without an answer: that is no proof of expiry', async () => {
+    const timeoutOf = AbortSignal.timeout.bind(AbortSignal);
+    // The probe asks for 5 s; the test lets that signal fire after 10 ms.
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => timeoutOf(10));
+    fetchMock.mockReset();
+    fetchMock.mockImplementation(
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => reject(init.signal?.reason as Error));
+        }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await sessionExpired()).toBe(false);
+    expect(timeout).toHaveBeenCalledWith(5000);
   });
 
   it.each([200, 403, 502, 503])('is false when it answers %i', async (status) => {

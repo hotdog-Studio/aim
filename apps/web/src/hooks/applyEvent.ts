@@ -26,6 +26,16 @@ export function parseFrame(data: string): AimEvent | undefined {
   return typeof type === 'string' && EVENT_TYPES.has(type) ? (parsed as AimEvent) : undefined;
 }
 
+/** The ids of the jobs the worker has in hand: running, or waiting in the queue. */
+export function liveJobIds(state: Pick<StateSnapshot, 'jobs' | 'queue'>): ReadonlySet<number> {
+  return new Set([...state.jobs.map((j) => j.id), ...state.queue]);
+}
+
+/** The ids in `before` that `after` no longer has: the jobs that left the live set between the two. */
+export function departedJobs(before: ReadonlySet<number>, after: ReadonlySet<number>): number[] {
+  return [...before].filter((id) => !after.has(id));
+}
+
 function upsert<T extends { id: string | number }>(list: T[], item: T): T[] {
   return list.some((x) => x.id === item.id) ? list.map((x) => (x.id === item.id ? item : x)) : [...list, item];
 }

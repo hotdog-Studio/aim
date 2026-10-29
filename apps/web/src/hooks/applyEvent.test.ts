@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DeviceView, JobView, StateSnapshot } from '@aim/core/events';
-import { applyEvent, emptyState, parseFrame } from './applyEvent.ts';
+import { applyEvent, departedJobs, emptyState, liveJobIds, parseFrame } from './applyEvent.ts';
 
 const device = (id: string, extra: Partial<DeviceView> = {}): DeviceView => ({ id, state: 'waiting', sourceKind: 'fake', hasRules: true, ...extra });
 const job = (id: number, extra: Partial<JobView> = {}): JobView => ({
@@ -51,6 +51,20 @@ describe('applyEvent', () => {
     applyEvent(s, { type: 'device_removed', id: 'a' });
     applyEvent(s, { type: 'job', job: job(1, { status: 'success' }) });
     expect(s).toEqual(copy);
+  });
+});
+
+describe('jobs leaving the live set', () => {
+  it('counts the running and the queued jobs as live', () => {
+    expect([...liveJobIds(base({ jobs: [job(7)], queue: [8, 9] }))]).toEqual([7, 8, 9]);
+    expect([...liveJobIds(base({ jobs: [job(7, { status: 'queued' })], queue: [7] }))]).toEqual([7]);
+    expect(liveJobIds(emptyState).size).toBe(0);
+  });
+
+  it('names each job that a newer set no longer has; a job that starts running stays', () => {
+    expect(departedJobs(new Set([7, 8, 9]), new Set([8, 10]))).toEqual([7, 9]);
+    expect(departedJobs(new Set([8, 9]), liveJobIds(base({ jobs: [job(8)], queue: [9] })))).toEqual([]);
+    expect(departedJobs(new Set(), new Set([1]))).toEqual([]);
   });
 });
 
