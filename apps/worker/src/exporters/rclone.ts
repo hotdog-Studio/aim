@@ -12,14 +12,19 @@ import { commandExists, SysError } from '../sys.ts';
 import { DestinationClaims } from './claims.ts';
 import { withSuffix } from './folder.ts';
 
-/** The backends whose own options (`--<backend>-<option>[=value]`) an instance may set. */
+/** The backends whose own options (`--<backend>-<option>=<value>`) an instance may set. */
 const FLAG_BACKENDS = ['s3', 'drive', 'b2', 'sftp', 'smb', 'onedrive', 'azureblob', 'gcs', 'webdav', 'ftp'];
 /** The bare global switches an instance may set. */
 const FLAG_SWITCHES = ['fast-list', 'no-check-dest', 'ignore-checksum', 'size-only'];
 
-/** The `extra_flags` an rclone instance may add to rcd: backend options and four safe switches. */
+/**
+ * The `extra_flags` an rclone instance may add to rcd: backend options and four safe switches. A
+ * backend option always carries its value after `=` (a boolean one as `=true`, R129): every
+ * instance's flags share one rcd argv, where a value-taking option without one would take the
+ * next instance's flag as its value.
+ */
 export const RCLONE_FLAG_ALLOWLIST = new RegExp(
-  `^--(${FLAG_BACKENDS.join('|')})-[a-z0-9-]+(=.*)?$|^--(${FLAG_SWITCHES.join('|')})$`,
+  `^--(${FLAG_BACKENDS.join('|')})-[a-z0-9-]+=.*$|^--(${FLAG_SWITCHES.join('|')})$`,
 );
 
 /**

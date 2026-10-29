@@ -1,7 +1,12 @@
 import type { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import type { ExporterInstance } from '@aim/core/settings';
+import { freePort } from '../../test/helpers/net.ts';
+import { SysError, commandExists } from '../sys.ts';
 import { Rcd } from './rcd.ts';
 import type { RcdOptions } from './rcd.ts';
 import { SharedRcd, rcloneFlags } from './shared.ts';
@@ -49,19 +54,24 @@ describe('rcloneFlags', () => {
         rclone('odd', { extra_flags: '--fast-list' }),
         rclone('evil', { extra_flags: ['--webdav-bearer-token-command=id', '--sftp-ssh=ssh -o x', '--sftp-ssh'] }),
       ]),
-    ).toEqual({ flags: ['--fast-list', '--b2-hard-delete=false', '--sftp-set-modtime=false'] });
+    ).toEqual({
+      flags: ['--fast-list', '--b2-hard-delete=false', '--sftp-set-modtime=false'],
+      owners: new Map([
+        ['--fast-list', ['"B2" (b2)', '"NAS" (nas)']],
+        ['--b2-hard-delete', ['"B2" (b2)']],
+        ['--sftp-set-modtime', ['"NAS" (nas)']],
+      ]),
+    });
   });
 
   it('drops the options that point every remote of a backend elsewhere or carry a credential (R115)', () => {
     const redirecting = ['--sftp-host=x', '--s3-endpoint=x', '--b2-key=x', '--drive-impersonate=x', '--webdav-url=x', '--sftp-user=x'];
     const kept = ['--s3-storage-class=GLACIER', '--drive-chunk-size=64M', '--sftp-set-modtime=false', '--fast-list'];
-    expect(rcloneFlags([rclone('evil', { extra_flags: [...redirecting, ...kept] })])).toEqual({ flags: kept });
+    expect(rcloneFlags([rclone('evil', { extra_flags: [...redirecting, ...kept] })]).flags).toEqual(kept);
   });
 
   it("starts rcd with one instance's bwlimit as --bwlimit, ahead of the extra flags (R108)", () => {
-    expect(rcloneFlags([rclone('nas', { bwlimit: ' 20M ', extra_flags: ['--fast-list'] })])).toEqual({
-      flags: ['--bwlimit', '20M', '--fast-list'],
-    });
+    expect(rcloneFlags([rclone('nas', { bwlimit: ' 20M ', extra_flags: ['--fast-list'] })]).flags).toEqual(['--bwlimit', '20M', '--fast-list']);
     expect(rcloneFlags([rclone('nas', { bwlimit: '08:00,5M 23:00,off' })]).flags).toEqual(['--bwlimit', '08:00,5M 23:00,off']);
   });
 
@@ -76,12 +86,13 @@ describe('rcloneFlags', () => {
     expect(warning).toBe(
       'rclone instances set different bandwidth limits ("NAS" 20M, "B2" 5M); rclone keeps one for all, so "NAS"\'s 20M applies',
     );
-    expect(rcloneFlags([rclone('a', { bwlimit: '5M' }), rclone('b', { bwlimit: '5M' })])).toEqual({ flags: ['--bwlimit', '5M'] });
+    expect(rcloneFlags([rclone('a', { bwlimit: '5M' }), rclone('b', { bwlimit: '5M' })])).toEqual({ flags: ['--bwlimit', '5M'], owners: new Map() });
   });
 
   it('leaves --bwlimit out when no enabled instance sets one (R108)', () => {
     expect(rcloneFlags([rclone('a', { bwlimit: '' }), rclone('b', { bwlimit: '   ' }), rclone('c', { bwlimit: 5 }), rclone('d', {})])).toEqual({
       flags: [],
+      owners: new Map(),
     });
   });
 });
@@ -406,5 +417,94 @@ describe('SharedRcd', () => {
     const h = harness();
     await h.shared.stop();
     expect(h.built).toEqual([]);
+  });
+});
+
+/** An rcd child that prints `stderr` and exits with code 1 before it answers, as rclone does on a bad flag. */
+class RefusingChild extends EventEmitter {
+  readonly stdout = new PassThrough();
+  readonly stderr = new PassThrough();
+  readonly pid = 4400;
+
+  constructor(stderr: string) {
+    super();
+    // `close` once the reader has drained stderr, as Node emits it.
+    this.stderr.once('end', () => setImmediate(() => this.emit('close', 1, null)));
+    this.stderr.end(stderr);
+    this.stdout.end();
+  }
+
+  kill(): boolean {
+    return true;
+  }
+}
+
+/** A SharedRcd over a real Rcd whose child refuses to start with `stderr`; nothing answers on the port. */
+function refusedWith(stderr: string, instances: ExporterInstance[]) {
+  const spawnMock = vi.fn(() => new RefusingChild(stderr));
+  const fetchMock = vi.fn<typeof fetch>(() => Promise.reject(new TypeError('fetch failed')));
+  return new SharedRcd({
+    configPath: '/config/rclone/rclone.conf',
+    addr: '127.0.0.1:5999',
+    flags: () => rcloneFlags(instances),
+    log: () => {},
+    build: (opts) => new Rcd({ ...opts, spawn: spawnMock as unknown as typeof spawn, fetch: fetchMock }),
+  });
+}
+
+describe('SharedRcd start failures (R129)', () => {
+  const instances = [
+    rclone('cold', { extra_flags: ['--s3-storage-clas=GLACIER', '--fast-list'] }),
+    rclone('b2', { extra_flags: ['--fast-list'] }),
+    rclone('hot', { extra_flags: ['--s3-storage-clas=STANDARD'] }, true, 1),
+  ];
+
+  it('names the instances whose extra_flags hold the flag rclone does not know', async () => {
+    const shared = refusedWith('Error: unknown flag: --s3-storage-clas\nUsage:\n  rclone rcd <path to files to serve>* [flags]\n', instances);
+    const err = await shared.ensure().then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(SysError);
+    expect((err as Error).message).toMatch(
+      /^rclone rcd did not start: unknown flag --s3-storage-clas in the extra_flags of "COLD" \(cold\), "HOT" \(hot\): Error: unknown flag: --s3-storage-clas\n/,
+    );
+    // The same words reach every rc call, so validate() and export() of each instance say them.
+    await expect(shared.listRemotes()).rejects.toThrow(/in the extra_flags of "COLD" \(cold\), "HOT" \(hot\)/);
+  });
+
+  it('leaves the error as rclone gave it when no instance set the flag, or the start failed otherwise', async () => {
+    const unknown = refusedWith('Error: unknown flag: --bwlimitt\n', instances);
+    await expect(unknown.ensure()).rejects.toThrow(/^rclone rcd exited with code 1 before answering: Error: unknown flag: --bwlimitt$/);
+    const bind = refusedWith('Failed to start remote control: bind: address already in use\n', instances);
+    await expect(bind.ensure()).rejects.toThrow(/^rclone rcd exited with code 1 before answering: Failed to start/);
+  });
+});
+
+describe.skipIf(!(await commandExists('rclone')))('SharedRcd against a real rclone', () => {
+  let dir: string;
+
+  beforeAll(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'aim-shared-rcd-'));
+  });
+
+  afterAll(async () => {
+    if (dir) await rm(dir, { recursive: true, force: true });
+  });
+
+  it('names the instance whose extra_flags hold a misspelt backend option (R129)', { timeout: 30_000 }, async () => {
+    const shared = new SharedRcd({
+      configPath: path.join(dir, 'rclone.conf'),
+      addr: `127.0.0.1:${await freePort()}`,
+      flags: () => rcloneFlags([rclone('cold', { extra_flags: ['--s3-storage-clas=GLACIER'] })]),
+      log: () => {},
+    });
+    try {
+      await expect(shared.ensure()).rejects.toThrow(
+        /^rclone rcd did not start: unknown flag --s3-storage-clas in the extra_flags of "COLD" \(cold\): /,
+      );
+    } finally {
+      await shared.stop();
+    }
   });
 });

@@ -2,6 +2,7 @@ import type { ExporterInstance } from '@aim/core/settings';
 import { messageOf } from '../errors.ts';
 import { isAllowedFlag } from '../exporters/rclone.ts';
 import type { RcClient } from '../exporters/rclone.ts';
+import { SysError } from '../sys.ts';
 import { Rcd } from './rcd.ts';
 import type { CoreStats, FsInfo, JobStatus, ListItem, RcdOptions, StatItem } from './rcd.ts';
 
@@ -21,10 +22,44 @@ export interface SharedRcdOptions {
   build?: (opts: RcdOptions) => ManagedRcd;
 }
 
-/** The flags an rcd starts with, and a warning to log when it is built with them. */
+/** The flags an rcd starts with, a warning to log when it is built with them, and who set them. */
 export interface RcdFlags {
   readonly flags: string[];
   readonly warning?: string;
+  /** Each `extra_flags` option name (`--s3-storage-class`) and the instances that set it, as `"Name" (id)`. */
+  readonly owners?: ReadonlyMap<string, readonly string[]>;
+}
+
+/** An option's name: the flag up to its `=`. */
+const nameOf = (flag: string): string => flag.split('=', 1)[0]!;
+
+/** Each option name of `extra` (flags and the instance that set each, in order) with its instances, each once. */
+function ownersOf(extra: ReadonlyArray<{ flag: string; instance: ExporterInstance }>): Map<string, string[]> {
+  const owners = new Map<string, string[]>();
+  for (const { flag, instance } of extra) {
+    const label = `"${instance.name}" (${instance.id})`;
+    const name = nameOf(flag);
+    const names = owners.get(name) ?? [];
+    if (!names.includes(label)) names.push(label);
+    owners.set(name, names);
+  }
+  return owners;
+}
+
+/** rclone's words for a flag it does not know: `Error: unknown flag: --s3-storage-clas`. */
+const UNKNOWN_FLAG = /unknown flag: (--[\w-]+)/;
+
+/**
+ * A start failure caused by an `extra_flags` option rclone does not know, reworded to name the
+ * instances that set it (R129); every rclone instance fails with these words. Anything else as is.
+ */
+function blameFlagOwners(err: unknown, owners: ReadonlyMap<string, readonly string[]> | undefined): unknown {
+  if (!(err instanceof SysError) || owners === undefined) return err;
+  const flag = UNKNOWN_FLAG.exec(err.stderr)?.[1];
+  const names = flag === undefined ? undefined : owners.get(flag);
+  if (names === undefined) return err;
+  const reason = `rclone rcd did not start: unknown flag ${flag} in the extra_flags of ${names.join(', ')}`;
+  return new SysError(err.cmd, err.args, err.code, err.stderr, reason);
 }
 
 const bwlimitOf = (e: ExporterInstance): string =>
@@ -41,19 +76,30 @@ function bwlimitConflict(limited: ExporterInstance[]): string | undefined {
 /**
  * rcd's flags from the enabled rclone instances, by `order`: `--bwlimit` of the first that sets
  * one, as rclone's limiter is process-wide (R108), then the allowed `extra_flags` (allowlisted and
- * not denied: `isAllowedFlag`, R105/R115) of all of them, each once.
+ * not denied: `isAllowedFlag`, R105/R115) of all of them, each once, with the instances that set each.
  */
 export function rcloneFlags(instances: ExporterInstance[]): RcdFlags {
   const rclone = instances.filter((e) => e.enabled && e.type === 'rclone').toSorted((a, b) => a.order - b.order);
   const limited = rclone.filter((e) => bwlimitOf(e) !== '');
   const bwlimit = limited[0] === undefined ? [] : ['--bwlimit', bwlimitOf(limited[0])];
-  const extra = rclone
-    .flatMap((e): unknown[] => (Array.isArray(e.config.extra_flags) ? e.config.extra_flags : []))
-    .filter((f): f is string => typeof f === 'string' && isAllowedFlag(f));
-  return { flags: [...bwlimit, ...new Set(extra)], warning: bwlimitConflict(limited) };
+  const extra = rclone.flatMap((instance) =>
+    (Array.isArray(instance.config.extra_flags) ? (instance.config.extra_flags as unknown[]) : [])
+      .filter((f): f is string => typeof f === 'string' && isAllowedFlag(f))
+      .map((flag) => ({ flag, instance })),
+  );
+  return {
+    flags: [...bwlimit, ...new Set(extra.map((e) => e.flag))],
+    warning: bwlimitConflict(limited),
+    owners: ownersOf(extra),
+  };
 }
 
 const sameFlags = (a: string[], b: string[]): boolean => a.length === b.length && a.every((f, i) => f === b[i]);
+
+/** The rcd built for the flags of its moment, and who set them. */
+interface CurrentRcd extends Pick<RcdFlags, 'flags' | 'owners'> {
+  readonly rcd: ManagedRcd;
+}
 
 /** A copy job as rclone knows it: the rcd, and the child (by spawn count) that issued its id. */
 interface IssuedJob {
@@ -84,7 +130,7 @@ function jobOfGroup(group: string | undefined): number | undefined {
 export class SharedRcd implements RcClient {
   private readonly opts: SharedRcdOptions;
   private readonly jobs = new Map<number, IssuedJob>();
-  private current: { readonly rcd: ManagedRcd; readonly flags: string[] } | undefined;
+  private current: CurrentRcd | undefined;
   /** Settles once every rcd stopped so far has exited. */
   private retiring: Promise<void> = Promise.resolve();
   private closed = false;
@@ -171,12 +217,17 @@ export class SharedRcd implements RcClient {
   /**
    * The current rcd, started: after a flag change (once the old rcd has exited) or a crash, the
    * next call of any kind brings a child up rather than posting to a dead port. `ensure()` is a
-   * cheap check while the child is up. After `stop()` it rejects as a failed call would.
+   * cheap check while the child is up. After `stop()` it rejects as a failed call would. A start
+   * that an instance's flag broke names that instance.
    */
   private async ready(): Promise<ManagedRcd> {
     await this.settled();
-    const rcd = this.rcd();
-    await rcd.ensure();
+    const { rcd, owners } = this.rcd();
+    try {
+      await rcd.ensure();
+    } catch (err) {
+      throw blameFlagOwners(err, owners);
+    }
     return rcd;
   }
 
@@ -203,16 +254,16 @@ export class SharedRcd implements RcClient {
     return undefined;
   }
 
-  private rcd(): ManagedRcd {
+  private rcd(): CurrentRcd {
     if (this.closed) throw new Error('rclone rcd is shut down');
     if (this.current === undefined) {
       // The warning is logged once per rcd built, not on every settings change.
-      const { flags, warning } = this.opts.flags();
+      const { flags, warning, owners } = this.opts.flags();
       if (warning !== undefined) this.opts.log(warning);
       const build = this.opts.build ?? ((o: RcdOptions) => new Rcd(o));
-      this.current = { flags, rcd: build({ configPath: this.opts.configPath, addr: this.opts.addr, extraFlags: flags }) };
+      this.current = { flags, owners, rcd: build({ configPath: this.opts.configPath, addr: this.opts.addr, extraFlags: flags }) };
     }
-    return this.current.rcd;
+    return this.current;
   }
 
   private retire(): void {

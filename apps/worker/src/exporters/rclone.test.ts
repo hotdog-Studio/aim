@@ -163,33 +163,41 @@ const runExport = (config: Record<string, unknown>, files: MediaFile[], ctx = co
 const byLocation = (results: FileResult[]) => results.map((r) => r.location!).sort((a, b) => (a < b ? -1 : 1));
 
 describe('the rclone config', () => {
-  it('is the allowlist pattern of the plan', () => {
+  it('is the allowlist pattern of the plan, with the value of a backend option mandatory (R129)', () => {
     expect(RCLONE_FLAG_ALLOWLIST.source).toBe(
-      String.raw`^--(s3|drive|b2|sftp|smb|onedrive|azureblob|gcs|webdav|ftp)-[a-z0-9-]+(=.*)?$|^--(fast-list|no-check-dest|ignore-checksum|size-only)$`,
+      String.raw`^--(s3|drive|b2|sftp|smb|onedrive|azureblob|gcs|webdav|ftp)-[a-z0-9-]+=.*$|^--(fast-list|no-check-dest|ignore-checksum|size-only)$`,
     );
     expect(RCLONE_FLAG_ALLOWLIST.flags).toBe('');
   });
 
-  it('allows backend flags and the four bare flags, nothing else', () => {
-    const allowed = ['--s3-storage-class=GLACIER', '--drive-chunk-size=64M', '--sftp-set-modtime', '--fast-list', '--no-check-dest', '--ignore-checksum', '--size-only'];
+  it('allows backend options as --name=value and the four bare switches, nothing else', () => {
+    const allowed = ['--s3-storage-class=GLACIER', '--drive-chunk-size=64M', '--sftp-set-modtime=true', '--fast-list', '--no-check-dest', '--ignore-checksum', '--size-only'];
     const refused = ['--rm-rf', '--delete-after', '--fast-list=1', '--s3', '--S3-storage-class=x', '--config=/etc/x', '-v'];
     expect(allowed.filter((f) => RCLONE_FLAG_ALLOWLIST.test(f))).toEqual(allowed);
     expect(allowed.filter((f) => isAllowedFlag(f))).toEqual(allowed);
     expect(refused.filter((f) => RCLONE_FLAG_ALLOWLIST.test(f) || isAllowedFlag(f))).toEqual([]);
   });
 
+  it('refuses a backend option without =value, which could take the next flag in the shared argv as its value (R129)', () => {
+    const bare = ['--sftp-set-modtime', '--s3-storage-class', '--drive-chunk-size'];
+    expect(bare.filter((f) => RCLONE_FLAG_ALLOWLIST.test(f) || isAllowedFlag(f))).toEqual([]);
+    const issues = RcloneConfigSchema.safeParse({ remote: 'b2', extra_flags: ['--s3-storage-class', '--fast-list'] }).error?.issues;
+    expect(issues?.map((i) => [i.path.join('.'), i.message])).toEqual([['extra_flags.0', 'Flag not allowed']]);
+    expect(RcloneConfigSchema.safeParse({ remote: 'b2', extra_flags: ['--sftp-set-modtime=true', '--s3-storage-class='] }).success).toBe(true);
+  });
+
   it('refuses the backend options that run a program, which the pattern lets through (R105)', () => {
     const running = [
       "--webdav-bearer-token-command=sh -c 'id > /tmp/x'",
-      '--webdav-bearer-token-command',
+      '--webdav-bearer-token-command=id',
       '--sftp-server-command=/bin/sh',
       '--sftp-ssh=ssh -o ProxyCommand=x',
-      '--sftp-ssh',
+      '--sftp-ssh=ssh',
     ];
     expect(running.filter((f) => RCLONE_FLAG_ALLOWLIST.test(f))).toEqual(running);
     expect(running.filter((f) => isAllowedFlag(f))).toEqual([]);
     // Only the option name decides: these merely start or end like one that runs a program.
-    expect(isAllowedFlag('--sftp-ssh-agent')).toBe(true);
+    expect(isAllowedFlag('--sftp-ssh-agent=true')).toBe(true);
     expect(isAllowedFlag('--sftp-command-timeout=1m')).toBe(true);
     expect(isAllowedFlag('--s3-storage-class=x-command')).toBe(true);
     const issues = RcloneConfigSchema.safeParse({ remote: 'b2', extra_flags: ['--fast-list', ...running] }).error?.issues;
