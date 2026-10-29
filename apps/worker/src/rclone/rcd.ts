@@ -58,7 +58,7 @@ export interface ListItem {
 
 const RCLONE = 'rclone';
 const DEFAULT_ADDR = '127.0.0.1:5572';
-/** How long a new rcd has to answer `rc/noop`. */
+/** How long a new rcd has to answer `core/pid` with its own pid. */
 const READY_TIMEOUT_MS = 10_000;
 const POLL_MS = 100;
 /** How long the child has to exit after SIGTERM, and again after SIGKILL. */
@@ -66,6 +66,22 @@ const STOP_GRACE_MS = 3_000;
 /** The stderr kept for error messages. */
 const TAIL_CHARS = 4096;
 const JSON_HEADERS = { 'content-type': 'application/json' };
+/** The RCLONE_* settings rcd keeps from the parent: an encrypted rclone.conf needs them. */
+const KEPT_RCLONE_ENV = new Set(['RCLONE_CONFIG_PASS', 'RCLONE_PASSWORD_COMMAND']);
+
+/**
+ * `env` without its RCLONE_* settings, bar KEPT_RCLONE_ENV: a stray RCLONE_DRY_RUN or
+ * RCLONE_IGNORE_EXISTING would turn every copy into a no-op reported as success (R101).
+ * Names compare upper-cased, as Windows reads them.
+ */
+function rcdEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    Object.entries(env).filter(([key]) => {
+      const name = key.toUpperCase();
+      return !name.startsWith('RCLONE_') || KEPT_RCLONE_ENV.has(name);
+    }),
+  );
+}
 
 /** A non-2xx rc answer: its HTTP status and rclone's `error` text. */
 export class RcloneError extends Error {
@@ -280,11 +296,15 @@ export class Rcd {
 
   private async start(): Promise<void> {
     const proc = new RcdChild(
-      this.spawnFn(RCLONE, this.args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }),
+      this.spawnFn(RCLONE, this.args, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        env: rcdEnv(process.env),
+      }),
     );
     this.proc = proc;
     try {
-      await this.waitReady(proc);
+      await this.waitReady(proc, Date.now() + READY_TIMEOUT_MS);
     } catch (err) {
       await proc.terminate();
       throw err;
@@ -292,29 +312,32 @@ export class Rcd {
     proc.ready = true;
   }
 
-  /** Polls `rc/noop` until it answers 200; fails once the child ends, or after READY_TIMEOUT_MS. */
-  private async waitReady(proc: RcdChild): Promise<void> {
-    const deadline = Date.now() + READY_TIMEOUT_MS;
-    while (!proc.ended) {
-      const left = deadline - Date.now();
-      if (left <= 0) {
-        const reason = `rclone rcd did not answer on ${this.addr} within ${READY_TIMEOUT_MS / 1000} s`;
-        throw this.startError(proc, reason);
-      }
-      // A 200 after our child ended came from some other process on the port.
-      if ((await this.answersNoop(left)) && !proc.ended) return;
-      await sleep(Math.min(POLL_MS, left));
+  /**
+   * Polls `core/pid` every POLL_MS until it answers with our child's pid, so an rcd some other
+   * process left on the port is never driven (R101); fails once the child ends, or at `deadline`.
+   * `foreignPid` is the last other pid that answered.
+   */
+  private async waitReady(proc: RcdChild, deadline: number, foreignPid?: number): Promise<void> {
+    if (proc.ended) throw this.startError(proc, proc.endReason(), foreignPid);
+    const left = deadline - Date.now();
+    if (left <= 0) {
+      const reason = `rclone rcd did not answer on ${this.addr} within ${READY_TIMEOUT_MS / 1000} s`;
+      throw this.startError(proc, reason, foreignPid);
     }
-    throw this.startError(proc, proc.endReason());
+    const pid = await this.answeringPid(left);
+    if (pid !== undefined && pid === proc.child.pid) return;
+    await sleep(Math.min(POLL_MS, left));
+    return this.waitReady(proc, deadline, pid ?? foreignPid);
   }
 
-  private async answersNoop(timeoutMs: number): Promise<boolean> {
+  /** The pid the rcd on `addr` reports from `core/pid`; undefined while nothing answers with one. */
+  private async answeringPid(timeoutMs: number): Promise<number | undefined> {
     try {
-      const res = await this.post('rc/noop', {}, AbortSignal.timeout(timeoutMs));
-      await res.text();
-      return res.status === 200;
+      const res = await this.post('core/pid', {}, AbortSignal.timeout(timeoutMs));
+      const { pid } = JSON.parse(await res.text()) as { pid?: unknown };
+      return res.ok && typeof pid === 'number' ? pid : undefined;
     } catch {
-      return false; // not listening yet
+      return undefined; // not listening yet, or not rclone
     }
   }
 
@@ -327,7 +350,10 @@ export class Rcd {
     });
   }
 
-  private startError(proc: RcdChild, reason: string): SysError {
-    return new SysError(RCLONE, this.args, proc.code, proc.stderrTail, reason);
+  /** `reason`, the port's holder when another rcd answered, and the stderr tail. */
+  private startError(proc: RcdChild, reason: string, foreignPid: number | undefined): SysError {
+    const held =
+      foreignPid === undefined ? '' : `; the port is held by another process (pid ${foreignPid})`;
+    return new SysError(RCLONE, this.args, proc.code, proc.stderrTail, reason + held);
   }
 }
