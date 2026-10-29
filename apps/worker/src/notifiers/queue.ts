@@ -82,7 +82,10 @@ export class NotifyQueue {
   private readonly waiting: Delivery[] = [];
   private readonly results = new Map<string, NotifierResult>();
   private idleWaiters: Array<() => void> = [];
+  /** Ends the retry wait in progress, if any. */
+  private readonly retryWakers = new Set<() => void>();
   private busy = false;
+  private stopping = false;
 
   constructor(deps: NotifyQueueDeps) {
     this.deps = deps;
@@ -121,6 +124,16 @@ export class NotifyQueue {
     return new Promise<void>((resolve) => {
       this.idleWaiters.push(resolve);
     });
+  }
+
+  /**
+   * The worker is stopping (R116): from now on a failed attempt is final, with no backoff and no
+   * retry, and a retry wait in progress ends at once with its last failure; so every message
+   * left gets at most one attempt (one timeout) and the shutdown's drain bound holds.
+   */
+  shuttingDown(): void {
+    this.stopping = true;
+    for (const wake of [...this.retryWakers]) wake();
   }
 
   /** An instance that cannot be built is a failed delivery of its own; the others are unaffected. */
@@ -196,13 +209,25 @@ export class NotifyQueue {
       await this.attempt(d);
       return undefined;
     } catch (e) {
-      if (attempt >= this.retries) return messageOf(e);
-      const wait = this.backoffMs[Math.min(attempt, this.backoffMs.length - 1)] ?? 0;
-      await new Promise<void>((resolve) => {
-        this.timer(resolve, wait);
-      });
+      if (attempt >= this.retries || this.stopping) return messageOf(e);
+      await this.backoff(attempt);
+      if (this.stopping) return messageOf(e);
       return this.sendWithRetries(d, attempt + 1);
     }
+  }
+
+  /** The wait before retry `attempt + 1`; `shuttingDown()` ends it early. */
+  private backoff(attempt: number): Promise<void> {
+    const wait = this.backoffMs[Math.min(attempt, this.backoffMs.length - 1)] ?? 0;
+    return new Promise<void>((resolve) => {
+      const wake = (): void => {
+        clearTimeout(handle);
+        this.retryWakers.delete(wake);
+        resolve();
+      };
+      const handle = this.timer(wake, wait);
+      this.retryWakers.add(wake);
+    });
   }
 
   /**

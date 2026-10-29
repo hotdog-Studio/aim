@@ -19,7 +19,7 @@ import { runImport } from './importer.ts';
 import type { ImportDeps } from './importer.ts';
 import { JobQueue } from './jobs.ts';
 import type { QueuedJob } from './jobs.ts';
-import { INTERRUPTED, cleanWorkDirs, failUnfinished, markInterruptedJobs, pruneJobLog, shutdown } from './lifecycle.ts';
+import { INTERRUPTED, cleanWorkDirs, failUnfinished, markInterruptedJobs, pruneJobLog, shutdown, trueWithin } from './lifecycle.ts';
 import type { Stoppable } from './lifecycle.ts';
 import { NotifyQueue } from './notifiers/queue.ts';
 import { builtinRegistry, loadDropIns, reportLoadErrors } from './plugins/load.ts';
@@ -123,6 +123,20 @@ async function drainedWithin(queue: JobQueue, ms: number): Promise<boolean> {
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * The shutdown's notification drain (R116): from now on a failed send is final, and the queue gets
+ * `ms` to empty; what is still queued or in delivery then is dropped, and the log says how much.
+ */
+async function drainNotifications(notify: NotifyQueue, ms: number, log: (line: string) => void): Promise<boolean> {
+  notify.shuttingDown();
+  const drained = await trueWithin(notify.drain().then(() => true), ms);
+  if (!drained) {
+    const left = notify.pending();
+    log(`${left} ${left === 1 ? 'notification' : 'notifications'} dropped at shutdown`);
+  }
+  return drained;
 }
 
 /** Start-up recovery: a crash leaves running jobs, work dirs and mounts behind, and old log lines pile up. */
@@ -318,6 +332,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
           bus.emit({ type: 'job', job: { ...view, status: 'failed' } });
         }
       },
+      drainNotifications: (ms) => drainNotifications(notify, ms, log),
       close,
       stop: (graceMs = DEFAULT_GRACE_MS) => shutdown(handle, graceMs),
     };

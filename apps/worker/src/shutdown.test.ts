@@ -4,9 +4,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { eq } from 'drizzle-orm';
-import { exportResults, importedFiles, jobFiles, jobLog, jobs, openDb, settings, volumes } from '@aim/core/db';
+import { z } from 'zod';
+import { exportResults, importedFiles, jobFiles, jobLog, jobs, notificationLog, openDb, settings, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
-import type { ExporterType, Source } from '@aim/core/plugins';
+import type { ExporterType, NotifierType, Source } from '@aim/core/plugins';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
 import { createWorker } from './app.ts';
@@ -115,6 +116,55 @@ describe('stop() with a job running', () => {
     }
     expect(existsSync(path.join(configDir, 'work', String(jobId)))).toBe(false);
   }, 60_000);
+});
+
+describe('stop() and notifications still going out (R116)', () => {
+  /** A notifier type whose every send is `send()`. */
+  const notifierType = (typeId: string, send: () => Promise<void>): NotifierType => ({
+    pluginKind: 'notifier',
+    typeId,
+    displayName: typeId,
+    config: z.object({}),
+    create: () => ({ validate: async () => [], test: async () => ({ ok: true, message: 'ok' }), send }),
+  });
+
+  /** A worker with one instance of `type` taking system errors, one of which is already on its way. */
+  async function sending(type: NotifierType, lines: string[]): Promise<{ worker: WorkerHandle; configDir: string }> {
+    const configDir = await tempDir();
+    const worker = await createWorker({ configDir, port: 0, log: (line) => lines.push(line), env: { TZ: 'UTC' }, sources: [] });
+    worker.plugins.register(type);
+    const doc = { version: 1, notifiers: [{ id: 'phone', type: type.typeId, name: 'Phone', events: ['system.error'] }] };
+    worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
+    worker.settings.reload();
+    worker.notify.dispatch({ name: 'system.error', at: new Date().toISOString(), message: 'Only 3.2 GB free on /import' });
+    return { worker, configDir };
+  }
+
+  it('waits for a notification in flight, so its notification_log row is written before the database closes', async () => {
+    const lines: string[] = [];
+    const { worker, configDir } = await sending(notifierType('slow', () => delay(300)), lines);
+    await worker.stop(5000);
+
+    const db: Db = openDb(path.join(configDir, 'aim.db'));
+    try {
+      expect(db.select().from(notificationLog).all()).toMatchObject([{ notifier_id: 'phone', event: 'system.error', ok: 1 }]);
+    } finally {
+      db.sqlite.close();
+    }
+    expect(lines.filter((line) => line.includes('dropped'))).toEqual([]);
+  });
+
+  it('gives a notifier that never answers only the grace left, then logs the notification dropped', async () => {
+    const lines: string[] = [];
+    const { worker } = await sending(notifierType('hang', () => new Promise<void>(() => {})), lines);
+    const started = Date.now();
+    await worker.stop(1000);
+    const took = Date.now() - started;
+    // Bounded by the 1 s of grace, not by the queue's 10 s attempt timeout.
+    expect(took).toBeGreaterThanOrEqual(900);
+    expect(took).toBeLessThan(4000);
+    expect(lines).toContain('1 notification dropped at shutdown');
+  });
 });
 
 describe('start-up recovery', () => {

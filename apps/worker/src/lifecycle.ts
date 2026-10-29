@@ -72,6 +72,9 @@ export function pruneJobLog(db: Db, days = 90, now: Date = new Date()): number {
   return res.changes;
 }
 
+/** The most a shutdown waits for notifications still going out, and never more than the grace left (R116). */
+export const NOTIFY_DRAIN_MS = 5000;
+
 export interface Stoppable {
   /** Stops polling for cards and picking up queued jobs. */
   stopAccepting(): void;
@@ -79,27 +82,38 @@ export interface Stoppable {
   /** Asks running jobs to stop; true when they all ended within `ms`. Never rejects. */
   waitForFileBoundary(ms: number): Promise<boolean>;
   failRunning(message: string): Promise<void>;
+  /** Gives queued notifications up to `ms` to go out; true when they all did. Never rejects. */
+  drainNotifications(ms: number): Promise<boolean>;
   close(): Promise<void>;
 }
 
-/** The one shutdown sequence: stop taking work, give running jobs `graceMs` to end, then close. */
+/**
+ * The one shutdown sequence: stop taking work, give running jobs `graceMs` to end, give the
+ * notifications they raised what is left of it (at most 5 s), then close.
+ */
 export async function shutdown(target: Stoppable, graceMs: number): Promise<void> {
+  const deadline = Date.now() + graceMs;
   target.stopAccepting();
-  if (target.runningJobs() > 0 && !(await endedWithin(target, graceMs))) {
+  if (target.runningJobs() > 0 && !(await trueWithin(target.waitForFileBoundary(graceMs), graceMs))) {
     await target.failRunning(INTERRUPTED);
   }
+  const drainMs = Math.min(NOTIFY_DRAIN_MS, Math.max(0, deadline - Date.now()));
+  await trueWithin(target.drainNotifications(drainMs), drainMs);
   await target.close();
 }
 
-/** The target's own wait, held to `graceMs` here too: a timeout or a rejection counts as not ended. */
-async function endedWithin(target: Stoppable, graceMs: number): Promise<boolean> {
+/**
+ * `wait`'s answer, held to `ms`: false when it has not answered by then, or rejects. The timer
+ * never outlives the race, nor keeps the process alive.
+ */
+export async function trueWithin(wait: Promise<boolean>, ms: number): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<boolean>((resolve) => {
-    timer = setTimeout(() => resolve(false), graceMs);
+    timer = setTimeout(() => resolve(false), ms);
     timer.unref();
   });
   try {
-    return await Promise.race([target.waitForFileBoundary(graceMs).catch(() => false), timeout]);
+    return await Promise.race([wait.catch(() => false), timeout]);
   } finally {
     clearTimeout(timer);
   }

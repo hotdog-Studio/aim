@@ -115,6 +115,10 @@ function stub(over: Partial<Stoppable> = {}) {
     stopAccepting: () => calls.push('stopAccepting'),
     runningJobs: () => 1,
     waitForFileBoundary: () => Promise.resolve(true),
+    drainNotifications: (ms) => {
+      calls.push(`drainNotifications:${ms}`);
+      return Promise.resolve(true);
+    },
     failRunning: (m) => {
       calls.push(`failRunning:${m}`);
       return Promise.resolve();
@@ -155,7 +159,7 @@ describe('shutdown and signal handlers', () => {
     const { exit, handlers } = install(target, 30_000);
     handlers.get('SIGTERM')!();
     await vi.advanceTimersByTimeAsync(2000);
-    expect(calls).toEqual(['stopAccepting', 'close']);
+    expect(calls).toEqual(['stopAccepting', 'drainNotifications:5000', 'close']);
     expect(exit).toHaveBeenCalledWith(0);
   });
 
@@ -167,14 +171,42 @@ describe('shutdown and signal handlers', () => {
     await vi.advanceTimersByTimeAsync(29_999);
     expect(calls).toEqual(['stopAccepting']);
     await vi.advanceTimersByTimeAsync(1);
-    expect(calls).toEqual(['stopAccepting', 'failRunning:interrupted', 'close']);
+    // The grace is spent: notifications get no time of their own.
+    expect(calls).toEqual(['stopAccepting', 'failRunning:interrupted', 'drainNotifications:0', 'close']);
     expect(exit).toHaveBeenCalledWith(0);
   });
 
   it('skips the wait when nothing is running', async () => {
     const { calls, target } = stub({ runningJobs: () => 0 });
     await shutdown(target, 30_000);
-    expect(calls).toEqual(['stopAccepting', 'close']);
+    expect(calls).toEqual(['stopAccepting', 'drainNotifications:5000', 'close']);
+  });
+
+  it('gives notifications min(5 s, the grace left) between the job wait and close (R116)', async () => {
+    const { calls, target } = stub({
+      waitForFileBoundary: () => new Promise((resolve) => setTimeout(() => resolve(true), 1000)),
+    });
+    const done = shutdown(target, 3000);
+    await vi.advanceTimersByTimeAsync(1000);
+    await done;
+    expect(calls).toEqual(['stopAccepting', 'drainNotifications:2000', 'close']);
+  });
+
+  it('holds a drain that never settles to its bound, then closes (R116)', async () => {
+    const { calls, target } = stub({
+      runningJobs: () => 0,
+      drainNotifications: (ms) => {
+        calls.push(`drainNotifications:${ms}`);
+        return new Promise<boolean>(() => {});
+      },
+    });
+    const done = shutdown(target, 30_000);
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(calls).toEqual(['stopAccepting', 'drainNotifications:5000']);
+    await vi.advanceTimersByTimeAsync(1);
+    await done;
+    expect(calls).toEqual(['stopAccepting', 'drainNotifications:5000', 'close']);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('runs once for a second signal and exits 1 when shutdown throws', async () => {
@@ -183,7 +215,7 @@ describe('shutdown and signal handlers', () => {
     handlers.get('SIGTERM')!();
     handlers.get('SIGINT')!();
     await vi.advanceTimersByTimeAsync(0);
-    expect(calls).toEqual(['stopAccepting']);
+    expect(calls).toEqual(['stopAccepting', 'drainNotifications:1000']);
     expect(exit).toHaveBeenCalledTimes(1);
     expect(exit).toHaveBeenCalledWith(1);
   });

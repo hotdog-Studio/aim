@@ -220,6 +220,39 @@ describe('NotifyQueue', () => {
     expect(busEvents).toContainEqual(expect.objectContaining({ type: 'log', job_id: ev.job?.id, level: 'warn', line }));
   });
 
+  it('once shutting down, a failed attempt is final: an ok 0 row after one attempt, no backoff (R116)', async () => {
+    sendImpl = async () => {
+      throw new Error('ntfy answered 500');
+    };
+    const q = queueWith([phone({ events: ['job.problem'] })]);
+    q.shuttingDown();
+    const ev = jobEvent('job.problem', 'failed');
+    q.dispatch(ev);
+    await q.drain();
+
+    expect(sends.map((s) => s.at)).toEqual([0]);
+    expect(logRows()).toEqual([
+      { ts: iso(0), notifier_id: 'phone', event: 'job.problem', job_id: ev.job?.id, ok: 0, error: 'ntfy answered 500' },
+    ]);
+  });
+
+  it('shuttingDown() ends a retry wait at once with the last attempt failed (R116)', async () => {
+    sendImpl = async () => {
+      throw new Error('offline');
+    };
+    const q = queueWith([phone({ events: ['card.detected'] })]);
+    q.dispatch({ name: 'card.detected', at: iso(0) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sends).toHaveLength(1);
+    expect(q.pending()).toBe(1);
+
+    q.shuttingDown();
+    await q.drain();
+    expect(sends).toHaveLength(1);
+    expect(logRows()).toMatchObject([{ ts: iso(0), ok: 0, error: 'offline' }]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('abandons a send that has not settled after 10 s; its late rejection goes nowhere', async () => {
     sendImpl = () =>
       new Promise<void>((_, reject) => {
