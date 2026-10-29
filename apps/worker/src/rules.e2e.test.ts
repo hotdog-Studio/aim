@@ -252,6 +252,33 @@ describe('per-card rules end to end', { timeout: 30_000 }, () => {
     expect(volumeOf('fake-strict')?.rules).toBe(JSON.stringify({ auto_import: false }));
   });
 
+  it('answers 400 to an override value its exporter type’s config schema refuses (R136)', async () => {
+    await plug('values', 'noexif', 'waiting');
+    await patchOk('fake-values', { rules: { auto_import: false } });
+
+    const typed = await send('PATCH', '/volumes/fake-values', { rules: { exporter_overrides: { nas: { folder_template: 42 } } } });
+    expect(typed.status).toBe(400);
+    expect(await typed.json()).toEqual({
+      errors: [{ path: 'rules.exporter_overrides.nas.folder_template', message: expect.any(String) }],
+    });
+
+    // `lost` has a type no plugin provides, so nothing can check an override for it; `backup`'s
+    // stored root is invalid, which is the instance's problem (Settings), not the card's.
+    const lost = { id: 'lost', type: 'lost-drop-in', name: 'Lost', order: 2, enabled: false, config: {} };
+    configure([nas, { ...backup, config: { root: 42 } }, lost]);
+    try {
+      const unknown = await send('PATCH', '/volumes/fake-values', { rules: { exporter_overrides: { lost: {} } } });
+      expect(unknown.status).toBe(400);
+      expect(await unknown.json()).toEqual({
+        errors: [{ path: 'rules.exporter_overrides.lost', message: 'Unknown exporter type "lost-drop-in"' }],
+      });
+      const rules = { auto_import: false, exporter_overrides: { backup: { folder_template: '{YYYY}' } } };
+      expect(JSON.parse((await patchOk('fake-values', { rules })).rules!)).toEqual(rules);
+    } finally {
+      configure([nas, backup]);
+    }
+  });
+
   it('leaves stored rules it cannot read untouched on a patch that does not set rules', async () => {
     await plug('unreadable', 'noexif', 'waiting');
     // Only a hand edit or an older worker could store this: PATCH validates the rules it writes.

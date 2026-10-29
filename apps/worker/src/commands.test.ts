@@ -119,6 +119,8 @@ async function stateOf(worker: TestWorker): Promise<StateSnapshot> {
 const deviceIn = (s: StateSnapshot, id: string): DeviceView | undefined => s.devices.find((d) => d.id === id);
 const jobOf = (worker: TestWorker, id: number): JobRow | undefined =>
   worker.db.select().from(jobs).where(eq(jobs.id, id)).get();
+const jobsOfVolume = (worker: TestWorker, volumeId: string): JobRow[] =>
+  worker.db.select().from(jobs).where(eq(jobs.volume_id, volumeId)).all();
 const dedupeOf = (worker: TestWorker, volumeId: string) =>
   worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, volumeId)).all();
 
@@ -158,7 +160,7 @@ async function held(worker: TestWorker, id: number): Promise<void> {
 }
 
 describe('worker commands', () => {
-  const CARDS = ['import', 'busy', 'holder', 'queued', 'pulled', 'failing', 'retry', 'patch', 'rules', 'ignore', 'skipped', 'history', 'preview', 'unmount', 'plugme'];
+  const CARDS = ['import', 'busy', 'holder', 'queued', 'pulled', 'failing', 'retry', 'patch', 'rules', 'ignore', 'skipped', 'reignore', 'history', 'preview', 'unmount', 'plugme'];
   let scratch: string;
   let cards: string;
   let roots: string;
@@ -252,6 +254,22 @@ describe('worker commands', () => {
       expect(unknown.status).toBe(404);
       expect(await unknown.json()).toEqual({ error: 'Unknown device fake-nope' });
       expect((await worker.post('/devices/fake-nope/import', { exporters: 'nas' })).status).toBe(400);
+    });
+
+    it('decides "ignored" from the volume row: a finished card ignored since is refused, imported once cleared', async () => {
+      await plug(worker, 'reignore');
+      await jobEnds(worker, await startImport(worker, 'reignore', ['nas']), 'success');
+      // A re-evaluation leaves a finished card's state alone; only its row says it is ignored now.
+      expect((await send(worker, 'PATCH', '/volumes/fake-reignore', { ignored: true })).status).toBe(200);
+      expect(deviceIn(await stateOf(worker), 'fake-reignore')).toMatchObject({ state: 'done' });
+      const refused = await worker.post('/devices/fake-reignore/import', { exporters: ['nas'] });
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toEqual({ error: 'Card is ignored' });
+      expect(jobsOfVolume(worker, 'fake-reignore')).toHaveLength(1);
+
+      expect((await send(worker, 'PATCH', '/volumes/fake-reignore', { ignored: false })).status).toBe(200);
+      const again = await jobEnds(worker, await startImport(worker, 'reignore', ['nas']), 'success');
+      expect(again).toMatchObject({ files_done: 0, files_skipped: 5 });
     });
   });
 
@@ -638,6 +656,70 @@ describe('a manual import while the card is still being opened', () => {
     // The listener may join after the first `detected` frame; repeats (progress) are folded.
     const seen = states.filter((st, i) => st !== 'detected' && st !== states[i - 1]);
     expect(seen).toEqual(['waiting', 'importing', 'done']);
+  });
+});
+
+describe('a manual import while an un-ignored card is still being unmounted', () => {
+  const ID = 'slow-close';
+  let scratch: string;
+  let worker: TestWorker;
+  /** While set, a session's close waits for `endClose()`; `closing` says one is waiting. */
+  let holdClose = false;
+  let closing = false;
+  let endClose = (): void => {};
+
+  beforeAll(async () => {
+    scratch = await mkdtemp(path.join(tmpdir(), 'aim-unignore-'));
+    const card = path.join(scratch, 'card');
+    await writeFiveCard(card);
+    const source: Source = {
+      kind: 'fake',
+      poll: async () => [{ id: ID, sourceKind: 'fake', label: 'stub' }],
+      open: async (dev) =>
+        new DirSession(dev.id, card, async () => {
+          if (!holdClose) return;
+          closing = true;
+          await new Promise<void>((resolve) => {
+            endClose = resolve;
+          });
+        }),
+    };
+    worker = await startWorker({ sources: [source], env: { AIM_AUTO_IMPORT: '0' } });
+    configure(worker, {
+      general: { auto_import: false },
+      exporters: [{ id: 'nas', type: 'folder', name: 'NAS', config: { root: path.join(scratch, 'nas') } }],
+    });
+  }, 60_000);
+
+  afterAll(async () => {
+    endClose();
+    await worker?.stop();
+    await rm(scratch, { recursive: true, force: true });
+  });
+
+  it('answers 409 until its gate has opened it again, then imports it', async () => {
+    await worker.waitFor((s) => deviceIn(s, ID)?.state === 'waiting');
+    holdClose = true;
+    // Answered once the unmount ends: the PATCH waits for the card's re-evaluation.
+    const ignoring = send(worker, 'PATCH', `/volumes/${ID}`, { ignored: true });
+    await vi.waitFor(() => expect(closing).toBe(true));
+    expect(deviceIn(await stateOf(worker), ID)?.state).toBe('ignored');
+
+    // Cleared while the card unmounts: its gate opens it again once the unmount ends.
+    expect((await send(worker, 'PATCH', `/volumes/${ID}`, { ignored: false })).status).toBe(200);
+    const early = await worker.post(`/devices/${ID}/import`, { exporters: ['nas'] });
+    expect(early.status).toBe(409);
+    expect(await early.json()).toEqual({ error: 'Card is still being detected' });
+    expect(worker.db.select().from(jobs).all()).toEqual([]);
+
+    holdClose = false;
+    endClose();
+    expect((await ignoring).status).toBe(200);
+    await worker.waitFor((s) => deviceIn(s, ID)?.state === 'waiting');
+    const res = await worker.post(`/devices/${ID}/import`, { exporters: ['nas'] });
+    expect(res.status).toBe(202);
+    const { job_id } = await json<{ job_id: number }>(res);
+    expect(await jobEnds(worker, job_id, 'success')).toMatchObject({ files_done: 5 });
   });
 });
 

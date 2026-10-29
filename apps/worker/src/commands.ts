@@ -10,9 +10,11 @@ import { mediaKindOf } from '@aim/core/media';
 import type { TestResult } from '@aim/core/plugins';
 import { VolumePatchSchema, validateRules } from '@aim/core/rules';
 import type { CardRules, VolumePatch } from '@aim/core/rules';
+import type { AppSettings } from '@aim/core/settings';
 import { parseRules } from './devices.ts';
 import type { DeviceManager } from './devices.ts';
 import { ConflictError, NotFoundError, ValidationError, fieldErrors, messageOf } from './errors.ts';
+import type { FieldError } from './errors.ts';
 import { rcloneInstalled } from './exporters/rclone.ts';
 import type { RcClient } from './exporters/rclone.ts';
 import { allowedRoots, listDirs } from './fsdirs.ts';
@@ -36,8 +38,9 @@ export interface WorkerCommands {
   cancel(jobId: number): Promise<void>;
   retry(jobId: number): Promise<{ job_id: number }>;
   /**
-   * Unknown exporters or transforms, or an override key the exporter's type does not offer (R124),
-   * in new rules → ValidationError; `clock_offset` is stored inside the rules.
+   * Unknown exporters or transforms, an override key the exporter's type does not offer (R124), or
+   * an override value its config schema refuses (R136), in new rules → ValidationError;
+   * `clock_offset` is stored inside the rules.
    */
   patchVolume(id: string, patch: VolumePatch): Promise<VolumeRow>;
   /** Forgets the card's dedupe index; ConflictError while a job for it is queued or running. */
@@ -102,6 +105,31 @@ function volumeChanges(patch: VolumePatch, rules: CardRules | null): Partial<Vol
   if (patch.nickname !== undefined) set.nickname = patch.nickname;
   if (patch.ignored !== undefined) set.ignored = Number(patch.ignored);
   return set;
+}
+
+/**
+ * Each exporter override merged onto its instance's stored config and checked with the type's
+ * config schema, as Settings checks an instance (R136). An issue on a key the override does not
+ * set is the instance's (Settings reports it), not the card's. An instance whose type no plugin
+ * provides cannot be checked, so its override is refused.
+ */
+function overrideErrors(rules: CardRules, app: AppSettings, plugins: PluginRegistry): FieldError[] {
+  const errors: FieldError[] = [];
+  for (const [id, override] of Object.entries(rules.exporter_overrides ?? {})) {
+    const instance = app.exporters.find((e) => e.id === id);
+    if (instance === undefined) continue; // validateRules names it
+    const at = `rules.exporter_overrides.${id}`;
+    const result = plugins.validateInstanceConfig('exporter', instance.type, { ...instance.config, ...override });
+    if (result === 'unknown_type') {
+      errors.push({ path: at, message: `Unknown exporter type "${instance.type}"` });
+      continue;
+    }
+    for (const issue of result) {
+      const [key = ''] = issue.path.split('.');
+      if (Object.hasOwn(override, key)) errors.push({ path: `${at}.${issue.path}`, message: issue.message });
+    }
+  }
+  return errors;
 }
 
 interface SampleBase {
@@ -182,7 +210,11 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
       // The add-time gate is still opening and checking the card; it decides first.
       if (device.state === 'detected') throw new ConflictError('Card is still being detected');
       if (device.state === 'importing') throw new ConflictError('Import in progress');
-      if (device.state === 'ignored') throw new ConflictError('Card is ignored');
+      // The row decides: a re-evaluation leaves a finished card's state alone, so a flag patched
+      // since shows only there.
+      if (volumeRow(db, deviceId)?.ignored) throw new ConflictError('Card is ignored');
+      // Still shown ignored while its row is not: its gate is unmounting it and opens it again next.
+      if (device.state === 'ignored') throw new ConflictError('Card is still being detected');
       const jobId = await queue.enqueue(deviceId, 'manual', { exporters });
       // The card tracks auto imports by itself; tracking this one too fails it if the card is pulled.
       devices.jobStarted(deviceId, jobId);
@@ -204,8 +236,12 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
       const rules = patchedRules(parseRules(row.rules), p);
       // Only rules this patch brings are checked: stale ones must not block a rename or an ignore.
       if (p.rules && rules !== null) {
-        const problems = validateRules(rules, settings.get());
-        if (problems.length > 0) throw new ValidationError(problems.map((message) => ({ path: 'rules', message })));
+        const app = settings.get();
+        const errors = [
+          ...validateRules(rules, app).map((message) => ({ path: 'rules', message })),
+          ...overrideErrors(rules, app, deps.plugins),
+        ];
+        if (errors.length > 0) throw new ValidationError(errors);
       }
       const changes = volumeChanges(p, rules);
       if (Object.keys(changes).length > 0) db.update(volumes).set(changes).where(eq(volumes.id, id)).run();
