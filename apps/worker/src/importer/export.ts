@@ -22,6 +22,12 @@ interface Ready {
   readonly local: boolean;
 }
 
+/** An instance as `prepare` left it: ready to run, or why it cannot. */
+interface Prepared {
+  readonly instance: ExporterInstance;
+  readonly ready: Ready | string;
+}
+
 /**
  * Files that still go to an instance: dated, not already settled (a read error) and, given an
  * instance, run for it (a retried file goes only to the instances it is retried against).
@@ -41,23 +47,50 @@ export const bytesOf = (files: MediaFile[]): number => files.reduce((sum, f) => 
 
 const itemBytes = (items: Item[]): number => bytesOf(items.map((i) => i.file));
 
-/** Every instance in order; a broken one is recorded per file and the others still run. */
+/**
+ * Every instance is prepared, its `validate()` (the free-space check against the job's bytes
+ * included) before the first copy, then run in order; a broken one is recorded per file and the
+ * others still run. When none can run, the job fails at once with their problems and no file gets
+ * a result, so each stays retryable as it was.
+ */
 export async function exportPhase(st: JobState, card: MountedCard): Promise<void> {
   const first = exportable(st);
   if (first.length === 0) return;
   st.progress.instances(card.instances, itemsOf(first).length);
-  for (const instance of card.instances) {
+  const prepared = await Promise.all(
+    card.instances.map(async (instance): Promise<Prepared> => ({
+      instance,
+      // Computed after the transforms, so the free-space check counts the derived files (R127).
+      ready: await prepare(st, card, instance, itemBytes(itemsOf(exportable(st, instance.id)))),
+    })),
+  );
+  if (!st.token.cancelled) failIfNoneCanRun(st, prepared);
+  for (const p of prepared) {
     if (st.token.cancelled) break;
-    await runInstance(st, card, instance);
+    await runInstance(st, card, p);
   }
   if (st.token.cancelled) st.progress.skipUnfinished();
 }
 
-async function runInstance(st: JobState, card: MountedCard, instance: ExporterInstance): Promise<void> {
+/**
+ * Throws the job's fatal error when no instance can run, each reported as it would be at its
+ * turn: its problem alone for one instance, each named for several.
+ */
+function failIfNoneCanRun(st: JobState, prepared: Prepared[]): void {
+  const problems = prepared.flatMap(({ instance, ready }) => (typeof ready === 'string' ? [{ instance, problem: ready }] : []));
+  if (problems.length < prepared.length) return;
+  for (const { instance, problem } of problems) reportUnusable(st, instance, itemsOf(exportable(st, instance.id)), problem);
+  const [only] = problems;
+  throw new Error(
+    problems.length === 1 && only !== undefined
+      ? only.problem
+      : problems.map(({ instance, problem }) => `"${instance.name}" (${instance.id}): ${problem}`).join('; '),
+  );
+}
+
+async function runInstance(st: JobState, card: MountedCard, { instance, ready }: Prepared): Promise<void> {
   const items = itemsOf(exportable(st, instance.id));
   st.progress.begin(instance.id, items.length);
-  // Computed after the transforms, so the free-space check counts the derived files (R127).
-  const ready = await prepare(st, card, instance, itemBytes(items));
   if (typeof ready === 'string') {
     failInstance(st, card, instance, items, ready);
     return;
@@ -229,14 +262,16 @@ function recordFailures(
   for (const p of new Set(failures.map((f) => f.p))) settleIfComplete(st, card, p);
 }
 
-/**
- * An instance that cannot run: logged, a `system.error` (an unmounted root, a full disk, a broken
- * config) and `failed` for every file it would have had.
- */
-function failInstance(st: JobState, card: MountedCard, instance: ExporterInstance, items: Item[], error: string): void {
+/** An instance that cannot run: logged, and a `system.error` (an unmounted root, a full disk, a broken config). */
+function reportUnusable(st: JobState, instance: ExporterInstance, items: Item[], error: string): void {
   st.log('error', `Exporter "${instance.name}" (${instance.id}) skipped: ${error}`);
   notifyJob(st, 'system.error', `Exporter "${instance.name}" (${instance.id}): ${error}`);
-  recordFailures(st, card, instance, items, error);
   st.progress.writeOff(instance.id, itemBytes(items));
   st.progress.status(instance.id, 'failed');
+}
+
+/** An instance that cannot run while others do: reported, and `failed` for every file it would have had. */
+function failInstance(st: JobState, card: MountedCard, instance: ExporterInstance, items: Item[], error: string): void {
+  reportUnusable(st, instance, items, error);
+  recordFailures(st, card, instance, items, error);
 }
