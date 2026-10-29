@@ -5,6 +5,7 @@ import { WithRouter, stubRouter } from '../../cypress/support/router.tsx';
 import { ProgressBar } from '../components/ui/ProgressBar.tsx';
 import { emptyState } from './applyEvent.ts';
 import { useEvents } from './useEvents.ts';
+import type { EventsOptions } from './useEvents.ts';
 
 const job = (files_done: number): JobView => ({
   id: 7,
@@ -21,30 +22,27 @@ const job = (files_done: number): JobView => ({
 });
 const withJob = (files_done: number): StateSnapshot => ({ ...emptyState, jobs: [job(files_done)] });
 
+type HarnessOptions = Pick<EventsOptions, 'onUnauthorized' | 'onSnapshot' | 'jobId'>;
+
 /** Renders what the hook returns: the connection flag and the first job's progress. */
-function Harness({
-  initial,
-  onUnauthorized,
-  onSnapshot,
-}: Readonly<{ initial: StateSnapshot; onUnauthorized?: () => void; onSnapshot?: (applied: boolean) => void }>): ReactElement {
-  const live = useEvents(initial, { onUnauthorized, onSnapshot });
+function Harness({ initial, onUnauthorized, onSnapshot, jobId }: Readonly<{ initial: StateSnapshot } & HarnessOptions>): ReactElement {
+  const live = useEvents(initial, { onUnauthorized, onSnapshot, jobId });
   const first = live.jobs[0];
   return (
     <div>
       <output data-cy="connected">{live.connected ? 'connected' : 'disconnected'}</output>
+      <output data-cy="jobs">{live.jobs.length}</output>
+      <output data-cy="devices">{live.devices.length}</output>
       {first && <ProgressBar value={first.files_done} max={first.files_total} />}
     </div>
   );
 }
 
 /** Mounts the harness and opens its stream once the hook has created it. */
-function mountAndOpen(
-  initial: StateSnapshot,
-  { onUnauthorized, onSnapshot }: { onUnauthorized?: () => void; onSnapshot?: (applied: boolean) => void } = {},
-): void {
+function mountAndOpen(initial: StateSnapshot, { onUnauthorized, onSnapshot, jobId }: HarnessOptions = {}): void {
   cy.mount(
     <WithRouter router={stubRouter()}>
-      <Harness initial={initial} onUnauthorized={onUnauthorized} onSnapshot={onSnapshot} />
+      <Harness initial={initial} onUnauthorized={onUnauthorized} onSnapshot={onSnapshot} jobId={jobId} />
     </WithRouter>,
   );
   streamsOpened(1).then(() => {
@@ -124,7 +122,7 @@ describe('useEvents', () => {
     cy.get('progress').should('have.prop', 'value', 50);
   });
 
-  it('refreshes the page once for each job that leaves the live set', () => {
+  it('without a jobId, refreshes the page once for each job that leaves the live set (the dashboard)', () => {
     const live = { ...withJob(10), queue: [8, 9] };
     cy.intercept('GET', '/api/state', { body: live }).as('state');
     mountAndOpen(live);
@@ -145,6 +143,59 @@ describe('useEvents', () => {
     cy.then(() => FakeEventSource.latest().emit({ type: 'state', state: emptyState }));
     cy.get('progress').should('not.exist');
     cy.get('@refresh').should('have.been.calledThrice');
+  });
+
+  describe('with a jobId (a live job page, R132)', () => {
+    it('refreshes once when the first snapshot lacks that job: it ended before the stream opened', () => {
+      cy.intercept('GET', '/api/state', { body: { ...emptyState, jobs: [{ ...job(3), id: 8 }] } }).as('state');
+      mountAndOpen(emptyState, { jobId: 7 });
+      cy.wait('@state');
+      cy.get('progress').should('have.prop', 'value', 3); // job 8's: the snapshot was applied
+      cy.get('@refresh').should('have.been.calledOnce');
+      // Job 7 ended once; job 8 leaving is not this page's concern.
+      cy.then(() => FakeEventSource.latest().emit({ type: 'state', state: emptyState }));
+      cy.get('progress').should('not.exist');
+      cy.get('@refresh').should('have.been.calledOnce');
+    });
+
+    it('takes a first state frame without that job as its end, and no frame that leaves the jobs alone', () => {
+      cy.intercept('GET', '/api/state', { body: emptyState, delay: 300 }).as('state');
+      cy.mount(
+        <WithRouter router={stubRouter()}>
+          <Harness initial={emptyState} jobId={7} />
+        </WithRouter>,
+      );
+      streamsOpened(1).then(() => {
+        const es = FakeEventSource.latest();
+        es.open();
+        es.emit({ type: 'device', device: { id: 'SONY-1', state: 'importing', sourceKind: 'fake', hasRules: false, jobId: 7 } });
+      });
+      cy.get('[data-cy=devices]').should('have.text', '1');
+      cy.get('@refresh').should('not.have.been.called');
+      cy.then(() => FakeEventSource.latest().emit({ type: 'state', state: emptyState })); // the worker's stream starts with one
+      cy.get('[data-cy=devices]').should('have.text', '0');
+      cy.get('@refresh').should('have.been.calledOnce');
+      cy.wait('@state'); // late: not applied, and nothing more ends
+      cy.get('@refresh').should('have.been.calledOnce');
+    });
+
+    it('refreshes when that job leaves the live set, not when another job does', () => {
+      cy.intercept('GET', '/api/state', { body: { ...emptyState, jobs: [job(10), { ...job(0), id: 8 }], queue: [9] } }).as('state');
+      mountAndOpen(emptyState, { jobId: 7 });
+      cy.wait('@state');
+      cy.get('[data-cy=jobs]').should('have.text', '2');
+      cy.then(() => {
+        const es = FakeEventSource.latest();
+        es.emit({ type: 'job', job: { ...job(5), id: 8, status: 'success' } });
+        es.emit({ type: 'state', state: { ...emptyState, jobs: [job(20)] } }); // queued job 9 cancelled
+      });
+      cy.get('[data-cy=jobs]').should('have.text', '1');
+      cy.get('progress').should('have.prop', 'value', 20);
+      cy.get('@refresh').should('not.have.been.called');
+      cy.then(() => FakeEventSource.latest().emit({ type: 'job', job: { ...job(340), status: 'partial' } }));
+      cy.get('[data-cy=jobs]').should('have.text', '0');
+      cy.get('@refresh').should('have.been.calledOnce');
+    });
   });
 
   it('skips a malformed or unknown frame and keeps reading the stream', () => {

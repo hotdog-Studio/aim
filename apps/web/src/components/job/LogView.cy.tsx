@@ -1,3 +1,5 @@
+import { useMemo, useState } from 'react';
+import type { ReactElement } from 'react';
 import type { AppRouterInstance } from 'next/dist/shared/lib/app-router-context.shared-runtime.js';
 import type { JobView } from '@aim/core/events';
 import { FakeEventSource, installFakeEventSource, streamsOpened } from '../../../cypress/support/fake-event-source.ts';
@@ -17,6 +19,25 @@ function log(router: AppRouterInstance, live: boolean) {
   );
 }
 
+/**
+ * The job page, live when it loaded. A refresh renders it again from the database, where the job
+ * has ended by then, so its log is no longer live.
+ */
+function JobPage({ router }: Readonly<{ router: AppRouterInstance }>): ReactElement {
+  const [live, setLive] = useState(true);
+  const page = useMemo(
+    () => ({
+      ...router,
+      refresh: () => {
+        router.refresh();
+        setLive(false);
+      },
+    }),
+    [router],
+  );
+  return log(page, live);
+}
+
 const runningJob: JobView = {
   id: 1,
   volume_id: 'SONY-1',
@@ -30,6 +51,8 @@ const runningJob: JobView = {
   eta_s: null,
   exporters: [],
 };
+/** The worker's state while job 1 runs: what `/api/state` answers a live job page. */
+const stillRunning = { ...emptyState, jobs: [runningJob] };
 
 /** Whether the log box is scrolled to its end. */
 function atBottom($box: JQuery): boolean {
@@ -110,7 +133,7 @@ describe('<LogView>', () => {
 
   describe('while the job is live', () => {
     it('shows this job’s streamed lines at once as pending, polls ?after= every 5 s and settles them', () => {
-      cy.intercept('GET', '/api/state', { body: emptyState });
+      cy.intercept('GET', '/api/state', { body: stillRunning });
       cy.intercept(LOG, (req) => req.reply(req.query.after ? [suspicious, copied] : [scanning, suspicious])).as('log');
       cy.clock(Date.now(), ['setInterval', 'clearInterval']);
       cy.mount(log(stubRouter(), true));
@@ -142,7 +165,7 @@ describe('<LogView>', () => {
     });
 
     it('stops polling and closes the stream once the job is no longer live', () => {
-      cy.intercept('GET', '/api/state', { body: emptyState });
+      cy.intercept('GET', '/api/state', { body: stillRunning });
       cy.intercept(LOG, { body: [scanning] }).as('log');
       cy.clock(Date.now(), ['setInterval', 'clearInterval']);
       const router = stubRouter();
@@ -160,7 +183,7 @@ describe('<LogView>', () => {
     });
 
     it('marks a streamed line that the stored log never gets as Live only', () => {
-      cy.intercept('GET', '/api/state', { body: emptyState });
+      cy.intercept('GET', '/api/state', { body: stillRunning });
       cy.intercept(LOG, (req) => req.reply(req.query.after ? [scanning, copied] : [scanning])).as('log');
       cy.clock(Date.now(), ['setInterval', 'clearInterval']);
       cy.mount(log(stubRouter(), true));
@@ -190,7 +213,7 @@ describe('<LogView>', () => {
     it('scrolls to new lines only while the box is scrolled to the bottom', () => {
       const many = Array.from({ length: 200 }, (_, i) => ({ ...scanning, rowid: i + 1, line: `line ${i + 1}` }));
       const line = (text: string) => ({ type: 'log', job_id: 1, ts: '2026-10-27T18:43:00.000Z', level: 'info', line: text }) as const;
-      cy.intercept('GET', '/api/state', { body: emptyState });
+      cy.intercept('GET', '/api/state', { body: stillRunning });
       cy.intercept(LOG, { body: many });
       cy.clock(Date.now(), ['setInterval', 'clearInterval']);
       cy.mount(log(stubRouter(), true));
@@ -208,19 +231,40 @@ describe('<LogView>', () => {
       cy.get('[data-log]').should(($box) => expect(atBottom($box)).to.equal(true));
     });
 
-    it('refreshes the job page once the job leaves the live set', () => {
-      cy.intercept('GET', '/api/state', { body: { ...emptyState, jobs: [runningJob] } });
+    it('refreshes the job page once this job leaves the live set, and not when another job does (R132)', () => {
+      const other: JobView = { ...runningJob, id: 2, volume_id: 'GOPRO-1' };
+      cy.intercept('GET', '/api/state', { body: stillRunning });
       cy.intercept(LOG, { body: [scanning] }).as('log');
       cy.mount(log(stubRouter(), true));
       cy.wait('@log');
       streamsOpened(1).then(() => {
         const es = FakeEventSource.latest();
         es.open();
-        es.emit({ type: 'state', state: { ...emptyState, jobs: [runningJob] } });
+        es.emit({ type: 'state', state: { ...emptyState, jobs: [runningJob, other] } });
       });
+      cy.then(() => FakeEventSource.latest().emit({ type: 'job', job: { ...other, status: 'success', files_done: 2 } }));
       cy.get('@refresh').should('not.have.been.called');
       cy.then(() => FakeEventSource.latest().emit({ type: 'job', job: { ...runningJob, status: 'success', files_done: 2 } }));
+      cy.get('@refresh').should('have.been.calledOnce'); // exactly once: job 2 did not count
+    });
+
+    it('refreshes once and stops polling when the job ended before the stream’s first frame (R132)', () => {
+      cy.intercept('GET', '/api/state', { body: emptyState }).as('state'); // job 1 is no longer in the worker's hands
+      cy.intercept(LOG, { body: [scanning] }).as('log');
+      cy.clock(Date.now(), ['setInterval', 'clearInterval']);
+      cy.mount(<JobPage router={stubRouter()} />);
+      cy.wait('@log');
+      streamsOpened(1).then(() => FakeEventSource.latest().open());
+      cy.wait('@state');
       cy.get('@refresh').should('have.been.calledOnce');
+      // The page rendered again without a live log: the stream is closed and the whole log read once more.
+      cy.wrap(FakeEventSource).its('instances.0.closed').should('equal', true);
+      cy.wait('@log').its('request.url').should('not.include', 'after=');
+      spyFetch();
+      cy.tick(20_000);
+      cy.get('@fetch').should('not.have.been.called');
+      cy.get('@refresh').should('have.been.calledOnce');
+      streamsOpened(1);
     });
   });
 });

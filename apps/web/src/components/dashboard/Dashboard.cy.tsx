@@ -213,14 +213,17 @@ describe('<Dashboard>', () => {
     cy.get('@consoleError').should('not.have.been.called');
   });
 
-  it('refreshes the page when a job finishes, so Recent jobs lists it', () => {
-    cy.intercept('GET', '/api/state', { body: state({ jobs: [running] }) }).as('state');
-    mountDashboard({ initial: state({ jobs: [running] }) });
+  it('refreshes the page when any job finishes, so Recent jobs lists it', () => {
+    const other: JobView = { ...running, id: 13, volume_id: 'GOPRO-1' };
+    cy.intercept('GET', '/api/state', { body: state({ jobs: [running, other] }) }).as('state');
+    mountDashboard({ initial: state({ jobs: [running, other] }) });
     streamsOpened(1).then(() => FakeEventSource.latest().open());
     cy.wait('@state');
     cy.get('@refresh').should('not.have.been.called');
     cy.then(() => FakeEventSource.latest().emit({ type: 'job', job: { ...running, status: 'partial', files_done: 2 } }));
     cy.get('@refresh').should('have.been.calledOnce');
+    cy.then(() => FakeEventSource.latest().emit({ type: 'job', job: { ...other, status: 'success', files_done: 2 } }));
+    cy.get('@refresh').should('have.been.calledTwice');
   });
 
   it("follows the worker's paused flag and health from its state frames", () => {

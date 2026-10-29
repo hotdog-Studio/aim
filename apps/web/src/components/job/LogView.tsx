@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
+import { emptyState } from '../../hooks/applyEvent.ts';
 import { useEvents } from '../../hooks/useEvents.ts';
 import type { LogLine } from '../../hooks/useEvents.ts';
 import { ApiError, api } from '../../lib/api.ts';
@@ -159,15 +160,16 @@ function LogPanel({ jobId, live, tz, streamed }: Readonly<LogViewProps & { strea
 
 /** A live job's log: the same panel, fed the event stream's log lines. */
 function LiveLog(props: Readonly<LogViewProps>): ReactElement {
-  const { lastLog } = useEvents();
+  const { lastLog } = useEvents(emptyState, { jobId: props.jobId });
   return <LogPanel {...props} streamed={lastLog} />;
 }
 
 /**
  * The job's full log in mono, newest at the bottom, with a download link. While `live`, this
  * job's lines arrive over the event stream and the stored log is polled; when `live` turns
- * false the stream closes, polling stops and the whole log is read once more. The job leaving
- * the live set refreshes the page (useEvents), which turns `live` false.
+ * false the stream closes, polling stops and the whole log is read once more. This job leaving
+ * the live set, also before the stream's first frame, refreshes the page (useEvents' `jobId`,
+ * R132), which turns `live` false; another job ending does not.
  */
 export function LogView(props: Readonly<LogViewProps>): ReactElement {
   return props.live ? <LiveLog {...props} /> : <LogPanel {...props} streamed={NO_LINES} />;
