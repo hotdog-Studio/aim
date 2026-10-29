@@ -49,6 +49,18 @@ type Outcome = Exclude<PutResult, { kind: 'refused' }> | { kind: 'refused'; erro
 
 /** A 503 comes only from before the write (R85): nothing was saved. */
 const WORKER_DOWN = 'Not saved: the worker is unreachable. Try again.';
+/** Nothing is sent when the stored document cannot be read first (R88). */
+const NOT_READ = 'Not saved: could not read the current settings. Try again.';
+
+/** The stored document as `GET /api/settings` answers it now, in pipeline order; undefined when it cannot be read. */
+async function currentSettings(): Promise<AppSettings | undefined> {
+  try {
+    const { settings } = await api<MaskedSettings>('/api/settings');
+    return inPipelineOrder(settings);
+  } catch {
+    return undefined;
+  }
+}
 
 async function putSettings(doc: AppSettings): Promise<PutResult> {
   try {
@@ -160,8 +172,8 @@ export interface SettingsPageProps {
 
 /**
  * Settings (`/settings`): Import behaviour, the pipeline, notifications, each saved on its own,
- * and the account. A section's Save PUTs the whole document: the last saved one with that
- * section's edits, so another section's unsaved edits never go with it. The document is checked
+ * and the account. A section's Save PUTs the whole document: the stored one, read just before,
+ * with that section's edits, so another section's unsaved edits never go with it. The document is checked
  * against the schema first; a refusal's errors show under the section's fields and the rest,
  * with a "Not saved." line, by its Save. Saves wait for each other.
  */
@@ -189,15 +201,35 @@ export function SettingsPage({ initial, username, envUser }: Readonly<SettingsPa
     });
   }
 
+  /** Every section but `saved` that holds no edits (its draft is `before`'s) takes its values from `stored`. */
+  function follow(saved: SectionName, before: AppSettings, stored: AppSettings): void {
+    if (saved !== 'general') setGeneral(afterSave(generalFormOf(before.general), generalFormOf(stored.general)));
+    if (saved !== 'pipeline') setPipeline(afterSave(pipelineOf(before), pipelineOf(stored)));
+    if (saved !== 'notifiers') setNotifiers(afterSave(before.notifiers, stored.notifiers));
+  }
+
   /**
-   * Saves `next` (the saved document with `section`'s draft as it is now). On success `reset`
+   * Saves `section` (R88): reads the stored document first, so a change made since elsewhere (the
+   * dashboard's auto-import toggle, another tab) is not undone, and sends it with only this
+   * section's draft laid over it (`withDraft`). On success that document becomes `doc`: `reset`
    * hands the section its draft back from the stored form, through `afterSave`, so an edit made
-   * while the request was in flight is kept.
+   * while the request was in flight is kept, and the other sections follow it unless they hold edits.
    */
-  async function save(section: SectionName, next: AppSettings, claims: readonly Claim[], reset: (saved: AppSettings) => void): Promise<void> {
+  async function save(
+    section: SectionName,
+    withDraft: (stored: AppSettings) => AppSettings,
+    claims: readonly Claim[],
+    reset: (saved: AppSettings) => void,
+  ): Promise<void> {
     setSaving(section);
     setOutcome(section, undefined);
     try {
+      const stored = await currentSettings();
+      if (stored === undefined) {
+        setOutcome(section, { kind: 'failed', lines: [NOT_READ] });
+        return;
+      }
+      const next = withDraft(stored);
       const parsed = AppSettingsSchema.safeParse(next);
       const result: PutResult = parsed.success
         ? await putSettings(parsed.data)
@@ -208,6 +240,7 @@ export function SettingsPage({ initial, username, envUser }: Readonly<SettingsPa
       } else if (result.kind === 'failed') {
         setOutcome(section, result);
       } else if (parsed.success) {
+        follow(section, doc, parsed.data);
         setDoc(parsed.data);
         reset(parsed.data);
         setOutcome(section, result);
@@ -254,7 +287,7 @@ export function SettingsPage({ initial, username, envUser }: Readonly<SettingsPa
           void save(
             'general',
             // An emptied number is left out: the schema fills in its default.
-            { ...doc, general: generalFrom(general) as GeneralSettings },
+            (stored) => ({ ...stored, general: generalFrom(general) as GeneralSettings }),
             generalClaims(),
             (saved) => setGeneral(afterSave(general, generalFormOf(saved.general))),
           )
@@ -266,7 +299,7 @@ export function SettingsPage({ initial, username, envUser }: Readonly<SettingsPa
         title="Pipeline"
         {...sectionProps('pipeline', !same(pipeline, pipelineOf(doc)))}
         onSave={() =>
-          void save('pipeline', { ...doc, ...pipeline }, pipelineClaims(pipeline, plugins, REGISTERED), (saved) =>
+          void save('pipeline', (stored) => ({ ...stored, ...pipeline }), pipelineClaims(pipeline, plugins, REGISTERED), (saved) =>
             setPipeline(afterSave(pipeline, pipelineOf(saved))),
           )
         }
@@ -285,7 +318,7 @@ export function SettingsPage({ initial, username, envUser }: Readonly<SettingsPa
         title="Notifications"
         {...sectionProps('notifiers', !same(notifiers, doc.notifiers))}
         onSave={() =>
-          void save('notifiers', { ...doc, notifiers }, notifierClaims(notifiers, plugins, REGISTERED), (saved) =>
+          void save('notifiers', (stored) => ({ ...stored, notifiers }), notifierClaims(notifiers, plugins, REGISTERED), (saved) =>
             setNotifiers(afterSave(notifiers, saved.notifiers)),
           )
         }

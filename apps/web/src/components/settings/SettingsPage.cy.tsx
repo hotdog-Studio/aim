@@ -29,6 +29,12 @@ const doc: AppSettings = AppSettingsSchema.parse({
 const initial: MaskedSettings = { settings: doc, plugins, plugin_errors: [] };
 
 const PUT = { method: 'PUT', pathname: '/api/settings' };
+const GET = { method: 'GET', pathname: '/api/settings' };
+
+/** What GET /api/settings answers: a save reads the stored document first (R88). */
+function stored(settings: AppSettings = doc): void {
+  cy.intercept(GET, { body: { settings, plugins, plugin_errors: [] } }).as('get');
+}
 
 function mount(): void {
   cy.mount(<SettingsPage initial={initial} username="admin" envUser={false} />);
@@ -45,6 +51,9 @@ function spyFetch(): void {
 }
 
 describe('<SettingsPage>', () => {
+  // Unchanged since the page loaded, unless a test intercepts GET again (the newest intercept wins).
+  beforeEach(() => stored());
+
   it('renders and edits every section without a React warning', () => {
     cy.window().then((win) => {
       cy.spy(win.console, 'error').as('consoleError');
@@ -109,6 +118,53 @@ describe('<SettingsPage>', () => {
     cy.get(section('Pipeline')).find('li[aria-label="NAS 2"]').should('exist');
   });
 
+  it('lays the saved section over the stored document, so a change made elsewhere since stays (R88)', () => {
+    // The dashboard turned auto-import off after this page loaded with it on.
+    stored({ ...doc, general: { ...doc.general, auto_import: false } });
+    cy.intercept(PUT, { body: { ok: true, reloaded: true } }).as('put');
+    mount();
+    cy.get(section('Import behaviour')).contains('label', 'Auto-import').find('input').should('be.checked');
+    cy.get(section('Pipeline')).find('li[aria-label="NAS"]').contains('label', 'Root').find('input').clear().type('/mnt/photos');
+    cy.get(section('Pipeline')).contains('button', 'Save').click();
+    cy.wait('@put')
+      .its('request.body')
+      .should((body: AppSettings) => {
+        expect(body.general.auto_import).to.equal(false);
+        expect(body.exporters[0]?.config).to.deep.equal({ root: '/mnt/photos' });
+      });
+    // A section without edits now shows the stored value, with nothing to save.
+    cy.get(section('Import behaviour')).contains('label', 'Auto-import').find('input').should('not.be.checked');
+    cy.get(section('Import behaviour')).contains('button', 'Save').should('be.disabled');
+  });
+
+  it("keeps another section's unsaved edits when a save brings a newer document (R88)", () => {
+    stored({ ...doc, general: { ...doc.general, auto_import: false } });
+    cy.intercept(PUT, { body: { ok: true, reloaded: true } }).as('put');
+    mount();
+    cy.get(section('Import behaviour')).contains('label', 'Poll interval').find('input').clear().type('5');
+    cy.get(section('Pipeline')).find('li[aria-label="NAS"]').contains('label', 'Name').find('input').type(' 2');
+    cy.get(section('Pipeline')).contains('button', 'Save').click();
+    cy.wait('@put');
+    cy.get(section('Pipeline')).find('output').should('have.text', 'Saved');
+    cy.get(section('Import behaviour')).contains('label', 'Poll interval').find('input').should('have.value', '5');
+    cy.get(section('Import behaviour')).contains('label', 'Auto-import').find('input').should('be.checked');
+    cy.get(section('Import behaviour')).contains('button', 'Save').should('be.enabled');
+  });
+
+  it('sends nothing when the stored document cannot be read first, and keeps the edits (R88)', () => {
+    cy.intercept(GET, { statusCode: 503, body: { error: 'Import service restarting' } });
+    mount();
+    spyFetch();
+    cy.get(section('Import behaviour')).contains('label', 'Require DCIM').find('input').uncheck();
+    cy.get(section('Import behaviour')).contains('button', 'Save').click();
+    cy.get(section('Import behaviour'))
+      .find('[role=alert]')
+      .should('have.text', 'Not saved: could not read the current settings. Try again.');
+    cy.get('@fetch').should('not.have.been.calledWithMatch', '/api/settings', { method: 'PUT' });
+    cy.get(section('Import behaviour')).contains('label', 'Require DCIM').find('input').should('not.be.checked');
+    cy.get(section('Import behaviour')).contains('button', 'Save').should('be.enabled');
+  });
+
   it('checks a section before sending it: a number out of range shows under its field', () => {
     mount();
     spyFetch();
@@ -116,7 +172,9 @@ describe('<SettingsPage>', () => {
     cy.get(section('Import behaviour')).contains('button', 'Save').click();
     cy.get(section('Import behaviour')).contains('label', 'Poll interval').parent().should('contain.text', 'Too big');
     cy.get(section('Import behaviour')).find('[role=alert]').should('contain.text', 'Not saved.');
-    cy.get('@fetch').should('not.have.been.called');
+    // Only the read of the stored document went out (R88); no PUT.
+    cy.get('@fetch').should('have.been.calledOnceWith', '/api/settings');
+    cy.get('@fetch').should('not.have.been.calledWithMatch', '/api/settings', { method: 'PUT' });
   });
 
   it("puts a refusal at the section's fields, and what no field shows in its summary", () => {
