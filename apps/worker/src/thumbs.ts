@@ -55,7 +55,12 @@ const UPRIGHT: ReadonlyMap<number, { flop: boolean; angle: number }> = new Map([
   [7, { flop: true, angle: 90 }],
   [8, { flop: false, angle: 270 }],
 ]);
-const FFMPEG_TIMEOUT_MS = 30_000;
+/**
+ * ffmpeg at `-ss 1` answers in well under a second on healthy media. Well inside the SIGTERM
+ * grace (30 s): the two runs in flight at a shutdown must not hold a landed job until the drain
+ * gives up on it and marks it interrupted.
+ */
+const FFMPEG_TIMEOUT_MS = 10_000;
 /** Room for one PNG frame of an 8K clip. */
 const FRAME_MAX_BYTES = 128 * 1024 * 1024;
 /** The most a photo is read whole for sharp: generous for any still, short of a recording or a clip under a photo extension. */

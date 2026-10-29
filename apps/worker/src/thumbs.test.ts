@@ -362,7 +362,8 @@ describe('makeThumb for a video', () => {
     expect(made).toBe(true);
     expect(await metaOf(out)).toMatchObject({ format: 'webp', width: 160, height: 90 });
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({ cmd: 'ffmpeg', args: FFMPEG_FRAME_ARGS(src), opts: { encoding: 'latin1' } });
+    // 10 s, well inside the SIGTERM grace: two runs in flight at a shutdown must not hold the job past it.
+    expect(calls[0]).toMatchObject({ cmd: 'ffmpeg', args: FFMPEG_FRAME_ARGS(src), opts: { encoding: 'latin1', timeoutMs: 10_000 } });
   });
 
   it('is false without ffmpeg, which it never runs', async () => {
