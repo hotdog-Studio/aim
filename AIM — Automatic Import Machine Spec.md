@@ -911,4 +911,39 @@ There are four layers. Vitest (one workspace config across core, worker and web)
 - `@immich/sdk` tracks the server API. A server upgrade can break uploads until the SDK is bumped. `test()` and the start of each job compare major versions and fail clearly. The `immich-cli` exporter is the fallback.
 - Two processes share one SQLite file. Keep write transactions short on both sides. Since the worker owns all job tables, contention is limited to settings saves and logins.
 
-**Future ideas:** everything earlier on this list has moved into v1. Post-v1 work is the Candidate plugins table under Exporters.
+**Future ideas:** everything earlier on this list has moved into v1. Post-v1 work is the Candidate plugins table under Exporters, plus the drop folder and browser upload below.
+
+**Drop folder and browser upload (after v1, not yet scoped)**
+
+Import from a plain folder as well as from cards, and let a logged-in user upload a folder from their own computer through the web UI. Both feed the existing pipeline through the `Source` interface, so scan, dedupe, dates, transforms, exporters and the catalogue work unchanged. The last task in the implementation plan scopes and specs this properly; what follows is the starting sketch.
+
+Build it in two layers, in this order. The first is useful on its own, and the second is then just a way to fill it.
+
+1. **Drop-folder source.** A new source kind `drop` watches a directory mounted at `/drop` (`AIM_DROP_DIR`; unset turns the source off).
+   - Each subfolder of `/drop` is one "card", with volume ID `drop-<folder name>`, so per-card rules, nicknames and history work per folder.
+   - It is `FakeSource` promoted to production: `DirSession` already reads a plain directory in place. Unlike `FakeSource`, it must not walk every file of every folder on each poll just to total the size.
+   - Settle rule: a folder is offered for import only after nothing in it has changed for `drop_settle_s` (default 60), so a half-copied folder never imports. Temp files are already ignored by scan: `.syncthing.*.tmp` is hidden, and `.part` is not an import extension.
+   - `require_dcim` does not apply; scan walks the whole folder. There is nothing to mount or unmount, so `not_camera` and "Safe to remove" don't apply either.
+   - Files stay in place after import by default. Dedupe makes that safe, and deleting would travel back to the sender under a two-way sync tool such as Syncthing.
+   - This covers anything that can write to a folder: Syncthing from a phone, an SMB share, rsync, a script.
+   - Compose: `- /srv/photos/drop:/drop`. Not `/srv/photos/inbox`, which the compose example already uses as the copy destination.
+
+2. **Browser upload.** The web UI uploads a folder from the user's computer into `/drop`.
+   - Picking: `<input type="file" webkitdirectory>` works in all current desktop browsers and gives each file's relative path, size and `lastModified`. Dragging a folder onto the page works through `DataTransferItem.webkitGetAsEntry()`. `showDirectoryPicker()` (Chromium only) can also keep the folder handle for a later re-sync.
+   - Check before sending: the dedupe key `(volume_id, relpath, size, mtime)` needs no file contents. The browser sends its file list first, the web app checks it against `imported_files` (it already reads SQLite), and only new files are uploaded.
+   - Chunked, resumable transfer, 8–16 MB per chunk. A single big request would not survive a typical reverse proxy: nginx's default body limit is 1 MB, and Cloudflare's free plan caps requests at 100 MB. Resume asks the server for each file's current offset. Either tus (`tus-js-client` with `@tus/server`) or a small hand-rolled `PUT` with `Content-Range`; scoping picks one.
+   - Staging: files land in `/drop/.uploading/<upload id>/`, which is hidden, so the drop source ignores it. Each file is written to `.part`, renamed when complete, and given the browser's `lastModified` with `fs.utimes`; without that, dedupe and the mtime date fallback both break. When the last file is in, the folder is renamed to `/drop/<name>` and the drop source picks it up like a plugged-in card. Abandoned staging is swept after 24 h.
+   - Ownership: the web app writes files under `/drop` and nothing else. It never writes job tables, so the database ownership rule holds and the worker needs no new command.
+   - Safety: every chunk is authenticated and CSRF-checked. Relpaths with `..`, absolute paths, drive letters or control characters are refused. Extensions are checked against `extensions` before any bytes are accepted. Free space and a per-upload size cap are checked when the upload is created. The chunk route streams to disk and sits outside the web's 1 MB JSON body cap.
+   - The tab has to stay open while it uploads; resume makes closing it recoverable. Phones are a poor fit, since folder picking on iOS is weak and may transcode HEIC. Point them at Syncthing into `/drop`, or the Immich app.
+
+**Open questions for scoping**
+
+- Settling: how does the source notice changes cheaply (`fs.watch`, or re-walking only folders whose mtime moved)? Should a browser upload, which arrives complete by rename, skip the wait through a marker file? Should scripts get the same marker?
+- After import: leave in place (the default above), move to `/drop/.done/`, or delete? Per folder or global?
+- Uploading under a folder name that already exists in `/drop`: merge into it (same volume ID, so dedupe spans uploads) or keep each upload separate?
+- Does the web app write uploads itself, or stream them to the worker? Writing in the web avoids a second hop; the worker owning every file write keeps the process split cleaner.
+- Two-phase (upload everything, then import) or import while files arrive, like PTP's `downloading` phase?
+- Upload progress: client-only, or relayed through `/api/events` so other tabs see it?
+- A rename fast path for the Folder exporter when `/drop` and the destination share a filesystem?
+- Upload API shape (create with a manifest, chunk `PUT`s, finish, abort), size caps, and how many uploads may run at once.
