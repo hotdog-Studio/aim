@@ -62,7 +62,7 @@ describe('GET /api/health', () => {
 
   it('is 503 migrating while the schema is behind, until the worker has applied the rest', async () => {
     expect(EXPECTED_SCHEMA_VERSION).toBeGreaterThan(1); // so that a strict prefix applies something
-    migrateAsWorker(undefined, await firstMigrations(EXPECTED_SCHEMA_VERSION - 1));
+    migrateAsWorker(path.join(configDir, 'aim.db'), await firstMigrations(EXPECTED_SCHEMA_VERSION - 1));
     const res = await health();
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({
