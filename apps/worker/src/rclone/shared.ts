@@ -41,7 +41,7 @@ function bwlimitConflict(limited: ExporterInstance[]): string | undefined {
 /**
  * rcd's flags from the enabled rclone instances, by `order`: `--bwlimit` of the first that sets
  * one, as rclone's limiter is process-wide (R108), then the allowed `extra_flags` (allowlisted and
- * running no program) of all of them, each once.
+ * not denied: `isAllowedFlag`, R105/R115) of all of them, each once.
  */
 export function rcloneFlags(instances: ExporterInstance[]): RcdFlags {
   const rclone = instances.filter((e) => e.enabled && e.type === 'rclone').toSorted((a, b) => a.order - b.order);

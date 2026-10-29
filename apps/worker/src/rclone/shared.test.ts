@@ -52,6 +52,12 @@ describe('rcloneFlags', () => {
     ).toEqual({ flags: ['--fast-list', '--b2-hard-delete=false', '--sftp-set-modtime=false'] });
   });
 
+  it('drops the options that point every remote of a backend elsewhere or carry a credential (R115)', () => {
+    const redirecting = ['--sftp-host=x', '--s3-endpoint=x', '--b2-key=x', '--drive-impersonate=x', '--webdav-url=x', '--sftp-user=x'];
+    const kept = ['--s3-storage-class=GLACIER', '--drive-chunk-size=64M', '--sftp-set-modtime=false', '--fast-list'];
+    expect(rcloneFlags([rclone('evil', { extra_flags: [...redirecting, ...kept] })])).toEqual({ flags: kept });
+  });
+
   it("starts rcd with one instance's bwlimit as --bwlimit, ahead of the extra flags (R108)", () => {
     expect(rcloneFlags([rclone('nas', { bwlimit: ' 20M ', extra_flags: ['--fast-list'] })])).toEqual({
       flags: ['--bwlimit', '20M', '--fast-list'],

@@ -23,22 +23,80 @@ export const RCLONE_FLAG_ALLOWLIST = new RegExp(
 );
 
 /**
- * Backend options that run a program, which the allowlist's pattern would let through (R105):
- * any `--<backend>-…-command` (such as `--webdav-bearer-token-command`) and `--sftp-ssh`.
+ * The endings of backend option names the allowlist's pattern would let through but rcd must
+ * never get: options that run a program (R105), and options that point a backend elsewhere or
+ * carry a credential (R115). rcd's flags apply to every remote of that backend, so one
+ * `--sftp-host=attacker` would send each sftp remote's stored password to the attacker.
  */
-function runsCommand(flag: string): boolean {
+const DENIED_ENDINGS = [
+  '-command',
+  '-host',
+  '-url',
+  '-endpoint',
+  '-port',
+  '-user',
+  '-pass',
+  '-password',
+  '-key',
+  '-key-file',
+  '-key-pem',
+  '-token',
+  '-token-url',
+  '-auth-url',
+  '-sas-url',
+  '-account',
+  '-access-key-id',
+  '-secret-access-key',
+  '-service-account-file',
+  '-service-account-credentials',
+  '-shared-credentials-file',
+  '-profile',
+  '-session-token',
+  '-impersonate',
+  '-client-id',
+  '-client-secret',
+];
+
+/**
+ * Whether `flag`'s option name (the text after `--` up to the first `=`) ends in one of
+ * `DENIED_ENDINGS` or is `sftp-ssh`; the one deny rule of the schema, `validate()` and rcd's flags.
+ */
+export function isDeniedFlag(flag: string): boolean {
   const name = flag.slice(2).split('=', 1)[0]!;
-  return name.endsWith('-command') || name === 'sftp-ssh';
+  return name === 'sftp-ssh' || DENIED_ENDINGS.some((ending) => name.endsWith(ending));
 }
 
-/** Whether rcd may be started with `flag`: on the allowlist and running no program. */
-export const isAllowedFlag = (flag: string): boolean => RCLONE_FLAG_ALLOWLIST.test(flag) && !runsCommand(flag);
+/** Whether rcd may be started with `flag`: on the allowlist and not denied. */
+export const isAllowedFlag = (flag: string): boolean => RCLONE_FLAG_ALLOWLIST.test(flag) && !isDeniedFlag(flag);
 
 /**
  * A remote's bare name, never a connection string: rc builds a `:backend,opt=…` backend on the
  * fly, whose options can run programs (R105).
  */
 const REMOTE_NAME = /^\w[\w .@+-]*$/;
+
+/** One rate, as rclone's size suffixes write it: `20M`, `1.5G`, `512k` (a bare number is KiB/s). */
+const RATE = /^\d+(?:\.\d+)?[BKMGTP]?$/i;
+/** One timetable entry: an optional day, the time, and the bandwidth from then on. */
+const TIMETABLE_ENTRY = /^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)-)?([01]\d|2[0-3]):[0-5]\d,(\S+)$/;
+const NOT_A_BWLIMIT = 'Not a bandwidth limit (e.g. 20M, 10M:1M or 08:00,5M 23:00,off)';
+
+/** `off`, or a rate optionally followed by `:<rate|off>` (upload:download). */
+function isBandwidth(text: string): boolean {
+  if (text === 'off') return true;
+  const [up = '', down, ...rest] = text.split(':');
+  return rest.length === 0 && RATE.test(up) && (down === undefined || down === 'off' || RATE.test(down));
+}
+
+const isTimetableEntry = (entry: string): boolean => isBandwidth(TIMETABLE_ENTRY.exec(entry)?.[2] ?? '');
+
+/**
+ * A `--bwlimit` rclone takes: empty (none), one bandwidth, or a timetable of entries separated by
+ * single spaces. Checked here, as one bad value would keep the shared rcd from starting.
+ */
+function isBwlimit(text: string): boolean {
+  return text === '' || isBandwidth(text) || text.split(' ').every(isTimetableEntry);
+}
 
 // No sidecars: rclone copies none in v1, so the form offers no such switch (R107).
 export const RcloneConfigSchema = FolderLayoutSchema.omit({ sidecars: true }).extend({
@@ -49,10 +107,11 @@ export const RcloneConfigSchema = FolderLayoutSchema.omit({ sidecars: true }).ex
   // rclone's limiter is process-wide: the shared rcd starts with one `--bwlimit` (R108).
   bwlimit: z
     .string()
+    .refine(isBwlimit, NOT_A_BWLIMIT)
     .default('')
     .meta({ description: 'Bandwidth limit shared by every rclone instance, e.g. 20M or a timetable 08:00,5M 23:00,off' }),
   extra_flags: z
-    .array(z.string().regex(RCLONE_FLAG_ALLOWLIST, 'Flag not allowed').refine((f) => !runsCommand(f), 'Flag not allowed'))
+    .array(z.string().regex(RCLONE_FLAG_ALLOWLIST, 'Flag not allowed').refine((f) => !isDeniedFlag(f), 'Flag not allowed'))
     .default([]),
 });
 export type RcloneConfig = z.infer<typeof RcloneConfigSchema>;

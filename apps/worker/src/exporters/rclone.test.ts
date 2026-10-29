@@ -191,9 +191,28 @@ describe('the rclone config', () => {
     // Only the option name decides: these merely start or end like one that runs a program.
     expect(isAllowedFlag('--sftp-ssh-agent')).toBe(true);
     expect(isAllowedFlag('--sftp-command-timeout=1m')).toBe(true);
-    expect(isAllowedFlag('--s3-sse-customer-key=x-command')).toBe(true);
+    expect(isAllowedFlag('--s3-storage-class=x-command')).toBe(true);
     const issues = RcloneConfigSchema.safeParse({ remote: 'b2', extra_flags: ['--fast-list', ...running] }).error?.issues;
     expect(issues?.map((i) => [i.path.join('.'), i.message])).toEqual(running.map((_, i) => [`extra_flags.${i + 1}`, 'Flag not allowed']));
+  });
+
+  it('refuses the backend options that point a remote elsewhere or carry a credential (R115)', () => {
+    const redirecting = ['--sftp-host=x', '--s3-endpoint=x', '--b2-key=x', '--drive-impersonate=x', '--webdav-url=x', '--sftp-user=x'];
+    expect(redirecting.filter((f) => RCLONE_FLAG_ALLOWLIST.test(f))).toEqual(redirecting);
+    expect(redirecting.filter((f) => isAllowedFlag(f))).toEqual([]);
+    const issues = RcloneConfigSchema.safeParse({ remote: 'b2', extra_flags: redirecting }).error?.issues;
+    expect(issues?.map((i) => [i.path.join('.'), i.message])).toEqual(redirecting.map((_, i) => [`extra_flags.${i}`, 'Flag not allowed']));
+
+    // Every denied ending, with and without a value.
+    const endings = ['command', 'host', 'url', 'endpoint', 'port', 'user', 'pass', 'password', 'key', 'key-file', 'key-pem', 'token', 'token-url', 'auth-url', 'sas-url', 'account', 'access-key-id', 'secret-access-key', 'service-account-file', 'service-account-credentials', 'shared-credentials-file', 'profile', 'session-token', 'impersonate', 'client-id', 'client-secret'];
+    const denied = endings.flatMap((e) => [`--s3-x-${e}`, `--s3-x-${e}=v`]);
+    expect(denied.filter((f) => isAllowedFlag(f))).toEqual([]);
+
+    const kept = ['--s3-storage-class=GLACIER', '--drive-chunk-size=64M', '--sftp-set-modtime=false', '--fast-list'];
+    expect(kept.filter((f) => isAllowedFlag(f))).toEqual(kept);
+    expect(RcloneConfigSchema.safeParse({ remote: 'b2', extra_flags: kept }).success).toBe(true);
+    // Only the name's end decides, never a word inside it or the value.
+    expect(['--sftp-host-key-algorithms=x', '--s3-sse-kms-key-id=x', '--drive-chunk-size=key'].filter((f) => isAllowedFlag(f))).toHaveLength(3);
   });
 
   it('defaults transfers, checksum, bwlimit, path and flags, offers the remotes as options, and has no sidecars switch', () => {
@@ -216,6 +235,18 @@ describe('the rclone config', () => {
     expect(schema.properties.bwlimit!.description).toBe(
       'Bandwidth limit shared by every rclone instance, e.g. 20M or a timetable 08:00,5M 23:00,off',
     );
+  });
+
+  it('takes a bandwidth limit as rclone writes one: a rate, upload:download, or a timetable', () => {
+    const accepted = ['', 'off', '20M', '1.5G', '512k', '10M:1M', '10M:off', '08:00,5M 23:00,off', 'Sat-10:00,20M', 'Mon-08:00,512k 18:00,10M:1M'];
+    expect(accepted.filter((bwlimit) => !RcloneConfigSchema.safeParse({ remote: 'b2', bwlimit }).success)).toEqual([]);
+    // rclone takes one day per timetable entry: a range such as Mon-Fri would stop rcd from starting.
+    const refused = ['20 MB', 'fast', '20MB', 'M', '-5M', 'off:5M', '24:00,5M', '08:60,5M', '8:00,5M', '08:00 5M', '08:00,5M  23:00,off', 'Sat10:00,5M', 'Mon-Fri-08:00,5M', ' 20M'];
+    for (const bwlimit of refused) {
+      expect(RcloneConfigSchema.safeParse({ remote: 'b2', bwlimit }).error?.issues.map((i) => [i.path.join('.'), i.message])).toEqual([
+        ['bwlimit', 'Not a bandwidth limit (e.g. 20M, 10M:1M or 08:00,5M 23:00,off)'],
+      ]);
+    }
   });
 
   it('refuses a flag off the allowlist, an empty remote and out-of-range transfers', () => {
@@ -579,7 +610,7 @@ describe('validate through a stand-in rcd', () => {
       installed();
       const config = {
         ...RcloneConfigSchema.parse(BASE),
-        extra_flags: ['--fast-list', '--delete-after', '--webdav-bearer-token-command=id', '--sftp-ssh=ssh'],
+        extra_flags: ['--fast-list', '--delete-after', '--webdav-bearer-token-command=id', '--sftp-ssh=ssh', '--sftp-host=x', '--s3-endpoint=x', '--b2-key=x', '--drive-impersonate=x', '--webdav-url=x', '--sftp-user=x', '--s3-storage-class=GLACIER', '--drive-chunk-size=64M', '--sftp-set-modtime=false'],
         filename_template: '{YYYY}',
       };
       expect(await rcloneExporter.create('x', config).validate()).toEqual([
@@ -587,6 +618,12 @@ describe('validate through a stand-in rcd', () => {
         'Flag not allowed: --delete-after',
         'Flag not allowed: --webdav-bearer-token-command=id',
         'Flag not allowed: --sftp-ssh=ssh',
+        'Flag not allowed: --sftp-host=x',
+        'Flag not allowed: --s3-endpoint=x',
+        'Flag not allowed: --b2-key=x',
+        'Flag not allowed: --drive-impersonate=x',
+        'Flag not allowed: --webdav-url=x',
+        'Flag not allowed: --sftp-user=x',
       ]);
     });
 
