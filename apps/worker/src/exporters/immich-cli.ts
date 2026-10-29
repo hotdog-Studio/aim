@@ -23,10 +23,24 @@ export function cliArgs(config: ImmichConfig, paths: string[], album?: string): 
   return ['upload', '--concurrency', String(config.concurrency), ...(album ? ['--album-name', album] : []), ...paths];
 }
 
-/** The CLI reads the server and key from its environment, so neither shows in argv, a `SysError` or the job log. */
-function cliEnv(cfg: ImmichConfig): Record<string, string> {
+/**
+ * Env twins of `immich upload` options that delete files on the card, never exit, or upload
+ * nothing. The CLI turns such an option on when its variable merely exists, so each is unset
+ * rather than blanked (R97).
+ */
+const UNSET_ENV = ['IMMICH_DELETE_ASSETS', 'IMMICH_DELETE_DUPLICATES', 'IMMICH_WATCH_CHANGES', 'IMMICH_DRY_RUN'];
+const VISIBILITY_WARNING = 'Immich (CLI) cannot set visibility; files land in the timeline';
+
+type CliEnv = Record<string, string | undefined>;
+
+/**
+ * Every `immich` call's environment: the server and key, so neither shows in argv, a `SysError`
+ * or the job log, and `UNSET_ENV` unset whatever the worker inherited.
+ */
+function cliEnv(cfg: ImmichConfig): CliEnv {
   const root = cfg.url.endsWith('/') ? cfg.url.slice(0, -1) : cfg.url;
-  return { IMMICH_INSTANCE_URL: `${root}/api`, IMMICH_API_KEY: cfg.api_key };
+  const unset: CliEnv = Object.fromEntries(UNSET_ENV.map((key) => [key, undefined]));
+  return { ...unset, IMMICH_INSTANCE_URL: `${root}/api`, IMMICH_API_KEY: cfg.api_key };
 }
 
 const lines = (text: string): string[] =>
@@ -85,7 +99,7 @@ function byAlbum(template: string, files: MediaFile[], ctx: ExportContext): Map<
 }
 
 /** Runs one `immich upload`; the reason it failed, or undefined when it exited 0. */
-async function uploadFailure(args: string[], env: Record<string, string>): Promise<string | undefined> {
+async function uploadFailure(args: string[], env: CliEnv): Promise<string | undefined> {
   try {
     await run(IMMICH, args, { env, timeoutMs: 0 });
     return undefined;
@@ -108,6 +122,7 @@ async function* chunkResults(cfg: ImmichConfig, chunk: MediaFile[], album: strin
 }
 
 async function* exportFiles(cfg: ImmichConfig, files: MediaFile[], ctx: ExportContext): AsyncGenerator<FileResult> {
+  if (cfg.visibility !== 'timeline') ctx.log('warn', VISIBILITY_WARNING);
   for (const [album, group] of byAlbum(cfg.album_template, files, ctx)) {
     for (let at = 0; at < group.length; at += CHUNK) {
       if (ctx.cancelled()) return;

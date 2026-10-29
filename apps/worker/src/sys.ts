@@ -11,8 +11,8 @@ export interface RunResult {
 export interface RunOptions {
   timeoutMs?: number;
   cwd?: string;
-  /** Overlaid on process.env, so PATH survives. */
-  env?: Record<string, string>;
+  /** Overlaid on process.env, so PATH survives. An undefined value unsets that inherited key in the child. */
+  env?: Record<string, string | undefined>;
   allowNonZero?: boolean;
   maxBuffer?: number;
 }

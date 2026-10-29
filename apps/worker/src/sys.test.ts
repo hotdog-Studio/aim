@@ -42,6 +42,17 @@ describe('run', () => {
     expect(r.stdout).toBe('x true\n');
   });
 
+  it('unsets an inherited variable whose env value is undefined', async () => {
+    process.env.AIM_T97 = 'inherited';
+    try {
+      const print = ['-e', 'console.log(process.env.AIM_T97)'];
+      expect((await run(node, print)).stdout).toBe('inherited\n');
+      expect((await run(node, print, { env: { AIM_T97: undefined } })).stdout).toBe('undefined\n');
+    } finally {
+      delete process.env.AIM_T97;
+    }
+  });
+
   it('reports a timeout as SysError with null code', async () => {
     const err = (await run(node, ['-e', 'setTimeout(()=>{},10000)'], { timeoutMs: 300 }).catch(
       (e: unknown) => e,

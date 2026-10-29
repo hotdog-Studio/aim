@@ -13,6 +13,18 @@ const BASE = 'http://immich.test';
 const KEY = 'test-key';
 const TAKEN = { year: 2026, month: 10, day: 23, hour: 14, minute: 30, second: 12 };
 const OK: RunResult = { stdout: '', stderr: '', code: 0 };
+/** The env twins of the CLI's delete, watch and dry-run options (R97). */
+const SCRUBBED = ['IMMICH_DELETE_ASSETS', 'IMMICH_DELETE_DUPLICATES', 'IMMICH_WATCH_CHANGES', 'IMMICH_DRY_RUN'];
+/** What every `immich` call gets: the server and key, and the scrubbed twins present as undefined so they unset. */
+const CLI_ENV = {
+  IMMICH_INSTANCE_URL: `${BASE}/api`,
+  IMMICH_API_KEY: KEY,
+  IMMICH_DELETE_ASSETS: undefined,
+  IMMICH_DELETE_DUPLICATES: undefined,
+  IMMICH_WATCH_CHANGES: undefined,
+  IMMICH_DRY_RUN: undefined,
+};
+const VISIBILITY_WARNING = 'warn: Immich (CLI) cannot set visibility; files land in the timeline';
 
 interface Call {
   cmd: string;
@@ -103,10 +115,43 @@ describe('export', () => {
     expect(calls).toHaveLength(1);
     const [call] = calls;
     expect(call!.cmd).toBe('immich');
-    expect(call!.opts).toEqual({ env: { IMMICH_INSTANCE_URL: `${BASE}/api`, IMMICH_API_KEY: KEY }, timeoutMs: 0 });
+    expect(call!.opts).toStrictEqual({ env: CLI_ENV, timeoutMs: 0 });
     expect(call!.args.join(' ')).not.toContain(KEY);
     expect(call!.args.join(' ')).not.toContain(BASE);
     expect(call!.args.some((a) => a.startsWith('--delete'))).toBe(false);
+  });
+
+  it("unsets the CLI's delete, watch and dry-run env twins on every call, upload and server-info alike (R97)", async () => {
+    const calls = stubCli();
+
+    await exportAll(cardFiles(1));
+    await exporterWith().test!();
+
+    expect(calls.map((c) => c.args[0])).toEqual(['upload', 'server-info']);
+    for (const { opts } of calls) {
+      const env = opts!.env!;
+      for (const key of SCRUBBED) {
+        expect(Object.hasOwn(env, key), key).toBe(true);
+        expect(env[key], key).toBeUndefined();
+      }
+      expect(env).toMatchObject({ IMMICH_INSTANCE_URL: `${BASE}/api`, IMMICH_API_KEY: KEY });
+    }
+  });
+
+  it('warns once per call that it cannot set a visibility other than timeline, and still uploads (R98)', async () => {
+    const calls = stubCli();
+
+    const results = await exportAll(cardFiles(150), { visibility: 'archive' });
+
+    expect(ctx.logs.filter((l) => l === VISIBILITY_WARNING)).toHaveLength(1);
+    expect(calls).toHaveLength(2);
+    expect(results.every((r) => r.status === 'done')).toBe(true);
+  });
+
+  it('does not warn about visibility when it is timeline', async () => {
+    stubCli();
+    await exportAll(cardFiles(1));
+    expect(ctx.logs).toEqual([]);
   });
 
   it('reports every file of a chunk that exits 0 done at "uploaded", with its bytes as progress', async () => {
@@ -219,7 +264,7 @@ describe('test()', () => {
     const calls = stubCli(() => Promise.resolve({ ...OK, stdout: '\nServer Info (via tom@example.com)\n  Version: 2.3.1\n' }));
 
     expect(await exporterWith().test!()).toEqual({ ok: true, message: 'Server Info (via tom@example.com)' });
-    expect(calls).toEqual([{ cmd: 'immich', args: ['server-info'], opts: { env: { IMMICH_INSTANCE_URL: `${BASE}/api`, IMMICH_API_KEY: KEY } } }]);
+    expect(calls).toStrictEqual([{ cmd: 'immich', args: ['server-info'], opts: { env: CLI_ENV } }]);
   });
 
   it('says the CLI is reachable when server-info prints nothing', async () => {
