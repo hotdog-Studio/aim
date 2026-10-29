@@ -14,13 +14,23 @@ import { makeCommands } from './commands.ts';
 import { endExiftool } from './dates.ts';
 import { DeviceManager } from './devices.ts';
 import { messageOf } from './errors.ts';
+import { folderRoots } from './exporters/folder.ts';
 import { setRcdProvider } from './exporters/rclone.ts';
 import { HealthMonitor } from './health.ts';
 import { runImport } from './importer.ts';
 import type { ImportDeps } from './importer.ts';
 import { JobQueue } from './jobs.ts';
 import type { QueuedJob } from './jobs.ts';
-import { INTERRUPTED, cleanWorkDirs, failUnfinished, markInterruptedJobs, pruneJobLog, shutdown, trueWithin } from './lifecycle.ts';
+import {
+  INTERRUPTED,
+  cleanWorkDirs,
+  failUnfinished,
+  markInterruptedJobs,
+  pruneJobLog,
+  shutdown,
+  sweepPartFiles,
+  trueWithin,
+} from './lifecycle.ts';
 import type { Stoppable } from './lifecycle.ts';
 import { NotifyQueue } from './notifiers/queue.ts';
 import { builtinRegistry, loadDropIns, reportLoadErrors } from './plugins/load.ts';
@@ -154,10 +164,23 @@ async function drainNotifications(notify: NotifyQueue, ms: number, log: (line: s
   return drained;
 }
 
-/** Start-up recovery: a crash leaves running jobs, work dirs and mounts behind, and old log lines pile up. */
-async function recover(db: Db, configDir: string, sources: Source[], log: (line: string) => void): Promise<void> {
+/**
+ * Start-up recovery: a crash leaves running jobs, their `.part` copies in the folder roots of
+ * `app`, work dirs and mounts behind, and old log lines pile up.
+ */
+async function recover(
+  db: Db,
+  configDir: string,
+  sources: Source[],
+  app: AppSettings,
+  log: (line: string) => void,
+): Promise<void> {
   const interrupted = markInterruptedJobs(db);
-  if (interrupted > 0) log(`${interrupted} interrupted jobs marked failed`);
+  if (interrupted > 0) {
+    log(`${interrupted} interrupted jobs marked failed`);
+    // Only a job that was running can have had a copy in flight (R131).
+    await sweepPartFiles(folderRoots(app.exporters), log);
+  }
   await cleanWorkDirs(configDir);
   const pruned = pruneJobLog(db);
   if (pruned > 0) log(`${pruned} job log lines older than 90 days pruned`);
@@ -195,10 +218,10 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
   try {
     migrateDb(db);
     const sources = opts.sources ?? defaultSources(env);
-    await recover(db, opts.configDir, sources, log);
-    const token = await ensureWorkerToken(opts.configDir);
     const settings = new SettingsStore(db, env, { log: opts.log });
     settings.load();
+    await recover(db, opts.configDir, sources, settings.get(), log);
+    const token = await ensureWorkerToken(opts.configDir);
     // One rcd for every rclone instance, started on first use; the shutdown stops it, so no
     // orphan is left holding the rc port.
     const rcd = new SharedRcd({

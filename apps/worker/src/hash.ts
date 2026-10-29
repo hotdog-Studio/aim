@@ -50,9 +50,15 @@ function markTaken(err: unknown): void {
 }
 
 /** A hidden `.part` beside `dst` with a random name, so two writers of one `dst` never share it. */
-function partPathFor(dst: string): string {
+export function partPathFor(dst: string): string {
   return path.join(path.dirname(dst), `.${path.basename(dst)}.${randomBytes(6).toString('hex')}.part`);
 }
+
+/** The name `partPathFor` gives: `.<name>.<12 lower-case hex>.part`. */
+const PART_NAME = /^\..+\.[0-9a-f]{12}\.part$/;
+
+/** True for a file name `partPathFor` made, so a crash's leftovers can be told from anyone else's files. */
+export const isPartFile = (name: string): boolean => PART_NAME.test(name);
 
 /**
  * The fallback without hard links: an exclusive create reserves `dst` (EEXIST when the name is

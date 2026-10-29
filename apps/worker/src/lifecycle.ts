@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { and, eq, inArray } from 'drizzle-orm';
 import { exportResults, jobFiles, jobs } from '@aim/core/db';
@@ -5,6 +6,7 @@ import type { Db } from '@aim/core/db';
 import { counterColumns, countsFromRows } from './counters.ts';
 import { messageOf } from './errors.ts';
 import { emptyDir } from './fsutil.ts';
+import { isPartFile } from './hash.ts';
 
 export const INTERRUPTED = 'interrupted';
 const DAY_MS = 86_400_000;
@@ -56,6 +58,42 @@ export function markInterruptedJobs(db: Db, now: Date = new Date()): number {
 /** Removes every per-job work dir left behind by a crash; a missing `work` dir is fine. */
 export function cleanWorkDirs(configDir: string): Promise<void> {
   return emptyDir(path.join(configDir, 'work'));
+}
+
+/** The `.part` files under `root`; a missing root has none, one that cannot be walked is logged. */
+async function partFilesUnder(root: string, log: (line: string) => void): Promise<string[]> {
+  const found: string[] = [];
+  try {
+    for await (const entry of await fs.promises.opendir(root, { recursive: true })) {
+      if (entry.isFile() && isPartFile(entry.name)) found.push(path.join(entry.parentPath, entry.name));
+    }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') log(`Could not sweep ${root} for stale partial copies: ${messageOf(e)}`);
+  }
+  return found;
+}
+
+async function removeStale(file: string, log: (line: string) => void): Promise<boolean> {
+  try {
+    await fs.promises.rm(file);
+    log(`Removed a stale partial copy: ${file}`);
+    return true;
+  } catch (e) {
+    log(`Could not remove the stale partial copy ${file}: ${messageOf(e)}`);
+    return false;
+  }
+}
+
+/**
+ * Start-up after a crash (R131): removes the copies the folder exporter had in flight, its own
+ * `.part` files (`isPartFile`) under each of `roots`, with a log line each, and returns how many
+ * went. Nothing else under a root is touched.
+ */
+export async function sweepPartFiles(roots: string[], log: (line: string) => void): Promise<number> {
+  const found = await Promise.all(roots.map((root) => partFilesUnder(root, log)));
+  // A root nested in another (a videos root inside the photo root) lists its files twice.
+  const removed = await Promise.all([...new Set(found.flat())].map((file) => removeStale(file, log)));
+  return removed.filter(Boolean).length;
 }
 
 /**

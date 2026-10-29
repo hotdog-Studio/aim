@@ -472,6 +472,23 @@ describe('export', () => {
       await runExport({ write_manifest: true, collision: 'overwrite' }, [second]);
       expect(await manifest()).toBe(`${other.checksum}  DSC04513.ARW\n${second.checksum}  DSC04512.ARW\n`);
     });
+
+    it('rewrites the manifest into a new file renamed over the old one, never in place', async () => {
+      const other = await cardFile('DCIM/100MSDCF/DSC04513.ARW', 'other');
+      const first = await cardFile(ARW, 'first');
+      await runExport({ write_manifest: true }, [other, first]);
+      const before = await manifest();
+      // A second name for the manifest as it was: a rewrite in place would change it too.
+      const old = path.join(dir, 'old-manifest');
+      await fs.promises.link(dated('.aim-manifest.xxh128'), old);
+
+      const second = await cardFile(ARW, 'second, longer');
+      await runExport({ write_manifest: true, collision: 'overwrite' }, [second]);
+
+      expect(await manifest()).toBe(`${other.checksum}  DSC04513.ARW\n${second.checksum}  DSC04512.ARW\n`);
+      expect(await text(old)).toBe(before);
+      expect((await readdir(dated())).filter((name) => name.includes('aim-manifest'))).toEqual(['.aim-manifest.xxh128']);
+    });
   });
 
   it('stops before the next file once cancelled', async () => {

@@ -4,7 +4,15 @@ import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { jobFiles, jobLog, jobs, migrateDb, openDb, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
-import { cleanWorkDirs, failUnfinished, installSignalHandlers, markInterruptedJobs, pruneJobLog, shutdown } from './lifecycle.ts';
+import {
+  cleanWorkDirs,
+  failUnfinished,
+  installSignalHandlers,
+  markInterruptedJobs,
+  pruneJobLog,
+  shutdown,
+  sweepPartFiles,
+} from './lifecycle.ts';
 import type { Stoppable } from './lifecycle.ts';
 
 const NOW = new Date('2026-10-25T10:00:00.000Z');
@@ -106,6 +114,53 @@ describe('cleanWorkDirs', () => {
 
   it('is fine without a work dir', async () => {
     await expect(cleanWorkDirs(dir)).resolves.toBeUndefined();
+  });
+});
+
+describe('sweepPartFiles (R131)', () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'aim-sweep-'));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("removes the folder exporter's own .part files under each root, one log line each, and nothing else", async () => {
+    const root = path.join(dir, 'nas');
+    const dated = path.join(root, '2026', '2026-10-23');
+    await mkdir(dated, { recursive: true });
+    const stale = [path.join(dated, '.DSC00001.JPG.0123456789ab.part'), path.join(root, '.x.abcdef012345.part')];
+    const kept = [
+      path.join(dated, 'DSC00001.JPG'),
+      path.join(dated, '.DSC00001.JPG.part'),
+      path.join(dated, '.DSC00001.JPG.01234567.part'),
+      path.join(dated, '.DSC00001.JPG.0123456789xy.part'),
+      path.join(dated, 'DSC00001.JPG.0123456789ab.part'),
+      path.join(root, 'notes.part'),
+    ];
+    await Promise.all([...stale, ...kept].map((file) => writeFile(file, 'x')));
+    const lines: string[] = [];
+
+    const removed = await sweepPartFiles([root, path.join(dir, 'missing')], (line) => lines.push(line));
+
+    expect(removed).toBe(2);
+    const left = await readdir(root, { recursive: true });
+    expect(left.map((f) => path.join(root, f)).filter((f) => !f.endsWith('2026') && !f.endsWith('2026-10-23')).sort()).toEqual(kept.sort());
+    expect(lines.sort()).toEqual(stale.map((file) => `Removed a stale partial copy: ${file}`).sort());
+  });
+
+  it('logs a root it cannot walk and goes on with the others', async () => {
+    const notADir = path.join(dir, 'file');
+    await writeFile(notADir, 'x');
+    const root = path.join(dir, 'nas');
+    await mkdir(root);
+    await writeFile(path.join(root, '.a.JPG.0123456789ab.part'), 'x');
+    const lines: string[] = [];
+
+    expect(await sweepPartFiles([notADir, root], (line) => lines.push(line))).toBe(1);
+    expect(lines).toContainEqual(expect.stringMatching(/^Could not sweep .+file for stale partial copies: /));
+    expect(await readdir(root)).toEqual([]);
   });
 });
 

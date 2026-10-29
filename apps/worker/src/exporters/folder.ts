@@ -6,8 +6,9 @@ import { FolderLayoutSchema, resolvePath, validateLayout } from '@aim/core/layou
 import { formatBytes } from '@aim/core/notifications';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import type { ExportContext, ExporterType, FileResult, MediaFile, TestResult } from '@aim/core/plugins';
+import type { ExporterInstance } from '@aim/core/settings';
 import { freeBytes, isMountpoint } from '../fsutil.ts';
-import { hashFile, hashingCopy, isDestinationTaken, isSourceError, markSourceError } from '../hash.ts';
+import { hashFile, hashingCopy, isDestinationTaken, isSourceError, markSourceError, partPathFor } from '../hash.ts';
 import type { CopyHashes, CopyOptions } from '../hash.ts';
 import { errorMessage } from '../plugins/registry.ts';
 import { DestinationClaims } from './claims.ts';
@@ -24,6 +25,7 @@ export const FolderConfigSchema = FolderLayoutSchema.extend({
 });
 export type FolderConfig = z.infer<typeof FolderConfigSchema>;
 
+const FOLDER_TYPE = 'folder';
 const MANIFEST = '.aim-manifest.xxh128';
 /** Where the name starts on a manifest line: 32 hex digits and two spaces. */
 const MANIFEST_NAME_AT = 34;
@@ -58,6 +60,17 @@ const videosRootOf = (cfg: FolderConfig): string | undefined =>
 function rootsOf(cfg: FolderConfig): string[] {
   const videos = videosRootOf(cfg);
   return videos === undefined || videos === cfg.root ? [cfg.root] : [cfg.root, videos];
+}
+
+/** The roots (videos roots included) of the enabled folder instances, each once; a config that does not parse has none. */
+export function folderRoots(instances: ExporterInstance[]): string[] {
+  const roots = instances
+    .filter((i) => i.enabled && i.type === FOLDER_TYPE)
+    .flatMap((i) => {
+      const parsed = FolderConfigSchema.safeParse(i.config);
+      return parsed.success ? rootsOf(parsed.data) : [];
+    });
+  return [...new Set(roots)];
 }
 
 /** Why `root` cannot take files, or undefined. A missing root is created when `create_root` is on. */
@@ -129,6 +142,22 @@ async function testFolder(cfg: FolderConfig): Promise<TestResult> {
   return { ok: true, message: `Writable, ${free[0]} free${videos}` };
 }
 
+/**
+ * Writes `text` to a `.part` beside `file` (named as copies are, so a crash's leftover is swept at
+ * the next start) and renames it over `file`: a reader, or a crash, sees the old text or the new,
+ * never part of it.
+ */
+async function replaceFile(file: string, text: string): Promise<void> {
+  const part = partPathFor(file);
+  try {
+    await fs.promises.writeFile(part, text, { flag: 'wx' });
+    await fs.promises.rename(part, file);
+  } catch (err) {
+    await fs.promises.rm(part, { force: true });
+    throw err;
+  }
+}
+
 /** Replaces any line for the same name when the file replaced an older one, so `xxhsum -c` stays clean. */
 async function addManifestLine(dest: string, xxh128: string, replacing: boolean): Promise<void> {
   const manifest = path.join(path.dirname(dest), MANIFEST);
@@ -143,7 +172,7 @@ async function addManifestLine(dest: string, xxh128: string, replacing: boolean)
     throw err;
   });
   const kept = old.split('\n').filter((l) => l !== '' && l.slice(MANIFEST_NAME_AT) !== name);
-  await fs.promises.writeFile(manifest, kept.map((l) => `${l}\n`).join('') + line);
+  await replaceFile(manifest, kept.map((l) => `${l}\n`).join('') + line);
 }
 
 const stemOf = (name: string): string => name.slice(0, name.length - path.extname(name).length);
@@ -440,7 +469,7 @@ async function* exportFiles(cfg: FolderConfig, files: MediaFile[], ctx: ExportCo
 
 export const folderExporter: ExporterType<typeof FolderConfigSchema> = {
   pluginKind: 'exporter',
-  typeId: 'folder',
+  typeId: FOLDER_TYPE,
   displayName: 'Folder',
   config: FolderConfigSchema,
   producesLocalCopy: true,
