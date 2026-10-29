@@ -135,7 +135,8 @@ function describeError(err: unknown): string {
   return errorMessage(err) + cause;
 }
 
-function validateImmich(cfg: ImmichConfig): Promise<string[]> {
+/** The URL and key checks both Immich exporters make in validate(); never contacts the server. */
+export function validateImmich(cfg: ImmichConfig): Promise<string[]> {
   const problems: string[] = [];
   if (!URL.canParse(cfg.url)) problems.push(`Immich URL does not parse: ${cfg.url}`);
   if (cfg.api_key.trim() === '') problems.push('The Immich API key is empty');
