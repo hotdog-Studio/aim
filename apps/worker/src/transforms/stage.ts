@@ -80,15 +80,16 @@ async function runInstance(
     return files;
   }
   const derived = new Map<MediaFile, MediaFile[]>();
+  const fallback = variantOfId(instance.id);
   let warned = false;
   for (const file of input) {
     if (ctx.cancelled()) break;
     ctx.progress(0, file.relpath);
     try {
       const made = await transformFile(transformer, file, ctx);
-      if (nameUnnamed(made, instance.id) && !warned) {
+      if (nameUnnamed(made, fallback) && !warned) {
         warned = true;
-        ctx.log('warn', `Transform "${instance.name}" (${instance.id}) gave a derived file no variant; using "${instance.id}"`);
+        ctx.log('warn', `Transform "${instance.name}" (${instance.id}) gave a derived file no variant; using "${fallback}"`);
       }
       derived.set(file, made);
     } catch (e) {
@@ -103,17 +104,34 @@ async function runInstance(
 }
 
 /**
- * R138: a derived file without a variant takes the instance's id, so its location is still
- * stored as `<variant>:…` and `{variant}` renders in layouts. True when one had none.
+ * R138: a derived file without a variant takes `variant`, its instance's id as a token, so its
+ * location is still stored as `<variant>:…` and `{variant}` renders in layouts. True when one had none.
  */
-function nameUnnamed(derived: MediaFile[], instanceId: string): boolean {
+function nameUnnamed(derived: MediaFile[], variant: string): boolean {
   let named = false;
   for (const file of derived) {
     if (file.variant) continue;
-    file.variant = instanceId;
+    file.variant = variant;
     named = true;
   }
   return named;
+}
+
+/** R144: what a variant is, lower-cased; the web reads exactly this token set as a stored location's `<variant>:` prefix. */
+const VARIANT_TOKEN = /^[a-z0-9_-]+$/;
+
+/** R138, R144: an instance's id as a variant: lower-cased, each run of characters outside the token set a `-`. */
+const variantOfId = (id: string): string => id.toLowerCase().replaceAll(/[^a-z0-9_-]+/g, '-');
+
+/**
+ * R144: a derived file's variant, lower-cased. It prefixes the stored location and names the
+ * `{variant}` folder, so one that is no plain token fails its source file. None stays none (R138).
+ */
+function variantOf(out: Partial<MediaFile>): string | undefined {
+  if (!out.variant) return undefined;
+  const variant = String(out.variant).toLowerCase();
+  if (!VARIANT_TOKEN.test(variant)) throw new Error(`invalid variant "${out.variant}"`);
+  return variant;
 }
 
 /** The instance's transformer, or what keeps it from running. */
@@ -150,15 +168,17 @@ async function transformFile(transformer: Transformer, source: MediaFile, ctx: E
 /**
  * A derived file as the exporters get it: on its source's row, from its source, with the source's
  * capture time, camera and mtime unless it has its own. Its size, kind and extension are its own,
- * and it has no sidecars, checksum or SHA-1, even from a plugin that spread its source into it.
- * Drop-ins are plain JavaScript, so any field may be missing.
+ * its variant a lower-case token (R144), and it has no sidecars, checksum or SHA-1, even from a
+ * plugin that spread its source into it. Drop-ins are plain JavaScript, so any field may be missing.
  */
 async function adopt(out: Partial<MediaFile>, source: MediaFile): Promise<MediaFile> {
   if (typeof out.path !== 'string') throw new TypeError('A derived file has no path');
+  const variant = variantOf(out);
   // The capture time goes as a pair: tokens prefer `taken`, so one of the source's must not mask the file's own `taken_at`.
   const time = out.taken === undefined && out.taken_at === undefined ? source : out;
   const file: MediaFile = {
     ...out,
+    variant,
     path: out.path,
     relpath: out.relpath === undefined || out.relpath === source.relpath ? relpathFor(source, out.path) : out.relpath,
     size: (await stat(out.path)).size,

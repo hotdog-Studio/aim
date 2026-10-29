@@ -30,6 +30,27 @@ const DCIM = 'DCIM/100MSDCF';
 const transform = (patch: Record<string, unknown>): TransformInstance =>
   TransformInstanceSchema.parse({ id: 'proxy', type: 'proxy-transform', name: 'Proxy', ...patch });
 
+const SpelledConfig = z.object({ variant: z.string() });
+
+/** Copies each file to `<stem>.copy<ext>` in the work dir under the variant its settings spell, as a drop-in may write it. */
+const spelled: TransformerType<typeof SpelledConfig> = {
+  pluginKind: 'transformer',
+  typeId: 'spelled',
+  displayName: 'Spelled',
+  config: SpelledConfig,
+  create: (_id, { variant }) => ({
+    transform: async function* (files, ctx) {
+      await mkdir(ctx.workDir, { recursive: true });
+      for (const f of files) {
+        const { name, ext } = path.parse(f.path);
+        const copy = path.join(ctx.workDir, `${name}.copy${ext}`);
+        await copyFile(f.path, copy);
+        yield { path: copy, relpath: f.relpath, variant } as MediaFile;
+      }
+    },
+  }),
+};
+
 describe('appliesTo', () => {
   const file = (relpath: string, kind: MediaFile['kind'], patch: Partial<MediaFile> = {}): MediaFile => ({
     path: `/card/${relpath}`,
@@ -123,6 +144,7 @@ describe('runTransforms', () => {
     // `{ ...file, path, variant }`: the source's size, sidecars and relpath come along.
     registry.register(still('spread-still', (f) => ({ ...f })));
     registry.register(still('named-still', () => ({ relpath: 'Stills/C-frame.jpg' })));
+    registry.register(spelled);
     registry.register({
       pluginKind: 'transformer',
       typeId: 'sized',
@@ -247,6 +269,50 @@ describe('runTransforms', () => {
     expect(ctx.logs).toEqual(['warn: Transform "Stills" (stills) gave a derived file no variant; using "stills"']);
   });
 
+  it("makes that variant a plain token of the instance's id: lower case, any other run of characters a dash (R138, R144)", async () => {
+    const out = await runTransforms(
+      [transform({ id: 'Stills 2.0', type: 'nameless-still', name: 'Stills' })],
+      registry,
+      cardFiles(),
+      ctx,
+    );
+    const variants = out.files.filter((f) => f.derivedFrom !== undefined).map((f) => f.variant);
+    expect(variants).toEqual(['stills-2-0', 'stills-2-0', 'stills-2-0']);
+    for (const variant of variants) expect(variant).toMatch(/^[a-z0-9_-]+$/);
+    expect(ctx.logs).toEqual(['warn: Transform "Stills" (Stills 2.0) gave a derived file no variant; using "stills-2-0"']);
+  });
+
+  it("lower-cases a derived file's variant (R144)", async () => {
+    const out = await runTransforms(
+      [transform({ id: 'spelled', type: 'spelled', apply_to: { kinds: ['video'] }, config: { variant: 'Proxy_HD-2' } })],
+      registry,
+      cardFiles(),
+      ctx,
+    );
+    expect(out.failures).toEqual([]);
+    expect(out.files.map((f) => [path.basename(f.path), f.variant])).toEqual([
+      ['A.JPG', undefined],
+      ['B.JPG', undefined],
+      ['C.MP4', undefined],
+      ['C.copy.MP4', 'proxy_hd-2'],
+    ]);
+  });
+
+  it.each(['my proxy', 'proxy:hd', '../proxy', 'prøxy'])(
+    'fails the file whose derived file has the variant %j, no plain token; its original flows on (R144)',
+    async (variant) => {
+      const files = cardFiles();
+      const out = await runTransforms(
+        [transform({ id: 'spelled', type: 'spelled', apply_to: { kinds: ['video'] }, config: { variant } })],
+        registry,
+        files,
+        ctx,
+      );
+      expect(out.failures).toEqual([{ relpath: `${DCIM}/C.MP4`, instance: 'spelled', error: `invalid variant "${variant}"` }]);
+      expect(out.files).toEqual(files);
+    },
+  );
+
   it('drops the clip for its proxy when keep_original is off', async () => {
     const out = await runTransforms(
       [transform({ apply_to: { kinds: ['video'] }, keep_original: false })],
@@ -353,7 +419,7 @@ async function tree(root: string): Promise<string[]> {
 }
 
 describe('transforms through the worker', { timeout: 30_000 }, () => {
-  const CARDS = ['proxy', 'dropped', 'flaky', 'ghost', 'clash', 'refused', 'phase', 'nameless', 'still'];
+  const CARDS = ['proxy', 'dropped', 'flaky', 'ghost', 'clash', 'refused', 'phase', 'nameless', 'still', 'cased', 'spaced'];
   let worker: TestWorker;
   /** What the recorder instance was given: each file as it reached it, and its row's status once reported. */
   const recorded: { bytesTotal: number; files: Array<{ variant?: string; path: string; row: string | null }> } = {
@@ -489,6 +555,7 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     worker.plugins.register(probe);
     worker.plugins.register(nameless);
     worker.plugins.register(jpegStill);
+    worker.plugins.register(spelled);
     await worker.waitFor(
       (s) => CARDS.every((n) => s.devices.some((d) => d.id === `fake-${n}` && d.state === 'waiting')),
       15_000,
@@ -661,6 +728,38 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
       ['nas', 'done', path.join(root, 'originals', 'MOV00004.MP4')],
       ['nas', 'done', `still:${path.join(root, 'still', 'MOV00004.jpg')}`],
     ]);
+  });
+
+  it('stores a variant lower-cased, the same in its location and its {variant} folder (R144)', async () => {
+    const root = path.join(worker.configDir, 'nas-cased');
+    configure(
+      [nas(root)],
+      [{ id: 'cased', type: 'spelled', name: 'Cased', apply_to: { kinds: ['video'] }, config: { variant: 'Proxy' } }],
+    );
+    const job = await importCard('fake-cased');
+
+    expect(job).toMatchObject({ status: 'success', message: null, files_done: 5 });
+    expect(await tree(root)).toEqual([...BASIC_ORIGINALS, 'proxy/MOV00004.MP4']);
+    expect(resultsOf(job.id, clipOf(job.id).id)).toEqual([
+      ['nas', 'done', path.join(root, 'originals', 'MOV00004.MP4')],
+      ['nas', 'done', `proxy:${path.join(root, 'proxy', 'MOV00004.MP4')}`],
+    ]);
+  });
+
+  it('ends partial with one transform failure for a variant that is no plain token; the original is exported (R144)', async () => {
+    const root = path.join(worker.configDir, 'nas-spaced');
+    configure(
+      [nas(root)],
+      [{ id: 'spaced', type: 'spelled', name: 'Spaced', apply_to: { kinds: ['video'] }, config: { variant: 'my proxy' } }],
+    );
+    const job = await importCard('fake-spaced');
+
+    expect(job).toMatchObject({ status: 'partial', message: '1 transform failure', files_done: 5, files_failed: 0 });
+    expect(logOf(job.id)).toContain(
+      `warn: Transform "Spaced" (spaced) failed for ${DCIM}/MOV00004.MP4: invalid variant "my proxy"`,
+    );
+    expect(await tree(root)).toEqual(BASIC_ORIGINALS);
+    expect(resultsOf(job.id, clipOf(job.id).id)).toEqual([['nas', 'done', path.join(root, 'originals', 'MOV00004.MP4')]]);
   });
 
   it('shows the transforming phase while the transforms run', async () => {
