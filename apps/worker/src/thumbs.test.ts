@@ -146,6 +146,15 @@ describe('makeThumb', () => {
     expect((await stat(out)).size).toBeLessThan(10 * 1024);
   });
 
+  it('reads a photo by its content, whatever its extension (an Insta360 .INSP is a JPEG)', async () => {
+    const src = path.join(dir, 'IMG_0001.INSP');
+    await writeFile(src, TINY_JPEG);
+    const out = path.join(dir, 'thumbs', '1', '11.webp');
+
+    expect(await makeThumb({ path: src, kind: 'photo', ext: 'insp' }, out)).toBe(true);
+    expect((await metaOf(out)).format).toBe('webp');
+  });
+
   it('fits a PNG inside the size, keeping its aspect ratio', async () => {
     const src = path.join(dir, 'shot.png');
     await solidImage(src, 400, 300, 'png');

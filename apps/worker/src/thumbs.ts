@@ -40,11 +40,6 @@ const DEFAULT_SIZE = 160;
 const DEFAULT_CONCURRENCY = 2;
 const WEBP_QUALITY = 60;
 /**
- * Formats sharp reads directly. One it cannot decode (HEVC-coded HEIC on the prebuilt libvips)
- * falls back to the file's embedded preview.
- */
-const SHARP_EXTENSIONS = new Set(['jpg', 'jpeg', 'heic', 'heif', 'png']);
-/**
  * EXIF orientation → whether to mirror the image left to right and the clockwise turn after it
  * that shows it upright. sharp mirrors first and then turns, whatever the call order (its typings
  * say otherwise; the orientation test checks this table against libvips' own auto-orient).
@@ -146,9 +141,9 @@ async function fromVideo(src: string, out: string, size: number): Promise<boolea
 
 async function render(input: ThumbInput, out: string, size: number): Promise<boolean> {
   if (input.kind === 'video') return fromVideo(input.path, out, size);
-  const ext = input.ext.toLowerCase();
-  if (RAW_EXTENSIONS.has(ext)) return fromPreview(input.path, out, size);
-  if (!SHARP_EXTENSIONS.has(ext)) return false;
+  if (RAW_EXTENSIONS.has(input.ext.toLowerCase())) return fromPreview(input.path, out, size);
+  // Any other photo by its content (sharp sniffs the format, so `.insp` reads as the JPEG it is);
+  // one sharp cannot decode (HEVC HEIC on the prebuilt libvips) gives its embedded preview.
   return (await fromImage(input.path, out, size)) || fromPreview(input.path, out, size);
 }
 
