@@ -22,6 +22,7 @@ import {
   parseCardRules,
   readStoredSettings,
   recentJobs,
+  thumbSource,
   thumbStripFiles,
 } from './queries.ts';
 import type { DestinationFolder, JobFileItem } from './queries.ts';
@@ -490,6 +491,20 @@ describe('thumbStripFiles', () => {
       { rowid: 64, thumb: false },
       { rowid: 65, thumb: false }, // another mtime: no row of job 5 matches
     ]);
+  });
+
+  it('finds the importing row by relpath, not by scanning the importing job (and the route’s lookup too)', () => {
+    // A 10,000-file card imported again would otherwise scan job 5's rows once per skipped file.
+    const prepare = vi.spyOn(db.sqlite, 'prepare');
+    thumbStripFiles(db, 6);
+    thumbSource(db, 61);
+    const statements = prepare.mock.calls.map(([sql]) => sql);
+    prepare.mockRestore();
+    expect(statements).toHaveLength(2);
+    for (const sql of statements) {
+      const plan = (db.sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(6) as Array<{ detail: string }>).map((r) => r.detail);
+      expect(plan.filter((d) => /\bp\b/.test(d)), sql).toEqual(['SEARCH p USING INDEX ix_job_files_relpath (relpath=?)']);
+    }
   });
 });
 
