@@ -13,9 +13,18 @@ describe('<JobActions>', () => {
     cy.get('@retry').should('not.have.been.called');
   });
 
+  it('says why there is nothing to retry for a job partial only from transform failures (R141)', () => {
+    // Its message reads '2 transform failures', yet every file was imported: no file row to retry.
+    cy.intercept('POST', '/api/jobs/9/retry', cy.spy().as('retry'));
+    cy.mount(<JobActions job={{ ...job, files_failed: 0, files_partial: 0 }} />);
+    cy.contains('button', 'Retry failed').should('be.disabled').and('have.attr', 'title', 'No failed or partial files to retry');
+    cy.get('@retry').should('not.have.been.called');
+  });
+
   it('retries the failed and partial files and hands over the new job', () => {
     cy.intercept('POST', '/api/jobs/9/retry', { statusCode: 202, body: { job_id: 10 } }).as('retry');
     cy.mount(<JobActions job={{ ...job, files_failed: 0, files_partial: 1 }} onRetried={cy.stub().as('retried')} />);
+    cy.contains('button', 'Retry failed').should('not.have.attr', 'title');
     cy.contains('button', 'Retry failed').click();
     cy.wait('@retry');
     cy.get('@retried').should('have.been.calledOnceWithExactly', 10);

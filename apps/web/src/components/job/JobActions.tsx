@@ -22,8 +22,9 @@ function openRetry(jobId: number | undefined): void {
 }
 
 /**
- * The job's actions. "Retry failed" re-runs the failed and partial files as a new job.
- * "Open destination folder" shows the folder's path inline to copy (a browser cannot open a
+ * The job's actions. "Retry failed" re-runs the failed and partial files as a new job; without
+ * any it is disabled and says so, also for a job partial only from transform failures, whose
+ * files all landed (R141). "Open destination folder" shows the folder's path inline to copy (a browser cannot open a
  * folder on the server), falling back to selecting the text when the clipboard refuses. A job
  * with several folder exporters has one per exporter, named after it; one folder shows at a time.
  */
@@ -67,7 +68,12 @@ export function JobActions({ job, destinations = NO_DESTINATIONS, onRetried = op
   return (
     <div className="mb-4">
       <div className="flex flex-wrap items-center gap-2">
-        <Button loading={busy} disabled={!retryable} onClick={() => void retry()}>
+        <Button
+          loading={busy}
+          disabled={!retryable}
+          title={retryable ? undefined : 'No failed or partial files to retry'}
+          onClick={() => void retry()}
+        >
           Retry failed
         </Button>
         {destinations.map((d) => (
