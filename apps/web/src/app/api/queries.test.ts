@@ -2,7 +2,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { exportResults, jobFiles, jobLog, jobs, migrateDb, volumes } from '@aim/core/db';
+import { exportResults, jobFiles, jobLog, jobs, migrateDb, settings, volumes } from '@aim/core/db';
+import { defaultSettings } from '@aim/core/settings';
 import { getDb, resetDbForTests } from '../../server/db.ts';
 import { GET as getFile, runtime as fileRuntime } from './jobs/[id]/files/[rowid]/route.ts';
 import { GET as getFiles, runtime as filesRuntime } from './jobs/[id]/files/route.ts';
@@ -76,6 +77,30 @@ describe('query routes', () => {
       const list = (await (await call(getJobs, '/api/jobs?status=success&per_page=5')).json()) as { total: number; per_page: number };
       expect(list).toMatchObject({ total: 1, per_page: 5 });
       expect((await call(getJobs, '/api/jobs?per_page=0')).status).toBe(400);
+    });
+
+    it('reports rules that name a deleted instance or override a key the exporter does not offer (R124)', async () => {
+      const db = getDb();
+      const stored = defaultSettings();
+      stored.exporters = [{ id: 'nas', type: 'folder', name: 'NAS', enabled: true, order: 0, config: { root: '/nas' } }];
+      db.insert(settings).values({ key: 'app', value: JSON.stringify(stored) }).run();
+      db.insert(volumes)
+        .values([
+          { id: 'v2', label: 'GOPRO', last_seen: '2026-09-02T00:00:00Z', rules: JSON.stringify({ exporters: ['backup'] }) },
+          {
+            id: 'v3',
+            label: 'DJI',
+            last_seen: '2026-09-01T00:00:00Z',
+            rules: JSON.stringify({ exporter_overrides: { nas: { folder_template: 'Drone', root: '/elsewhere' } } }),
+          },
+        ])
+        .run();
+      const vols = (await (await call(getVolumes, '/api/volumes')).json()) as Array<{ id: string; rules_errors: string[] }>;
+      expect(vols.map(({ id, rules_errors }) => ({ id, rules_errors }))).toEqual([
+        { id: 'v1', rules_errors: [] },
+        { id: 'v2', rules_errors: ['Exporter "backup" no longer exists'] },
+        { id: 'v3', rules_errors: ['Override "root" is not allowed for exporter "nas"'] },
+      ]);
     });
 
     it('reads a date-only job filter as a calendar day in TZ (R80)', async () => {

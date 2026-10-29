@@ -35,7 +35,10 @@ export interface WorkerCommands {
   unmount(deviceId: string): Promise<void>;
   cancel(jobId: number): Promise<void>;
   retry(jobId: number): Promise<{ job_id: number }>;
-  /** Unknown exporters or transforms in new rules → ValidationError; `clock_offset` is stored inside the rules. */
+  /**
+   * Unknown exporters or transforms, or an override key the exporter's type does not offer (R124),
+   * in new rules → ValidationError; `clock_offset` is stored inside the rules.
+   */
   patchVolume(id: string, patch: VolumePatch): Promise<VolumeRow>;
   /** Forgets the card's dedupe index; ConflictError while a job for it is queued or running. */
   forgetHistory(id: string): Promise<{ deleted: number }>;
@@ -89,9 +92,13 @@ function patchedRules(current: CardRules | null, patch: VolumePatch): CardRules 
   return Object.values(next).some((v) => v !== undefined) ? next : null;
 }
 
-/** The columns `patch` writes; `rules` always, as the stored text of `rules`. */
+/**
+ * The columns `patch` writes. `rules` (the stored text of `rules`) only when the patch sets rules
+ * or a clock offset, so a rename keeps stored rules as they are, even ones that cannot be read.
+ */
 function volumeChanges(patch: VolumePatch, rules: CardRules | null): Partial<VolumeRow> {
-  const set: Partial<VolumeRow> = { rules: rules === null ? null : JSON.stringify(rules) };
+  const set: Partial<VolumeRow> = {};
+  if (patch.rules !== undefined || patch.clock_offset !== undefined) set.rules = rules === null ? null : JSON.stringify(rules);
   if (patch.nickname !== undefined) set.nickname = patch.nickname;
   if (patch.ignored !== undefined) set.ignored = Number(patch.ignored);
   return set;
@@ -200,7 +207,8 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
         const problems = validateRules(rules, settings.get());
         if (problems.length > 0) throw new ValidationError(problems.map((message) => ({ path: 'rules', message })));
       }
-      db.update(volumes).set(volumeChanges(p, rules)).where(eq(volumes.id, id)).run();
+      const changes = volumeChanges(p, rules);
+      if (Object.keys(changes).length > 0) db.update(volumes).set(changes).where(eq(volumes.id, id)).run();
       if (!(await devices.reevaluate(id))) devices.announce(id);
       return volumeRow(db, id)!;
     },

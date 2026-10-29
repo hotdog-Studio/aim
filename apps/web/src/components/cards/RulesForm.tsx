@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement, SubmitEvent } from 'react';
 import { CardRulesSchema } from '@aim/core/rules';
-import type { CardRules } from '@aim/core/rules';
+import type { CardRules, OverrideKey } from '@aim/core/rules';
 import { api, errorMessages } from '../../lib/api.ts';
 import { overrideKeyOf } from '../../lib/types.ts';
-import type { ExporterRef, OverrideKey, RulesContext, RulesExporter } from '../../lib/types.ts';
+import type { ExporterRef, RulesContext, RulesExporter } from '../../lib/types.ts';
 import { Button } from '../ui/Button.tsx';
 import { Field } from '../ui/Field.tsx';
 

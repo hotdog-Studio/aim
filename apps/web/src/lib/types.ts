@@ -1,3 +1,5 @@
+import { OVERRIDE_KEYS } from '@aim/core/rules';
+import type { OverrideKey } from '@aim/core/rules';
 import type { AppSettings, ExporterInstance, GeneralSettings } from '@aim/core/settings';
 
 /**
@@ -14,17 +16,10 @@ export function exporterRefs(settings: AppSettings): ExporterRef[] {
   return settings.exporters.map(refOf).toSorted(byOrder);
 }
 
-/** The setting of an exporter's config that a card's rules may override: one per type, never a secret. */
-export type OverrideKey = 'folder_template' | 'album_template' | 'path';
-
-const OVERRIDE_KEYS: ReadonlyMap<string, OverrideKey> = new Map([
-  ['folder', 'folder_template'],
-  ['immich', 'album_template'],
-  ['immich-cli', 'album_template'],
-  ['rclone', 'path'],
-]);
-
-/** The `exporter_overrides` key the Cards rules form offers for an exporter of `type`, if it offers one. */
+/**
+ * The `exporter_overrides` key the Cards rules form offers for an exporter of `type`, if it offers
+ * one: core's `OVERRIDE_KEYS`, which the worker also enforces on PATCH (R124).
+ */
 export function overrideKeyOf(type: string): OverrideKey | undefined {
   return OVERRIDE_KEYS.get(type);
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { CardRulesSchema, VolumePatchSchema, parseClockOffset, resolveSettings, snapshotSettings, validateRules } from './rules.ts';
+import { CardRulesSchema, OVERRIDE_KEYS, VolumePatchSchema, parseClockOffset, resolveSettings, snapshotSettings, validateRules } from './rules.ts';
 import { DEFAULT_EXTENSIONS, defaultSettings } from './settings.ts';
 import type { AppSettings } from './settings.ts';
 
@@ -106,6 +106,49 @@ describe('validateRules', () => {
       'Exporter "y" no longer exists',
     ]);
     expect(validateRules({ exporters: ['off', 'nas'] }, app)).toEqual([]);
+  });
+
+  it('allows each exporter type only the override key the Cards form offers (R124)', () => {
+    expect(Object.fromEntries(OVERRIDE_KEYS)).toEqual({
+      folder: 'folder_template',
+      immich: 'album_template',
+      'immich-cli': 'album_template',
+      rclone: 'path',
+    });
+    const app = makeApp();
+    app.exporters.push(
+      { id: 'photos', type: 'immich', name: 'Photos', enabled: true, order: 3, config: {} },
+      { id: 'cli', type: 'immich-cli', name: 'CLI', enabled: true, order: 4, config: {} },
+      { id: 'b2', type: 'rclone', name: 'B2', enabled: true, order: 5, config: {} },
+      { id: 'drop', type: 'my-drop-in', name: 'Drop-in', enabled: true, order: 6, config: {} },
+    );
+    const offered = {
+      nas: { folder_template: 'Drone/{YYYY}' },
+      photos: { album_template: '{date} DJI' },
+      cli: { album_template: 'DJI' },
+      b2: { path: 'b2:drone' },
+    };
+    expect(validateRules({ exporter_overrides: offered }, app)).toEqual([]);
+    // Secrets (the Immich API key) and the process-wide rclone bwlimit (R108) are never a card's.
+    const refused = {
+      nas: { folder_template: 'Drone', root: '/elsewhere' },
+      photos: { api_key: 'card-key', album_template: 'x' },
+      b2: { bwlimit: '1M' },
+      drop: { anything: 1 },
+      cli: { path: 'x', url: 'http://other' },
+    };
+    expect(validateRules({ exporter_overrides: refused }, app)).toEqual([
+      'Override "root" is not allowed for exporter "nas"',
+      'Override "api_key" is not allowed for exporter "photos"',
+      'Override "bwlimit" is not allowed for exporter "b2"',
+      'Override "anything" is not allowed for exporter "drop"',
+      'Override "path" is not allowed for exporter "cli"',
+      'Override "url" is not allowed for exporter "cli"',
+    ]);
+  });
+
+  it('does not flag rules that name a disabled instance (R82)', () => {
+    expect(validateRules({ exporters: ['off'], exporter_overrides: { off: { folder_template: '{YYYY}' } } }, makeApp())).toEqual([]);
   });
 });
 

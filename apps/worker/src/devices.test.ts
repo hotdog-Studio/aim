@@ -785,6 +785,33 @@ describe('the add-time gate after its open resolves', () => {
     expect(dm.get('slow')).toMatchObject({ state: 'waiting', message: 'Auto-import is off' });
   });
 
+  it('checks DCIM with the card rules of the moment the open ends', async () => {
+    const { src, pending, opened } = slowSource({ id: 'slow', sourceKind: 'fake' });
+    const dm = make([src]);
+    const ticking = dm.tick();
+    await opened();
+    db.update(volumes).set({ rules: JSON.stringify({ require_dcim: false }) }).where(eq(volumes.id, 'slow')).run();
+    pending[0]?.resolve({ ...okSession('slow'), hasDcim: async () => false });
+    await ticking;
+    expect(enqueued).toEqual([['slow', 'auto']]);
+    expect(dm.get('slow')).toMatchObject({ state: 'importing', jobId: 1 });
+  });
+
+  it('sets a card ignored during the DCIM check aside instead of importing it', async () => {
+    const { src, checking, finish } = slowDcim('slow');
+    const dm = make([src]);
+    const ticking = dm.tick();
+    await checking();
+    db.update(volumes).set({ ignored: 1 }).where(eq(volumes.id, 'slow')).run();
+    // The PATCH's re-evaluation leaves the card to the gate it is in.
+    expect(await dm.reevaluate('slow')).toBe(false);
+    finish();
+    await ticking;
+    expect(enqueued).toEqual([]);
+    expect(notified).toEqual([]);
+    expect(dm.get('slow')).toMatchObject({ state: 'ignored', message: undefined, session: undefined });
+  });
+
   it('does not gate a card that was pulled while it was being opened again (R33)', async () => {
     const { src, pending, opened } = slowSource({ id: 'slow', sourceKind: 'fake' });
     db.insert(volumes).values({ id: 'slow', ignored: 1 }).run();
@@ -903,6 +930,41 @@ describe('DeviceManager.reevaluate (R33)', () => {
       { state: 'importing', jobId: 1 },
       { state: 'waiting', message: dup },
     ]);
+  });
+
+  it('opens a card again that is no longer ignored once its unmount ends', async () => {
+    let endClose = (): void => {};
+    let closing = false;
+    const first: SourceSession = {
+      ...okSession('X'),
+      close: () => {
+        closing = true;
+        return new Promise<void>((resolve) => {
+          endClose = resolve;
+        });
+      },
+    };
+    let opens = 0;
+    const src: Source = {
+      kind: 'fake',
+      poll: async () => [{ id: 'X', sourceKind: 'fake' }],
+      open: async () => (++opens === 1 ? first : okSession('X')),
+    };
+    settingsDoc.general.auto_import = false;
+    const dm = make([src]);
+    await dm.tick();
+    db.update(volumes).set({ ignored: 1 }).where(eq(volumes.id, 'X')).run();
+    const ignoring = dm.reevaluate('X');
+    while (!closing) await new Promise((r) => setImmediate(r));
+    expect(dm.get('X')?.state).toBe('ignored');
+    // Cleared while the card unmounts: the re-evaluation leaves the card to the gate it is in.
+    db.update(volumes).set({ ignored: 0 }).where(eq(volumes.id, 'X')).run();
+    expect(await dm.reevaluate('X')).toBe(false);
+    endClose();
+    await ignoring;
+    expect(opens).toBe(2);
+    expect(dm.get('X')).toMatchObject({ state: 'waiting', message: 'Auto-import is off' });
+    expect(dm.get('X')?.session).toBeDefined();
   });
 
   it('runs one gate per card when two re-evaluations overlap', async () => {

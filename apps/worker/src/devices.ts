@@ -74,7 +74,8 @@ export class DeviceManager {
   private readonly devices = new Map<string, Device>();
   private readonly sourceOf = new WeakMap<Device, Source>();
   private readonly opening = new WeakMap<Device, Promise<SourceSession>>();
-  private readonly reevaluating = new WeakSet<Device>();
+  /** Cards in a gate (`admit` or `regate`): a re-evaluation leaves them to it. */
+  private readonly gating = new WeakSet<Device>();
   private readonly failingSources = new Set<Source>();
   private readonly deps: DeviceManagerDeps;
   private readonly now: () => number;
@@ -198,7 +199,20 @@ export class DeviceManager {
     const device: Device = { info, state: 'detected', seenAt: this.now(), isNew };
     this.devices.set(key, device);
     this.sourceOf.set(device, source);
-    await this.admit(key, device, source, row);
+    await this.gate(device, () => this.admit(key, device, source, row));
+  }
+
+  /**
+   * Runs `step` as the card's one gate: a re-evaluation meanwhile leaves the card to it, so the
+   * gate reads the card's row again after each await.
+   */
+  private async gate(device: Device, step: () => Promise<void>): Promise<void> {
+    this.gating.add(device);
+    try {
+      await step();
+    } finally {
+      this.gating.delete(device);
+    }
   }
 
   /**
@@ -212,9 +226,12 @@ export class DeviceManager {
   /**
    * The add-time gate: an ignored card is left alone, a card sharing a connected card's id is
    * held, any other is opened, checked for DCIM, then started or left waiting. After each await
-   * the gate stops if something else took the card over.
+   * the gate stops if something else took the card over, and acts on the card's row as it is
+   * then, so a PATCH that lands meanwhile wins; `row` (read just before the call) stands in for a
+   * row that has gone.
    */
   private async admit(key: string, device: Device, source: Source, row: VolumeRow): Promise<void> {
+    const rowNow = (): VolumeRow => this.currentRow(device.info.id) ?? row;
     if (row.ignored) {
       device.state = 'ignored';
       this.emitDevice(device);
@@ -237,21 +254,42 @@ export class DeviceManager {
       return;
     }
     if (!this.stillGating(key, device)) return;
-    const requireDcim = resolveSettings(this.deps.settings(), parseRules(row.rules)).general.require_dcim;
+    const requireDcim = resolveSettings(this.deps.settings(), parseRules(rowNow().rules)).general.require_dcim;
     const camera = !requireDcim || (await session.hasDcim());
     if (!this.stillGating(key, device)) return;
 
+    // `reevaluate` leaves a card in the gate to this call, so a settings reload or a PATCH during
+    // the open or the DCIM check is only seen here.
+    const current = rowNow();
+    if (current.ignored) {
+      await this.setIgnored(key, device, source);
+      return;
+    }
     if (!camera) {
       device.state = 'not_camera';
       this.emitDevice(device);
       await this.release(device);
       return;
     }
-    this.deps.notify?.({ name: 'card.detected', at: this.iso(), volume: row });
-    // Read again after the last await: `reevaluate` leaves a card in the gate to this call, so a
-    // settings reload or a rules change during the DCIM check is only seen here.
-    const rules = parseRules((this.currentRow(device.info.id) ?? row).rules);
+    this.deps.notify?.({ name: 'card.detected', at: this.iso(), volume: current });
+    const rules = parseRules(current.rules);
     await this.startOrWait(device, resolveSettings(this.deps.settings(), rules), rules);
+  }
+
+  /**
+   * Sets the card aside as ignored and unmounts it. The state changes before the unmount awaits,
+   * so nothing starts the card meanwhile. A PATCH during the unmount is left to this gate, so the
+   * card is gated again on its row as it is once the unmount ends.
+   */
+  private async setIgnored(key: string, device: Device, source: Source): Promise<void> {
+    device.state = 'ignored';
+    device.message = undefined;
+    this.emitDevice(device);
+    await this.release(device);
+    const row = this.currentRow(device.info.id);
+    if (row !== undefined && this.devices.get(key) === device && device.state === 'ignored') {
+      await this.regate(key, device, source, row);
+    }
   }
 
   private currentRow(volumeId: string): VolumeRow | undefined {
@@ -319,28 +357,19 @@ export class DeviceManager {
 
   private async reevaluateOne(key: string, device: Device): Promise<boolean> {
     // A card mid-gate (an overlapping call) is left to that call, so one card never starts twice.
-    if (this.reevaluating.has(device) || (device.state !== 'waiting' && device.state !== 'ignored')) return false;
+    if (this.gating.has(device) || (device.state !== 'waiting' && device.state !== 'ignored')) return false;
     const row = this.currentRow(device.info.id);
     const source = this.sourceOf.get(device);
     if (row === undefined || source === undefined) return false;
     const before = `${device.state}:${device.message ?? ''}`;
-    this.reevaluating.add(device);
-    try {
-      await this.regate(key, device, source, row);
-    } finally {
-      this.reevaluating.delete(device);
-    }
+    await this.gate(device, () => this.regate(key, device, source, row));
     return `${device.state}:${device.message ?? ''}` !== before;
   }
 
+  /** `row` is read just before the call; every step that awaits reads it again afterwards. */
   private async regate(key: string, device: Device, source: Source, row: VolumeRow): Promise<void> {
     if (row.ignored) {
-      if (device.state === 'ignored') return;
-      // The state changes before the release awaits, so nothing can start the card meanwhile.
-      device.state = 'ignored';
-      device.message = undefined;
-      this.emitDevice(device);
-      await this.release(device);
+      if (device.state !== 'ignored') await this.setIgnored(key, device, source);
     } else if (device.state === 'ignored') {
       // `admit` re-checks the card after each await, as on a plug-in.
       device.state = 'detected';

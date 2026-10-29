@@ -26,6 +26,21 @@ export const VolumePatchSchema = z.object({
 
 export type VolumePatch = z.infer<typeof VolumePatchSchema>;
 
+/** The setting of an exporter's config that a card's rules may override: one per type, never a secret. */
+export type OverrideKey = 'folder_template' | 'album_template' | 'path';
+
+/**
+ * Exporter type → the one config key a card's `exporter_overrides` may set for an instance of it,
+ * the key the Cards rules form offers (R124). A type not listed (a drop-in) allows none, so no card
+ * can override a secret such as the Immich API key, or the process-wide rclone `bwlimit` (R108).
+ */
+export const OVERRIDE_KEYS: ReadonlyMap<string, OverrideKey> = new Map([
+  ['folder', 'folder_template'],
+  ['immich', 'album_template'],
+  ['immich-cli', 'album_template'],
+  ['rclone', 'path'],
+]);
+
 export interface ResolvedSettings {
   general: GeneralSettings;
   exporters: ExporterInstance[];
@@ -112,17 +127,30 @@ export function snapshotSettings(resolved: ResolvedSettings, schemaFor: PluginSc
   };
 }
 
+/**
+ * What is wrong with a card's rules under `app`: instances they name that no longer exist, and
+ * override keys the instance's exporter type does not offer (`OVERRIDE_KEYS`, R124). A disabled
+ * instance is not an error: the rules keep it for when it is enabled again (R82).
+ */
 export function validateRules(rules: CardRules, app: AppSettings): string[] {
-  const exporterIds = new Set(app.exporters.map((e) => e.id));
+  const exporterTypes = new Map(app.exporters.map((e) => [e.id, e.type]));
   const transformIds = new Set(app.transforms.map((t) => t.id));
   const messages: string[] = [];
   const add = (m: string): void => {
     if (!messages.includes(m)) messages.push(m);
   };
-  for (const id of rules.exporters ?? []) if (!exporterIds.has(id)) add(`Exporter "${id}" no longer exists`);
+  for (const id of rules.exporters ?? []) if (!exporterTypes.has(id)) add(`Exporter "${id}" no longer exists`);
   for (const id of rules.transforms ?? []) if (!transformIds.has(id)) add(`Transform "${id}" no longer exists`);
-  for (const id of Object.keys(rules.exporter_overrides ?? {})) {
-    if (!exporterIds.has(id)) add(`Exporter "${id}" no longer exists`);
+  for (const [id, override] of Object.entries(rules.exporter_overrides ?? {})) {
+    const type = exporterTypes.get(id);
+    if (type === undefined) {
+      add(`Exporter "${id}" no longer exists`);
+      continue;
+    }
+    const allowed = OVERRIDE_KEYS.get(type);
+    for (const key of Object.keys(override)) {
+      if (key !== allowed) add(`Override "${key}" is not allowed for exporter "${id}"`);
+    }
   }
   return messages;
 }
