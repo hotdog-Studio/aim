@@ -123,6 +123,7 @@ describe('makeExportContext', () => {
       workDir: '/config/work/7',
       bytesTotal: 99,
       wantSha1: true,
+      tz: 'UTC',
     });
     expect(ctx.cancelled()).toBe(false);
     token.cancel();

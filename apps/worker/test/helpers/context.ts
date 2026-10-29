@@ -12,6 +12,8 @@ export interface TestContextOptions {
   bytesTotal?: number;
   /** `cancelled()` turns true once `progress()` has been called this many times. */
   cancelAfter?: number;
+  /** The context's `tz`, also the zone of its mtime and import wall clocks; UTC by default. */
+  tz?: string;
 }
 
 export type TestExportContext = ExportContext & {
@@ -25,12 +27,14 @@ export type TestExportContext = ExportContext & {
 
 /**
  * An ExportContext for exporter tests: volume `fake-test` (card `TEST`), a fresh
- * temp `workDir`, mtimes and import time in UTC, and `seq` = the 1-based order in
- * which each file was first seen. Token rendering goes through `tokenContextFor`.
+ * temp `workDir`, `tz` (and the mtime and import wall clocks) in UTC unless `opts.tz`
+ * says otherwise, and `seq` = the 1-based order in which each file was first seen.
+ * Token rendering goes through `tokenContextFor`.
  */
 export function makeTestContext(opts: TestContextOptions = {}): TestExportContext {
   const jobId = opts.jobId ?? 1;
-  const imported = wallClockFromEpoch(Date.now(), 'UTC');
+  const tz = opts.tz ?? 'UTC';
+  const imported = wallClockFromEpoch(Date.now(), tz);
   const workDir = mkdtempSync(path.join(tmpdir(), 'aim-work-'));
   const seqs = new Map<MediaFile, number>();
   const progressCalls: Array<[number, string | undefined]> = [];
@@ -46,7 +50,7 @@ export function makeTestContext(opts: TestContextOptions = {}): TestExportContex
     return seq;
   };
   const tokenContext = (file: MediaFile) =>
-    tokenContextFor(file, { job: jobId, card: 'TEST', label: 'TEST', imported, tz: 'UTC', seq: seqOf(file) });
+    tokenContextFor(file, { job: jobId, card: 'TEST', label: 'TEST', imported, tz, seq: seqOf(file) });
 
   return {
     jobId,
@@ -64,6 +68,7 @@ export function makeTestContext(opts: TestContextOptions = {}): TestExportContex
     },
     render: (template, file) => renderTemplate(template, tokenContext(file)),
     tokenContext,
+    tz,
     cancel: () => {
       cancelledNow = true;
     },

@@ -14,6 +14,8 @@ export interface ExportContext {
   jobId: number; volume: { id: string; label?: string; nickname?: string }; workDir: string; bytesTotal: number; wantSha1: boolean;
   cancelled(): boolean; progress(bytes: number, currentFile?: string): void; log(level: 'info' | 'warn' | 'error', line: string): void;
   render(template: string, file: MediaFile): string; tokenContext(file: MediaFile): TokenContext;
+  /** The worker's zone (IANA name, the worker's `TZ`) for reading wall clocks as instants; the process zone when absent. */
+  tz?: string;
 }
 export interface Exporter { validate(ctx?: Pick<ExportContext, 'bytesTotal'>): Promise<string[]>; test?(): Promise<TestResult>; export(files: MediaFile[], ctx: ExportContext): AsyncIterable<FileResult> }
 export interface ExporterType<C extends z.ZodType = z.ZodType> { pluginKind: 'exporter'; typeId: string; displayName: string; config: C; producesLocalCopy?: boolean; supportsTest?: boolean; create(instanceId: string, config: z.infer<C>): Exporter }

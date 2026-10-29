@@ -94,5 +94,6 @@ export function makeExportContext(args: ExportContextArgs): ExportContext {
     log: jobLogger(args.db, args.bus, args.jobId),
     render: (template, file) => renderTemplate(template, tokenContext(file)),
     tokenContext,
+    tz: args.tz,
   };
 }

@@ -259,19 +259,23 @@ class ImmichExport {
     }
   }
 
-  /** Files Immich already holds become `skipped` at their asset id; the rest are to upload. */
+  /**
+   * Files Immich already holds become `skipped` at their asset id; the rest are to upload. Each
+   * item's id is its index in the batch, so a derived file sharing its original's relpath keeps
+   * its own result (R96).
+   */
   private async check(hashed: Hashed[]): Promise<Checked> {
     let found: Map<string, BulkCheck>;
     try {
-      const assets = hashed.map(({ file, sha1 }) => ({ id: file.relpath, checksum: sha1 }));
+      const assets = hashed.map(({ sha1 }, i) => ({ id: String(i), checksum: sha1 }));
       found = mapBulkCheck(await checkBulkUpload({ assetBulkUploadCheckDto: { assets } }, this.opts));
     } catch (err) {
       return { error: describeError(err), refused: isUnauthorized(err) };
     }
     const skipped: FileResult[] = [];
     const uploads: Hashed[] = [];
-    for (const h of hashed) {
-      const hit = found.get(h.file.relpath);
+    for (const [i, h] of hashed.entries()) {
+      const hit = found.get(String(i));
       if (hit?.duplicate === true && hit.assetId !== undefined) skipped.push(this.landed(h.file, hit.assetId, 'skipped'));
       else uploads.push(h);
     }
@@ -299,7 +303,7 @@ class ImmichExport {
     return {
       assetData,
       filename: path.posix.basename(file.relpath),
-      fileCreatedAt: fileCreatedAt(file).toISOString(),
+      fileCreatedAt: fileCreatedAt(file, this.ctx.tz).toISOString(),
       fileModifiedAt: new Date(file.mtime).toISOString(),
       visibility: VISIBILITY[this.cfg.visibility],
     };

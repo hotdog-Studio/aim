@@ -144,13 +144,28 @@ describe('export', () => {
       expect(upload).toBeDefined();
       expect(upload!.checksum).toBe(upload!.sha1);
       expect(upload!.checksum).toBe(await sha1Of(file));
-      expect(upload!.fileCreatedAt).toBe(new Date(2026, 9, 23, 14, 30, 12).toISOString());
+      expect(upload!.fileCreatedAt).toBe('2026-10-23T14:30:12.000Z'); // read in the test context's tz, UTC
       expect(upload!.fileModifiedAt).toBe(new Date(MTIME).toISOString());
       expect(upload!.visibility).toBe('timeline');
       expect(file.sha1).toBe(upload!.sha1);
     }
     expect(ctx.progressCalls).toEqual(expect.arrayContaining(files.map((f) => [f.size, f.relpath])));
     expect(ctx.progressCalls).toHaveLength(2);
+  });
+
+  it("keeps its own check result for a file that shares another file's relpath (R96)", async () => {
+    const [original, other] = await cardFiles(2);
+    const derived: MediaFile = { ...other!, relpath: original!.relpath, fileRowId: 99 };
+    state.assets.set(await sha1Of(original!), 'existing-asset');
+
+    const results: FileResult[] = [];
+    for await (const r of exporterWith().export([derived, original!], ctx)) results.push(r);
+
+    const byRow = new Map(results.map((r) => [r.file.fileRowId, r]));
+    expect(byRow.get(original!.fileRowId)).toMatchObject({ status: 'skipped', location: 'existing-asset' });
+    expect(byRow.get(99)!.status).toBe('done');
+    expect(byRow.get(99)!.location).not.toBe('existing-asset');
+    expect(state.uploads.map((u) => u.sha1)).toEqual([await sha1Of(other!)]);
   });
 
   it('uploads into the archive when visibility is archive', async () => {
@@ -380,15 +395,15 @@ describe('mapBulkCheck', () => {
   it('maps each result id to whether it is a duplicate, with the existing asset id', () => {
     const map = mapBulkCheck({
       results: [
-        { id: 'a.jpg', action: 'accept' },
-        { id: 'b.jpg', action: 'reject', reason: 'duplicate', assetId: 'asset-b' },
-        { id: 'c.mov', action: 'reject', reason: 'unsupported-format' },
+        { id: '0', action: 'accept' },
+        { id: '1', action: 'reject', reason: 'duplicate', assetId: 'asset-b' },
+        { id: '2', action: 'reject', reason: 'unsupported-format' },
       ],
     });
     expect([...map]).toEqual([
-      ['a.jpg', { duplicate: false }],
-      ['b.jpg', { duplicate: true, assetId: 'asset-b' }],
-      ['c.mov', { duplicate: false }],
+      ['0', { duplicate: false }],
+      ['1', { duplicate: true, assetId: 'asset-b' }],
+      ['2', { duplicate: false }],
     ]);
   });
 
@@ -425,6 +440,15 @@ describe('fileCreatedAt', () => {
 
   it('uses the process zone without a tz', () => {
     expect(fileCreatedAt(photo()).getTime()).toBe(new Date(2026, 9, 23, 14, 30, 12).getTime());
+  });
+
+  it('is what export() sends, read in the context tz (Asia/Tokyo) whatever the process zone', async () => {
+    await ctx.cleanup();
+    ctx = makeTestContext({ tz: 'Asia/Tokyo' });
+
+    await run(await cardFiles(1));
+
+    expect(state.uploads.map((u) => u.fileCreatedAt)).toEqual(['2026-10-23T05:30:12.000Z']);
   });
 
   it('falls back to taken_at, then to the mtime', () => {
