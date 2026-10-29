@@ -56,7 +56,7 @@ describe('appliesTo', () => {
     expect(appliesTo(transform({ apply_to: { kinds: ['photo'], extensions: [] } }), file('A.JPG', 'photo'))).toBe(true);
   });
 
-  it("reads a derived file's extension from its own path, since it may keep its source's relpath", () => {
+  it("reads a derived file's extension from its own path, whatever relpath its plugin gave it", () => {
     const still = file('C.MP4', 'photo', { path: '/work/1/C.still.jpg', derivedFrom: 'C.MP4', variant: 'still' });
     expect(appliesTo(transform({ apply_to: { kinds: ['photo'], extensions: ['jpg'] } }), still)).toBe(true);
     expect(appliesTo(transform({ apply_to: { kinds: ['photo', 'video'], extensions: ['mp4'] } }), still)).toBe(false);
@@ -88,8 +88,14 @@ describe('runTransforms', () => {
     return [at('A.JPG', 1, 'photo'), at('B.JPG', 2, 'photo'), { ...at('C.MP4', 3, 'video'), sidecars: [`${DCIM}/C.XML`] }];
   }
 
-  /** Writes a JPEG still of each file; with `own`, it carries its own capture time and camera. */
-  const still = (typeId: string, own: Partial<MediaFile>): TransformerType => ({
+  /**
+   * Writes a 3-byte JPEG still of each file as the `still` variant; `shape` gives the rest of
+   * what it yields (by default its source's relpath, as the fixtures do).
+   */
+  const still = (
+    typeId: string,
+    shape: (f: MediaFile) => Partial<MediaFile> = (f) => ({ relpath: f.relpath }),
+  ): TransformerType => ({
     pluginKind: 'transformer',
     typeId,
     displayName: typeId,
@@ -100,7 +106,7 @@ describe('runTransforms', () => {
         for (const f of files) {
           const out = path.join(c.workDir, `${path.parse(f.path).name}.still.jpg`);
           await writeFile(out, 'jpg');
-          yield { path: out, relpath: f.relpath, variant: 'still', ...own } as MediaFile;
+          yield { variant: 'still', ...shape(f), path: out } as MediaFile;
         }
       },
     }),
@@ -109,9 +115,14 @@ describe('runTransforms', () => {
   beforeAll(async () => {
     registry = new PluginRegistry();
     await loadDropIns(PLUGINS, registry);
-    registry.register(still('still', {}));
-    registry.register(still('dated-still', { taken_at: '2001-02-03T04:05:06', camera: 'Still cam', mtime: 5 }));
-    registry.register(still('nameless-still', { variant: undefined }));
+    registry.register(still('still'));
+    registry.register(
+      still('dated-still', (f) => ({ relpath: f.relpath, taken_at: '2001-02-03T04:05:06', camera: 'Still cam', mtime: 5 })),
+    );
+    registry.register(still('nameless-still', (f) => ({ relpath: f.relpath, variant: undefined })));
+    // `{ ...file, path, variant }`: the source's size, sidecars and relpath come along.
+    registry.register(still('spread-still', (f) => ({ ...f })));
+    registry.register(still('named-still', () => ({ relpath: 'Stills/C-frame.jpg' })));
     registry.register({
       pluginKind: 'transformer',
       typeId: 'sized',
@@ -178,16 +189,31 @@ describe('runTransforms', () => {
   });
 
   it("gives a derived file its source's dates and camera unless it has its own, its own size and kind, no sidecars", async () => {
-    const out = await runTransforms(
-      [transform({ id: 'still', type: 'still', apply_to: { kinds: ['video'] } })],
+    // From a plugin that names only its path and relpath, and from one that spreads its source in.
+    for (const type of ['still', 'spread-still']) {
+      const out = await runTransforms(
+        [transform({ id: 'still', type, apply_to: { kinds: ['video'] } })],
+        registry,
+        cardFiles(),
+        ctx,
+      );
+      const derived = out.files[3]!;
+      expect(derived).toMatchObject({ taken: TAKEN, taken_at: '2026-10-23T14:30:01', camera: 'ILCE-7M4', make: 'Sony' });
+      // The clip is 10 bytes with a sidecar; the still is 3 bytes with none.
+      expect(derived).toMatchObject({ mtime: 1_761_229_801_000, size: 3, kind: 'photo' });
+      expect(derived.sidecars).toBeUndefined();
+      // R140: the clip's relpath with the still's own extension, so `{filename}` names a JPEG.
+      expect(derived.relpath).toBe(`${DCIM}/C.jpg`);
+      expect(ctx.render('{filename}', derived)).toBe('C.jpg');
+    }
+
+    const named = await runTransforms(
+      [transform({ id: 'named', type: 'named-still', apply_to: { kinds: ['video'] } })],
       registry,
       cardFiles(),
       ctx,
     );
-    const derived = out.files[3]!;
-    expect(derived).toMatchObject({ taken: TAKEN, taken_at: '2026-10-23T14:30:01', camera: 'ILCE-7M4', make: 'Sony' });
-    expect(derived).toMatchObject({ mtime: 1_761_229_801_000, size: 3, kind: 'photo' });
-    expect(derived.sidecars).toBeUndefined();
+    expect(named.files[3]).toMatchObject({ relpath: 'Stills/C-frame.jpg', derivedFrom: `${DCIM}/C.MP4` });
 
     const own = await runTransforms(
       [transform({ id: 'dated', type: 'dated-still', apply_to: { kinds: ['video'] } })],
@@ -322,7 +348,7 @@ async function tree(root: string): Promise<string[]> {
 }
 
 describe('transforms through the worker', { timeout: 30_000 }, () => {
-  const CARDS = ['proxy', 'dropped', 'flaky', 'ghost', 'clash', 'phase', 'nameless'];
+  const CARDS = ['proxy', 'dropped', 'flaky', 'ghost', 'clash', 'phase', 'nameless', 'still'];
   let worker: TestWorker;
   /** What the recorder instance was given: each file as it reached it, and its row's status once reported. */
   const recorded: { bytesTotal: number; files: Array<{ variant?: string; path: string; row: string | null }> } = {
@@ -384,6 +410,24 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     }),
   };
 
+  /** Writes a JPEG still of each file as the `still` variant, under its source's relpath as the fixtures do. */
+  const jpegStill: TransformerType = {
+    pluginKind: 'transformer',
+    typeId: 'jpeg-still',
+    displayName: 'JPEG still',
+    config: z.object({}),
+    create: () => ({
+      transform: async function* (files, ctx) {
+        await mkdir(ctx.workDir, { recursive: true });
+        for (const f of files) {
+          const still = path.join(ctx.workDir, `${path.parse(f.path).name}.still.jpg`);
+          await writeFile(still, 'a jpeg still');
+          yield { path: still, relpath: f.relpath, variant: 'still' } as MediaFile;
+        }
+      },
+    }),
+  };
+
   const filesOf = (jobId: number) => worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
   const clipOf = (jobId: number) => filesOf(jobId).find((f) => f.relpath === `${DCIM}/MOV00004.MP4`)!;
   const resultsOf = (jobId: number, rowId: number) =>
@@ -439,6 +483,7 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     worker.plugins.register(recorder);
     worker.plugins.register(probe);
     worker.plugins.register(nameless);
+    worker.plugins.register(jpegStill);
     await worker.waitFor(
       (s) => CARDS.every((n) => s.devices.some((d) => d.id === `fake-${n}` && d.state === 'waiting')),
       15_000,
@@ -581,6 +626,20 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
       ['nas', 'done', `copies:${path.join(root, 'copies', 'MOV00004.MP4')}`],
     ]);
     expect(logOf(job.id)).toContain('warn: Transform "Copies" (copies) gave a derived file no variant; using "copies"');
+  });
+
+  it("lands a JPEG still of the clip under the still's own extension, not the clip's (R140)", async () => {
+    const root = path.join(worker.configDir, 'nas-still');
+    configure([nas(root)], [{ id: 'still', type: 'jpeg-still', name: 'Still', apply_to: { kinds: ['video'] } }]);
+    const job = await importCard('fake-still');
+
+    expect(job).toMatchObject({ status: 'success', message: null, files_done: 5 });
+    // The default filename template is `{filename}`: it renders the still's relpath, `MOV00004.jpg`.
+    expect(await tree(root)).toEqual([...BASIC_ORIGINALS, 'still/MOV00004.jpg']);
+    expect(resultsOf(job.id, clipOf(job.id).id)).toEqual([
+      ['nas', 'done', path.join(root, 'originals', 'MOV00004.MP4')],
+      ['nas', 'done', `still:${path.join(root, 'still', 'MOV00004.jpg')}`],
+    ]);
   });
 
   it('shows the transforming phase while the transforms run', async () => {

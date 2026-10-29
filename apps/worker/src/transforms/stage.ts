@@ -26,7 +26,7 @@ export interface TransformOutcome {
   broken: BrokenTransform[];
 }
 
-/** The extension of the bytes: a derived file's own path (it may keep its source's relpath), else the relpath. */
+/** The extension of the bytes: a derived file's own path (a relpath its plugin set may say otherwise), else the relpath. */
 const extOfFile = (file: MediaFile): string => extOf(file.derivedFrom === undefined ? file.relpath : path.basename(file.path));
 
 const bareExt = (ext: string): string => ext.trim().replace(/^\./, '').toLowerCase();
@@ -135,7 +135,8 @@ function transformerFor(instance: TransformInstance, registry: PluginRegistry): 
 /**
  * The files derived from `source`. The plugin gets a copy, so it cannot change the original; what
  * it hands back at the source's relpath and path is the original itself, which the stage keeps or
- * drops by `keep_original` (R125). Any other output is a derived file, even under the same relpath.
+ * drops by `keep_original` (R125). Any other output is a derived file, even under the same relpath
+ * (a derived file differs by path).
  */
 async function transformFile(transformer: Transformer, source: MediaFile, ctx: ExportContext): Promise<MediaFile[]> {
   const derived: MediaFile[] = [];
@@ -148,18 +149,19 @@ async function transformFile(transformer: Transformer, source: MediaFile, ctx: E
 
 /**
  * A derived file as the exporters get it: on its source's row, from its source, with the source's
- * capture time, camera and mtime unless it has its own; its own size and kind; no sidecars of the
- * source's. Drop-ins are plain JavaScript, so any field may be missing.
+ * capture time, camera and mtime unless it has its own. Its size, kind and extension are its own,
+ * and it has no sidecars, even from a plugin that spread its source into it. Drop-ins are plain
+ * JavaScript, so any field may be missing.
  */
 async function adopt(out: Partial<MediaFile>, source: MediaFile): Promise<MediaFile> {
   if (typeof out.path !== 'string') throw new TypeError('A derived file has no path');
   // The capture time goes as a pair: tokens prefer `taken`, so one of the source's must not mask the file's own `taken_at`.
   const time = out.taken === undefined && out.taken_at === undefined ? source : out;
-  return {
+  const file: MediaFile = {
     ...out,
     path: out.path,
-    relpath: out.relpath ?? source.relpath,
-    size: out.size ?? (await stat(out.path)).size,
+    relpath: out.relpath === undefined || out.relpath === source.relpath ? relpathFor(source, out.path) : out.relpath,
+    size: (await stat(out.path)).size,
     mtime: out.mtime ?? source.mtime,
     kind: mediaKindOf(path.basename(out.path)),
     fileRowId: source.fileRowId,
@@ -169,4 +171,19 @@ async function adopt(out: Partial<MediaFile>, source: MediaFile): Promise<MediaF
     camera: out.camera ?? source.camera,
     make: out.make ?? source.make,
   };
+  // Exporters copy a file's sidecars beside it; the source's belong beside the source.
+  delete file.sidecars;
+  return file;
+}
+
+/**
+ * R140: a derived file's relpath is its source's with its own extension (its path's), so the
+ * folder layout, `{filename}` and an Immich upload name its real format; with the same format
+ * (in any case) it is the source's relpath as is.
+ */
+function relpathFor(source: MediaFile, derivedPath: string): string {
+  const ext = path.extname(derivedPath);
+  const sourceExt = path.posix.extname(source.relpath);
+  if (sourceExt.toLowerCase() === ext.toLowerCase()) return source.relpath;
+  return source.relpath.slice(0, source.relpath.length - sourceExt.length) + ext;
 }
