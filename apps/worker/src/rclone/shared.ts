@@ -1,6 +1,6 @@
 import type { ExporterInstance } from '@aim/core/settings';
 import { messageOf } from '../errors.ts';
-import { RCLONE_FLAG_ALLOWLIST } from '../exporters/rclone.ts';
+import { isAllowedFlag } from '../exporters/rclone.ts';
 import type { RcClient } from '../exporters/rclone.ts';
 import { Rcd } from './rcd.ts';
 import type { CoreStats, FsInfo, JobStatus, ListItem, RcdOptions, StatItem } from './rcd.ts';
@@ -20,12 +20,15 @@ export interface SharedRcdOptions {
   build?: (opts: RcdOptions) => ManagedRcd;
 }
 
-/** The allowlisted `extra_flags` of the enabled rclone instances, each once, in instance order. */
+/**
+ * The allowed `extra_flags` (allowlisted and running no program) of the enabled rclone
+ * instances, each once, in instance order.
+ */
 export function rcloneFlags(instances: ExporterInstance[]): string[] {
   const flags = instances
     .filter((e) => e.enabled && e.type === 'rclone')
     .flatMap((e): unknown[] => (Array.isArray(e.config.extra_flags) ? e.config.extra_flags : []))
-    .filter((f): f is string => typeof f === 'string' && RCLONE_FLAG_ALLOWLIST.test(f));
+    .filter((f): f is string => typeof f === 'string' && isAllowedFlag(f));
   return [...new Set(flags)];
 }
 
@@ -47,9 +50,8 @@ export class SharedRcd implements RcClient {
     this.opts = opts;
   }
 
-  async ensure(): Promise<void> {
-    await this.retiring;
-    await this.rcd().ensure();
+  ensure(): Promise<void> {
+    return this.call(() => Promise.resolve());
   }
 
   listRemotes(): Promise<string[]> {
@@ -96,9 +98,16 @@ export class SharedRcd implements RcClient {
     await this.retiring;
   }
 
-  /** `fn` on the current rcd; after `stop()` it rejects as a failed call would. */
-  private call<T>(fn: (rcd: ManagedRcd) => Promise<T>): Promise<T> {
-    return Promise.resolve().then(() => fn(this.rcd()));
+  /**
+   * `fn` on the current rcd, started first: after a flag change (once the old rcd has exited) or
+   * a crash, the next call of any kind brings a child up rather than posting to a dead port.
+   * `ensure()` is a cheap check while the child is up. After `stop()` it rejects as a failed call would.
+   */
+  private async call<T>(fn: (rcd: ManagedRcd) => Promise<T>): Promise<T> {
+    await this.retiring;
+    const rcd = this.rcd();
+    await rcd.ensure();
+    return fn(rcd);
   }
 
   private rcd(): ManagedRcd {

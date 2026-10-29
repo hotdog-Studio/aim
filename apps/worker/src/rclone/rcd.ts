@@ -21,6 +21,8 @@ export interface RcdOptions {
 export interface FsInfo {
   Hashes: string[];
   Name: string;
+  /** How finely the backend keeps modtimes, in ns; one hour or more means it keeps none. */
+  Precision: number;
 }
 
 /** An `operations/stat` item, as far as AIM reads it. */

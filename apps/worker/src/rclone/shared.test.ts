@@ -1,7 +1,32 @@
+import type { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import type { ExporterInstance } from '@aim/core/settings';
+import { Rcd } from './rcd.ts';
 import type { RcdOptions } from './rcd.ts';
 import { SharedRcd, rcloneFlags } from './shared.ts';
 import type { ManagedRcd } from './shared.ts';
+
+/** A stand-in `rclone rcd` child for a real Rcd: `exit()` ends it as a crash would. */
+class FakeChild extends EventEmitter {
+  readonly stdout = new PassThrough();
+  readonly stderr = new PassThrough();
+  readonly pid: number;
+
+  constructor(pid: number) {
+    super();
+    this.pid = pid;
+  }
+
+  kill(): boolean {
+    this.exit();
+    return true;
+  }
+
+  exit(): void {
+    this.emit('close', null, 'SIGTERM');
+  }
+}
 
 const rclone = (id: string, config: Record<string, unknown>, enabled = true): ExporterInstance => ({
   id,
@@ -22,6 +47,7 @@ describe('rcloneFlags', () => {
         rclone('nas', { extra_flags: ['--sftp-set-modtime=false', '--fast-list', '--rm-rf', 7] }),
         rclone('bare', {}),
         rclone('odd', { extra_flags: '--fast-list' }),
+        rclone('evil', { extra_flags: ['--webdav-bearer-token-command=id', '--sftp-ssh=ssh -o x', '--sftp-ssh'] }),
       ]),
     ).toEqual(['--fast-list', '--b2-hard-delete=false', '--sftp-set-modtime=false']);
   });
@@ -32,7 +58,7 @@ function standIn(stopped: Promise<void>) {
   return {
     ensure: vi.fn(async () => undefined),
     listRemotes: vi.fn(async () => ['local']),
-    fsInfo: vi.fn(async () => ({ Name: 'local', Hashes: [] })),
+    fsInfo: vi.fn(async () => ({ Name: 'local', Hashes: [], Precision: 1 })),
     stat: vi.fn(async () => null),
     copyFile: vi.fn(async () => 7),
     jobStatus: vi.fn(async () => ({ finished: true, success: true, error: '' })),
@@ -90,12 +116,12 @@ describe('SharedRcd', () => {
       addr: '127.0.0.1:5999',
       extraFlags: ['--fast-list'],
     });
-    expect(h.built[0]!.rcd.ensure).toHaveBeenCalledTimes(2);
+    expect(h.built[0]!.rcd.ensure).toHaveBeenCalledTimes(3);
   });
 
-  it('passes every rc call through to the rcd', async () => {
+  it('passes every rc call through to the rcd, each after ensure()', async () => {
     const h = harness();
-    expect(await h.shared.fsInfo('local:/x')).toEqual({ Name: 'local', Hashes: [] });
+    expect(await h.shared.fsInfo('local:/x')).toEqual({ Name: 'local', Hashes: [], Precision: 1 });
     expect(await h.shared.stat('local:/x', 'a')).toBeNull();
     expect(await h.shared.copyFile('/card', 'a', 'local:/x', 'a', { CheckSum: true })).toBe(7);
     expect(await h.shared.jobStatus(7)).toMatchObject({ finished: true });
@@ -110,6 +136,53 @@ describe('SharedRcd', () => {
     expect(rcd.stats).toHaveBeenCalledWith('job/7');
     expect(rcd.stopJob).toHaveBeenCalledWith(7);
     expect(rcd.list).toHaveBeenCalledWith('local:/x', '', 1);
+    expect(rcd.ensure).toHaveBeenCalledTimes(7);
+  });
+
+  it('starts the rebuilt rcd before a call of any kind posts to it, once the old one has exited', async () => {
+    const h = harness(['--fast-list']);
+    await h.shared.ensure();
+    h.setFlags([]);
+    h.shared.refresh();
+    const stat = h.shared.stat('local:/x', 'a');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(h.built).toHaveLength(1);
+    h.built[0]!.release();
+    expect(await stat).toBeNull();
+    const next = h.built[1]!.rcd;
+    expect(next.ensure).toHaveBeenCalledTimes(1);
+    expect(next.ensure.mock.invocationCallOrder[0]).toBeLessThan(next.stat.mock.invocationCallOrder[0]!);
+  });
+
+  it('respawns a child that died before the next call of any kind, and posts once it answers', async () => {
+    const children: FakeChild[] = [];
+    const events: string[] = [];
+    const spawnMock = vi.fn(() => {
+      const child = new FakeChild(4300 + children.length);
+      children.push(child);
+      events.push('spawn');
+      return child;
+    });
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const rc = new URL(String(input)).pathname.slice(1);
+      events.push(rc);
+      return Response.json(rc === 'core/pid' ? { pid: children.at(-1)?.pid } : { item: null });
+    });
+    const shared = new SharedRcd({
+      configPath: '/config/rclone/rclone.conf',
+      addr: '127.0.0.1:5999',
+      flags: () => [],
+      log: () => {},
+      build: (opts) => new Rcd({ ...opts, spawn: spawnMock as unknown as typeof spawn, fetch: fetchMock }),
+    });
+    try {
+      expect(await shared.stat('local:/x', 'a')).toBeNull();
+      children[0]!.exit();
+      expect(await shared.stat('local:/x', 'b')).toBeNull();
+      expect(events).toEqual(['spawn', 'core/pid', 'operations/stat', 'spawn', 'core/pid', 'operations/stat']);
+    } finally {
+      await shared.stop();
+    }
   });
 
   it('keeps the rcd when the settings change but the flags do not, and builds nothing before first use', async () => {

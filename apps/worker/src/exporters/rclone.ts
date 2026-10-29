@@ -3,6 +3,7 @@ import pLimit from 'p-limit';
 import type { LimitFunction } from 'p-limit';
 import { z } from 'zod';
 import { FolderLayoutSchema, resolvePath, validateLayout } from '@aim/core/layout';
+import type { FolderLayout } from '@aim/core/layout';
 import type { ExportContext, ExporterType, FileResult, MediaFile, TestResult } from '@aim/core/plugins';
 import { errorMessage } from '../plugins/registry.ts';
 import { RcloneError } from '../rclone/rcd.ts';
@@ -21,15 +22,39 @@ export const RCLONE_FLAG_ALLOWLIST = new RegExp(
   `^--(${FLAG_BACKENDS.join('|')})-[a-z0-9-]+(=.*)?$|^--(${FLAG_SWITCHES.join('|')})$`,
 );
 
-export const RcloneConfigSchema = FolderLayoutSchema.extend({
-  remote: z.string().min(1).meta({ options: 'rclone/remotes' }),
+/**
+ * Backend options that run a program, which the allowlist's pattern would let through (R105):
+ * any `--<backend>-…-command` (such as `--webdav-bearer-token-command`) and `--sftp-ssh`.
+ */
+function runsCommand(flag: string): boolean {
+  const name = flag.slice(2).split('=', 1)[0]!;
+  return name.endsWith('-command') || name === 'sftp-ssh';
+}
+
+/** Whether rcd may be started with `flag`: on the allowlist and running no program. */
+export const isAllowedFlag = (flag: string): boolean => RCLONE_FLAG_ALLOWLIST.test(flag) && !runsCommand(flag);
+
+/**
+ * A remote's bare name, never a connection string: rc builds a `:backend,opt=…` backend on the
+ * fly, whose options can run programs (R105).
+ */
+const REMOTE_NAME = /^\w[\w .@+-]*$/;
+
+// No sidecars: rclone copies none in v1, so the form offers no such switch (R107).
+export const RcloneConfigSchema = FolderLayoutSchema.omit({ sidecars: true }).extend({
+  remote: z.string().regex(REMOTE_NAME, 'Not a remote name').meta({ options: 'rclone/remotes' }),
   path: z.string().default(''),
   transfers: z.number().int().min(1).max(32).default(4),
   checksum: z.boolean().default(true),
   bwlimit: z.string().default(''),
-  extra_flags: z.array(z.string().regex(RCLONE_FLAG_ALLOWLIST, 'Flag not allowed')).default([]),
+  extra_flags: z
+    .array(z.string().regex(RCLONE_FLAG_ALLOWLIST, 'Flag not allowed').refine((f) => !runsCommand(f), 'Flag not allowed'))
+    .default([]),
 });
 export type RcloneConfig = z.infer<typeof RcloneConfigSchema>;
+
+/** The config as the folder layout functions take it. */
+const layoutOf = (config: RcloneConfig): FolderLayout => ({ ...config, sidecars: false });
 
 /** What the exporter asks of rcd: an `Rcd`, the worker's shared one, or a test's stand-in. */
 export type RcClient = Pick<
@@ -96,7 +121,7 @@ export function destFor(
   file: MediaFile,
   ctx: ExportContext,
 ): { dstFs: string; dstRemote: string } {
-  const rendered = resolvePath('/', config, ctx.tokenContext(file), path.posix.extname(file.relpath));
+  const rendered = resolvePath('/', layoutOf(config), ctx.tokenContext(file), path.posix.extname(file.relpath));
   return { dstFs: fsOf(config), dstRemote: rendered.slice(1) };
 }
 
@@ -110,7 +135,14 @@ const isDirNotFound = (err: unknown): boolean =>
   err instanceof RcloneError && err.message.toLowerCase().includes('directory not found');
 
 const flagProblems = (flags: string[]): string[] =>
-  flags.filter((f) => !RCLONE_FLAG_ALLOWLIST.test(f)).map((f) => `Flag not allowed: ${f}`);
+  flags.filter((f) => !isAllowedFlag(f)).map((f) => `Flag not allowed: ${f}`);
+
+/** Starts rcd; why `remote` cannot be used when rclone.conf has no remote of that name. */
+async function unknownRemote(rcd: RcClient, remote: string): Promise<string | undefined> {
+  await rcd.ensure();
+  const remotes = await rcd.listRemotes();
+  return remotes.includes(remote) ? undefined : `Unknown rclone remote "${remote}"`;
+}
 
 /** Why `remote` cannot be written: no rclone, no rcd, or a name rclone.conf does not have. */
 async function remoteProblems(remote: string): Promise<string[]> {
@@ -118,16 +150,15 @@ async function remoteProblems(remote: string): Promise<string[]> {
   const rcd = installedRcd();
   if (rcd === undefined) return [NO_RCD];
   try {
-    await rcd.ensure();
-    const remotes = await rcd.listRemotes();
-    return remotes.includes(remote) ? [] : [`Unknown rclone remote "${remote}"`];
+    const unknown = await unknownRemote(rcd, remote);
+    return unknown === undefined ? [] : [unknown];
   } catch (err) {
     return [rcError(err)];
   }
 }
 
 async function validateRclone(cfg: RcloneConfig): Promise<string[]> {
-  return [...validateLayout(cfg), ...flagProblems(cfg.extra_flags), ...(await remoteProblems(cfg.remote))];
+  return [...validateLayout(layoutOf(cfg)), ...flagProblems(cfg.extra_flags), ...(await remoteProblems(cfg.remote))];
 }
 
 /** Lists the destination root one level deep: it exists, or it is made by the first copy. */
@@ -147,7 +178,9 @@ async function testRclone(cfg: RcloneConfig): Promise<TestResult> {
   if (rcd === undefined) return { ok: false, message: NO_RCD };
   const dstFs = fsOf(cfg);
   try {
-    await rcd.ensure();
+    // A name rclone.conf lacks never reaches fsinfo or list, which would build a backend from it (R105).
+    const unknown = await unknownRemote(rcd, cfg.remote);
+    if (unknown !== undefined) return { ok: false, message: unknown };
     const { Name } = await rcd.fsInfo(dstFs);
     return await listRoot(rcd, dstFs, Name);
   } catch (err) {
@@ -159,12 +192,27 @@ const failure = (file: MediaFile, error: string): FileResult => ({ file, status:
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** What a name at the destination holds for a file: nothing, a file of its size (R102), or something else. */
+/** What a name at the destination holds for a file: nothing, the file itself, or something else. */
 type Probe = 'free' | 'same' | 'taken';
 
-function probe(item: StatItem | null, size: number): Probe {
+/** One hour in ns: a `Precision` this coarse is rclone's ModTimeNotSupported. */
+const NO_MODTIME_PRECISION_NS = 3_600_000_000_000;
+const MIN_MODTIME_SLACK_MS = 1000;
+
+/** How far apart two modtimes on a backend of `precisionNs` may be for one file; undefined when it keeps none. */
+function modTimeSlack(precisionNs: number): number | undefined {
+  return precisionNs >= NO_MODTIME_PRECISION_NS ? undefined : Math.max(MIN_MODTIME_SLACK_MS, precisionNs / 1e6);
+}
+
+/**
+ * The file itself is a file of its size whose modtime is within `slackMs` of its own; on a
+ * backend without modtimes (`slackMs` undefined) the size alone decides (R106).
+ */
+function probe(item: StatItem | null, file: MediaFile, slackMs: number | undefined): Probe {
   if (item === null) return 'free';
-  return !item.IsDir && item.Size === size ? 'same' : 'taken';
+  if (item.IsDir || item.Size !== file.size) return 'taken';
+  if (slackMs === undefined) return 'same';
+  return Math.abs(Date.parse(item.ModTime) - file.mtime) <= slackMs ? 'same' : 'taken';
 }
 
 /** The registry key of an rclone location, apart from every folder path. */
@@ -211,6 +259,8 @@ class RcloneExport {
   private readonly rcd: RcClient;
   private stopped = false;
   private verified = false;
+  /** How far apart modtimes may be for one file at the destination; undefined: it keeps none. */
+  private modTimeSlackMs: number | undefined;
   private sampler: NodeJS.Timeout | undefined;
   private sampling: Promise<void> | undefined;
 
@@ -248,12 +298,13 @@ class RcloneExport {
     return this.stopped || this.ctx.cancelled();
   }
 
-  /** Starts rcd and reads whether the destination keeps a hash; the problem when it cannot. */
+  /** Starts rcd and reads the destination's hashes and modtime precision; the problem when it cannot. */
   private async prepare(): Promise<string | undefined> {
     try {
       await this.rcd.ensure();
-      const { Hashes } = await this.rcd.fsInfo(this.dstFs);
+      const { Hashes, Precision } = await this.rcd.fsInfo(this.dstFs);
       this.verified = this.cfg.checksum && Hashes.length > 0;
+      this.modTimeSlackMs = modTimeSlack(Precision);
       return undefined;
     } catch (err) {
       return rcError(err);
@@ -291,14 +342,14 @@ class RcloneExport {
 
   /**
    * `remote`, then `_1`, `_2`, …: the first name no export in the process claimed that is free
-   * (copy there) or holds a file of this size (R102: it is there already). The name is claimed
-   * after the stat's await and before it is returned, so two exports never pick one name.
+   * (copy there) or holds this very file (R106: it is there already). The name is claimed after
+   * the stat's await and before it is returned, so two exports never pick one name.
    */
   private async target(file: MediaFile, remote: string, n: number): Promise<{ remote: string; present: boolean }> {
     const candidate = n === 0 ? remote : withSuffix(remote, n);
     const location = locationOf(this.dstFs, candidate);
     if (!this.claims.isClaimed(location)) {
-      const found = probe(await this.rcd.stat(this.dstFs, candidate), file.size);
+      const found = probe(await this.rcd.stat(this.dstFs, candidate), file, this.modTimeSlackMs);
       if (found !== 'taken' && this.claims.tryClaim(location)) return { remote: candidate, present: found === 'same' };
     }
     return this.target(file, remote, n + 1);
@@ -306,9 +357,12 @@ class RcloneExport {
 
   /** One copy job, run to its end; progress has its bytes while it runs and the rest once it lands. */
   private async copy(file: MediaFile, remote: string, location: string): Promise<FileResult> {
+    // IgnoreChecksum per copy, so an `--ignore-checksum` another instance gave rcd never turns
+    // this one's post-transfer hash check off (R104).
     const id = await this.rcd.copyFile(path.dirname(file.path), path.basename(file.path), this.dstFs, remote, {
       BwLimit: this.cfg.bwlimit || undefined,
       CheckSum: this.cfg.checksum,
+      IgnoreChecksum: !this.cfg.checksum,
       Transfers: this.cfg.transfers,
     });
     const job: InFlight = { file, reported: 0 };
