@@ -219,4 +219,34 @@ describe('<SettingsPage>', () => {
       .should('deep.include', { type: 'ntfy', enabled: true, events: DEFAULT_EVENTS, title: DEFAULT_TITLE, body: DEFAULT_BODY, config: { topic: 'aim' } });
     cy.get(section('Notifications')).find('output').should('have.text', 'Saved');
   });
+
+  it('gives a folder exporter the layout editor, and every `dir` property the root picker', () => {
+    cy.intercept('POST', '/api/layout/preview', { body: { tree: { name: '/', children: [] }, paths: [] } });
+    cy.intercept(PUT, { body: { ok: true, reloaded: true } }).as('put');
+    const withDirs: MaskedSettings = {
+      ...initial,
+      plugins: [
+        described('exporter', 'folder', {
+          preset: { default: 'year_date', type: 'string', enum: ['year_date', 'year_month', 'custom'] },
+          folder_template: { default: '{YYYY}/{YYYY}-{MM}-{DD}', type: 'string' },
+          root: { default: '/import', widget: 'dir', type: 'string' },
+          create_root: { default: true, type: 'boolean' },
+        }),
+        described('notifier', 'ntfy', { spool: { widget: 'dir', type: 'string' } }),
+      ],
+    };
+    cy.mount(<SettingsPage initial={withDirs} username="admin" envUser={false} />);
+    cy.get(section('Pipeline')).find('li[aria-label="NAS"]').within(() => {
+      cy.contains('label', 'Root').find('input').should('have.value', '/mnt/nas');
+      cy.contains('button', 'Browse').should('exist');
+      cy.contains('label', 'Create root').should('exist');
+      cy.contains('label', 'Preset').find('select').select('Year / Month');
+    });
+    cy.get(section('Pipeline')).contains('button', 'Save').click();
+    cy.wait('@put')
+      .its('request.body.exporters.0.config')
+      .should('deep.equal', { root: '/mnt/nas', preset: 'year_month', folder_template: '{YYYY}/{MM}' });
+    cy.get(section('Notifications')).contains('button', 'Add notifier').click();
+    cy.get(section('Notifications')).find('li[aria-label="ntfy"]').contains('label', 'Spool').parent().contains('button', 'Browse').should('exist');
+  });
 });

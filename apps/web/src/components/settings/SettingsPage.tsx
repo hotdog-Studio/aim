@@ -29,10 +29,11 @@ import { AddInstance } from './AddInstance.tsx';
 import { ImportBehaviour } from './ImportBehaviour.tsx';
 import { NotifierInstanceForm } from './NotifierInstanceForm.tsx';
 import { PipelineList } from './PipelineList.tsx';
+import { RootPicker } from './RootPicker.tsx';
 import type { Widgets } from './SchemaForm.tsx';
 
-/** Custom SchemaForm widgets by their `widget` meta name. Task 41 registers `dir` (the root picker) here. */
-const WIDGETS: Widgets = {};
+/** Custom SchemaForm widgets by their `widget` meta name: `dir` is the directory picker. */
+const WIDGETS: Widgets = { dir: RootPicker };
 const REGISTERED = Object.keys(WIDGETS);
 
 /** What a PUT of the whole document came to. */

@@ -4,9 +4,11 @@ import type { ExporterInstance, TransformInstance } from '@aim/core/settings';
 import { useDraftText } from '../../hooks/useDraftText.ts';
 import { api } from '../../lib/api.ts';
 import type { FieldError } from '../../lib/api.ts';
+import { layoutSchemaSplit } from '../../lib/layout-editor.ts';
 import { linesOf, messagesAt, textOf } from '../../lib/schema-form.ts';
 import { Checkbox } from '../ui/Checkbox.tsx';
 import { Field } from '../ui/Field.tsx';
+import { LayoutEditor } from './LayoutEditor.tsx';
 import { SchemaForm } from './SchemaForm.tsx';
 import type { Widgets } from './SchemaForm.tsx';
 import { TestButton } from './TestButton.tsx';
@@ -99,9 +101,10 @@ function TransformFilter({
  * held here (masked secrets included) under the instance's id, so the server restores the saved
  * secrets (R66).
  *
- * Task 41 seam: this renders the whole config through SchemaForm. A folder-like type (one whose
- * schema has `folder_template`) gets its layout editor here instead, beside a SchemaForm of the
- * remaining fields; `widgets` carries the custom widgets (such as `dir`) down to SchemaForm.
+ * A folder-like type (one whose schema has `folder_template`) edits its layout keys, and its
+ * roots when it declares `root`, in the LayoutEditor; a SchemaForm of the remaining fields
+ * follows. Both emit the whole config, so neither drops the other's keys. `widgets` carries the
+ * custom widgets (such as `dir`) down to SchemaForm.
  */
 export function ExporterInstanceForm<T extends ExporterInstance>({
   list,
@@ -118,15 +121,20 @@ export function ExporterInstanceForm<T extends ExporterInstance>({
       method: 'POST',
       json: { id: instance.id, type: instance.type, config: instance.config },
     });
+  const layout = layoutSchemaSplit(plugin.schema);
+  const setConfig = (config: Record<string, unknown>): void => onChange({ ...instance, config });
   return (
     <div className="space-y-2">
+      {layout && (
+        <LayoutEditor value={instance.config} errors={errors} pathPrefix={`${prefix}.config`} showRoot={layout.showRoot} onChange={setConfig} />
+      )}
       <SchemaForm
-        schema={plugin.schema}
+        schema={layout?.rest ?? plugin.schema}
         value={instance.config}
         errors={errors}
         pathPrefix={`${prefix}.config`}
         widgets={widgets}
-        onChange={(config) => onChange({ ...instance, config })}
+        onChange={setConfig}
       />
       {list === 'transforms' && isTransform(instance) && (
         <TransformFilter instance={instance} prefix={prefix} errors={errors} onPatch={(patch) => onChange({ ...instance, ...patch })} />

@@ -1,0 +1,572 @@
+import { useState } from 'react';
+import type { TreeNode } from '@aim/core/layout';
+import type { PluginDescription } from '@aim/core/plugins';
+import type { ExporterInstance } from '@aim/core/settings';
+import type { FieldError } from '../../lib/api.ts';
+import { ExporterInstanceForm } from './ExporterInstanceForm.tsx';
+import { LayoutEditor } from './LayoutEditor.tsx';
+import { RootPicker } from './RootPicker.tsx';
+import { SchemaForm } from './SchemaForm.tsx';
+
+type Config = Record<string, unknown>;
+
+const PREVIEW = '/api/layout/preview';
+const DIRS = { method: 'GET', pathname: '/api/fs/dirs' };
+const PREFIX = 'exporters.0.config';
+
+/** The folder exporter's config schema as the worker emits it (`z.toJSONSchema(FolderConfigSchema, { io: 'input' })`). */
+const folderSchema = {
+  type: 'object',
+  properties: {
+    preset: {
+      default: 'year_date',
+      type: 'string',
+      enum: ['flat', 'year_month', 'year_month_name', 'month_year', 'year_date', 'year_month_day', 'camera_year_month', 'card_date', 'import_batch', 'custom'],
+    },
+    folder_template: { default: '{YYYY}/{YYYY}-{MM}-{DD}', type: 'string' },
+    filename_template: { default: '{filename}', type: 'string' },
+    split_kind: { default: false, type: 'boolean' },
+    raw_subfolder: { default: '', type: 'string' },
+    sidecars: { default: false, type: 'boolean' },
+    lowercase_ext: { default: false, type: 'boolean' },
+    date_source: { default: 'capture', type: 'string', enum: ['capture', 'mtime', 'import'] },
+    unknown_date_folder: { default: 'Unsorted', type: 'string' },
+    root: { default: '/import', widget: 'dir', type: 'string' },
+    videos_root: { widget: 'dir', type: 'string' },
+    create_root: { default: true, type: 'boolean' },
+    require_mountpoint: { default: false, type: 'boolean' },
+    min_free_gb: { default: 0, type: 'number', minimum: 0 },
+    collision: { default: 'suffix', type: 'string', enum: ['suffix', 'skip', 'overwrite'] },
+    verify: { default: 'stream', type: 'string', enum: ['off', 'stream', 'reread'] },
+    write_manifest: { default: false, type: 'boolean' },
+  },
+};
+
+const yearDate: TreeNode = {
+  name: '/import',
+  children: [
+    {
+      name: '2026',
+      count: 2,
+      children: [{ name: '2026-10-23', count: 2, children: [{ name: 'DSC00001.JPG' }, { name: 'DSC00002.ARW' }] }],
+    },
+  ],
+};
+const flat: TreeNode = { name: '/import', children: [{ name: 'Stale.JPG' }] };
+const answer = (tree: TreeNode, paths = ['/import/2026/2026-10-23/DSC00001.JPG', '/import/2026/2026-10-23/DSC00002.ARW']) => ({
+  tree,
+  paths,
+});
+
+/** Spies on the page's own fetch, so a request the editor never makes is provably absent. */
+function spyFetch(): void {
+  cy.window().then((win) => {
+    cy.spy(win, 'fetch').as('fetch');
+  });
+}
+
+/** LayoutEditor is controlled: this holds the config, as the instance form does, and reports each change. */
+function Harness({
+  initial,
+  errors = [],
+  showRoot = false,
+  onChange,
+}: Readonly<{ initial: Config; errors?: FieldError[]; showRoot?: boolean; onChange(v: Config): void }>) {
+  const [value, setValue] = useState(initial);
+  return (
+    <LayoutEditor
+      value={value}
+      errors={errors}
+      pathPrefix={PREFIX}
+      showRoot={showRoot}
+      onChange={(next) => {
+        setValue(next);
+        onChange(next);
+      }}
+    />
+  );
+}
+
+function mount(initial: Config = {}, more: { errors?: FieldError[]; showRoot?: boolean } = {}): void {
+  cy.mount(<Harness initial={initial} onChange={cy.stub().as('change')} {...more} />);
+}
+
+const field = (label: string): string => `label:contains("${label}")`;
+
+describe('<LayoutEditor>', () => {
+  beforeEach(() => {
+    cy.intercept('POST', PREVIEW, { body: answer(yearDate) }).as('preview');
+  });
+
+  it('shows the stored layout, the defaults while a key is unset, and emits nothing on its own', () => {
+    mount({ filename_template: '{stem}_{seq}', collision: 'skip' });
+    cy.contains('label', 'Preset').find('select').should('have.value', 'year_date');
+    cy.contains('label', 'Preset').find('option:selected').should('have.text', 'Year / Date');
+    cy.contains('label', 'Folder template').find('input').should('have.value', '{YYYY}/{YYYY}-{MM}-{DD}').and('have.class', 'font-mono');
+    cy.contains('label', 'Filename template').find('input').should('have.value', '{stem}_{seq}').and('have.class', 'font-mono');
+    cy.contains('label', 'RAW subfolder').find('input').should('have.value', '').and('have.attr', 'placeholder', 'RAW');
+    cy.contains('label', 'Date source').find('select').should('have.value', 'capture');
+    cy.contains('label', 'Unknown date folder').find('input').should('have.value', 'Unsorted');
+    cy.contains('label', 'Collision').find('select').should('have.value', 'skip');
+    cy.contains('label', 'Verify').find('select').should('have.value', 'stream');
+    for (const label of ['Videos in a separate tree', 'Copy sidecar files (.xmp, .wav)', 'Lowercase extensions', 'Write manifest']) {
+      cy.contains('label', label).find('input[type=checkbox]').should('not.be.checked');
+    }
+    cy.contains('label', 'Root').should('not.exist'); // showRoot is off
+    cy.wait('@preview');
+    cy.get('@change').should('not.have.been.called');
+  });
+
+  it('sets the folder template when a preset is chosen; Custom keeps the template', () => {
+    mount();
+    cy.contains('label', 'Preset').find('select').select('Year / Month');
+    cy.contains('label', 'Folder template').find('input').should('have.value', '{YYYY}/{MM}');
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { preset: 'year_month', folder_template: '{YYYY}/{MM}' });
+    cy.contains('label', 'Preset').find('select').select('Custom');
+    cy.contains('label', 'Folder template').find('input').should('have.value', '{YYYY}/{MM}');
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { preset: 'custom', folder_template: '{YYYY}/{MM}' });
+    cy.contains('label', 'Preset').find('select')
+      .find('option')
+      .then((options) => [...options].map((o) => o.textContent))
+      .should('deep.equal', [
+        'Flat', 'Year / Month', 'Year / Month name', 'Month-Year', 'Year / Date', 'Year / Month / Day',
+        'Camera / Year / Month', 'Card / Date', 'Import batch', 'Custom',
+      ]);
+  });
+
+  it('switches the preset to Custom when the folder template is typed in', () => {
+    mount({ preset: 'year_month', folder_template: '{YYYY}/{MM}' });
+    cy.contains('label', 'Preset').find('select').should('have.value', 'year_month');
+    cy.contains('label', 'Folder template').find('input').type('/x');
+    cy.contains('label', 'Preset').find('select').should('have.value', 'custom');
+    cy.contains('label', 'Preset').find('option:selected').should('have.text', 'Custom');
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { preset: 'custom', folder_template: '{YYYY}/{MM}/x' });
+  });
+
+  it('shows Custom for a stored template that is not its preset’s', () => {
+    mount({ preset: 'year_month', folder_template: 'Drone/{YYYY}' });
+    cy.contains('label', 'Preset').find('select').should('have.value', 'custom');
+    cy.contains('label', 'Folder template').find('input').should('have.value', 'Drone/{YYYY}');
+  });
+
+  it('inserts a clicked token at the caret of the focused template input, and keeps the focus there', () => {
+    mount({ filename_template: '{stem}_{seq}' });
+    cy.contains('label', 'Filename template').find('input').focus();
+    cy.contains('label', 'Filename template').find('input').then(($input) => {
+      ($input[0] as HTMLInputElement).setSelectionRange(6, 6);
+    });
+    cy.contains('button', '{camera}').click();
+    cy.contains('label', 'Filename template').find('input')
+      .should('have.value', '{stem}{camera}_{seq}')
+      .and('have.focus')
+      .and(($input) => {
+        expect(($input[0] as HTMLInputElement).selectionStart).to.equal(14);
+      });
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { filename_template: '{stem}{camera}_{seq}' });
+    // The next token goes after the first one, into the same input.
+    cy.contains('button', '{YYYY}').click();
+    cy.contains('label', 'Filename template').find('input').should('have.value', '{stem}{camera}{YYYY}_{seq}');
+    cy.contains('label', 'Folder template').find('input').should('have.value', '{YYYY}/{YYYY}-{MM}-{DD}');
+  });
+
+  it('replaces a selection, and puts a token at the end of the folder template before any input was focused', () => {
+    mount({ preset: 'year_month', folder_template: '{YYYY}/{MM}' });
+    cy.contains('button', '{camera}').click();
+    cy.contains('label', 'Folder template').find('input').should('have.value', '{YYYY}/{MM}{camera}').and('have.focus');
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { preset: 'custom', folder_template: '{YYYY}/{MM}{camera}' });
+    cy.contains('label', 'Folder template').find('input').then(($input) => {
+      ($input[0] as HTMLInputElement).setSelectionRange(0, 6); // `{YYYY}`
+    });
+    cy.contains('button', '{import_YYYY}').click();
+    cy.contains('label', 'Folder template').find('input').should('have.value', '{import_YYYY}/{MM}{camera}');
+  });
+
+  it('groups the palette as the token groups, each token a mono chip', () => {
+    mount();
+    cy.get('[role=group][aria-label=Date] button')
+      .then((chips) => [...chips].map((c) => c.textContent))
+      .should('deep.equal', ['{YYYY}', '{YY}', '{MM}', '{M}', '{MMM}', '{MMMM}', '{DD}', '{D}', '{ddd}', '{dddd}', '{HH}', '{mm}', '{ss}', '{date}', '{week}', '{quarter}']);
+    cy.get('[role=group][aria-label=Import] button').should('have.length', 4);
+    cy.get('[role=group][aria-label=Source] button')
+      .then((chips) => [...chips].map((c) => c.textContent))
+      .should('deep.equal', ['{camera}', '{make}', '{card}', '{label}', '{job}']);
+    cy.get('[role=group][aria-label=File]').should('contain.text', 'File').find('button').should('have.length', 7);
+    cy.contains('button', '{camera}').should('have.class', 'font-mono').and('have.attr', 'type', 'button');
+  });
+
+  it('renders the preview the API answers as a folder tree', () => {
+    cy.intercept('POST', PREVIEW, { body: answer(yearDate) }).as('preview');
+    mount({ root: '/mnt/nas', folder_template: '{YYYY}/{YYYY}-{MM}-{DD}', collision: 'skip', create_root: false }, { showRoot: true });
+    // Only the layout's own keys travel, with the root the paths start at.
+    cy.wait('@preview').its('request.body').should('deep.equal', {
+      layout: { folder_template: '{YYYY}/{YYYY}-{MM}-{DD}' },
+      root: '/mnt/nas',
+    });
+    cy.contains('Preview of 2 sample files').should('be.visible');
+    cy.contains('li', '2026/').children('ul').children('li').first().should('contain.text', '2026-10-23/');
+    cy.contains('li', '2026-10-23/').should('contain.text', 'DSC00001.JPG').and('have.class', 'font-mono');
+  });
+
+  it('asks for one preview 300 ms after the last edit', () => {
+    cy.clock(Date.now(), ['setTimeout', 'clearTimeout']);
+    mount();
+    cy.contains('No preview yet'); // mounted, so its first preview is due 300 ms from now
+    spyFetch();
+    cy.tick(299);
+    cy.get('@fetch').should('not.have.been.called');
+    cy.tick(1);
+    cy.get('@fetch').should('have.been.calledOnce');
+    cy.wait('@preview').its('request.body').should('deep.equal', { layout: {} });
+    cy.contains('label', 'RAW subfolder').find('input').type('RAW');
+    cy.tick(299);
+    cy.get('@fetch').should('have.been.calledOnce');
+    cy.tick(1);
+    cy.get('@fetch').should('have.been.calledTwice');
+    cy.wait('@preview').its('request.body').should('deep.equal', { layout: { raw_subfolder: 'RAW' } });
+  });
+
+  it('checks the templates as they are typed, and asks for no preview while they are wrong', () => {
+    cy.clock(Date.now(), ['setTimeout', 'clearTimeout']);
+    mount();
+    cy.contains('No preview yet');
+    cy.tick(300);
+    cy.wait('@preview');
+    spyFetch();
+    cy.contains('label', 'Filename template').find('input').clear().type('{YYYY}', { parseSpecialCharSequences: false });
+    cy.contains('Filename template must contain {filename}, {stem} or {seq}').should('be.visible');
+    cy.contains('label', 'Folder template').find('input').type('/{nope}', { parseSpecialCharSequences: false });
+    cy.contains('Unknown token {nope}').should('be.visible');
+    cy.tick(1000);
+    cy.get('@fetch').should('not.have.been.called');
+    cy.contains('li', '2026/').should('exist'); // the last good tree stays
+    cy.contains('label', 'Filename template').find('input').type('_{seq}', { parseSpecialCharSequences: false });
+    cy.contains('label', 'Folder template').find('input').clear().type('{YYYY}', { parseSpecialCharSequences: false });
+    cy.contains('Unknown token {nope}').should('not.exist');
+    cy.contains('Filename template must contain').should('not.exist');
+    cy.tick(300);
+    cy.get('@fetch').should('have.been.calledOnce');
+  });
+
+  it('shows a refused preview’s reason and keeps the last good tree; no answer says Preview unavailable', () => {
+    mount({ root: 'relative' }, { showRoot: true });
+    cy.wait('@preview');
+    cy.contains('li', '2026/').should('exist');
+    cy.intercept('POST', PREVIEW, {
+      statusCode: 400,
+      body: { errors: [{ path: 'layout', message: 'Root must be an absolute path' }] },
+    }).as('refused');
+    cy.contains('label', 'RAW subfolder').find('input').type('R');
+    cy.wait('@refused');
+    cy.contains('Root must be an absolute path').should('be.visible');
+    cy.contains('li', '2026/').should('exist');
+    cy.intercept('POST', PREVIEW, { statusCode: 503, body: { error: 'Import service restarting' } }).as('down');
+    cy.contains('label', 'RAW subfolder').find('input').type('A');
+    cy.wait('@down');
+    cy.contains('Preview unavailable').should('be.visible');
+    cy.contains('Root must be an absolute path').should('not.exist');
+    cy.intercept('POST', PREVIEW, { forceNetworkError: true }).as('offline');
+    cy.contains('label', 'RAW subfolder').find('input').type('W');
+    cy.wait('@offline');
+    cy.contains('Preview unavailable').should('be.visible');
+    cy.intercept('POST', PREVIEW, { body: answer(flat, ['/import/Stale.JPG']) }).as('back');
+    cy.contains('label', 'RAW subfolder').find('input').clear();
+    cy.wait('@back');
+    cy.contains('Preview unavailable').should('not.exist');
+    cy.contains('Preview of 1 sample file').should('be.visible');
+  });
+
+  it('ignores a preview answer that a newer request overtook', () => {
+    let calls = 0;
+    cy.intercept('POST', PREVIEW, (req) => {
+      calls += 1;
+      req.reply(calls === 1 ? { delay: 1500, body: answer(flat, ['/import/Stale.JPG']) } : { body: answer(yearDate) });
+    }).as('preview');
+    spyFetch();
+    mount();
+    cy.get('@fetch').should('have.been.calledOnce'); // the first request is out, its answer delayed
+    cy.contains('label', 'RAW subfolder').find('input').type('R');
+    cy.contains('li', '2026-10-23/').should('exist');
+    cy.wait('@preview');
+    cy.wait('@preview');
+    cy.contains('Stale.JPG').should('not.exist');
+    cy.contains('Preview of 2 sample files').should('be.visible');
+  });
+
+  it('says so before the first preview arrives', () => {
+    cy.intercept('POST', PREVIEW, { delay: 1000, body: answer(yearDate) }).as('preview');
+    mount();
+    cy.contains('No preview yet').should('be.visible');
+    cy.wait('@preview');
+    cy.contains('No preview yet').should('not.exist');
+  });
+
+  it('edits the options, an emptied folder name falling back to its default', () => {
+    mount();
+    cy.contains('label', 'Videos in a separate tree').find('input').check();
+    cy.contains('label', 'RAW subfolder').find('input').type('RAW');
+    cy.contains('label', 'Copy sidecar files (.xmp, .wav)').find('input').check();
+    cy.contains('label', 'Lowercase extensions').find('input').check();
+    cy.contains('label', 'Date source').find('select').select('mtime');
+    cy.contains('label', 'Unknown date folder').find('input').clear().type('No date');
+    cy.contains('label', 'Collision').find('select').select('overwrite');
+    cy.contains('label', 'Verify').find('select').select('reread');
+    cy.contains('label', 'Write manifest').find('input').check();
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', {
+      split_kind: true,
+      raw_subfolder: 'RAW',
+      sidecars: true,
+      lowercase_ext: true,
+      date_source: 'mtime',
+      unknown_date_folder: 'No date',
+      collision: 'overwrite',
+      verify: 'reread',
+      write_manifest: true,
+    });
+    cy.contains('label', 'Unknown date folder').find('input').clear();
+    cy.contains('label', 'Unknown date folder').find('input').should('have.value', ''); // as typed while editing
+    cy.get('@change').its('lastCall.args.0').should('not.have.property', 'unknown_date_folder');
+    cy.contains('label', 'Unknown date folder').find('input').blur();
+    cy.contains('label', 'Unknown date folder').find('input').should('have.value', 'Unsorted');
+    cy.contains('label', 'RAW subfolder').find('input').clear();
+    cy.get('@change').its('lastCall.args.0').its('raw_subfolder').should('equal', '');
+  });
+
+  it('puts each key’s errors under its own field', () => {
+    const at = (key: string, message: string): FieldError => ({ path: `${PREFIX}.${key}`, message });
+    mount({}, {
+      showRoot: true,
+      errors: [
+        at('folder_template', 'Bad folder'),
+        at('filename_template', 'Bad name'),
+        at('split_kind', 'Bad split'),
+        at('verify', 'Bad verify'),
+        at('root', 'Not allowed'),
+        { path: 'exporters.1.config.collision', message: 'Another instance' },
+      ],
+    });
+    cy.contains('label', 'Folder template').find('input').should('have.attr', 'aria-invalid', 'true');
+    cy.contains('label', 'Folder template').parent().should('contain.text', 'Bad folder').and('not.contain.text', 'Bad name');
+    cy.contains('label', 'Filename template').parent().should('contain.text', 'Bad name');
+    cy.contains('label', 'Videos in a separate tree').parent().should('contain.text', 'Bad split');
+    cy.contains('label', 'Verify').parent().should('contain.text', 'Bad verify');
+    cy.contains('label', 'Collision').find('select').should('not.have.attr', 'aria-invalid');
+    cy.contains('label', 'Root').find('input').should('have.attr', 'aria-invalid', 'true');
+    cy.contains('Not allowed').should('be.visible');
+    cy.contains('Another instance').should('not.exist');
+  });
+
+  it('shows the root pickers when asked, editing root and videos_root', () => {
+    cy.intercept(DIRS, { body: { path: '', dirs: [{ name: '/import', path: '/import' }, { name: '/fast', path: '/fast' }], free_bytes: 0, is_mountpoint: false, roots: ['/import', '/fast'] } });
+    mount({}, { showRoot: true });
+    cy.contains('label', 'Root').find('input').should('have.value', '/import').and('have.class', 'font-mono');
+    cy.contains('label', 'Videos root').find('input').should('have.value', '');
+    cy.contains('Optional: videos go here instead').should('be.visible');
+    cy.contains('label', 'Videos root').parent().contains('button', 'Browse').click();
+    cy.contains('button', '/fast').click();
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { videos_root: '/fast' });
+    cy.contains('label', 'Root').find('input').clear().type('/import/photos');
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { videos_root: '/fast', root: '/import/photos' });
+  });
+
+  it('renders without a React warning', () => {
+    cy.window().then((win) => {
+      cy.spy(win.console, 'error').as('consoleError');
+    });
+    mount({ preset: 'card_date', folder_template: '{card}/{date}' }, { showRoot: true });
+    cy.wait('@preview');
+    cy.contains('label', 'Folder template').find('input').type('x');
+    cy.contains('button', '{job}').click();
+    cy.contains('label', 'Write manifest').find('input').check();
+    // The CT dev server's own HMR client may log at any time; nothing else may.
+    cy.get('@consoleError')
+      .its('args')
+      .should((args: unknown[][]) => {
+        const logged = args.map((a) => a.map(String).join(' ')).filter((line) => !line.startsWith('[webpack-dev-server]'));
+        expect(logged).to.deep.equal([]);
+      });
+  });
+});
+
+/** The root picker as SchemaForm renders a registered `dir` widget. */
+function PickerHarness({ initial, errors = [], onChange }: Readonly<{ initial: Config; errors?: FieldError[]; onChange(v: Config): void }>) {
+  const [value, setValue] = useState(initial);
+  return (
+    <SchemaForm
+      schema={{
+        type: 'object',
+        properties: {
+          root: { default: '/import', widget: 'dir', type: 'string', description: 'Where the files go' },
+          videos_root: { widget: 'dir', type: 'string' },
+        },
+      }}
+      value={value}
+      errors={errors}
+      pathPrefix={PREFIX}
+      widgets={{ dir: RootPicker }}
+      onChange={(next) => {
+        setValue(next);
+        onChange(next);
+      }}
+    />
+  );
+}
+
+function mountPicker(initial: Config = {}, errors: FieldError[] = []): void {
+  cy.mount(<PickerHarness initial={initial} errors={errors} onChange={cy.stub().as('change')} />);
+}
+
+const listing = (path: string, dirs: string[], more: { free_bytes?: number; is_mountpoint?: boolean } = {}) => ({
+  path,
+  dirs: dirs.map((name) => ({ name, path: `${path}/${name}` })),
+  free_bytes: 412_000_000_000,
+  is_mountpoint: true,
+  roots: ['/import', '/backup'],
+  ...more,
+});
+
+describe('<RootPicker>', () => {
+  it('browses the folders under its value, with the free space, and picks one', () => {
+    cy.intercept(DIRS, (req) => {
+      if (req.query.path === '/import') req.reply({ body: listing('/import', ['photos', 'scans']) });
+      else if (req.query.path === '/import/photos') req.reply({ body: listing('/import/photos', [], { is_mountpoint: false }) });
+      else req.reply({ statusCode: 404, body: { error: `No such folder: ${String(req.query.path)}` } });
+    }).as('dirs');
+    mountPicker();
+    cy.contains('label', 'Root').find('input').should('have.value', '/import');
+    cy.contains('Where the files go').should('be.visible');
+    cy.contains('label', 'Root').parent().contains('button', 'Browse').should('have.attr', 'aria-expanded', 'false').click();
+    cy.wait('@dirs').its('request.url').should('include', '?path=%2Fimport');
+    cy.contains('412 GB free').should('be.visible');
+    cy.contains('not a mountpoint').should('not.exist');
+    cy.contains('button', '..').should('not.exist'); // a root has nothing above it to browse
+    cy.get('[data-dirs] li button')
+      .then((buttons) => [...buttons].map((b) => b.textContent))
+      .should('deep.equal', ['photos', 'scans']);
+    cy.contains('[data-dirs] button', 'photos').click();
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { root: '/import/photos' });
+    cy.contains('label', 'Root').find('input').should('have.value', '/import/photos');
+    cy.contains('[data-dirs]', '/import/photos').should('contain.text', 'not a mountpoint').and('contain.text', 'No subfolders');
+    cy.contains('[data-dirs] button', '..').click();
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { root: '/import' });
+    cy.contains('[data-dirs] button', 'scans').should('be.visible');
+    cy.contains('label', 'Root').parent().contains('button', 'Browse').should('have.attr', 'aria-expanded', 'true').click();
+    cy.get('[data-dirs]').should('not.exist');
+  });
+
+  it('lists the allowed roots for an empty value, without a free-space line', () => {
+    cy.intercept(DIRS, (req) => {
+      expect(req.query).not.to.have.property('path');
+      req.reply({ body: { path: '', dirs: [{ name: '/import', path: '/import' }, { name: '/backup', path: '/backup' }], free_bytes: 0, is_mountpoint: false, roots: ['/import', '/backup'] } });
+    }).as('roots');
+    mountPicker();
+    cy.contains('label', 'Videos root').parent().contains('button', 'Browse').click();
+    cy.wait('@roots');
+    cy.contains('free').should('not.exist');
+    cy.contains('not a mountpoint').should('not.exist');
+    cy.intercept(DIRS, { body: listing('/backup', ['2026']) });
+    cy.contains('[data-dirs] button', '/backup').click();
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { videos_root: '/backup' });
+    cy.contains('[data-dirs] button', '2026').should('be.visible');
+  });
+
+  it('shows a refusal inline, and offers the allowed roots instead', () => {
+    cy.intercept(DIRS, (req) => {
+      if (req.query.path === undefined) req.reply({ body: listing('', []) });
+      else req.reply({ statusCode: 403, body: { error: 'Path is outside the allowed roots' } });
+    });
+    mountPicker({ root: '/etc' });
+    cy.contains('label', 'Root').parent().contains('button', 'Browse').click();
+    cy.get('[role=alert]').should('have.text', 'Path is outside the allowed roots');
+    cy.intercept(DIRS, { body: { path: '', dirs: [{ name: '/import', path: '/import' }], free_bytes: 0, is_mountpoint: false, roots: ['/import'] } });
+    cy.contains('button', 'Allowed roots').click();
+    cy.get('[role=alert]').should('not.exist');
+    cy.contains('[data-dirs] button', '/import').should('be.visible');
+    cy.get('@change').should('not.have.been.called'); // browsing alone changes nothing
+  });
+
+  it('says so when the worker is down', () => {
+    cy.intercept(DIRS, { statusCode: 503, body: { error: 'Import service restarting' } });
+    mountPicker();
+    cy.contains('label', 'Root').parent().contains('button', 'Browse').click();
+    cy.get('[role=alert]').should('have.text', 'Import service restarting');
+  });
+
+  it('takes a typed path; emptied, its default applies; an error shows under it', () => {
+    mountPicker({}, [{ path: `${PREFIX}.root`, message: 'Not a folder' }]);
+    cy.contains('label', 'Root').find('input').should('have.attr', 'aria-invalid', 'true');
+    cy.contains('Not a folder').should('be.visible');
+    cy.contains('label', 'Root').find('input').clear().type('/mnt/photos');
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { root: '/mnt/photos' });
+    cy.contains('label', 'Root').find('input').clear();
+    cy.contains('label', 'Root').find('input').should('have.value', '');
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', {});
+    cy.contains('label', 'Root').find('input').blur();
+    cy.contains('label', 'Root').find('input').should('have.value', '/import');
+  });
+});
+
+const folder: PluginDescription = {
+  kind: 'exporter',
+  typeId: 'folder',
+  displayName: 'Folder',
+  schema: folderSchema,
+  producesLocalCopy: true,
+  supportsTest: true,
+  builtin: true,
+};
+const nas: ExporterInstance = {
+  id: 'nas',
+  type: 'folder',
+  name: 'NAS',
+  enabled: true,
+  order: 0,
+  config: { root: '/mnt/nas', preset: 'year_month', folder_template: '{YYYY}/{MM}' },
+};
+
+function InstanceHarness({ onChange }: Readonly<{ onChange(v: ExporterInstance): void }>) {
+  const [instance, setInstance] = useState(nas);
+  return (
+    <ExporterInstanceForm
+      list="exporters"
+      instance={instance}
+      index={0}
+      plugin={folder}
+      errors={[]}
+      widgets={{ dir: RootPicker }}
+      onChange={(next) => {
+        setInstance(next);
+        onChange(next);
+      }}
+    />
+  );
+}
+
+describe('<ExporterInstanceForm> for a folder type', () => {
+  it('edits the layout in the layout editor and the rest in the generated form, each field once', () => {
+    cy.intercept('POST', PREVIEW, { body: answer(yearDate) }).as('preview');
+    cy.mount(<InstanceHarness onChange={cy.stub().as('change')} />);
+    cy.wait('@preview').its('request.body').should('deep.equal', {
+      layout: { preset: 'year_month', folder_template: '{YYYY}/{MM}' },
+      root: '/mnt/nas',
+    });
+    for (const label of ['Preset', 'Folder template', 'Verify', 'Collision', 'Create root', 'Require mountpoint', 'Min free gb']) {
+      cy.get(field(label)).should('have.length', 1);
+    }
+    cy.get('label:contains("Root") input').should('have.length', 1);
+    cy.get('label:contains("Videos root") input').should('have.length', 1);
+    cy.contains('button', 'Browse').should('exist');
+    cy.contains('button', 'Test').should('exist');
+    cy.contains('label', 'Preset').find('select').select('Card / Date');
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', {
+      ...nas,
+      config: { root: '/mnt/nas', preset: 'card_date', folder_template: '{card}/{date}' },
+    });
+    cy.contains('label', 'Create root').find('input').uncheck();
+    cy.get('@change').its('lastCall.args.0').its('config').should('deep.equal', {
+      root: '/mnt/nas',
+      preset: 'card_date',
+      folder_template: '{card}/{date}',
+      create_root: false,
+    });
+  });
+});
