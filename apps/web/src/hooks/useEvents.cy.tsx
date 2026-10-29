@@ -159,10 +159,12 @@ describe('useEvents', () => {
     });
 
     it('takes a first state frame without that job as its end, and no frame that leaves the jobs alone', () => {
-      cy.intercept('GET', '/api/state', { body: emptyState, delay: 300 }).as('state');
+      // The /api/state answer is held until the state frame has been dealt with: late by construction, not by a delay.
+      const held = Promise.withResolvers<void>();
+      cy.intercept('GET', '/api/state', (req) => held.promise.then(() => req.reply({ body: emptyState }))).as('state');
       cy.mount(
         <WithRouter router={stubRouter()}>
-          <Harness initial={emptyState} jobId={7} />
+          <Harness initial={emptyState} jobId={7} onSnapshot={cy.stub().as('snapshot')} />
         </WithRouter>,
       );
       streamsOpened(1).then(() => {
@@ -175,7 +177,11 @@ describe('useEvents', () => {
       cy.then(() => FakeEventSource.latest().emit({ type: 'state', state: emptyState })); // the worker's stream starts with one
       cy.get('[data-cy=devices]').should('have.text', '0');
       cy.get('@refresh').should('have.been.calledOnce');
-      cy.wait('@state'); // late: not applied, and nothing more ends
+      cy.get('@snapshot').should('not.have.been.called');
+      cy.then(() => held.resolve());
+      cy.wait('@state');
+      // The late answer is dealt with and not applied, and nothing more ends.
+      cy.get('@snapshot').should('have.been.calledOnceWithExactly', false);
       cy.get('@refresh').should('have.been.calledOnce');
     });
 
