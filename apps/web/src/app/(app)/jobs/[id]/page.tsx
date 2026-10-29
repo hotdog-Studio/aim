@@ -12,11 +12,11 @@ import { Link } from '../../../../components/ui/Link.ts';
 import { formatCaptureRange, formatTimestamp } from '../../../../lib/format.ts';
 import { getDb } from '../../../../server/db.ts';
 import { timeZone } from '../../../../server/env.ts';
-import { destinationFolders, getJob, jobFileCounts, parseRowId } from '../../../../server/queries.ts';
+import { destinationFolders, getJob, jobFileCounts, parseRowId, thumbStripFiles } from '../../../../server/queries.ts';
 import { requireSessionRSC } from '../../../../server/session-rsc.ts';
 
 /**
- * Job detail (`/jobs/:id`): the summary, the settings it ran with, every file found on the
+ * Job detail (`/jobs/:id`): the summary, the thumbnail strip, the settings it ran with, every file found on the
  * card, the log and the actions. An unknown id is a 404: `retry of #N` can name a deleted job.
  */
 export default async function JobPage({ params }: Readonly<{ params: Promise<{ id: string }> }>) {
@@ -68,7 +68,7 @@ export default async function JobPage({ params }: Readonly<{ params: Promise<{ i
         destinations={destinationFolders(db, job)}
       />
       <SummaryTiles job={job} />
-      <ThumbStrip jobId={job.id} />
+      <ThumbStrip jobId={job.id} files={thumbStripFiles(db, job.id)} />
       <SettingsUsed snapshot={job.snapshot} />
       <FilesTab jobId={job.id} counts={jobFileCounts(db, job.id)} exporters={exporters} />
       <LogView jobId={job.id} live={live} tz={tz} />

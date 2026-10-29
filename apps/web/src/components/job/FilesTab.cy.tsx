@@ -274,4 +274,70 @@ describe('<FilesTab>', () => {
     mountTab();
     cy.get('[role=alert]').should('contain.text', 'Database busy');
   });
+
+  describe('the row the URL’s #file-<rowid> names (a thumbnail strip click)', () => {
+    /** A full page of 200 files, rowids 1–200, under `folder`. */
+    const fullPage = (folder: string): JobFileItem[] =>
+      Array.from({ length: 200 }, (_, i) => file({ id: i + 1, relpath: `${folder}/DSC${String(i + 1).padStart(5, '0')}.ARW` }));
+    const setHash = (hash: string) =>
+      cy.window().then((win) => {
+        win.location.hash = hash;
+      });
+    /** Two animation frames: React has run the effects of what it rendered last. */
+    const settle = () =>
+      cy.window().then((win) => new Cypress.Promise<void>((resolve) => win.requestAnimationFrame(() => win.requestAnimationFrame(() => resolve()))));
+    const scrollBox = () => cy.get('table').parent();
+
+    /** The row is in the window and in the table's scroll box, below the box's sticky header. */
+    function inView($row: JQuery): void {
+      const row = $row[0]!.getBoundingClientRect();
+      const box = $row.closest('div')[0]!.getBoundingClientRect();
+      const header = $row.closest('table').find('th')[0]!.getBoundingClientRect();
+      expect(row.top, 'top below the sticky header').to.be.at.least(header.bottom);
+      expect(row.bottom, 'bottom inside the scroll box').to.be.at.most(box.bottom);
+      expect(row.bottom, 'bottom inside the window').to.be.at.most($row[0]!.ownerDocument.defaultView!.innerHeight);
+    }
+
+    beforeEach(() => {
+      cy.window().then((win) => win.history.replaceState(null, '', win.location.pathname + win.location.search));
+      cy.intercept(FILES, (req) => req.reply(page(fullPage(req.query.status === 'imported' ? 'IMPORTED' : 'DCIM')))).as('files');
+    });
+
+    it('is scrolled into view once the rows load', () => {
+      setHash('file-150');
+      mountTab();
+      cy.wait('@files');
+      cy.get('#file-150').should(inView);
+    });
+
+    it('is scrolled into view, clear of the sticky header, when the hash changes after the rows loaded', () => {
+      mountTab();
+      cy.get('#file-1').should('exist');
+      setHash('file-180');
+      cy.get('#file-180').should(inView);
+      setHash('file-20');
+      cy.get('#file-20').should(inView);
+    });
+
+    it('is not scrolled back to when a filter change loads it again', () => {
+      setHash('file-150');
+      mountTab();
+      cy.get('#file-150').should(inView);
+      scrollBox().scrollTo('top');
+      cy.contains('button', 'Imported 118').click();
+      cy.wait('@files');
+      cy.contains('IMPORTED/DSC00150.ARW').should('exist');
+      settle();
+      scrollBox().its('0.scrollTop').should('eq', 0);
+    });
+
+    it('is left alone when it is not among the loaded rows', () => {
+      setHash('file-999');
+      mountTab();
+      cy.wait('@files');
+      cy.get('#file-200').should('exist');
+      settle();
+      scrollBox().its('0.scrollTop').should('eq', 0);
+    });
+  });
 });

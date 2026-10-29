@@ -1,7 +1,7 @@
 'use client';
 
-import { Fragment, useEffect, useState } from 'react';
-import type { ChangeEvent, ReactElement } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
+import type { ChangeEvent, ReactElement, RefObject } from 'react';
 import type { TreeNode } from '@aim/core/layout';
 import { ApiError, api } from '../../lib/api.ts';
 import type { JobFileItem } from '../../server/queries.ts';
@@ -57,6 +57,43 @@ function errorText(err: unknown): string {
   return `Could not load the files: ${err instanceof ApiError ? err.message : 'cannot reach AIM'}`;
 }
 
+/** `#file-<rowid>`: the row a thumbnail strip tile points at. */
+const ROW_HASH = /^#file-\d+$/;
+
+/**
+ * Scrolls the row the URL's `#file-<rowid>` names to the middle of the view (the browser's own
+ * jump leaves it under the table's sticky header), once per hash: `shownFor` holds the hash
+ * whose row was last shown. A row that is not rendered (another page or filter) is left alone.
+ */
+function showHashedRow(shownFor: RefObject<string | undefined>): void {
+  const hash = window.location.hash;
+  if (!ROW_HASH.test(hash) || hash === shownFor.current) return;
+  const row = document.getElementById(hash.slice(1));
+  if (row === null) return;
+  row.scrollIntoView({ block: 'center' });
+  shownFor.current = hash;
+}
+
+/**
+ * Shows the hashed row (`showHashedRow`) whenever the hash changes, and once rows load if it was
+ * not shown yet: a strip click before the rows arrive still lands on its row, and a later filter
+ * or page change does not jump back to it.
+ */
+function useHashedRow(loaded: Loaded | undefined): void {
+  const shownFor = useRef<string>(undefined);
+  useEffect(() => {
+    const onHashChange = (): void => {
+      shownFor.current = undefined;
+      showHashedRow(shownFor);
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+  useEffect(() => {
+    if (loaded !== undefined && 'list' in loaded) showHashedRow(shownFor);
+  }, [loaded]);
+}
+
 function Pager({ list, onPage }: Readonly<{ list: ListBody; onPage: (page: number) => void }>): ReactElement {
   const from = (list.page - 1) * list.per_page + 1;
   const to = Math.min(list.page * list.per_page, list.total);
@@ -100,7 +137,8 @@ function FileList({ list, exporters }: Readonly<{ list: ListBody; exporters: Exp
 /**
  * Every file found on the card: filter links with the job's counts, a filename search, a
  * list/tree toggle and the current view as CSV. The list pages 200 at a time; the tree shows
- * the folders of every matching file. Filters, search and paging stay in this component.
+ * the folders of every matching file. Filters, search and paging stay in this component. The
+ * row the URL's `#file-<rowid>` names (a thumbnail strip click) is scrolled into view.
  */
 export function FilesTab({
   jobId,
@@ -140,6 +178,7 @@ export function FilesTab({
       stale = true;
     };
   }, [url]);
+  useHashedRow(loaded);
 
   const filter = (next: string | undefined): void => {
     setStatus(next);

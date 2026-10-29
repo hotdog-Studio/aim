@@ -6,6 +6,7 @@ import sharp from 'sharp';
 import { jobFiles } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import { RAW_EXTENSIONS } from '@aim/core/layout';
+import { thumbPath } from '@aim/core/media';
 import type { Bus } from './bus.ts';
 import { jobLogger } from './context.ts';
 import { getExiftool } from './dates.ts';
@@ -57,11 +58,6 @@ const UPRIGHT: ReadonlyMap<number, { flop: boolean; angle: number }> = new Map([
 const FFMPEG_TIMEOUT_MS = 30_000;
 /** Room for one PNG frame of an 8K clip. */
 const FRAME_MAX_BYTES = 128 * 1024 * 1024;
-
-/** `<configDir>/thumbs/<jobId>/<rowid>.webp` */
-export function thumbPath(configDir: string, jobId: number, rowid: number): string {
-  return path.join(configDir, 'thumbs', String(jobId), `${rowid}.webp`);
-}
 
 /**
  * Writes the WebP from image bytes, upright by `orientation` when given, else by the image's own

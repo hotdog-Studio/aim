@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { exportResults, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { Db, ExportResultRow, JobFileRow } from '@aim/core/db';
+import { extOf, mediaKindOf } from '@aim/core/media';
 import { resolveSettings } from '@aim/core/rules';
 import type { AppSettings, ExporterInstance } from '@aim/core/settings';
 import { parseRules } from './devices.ts';
@@ -8,7 +9,7 @@ import type { DeviceManager } from './devices.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
 import type { JobState, MountedCard, PendingFile, RetryPlan } from './importer/state.ts';
 import type { JobQueue } from './jobs.ts';
-import { VIDEO_EXTENSIONS, extOf, loadImportedKeys, scanVolume } from './scan.ts';
+import { loadImportedKeys, scanVolume } from './scan.ts';
 import type { ScannedFile } from './scan.ts';
 import { SettingsStore } from './settings-store.ts';
 
@@ -135,7 +136,7 @@ function isSameFile(f: PlannedFile, listed: ScannedFile | undefined): listed is 
 /** A planned file the card no longer has, described from its plan. */
 function unlisted(f: PlannedFile): ScannedFile {
   const ext = extOf(f.relpath);
-  const kind = VIDEO_EXTENSIONS.has(ext) ? 'video' : 'photo';
+  const kind = mediaKindOf(f.relpath);
   return { relpath: f.relpath, size: f.size, mtime: f.mtime, classification: { status: 'pending' }, ext, kind, sidecars: [] };
 }
 

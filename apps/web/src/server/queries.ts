@@ -4,6 +4,8 @@ import type { Db, ExportResultRow, JobFileRow, JobLogRow, JobRow, VolumeRow } fr
 import { FILE_STATUSES } from '@aim/core/events';
 import type { JobFilesQuery, JobsQuery } from '@aim/core/events';
 import type { TreeNode } from '@aim/core/layout';
+import { mediaKindOf } from '@aim/core/media';
+import type { MediaKind } from '@aim/core/media';
 import { CardRulesSchema, validateRules } from '@aim/core/rules';
 import type { CardRules } from '@aim/core/rules';
 import { normaliseSettings } from '@aim/core/settings';
@@ -415,6 +417,51 @@ export function jobFilesCsv(items: JobFileItem[], exporterIds: string[]): string
     }),
   ]);
   return [header, ...rows].map((row) => row.map(csvField).join(',')).join('\r\n') + '\r\n';
+}
+
+// --- thumbnails -----------------------------------------------------------
+
+/** One tile of a job's thumbnail strip. */
+export interface StripFile {
+  rowid: number;
+  kind: MediaKind;
+  /** `GET /api/thumbs/<rowid>` has a thumbnail to send. */
+  thumb: boolean;
+}
+
+/**
+ * The id of the row whose thumbnail file `f` shows, else NULL: `f` itself when flagged; for a file
+ * skipped as already imported (its own job makes it none), its row in the job that imported it
+ * (`previous_job_id`, the same relpath, size and mtime) when that one is flagged.
+ */
+const THUMB_ROW_OF_F = `CASE
+  WHEN f.status = 'skipped' AND f.reason = 'already_imported' THEN (
+    SELECT p.id FROM job_files p
+     WHERE p.job_id = f.previous_job_id AND p.relpath = f.relpath AND p.size = f.size AND p.mtime = f.mtime AND p.thumb = 1
+     ORDER BY p.id LIMIT 1)
+  WHEN f.thumb = 1 THEN f.id
+END`;
+
+/** The job's files for its thumbnail strip, by rowid: every one but the ignored ones, its kind from its relpath. */
+export function thumbStripFiles(db: Db, jobId: number): StripFile[] {
+  const rows = db.sqlite
+    .prepare(
+      `SELECT f.id AS rowid, f.relpath, (${THUMB_ROW_OF_F}) IS NOT NULL AS thumb
+         FROM job_files f WHERE f.job_id = ? AND f.status IS NOT 'ignored' ORDER BY f.id`,
+    )
+    .all(jobId) as Array<{ rowid: number; relpath: string | null; thumb: number }>;
+  return rows.map((r) => ({ rowid: r.rowid, kind: mediaKindOf(r.relpath ?? ''), thumb: r.thumb === 1 }));
+}
+
+/** The job and row whose thumbnail file a file shows (see THUMB_ROW_OF_F); null when it has none. */
+export function thumbSource(db: Db, rowid: number): { jobId: number; rowid: number } | null {
+  const source = db.sqlite
+    .prepare(
+      `SELECT t.job_id AS jobId, t.id AS rowid FROM job_files t
+        WHERE t.id = (SELECT ${THUMB_ROW_OF_F} FROM job_files f WHERE f.id = ?) AND t.job_id IS NOT NULL`,
+    )
+    .get(rowid) as { jobId: number; rowid: number } | undefined;
+  return source ?? null;
 }
 
 // --- log ------------------------------------------------------------------

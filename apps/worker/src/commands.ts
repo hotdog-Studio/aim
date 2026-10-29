@@ -6,6 +6,7 @@ import { ImportCommandSchema, LayoutPreviewBodySchema, PluginTestBodySchema } fr
 import type { ImportCommand, PluginTestBody } from '@aim/core/events';
 import { FolderLayoutSchema, SAMPLE_FILES, previewLayout, wallClockFromEpoch, wallClockFromIso } from '@aim/core/layout';
 import type { TokenContext, TreeNode, WallClock } from '@aim/core/layout';
+import { mediaKindOf } from '@aim/core/media';
 import type { TestResult } from '@aim/core/plugins';
 import { VolumePatchSchema, validateRules } from '@aim/core/rules';
 import type { CardRules, VolumePatch } from '@aim/core/rules';
@@ -20,7 +21,6 @@ import { cardName } from './importer/state.ts';
 import type { JobQueue } from './jobs.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
 import { requestRetry } from './retry.ts';
-import { VIDEO_EXTENSIONS, extOf } from './scan.ts';
 import type { SettingsStore } from './settings-store.ts';
 import { clearThumbs } from './thumbs.ts';
 
@@ -116,7 +116,7 @@ function sampleOf(row: JobFileRow, base: SampleBase, seq: number): TokenContext 
     label: base.label,
     job: base.job,
     filename: path.posix.basename(relpath),
-    kind: VIDEO_EXTENSIONS.has(extOf(relpath)) ? 'video' : 'photo',
+    kind: mediaKindOf(relpath),
     seq,
   };
 }

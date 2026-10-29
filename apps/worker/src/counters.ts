@@ -1,6 +1,6 @@
 import type { ExportResultRow, JobFileRow, JobRow } from '@aim/core/db';
 import type { JobStatus } from '@aim/core/events';
-import { VIDEO_EXTENSIONS, extOf } from './scan.ts';
+import { mediaKindOf } from '@aim/core/media';
 
 /**
  * A finished job's inventory. `total` is every row (the card as found); `bytes` is the size of
@@ -51,7 +51,7 @@ function tally(c: Counts, row: JobFileRow): void {
   if (row.reason === 'at_destination') c.atDestination++;
   // Every media file on the card counts, skipped ones included; ignored files are not media.
   if (row.status !== 'ignored') {
-    if (VIDEO_EXTENSIONS.has(extOf(row.relpath ?? ''))) c.videos++;
+    if (mediaKindOf(row.relpath ?? '') === 'video') c.videos++;
     else c.photos++;
   }
   if (!landed(row)) return;

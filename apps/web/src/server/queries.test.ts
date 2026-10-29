@@ -22,6 +22,7 @@ import {
   parseCardRules,
   readStoredSettings,
   recentJobs,
+  thumbStripFiles,
 } from './queries.ts';
 import type { DestinationFolder, JobFileItem } from './queries.ts';
 
@@ -444,6 +445,51 @@ describe('getJobFile', () => {
     expect(getJobFile(db, 2, 12)!.results).toHaveLength(2);
     expect(getJobFile(db, 1, 12)).toBeNull();
     expect(getJobFile(db, 2, 999)).toBeNull();
+  });
+});
+
+describe('thumbStripFiles', () => {
+  beforeEach(() => {
+    db.insert(jobs)
+      .values([
+        { id: 5, volume_id: 'v1', status: 'success', started_at: '2026-10-04T10:00:00Z' },
+        { id: 6, volume_id: 'v1', status: 'partial', started_at: '2026-10-05T10:00:00Z' },
+      ])
+      .run();
+    const again = { status: 'skipped', reason: 'already_imported', previous_job_id: 5 };
+    db.insert(jobFiles)
+      .values([
+        { id: 50, job_id: 5, relpath: 'DCIM/A.JPG', size: 1, mtime: 1, status: 'imported', thumb: 1 },
+        { id: 51, job_id: 5, relpath: 'DCIM/B.MP4', size: 2, mtime: 2, status: 'imported', thumb: 0 },
+        { id: 60, job_id: 6, relpath: 'DCIM/Z.JPG', size: 3, mtime: 3, status: 'imported', thumb: 1 },
+        { id: 61, job_id: 6, relpath: 'DCIM/A.JPG', size: 1, mtime: 1, ...again },
+        { id: 62, job_id: 6, relpath: 'DCIM/B.MP4', size: 2, mtime: 2, ...again },
+        { id: 63, job_id: 6, relpath: 'MISC/notes.txt', size: 4, mtime: 4, status: 'ignored', reason: 'file_type' },
+        { id: 64, job_id: 6, relpath: 'DCIM/C.mov', size: 5, mtime: 5, status: 'failed', thumb: 0 },
+        { id: 65, job_id: 6, relpath: 'DCIM/A.JPG', size: 1, mtime: 9, ...again },
+      ])
+      .run();
+  });
+
+  it('lists every file but the ignored ones by rowid, its kind from the relpath', () => {
+    expect(thumbStripFiles(db, 6).map(({ rowid, kind }) => ({ rowid, kind }))).toEqual([
+      { rowid: 60, kind: 'photo' },
+      { rowid: 61, kind: 'photo' },
+      { rowid: 62, kind: 'video' },
+      { rowid: 64, kind: 'video' },
+      { rowid: 65, kind: 'photo' },
+    ]);
+    expect(thumbStripFiles(db, 99)).toEqual([]);
+  });
+
+  it('flags a thumbnail by the file’s own row, or for one skipped as already imported by the importing job’s matching row', () => {
+    expect(thumbStripFiles(db, 6).map(({ rowid, thumb }) => ({ rowid, thumb }))).toEqual([
+      { rowid: 60, thumb: true },
+      { rowid: 61, thumb: true }, // job 5's row 50 has one
+      { rowid: 62, thumb: false }, // job 5's row 51 has none
+      { rowid: 64, thumb: false },
+      { rowid: 65, thumb: false }, // another mtime: no row of job 5 matches
+    ]);
   });
 });
 

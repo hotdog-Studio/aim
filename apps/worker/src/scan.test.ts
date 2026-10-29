@@ -2,7 +2,7 @@ import { importedFiles, migrateDb, openDb } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { SourceFile, SourceSession } from '@aim/core/plugins';
 import { afterEach, describe, expect, it } from 'vitest';
-import { classifyFile, dedupeKey, extOf, loadImportedKeys, scanVolume } from './scan.ts';
+import { classifyFile, dedupeKey, loadImportedKeys, scanVolume } from './scan.ts';
 
 const extensions = new Set(['jpg', 'arw', 'mp4']);
 const f = (relpath: string, size = 10, mtime = 100, readError?: string): SourceFile =>
@@ -69,13 +69,6 @@ describe('classifyFile', () => {
       reason: 'read_error',
       error: 'EACCES',
     });
-  });
-});
-
-describe('extOf', () => {
-  it('lower-cases and handles no extension', () => {
-    expect(extOf('DCIM/100/A.JPG')).toBe('jpg');
-    expect(extOf('DCIM/a.b/NOEXT')).toBe('');
   });
 });
 

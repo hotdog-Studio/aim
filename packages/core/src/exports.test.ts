@@ -7,7 +7,8 @@ const pkgDir = fileURLToPath(new URL('..', import.meta.url));
 const exportsMap: Record<string, string> = pkg.exports;
 
 // Entries the Next.js client bundle may import: no node:* module and no
-// native SQLite driver may be reachable from them at runtime.
+// native SQLite driver may be reachable from them at runtime. './db' and
+// './media' (its thumbPath joins with node:path) are server-only.
 const CLIENT_SAFE = ['./plugins', './events', './settings', './secrets', './rules', './notifications', './layout'];
 const SERVER_ONLY = /^node:|^better-sqlite3$|^drizzle-orm\/better-sqlite3/;
 // Runtime imports and re-exports only; `import type` / `export type` are erased.
@@ -30,7 +31,7 @@ function runtimeImports(entry: string): string[] {
 
 test('package.json exports the full barrel and every subpath entry', () => {
   expect(Object.keys(exportsMap).sort()).toEqual(
-    ['.', './db', './events', './layout', './notifications', './plugins', './rules', './secrets', './settings'],
+    ['.', './db', './events', './layout', './media', './notifications', './plugins', './rules', './secrets', './settings'],
   );
   for (const target of Object.values(exportsMap)) expect(fs.existsSync(path.resolve(pkgDir, target))).toBe(true);
   expect(pkg.sideEffects).toBe(false);

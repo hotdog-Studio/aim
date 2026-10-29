@@ -8,6 +8,7 @@ import sharp from 'sharp';
 import type { Metadata } from 'sharp';
 import { jobFiles, jobLog, jobs, migrateDb, openDb, settings, volumes } from '@aim/core/db';
 import type { Db, JobRow } from '@aim/core/db';
+import { thumbPath } from '@aim/core/media';
 import { TINY_JPEG, writeTinyJpeg, writeTinyMp4 } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
@@ -15,7 +16,7 @@ import { Bus } from './bus.ts';
 import { endExiftool, getExiftool } from './dates.ts';
 import { SysError, commandExists, run, setRunner } from './sys.ts';
 import type { RunOptions } from './sys.ts';
-import { clearThumbs, makeThumb, thumbPath, thumbsForJob } from './thumbs.ts';
+import { clearThumbs, makeThumb, thumbsForJob } from './thumbs.ts';
 
 const FFMPEG_FRAME_ARGS = (src: string) => [
   '-hide_banner', '-loglevel', 'error', '-ss', '1', '-i', src, '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', '-',
@@ -124,12 +125,6 @@ async function fakeFfmpegDir(): Promise<string> {
   await writeFile(path.join(bin, 'ffmpeg'), '');
   return bin;
 }
-
-describe('thumbPath', () => {
-  it('is <configDir>/thumbs/<jobId>/<rowid>.webp', () => {
-    expect(thumbPath(path.join('cfg'), 7, 42)).toBe(path.join('cfg', 'thumbs', '7', '42.webp'));
-  });
-});
 
 describe('makeThumb', () => {
   it('turns a tiny JPEG into a WebP of at most 160 px and under 10 KiB', async () => {

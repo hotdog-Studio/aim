@@ -1,6 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { importedFiles } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
+import { extOf, mediaKindOf } from '@aim/core/media';
 import type { SourceFile, SourceSession } from '@aim/core/plugins';
 import { compareCodeUnits, isHiddenPath } from './sources/walk.ts';
 
@@ -17,15 +18,7 @@ export interface ScannedFile extends SourceFile {
   sidecars: string[];
 }
 
-export const VIDEO_EXTENSIONS = new Set(['mp4', 'mov', 'mts', 'm2ts', 'insv', 'avi', 'mkv', '3gp']);
 export const SIDECAR_EXTENSIONS = new Set(['xmp', 'wav']);
-
-/** Lower-cased text after the last '.' of the basename, or '' when there is none. */
-export function extOf(relpath: string): string {
-  const base = relpath.slice(relpath.lastIndexOf('/') + 1);
-  const dot = base.lastIndexOf('.');
-  return dot === -1 ? '' : base.slice(dot + 1).toLowerCase();
-}
 
 /** Dedupe key for `imported_files`: the four key fields joined with NUL. */
 export function dedupeKey(volumeId: string, relpath: string, size: number, mtime: number): string {
@@ -79,7 +72,7 @@ function scanEntry(
     ...f,
     classification: classifyFile(f, opts),
     ext,
-    kind: VIDEO_EXTENSIONS.has(ext) ? 'video' : 'photo',
+    kind: mediaKindOf(f.relpath),
     sidecars: [],
   };
 }
