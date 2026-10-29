@@ -1,6 +1,7 @@
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import type { NotifyEvent } from '@aim/core/notifications';
 import { isExporterType, isNotifierType, isTransformerType } from '@aim/core/plugins';
 import type { PluginType } from '@aim/core/plugins';
 import { BUILTIN_EXPORTERS } from '../exporters/index.ts';
@@ -44,6 +45,12 @@ export async function loadDropIns(dir: string, reg: PluginRegistry): Promise<voi
     if ('plugin' in item) reg.register(item.plugin, false, item.file);
     else reg.errors.push(item);
   }
+}
+
+/** One `system.error` per recorded load error, so a plugin that failed to load reaches the notifiers. */
+export function reportLoadErrors(reg: PluginRegistry, notify: (ev: NotifyEvent) => void, now = new Date()): void {
+  const at = now.toISOString();
+  for (const e of reg.errors) notify({ name: 'system.error', at, message: `Plugin ${e.file}: ${e.error}` });
 }
 
 export function builtinRegistry(): PluginRegistry {

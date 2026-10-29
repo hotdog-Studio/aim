@@ -19,7 +19,8 @@ import { JobQueue } from './jobs.ts';
 import type { QueuedJob } from './jobs.ts';
 import { INTERRUPTED, cleanWorkDirs, failUnfinished, markInterruptedJobs, pruneJobLog, shutdown } from './lifecycle.ts';
 import type { Stoppable } from './lifecycle.ts';
-import { builtinRegistry, loadDropIns } from './plugins/load.ts';
+import { NotifyQueue } from './notifiers/queue.ts';
+import { builtinRegistry, loadDropIns, reportLoadErrors } from './plugins/load.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
 import { SharedRcd, rcloneFlags } from './rclone/shared.ts';
 import { SettingsStore } from './settings-store.ts';
@@ -54,6 +55,8 @@ export interface WorkerHandle extends Stoppable {
   settings: SettingsStore;
   plugins: PluginRegistry;
   queue: JobQueue;
+  /** Notification delivery; `drain()` waits for every queued message. */
+  notify: NotifyQueue;
   /** The whole shutdown: running jobs get `graceMs` (default 30 s) to end, then everything closes. */
   stop(graceMs?: number): Promise<void>;
 }
@@ -166,6 +169,14 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     const bus = new Bus();
     const plugins = builtinRegistry();
     await loadDropIns(path.join(opts.configDir, 'plugins'), plugins);
+    const notify = new NotifyQueue({
+      db,
+      bus,
+      registry: plugins,
+      settings: () => settings.get(),
+      publicUrl: env.AIM_PUBLIC_URL,
+    });
+    reportLoadErrors(plugins, (ev) => notify.dispatch(ev));
     const devices = new DeviceManager({
       sources,
       db,
@@ -178,6 +189,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
           log(`cancel of job ${jobId} after removal failed: ${messageOf(e)}`);
         });
       },
+      notify: (ev) => notify.dispatch(ev),
       log: opts.log && ((_level, line) => opts.log?.(line)),
     });
     const queue: JobQueue = new JobQueue({
@@ -196,9 +208,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       queue,
       configDir: opts.configDir,
       tz: env.TZ,
-      notify: () => {
-        // The notifier queue arrives in Sprint 5.
-      },
+      notify: (ev) => notify.dispatch(ev),
     };
     log(`aim v${version} starting`);
     devices.start(settings.get().general.poll_interval_s * 1000);
@@ -229,7 +239,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
         schema: schemaVersion(db),
         immich: {},
         roots: {},
-        notifiers: {},
+        notifiers: notify.lastResults(),
       },
     });
 
@@ -263,6 +273,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       settings,
       plugins,
       queue,
+      notify,
       stopAccepting: () => {
         devices.stop().catch((e: unknown) => log(`device poll ended with an error: ${messageOf(e)}`));
         queue.stopAccepting();

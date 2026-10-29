@@ -1,9 +1,10 @@
 import { z } from 'zod';
 import { describe, expect, it } from 'vitest';
+import type { NotifyEvent } from '@aim/core/notifications';
 import type { ExporterType, NotifierType } from '@aim/core/plugins';
 import { fileURLToPath } from 'node:url';
 import { PluginRegistry } from './registry.ts';
-import { builtinRegistry, loadDropIns } from './load.ts';
+import { builtinRegistry, loadDropIns, reportLoadErrors } from './load.ts';
 
 const sampleExporter: ExporterType = {
   pluginKind: 'exporter',
@@ -149,6 +150,19 @@ describe('loadDropIns', () => {
     expect(byFile('missing-create.mjs')).toHaveLength(1);
     expect(byFile('throws-on-import.mjs')[0]!.error).toContain('boom at import');
     expect(reg.errors.some((e) => e.file.endsWith('notes.txt'))).toBe(false);
+  });
+
+  it('reports each load error as one system.error event', async () => {
+    const reg = new PluginRegistry();
+    await loadDropIns(dir, reg);
+    const events: NotifyEvent[] = [];
+    const at = '2026-10-29T10:00:00.000Z';
+    reportLoadErrors(reg, (ev) => events.push(ev), new Date(at));
+    expect(events).toHaveLength(2);
+    expect(events).toEqual(
+      reg.errors.map((e) => ({ name: 'system.error', at, message: `Plugin ${e.file}: ${e.error}` })),
+    );
+    expect(events.some((ev) => ev.message?.endsWith('throws-on-import.mjs: boom at import'))).toBe(true);
   });
 
   it('treats a missing directory as empty', async () => {

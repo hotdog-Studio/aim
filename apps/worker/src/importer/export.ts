@@ -5,7 +5,7 @@ import type { ExportContext, Exporter, FileResult, MediaFile } from '@aim/core/p
 import type { ExporterInstance } from '@aim/core/settings';
 import { makeExportContext } from '../context.ts';
 import { messageOf } from '../errors.ts';
-import { cardName, markReadError, runsFor, setPhase, settleIfComplete } from './state.ts';
+import { cardName, markReadError, notifyJob, runsFor, setPhase, settleIfComplete } from './state.ts';
 import type { JobState, MountedCard, PendingFile } from './state.ts';
 
 type Exportable = PendingFile & { media: MediaFile };
@@ -191,9 +191,13 @@ function recordFailures(
   }
 }
 
-/** An instance that cannot run: logged, and `failed` for every file it would have had. */
+/**
+ * An instance that cannot run: logged, a `system.error` (an unmounted root, a full disk, a broken
+ * config) and `failed` for every file it would have had.
+ */
 function failInstance(st: JobState, card: MountedCard, instance: ExporterInstance, files: Exportable[], error: string): void {
   st.log('error', `Exporter "${instance.name}" (${instance.id}) skipped: ${error}`);
+  notifyJob(st, 'system.error', `Exporter "${instance.name}" (${instance.id}): ${error}`);
   recordFailures(st, card, instance, files, error);
   st.progress.writeOff(instance.id, sizeOf(files));
   st.progress.status(instance.id, 'failed');

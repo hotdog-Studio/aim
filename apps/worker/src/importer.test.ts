@@ -7,7 +7,16 @@ import { eq } from 'drizzle-orm';
 import { exportResults, importedFiles, jobFiles, jobLog, jobs, settings, volumes } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import type { NotifyEvent } from '@aim/core/notifications';
-import type { ExportContext, ExporterType, FileResult, MediaFile, Source, SourceFile, SourceSession } from '@aim/core/plugins';
+import type {
+  ExportContext,
+  ExporterType,
+  FileResult,
+  MediaFile,
+  NotifyMessage,
+  Source,
+  SourceFile,
+  SourceSession,
+} from '@aim/core/plugins';
 import { z } from 'zod';
 import { writeTinyJpeg, writeTinyMp4 } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
@@ -63,11 +72,17 @@ async function writeBasicCard(cardDir: string): Promise<void> {
  * Jobs here are started by hand: with auto_import on, the reload would start every waiting card
  * (R33), so it is off unless `general` turns it on.
  */
-async function configure(worker: TestWorker, exporters: Instance[], general: Record<string, unknown> = {}): Promise<void> {
+async function configure(
+  worker: TestWorker,
+  exporters: Instance[],
+  general: Record<string, unknown> = {},
+  notifiers: Array<Record<string, unknown>> = [],
+): Promise<void> {
   const doc = {
     version: 1,
     general: { auto_import: false, ...general },
     exporters: exporters.map((e) => ({ enabled: true, ...e })),
+    notifiers,
   };
   worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
   worker.settings.reload();
@@ -141,7 +156,7 @@ async function writeTwoJpegs(cardDir: string): Promise<void> {
 }
 
 describe('runImport through the worker', () => {
-  const CARDS = ['basic', 'multi', 'broken', 'cancel', 'removed', 'offset', 'noexif', 'hooks', 'landed', 'sidecar', 'clash', 'secret'];
+  const CARDS = ['basic', 'multi', 'broken', 'cancel', 'removed', 'offset', 'noexif', 'hooks', 'landed', 'sidecar', 'clash', 'secret', 'notify'];
   let worker: TestWorker;
 
   beforeAll(async () => {
@@ -149,6 +164,7 @@ describe('runImport through the worker', () => {
       prepare: async (fakeDir) => {
         await writeTwoJpegs(path.join(fakeDir, 'clash'));
         await writeTwoJpegs(path.join(fakeDir, 'secret'));
+        await writeTwoJpegs(path.join(fakeDir, 'notify'));
         await writeBasicCard(path.join(fakeDir, 'basic'));
         for (const name of ['multi', 'broken', 'cancel', 'removed', 'hooks', 'landed']) {
           await cp(path.join(fakeDir, 'basic'), path.join(fakeDir, name), { recursive: true, preserveTimestamps: true });
@@ -572,6 +588,58 @@ describe('runImport through the worker', () => {
     expect(logOf(worker, second.id)).toEqual(
       expect.arrayContaining(['warn: After-export step failed: thumbs down', 'warn: Notification failed: notifier down']),
     );
+  });
+
+  it('hands a finished job, an instance that cannot run and the removable card to the notifier queue', async () => {
+    const sent: NotifyMessage[] = [];
+    worker.plugins.register({
+      pluginKind: 'notifier',
+      typeId: 'recorder',
+      displayName: 'Recorder',
+      config: z.object({}),
+      create: () => ({
+        validate: async () => [],
+        test: async () => ({ ok: true, message: 'ok' }),
+        send: async (msg) => {
+          sent.push(msg);
+        },
+      }),
+    });
+    const phone = {
+      id: 'phone',
+      type: 'recorder',
+      name: 'Phone',
+      events: ['job.finished', 'job.problem', 'card.removable', 'system.error'],
+    };
+    await configure(worker, [folder('nas', path.join(worker.configDir, 'nas-notify'))], {}, [phone]);
+    const done = await importCard(worker, 'fake-notify');
+    expect(done.status).toBe('success');
+    await worker.notify.drain();
+    expect(sent.map((m) => [m.event.name, m.title, m.priority])).toEqual([
+      ['job.finished', 'AIM: notify imported', 'default'],
+      ['card.removable', 'AIM: notify imported', 'default'],
+    ]);
+    expect(sent[0]?.event.job).toMatchObject({ id: done.id, status: 'success', files_done: 2 });
+
+    // validate() fails for the only instance: a system error for it, then the failed job.
+    sent.length = 0;
+    worker.db.delete(importedFiles).where(eq(importedFiles.volume_id, 'fake-notify')).run();
+    const notADir = path.join(worker.configDir, 'notify-not-a-dir');
+    await writeFile(notADir, 'a regular file where the root should be');
+    await configure(worker, [folder('nas', notADir)], {}, [phone]);
+    const failed = await importCard(worker, 'fake-notify');
+    expect(failed.status).toBe('failed');
+    await worker.notify.drain();
+    expect(sent.map((m) => [m.event.name, m.priority])).toEqual([
+      ['system.error', 'default'],
+      ['job.problem', 'high'],
+    ]);
+    expect(sent[0]?.event).toMatchObject({
+      message: `Exporter "NAS" (nas): Root is not a directory: ${notADir}`,
+      job: { id: failed.id },
+      volume: { id: 'fake-notify' },
+    });
+    expect(worker.notify.lastResults()).toEqual({ phone: { ok: true, at: expect.any(String) } });
   });
 
   it('fails a job at once when no instance is enabled', async () => {

@@ -1,13 +1,12 @@
 import { eq } from 'drizzle-orm';
-import { exportResults, jobFiles, jobs, volumes } from '@aim/core/db';
-import type { JobRow } from '@aim/core/db';
+import { exportResults, jobFiles } from '@aim/core/db';
 import type { JobStatus } from '@aim/core/events';
 import type { MediaFile } from '@aim/core/plugins';
 import { counterColumns, countsFromRows, fileStatusFrom, finalStatus } from '../counters.ts';
 import type { Counts } from '../counters.ts';
 import { messageOf } from '../errors.ts';
 import { cancelOutcome } from '../jobs.ts';
-import { instanceIdsFor, setPhase, settleFile, updateJob } from './state.ts';
+import { instanceIdsFor, notifyJob, setPhase, settleFile, updateJob } from './state.ts';
 import type { JobState } from './state.ts';
 
 interface Outcome {
@@ -61,31 +60,6 @@ function summaryLine(status: JobStatus, c: Counts): string {
   );
 }
 
-/** `NotifyEvent.job` never carries the settings snapshot. */
-function withoutSnapshot(row: JobRow): Omit<JobRow, 'settings_snapshot'> {
-  const job: Partial<JobRow> = { ...row };
-  delete job.settings_snapshot;
-  return job as Omit<JobRow, 'settings_snapshot'>;
-}
-
-function notifyFinished(st: JobState, outcome: Outcome): void {
-  const { notify, db } = st.deps;
-  if (notify === undefined) return;
-  const row = db.select().from(jobs).where(eq(jobs.id, st.job.id)).get();
-  const volume = db.select().from(volumes).where(eq(volumes.id, st.job.volumeId)).get();
-  try {
-    notify({
-      name: outcome.status === 'success' ? 'job.finished' : 'job.problem',
-      at: st.now().toISOString(),
-      job: row === undefined ? undefined : withoutSnapshot(row),
-      volume,
-      message: outcome.message ?? undefined,
-    });
-  } catch (e) {
-    st.log('warn', `Notification failed: ${messageOf(e)}`);
-  }
-}
-
 /**
  * Settles every file, derives the counters from the rows, writes the terminal row and notifies.
  * The work dir is removed by the caller.
@@ -107,6 +81,7 @@ export async function finishPhase(st: JobState): Promise<JobStatus> {
   });
   st.progress.finish(counts.imported, counts.bytes);
   st.log(outcome.status === 'success' ? 'info' : 'warn', summaryLine(outcome.status, counts));
-  notifyFinished(st, outcome);
+  const event = outcome.status === 'success' ? 'job.finished' : 'job.problem';
+  notifyJob(st, event, outcome.message ?? undefined);
   return outcome.status;
 }

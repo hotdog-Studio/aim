@@ -1,0 +1,315 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { eq } from 'drizzle-orm';
+import { z } from 'zod';
+import { jobLog, jobs, migrateDb, notificationLog, openDb, volumes } from '@aim/core/db';
+import type { Db, JobRow } from '@aim/core/db';
+import type { AimEvent } from '@aim/core/events';
+import type { NotifyEvent, NotifyEventName } from '@aim/core/notifications';
+import type { NotifierType, NotifyMessage } from '@aim/core/plugins';
+import { AppSettingsSchema } from '@aim/core/settings';
+import type { AppSettings } from '@aim/core/settings';
+import { Bus } from '../bus.ts';
+import { PluginRegistry } from '../plugins/registry.ts';
+import { NotifyQueue } from './queue.ts';
+import type { NotifyQueueDeps } from './queue.ts';
+
+const T0 = Date.parse('2026-10-29T10:00:00.000Z');
+const iso = (offsetMs: number) => new Date(T0 + offsetMs).toISOString();
+
+let db: Db;
+let bus: Bus;
+let busEvents: AimEvent[];
+let registry: PluginRegistry;
+let settings: AppSettings;
+/** Every `send` the recording notifier got, with the fake clock's offset from T0. */
+let sends: Array<{ instance: string; msg: NotifyMessage; at: number }>;
+let sendImpl: (msg: NotifyMessage) => Promise<void>;
+
+const recordingType: NotifierType = {
+  pluginKind: 'notifier',
+  typeId: 'rec',
+  displayName: 'Recorder',
+  config: z.object({ topic: z.string().default('aim') }),
+  create: (instance) => ({
+    validate: async () => [],
+    test: async () => ({ ok: true, message: 'ok' }),
+    send: (msg) => {
+      sends.push({ instance, msg, at: Date.now() - T0 });
+      return sendImpl(msg);
+    },
+  }),
+};
+
+const throwingType: NotifierType = {
+  pluginKind: 'notifier',
+  typeId: 'bad',
+  displayName: 'Bad',
+  config: z.object({}),
+  create: () => {
+    throw new Error('cannot build the client');
+  },
+};
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: T0 });
+  db = openDb(':memory:');
+  migrateDb(db);
+  bus = new Bus();
+  busEvents = [];
+  bus.on((e) => busEvents.push(e));
+  registry = new PluginRegistry();
+  registry.register(recordingType);
+  registry.register(throwingType);
+  sends = [];
+  sendImpl = async () => {};
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  if (db.sqlite.open) db.sqlite.close();
+});
+
+function queueWith(notifiers: unknown[], extra: Partial<NotifyQueueDeps> = {}): NotifyQueue {
+  settings = AppSettingsSchema.parse({ notifiers });
+  return new NotifyQueue({ db, bus, registry, settings: () => settings, publicUrl: 'https://aim.local/', ...extra });
+}
+
+const phone = (extra: Record<string, unknown> = {}) => ({ id: 'phone', type: 'rec', name: 'Phone', ...extra });
+
+/** A finished job of card "Card A" (12 files, 6.4 GB in 4 min 12 s), as the importer would send it. */
+function jobEvent(name: NotifyEventName, status: string): NotifyEvent {
+  db.insert(volumes).values({ id: 'v1', label: 'CARD', nickname: 'Card A' }).onConflictDoNothing().run();
+  const row = db
+    .insert(jobs)
+    .values({
+      volume_id: 'v1',
+      trigger: 'auto',
+      status,
+      files_done: 12,
+      files_failed: status === 'success' ? 0 : 2,
+      bytes_done: 6_400_000_000,
+      started_at: '2026-10-29T09:00:00.000Z',
+      finished_at: '2026-10-29T09:04:12.000Z',
+      settings_snapshot: '{"secret":"x"}',
+    })
+    .returning()
+    .get();
+  const job: Partial<JobRow> = { ...row };
+  delete job.settings_snapshot;
+  const volume = db.select().from(volumes).where(eq(volumes.id, 'v1')).get();
+  return { name, at: iso(0), job: job as Omit<JobRow, 'settings_snapshot'>, volume };
+}
+
+const logRows = () => db.select().from(notificationLog).all();
+const jobLogLines = () => db.select().from(jobLog).all().map((r) => `${r.job_id} ${r.level}: ${r.line}`);
+
+describe('NotifyQueue', () => {
+  it('sends only the events an enabled instance picked; job.problem is high priority', async () => {
+    const q = queueWith([
+      phone({ events: ['job.problem'] }),
+      { id: 'off', type: 'rec', name: 'Off', enabled: false, events: ['job.finished', 'job.problem'] },
+    ]);
+    q.dispatch(jobEvent('job.finished', 'success'));
+    const problem = jobEvent('job.problem', 'partial');
+    q.dispatch(problem);
+    await q.drain();
+
+    expect(sends).toHaveLength(1);
+    expect(sends[0]).toMatchObject({
+      instance: 'phone',
+      msg: {
+        event: problem,
+        title: 'AIM: Card A imported',
+        body: '12 files (6.4 GB) in 4 min 12 s. 2 failed.',
+        url: `https://aim.local/jobs/${problem.job?.id}`,
+        priority: 'high',
+      },
+    });
+    expect(logRows()).toEqual([
+      { ts: iso(0), notifier_id: 'phone', event: 'job.problem', job_id: problem.job?.id, ok: 1, error: null },
+    ]);
+    expect(q.lastResults()).toEqual({ phone: { ok: true, at: iso(0) } });
+  });
+
+  it('renders the instance templates; a finished job is default priority', async () => {
+    const q = queueWith([phone({ events: ['job.finished'], title: '{card} {status}', body: 'Job {job}: {message}' })], {
+      publicUrl: undefined,
+    });
+    const ev = { ...jobEvent('job.finished', 'success'), message: 'all good' };
+    q.dispatch(ev);
+    await q.drain();
+    expect(sends.map((s) => s.msg)).toEqual([
+      { event: ev, title: 'Card A success', body: `Job ${ev.job?.id}: all good`, url: undefined, priority: 'default' },
+    ]);
+  });
+
+  it('delivers one message at a time, in order', async () => {
+    let release: () => void = () => {};
+    sendImpl = () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    const q = queueWith([phone({ events: ['job.finished', 'card.removable'] })]);
+    q.dispatch(jobEvent('job.finished', 'success'));
+    q.dispatch({ name: 'card.removable', at: iso(0) });
+    expect(q.pending()).toBe(2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sends.map((s) => s.msg.event.name)).toEqual(['job.finished']);
+
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sends.map((s) => s.msg.event.name)).toEqual(['job.finished', 'card.removable']);
+    expect(q.pending()).toBe(1);
+    release();
+    await q.drain();
+    expect(q.pending()).toBe(0);
+  });
+
+  it('retries a send that rejects twice: attempts at 0 s, +1 s and +5 s, then an ok row', async () => {
+    let calls = 0;
+    sendImpl = async () => {
+      calls++;
+      if (calls <= 2) throw new Error(`down ${calls}`);
+    };
+    const q = queueWith([phone({ events: ['job.finished'] })]);
+    const ev = jobEvent('job.finished', 'success');
+    q.dispatch(ev);
+    await vi.advanceTimersByTimeAsync(6_000);
+    await q.drain();
+
+    expect(sends.map((s) => s.at)).toEqual([0, 1_000, 6_000]);
+    expect(logRows()).toEqual([
+      { ts: iso(6_000), notifier_id: 'phone', event: 'job.finished', job_id: ev.job?.id, ok: 1, error: null },
+    ]);
+    expect(q.lastResults()).toEqual({ phone: { ok: true, at: iso(6_000) } });
+    expect(jobLogLines()).toEqual([]);
+  });
+
+  it('gives up after 3 retries: an ok 0 row, lastResults failed and a job log warning', async () => {
+    sendImpl = async () => {
+      throw new Error('ntfy answered 500');
+    };
+    const q = queueWith([phone({ events: ['job.problem'] })]);
+    const ev = jobEvent('job.problem', 'failed');
+    q.dispatch(ev);
+    await vi.runAllTimersAsync();
+    await q.drain();
+
+    expect(sends.map((s) => s.at)).toEqual([0, 1_000, 6_000, 26_000]);
+    expect(logRows()).toEqual([
+      {
+        ts: iso(26_000),
+        notifier_id: 'phone',
+        event: 'job.problem',
+        job_id: ev.job?.id,
+        ok: 0,
+        error: 'ntfy answered 500',
+      },
+    ]);
+    expect(q.lastResults()).toEqual({ phone: { ok: false, error: 'ntfy answered 500', at: iso(26_000) } });
+    expect(q.lastResults().phone?.ok).toBe(false);
+    const line = 'Notification "Phone" failed: ntfy answered 500';
+    expect(jobLogLines()).toEqual([`${ev.job?.id} warn: ${line}`]);
+    expect(busEvents).toContainEqual(expect.objectContaining({ type: 'log', job_id: ev.job?.id, level: 'warn', line }));
+  });
+
+  it('abandons a send that has not settled after 10 s; its late rejection goes nowhere', async () => {
+    sendImpl = () =>
+      new Promise<void>((_, reject) => {
+        setTimeout(() => reject(new Error('late')), 15_000);
+      });
+    const q = queueWith([phone({ events: ['job.finished'] })], { retries: 0 });
+    q.dispatch(jobEvent('job.finished', 'success'));
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(q.pending()).toBe(1);
+    expect(logRows()).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(q.pending()).toBe(0);
+    expect(logRows()).toMatchObject([{ ok: 0, error: 'Timed out after 10 s' }]);
+    await vi.advanceTimersByTimeAsync(10_000); // the abandoned send rejects now, unobserved
+    expect(logRows()).toHaveLength(1);
+  });
+
+  it('counts a send that throws synchronously as a failed attempt', async () => {
+    sendImpl = () => {
+      throw new Error('sync boom');
+    };
+    const q = queueWith([phone({ events: ['job.finished'] })], { retries: 0 });
+    q.dispatch(jobEvent('job.finished', 'success'));
+    await q.drain();
+    expect(q.lastResults().phone).toMatchObject({ ok: false, error: 'sync boom' });
+  });
+
+  it('returns synchronously and never throws when an instance cannot be built; the others still send', async () => {
+    const q = queueWith([
+      { id: 'broken', type: 'bad', name: 'Broken' },
+      { id: 'ghost', type: 'nope', name: 'Ghost' },
+      { id: 'strict', type: 'rec', name: 'Strict', config: { topic: 5 } },
+      phone(),
+    ]);
+    const ev = jobEvent('job.finished', 'success');
+    expect(() => q.dispatch(ev)).not.toThrow();
+    // Nothing awaited yet: the failures are already recorded and the good instance is queued.
+    expect(q.pending()).toBe(1);
+    expect(q.lastResults()).toEqual({
+      broken: { ok: false, error: 'cannot build the client', at: iso(0) },
+      ghost: { ok: false, error: 'Unknown notifier type "nope"', at: iso(0) },
+      strict: { ok: false, error: expect.stringMatching(/^Invalid settings: topic: /), at: iso(0) },
+    });
+
+    await q.drain();
+    expect(sends.map((s) => s.instance)).toEqual(['phone']);
+    expect(logRows().map((r) => [r.notifier_id, r.ok])).toEqual([
+      ['broken', 0],
+      ['ghost', 0],
+      ['strict', 0],
+      ['phone', 1],
+    ]);
+    expect(jobLogLines()).toEqual([
+      `${ev.job?.id} warn: Notification "Broken" failed: cannot build the client`,
+      `${ev.job?.id} warn: Notification "Ghost" failed: Unknown notifier type "nope"`,
+      expect.stringContaining('warn: Notification "Strict" failed: Invalid settings: topic: '),
+    ]);
+  });
+
+  it('logs a system error without a job: job_id null and no job log line', async () => {
+    sendImpl = async () => {
+      throw new Error('offline');
+    };
+    const q = queueWith([phone({ title: 'AIM {event}', body: '{message}' })], { retries: 0 });
+    q.dispatch({ name: 'system.error', at: iso(0), message: 'Plugin /config/plugins/x.mjs: boom' });
+    await q.drain();
+    expect(sends.map((s) => [s.msg.title, s.msg.body, s.msg.url, s.msg.priority])).toEqual([
+      ['AIM system.error', 'Plugin /config/plugins/x.mjs: boom', undefined, 'default'],
+    ]);
+    expect(logRows()).toEqual([
+      { ts: iso(0), notifier_id: 'phone', event: 'system.error', job_id: null, ok: 0, error: 'offline' },
+    ]);
+    expect(jobLogLines()).toEqual([]);
+    expect(busEvents.filter((e) => e.type === 'log')).toEqual([]);
+  });
+
+  it('keeps delivering when the database cannot be written', async () => {
+    const q = queueWith([phone({ events: ['card.detected'] })]);
+    db.sqlite.close();
+    q.dispatch({ name: 'card.detected', at: iso(0) });
+    await q.drain();
+    expect(sends).toHaveLength(1);
+    expect(q.lastResults()).toEqual({ phone: { ok: true, at: iso(0) } });
+  });
+
+  it('sends nothing and never throws when the settings cannot be read', async () => {
+    const q = new NotifyQueue({
+      db,
+      bus,
+      registry,
+      settings: () => {
+        throw new Error('settings row unreadable');
+      },
+    });
+    expect(() => q.dispatch({ name: 'system.error', at: iso(0) })).not.toThrow();
+    await q.drain();
+    expect(sends).toEqual([]);
+  });
+});
