@@ -38,6 +38,7 @@ describe('overrideKeyOf', () => {
   it('names the one override a card can set per exporter type', () => {
     expect(overrideKeyOf('folder')).toBe('folder_template');
     expect(overrideKeyOf('immich')).toBe('album_template');
+    expect(overrideKeyOf('immich-cli')).toBe('album_template');
     expect(overrideKeyOf('rclone')).toBe('path');
   });
 
@@ -105,6 +106,17 @@ describe('rulesContext (R72, R82)', () => {
     for (const leak of ['secret', 'immich.lan', '/import', '/cold-root', 'password', 'remote', 'quality', 'b/x', 'poll_interval_s', 'ntfy']) {
       expect(text).not.toContain(leak);
     }
+  });
+
+  it('offers the album override for an immich-cli instance as for immich', () => {
+    const cli = AppSettingsSchema.parse({
+      exporters: [
+        { id: 'cli', type: 'immich-cli', name: 'Immich CLI', order: 0, config: { url: 'http://immich.lan', api_key: 'k-secret', album_template: '{date}' } },
+      ],
+    });
+    expect(rulesContext(cli).exporters).toStrictEqual([
+      { id: 'cli', type: 'immich-cli', name: 'Immich CLI', enabled: true, order: 0, album_template: '{date}' },
+    ]);
   });
 
   it('is two empty lists and the default behaviour for the default settings', () => {

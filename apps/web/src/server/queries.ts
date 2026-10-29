@@ -36,8 +36,8 @@ export interface JobListItem extends Omit<JobRow, 'settings_snapshot'> {
 export interface JobDetail extends Omit<JobListItem, 'exporter_summary'> {
   /**
    * Per exporter; `verified` counts that exporter's verified copies, skipped ones included. `url`
-   * is the instance's `config.url` in the snapshot when it has one (not a secret): an Immich
-   * result's asset link starts from it (R110).
+   * is an Immich instance's `config.url` in the snapshot (not a secret): its result's asset link
+   * starts from it (R110). No other type's config reaches the client (R68).
    */
   exporter_summary: Array<ExporterSummary & { name: string; type: string; url?: string; verified: number }>;
   /** Files that landed (imported or partial) with at least one verified copy that did not fail: the worker's `Counts.verified`. */
@@ -234,6 +234,15 @@ export function recentJobs(db: Db, n = 5): JobListItem[] {
   return rows.map((row) => withSummary(db, row));
 }
 
+/** The exporter types whose `config.url` the job page gets, for their results' asset links (R110). */
+const IMMICH_TYPES: ReadonlySet<string> = new Set(['immich', 'immich-cli']);
+
+/** An Immich instance's `config.url`; undefined for any other type, or a url that is not text. */
+function immichUrlOf(instance: SnapshotInstance | undefined): string | undefined {
+  const url = instance?.config?.url;
+  return typeof instance?.type === 'string' && IMMICH_TYPES.has(instance.type) && typeof url === 'string' ? url : undefined;
+}
+
 /** An exporter instance as a job's settings snapshot holds it; read leniently, every field may be off. */
 interface SnapshotInstance {
   id?: unknown;
@@ -254,12 +263,12 @@ export function getJob(db: Db, id: number): JobDetail | null {
   const instances = Array.isArray(snapshot?.exporters) ? (snapshot.exporters as SnapshotInstance[]) : [];
   const exporter_summary = exporterIdsOf(row).map((id) => {
     const instance = instances.find((e) => e.id === id);
-    const url = instance?.config?.url;
+    const url = immichUrlOf(instance);
     return {
       ...countResults(db, row.id, id),
       name: typeof instance?.name === 'string' ? instance.name : id,
       type: typeof instance?.type === 'string' ? instance.type : 'unknown',
-      ...(typeof url === 'string' ? { url } : {}),
+      ...(url === undefined ? {} : { url }),
     };
   });
   return { ...row, exporter_summary, files_verified: countVerifiedFiles(db, row.id), snapshot };

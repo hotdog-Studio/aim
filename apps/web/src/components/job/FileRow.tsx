@@ -39,7 +39,7 @@ function locationHref(location: string, exporter: ExporterName | undefined): str
 }
 
 /** A result's location: a path as text, an asset or a URL as a link that opens in a new tab. */
-function Location({ location, exporter }: Readonly<{ location: string | null; exporter: ExporterName | undefined }>): ReactNode {
+function ResultLocation({ location, exporter }: Readonly<{ location: string | null; exporter: ExporterName | undefined }>): ReactNode {
   const href = location === null ? undefined : locationHref(location, exporter);
   if (href === undefined) return location ?? '—';
   return (
@@ -93,7 +93,7 @@ function FileDetail({ file, exporters }: Readonly<{ file: JobFileItem; exporters
                 <td>{exporterOf(r.exporter_id)?.name ?? r.exporter_id ?? '—'}</td>
                 <td>{r.status ?? '—'}</td>
                 <td className="font-mono break-all">
-                  <Location location={r.location} exporter={exporterOf(r.exporter_id)} />
+                  <ResultLocation location={r.location} exporter={exporterOf(r.exporter_id)} />
                 </td>
                 <td>{r.verified ? 'yes' : '—'}</td>
                 <td className={r.error ? ERROR : undefined}>{r.error ?? ''}</td>

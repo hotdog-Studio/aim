@@ -68,7 +68,7 @@ function PendingLine({ line, liveOnly, tz }: Readonly<{ line: LogLine; liveOnly:
   return (
     <li data-pending="true" title={liveOnly ? 'Not in the stored log: gone on reload' : 'Not stored yet'} className="text-zinc-500">
       {lineText(line, tz)}
-      {liveOnly && <span className="ml-2 text-zinc-400 dark:text-zinc-500">Live only</span>}
+      {liveOnly && <span className="ml-2 text-zinc-600 dark:text-zinc-400">Live only</span>}
     </li>
   );
 }

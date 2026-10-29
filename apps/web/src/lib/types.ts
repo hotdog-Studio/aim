@@ -20,6 +20,7 @@ export type OverrideKey = 'folder_template' | 'album_template' | 'path';
 const OVERRIDE_KEYS: ReadonlyMap<string, OverrideKey> = new Map([
   ['folder', 'folder_template'],
   ['immich', 'album_template'],
+  ['immich-cli', 'album_template'],
   ['rclone', 'path'],
 ]);
 

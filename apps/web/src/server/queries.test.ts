@@ -286,23 +286,35 @@ describe('getJob', () => {
     expect(getJob(db, 1)!.exporter_summary[0]!.verified).toBe(1);
   });
 
-  it("adds each instance's snapshot url, which an Immich result's link starts from (R110)", () => {
+  it("adds an Immich instance's snapshot url, which its result's link starts from (R110), and no other type's (R68)", () => {
     const immich = {
       ...snapshot,
       exporters: [
         { id: 'photos', type: 'immich', name: 'Photos', enabled: true, order: 0, config: { url: 'http://immich.lan:2283', api_key: '••••1a2b' } },
         { id: 'nas', type: 'folder', name: 'NAS', enabled: true, order: 1, config: { root: '/mnt/nas' } },
         { id: 'odd', type: 'immich', name: 'Odd', enabled: true, order: 2, config: { url: 42 } },
+        { id: 'cli', type: 'immich-cli', name: 'CLI', enabled: true, order: 3, config: { url: 'http://immich.lan:2283/api', api_key: '••••1a2b' } },
+        { id: 'dav', type: 'webdav', name: 'DAV', enabled: true, order: 4, config: { url: 'https://user:pw@dav.example/photos' } },
       ],
     };
     db.insert(jobs)
-      .values({ id: 4, volume_id: 'v1', status: 'success', exporters: JSON.stringify(['photos', 'nas', 'odd']), settings_snapshot: JSON.stringify(immich) })
+      .values({
+        id: 4,
+        volume_id: 'v1',
+        status: 'success',
+        exporters: JSON.stringify(['photos', 'nas', 'odd', 'cli', 'dav']),
+        settings_snapshot: JSON.stringify(immich),
+      })
       .run();
-    expect(getJob(db, 4)!.exporter_summary.map(({ exporter_id, url }) => ({ exporter_id, url }))).toEqual([
+    const summary = getJob(db, 4)!.exporter_summary;
+    expect(summary.map(({ exporter_id, url }) => ({ exporter_id, url }))).toEqual([
       { exporter_id: 'photos', url: 'http://immich.lan:2283' },
       { exporter_id: 'nas', url: undefined },
       { exporter_id: 'odd', url: undefined },
+      { exporter_id: 'cli', url: 'http://immich.lan:2283/api' },
+      { exporter_id: 'dav', url: undefined },
     ]);
+    expect(summary.find((e) => e.exporter_id === 'dav')).not.toHaveProperty('url');
     expect(getJob(db, 1)!.exporter_summary[0]).not.toHaveProperty('url');
   });
 
