@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import { ApiError, api } from '../../lib/api.ts';
 import { formatBytes, formatCaptureTime } from '../../lib/format.ts';
 import type { JobFileItem } from '../../server/queries.ts';
@@ -39,9 +39,9 @@ function locationHref(location: string, exporter: ExporterName | undefined): str
 }
 
 /** A result's location: a path as text, an asset or a URL as a link that opens in a new tab. */
-function Location({ location, exporter }: Readonly<{ location: string | null; exporter: ExporterName | undefined }>): ReactElement {
+function Location({ location, exporter }: Readonly<{ location: string | null; exporter: ExporterName | undefined }>): ReactNode {
   const href = location === null ? undefined : locationHref(location, exporter);
-  if (href === undefined) return <>{location ?? '—'}</>;
+  if (href === undefined) return location ?? '—';
   return (
     <a href={href} target="_blank" rel="noreferrer">
       {location}
