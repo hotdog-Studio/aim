@@ -2,6 +2,7 @@
 
 import { useId, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
+import type { HealthView } from '@aim/core/events';
 import { AppSettingsSchema } from '@aim/core/settings';
 import type { AppSettings, GeneralSettings, NotifierInstance } from '@aim/core/settings';
 import { ApiError, api, errorMessages } from '../../lib/api.ts';
@@ -172,16 +173,30 @@ export interface SettingsPageProps {
   envUser: boolean;
   /** `AIM_AUTH=off`: there is no login, so no password or sessions to manage. */
   authDisabled?: boolean;
+  /** The worker's last delivery per notifier id (`/state` `health.notifiers`, R117), as at page load; none when the worker could not say. */
+  notifierHealth?: HealthView['notifiers'];
+  /** The container's zone, in which a last delivery's time shows (R78). */
+  tz: string;
 }
+
+const NO_DELIVERIES: HealthView['notifiers'] = {};
 
 /**
  * Settings (`/settings`): Import behaviour, the pipeline, notifications, each saved on its own,
  * and the account. A section's Save PUTs the whole document: the stored one, read just before,
  * with that section's edits, so another section's unsaved edits never go with it. The document is checked
  * against the schema first; a refusal's errors show under the section's fields and the rest,
- * with a "Not saved." line, by its Save. Saves wait for each other.
+ * with a "Not saved." line, by its Save. Saves wait for each other. A notifier whose last
+ * delivery failed is flagged; that shows as the page loaded, with no live updates.
  */
-export function SettingsPage({ initial, username, envUser, authDisabled = false }: Readonly<SettingsPageProps>): ReactElement {
+export function SettingsPage({
+  initial,
+  username,
+  envUser,
+  authDisabled = false,
+  notifierHealth = NO_DELIVERIES,
+  tz,
+}: Readonly<SettingsPageProps>): ReactElement {
   const { plugins, plugin_errors } = initial;
   const [doc, setDoc] = useState(() => inPipelineOrder(initial.settings));
   const [general, setGeneral] = useState(() => generalFormOf(doc.general));
@@ -340,6 +355,8 @@ export function SettingsPage({ initial, username, envUser, authDisabled = false 
                   index={index}
                   plugin={pluginFor(plugins, 'notifier', notifier.type)}
                   errors={errorsOf('notifiers')}
+                  lastDelivery={notifierHealth[notifier.id]}
+                  tz={tz}
                   widgets={WIDGETS}
                   onChange={(next) => changeNotifiers(notifiers.map((n, i) => (i === index ? next : n)))}
                   onRemove={() => changeNotifiers(notifiers.filter((_, i) => i !== index))}

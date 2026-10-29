@@ -2,14 +2,17 @@ import { connection } from 'next/server.js';
 import { AccountSection } from '../../../components/settings/AccountSection.tsx';
 import { SettingsPage } from '../../../components/settings/SettingsPage.tsx';
 import { envUserResets } from '../../../server/auth.ts';
+import { dashboardState } from '../../../server/dashboard.ts';
 import { getDb } from '../../../server/db.ts';
-import { authDisabled } from '../../../server/env.ts';
+import { authDisabled, timeZone } from '../../../server/env.ts';
 import { requireSessionRSC } from '../../../server/session-rsc.ts';
 import { settingsForPage } from '../../../server/settings.ts';
 
 /**
  * Settings (`/settings`). The client gets only the masked document (R68). Without the worker
- * nothing can be masked, so the page then offers the account section alone (R79).
+ * nothing can be masked, so the page then offers the account section alone (R79). The worker's
+ * health, read alongside, flags the notifiers whose last delivery failed (R117); a worker that
+ * cannot answer it leaves them unflagged.
  */
 export default async function SettingsRoute() {
   await connection(); // never prerendered: reads SQLite and the worker
@@ -17,7 +20,7 @@ export default async function SettingsRoute() {
   const username = session.user.username;
   const envUser = envUserResets(username);
   const noLogin = authDisabled();
-  const initial = await settingsForPage(getDb());
+  const [initial, { state }] = await Promise.all([settingsForPage(getDb()), dashboardState()]);
   if (initial === null) {
     return (
       <div className="space-y-6">
@@ -29,5 +32,14 @@ export default async function SettingsRoute() {
       </div>
     );
   }
-  return <SettingsPage initial={initial} username={username} envUser={envUser} authDisabled={noLogin} />;
+  return (
+    <SettingsPage
+      initial={initial}
+      username={username}
+      envUser={envUser}
+      authDisabled={noLogin}
+      notifierHealth={state.health.notifiers}
+      tz={timeZone()}
+    />
+  );
 }

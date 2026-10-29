@@ -4,6 +4,7 @@ import type { PluginDescription } from '@aim/core/plugins';
 import type { NotifierInstance } from '@aim/core/settings';
 import type { FieldError } from '../../lib/api.ts';
 import { NotifierInstanceForm } from './NotifierInstanceForm.tsx';
+import type { NotifierDelivery } from './NotifierInstanceForm.tsx';
 
 const ntfy: PluginDescription = {
   kind: 'notifier',
@@ -30,12 +31,14 @@ function Harness({
   initial,
   plugin,
   errors = [],
+  lastDelivery,
   onChange,
   onRemove,
 }: Readonly<{
   initial: NotifierInstance;
   plugin: PluginDescription | undefined;
   errors?: FieldError[];
+  lastDelivery?: NotifierDelivery;
   onChange(v: NotifierInstance): void;
   onRemove(): void;
 }>) {
@@ -48,6 +51,8 @@ function Harness({
           index={0}
           plugin={plugin}
           errors={errors}
+          lastDelivery={lastDelivery}
+          tz="Europe/Berlin"
           onRemove={onRemove}
           onChange={(next) => {
             setInstance(next);
@@ -60,12 +65,18 @@ function Harness({
 }
 
 /** `plugin: null` mounts an instance whose type no plugin describes. */
-function mount(initial: NotifierInstance = phone, plugin: PluginDescription | null = ntfy, errors: FieldError[] = []): void {
+function mount(
+  initial: NotifierInstance = phone,
+  plugin: PluginDescription | null = ntfy,
+  errors: FieldError[] = [],
+  lastDelivery?: NotifierDelivery,
+): void {
   cy.mount(
     <Harness
       initial={initial}
       plugin={plugin ?? undefined}
       errors={errors}
+      lastDelivery={lastDelivery}
       onChange={cy.stub().as('change')}
       onRemove={cy.stub().as('remove')}
     />,
@@ -121,6 +132,26 @@ describe('<NotifierInstanceForm>', () => {
     cy.contains('[data-tone=fail]', 'Unknown notifier type "gotify"').should('be.visible');
     cy.get('pre').should('contain.text', '"token": "••••wxyz"');
     cy.contains('button', 'Send test').should('not.exist');
+  });
+
+  it('flags a notifier whose last delivery failed, with the error and when, in the container’s zone (R117)', () => {
+    mount(phone, ntfy, [], { ok: false, error: 'ntfy: HTTP 401 Unauthorized', at: '2026-10-28T09:15:02.000Z' });
+    cy.contains('[data-tone=fail]', 'last delivery failed').should('be.visible');
+    cy.contains('p', 'ntfy: HTTP 401 Unauthorized')
+      .should('be.visible')
+      .and('have.class', 'text-zinc-600')
+      .find('.font-mono')
+      .should('have.text', '2026-10-28 10:15');
+  });
+
+  it('has no delivery badge when the last delivery went through, or none is known', () => {
+    mount(phone, ntfy, [], { ok: true, at: '2026-10-28T09:15:02.000Z' });
+    cy.contains('label', 'Name').find('input').should('have.value', 'Phone');
+    cy.contains('last delivery failed').should('not.exist');
+    cy.contains('2026-10-28').should('not.exist');
+    mount();
+    cy.contains('label', 'Name').find('input').should('have.value', 'Phone');
+    cy.contains('last delivery failed').should('not.exist');
   });
 
   it('is removed only after the inline confirm', () => {

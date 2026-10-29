@@ -37,7 +37,7 @@ function stored(settings: AppSettings = doc): void {
 }
 
 function mount(): void {
-  cy.mount(<SettingsPage initial={initial} username="admin" envUser={false} />);
+  cy.mount(<SettingsPage initial={initial} username="admin" envUser={false} tz="UTC" />);
 }
 
 /** A section by its heading, as a selector, so every assertion starts at `cy` (Sonar S2699 reads only those). */
@@ -90,7 +90,7 @@ describe('<SettingsPage>', () => {
   });
 
   it('hands AIM_AUTH=off to the account section', () => {
-    cy.mount(<SettingsPage initial={initial} username="anonymous" envUser={false} authDisabled />);
+    cy.mount(<SettingsPage initial={initial} username="anonymous" envUser={false} tz="UTC" authDisabled />);
     cy.get(section('Account and storage')).should('contain.text', 'Login is disabled (AIM_AUTH=off).');
     cy.get(section('Account and storage')).contains('button', 'Log out everywhere').should('not.exist');
   });
@@ -284,6 +284,30 @@ describe('<SettingsPage>', () => {
     cy.get(section('Notifications')).find('output').should('have.text', 'Saved');
   });
 
+  it("flags each notifier whose last delivery failed, from the worker's health (R117)", () => {
+    const notifier = (id: string, name: string) => ({ id, type: 'ntfy', name, config: { topic: id } });
+    const settings = AppSettingsSchema.parse({ ...doc, notifiers: [notifier('phone', 'Phone'), notifier('desk', 'Desk')] });
+    cy.mount(
+      <SettingsPage
+        initial={{ ...initial, settings }}
+        username="admin"
+        envUser={false}
+        tz="UTC"
+        notifierHealth={{
+          phone: { ok: false, error: 'ntfy: HTTP 401 Unauthorized', at: '2026-10-28T09:15:02.000Z' },
+          desk: { ok: true, at: '2026-10-28T09:15:03.000Z' },
+          gone: { ok: false, error: 'a removed instance', at: '2026-10-27T08:00:00.000Z' },
+        }}
+      />,
+    );
+    cy.get(section('Notifications'))
+      .find('li[aria-label="Phone"]')
+      .should('contain.text', 'last delivery failed')
+      .and('contain.text', '2026-10-28 09:15 · ntfy: HTTP 401 Unauthorized');
+    cy.get(section('Notifications')).find('li[aria-label="Desk"]').should('be.visible').and('not.contain.text', 'last delivery failed');
+    cy.get(section('Notifications')).find('[data-tone=fail]').should('have.length', 1);
+  });
+
   it('adds an Immich exporter and saves its key, then shows the stored mask; a test names the instance (R86, R66)', () => {
     const immich: PluginDescription = {
       kind: 'exporter',
@@ -316,7 +340,7 @@ describe('<SettingsPage>', () => {
       req.reply({ ok: true, reloaded: true });
     }).as('put');
     cy.intercept('POST', '/api/exporters/test', { body: { ok: true, message: 'Connected to Immich v1.135.3' } }).as('pluginTest');
-    cy.mount(<SettingsPage initial={{ ...initial, plugins: withImmich }} username="admin" envUser={false} />);
+    cy.mount(<SettingsPage initial={{ ...initial, plugins: withImmich }} username="admin" envUser={false} tz="UTC" />);
     cy.get(section('Pipeline')).find('select[aria-label="Exporter type"]').select('Immich');
     cy.get(section('Pipeline')).contains('button', 'Add exporter').click();
     const photos = `${section('Pipeline')} li[aria-label="Immich"]`;
@@ -362,7 +386,7 @@ describe('<SettingsPage>', () => {
         described('notifier', 'ntfy', { spool: { widget: 'dir', type: 'string' } }),
       ],
     };
-    cy.mount(<SettingsPage initial={withDirs} username="admin" envUser={false} />);
+    cy.mount(<SettingsPage initial={withDirs} username="admin" envUser={false} tz="UTC" />);
     cy.get(section('Pipeline')).find('li[aria-label="NAS"]').within(() => {
       cy.contains('label', 'Root').find('input').should('have.value', '/mnt/nas');
       cy.contains('button', 'Browse').should('exist');

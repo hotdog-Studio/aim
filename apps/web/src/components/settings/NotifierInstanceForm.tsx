@@ -1,9 +1,11 @@
 import type { ReactElement } from 'react';
+import type { HealthView } from '@aim/core/events';
 import { DEFAULT_BODY, DEFAULT_TITLE, NOTIFY_EVENTS } from '@aim/core/notifications';
 import type { PluginDescription, TestResult } from '@aim/core/plugins';
 import type { NotifierInstance } from '@aim/core/settings';
 import { api } from '../../lib/api.ts';
 import type { FieldError } from '../../lib/api.ts';
+import { formatTimestamp } from '../../lib/format.ts';
 import { humanise, messagesAt } from '../../lib/schema-form.ts';
 import { TEMPLATE_TOKENS } from '../../lib/settings-form.ts';
 import { Badge } from '../ui/Badge.tsx';
@@ -15,6 +17,9 @@ import type { Widgets } from './SchemaForm.tsx';
 import { TestButton } from './TestButton.tsx';
 import { UnknownConfig } from './UnknownConfig.tsx';
 
+/** How the worker's last delivery for one notifier went (`/state` `health.notifiers`, R117). */
+export type NotifierDelivery = HealthView['notifiers'][string];
+
 export interface NotifierInstanceFormProps {
   instance: NotifierInstance;
   /** Its place in `notifiers`: its error paths start `notifiers.<index>`. */
@@ -22,6 +27,10 @@ export interface NotifierInstanceFormProps {
   /** The plugin describing its type; undefined for a type no plugin describes. */
   plugin: PluginDescription | undefined;
   errors: readonly FieldError[];
+  /** Its last delivery as the worker reported it when the page loaded; undefined when none is known. */
+  lastDelivery?: NotifierDelivery;
+  /** The container's zone, in which the last delivery's time shows (R78). */
+  tz: string;
   widgets?: Widgets;
   onChange(next: NotifierInstance): void;
   onRemove(): void;
@@ -32,17 +41,21 @@ const ERROR = 'mt-0.5 text-xs text-red-700 dark:text-red-400';
 /**
  * One notifier (spec "Settings", group 4): name, enable toggle, the events it sends, its title
  * and body templates, its plugin's config and "Send test", which tests the config as held here
- * under the instance's id so the server restores the saved secrets (R66).
+ * under the instance's id so the server restores the saved secrets (R66). A failed last delivery
+ * shows as a badge in its header, with when it was and the error under it.
  */
 export function NotifierInstanceForm({
   instance,
   index,
   plugin,
   errors,
+  lastDelivery,
+  tz,
   widgets,
   onChange,
   onRemove,
 }: Readonly<NotifierInstanceFormProps>): ReactElement {
+  const failedDelivery = lastDelivery?.ok === false ? lastDelivery : undefined;
   const prefix = `notifiers.${index}`;
   const typeError = messagesAt(errors, `${prefix}.type`, false);
   const eventsError = messagesAt(errors, `${prefix}.events`);
@@ -68,10 +81,21 @@ export function NotifierInstanceForm({
             <Badge tone="fail">{`Unknown notifier type "${instance.type}"`}</Badge>
           </span>
         )}
+        {failedDelivery && (
+          <span className="pb-1">
+            <Badge tone="fail">last delivery failed</Badge>
+          </span>
+        )}
         <span className="ml-auto pb-1">
           <ConfirmAction label="Remove" prompt={`Remove "${instance.name}"?`} confirm="Yes, remove" onConfirm={onRemove} />
         </span>
       </div>
+      {failedDelivery && (
+        <p className="text-xs text-zinc-600 dark:text-zinc-400">
+          <span className="font-mono">{formatTimestamp(failedDelivery.at, tz)}</span>
+          {failedDelivery.error && ` · ${failedDelivery.error}`}
+        </p>
+      )}
       {plugin && typeError && <p className={ERROR}>{typeError}</p>}
       <fieldset className="rounded-sm border border-zinc-300 p-2 dark:border-zinc-700">
         <legend className="px-1 font-semibold">Events</legend>
