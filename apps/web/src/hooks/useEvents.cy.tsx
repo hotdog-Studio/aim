@@ -37,7 +37,10 @@ function Harness({
 }
 
 /** Mounts the harness and opens its stream once the hook has created it. */
-function mountAndOpen(initial: StateSnapshot, onUnauthorized?: () => void, onSnapshot?: (applied: boolean) => void): void {
+function mountAndOpen(
+  initial: StateSnapshot,
+  { onUnauthorized, onSnapshot }: { onUnauthorized?: () => void; onSnapshot?: (applied: boolean) => void } = {},
+): void {
   cy.mount(<Harness initial={initial} onUnauthorized={onUnauthorized} onSnapshot={onSnapshot} />);
   streamsOpened(1).then(() => {
     expect(FakeEventSource.latest().url).to.equal('/api/events');
@@ -50,7 +53,7 @@ describe('useEvents', () => {
 
   it('fetches /api/state once after the stream opens and applies it', () => {
     cy.intercept('GET', '/api/state', { body: withJob(20) }).as('state');
-    mountAndOpen(withJob(10), undefined, cy.stub().as('snapshot'));
+    mountAndOpen(withJob(10), { onSnapshot: cy.stub().as('snapshot') });
     cy.wait('@state');
     cy.get('progress').should('have.prop', 'value', 20);
     cy.get('@snapshot').should('have.been.calledOnceWithExactly', true);
@@ -87,7 +90,7 @@ describe('useEvents', () => {
   it('stops reconnecting and hands over to onUnauthorized when the session has expired', () => {
     cy.intercept('GET', '/api/state', { statusCode: 401, body: { error: 'Not signed in' } }).as('state');
     cy.clock();
-    mountAndOpen(withJob(10), cy.stub().as('unauthorized'));
+    mountAndOpen(withJob(10), { onUnauthorized: cy.stub().as('unauthorized') });
     cy.wait('@state');
     cy.get('@unauthorized').should('not.have.been.called');
     cy.then(() => FakeEventSource.latest().fail());
