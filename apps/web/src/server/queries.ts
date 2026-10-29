@@ -432,28 +432,45 @@ function commonSegments(a: string[], b: string[]): string[] {
   return a.slice(0, n);
 }
 
-/**
- * Where the job's files landed on disk, for "Open destination folder": the deepest directory
- * that holds every location a folder exporter of the job wrote (`done`). Undefined when no
- * folder exporter wrote any. Exporters are typed by the job's snapshot (`exporter_summary`).
- */
-export function destinationFolder(db: Db, job: Pick<JobDetail, 'id' | 'exporter_summary'>): string | undefined {
-  const folderIds = job.exporter_summary.filter((e) => e.type === 'folder').map((e) => e.exporter_id);
-  if (folderIds.length === 0) return undefined;
-  const rows = db.sqlite
-    .prepare(
-      `SELECT DISTINCT location FROM export_results
-        WHERE job_id = ? AND status = 'done' AND location IS NOT NULL AND exporter_id IN (${placeholders(folderIds)})`,
-    )
-    .all(job.id, ...folderIds) as Array<{ location: string }>;
+/** The deepest directory that holds every one of `locations`; undefined when there are none, or they share none. */
+function commonDirectory(locations: string[]): string | undefined {
   let common: string[] | undefined;
-  for (const { location } of rows) {
+  for (const location of locations) {
     const dir = location.split('/').slice(0, -1);
     common = common === undefined ? dir : commonSegments(common, dir);
   }
   if (common === undefined || common.length === 0) return undefined;
   // An absolute path splits into a leading '' segment: only that left is the root.
   return common.length === 1 && common[0] === '' ? '/' : common.join('/');
+}
+
+/** Where one folder exporter of a job put its files, for "Open destination folder". */
+export interface DestinationFolder {
+  exporterId: string;
+  /** The instance's name in the job's snapshot. */
+  name: string;
+  path: string;
+}
+
+/**
+ * Where the job's files landed on disk, one entry per folder exporter of the job, in the job's
+ * exporter order: the deepest directory that holds every location it wrote (`done`). A folder
+ * exporter that wrote none is left out. Exporters are typed by the job's snapshot (`exporter_summary`).
+ */
+export function destinationFolders(db: Db, job: Pick<JobDetail, 'id' | 'exporter_summary'>): DestinationFolder[] {
+  const folders = job.exporter_summary.filter((e) => e.type === 'folder');
+  if (folders.length === 0) return [];
+  const ids = folders.map((e) => e.exporter_id);
+  const rows = db.sqlite
+    .prepare(
+      `SELECT DISTINCT exporter_id, location FROM export_results
+        WHERE job_id = ? AND status = 'done' AND location IS NOT NULL AND exporter_id IN (${placeholders(ids)})`,
+    )
+    .all(job.id, ...ids) as Array<{ exporter_id: string; location: string }>;
+  return folders.flatMap(({ exporter_id, name }) => {
+    const path = commonDirectory(rows.filter((r) => r.exporter_id === exporter_id).map((r) => r.location));
+    return path === undefined ? [] : [{ exporterId: exporter_id, name, path }];
+  });
 }
 
 /** A route id segment as an integer, or null when it is not a plain non-negative integer. */

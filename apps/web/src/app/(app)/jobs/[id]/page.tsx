@@ -12,7 +12,7 @@ import { Link } from '../../../../components/ui/Link.ts';
 import { formatCaptureRange, formatTimestamp } from '../../../../lib/format.ts';
 import { getDb } from '../../../../server/db.ts';
 import { timeZone } from '../../../../server/env.ts';
-import { destinationFolder, getJob, jobFileCounts, parseRowId } from '../../../../server/queries.ts';
+import { destinationFolders, getJob, jobFileCounts, parseRowId } from '../../../../server/queries.ts';
 import { requireSessionRSC } from '../../../../server/session-rsc.ts';
 
 /**
@@ -65,7 +65,7 @@ export default async function JobPage({ params }: Readonly<{ params: Promise<{ i
       </header>
       <JobActions
         job={{ id: job.id, files_failed: job.files_failed, files_partial: job.files_partial }}
-        destination={destinationFolder(db, job)}
+        destinations={destinationFolders(db, job)}
       />
       <SummaryTiles job={job} />
       <ThumbStrip jobId={job.id} />

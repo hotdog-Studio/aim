@@ -18,6 +18,7 @@ import {
   notifierClaims,
   pipelineClaims,
   pluginFor,
+  savedForm,
   structureOf,
   unclaimed,
 } from '../../lib/settings-form.ts';
@@ -155,8 +156,9 @@ const pipelineOf = (doc: AppSettings): PipelineLists => ({ transforms: doc.trans
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 /**
- * A section's draft once its save succeeded: `saved` (the stored form of `sent`), unless it was
- * edited while the save was in flight; then the newer edit stays, and the section stays dirty.
+ * A section's draft once its save succeeded: `saved` (the saved form of `sent`, its secrets
+ * masked), unless it was edited while the save was in flight; then the newer edit stays, and
+ * the section stays dirty.
  */
 function afterSave<T>(sent: T, saved: T): (current: T) => T {
   return (current) => (same(current, sent) ? saved : current);
@@ -213,8 +215,9 @@ export function SettingsPage({ initial, username, envUser, authDisabled = false 
   /**
    * Saves `section` (R88): reads the stored document first, so a change made since elsewhere (the
    * dashboard's auto-import toggle, another tab) is not undone, and sends it with only this
-   * section's draft laid over it (`withDraft`). On success that document becomes `doc`: `reset`
-   * hands the section its draft back from the stored form, through `afterSave`, so an edit made
+   * section's draft laid over it (`withDraft`). On success its saved form (`savedForm`: the secrets
+   * masked as the server shows them, so a secret typed for this save shows as its mask) becomes
+   * `doc`: `reset` hands the section its draft back from it, through `afterSave`, so an edit made
    * while the request was in flight is kept, and the other sections follow it unless they hold edits.
    */
   async function save(
@@ -242,9 +245,10 @@ export function SettingsPage({ initial, username, envUser, authDisabled = false 
       } else if (result.kind === 'failed') {
         setOutcome(section, result);
       } else if (parsed.success) {
-        follow(section, doc, parsed.data);
-        setDoc(parsed.data);
-        reset(parsed.data);
+        const saved = savedForm(parsed.data, plugins);
+        follow(section, doc, saved);
+        setDoc(saved);
+        reset(saved);
         setOutcome(section, result);
       }
     } finally {

@@ -1,5 +1,6 @@
 import { DEFAULT_BODY, DEFAULT_EVENTS, DEFAULT_TITLE, jobTokens } from '@aim/core/notifications';
 import type { PluginDescription, PluginKind } from '@aim/core/plugins';
+import { UNKNOWN_CONFIG_SCHEMA, maskConfig } from '@aim/core/secrets';
 import type {
   AppSettings,
   ExporterInstance,
@@ -62,6 +63,23 @@ const KIND_OF = { exporters: 'exporter', transforms: 'transformer', notifiers: '
 /** The plugin that describes `type` for `kind`, if one does. */
 export function pluginFor(plugins: readonly PluginDescription[], kind: PluginKind, type: string): PluginDescription | undefined {
   return plugins.find((p) => p.kind === kind && p.typeId === type);
+}
+
+/**
+ * `sent`, a document the server has just saved, as the page holds it from then on: each
+ * instance's secrets masked by its type's schema, as GET /api/settings shows them (a type the
+ * worker does not describe: every string, R51). A secret typed for that save is stored, so its
+ * field shows the stored mask until the next one (R86). Every other value stays as sent.
+ */
+export function savedForm(sent: AppSettings, plugins: readonly PluginDescription[]): AppSettings {
+  const masked = <T extends { type: string; config: Record<string, unknown> }>(list: T[], kind: PluginKind): T[] =>
+    list.map((i) => ({ ...i, config: maskConfig(i.config, pluginFor(plugins, kind, i.type)?.schema ?? UNKNOWN_CONFIG_SCHEMA) }));
+  return {
+    ...sent,
+    exporters: masked(sent.exporters, KIND_OF.exporters),
+    transforms: masked(sent.transforms, KIND_OF.transforms),
+    notifiers: masked(sent.notifiers, KIND_OF.notifiers),
+  };
 }
 
 const byOrder = <T extends { order: number }>(list: T[]): T[] => list.toSorted((a, b) => a.order - b.order);

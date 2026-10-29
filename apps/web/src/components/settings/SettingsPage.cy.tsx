@@ -284,6 +284,69 @@ describe('<SettingsPage>', () => {
     cy.get(section('Notifications')).find('output').should('have.text', 'Saved');
   });
 
+  it('adds an Immich exporter and saves its key, then shows the stored mask; a test names the instance (R86, R66)', () => {
+    const immich: PluginDescription = {
+      kind: 'exporter',
+      typeId: 'immich',
+      displayName: 'Immich',
+      // The worker's ImmichConfigSchema, as `z.toJSONSchema(…, { io: 'input' })` emits it.
+      schema: {
+        type: 'object',
+        properties: {
+          url: { type: 'string', format: 'uri' },
+          api_key: { type: 'string', minLength: 1, secret: true },
+          album_template: { default: '', type: 'string' },
+          concurrency: { default: 4, type: 'integer', minimum: 1, maximum: 16 },
+          visibility: { default: 'timeline', type: 'string', enum: ['timeline', 'archive'] },
+        },
+        required: ['url', 'api_key'],
+      },
+      producesLocalCopy: false,
+      supportsTest: true,
+      builtin: true,
+    };
+    const withImmich = [...plugins, immich];
+    // GET answers the stored document, its Immich key masked as the server masks it.
+    let current = doc;
+    cy.intercept(GET, (req) => req.reply({ body: { settings: current, plugins: withImmich, plugin_errors: [] } }));
+    cy.intercept(PUT, (req) => {
+      const sent = req.body as AppSettings;
+      const masked = sent.exporters.map((e) => (e.type === 'immich' ? { ...e, config: { ...e.config, api_key: '••••wxyz' } } : e));
+      current = { ...sent, exporters: masked };
+      req.reply({ ok: true, reloaded: true });
+    }).as('put');
+    cy.intercept('POST', '/api/exporters/test', { body: { ok: true, message: 'Connected to Immich v1.135.3' } }).as('pluginTest');
+    cy.mount(<SettingsPage initial={{ ...initial, plugins: withImmich }} username="admin" envUser={false} />);
+    cy.get(section('Pipeline')).find('select[aria-label="Exporter type"]').select('Immich');
+    cy.get(section('Pipeline')).contains('button', 'Add exporter').click();
+    const photos = `${section('Pipeline')} li[aria-label="Immich"]`;
+    cy.get(photos).contains('label', 'Album template').find('input').should('have.value', '');
+    cy.get(photos).contains('label', 'Concurrency').find('input').should('have.value', '4').and('have.attr', 'max', '16');
+    cy.get(photos).contains('label', 'Visibility').find('select').should('have.value', 'timeline');
+    cy.get(photos).contains('label', 'Url').find('input').type('http://immich.lan:2283');
+    cy.get(photos).contains('label', 'Api key').find('input').type('secret-key-wxyz');
+    cy.get(section('Pipeline')).contains('button', 'Save').click();
+    cy.wait('@put').its('request.body.exporters.2.config').should('deep.equal', { url: 'http://immich.lan:2283', api_key: 'secret-key-wxyz' });
+    // Saved: the key shows as the stored mask, which the help spells out, and nothing is left to save.
+    cy.get(photos).contains('label', 'Api key').find('input').should('have.value', '••••wxyz');
+    cy.get(photos).contains('label', 'Api key').parent().should('contain.text', 'Saved: ••••wxyz');
+    cy.get(section('Pipeline')).contains('button', 'Save').should('be.disabled');
+    // A test goes with the instance id, so the server restores the key behind the mask (R66).
+    cy.get(photos).contains('button', 'Test').click();
+    cy.wait('@pluginTest')
+      .its('request.body')
+      .should((body: { id: string }) => {
+        expect(body.id).to.match(/^immich-[0-9a-f]{6}$/);
+        expect(body).to.deep.include({ type: 'immich', config: { url: 'http://immich.lan:2283', api_key: '••••wxyz' } });
+      });
+    // Emptied, the key stays the saved one (R86): the next save sends its mask back.
+    cy.get(photos).contains('label', 'Api key').find('input').focus();
+    cy.get(photos).contains('label', 'Api key').find('input').should('have.value', '').type('x').clear().blur();
+    cy.get(photos).contains('label', 'Url').find('input').clear().type('http://photos.lan');
+    cy.get(section('Pipeline')).contains('button', 'Save').click();
+    cy.wait('@put').its('request.body.exporters.2.config').should('deep.equal', { url: 'http://photos.lan', api_key: '••••wxyz' });
+  });
+
   it('gives a folder exporter the layout editor, and every `dir` property the root picker', () => {
     cy.intercept('POST', '/api/layout/preview', { body: { tree: { name: '/', children: [] }, paths: [] } });
     cy.intercept(PUT, { body: { ok: true, reloaded: true } }).as('put');

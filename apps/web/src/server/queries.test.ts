@@ -9,7 +9,7 @@ import { defaultSettings } from '@aim/core/settings';
 import { getDb, resetDbForTests } from './db.ts';
 import {
   allJobFiles,
-  destinationFolder,
+  destinationFolders,
   getJob,
   getJobFile,
   jobFileCounts,
@@ -23,7 +23,7 @@ import {
   readStoredSettings,
   recentJobs,
 } from './queries.ts';
-import type { JobFileItem } from './queries.ts';
+import type { DestinationFolder, JobFileItem } from './queries.ts';
 
 let configDir: string;
 let db: Db;
@@ -508,7 +508,7 @@ describe('jobLog', () => {
   });
 });
 
-describe('destinationFolder', () => {
+describe('destinationFolders', () => {
   const folders = {
     ...snapshot,
     exporters: [
@@ -518,9 +518,9 @@ describe('destinationFolder', () => {
     ],
   };
   type Result = typeof exportResults.$inferInsert;
-  const destinationOf = (...rows: Result[]): string | undefined => {
+  const destinationOf = (...rows: Result[]): DestinationFolder[] => {
     if (rows.length > 0) db.insert(exportResults).values(rows.map((r) => ({ job_id: 4, ...r }))).run();
-    return destinationFolder(db, getJob(db, 4)!);
+    return destinationFolders(db, getJob(db, 4)!);
   };
 
   beforeEach(() => {
@@ -544,35 +544,47 @@ describe('destinationFolder', () => {
         { file_rowid: 42, exporter_id: 'nas', status: 'failed', location: '/tmp/42.JPG' },
         { file_rowid: 40, exporter_id: 'cloud', status: 'done', location: 'asset-40' },
       ),
-    ).toBe('/photos/2026/10');
+    ).toEqual([{ exporterId: 'nas', name: 'NAS', path: '/photos/2026/10' }]);
   });
 
   it('is the file’s own directory when one file landed', () => {
-    expect(destinationOf({ file_rowid: 40, exporter_id: 'usb', status: 'done', location: '/mnt/usb/2026/40.JPG' })).toBe('/mnt/usb/2026');
+    expect(destinationOf({ file_rowid: 40, exporter_id: 'usb', status: 'done', location: '/mnt/usb/2026/40.JPG' })).toEqual([
+      { exporterId: 'usb', name: 'USB', path: '/mnt/usb/2026' },
+    ]);
   });
 
-  it('spans every folder exporter of the job, down to the root', () => {
+  it('gives each folder exporter its own folder, in the job’s exporter order, down to the root', () => {
     expect(
       destinationOf(
-        { file_rowid: 40, exporter_id: 'nas', status: 'done', location: '/mnt/nas/2026/40.JPG' },
         { file_rowid: 40, exporter_id: 'usb', status: 'done', location: '/mnt/usb/2026/40.JPG' },
+        { file_rowid: 40, exporter_id: 'nas', status: 'done', location: '/mnt/nas/2026/40.JPG' },
+        { file_rowid: 41, exporter_id: 'nas', status: 'done', location: '/mnt/nas/2026/10/41.JPG' },
       ),
-    ).toBe('/mnt');
-    expect(destinationOf({ file_rowid: 41, exporter_id: 'usb', status: 'done', location: '/srv/41.JPG' })).toBe('/');
+    ).toEqual([
+      { exporterId: 'nas', name: 'NAS', path: '/mnt/nas/2026' },
+      { exporterId: 'usb', name: 'USB', path: '/mnt/usb/2026' },
+    ]);
+    expect(destinationOf({ file_rowid: 41, exporter_id: 'usb', status: 'done', location: '/srv/41.JPG' })).toEqual([
+      { exporterId: 'nas', name: 'NAS', path: '/mnt/nas/2026' },
+      { exporterId: 'usb', name: 'USB', path: '/' },
+    ]);
   });
 
-  it('is undefined until a folder exporter has a done location', () => {
-    expect(destinationOf()).toBeUndefined();
+  it('leaves out a folder exporter without a done location: none at all until one has', () => {
+    expect(destinationOf()).toEqual([]);
     expect(
       destinationOf(
         { file_rowid: 40, exporter_id: 'cloud', status: 'done', location: 'asset-40' },
         { file_rowid: 41, exporter_id: 'nas', status: 'failed', location: '/photos/41.JPG' },
         { file_rowid: 42, exporter_id: 'nas', status: 'done', location: null },
       ),
-    ).toBeUndefined();
+    ).toEqual([]);
+    expect(destinationOf({ file_rowid: 42, exporter_id: 'usb', status: 'done', location: 'relative/42.JPG' })).toEqual([
+      { exporterId: 'usb', name: 'USB', path: 'relative' },
+    ]);
     // Job 1's only exporter is not a folder; job 3 has none.
-    expect(destinationFolder(db, getJob(db, 1)!)).toBeUndefined();
-    expect(destinationFolder(db, getJob(db, 3)!)).toBeUndefined();
+    expect(destinationFolders(db, getJob(db, 1)!)).toEqual([]);
+    expect(destinationFolders(db, getJob(db, 3)!)).toEqual([]);
   });
 });
 

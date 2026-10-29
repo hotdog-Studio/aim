@@ -1,6 +1,7 @@
 import { JobActions } from './JobActions.tsx';
 
 const job = { id: 9, files_failed: 2, files_partial: 0 };
+const nas = { exporterId: 'nas', name: 'NAS', path: '/photos/2026/10' };
 
 describe('<JobActions>', () => {
   it('cannot retry a job with nothing failed or partial', () => {
@@ -33,14 +34,21 @@ describe('<JobActions>', () => {
   it('offers no destination folder when no folder exporter wrote one', () => {
     cy.mount(<JobActions job={job} />);
     cy.contains('Open destination folder').should('not.exist');
+    cy.mount(<JobActions job={job} destinations={[]} />);
+    cy.contains('Open destination folder').should('not.exist');
   });
 
   it('shows the destination folder inline, read-only, and copies it', () => {
-    cy.mount(<JobActions job={job} destination="/photos/2026/10" />);
+    cy.mount(<JobActions job={job} destinations={[nas]} />);
     cy.get('input').should('not.exist');
+    // One folder exporter: one button, worded as it always was.
+    cy.get('button').then((buttons) => [...buttons].map((b) => b.textContent)).should('deep.equal', ['Retry failed', 'Open destination folder']);
     cy.contains('button', 'Open destination folder').should('have.attr', 'aria-expanded', 'false').click();
     cy.contains('button', 'Open destination folder').should('have.attr', 'aria-expanded', 'true');
-    cy.get('input[readonly]').should('have.value', '/photos/2026/10').and('have.class', 'font-mono');
+    cy.get('input[readonly]')
+      .should('have.value', '/photos/2026/10')
+      .and('have.class', 'font-mono')
+      .and('have.attr', 'aria-label', 'Destination folder');
     cy.window().then((win) => {
       cy.stub(win.navigator.clipboard, 'writeText').as('copy').resolves();
     });
@@ -51,8 +59,21 @@ describe('<JobActions>', () => {
     cy.get('input').should('not.exist');
   });
 
+  it('offers one folder per folder exporter, named after it, and shows one at a time', () => {
+    const usb = { exporterId: 'usb', name: 'USB backup', path: '/mnt/usb/2026' };
+    cy.mount(<JobActions job={job} destinations={[nas, usb]} />);
+    cy.contains('button', 'Open destination folder (NAS)').should('have.attr', 'aria-expanded', 'false');
+    cy.contains('button', 'Open destination folder (USB backup)').click();
+    cy.get('input[readonly]').should('have.value', '/mnt/usb/2026').and('have.attr', 'aria-label', 'Destination folder (USB backup)');
+    cy.contains('button', 'Open destination folder (NAS)').click();
+    cy.contains('button', 'Open destination folder (USB backup)').should('have.attr', 'aria-expanded', 'false');
+    cy.get('input[readonly]').should('have.length', 1).and('have.value', '/photos/2026/10');
+    cy.contains('button', 'Open destination folder (NAS)').should('have.attr', 'aria-expanded', 'true').click();
+    cy.get('input').should('not.exist');
+  });
+
   it('selects the path to copy by hand when the clipboard refuses', () => {
-    cy.mount(<JobActions job={job} destination="/photos/2026/10" />);
+    cy.mount(<JobActions job={job} destinations={[nas]} />);
     cy.contains('button', 'Open destination folder').click();
     cy.window().then((win) => {
       cy.stub(win.navigator.clipboard, 'writeText').rejects(new Error('denied'));

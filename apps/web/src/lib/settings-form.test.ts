@@ -22,6 +22,7 @@ import {
   pipelineClaims,
   pluginFor,
   removedAt,
+  savedForm,
   sectionOf,
   structureOf,
   unclaimed,
@@ -153,6 +154,41 @@ describe('new instances', () => {
   it('finds the plugin of a type by kind', () => {
     expect(pluginFor(plugins, 'exporter', 'immich')).toBe(immich);
     expect(pluginFor(plugins, 'notifier', 'immich')).toBeUndefined();
+  });
+});
+
+describe('savedForm', () => {
+  const secret = z.string().meta({ secret: true });
+  const photos = plugin('exporter', 'immich', 'Immich', z.object({ url: z.string(), api_key: secret }));
+  const gotify = plugin('notifier', 'gotify', 'Gotify', z.object({ url: z.string(), auth: z.object({ token: secret }) }));
+  const raw = plugin('transformer', 'raw', 'RAW', z.object({ license: secret }));
+  const sent = (): AppSettings =>
+    AppSettingsSchema.parse({
+      exporters: [
+        { id: 'photos', type: 'immich', name: 'Photos', config: { url: 'http://immich.lan', api_key: 'typed-key-wxyz' } },
+        { id: 'kept', type: 'immich', name: 'Kept', config: { url: 'http://b.lan', api_key: '••••1a2b' } },
+        { id: 'old', type: 'gone', name: 'Old', config: { token: 'tok-9876', port: 1 } },
+      ],
+      transforms: [{ id: 'dng', type: 'raw', name: 'DNG', config: { license: 'lic-5678' } }],
+      notifiers: [{ id: 'phone', type: 'gotify', name: 'Phone', config: { url: 'https://g.lan', auth: { token: 'abc' } } }],
+    });
+
+  it('masks each saved secret as the server shows it; every other value stays as sent', () => {
+    const saved = savedForm(sent(), [photos, gotify, raw]);
+    expect(saved.exporters.map((e) => e.config)).toEqual([
+      { url: 'http://immich.lan', api_key: '••••wxyz' },
+      { url: 'http://b.lan', api_key: '••••1a2b' }, // a mask stays itself
+      { token: '••••9876', port: 1 }, // a type the worker does not describe: every string (R51)
+    ]);
+    expect(saved.transforms[0]!.config).toEqual({ license: '••••5678' });
+    expect(saved.notifiers[0]!.config).toEqual({ url: 'https://g.lan', auth: { token: '••••' } });
+    expect({ ...saved, exporters: [], transforms: [], notifiers: [] }).toEqual({ ...sent(), exporters: [], transforms: [], notifiers: [] });
+  });
+
+  it('leaves the sent document alone', () => {
+    const doc = sent();
+    savedForm(doc, [photos, gotify, raw]);
+    expect(doc).toEqual(sent());
   });
 });
 
