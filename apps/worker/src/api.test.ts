@@ -287,7 +287,7 @@ describe('settings routes', () => {
 });
 
 describe('GET /plugins', () => {
-  it('lists the built-in folder, immich, immich-cli and rclone exporters and no load errors', async () => {
+  it('lists the built-in exporters and notifiers and no load errors', async () => {
     worker = await startWorker();
     const res = await worker.get('/plugins');
     expect(res.status).toBe(200);
@@ -297,6 +297,9 @@ describe('GET /plugins', () => {
       ['immich', true],
       ['immich-cli', true],
       ['rclone', true],
+      ['ntfy', true],
+      ['gotify', true],
+      ['webhook', true],
     ]);
     expect(body.errors).toEqual([]);
   });
@@ -311,6 +314,15 @@ describe('GET /plugins', () => {
       },
     });
     const body = (await (await worker.get('/plugins')).json()) as { plugins: Array<{ typeId: string }> };
-    expect(body.plugins.map((p) => p.typeId)).toEqual(['folder', 'immich', 'immich-cli', 'rclone', 'good-drop-in']);
+    expect(body.plugins.map((p) => p.typeId)).toEqual([
+      'folder',
+      'immich',
+      'immich-cli',
+      'rclone',
+      'good-drop-in',
+      'ntfy',
+      'gotify',
+      'webhook',
+    ]);
   });
 });
