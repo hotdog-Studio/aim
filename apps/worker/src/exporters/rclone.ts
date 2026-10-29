@@ -46,7 +46,11 @@ export const RcloneConfigSchema = FolderLayoutSchema.omit({ sidecars: true }).ex
   path: z.string().default(''),
   transfers: z.number().int().min(1).max(32).default(4),
   checksum: z.boolean().default(true),
-  bwlimit: z.string().default(''),
+  // rclone's limiter is process-wide: the shared rcd starts with one `--bwlimit` (R108).
+  bwlimit: z
+    .string()
+    .default('')
+    .meta({ description: 'Bandwidth limit shared by every rclone instance, e.g. 20M or a timetable 08:00,5M 23:00,off' }),
   extra_flags: z
     .array(z.string().regex(RCLONE_FLAG_ALLOWLIST, 'Flag not allowed').refine((f) => !runsCommand(f), 'Flag not allowed'))
     .default([]),
@@ -358,9 +362,9 @@ class RcloneExport {
   /** One copy job, run to its end; progress has its bytes while it runs and the rest once it lands. */
   private async copy(file: MediaFile, remote: string, location: string): Promise<FileResult> {
     // IgnoreChecksum per copy, so an `--ignore-checksum` another instance gave rcd never turns
-    // this one's post-transfer hash check off (R104).
+    // this one's post-transfer hash check off (R104). No BwLimit: rclone ignores it per call, and
+    // the shared rcd's `--bwlimit` applies instead (R108).
     const id = await this.rcd.copyFile(path.dirname(file.path), path.basename(file.path), this.dstFs, remote, {
-      BwLimit: this.cfg.bwlimit || undefined,
       CheckSum: this.cfg.checksum,
       IgnoreChecksum: !this.cfg.checksum,
       Transfers: this.cfg.transfers,

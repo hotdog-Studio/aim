@@ -14,6 +14,7 @@ import type { TestExportContext } from '../../test/helpers/context.ts';
 import { freePort } from '../../test/helpers/net.ts';
 import { Rcd, RcloneError } from '../rclone/rcd.ts';
 import type { FsInfo, ListItem } from '../rclone/rcd.ts';
+import { SharedRcd, rcloneFlags } from '../rclone/shared.ts';
 import { commandExists, run, SysError } from '../sys.ts';
 import { BUILTIN_EXPORTERS } from './index.ts';
 import {
@@ -207,9 +208,14 @@ describe('the rclone config', () => {
       folder_template: '{YYYY}/{YYYY}-{MM}-{DD}',
     });
     expect('sidecars' in parsed).toBe(false);
-    const schema = z.toJSONSchema(RcloneConfigSchema, { io: 'input' }) as { properties: Record<string, { options?: string }> };
+    const schema = z.toJSONSchema(RcloneConfigSchema, { io: 'input' }) as {
+      properties: Record<string, { options?: string; description?: string }>;
+    };
     expect(schema.properties.remote!.options).toBe('rclone/remotes');
     expect(Object.keys(schema.properties)).not.toContain('sidecars');
+    expect(schema.properties.bwlimit!.description).toBe(
+      'Bandwidth limit shared by every rclone instance, e.g. 20M or a timetable 08:00,5M 23:00,off',
+    );
   });
 
   it('refuses a flag off the allowlist, an empty remote and out-of-range transfers', () => {
@@ -294,7 +300,6 @@ describe('export through a stand-in rcd', () => {
     expect(fake.ensure).toHaveBeenCalled();
     expect(fake.stat).toHaveBeenCalledWith(DST_FS, NAME);
     expect(fake.copyFile).toHaveBeenCalledWith(path.dirname(file.path), 'DSC04512.ARW', DST_FS, NAME, {
-      BwLimit: undefined,
       CheckSum: true,
       IgnoreChecksum: false,
       Transfers: 4,
@@ -302,16 +307,13 @@ describe('export through a stand-in rcd', () => {
     expect(results).toEqual([{ file, status: 'done', location: `${DST_FS}/${NAME}`, verified: true }]);
   });
 
-  it('passes bwlimit, checksum and transfers on to each copy, the hash check off only with checksum off (R104)', async () => {
+  it('passes checksum and transfers to each copy, the hash check off only with checksum off (R104), and no bwlimit (R108)', async () => {
     const file = media();
     const fake = installed().serve(file);
     const [r] = await runExport({ bwlimit: '08:00,5M 23:00,off', checksum: false, transfers: 2 }, [file]);
-    expect(fake.copyFile.mock.calls[0]![4]).toEqual({
-      BwLimit: '08:00,5M 23:00,off',
-      CheckSum: false,
-      IgnoreChecksum: true,
-      Transfers: 2,
-    });
+    const config = fake.copyFile.mock.calls[0]![4];
+    expect(config).toStrictEqual({ CheckSum: false, IgnoreChecksum: true, Transfers: 2 });
+    expect(config).not.toHaveProperty('BwLimit');
     expect(r).toMatchObject({ status: 'done', verified: false });
   });
 
@@ -786,33 +788,39 @@ describe.skipIf(!(await commandExists('rclone')))('the rclone exporter against a
     TIMEOUT,
   );
 
-  // rclone 1.60 accepts a per-copy `_config.BwLimit` but does not throttle by it (its limiter is
-  // global, set from rcd's own --bwlimit), so this copy is slowed through rcd's flag (R103).
+  // rclone's limiter is process-wide: an instance's bwlimit reaches the shared rcd as --bwlimit (R108).
   it(
-    'reports progress from core/stats while a copy runs',
+    "throttles by an instance's bwlimit through the shared rcd, reporting progress from core/stats meanwhile",
     async () => {
-      const slow = new Rcd({ configPath: conf, addr: `127.0.0.1:${await freePort()}`, extraFlags: ['--bwlimit', '1M'] });
-      setRcdProvider(() => slow);
-      const stats = vi.spyOn(slow, 'stats');
+      const config = { remote: 'local', path: path.join(dir, 'slow'), bwlimit: '1M' };
+      const instance = { id: 'slow', type: 'rclone', name: 'Slow', enabled: true, order: 0, config };
+      const shared = new SharedRcd({
+        configPath: conf,
+        addr: `127.0.0.1:${await freePort()}`,
+        flags: () => rcloneFlags([instance]),
+        log: () => {},
+      });
+      setRcdProvider(() => shared);
+      const stats = vi.spyOn(shared, 'stats');
       try {
         const bytes = randomBytes(4 * 1024 * 1024);
         const file = await cardFile('DCIM/103MSDCF/SLOW.MP4', bytes);
         const ctx = context();
         let callsBeforeResult = -1;
-        const results = await collect(
-          exporterFor({ remote: 'local', path: path.join(dir, 'slow'), bwlimit: '1M' }).export([file], ctx),
-          () => {
-            callsBeforeResult = ctx.progressCalls.length;
-          },
-        );
+        const started = Date.now();
+        const results = await collect(exporterFor(config).export([file], ctx), () => {
+          callsBeforeResult = ctx.progressCalls.length;
+        });
+        const took = Date.now() - started;
         expect(results).toMatchObject([{ status: 'done' }]);
         expect(stats).toHaveBeenCalledWith(expect.stringMatching(/^job\/\d+$/));
         // A sample mid-copy, then the rest when the file landed: both before its result.
         expect(callsBeforeResult).toBeGreaterThanOrEqual(2);
         expect(ctx.progressCalls[0]![0]).toBeLessThan(bytes.length);
         expect(ctx.progressCalls.reduce((sum, [n]) => sum + n, 0)).toBe(bytes.length);
+        expect(took).toBeGreaterThanOrEqual(2500);
       } finally {
-        await slow.stop();
+        await shared.stop();
       }
     },
     TIMEOUT,

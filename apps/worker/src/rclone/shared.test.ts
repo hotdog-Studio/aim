@@ -28,12 +28,12 @@ class FakeChild extends EventEmitter {
   }
 }
 
-const rclone = (id: string, config: Record<string, unknown>, enabled = true): ExporterInstance => ({
+const rclone = (id: string, config: Record<string, unknown>, enabled = true, order = 0): ExporterInstance => ({
   id,
   type: 'rclone',
-  name: id,
+  name: id.toUpperCase(),
   enabled,
-  order: 0,
+  order,
   config,
 });
 
@@ -49,7 +49,34 @@ describe('rcloneFlags', () => {
         rclone('odd', { extra_flags: '--fast-list' }),
         rclone('evil', { extra_flags: ['--webdav-bearer-token-command=id', '--sftp-ssh=ssh -o x', '--sftp-ssh'] }),
       ]),
-    ).toEqual(['--fast-list', '--b2-hard-delete=false', '--sftp-set-modtime=false']);
+    ).toEqual({ flags: ['--fast-list', '--b2-hard-delete=false', '--sftp-set-modtime=false'] });
+  });
+
+  it("starts rcd with one instance's bwlimit as --bwlimit, ahead of the extra flags (R108)", () => {
+    expect(rcloneFlags([rclone('nas', { bwlimit: ' 20M ', extra_flags: ['--fast-list'] })])).toEqual({
+      flags: ['--bwlimit', '20M', '--fast-list'],
+    });
+    expect(rcloneFlags([rclone('nas', { bwlimit: '08:00,5M 23:00,off' })]).flags).toEqual(['--bwlimit', '08:00,5M 23:00,off']);
+  });
+
+  it('takes the bwlimit of the lowest order when instances disagree, with one warning naming them (R108)', () => {
+    const { flags, warning } = rcloneFlags([
+      rclone('b2', { bwlimit: '5M' }, true, 2),
+      rclone('nas', { bwlimit: '20M' }, true, 1),
+      rclone('cold', { bwlimit: '1M' }, false, 0),
+      rclone('usb', { bwlimit: '' }, true, 0),
+    ]);
+    expect(flags).toEqual(['--bwlimit', '20M']);
+    expect(warning).toBe(
+      'rclone instances set different bandwidth limits ("NAS" 20M, "B2" 5M); rclone keeps one for all, so "NAS"\'s 20M applies',
+    );
+    expect(rcloneFlags([rclone('a', { bwlimit: '5M' }), rclone('b', { bwlimit: '5M' })])).toEqual({ flags: ['--bwlimit', '5M'] });
+  });
+
+  it('leaves --bwlimit out when no enabled instance sets one (R108)', () => {
+    expect(rcloneFlags([rclone('a', { bwlimit: '' }), rclone('b', { bwlimit: '   ' }), rclone('c', { bwlimit: 5 }), rclone('d', {})])).toEqual({
+      flags: [],
+    });
   });
 });
 
@@ -76,14 +103,15 @@ interface Built {
   release(): void;
 }
 
-function harness(initial: string[] = []) {
+function harness(initial: string[] = [], initialWarning?: string) {
   let flags = initial;
+  let warning = initialWarning;
   const built: Built[] = [];
   const log = vi.fn<(line: string) => void>();
   const shared = new SharedRcd({
     configPath: '/config/rclone/rclone.conf',
     addr: '127.0.0.1:5999',
-    flags: () => flags,
+    flags: () => ({ flags, warning }),
     log,
     build: (opts) => {
       const { promise, resolve } = Promise.withResolvers<void>();
@@ -96,8 +124,9 @@ function harness(initial: string[] = []) {
     shared,
     built,
     log,
-    setFlags: (next: string[]) => {
+    setFlags: (next: string[], nextWarning?: string) => {
       flags = next;
+      warning = nextWarning;
     },
   };
 }
@@ -171,7 +200,7 @@ describe('SharedRcd', () => {
     const shared = new SharedRcd({
       configPath: '/config/rclone/rclone.conf',
       addr: '127.0.0.1:5999',
-      flags: () => [],
+      flags: () => ({ flags: [] }),
       log: () => {},
       build: (opts) => new Rcd({ ...opts, spawn: spawnMock as unknown as typeof spawn, fetch: fetchMock }),
     });
@@ -215,6 +244,23 @@ describe('SharedRcd', () => {
     expect(h.built).toHaveLength(2);
     expect(h.built[1]!.opts.extraFlags).toEqual(['--fast-list', '--s3-storage-class=GLACIER']);
     expect(h.built[1]!.rcd.ensure).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs the flags warning once per rcd built, and rebuilds when only the bwlimit changed (R108)', async () => {
+    const h = harness(['--bwlimit', '20M'], 'rclone instances set different bandwidth limits (…)');
+    await h.shared.ensure();
+    await h.shared.listRemotes();
+    h.shared.refresh();
+    expect(h.log.mock.calls).toEqual([['rclone instances set different bandwidth limits (…)']]);
+    expect(h.built[0]!.opts.extraFlags).toEqual(['--bwlimit', '20M']);
+
+    h.setFlags(['--bwlimit', '5M']);
+    h.shared.refresh();
+    expect(h.built[0]!.rcd.stop).toHaveBeenCalledTimes(1);
+    h.built[0]!.release();
+    await h.shared.ensure();
+    expect(h.built[1]!.opts.extraFlags).toEqual(['--bwlimit', '5M']);
+    expect(h.log).toHaveBeenCalledTimes(1);
   });
 
   it('logs an rcd that does not stop cleanly and still moves on', async () => {

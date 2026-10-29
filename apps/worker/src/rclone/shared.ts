@@ -14,22 +14,43 @@ export interface SharedRcdOptions {
   /** The rc API's loopback `host:port`; Rcd's default when omitted. */
   addr?: string;
   /** The flags a new rcd starts with: `rcloneFlags` of the settings of that moment. */
-  flags: () => string[];
+  flags: () => RcdFlags;
+  /** Worker log lines, such as the warning of a new rcd's flags. */
   log: (line: string) => void;
   /** Test seam: builds each rcd; `new Rcd(opts)` by default. */
   build?: (opts: RcdOptions) => ManagedRcd;
 }
 
+/** The flags an rcd starts with, and a warning to log when it is built with them. */
+export interface RcdFlags {
+  readonly flags: string[];
+  readonly warning?: string;
+}
+
+const bwlimitOf = (e: ExporterInstance): string =>
+  typeof e.config.bwlimit === 'string' ? e.config.bwlimit.trim() : '';
+
+/** A warning naming the instances when `limited` (by order) set more than one bandwidth limit. */
+function bwlimitConflict(limited: ExporterInstance[]): string | undefined {
+  const [first] = limited;
+  if (first === undefined || new Set(limited.map(bwlimitOf)).size < 2) return undefined;
+  const set = limited.map((e) => `"${e.name}" ${bwlimitOf(e)}`).join(', ');
+  return `rclone instances set different bandwidth limits (${set}); rclone keeps one for all, so "${first.name}"'s ${bwlimitOf(first)} applies`;
+}
+
 /**
- * The allowed `extra_flags` (allowlisted and running no program) of the enabled rclone
- * instances, each once, in instance order.
+ * rcd's flags from the enabled rclone instances, by `order`: `--bwlimit` of the first that sets
+ * one, as rclone's limiter is process-wide (R108), then the allowed `extra_flags` (allowlisted and
+ * running no program) of all of them, each once.
  */
-export function rcloneFlags(instances: ExporterInstance[]): string[] {
-  const flags = instances
-    .filter((e) => e.enabled && e.type === 'rclone')
+export function rcloneFlags(instances: ExporterInstance[]): RcdFlags {
+  const rclone = instances.filter((e) => e.enabled && e.type === 'rclone').toSorted((a, b) => a.order - b.order);
+  const limited = rclone.filter((e) => bwlimitOf(e) !== '');
+  const bwlimit = limited[0] === undefined ? [] : ['--bwlimit', bwlimitOf(limited[0])];
+  const extra = rclone
     .flatMap((e): unknown[] => (Array.isArray(e.config.extra_flags) ? e.config.extra_flags : []))
     .filter((f): f is string => typeof f === 'string' && isAllowedFlag(f));
-  return [...new Set(flags)];
+  return { flags: [...bwlimit, ...new Set(extra)], warning: bwlimitConflict(limited) };
 }
 
 const sameFlags = (a: string[], b: string[]): boolean => a.length === b.length && a.every((f, i) => f === b[i]);
@@ -86,9 +107,12 @@ export class SharedRcd implements RcClient {
     return this.call((rcd) => rcd.list(fs, remote, maxDepth));
   }
 
-  /** The settings changed: an rcd running with other flags is stopped, and the next call builds one. */
+  /**
+   * The settings changed: an rcd running with other flags (`--bwlimit` included) is stopped, and
+   * the next call builds one.
+   */
   refresh(): void {
-    if (this.current !== undefined && !sameFlags(this.current.flags, this.opts.flags())) this.retire();
+    if (this.current !== undefined && !sameFlags(this.current.flags, this.opts.flags().flags)) this.retire();
   }
 
   /** Stops the rcd and waits for it to exit; nothing is built after (worker shutdown). */
@@ -113,7 +137,9 @@ export class SharedRcd implements RcClient {
   private rcd(): ManagedRcd {
     if (this.closed) throw new Error('rclone rcd is shut down');
     if (this.current === undefined) {
-      const flags = this.opts.flags();
+      // The warning is logged once per rcd built, not on every settings change.
+      const { flags, warning } = this.opts.flags();
+      if (warning !== undefined) this.opts.log(warning);
       const build = this.opts.build ?? ((o: RcdOptions) => new Rcd(o));
       this.current = { flags, rcd: build({ configPath: this.opts.configPath, addr: this.opts.addr, extraFlags: flags }) };
     }
