@@ -133,7 +133,8 @@ export class NotifyQueue {
    */
   shuttingDown(): void {
     this.stopping = true;
-    for (const wake of [...this.retryWakers]) wake();
+    // Each wake deletes only itself, which a Set's iteration allows; the rest are still visited.
+    for (const wake of this.retryWakers) wake();
   }
 
   /** An instance that cannot be built is a failed delivery of its own; the others are unaffected. */
