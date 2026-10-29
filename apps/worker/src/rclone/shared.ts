@@ -5,8 +5,8 @@ import type { RcClient } from '../exporters/rclone.ts';
 import { Rcd } from './rcd.ts';
 import type { CoreStats, FsInfo, JobStatus, ListItem, RcdOptions, StatItem } from './rcd.ts';
 
-/** An rcd the worker owns: the rc calls the exporter makes, and `stop()`. */
-export type ManagedRcd = RcClient & Pick<Rcd, 'stop'>;
+/** An rcd the worker owns: the rc calls the exporter makes, `stop()`, and how many children it spawned. */
+export type ManagedRcd = RcClient & Pick<Rcd, 'stop' | 'starts'>;
 
 export interface SharedRcdOptions {
   /** `<configDir>/rclone/rclone.conf`. */
@@ -55,17 +55,40 @@ export function rcloneFlags(instances: ExporterInstance[]): RcdFlags {
 
 const sameFlags = (a: string[], b: string[]): boolean => a.length === b.length && a.every((f, i) => f === b[i]);
 
+/** A copy job as rclone knows it: the rcd, and the child (by spawn count) that issued its id. */
+interface IssuedJob {
+  readonly rcd: ManagedRcd;
+  readonly start: number;
+  readonly rcloneId: number;
+}
+
+/** What `jobStatus` answers, without asking, for a job whose rcd has since been replaced or restarted. */
+const RESTARTED: JobStatus = { finished: true, success: false, error: 'rclone restarted' };
+
+/** The façade job id in a `job/<id>` stats group, or undefined for any other group. */
+function jobOfGroup(group: string | undefined): number | undefined {
+  const match = group === undefined ? null : /^job\/(\d+)$/.exec(group);
+  return match === null ? undefined : Number(match[1]);
+}
+
 /**
  * The worker's one `rclone rcd` (R90) behind the rc calls the exporter makes: built on first use
  * with the flags of that moment, and replaced when a settings change alters them. A new rcd
  * starts only once the one it replaces has exited, so the two never contend for the port.
+ *
+ * Job ids are the façade's own (R109): rclone numbers jobs from 1 in every process, so after a
+ * replacement or a crash an old id would name another file's job. `copyFile` hands out ids that
+ * never repeat; `jobStatus`, `stats('job/<id>')` and `stopJob` translate them for the child that
+ * issued them, and answer locally (failed, no bytes, nothing to stop) once that child is gone.
  */
 export class SharedRcd implements RcClient {
   private readonly opts: SharedRcdOptions;
+  private readonly jobs = new Map<number, IssuedJob>();
   private current: { readonly rcd: ManagedRcd; readonly flags: string[] } | undefined;
   /** Settles once every rcd stopped so far has exited. */
   private retiring: Promise<void> = Promise.resolve();
   private closed = false;
+  private nextJobId = 1;
 
   constructor(opts: SharedRcdOptions) {
     this.opts = opts;
@@ -87,20 +110,38 @@ export class SharedRcd implements RcClient {
     return this.call((rcd) => rcd.stat(fs, remote));
   }
 
-  copyFile(...args: Parameters<Rcd['copyFile']>): Promise<number> {
-    return this.call((rcd) => rcd.copyFile(...args));
+  /** Starts the copy; its id is the façade's, never one an earlier child issued. */
+  async copyFile(...args: Parameters<Rcd['copyFile']>): Promise<number> {
+    const rcd = await this.ready();
+    // Read before the post: a child that dies meanwhile makes this job stale, as it should.
+    const start = rcd.starts;
+    const rcloneId = await rcd.copyFile(...args);
+    const id = this.nextJobId++;
+    this.jobs.set(id, { rcd, start, rcloneId });
+    return id;
   }
 
-  jobStatus(id: number): Promise<JobStatus> {
-    return this.call((rcd) => rcd.jobStatus(id));
+  /** A finished job is forgotten; one whose child is gone has failed, without asking. */
+  async jobStatus(id: number): Promise<JobStatus> {
+    const job = await this.live(id);
+    if (job === undefined) return { ...RESTARTED };
+    const status = await job.rcd.jobStatus(job.rcloneId);
+    if (status.finished) this.jobs.delete(id);
+    return status;
   }
 
-  stats(group?: string): Promise<CoreStats> {
-    return this.call((rcd) => rcd.stats(group));
+  /** `job/<id>` is a façade job: none of its bytes once its child is gone. Any other group passes. */
+  async stats(group?: string): Promise<CoreStats> {
+    const id = jobOfGroup(group);
+    if (id === undefined) return this.call((rcd) => rcd.stats(group));
+    const job = await this.live(id);
+    return job === undefined ? { bytes: 0 } : job.rcd.stats(`job/${job.rcloneId}`);
   }
 
-  stopJob(id: number): Promise<void> {
-    return this.call((rcd) => rcd.stopJob(id));
+  /** Nothing to stop once the job's child is gone. */
+  async stopJob(id: number): Promise<void> {
+    const job = await this.live(id);
+    if (job !== undefined) await job.rcd.stopJob(job.rcloneId);
   }
 
   list(fs: string, remote: string, maxDepth?: number): Promise<ListItem[]> {
@@ -122,16 +163,44 @@ export class SharedRcd implements RcClient {
     await this.retiring;
   }
 
-  /**
-   * `fn` on the current rcd, started first: after a flag change (once the old rcd has exited) or
-   * a crash, the next call of any kind brings a child up rather than posting to a dead port.
-   * `ensure()` is a cheap check while the child is up. After `stop()` it rejects as a failed call would.
-   */
+  /** `fn` on the current rcd, once it is up (`ready()`). */
   private async call<T>(fn: (rcd: ManagedRcd) => Promise<T>): Promise<T> {
-    await this.retiring;
+    return fn(await this.ready());
+  }
+
+  /**
+   * The current rcd, started: after a flag change (once the old rcd has exited) or a crash, the
+   * next call of any kind brings a child up rather than posting to a dead port. `ensure()` is a
+   * cheap check while the child is up. After `stop()` it rejects as a failed call would.
+   */
+  private async ready(): Promise<ManagedRcd> {
+    await this.settled();
     const rcd = this.rcd();
     await rcd.ensure();
-    return fn(rcd);
+    return rcd;
+  }
+
+  /** Waits until no rcd is exiting, a retire that lands meanwhile included. */
+  private async settled(): Promise<void> {
+    const retiring = this.retiring;
+    await retiring;
+    if (retiring !== this.retiring) await this.settled();
+  }
+
+  /**
+   * Façade job `id` on the child that issued it, when that child is the one up now; undefined
+   * (and forgotten) when its rcd was replaced, or restarted since. A replaced rcd is told apart
+   * before anything is started.
+   */
+  private async live(id: number): Promise<{ rcd: ManagedRcd; rcloneId: number } | undefined> {
+    const job = this.jobs.get(id);
+    const current = this.current?.rcd;
+    if (current !== undefined && job?.rcd === current) {
+      const rcd = await this.ready();
+      if (rcd === job.rcd && rcd.starts === job.start) return { rcd, rcloneId: job.rcloneId };
+    }
+    this.jobs.delete(id);
+    return undefined;
   }
 
   private rcd(): ManagedRcd {
@@ -150,6 +219,8 @@ export class SharedRcd implements RcClient {
     const old = this.current?.rcd;
     this.current = undefined;
     if (old === undefined) return;
+    // Its jobs died with it; their ids answer locally from now on.
+    for (const [id, job] of this.jobs) if (job.rcd === old) this.jobs.delete(id);
     const exited = old.stop().catch((err: unknown) => {
       this.opts.log(`rclone rcd did not stop cleanly: ${messageOf(err)}`);
     });

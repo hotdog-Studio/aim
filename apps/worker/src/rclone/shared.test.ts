@@ -80,20 +80,56 @@ describe('rcloneFlags', () => {
   });
 });
 
-/** A stand-in rcd whose stop() settles once `stopped` does. */
+/**
+ * A stand-in rcd whose stop() settles once `stopped` does. Like rclone, it numbers its copy jobs
+ * from 1; `starts` is how many children it has spawned (a test raises it to simulate a respawn).
+ */
 function standIn(stopped: Promise<void>) {
+  let lastJob = 0;
   return {
+    starts: 1,
     ensure: vi.fn(async () => undefined),
     listRemotes: vi.fn(async () => ['local']),
     fsInfo: vi.fn(async () => ({ Name: 'local', Hashes: [], Precision: 1 })),
     stat: vi.fn(async () => null),
-    copyFile: vi.fn(async () => 7),
-    jobStatus: vi.fn(async () => ({ finished: true, success: true, error: '' })),
+    copyFile: vi.fn(async () => ++lastJob),
+    jobStatus: vi.fn(async () => ({ finished: false, success: false, error: '' })),
     stats: vi.fn(async () => ({ bytes: 3 })),
     stopJob: vi.fn(async () => undefined),
     list: vi.fn(async () => []),
     stop: vi.fn(() => stopped),
   } satisfies ManagedRcd;
+}
+
+/** A SharedRcd over a real Rcd whose children and rc answers are fakes; `events` logs spawns and posts in order. */
+function overFakeChildren() {
+  const children: FakeChild[] = [];
+  const events: string[] = [];
+  const spawnMock = vi.fn(() => {
+    const child = new FakeChild(4300 + children.length);
+    children.push(child);
+    events.push('spawn');
+    return child;
+  });
+  const answer = (rc: string): unknown => {
+    if (rc === 'core/pid') return { pid: children.at(-1)?.pid };
+    if (rc === 'operations/copyfile') return { jobid: 1 };
+    if (rc === 'job/status') return { finished: false, success: false, error: '' };
+    return { item: null };
+  };
+  const fetchMock = vi.fn<typeof fetch>(async (input) => {
+    const rc = new URL(String(input)).pathname.slice(1);
+    events.push(rc);
+    return Response.json(answer(rc));
+  });
+  const shared = new SharedRcd({
+    configPath: '/config/rclone/rclone.conf',
+    addr: '127.0.0.1:5999',
+    flags: () => ({ flags: [] }),
+    log: () => {},
+    build: (opts) => new Rcd({ ...opts, spawn: spawnMock as unknown as typeof spawn, fetch: fetchMock }),
+  });
+  return { shared, children, events };
 }
 
 /** One rcd the SharedRcd built: its options, and `release()` to let its stop() finish. */
@@ -148,24 +184,89 @@ describe('SharedRcd', () => {
     expect(h.built[0]!.rcd.ensure).toHaveBeenCalledTimes(3);
   });
 
-  it('passes every rc call through to the rcd, each after ensure()', async () => {
+  it('passes every rc call through to the rcd, each after ensure(), job ids translated', async () => {
     const h = harness();
     expect(await h.shared.fsInfo('local:/x')).toEqual({ Name: 'local', Hashes: [], Precision: 1 });
     expect(await h.shared.stat('local:/x', 'a')).toBeNull();
-    expect(await h.shared.copyFile('/card', 'a', 'local:/x', 'a', { CheckSum: true })).toBe(7);
-    expect(await h.shared.jobStatus(7)).toMatchObject({ finished: true });
-    expect(await h.shared.stats('job/7')).toEqual({ bytes: 3 });
-    await h.shared.stopJob(7);
+    await h.shared.copyFile('/card', 'a', 'local:/x', 'a');
+    const id = await h.shared.copyFile('/card', 'b', 'local:/x', 'b', { CheckSum: true });
+    expect(await h.shared.stats(`job/${id}`)).toEqual({ bytes: 3 });
+    expect(await h.shared.stats()).toEqual({ bytes: 3 });
+    await h.shared.stopJob(id);
+    expect(await h.shared.jobStatus(id)).toMatchObject({ finished: false });
     expect(await h.shared.list('local:/x', '', 1)).toEqual([]);
     const { rcd } = h.built[0]!;
     expect(rcd.fsInfo).toHaveBeenCalledWith('local:/x');
     expect(rcd.stat).toHaveBeenCalledWith('local:/x', 'a');
-    expect(rcd.copyFile).toHaveBeenCalledWith('/card', 'a', 'local:/x', 'a', { CheckSum: true });
-    expect(rcd.jobStatus).toHaveBeenCalledWith(7);
-    expect(rcd.stats).toHaveBeenCalledWith('job/7');
-    expect(rcd.stopJob).toHaveBeenCalledWith(7);
+    expect(rcd.copyFile).toHaveBeenLastCalledWith('/card', 'b', 'local:/x', 'b', { CheckSum: true });
+    expect(rcd.stats.mock.calls).toEqual([['job/2'], [undefined]]);
+    expect(rcd.stopJob).toHaveBeenCalledWith(2);
+    expect(rcd.jobStatus).toHaveBeenCalledWith(2);
     expect(rcd.list).toHaveBeenCalledWith('local:/x', '', 1);
-    expect(rcd.ensure).toHaveBeenCalledTimes(7);
+    expect(rcd.ensure).toHaveBeenCalledTimes(9);
+  });
+
+  it('forgets a job once it reports finished; its id then answers locally (R109)', async () => {
+    const h = harness();
+    const id = await h.shared.copyFile('/card', 'a', 'local:/x', 'a');
+    const { rcd } = h.built[0]!;
+    rcd.jobStatus.mockResolvedValueOnce({ finished: true, success: true, error: '' });
+    expect(await h.shared.jobStatus(id)).toEqual({ finished: true, success: true, error: '' });
+    expect(await h.shared.jobStatus(id)).toEqual({ finished: true, success: false, error: 'rclone restarted' });
+    expect(rcd.jobStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers the jobs of a replaced rcd locally, and never reuses their ids (R109)', async () => {
+    const h = harness(['--fast-list']);
+    const before = [await h.shared.copyFile('/card', 'a', 'local:/x', 'a'), await h.shared.copyFile('/card', 'b', 'local:/x', 'b')];
+    const old = h.built[0]!;
+    h.setFlags([]);
+    h.shared.refresh();
+    old.release();
+    expect(await h.shared.jobStatus(before[0]!)).toEqual({ finished: true, success: false, error: 'rclone restarted' });
+    expect(await h.shared.stats(`job/${before[1]}`)).toEqual({ bytes: 0 });
+    await h.shared.stopJob(before[1]!);
+    expect(old.rcd.jobStatus).not.toHaveBeenCalled();
+    expect(old.rcd.stats).not.toHaveBeenCalled();
+    expect(old.rcd.stopJob).not.toHaveBeenCalled();
+    // Nothing was started just to say so.
+    expect(h.built).toHaveLength(1);
+
+    const after = await h.shared.copyFile('/card', 'c', 'local:/x', 'c');
+    const next = h.built[1]!.rcd;
+    expect(await next.copyFile.mock.results[0]!.value).toBe(1);
+    expect(before).not.toContain(after);
+    await h.shared.jobStatus(after);
+    expect(next.jobStatus).toHaveBeenCalledWith(1);
+  });
+
+  it('answers locally for a job whose child was respawned since (R109)', async () => {
+    const h = harness();
+    const id = await h.shared.copyFile('/card', 'a', 'local:/x', 'a');
+    const { rcd } = h.built[0]!;
+    rcd.starts = 2;
+    expect(await h.shared.jobStatus(id)).toEqual({ finished: true, success: false, error: 'rclone restarted' });
+    expect(await h.shared.stats(`job/${id}`)).toEqual({ bytes: 0 });
+    await h.shared.stopJob(id);
+    expect(rcd.jobStatus).not.toHaveBeenCalled();
+    expect(rcd.stats).not.toHaveBeenCalled();
+    expect(rcd.stopJob).not.toHaveBeenCalled();
+  });
+
+  it('does not start a new rcd for a call suspended while a retire lands (R109)', async () => {
+    const h = harness(['--fast-list']);
+    await h.shared.ensure();
+    const stat = h.shared.stat('local:/x', 'a');
+    // The call has not resumed yet when the flags change under it.
+    h.setFlags([]);
+    h.shared.refresh();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(h.built).toHaveLength(1);
+    expect(h.built[0]!.rcd.stat).not.toHaveBeenCalled();
+    h.built[0]!.release();
+    expect(await stat).toBeNull();
+    expect(h.built).toHaveLength(2);
+    expect(h.built[1]!.rcd.stat).toHaveBeenCalledTimes(1);
   });
 
   it('starts the rebuilt rcd before a call of any kind posts to it, once the old one has exited', async () => {
@@ -184,31 +285,35 @@ describe('SharedRcd', () => {
   });
 
   it('respawns a child that died before the next call of any kind, and posts once it answers', async () => {
-    const children: FakeChild[] = [];
-    const events: string[] = [];
-    const spawnMock = vi.fn(() => {
-      const child = new FakeChild(4300 + children.length);
-      children.push(child);
-      events.push('spawn');
-      return child;
-    });
-    const fetchMock = vi.fn<typeof fetch>(async (input) => {
-      const rc = new URL(String(input)).pathname.slice(1);
-      events.push(rc);
-      return Response.json(rc === 'core/pid' ? { pid: children.at(-1)?.pid } : { item: null });
-    });
-    const shared = new SharedRcd({
-      configPath: '/config/rclone/rclone.conf',
-      addr: '127.0.0.1:5999',
-      flags: () => ({ flags: [] }),
-      log: () => {},
-      build: (opts) => new Rcd({ ...opts, spawn: spawnMock as unknown as typeof spawn, fetch: fetchMock }),
-    });
+    const { shared, children, events } = overFakeChildren();
     try {
       expect(await shared.stat('local:/x', 'a')).toBeNull();
       children[0]!.exit();
       expect(await shared.stat('local:/x', 'b')).toBeNull();
       expect(events).toEqual(['spawn', 'core/pid', 'operations/stat', 'spawn', 'core/pid', 'operations/stat']);
+    } finally {
+      await shared.stop();
+    }
+  });
+
+  it("never polls the respawned child for a job its dead predecessor issued, though both number from 1 (R109)", async () => {
+    const { shared, children, events } = overFakeChildren();
+    try {
+      const old = await shared.copyFile('/card', 'a', 'local:/x', 'a');
+      expect(await shared.jobStatus(old)).toMatchObject({ finished: false });
+      children[0]!.exit();
+      expect(await shared.jobStatus(old)).toEqual({ finished: true, success: false, error: 'rclone restarted' });
+      const fresh = await shared.copyFile('/card', 'b', 'local:/x', 'b');
+      expect(fresh).not.toBe(old);
+      expect(events).toEqual([
+        'spawn',
+        'core/pid',
+        'operations/copyfile',
+        'job/status',
+        'spawn',
+        'core/pid',
+        'operations/copyfile',
+      ]);
     } finally {
       await shared.stop();
     }

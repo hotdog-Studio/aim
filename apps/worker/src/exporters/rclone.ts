@@ -60,7 +60,11 @@ export type RcloneConfig = z.infer<typeof RcloneConfigSchema>;
 /** The config as the folder layout functions take it. */
 const layoutOf = (config: RcloneConfig): FolderLayout => ({ ...config, sidecars: false });
 
-/** What the exporter asks of rcd: an `Rcd`, the worker's shared one, or a test's stand-in. */
+/**
+ * What the exporter asks of rcd: an `Rcd`, the worker's shared one, or a test's stand-in. A job
+ * id is opaque: what `copyFile` returned, handed back to `jobStatus`, `stopJob` and as the
+ * `job/<id>` group of `stats`, which the shared rcd translates for the child that issued it (R109).
+ */
 export type RcClient = Pick<
   Rcd,
   'ensure' | 'listRemotes' | 'fsInfo' | 'stat' | 'copyFile' | 'jobStatus' | 'stats' | 'stopJob' | 'list'

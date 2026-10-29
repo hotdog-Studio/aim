@@ -193,6 +193,7 @@ export class Rcd {
   private readonly fetchFn: typeof fetch;
   private proc: RcdChild | null = null;
   private starting: Promise<void> | null = null;
+  private spawned = 0;
 
   constructor(opts: RcdOptions) {
     this.addr = opts.addr ?? DEFAULT_ADDR;
@@ -207,6 +208,14 @@ export class Rcd {
     ];
     this.spawnFn = opts.spawn ?? spawn;
     this.fetchFn = opts.fetch ?? fetch;
+  }
+
+  /**
+   * How many children this Rcd has spawned. rclone numbers jobs per process from 1, so a job id
+   * means something only to the child that issued it (R109).
+   */
+  get starts(): number {
+    return this.spawned;
   }
 
   /** Starts rcd unless one is up; concurrent callers share one start, and a dead child is replaced. */
@@ -298,6 +307,7 @@ export class Rcd {
   }
 
   private async start(): Promise<void> {
+    this.spawned += 1;
     const proc = new RcdChild(
       this.spawnFn(RCLONE, this.args, {
         stdio: ['ignore', 'pipe', 'pipe'],
