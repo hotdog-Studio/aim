@@ -6,6 +6,7 @@ import { jobs, migrateDb, openDb, schemaVersion } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { JobStatus, StateSnapshot } from '@aim/core/events';
 import type { Source } from '@aim/core/plugins';
+import type { AppSettings } from '@aim/core/settings';
 import { buildApi } from './api.ts';
 import { Bus } from './bus.ts';
 import { makeCommands } from './commands.ts';
@@ -13,6 +14,7 @@ import { endExiftool } from './dates.ts';
 import { DeviceManager } from './devices.ts';
 import { messageOf } from './errors.ts';
 import { setRcdProvider } from './exporters/rclone.ts';
+import { HealthMonitor } from './health.ts';
 import { runImport } from './importer.ts';
 import type { ImportDeps } from './importer.ts';
 import { JobQueue } from './jobs.ts';
@@ -88,6 +90,21 @@ async function reportToDevice(db: Db, devices: DeviceManager, job: QueuedJob, st
   if (devices.get(job.volumeId)?.jobId !== job.id) return;
   const row = db.select({ message: jobs.message }).from(jobs).where(eq(jobs.id, job.id)).get();
   await devices.jobFinished(job.volumeId, status, row?.message ?? undefined);
+}
+
+/** Auto-import never starts while no exporter is enabled. */
+function isPaused(s: AppSettings): boolean {
+  return !s.exporters.some((e) => e.enabled);
+}
+
+/** Calls `changed` after each settings change that flips `paused`; returns the unsubscribe. */
+function onPausedChange(settings: SettingsStore, changed: () => void): () => void {
+  let paused = isPaused(settings.get());
+  return settings.onChange((s) => {
+    if (isPaused(s) === paused) return;
+    paused = !paused;
+    changed();
+  });
 }
 
 /** Cancels every running job with the reason `interrupted`; each ends at its next file boundary. */
@@ -177,6 +194,17 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       publicUrl: env.AIM_PUBLIC_URL,
     });
     reportLoadErrors(plugins, (ev) => notify.dispatch(ev));
+    // A changed health or paused reaches open streams as a fresh state frame; the stream itself
+    // sends one only when it opens.
+    const pushState = (): void => bus.emit({ type: 'state', state: state() });
+    const health = new HealthMonitor({
+      registry: plugins,
+      settings: () => settings.get(),
+      notify,
+      version,
+      schema: schemaVersion(db),
+      onChange: pushState,
+    });
     const devices = new DeviceManager({
       sources,
       db,
@@ -233,15 +261,11 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       devices: devices.list(),
       jobs: queue.running(),
       queue: queue.queued(),
-      paused: false,
-      health: {
-        worker_version: version,
-        schema: schemaVersion(db),
-        immich: {},
-        roots: {},
-        notifiers: notify.lastResults(),
-      },
+      paused: isPaused(settings.get()),
+      health: health.view(),
     });
+    health.start();
+    undo.push(() => health.stop(), onPausedChange(settings, pushState));
 
     const configDir = opts.configDir;
     const api = buildApi({

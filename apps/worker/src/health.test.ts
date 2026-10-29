@@ -1,0 +1,343 @@
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { migrateDb, openDb, settings as settingsTable } from '@aim/core/db';
+import type { AimEvent, HealthView, StateSnapshot } from '@aim/core/events';
+import { formatBytes } from '@aim/core/notifications';
+import type { NotifyEvent } from '@aim/core/notifications';
+import type { ExporterType, TestResult } from '@aim/core/plugins';
+import { AppSettingsSchema } from '@aim/core/settings';
+import type { AppSettings } from '@aim/core/settings';
+import { startWorker } from '../test/harness.ts';
+import type { TestWorker } from '../test/harness.ts';
+import { folderExporter } from './exporters/folder.ts';
+import { HealthMonitor } from './health.ts';
+import type { HealthMonitorDeps } from './health.ts';
+import { PluginRegistry } from './plugins/registry.ts';
+
+const T0 = Date.parse('2026-10-29T10:00:00.000Z');
+const iso = (ms: number) => new Date(ms).toISOString();
+const MINUTE = 60_000;
+
+let clock: number;
+let dir: string;
+let registry: PluginRegistry;
+let settings: AppSettings;
+/** Instance ids whose `test()` ran, in call order. */
+let tested: string[];
+let testImpl: () => Promise<TestResult>;
+let dispatched: NotifyEvent[];
+let notifierResults: HealthView['notifiers'];
+let monitor: HealthMonitor | undefined;
+
+const stubImmich: ExporterType = {
+  pluginKind: 'exporter',
+  typeId: 'immich',
+  displayName: 'Immich (stub)',
+  config: z.object({ url: z.url() }),
+  supportsTest: true,
+  create: (id) => ({
+    validate: async () => [],
+    test: () => {
+      tested.push(id);
+      return testImpl();
+    },
+    export: async function* () {},
+  }),
+};
+
+beforeEach(async () => {
+  clock = T0;
+  dir = await mkdtemp(path.join(tmpdir(), 'aim-health-'));
+  registry = new PluginRegistry();
+  registry.register(stubImmich);
+  registry.register(folderExporter);
+  tested = [];
+  testImpl = async () => ({ ok: true, message: 'Immich 1.2.3 as Admin' });
+  dispatched = [];
+  notifierResults = {};
+});
+
+afterEach(async () => {
+  monitor?.stop();
+  monitor = undefined;
+  vi.useRealTimers();
+  await rm(dir, { recursive: true, force: true });
+});
+
+function monitorWith(exporters: unknown[], extra: Partial<HealthMonitorDeps> = {}): HealthMonitor {
+  settings = AppSettingsSchema.parse({ exporters });
+  monitor = new HealthMonitor({
+    registry,
+    settings: () => settings,
+    notify: {
+      dispatch: (ev) => {
+        dispatched.push(ev);
+      },
+      lastResults: () => notifierResults,
+    },
+    version: '1.5.0',
+    schema: 7,
+    now: () => new Date(clock),
+    ...extra,
+  });
+  return monitor;
+}
+
+const immich = (extra: Record<string, unknown> = {}) => ({
+  id: 'im1',
+  type: 'immich',
+  name: 'Immich',
+  config: { url: 'http://immich.local' },
+  ...extra,
+});
+const nas = (root: string, extra: Record<string, unknown> = {}) => ({
+  id: 'nas',
+  type: 'folder',
+  name: 'NAS',
+  config: { root },
+  ...extra,
+});
+
+describe('HealthMonitor', () => {
+  it('view() before the first check: version, schema, empty maps and the notifier results', () => {
+    notifierResults = { phone: { ok: true, at: iso(T0) } };
+    expect(monitorWith([immich(), nas(dir)]).view()).toEqual({
+      worker_version: '1.5.0',
+      schema: 7,
+      immich: {},
+      roots: {},
+      notifiers: { phone: { ok: true, at: iso(T0) } },
+    });
+    expect(tested).toEqual([]);
+  });
+
+  it('tests each enabled Immich instance; a disabled one is left out', async () => {
+    const m = monitorWith([immich(), immich({ id: 'im2', enabled: false })]);
+    await m.check();
+    expect(tested).toEqual(['im1']);
+    expect(m.view().immich).toEqual({
+      im1: { ok: true, message: 'Immich 1.2.3 as Admin', checked_at: iso(T0) },
+    });
+  });
+
+  it('a test() that rejects, or throws, is ok false with its message', async () => {
+    testImpl = () => Promise.reject(new Error('connect ECONNREFUSED 127.0.0.1:2283'));
+    const m = monitorWith([immich()]);
+    await m.check();
+    expect(m.view().immich).toEqual({
+      im1: { ok: false, message: 'connect ECONNREFUSED 127.0.0.1:2283', checked_at: iso(T0) },
+    });
+
+    testImpl = () => {
+      throw new Error('no client');
+    };
+    clock = T0 + MINUTE;
+    await m.check();
+    expect(m.view().immich).toEqual({ im1: { ok: false, message: 'no client', checked_at: iso(T0 + MINUTE) } });
+  });
+
+  it('a test() still pending after 15 s is ok false: Timed out after 15 s', async () => {
+    vi.useFakeTimers({ now: T0 });
+    testImpl = () => new Promise<TestResult>(() => {});
+    const m = monitorWith([immich()]);
+    const done = m.check();
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(m.view().immich).toEqual({});
+    await vi.advanceTimersByTimeAsync(1);
+    await done;
+    expect(m.view().immich).toEqual({ im1: { ok: false, message: 'Timed out after 15 s', checked_at: iso(T0) } });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('an Immich instance whose config does not parse is ok false and never tested', async () => {
+    const m = monitorWith([immich({ config: { url: 'not a url' } })]);
+    await m.check();
+    expect(tested).toEqual([]);
+    expect(m.view().immich.im1).toEqual({
+      ok: false,
+      message: expect.stringMatching(/^Invalid settings: url: /),
+      checked_at: iso(T0),
+    });
+  });
+
+  it('reports each enabled folder root with its free space and mount state', async () => {
+    const m = monitorWith([nas(dir), nas(dir, { id: 'off', enabled: false })], { lowDiskBytes: 0 });
+    await m.check();
+    expect(m.view().roots).toEqual({ nas: { path: dir, free_bytes: expect.any(Number), mounted: false } });
+    expect(m.view().roots.nas?.free_bytes).toBeGreaterThan(0);
+    expect(dispatched).toEqual([]);
+  });
+
+  it('a root that cannot be read is free_bytes 0 and unmounted, and raises no alert', async () => {
+    const missing = path.join(dir, 'missing');
+    const m = monitorWith([nas(missing)], { lowDiskBytes: Number.MAX_SAFE_INTEGER });
+    await m.check();
+    expect(m.view().roots).toEqual({ nas: { path: missing, free_bytes: 0, mounted: false } });
+    expect(dispatched).toEqual([]);
+  });
+
+  it('low free space sends one system.error per root per hour', async () => {
+    const m = monitorWith([nas(dir)], { lowDiskBytes: Number.MAX_SAFE_INTEGER });
+    await m.check();
+    const free = m.view().roots.nas?.free_bytes ?? 0;
+    clock = T0 + 59 * MINUTE;
+    await m.check();
+    expect(dispatched).toEqual([
+      { name: 'system.error', at: iso(T0), message: `Only ${formatBytes(free)} free on ${dir}` },
+    ]);
+
+    clock = T0 + 60 * MINUTE;
+    await m.check();
+    expect(dispatched).toHaveLength(2);
+    expect(dispatched[1]).toMatchObject({ name: 'system.error', at: iso(T0 + 60 * MINUTE) });
+  });
+
+  it('check() runs no second check while one is in flight', async () => {
+    const gate = Promise.withResolvers<TestResult>();
+    testImpl = () => gate.promise;
+    const m = monitorWith([immich()]);
+    const first = m.check();
+    const second = m.check();
+    gate.resolve({ ok: true, message: 'up' });
+    await Promise.all([first, second]);
+    expect(tested).toEqual(['im1']);
+
+    await m.check();
+    expect(tested).toEqual(['im1', 'im1']);
+  });
+
+  it('check() never throws; unreadable settings keep the last result', async () => {
+    let readable = true;
+    const m = monitorWith([immich()], {
+      settings: () => {
+        if (!readable) throw new Error('settings row unreadable');
+        return settings;
+      },
+    });
+    await m.check();
+    readable = false;
+    await expect(m.check()).resolves.toBeUndefined();
+    expect(m.view().immich).toEqual({ im1: { ok: true, message: 'Immich 1.2.3 as Admin', checked_at: iso(T0) } });
+  });
+
+  it('start() checks at once, then every intervalMs; stop() ends it and is idempotent', async () => {
+    vi.useFakeTimers({ now: T0 });
+    const m = monitorWith([immich()], { intervalMs: 1000 });
+    m.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tested).toEqual(['im1']);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(tested).toEqual(['im1', 'im1']);
+    m.stop();
+    m.stop();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(tested).toHaveLength(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('calls onChange after a check whose view differs from the last, notifier results included', async () => {
+    const changes: HealthView[] = [];
+    const m = monitorWith([], { onChange: (v) => changes.push(v) });
+    await m.check();
+    expect(changes).toEqual([]);
+
+    settings = AppSettingsSchema.parse({ exporters: [immich()] });
+    await m.check();
+    expect(changes).toEqual([m.view()]);
+    await m.check();
+    expect(changes).toHaveLength(1);
+
+    notifierResults = { phone: { ok: false, error: 'offline', at: iso(T0) } };
+    await m.check();
+    expect(changes).toHaveLength(2);
+    expect(changes[1]?.notifiers).toEqual(notifierResults);
+  });
+
+  it('a check that ends after stop() calls no onChange; a throwing onChange does not fail check()', async () => {
+    const gate = Promise.withResolvers<TestResult>();
+    testImpl = () => gate.promise;
+    const onChange = vi.fn();
+    const m = monitorWith([immich()], { onChange });
+    const pending = m.check();
+    m.stop();
+    gate.resolve({ ok: true, message: 'up' });
+    await pending;
+    expect(onChange).not.toHaveBeenCalled();
+
+    const throwing = monitorWith([immich()], {
+      onChange: () => {
+        throw new Error('listener broke');
+      },
+    });
+    await expect(throwing.check()).resolves.toBeUndefined();
+  });
+});
+
+describe('health in the worker', () => {
+  let worker: TestWorker | undefined;
+
+  afterEach(async () => {
+    await worker?.stop();
+    worker = undefined;
+  });
+
+  /** The settings row the worker reads at start-up. */
+  function seedSettings(configDir: string, doc: unknown): void {
+    const db = openDb(path.join(configDir, 'aim.db'));
+    try {
+      migrateDb(db);
+      db.insert(settingsTable).values({ key: 'app', value: JSON.stringify(doc) }).run();
+    } finally {
+      db.sqlite.close();
+    }
+  }
+
+  async function reloadWith(w: TestWorker, doc: unknown): Promise<void> {
+    w.db.sqlite.prepare("update settings set value = ? where key = 'app'").run(JSON.stringify(doc));
+    expect((await w.post('/settings/reload')).status).toBe(204);
+  }
+
+  /** The next `state` frame; other frames are skipped. */
+  async function nextState(stream: AsyncIterator<AimEvent>): Promise<StateSnapshot> {
+    for (;;) {
+      const { value, done } = await stream.next();
+      if (done) throw new Error('the event stream ended');
+      if (value.type === 'state') return value.state;
+    }
+  }
+
+  it('ships folder roots and paused in /state, and pushes a state frame when a reload flips paused', async () => {
+    let root = '';
+    const docWith = (enabled: boolean) => ({
+      version: 1,
+      exporters: [{ id: 'nas', type: 'folder', name: 'NAS', enabled, config: { root } }],
+    });
+    worker = await startWorker({
+      prepare: async (fakeDir) => {
+        const configDir = path.dirname(fakeDir);
+        root = path.join(configDir, 'nas');
+        await mkdir(root);
+        seedSettings(configDir, docWith(true));
+      },
+    });
+
+    const state = await worker.waitFor((s) => s.health.roots.nas !== undefined);
+    expect(state.paused).toBe(false);
+    expect(state.health.roots).toEqual({ nas: { path: root, free_bytes: expect.any(Number), mounted: false } });
+    expect(state.health.roots.nas?.free_bytes).toBeGreaterThan(0);
+
+    const stream = worker.events()[Symbol.asyncIterator]();
+    try {
+      expect(await nextState(stream)).toMatchObject({ paused: false });
+      await reloadWith(worker, docWith(false));
+      expect(await nextState(stream)).toMatchObject({ paused: true });
+      await reloadWith(worker, docWith(true));
+      expect(await nextState(stream)).toMatchObject({ paused: false, health: { roots: { nas: { path: root } } } });
+    } finally {
+      await stream.return?.();
+    }
+  }, 10_000);
+});

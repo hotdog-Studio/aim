@@ -97,7 +97,7 @@ describe('health and state', () => {
         label: 'basic',
       }),
     ]);
-    expect(state).toMatchObject({ jobs: [], queue: [], paused: false });
+    expect(state).toMatchObject({ jobs: [], queue: [], paused: true });
   }, 10_000);
 
   it('does not inherit AIM_* values from the test process', async () => {
@@ -168,7 +168,7 @@ describe('GET /events', () => {
       if (seen.length === 1) await plugCard(worker, 'second');
       if (e.type === 'device' && e.device.id === 'fake-second') break;
     }
-    expect(seen[0]).toMatchObject({ type: 'state', state: { devices: [], paused: false } });
+    expect(seen[0]).toMatchObject({ type: 'state', state: { devices: [], paused: true } });
     expect(seen.at(-1)).toMatchObject({
       type: 'device',
       device: { id: 'fake-second', sourceKind: 'fake' },
