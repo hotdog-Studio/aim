@@ -38,7 +38,7 @@ export function StatusStrip({ health, autoImport, onToggleAutoImport, serviceOk 
       ))}
       <label className="ml-auto flex items-center gap-1.5">
         <input type="checkbox" checked={autoImport} onChange={(e) => onToggleAutoImport(e.target.checked)} />
-        Auto-import
+        <span>Auto-import</span>
       </label>
     </div>
   );

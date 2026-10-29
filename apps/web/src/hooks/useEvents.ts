@@ -20,6 +20,8 @@ export interface LiveState extends StateSnapshot {
 export interface EventsOptions {
   /** Runs instead of a reconnect when the stream failed because the session is gone. Default: go to /login. */
   onUnauthorized?: () => void;
+  /** Runs once an open's `/api/state` answer has been dealt with: `applied` is false when it was not used. */
+  onSnapshot?: (applied: boolean) => void;
 }
 
 const LOG_RING = 200;
@@ -62,6 +64,7 @@ export function useEvents(initial: StateSnapshot = emptyState, options: EventsOp
   const [live, setLive] = useState<LiveState>({ ...initial, connected: false, lastLog: [] });
   const backoff = useRef(BACKOFF_START_MS);
   const sessionGone = useEffectEvent(() => (options.onUnauthorized ?? toLogin)());
+  const snapshotDone = useEffectEvent((applied: boolean) => options.onSnapshot?.(applied));
 
   useEffect(() => {
     let cancelled = false;
@@ -77,7 +80,10 @@ export function useEvents(initial: StateSnapshot = emptyState, options: EventsOp
       setLive(withConnected(true));
       fetchSnapshot()
         .then((snap) => {
-          if (!cancelled && snap && current === open && !open.stateFrame) setLive(withSnapshot(snap));
+          if (cancelled) return;
+          const applied = snap !== undefined && current === open && !open.stateFrame;
+          if (applied) setLive(withSnapshot(snap));
+          snapshotDone(applied);
         })
         .catch(() => undefined);
     };

@@ -183,14 +183,26 @@ describe('<LayoutEditor>', () => {
 
   it('groups the palette as the token groups, each token a mono chip', () => {
     mount();
-    cy.get('[role=group][aria-label=Date] button')
+    // Each group is a fieldset named by its legend (S6819).
+    cy.contains('legend', 'Date')
+      .parent('fieldset')
+      .find('button')
       .then((chips) => [...chips].map((c) => c.textContent))
       .should('deep.equal', ['{YYYY}', '{YY}', '{MM}', '{M}', '{MMM}', '{MMMM}', '{DD}', '{D}', '{ddd}', '{dddd}', '{HH}', '{mm}', '{ss}', '{date}', '{week}', '{quarter}']);
-    cy.get('[role=group][aria-label=Import] button').should('have.length', 4);
-    cy.get('[role=group][aria-label=Source] button')
+    cy.contains('legend', 'Import').parent('fieldset').find('button').should('have.length', 4);
+    cy.contains('legend', 'Source')
+      .parent('fieldset')
+      .find('button')
       .then((chips) => [...chips].map((c) => c.textContent))
       .should('deep.equal', ['{camera}', '{make}', '{card}', '{label}', '{job}']);
-    cy.get('[role=group][aria-label=File]').should('contain.text', 'File').find('button').should('have.length', 7);
+    cy.contains('legend', 'File').parent('fieldset').find('button').should('have.length', 7);
+    // The legend heads its row, left of the first chip, not on a border above it.
+    cy.contains('legend', 'File').should(($legend) => {
+      const chip = $legend.next('button')[0]?.getBoundingClientRect();
+      const legend = $legend[0]?.getBoundingClientRect();
+      expect(legend?.right).to.be.at.most(chip?.left ?? 0);
+      expect(legend?.bottom).to.be.greaterThan(chip?.top ?? Infinity);
+    });
     cy.contains('button', '{camera}').should('have.class', 'font-mono').and('have.attr', 'type', 'button');
   });
 

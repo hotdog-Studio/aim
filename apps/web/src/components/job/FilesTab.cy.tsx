@@ -62,6 +62,11 @@ const tree: TreeNode = {
   ],
 };
 
+/** The filter group's text after its screen-reader legend: the counts line as it reads on screen. */
+function countsLine($group: JQuery): string {
+  return $group.text().replace(/^Filter by state/, '');
+}
+
 function mountTab(o: Partial<{ counts: Record<string, number> }> = {}): void {
   cy.mount(<FilesTab jobId={1} counts={o.counts ?? counts} exporters={exporters} />);
 }
@@ -71,7 +76,12 @@ describe('<FilesTab>', () => {
     cy.intercept(FILES, { body: page([file()]) }).as('files');
     mountTab();
     cy.wait('@files').its('request.url').should('not.match', /status=|q=|view=/);
-    cy.get('[aria-label="Filter by state"]').should('have.text', 'All 340 · Imported 118 · Skipped 210 · Ignored 12 · Failed 0');
+    cy.contains('legend', 'Filter by state')
+      .parent('fieldset')
+      .should(($group) => {
+        expect(countsLine($group)).to.equal('All 340 · Imported 118 · Skipped 210 · Ignored 12 · Failed 0');
+      });
+    cy.contains('legend', 'View').parent('fieldset').find('button').should('have.length', 2);
     cy.contains('button', 'All 340').should('have.attr', 'aria-pressed', 'true');
     cy.contains('button', 'Skipped 210').should('have.attr', 'aria-pressed', 'false');
     cy.contains('a', 'Download CSV').should('have.attr', 'href', '/api/jobs/1/files?format=csv');
@@ -80,10 +90,11 @@ describe('<FilesTab>', () => {
   it('adds Partial to the counts line only when some files are partial', () => {
     cy.intercept(FILES, { body: page([]) });
     mountTab({ counts: { ...counts, partial: 3 } });
-    cy.get('[aria-label="Filter by state"]').should(
-      'have.text',
-      'All 340 · Imported 118 · Partial 3 · Skipped 210 · Ignored 12 · Failed 0',
-    );
+    cy.contains('legend', 'Filter by state')
+      .parent('fieldset')
+      .should(($group) => {
+        expect(countsLine($group)).to.equal('All 340 · Imported 118 · Partial 3 · Skipped 210 · Ignored 12 · Failed 0');
+      });
   });
 
   it('lists the files one line each: path in mono, size, state badge and reason, anchored by rowid', () => {

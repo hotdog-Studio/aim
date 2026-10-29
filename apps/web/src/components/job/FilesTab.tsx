@@ -150,7 +150,8 @@ export function FilesTab({
   return (
     <section className="mb-4">
       <h2 className="mb-1 font-semibold">Files</h2>
-      <div role="group" aria-label="Filter by state" className="mb-1">
+      <fieldset className="mb-1 min-w-0">
+        <legend className="sr-only">Filter by state</legend>
         {shown.map((f, i) => (
           <Fragment key={f.key}>
             {i > 0 && ' · '}
@@ -159,7 +160,7 @@ export function FilesTab({
             </button>
           </Fragment>
         ))}
-      </div>
+      </fieldset>
       <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1">
         <input
           type="search"
@@ -168,14 +169,15 @@ export function FilesTab({
           value={typed}
           onChange={(e: ChangeEvent<HTMLInputElement>) => setTyped(e.target.value)}
         />
-        <span role="group" aria-label="View" className="flex gap-2">
+        <fieldset className="flex gap-2">
+          <legend className="sr-only">View</legend>
           <button type="button" aria-pressed={view === 'list'} className={LINK_BUTTON} onClick={() => setView('list')}>
             List
           </button>
           <button type="button" aria-pressed={view === 'tree'} className={LINK_BUTTON} onClick={() => setView('tree')}>
             Tree
           </button>
-        </span>
+        </fieldset>
         <a href={`/api/jobs/${jobId}/files${filtersQuery(status, q, { format: 'csv' })}`}>Download CSV</a>
       </div>
       {loaded?.url !== url && <p className="text-zinc-600 dark:text-zinc-400">Loading…</p>}

@@ -19,14 +19,15 @@ export function TokenPalette({ onInsert }: Readonly<{ onInsert(token: string): v
     <div className="space-y-1">
       <p className="text-xs text-zinc-500">Click a token to insert it at the cursor.</p>
       {GROUPS.map(({ heading, tokens }) => (
-        <div key={heading} role="group" aria-label={heading} className="flex flex-wrap items-baseline gap-1">
-          <span className="w-14 shrink-0 text-xs text-zinc-500">{heading}</span>
+        // Borderless; the floated legend sits in the row as a flex item instead of on the border.
+        <fieldset key={heading} className="flex min-w-0 flex-wrap items-baseline gap-1">
+          <legend className="float-left w-14 shrink-0 text-xs text-zinc-500">{heading}</legend>
           {tokens.map((token) => (
             <button key={token} type="button" className={CHIP} onClick={() => onInsert(token)}>
               {`{${token}}`}
             </button>
           ))}
-        </div>
+        </fieldset>
       ))}
     </div>
   );

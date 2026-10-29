@@ -21,8 +21,12 @@ const job = (files_done: number): JobView => ({
 const withJob = (files_done: number): StateSnapshot => ({ ...emptyState, jobs: [job(files_done)] });
 
 /** Renders what the hook returns: the connection flag and the first job's progress. */
-function Harness({ initial, onUnauthorized }: Readonly<{ initial: StateSnapshot; onUnauthorized?: () => void }>): ReactElement {
-  const live = useEvents(initial, { onUnauthorized });
+function Harness({
+  initial,
+  onUnauthorized,
+  onSnapshot,
+}: Readonly<{ initial: StateSnapshot; onUnauthorized?: () => void; onSnapshot?: (applied: boolean) => void }>): ReactElement {
+  const live = useEvents(initial, { onUnauthorized, onSnapshot });
   const first = live.jobs[0];
   return (
     <div>
@@ -33,8 +37,8 @@ function Harness({ initial, onUnauthorized }: Readonly<{ initial: StateSnapshot;
 }
 
 /** Mounts the harness and opens its stream once the hook has created it. */
-function mountAndOpen(initial: StateSnapshot, onUnauthorized?: () => void): void {
-  cy.mount(<Harness initial={initial} onUnauthorized={onUnauthorized} />);
+function mountAndOpen(initial: StateSnapshot, onUnauthorized?: () => void, onSnapshot?: (applied: boolean) => void): void {
+  cy.mount(<Harness initial={initial} onUnauthorized={onUnauthorized} onSnapshot={onSnapshot} />);
   streamsOpened(1).then(() => {
     expect(FakeEventSource.latest().url).to.equal('/api/events');
     FakeEventSource.latest().open();
@@ -46,9 +50,10 @@ describe('useEvents', () => {
 
   it('fetches /api/state once after the stream opens and applies it', () => {
     cy.intercept('GET', '/api/state', { body: withJob(20) }).as('state');
-    mountAndOpen(withJob(10));
+    mountAndOpen(withJob(10), undefined, cy.stub().as('snapshot'));
     cy.wait('@state');
     cy.get('progress').should('have.prop', 'value', 20);
+    cy.get('@snapshot').should('have.been.calledOnceWithExactly', true);
     cy.get('[data-cy=connected]').should('have.text', 'connected');
     cy.get('@state.all').should('have.length', 1);
   });
@@ -94,7 +99,7 @@ describe('useEvents', () => {
 
   it('ignores a late /api/state snapshot once a state frame has arrived', () => {
     cy.intercept('GET', '/api/state', { body: withJob(20), delay: 300 }).as('state');
-    cy.mount(<Harness initial={withJob(10)} />);
+    cy.mount(<Harness initial={withJob(10)} onSnapshot={cy.stub().as('snapshot')} />);
     streamsOpened(1).then(() => {
       const es = FakeEventSource.latest();
       es.open();
@@ -102,8 +107,8 @@ describe('useEvents', () => {
     });
     cy.get('progress').should('have.prop', 'value', 50);
     cy.wait('@state');
-    // Nothing marks the moment the late response has been handled, so give it a moment.
-    cy.wait(250);
+    // The hook reports the late answer dealt with, and not applied.
+    cy.get('@snapshot').should('have.been.calledOnceWithExactly', false);
     cy.get('progress').should('have.prop', 'value', 50);
   });
 

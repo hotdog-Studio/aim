@@ -101,7 +101,7 @@ function LogPanel({ jobId, live, tz, streamed }: Readonly<LogViewProps & { strea
     if (el) el.scrollTop = el.scrollHeight;
   }, [rows, pending]);
 
-  const empty = rows !== undefined && rows.length === 0 && pending.length === 0;
+  const empty = rows?.length === 0 && pending.length === 0;
   return (
     <section className="mb-4">
       <div className="mb-1 flex items-baseline gap-3">
