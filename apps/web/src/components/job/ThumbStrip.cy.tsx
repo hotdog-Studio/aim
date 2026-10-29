@@ -51,8 +51,12 @@ describe('<ThumbStrip>', () => {
   it('draws each thumbnail lazily from /api/thumbs/<rowid> in a 96 px square tile', () => {
     // Rowids no other test loads, and no wait for a request: the image having loaded is what counts.
     cy.mount(<ThumbStrip jobId={7} files={photos(2, 241)} />);
-    tile(241).find('img').should('have.attr', 'src', '/api/thumbs/241').and('have.attr', 'loading', 'lazy');
-    tile(242).find('img').should('have.attr', 'src', '/api/thumbs/242');
+    cy.get('img').should(($imgs) => {
+      expect([...$imgs].map((img) => [img.getAttribute('src'), img.getAttribute('loading')])).to.deep.equal([
+        ['/api/thumbs/241', 'lazy'],
+        ['/api/thumbs/242', 'lazy'],
+      ]);
+    });
     tile(241).find('img').should('be.visible').and(hasLoaded);
     tile(242).find('img').should(hasLoaded);
     tile(241).should(isSquareTile);
