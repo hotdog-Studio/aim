@@ -4,7 +4,6 @@ import { getDb } from '../../../../../server/db.ts';
 import { handle, json } from '../../../../../server/http.ts';
 import {
   allJobFiles,
-  exporterIdsOf,
   getJob,
   jobFileCounts,
   jobFilesCsv,
@@ -25,7 +24,8 @@ export const GET = handle(async (req, ctx) => {
 
   // The csv and the tree take every matching file and ignore paging.
   if (query.format === 'csv') {
-    return new Response(jobFilesCsv(allJobFiles(db, id, query), exporterIdsOf(job)), {
+    const exporters = job.exporter_summary.map(({ exporter_id, type }) => ({ id: exporter_id, type }));
+    return new Response(jobFilesCsv(allJobFiles(db, id, query), exporters), {
       headers: {
         'content-type': 'text/csv; charset=utf-8',
         'content-disposition': `attachment; filename="job-${id}-files.csv"`,

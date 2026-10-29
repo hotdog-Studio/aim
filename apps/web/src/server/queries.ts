@@ -10,6 +10,7 @@ import { CardRulesSchema, validateRules } from '@aim/core/rules';
 import type { CardRules } from '@aim/core/rules';
 import { normaliseSettings } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
+import { splitVariant } from '../lib/variant.ts';
 import { localMidnightUtc, nextDate } from '../lib/zone.ts';
 
 // The read side of the catalogue. The web never writes these tables; the worker does.
@@ -37,7 +38,7 @@ export interface JobListItem extends Omit<JobRow, 'settings_snapshot'> {
 
 export interface JobDetail extends Omit<JobListItem, 'exporter_summary'> {
   /**
-   * Per exporter; `verified` counts that exporter's verified copies, skipped ones included. `url`
+   * Per exporter, in files; `verified` counts the files with a verified copy there, skipped ones included. `url`
    * is an Immich instance's `config.url` in the snapshot (not a secret): its result's asset link
    * starts from it (R110). No other type's config reaches the client (R68).
    */
@@ -107,13 +108,18 @@ export function exporterIdsOf(job: Pick<JobRow, 'exporters'>): string[] {
   return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
 }
 
+/**
+ * An exporter's files in a job by their results there: each file once per state, however many
+ * results it has (the original's and each derived file's, R139). A file whose original landed
+ * and whose proxy failed counts as done and as failed, so the chip is red.
+ */
 function countResults(db: Db, jobId: number, exporterId: string): ExporterSummary & { verified: number } {
   const row = db.sqlite
     .prepare(
-      `SELECT COALESCE(SUM(status = 'done'), 0) AS done,
-              COALESCE(SUM(status = 'skipped'), 0) AS skipped,
-              COALESCE(SUM(status = 'failed'), 0) AS failed,
-              COALESCE(SUM(verified = 1), 0) AS verified
+      `SELECT COUNT(DISTINCT CASE WHEN status = 'done' THEN file_rowid END) AS done,
+              COUNT(DISTINCT CASE WHEN status = 'skipped' THEN file_rowid END) AS skipped,
+              COUNT(DISTINCT CASE WHEN status = 'failed' THEN file_rowid END) AS failed,
+              COUNT(DISTINCT CASE WHEN verified = 1 THEN file_rowid END) AS verified
          FROM export_results WHERE job_id = ? AND exporter_id = ?`,
     )
     .get(jobId, exporterId) as { done: number; skipped: number; failed: number; verified: number };
@@ -404,18 +410,62 @@ function csvField(value: string | number | null | undefined): string {
   return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 
-export function jobFilesCsv(items: JobFileItem[], exporterIds: string[]): string {
+/** An exporter with columns in the csv: its id names them; its type tells how its locations read (an rclone one is `remote:path`). */
+export interface CsvExporter {
+  id: string;
+  type: string;
+}
+
+/** One csv line of a file: the original's or one variant's results, at most one per exporter, each location without its variant. */
+interface CsvLine {
+  variant: string;
+  results: Map<string, { status: string | null; location: string | null }>;
+}
+
+/**
+ * A file's csv lines (R139): the original's first, always there, then one for each variant of a
+ * derived file, in the order its results came; a second derived file of a variant at the same
+ * exporter takes a line of its own. A failed result has no location to name its variant by, so a
+ * derived file's failure lands on a line without one. Results of exporters without columns are left out.
+ */
+function csvLines(results: readonly ExportResultRow[], exporters: readonly CsvExporter[]): CsvLine[] {
+  const typeOf = new Map(exporters.map((e) => [e.id, e.type]));
+  const lines: CsvLine[] = [{ variant: '', results: new Map() }];
+  for (const r of results) {
+    const id = r.exporter_id;
+    if (id === null || !typeOf.has(id)) continue;
+    const split = r.location === null ? undefined : splitVariant(r.location, typeOf.get(id));
+    const variant = split?.variant ?? '';
+    let line = lines.find((l) => l.variant === variant && !l.results.has(id));
+    if (line === undefined) {
+      line = { variant, results: new Map() };
+      lines.push(line);
+    }
+    line.results.set(id, { status: r.status, location: split?.location ?? null });
+  }
+  return lines;
+}
+
+/**
+ * The files as csv, one line per file and variant: a file's own line holds each exporter's result
+ * for the original, and each derived file's results follow on a line named by their `variant`
+ * (empty for the original's), so every result shows in one cell and filtering on an empty variant
+ * leaves one line per file.
+ */
+export function jobFilesCsv(items: JobFileItem[], exporters: readonly CsvExporter[]): string {
   const header = [
-    'relpath', 'size', 'status', 'reason', 'taken_at', 'camera', 'checksum',
-    ...exporterIds.flatMap((id) => [`${id}_status`, `${id}_location`]),
+    'relpath', 'size', 'status', 'reason', 'taken_at', 'camera', 'checksum', 'variant',
+    ...exporters.flatMap(({ id }) => [`${id}_status`, `${id}_location`]),
   ];
-  const rows = items.map((f) => [
-    f.relpath, f.size, f.status, f.reason, f.taken_at, f.camera, f.checksum,
-    ...exporterIds.flatMap((id) => {
-      const result = f.results.find((r) => r.exporter_id === id);
-      return [result?.status, result?.location];
-    }),
-  ]);
+  const rows = items.flatMap((f) =>
+    csvLines(f.results, exporters).map((line) => [
+      f.relpath, f.size, f.status, f.reason, f.taken_at, f.camera, f.checksum, line.variant,
+      ...exporters.flatMap(({ id }) => {
+        const result = line.results.get(id);
+        return [result?.status, result?.location];
+      }),
+    ]),
+  );
   return [header, ...rows].map((row) => row.map(csvField).join(',')).join('\r\n') + '\r\n';
 }
 
@@ -513,8 +563,9 @@ export interface DestinationFolder {
 
 /**
  * Where the job's files landed on disk, one entry per folder exporter of the job, in the job's
- * exporter order: the deepest directory that holds every location it wrote (`done`). A folder
- * exporter that wrote none is left out. Exporters are typed by the job's snapshot (`exporter_summary`).
+ * exporter order: the deepest directory that holds every location it wrote (`done`), a derived
+ * file's read without its `<variant>:` prefix (R139). A folder exporter that wrote none is left
+ * out. Exporters are typed by the job's snapshot (`exporter_summary`).
  */
 export function destinationFolders(db: Db, job: Pick<JobDetail, 'id' | 'exporter_summary'>): DestinationFolder[] {
   const folders = job.exporter_summary.filter((e) => e.type === 'folder');
@@ -526,8 +577,9 @@ export function destinationFolders(db: Db, job: Pick<JobDetail, 'id' | 'exporter
         WHERE job_id = ? AND status = 'done' AND location IS NOT NULL AND exporter_id IN (${placeholders(ids)})`,
     )
     .all(job.id, ...ids) as Array<{ exporter_id: string; location: string }>;
-  return folders.flatMap(({ exporter_id, name }) => {
-    const path = commonDirectory(rows.filter((r) => r.exporter_id === exporter_id).map((r) => r.location));
+  return folders.flatMap(({ exporter_id, name, type }) => {
+    const locations = rows.filter((r) => r.exporter_id === exporter_id).map((r) => splitVariant(r.location, type).location);
+    const path = commonDirectory(locations);
     return path === undefined ? [] : [{ exporterId: exporter_id, name, path }];
   });
 }

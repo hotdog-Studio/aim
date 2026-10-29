@@ -236,6 +236,60 @@ describe('<FilesTab>', () => {
     });
   });
 
+  it('shows a derived file’s result beside the original’s, labelled by its variant, its link without the prefix (R139)', () => {
+    const asset = '5f1c9b2e-0d4a-4c1e-9f3a-2b7d8e6c4a10';
+    const proxyAsset = '0b9e4d2c-7a1f-4e3b-8c5d-6f2a1e9b7c40';
+    cy.window().then((win) => {
+      cy.spy(win.console, 'error').as('consoleError'); // React reports duplicate keys here
+    });
+    cy.intercept(FILES, { body: page([file({ relpath: 'DCIM/100MSDCF/MOV00004.MP4' })]) });
+    cy.intercept(
+      { method: 'GET', pathname: '/api/jobs/1/files/7' },
+      {
+        body: file({
+          relpath: 'DCIM/100MSDCF/MOV00004.MP4',
+          results: [
+            result({ location: '/photos/2026/10/01/MOV00004.MP4', verified: 1 }),
+            result({ exporter_id: 'photos', location: asset, verified: 1 }),
+            result({ exporter_id: 'b2', location: 'b2:photos/2026/MOV00004.MP4' }),
+            result({ location: 'proxy:/photos/proxy/2026/10/01/MOV00004.mp4', verified: 1 }),
+            result({ exporter_id: 'photos', location: `proxy:${proxyAsset}`, verified: 1 }),
+            result({ exporter_id: 'b2', location: 'proxy:b2:photos/proxy/MOV00004.mp4' }),
+          ],
+        }),
+      },
+    ).as('detail');
+    mountTab();
+    cy.get('#file-7').contains('See details…').click();
+    cy.wait('@detail');
+    cy.get('#file-7').within(() => {
+      cy.get('tbody tr').should('have.length', 6);
+      // The originals' rows are as they were: no label, the location whole.
+      cy.contains('tr', asset).find('a').should('have.attr', 'href', `http://immich.lan:2283/photos/${asset}`).and('have.text', asset);
+      cy.contains('tr', '/photos/2026/10/01/MOV00004.MP4').find('td').eq(2).should('have.text', '/photos/2026/10/01/MOV00004.MP4');
+      cy.contains('tr', 'b2:photos/2026/MOV00004.MP4').find('td').eq(2).should('have.text', 'b2:photos/2026/MOV00004.MP4');
+      // The proxy's: its variant as a muted label before the location, which links without the prefix.
+      cy.contains('tr', proxyAsset).within(() => {
+        cy.get('td').eq(0).should('have.text', 'Immich');
+        cy.get('td').eq(2).find('span').should('have.text', 'proxy').and('have.class', 'text-zinc-600');
+        cy.get('a').should('have.text', proxyAsset).and('have.attr', 'href', `http://immich.lan:2283/photos/${proxyAsset}`);
+      });
+      cy.contains('tr', '/photos/proxy/2026/10/01/MOV00004.mp4').within(() => {
+        cy.get('td').eq(0).should('have.text', 'NAS');
+        cy.get('td').eq(2).should('have.text', 'proxy/photos/proxy/2026/10/01/MOV00004.mp4').find('span').should('have.text', 'proxy');
+      });
+      cy.contains('tr', 'b2:photos/proxy/MOV00004.mp4').find('td').eq(2).find('span').should('have.text', 'proxy');
+      cy.contains('proxy:').should('not.exist');
+    });
+    // The CT dev server's own HMR client may log at any time; nothing else may.
+    cy.get('@consoleError')
+      .its('args')
+      .should((args: unknown[][]) => {
+        const logged = args.map((a) => a.map(String).join(' ')).filter((line) => !line.startsWith('[webpack-dev-server]'));
+        expect(logged).to.deep.equal([]);
+      });
+  });
+
   it('links an already imported file to the job that imported it', () => {
     cy.intercept(FILES, { body: page([skipped]) });
     cy.intercept({ method: 'GET', pathname: '/api/jobs/1/files/8' }, { body: skipped }).as('detail');

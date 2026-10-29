@@ -141,7 +141,7 @@ describe('query routes', () => {
       expect(csv.headers.get('content-type')).toBe('text/csv; charset=utf-8');
       expect(csv.headers.get('content-disposition')).toBe('attachment; filename="job-1-files.csv"');
       const lines = (await csv.text()).split('\r\n');
-      expect(lines[0]).toBe('relpath,size,status,reason,taken_at,camera,checksum,nas_status,nas_location');
+      expect(lines[0]).toBe('relpath,size,status,reason,taken_at,camera,checksum,variant,nas_status,nas_location');
       expect(lines).toHaveLength(4);
 
       expect((await call(getFiles, '/api/jobs/99/files', { id: '99' })).status).toBe(404);
@@ -155,8 +155,30 @@ describe('query routes', () => {
       });
       const csv = await (await call(getFiles, '/api/jobs/1/files?format=csv&q=A.ARW', { id: '1' })).text();
       expect(csv.split('\r\n')).toEqual([
-        'relpath,size,status,reason,taken_at,camera,checksum,nas_status,nas_location',
-        'DCIM/100MSDCF/A.ARW,1,imported,,,,,done,/x',
+        'relpath,size,status,reason,taken_at,camera,checksum,variant,nas_status,nas_location',
+        'DCIM/100MSDCF/A.ARW,1,imported,,,,,,done,/x',
+        '',
+      ]);
+    });
+
+    it("reads the csv's locations by the exporter types in the job's snapshot: an rclone remote is no variant (R139)", async () => {
+      const db = getDb();
+      const snapshot = { exporters: [{ id: 'b2', type: 'rclone', name: 'B2', config: { remote: 'b2' } }] };
+      db.insert(jobs)
+        .values({ id: 2, volume_id: 'v1', status: 'success', exporters: JSON.stringify(['b2']), settings_snapshot: JSON.stringify(snapshot) })
+        .run();
+      db.insert(jobFiles).values({ id: 20, job_id: 2, relpath: 'DCIM/C.MOV', size: 3, status: 'imported' }).run();
+      db.insert(exportResults)
+        .values([
+          { job_id: 2, file_rowid: 20, exporter_id: 'b2', status: 'done', location: 'b2:photos/C.MOV', verified: 1 },
+          { job_id: 2, file_rowid: 20, exporter_id: 'b2', status: 'done', location: 'proxy:b2:photos/proxy/C.mp4', verified: 1 },
+        ])
+        .run();
+      const csv = await (await call(getFiles, '/api/jobs/2/files?format=csv', { id: '2' })).text();
+      expect(csv.split('\r\n')).toEqual([
+        'relpath,size,status,reason,taken_at,camera,checksum,variant,b2_status,b2_location',
+        'DCIM/C.MOV,3,imported,,,,,,done,b2:photos/C.MOV',
+        'DCIM/C.MOV,3,imported,,,,,proxy,done,b2:photos/proxy/C.mp4',
         '',
       ]);
     });

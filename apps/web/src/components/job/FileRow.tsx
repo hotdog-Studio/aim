@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { ApiError, api } from '../../lib/api.ts';
 import { formatBytes, formatCaptureTime } from '../../lib/format.ts';
+import { splitVariant } from '../../lib/variant.ts';
 import type { JobFileItem } from '../../server/queries.ts';
 import { Badge } from '../ui/Badge.tsx';
 import type { Tone } from '../ui/Badge.tsx';
@@ -62,9 +63,38 @@ const TONES: Record<string, Tone> = {
 const MUTED = 'text-zinc-600 dark:text-zinc-400';
 const ERROR = 'text-red-700 dark:text-red-400';
 
-/** The detail behind "See details…": capture date, camera, checksum, each exporter's result (an asset as a link) and the error. */
+type ExportResult = JobFileItem['results'][number];
+
+/** One export result as its row shows it: its exporter, and the variant of the derived file it is for split from its location. */
+interface ResultLine {
+  key: string;
+  result: ExportResult;
+  exporter: ExporterName | undefined;
+  variant?: string;
+  location: string | null;
+}
+
+/**
+ * A file's results as rows. An exporter has a result for the original and one for each derived
+ * file (R139), so a row's key is its exporter and variant, numbered when several share both.
+ */
+function resultLines(results: readonly ExportResult[], exporters: readonly ExporterName[]): ResultLine[] {
+  const seen = new Map<string, number>();
+  return results.map((result) => {
+    const exporter = exporters.find((e) => e.id === result.exporter_id);
+    const split = result.location === null ? undefined : splitVariant(result.location, exporter?.type);
+    const alike = `${result.exporter_id ?? ''}\n${split?.variant ?? ''}`;
+    const n = (seen.get(alike) ?? 0) + 1;
+    seen.set(alike, n);
+    return { key: `${alike}\n${n}`, result, exporter, variant: split?.variant, location: split?.location ?? null };
+  });
+}
+
+/**
+ * The detail behind "See details…": capture date, camera, checksum, each exporter's result (an
+ * asset as a link; a derived file's labelled by its variant) and the error.
+ */
 function FileDetail({ file, exporters }: Readonly<{ file: JobFileItem; exporters: ExporterName[] }>): ReactElement {
-  const exporterOf = (id: string | null): ExporterName | undefined => exporters.find((e) => e.id === id);
   return (
     <div className="space-y-1">
       <dl className="grid grid-cols-[max-content_1fr] gap-x-3">
@@ -88,12 +118,13 @@ function FileDetail({ file, exporters }: Readonly<{ file: JobFileItem; exporters
             </tr>
           </thead>
           <tbody>
-            {file.results.map((r) => (
-              <tr key={r.exporter_id ?? ''}>
-                <td>{exporterOf(r.exporter_id)?.name ?? r.exporter_id ?? '—'}</td>
+            {resultLines(file.results, exporters).map(({ key, result: r, exporter, variant, location }) => (
+              <tr key={key}>
+                <td>{exporter?.name ?? r.exporter_id ?? '—'}</td>
                 <td>{r.status ?? '—'}</td>
                 <td className="font-mono break-all">
-                  <ResultLocation location={r.location} exporter={exporterOf(r.exporter_id)} />
+                  {variant !== undefined && <span className={`mr-2 ${MUTED}`}>{variant}</span>}
+                  <ResultLocation location={location} exporter={exporter} />
                 </td>
                 <td>{r.verified ? 'yes' : '—'}</td>
                 <td className={r.error ? ERROR : undefined}>{r.error ?? ''}</td>

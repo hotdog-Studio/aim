@@ -288,6 +288,22 @@ describe('getJob', () => {
     expect(getJob(db, 1)!.exporter_summary[0]!.verified).toBe(1);
   });
 
+  it("counts an exporter's files once each, however many derived results a file has there (R139)", () => {
+    db.insert(exportResults)
+      .values([
+        // File 12 landed at NAS as itself (done in the fixture), a proxy and a still.
+        { job_id: 2, file_rowid: 12, exporter_id: 'nas', status: 'done', location: 'proxy:/nas/proxy/b.mp4', verified: 1 },
+        { job_id: 2, file_rowid: 12, exporter_id: 'nas', status: 'done', location: 'still:/nas/still/b.jpg', verified: 1 },
+        // File 13 was skipped at NAS (in the fixture); its proxy failed there: the chip turns red.
+        { job_id: 2, file_rowid: 13, exporter_id: 'nas', status: 'failed', error: 'No space left on device', verified: 0 },
+      ])
+      .run();
+    expect(getJob(db, 2)!.exporter_summary[0]).toEqual({
+      exporter_id: 'nas', name: 'NAS', type: 'rclone', done: 1, skipped: 1, failed: 1, verified: 1,
+    });
+    expect(listJobs(db, jq()).items.find((j) => j.id === 2)!.exporter_summary[0]).toEqual({ exporter_id: 'nas', done: 1, skipped: 1, failed: 1 });
+  });
+
   it("adds an Immich instance's snapshot url, which its result's link starts from (R110), and no other type's (R68)", () => {
     const immich = {
       ...snapshot,
@@ -530,15 +546,60 @@ describe('jobFilesTree', () => {
 });
 
 describe('jobFilesCsv', () => {
+  const nasAndCloud = [
+    { id: 'nas', type: 'rclone' },
+    { id: 'cloud', type: 's3' },
+  ];
+
   it('starts with the header, quotes fields and ends with a newline', () => {
     const items = listJobFiles(db, 2, fq()).items;
-    const csv = jobFilesCsv(items, ['nas', 'cloud']);
+    const csv = jobFilesCsv(items, nasAndCloud);
     const lines = csv.split('\r\n');
-    expect(lines[0]).toBe('relpath,size,status,reason,taken_at,camera,checksum,nas_status,nas_location,cloud_status,cloud_location');
+    expect(lines[0]).toBe('relpath,size,status,reason,taken_at,camera,checksum,variant,nas_status,nas_location,cloud_status,cloud_location');
     expect(lines).toHaveLength(5);
-    expect(lines[2]).toBe('"DCIM/101MSDCF/a%b,""c"".JPG",5,imported,,,"x,y",,skipped,"has,comma",,');
-    expect(lines[1]).toBe('DCIM/101MSDCF/IMG_1.JPG,5,partial,,,,,done,/nas/b,failed,');
+    expect(lines[2]).toBe('"DCIM/101MSDCF/a%b,""c"".JPG",5,imported,,,"x,y",,,skipped,"has,comma",,');
+    expect(lines[1]).toBe('DCIM/101MSDCF/IMG_1.JPG,5,partial,,,,,,done,/nas/b,failed,');
     expect(lines[4]).toBe('');
+  });
+
+  it("gives each derived file's results a line of their own, under the original's and named by their variant (R139)", () => {
+    db.insert(jobs)
+      .values({
+        id: 4, volume_id: 'v1', status: 'partial', exporters: JSON.stringify(['nas', 'photos', 'b2']),
+        started_at: '2026-10-04T10:00:00Z',
+      })
+      .run();
+    db.insert(jobFiles)
+      .values([
+        { id: 40, job_id: 4, relpath: 'DCIM/MOV00004.MOV', size: 9, status: 'imported' },
+        { id: 41, job_id: 4, relpath: 'DCIM/DSC04512.JPG', size: 5, status: 'skipped', reason: 'already_imported' },
+      ])
+      .run();
+    db.insert(exportResults)
+      .values([
+        { file_rowid: 40, exporter_id: 'nas', status: 'done', location: '/nas/2026/MOV00004.MOV' },
+        { file_rowid: 40, exporter_id: 'photos', status: 'done', location: 'asset-1' },
+        { file_rowid: 40, exporter_id: 'b2', status: 'done', location: 'b2:photos/2026/MOV00004.MOV' },
+        { file_rowid: 40, exporter_id: 'nas', status: 'done', location: 'proxy:/nas/proxy/2026/MOV00004.mp4' },
+        { file_rowid: 40, exporter_id: 'photos', status: 'done', location: 'proxy:asset-2' },
+        // A failed result has no location, so nothing names the variant of the proxy that failed here.
+        { file_rowid: 40, exporter_id: 'b2', status: 'failed', location: null, error: 'quota exceeded' },
+        { file_rowid: 40, exporter_id: 'gone', status: 'done', location: 'proxy:elsewhere' },
+      ].map((r) => ({ job_id: 4, verified: 0, ...r })))
+      .run();
+    const exporters = [
+      { id: 'nas', type: 'folder' },
+      { id: 'photos', type: 'immich' },
+      { id: 'b2', type: 'rclone' },
+    ];
+    expect(jobFilesCsv(allJobFiles(db, 4, {}), exporters).split('\r\n')).toEqual([
+      'relpath,size,status,reason,taken_at,camera,checksum,variant,nas_status,nas_location,photos_status,photos_location,b2_status,b2_location',
+      'DCIM/DSC04512.JPG,5,skipped,already_imported,,,,,,,,,,',
+      'DCIM/MOV00004.MOV,9,imported,,,,,,done,/nas/2026/MOV00004.MOV,done,asset-1,done,b2:photos/2026/MOV00004.MOV',
+      'DCIM/MOV00004.MOV,9,imported,,,,,proxy,done,/nas/proxy/2026/MOV00004.mp4,done,asset-2,,',
+      'DCIM/MOV00004.MOV,9,imported,,,,,,,,,,failed,',
+      '',
+    ]);
   });
 
   it("prefixes a cell a spreadsheet would read as a formula with '", () => {
@@ -550,18 +611,26 @@ describe('jobFilesCsv', () => {
     const csv = jobFilesCsv(
       [
         file({ relpath: '=HYPERLINK("http://x")', camera: '+cmd' }),
-        file({ relpath: '-2+3', camera: '@SUM(A1)', results: [{ ...result, location: '=evil' }] }),
+        file({
+          relpath: '-2+3',
+          camera: '@SUM(A1)',
+          results: [
+            { ...result, location: '=evil' },
+            { ...result, location: 'proxy:=evil' },
+          ],
+        }),
         file({ relpath: '\tTAB', camera: '\rCR' }),
         file({ relpath: 'DCIM/=ok.JPG', camera: 'A7 -2', size: -1, results: [{ ...result, location: '/nas/a' }] }),
       ],
-      ['nas'],
+      [{ id: 'nas', type: 'folder' }],
     );
     expect(csv.split('\r\n')).toEqual([
-      'relpath,size,status,reason,taken_at,camera,checksum,nas_status,nas_location',
-      `"'=HYPERLINK(""http://x"")",5,imported,,,'+cmd,,,`,
-      "'-2+3,5,imported,,,'@SUM(A1),,done,'=evil",
-      `'\tTAB,5,imported,,,"'\rCR",,,`,
-      'DCIM/=ok.JPG,-1,imported,,,A7 -2,,done,/nas/a',
+      'relpath,size,status,reason,taken_at,camera,checksum,variant,nas_status,nas_location',
+      `"'=HYPERLINK(""http://x"")",5,imported,,,'+cmd,,,,`,
+      "'-2+3,5,imported,,,'@SUM(A1),,,done,'=evil",
+      "'-2+3,5,imported,,,'@SUM(A1),,proxy,done,'=evil",
+      `'\tTAB,5,imported,,,"'\rCR",,,,`,
+      'DCIM/=ok.JPG,-1,imported,,,A7 -2,,,done,/nas/a',
       '',
     ]);
   });
@@ -658,6 +727,21 @@ describe('destinationFolders', () => {
     // Job 1's only exporter is not a folder; job 3 has none.
     expect(destinationFolders(db, getJob(db, 1)!)).toEqual([]);
     expect(destinationFolders(db, getJob(db, 3)!)).toEqual([]);
+  });
+
+  it("reads a derived file's location without its variant prefix (R139)", () => {
+    expect(
+      destinationOf(
+        { file_rowid: 40, exporter_id: 'nas', status: 'done', location: '/mnt/nas/2026/10/01/40.MOV' },
+        { file_rowid: 40, exporter_id: 'nas', status: 'done', location: 'proxy:/mnt/nas/proxy/2026/10/01/40.mp4' },
+        // keep_original off: the derived file is all the exporter wrote.
+        { file_rowid: 41, exporter_id: 'usb', status: 'done', location: 'proxy:/mnt/usb/proxy/2026/10/01/41.mp4' },
+        { file_rowid: 42, exporter_id: 'usb', status: 'done', location: 'proxy:/mnt/usb/proxy/2026/10/02/42.mp4' },
+      ),
+    ).toEqual([
+      { exporterId: 'nas', name: 'NAS', path: '/mnt/nas' },
+      { exporterId: 'usb', name: 'USB', path: '/mnt/usb/proxy/2026/10' },
+    ]);
   });
 });
 
