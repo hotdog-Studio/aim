@@ -12,7 +12,7 @@ const TEST_TITLE = 'AIM test notification';
 const TEST_BODY = 'If you can read this, notifications work.';
 
 /** What an HTTP header value may hold: tab, printable ASCII and obs-text, no control character. */
-const HEADER_VALUE = /^[\t\x20-\x7e\u0080-ÿ]*$/;
+const HEADER_VALUE = /^[\t\x20-\x7e\u0080-\u00ff]*$/;
 /** An HTTP header name: an RFC 7230 token. */
 const HEADER_NAME = /^[\w!#$%&'*+.^`|~-]+$/;
 
