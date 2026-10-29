@@ -51,7 +51,8 @@ const itemBytes = (items: Item[]): number => bytesOf(items.map((i) => i.file));
  * Every instance is prepared, its `validate()` (the free-space check against the job's bytes
  * included) before the first copy, then run in order; a broken one is recorded per file and the
  * others still run. When none can run, the job fails at once with their problems and no file gets
- * a result, so each stays retryable as it was.
+ * a result, so each stays retryable as it was. An instance that runs after another is checked
+ * again at its turn: the earlier one may have filled a disk they share.
  */
 export async function exportPhase(st: JobState, card: MountedCard): Promise<void> {
   const first = exportable(st);
@@ -65,11 +66,16 @@ export async function exportPhase(st: JobState, card: MountedCard): Promise<void
     })),
   );
   if (!st.token.cancelled) failIfNoneCanRun(st, prepared);
-  for (const p of prepared) {
-    if (st.token.cancelled) break;
-    await runInstance(st, card, p);
-  }
+  await runInOrder(st, card, prepared, false);
   if (st.token.cancelled) st.progress.skipUnfinished();
+}
+
+/** The instances one after another until a cancel; `recheck` once one of them has run. */
+async function runInOrder(st: JobState, card: MountedCard, prepared: Prepared[], recheck: boolean): Promise<void> {
+  const [next, ...rest] = prepared;
+  if (next === undefined || st.token.cancelled) return;
+  await runInstance(st, card, next, recheck);
+  await runInOrder(st, card, rest, recheck || typeof next.ready !== 'string');
 }
 
 /**
@@ -88,11 +94,16 @@ function failIfNoneCanRun(st: JobState, prepared: Prepared[]): void {
   );
 }
 
-async function runInstance(st: JobState, card: MountedCard, { instance, ready }: Prepared): Promise<void> {
+async function runInstance(st: JobState, card: MountedCard, { instance, ready }: Prepared, recheck: boolean): Promise<void> {
   const items = itemsOf(exportable(st, instance.id));
   st.progress.begin(instance.id, items.length);
   if (typeof ready === 'string') {
     failInstance(st, card, instance, items, ready);
+    return;
+  }
+  const problem = recheck ? await validationProblem(ready) : undefined;
+  if (problem !== undefined) {
+    failInstance(st, card, instance, items, problem);
     return;
   }
   setPhase(st, ready.local ? 'copying' : 'uploading');
@@ -127,12 +138,22 @@ async function prepare(
     const issues = parsed.error.issues.map((i) => `${i.path.map(String).join('.') || 'config'}: ${i.message}`);
     return `Invalid settings: ${issues.join('; ')}`;
   }
+  let ready: Ready;
   try {
     const exporter = type.create(instance.id, parsed.data);
     const ctx = jobContext(st, card, bytesTotal, (bytes, current) => st.progress.bytes(instance.id, bytes, current));
+    ready = { exporter, ctx, local: type.producesLocalCopy === true };
+  } catch (e) {
+    return messageOf(e);
+  }
+  return (await validationProblem(ready)) ?? ready;
+}
+
+/** What the instance's `validate()` finds wrong, as one message, or undefined. */
+async function validationProblem({ exporter, ctx }: Ready): Promise<string | undefined> {
+  try {
     const problems = await exporter.validate(ctx);
-    if (problems.length > 0) return problems.join('; ');
-    return { exporter, ctx, local: type.producesLocalCopy === true };
+    return problems.length > 0 ? problems.join('; ') : undefined;
   } catch (e) {
     return messageOf(e);
   }

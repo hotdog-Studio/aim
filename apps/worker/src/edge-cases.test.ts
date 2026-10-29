@@ -77,14 +77,14 @@ async function tree(root: string): Promise<string[]> {
 const partFiles = async (root: string): Promise<string[]> => (await tree(root)).filter((f) => f.endsWith('.part'));
 
 describe('edge cases of an import', () => {
-  const CARDS = ['full', 'unusable', 'big', 'noexif', 'twin', 'retry'];
+  const CARDS = ['full', 'shared', 'unusable', 'big', 'noexif', 'twin', 'retry'];
   let worker: TestWorker;
 
   beforeAll(async () => {
     worker = await startWorker({
       fixtureCards: ['big', 'noexif'],
       prepare: async (fakeDir) => {
-        const basics = ['full', 'unusable', 'twin', 'retry'];
+        const basics = ['full', 'shared', 'unusable', 'twin', 'retry'];
         await Promise.all(basics.map((name) => copyCard(fixtureCard('basic'), path.join(fakeDir, name))));
       },
     });
@@ -132,6 +132,28 @@ describe('edge cases of an import', () => {
     const retry = jobRow(worker, ((await res.json()) as { job_id: number }).job_id);
     expect(retry).toMatchObject({ status: 'success', files_done: 5 });
     expect(await tree(root)).toEqual(BASIC_MEDIA.map((name) => `2026/2026-10-23/${name}`));
+  });
+
+  it('checks a later instance again at its turn, when an earlier one may have filled a disk they share', async () => {
+    const nas = path.join(worker.configDir, 'nas-shared-disk');
+    const usb = path.join(worker.configDir, 'usb-shared-disk');
+    const statfs = fs.promises.statfs;
+    // One disk for both roots, with room for the job until the first instance has copied it.
+    vi.spyOn(fs.promises, 'statfs').mockImplementation((async (p: fs.PathLike) => {
+      const real = await statfs(p);
+      return String(p) === usb && existsSync(path.join(nas, '2026')) ? Object.assign(real, { bsize: 1, bavail: 1 }) : real;
+    }) as typeof fs.promises.statfs);
+    configure(worker, [folder('nas', nas, 0), folder('usb', usb, 1)]);
+
+    const job = await importCard(worker, 'fake-shared');
+
+    expect(job).toMatchObject({ status: 'partial', files_partial: 5 });
+    const results = resultsOf(worker, job.id);
+    expect(results.filter((r) => r.exporter_id === 'nas').map((r) => r.status)).toEqual(Array(5).fill('done'));
+    const usbErrors = results.filter((r) => r.exporter_id === 'usb').map((r) => r.error);
+    expect(usbErrors).toHaveLength(5);
+    expect(usbErrors.every((e) => e?.startsWith('Not enough free space: need '))).toBe(true);
+    expect(await tree(usb)).toEqual([]);
   });
 
   it('names each instance in the message when none of several can run', async () => {
