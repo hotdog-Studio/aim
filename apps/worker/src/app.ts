@@ -25,10 +25,12 @@ import { NotifyQueue } from './notifiers/queue.ts';
 import { builtinRegistry, loadDropIns, reportLoadErrors } from './plugins/load.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
 import { SharedRcd, rcloneFlags } from './rclone/shared.ts';
+import { extOf } from './scan.ts';
 import { SettingsStore } from './settings-store.ts';
 import { BlockSource } from './sources/block.ts';
 import { FakeSource } from './sources/fake.ts';
 import { run } from './sys.ts';
+import { thumbsForJob } from './thumbs.ts';
 import { ensureWorkerToken } from './token.ts';
 
 export interface WorkerOptions {
@@ -90,6 +92,19 @@ async function reportToDevice(db: Db, devices: DeviceManager, job: QueuedJob, st
   if (devices.get(job.volumeId)?.jobId !== job.id) return;
   const row = db.select({ message: jobs.message }).from(jobs).where(eq(jobs.id, job.id)).get();
   await devices.jobFinished(job.volumeId, status, row?.message ?? undefined);
+}
+
+/**
+ * The importer's after-export step: a thumbnail per landed file (from its local copy when a
+ * folder exporter made one), when `general.thumbnails` is on. Settings are read per job.
+ */
+function thumbnailStep(db: Db, bus: Bus, settings: SettingsStore, configDir: string): ImportDeps['afterExport'] {
+  return async (jobId, files, signal) => {
+    const { thumbnails, thumb_size: size } = settings.get().general;
+    if (!thumbnails) return;
+    const thumbFiles = files.map((f) => ({ rowid: f.fileRowId, path: f.path, kind: f.kind, ext: extOf(f.relpath) }));
+    await thumbsForJob({ db, configDir, size, bus, signal }, jobId, thumbFiles);
+  };
 }
 
 /** Auto-import never starts while no exporter is enabled. */
@@ -250,6 +265,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       queue,
       configDir: opts.configDir,
       tz: env.TZ,
+      afterExport: thumbnailStep(db, bus, settings, opts.configDir),
       notify: (ev) => notify.dispatch(ev),
     };
     log(`aim v${version} starting`);

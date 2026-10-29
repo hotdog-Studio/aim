@@ -462,7 +462,7 @@ describe('worker commands', () => {
       expect(await res.json()).toEqual({ remotes: [] });
     });
 
-    it('POST /thumbs/clear empties thumbs/ and resets job_files.thumb', async () => {
+    it('POST /thumbs/clear removes thumbs/ and resets job_files.thumb', async () => {
       const thumbs = path.join(worker.configDir, 'thumbs');
       await mkdir(path.join(thumbs, '7'), { recursive: true });
       await writeFile(path.join(thumbs, '7', '1.webp'), 'x');
@@ -470,7 +470,7 @@ describe('worker commands', () => {
       worker.db.insert(jobFiles).values({ job_id: job.id, relpath: 'A.JPG', thumb: 1 }).run();
       const res = await worker.post('/thumbs/clear');
       expect(res.status).toBe(204);
-      expect(await readdir(thumbs)).toEqual([]);
+      await expect(stat(thumbs)).rejects.toMatchObject({ code: 'ENOENT' });
       expect(worker.db.select({ thumb: jobFiles.thumb }).from(jobFiles).all().every((r) => r.thumb === 0)).toBe(true);
     });
   });

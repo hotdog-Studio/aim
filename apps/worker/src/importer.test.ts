@@ -156,7 +156,7 @@ async function writeTwoJpegs(cardDir: string): Promise<void> {
 }
 
 describe('runImport through the worker', () => {
-  const CARDS = ['basic', 'multi', 'broken', 'cancel', 'removed', 'offset', 'noexif', 'hooks', 'landed', 'sidecar', 'clash', 'secret', 'notify'];
+  const CARDS = ['basic', 'multi', 'broken', 'cancel', 'removed', 'offset', 'noexif', 'hooks', 'landed', 'sidecar', 'clash', 'secret', 'notify', 'late'];
   let worker: TestWorker;
 
   beforeAll(async () => {
@@ -165,6 +165,7 @@ describe('runImport through the worker', () => {
         await writeTwoJpegs(path.join(fakeDir, 'clash'));
         await writeTwoJpegs(path.join(fakeDir, 'secret'));
         await writeTwoJpegs(path.join(fakeDir, 'notify'));
+        await writeTwoJpegs(path.join(fakeDir, 'late'));
         await writeBasicCard(path.join(fakeDir, 'basic'));
         for (const name of ['multi', 'broken', 'cancel', 'removed', 'hooks', 'landed']) {
           await cp(path.join(fakeDir, 'basic'), path.join(fakeDir, name), { recursive: true, preserveTimestamps: true });
@@ -596,6 +597,51 @@ describe('runImport through the worker', () => {
     const third = await run(deps, cancel);
     expect(third.status).toBe('cancelled');
     expect(events).toEqual([]);
+  });
+
+  it('a cancel or a pulled card while afterExport runs stops it and leaves the outcome to the files (R120)', async () => {
+    for (const reason of ['Device removed', USER_CANCEL]) {
+      // A fresh root each time, so the files are copied (not found at the destination) again.
+      worker.db.delete(importedFiles).where(eq(importedFiles.volume_id, 'fake-late')).run();
+      await configure(worker, [folder('nas', path.join(worker.configDir, `nas-late-${reason}`))]);
+      const token = new CancelToken();
+      // Recorded, not asserted, in the hook: the importer logs a throwing hook and goes on.
+      const aborted: boolean[] = [];
+      const events: NotifyEvent[] = [];
+      const deps: ImportDeps = {
+        db: worker.db,
+        bus: worker.bus,
+        devices: worker.devices,
+        settings: worker.settings,
+        plugins: worker.plugins,
+        queue: worker.queue,
+        configDir: worker.configDir,
+        tz: 'UTC',
+        afterExport: async (_jobId, _files, signal) => {
+          aborted.push(signal.aborted);
+          token.cancel(reason);
+          aborted.push(signal.aborted);
+        },
+        notify: (ev) => events.push(ev),
+      };
+      const { id } = worker.db
+        .insert(jobs)
+        .values({ volume_id: 'fake-late', trigger: 'manual', status: 'running' })
+        .returning({ id: jobs.id })
+        .get();
+
+      const status = await runImport(deps, { id, volumeId: 'fake-late', trigger: 'manual' }, token);
+
+      expect(aborted).toEqual([false, true]);
+      expect(status).toBe('success');
+      expect(worker.db.select().from(jobs).where(eq(jobs.id, id)).get()).toMatchObject({
+        status: 'success',
+        message: null,
+        files_done: 2,
+      });
+      expect(Object.values(statusOf(worker, id))).toEqual(['imported', 'imported']);
+      expect(events.map((e) => e.name)).toEqual(['job.finished']);
+    }
   });
 
   it('hands a finished job, an instance that cannot run and the removable card to the notifier queue', async () => {

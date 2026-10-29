@@ -15,6 +15,7 @@
     "fastify": "^5.12.7",
     "hash-wasm": "^4.12.0",
     "p-limit": "^7.3.3",
+    "sharp": "^0.35.5",
     "zod": "^4.6.7"
   },
   "devDependencies": {

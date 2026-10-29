@@ -30,8 +30,12 @@ export interface ImportDeps {
   /** Zone for mtime-based dates and the import time (the worker's `TZ`). */
   tz?: string;
   now?: () => Date;
-  /** Thumbnails (Task 49): the imported and partial files, after the exporters ran. */
-  afterExport?: (jobId: number, files: MediaFile[]) => Promise<void>;
+  /**
+   * Thumbnails (Task 49): the imported and partial files, after the exporters ran. `signal` is
+   * the job's cancel: the step stops on it, and a cancel during the step leaves the job's outcome
+   * as its files determined (R120).
+   */
+  afterExport?: (jobId: number, files: MediaFile[], signal: AbortSignal) => Promise<void>;
   notify?: (ev: NotifyEvent) => void;
 }
 

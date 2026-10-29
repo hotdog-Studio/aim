@@ -30,6 +30,14 @@ describe('run', () => {
     expect(r.code).toBe(3);
   });
 
+  it('keeps binary stdout byte-exact under latin1 (no UTF-8 decode)', async () => {
+    const bytes = [0, 10, 128, 195, 40, 226, 130, 255];
+    const r = await run(node, ['-e', `process.stdout.write(Buffer.from(${JSON.stringify(bytes)}))`], {
+      encoding: 'latin1',
+    });
+    expect([...Buffer.from(r.stdout, 'latin1')]).toEqual(bytes);
+  });
+
   it('does not use a shell', async () => {
     const r = await run(node, ['-e', 'console.log(process.argv[1])', 'a;echo b']);
     expect(r.stdout).toBe('a;echo b\n');

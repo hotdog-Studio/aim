@@ -1,0 +1,434 @@
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { eq } from 'drizzle-orm';
+import sharp from 'sharp';
+import type { Metadata } from 'sharp';
+import { jobFiles, jobLog, jobs, migrateDb, openDb, settings, volumes } from '@aim/core/db';
+import type { Db, JobRow } from '@aim/core/db';
+import { TINY_JPEG, writeTinyJpeg, writeTinyMp4 } from '../../../test/helpers/media.ts';
+import { startWorker } from '../test/harness.ts';
+import type { TestWorker } from '../test/harness.ts';
+import { Bus } from './bus.ts';
+import { endExiftool, getExiftool } from './dates.ts';
+import { SysError, commandExists, run, setRunner } from './sys.ts';
+import type { RunOptions } from './sys.ts';
+import { clearThumbs, makeThumb, thumbPath, thumbsForJob } from './thumbs.ts';
+
+const FFMPEG_FRAME_ARGS = (src: string) => [
+  '-hide_banner', '-loglevel', 'error', '-ss', '1', '-i', src, '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', '-',
+];
+
+// Read before any test narrows PATH.
+const HAS_FFMPEG = await commandExists('ffmpeg');
+
+let dir: string;
+
+beforeEach(async () => {
+  dir = await mkdtemp(path.join(tmpdir(), 'aim-thumbs-'));
+});
+
+afterEach(async () => {
+  setRunner(null);
+  await rm(dir, { recursive: true, force: true });
+});
+
+afterAll(async () => {
+  await endExiftool();
+});
+
+/** Read through a buffer, so libvips never holds the file open (Windows cannot remove an open file). */
+async function metaOf(file: string): Promise<Metadata> {
+  return sharp(await readFile(file)).metadata();
+}
+
+async function solidImage(file: string, width: number, height: number, format: 'png' | 'jpeg'): Promise<void> {
+  await writeFile(file, await sharp({ create: { width, height, channels: 3, background: '#2563eb' } })[format]().toBuffer());
+}
+
+/** A JPEG body under a RAW name, optionally with an embedded EXIF `ThumbnailImage` of `thumb`. */
+async function writeRaw(file: string, thumb?: string): Promise<void> {
+  const jpeg = path.join(path.dirname(file), 'body.jpg');
+  await writeFile(jpeg, TINY_JPEG);
+  if (thumb !== undefined) {
+    await getExiftool().write(jpeg, {}, { writeArgs: [`-ThumbnailImage<=${thumb}`, '-overwrite_original'] });
+  }
+  // exiftool refuses to write into a JPEG under a RAW name, so the name comes last.
+  await rename(jpeg, file);
+}
+
+/** Runs `fn` with PATH set to `dirs` only. */
+async function withPath<T>(dirs: string[], fn: () => Promise<T>): Promise<T> {
+  const saved = process.env.PATH;
+  process.env.PATH = dirs.join(path.delimiter);
+  try {
+    return await fn();
+  } finally {
+    process.env.PATH = saved;
+  }
+}
+
+/** A directory holding an empty `ffmpeg`, which `commandExists` finds; the runner stub does the work. */
+async function fakeFfmpegDir(): Promise<string> {
+  const bin = path.join(dir, 'bin');
+  await mkdir(bin);
+  await writeFile(path.join(bin, 'ffmpeg'), '');
+  return bin;
+}
+
+describe('thumbPath', () => {
+  it('is <configDir>/thumbs/<jobId>/<rowid>.webp', () => {
+    expect(thumbPath(path.join('cfg'), 7, 42)).toBe(path.join('cfg', 'thumbs', '7', '42.webp'));
+  });
+});
+
+describe('makeThumb', () => {
+  it('turns a tiny JPEG into a WebP of at most 160 px and under 10 KiB', async () => {
+    const src = path.join(dir, 'DSC00001.JPG');
+    await writeFile(src, TINY_JPEG);
+    const out = path.join(dir, 'thumbs', '1', '1.webp');
+
+    expect(await makeThumb({ path: src, kind: 'photo', ext: 'jpg' }, out)).toBe(true);
+
+    const meta = await metaOf(out);
+    expect(meta.format).toBe('webp');
+    expect(meta.width).toBeLessThanOrEqual(160);
+    expect(meta.height).toBeLessThanOrEqual(160);
+    expect((await stat(out)).size).toBeLessThan(10 * 1024);
+  });
+
+  it('fits a PNG inside the size, keeping its aspect ratio', async () => {
+    const src = path.join(dir, 'shot.png');
+    await solidImage(src, 400, 300, 'png');
+    const out = path.join(dir, 'shot.webp');
+
+    expect(await makeThumb({ path: src, kind: 'photo', ext: 'png' }, out)).toBe(true);
+    expect(await metaOf(out)).toMatchObject({ format: 'webp', width: 160, height: 120 });
+
+    expect(await makeThumb({ path: src, kind: 'photo', ext: 'png' }, out, 100)).toBe(true);
+    expect(await metaOf(out)).toMatchObject({ width: 100, height: 75 });
+  });
+
+  it('turns a photo upright from its EXIF orientation', async () => {
+    const src = path.join(dir, 'portrait.jpg');
+    // Stored landscape, tagged "rotate 90° clockwise" (orientation 6), as a camera held upright writes it.
+    const stored = await sharp({ create: { width: 400, height: 200, channels: 3, background: '#2563eb' } })
+      .jpeg()
+      .withMetadata({ orientation: 6 })
+      .toBuffer();
+    await writeFile(src, stored);
+    const out = path.join(dir, 'portrait.webp');
+
+    expect(await makeThumb({ path: src, kind: 'photo', ext: 'jpg' }, out)).toBe(true);
+    expect(await metaOf(out)).toMatchObject({ width: 80, height: 160 });
+  });
+
+  it('is false for a 0-byte .JPG and leaves no file', async () => {
+    const src = path.join(dir, 'EMPTY.JPG');
+    await writeFile(src, '');
+    const out = path.join(dir, 'thumbs', '1', '2.webp');
+
+    expect(await makeThumb({ path: src, kind: 'photo', ext: 'jpg' }, out)).toBe(false);
+    expect(existsSync(out)).toBe(false);
+  });
+
+  it('is false, never a throw, for a file that is not there', async () => {
+    const out = path.join(dir, 'gone.webp');
+    await expect(makeThumb({ path: path.join(dir, 'gone.jpg'), kind: 'photo', ext: 'jpg' }, out)).resolves.toBe(false);
+    expect(existsSync(out)).toBe(false);
+  });
+});
+
+describe('makeThumb for a RAW file', () => {
+  it('uses the embedded ThumbnailImage when there is no PreviewImage, and removes the extracted copy', async () => {
+    const preview = path.join(dir, 'preview.jpg');
+    await solidImage(preview, 320, 240, 'jpeg');
+    const src = path.join(dir, 'DSC00003.ARW');
+    await writeRaw(src, preview);
+    const out = path.join(dir, 'thumbs', '1', '3.webp');
+
+    expect(await makeThumb({ path: src, kind: 'photo', ext: 'arw' }, out)).toBe(true);
+
+    // 4:3 like the embedded preview, not square like the 1x1 JPEG body.
+    expect(await metaOf(out)).toMatchObject({ format: 'webp', width: 160, height: 120 });
+    expect(await readdir(path.dirname(out))).toEqual(['3.webp']);
+  });
+
+  it('is false with neither preview tag and leaves nothing behind', async () => {
+    const src = path.join(dir, 'DSC00004.ARW');
+    await writeRaw(src);
+    const out = path.join(dir, 'thumbs', '1', '4.webp');
+
+    expect(await makeThumb({ path: src, kind: 'photo', ext: 'arw' }, out)).toBe(false);
+    expect(await readdir(path.dirname(out)).catch(() => [])).toEqual([]);
+  });
+});
+
+describe('makeThumb for a video', () => {
+  it('grabs the frame at 1 s as PNG bytes on ffmpeg stdout, read without a text decode', async () => {
+    const png = await sharp({ create: { width: 320, height: 180, channels: 3, background: '#16a34a' } }).png().toBuffer();
+    const calls: Array<{ cmd: string; args: string[]; opts?: RunOptions }> = [];
+    setRunner(async (cmd, args, opts) => {
+      calls.push({ cmd, args, opts });
+      // What execFile hands back under `encoding: 'latin1'`: one char per byte.
+      return { stdout: png.toString('latin1'), stderr: '', code: 0 };
+    });
+    const src = path.join(dir, 'MOV00001.MP4');
+    await writeTinyMp4(src);
+    const out = path.join(dir, 'thumbs', '1', '5.webp');
+
+    const made = await withPath([await fakeFfmpegDir()], () => makeThumb({ path: src, kind: 'video', ext: 'mp4' }, out));
+
+    expect(made).toBe(true);
+    expect(await metaOf(out)).toMatchObject({ format: 'webp', width: 160, height: 90 });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ cmd: 'ffmpeg', args: FFMPEG_FRAME_ARGS(src), opts: { encoding: 'latin1' } });
+  });
+
+  it('is false without ffmpeg, which it never runs', async () => {
+    let ran = false;
+    setRunner(async () => {
+      ran = true;
+      return { stdout: '', stderr: '', code: 0 };
+    });
+    const src = path.join(dir, 'MOV00002.MP4');
+    await writeTinyMp4(src);
+    const out = path.join(dir, 'thumbs', '1', '6.webp');
+    const empty = path.join(dir, 'no-bin');
+    await mkdir(empty);
+
+    expect(await withPath([empty], () => makeThumb({ path: src, kind: 'video', ext: 'mp4' }, out))).toBe(false);
+    expect(ran).toBe(false);
+    expect(existsSync(out)).toBe(false);
+  });
+
+  it('is false when ffmpeg fails', async () => {
+    setRunner(async (cmd, args) => {
+      throw new SysError(cmd, args, 1, 'moov atom not found');
+    });
+    const src = path.join(dir, 'MOV00003.MP4');
+    await writeTinyMp4(src);
+    const out = path.join(dir, 'thumbs', '1', '7.webp');
+
+    expect(await withPath([await fakeFfmpegDir()], () => makeThumb({ path: src, kind: 'video', ext: 'mp4' }, out))).toBe(false);
+    expect(existsSync(out)).toBe(false);
+  });
+
+  describe.skipIf(!HAS_FFMPEG)('with a real ffmpeg', () => {
+    it('makes a WebP from a real MP4', async () => {
+      const src = path.join(dir, 'clip.mp4');
+      await run('ffmpeg', [
+        '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=320x240:d=2', '-pix_fmt', 'yuv420p', src,
+      ]);
+      const out = path.join(dir, 'thumbs', '1', '8.webp');
+
+      expect(await makeThumb({ path: src, kind: 'video', ext: 'mp4' }, out)).toBe(true);
+      expect(await metaOf(out)).toMatchObject({ format: 'webp', width: 160, height: 120 });
+    });
+  });
+});
+
+function memoryDb(): { db: Db; jobId: number } {
+  const db = openDb(':memory:');
+  migrateDb(db);
+  db.insert(volumes).values({ id: 'v1' }).run();
+  const jobId = db.insert(jobs).values({ volume_id: 'v1', status: 'running' }).returning({ id: jobs.id }).get().id;
+  return { db, jobId };
+}
+
+const addRow = (db: Db, jobId: number, relpath: string): number =>
+  db.insert(jobFiles).values({ job_id: jobId, relpath, status: 'imported' }).returning({ id: jobFiles.id }).get().id;
+
+const flagsOf = (db: Db, jobId: number) =>
+  db.select({ id: jobFiles.id, thumb: jobFiles.thumb }).from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
+
+const linesOf = (db: Db, jobId: number) =>
+  db.select().from(jobLog).where(eq(jobLog.job_id, jobId)).all().map((r) => `${r.level}: ${r.line}`);
+
+describe('thumbsForJob', () => {
+  it('flags only the rows whose thumbnail was made and returns how many', async () => {
+    const { db, jobId } = memoryDb();
+    const good = path.join(dir, 'A.JPG');
+    const empty = path.join(dir, 'B.JPG');
+    const png = path.join(dir, 'C.PNG');
+    await writeFile(good, TINY_JPEG);
+    await writeFile(empty, '');
+    await solidImage(png, 64, 48, 'png');
+    const files = [
+      { rowid: addRow(db, jobId, 'A.JPG'), path: good, kind: 'photo' as const, ext: 'jpg' },
+      { rowid: addRow(db, jobId, 'B.JPG'), path: empty, kind: 'photo' as const, ext: 'jpg' },
+      { rowid: addRow(db, jobId, 'C.PNG'), path: png, kind: 'photo' as const, ext: 'png' },
+    ];
+
+    const made = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus() }, jobId, files);
+
+    expect(made).toBe(2);
+    expect(flagsOf(db, jobId)).toEqual(files.map((f, i) => ({ id: f.rowid, thumb: i === 1 ? 0 : 1 })));
+    expect(files.map((f) => existsSync(thumbPath(dir, jobId, f.rowid)))).toEqual([true, false, true]);
+    expect(linesOf(db, jobId)).toEqual(['info: Made 2 of 3 thumbnails']);
+  });
+
+  it('makes at most two at a time', async () => {
+    const { db, jobId } = memoryDb();
+    let active = 0;
+    let peak = 0;
+    const counting = async (): Promise<boolean> => {
+      active++;
+      peak = Math.max(peak, active);
+      await delay(10);
+      active--;
+      return true;
+    };
+    const files = Array.from({ length: 6 }, (_, i) => ({
+      rowid: addRow(db, jobId, `${i}.JPG`),
+      path: path.join(dir, `${i}.JPG`),
+      kind: 'photo' as const,
+      ext: 'jpg',
+    }));
+
+    const made = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), makeThumb: counting }, jobId, files);
+
+    expect(made).toBe(6);
+    expect(peak).toBe(2);
+  });
+
+  it('hands makeThumb each file, its thumb path and the size', async () => {
+    const { db, jobId } = memoryDb();
+    const calls: unknown[] = [];
+    const recording = async (input: unknown, out: string, size?: number): Promise<boolean> => {
+      calls.push([input, out, size]);
+      return false;
+    };
+    const file = { rowid: addRow(db, jobId, 'A.MP4'), path: path.join(dir, 'A.MP4'), kind: 'video' as const, ext: 'mp4' };
+
+    expect(await thumbsForJob({ db, configDir: dir, size: 96, bus: new Bus(), makeThumb: recording }, jobId, [file])).toBe(0);
+
+    expect(calls).toEqual([[file, thumbPath(dir, jobId, file.rowid), 96]]);
+    expect(flagsOf(db, jobId)).toEqual([{ id: file.rowid, thumb: 0 }]);
+  });
+
+  it('starts no thumbnail once the signal aborts; the one under way still lands', async () => {
+    const { db, jobId } = memoryDb();
+    const controller = new AbortController();
+    let calls = 0;
+    const abortingFirst = async (): Promise<boolean> => {
+      calls++;
+      controller.abort('Device removed');
+      return true;
+    };
+    const files = Array.from({ length: 4 }, (_, i) => ({
+      rowid: addRow(db, jobId, `${i}.JPG`),
+      path: path.join(dir, `${i}.JPG`),
+      kind: 'photo' as const,
+      ext: 'jpg',
+    }));
+
+    const made = await thumbsForJob(
+      { db, configDir: dir, size: 160, bus: new Bus(), concurrency: 1, signal: controller.signal, makeThumb: abortingFirst },
+      jobId,
+      files,
+    );
+
+    expect(made).toBe(1);
+    expect(calls).toBe(1);
+    expect(flagsOf(db, jobId).map((r) => r.thumb)).toEqual([1, 0, 0, 0]);
+    expect(linesOf(db, jobId)).toEqual(['info: Thumbnails stopped by the cancel: 1 of 4 made']);
+  });
+});
+
+describe('clearThumbs', () => {
+  it('removes the thumbs directory and resets every flag', async () => {
+    const { db, jobId } = memoryDb();
+    const rowid = addRow(db, jobId, 'A.JPG');
+    db.update(jobFiles).set({ thumb: 1 }).run();
+    await mkdir(path.join(dir, 'thumbs', String(jobId)), { recursive: true });
+    await writeFile(thumbPath(dir, jobId, rowid), 'webp');
+
+    await clearThumbs(db, dir);
+
+    expect(existsSync(path.join(dir, 'thumbs'))).toBe(false);
+    expect(flagsOf(db, jobId)).toEqual([{ id: rowid, thumb: 0 }]);
+  });
+
+  it('is fine when there is no thumbs directory', async () => {
+    const { db } = memoryDb();
+    await expect(clearThumbs(db, dir)).resolves.toBeUndefined();
+  });
+});
+
+describe('thumbnails after an import, through the worker', () => {
+  const DCIM = 'DCIM/100TEST';
+  let worker: TestWorker;
+
+  beforeAll(async () => {
+    worker = await startWorker({
+      prepare: async (fakeDir) => {
+        for (const card of ['off', 'on']) {
+          const cardDir = path.join(fakeDir, card, ...DCIM.split('/'));
+          await mkdir(cardDir, { recursive: true });
+          await writeTinyJpeg(path.join(cardDir, 'A.JPG'), { DateTimeOriginal: '2026:10:23 14:30:01' });
+          await solidImage(path.join(cardDir, 'B.PNG'), 400, 300, 'png');
+          await writeFile(path.join(cardDir, 'C.JPG'), '');
+          await writeTinyMp4(path.join(cardDir, 'D.MP4'));
+        }
+      },
+    });
+    await worker.waitFor(
+      (s) => ['fake-off', 'fake-on'].every((id) => s.devices.some((d) => d.id === id && d.state === 'waiting')),
+      15_000,
+    );
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+  });
+
+  /** One folder exporter into `root`; auto-import off, so jobs start by hand. */
+  function configure(root: string, general: Record<string, unknown>): void {
+    const doc = {
+      version: 1,
+      general: { auto_import: false, ...general },
+      exporters: [{ id: 'nas', type: 'folder', name: 'NAS', enabled: true, order: 0, config: { root } }],
+      notifiers: [],
+    };
+    worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
+    worker.settings.reload();
+  }
+
+  async function importCard(volumeId: string): Promise<JobRow> {
+    const id = await worker.queue.enqueue(volumeId, 'manual');
+    await worker.queue.drain();
+    return worker.db.select().from(jobs).where(eq(jobs.id, id)).get()!;
+  }
+
+  const rowsOf = (jobId: number) =>
+    worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
+
+  it('makes no thumbs/ dir with thumbnails off', async () => {
+    configure(path.join(worker.configDir, 'nas-off'), { thumbnails: false });
+    const job = await importCard('fake-off');
+
+    expect(job.status).toBe('success');
+    expect(existsSync(path.join(worker.configDir, 'thumbs'))).toBe(false);
+    expect(rowsOf(job.id).map((r) => r.thumb)).toEqual([0, 0, 0, 0]);
+  });
+
+  it('makes a thumb_size WebP for each imported photo it can read and flags its row', async () => {
+    configure(path.join(worker.configDir, 'nas-on'), { thumbnails: true, thumb_size: 64 });
+    const job = await importCard('fake-on');
+
+    expect(job.status).toBe('success');
+    const rows = rowsOf(job.id);
+    const thumbs = Object.fromEntries(rows.map((r) => [path.posix.basename(r.relpath!), r.thumb]));
+    // The 0-byte JPEG cannot be decoded and the clip is not playable (or there is no ffmpeg).
+    expect(thumbs).toEqual({ 'A.JPG': 1, 'B.PNG': 1, 'C.JPG': 0, 'D.MP4': 0 });
+    for (const row of rows.filter((r) => r.thumb === 1)) {
+      const meta = await metaOf(thumbPath(worker.configDir, job.id, row.id));
+      expect(meta.format).toBe('webp');
+      expect(Math.max(meta.width ?? 0, meta.height ?? 0)).toBe(64);
+    }
+    expect(await readdir(path.join(worker.configDir, 'thumbs', String(job.id)))).toHaveLength(2);
+  });
+});

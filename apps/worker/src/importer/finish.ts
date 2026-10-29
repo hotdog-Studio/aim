@@ -33,7 +33,7 @@ async function runAfterExport(st: JobState): Promise<void> {
     .flatMap((p): MediaFile[] => (p.media === undefined ? [] : [p.media]));
   if (files.length === 0) return;
   try {
-    await afterExport(st.job.id, files);
+    await afterExport(st.job.id, files, st.token.signal);
   } catch (e) {
     st.log('warn', `After-export step failed: ${messageOf(e)}`);
   }
@@ -69,18 +69,20 @@ function finishEvent(status: JobStatus): NotifyEventName | undefined {
 }
 
 /**
- * Settles every file, derives the counters from the rows, writes the terminal row and notifies.
- * The work dir is removed by the caller.
+ * Settles every file, derives the counters and the outcome from the rows, runs the after-export
+ * step (thumbnails), then writes the terminal row and notifies. The work dir is removed by the caller.
  */
 export async function finishPhase(st: JobState): Promise<JobStatus> {
   setPhase(st, 'finishing');
   settleRemaining(st);
-  await runAfterExport(st);
   const { db } = st.deps;
   const rows = db.select().from(jobFiles).where(eq(jobFiles.job_id, st.job.id)).all();
   const results = db.select().from(exportResults).where(eq(exportResults.job_id, st.job.id)).all();
   const counts = countsFromRows(rows, results);
   const outcome = outcomeOf(st, counts);
+  // R120: every file has settled, so the outcome is fixed before the after-export step; a cancel
+  // or a pulled card while it runs stops it and leaves the job as its files determined.
+  await runAfterExport(st);
   updateJob(st, {
     status: outcome.status,
     message: outcome.message,

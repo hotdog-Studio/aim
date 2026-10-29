@@ -15,6 +15,11 @@ export interface RunOptions {
   env?: Record<string, string | undefined>;
   allowNonZero?: boolean;
   maxBuffer?: number;
+  /**
+   * How stdout and stderr are decoded; default utf8. `latin1` maps each byte to one char, so
+   * binary output survives: `Buffer.from(stdout, 'latin1')` gives the bytes back.
+   */
+  encoding?: 'utf8' | 'latin1';
 }
 
 const DEFAULT_MAX_BUFFER = 16 * 1024 * 1024;
@@ -50,7 +55,7 @@ async function realRun(cmd: string, args: string[], opts: RunOptions = {}): Prom
         env: { ...process.env, ...opts.env },
         timeout: opts.timeoutMs,
         maxBuffer: opts.maxBuffer ?? DEFAULT_MAX_BUFFER,
-        encoding: 'utf8',
+        encoding: opts.encoding ?? 'utf8',
         windowsHide: true,
       },
       (error, stdout, stderr) => {

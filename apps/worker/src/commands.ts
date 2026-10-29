@@ -16,13 +16,13 @@ import { rcloneInstalled } from './exporters/rclone.ts';
 import type { RcClient } from './exporters/rclone.ts';
 import { allowedRoots, listDirs } from './fsdirs.ts';
 import type { DirListing } from './fsdirs.ts';
-import { emptyDir } from './fsutil.ts';
 import { cardName } from './importer/state.ts';
 import type { JobQueue } from './jobs.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
 import { requestRetry } from './retry.ts';
 import { VIDEO_EXTENSIONS, extOf } from './scan.ts';
 import type { SettingsStore } from './settings-store.ts';
+import { clearThumbs } from './thumbs.ts';
 
 /**
  * Everything the API can ask the worker to do. Bodies arrive as the client sent them and each
@@ -231,9 +231,6 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
       return rcd.listRemotes();
     },
 
-    async clearThumbs() {
-      await emptyDir(path.join(deps.configDir, 'thumbs'));
-      db.update(jobFiles).set({ thumb: 0 }).run();
-    },
+    clearThumbs: () => clearThumbs(db, deps.configDir),
   };
 }
