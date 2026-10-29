@@ -12,6 +12,7 @@ import { makeCommands } from './commands.ts';
 import { endExiftool } from './dates.ts';
 import { DeviceManager } from './devices.ts';
 import { messageOf } from './errors.ts';
+import { setRcdProvider } from './exporters/rclone.ts';
 import { runImport } from './importer.ts';
 import type { ImportDeps } from './importer.ts';
 import { JobQueue } from './jobs.ts';
@@ -20,6 +21,7 @@ import { INTERRUPTED, cleanWorkDirs, failUnfinished, markInterruptedJobs, pruneJ
 import type { Stoppable } from './lifecycle.ts';
 import { builtinRegistry, loadDropIns } from './plugins/load.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
+import { SharedRcd, rcloneFlags } from './rclone/shared.ts';
 import { SettingsStore } from './settings-store.ts';
 import { BlockSource } from './sources/block.ts';
 import { FakeSource } from './sources/fake.ts';
@@ -39,6 +41,8 @@ export interface WorkerOptions {
   log?: (line: string) => void;
   /** Card sources; default: fake cards under AIM_FAKE_DEVICES, else block devices. */
   sources?: Source[];
+  /** The rclone rc API's loopback `host:port`; default 127.0.0.1:5572 (tests pass a free port). */
+  rcloneAddr?: string;
 }
 
 export interface WorkerHandle extends Stoppable {
@@ -146,6 +150,19 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     const token = await ensureWorkerToken(opts.configDir);
     const settings = new SettingsStore(db, env, { log: opts.log });
     settings.load();
+    // One rcd for every rclone instance, started on first use; the shutdown stops it, so no
+    // orphan is left holding the rc port.
+    const rcd = new SharedRcd({
+      configPath: path.join(opts.configDir, 'rclone', 'rclone.conf'),
+      addr: opts.rcloneAddr,
+      flags: () => rcloneFlags(settings.enabledExporters()),
+      log,
+    });
+    const removeRcd = setRcdProvider(() => rcd);
+    undo.push(async () => {
+      removeRcd();
+      await rcd.stop();
+    });
     const bus = new Bus();
     const plugins = builtinRegistry();
     await loadDropIns(path.join(opts.configDir, 'plugins'), plugins);
@@ -196,6 +213,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       },
       settings.onChange((s) => {
         devices.start(s.general.poll_interval_s * 1000);
+        rcd.refresh();
         // A card left waiting by the old settings (no exporter yet, say) gets the new answer (R33).
         devices.reevaluate().catch((e: unknown) => log(`re-evaluating cards failed: ${messageOf(e)}`));
       }),
@@ -227,7 +245,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       pluginErrors: () => plugins.errors,
       validateInstanceConfig: (kind, typeId, config) =>
         plugins.validateInstanceConfig(kind, typeId, config),
-      commands: makeCommands({ db, devices, queue, settings, plugins, configDir, env, tz: env.TZ }),
+      commands: makeCommands({ db, devices, queue, settings, plugins, configDir, env, tz: env.TZ, rcd: () => rcd }),
       testHooks: { db, devices, queue, settings, configDir, env },
       log,
       pingMs: opts.pingMs ?? 15000,

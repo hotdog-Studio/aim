@@ -2,13 +2,12 @@ import type { spawn, SpawnOptions } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs/promises';
-import net from 'node:net';
-import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
+import { freePort } from '../../test/helpers/net.ts';
 import { commandExists, SysError } from '../sys.ts';
 import { Rcd, RcloneError } from './rcd.ts';
 import type { JobStatus } from './rcd.ts';
@@ -501,18 +500,6 @@ describe('Rcd rc methods', () => {
     expect(await empty.rcd.list('b2:', '')).toEqual([]);
   });
 });
-
-/** A loopback port nothing listens on right now, so parallel test files never share an rcd. */
-async function freePort(): Promise<number> {
-  const server = net.createServer();
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
-  const { port } = server.address() as AddressInfo;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return port;
-}
 
 /** Polls `job/status` every 100 ms until the job has finished. */
 async function waitForJob(rcd: Rcd, id: number): Promise<JobStatus> {

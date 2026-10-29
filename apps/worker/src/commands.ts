@@ -12,6 +12,8 @@ import type { CardRules, VolumePatch } from '@aim/core/rules';
 import { parseRules } from './devices.ts';
 import type { DeviceManager } from './devices.ts';
 import { ConflictError, NotFoundError, ValidationError, fieldErrors, messageOf } from './errors.ts';
+import { rcloneInstalled } from './exporters/rclone.ts';
+import type { RcClient } from './exporters/rclone.ts';
 import { allowedRoots, listDirs } from './fsdirs.ts';
 import type { DirListing } from './fsdirs.ts';
 import { emptyDir } from './fsutil.ts';
@@ -41,7 +43,7 @@ export interface WorkerCommands {
   layoutPreview(body: { layout: unknown; root?: string }): Promise<{ paths: string[]; tree: TreeNode }>;
   pluginTest(body: PluginTestBody): Promise<TestResult>;
   listDirs(path: string | undefined): Promise<DirListing>;
-  /** None until the rclone exporter (Task 44). */
+  /** The remotes in rclone.conf (starting rcd); none when rclone is not installed. */
   rcloneRemotes(): Promise<string[]>;
   /** Removes every thumbnail and marks every file as having none. */
   clearThumbs(): Promise<void>;
@@ -57,6 +59,8 @@ export interface CommandDeps {
   env: NodeJS.ProcessEnv;
   /** Zone for the samples' mtime and import wall clocks (process zone when omitted). */
   tz?: string;
+  /** The worker's shared rclone rcd (R90). */
+  rcd: () => RcClient;
 }
 
 /** How many of the last successful job's files the layout preview renders. */
@@ -219,7 +223,13 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
 
     listDirs: (p) => listDirs(p, allowedRoots(deps.env)),
 
-    rcloneRemotes: () => Promise.resolve([]),
+    // An rc error reaches the API as a 500, which the web's remote picker shows.
+    async rcloneRemotes() {
+      if (!(await rcloneInstalled())) return [];
+      const rcd = deps.rcd();
+      await rcd.ensure();
+      return rcd.listRemotes();
+    },
 
     async clearThumbs() {
       await emptyDir(path.join(deps.configDir, 'thumbs'));

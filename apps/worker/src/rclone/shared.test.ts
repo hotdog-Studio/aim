@@ -1,0 +1,180 @@
+import type { ExporterInstance } from '@aim/core/settings';
+import type { RcdOptions } from './rcd.ts';
+import { SharedRcd, rcloneFlags } from './shared.ts';
+import type { ManagedRcd } from './shared.ts';
+
+const rclone = (id: string, config: Record<string, unknown>, enabled = true): ExporterInstance => ({
+  id,
+  type: 'rclone',
+  name: id,
+  enabled,
+  order: 0,
+  config,
+});
+
+describe('rcloneFlags', () => {
+  it('unions the allowlisted extra_flags of the enabled rclone instances, each once, in instance order', () => {
+    expect(
+      rcloneFlags([
+        rclone('b2', { extra_flags: ['--fast-list', '--b2-hard-delete=false'] }),
+        { ...rclone('nas', { extra_flags: ['--sftp-set-modtime=false'] }), type: 'folder' },
+        rclone('cold', { extra_flags: ['--s3-storage-class=GLACIER'] }, false),
+        rclone('nas', { extra_flags: ['--sftp-set-modtime=false', '--fast-list', '--rm-rf', 7] }),
+        rclone('bare', {}),
+        rclone('odd', { extra_flags: '--fast-list' }),
+      ]),
+    ).toEqual(['--fast-list', '--b2-hard-delete=false', '--sftp-set-modtime=false']);
+  });
+});
+
+/** A stand-in rcd whose stop() settles once `stopped` does. */
+function standIn(stopped: Promise<void>) {
+  return {
+    ensure: vi.fn(async () => undefined),
+    listRemotes: vi.fn(async () => ['local']),
+    fsInfo: vi.fn(async () => ({ Name: 'local', Hashes: [] })),
+    stat: vi.fn(async () => null),
+    copyFile: vi.fn(async () => 7),
+    jobStatus: vi.fn(async () => ({ finished: true, success: true, error: '' })),
+    stats: vi.fn(async () => ({ bytes: 3 })),
+    stopJob: vi.fn(async () => undefined),
+    list: vi.fn(async () => []),
+    stop: vi.fn(() => stopped),
+  } satisfies ManagedRcd;
+}
+
+/** One rcd the SharedRcd built: its options, and `release()` to let its stop() finish. */
+interface Built {
+  readonly opts: RcdOptions;
+  readonly rcd: ReturnType<typeof standIn>;
+  release(): void;
+}
+
+function harness(initial: string[] = []) {
+  let flags = initial;
+  const built: Built[] = [];
+  const log = vi.fn<(line: string) => void>();
+  const shared = new SharedRcd({
+    configPath: '/config/rclone/rclone.conf',
+    addr: '127.0.0.1:5999',
+    flags: () => flags,
+    log,
+    build: (opts) => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const rcd = standIn(promise);
+      built.push({ opts, rcd, release: resolve });
+      return rcd;
+    },
+  });
+  return {
+    shared,
+    built,
+    log,
+    setFlags: (next: string[]) => {
+      flags = next;
+    },
+  };
+}
+
+describe('SharedRcd', () => {
+  it('builds one rcd on first use, with the config, the address and the flags of that moment', async () => {
+    const h = harness(['--fast-list']);
+    expect(h.built).toEqual([]);
+    await h.shared.ensure();
+    expect(await h.shared.listRemotes()).toEqual(['local']);
+    h.setFlags(['--size-only']);
+    await h.shared.ensure();
+    expect(h.built).toHaveLength(1);
+    expect(h.built[0]!.opts).toEqual({
+      configPath: '/config/rclone/rclone.conf',
+      addr: '127.0.0.1:5999',
+      extraFlags: ['--fast-list'],
+    });
+    expect(h.built[0]!.rcd.ensure).toHaveBeenCalledTimes(2);
+  });
+
+  it('passes every rc call through to the rcd', async () => {
+    const h = harness();
+    expect(await h.shared.fsInfo('local:/x')).toEqual({ Name: 'local', Hashes: [] });
+    expect(await h.shared.stat('local:/x', 'a')).toBeNull();
+    expect(await h.shared.copyFile('/card', 'a', 'local:/x', 'a', { CheckSum: true })).toBe(7);
+    expect(await h.shared.jobStatus(7)).toMatchObject({ finished: true });
+    expect(await h.shared.stats('job/7')).toEqual({ bytes: 3 });
+    await h.shared.stopJob(7);
+    expect(await h.shared.list('local:/x', '', 1)).toEqual([]);
+    const { rcd } = h.built[0]!;
+    expect(rcd.fsInfo).toHaveBeenCalledWith('local:/x');
+    expect(rcd.stat).toHaveBeenCalledWith('local:/x', 'a');
+    expect(rcd.copyFile).toHaveBeenCalledWith('/card', 'a', 'local:/x', 'a', { CheckSum: true });
+    expect(rcd.jobStatus).toHaveBeenCalledWith(7);
+    expect(rcd.stats).toHaveBeenCalledWith('job/7');
+    expect(rcd.stopJob).toHaveBeenCalledWith(7);
+    expect(rcd.list).toHaveBeenCalledWith('local:/x', '', 1);
+  });
+
+  it('keeps the rcd when the settings change but the flags do not, and builds nothing before first use', async () => {
+    const h = harness(['--fast-list']);
+    h.shared.refresh();
+    expect(h.built).toEqual([]);
+    await h.shared.ensure();
+    h.shared.refresh();
+    await h.shared.ensure();
+    expect(h.built).toHaveLength(1);
+    expect(h.built[0]!.rcd.stop).not.toHaveBeenCalled();
+  });
+
+  it('stops an rcd whose flags changed, and starts the next only once it has exited', async () => {
+    const h = harness(['--fast-list']);
+    await h.shared.ensure();
+    h.setFlags(['--fast-list', '--s3-storage-class=GLACIER']);
+    h.shared.refresh();
+    const old = h.built[0]!;
+    expect(old.rcd.stop).toHaveBeenCalledTimes(1);
+
+    let started = false;
+    const next = h.shared.ensure().then(() => {
+      started = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(started).toBe(false);
+    old.release();
+    await next;
+    expect(h.built).toHaveLength(2);
+    expect(h.built[1]!.opts.extraFlags).toEqual(['--fast-list', '--s3-storage-class=GLACIER']);
+    expect(h.built[1]!.rcd.ensure).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs an rcd that does not stop cleanly and still moves on', async () => {
+    const h = harness(['--fast-list']);
+    await h.shared.ensure();
+    h.built[0]!.rcd.stop.mockRejectedValueOnce(new Error('kill EPERM'));
+    h.setFlags([]);
+    h.shared.refresh();
+    await h.shared.ensure();
+    expect(h.log).toHaveBeenCalledWith('rclone rcd did not stop cleanly: kill EPERM');
+    expect(h.built).toHaveLength(2);
+  });
+
+  it('stop() stops the rcd and waits for it; nothing is built after', async () => {
+    const h = harness();
+    await h.shared.ensure();
+    let stopped = false;
+    const stopping = h.shared.stop().then(() => {
+      stopped = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(stopped).toBe(false);
+    h.built[0]!.release();
+    await stopping;
+    expect(h.built[0]!.rcd.stop).toHaveBeenCalledTimes(1);
+    await expect(h.shared.ensure()).rejects.toThrow('rclone rcd is shut down');
+    await expect(h.shared.listRemotes()).rejects.toThrow('rclone rcd is shut down');
+    expect(h.built).toHaveLength(1);
+  });
+
+  it('stop() before any use builds nothing', async () => {
+    const h = harness();
+    await h.shared.stop();
+    expect(h.built).toEqual([]);
+  });
+});

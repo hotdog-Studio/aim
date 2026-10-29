@@ -1,0 +1,413 @@
+import path from 'node:path';
+import pLimit from 'p-limit';
+import type { LimitFunction } from 'p-limit';
+import { z } from 'zod';
+import { FolderLayoutSchema, resolvePath, validateLayout } from '@aim/core/layout';
+import type { ExportContext, ExporterType, FileResult, MediaFile, TestResult } from '@aim/core/plugins';
+import { errorMessage } from '../plugins/registry.ts';
+import { RcloneError } from '../rclone/rcd.ts';
+import type { JobStatus, Rcd, StatItem } from '../rclone/rcd.ts';
+import { commandExists, SysError } from '../sys.ts';
+import { DestinationClaims } from './claims.ts';
+import { withSuffix } from './folder.ts';
+
+/** The backends whose own options (`--<backend>-<option>[=value]`) an instance may set. */
+const FLAG_BACKENDS = ['s3', 'drive', 'b2', 'sftp', 'smb', 'onedrive', 'azureblob', 'gcs', 'webdav', 'ftp'];
+/** The bare global switches an instance may set. */
+const FLAG_SWITCHES = ['fast-list', 'no-check-dest', 'ignore-checksum', 'size-only'];
+
+/** The `extra_flags` an rclone instance may add to rcd: backend options and four safe switches. */
+export const RCLONE_FLAG_ALLOWLIST = new RegExp(
+  `^--(${FLAG_BACKENDS.join('|')})-[a-z0-9-]+(=.*)?$|^--(${FLAG_SWITCHES.join('|')})$`,
+);
+
+export const RcloneConfigSchema = FolderLayoutSchema.extend({
+  remote: z.string().min(1).meta({ options: 'rclone/remotes' }),
+  path: z.string().default(''),
+  transfers: z.number().int().min(1).max(32).default(4),
+  checksum: z.boolean().default(true),
+  bwlimit: z.string().default(''),
+  extra_flags: z.array(z.string().regex(RCLONE_FLAG_ALLOWLIST, 'Flag not allowed')).default([]),
+});
+export type RcloneConfig = z.infer<typeof RcloneConfigSchema>;
+
+/** What the exporter asks of rcd: an `Rcd`, the worker's shared one, or a test's stand-in. */
+export type RcClient = Pick<
+  Rcd,
+  'ensure' | 'listRemotes' | 'fsInfo' | 'stat' | 'copyFile' | 'jobStatus' | 'stats' | 'stopJob' | 'list'
+>;
+
+const RCLONE = 'rclone';
+const NOT_INSTALLED = 'rclone is not installed';
+const NO_RCD = 'No rclone rcd is set up in this process';
+const CANCELLED = 'Cancelled';
+const COPY_FAILED = 'rclone copy failed';
+const PATH_MISSING = 'Path does not exist yet';
+/** `job/status` is polled at once, then after 50, 100, 200 and 400 ms, then every 500 ms. */
+const FIRST_POLL_MS = 50;
+const POLL_MS = 500;
+/** How often `core/stats` is sampled for the bytes of the copies in flight. */
+const STATS_MS = 1000;
+
+let provider: (() => RcClient) | null = null;
+let lookup: typeof commandExists | null = null;
+
+/**
+ * Installs how `validate()`, `test()` and `export()` reach the worker's rcd (R90); null removes
+ * it. The returned function removes `fn` again, unless another provider has replaced it.
+ */
+export function setRcdProvider(fn: (() => RcClient) | null): () => void {
+  provider = fn;
+  return () => {
+    if (provider === fn) provider = null;
+  };
+}
+
+/** Test seam: replace the PATH lookup for `rclone`; null restores `commandExists`. */
+export function setCommandExists(fn: typeof commandExists | null): void {
+  lookup = fn;
+}
+
+/** Whether the rclone binary is on PATH. */
+export function rcloneInstalled(): Promise<boolean> {
+  return (lookup ?? commandExists)(RCLONE);
+}
+
+/** The rcd of the installed provider; undefined when none is installed. */
+const installedRcd = (): RcClient | undefined => provider?.();
+
+/** `p` without trailing slashes; a root `/` stays. */
+function trimSlashes(p: string): string {
+  let end = p.length;
+  while (end > 1 && p[end - 1] === '/') end--;
+  return p.slice(0, end);
+}
+
+const fsOf = (config: RcloneConfig): string => `${config.remote}:${trimSlashes(config.path)}`;
+
+/** The rclone path of `remote` under `dstFs`. */
+function locationOf(dstFs: string, remote: string): string {
+  return dstFs.endsWith(':') || dstFs.endsWith('/') ? dstFs + remote : `${dstFs}/${remote}`;
+}
+
+/** `remote:path`, and the file's layout rendered relative to it. */
+export function destFor(
+  config: RcloneConfig,
+  file: MediaFile,
+  ctx: ExportContext,
+): { dstFs: string; dstRemote: string } {
+  const rendered = resolvePath('/', config, ctx.tokenContext(file), path.posix.extname(file.relpath));
+  return { dstFs: fsOf(config), dstRemote: rendered.slice(1) };
+}
+
+/** A failed rc call as a message: rclone's own words, or why rcd could not be reached. */
+function rcError(err: unknown): string {
+  if (err instanceof RcloneError || err instanceof SysError) return err.message;
+  return `rclone rcd unreachable: ${errorMessage(err)}`;
+}
+
+const isDirNotFound = (err: unknown): boolean =>
+  err instanceof RcloneError && err.message.toLowerCase().includes('directory not found');
+
+const flagProblems = (flags: string[]): string[] =>
+  flags.filter((f) => !RCLONE_FLAG_ALLOWLIST.test(f)).map((f) => `Flag not allowed: ${f}`);
+
+/** Why `remote` cannot be written: no rclone, no rcd, or a name rclone.conf does not have. */
+async function remoteProblems(remote: string): Promise<string[]> {
+  if (!(await rcloneInstalled())) return [NOT_INSTALLED];
+  const rcd = installedRcd();
+  if (rcd === undefined) return [NO_RCD];
+  try {
+    await rcd.ensure();
+    const remotes = await rcd.listRemotes();
+    return remotes.includes(remote) ? [] : [`Unknown rclone remote "${remote}"`];
+  } catch (err) {
+    return [rcError(err)];
+  }
+}
+
+async function validateRclone(cfg: RcloneConfig): Promise<string[]> {
+  return [...validateLayout(cfg), ...flagProblems(cfg.extra_flags), ...(await remoteProblems(cfg.remote))];
+}
+
+/** Lists the destination root one level deep: it exists, or it is made by the first copy. */
+async function listRoot(rcd: RcClient, dstFs: string, name: string): Promise<TestResult> {
+  try {
+    await rcd.list(dstFs, '', 1);
+    return { ok: true, message: `${name} remote, path exists` };
+  } catch (err) {
+    if (!isDirNotFound(err)) throw err;
+    return { ok: true, message: `${name} remote`, warning: PATH_MISSING };
+  }
+}
+
+async function testRclone(cfg: RcloneConfig): Promise<TestResult> {
+  if (!(await rcloneInstalled())) return { ok: false, message: NOT_INSTALLED };
+  const rcd = installedRcd();
+  if (rcd === undefined) return { ok: false, message: NO_RCD };
+  const dstFs = fsOf(cfg);
+  try {
+    await rcd.ensure();
+    const { Name } = await rcd.fsInfo(dstFs);
+    return await listRoot(rcd, dstFs, Name);
+  } catch (err) {
+    return { ok: false, message: rcError(err) };
+  }
+}
+
+const failure = (file: MediaFile, error: string): FileResult => ({ file, status: 'failed', error });
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** What a name at the destination holds for a file: nothing, a file of its size (R102), or something else. */
+type Probe = 'free' | 'same' | 'taken';
+
+function probe(item: StatItem | null, size: number): Probe {
+  if (item === null) return 'free';
+  return !item.IsDir && item.Size === size ? 'same' : 'taken';
+}
+
+/** The registry key of an rclone location, apart from every folder path. */
+const claimKeyOf = (location: string): string => `rclone ${location}`;
+
+/** A copy job in flight: its file and how many of its bytes progress has had. */
+interface InFlight {
+  readonly file: MediaFile;
+  reported: number;
+}
+
+/** Results in the order they land; `take()` waits for the next one. */
+class Arrivals {
+  private readonly ready: FileResult[] = [];
+  private readonly waiting: Array<(r: FileResult) => void> = [];
+
+  push(r: FileResult): void {
+    const taker = this.waiting.shift();
+    if (taker === undefined) this.ready.push(r);
+    else taker(r);
+  }
+
+  take(): Promise<FileResult> {
+    const r = this.ready.shift();
+    return r === undefined ? new Promise((resolve) => this.waiting.push(resolve)) : Promise.resolve(r);
+  }
+}
+
+/**
+ * One `export()` call: each file is an async `operations/copyfile` job under a limit of
+ * `transfers`, its destination name claimed in the process (R38), and a `core/stats` sampler
+ * turns the bytes of the jobs in flight into progress.
+ */
+class RcloneExport {
+  private readonly limit: LimitFunction;
+  private readonly started: Array<Promise<void>> = [];
+  private readonly arrivals = new Arrivals();
+  private readonly jobs = new Map<number, InFlight>();
+  private readonly stopsSent = new Set<number>();
+  private readonly claims = new DestinationClaims(claimKeyOf);
+  private readonly dstFs: string;
+  private readonly cfg: RcloneConfig;
+  private readonly ctx: ExportContext;
+  private readonly rcd: RcClient;
+  private stopped = false;
+  private verified = false;
+  private sampler: NodeJS.Timeout | undefined;
+  private sampling: Promise<void> | undefined;
+
+  constructor(cfg: RcloneConfig, ctx: ExportContext, rcd: RcClient) {
+    this.cfg = cfg;
+    this.ctx = ctx;
+    this.rcd = rcd;
+    this.limit = pLimit(cfg.transfers);
+    this.dstFs = fsOf(cfg);
+  }
+
+  /** Every file's result as it lands; every file fails when rcd or the destination cannot be reached. */
+  async *results(files: MediaFile[]): AsyncGenerator<FileResult> {
+    const problem = await this.prepare();
+    if (problem !== undefined) {
+      yield* files.map((file) => failure(file, problem));
+      return;
+    }
+    this.sampler = setInterval(() => this.sampleOnce(), STATS_MS);
+    for (const file of files) this.started.push(this.limit(() => this.run(file)));
+    // An async generator awaits a yielded promise before handing the value out.
+    for (let left = files.length; left > 0; left--) yield this.arrivals.take();
+  }
+
+  /** Stops the jobs still in flight and waits for every task, so nothing outlives the call. */
+  async finish(): Promise<void> {
+    this.stopped = true;
+    clearInterval(this.sampler);
+    await Promise.allSettled([...this.jobs.keys()].map((id) => this.stopJob(id)));
+    await Promise.allSettled([...this.started, this.sampling]);
+    this.claims.release();
+  }
+
+  private isStopped(): boolean {
+    return this.stopped || this.ctx.cancelled();
+  }
+
+  /** Starts rcd and reads whether the destination keeps a hash; the problem when it cannot. */
+  private async prepare(): Promise<string | undefined> {
+    try {
+      await this.rcd.ensure();
+      const { Hashes } = await this.rcd.fsInfo(this.dstFs);
+      this.verified = this.cfg.checksum && Hashes.length > 0;
+      return undefined;
+    } catch (err) {
+      return rcError(err);
+    }
+  }
+
+  private async run(file: MediaFile): Promise<void> {
+    this.arrivals.push(await this.exportFile(file));
+  }
+
+  /** Never throws: a layout or rc error becomes a `failed` result. */
+  private async exportFile(file: MediaFile): Promise<FileResult> {
+    if (this.isStopped()) return failure(file, CANCELLED);
+    let remote: string;
+    try {
+      remote = destFor(this.cfg, file, this.ctx).dstRemote;
+    } catch (err) {
+      return failure(file, errorMessage(err));
+    }
+    try {
+      return await this.place(file, remote);
+    } catch (err) {
+      return failure(file, rcError(err));
+    }
+  }
+
+  private async place(file: MediaFile, remote: string): Promise<FileResult> {
+    const target = await this.target(file, remote, 0);
+    const location = locationOf(this.dstFs, target.remote);
+    if (target.present) return { file, status: 'skipped', location, verified: false };
+    // A cancel that landed during the stat starts no copy.
+    if (this.isStopped()) return failure(file, CANCELLED);
+    return this.copy(file, target.remote, location);
+  }
+
+  /**
+   * `remote`, then `_1`, `_2`, …: the first name no export in the process claimed that is free
+   * (copy there) or holds a file of this size (R102: it is there already). The name is claimed
+   * after the stat's await and before it is returned, so two exports never pick one name.
+   */
+  private async target(file: MediaFile, remote: string, n: number): Promise<{ remote: string; present: boolean }> {
+    const candidate = n === 0 ? remote : withSuffix(remote, n);
+    const location = locationOf(this.dstFs, candidate);
+    if (!this.claims.isClaimed(location)) {
+      const found = probe(await this.rcd.stat(this.dstFs, candidate), file.size);
+      if (found !== 'taken' && this.claims.tryClaim(location)) return { remote: candidate, present: found === 'same' };
+    }
+    return this.target(file, remote, n + 1);
+  }
+
+  /** One copy job, run to its end; progress has its bytes while it runs and the rest once it lands. */
+  private async copy(file: MediaFile, remote: string, location: string): Promise<FileResult> {
+    const id = await this.rcd.copyFile(path.dirname(file.path), path.basename(file.path), this.dstFs, remote, {
+      BwLimit: this.cfg.bwlimit || undefined,
+      CheckSum: this.cfg.checksum,
+      Transfers: this.cfg.transfers,
+    });
+    const job: InFlight = { file, reported: 0 };
+    this.jobs.set(id, job);
+    const status = await this.waitJob(id, 0).finally(() => this.jobs.delete(id));
+    if (!status.success) return failure(file, status.error || COPY_FAILED);
+    this.report(job, file.size);
+    return { file, status: 'done', location, verified: this.verified };
+  }
+
+  /** Polls `job/status` until the job ends, sooner at first; a cancel stops the job on the way. */
+  private async waitJob(id: number, polls: number): Promise<JobStatus> {
+    if (this.isStopped()) await this.stopJob(id);
+    const status = await this.rcd.jobStatus(id);
+    if (status.finished) return status;
+    await sleep(Math.min(POLL_MS, FIRST_POLL_MS * 2 ** polls));
+    return this.waitJob(id, polls + 1);
+  }
+
+  /** `job/stop`, once per job; when it fails, the polls still see the job end or rcd gone. */
+  private async stopJob(id: number): Promise<void> {
+    if (this.stopsSent.has(id)) return;
+    this.stopsSent.add(id);
+    try {
+      await this.rcd.stopJob(id);
+    } catch (err) {
+      this.ctx.log('warn', `rclone job ${id} was not stopped: ${rcError(err)}`);
+    }
+  }
+
+  /** One round of `core/stats`, unless the last one is still out. */
+  private sampleOnce(): void {
+    this.sampling ??= this.sample().finally(() => {
+      this.sampling = undefined;
+    });
+  }
+
+  private async sample(): Promise<void> {
+    await Promise.all([...this.jobs].map(([id, job]) => this.sampleJob(id, job)));
+  }
+
+  private async sampleJob(id: number, job: InFlight): Promise<void> {
+    try {
+      const { bytes } = await this.rcd.stats(`job/${id}`);
+      this.report(job, bytes);
+    } catch {
+      // A missed sample is made up by the next one, or by the job's end.
+    }
+  }
+
+  /** Gives progress the bytes of `job` it has not had yet, up to the file's size. */
+  private report(job: InFlight, bytes: number): void {
+    const delta = Math.min(bytes, job.file.size) - job.reported;
+    if (delta <= 0) return;
+    job.reported += delta;
+    this.ctx.progress(delta, job.file.relpath);
+  }
+}
+
+/** `results` until the job is cancelled: nothing more is yielded once `ctx.cancelled()` holds. */
+async function* untilCancelled(
+  results: AsyncIterable<FileResult> | Iterable<FileResult>,
+  ctx: ExportContext,
+): AsyncGenerator<FileResult> {
+  for await (const r of results) {
+    if (ctx.cancelled()) return;
+    yield r;
+    // Checked again here so a cancel stops the jobs in flight now, not when the next file lands.
+    if (ctx.cancelled()) return;
+  }
+}
+
+async function* exportFiles(cfg: RcloneConfig, files: MediaFile[], ctx: ExportContext): AsyncGenerator<FileResult> {
+  const rcd = installedRcd();
+  if (rcd === undefined) {
+    yield* untilCancelled(
+      files.map((file) => failure(file, NO_RCD)),
+      ctx,
+    );
+    return;
+  }
+  const run = new RcloneExport(cfg, ctx, rcd);
+  try {
+    yield* untilCancelled(run.results(files), ctx);
+  } finally {
+    // Also on a cancel, an error or a consumer that stops early: no copy job is left running.
+    await run.finish();
+  }
+}
+
+export const rcloneExporter: ExporterType<typeof RcloneConfigSchema> = {
+  pluginKind: 'exporter',
+  typeId: 'rclone',
+  displayName: 'rclone',
+  config: RcloneConfigSchema,
+  supportsTest: true,
+  create: (_instanceId, config) => ({
+    validate: () => validateRclone(config),
+    test: () => testRclone(config),
+    export: (files, ctx) => exportFiles(config, files, ctx),
+  }),
+};

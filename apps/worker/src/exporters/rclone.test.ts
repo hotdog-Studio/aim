@@ -1,0 +1,750 @@
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, open, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { z } from 'zod';
+import type { FileResult, MediaFile } from '@aim/core/plugins';
+import { startWorker } from '../../test/harness.ts';
+import { makeTestContext } from '../../test/helpers/context.ts';
+import type { TestExportContext } from '../../test/helpers/context.ts';
+import { freePort } from '../../test/helpers/net.ts';
+import { Rcd, RcloneError } from '../rclone/rcd.ts';
+import type { FsInfo, ListItem } from '../rclone/rcd.ts';
+import { commandExists, run, SysError } from '../sys.ts';
+import { BUILTIN_EXPORTERS } from './index.ts';
+import {
+  RCLONE_FLAG_ALLOWLIST,
+  RcloneConfigSchema,
+  destFor,
+  rcloneExporter,
+  setCommandExists,
+  setRcdProvider,
+} from './rclone.ts';
+import type { RcClient } from './rclone.ts';
+
+const MTIME = Date.UTC(2026, 9, 23, 14, 30, 12);
+const TAKEN = { year: 2026, month: 10, day: 23, hour: 14, minute: 30, second: 12 };
+const ARW = 'DCIM/100MSDCF/DSC04512.ARW';
+const DATED = '2026/2026-10-23';
+const NAME = `${DATED}/DSC04512.ARW`;
+const BASE = { remote: 'local', path: '/dst' };
+const DST_FS = 'local:/dst';
+const NO_RCD = 'No rclone rcd is set up in this process';
+const TIMEOUT = 30_000;
+
+let nextRowId = 1;
+const contexts: TestExportContext[] = [];
+
+function context(): TestExportContext {
+  const ctx = makeTestContext();
+  contexts.push(ctx);
+  return ctx;
+}
+
+afterEach(async () => {
+  setRcdProvider(null);
+  setCommandExists(null);
+  vi.useRealTimers();
+  await Promise.all(contexts.splice(0).map((c) => c.cleanup()));
+});
+
+/** A card file that exists only as a description: the stand-in rcd never reads it. */
+function media(relpath = ARW, size = 1000): MediaFile {
+  return { path: `/card/${relpath}`, relpath, size, mtime: MTIME, taken: TAKEN, kind: 'photo', fileRowId: nextRowId++ };
+}
+
+interface FakeJob {
+  readonly dst: string;
+  readonly size: number;
+  /** The bytes each unfinished poll moves. */
+  readonly step: number;
+  unfinished: number;
+  bytes: number;
+  stopped: boolean;
+}
+
+const at = (fs: string, remote: string): string => `${fs}|${remote}`;
+
+/**
+ * A stand-in for the rc API: objects on the destination by `<fs>|<remote>`, async copy jobs that
+ * answer `job/status` unfinished `polls(dstRemote)` times (moving bytes each time), then land.
+ */
+class FakeRc implements RcClient {
+  remotes = ['local'];
+  info: FsInfo = { Name: 'local', Hashes: ['md5', 'sha1'] };
+  /** The `error` every job ends with; '' lets them succeed. */
+  jobError = '';
+  polls: (dstRemote: string) => number = () => 0;
+  readonly objects = new Map<string, number>();
+  readonly jobs = new Map<number, FakeJob>();
+  private readonly sizes = new Map<string, number>();
+  private nextId = 1;
+
+  readonly ensure = vi.fn<RcClient['ensure']>(async () => undefined);
+  readonly listRemotes = vi.fn<RcClient['listRemotes']>(async () => this.remotes);
+  readonly fsInfo = vi.fn<RcClient['fsInfo']>(async () => this.info);
+  readonly list = vi.fn<RcClient['list']>(async (): Promise<ListItem[]> => []);
+  readonly stat = vi.fn<RcClient['stat']>(async (fs, remote) => {
+    const size = this.objects.get(at(fs, remote));
+    return size === undefined ? null : { Size: size, ModTime: '2026-10-23T14:30:12Z', IsDir: false };
+  });
+  readonly copyFile = vi.fn<RcClient['copyFile']>(async (srcFs, srcRemote, dstFs, dstRemote) => {
+    const id = this.nextId++;
+    const size = this.sizes.get(at(srcFs, srcRemote)) ?? 0;
+    const unfinished = this.polls(dstRemote);
+    const step = Math.floor(size / (unfinished + 1));
+    this.jobs.set(id, { dst: at(dstFs, dstRemote), size, step, unfinished, bytes: 0, stopped: false });
+    return id;
+  });
+  readonly jobStatus = vi.fn<RcClient['jobStatus']>(async (id) => {
+    const job = this.jobs.get(id)!;
+    if (job.stopped) return { finished: true, success: false, error: 'context canceled' };
+    if (job.unfinished > 0) {
+      job.bytes += job.step;
+      job.unfinished--;
+      return { finished: false, success: false, error: '' };
+    }
+    if (this.jobError !== '') return { finished: true, success: false, error: this.jobError };
+    job.bytes = job.size;
+    this.objects.set(job.dst, job.size);
+    return { finished: true, success: true, error: '' };
+  });
+  readonly stats = vi.fn<RcClient['stats']>(async (group) => ({ bytes: this.jobs.get(Number(group?.slice(4)))?.bytes ?? 0 }));
+  readonly stopJob = vi.fn<RcClient['stopJob']>(async (id) => {
+    this.jobs.get(id)!.stopped = true;
+  });
+
+  /** Makes `files` readable by copy jobs. */
+  serve(...files: MediaFile[]): this {
+    for (const f of files) this.sizes.set(at(path.dirname(f.path), path.basename(f.path)), f.size);
+    return this;
+  }
+
+  copiedTo(): string[] {
+    return this.copyFile.mock.calls.map((c) => c[3]);
+  }
+}
+
+function installed(fake = new FakeRc()): FakeRc {
+  setRcdProvider(() => fake);
+  return fake;
+}
+
+const exporterFor = (config: Record<string, unknown> = {}) =>
+  rcloneExporter.create('nas', RcloneConfigSchema.parse({ ...BASE, ...config }));
+
+async function collect(results: AsyncIterable<FileResult>, onResult?: () => void): Promise<FileResult[]> {
+  const out: FileResult[] = [];
+  for await (const r of results) {
+    out.push(r);
+    onResult?.();
+  }
+  return out;
+}
+
+const runExport = (config: Record<string, unknown>, files: MediaFile[], ctx = context()) =>
+  collect(exporterFor(config).export(files, ctx));
+
+/** The locations in code-unit order: `.ARW` before `_1.ARW`. */
+const byLocation = (results: FileResult[]) => results.map((r) => r.location!).sort((a, b) => (a < b ? -1 : 1));
+
+describe('the rclone config', () => {
+  it('is the allowlist pattern of the plan', () => {
+    expect(RCLONE_FLAG_ALLOWLIST.source).toBe(
+      String.raw`^--(s3|drive|b2|sftp|smb|onedrive|azureblob|gcs|webdav|ftp)-[a-z0-9-]+(=.*)?$|^--(fast-list|no-check-dest|ignore-checksum|size-only)$`,
+    );
+    expect(RCLONE_FLAG_ALLOWLIST.flags).toBe('');
+  });
+
+  it('allows backend flags and the four bare flags, nothing else', () => {
+    const allowed = ['--s3-storage-class=GLACIER', '--drive-chunk-size=64M', '--sftp-set-modtime', '--fast-list', '--no-check-dest', '--ignore-checksum', '--size-only'];
+    const refused = ['--rm-rf', '--delete-after', '--fast-list=1', '--s3', '--S3-storage-class=x', '--config=/etc/x', '-v'];
+    expect(allowed.filter((f) => RCLONE_FLAG_ALLOWLIST.test(f))).toEqual(allowed);
+    expect(refused.filter((f) => RCLONE_FLAG_ALLOWLIST.test(f))).toEqual([]);
+  });
+
+  it('defaults transfers, checksum, bwlimit, path and flags, and offers the remotes as options', () => {
+    expect(RcloneConfigSchema.parse({ remote: 'b2' })).toMatchObject({
+      remote: 'b2',
+      path: '',
+      transfers: 4,
+      checksum: true,
+      bwlimit: '',
+      extra_flags: [],
+      folder_template: '{YYYY}/{YYYY}-{MM}-{DD}',
+    });
+    const schema = z.toJSONSchema(RcloneConfigSchema, { io: 'input' }) as { properties: Record<string, { options?: string }> };
+    expect(schema.properties.remote.options).toBe('rclone/remotes');
+  });
+
+  it('refuses a flag off the allowlist, an empty remote and out-of-range transfers', () => {
+    const issues = (config: unknown) => RcloneConfigSchema.safeParse(config).error?.issues.map((i) => [i.path.join('.'), i.message]);
+    expect(issues({ remote: 'b2', extra_flags: ['--fast-list', '--rm-rf'] })).toEqual([['extra_flags.1', 'Flag not allowed']]);
+    expect(issues({ remote: '' })?.[0]?.[0]).toBe('remote');
+    expect(issues({ remote: 'b2', transfers: 33 })?.[0]?.[0]).toBe('transfers');
+  });
+});
+
+describe('rcloneExporter', () => {
+  it('is the built-in rclone type, with a connection test', () => {
+    expect(rcloneExporter).toMatchObject({ pluginKind: 'exporter', typeId: 'rclone', displayName: 'rclone', supportsTest: true });
+    expect(BUILTIN_EXPORTERS).toContain(rcloneExporter);
+  });
+});
+
+describe('destFor', () => {
+  const ctx = makeTestContext();
+  afterAll(() => ctx.cleanup());
+  const dest = (config: Record<string, unknown>, file = media()) =>
+    destFor(RcloneConfigSchema.parse({ remote: 'nas', ...config }), file, ctx);
+
+  it('is the remote and path, and the layout rendered relative to it', () => {
+    expect(dest({ path: '/srv/photos' })).toEqual({ dstFs: 'nas:/srv/photos', dstRemote: NAME });
+  });
+
+  it('drops trailing slashes from the path but keeps a root', () => {
+    expect(dest({ path: 'photos//' }).dstFs).toBe('nas:photos');
+    expect(dest({ path: '' }).dstFs).toBe('nas:');
+    expect(dest({ path: '/' }).dstFs).toBe('nas:/');
+  });
+
+  it('renders the layout options of the folder exporter', () => {
+    expect(dest({ lowercase_ext: true, raw_subfolder: 'RAW', split_kind: true }).dstRemote).toBe(`${DATED}/Photos/RAW/DSC04512.arw`);
+    expect(dest({ date_source: 'import', folder_template: 'Drone/{YYYY}' }).dstRemote).toMatch(/^Drone\/\d{4}\/DSC04512\.ARW$/);
+  });
+});
+
+describe('setRcdProvider', () => {
+  beforeEach(() => setCommandExists(async () => true));
+
+  it('returns a remover that leaves a later provider in place', async () => {
+    const first = new FakeRc();
+    const remove = setRcdProvider(() => first);
+    const second = installed();
+    remove();
+    expect(await exporterFor().validate()).toEqual([]);
+    expect(second.ensure).toHaveBeenCalled();
+    expect(first.ensure).not.toHaveBeenCalled();
+  });
+
+  it('returns a remover that takes its own provider out', async () => {
+    const remove = setRcdProvider(() => new FakeRc());
+    remove();
+    expect(await exporterFor().validate()).toEqual([NO_RCD]);
+  });
+});
+
+describe('export through a stand-in rcd', () => {
+  it('copies a file that is not there yet and reports it done and verified', async () => {
+    const file = media();
+    const fake = installed().serve(file);
+    const results = await runExport({}, [file]);
+    expect(fake.ensure).toHaveBeenCalled();
+    expect(fake.stat).toHaveBeenCalledWith(DST_FS, NAME);
+    expect(fake.copyFile).toHaveBeenCalledWith(path.dirname(file.path), 'DSC04512.ARW', DST_FS, NAME, {
+      BwLimit: undefined,
+      CheckSum: true,
+      Transfers: 4,
+    });
+    expect(results).toEqual([{ file, status: 'done', location: `${DST_FS}/${NAME}`, verified: true }]);
+  });
+
+  it('passes bwlimit, checksum and transfers on to each copy', async () => {
+    const file = media();
+    const fake = installed().serve(file);
+    const [r] = await runExport({ bwlimit: '08:00,5M 23:00,off', checksum: false, transfers: 2 }, [file]);
+    expect(fake.copyFile.mock.calls[0]![4]).toEqual({ BwLimit: '08:00,5M 23:00,off', CheckSum: false, Transfers: 2 });
+    expect(r).toMatchObject({ status: 'done', verified: false });
+  });
+
+  it('marks copies unverified on a destination without hashes, reading fsinfo once per export', async () => {
+    const files = [media('DCIM/A.JPG'), media('DCIM/B.JPG'), media('DCIM/C.JPG')];
+    const fake = installed().serve(...files);
+    fake.info = { Name: 'nas', Hashes: [] };
+    const results = await runExport({}, files);
+    expect(results.map((r) => [r.status, r.verified])).toEqual([
+      ['done', false],
+      ['done', false],
+      ['done', false],
+    ]);
+    expect(fake.fsInfo).toHaveBeenCalledTimes(1);
+    expect(fake.fsInfo).toHaveBeenCalledWith(DST_FS);
+  });
+
+  it('places the location under a root path without a doubled slash', async () => {
+    const file = media();
+    installed().serve(file);
+    const [r] = await runExport({ path: '' }, [file]);
+    expect(r!.location).toBe(`local:${NAME}`);
+  });
+
+  it('skips a same-size file already at the destination without copying it', async () => {
+    const file = media();
+    const fake = installed().serve(file);
+    fake.objects.set(at(DST_FS, NAME), file.size);
+    const results = await runExport({}, [file]);
+    expect(results).toEqual([{ file, status: 'skipped', location: `${DST_FS}/${NAME}`, verified: false }]);
+    expect(fake.copyFile).not.toHaveBeenCalled();
+  });
+
+  it('sends a different file under a taken name to the first free _n', async () => {
+    const file = media();
+    const fake = installed().serve(file);
+    fake.objects.set(at(DST_FS, NAME), file.size + 1);
+    fake.objects.set(at(DST_FS, `${DATED}/DSC04512_1.ARW`), file.size + 2);
+    const [r] = await runExport({}, [file]);
+    expect(fake.copiedTo()).toEqual([`${DATED}/DSC04512_2.ARW`]);
+    expect(r).toMatchObject({ status: 'done', location: `${DST_FS}/${DATED}/DSC04512_2.ARW` });
+  });
+
+  it('takes the _n of a directory in the way', async () => {
+    const file = media();
+    const fake = installed().serve(file);
+    fake.stat.mockResolvedValueOnce({ Size: file.size, ModTime: '', IsDir: true });
+    await runExport({}, [file]);
+    expect(fake.copiedTo()).toEqual([`${DATED}/DSC04512_1.ARW`]);
+  });
+
+  it('gives two files that render to one name in one export the name and name_1, and skips both next time', async () => {
+    const files = [media('DCIM/100MSDCF/DSC04512.ARW'), media('DCIM/101MSDCF/DSC04512.ARW')];
+    installed().serve(...files);
+    const names = [`${DST_FS}/${NAME}`, `${DST_FS}/${DATED}/DSC04512_1.ARW`];
+    const first = await runExport({}, files);
+    expect(first.map((r) => r.status)).toEqual(['done', 'done']);
+    expect(byLocation(first)).toEqual(names);
+    const again = await runExport({}, files);
+    expect(again.map((r) => r.status)).toEqual(['skipped', 'skipped']);
+    expect(byLocation(again)).toEqual(names);
+  });
+
+  it('keeps a name another export in the process is writing', async () => {
+    const [a, b] = [media(), media('DCIM/101MSDCF/DSC04512.ARW')];
+    const fake = installed().serve(a, b);
+    fake.polls = (remote) => (remote === NAME ? 2 : 0);
+    const [ra, rb] = await Promise.all([runExport({}, [a]), runExport({}, [b])]);
+    expect(byLocation([...ra!, ...rb!])).toEqual([`${DST_FS}/${NAME}`, `${DST_FS}/${DATED}/DSC04512_1.ARW`]);
+  });
+
+  it("fails a file whose copy job fails, with rclone's error", async () => {
+    const file = media();
+    const fake = installed().serve(file);
+    fake.jobError = 'object not found';
+    expect(await runExport({}, [file])).toEqual([{ file, status: 'failed', error: 'object not found' }]);
+  });
+
+  it('fails a file whose job ends unsuccessfully without a reason', async () => {
+    const file = media();
+    const fake = installed().serve(file);
+    fake.jobStatus.mockResolvedValueOnce({ finished: true, success: false, error: '' });
+    expect(await runExport({}, [file])).toEqual([{ file, status: 'failed', error: 'rclone copy failed' }]);
+  });
+
+  it("fails a file whose rc call fails with rclone's message, or says rcd is unreachable", async () => {
+    const files = [media('DCIM/A.JPG'), media('DCIM/B.JPG'), media('DCIM/C.JPG')];
+    const fake = installed().serve(...files);
+    fake.stat.mockRejectedValueOnce(new RcloneError(500, "couldn't connect SSH: connection refused"));
+    fake.copyFile.mockRejectedValueOnce(new TypeError('fetch failed'));
+    fake.jobStatus.mockRejectedValueOnce(new SyntaxError('Unexpected end of JSON input'));
+    const results = await runExport({ transfers: 1 }, files);
+    expect(results.map((r) => [r.file.relpath, r.status, r.error])).toEqual([
+      ['DCIM/A.JPG', 'failed', "couldn't connect SSH: connection refused"],
+      ['DCIM/B.JPG', 'failed', 'rclone rcd unreachable: fetch failed'],
+      ['DCIM/C.JPG', 'failed', 'rclone rcd unreachable: Unexpected end of JSON input'],
+    ]);
+  });
+
+  it('fails a file whose name cannot be rendered with the layout error', async () => {
+    const file = media();
+    const fake = installed().serve(file);
+    const results = await runExport({ folder_template: '{bogus}' }, [file]);
+    expect(results).toEqual([{ file, status: 'failed', error: expect.stringContaining('bogus') }]);
+    expect(fake.copyFile).not.toHaveBeenCalled();
+  });
+
+  it('fails every file when rcd cannot start or the destination cannot be read', async () => {
+    const files = [media('DCIM/A.JPG'), media('DCIM/B.JPG')];
+    const fake = installed().serve(...files);
+    fake.ensure.mockRejectedValueOnce(new SysError('rclone', ['rcd'], null, '', 'rclone rcd could not start: spawn rclone ENOENT'));
+    expect((await runExport({}, files)).map((r) => [r.status, r.error])).toEqual([
+      ['failed', 'rclone rcd could not start: spawn rclone ENOENT'],
+      ['failed', 'rclone rcd could not start: spawn rclone ENOENT'],
+    ]);
+    fake.fsInfo.mockRejectedValueOnce(new RcloneError(500, 'didn\'t find section in config file'));
+    expect((await runExport({}, files)).map((r) => r.error)).toEqual([
+      "didn't find section in config file",
+      "didn't find section in config file",
+    ]);
+    expect(fake.copyFile).not.toHaveBeenCalled();
+  });
+
+  it('fails every file when no rcd is set up', async () => {
+    const files = [media('DCIM/A.JPG'), media('DCIM/B.JPG')];
+    expect((await runExport({}, files)).map((r) => [r.status, r.error])).toEqual([
+      ['failed', NO_RCD],
+      ['failed', NO_RCD],
+    ]);
+  });
+
+  it('yields a result for an empty file', async () => {
+    const file = media(ARW, 0);
+    installed().serve(file);
+    expect(await runExport({}, [file])).toMatchObject([{ status: 'done' }]);
+  });
+
+  it('feeds the byte deltas of core/stats to progress while a copy runs, and the rest when it lands', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    const file = media(ARW, 7000);
+    const fake = installed().serve(file);
+    fake.polls = () => 6;
+    const ctx = context();
+    const done = runExport({}, [file], ctx);
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(await done).toMatchObject([{ status: 'done' }]);
+    expect(fake.stats).toHaveBeenCalledWith('job/1');
+    expect(ctx.progressCalls.length).toBeGreaterThanOrEqual(2);
+    expect(ctx.progressCalls.every(([n, current]) => n > 0 && current === ARW)).toBe(true);
+    expect(ctx.progressCalls.reduce((sum, [n]) => sum + n, 0)).toBe(7000);
+  });
+
+  it('keeps sampling when one core/stats call fails', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    const file = media(ARW, 7000);
+    const fake = installed().serve(file);
+    fake.polls = () => 8;
+    fake.stats.mockRejectedValueOnce(new TypeError('fetch failed'));
+    const ctx = context();
+    const done = runExport({}, [file], ctx);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(await done).toMatchObject([{ status: 'done' }]);
+    expect(fake.stats.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(ctx.progressCalls.reduce((sum, [n]) => sum + n, 0)).toBe(7000);
+  });
+
+  it('stops the copies in flight and yields nothing more once cancelled after the first result', async () => {
+    const files = [media('DCIM/SMALL.JPG', 10), media('DCIM/BIG.MP4', 10_000), media('DCIM/LATER.JPG', 10)];
+    const fake = installed().serve(...files);
+    fake.polls = (remote) => (remote.endsWith('BIG.MP4') ? 1000 : 0);
+    // A real stat is a round trip: the cancel lands before LATER's answer does.
+    const statNow = fake.stat.getMockImplementation()!;
+    fake.stat.mockImplementation(async (fs, remote) => {
+      if (remote.endsWith('LATER.JPG')) await delay(20);
+      return statNow(fs, remote);
+    });
+    const ctx = context();
+    const results = await collect(exporterFor({ transfers: 2 }).export(files, ctx), () => ctx.cancel());
+    expect(results.map((r) => r.file.relpath)).toEqual(['DCIM/SMALL.JPG']);
+    expect(fake.stopJob).toHaveBeenCalledWith(2);
+    expect(fake.copiedTo().map((r) => path.posix.basename(r))).toEqual(['SMALL.JPG', 'BIG.MP4']);
+  });
+
+  it('stops a long copy within a poll once the job is cancelled', async () => {
+    const file = media('DCIM/BIG.MP4', 10_000);
+    const fake = installed().serve(file);
+    fake.polls = () => 1000;
+    const ctx = context();
+    const done = runExport({}, [file], ctx);
+    await vi.waitFor(() => expect(fake.copyFile).toHaveBeenCalled());
+    ctx.cancel();
+    expect(await done).toEqual([]);
+    expect(fake.stopJob).toHaveBeenCalledWith(1);
+  });
+
+  it('stops what is in flight when the consumer stops early', async () => {
+    const files = [media('DCIM/SMALL.JPG', 10), media('DCIM/BIG.MP4', 10_000)];
+    const fake = installed().serve(...files);
+    fake.polls = (remote) => (remote.endsWith('BIG.MP4') ? 1000 : 0);
+    for await (const r of exporterFor().export(files, context())) {
+      expect(r.file.relpath).toBe('DCIM/SMALL.JPG');
+      break;
+    }
+    expect(fake.stopJob).toHaveBeenCalledWith(2);
+  });
+});
+
+describe('validate through a stand-in rcd', () => {
+  it('says so when rclone is not installed', async () => {
+    setCommandExists(async () => false);
+    installed();
+    expect(await exporterFor().validate()).toEqual(['rclone is not installed']);
+  });
+
+  describe('with rclone installed', () => {
+    beforeEach(() => setCommandExists(async (cmd) => cmd === 'rclone'));
+
+    it('passes a known remote, the same way twice', async () => {
+      const fake = installed();
+      fake.remotes = ['b2', 'local'];
+      expect(await exporterFor().validate()).toEqual([]);
+      expect(await exporterFor().validate()).toEqual([]);
+      expect(fake.ensure).toHaveBeenCalledTimes(2);
+    });
+
+    it('names a remote the config does not have', async () => {
+      installed().remotes = ['b2'];
+      expect(await exporterFor().validate()).toEqual(['Unknown rclone remote "local"']);
+    });
+
+    it('re-checks the flags for a caller that skipped the schema, and the layout', async () => {
+      installed();
+      const config = { ...RcloneConfigSchema.parse(BASE), extra_flags: ['--fast-list', '--delete-after'], filename_template: '{YYYY}' };
+      expect(await rcloneExporter.create('x', config).validate()).toEqual([
+        'Filename template must contain {filename}, {stem} or {seq}',
+        'Flag not allowed: --delete-after',
+      ]);
+    });
+
+    it('reports an rcd that cannot start or answer', async () => {
+      const fake = installed();
+      fake.ensure.mockRejectedValueOnce(new SysError('rclone', ['rcd'], 1, 'bind: address already in use', 'rclone rcd exited with code 1 before answering'));
+      expect(await exporterFor().validate()).toEqual(['rclone rcd exited with code 1 before answering: bind: address already in use']);
+      fake.listRemotes.mockRejectedValueOnce(new TypeError('fetch failed'));
+      expect(await exporterFor().validate()).toEqual(['rclone rcd unreachable: fetch failed']);
+    });
+
+    it('says so when no rcd is set up', async () => {
+      expect(await exporterFor().validate()).toEqual([NO_RCD]);
+    });
+  });
+});
+
+describe('test() through a stand-in rcd', () => {
+  beforeEach(() => setCommandExists(async () => true));
+
+  it('lists the destination root one level deep', async () => {
+    const fake = installed();
+    expect(await exporterFor().test!()).toEqual({ ok: true, message: 'local remote, path exists' });
+    expect(fake.list).toHaveBeenCalledWith(DST_FS, '', 1);
+  });
+
+  it('passes with a warning when the path does not exist yet', async () => {
+    const fake = installed();
+    fake.list.mockRejectedValueOnce(new RcloneError(404, 'directory not found'));
+    expect(await exporterFor().test!()).toEqual({ ok: true, message: 'local remote', warning: 'Path does not exist yet' });
+  });
+
+  it('fails on a connection, auth or listing error', async () => {
+    const fake = installed();
+    fake.fsInfo.mockRejectedValueOnce(new RcloneError(500, "couldn't connect SSH: ssh: handshake failed: ssh: unable to authenticate"));
+    expect(await exporterFor().test!()).toEqual({ ok: false, message: "couldn't connect SSH: ssh: handshake failed: ssh: unable to authenticate" });
+    fake.list.mockRejectedValueOnce(new RcloneError(500, 'permission denied'));
+    expect(await exporterFor().test!()).toEqual({ ok: false, message: 'permission denied' });
+    fake.ensure.mockRejectedValueOnce(new TypeError('fetch failed'));
+    expect(await exporterFor().test!()).toEqual({ ok: false, message: 'rclone rcd unreachable: fetch failed' });
+  });
+
+  it('fails when rclone is not installed or no rcd is set up', async () => {
+    expect(await exporterFor().test!()).toEqual({ ok: false, message: NO_RCD });
+    setCommandExists(async () => false);
+    installed();
+    expect(await exporterFor().test!()).toEqual({ ok: false, message: 'rclone is not installed' });
+  });
+});
+
+/** `rclone serve sftp` of `root` on a free loopback port, as user u, password p. */
+async function serveSftp(root: string, config: string): Promise<{ port: number; stop(): Promise<void> }> {
+  const child = spawn(
+    'rclone',
+    ['serve', 'sftp', '--addr', '127.0.0.1:0', '--user', 'u', '--pass', 'p', '--config', config, root],
+    { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true },
+  );
+  child.stderr.setEncoding('utf8');
+  let seen = '';
+  const port = await new Promise<number>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`rclone serve sftp did not start: ${seen}`)), 15_000);
+    child.stderr.on('data', (chunk: string) => {
+      seen += chunk;
+      const m = /listening on \S*:(\d+)/i.exec(seen);
+      if (m) {
+        clearTimeout(timer);
+        resolve(Number(m[1]));
+      }
+    });
+    child.once('exit', (code) => {
+      clearTimeout(timer);
+      reject(new Error(`rclone serve sftp exited with ${code}: ${seen}`));
+    });
+  });
+  return {
+    port,
+    stop: async () => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      const exited = once(child, 'exit');
+      child.kill();
+      await exited;
+    },
+  };
+}
+
+describe.skipIf(!(await commandExists('rclone')))('the rclone exporter against a real rclone', () => {
+  let dir: string;
+  let card: string;
+  let served: string;
+  let conf: string;
+  let rcd: Rcd;
+  let sftp: Awaited<ReturnType<typeof serveSftp>>;
+
+  /** A card file of `bytes` under `relpath`, mtime 2026-10-23. */
+  async function cardFile(relpath: string, bytes: Buffer): Promise<MediaFile> {
+    const file = path.join(card, ...relpath.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, bytes);
+    await utimes(file, MTIME / 1000, MTIME / 1000);
+    return { path: file, relpath, size: bytes.length, mtime: MTIME, taken: TAKEN, kind: 'photo', fileRowId: nextRowId++ };
+  }
+
+  beforeAll(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'aim-rclone-'));
+    card = path.join(dir, 'card');
+    served = path.join(dir, 'served');
+    await mkdir(served);
+    sftp = await serveSftp(served, path.join(dir, 'serve.conf'));
+    const [good, bad] = await Promise.all(['p', 'wrong'].map((pass) => run('rclone', ['obscure', pass])));
+    const sftpSection = (name: string, obscured: string) =>
+      `[${name}]\ntype = sftp\nhost = 127.0.0.1\nport = ${sftp.port}\nuser = u\npass = ${obscured.trim()}\n`;
+    conf = path.join(dir, 'rclone.conf');
+    await writeFile(
+      conf,
+      ['[local]\ntype = local\n', sftpSection('sftp', good!.stdout), sftpSection('sftp-bad', bad!.stdout)].join('\n'),
+    );
+    rcd = new Rcd({ configPath: conf, addr: `127.0.0.1:${await freePort()}` });
+  }, TIMEOUT);
+
+  beforeEach(() => {
+    setRcdProvider(() => rcd);
+  });
+
+  afterAll(async () => {
+    await rcd?.stop();
+    await sftp?.stop();
+    if (dir) await rm(dir, { recursive: true, force: true });
+  });
+
+  it(
+    'copies onto a local remote under the layout, verified, then skips it, then suffixes a different file',
+    async () => {
+      const root = path.join(dir, 'photos');
+      const bytes = randomBytes(64 * 1024);
+      const file = await cardFile(ARW, bytes);
+      const config = { remote: 'local', path: root, bwlimit: '100M' };
+      const ctx = context();
+      const [first] = await runExport(config, [file], ctx);
+      const landed = path.join(root, '2026', '2026-10-23', 'DSC04512.ARW');
+      expect(first).toEqual({ file, status: 'done', location: `local:${root}/${NAME}`, verified: true });
+      expect((await readFile(landed)).equals(bytes)).toBe(true);
+      expect(ctx.progressCalls.reduce((sum, [n]) => sum + n, 0)).toBe(bytes.length);
+
+      expect(await runExport(config, [file])).toEqual([{ file, status: 'skipped', location: `local:${root}/${NAME}`, verified: false }]);
+
+      const other = await cardFile('DCIM/101MSDCF/DSC04512.ARW', randomBytes(1000));
+      const [third] = await runExport(config, [other]);
+      expect(third).toMatchObject({ status: 'done', location: `local:${root}/${DATED}/DSC04512_1.ARW` });
+      expect((await stat(path.join(root, '2026', '2026-10-23', 'DSC04512_1.ARW'))).size).toBe(1000);
+      expect((await readFile(landed)).equals(bytes)).toBe(true);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'validates a known remote and names an unknown one',
+    async () => {
+      expect(await exporterFor({ remote: 'local', path: dir }).validate()).toEqual([]);
+      expect(await exporterFor({ remote: 'nope', path: dir }).validate()).toEqual(['Unknown rclone remote "nope"']);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'tests a local path that exists and warns about one that does not',
+    async () => {
+      expect(await exporterFor({ remote: 'local', path: dir }).test!()).toEqual({ ok: true, message: 'local remote, path exists' });
+      expect(await exporterFor({ remote: 'local', path: path.join(dir, 'missing') }).test!()).toEqual({
+        ok: true,
+        message: 'local remote',
+        warning: 'Path does not exist yet',
+      });
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'copies onto an sftp remote served by rclone, whose test() passes',
+    async () => {
+      const files = [await cardFile('DCIM/100MSDCF/DSC00001.JPG', randomBytes(2000)), await cardFile('DCIM/100MSDCF/DSC00002.JPG', randomBytes(3000))];
+      const config = { remote: 'sftp', path: 'photos' };
+      expect(await exporterFor(config).validate()).toEqual([]);
+      const results = await runExport(config, files);
+      expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+      expect(byLocation(results)).toEqual([`sftp:photos/${DATED}/DSC00001.JPG`, `sftp:photos/${DATED}/DSC00002.JPG`]);
+      for (const f of files) {
+        expect((await readFile(path.join(served, 'photos', '2026', '2026-10-23', path.basename(f.path)))).equals(await readFile(f.path))).toBe(true);
+      }
+      expect(await exporterFor(config).test!()).toEqual({ ok: true, message: 'sftp remote, path exists' });
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'fails test() for an sftp remote that refuses the login',
+    async () => {
+      const result = await exporterFor({ remote: 'sftp-bad', path: 'photos' }).test!();
+      expect(result.ok).toBe(false);
+      expect(result.message).not.toBe('');
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'stops the copy in flight when cancelled after the first file, and the generator ends',
+    async () => {
+      const slow = new Rcd({ configPath: conf, addr: `127.0.0.1:${await freePort()}`, extraFlags: ['--bwlimit', '1M'] });
+      setRcdProvider(() => slow);
+      const stopJob = vi.spyOn(slow, 'stopJob');
+      try {
+        const big = path.join(card, 'DCIM', '100MSDCF', 'BIG.MP4');
+        await mkdir(path.dirname(big), { recursive: true });
+        const handle = await open(big, 'w');
+        await handle.truncate(20 * 1024 * 1024);
+        await handle.close();
+        const files = [
+          await cardFile('DCIM/100MSDCF/SMALL.JPG', randomBytes(1000)),
+          { path: big, relpath: 'DCIM/100MSDCF/BIG.MP4', size: 20 * 1024 * 1024, mtime: MTIME, taken: TAKEN, kind: 'video' as const, fileRowId: nextRowId++ },
+          await cardFile('DCIM/100MSDCF/LATER.JPG', randomBytes(1000)),
+        ];
+        const root = path.join(dir, 'cancelled');
+        const ctx = context();
+        const results = await collect(exporterFor({ remote: 'local', path: root, transfers: 2 }).export(files, ctx), () => ctx.cancel());
+        expect(results.map((r) => [r.file.relpath, r.status])).toEqual([['DCIM/100MSDCF/SMALL.JPG', 'done']]);
+        expect(stopJob).toHaveBeenCalledTimes(1);
+        expect(existsSync(path.join(root, '2026', '2026-10-23', 'LATER.JPG'))).toBe(false);
+      } finally {
+        await slow.stop();
+      }
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'GET /rclone/remotes on a worker lists the remotes of <configDir>/rclone/rclone.conf',
+    async () => {
+      const worker = await startWorker({
+        prepare: async (fakeDir) => {
+          const workerConf = path.join(path.dirname(fakeDir), 'rclone', 'rclone.conf');
+          await mkdir(path.dirname(workerConf), { recursive: true });
+          await writeFile(workerConf, '[local]\ntype = local\n\n[sftp]\ntype = sftp\nhost = 127.0.0.1\nuser = u\n');
+        },
+      });
+      try {
+        const res = await worker.get('/rclone/remotes');
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ remotes: ['local', 'sftp'] });
+      } finally {
+        await worker.stop();
+      }
+    },
+    TIMEOUT,
+  );
+});

@@ -27,6 +27,7 @@ export interface FsInfo {
 export interface StatItem {
   Size: number;
   ModTime: string;
+  IsDir: boolean;
 }
 
 /** `job/status`, as far as AIM reads it. */

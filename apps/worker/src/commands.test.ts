@@ -456,7 +456,7 @@ describe('worker commands', () => {
   });
 
   describe('other routes', () => {
-    it('GET /rclone/remotes lists none yet', async () => {
+    it('GET /rclone/remotes lists no remotes without an rclone.conf (or without rclone)', async () => {
       const res = await worker.get('/rclone/remotes');
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ remotes: [] });
