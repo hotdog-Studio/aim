@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
 import { STATUS_CODES } from 'node:http';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -139,14 +140,84 @@ function describeError(err: unknown): string {
 /** The codes of a file that cannot be read: gone, unreadable, or its device removed. */
 const READ_FAILURE_CODES: ReadonlySet<string> = new Set(['ENOENT', 'EIO', 'EACCES', 'ENXIO', 'ENODEV', 'EBADF']);
 
+/** Bytes per read of an upload body. */
+const UPLOAD_CHUNK = 256 * 1024;
+
+/** True for an upload body's read that failed as a file that cannot be read fails (R130). */
+function isLazyReadError(err: Error): boolean {
+  const code = (err as NodeJS.ErrnoException).code;
+  return code !== undefined && READ_FAILURE_CODES.has(code);
+}
+
+/** A failed read of `file`'s upload body: a card read error, unless the file is derived and so not on the card. */
+function readFailure(file: MediaFile, err: Error): string {
+  return (file.derivedFrom === undefined && isLazyReadError(err) ? READ_ERROR_PREFIX : '') + errorMessage(err);
+}
+
 /**
- * A `fetch failed` whose cause is a read failure (R130): the request body, a blob that reads its
- * file only as it is sent, could not be read.
+ * `file`'s `size` bytes, read from disk only as they are asked for. A failed read, or a file that
+ * ends early, goes to `onError` and ends the stream: undici loses an error a FormData part's stream
+ * raises (an unhandled rejection, and a request that hangs). A cancel closes the file quietly.
  */
-function isLazyReadError(err: unknown): boolean {
-  if (!(err instanceof TypeError) || err.message !== 'fetch failed') return false;
-  const code = (err.cause as { code?: unknown } | null | undefined)?.code;
-  return typeof code === 'string' && READ_FAILURE_CODES.has(code);
+function fileChunks(file: MediaFile, onError: (err: Error) => void): ReadableStream<Uint8Array> {
+  let handle: FileHandle | undefined;
+  let at = 0;
+  let cancelled = false;
+  const close = async (): Promise<void> => {
+    const open = handle;
+    handle = undefined;
+    await open?.close();
+  };
+  const next = async (): Promise<Uint8Array | undefined> => {
+    handle ??= await fs.promises.open(file.path, 'r');
+    const want = Math.min(UPLOAD_CHUNK, file.size - at);
+    if (want === 0) return undefined;
+    const { bytesRead, buffer } = await handle.read(Buffer.alloc(want), 0, want, at);
+    if (bytesRead === 0) throw new Error(`${file.path} ended after ${at} of ${file.size} bytes`);
+    at += bytesRead;
+    return buffer.subarray(0, bytesRead);
+  };
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      let chunk: Uint8Array | undefined;
+      try {
+        chunk = await next();
+      } catch (err) {
+        if (!cancelled) onError(err instanceof Error ? err : new Error(String(err)));
+      }
+      if (cancelled) {
+        await close();
+      } else if (chunk === undefined) {
+        await close();
+        controller.close();
+      } else {
+        controller.enqueue(chunk);
+      }
+    },
+    async cancel() {
+      cancelled = true;
+      await close();
+    },
+  });
+}
+
+/**
+ * The upload body for `file` (R130), read from disk only while the request is sent, so a card
+ * pulled meanwhile shows as the read it fails. That read error is kept (`readError`) and aborts
+ * the upload at once (`signal`). The body is a File, so the SDK's FormData sends it as is.
+ */
+function uploadBody(file: MediaFile): { body: File; signal: AbortSignal; readError: () => Error | undefined } {
+  const sending = new AbortController();
+  let failed: Error | undefined;
+  const onError = (err: Error): void => {
+    failed ??= err;
+    sending.abort(err);
+  };
+  const body = Object.defineProperties(new File([], path.posix.basename(file.relpath)), {
+    size: { value: file.size },
+    stream: { value: () => fileChunks(file, onError) },
+  });
+  return { body, signal: sending.signal, readError: () => failed };
 }
 
 /** The URL and key checks both Immich exporters make in validate(); never contacts the server. */
@@ -299,21 +370,18 @@ class ImmichExport {
 
   private async upload({ file, sha1 }: Hashed): Promise<FileResult> {
     if (this.stopped()) return failure(file, CANCELLED);
-    let assetData: Blob;
-    try {
-      assetData = await fs.openAsBlob(file.path);
-    } catch (err) {
-      return failure(file, READ_ERROR_PREFIX + errorMessage(err));
-    }
-    try {
-      const res = await uploadAsset({ xImmichChecksum: sha1, assetMediaCreateDto: this.dto(file, assetData) }, this.opts);
-      this.ctx.progress(file.size, file.relpath);
-      return this.landed(file, res.id, res.status === AssetMediaStatus.Duplicate ? 'skipped' : 'done');
-    } catch (err) {
-      // The blob reads the file only while the request is sent: a card pulled then fails the fetch.
-      const fromCard = file.derivedFrom === undefined && isLazyReadError(err);
-      return failure(file, (fromCard ? READ_ERROR_PREFIX : '') + describeError(err));
-    }
+    const { body, signal, readError } = uploadBody(file);
+    const opts = { ...this.opts, signal: AbortSignal.any([this.abort.signal, signal]) };
+    const sent = await uploadAsset({ xImmichChecksum: sha1, assetMediaCreateDto: this.dto(file, body) }, opts).then(
+      (res) => ({ res }),
+      (err: unknown) => ({ err }),
+    );
+    // A failed read decides, whatever the server made of the body sent up to it.
+    const failedRead = readError();
+    if (failedRead !== undefined) return failure(file, readFailure(file, failedRead));
+    if ('err' in sent) return failure(file, describeError(sent.err));
+    this.ctx.progress(file.size, file.relpath);
+    return this.landed(file, sent.res.id, sent.res.status === AssetMediaStatus.Duplicate ? 'skipped' : 'done');
   }
 
   private dto(file: MediaFile, assetData: Blob): AssetMediaCreateDto {

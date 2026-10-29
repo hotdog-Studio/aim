@@ -317,26 +317,42 @@ describe('export', () => {
     expect(results.get('DSC00002.JPG')).toMatchObject({ status: 'done' });
   });
 
-  it('reports a card that fails under the lazy upload read as a read error, but not for a derived file (R130)', async () => {
-    const [original, other, proxy] = await cardFiles(3);
-    proxy!.derivedFrom = proxy!.relpath;
-    proxy!.variant = 'proxy';
-    const upload = globalThis.fetch;
-    // undici's words when the request body (the file, opened lazily) cannot be read: the card was pulled.
+  it('reports a file that cannot be read while its upload is sent as a read error, and goes on (R130)', async () => {
+    const [pulled, kept, shortened, derived] = await cardFiles(4);
+    derived!.derivedFrom = derived!.relpath;
+    derived!.variant = 'proxy';
+    // The sha1 is known, so the upload is the only read of each file.
+    const files = [pulled!, kept!, shortened!, derived!];
+    await Promise.all(files.map(async (f) => (f.sha1 = await sha1Of(f))));
+    // The body is built before the request is sent and read only as it is: the file is removed or
+    // shortened in between, as a card pulled during the upload would be.
+    const change = new Map<string, () => Promise<void>>([
+      [pulled!.sha1!, () => rm(pulled!.path)],
+      [shortened!.sha1!, () => writeFile(shortened!.path, 'short')],
+      [derived!.sha1!, () => rm(derived!.path)],
+    ]);
+    const send = globalThis.fetch;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const request = new Request(input, init);
-      const name = request.method === 'POST' && request.url.endsWith('/api/assets') ? (await request.formData()).get('filename') : null;
-      if (name === 'DSC00001.JPG' || name === 'DSC00003.JPG') throw new TypeError('fetch failed', { cause: { code: 'EIO' } });
-      if (name === 'DSC00002.JPG') throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } });
-      return upload(request);
+      await change.get(new Headers(init?.headers).get('x-immich-checksum') ?? '')?.();
+      return send(input, init);
     });
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
 
-    const results = await run([original!, other!, proxy!]);
+    let results: Map<string, FileResult>;
+    try {
+      results = await run(files);
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
 
-    expect(results.get('DSC00001.JPG')).toMatchObject({ status: 'failed', error: `${READ_ERROR_PREFIX}fetch failed (EIO)` });
-    // A failure on the way to the server, and a derived file read from the work dir, are not card read errors.
-    expect(results.get('DSC00002.JPG')).toMatchObject({ status: 'failed', error: 'fetch failed (ECONNRESET)' });
-    expect(results.get('DSC00003.JPG')).toMatchObject({ status: 'failed', error: 'fetch failed (EIO)' });
+    expect(unhandled).not.toHaveBeenCalled();
+    expect(results.get('DSC00001.JPG')).toMatchObject({ status: 'failed', error: expect.stringMatching(/^read error: ENOENT: /) });
+    expect(results.get('DSC00002.JPG')).toMatchObject({ status: 'done' });
+    // A file that changed size is not unreadable, and a derived file is read from the work dir, not the card.
+    expect(results.get('DSC00003.JPG')).toMatchObject({ status: 'failed', error: expect.stringMatching(/ ended after \d+ of \d+ bytes$/) });
+    expect(results.get('DSC00004.JPG')).toMatchObject({ status: 'failed', error: expect.stringMatching(/^ENOENT: /) });
   });
 
   it('passes its own URL and key on every call, whatever the SDK globals say', async () => {
