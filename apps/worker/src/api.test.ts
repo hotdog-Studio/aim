@@ -261,6 +261,35 @@ describe('settings routes', () => {
     ]);
   });
 
+  it('POST /settings/validate keeps a stored instance of an unknown type, and refuses a new or retyped one', async () => {
+    worker = await startWorker();
+    const nas = { id: 'nas', type: 'folder', name: 'NAS', config: { root: '/import' } };
+    const gone = { id: 'gone', type: 'gone-drop-in', name: 'Gone', config: { bucket: 'b' } };
+    const pager = { id: 'pager', type: 'gone-notifier', name: 'Pager', config: {} };
+    const stored = { version: 1, exporters: [nas, gone], notifiers: [pager] };
+    worker.db.sqlite.prepare("update settings set value = ? where key = 'app'").run(JSON.stringify(stored));
+    worker.settings.reload();
+    const validate = async (doc: unknown) =>
+      ((await (await worker!.post('/settings/validate', doc)).json()) as { errors: Array<{ path: string; message: string }> }).errors;
+
+    // Re-saved as stored, edited elsewhere, reordered or with its own config changed: a broken
+    // drop-in no longer blocks every save.
+    expect(await validate(stored)).toEqual([]);
+    expect(await validate({ ...stored, general: { poll_interval_s: 5 } })).toEqual([]);
+    expect(await validate({ ...stored, exporters: [{ ...gone, config: { bucket: 'c' } }, nas] })).toEqual([]);
+
+    expect(await validate({ ...stored, exporters: [nas, gone, { ...gone, id: 'more', name: 'More' }] })).toEqual([
+      { path: 'exporters.2.type', message: 'Unknown exporter type "gone-drop-in"' },
+    ]);
+    expect(await validate({ ...stored, exporters: [{ ...nas, type: 'gone-drop-in' }, gone] })).toEqual([
+      { path: 'exporters.0.type', message: 'Unknown exporter type "gone-drop-in"' },
+    ]);
+    // The same id in another list is another instance.
+    expect(await validate({ ...stored, exporters: [nas], transforms: [gone] })).toEqual([
+      { path: 'transforms.0.type', message: 'Unknown transformer type "gone-drop-in"' },
+    ]);
+  });
+
   it('POST /settings/validate checks instance configs against the plugin schema', async () => {
     worker = await startWorker();
     const sample: ExporterType = {

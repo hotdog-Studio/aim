@@ -57,15 +57,22 @@ function authorized(header: string | undefined, expected: Buffer): boolean {
   return got.length === expected.length && timingSafeEqual(got, expected);
 }
 
-/** The settings schema first; when that passes, each instance's config against its plugin type. */
+/**
+ * The settings schema first; when that passes, each instance's config against its plugin type.
+ * An instance whose type no plugin provides (a drop-in that failed to load or was removed) passes
+ * unchecked while the stored document has it in the same list with that id and type, so it never
+ * blocks the save of anything else; a new instance of such a type, or one switched to it, is refused.
+ */
 function validateSettings(body: unknown, deps: ApiDeps): FieldError[] {
   const parsed = AppSettingsSchema.safeParse(body);
   if (!parsed.success) return fieldErrors(parsed.error.issues);
+  const stored = deps.settings.get();
   const errors: FieldError[] = [];
   for (const { list, kind } of INSTANCE_LISTS) {
     parsed.data[list].forEach((instance, i) => {
       const result = deps.validateInstanceConfig(kind, instance.type, instance.config);
       if (result === 'unknown_type') {
+        if (stored[list].some((s) => s.id === instance.id && s.type === instance.type)) return;
         errors.push({
           path: `${list}.${i}.type`,
           message: `Unknown ${kind} type "${instance.type}"`,
