@@ -1,0 +1,152 @@
+import { stat } from 'node:fs/promises';
+import path from 'node:path';
+import { extOf, mediaKindOf } from '@aim/core/media';
+import type { ExportContext, MediaFile, Transformer } from '@aim/core/plugins';
+import type { TransformInstance } from '@aim/core/settings';
+import { errorMessage } from '../plugins/registry.ts';
+import type { PluginRegistry } from '../plugins/registry.ts';
+
+/** A file one instance could not transform: its original flows on to the exporters. */
+export interface TransformFailure {
+  relpath: string;
+  /** The instance id. */
+  instance: string;
+  error: string;
+}
+
+/** An instance that could not run at all (R126): no plugin provides its type, its settings are invalid or `create()` threw. */
+export interface BrokenTransform {
+  instance: string;
+  error: string;
+}
+
+export interface TransformOutcome {
+  files: MediaFile[];
+  failures: TransformFailure[];
+  broken: BrokenTransform[];
+}
+
+/** The extension of the bytes: a derived file's own path (it may keep its source's relpath), else the relpath. */
+const extOfFile = (file: MediaFile): string => extOf(file.derivedFrom === undefined ? file.relpath : path.basename(file.path));
+
+const bareExt = (ext: string): string => ext.trim().replace(/^\./, '').toLowerCase();
+
+/** Whether `instance` takes `file`: one of its kinds and, when it lists extensions, one of those. */
+export function appliesTo(instance: TransformInstance, file: MediaFile): boolean {
+  const { kinds, extensions } = instance.apply_to;
+  if (!kinds.includes(file.kind)) return false;
+  if (extensions === undefined || extensions.length === 0) return true;
+  const ext = extOfFile(file);
+  return extensions.some((e) => bareExt(e) === ext);
+}
+
+/**
+ * Runs the enabled `instances` in order over `files`, each on the files it applies to, a later
+ * one taking what an earlier one derived. Each file goes to its own `transform([file], ctx)` call
+ * (R125), so a throw is that file's failure and its original flows on. With nothing to do,
+ * `files` itself comes back and the work dir is never touched.
+ */
+export async function runTransforms(
+  instances: TransformInstance[],
+  registry: PluginRegistry,
+  files: MediaFile[],
+  ctx: ExportContext,
+): Promise<TransformOutcome> {
+  const outcome: TransformOutcome = { files, failures: [], broken: [] };
+  for (const instance of instances) {
+    if (ctx.cancelled()) break;
+    if (instance.enabled) outcome.files = await runInstance(instance, registry, outcome, ctx);
+  }
+  return outcome;
+}
+
+/** The files after one instance: each source it derived files from is followed by them, or replaced (`keep_original` off). */
+async function runInstance(
+  instance: TransformInstance,
+  registry: PluginRegistry,
+  outcome: TransformOutcome,
+  ctx: ExportContext,
+): Promise<MediaFile[]> {
+  const { files } = outcome;
+  const input = files.filter((f) => appliesTo(instance, f));
+  if (input.length === 0) return files;
+  const fail = (file: MediaFile, error: string): void => {
+    outcome.failures.push({ relpath: file.relpath, instance: instance.id, error });
+  };
+  const transformer = transformerFor(instance, registry);
+  if (typeof transformer === 'string') {
+    outcome.broken.push({ instance: instance.id, error: transformer });
+    for (const file of input) fail(file, transformer);
+    return files;
+  }
+  const derived = new Map<MediaFile, MediaFile[]>();
+  for (const file of input) {
+    if (ctx.cancelled()) break;
+    ctx.progress(0, file.relpath);
+    try {
+      derived.set(file, await transformFile(transformer, file, ctx));
+    } catch (e) {
+      fail(file, errorMessage(e));
+    }
+  }
+  return files.flatMap((f) => {
+    const made = derived.get(f) ?? [];
+    if (made.length === 0) return [f];
+    return instance.keep_original ? [f, ...made] : made;
+  });
+}
+
+/** The instance's transformer, or what keeps it from running. */
+function transformerFor(instance: TransformInstance, registry: PluginRegistry): Transformer | string {
+  const type = registry.transformers.get(instance.type);
+  if (type === undefined) return `Unknown transformer type "${instance.type}"`;
+  const parsed = type.config.safeParse(instance.config);
+  if (!parsed.success) {
+    const issues = parsed.error.issues.map((i) => `${i.path.map(String).join('.') || 'config'}: ${i.message}`);
+    return `Invalid settings: ${issues.join('; ')}`;
+  }
+  try {
+    return type.create(instance.id, parsed.data);
+  } catch (e) {
+    return errorMessage(e);
+  }
+}
+
+/**
+ * The files derived from `source`. The plugin gets a copy, so it cannot change the original; what
+ * it hands back at the source's relpath and path is the original itself, which the stage keeps or
+ * drops by `keep_original` (R125). Any other output is a derived file, even under the same relpath.
+ */
+async function transformFile(transformer: Transformer, source: MediaFile, ctx: ExportContext): Promise<MediaFile[]> {
+  const derived: MediaFile[] = [];
+  for await (const out of transformer.transform([{ ...source }], ctx)) {
+    if (out.relpath === source.relpath && out.path === source.path) continue;
+    derived.push(await adopt(out, source));
+  }
+  return derived;
+}
+
+/**
+ * A derived file as the exporters get it: on its source's row, from its source, with the source's
+ * capture time, camera and mtime unless it has its own; its own size and kind; no sidecars of the
+ * source's. Drop-ins are plain JavaScript, so any field may be missing.
+ */
+async function adopt(out: Partial<MediaFile>, source: MediaFile): Promise<MediaFile> {
+  if (typeof out.path !== 'string') throw new TypeError('A derived file has no path');
+  // The capture time goes as a pair: tokens prefer `taken`, so one of the source's must not mask the file's own `taken_at`.
+  const time = out.taken === undefined && out.taken_at === undefined ? source : out;
+  return {
+    ...out,
+    path: out.path,
+    relpath: out.relpath ?? source.relpath,
+    size: out.size ?? (await stat(out.path)).size,
+    mtime: out.mtime ?? source.mtime,
+    kind: mediaKindOf(path.basename(out.path)),
+    fileRowId: source.fileRowId,
+    derivedFrom: out.derivedFrom ?? source.relpath,
+    taken: time.taken,
+    taken_at: time.taken_at,
+    camera: out.camera ?? source.camera,
+    make: out.make ?? source.make,
+  };
+}

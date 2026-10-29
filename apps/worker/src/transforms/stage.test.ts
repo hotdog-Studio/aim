@@ -1,0 +1,546 @@
+import { existsSync } from 'node:fs';
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { eq } from 'drizzle-orm';
+import { z } from 'zod';
+import { exportResults, jobFiles, jobLog, jobs, settings } from '@aim/core/db';
+import type { JobRow } from '@aim/core/db';
+import type { NotifyEvent } from '@aim/core/notifications';
+import type { ExporterType, MediaFile, TransformerType } from '@aim/core/plugins';
+import { TransformInstanceSchema } from '@aim/core/settings';
+import type { TransformInstance } from '@aim/core/settings';
+import { copyCard, fixtureCard } from '../../../../test/helpers/cards.ts';
+import { startWorker } from '../../test/harness.ts';
+import type { TestWorker } from '../../test/harness.ts';
+import { makeTestContext } from '../../test/helpers/context.ts';
+import type { TestExportContext } from '../../test/helpers/context.ts';
+import { runImport } from '../importer.ts';
+import { CancelToken } from '../jobs.ts';
+import { loadDropIns } from '../plugins/load.ts';
+import { PluginRegistry } from '../plugins/registry.ts';
+import { appliesTo, runTransforms } from './stage.ts';
+
+/** The drop-in fixtures: `proxy-transform.mjs` and `flaky-transform.mjs` among them. */
+const PLUGINS = fileURLToPath(new URL('../../test/fixtures/plugins', import.meta.url));
+const DCIM = 'DCIM/100MSDCF';
+
+/** A transform instance as the settings parse it (apply_to and keep_original defaults filled in). */
+const transform = (patch: Record<string, unknown>): TransformInstance =>
+  TransformInstanceSchema.parse({ id: 'proxy', type: 'proxy-transform', name: 'Proxy', ...patch });
+
+describe('appliesTo', () => {
+  const file = (relpath: string, kind: MediaFile['kind'], patch: Partial<MediaFile> = {}): MediaFile => ({
+    path: `/card/${relpath}`,
+    relpath,
+    size: 1,
+    mtime: 0,
+    kind,
+    fileRowId: 1,
+    ...patch,
+  });
+
+  it('takes the kinds it lists, both by default', () => {
+    const photos = transform({ apply_to: { kinds: ['photo'] } });
+    expect(appliesTo(photos, file('A.JPG', 'photo'))).toBe(true);
+    expect(appliesTo(photos, file('C.MP4', 'video'))).toBe(false);
+    expect(appliesTo(transform({}), file('C.MP4', 'video'))).toBe(true);
+  });
+
+  it('takes only the extensions it lists, in any case, with or without the dot', () => {
+    const raws = transform({ apply_to: { kinds: ['photo'], extensions: ['.ARW', 'dng'] } });
+    expect(appliesTo(raws, file('DSC.arw', 'photo'))).toBe(true);
+    expect(appliesTo(raws, file('X.DNG', 'photo'))).toBe(true);
+    expect(appliesTo(raws, file('A.JPG', 'photo'))).toBe(false);
+    expect(appliesTo(transform({ apply_to: { kinds: ['photo'], extensions: [] } }), file('A.JPG', 'photo'))).toBe(true);
+  });
+
+  it("reads a derived file's extension from its own path, since it may keep its source's relpath", () => {
+    const still = file('C.MP4', 'photo', { path: '/work/1/C.still.jpg', derivedFrom: 'C.MP4', variant: 'still' });
+    expect(appliesTo(transform({ apply_to: { kinds: ['photo'], extensions: ['jpg'] } }), still)).toBe(true);
+    expect(appliesTo(transform({ apply_to: { kinds: ['photo', 'video'], extensions: ['mp4'] } }), still)).toBe(false);
+  });
+});
+
+describe('runTransforms', () => {
+  const CONTENTS: Record<string, string> = { 'A.JPG': 'jpeg a', 'B.JPG': 'jpeg bb', 'C.MP4': 'mp4 clip c' };
+  const TAKEN = { year: 2026, month: 10, day: 23, hour: 14, minute: 30, second: 1 };
+  let registry: PluginRegistry;
+  let card: string;
+  let ctx: TestExportContext;
+  let workDir: string;
+
+  /** Two photos and a clip with a sidecar, rows 1 to 3, as the dates phase leaves them. */
+  function cardFiles(): MediaFile[] {
+    const at = (name: string, fileRowId: number, kind: MediaFile['kind']): MediaFile => ({
+      path: path.join(card, name),
+      relpath: `${DCIM}/${name}`,
+      size: CONTENTS[name]!.length,
+      mtime: 1_761_229_801_000,
+      kind,
+      fileRowId,
+      taken: TAKEN,
+      taken_at: '2026-10-23T14:30:01',
+      camera: 'ILCE-7M4',
+      make: 'Sony',
+    });
+    return [at('A.JPG', 1, 'photo'), at('B.JPG', 2, 'photo'), { ...at('C.MP4', 3, 'video'), sidecars: [`${DCIM}/C.XML`] }];
+  }
+
+  /** Writes a JPEG still of each file; with `own`, it carries its own capture time and camera. */
+  const still = (typeId: string, own: Partial<MediaFile>): TransformerType => ({
+    pluginKind: 'transformer',
+    typeId,
+    displayName: typeId,
+    config: z.object({}),
+    create: () => ({
+      transform: async function* (files, c) {
+        await mkdir(c.workDir, { recursive: true });
+        for (const f of files) {
+          const out = path.join(c.workDir, `${path.parse(f.path).name}.still.jpg`);
+          await writeFile(out, 'jpg');
+          yield { path: out, relpath: f.relpath, variant: 'still', ...own } as MediaFile;
+        }
+      },
+    }),
+  });
+
+  beforeAll(async () => {
+    registry = new PluginRegistry();
+    await loadDropIns(PLUGINS, registry);
+    registry.register(still('still', {}));
+    registry.register(still('dated-still', { taken_at: '2001-02-03T04:05:06', camera: 'Still cam', mtime: 5 }));
+    registry.register({
+      pluginKind: 'transformer',
+      typeId: 'sized',
+      displayName: 'Sized',
+      config: z.object({ width: z.number() }),
+      create: () => ({ transform: async function* () {} }),
+    });
+    registry.register({
+      pluginKind: 'transformer',
+      typeId: 'broken-create',
+      displayName: 'Broken create',
+      config: z.object({}),
+      create: () => {
+        throw new Error('no codec');
+      },
+    });
+  });
+
+  beforeEach(async () => {
+    card = await mkdtemp(path.join(tmpdir(), 'aim-stage-'));
+    await Promise.all(Object.entries(CONTENTS).map(([name, body]) => writeFile(path.join(card, name), body)));
+    ctx = makeTestContext();
+    // A work dir that does not exist yet, as for a directory session: a transform that needs one creates it.
+    workDir = path.join(ctx.workDir, 'job');
+    ctx.workDir = workDir;
+  });
+
+  afterEach(async () => {
+    await ctx.cleanup();
+    await rm(card, { recursive: true, force: true });
+  });
+
+  it('hands back the same array, without touching the work dir, when no enabled transform applies', async () => {
+    const files = cardFiles();
+    const none = [[], [transform({ enabled: false })], [transform({ apply_to: { kinds: ['photo'], extensions: ['mp4'] } })]];
+    for (const instances of none) {
+      const out = await runTransforms(instances, registry, files, ctx);
+      expect(out).toEqual({ files, failures: [], broken: [] });
+      expect(out.files).toBe(files);
+    }
+    expect(existsSync(workDir)).toBe(false);
+  });
+
+  it('adds a proxy of the clip in the work dir, derived from it on its row; the photos pass through untouched', async () => {
+    const files = cardFiles();
+    const before = structuredClone(files);
+    const out = await runTransforms([transform({ apply_to: { kinds: ['video'] } })], registry, files, ctx);
+
+    expect(out.failures).toEqual([]);
+    // The fixture yields the clip back as well: that is the original, not a second file (R125).
+    expect(out.files).toHaveLength(4);
+    out.files.slice(0, 3).forEach((f, i) => expect(f).toBe(files[i]));
+    expect(files).toEqual(before);
+    const proxy = out.files[3]!;
+    expect(proxy).toMatchObject({
+      path: path.join(workDir, 'C.proxy.mp4'),
+      relpath: `${DCIM}/C.MP4`,
+      variant: 'proxy',
+      derivedFrom: `${DCIM}/C.MP4`,
+      fileRowId: 3,
+      kind: 'video',
+    });
+    expect(await readFile(proxy.path, 'utf8')).toBe(CONTENTS['C.MP4']);
+  });
+
+  it("gives a derived file its source's dates and camera unless it has its own, its own size and kind, no sidecars", async () => {
+    const out = await runTransforms(
+      [transform({ id: 'still', type: 'still', apply_to: { kinds: ['video'] } })],
+      registry,
+      cardFiles(),
+      ctx,
+    );
+    const derived = out.files[3]!;
+    expect(derived).toMatchObject({ taken: TAKEN, taken_at: '2026-10-23T14:30:01', camera: 'ILCE-7M4', make: 'Sony' });
+    expect(derived).toMatchObject({ mtime: 1_761_229_801_000, size: 3, kind: 'photo' });
+    expect(derived.sidecars).toBeUndefined();
+
+    const own = await runTransforms(
+      [transform({ id: 'dated', type: 'dated-still', apply_to: { kinds: ['video'] } })],
+      registry,
+      cardFiles(),
+      ctx,
+    );
+    expect(own.files[3]).toMatchObject({ taken_at: '2001-02-03T04:05:06', camera: 'Still cam', make: 'Sony', mtime: 5 });
+    // Its own capture time comes whole: the source's `taken` would win over its `taken_at` in the tokens.
+    expect(own.files[3]!.taken).toBeUndefined();
+  });
+
+  it('drops the clip for its proxy when keep_original is off', async () => {
+    const out = await runTransforms(
+      [transform({ apply_to: { kinds: ['video'] }, keep_original: false })],
+      registry,
+      cardFiles(),
+      ctx,
+    );
+    expect(out.files.map((f) => [path.basename(f.path), f.variant, f.fileRowId])).toEqual([
+      ['A.JPG', undefined, 1],
+      ['B.JPG', undefined, 2],
+      ['C.proxy.mp4', 'proxy', 3],
+    ]);
+  });
+
+  it('keeps the original of the file the transform failed for, records the failure and goes on with the rest', async () => {
+    const files = cardFiles();
+    const out = await runTransforms(
+      [transform({ id: 'flaky', type: 'flaky-transform', name: 'Flaky', keep_original: false })],
+      registry,
+      files,
+      ctx,
+    );
+    expect(out.failures).toEqual([
+      { relpath: `${DCIM}/A.JPG`, instance: 'flaky', error: `flaky: gave up on ${DCIM}/A.JPG` },
+    ]);
+    expect(out.broken).toEqual([]);
+    // keep_original off drops an original only for a derived file: the failed one stays.
+    expect(out.files[0]).toBe(files[0]);
+    expect(out.files.slice(1).map((f) => [path.basename(f.path), f.variant, f.derivedFrom, f.fileRowId])).toEqual([
+      ['B.flaky.JPG', 'flaky', `${DCIM}/B.JPG`, 2],
+      ['C.flaky.MP4', 'flaky', `${DCIM}/C.MP4`, 3],
+    ]);
+  });
+
+  it.each([
+    ['a type no plugin provides', { type: 'ghost' }, 'Unknown transformer type "ghost"'],
+    ['settings its type refuses', { type: 'sized' }, expect.stringMatching(/^Invalid settings: width: /)],
+    ['a create() that throws', { type: 'broken-create' }, 'no codec'],
+  ])('fails every file it applies to and reports the instance for %s; the originals flow on (R126)', async (_case, patch, error) => {
+    const files = cardFiles();
+    const out = await runTransforms([transform({ ...patch, apply_to: { kinds: ['photo'] } })], registry, files, ctx);
+    expect(out.files).toEqual(files);
+    expect(out.failures).toEqual([
+      { relpath: `${DCIM}/A.JPG`, instance: 'proxy', error },
+      { relpath: `${DCIM}/B.JPG`, instance: 'proxy', error },
+    ]);
+    expect(out.broken).toEqual([{ instance: 'proxy', error }]);
+    expect(existsSync(workDir)).toBe(false);
+  });
+
+  it('stops between files once the job is cancelled, leaving the rest as they were', async () => {
+    // The stage reports each file as it starts on it; the context cancels after the first report.
+    const cancelling = makeTestContext({ cancelAfter: 1 });
+    cancelling.workDir = path.join(cancelling.workDir, 'job');
+    try {
+      const out = await runTransforms([transform({})], registry, cardFiles(), cancelling);
+      expect(out.files.map((f) => [path.basename(f.path), f.variant])).toEqual([
+        ['A.JPG', undefined],
+        ['A.proxy.mp4', 'proxy'],
+        ['B.JPG', undefined],
+        ['C.MP4', undefined],
+      ]);
+      expect(cancelling.progressCalls).toEqual([[0, `${DCIM}/A.JPG`]]);
+    } finally {
+      await cancelling.cleanup();
+    }
+  });
+
+  it('runs the transforms in order, a later one taking the files an earlier one derived', async () => {
+    const out = await runTransforms(
+      [
+        transform({ apply_to: { kinds: ['video'] } }),
+        transform({ id: 'flaky', type: 'flaky-transform', name: 'Flaky', apply_to: { kinds: ['video'] } }),
+      ],
+      registry,
+      cardFiles(),
+      ctx,
+    );
+    // The flaky transform gives up on the clip, the first video it is given, and copies the clip's proxy.
+    expect(out.failures).toEqual([
+      { relpath: `${DCIM}/C.MP4`, instance: 'flaky', error: `flaky: gave up on ${DCIM}/C.MP4` },
+    ]);
+    expect(out.files.map((f) => [path.basename(f.path), f.variant, f.derivedFrom, f.fileRowId])).toEqual([
+      ['A.JPG', undefined, undefined, 1],
+      ['B.JPG', undefined, undefined, 2],
+      ['C.MP4', undefined, undefined, 3],
+      ['C.proxy.mp4', 'proxy', `${DCIM}/C.MP4`, 3],
+      ['C.proxy.flaky.mp4', 'flaky', `${DCIM}/C.MP4`, 3],
+    ]);
+  });
+});
+
+const BASIC_ORIGINALS = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.ARW', 'DSC00003.JPG', 'MOV00004.MP4'].map(
+  (name) => `originals/${name}`,
+);
+
+/** Every file under `root`, as sorted POSIX paths relative to it. */
+async function tree(root: string): Promise<string[]> {
+  const entries = await readdir(root, { recursive: true, withFileTypes: true });
+  return entries
+    .filter((e) => e.isFile())
+    .map((e) => path.relative(root, path.join(e.parentPath, e.name)).split(path.sep).join('/'))
+    .sort((a, b) => a.localeCompare(b));
+}
+
+describe('transforms through the worker', { timeout: 30_000 }, () => {
+  const CARDS = ['proxy', 'dropped', 'flaky', 'ghost', 'clash', 'phase'];
+  let worker: TestWorker;
+  /** What the recorder instance was given: each file as it reached it, and its row's status once reported. */
+  const recorded: { bytesTotal: number; files: Array<{ variant?: string; path: string; row: string | null }> } = {
+    bytesTotal: 0,
+    files: [],
+  };
+  const phases: Array<string | null> = [];
+
+  /** Reports every file done, after the folder instance before it made its local copies. */
+  const recorder: ExporterType = {
+    pluginKind: 'exporter',
+    typeId: 'recorder',
+    displayName: 'Recorder',
+    config: z.object({}),
+    create: () => ({
+      validate: async () => [],
+      export: async function* (files, ctx) {
+        recorded.bytesTotal = ctx.bytesTotal;
+        for (const file of files) {
+          yield { file, status: 'done', location: 'rec' };
+          // Resumed once the importer handled the result.
+          const row = worker.db.select().from(jobFiles).where(eq(jobFiles.id, file.fileRowId)).get();
+          recorded.files.push({ variant: file.variant, path: file.path, row: row?.status ?? null });
+        }
+      },
+    }),
+  };
+
+  /** Reads the job's phase while it runs, and derives nothing. */
+  const probe: TransformerType = {
+    pluginKind: 'transformer',
+    typeId: 'probe',
+    displayName: 'Probe',
+    config: z.object({}),
+    create: () => ({
+      transform: async function* (_files, ctx) {
+        phases.push(worker.db.select().from(jobs).where(eq(jobs.id, ctx.jobId)).get()?.phase ?? null);
+        yield* [];
+      },
+    }),
+  };
+
+  const filesOf = (jobId: number) => worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
+  const clipOf = (jobId: number) => filesOf(jobId).find((f) => f.relpath === `${DCIM}/MOV00004.MP4`)!;
+  const resultsOf = (jobId: number, rowId: number) =>
+    worker.db
+      .select()
+      .from(exportResults)
+      .where(eq(exportResults.file_rowid, rowId))
+      .all()
+      .filter((r) => r.job_id === jobId)
+      .map((r) => [r.exporter_id, r.status, r.location]);
+  const logOf = (jobId: number) =>
+    worker.db.select().from(jobLog).where(eq(jobLog.job_id, jobId)).all().map((r) => `${r.level}: ${r.line}`);
+  const workDirOf = (jobId: number) => path.join(worker.configDir, 'work', String(jobId));
+
+  /** A folder instance laying files out under `{variant|default:originals}`. */
+  const nas = (root: string, config: Record<string, unknown> = {}) => ({
+    id: 'nas',
+    type: 'folder',
+    name: 'NAS',
+    order: 0,
+    config: { root, folder_template: '{variant|default:originals}', ...config },
+  });
+
+  /** Jobs are started by hand, so auto-import is off. */
+  function configure(exporters: Array<Record<string, unknown>>, transforms: Array<Record<string, unknown>>): void {
+    const doc = {
+      version: 1,
+      general: { auto_import: false, thumbnails: false },
+      exporters: exporters.map((e) => ({ enabled: true, ...e })),
+      transforms,
+    };
+    worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
+    worker.settings.reload();
+  }
+
+  async function importCard(volumeId: string): Promise<JobRow> {
+    const id = await worker.queue.enqueue(volumeId, 'manual', {});
+    await worker.queue.drain();
+    return worker.db.select().from(jobs).where(eq(jobs.id, id)).get()!;
+  }
+
+  beforeAll(async () => {
+    worker = await startWorker({
+      prepare: async (fakeDir) => {
+        const plugins = path.join(path.dirname(fakeDir), 'plugins');
+        await mkdir(plugins);
+        for (const name of ['proxy-transform.mjs', 'flaky-transform.mjs']) {
+          await copyFile(path.join(PLUGINS, name), path.join(plugins, name));
+        }
+        for (const name of CARDS) await copyCard(fixtureCard('basic'), path.join(fakeDir, name));
+      },
+    });
+    worker.plugins.register(recorder);
+    worker.plugins.register(probe);
+    await worker.waitFor(
+      (s) => CARDS.every((n) => s.devices.some((d) => d.id === `fake-${n}` && d.state === 'waiting')),
+      15_000,
+    );
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+  });
+
+  it('exports a proxy of the clip under {variant}, its results on the clip row, and removes the work dir', async () => {
+    const root = path.join(worker.configDir, 'nas-proxy');
+    configure(
+      [nas(root), { id: 'rec', type: 'recorder', name: 'Recorder', order: 1, config: {} }],
+      [{ id: 'proxy', type: 'proxy-transform', name: 'Proxy', apply_to: { kinds: ['video'] } }],
+    );
+    const job = await importCard('fake-proxy');
+
+    expect(job).toMatchObject({ status: 'success', message: null, files_done: 5, files_failed: 0 });
+    expect(await tree(root)).toEqual([...BASIC_ORIGINALS, 'proxy/MOV00004.MP4']);
+    const clip = clipOf(job.id);
+    expect(clip.status).toBe('imported');
+    const original = path.join(root, 'originals', 'MOV00004.MP4');
+    const proxy = path.join(root, 'proxy', 'MOV00004.MP4');
+    expect(resultsOf(job.id, clip.id)).toEqual([
+      ['nas', 'done', original],
+      ['nas', 'done', `proxy:${proxy}`],
+      ['rec', 'done', 'rec'],
+      ['rec', 'done', 'proxy:rec'],
+    ]);
+    // R127: each file read from its own local copy, the clip's row settled only with both results
+    // in, and the free-space figure counts the proxy.
+    expect(recorded.files.slice(-2)).toEqual([
+      { variant: undefined, path: original, row: 'pending' },
+      { variant: 'proxy', path: proxy, row: 'imported' },
+    ]);
+    const imported = filesOf(job.id).filter((f) => f.status === 'imported');
+    expect(imported).toHaveLength(5);
+    const cardBytes = imported.reduce((sum, f) => sum + (f.size ?? 0), 0);
+    expect(recorded.bytesTotal).toBe(cardBytes + (clip.size ?? 0));
+    expect(existsSync(workDirOf(job.id))).toBe(false);
+  });
+
+  it('exports only the proxy of a clip whose original the transform drops', async () => {
+    const root = path.join(worker.configDir, 'nas-dropped');
+    configure(
+      [nas(root)],
+      [{ id: 'proxy', type: 'proxy-transform', name: 'Proxy', apply_to: { kinds: ['video'] }, keep_original: false }],
+    );
+    const job = await importCard('fake-dropped');
+
+    expect(job).toMatchObject({ status: 'success', files_done: 5 });
+    expect(await tree(root)).toEqual([...BASIC_ORIGINALS.slice(0, 4), 'proxy/MOV00004.MP4']);
+    expect(resultsOf(job.id, clipOf(job.id).id)).toEqual([['nas', 'done', `proxy:${path.join(root, 'proxy', 'MOV00004.MP4')}`]]);
+  });
+
+  it('ends partial with the failure count when a transform fails for a file; that original is still exported', async () => {
+    const root = path.join(worker.configDir, 'nas-flaky');
+    configure([nas(root)], [{ id: 'flaky', type: 'flaky-transform', name: 'Flaky' }]);
+    const job = await importCard('fake-flaky');
+
+    expect(job).toMatchObject({ status: 'partial', message: '1 transform failure', files_done: 5, files_failed: 0 });
+    expect(logOf(job.id)).toContain(
+      `warn: Transform "Flaky" (flaky) failed for ${DCIM}/DSC00001.JPG: flaky: gave up on ${DCIM}/DSC00001.JPG`,
+    );
+    expect(await tree(root)).toEqual([
+      'flaky/DSC00002.JPG',
+      'flaky/DSC00003.ARW',
+      'flaky/DSC00003.JPG',
+      'flaky/MOV00004.MP4',
+      ...BASIC_ORIGINALS,
+    ]);
+  });
+
+  it('fails every file for a transform no plugin provides, with a system error, and exports the originals (R126)', async () => {
+    const root = path.join(worker.configDir, 'nas-ghost');
+    configure([nas(root)], [{ id: 'ghost', type: 'ghost', name: 'Ghost', apply_to: { kinds: ['video'] } }]);
+    const events: NotifyEvent[] = [];
+    const { id } = worker.db
+      .insert(jobs)
+      .values({ volume_id: 'fake-ghost', trigger: 'manual', status: 'running' })
+      .returning({ id: jobs.id })
+      .get();
+    const deps = {
+      db: worker.db,
+      bus: worker.bus,
+      devices: worker.devices,
+      settings: worker.settings,
+      plugins: worker.plugins,
+      queue: worker.queue,
+      configDir: worker.configDir,
+      tz: 'UTC',
+      notify: (ev: NotifyEvent) => events.push(ev),
+    };
+    const status = await runImport(deps, { id, volumeId: 'fake-ghost', trigger: 'manual' }, new CancelToken());
+
+    expect(status).toBe('partial');
+    expect(worker.db.select().from(jobs).where(eq(jobs.id, id)).get()).toMatchObject({
+      status: 'partial',
+      message: '1 transform failure',
+      files_done: 5,
+    });
+    expect(events.map((e) => [e.name, e.message])).toEqual([
+      ['system.error', 'Transform "Ghost" (ghost): Unknown transformer type "ghost"'],
+      ['job.problem', '1 transform failure'],
+    ]);
+    expect(logOf(id)).toContain(
+      `warn: Transform "Ghost" (ghost) failed for ${DCIM}/MOV00004.MP4: Unknown transformer type "ghost"`,
+    );
+    expect(await tree(root)).toEqual(BASIC_ORIGINALS);
+  });
+
+  it("fails the clip's row when its instance failed the original, though it exported the proxy (R127)", async () => {
+    const root = path.join(worker.configDir, 'nas-clash');
+    await mkdir(path.join(root, 'originals'), { recursive: true });
+    await writeFile(path.join(root, 'originals', 'MOV00004.MP4'), 'another clip');
+    configure(
+      [nas(root, { collision: 'skip' })],
+      [{ id: 'proxy', type: 'proxy-transform', name: 'Proxy', apply_to: { kinds: ['video'] } }],
+    );
+    const job = await importCard('fake-clash');
+
+    expect(job).toMatchObject({ status: 'partial', message: null, files_done: 4, files_failed: 1 });
+    const clip = clipOf(job.id);
+    expect(clip.status).toBe('failed');
+    expect(resultsOf(job.id, clip.id)).toEqual([
+      ['nas', 'failed', null],
+      ['nas', 'done', `proxy:${path.join(root, 'proxy', 'MOV00004.MP4')}`],
+    ]);
+  });
+
+  it('shows the transforming phase while the transforms run', async () => {
+    configure(
+      [nas(path.join(worker.configDir, 'nas-phase'))],
+      [{ id: 'probe', type: 'probe', name: 'Probe', apply_to: { kinds: ['video'] } }],
+    );
+    const job = await importCard('fake-phase');
+
+    expect(job).toMatchObject({ status: 'success', message: null, files_done: 5 });
+    expect(phases).toEqual(['transforming']);
+  });
+});

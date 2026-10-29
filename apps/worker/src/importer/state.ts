@@ -64,6 +64,11 @@ export interface PendingFile {
   localPath: string;
   /** Set once its dates were read; only such files are exported. */
   media?: MediaFile;
+  /**
+   * Set by the transform stage: what the exporters get for this row, `media` unless a transform
+   * dropped it, then the files derived from it (R127). Unset, they get `media` alone.
+   */
+  outputs?: MediaFile[];
   readonly results: ExportResultRow[];
   /** Set once its row holds its final status. */
   final?: FinalFileStatus;
@@ -96,6 +101,8 @@ export interface JobState {
   card?: MountedCard;
   pending: PendingFile[];
   fatal?: string;
+  /** Files a transform failed for: the job ends `partial` (their originals were still exported). */
+  transformFailures: number;
 }
 
 export function updateJob(st: JobState, values: Partial<JobRow>): void {
@@ -157,12 +164,21 @@ export function instanceIdsFor(card: MountedCard | undefined, p: PendingFile): s
   return (card?.instances ?? []).map((i) => i.id).filter((id) => runsFor(p, id));
 }
 
-/** Settles the file once every instance that runs for it has reported it. */
+/** The files the exporters get for the row: its original and the files derived from it, or none before its dates were read. */
+export function outputsOf(p: PendingFile): MediaFile[] {
+  return p.outputs ?? (p.media === undefined ? [] : [p.media]);
+}
+
+/** The results each instance owes the row: one per file it gets for it (R127). */
+export const resultsOwed = (p: PendingFile): number => Math.max(1, outputsOf(p).length);
+
+/** Settles the file once every instance that runs for it has reported each of its files. */
 export function settleIfComplete(st: JobState, card: MountedCard, p: PendingFile): void {
   if (p.final !== undefined) return;
   const ids = instanceIdsFor(card, p);
-  if (!ids.every((id) => p.results.some((r) => r.exporter_id === id))) return;
-  settleFile(st, p, fileStatusFrom(p.results, ids, false));
+  const owed = resultsOwed(p);
+  if (!ids.every((id) => p.results.filter((r) => r.exporter_id === id).length >= owed)) return;
+  settleFile(st, p, fileStatusFrom(p.results, ids, false, owed));
 }
 
 /** The card could not be read for this file: `failed` / `read_error`, never partial (R22). */

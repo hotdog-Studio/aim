@@ -138,6 +138,13 @@ describe('finalStatus', () => {
     expect(finalStatus(c({ partial: 5 }))).toBe('partial');
   });
 
+  it('is partial when a transform failed for a file, even with every file imported', () => {
+    expect(finalStatus(c({ imported: 5 }), undefined, false, 1)).toBe('partial');
+    expect(finalStatus(c({ imported: 5 }), undefined, false, 0)).toBe('success');
+    expect(finalStatus(c({ imported: 5 }), undefined, true, 2)).toBe('cancelled');
+    expect(finalStatus(c({ failed: 5 }), undefined, false, 2)).toBe('failed');
+  });
+
   it('is success otherwise, including a card with nothing new', () => {
     expect(finalStatus(c({ imported: 5, ignored: 2 }))).toBe('success');
     expect(finalStatus(c({ skipped: 5 }))).toBe('success');
@@ -179,6 +186,23 @@ describe('fileStatusFrom', () => {
   it('counts a missing result as a failure when the job was not cancelled', () => {
     expect(fileStatusFrom([r('nas', 'done')], ids, false)).toBe('partial');
     expect(fileStatusFrom([], ids, false)).toBe('failed');
+  });
+
+  it('takes every row of an instance for the file: any failure fails it, done and skipped make done (R127)', () => {
+    // Two rows per instance: the original's and its proxy's.
+    const two = (nas: string[], usb: string[]) =>
+      fileStatusFrom([...nas.map((s) => r('nas', s)), ...usb.map((s) => r('usb', s))], ids, false, 2);
+    // The last row no longer wins: a failed original before a done proxy still fails the instance.
+    expect(two(['failed', 'done'], ['done', 'done'])).toBe('partial');
+    expect(two(['done', 'failed'], ['failed', 'done'])).toBe('failed');
+    expect(two(['skipped', 'done'], ['skipped', 'skipped'])).toBe('imported');
+    expect(two(['skipped', 'skipped'], ['skipped', 'skipped'])).toBe('skipped');
+  });
+
+  it('counts an instance short of the results it owes the file (one per file it exports) as missing', () => {
+    const results = [r('nas', 'done'), r('nas', 'done'), r('usb', 'done')];
+    expect(fileStatusFrom(results, ids, true, 2)).toBe('cancelled');
+    expect(fileStatusFrom(results, ids, false, 2)).toBe('partial');
   });
 
   it('ignores results from instances that are not enabled', () => {

@@ -83,6 +83,11 @@ export class JobProgress {
     this.emit(current === undefined ? {} : { current_file: current });
   }
 
+  /** The file a transform is working on; transforms move no counted bytes. */
+  current(file: string): void {
+    this.push({ current_file: file });
+  }
+
   /** The instance reported a file of `size` bytes; `ok` when it did or skipped it. */
   reported(id: string, size: number, ok: boolean): void {
     const tally = this.tallies.get(id);

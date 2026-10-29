@@ -7,7 +7,7 @@ import { counterColumns, countsFromRows, fileStatusFrom, finalStatus } from '../
 import type { Counts } from '../counters.ts';
 import { messageOf } from '../errors.ts';
 import { cancelOutcome } from '../jobs.ts';
-import { instanceIdsFor, notifyJob, setPhase, settleFile, updateJob } from './state.ts';
+import { instanceIdsFor, notifyJob, resultsOwed, setPhase, settleFile, updateJob } from './state.ts';
 import type { JobState } from './state.ts';
 
 interface Outcome {
@@ -20,7 +20,7 @@ function settleRemaining(st: JobState): void {
   const cancelled = st.token.cancelled;
   for (const p of st.pending) {
     if (p.final !== undefined) continue;
-    const status = fileStatusFrom(p.results, instanceIdsFor(st.card, p), cancelled);
+    const status = fileStatusFrom(p.results, instanceIdsFor(st.card, p), cancelled, resultsOwed(p));
     settleFile(st, p, status, status === 'failed' ? st.fatal : undefined);
   }
 }
@@ -42,17 +42,22 @@ async function runAfterExport(st: JobState): Promise<void> {
 
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
-/** R6: a user cancel ends `cancelled`; any other cancel reason fails the job with that reason. */
+/**
+ * R6: a user cancel ends `cancelled`; any other cancel reason fails the job with that reason.
+ * Otherwise the message names the transform failures and the suspicious dates, if any.
+ */
 function outcomeOf(st: JobState, counts: Counts): Outcome {
   const cancel = st.token.cancelled ? cancelOutcome(st.token.reason) : undefined;
   const fatal = st.fatal ?? (cancel?.status === 'failed' ? cancel.message : undefined);
-  const status = finalStatus(counts, fatal, cancel?.status === 'cancelled');
+  const status = finalStatus(counts, fatal, cancel?.status === 'cancelled', st.transformFailures);
   if (fatal !== undefined) return { status, message: fatal };
   if (cancel !== undefined) return { status, message: cancel.message };
+  const notes: string[] = [];
+  if (st.transformFailures > 0) notes.push(plural(st.transformFailures, 'transform failure', 'transform failures'));
   if (counts.suspicious > 0) {
-    return { status, message: plural(counts.suspicious, 'file has a suspicious date', 'files have suspicious dates') };
+    notes.push(plural(counts.suspicious, 'file has a suspicious date', 'files have suspicious dates'));
   }
-  return { status, message: null };
+  return { status, message: notes.length > 0 ? notes.join('; ') : null };
 }
 
 function summaryLine(status: JobStatus, c: Counts): string {

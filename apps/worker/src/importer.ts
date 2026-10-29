@@ -15,16 +15,17 @@ import { readDates } from './dates.ts';
 import type { FileDates } from './dates.ts';
 import { parseRules } from './devices.ts';
 import { messageOf } from './errors.ts';
-import { exportPhase } from './importer/export.ts';
+import { bytesOf, exportPhase, jobContext } from './importer/export.ts';
 import { finishPhase } from './importer/finish.ts';
 import { JobProgress } from './importer/progress.ts';
-import { markReadError, setPhase, updateJob } from './importer/state.ts';
+import { markReadError, notifyJob, setPhase, updateJob } from './importer/state.ts';
 import type { ImportDeps, JobState, MountedCard, PendingFile } from './importer/state.ts';
 import type { CancelToken, QueuedJob } from './jobs.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
 import { planRetry, retryInstances, retryInventory } from './retry.ts';
 import { loadImportedKeys, scanVolume } from './scan.ts';
 import type { ScannedFile } from './scan.ts';
+import { runTransforms } from './transforms/stage.ts';
 
 export type { ImportDeps } from './importer/state.ts';
 
@@ -209,13 +210,45 @@ async function datesPhase(st: JobState, card: MountedCard): Promise<void> {
     suspicious += dates.filter((d) => d.suspicious).length;
   }
   if (suspicious > 0) st.log('warn', `${suspicious} of ${readable.length} files have a suspicious or missing capture date`);
-  // Transforms (Task 52) would run here, in the 'transforming' phase.
+}
+
+/**
+ * The card's transforms, in `order`, over the dated files; a derived file rides its source's row
+ * (R127). A file a transform failed for goes on as it was and makes the job `partial`; an instance
+ * that cannot run also raises a `system.error` (R126). With no transform, nothing runs.
+ */
+async function transformPhase(st: JobState, card: MountedCard): Promise<void> {
+  const { transforms } = card.resolved;
+  const dated = st.pending.filter(
+    (p): p is PendingFile & { media: MediaFile } => p.media !== undefined && p.final === undefined,
+  );
+  if (transforms.length === 0 || dated.length === 0) return;
+  setPhase(st, 'transforming');
+  const files = dated.map((p) => p.media);
+  const ctx = jobContext(st, card, bytesOf(files), (_bytes, current) => {
+    if (current !== undefined) st.progress.current(current);
+  });
+  const outcome = await runTransforms(transforms, st.deps.plugins, files, ctx);
+  if (outcome.files !== files) {
+    const byRow = Map.groupBy(outcome.files, (f) => f.fileRowId);
+    for (const p of dated) p.outputs = byRow.get(p.rowId) ?? [];
+    // The live byte total now counts what the exporters get, derived files included.
+    const bytes = st.pending.reduce((sum, p) => sum + (p.outputs === undefined ? p.scanned.size : bytesOf(p.outputs)), 0);
+    st.progress.totals(st.pending.length, bytes);
+  }
+  const nameOf = (id: string): string => transforms.find((t) => t.id === id)?.name ?? id;
+  for (const f of outcome.failures) {
+    st.log('warn', `Transform "${nameOf(f.instance)}" (${f.instance}) failed for ${f.relpath}: ${f.error}`);
+  }
+  for (const b of outcome.broken) notifyJob(st, 'system.error', `Transform "${nameOf(b.instance)}" (${b.instance}): ${b.error}`);
+  st.transformFailures += outcome.failures.length;
 }
 
 const PHASES: ReadonlyArray<(st: JobState, card: MountedCard) => Promise<void>> = [
   scanPhase,
   downloadPhase,
   datesPhase,
+  transformPhase,
   exportPhase,
 ];
 
@@ -243,13 +276,15 @@ function newJobState(deps: ImportDeps, job: QueuedJob, token: CancelToken): JobS
       () => now().getTime(),
     ),
     pending: [],
+    transformFailures: 0,
   };
 }
 
 /**
- * Runs one job end to end: mount, scan (inventory), download, dates, every exporter instance,
- * then finish (statuses, dedupe index, counters, notification). A retry (`job.retryOf`) takes
- * the original job's retryable files instead of a scan, each to the instances that failed it.
+ * Runs one job end to end: mount, scan (inventory), download, dates, transforms, every exporter
+ * instance, then finish (statuses, dedupe index, counters, notification). A retry
+ * (`job.retryOf`) takes the original job's retryable files instead of a scan, each to the
+ * instances that failed it.
  * Never rejects because of a cancel; a fatal error ends the job `failed` with its message.
  */
 export async function runImport(deps: ImportDeps, job: QueuedJob, token: CancelToken): Promise<JobStatus> {

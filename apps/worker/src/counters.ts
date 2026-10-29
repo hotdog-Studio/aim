@@ -136,37 +136,42 @@ export function counterColumns(c: Counts, rows: JobFileRow[]): CounterColumns {
 
 /**
  * `cancelled` wins; a fatal error, or failures with nothing landed (a file found already at the
- * destination counts as landed), is `failed`; any partial or failed file makes the job
- * `partial`; otherwise `success`.
+ * destination counts as landed), is `failed`; any partial or failed file, or any file a transform
+ * failed for (`transformFailures`, not a row count), makes the job `partial`; otherwise `success`.
  */
-export function finalStatus(c: Counts, fatal?: string, cancelled?: boolean): JobStatus {
+export function finalStatus(c: Counts, fatal?: string, cancelled?: boolean, transformFailures = 0): JobStatus {
   if (cancelled) return 'cancelled';
   if (fatal || (c.imported + c.partial + c.atDestination === 0 && c.failed > 0)) return 'failed';
-  if (c.partial > 0 || c.failed > 0) return 'partial';
+  if (c.partial > 0 || c.failed > 0 || transformFailures > 0) return 'partial';
   return 'success';
 }
 
 /**
- * One file's status from its export results. Only the enabled instances count. Every instance
- * did or skipped it: `imported`, or `skipped` (at_destination) when all of them skipped it. A
- * missing result means the file was not processed: `cancelled` when the job was cancelled, else
- * a failure. With no instance at all a file was sent nowhere, so it is never `imported`.
+ * One file's status from its export results. Only the enabled instances count, each over all its
+ * rows for the file: one per file it exports, the original and each derived file (`expected`,
+ * R127). Any failed row fails the instance; done and skipped rows make it done, skipped rows alone
+ * skipped. Every instance did or skipped it: `imported`, or `skipped` (at_destination) when all of
+ * them skipped it. An instance short of its results did not process the file: `cancelled` when
+ * the job was cancelled, else a failure. With no instance at all a file was sent nowhere, so it
+ * is never `imported`.
  */
 export function fileStatusFrom(
   results: ExportResultRow[],
   enabledInstanceIds: string[],
   cancelled: boolean,
+  expected = 1,
 ): FinalFileStatus {
-  const byInstance = new Map(results.map((r) => [r.exporter_id, r.status]));
   const all = enabledInstanceIds.length;
   let ok = 0;
   let skipped = 0;
   let missing = 0;
   for (const id of enabledInstanceIds) {
-    const status = byInstance.get(id);
-    if (status === undefined) missing++;
-    else if (status !== 'failed') ok++;
-    if (status === 'skipped') skipped++;
+    const statuses = results.filter((r) => r.exporter_id === id).map((r) => r.status);
+    if (statuses.length === 0 || statuses.length < expected) missing++;
+    else if (!statuses.includes('failed')) {
+      ok++;
+      if (statuses.every((s) => s === 'skipped')) skipped++;
+    }
   }
   if (cancelled && (missing > 0 || all === 0)) return 'cancelled';
   if (all > 0 && ok === all) return skipped === all ? 'skipped' : 'imported';

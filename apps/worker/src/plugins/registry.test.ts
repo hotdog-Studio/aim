@@ -145,6 +145,7 @@ describe('loadDropIns', () => {
     await loadDropIns(dir, reg);
     expect(reg.exporters.get('good-drop-in')?.displayName).toBe('Good drop-in');
     expect(reg.describe().find((d) => d.typeId === 'good-drop-in')?.builtin).toBe(false);
+    expect([...reg.transformers.keys()]).toEqual(['flaky-transform', 'proxy-transform']);
     expect(reg.errors).toHaveLength(2);
     const byFile = (name: string) => reg.errors.filter((e) => e.file.endsWith(name));
     expect(byFile('missing-create.mjs')).toHaveLength(1);
@@ -175,9 +176,8 @@ describe('loadDropIns', () => {
     const reg = new PluginRegistry();
     await loadDropIns(dir, reg);
     await loadDropIns(dir, reg);
-    const dup = reg.errors.find((e) => e.error.startsWith('Duplicate'));
+    const dup = reg.errors.find((e) => e.error === 'Duplicate plugin type id "good-drop-in"');
     expect(dup?.file.endsWith('good-exporter.mjs')).toBe(true);
-    expect(dup?.error).toContain('"good-drop-in"');
   });
 });
 

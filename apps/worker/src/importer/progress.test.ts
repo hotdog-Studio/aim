@@ -98,6 +98,15 @@ describe('JobProgress', () => {
     expect(view.current_file).toBeUndefined();
   });
 
+  it('shows the file a transform works on, with no bytes counted', () => {
+    const { progress, view } = setup();
+    progress.totals(1, 100);
+    progress.phase('transforming');
+    progress.current('DCIM/C.MP4');
+    expect(view).toMatchObject({ phase: 'transforming', current_file: 'DCIM/C.MP4' });
+    expect(view.bytes_done).toBeUndefined();
+  });
+
   it('ignores updates for an unknown instance', () => {
     const { progress, view } = setup();
     progress.totals(1, 100);
