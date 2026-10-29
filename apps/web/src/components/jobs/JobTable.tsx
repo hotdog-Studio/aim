@@ -19,13 +19,15 @@ function filesCell(job: JobListItem): string {
 /**
  * The jobs catalogue, newest first as given. Start times show in the container's zone `tz`
  * (R78) and link to the job; capture dates are wall-clock days, cut rather than converted.
+ * With no jobs it says `emptyText` (`No matching imports` while filters are in force).
  */
 export function JobTable({
   items,
   exporters,
   tz,
-}: Readonly<{ items: JobListItem[]; exporters: ExporterRef[]; tz: string }>): ReactElement {
-  if (items.length === 0) return <p className="text-zinc-600 dark:text-zinc-400">No imports yet</p>;
+  emptyText = 'No imports yet',
+}: Readonly<{ items: JobListItem[]; exporters: ExporterRef[]; tz: string; emptyText?: string }>): ReactElement {
+  if (items.length === 0) return <p className="text-zinc-600 dark:text-zinc-400">{emptyText}</p>;
   return (
     <Table>
       <thead>

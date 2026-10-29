@@ -5,7 +5,7 @@ import type { ReactElement } from 'react';
 import type { DeviceView, StateSnapshot } from '@aim/core/events';
 import type { AppSettings } from '@aim/core/settings';
 import { useEvents } from '../../hooks/useEvents.ts';
-import { ApiError, api } from '../../lib/api.ts';
+import { api, errorMessages } from '../../lib/api.ts';
 import type { ExporterRef } from '../../lib/types.ts';
 import type { JobListItem } from '../../server/queries.ts';
 import { DeviceCard } from './DeviceCard.tsx';
@@ -64,7 +64,9 @@ function commandsFor(d: DeviceView) {
 export function Dashboard({ initial, recent, exporters, autoImport, serviceOk, tz }: Readonly<DashboardProps>): ReactElement {
   const live = useEvents(initial);
   const [auto, setAuto] = useState(autoImport);
+  const [autoSaving, setAutoSaving] = useState(false);
   const [autoError, setAutoError] = useState<string>();
+  const [autoNotReloaded, setAutoNotReloaded] = useState(false);
   // Until the stream first opens, trust the server render; from then on, the stream.
   const [streamSeen, setStreamSeen] = useState(false);
   if (live.connected && !streamSeen) setStreamSeen(true);
@@ -72,16 +74,26 @@ export function Dashboard({ initial, recent, exporters, autoImport, serviceOk, t
   // The worker's own `paused`, or no exporter enabled: then auto-import never starts.
   const paused = live.paused || !exporters.some((e) => e.enabled);
 
+  /** Optimistic; the toggle is disabled until the save ends, so a revert always undoes this one. */
   async function toggleAutoImport(on: boolean): Promise<void> {
     setAuto(on);
+    setAutoSaving(true);
     setAutoError(undefined);
+    setAutoNotReloaded(false);
     try {
       // PUT takes the whole document (missing fields fall back to defaults); masked secrets come back as stored.
       const { settings } = await api<{ settings: AppSettings }>('/api/settings');
-      await api('/api/settings', { method: 'PUT', json: { ...settings, general: { ...settings.general, auto_import: on } } });
+      const answer = await api<{ ok: true; reloaded?: boolean } | undefined>('/api/settings', {
+        method: 'PUT',
+        json: { ...settings, general: { ...settings.general, auto_import: on } },
+      });
+      // Written, but the worker was down for the reload (R85).
+      setAutoNotReloaded(answer?.reloaded === false);
     } catch (err) {
       setAuto(!on);
-      setAutoError(err instanceof ApiError ? err.message : 'Cannot reach AIM. Try again.');
+      setAutoError([...new Set(errorMessages(err))].join(' '));
+    } finally {
+      setAutoSaving(false);
     }
   }
 
@@ -91,12 +103,18 @@ export function Dashboard({ initial, recent, exporters, autoImport, serviceOk, t
         <StatusStrip
           health={live.health}
           autoImport={auto}
+          autoImportSaving={autoSaving}
           serviceOk={serviceUp}
           onToggleAutoImport={(on) => void toggleAutoImport(on)}
         />
         {autoError && (
           <p role="alert" className="mt-1 text-red-700 dark:text-red-400">
             {`Auto-import not saved: ${autoError}`}
+          </p>
+        )}
+        {autoNotReloaded && (
+          <p className="mt-1 text-amber-700 dark:text-amber-400">
+            Saved, but the worker did not reload; it picks the change up at its next start.
           </p>
         )}
       </div>

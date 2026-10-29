@@ -46,6 +46,12 @@ describe('<JobTable>', () => {
     cy.get('tbody tr').should('not.exist');
   });
 
+  it('says what the page asks it to when nothing matches the filters', () => {
+    cy.mount(<JobTable items={[]} exporters={[nas]} tz="UTC" emptyText="No matching imports" />);
+    cy.contains('No matching imports').should('be.visible');
+    cy.contains('No imports yet').should('not.exist');
+  });
+
   it('has the catalogue columns in order', () => {
     cy.mount(<JobTable items={[job()]} exporters={[nas, cold]} tz="UTC" />);
     cy.get('thead th').should((ths) => {

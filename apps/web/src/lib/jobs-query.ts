@@ -34,3 +34,13 @@ export function jobsHref(query: JobsQuery, page: number): string {
   params.set('page', String(page));
   return `/jobs?${params.toString()}`;
 }
+
+/** What an empty catalogue page says: no job matched the filters in force, or there is none yet. */
+export function emptyText(query: JobsQuery): string {
+  return FILTERS.some((key) => query[key] !== undefined) ? 'No matching imports' : 'No imports yet';
+}
+
+/** Whether the page links: more than one page, or a page past the first (a stale link past the end then has a way back). */
+export function showsPagination({ page, per_page }: JobsQuery, total: number): boolean {
+  return total > per_page || page > 1;
+}

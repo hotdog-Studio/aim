@@ -56,7 +56,12 @@ describe('<StatusStrip>', () => {
 
   it('reports the auto-import toggle', () => {
     cy.mount(<StatusStrip health={health()} serviceOk autoImport onToggleAutoImport={cy.stub().as('toggle')} />);
-    cy.contains('label', 'Auto-import').find('input').should('be.checked').uncheck();
+    cy.contains('label', 'Auto-import').find('input').should('be.checked').and('be.enabled').uncheck();
     cy.get('@toggle').should('have.been.calledOnceWithExactly', false);
+  });
+
+  it('disables the auto-import toggle while its change is being saved', () => {
+    cy.mount(<StatusStrip health={health()} serviceOk autoImport autoImportSaving onToggleAutoImport={cy.stub()} />);
+    cy.contains('label', 'Auto-import').find('input').should('be.disabled').and('be.checked');
   });
 });

@@ -1,3 +1,4 @@
+import type { ReactElement } from 'react';
 import type { DeviceState, DeviceView, JobView } from '@aim/core/events';
 import { ApiError } from '../../lib/api.ts';
 import type { ExporterRef } from '../../lib/types.ts';
@@ -159,6 +160,28 @@ describe('<DeviceCard> importing', () => {
     cy.contains('button', 'Cancel').click();
     cy.contains('button', 'Yes, cancel').click();
     cy.get('@cancel').should('have.been.calledOnce');
+  });
+});
+
+describe('<DeviceCard> cancel prompt', () => {
+  const done = (): Promise<void> => Promise.resolve();
+  const row = (d: DeviceView, job?: JobView): ReactElement => (
+    <ul>
+      <DeviceCard device={d} job={job} exporters={exporters} onImport={done} onUnmount={done} onIgnore={done} onCancel={done} />
+    </ul>
+  );
+
+  it('closes when its import ends, so the next import on the same card shows Cancel', () => {
+    cy.mount(row(device({ state: 'importing', jobId: 12 }), importing)).then(({ rerender }) => {
+      cy.contains('button', 'Cancel').click();
+      cy.contains('Cancel this import?').should('be.visible');
+      // The import finishes without an answer to the prompt; the next one starts on the same row.
+      cy.then(() => rerender(row(device({ state: 'done' }))));
+      cy.contains('[data-tone]', 'Safe to remove').should('exist');
+      cy.then(() => rerender(row(device({ state: 'importing', jobId: 13 }), { ...importing, id: 13 })));
+      cy.contains('button', 'Cancel').should('be.enabled');
+      cy.contains('Cancel this import?').should('not.exist');
+    });
   });
 });
 

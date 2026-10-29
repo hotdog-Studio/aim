@@ -80,7 +80,9 @@ export function DeviceCard({
 }: Readonly<DeviceCardProps>): ReactElement {
   const [busy, setBusy] = useState<Action>();
   const [error, setError] = useState<string>();
-  const [confirmCancel, setConfirmCancel] = useState(false);
+  // The job the cancel prompt is open for: a new job (or none) on the same card closes it.
+  const [confirmFor, setConfirmFor] = useState<number>();
+  const confirmCancel = confirmFor !== undefined && confirmFor === device.jobId;
 
   async function run(action: Action, command: () => Promise<void>): Promise<void> {
     setBusy(action);
@@ -137,7 +139,7 @@ export function DeviceCard({
               variant="danger"
               loading={busy === 'cancel'}
               disabled={device.jobId === undefined}
-              onClick={() => setConfirmCancel(true)}
+              onClick={() => setConfirmFor(device.jobId)}
             >
               Cancel
             </Button>
@@ -149,13 +151,13 @@ export function DeviceCard({
                 size="sm"
                 variant="danger"
                 onClick={() => {
-                  setConfirmCancel(false);
+                  setConfirmFor(undefined);
                   void run('cancel', onCancel);
                 }}
               >
                 Yes, cancel
               </Button>
-              <Button size="sm" onClick={() => setConfirmCancel(false)}>
+              <Button size="sm" onClick={() => setConfirmFor(undefined)}>
                 No
               </Button>
             </span>

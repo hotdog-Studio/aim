@@ -211,7 +211,8 @@ export function LayoutEditor({ value, onChange, errors, pathPrefix, showRoot }: 
           ))}
         </div>
       )}
-      <fieldset className="space-y-2 rounded-sm border border-zinc-300 p-2 dark:border-zinc-700">
+      {/* min-w-0: a fieldset's UA min-inline-size (min-content) would widen the page at phone width. */}
+      <fieldset className="min-w-0 space-y-2 rounded-sm border border-zinc-300 p-2 dark:border-zinc-700">
         <legend className="px-1 font-semibold">Folder layout</legend>
         <Field label="Preset" error={errorAt('preset')}>
           <select className="w-full" value={preset} onChange={(e) => onChange(withPreset(value, e.target.value as PresetId))}>

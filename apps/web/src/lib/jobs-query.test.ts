@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { catalogueQuery, jobsHref } from './jobs-query.ts';
+import { catalogueQuery, emptyText, jobsHref, showsPagination } from './jobs-query.ts';
 
 describe('catalogueQuery', () => {
   it('is the unfiltered first page at 50 per page for no search params', () => {
@@ -47,5 +47,33 @@ describe('jobsHref', () => {
 
   it('encodes the filename search', () => {
     expect(jobsHref(catalogueQuery({ q: 'a&b c%' }), 2)).toBe('/jobs?q=a%26b+c%25&page=2');
+  });
+});
+
+describe('emptyText', () => {
+  it('says there are no imports yet without a filter, whatever the page', () => {
+    expect(emptyText(catalogueQuery({}))).toBe('No imports yet');
+    expect(emptyText(catalogueQuery({ page: '3', status: '', q: '' }))).toBe('No imports yet');
+  });
+
+  it.each(['status', 'volume', 'exporter', 'q', 'from', 'to'])('says nothing matched while %s filters', (key) => {
+    const value = key === 'from' || key === 'to' ? '2026-10-01' : 'x';
+    expect(emptyText(catalogueQuery({ [key]: value }))).toBe('No matching imports');
+  });
+});
+
+describe('showsPagination', () => {
+  it('shows the page links when there is more than one page', () => {
+    expect(showsPagination(catalogueQuery({}), 51)).toBe(true);
+  });
+
+  it('hides them for a single first page', () => {
+    expect(showsPagination(catalogueQuery({}), 50)).toBe(false);
+    expect(showsPagination(catalogueQuery({}), 0)).toBe(false);
+  });
+
+  it('shows them on a page past the first, even past the end, so there is a way back', () => {
+    expect(showsPagination(catalogueQuery({ page: '2' }), 30)).toBe(true);
+    expect(showsPagination(catalogueQuery({ page: '4', status: 'failed' }), 0)).toBe(true);
   });
 });

@@ -133,13 +133,36 @@ describe('<Dashboard>', () => {
   it('turns auto-import off by saving the whole settings document', () => {
     const settings = { ...defaultSettings(), exporters: [{ ...nas, config: { root: '/mnt/nas' } }] };
     cy.intercept('GET', '/api/settings', { body: { settings, plugins: [], plugin_errors: [] } }).as('get');
-    cy.intercept('PUT', '/api/settings', { body: { ok: true } }).as('put');
+    cy.intercept('PUT', '/api/settings', { body: { ok: true, reloaded: true } }).as('put');
     mountDashboard();
     cy.contains('label', 'Auto-import').find('input').uncheck();
     cy.wait('@get');
     cy.wait('@put')
       .its('request.body')
       .should('deep.equal', { ...settings, general: { ...settings.general, auto_import: false } });
+    cy.contains('label', 'Auto-import').find('input').should('not.be.checked').and('be.enabled');
+    cy.get('[role=alert]').should('not.exist');
+    cy.contains('did not reload').should('not.exist');
+  });
+
+  it('holds the toggle disabled while its save is in flight', () => {
+    cy.intercept('GET', '/api/settings', { body: { settings: defaultSettings(), plugins: [], plugin_errors: [] } });
+    cy.intercept('PUT', '/api/settings', (req) => req.reply({ delay: 500, body: { ok: true, reloaded: true } })).as('put');
+    mountDashboard();
+    cy.contains('label', 'Auto-import').find('input').uncheck();
+    cy.contains('label', 'Auto-import').find('input').should('be.disabled').and('not.be.checked');
+    cy.wait('@put');
+    cy.contains('label', 'Auto-import').find('input').should('be.enabled').and('not.be.checked');
+    cy.get('@put.all').should('have.length', 1);
+  });
+
+  it('says when auto-import is saved but the worker did not reload it (R85)', () => {
+    cy.intercept('GET', '/api/settings', { body: { settings: defaultSettings(), plugins: [], plugin_errors: [] } });
+    cy.intercept('PUT', '/api/settings', { body: { ok: true, reloaded: false } }).as('put');
+    mountDashboard();
+    cy.contains('label', 'Auto-import').find('input').uncheck();
+    cy.wait('@put');
+    cy.contains('Saved, but the worker did not reload; it picks the change up at its next start.').should('have.class', 'text-amber-700');
     cy.contains('label', 'Auto-import').find('input').should('not.be.checked');
     cy.get('[role=alert]').should('not.exist');
   });
@@ -150,7 +173,20 @@ describe('<Dashboard>', () => {
     mountDashboard();
     cy.contains('label', 'Auto-import').find('input').uncheck();
     cy.wait('@put');
-    cy.get('[role=alert]').should('contain', 'Import service restarting');
+    cy.get('[role=alert]').should('have.text', 'Auto-import not saved: Import service restarting');
+    cy.contains('label', 'Auto-import').find('input').should('be.checked').and('be.enabled');
+  });
+
+  it("names a refusal's reasons, not the word validation", () => {
+    cy.intercept('GET', '/api/settings', { body: { settings: defaultSettings(), plugins: [], plugin_errors: [] } });
+    cy.intercept('PUT', '/api/settings', {
+      statusCode: 400,
+      body: { error: 'validation', errors: [{ path: 'exporters.1.type', message: 'Unknown exporter type "gone"' }] },
+    }).as('put');
+    mountDashboard();
+    cy.contains('label', 'Auto-import').find('input').uncheck();
+    cy.wait('@put');
+    cy.get('[role=alert]').should('have.text', 'Auto-import not saved: exporters.1.type: Unknown exporter type "gone"');
     cy.contains('label', 'Auto-import').find('input').should('be.checked');
   });
 

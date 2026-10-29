@@ -515,6 +515,22 @@ describe('<RootPicker>', () => {
     cy.contains('label', 'Root').find('input').blur();
     cy.contains('label', 'Root').find('input').should('have.value', '/import');
   });
+
+  it('fits a phone screen: long paths and names wrap or scroll in place instead of widening the page', () => {
+    // Underscores give the browser no place to break a line.
+    const long = `/import/${'Holiday_'.repeat(8)}`;
+    const name = `${'IMG_'.repeat(20)}.JPG`;
+    cy.intercept('POST', PREVIEW, { body: answer({ name: '/import', children: [{ name }] }, [`/import/${name}`]) });
+    cy.intercept(DIRS, { body: listing(long, ['Second_folder_'.repeat(6)]) });
+    cy.viewport(320, 640);
+    mount({ root: long }, { showRoot: true });
+    cy.contains(name).should('exist');
+    cy.contains('label', 'Root').parent().contains('button', 'Browse').click();
+    cy.contains('[data-dirs] button', 'Second_folder_').should('be.visible');
+    cy.document().should((doc) => {
+      expect(doc.documentElement.scrollWidth).to.be.at.most(doc.documentElement.clientWidth);
+    });
+  });
 });
 
 const folder: PluginDescription = {

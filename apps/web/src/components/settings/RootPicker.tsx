@@ -19,7 +19,7 @@ function Listing({ listing, onPick }: Readonly<{ listing: DirListing; onPick(pat
   return (
     <>
       <p className="flex flex-wrap gap-x-2">
-        <span className={listing.path === '' ? 'text-zinc-600 dark:text-zinc-400' : 'font-mono'}>
+        <span className={listing.path === '' ? 'text-zinc-600 dark:text-zinc-400' : 'font-mono break-all'}>
           {listing.path === '' ? 'Allowed roots' : listing.path}
         </span>
         {listing.path !== '' && (
@@ -39,7 +39,7 @@ function Listing({ listing, onPick }: Readonly<{ listing: DirListing; onPick(pat
         )}
         {listing.dirs.map((dir) => (
           <li key={dir.path}>
-            <button type="button" className={`${LINK_BUTTON} font-mono`} onClick={() => onPick(dir.path)}>
+            <button type="button" className={`${LINK_BUTTON} font-mono break-all`} onClick={() => onPick(dir.path)}>
               {dir.name}
             </button>
           </li>

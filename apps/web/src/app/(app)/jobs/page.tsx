@@ -2,7 +2,7 @@ import { connection } from 'next/server.js';
 import { JobFilters } from '../../../components/jobs/JobFilters.tsx';
 import { JobTable } from '../../../components/jobs/JobTable.tsx';
 import { Pagination } from '../../../components/jobs/Pagination.tsx';
-import { catalogueQuery, jobsHref } from '../../../lib/jobs-query.ts';
+import { catalogueQuery, emptyText, jobsHref, showsPagination } from '../../../lib/jobs-query.ts';
 import type { SearchParams } from '../../../lib/jobs-query.ts';
 import { exporterRefs } from '../../../lib/types.ts';
 import { getDb } from '../../../server/db.ts';
@@ -25,8 +25,8 @@ export default async function JobsPage({ searchParams }: Readonly<{ searchParams
       <h1 className="mb-2 font-semibold">Jobs</h1>
       <JobFilters query={query} volumes={listVolumes(db, settings)} exporters={exporters} />
       <p className="mb-1 text-zinc-600 dark:text-zinc-400">{total === 1 ? '1 import' : `${total} imports`}</p>
-      <JobTable items={items} exporters={exporters} tz={tz} />
-      {total > per_page && <Pagination page={page} per_page={per_page} total={total} href={(p) => jobsHref(query, p)} />}
+      <JobTable items={items} exporters={exporters} tz={tz} emptyText={emptyText(query)} />
+      {showsPagination(query, total) && <Pagination page={page} per_page={per_page} total={total} href={(p) => jobsHref(query, p)} />}
     </>
   );
 }

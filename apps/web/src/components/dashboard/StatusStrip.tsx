@@ -6,6 +6,8 @@ import { Badge } from '../ui/Badge.tsx';
 export interface StatusStripProps {
   health: HealthView;
   autoImport: boolean;
+  /** A change of the toggle is being saved: it stays disabled until the save ends. */
+  autoImportSaving?: boolean;
   onToggleAutoImport(v: boolean): void;
   serviceOk: boolean;
 }
@@ -14,7 +16,13 @@ export interface StatusStripProps {
  * One wrapping line: the import service, each Immich instance, the free space of each
  * destination root, and the auto-import toggle on the right.
  */
-export function StatusStrip({ health, autoImport, onToggleAutoImport, serviceOk }: Readonly<StatusStripProps>): ReactElement {
+export function StatusStrip({
+  health,
+  autoImport,
+  autoImportSaving = false,
+  onToggleAutoImport,
+  serviceOk,
+}: Readonly<StatusStripProps>): ReactElement {
   const immich = Object.entries(health.immich);
   const roots = Object.entries(health.roots);
   return (
@@ -37,7 +45,12 @@ export function StatusStrip({ health, autoImport, onToggleAutoImport, serviceOk 
         </span>
       ))}
       <label className="ml-auto flex items-center gap-1.5">
-        <input type="checkbox" checked={autoImport} onChange={(e) => onToggleAutoImport(e.target.checked)} />
+        <input
+          type="checkbox"
+          checked={autoImport}
+          disabled={autoImportSaving}
+          onChange={(e) => onToggleAutoImport(e.target.checked)}
+        />
         <span>Auto-import</span>
       </label>
     </div>
