@@ -388,6 +388,14 @@ describe('export', () => {
     ]);
   });
 
+  it('uploads with a key that may not read its user: a 403 is a key the server accepted', async () => {
+    server.use(http.get('*/api/users/me', () => HttpResponse.json({ message: 'Missing required permission: user.read' }, { status: 403 })));
+
+    const results = await run(await cardFiles(2));
+
+    expect([...results.values()].map((r) => r.status)).toEqual(['done', 'done']);
+  });
+
   it('fails a batch unread with the reason when the server cannot say who it is, and goes on to the next', async () => {
     let asked = 0;
     server.use(

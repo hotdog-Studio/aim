@@ -410,7 +410,8 @@ class ImmichExport {
       await getMyUser(this.opts);
       return undefined;
     } catch (err) {
-      return callFailure(err);
+      // A key scoped without `user.read` still authenticated: its batch goes ahead.
+      return isHttpError(err) && err.status === 403 ? undefined : callFailure(err);
     }
   }
 
