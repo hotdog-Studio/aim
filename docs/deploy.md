@@ -36,9 +36,11 @@ To run a release build instead of building from the checkout, replace `build: .`
 ## Stopping
 
 `docker stop` sends SIGTERM. The worker gives a running import 30 s to finish the current file,
-marks anything still running `failed (interrupted)` and exits; the web exits with it. The compose
-file sets `stop_grace_period: 40s` because Docker's default of 10 s would kill the worker part way
-through that grace. Keep it at 35 s or more if you write your own compose file.
+marks anything still running `failed (interrupted)` and exits. The web exits within about a second
+of SIGTERM, so the UI is down while the worker uses its 30 s. The compose file sets
+`stop_grace_period: 40s` because Docker's default of 10 s would kill the worker part way through
+that grace. If you write your own compose file, use 40 s as well: `start.mjs` kills what is still
+running at 35 s, and a grace of exactly 35 s races it.
 
 If either process dies on its own, `start.mjs` stops the other and the container exits non-zero,
 so `restart: unless-stopped` brings both back.
@@ -112,20 +114,24 @@ sets no `IMMICH_*` variables.
 ## Behind a reverse proxy
 
 Put AIM behind your reverse proxy for HTTPS. The session cookie is marked `Secure` when the request
-arrives over HTTPS, so the proxy must say so with `X-Forwarded-Proto`. The live dashboard uses
-server-sent events on `/api/events`, which a buffering proxy holds back. On nginx:
+arrives over HTTPS, so the proxy must say so with `X-Forwarded-Proto`. The login limiter counts
+failures per client by the last `X-Forwarded-For` entry, so the proxy must append the client's
+address there too. The live dashboard uses server-sent events on `/api/events`, which a buffering
+proxy holds back. On nginx:
 
 ```nginx
 location / {
     proxy_pass http://127.0.0.1:8090;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 }
 
 location /api/events {
     proxy_pass http://127.0.0.1:8090;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_buffering off;
     proxy_read_timeout 1h;
 }
@@ -141,7 +147,7 @@ container) as `.mjs` files, loaded at start. At start the worker also creates
 `/config/plugins/node_modules` as a link to its own `node_modules`, so a drop-in can
 `import { z } from 'zod'` like the built-in plugins do. An existing `node_modules` there is left
 alone. If the link cannot be made (a filesystem without symlinks), the log says so and drop-ins that
-import packages fail to load. `docs/plugins.md` covers writing them.
+import packages fail to load. A guide to writing them, `docs/plugins.md`, follows in Sprint 8.
 
 ## Thumbnails
 

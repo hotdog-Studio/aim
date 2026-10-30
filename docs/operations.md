@@ -120,7 +120,9 @@ Set `TZ` to an IANA zone name such as `Europe/London`. When it is unset, AIM use
 - A CLI crash shows its cause, such as `Error: connect ECONNREFUSED 127.0.0.1:2283`. On a host
   that resolves `localhost` to two addresses, it shows the last address refused.
 - AIM does not pass a visibility to the CLI. With `visibility` set to `archive`, the job log says
-  `Immich (CLI) cannot set visibility; files land in the timeline`, and they do.
+  `Immich (CLI) cannot set visibility; files land in the timeline`, and they do. The shipped
+  `@immich/cli` 3.3.5 accepts `--visibility`, but AIM does not pass it yet, so the warning stands
+  until a later release wires it through.
 
 ## rclone
 
@@ -546,8 +548,11 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
 - Only the files AIM has not imported before are downloaded, during a `downloading` phase, into
   `/config/work/<job id>`. The directory is deleted when the job ends.
 - Every new file is downloaded before the export starts, so `/config` needs room for all of them.
-- Downloads go in batches of up to 20 files from one camera folder. Progress moves once per batch,
-  with the rate and time left counted from the phase's start.
+  Without it, the job fails before the first download with
+  `Not enough free space in /config/work/<job id>: need X, Y free`.
+- Downloads go in batches of up to 20 files, and up to 256 MiB unless one file is bigger, from one
+  camera folder. Progress moves once per batch, with the rate and time left counted from the
+  phase's start.
 - Expect roughly 10 to 40 MB/s. A card reader is faster for large video dumps.
 - Each batch may take 10 minutes, or as long as its files take at 2 MiB/s when that is longer. A
   batch that runs out of time fails the files it did not download, as card read errors.
@@ -590,9 +595,14 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
   can therefore make the worker request any address it can reach, including services on the
   host's private network.
 - The worker's API listens on `127.0.0.1:8001` only. Every request needs the bearer token in
-  `/config/worker.token`, which the worker keeps at mode 0600 and reuses across restarts.
+  `/config/worker.token`, which the worker keeps at mode 0600 and reuses across restarts. On a
+  filesystem that cannot hold modes (vfat, exFAT, some CIFS mounts) it logs
+  `Could not set mode 0600 on /config/worker.token: …` and starts anyway.
 - rclone's remote-control API listens on `127.0.0.1:5572` without authentication, and can read
   and write every remote in `rclone.conf`.
 - With the compose file's own network, only processes inside the container reach those two
   ports. With `network_mode: host`, every process on the host can.
 - `AIM_AUTH=off` removes login altogether; see [Login and sessions](#login-and-sessions).
+- Never set `AIM_TEST_HOOKS=1` on a production stack. It adds the end-to-end tests' routes, one of
+  which deletes every row in the database, and with `AIM_AUTH=off` anyone on the network can call
+  them.
