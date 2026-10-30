@@ -127,6 +127,32 @@ describe('createSession', () => {
   });
 });
 
+describe('the session sweep at login', () => {
+  const hashes = (): string[] => db.select({ h: sessions.token_hash }).from(sessions).all().map((r) => r.h);
+
+  it('deletes every expired session, of any user, when it creates one; live ones stay', async () => {
+    const uid = addUser();
+    const other = addUser('other');
+    const expired = await createSession(db, uid, { remember: false, now: T0 });
+    const expiredOther = await createSession(db, other, { remember: false, now: at(MIN) });
+    const live = await createSession(db, other, { remember: false, now: at(10 * MIN) });
+    const remembered = await createSession(db, uid, { remember: true, now: T0 });
+    // The login, a minute after the second one expired (12 h after it was made).
+    const login = await createSession(db, uid, { remember: false, now: at(SESSION_SHORT_MS + 2 * MIN) });
+    expect(hashes().toSorted()).toEqual([live, remembered, login].map((s) => hashToken(s.token)).toSorted());
+    expect(hashes()).not.toContain(hashToken(expired.token));
+    expect(hashes()).not.toContain(hashToken(expiredOther.token));
+  });
+
+  it('counts a session expiring at that instant as expired, as a lookup does', async () => {
+    const uid = addUser();
+    const ending = await createSession(db, uid, { remember: false, now: T0 });
+    await createSession(db, uid, { remember: false, now: at(SESSION_SHORT_MS) });
+    expect(hashes()).not.toContain(hashToken(ending.token));
+    expect(await getSessionByToken(ending.token, at(SESSION_SHORT_MS))).toBeNull();
+  });
+});
+
 describe('getSession', () => {
   it('returns the user, csrf, hash and expiry for a live session', async () => {
     const uid = addUser('alice');

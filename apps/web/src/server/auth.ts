@@ -4,7 +4,7 @@ import type { Algorithm } from '@node-rs/argon2';
 import { sessions, users } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import { HttpError } from '@aim/core/events';
-import { count, eq } from 'drizzle-orm';
+import { count, eq, lte } from 'drizzle-orm';
 import { z } from 'zod';
 import { getDb } from './db.ts';
 import { authDisabled } from './env.ts';
@@ -55,12 +55,20 @@ export interface SessionInfo {
 
 const randomToken = (): string => randomBytes(32).toString('base64url');
 
+/**
+ * A new session for `userId` (a login or the first-run setup). It first sweeps every expired
+ * session, of any user: one is otherwise deleted only when its cookie comes back, so a browser
+ * that never returns would leave its row for good. `expires_at` is ISO-8601 in UTC, so text order
+ * is time order; a row whose `expires_at` does not parse may stay until its cookie comes back,
+ * when the lookup fails it closed.
+ */
 export async function createSession(
   db: Db,
   userId: number,
   opts: { remember: boolean; ip?: string; userAgent?: string; now?: Date },
 ): Promise<NewSession> {
   const now = opts.now ?? new Date();
+  db.delete(sessions).where(lte(sessions.expires_at, now.toISOString())).run();
   const token = randomToken();
   const csrf = randomToken();
   const lifetime = opts.remember ? SESSION_LONG_MS : SESSION_SHORT_MS;

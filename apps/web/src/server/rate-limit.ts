@@ -1,14 +1,36 @@
-/** In-memory sliding-window limiter for failed logins, keyed by client ip. */
+/**
+ * In-memory sliding-window limiter for failed logins, keyed by client ip. An ip is forgotten once
+ * its last failure leaves the window: a failed login sweeps the idle ones, at most once a window,
+ * so after any failure the map holds only the ips that failed within the two windows before it.
+ */
 export class LoginRateLimiter {
   private readonly failures = new Map<string, number[]>();
   private readonly max: number;
   private readonly windowMs: number;
   private readonly now: () => number;
+  private lastSweep: number;
 
   constructor(max = 5, windowMs = 15 * 60_000, now: () => number = () => Date.now()) {
     this.max = max;
     this.windowMs = windowMs;
     this.now = now;
+    this.lastSweep = now();
+  }
+
+  /** How many ips the limiter holds failures for. */
+  get tracked(): number {
+    return this.failures.size;
+  }
+
+  /** Drops every ip whose failures have all left the window, once a window has passed since the last sweep. */
+  private sweep(): void {
+    const now = this.now();
+    if (now - this.lastSweep < this.windowMs) return;
+    this.lastSweep = now;
+    const cutoff = now - this.windowMs;
+    for (const [ip, times] of this.failures) {
+      if ((times.at(-1) ?? cutoff) <= cutoff) this.failures.delete(ip);
+    }
   }
 
   /** Failure times for `ip` still inside the window (oldest first). */
@@ -21,6 +43,7 @@ export class LoginRateLimiter {
   }
 
   fail(ip: string): void {
+    this.sweep();
     const kept = this.recent(ip);
     kept.push(this.now());
     this.failures.set(ip, kept);

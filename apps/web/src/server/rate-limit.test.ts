@@ -76,6 +76,39 @@ describe('LoginRateLimiter', () => {
     expect(limiter.blocked('a')).toBe(true); // the emptied key counts afresh
   });
 
+  it('forgets an ip once its last failure leaves the window: a later failure sweeps the idle ones', () => {
+    const { limiter, advance } = make();
+    for (let i = 0; i < 100; i++) limiter.fail(`10.0.0.${i}`);
+    expect(limiter.tracked).toBe(100);
+    advance(10 * MIN);
+    limiter.fail('a'); // the hundred are still inside the window
+    expect(limiter.tracked).toBe(101);
+    advance(5 * MIN + 1);
+    limiter.fail('b'); // the hundred have aged out; a is 5 min old
+    expect(limiter.tracked).toBe(2);
+    expect(limiter.blocked('10.0.0.1')).toBe(false);
+    advance(15 * MIN);
+    limiter.fail('c');
+    expect(limiter.tracked).toBe(1);
+  });
+
+  it('sweeps at most once a window, so a burst of failures never walks every ip each time', () => {
+    const half = 7.5 * MIN;
+    const { limiter, advance } = make();
+    limiter.fail('p');
+    advance(half);
+    limiter.fail('q');
+    advance(half + 1);
+    limiter.fail('r'); // a window since the start: sweeps p
+    expect(limiter.tracked).toBe(2);
+    advance(half);
+    limiter.fail('s'); // q has aged out, but the last sweep was half a window ago
+    expect(limiter.tracked).toBe(3);
+    advance(half);
+    limiter.fail('t'); // a window since the last sweep: q and r go
+    expect(limiter.tracked).toBe(2);
+  });
+
   it('exports a default singleton', () => {
     expect(loginLimiter).toBeInstanceOf(LoginRateLimiter);
     expect(loginLimiter.blocked('singleton-test')).toBe(false);
