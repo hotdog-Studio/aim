@@ -483,15 +483,15 @@ export interface StripFile {
 /**
  * The id of the row whose thumbnail file `f` shows, else NULL: `f` itself when flagged; for a file
  * skipped as already imported (its own job makes it none), its row in the job that imported it
- * (`previous_job_id`, the same relpath, size and mtime) when that one is flagged. The unary `+`
- * keeps SQLite off the job_id index, which would scan the whole importing job once per skipped
- * file (a 10,000-file card imported again: seconds, on a synchronous driver); it finds the row
- * by the relpath index instead.
+ * (`previous_job_id`, the same relpath, size and mtime) when that one is flagged. SQLite finds
+ * that row by the (relpath, job_id) index: the job_id index alone would scan the whole importing
+ * job once per skipped file (a 10,000-file card imported again: seconds, on a synchronous
+ * driver), and relpath alone every job that imported a file of that name.
  */
 const THUMB_ROW_OF_F = `CASE
   WHEN f.status = 'skipped' AND f.reason = 'already_imported' THEN (
     SELECT p.id FROM job_files p
-     WHERE +p.job_id = f.previous_job_id AND p.relpath = f.relpath AND p.size = f.size AND p.mtime = f.mtime AND p.thumb = 1
+     WHERE p.job_id = f.previous_job_id AND p.relpath = f.relpath AND p.size = f.size AND p.mtime = f.mtime AND p.thumb = 1
      ORDER BY p.id LIMIT 1)
   WHEN f.thumb = 1 THEN f.id
 END`;

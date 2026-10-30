@@ -519,8 +519,9 @@ describe('thumbStripFiles', () => {
     expect(thumbSource(db, 61)).toEqual({ jobId: 5, rowid: 50 });
   });
 
-  it('finds the importing row by relpath, not by scanning the importing job (and the route’s lookup too)', () => {
-    // A 10,000-file card imported again would otherwise scan job 5's rows once per skipped file.
+  it('finds the importing row by relpath and job, not by scanning the importing job (and the route’s lookup too)', () => {
+    // A 10,000-file card imported again would otherwise scan job 5's rows once per skipped file,
+    // and a relpath alone would walk every job that imported a file of that name.
     const prepare = vi.spyOn(db.sqlite, 'prepare');
     thumbStripFiles(db, 6);
     thumbSource(db, 61);
@@ -529,7 +530,9 @@ describe('thumbStripFiles', () => {
     expect(statements).toHaveLength(2);
     for (const sql of statements) {
       const plan = (db.sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(6) as Array<{ detail: string }>).map((r) => r.detail);
-      expect(plan.filter((d) => /\bp\b/.test(d)), sql).toEqual(['SEARCH p USING INDEX ix_job_files_relpath (relpath=?)']);
+      expect(plan.filter((d) => /\bp\b/.test(d)), sql).toEqual([
+        'SEARCH p USING INDEX ix_job_files_relpath_job (relpath=? AND job_id=?)',
+      ]);
     }
   });
 });

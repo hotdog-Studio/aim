@@ -87,7 +87,10 @@ export const jobFiles = sqliteTable(
     previous_job_id: integer('previous_job_id'),
     error: text('error'),
   },
-  (t) => [index('ix_job_files_job').on(t.job_id), index('ix_job_files_relpath').on(t.relpath)],
+  // By relpath then job: the web finds an already-imported file's row in its importing job, so a
+  // filename every card repeats is no walk through every job that imported one (relpath alone
+  // still uses its prefix).
+  (t) => [index('ix_job_files_job').on(t.job_id), index('ix_job_files_relpath_job').on(t.relpath, t.job_id)],
 );
 
 export const exportResults = sqliteTable(

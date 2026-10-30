@@ -15,6 +15,13 @@
       "when": 1793205746741,
       "tag": "0001_sessions_remember",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1793379115107,
+      "tag": "0002_job_files_relpath_job",
+      "breakpoints": true
     }
   ]
 }

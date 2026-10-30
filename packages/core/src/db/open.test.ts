@@ -88,6 +88,51 @@ test('migrateDb creates the export_results and job_log indexes', () => {
   expect(indexes).toEqual(expect.arrayContaining(['ix_export_results_job_file', 'ix_job_log_job']));
 });
 
+/** The columns of each `job_files` index, by name. */
+function jobFilesIndexes(db: ReturnType<typeof openDb>): Record<string, string[]> {
+  const names = db.sqlite.prepare("select name from pragma_index_list('job_files')").all() as { name: string }[];
+  return Object.fromEntries(
+    names
+      .filter(({ name }) => name.startsWith('ix_'))
+      .map(({ name }) => [name, (db.sqlite.prepare(`select name from pragma_index_info('${name}')`).all() as { name: string }[]).map((c) => c.name)]),
+  );
+}
+
+test('migrateDb indexes job_files by job, and by relpath then job', () => {
+  const db = openDb(':memory:');
+  migrateDb(db);
+  expect(jobFilesIndexes(db)).toEqual({ ix_job_files_job: ['job_id'], ix_job_files_relpath_job: ['relpath', 'job_id'] });
+});
+
+test('the newest migration applies to a database at the version before it, keeping its rows', () => {
+  const full = coreMigrationsFolder();
+  const journal = JSON.parse(fs.readFileSync(path.join(full, 'meta', '_journal.json'), 'utf8')) as {
+    entries: Array<{ tag: string }>;
+  };
+  const previous = path.join(tmp, 'previous');
+  fs.mkdirSync(path.join(previous, 'meta'), { recursive: true });
+  const older = journal.entries.slice(0, -1);
+  for (const { tag } of older) fs.copyFileSync(path.join(full, `${tag}.sql`), path.join(previous, `${tag}.sql`));
+  fs.writeFileSync(path.join(previous, 'meta', '_journal.json'), JSON.stringify({ ...journal, entries: older }));
+
+  const db = openDb(path.join(tmp, 'aim.db'));
+  try {
+    migrateDb(db, { migrationsFolder: previous });
+    expect(schemaVersion(db)).toBe(EXPECTED_SCHEMA_VERSION - 1);
+    db.sqlite.prepare("insert into volumes (id) values ('v1')").run();
+    db.sqlite.prepare("insert into jobs (id, volume_id, status) values (1, 'v1', 'success')").run();
+    db.sqlite.prepare("insert into job_files (id, job_id, relpath, status) values (10, 1, 'DCIM/A.JPG', 'imported')").run();
+
+    migrateDb(db);
+
+    expect(schemaVersion(db)).toBe(EXPECTED_SCHEMA_VERSION);
+    expect(jobFilesIndexes(db)).toEqual({ ix_job_files_job: ['job_id'], ix_job_files_relpath_job: ['relpath', 'job_id'] });
+    expect(db.sqlite.prepare('select id, job_id, relpath from job_files').all()).toEqual([{ id: 10, job_id: 1, relpath: 'DCIM/A.JPG' }]);
+  } finally {
+    db.sqlite.close();
+  }
+});
+
 test('migrateDb runs a given migrations folder with foreign keys off and rejects a dangling reference', () => {
   const folder = path.join(tmp, 'migrations');
   fs.mkdirSync(path.join(folder, 'meta'), { recursive: true });
