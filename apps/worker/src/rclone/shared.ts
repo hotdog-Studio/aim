@@ -1,8 +1,8 @@
 import type { ExporterInstance } from '@aim/core/settings';
 import { messageOf } from '../errors.ts';
-import { isAllowedFlag } from '../exporters/rclone.ts';
-import type { RcClient } from '../exporters/rclone.ts';
 import { SysError } from '../sys.ts';
+import { isAllowedFlag } from './flags.ts';
+import type { RcClient } from './flags.ts';
 import { Rcd } from './rcd.ts';
 import type { CoreStats, FsInfo, JobStatus, ListItem, RcdOptions, StatItem } from './rcd.ts';
 
