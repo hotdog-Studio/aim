@@ -2,9 +2,10 @@
 // Linux parity run for the Jenkins stages that a Windows checkout cannot prove:
 // pipes `git archive HEAD` (the COMMITTED tree, never the working copy) into a
 // node:24-bookworm-slim container, installs with the frozen lockfile, then runs
-// lint, typecheck and the coverage suite as the unprivileged `node` user so the
-// POSIX-only tests (chmod 000, symlink creation, 0o600 token mode) and
-// exiftool-vendored's Perl binary actually execute. Nothing is mounted from the
+// lint, typecheck, the scripts' node:test specs and the coverage suite as the
+// unprivileged `node` user so the POSIX-only tests (chmod 000, symlink creation,
+// 0o600 token mode, start.mjs signal forwarding) and exiftool-vendored's Perl
+// binary actually execute. Nothing is mounted from the
 // host, so the host's node_modules and SQLite files are never touched.
 //
 //   corepack pnpm preflight:linux            # uses node:24-bookworm-slim
@@ -29,6 +30,7 @@ const inContainer = [
   'pnpm lint',
   'pnpm -r --if-present typecheck',
   'chown -R node:node /w',
+  'su node -c "cd /w && HOME=/home/node pnpm test:scripts"',
   'su node -c "cd /w && HOME=/home/node pnpm test:ci"',
 ].join(' && ');
 

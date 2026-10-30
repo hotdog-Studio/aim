@@ -19,7 +19,7 @@
     "typecheck": "pnpm -r --if-present typecheck",
     "cypress:component": "node scripts/cypress-component.mjs",
     "sonar": "node --env-file-if-exists=../../../.env.sonar --env-file-if-exists=.env.sonar node_modules/@sonar/scan/bin/sonar-scanner.js -Dsonar.qualitygate.wait=true",
-    "preflight": "corepack pnpm lint && corepack pnpm -r --if-present typecheck && corepack pnpm test:scripts && corepack pnpm test:ci &&corepack pnpm cypress:component && corepack pnpm lint:report && corepack pnpm sonar",
+    "preflight": "corepack pnpm lint && corepack pnpm -r --if-present typecheck && corepack pnpm test:scripts && corepack pnpm test:ci && corepack pnpm cypress:component && corepack pnpm lint:report && corepack pnpm sonar",
     "preflight:linux": "node scripts/preflight-linux.mjs"
   },
   "devDependencies": {
