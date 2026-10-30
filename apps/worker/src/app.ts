@@ -39,7 +39,8 @@ import { SharedRcd, rcloneFlags } from './rclone/shared.ts';
 import { SettingsStore } from './settings-store.ts';
 import { BlockSource } from './sources/block.ts';
 import { FakeSource } from './sources/fake.ts';
-import { run } from './sys.ts';
+import { PtpSource } from './sources/ptp.ts';
+import { commandExists, run } from './sys.ts';
 import { thumbsForJob } from './thumbs.ts';
 import { ensureWorkerToken } from './token.ts';
 
@@ -54,7 +55,10 @@ export interface WorkerOptions {
   pingMs?: number;
   /** Worker log lines; tests pass a no-op. Default: console logging. */
   log?: (line: string) => void;
-  /** Card sources; default: fake cards under AIM_FAKE_DEVICES, else block devices. */
+  /**
+   * Card sources; default: fake cards under AIM_FAKE_DEVICES, else block devices, plus PTP cameras
+   * when gphoto2 is on PATH (without AIM_FAKE_DEVICES) or AIM_PTP=1.
+   */
   sources?: Source[];
   /** The rclone rc API's loopback `host:port`; default 127.0.0.1:5572 (tests pass a free port). */
   rcloneAddr?: string;
@@ -88,10 +92,14 @@ function cleansMounts(source: Source): source is Source & MountCleaner {
 
 const MOUNT_ROOT = '/media/aim';
 
-function defaultSources(env: NodeJS.ProcessEnv): Source[] {
-  return env.AIM_FAKE_DEVICES
+async function defaultSources(env: NodeJS.ProcessEnv): Promise<Source[]> {
+  const sources: Source[] = env.AIM_FAKE_DEVICES
     ? [new FakeSource(env.AIM_FAKE_DEVICES)]
     : [new BlockSource({ run, mountRoot: MOUNT_ROOT, allowLoop: env.AIM_ALLOW_LOOP === '1' })];
+  // R156: AIM_PTP=1 forces cameras on, also beside fake cards (tests and the e2e stack use a fake gphoto2).
+  const ptp = env.AIM_PTP === '1' || (!env.AIM_FAKE_DEVICES && (await commandExists('gphoto2')));
+  if (ptp) sources.push(new PtpSource({ run }));
+  return sources;
 }
 
 /**
@@ -217,7 +225,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
 
   try {
     migrateDb(db);
-    const sources = opts.sources ?? defaultSources(env);
+    const sources = opts.sources ?? (await defaultSources(env));
     const settings = new SettingsStore(db, env, { log: opts.log });
     settings.load();
     await recover(db, opts.configDir, sources, settings.get(), log);

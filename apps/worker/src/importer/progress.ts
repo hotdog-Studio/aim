@@ -24,6 +24,8 @@ export class JobProgress {
   private inFlight = 0;
   private moved = 0;
   private startedAt: number | undefined;
+  private phaseStartedAt = 0;
+  private downloadedBytes = 0;
 
   constructor(push: (patch: Partial<JobView>) => void, clock: () => number) {
     this.push = push;
@@ -31,7 +33,25 @@ export class JobProgress {
   }
 
   phase(phase: JobPhase): void {
+    this.phaseStartedAt = this.clock();
     this.push({ phase });
+  }
+
+  /**
+   * The `downloading` phase got `bytes` more into the work dir, `file` the latest (R147). Rate and
+   * ETA count from the phase's start.
+   */
+  downloaded(bytes: number, file: string): void {
+    this.downloadedBytes += bytes;
+    const elapsed = (this.clock() - this.phaseStartedAt) / 1000;
+    const rate = elapsed > 0 ? Math.round(this.downloadedBytes / elapsed) : 0;
+    const left = Math.max(0, this.bytesTotal - this.downloadedBytes);
+    this.push({
+      bytes_done: Math.min(this.bytesTotal, this.downloadedBytes),
+      current_file: file,
+      rate_bps: rate,
+      eta_s: rate > 0 ? Math.round(left / rate) : null,
+    });
   }
 
   totals(files: number, bytes: number): void {

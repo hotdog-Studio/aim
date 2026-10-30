@@ -1,11 +1,12 @@
 import { existsSync } from 'node:fs';
-import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { eq } from 'drizzle-orm';
 import { exportResults, importedFiles, jobFiles, jobLog, jobs, settings, volumes } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
+import type { JobView } from '@aim/core/events';
 import type { NotifyEvent } from '@aim/core/notifications';
 import type {
   ExportContext,
@@ -915,5 +916,137 @@ describe('source read errors', () => {
     expect(job.status).toBe('failed');
     expect(job.message).toContain('EACCES');
     expect(filesOf(worker, job.id)).toEqual([]);
+  });
+});
+
+/** The listing a PTP camera gives: sizes rounded to whole KiB (here 2 KiB each) and no mtime. */
+const LISTED_SIZE = 2048;
+
+/**
+ * A camera that downloads in batches (`materializeMany`), as the PTP source does. Each copy
+ * keeps its real size and time; IMG_0002 fails to download.
+ */
+class BatchSource implements Source {
+  kind = 'fake' as const;
+  /** The relpaths of each `materializeMany` call. */
+  readonly calls: string[][] = [];
+  private readonly dir: string;
+
+  constructor(dir: string) {
+    this.dir = dir;
+  }
+
+  async poll() {
+    return [{ id: 'cam-batch', sourceKind: 'fake' as const, label: 'batch' }];
+  }
+
+  async open(): Promise<SourceSession> {
+    const { dir, calls } = this;
+    return {
+      volumeId: 'cam-batch',
+      hasDcim: async () => true,
+      list: async function* () {
+        for await (const f of walkDir(dir, { skipHidden: false })) yield { ...f, size: LISTED_SIZE, mtime: 0 };
+      },
+      materialize: async () => {
+        throw new Error('downloads go through materializeMany');
+      },
+      materializeMany: async function* (files: SourceFile[], workDir: string) {
+        calls.push(files.map((f) => f.relpath));
+        for (const file of files) {
+          if (file.relpath.endsWith('IMG_0002.JPG')) {
+            yield { file, error: "Download failed: Error (-7: 'PTP I/O Error')" };
+            continue;
+          }
+          const local = path.join(workDir, ...file.relpath.split('/'));
+          await mkdir(path.dirname(local), { recursive: true });
+          await cp(path.join(dir, ...file.relpath.split('/')), local, { preserveTimestamps: true });
+          yield { file, path: local };
+        }
+      },
+      close: async () => {},
+    };
+  }
+}
+
+describe('a camera that downloads in batches (R147, R159)', () => {
+  const OCT_25 = new Date('2026-10-25T09:00:00Z');
+  let worker: TestWorker;
+  let cards: string;
+  let cam: BatchSource;
+  let job: JobRow;
+  let patches: Array<Partial<JobView>>;
+  const exported: MediaFile[] = [];
+
+  beforeAll(async () => {
+    cards = await mkdtemp(path.join(tmpdir(), 'aim-batch-'));
+    const dir = path.join(cards, 'cam', ...DCIM.split('/'));
+    await mkdir(dir, { recursive: true });
+    await writeTinyJpeg(path.join(dir, 'IMG_0001.JPG'), { DateTimeOriginal: '2026:10:23 14:30:01' });
+    await writeTinyJpeg(path.join(dir, 'IMG_0002.JPG'), { DateTimeOriginal: '2026:10:23 14:30:02' });
+    // No EXIF date: the copy's own time dates it, not the listing's mtime 0.
+    await writeTinyJpeg(path.join(dir, 'IMG_0003.JPG'), undefined, OCT_25);
+    cam = new BatchSource(path.join(cards, 'cam'));
+    worker = await startWorker({ sources: [cam] });
+    worker.plugins.register(
+      tapped('tap-batch', async (r) => {
+        exported.push(r.file);
+      }),
+    );
+    await worker.waitFor((s) => s.devices.some((d) => d.id === 'cam-batch' && d.state === 'waiting'), 15_000);
+    await configure(worker, [folder('nas', path.join(worker.configDir, 'nas'), 0, 'tap-batch')]);
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+    await rm(cards, { recursive: true, force: true });
+  });
+
+  const real = async (name: string) => stat(path.join(cards, 'cam', ...DCIM.split('/'), name));
+
+  it('downloads every new file in one call, with progress per file; a failed one is a read error', async () => {
+    const spy = vi.spyOn(worker.queue, 'updateView');
+    try {
+      job = await importCard(worker, 'cam-batch');
+      patches = spy.mock.calls.filter(([id]) => id === job.id).map(([, patch]) => patch);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(cam.calls).toEqual([[`${DCIM}/IMG_0001.JPG`, `${DCIM}/IMG_0002.JPG`, `${DCIM}/IMG_0003.JPG`]]);
+    expect(job).toMatchObject({ status: 'partial', files_done: 2, files_failed: 1 });
+    expect(filesOf(worker, job.id)[1]).toMatchObject({
+      status: 'failed',
+      reason: 'read_error',
+      error: "Download failed: Error (-7: 'PTP I/O Error')",
+    });
+    const from = patches.findIndex((p) => p.phase === 'downloading');
+    const to = patches.findIndex((p) => p.phase === 'reading_dates');
+    const downloading = patches.slice(from, to).filter((p) => p.current_file !== undefined);
+    expect(downloading.map((p) => [p.current_file, p.bytes_done])).toEqual([
+      [`${DCIM}/IMG_0001.JPG`, LISTED_SIZE],
+      [`${DCIM}/IMG_0002.JPG`, 2 * LISTED_SIZE],
+      [`${DCIM}/IMG_0003.JPG`, 3 * LISTED_SIZE],
+    ]);
+    // Once downloaded, the total counts the copies' real sizes (the failed file keeps its listed one).
+    const copied = (await real('IMG_0001.JPG')).size + (await real('IMG_0003.JPG')).size;
+    expect(patches.slice(from, to)).toContainEqual({ files_total: 3, bytes_total: copied + LISTED_SIZE });
+  });
+
+  it("hands on each copy's own size and time, while the inventory and dedupe keep the listing's (R159)", async () => {
+    const one = exported.find((f) => f.relpath.endsWith('IMG_0001.JPG'));
+    const three = exported.find((f) => f.relpath.endsWith('IMG_0003.JPG'));
+    expect(one?.size).toBe((await real('IMG_0001.JPG')).size);
+    expect(three).toMatchObject({ size: (await real('IMG_0003.JPG')).size, mtime: OCT_25.getTime() });
+    expect(filesOf(worker, job.id).map((f) => [f.size, f.mtime])).toEqual([
+      [LISTED_SIZE, 0],
+      [LISTED_SIZE, 0],
+      [LISTED_SIZE, 0],
+    ]);
+    expect(dedupeOf(worker, 'cam-batch').map((r) => [r.size, r.mtime])).toEqual([
+      [LISTED_SIZE, 0],
+      [LISTED_SIZE, 0],
+    ]);
+    expect(await tree(path.join(worker.configDir, 'nas'))).toEqual(['2026/2026-10-23/IMG_0001.JPG', '2026/2026-10-25/IMG_0003.JPG']);
   });
 });

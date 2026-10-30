@@ -6,6 +6,7 @@ import { migrateDb, openDb, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { AimEvent } from '@aim/core/events';
 import type { NotifyEvent } from '@aim/core/notifications';
+import { BusyError } from '@aim/core/plugins';
 import type { DeviceInfo, Source, SourceSession } from '@aim/core/plugins';
 import { defaultSettings } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
@@ -977,6 +978,113 @@ describe('DeviceManager.reevaluate (R33)', () => {
     expect(results).toEqual([true, false]);
     expect(enqueued).toEqual([['fake-basic', 'auto']]);
     expect(dm.get('fake-basic')?.state).toBe('importing');
+  });
+});
+
+describe('busy cameras (R149)', () => {
+  const ID = 'ptp-6012345';
+
+  /** A camera on one port: `busy` is what its poll reports, `openFails` what its open() throws. */
+  function camera() {
+    const src = {
+      busy: false,
+      openFails: undefined as Error | undefined,
+      opens: 0,
+      kind: 'ptp' as const,
+      poll: async (): Promise<DeviceInfo[]> => [
+        { id: ID, sourceKind: 'ptp', port: 'usb:001,004', model: 'Nikon Z 6_2', ...(src.busy ? { busy: true } : {}) },
+      ],
+      open: async (): Promise<SourceSession> => {
+        src.opens++;
+        if (src.openFails) throw src.openFails;
+        return okSession(ID);
+      },
+    };
+    return src;
+  }
+
+  it('shows a camera polled busy as error / Camera busy or locked without opening it', async () => {
+    const src = camera();
+    src.busy = true;
+    const dm = make([src]);
+    await dm.tick();
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'error', message: 'Camera busy or locked' });
+    expect(dm.list()[0]?.busy).toBe(true);
+    expect(src.opens).toBe(0);
+    expect(enqueued).toEqual([]);
+    expect(notified).toEqual([]);
+  });
+
+  it('admits the camera as if just plugged in once a poll finds it free', async () => {
+    const src = camera();
+    src.busy = true;
+    const dm = make([src]);
+    await dm.tick();
+    src.busy = false;
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 1, message: undefined });
+    expect(dm.list()[0]?.busy).toBeUndefined();
+    expect(src.opens).toBe(1);
+    expect(enqueued).toEqual([[ID, 'auto']]);
+    expect(notified.map((n) => n.name)).toEqual(['card.detected']);
+  });
+
+  it('maps a BusyError from open() to the same state and message, and opens again once the camera is free', async () => {
+    const src = camera();
+    src.openFails = new BusyError('claimed by gvfs');
+    const dm = make([src]);
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'error', message: 'Camera busy or locked' });
+
+    src.openFails = undefined;
+    await dm.tick();
+    expect(dm.get(ID)?.state).toBe('importing');
+    expect(src.opens).toBe(2);
+  });
+
+  it("maps a BusyError from a job's open to the same state and message", async () => {
+    const src = camera();
+    settingsDoc.general.auto_import = false;
+    const dm = make([src]);
+    await dm.tick();
+    await dm.unmount(ID);
+    src.openFails = new BusyError();
+    await expect(dm.openSession(ID)).rejects.toBeInstanceOf(BusyError);
+    expect(dm.get(ID)).toMatchObject({ state: 'error', message: 'Camera busy or locked' });
+  });
+
+  it('leaves a camera that failed for another reason in error', async () => {
+    const src = camera();
+    src.openFails = new Error('Cannot open the camera: Error: No camera found.');
+    const dm = make([src]);
+    await dm.tick();
+    src.openFails = undefined;
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'error', message: 'Cannot open the camera: Error: No camera found.' });
+    expect(src.opens).toBe(1);
+  });
+
+  it('marks a card whose DCIM check fails as error, releases it and goes on polling', async () => {
+    const closed: string[] = [];
+    const src: Source = {
+      kind: 'ptp',
+      poll: async () => [{ id: ID, sourceKind: 'ptp', port: 'usb:001,004' }],
+      open: async () => ({
+        ...okSession(ID),
+        hasDcim: async () => {
+          throw new Error("Cannot list the camera: Error (-7: 'PTP I/O Error')");
+        },
+        close: async () => {
+          closed.push(ID);
+        },
+      }),
+    };
+    const dm = make([src]);
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'error', message: "Cannot list the camera: Error (-7: 'PTP I/O Error')" });
+    expect(dm.get(ID)?.session).toBeUndefined();
+    expect(closed).toEqual([ID]);
   });
 });
 

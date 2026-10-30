@@ -1,0 +1,183 @@
+#!/bin/sh
+# A fake gphoto2 for tests and the e2e stack: the directory GPHOTO2_FIXTURE_DIR stands in for the
+# camera's storage, laid out as the camera reports it (<dir>/store_00010001/DCIM/100NIKON/...).
+#
+#   GPHOTO2_FIXTURE_DIR  the camera's storage
+#   GPHOTO2_BUSY=1       --summary, --list-files and --get-file fail as when another program holds
+#                        the camera; --auto-detect still lists it
+#   GPHOTO2_MODEL        default "Nikon Z 6_2"
+#   GPHOTO2_PORT         default "usb:001,004"; another --port finds no camera
+#   GPHOTO2_SERIAL       default 6012345; GPHOTO2_NO_SERIAL=1 prints no serial number
+#
+# Options are applied in argument order, as gphoto2 does: --auto-detect, --port P, --summary,
+# --list-files, --folder F, --filename PATTERN (%f, %C and %%), --force-overwrite and
+# --get-file N (repeatable; the N-th file of the folder, in byte order). Anything else exits 1.
+# A flag AIM must never pass (FORBIDDEN_GPHOTO2_ARGS, or a cluster of short options) exits 99.
+# Plain POSIX sh: the Linux test image's sh is dash.
+
+set -u
+LC_ALL=C
+export LC_ALL
+
+MODEL=${GPHOTO2_MODEL:-Nikon Z 6_2}
+PORT=${GPHOTO2_PORT:-usb:001,004}
+SERIAL=${GPHOTO2_SERIAL:-6012345}
+FIXTURE=${GPHOTO2_FIXTURE_DIR:-}
+FIXTURE=${FIXTURE%/}
+
+refuse() {
+  echo "*** fake gphoto2: refused $1 ***" >&2
+  exit 99
+}
+
+fail() {
+  echo "*** fake gphoto2: $1 ***" >&2
+  exit 1
+}
+
+busy() {
+  cat >&2 <<'EOF'
+
+*** Error: Could not claim the USB device ***
+An error occurred in the io-library ('Could not claim the USB device'): Could not claim interface 0 (Device or resource busy). Make sure no other program (gvfs-gphoto2-volume-monitor) or kernel module (such as sdc2xx, stv680, spca50x) is using the device and you have read/write access to the device.
+*** Error (-53: 'Could not claim the USB device') ***
+
+For debugging messages, please use the --debug option.
+Debugging messages may help finding a solution to your problem.
+EOF
+  exit 1
+}
+
+if_busy() {
+  if [ "${GPHOTO2_BUSY:-}" = 1 ]; then busy; fi
+}
+
+for arg in "$@"; do
+  case $arg in
+    --*) ;;
+    -??*) refuse "$arg" ;;
+  esac
+  case $arg in
+    --delete*|-d*|-D*|--set-config*|--capture*|--trigger-capture*|--reset*|--storage-info*|\
+    --upload*|-u*|--mkdir*|-m*|--rmdir*|-r*|--wait-event*|--no-keep*|--shell*)
+      refuse "$arg" ;;
+  esac
+done
+
+auto_detect() {
+  printf '%-31s%-16s\n' 'Model' 'Port'
+  echo '----------------------------------------------------------'
+  printf '%-31s%-16s\n' "$MODEL" "$PORT"
+}
+
+summary() {
+  if_busy
+  printf 'Camera summary:\nManufacturer: Nikon Corporation\nModel: %s\n  Version: V1.40\n' "$MODEL"
+  if [ "${GPHOTO2_NO_SERIAL:-}" != 1 ]; then printf '  Serial Number: %s\n' "$SERIAL"; fi
+  cat <<'EOF'
+Vendor Extension ID: 0xa (1.0)
+
+Capture Formats: JPEG
+Display Formats: Association/Directory, Defined Type, Apple Quicktime, JPEG, TIFF/EP
+
+Storage Devices Summary:
+store_00010001:
+	StorageDescription: None
+	VolumeLabel: None
+	Storage Type: Removable RAM (memory card)
+	Filesystemtype: Digital Camera Layout (DCIM)
+	Access Capability: Read Only with Object deletion
+EOF
+}
+
+# Every folder, parents first, with its files numbered on across folders as gphoto2 prints them.
+list_files() {
+  if_busy
+  [ -d "$FIXTURE" ] || fail 'GPHOTO2_FIXTURE_DIR is not a directory'
+  n=0
+  find "$FIXTURE" -type d | sort | while IFS= read -r dir; do
+    folder=${dir#"$FIXTURE"}
+    case $folder in */.*) continue ;; esac
+    folder=${folder:-/}
+    count=0
+    for f in "$dir"/*; do
+      if [ -f "$f" ]; then count=$((count + 1)); fi
+    done
+    case $count in
+      0) echo "There is no file in folder '$folder'." ;;
+      1) echo "There is 1 file in folder '$folder'." ;;
+      *) echo "There are $count files in folder '$folder'." ;;
+    esac
+    for f in "$dir"/*; do
+      [ -f "$f" ] || continue
+      n=$((n + 1))
+      bytes=$(wc -c < "$f")
+      printf '#%-5s %-27srd %5s KB\n' "$n" "${f##*/}" "$(( (bytes + 1023) / 1024 ))"
+    done
+  done
+}
+
+# The --filename pattern $1 with %f (name without extension) $2, %C (extension) $3 and %% filled in.
+expand() {
+  rest=$1
+  out=
+  while :; do
+    case $rest in
+      *%*) ;;
+      *) printf '%s' "$out$rest"; return 0 ;;
+    esac
+    out=$out${rest%%"%"*}
+    rest=${rest#*"%"}
+    c=${rest%"${rest#?}"}
+    rest=${rest#?}
+    case $c in
+      f) out=$out$2 ;;
+      C) out=$out$3 ;;
+      %) out=$out% ;;
+      *) fail "unsupported %$c in --filename" ;;
+    esac
+  done
+}
+
+# The $1-th file of the current folder, copied (with its time) to the --filename pattern.
+get_file() {
+  if_busy
+  [ -n "$filename" ] || fail '--get-file needs --filename first'
+  dir=$FIXTURE${folder%/}
+  i=0
+  for f in "$dir"/*; do
+    [ -f "$f" ] || continue
+    i=$((i + 1))
+    [ "$i" = "$1" ] || continue
+    name=${f##*/}
+    target=$(expand "$filename" "${name%.*}" "${name##*.}") || exit 1
+    cp -p "$f" "$target" || fail "cannot write $target"
+    echo "Saving file as $target"
+    return 0
+  done
+  fail "no file $1 in folder $folder"
+}
+
+[ $# -gt 0 ] || fail 'no action given'
+folder=/
+filename=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --auto-detect) auto_detect ;;
+    --summary) summary ;;
+    --list-files) list_files ;;
+    --force-overwrite) ;;
+    --port|--folder|--filename|--get-file)
+      [ $# -ge 2 ] || fail "$1 needs a value"
+      case $1 in
+        --port) [ "$2" = "$PORT" ] || fail "no camera on port $2" ;;
+        --folder) folder=$2 ;;
+        --filename) filename=$2 ;;
+        --get-file) get_file "$2" ;;
+      esac
+      shift
+      ;;
+    *) fail "unsupported option $1" ;;
+  esac
+  shift
+done

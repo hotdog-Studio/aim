@@ -63,6 +63,8 @@ export interface PendingFile {
   readonly seq: number;
   /** Where the file can be read: the card itself, or the work dir for a downloaded copy. */
   localPath: string;
+  /** A downloaded copy's own size and mtime (R159); the scanned ones stay the dedupe key. */
+  local?: { size: number; mtime: number };
   /** Set once its dates were read; only such files are exported. */
   media?: MediaFile;
   /**

@@ -3,6 +3,7 @@ import { volumes } from '@aim/core/db';
 import type { Db, VolumeRow } from '@aim/core/db';
 import type { DeviceState, DeviceView, JobStatus } from '@aim/core/events';
 import type { NotifyEvent } from '@aim/core/notifications';
+import { BusyError, CAMERA_BUSY_MESSAGE } from '@aim/core/plugins';
 import type { DeviceInfo, Source, SourceSession } from '@aim/core/plugins';
 import { CardRulesSchema, resolveSettings } from '@aim/core/rules';
 import type { CardRules, ResolvedSettings } from '@aim/core/rules';
@@ -51,6 +52,16 @@ interface PolledDevice {
 
 function keyOf(info: DeviceInfo): string {
   return info.devPath ?? info.port ?? info.id;
+}
+
+/** Why a card could not be opened; a camera another program holds shows the spec's message. */
+function openFailure(e: unknown): string {
+  return e instanceof BusyError ? CAMERA_BUSY_MESSAGE : messageOf(e);
+}
+
+/** Set aside because its camera was busy (R149), and no job holds it: a poll that finds it free admits it again. */
+function heldBusy(device: Device): boolean {
+  return device.state === 'error' && device.message === CAMERA_BUSY_MESSAGE && device.jobId === undefined;
 }
 
 function defaultLog(level: LogLevel, line: string): void {
@@ -123,16 +134,43 @@ export class DeviceManager {
       const current = present.get(key);
       if (current?.info.id !== d.info.id) await this.handleRemoved(key, d);
     }
+    const freed: Array<[string, Device, Source]> = [];
     for (const [key, { info, source }] of present) {
       const known = this.devices.get(key);
       if (known) {
-        known.info = info;
-        known.seenAt = this.now();
+        if (this.refresh(known, info)) freed.push([key, known, source]);
       } else {
         await this.handleAdded(key, info, source);
       }
     }
+    await Promise.all(freed.map(([key, device, source]) => this.readmit(key, device, source)));
     this.updateWarnings();
+  }
+
+  /**
+   * Takes a connected card's polled info. True for a camera held busy that the poll finds free: it
+   * is admitted again as if just plugged in (R149). A change of `busy` alone is announced.
+   */
+  private refresh(device: Device, info: DeviceInfo): boolean {
+    const busyChanged = (device.info.busy === true) !== (info.busy === true);
+    device.info = info;
+    device.seenAt = this.now();
+    if (info.busy !== true && heldBusy(device)) return true;
+    if (busyChanged) this.emitDevice(device);
+    return false;
+  }
+
+  /**
+   * Back to `detected` and through the add-time gate, keeping `isNew` from the plug-in, unless
+   * something took the card over since the poll saw it (a job, a gate, a removal).
+   */
+  private async readmit(key: string, device: Device, source: Source): Promise<void> {
+    if (this.devices.get(key) !== device || !heldBusy(device) || this.gating.has(device)) return;
+    const row = this.currentRow(device.info.id);
+    if (row === undefined) return;
+    device.state = 'detected';
+    device.message = undefined;
+    await this.gate(device, () => this.admit(key, device, source, row));
   }
 
   /** Records what `source` reports in `present`. */
@@ -244,18 +282,32 @@ export class DeviceManager {
       this.wait(device, DUPLICATE_ID_WARNING);
       return;
     }
+    // Another program holds the camera: it is not opened until a poll finds it free (R149).
+    if (device.info.busy === true) {
+      this.fail(device, CAMERA_BUSY_MESSAGE);
+      return;
+    }
     this.emitDevice(device);
 
     let session: SourceSession;
     try {
       session = await this.openOnce(device, source);
     } catch (e) {
-      if (this.stillGating(key, device)) this.fail(device, messageOf(e));
+      if (this.stillGating(key, device)) this.fail(device, openFailure(e));
       return;
     }
     if (!this.stillGating(key, device)) return;
     const requireDcim = resolveSettings(this.deps.settings(), parseRules(rowNow().rules)).general.require_dcim;
-    const camera = !requireDcim || (await session.hasDcim());
+    let camera: boolean;
+    try {
+      camera = !requireDcim || (await session.hasDcim());
+    } catch (e) {
+      // A camera lists its files to answer; one that cannot is released, not left half-admitted.
+      if (!this.stillGating(key, device)) return;
+      this.fail(device, openFailure(e));
+      await this.release(device);
+      return;
+    }
     if (!this.stillGating(key, device)) return;
 
     // `reevaluate` leaves a card in the gate to this call, so a settings reload or a PATCH during
@@ -468,7 +520,7 @@ export class DeviceManager {
     try {
       return await this.openOnce(device, source);
     } catch (e) {
-      this.fail(device, messageOf(e));
+      this.fail(device, openFailure(e));
       throw e;
     }
   }
@@ -586,6 +638,7 @@ export class DeviceManager {
         newFiles: d.newFiles,
         hasRules: parseRules(row?.rules) !== null,
         jobId: d.jobId,
+        busy: d.info.busy,
       };
     });
   }

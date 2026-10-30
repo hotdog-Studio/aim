@@ -1,4 +1,4 @@
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
@@ -6,7 +6,7 @@ import { jobFiles, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { JobStatus } from '@aim/core/events';
 import { wallClockFromEpoch, wallClockToIso } from '@aim/core/layout';
-import type { MediaFile } from '@aim/core/plugins';
+import type { Materialized, MediaFile, SourceFile, SourceSession } from '@aim/core/plugins';
 import { resolveSettings, snapshotSettings } from '@aim/core/rules';
 import type { PluginSchemaLookup, ResolvedSettings } from '@aim/core/rules';
 import type { ExporterInstance } from '@aim/core/settings';
@@ -153,29 +153,74 @@ async function scanPhase(st: JobState, card: MountedCard): Promise<void> {
   st.deps.devices.setNewFiles(st.job.volumeId, pending.length);
 }
 
-/**
- * Makes each new file readable from disk. Directory sessions read in place, so this is only a
- * visible phase for sessions that download (PTP) into the work dir.
- */
-async function downloadPhase(st: JobState, card: MountedCard): Promise<void> {
-  if (card.session.root === undefined) {
-    setPhase(st, 'downloading');
-    await mkdir(st.workDir, { recursive: true });
-  }
-  for (const p of st.pending) {
-    if (st.token.cancelled) return;
-    if (p.final !== undefined) continue; // a retried file missing from the card
-    try {
-      p.localPath = await card.session.materialize(p.scanned, st.workDir);
-    } catch (e) {
-      markReadError(st, p, messageOf(e));
-    }
+/** The file's local path from `materialize`, or why it could not be read. */
+async function materializeOne(session: SourceSession, file: SourceFile, workDir: string): Promise<Materialized> {
+  try {
+    return { file, path: await session.materialize(file, workDir) };
+  } catch (e) {
+    return { file, error: messageOf(e) };
   }
 }
 
-/** The file as exporters get it; a retried file keeps the checksum its original job recorded. */
+/** One `materialize` per file; each starts only once the one before was consumed (`yield` awaits it). */
+async function* oneByOne(session: SourceSession, files: SourceFile[], workDir: string): AsyncGenerator<Materialized> {
+  for (const file of files) yield materializeOne(session, file, workDir);
+}
+
+/**
+ * Where the file can be read, or its read error. A downloaded copy carries its own size and time
+ * (R159): the listing's stay the dedupe key, but dates and exporters read the copy.
+ */
+async function useLocal(st: JobState, p: PendingFile, result: Materialized, copied: boolean): Promise<void> {
+  if ('error' in result) {
+    markReadError(st, p, result.error);
+    return;
+  }
+  p.localPath = result.path;
+  if (!copied) return;
+  try {
+    const copy = await stat(result.path);
+    p.local = { size: copy.size, mtime: Math.round(copy.mtimeMs) };
+  } catch (e) {
+    markReadError(st, p, messageOf(e));
+  }
+}
+
+/**
+ * Makes each new file readable from disk. Directory sessions read in place, so this is only a
+ * visible phase, with byte progress per file, for sessions that download (PTP) into the work dir.
+ */
+async function downloadPhase(st: JobState, card: MountedCard): Promise<void> {
+  const downloads = card.session.root === undefined;
+  if (downloads) {
+    setPhase(st, 'downloading');
+    await mkdir(st.workDir, { recursive: true });
+  }
+  // A retried file missing from the card is already settled.
+  const todo = new Map<SourceFile, PendingFile>(st.pending.filter((p) => p.final === undefined).map((p) => [p.scanned, p]));
+  const files = [...todo.keys()];
+  // All at once when the session can download in batches (R147).
+  const results = card.session.materializeMany?.(files, st.workDir) ?? oneByOne(card.session, files, st.workDir);
+  for await (const result of results) {
+    if (st.token.cancelled) return;
+    const p = todo.get(result.file);
+    if (p === undefined) continue;
+    await useLocal(st, p, result, downloads);
+    if (downloads) st.progress.downloaded(p.scanned.size, p.scanned.relpath);
+  }
+  if (downloads) {
+    // The live total now counts the copies' real sizes, as the exporters will (R159).
+    st.progress.totals(st.pending.length, st.pending.reduce((sum, p) => sum + (p.local?.size ?? p.scanned.size), 0));
+  }
+}
+
+/**
+ * The file as exporters get it: a downloaded copy with its own size and time (R159), and a retried
+ * file with the checksum its original job recorded.
+ */
 function mediaOf(p: PendingFile, d: FileDates): MediaFile {
   const media = buildMediaFile(p.scanned, d, p.localPath, p.rowId);
+  if (p.local !== undefined) Object.assign(media, p.local);
   if (p.retry?.checksum !== undefined) media.checksum = p.retry.checksum;
   return media;
 }
@@ -203,7 +248,7 @@ async function datesPhase(st: JobState, card: MountedCard): Promise<void> {
     if (st.token.cancelled) return;
     const batch = readable.slice(i, i + DATE_BATCH);
     const dates = await readDates(
-      batch.map((p) => ({ path: p.localPath, mtime: p.scanned.mtime })),
+      batch.map((p) => ({ path: p.localPath, mtime: p.local?.mtime ?? p.scanned.mtime })),
       { clockOffsetMs: card.resolved.clockOffsetMs, tz: st.deps.tz },
     );
     saveDates(st, batch, dates);
