@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
-import { isExporterType, isTransformerType, isNotifierType, BusyError } from './plugins.ts';
+import { isExporterType, isTransformerType, isNotifierType, BusyError, CAMERA_BUSY_MESSAGE } from './plugins.ts';
 
 const exporter = { pluginKind: 'exporter', typeId: 'x', displayName: 'X', config: z.object({}), create() { return {}; } };
 
@@ -30,5 +30,9 @@ describe('plugin type guards', () => {
     const e = new BusyError('busy');
     expect(e).toBeInstanceOf(Error);
     expect(e.name).toBe('BusyError');
+  });
+  it('BusyError says what the dashboard shows for a busy camera by default', () => {
+    expect(new BusyError().message).toBe(CAMERA_BUSY_MESSAGE);
+    expect(CAMERA_BUSY_MESSAGE).toBe('Camera busy or locked');
   });
 });

@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { JobsQuerySchema, JobFilesQuerySchema, PluginTestBodySchema, HttpError } from './events.ts';
+import { JOB_PHASES, JobsQuerySchema, JobFilesQuerySchema, PluginTestBodySchema, HttpError } from './events.ts';
+
+describe('JOB_PHASES', () => {
+  it('lists the phases in the order the importer runs them, downloading after scanning (R146)', () => {
+    expect(JOB_PHASES).toEqual(['mounting', 'scanning', 'downloading', 'reading_dates', 'transforming', 'copying', 'uploading', 'finishing']);
+  });
+});
 
 describe('request schemas', () => {
   it('JobsQuerySchema applies defaults', () => {
