@@ -17,14 +17,22 @@ import process from 'node:process';
 const image = process.env.PREFLIGHT_IMAGE ?? 'node:24-bookworm-slim';
 
 // perl: exiftool-vendored runs the Perl exiftool on Linux and slim ships perl-base only.
-// rclone: the rcd and rclone exporter integration tests skip without it.
+// rclone: the rcd and rclone exporter integration tests skip without it, so they run against
+// the release the image ships (R166): the version comes from the archived Dockerfile's
+// `ARG RCLONE_VERSION=` line, the binary from rclone's official download for this architecture.
 // CYPRESS_INSTALL_BINARY=0: no component tests run here, so skip the binary download
 // (typecheck only needs the npm package's types).
 const inContainer = [
   'set -eu',
   'mkdir -p /w && cd /w && tar -xf -',
   'apt-get update -qq >/dev/null',
-  'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends perl ca-certificates rclone >/dev/null',
+  'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends perl ca-certificates curl unzip >/dev/null',
+  'RCLONE_VERSION=$(sed -n "s/^ARG RCLONE_VERSION=//p" Dockerfile)',
+  'test -n "$RCLONE_VERSION"',
+  'curl -fsSL -o /tmp/rclone.zip "https://downloads.rclone.org/v$RCLONE_VERSION/rclone-v$RCLONE_VERSION-linux-$(dpkg --print-architecture).zip"',
+  'unzip -q -j -o /tmp/rclone.zip "*/rclone" -d /usr/local/bin',
+  'chmod 755 /usr/local/bin/rclone',
+  'rclone version | head -n 1',
   'corepack enable && corepack prepare --activate',
   'CYPRESS_INSTALL_BINARY=0 pnpm install --frozen-lockfile',
   'pnpm lint',

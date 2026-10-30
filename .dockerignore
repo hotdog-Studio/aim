@@ -14,9 +14,10 @@ e2e
 test/fixtures/cards
 apps/web/cypress/screenshots
 apps/web/cypress/videos
-# Secrets never enter a layer: .env.sonar holds the SonarQube token, and ./config is the
+# Secrets never enter a layer: an .env file anywhere (.env.sonar holds the SonarQube token, and
+# Next copies apps/web/.env and .env.production into its standalone output), and ./config, the
 # compose file's /config (database, worker token, rclone.conf).
-.env
-.env.*
+**/.env
+**/.env.*
 config
-*.log
+**/*.log

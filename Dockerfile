@@ -4,6 +4,13 @@
 #   docker build -t aim .
 #   docker build -t aim --build-arg APP_VERSION=1.7.3 --build-arg NEXT_PUBLIC_APP_VERSION=1.7.3 .
 
+# The rclone release the image ships: the official static build, newer than Debian's package.
+# The one place it is pinned: scripts/preflight-linux.mjs reads this line and runs the rclone
+# suites against the same release. Bump it on purpose (docs/deploy.md).
+ARG RCLONE_VERSION=1.75.2
+
+FROM rclone/rclone:${RCLONE_VERSION} AS rclone
+
 # ── deps: the workspace's dependencies, cached until a manifest or the lockfile changes ──────────
 FROM node:24-bookworm-slim AS deps
 WORKDIR /app
@@ -38,8 +45,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates util-linux exfatprogs perl ffmpeg gphoto2 tini \
  && rm -rf /var/lib/apt/lists/*
-# The official static build, newer than Debian's package; bump the tag on purpose (docs/deploy.md).
-COPY --from=rclone/rclone:1.75.2 /usr/local/bin/rclone /usr/local/bin/rclone
+COPY --from=rclone /usr/local/bin/rclone /usr/local/bin/rclone
 # The immich-cli exporter's fallback runs `immich` from PATH. /config exists before the worker's
 # first start, so a web request that comes first (no volume mounted) finds no schema and answers
 # 503 instead of failing to open the database.

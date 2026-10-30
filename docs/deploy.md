@@ -79,15 +79,16 @@ special cases:
 ## rclone
 
 The image carries rclone 1.75.2, copied from the official `rclone/rclone:1.75.2` image (Debian's
-package is older). AIM reads `/config/rclone/rclone.conf`. Mount it read-only if you'd rather AIM
+package is older). The version is pinned in one place, `ARG RCLONE_VERSION` at the top of the
+`Dockerfile`, and `corepack pnpm preflight:linux` runs AIM's rclone tests against that same release. AIM reads `/config/rclone/rclone.conf`. Mount it read-only if you'd rather AIM
 never touch it, but remotes whose OAuth tokens refresh need a writable file. For an encrypted
 config, set `RCLONE_CONFIG_PASS` (or `RCLONE_PASSWORD_COMMAND`) in the compose `environment`. The
 image itself sets no `RCLONE_*` variables.
 
-To move to a newer rclone, change the tag on the `COPY --from=rclone/rclone:<tag>` line in the
-`Dockerfile` to an exact `x.y.z` release, rebuild, and check an rclone exporter's "Test" button
-before the next import. Pin a full version, never `latest`, so a rebuild cannot change rclone under
-you.
+To move to a newer rclone, set `ARG RCLONE_VERSION` to an exact `x.y.z` release, run
+`corepack pnpm preflight:linux` from a commit with the change, rebuild, and check an rclone
+exporter's "Test" button before the next import. Pin a full version, never `latest`, so a rebuild
+cannot change rclone under you.
 
 ## Immich
 
