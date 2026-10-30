@@ -228,8 +228,8 @@ export async function makeThumb(
     await render(input, out, size);
     return true;
   } catch (e) {
-    warn?.(reasonOf(e));
     await rm(out, { force: true }).catch(() => undefined);
+    warn?.(reasonOf(e));
     return false;
   }
 }
