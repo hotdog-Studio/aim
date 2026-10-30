@@ -9,7 +9,7 @@ import type { Metadata } from 'sharp';
 import { jobFiles, jobLog, jobs, migrateDb, openDb, settings, volumes } from '@aim/core/db';
 import type { Db, JobRow } from '@aim/core/db';
 import { thumbPath } from '@aim/core/media';
-import { TINY_JPEG, writeTinyJpeg, writeTinyMp4 } from '../../../test/helpers/media.ts';
+import { TINY_CLIP, TINY_JPEG, writeTinyJpeg, writeTinyMp4 } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { Bus } from './bus.ts';
@@ -405,6 +405,15 @@ describe('makeThumb for a video', () => {
 
       expect(await makeThumb({ path: src, kind: 'video', ext: 'mp4' }, out)).toBe(true);
       expect(await metaOf(out)).toMatchObject({ format: 'webp', width: 160, height: 120 });
+    });
+
+    it("makes a WebP from the fixture cards' clip, which the image smoke test thumbnails", async () => {
+      const src = path.join(dir, 'MOV00004.MP4');
+      await writeFile(src, TINY_CLIP);
+      const out = path.join(dir, 'thumbs', '1', '9.webp');
+
+      expect(await makeThumb({ path: src, kind: 'video', ext: 'mp4' }, out)).toBe(true);
+      expect(await metaOf(out)).toMatchObject({ format: 'webp' });
     });
   });
 });

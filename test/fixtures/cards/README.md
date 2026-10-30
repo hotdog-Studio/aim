@@ -2,7 +2,7 @@
 
 Fake camera cards for the worker tests, run through `AIM_FAKE_DEVICES`. The card directories next to this file are generated and gitignored (`test/fixtures/cards/*/`); only this README is committed.
 
-They are built from a 1x1 JPEG and a stub MP4, with dates and models written by `exiftool` and file mtimes fixed, so dedupe keys are stable across regenerations. The Vitest `globalSetup` (`test/global-setup.ts`) builds any card that is missing before the worker tests start.
+They are built from a 1x1 JPEG and a 2 s, 16x16 MP4 clip that ffmpeg can decode, with dates and models written by `exiftool` and file mtimes fixed, so dedupe keys are stable across regenerations. The Vitest `globalSetup` (`test/global-setup.ts`) builds any card that is missing before the worker tests start.
 
 Regenerate everything:
 

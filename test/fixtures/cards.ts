@@ -1,7 +1,7 @@
 import { appendFile, mkdir, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { CARDS_ROOT } from '../helpers/cards.ts';
-import { writeTinyJpeg, writeTinyMp4 } from '../helpers/media.ts';
+import { TINY_CLIP, writeTinyJpeg } from '../helpers/media.ts';
 
 const KIB = 1024;
 const MIB = 1024 * KIB;
@@ -16,6 +16,7 @@ export interface FileSpec {
   mtime: Date;
   /** A tiny JPEG; `size` pads it with trailing zeros to exactly that many bytes. */
   jpeg?: { tags?: Tags; size?: number };
+  /** A playable 2 s clip, so a real ffmpeg can thumbnail it (the image smoke test does). */
   mp4?: true;
   /** Opaque contents for files the importer ignores or only carries along. */
   bytes?: string;
@@ -108,7 +109,7 @@ async function writeFileSpec(root: string, spec: FileSpec): Promise<void> {
   const file = path.join(root, ...spec.path.split('/'));
   await mkdir(path.dirname(file), { recursive: true });
   if (spec.jpeg) await writeJpeg(file, spec.jpeg);
-  else if (spec.mp4) await writeTinyMp4(file);
+  else if (spec.mp4) await writeFile(file, TINY_CLIP);
   else await writeFile(file, spec.bytes ?? '');
   // Last, because writing tags resets the mtime; the mtime is part of the dedupe key.
   await utimes(file, spec.mtime, spec.mtime);
