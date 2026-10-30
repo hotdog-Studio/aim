@@ -101,10 +101,16 @@ function instantOf(w: WallClock, tz?: string): number {
   return asUtc - offsetAt(asUtc - offsetAt(asUtc));
 }
 
-/** The capture wall clock (`taken`, else `taken_at`) read in `tz`, else the process zone; without one, the mtime. */
-export function fileCreatedAt(file: MediaFile, tz?: string): Date {
+/**
+ * The capture wall clock (`taken`, else `taken_at`) read in `tz`, else the process zone; without
+ * one, the mtime. A file with no usable date (an mtime before 1990, as for the folder layout) gets
+ * `imported`, the job's start, so a camera file without one never lands in 1970 (R150).
+ */
+export function fileCreatedAt(file: MediaFile, tz?: string, imported?: WallClock): Date {
   const taken = file.taken ?? (file.taken_at === undefined ? undefined : wallClockFromIso(file.taken_at));
-  return new Date(taken === undefined ? file.mtime : instantOf(taken, tz));
+  if (taken !== undefined) return new Date(instantOf(taken, tz));
+  const usable = wallClockFromEpoch(file.mtime, tz).year >= 1990;
+  return new Date(usable || imported === undefined ? file.mtime : instantOf(imported, tz));
 }
 
 type RequestOpts = NonNullable<Parameters<typeof getServerVersion>[0]>;
@@ -388,7 +394,7 @@ class ImmichExport {
     return {
       assetData,
       filename: path.posix.basename(file.relpath),
-      fileCreatedAt: fileCreatedAt(file, this.ctx.tz).toISOString(),
+      fileCreatedAt: fileCreatedAt(file, this.ctx.tz, this.ctx.tokenContext(file).imported).toISOString(),
       fileModifiedAt: new Date(file.mtime).toISOString(),
       visibility: VISIBILITY[this.cfg.visibility],
     };

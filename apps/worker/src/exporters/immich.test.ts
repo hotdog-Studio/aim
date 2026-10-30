@@ -495,4 +495,14 @@ describe('fileCreatedAt', () => {
     expect(fileCreatedAt(photo({ taken: undefined, taken_at: '2026-10-23T14:30:12' }), 'UTC').toISOString()).toBe('2026-10-23T14:30:12.000Z');
     expect(fileCreatedAt(photo({ taken: undefined }), 'UTC').getTime()).toBe(MTIME);
   });
+
+  it("uses the job's import time for a file with no usable date, never 1970 (R150)", () => {
+    const imported = { year: 2026, month: 10, day: 30, hour: 9, minute: 15, second: 0 };
+    const undated = photo({ taken: undefined, mtime: 0 });
+    expect(fileCreatedAt(undated, 'Europe/Berlin', imported).toISOString()).toBe('2026-10-30T08:15:00.000Z');
+    expect(fileCreatedAt(photo({ taken: undefined, mtime: Date.UTC(1989, 11, 31, 22) }), 'UTC', imported).toISOString()).toBe(
+      '2026-10-30T09:15:00.000Z',
+    );
+    expect(fileCreatedAt(photo({ taken: undefined }), 'UTC', imported).getTime()).toBe(MTIME);
+  });
 });
