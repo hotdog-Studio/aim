@@ -42,13 +42,13 @@ function badgeOf(device: DeviceView): { text: string; tone: Tone } {
   return device.state === 'error' ? { text: device.message || 'Error', tone: 'fail' } : BADGES[device.state];
 }
 
-/** The thin bar, `copying · 118/340 · 84 MB/s · ETA 51 s`, the current file and one line per exporter. */
-function Progress({ job }: Readonly<{ job: JobView }>): ReactElement {
+/** The thin bar (named after the card), `copying · 118/340 · 84 MB/s · ETA 51 s`, the current file and one line per exporter. */
+function Progress({ job, name }: Readonly<{ job: JobView; name: string }>): ReactElement {
   // Bytes move the bar smoothly through large files; before the scan knows them, files do.
   const [value, max] = job.bytes_total > 0 ? [job.bytes_done, job.bytes_total] : [job.files_done, job.files_total];
   return (
     <div className="mt-1 space-y-0.5">
-      <ProgressBar value={value} max={max} />
+      <ProgressBar value={value} max={max} label={`Import of ${name}`} />
       <p className="font-mono">
         {`${job.phase} · ${job.files_done}/${job.files_total} · ${formatRate(job.rate_bps)} · ETA ${formatEta(job.eta_s)}`}
       </p>
@@ -171,7 +171,7 @@ export function DeviceCard({
           )}
         </div>
       </div>
-      {importing && job && <Progress job={job} />}
+      {importing && job && <Progress job={job} name={name} />}
       {!importing && device.newFiles !== undefined && (
         <p>{`${device.newFiles} new ${device.newFiles === 1 ? 'file' : 'files'}`}</p>
       )}

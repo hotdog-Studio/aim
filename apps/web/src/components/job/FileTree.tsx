@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import type { TreeNode } from '@aim/core/layout';
+import { MUTED } from '../ui/text.ts';
 
 /** A folder carries a count or children; a node with neither is a file. */
 const isFolder = (node: TreeNode): boolean => node.count !== undefined || node.children !== undefined;
@@ -30,7 +31,7 @@ function TreeItem({ node }: Readonly<{ node: TreeNode }>): ReactElement {
  */
 export function FileTree({ tree }: Readonly<{ tree: TreeNode }>): ReactElement {
   const top = tree.children ?? [];
-  if (top.length === 0) return <p className="text-zinc-600 dark:text-zinc-400">No folders</p>;
+  if (top.length === 0) return <p className={MUTED}>No folders</p>;
   return (
     <ul>
       {top.map((node) => (

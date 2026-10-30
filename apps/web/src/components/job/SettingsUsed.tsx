@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import { Table } from '../ui/Table.tsx';
+import { MUTED } from '../ui/text.ts';
 
 /** A setting's value as stored: text as is, anything else as compact JSON. */
 function valueText(value: unknown): string {
@@ -15,7 +16,7 @@ export function SettingsUsed({ snapshot }: Readonly<{ snapshot: Record<string, u
     <section className="mb-4">
       <h2 className="mb-1 font-semibold">Settings used</h2>
       {snapshot === null ? (
-        <p className="text-zinc-600 dark:text-zinc-400">No settings snapshot</p>
+        <p className={MUTED}>No settings snapshot</p>
       ) : (
         <Table>
           <thead>

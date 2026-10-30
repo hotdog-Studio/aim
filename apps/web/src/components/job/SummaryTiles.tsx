@@ -1,6 +1,7 @@
 import type { ReactElement } from 'react';
 import { formatAverageRate, formatBytes, formatElapsed } from '../../lib/format.ts';
 import type { JobDetail } from '../../server/queries.ts';
+import { MUTED, WARNING } from '../ui/text.ts';
 
 /** Whether a job's message is the worker's flag for files with suspicious capture dates. */
 export function mentionsSuspiciousDates(message: string | null): boolean {
@@ -32,12 +33,12 @@ export function SummaryTiles({ job }: Readonly<{ job: JobDetail }>): ReactElemen
       <dl className="flex flex-wrap gap-2">
         {tiles.map(([label, value]) => (
           <div key={label} className="rounded-sm border border-zinc-300 px-2 py-1 dark:border-zinc-700">
-            <dt className="text-xs text-zinc-600 dark:text-zinc-400">{label}</dt>
+            <dt className={`text-xs ${MUTED}`}>{label}</dt>
             <dd className="font-mono">{value}</dd>
           </div>
         ))}
       </dl>
-      {mentionsSuspiciousDates(job.message) && <p className="mt-1 text-amber-700 dark:text-amber-400">{job.message}</p>}
+      {mentionsSuspiciousDates(job.message) && <p className={`mt-1 ${WARNING}`}>{job.message}</p>}
     </section>
   );
 }

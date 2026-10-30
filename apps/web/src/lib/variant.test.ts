@@ -30,6 +30,13 @@ describe('splitVariant', () => {
     for (const location of originals) expect(splitVariant(location, 'folder')).toEqual({ location });
   });
 
+  it('reads any <scheme>:// as the start of a URL, not a variant: only a variant token before one is a variant', () => {
+    for (const url of ['s3://bucket/2026/a.jpg', 'ftp://nas.lan/a.jpg', 'sftp://nas.lan/photos/a.jpg', 'webdav://dav.lan/a.jpg', 'file:///srv/a.jpg']) {
+      for (const type of ['webdav', 'folder', 'rclone', undefined]) expect(splitVariant(url, type)).toEqual({ location: url });
+    }
+    expect(splitVariant('proxy:s3://bucket/a.mp4', 'webdav')).toEqual({ variant: 'proxy', location: 's3://bucket/a.mp4' });
+  });
+
   it("reads an rclone location's own remote as no variant: only a prefix before the remote is one", () => {
     expect(splitVariant('b2:photos/2026/DSC04512.ARW', 'rclone')).toEqual({ location: 'b2:photos/2026/DSC04512.ARW' });
     expect(splitVariant('nas-backup:2026/a.jpg', 'rclone')).toEqual({ location: 'nas-backup:2026/a.jpg' });

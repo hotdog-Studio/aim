@@ -146,7 +146,7 @@ describe('<DeviceCard> importing', () => {
 
   it('shows the progress bar and the status line', () => {
     cy.contains('copying · 118/340 · 84 MB/s · ETA 51 s');
-    cy.get('progress').should('exist');
+    cy.get('progress').should('have.attr', 'aria-label', 'Import of SONY_A7');
     cy.contains('new files').should('not.exist');
   });
 

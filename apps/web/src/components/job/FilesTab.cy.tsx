@@ -236,6 +236,33 @@ describe('<FilesTab>', () => {
     });
   });
 
+  it('fits a phone screen: the asset link wraps, and the files table scrolls in place instead of the page', () => {
+    const asset = '5f1c9b2e-0d4a-4c1e-9f3a-2b7d8e6c4a10';
+    cy.intercept(FILES, { body: page([file()]) });
+    cy.intercept(
+      { method: 'GET', pathname: '/api/jobs/1/files/7' },
+      { body: file({ results: [result({ exporter_id: 'photos', location: asset, verified: 1 })] }) },
+    ).as('detail');
+    cy.viewport(320, 640);
+    cy.mount(
+      <div className="mx-auto max-w-5xl px-4">
+        <FilesTab jobId={1} counts={counts} exporters={exporters} />
+      </div>,
+    );
+    cy.get('#file-7').contains('See details…').click();
+    cy.wait('@detail');
+    // Scrolled to inside the table, the link shows whole: it wraps rather than running off the screen.
+    cy.get('#file-7').contains('a', asset).scrollIntoView();
+    cy.get('#file-7').contains('a', asset).should('be.visible').and(($a) => {
+      const box = $a[0]!.getBoundingClientRect();
+      expect(box.left).to.be.at.least(0);
+      expect(box.right).to.be.at.most(320);
+    });
+    cy.document().should((doc) => {
+      expect(doc.documentElement.scrollWidth).to.be.at.most(doc.documentElement.clientWidth);
+    });
+  });
+
   it('shows a derived file’s result beside the original’s, labelled by its variant, its link without the prefix (R139)', () => {
     const asset = '5f1c9b2e-0d4a-4c1e-9f3a-2b7d8e6c4a10';
     const proxyAsset = '0b9e4d2c-7a1f-4e3b-8c5d-6f2a1e9b7c40';

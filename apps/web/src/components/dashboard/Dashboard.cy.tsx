@@ -176,7 +176,7 @@ describe('<Dashboard>', () => {
     mountDashboard();
     cy.contains('label', 'Auto-import').find('input').uncheck();
     cy.wait('@put');
-    cy.contains('Saved, but the worker did not reload; it picks the change up at its next start.').should('have.class', 'text-amber-700');
+    cy.contains('output', 'Saved, but the worker did not reload; it picks the change up at its next start.').should('have.class', 'text-amber-700');
     cy.contains('label', 'Auto-import').find('input').should('not.be.checked');
     cy.get('[role=alert]').should('not.exist');
   });

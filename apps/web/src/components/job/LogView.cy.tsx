@@ -231,6 +231,25 @@ describe('<LogView>', () => {
       cy.get('[data-log]').should(($box) => expect(atBottom($box)).to.equal(true));
     });
 
+    it('still follows new lines after the window shrinks while the box is at the bottom', () => {
+      const many = Array.from({ length: 200 }, (_, i) => ({ ...scanning, rowid: i + 1, line: `line ${i + 1}` }));
+      const line = (text: string) => ({ type: 'log', job_id: 1, ts: '2026-10-27T18:43:00.000Z', level: 'info', line: text }) as const;
+      cy.intercept('GET', '/api/state', { body: stillRunning });
+      cy.intercept(LOG, { body: many });
+      cy.clock(Date.now(), ['setInterval', 'clearInterval']);
+      cy.mount(log(stubRouter(), true));
+      streamsOpened(1).then(() => FakeEventSource.latest().open());
+      cy.contains('li', 'line 200').parents('[data-log]').should(($box) => expect(atBottom($box)).to.equal(true));
+      // A smaller window shrinks the box (max-h-[60vh]); the browser keeps its scrollTop, so the end is now below the fold.
+      cy.get('[data-log]').invoke('prop', 'clientHeight').then((before) => {
+        cy.viewport(1280, 400);
+        cy.get('[data-log]').invoke('prop', 'clientHeight').should('be.lessThan', before);
+      });
+      cy.then(() => FakeEventSource.latest().emit(line('after the shrink')));
+      cy.contains('li', 'after the shrink');
+      cy.get('[data-log]').should(($box) => expect(atBottom($box)).to.equal(true));
+    });
+
     it('refreshes the job page once this job leaves the live set, and not when another job does (R132)', () => {
       const other: JobView = { ...runningJob, id: 2, volume_id: 'GOPRO-1' };
       cy.intercept('GET', '/api/state', { body: stillRunning });

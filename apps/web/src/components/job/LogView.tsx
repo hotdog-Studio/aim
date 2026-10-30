@@ -8,6 +8,7 @@ import type { LogLine } from '../../hooks/useEvents.ts';
 import { ApiError, api } from '../../lib/api.ts';
 import { formatTimestamp } from '../../lib/format.ts';
 import type { JobLogEntry } from '../../server/queries.ts';
+import { ERROR, MUTED } from '../ui/text.ts';
 
 const POLL_MS = 5000;
 const NO_LINES: LogLine[] = [];
@@ -69,7 +70,7 @@ function PendingLine({ line, liveOnly, tz }: Readonly<{ line: LogLine; liveOnly:
   return (
     <li data-pending="true" title={liveOnly ? 'Not in the stored log: gone on reload' : 'Not stored yet'} className="text-zinc-500">
       {lineText(line, tz)}
-      {liveOnly && <span className="ml-2 text-zinc-600 dark:text-zinc-400">Live only</span>}
+      {liveOnly && <span className={`ml-2 ${MUTED}`}>Live only</span>}
     </li>
   );
 }
@@ -86,8 +87,12 @@ function LogPanel({ jobId, live, tz, streamed }: Readonly<LogViewProps & { strea
   const [checked, setChecked] = useState(NONE_CHECKED);
   const streamedNow = useRef(streamed);
   const box = useRef<HTMLDivElement>(null);
-  /** The box's scroll height once it last showed the newest lines. */
-  const shownHeight = useRef(0);
+  /**
+   * Whether the box was at the bottom when it last scrolled (it starts there). Kept from the
+   * last scroll rather than measured when lines arrive: a box that shrank since (a smaller
+   * window) keeps its scrollTop, so its end drops out of view without anyone scrolling away.
+   */
+  const atBottom = useRef(true);
 
   useEffect(() => {
     streamedNow.current = streamed;
@@ -121,9 +126,7 @@ function LogPanel({ jobId, live, tz, streamed }: Readonly<LogViewProps & { strea
   // Newest at the bottom, kept in view while the box was at the bottom: someone reading older lines stays put.
   useLayoutEffect(() => {
     const el = box.current;
-    if (!el) return;
-    if (el.scrollTop + el.clientHeight >= shownHeight.current - NEAR_BOTTOM_PX) el.scrollTop = el.scrollHeight;
-    shownHeight.current = el.scrollHeight;
+    if (el && atBottom.current) el.scrollTop = el.scrollHeight;
   }, [rows, pending]);
 
   const empty = rows?.length === 0 && pending.length === 0;
@@ -136,13 +139,21 @@ function LogPanel({ jobId, live, tz, streamed }: Readonly<LogViewProps & { strea
         </a>
       </div>
       {error && (
-        <p role="alert" className="mb-1 text-red-700 dark:text-red-400">
+        <p role="alert" className={`mb-1 ${ERROR}`}>
           {error}
         </p>
       )}
-      <div ref={box} data-log className="max-h-[60vh] overflow-auto rounded-sm border border-zinc-300 px-2 py-1 dark:border-zinc-700">
-        {rows === undefined && !error && <p className="text-zinc-600 dark:text-zinc-400">Loading…</p>}
-        {empty && <p className="text-zinc-600 dark:text-zinc-400">No log lines</p>}
+      <div
+        ref={box}
+        data-log
+        className="max-h-[60vh] overflow-auto rounded-sm border border-zinc-300 px-2 py-1 dark:border-zinc-700"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          atBottom.current = el.scrollTop + el.clientHeight >= el.scrollHeight - NEAR_BOTTOM_PX;
+        }}
+      >
+        {rows === undefined && !error && <p className={MUTED}>Loading…</p>}
+        {empty && <p className={MUTED}>No log lines</p>}
         {(rows?.length ?? 0) + pending.length > 0 && (
           <ol className="font-mono text-xs whitespace-pre-wrap">
             {rows?.map((r) => (

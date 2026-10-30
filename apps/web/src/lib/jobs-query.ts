@@ -44,3 +44,8 @@ export function emptyText(query: JobsQuery): string {
 export function showsPagination({ page, per_page }: JobsQuery, total: number): boolean {
   return total > per_page || page > 1;
 }
+
+/** The jobs of a page the worker still has in hand (queued or running): while there are any, the page follows them to their end. */
+export function liveJobs(jobs: ReadonlyArray<{ id: number; status: string | null }>): number[] {
+  return jobs.filter((j) => j.status === 'queued' || j.status === 'running').map((j) => j.id);
+}

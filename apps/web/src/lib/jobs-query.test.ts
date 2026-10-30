@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { catalogueQuery, emptyText, jobsHref, showsPagination } from './jobs-query.ts';
+import { catalogueQuery, emptyText, jobsHref, liveJobs, showsPagination } from './jobs-query.ts';
 
 describe('catalogueQuery', () => {
   it('is the unfiltered first page at 50 per page for no search params', () => {
@@ -75,5 +75,19 @@ describe('showsPagination', () => {
   it('shows them on a page past the first, even past the end, so there is a way back', () => {
     expect(showsPagination(catalogueQuery({ page: '2' }), 30)).toBe(true);
     expect(showsPagination(catalogueQuery({ page: '4', status: 'failed' }), 0)).toBe(true);
+  });
+});
+
+describe('liveJobs', () => {
+  it('picks the listed jobs the worker still has in hand: queued or running', () => {
+    const jobs = [
+      { id: 9, status: 'running' },
+      { id: 8, status: 'queued' },
+      { id: 7, status: 'success' },
+      { id: 6, status: 'failed' },
+      { id: 5, status: null },
+    ];
+    expect(liveJobs(jobs)).toEqual([9, 8]);
+    expect(liveJobs([])).toEqual([]);
   });
 });

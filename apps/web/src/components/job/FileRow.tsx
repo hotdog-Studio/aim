@@ -8,6 +8,7 @@ import { Badge } from '../ui/Badge.tsx';
 import type { Tone } from '../ui/Badge.tsx';
 import { Details } from '../ui/Details.tsx';
 import { Link } from '../ui/Link.ts';
+import { ERROR, MUTED } from '../ui/text.ts';
 
 /** What a file row needs to know of an exporter, from the job's snapshot: its name and type, and its url when it has one. */
 export interface ExporterName {
@@ -59,9 +60,6 @@ const TONES: Record<string, Tone> = {
   pending: 'muted',
   cancelled: 'muted',
 };
-
-const MUTED = 'text-zinc-600 dark:text-zinc-400';
-const ERROR = 'text-red-700 dark:text-red-400';
 
 type ExportResult = JobFileItem['results'][number];
 

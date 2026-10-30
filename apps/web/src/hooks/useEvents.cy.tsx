@@ -33,7 +33,7 @@ function Harness({ initial, onUnauthorized, onSnapshot, jobId }: Readonly<{ init
       <output data-cy="connected">{live.connected ? 'connected' : 'disconnected'}</output>
       <output data-cy="jobs">{live.jobs.length}</output>
       <output data-cy="devices">{live.devices.length}</output>
-      {first && <ProgressBar value={first.files_done} max={first.files_total} />}
+      {first && <ProgressBar value={first.files_done} max={first.files_total} label="First job" />}
     </div>
   );
 }

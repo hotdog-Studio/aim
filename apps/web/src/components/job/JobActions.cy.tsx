@@ -81,6 +81,31 @@ describe('<JobActions>', () => {
     cy.get('input').should('not.exist');
   });
 
+  it('fits a phone screen: the destination buttons wrap, and a long path stays in its field', () => {
+    // Underscores give the browser no place to break a line.
+    const long = `/srv/photos/${'Holiday_'.repeat(10)}2026`;
+    const destinations = [
+      nas,
+      { exporterId: 'usb', name: 'USB backup drive in the cupboard', path: long },
+      { exporterId: 'cold', name: 'Cold storage', path: '/cold' },
+    ];
+    cy.viewport(320, 640);
+    cy.mount(
+      <div className="mx-auto max-w-5xl px-4">
+        <JobActions job={job} destinations={destinations} />
+      </div>,
+    );
+    cy.contains('button', 'Open destination folder (USB backup drive in the cupboard)').click();
+    cy.get('input[readonly]').should('have.value', long);
+    cy.contains('button', 'Copy').should('be.visible');
+    cy.get('button, input').each(($el) => {
+      expect($el[0]!.getBoundingClientRect().right).to.be.at.most(320 - 16); // inside the page's gutter
+    });
+    cy.document().should((doc) => {
+      expect(doc.documentElement.scrollWidth).to.be.at.most(doc.documentElement.clientWidth);
+    });
+  });
+
   it('selects the path to copy by hand when the clipboard refuses', () => {
     cy.mount(<JobActions job={job} destinations={[nas]} />);
     cy.contains('button', 'Open destination folder').click();

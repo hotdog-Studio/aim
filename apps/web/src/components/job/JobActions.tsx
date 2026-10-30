@@ -5,6 +5,7 @@ import type { ReactElement } from 'react';
 import { ApiError, api } from '../../lib/api.ts';
 import type { DestinationFolder, JobDetail } from '../../server/queries.ts';
 import { Button } from '../ui/Button.tsx';
+import { ERROR, MUTED } from '../ui/text.ts';
 
 export interface JobActionsProps {
   job: Pick<JobDetail, 'id' | 'files_failed' | 'files_partial'>;
@@ -91,7 +92,7 @@ export function JobActions({ job, destinations = NO_DESTINATIONS, onRetried = op
         ))}
       </div>
       {error && (
-        <p role="alert" className="mt-1 text-red-700 dark:text-red-400">
+        <p role="alert" className={`mt-1 ${ERROR}`}>
           {error}
         </p>
       )}
@@ -108,8 +109,8 @@ export function JobActions({ job, destinations = NO_DESTINATIONS, onRetried = op
           <Button size="sm" onClick={() => void copyPath(shown.path)}>
             Copy
           </Button>
-          {copy === 'copied' && <span className="text-zinc-600 dark:text-zinc-400">Copied</span>}
-          {copy === 'by-hand' && <span className="text-zinc-600 dark:text-zinc-400">Press Ctrl+C to copy</span>}
+          {copy === 'copied' && <span className={MUTED}>Copied</span>}
+          {copy === 'by-hand' && <span className={MUTED}>Press Ctrl+C to copy</span>}
         </div>
       )}
     </div>

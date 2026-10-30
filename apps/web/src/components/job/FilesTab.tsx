@@ -7,6 +7,7 @@ import { ApiError, api } from '../../lib/api.ts';
 import type { JobFileItem } from '../../server/queries.ts';
 import { Button } from '../ui/Button.tsx';
 import { Table } from '../ui/Table.tsx';
+import { ERROR, LINK_BUTTON, MUTED } from '../ui/text.ts';
 import { FileRow } from './FileRow.tsx';
 import type { ExporterName } from './FileRow.tsx';
 import { FileTree } from './FileTree.tsx';
@@ -40,9 +41,8 @@ const FILTERS: ReadonlyArray<{ key: string; label: string; status?: string }> = 
 const SEARCH_SETTLE_MS = 300;
 
 // Buttons that read as links; the pressed one is the filter or view in force.
-const LINK_BUTTON =
-  'cursor-pointer text-blue-700 hover:underline dark:text-blue-400 ' +
-  'aria-pressed:font-semibold aria-pressed:text-zinc-900 aria-pressed:no-underline dark:aria-pressed:text-zinc-100';
+const PRESSABLE =
+  `${LINK_BUTTON} aria-pressed:font-semibold aria-pressed:text-zinc-900 aria-pressed:no-underline dark:aria-pressed:text-zinc-100`;
 
 /** `?status=…&q=…` (only the filters in force), plus whatever `extra` adds. */
 function filtersQuery(status: string | undefined, q: string, extra: Record<string, string> = {}): string {
@@ -111,7 +111,7 @@ function Pager({ list, onPage }: Readonly<{ list: ListBody; onPage: (page: numbe
 }
 
 function FileList({ list, exporters }: Readonly<{ list: ListBody; exporters: ExporterName[] }>): ReactElement {
-  if (list.items.length === 0) return <p className="text-zinc-600 dark:text-zinc-400">No files</p>;
+  if (list.items.length === 0) return <p className={MUTED}>No files</p>;
   return (
     <Table>
       <thead>
@@ -194,7 +194,7 @@ export function FilesTab({
         {shown.map((f, i) => (
           <Fragment key={f.key}>
             {i > 0 && ' · '}
-            <button type="button" aria-pressed={status === f.status} className={LINK_BUTTON} onClick={() => filter(f.status)}>
+            <button type="button" aria-pressed={status === f.status} className={PRESSABLE} onClick={() => filter(f.status)}>
               {`${f.label} ${counts[f.key] ?? 0}`}
             </button>
           </Fragment>
@@ -210,18 +210,18 @@ export function FilesTab({
         />
         <fieldset className="flex gap-2">
           <legend className="sr-only">View</legend>
-          <button type="button" aria-pressed={view === 'list'} className={LINK_BUTTON} onClick={() => setView('list')}>
+          <button type="button" aria-pressed={view === 'list'} className={PRESSABLE} onClick={() => setView('list')}>
             List
           </button>
-          <button type="button" aria-pressed={view === 'tree'} className={LINK_BUTTON} onClick={() => setView('tree')}>
+          <button type="button" aria-pressed={view === 'tree'} className={PRESSABLE} onClick={() => setView('tree')}>
             Tree
           </button>
         </fieldset>
         <a href={`/api/jobs/${jobId}/files${filtersQuery(status, q, { format: 'csv' })}`}>Download CSV</a>
       </div>
-      {loaded?.url !== url && <p className="text-zinc-600 dark:text-zinc-400">Loading…</p>}
+      {loaded?.url !== url && <p className={MUTED}>Loading…</p>}
       {loaded !== undefined && 'error' in loaded && (
-        <p role="alert" className="text-red-700 dark:text-red-400">
+        <p role="alert" className={ERROR}>
           {loaded.error}
         </p>
       )}

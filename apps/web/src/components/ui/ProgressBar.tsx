@@ -13,9 +13,10 @@ const BAR =
 /**
  * A thin bar whose fill transition is the only motion in the UI. Always determinate: a
  * missing total renders empty rather than as the browser's animated indeterminate bar.
+ * `label` is its accessible name: what is in progress (a bar alone says only a percentage).
  */
-export function ProgressBar({ value, max }: Readonly<{ value: number; max: number }>): ReactElement {
+export function ProgressBar({ value, max, label }: Readonly<{ value: number; max: number; label: string }>): ReactElement {
   const total = max > 0 ? max : 1;
   const done = Number.isFinite(value) ? Math.min(Math.max(value, 0), total) : 0;
-  return <progress value={done} max={total} className={BAR} />;
+  return <progress value={done} max={total} aria-label={label} className={BAR} />;
 }

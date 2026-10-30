@@ -8,6 +8,7 @@ import { useEvents } from '../../hooks/useEvents.ts';
 import { api, errorMessages } from '../../lib/api.ts';
 import type { ExporterRef } from '../../lib/types.ts';
 import type { JobListItem } from '../../server/queries.ts';
+import { WARNING } from '../ui/text.ts';
 import { DeviceCard } from './DeviceCard.tsx';
 import { PausedBanner } from './PausedBanner.tsx';
 import { RecentJobs } from './RecentJobs.tsx';
@@ -113,9 +114,7 @@ export function Dashboard({ initial, recent, exporters, autoImport, serviceOk, t
           </p>
         )}
         {autoNotReloaded && (
-          <p className="mt-1 text-amber-700 dark:text-amber-400">
-            Saved, but the worker did not reload; it picks the change up at its next start.
-          </p>
+          <output className={`mt-1 block ${WARNING}`}>Saved, but the worker did not reload; it picks the change up at its next start.</output>
         )}
       </div>
       {paused && <PausedBanner />}
