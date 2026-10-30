@@ -1,12 +1,16 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import type { AddressInfo, Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { EXPECTED_SCHEMA_VERSION, schemaVersion } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
-import { createWorker } from './app.ts';
+import { createWorker, migrationsBeside } from './app.ts';
 import type { WorkerOptions } from './app.ts';
+
+const CORE_MIGRATIONS = path.join(import.meta.dirname, '..', '..', '..', 'packages', 'core', 'migrations');
+const WORKER_MODULES = path.join(import.meta.dirname, '..', 'node_modules');
 
 // Records every database the worker opens, so a test can check a failed start closed it.
 const opened = vi.hoisted(() => [] as Db[]);
@@ -73,5 +77,49 @@ describe('createWorker start-up failure', () => {
     const worker = await createWorker(options());
     expect(worker.port).toBeGreaterThan(0);
     await worker.stop();
+  });
+});
+
+describe('createWorker migrations folder', () => {
+  it('migrates from a provided folder instead of core’s', async () => {
+    // A copy holding only the first migration: the schema version says which folder ran.
+    const folder = path.join(configDir, 'migrations');
+    await cp(CORE_MIGRATIONS, folder, { recursive: true });
+    const journalFile = path.join(folder, 'meta', '_journal.json');
+    const journal = JSON.parse(await readFile(journalFile, 'utf8')) as { entries: unknown[] };
+    await writeFile(journalFile, JSON.stringify({ ...journal, entries: journal.entries.slice(0, 1) }));
+
+    const worker = await createWorker(options({ migrationsFolder: folder }));
+    try {
+      expect(schemaVersion(worker.db)).toBe(1);
+    } finally {
+      await worker.stop();
+    }
+  });
+
+  it('runs core’s migrations by default', async () => {
+    const worker = await createWorker(options());
+    try {
+      expect(schemaVersion(worker.db)).toBe(EXPECTED_SCHEMA_VERSION);
+    } finally {
+      await worker.stop();
+    }
+  });
+
+  it('finds a migrations folder beside the entry file only when there is one', async () => {
+    expect(migrationsBeside(configDir)).toBeUndefined();
+    await mkdir(path.join(configDir, 'migrations'));
+    expect(migrationsBeside(configDir)).toBe(path.join(configDir, 'migrations'));
+  });
+});
+
+describe('createWorker drop-in node_modules', () => {
+  it('links <config>/plugins/node_modules to the worker’s own node_modules', async () => {
+    await mkdir(path.join(configDir, 'plugins'));
+    const worker = await createWorker(options());
+    await worker.stop();
+    const link = path.join(configDir, 'plugins', 'node_modules');
+    expect((await lstat(link)).isSymbolicLink()).toBe(true);
+    expect(await realpath(link)).toBe(await realpath(WORKER_MODULES));
   });
 });

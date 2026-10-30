@@ -28,6 +28,19 @@ describe('ensureWorkerToken', () => {
     expect((await stat(tokenFile())).mode & 0o777).toBe(0o600);
   });
 
+  // writeFile's mode only applies to a file it creates, so a kept or a replaced blank file is tightened.
+  it.skipIf(process.platform === 'win32')('tightens an existing token file to mode 0600', async () => {
+    await writeFile(tokenFile(), 'abc123\n', { mode: 0o644 });
+    expect(await ensureWorkerToken(dir)).toBe('abc123');
+    expect((await stat(tokenFile())).mode & 0o777).toBe(0o600);
+  });
+
+  it.skipIf(process.platform === 'win32')('tightens a replaced blank token file to mode 0600', async () => {
+    await writeFile(tokenFile(), '\n', { mode: 0o644 });
+    expect(await ensureWorkerToken(dir)).toMatch(/^[0-9a-f]{64}$/);
+    expect((await stat(tokenFile())).mode & 0o777).toBe(0o600);
+  });
+
   it('reuses an existing token and leaves the file alone', async () => {
     await writeFile(tokenFile(), 'abc123\n');
     expect(await ensureWorkerToken(dir)).toBe('abc123');

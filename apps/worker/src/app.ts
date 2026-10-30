@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
@@ -33,7 +34,7 @@ import {
 } from './lifecycle.ts';
 import type { Stoppable } from './lifecycle.ts';
 import { NotifyQueue } from './notifiers/queue.ts';
-import { builtinRegistry, loadDropIns, reportLoadErrors } from './plugins/load.ts';
+import { builtinRegistry, linkPluginModules, loadDropIns, reportLoadErrors } from './plugins/load.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
 import { SharedRcd, rcloneFlags } from './rclone/shared.ts';
 import { SettingsStore } from './settings-store.ts';
@@ -62,6 +63,17 @@ export interface WorkerOptions {
   sources?: Source[];
   /** The rclone rc API's loopback `host:port`; default 127.0.0.1:5572 (tests pass a free port). */
   rcloneAddr?: string;
+  /** The drizzle migrations; default: the bundle's copy beside the entry file, else core's own. */
+  migrationsFolder?: string;
+}
+
+/**
+ * `<dir>/migrations` when it exists. The production bundle (dist/main.mjs) has its copy of core's
+ * migrations there; in dev the entry is src/app.ts, with none beside it, and core's default applies.
+ */
+export function migrationsBeside(dir: string): string | undefined {
+  const folder = path.join(dir, 'migrations');
+  return existsSync(folder) ? folder : undefined;
 }
 
 export interface WorkerHandle extends Stoppable {
@@ -224,7 +236,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
   };
 
   try {
-    migrateDb(db);
+    migrateDb(db, { migrationsFolder: opts.migrationsFolder ?? migrationsBeside(import.meta.dirname) });
     const sources = opts.sources ?? (await defaultSources(env));
     const settings = new SettingsStore(db, env, { log: opts.log });
     settings.load();
@@ -245,7 +257,12 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     });
     const bus = new Bus();
     const plugins = builtinRegistry();
-    await loadDropIns(path.join(opts.configDir, 'plugins'), plugins);
+    const pluginsDir = path.join(opts.configDir, 'plugins');
+    // The worker's own node_modules: /app/worker/node_modules beside dist/ in the image,
+    // apps/worker/node_modules beside src/ in dev.
+    const workerModules = path.join(import.meta.dirname, '..', 'node_modules');
+    await linkPluginModules(pluginsDir, workerModules, opts.log ?? ((line) => console.warn(line)));
+    await loadDropIns(pluginsDir, plugins);
     const notify = new NotifyQueue({
       db,
       bus,

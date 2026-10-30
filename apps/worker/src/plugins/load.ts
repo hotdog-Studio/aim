@@ -1,4 +1,4 @@
-import { readdir } from 'node:fs/promises';
+import { readdir, stat, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { NotifyEvent } from '@aim/core/notifications';
@@ -34,6 +34,27 @@ async function importDropIn(file: string): Promise<Loaded> {
     return { file, error: 'Default export is not a valid exporter, transformer or notifier type' };
   } catch (err) {
     return { file, error: errorMessage(err) };
+  }
+}
+
+/**
+ * Lets the drop-ins in `dir` import the worker's own packages (`import 'zod'`, R152): ESM resolution
+ * walks up from the plugin file, and nothing above `/config/plugins` has a node_modules, so this
+ * links `<dir>/node_modules` to `modulesDir` (a junction on Windows). Only when `dir` exists and has
+ * no node_modules entry yet; a link that cannot be made is a warning, never a failed start.
+ */
+export async function linkPluginModules(dir: string, modulesDir: string, warn: (line: string) => void): Promise<void> {
+  try {
+    if (!(await stat(dir)).isDirectory()) return;
+  } catch {
+    return; // no plugins directory, no drop-ins
+  }
+  const link = join(dir, 'node_modules');
+  try {
+    await symlink(modulesDir, link, 'junction');
+  } catch (e) {
+    // Our link from an earlier start, or the operator's own node_modules: either way, left alone.
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') warn(`Could not link ${link} to ${modulesDir}: ${errorMessage(e)}`);
   }
 }
 
