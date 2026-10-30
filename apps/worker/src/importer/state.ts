@@ -38,6 +38,8 @@ export interface ImportDeps {
    */
   afterExport?: (jobId: number, files: MediaFile[], signal: AbortSignal) => Promise<void>;
   notify?: (ev: NotifyEvent) => void;
+  /** Bytes free where the work dir is, checked before a download. Default: the filesystem's (`statfs`). */
+  freeBytes?: (dir: string) => Promise<number>;
 }
 
 /**

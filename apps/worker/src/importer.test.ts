@@ -930,6 +930,8 @@ class BatchSource implements Source {
   kind = 'fake' as const;
   /** The relpaths of each `materializeMany` call. */
   readonly calls: string[][] = [];
+  /** A name whose result `materializeMany` leaves out, as a faulty session might. */
+  drop?: string;
   private readonly dir: string;
 
   constructor(dir: string) {
@@ -942,6 +944,8 @@ class BatchSource implements Source {
 
   async open(): Promise<SourceSession> {
     const { dir, calls } = this;
+    // Read at download time: the device manager opens the session before a test sets `drop`.
+    const dropped = (file: SourceFile): boolean => this.drop !== undefined && file.relpath.endsWith(this.drop);
     return {
       volumeId: 'cam-batch',
       hasDcim: async () => true,
@@ -954,6 +958,7 @@ class BatchSource implements Source {
       materializeMany: async function* (files: SourceFile[], workDir: string) {
         calls.push(files.map((f) => f.relpath));
         for (const file of files) {
+          if (dropped(file)) continue;
           if (file.relpath.endsWith('IMG_0002.JPG')) {
             yield { file, error: "Download failed: Error (-7: 'PTP I/O Error')" };
             continue;
@@ -1048,5 +1053,69 @@ describe('a camera that downloads in batches (R147, R159)', () => {
       [LISTED_SIZE, 0],
     ]);
     expect(await tree(path.join(worker.configDir, 'nas'))).toEqual(['2026/2026-10-23/IMG_0001.JPG', '2026/2026-10-25/IMG_0003.JPG']);
+  });
+
+  /**
+   * The camera imported again from scratch (its dedupe rows cleared), straight through `runImport`
+   * with `extra` on top of the worker's own deps: the job row and the `materializeMany` calls made.
+   */
+  async function importAgain(extra: Partial<ImportDeps> = {}): Promise<{ row: JobRow; calls: string[][] }> {
+    worker.db.delete(importedFiles).where(eq(importedFiles.volume_id, 'cam-batch')).run();
+    const before = cam.calls.length;
+    const { id } = worker.db
+      .insert(jobs)
+      .values({ volume_id: 'cam-batch', trigger: 'manual', status: 'running' })
+      .returning({ id: jobs.id })
+      .get();
+    const deps: ImportDeps = {
+      db: worker.db,
+      bus: worker.bus,
+      devices: worker.devices,
+      settings: worker.settings,
+      plugins: worker.plugins,
+      queue: worker.queue,
+      configDir: worker.configDir,
+      tz: 'UTC',
+      ...extra,
+    };
+    await runImport(deps, { id, volumeId: 'cam-batch', trigger: 'manual' }, new CancelToken());
+    return { row: worker.db.select().from(jobs).where(eq(jobs.id, id)).get()!, calls: cam.calls.slice(before) };
+  }
+
+  it('fails fast, before any download, when the work dir cannot hold the new files', async () => {
+    const asked: string[] = [];
+    const { row, calls } = await importAgain({
+      freeBytes: async (dir) => {
+        asked.push(dir);
+        return LISTED_SIZE;
+      },
+    });
+
+    const workDir = path.join(worker.configDir, 'work', String(row.id));
+    expect(asked).toEqual([workDir]);
+    expect(row).toMatchObject({ status: 'failed', message: `Not enough free space in ${workDir}: need 6.1 KB, 2 KB free` });
+    expect(calls).toEqual([]);
+    // No file was read, so none is a read error: each fails with the job's message and stays retryable.
+    expect(filesOf(worker, row.id).map((f) => [f.status, f.reason, f.error])).toEqual(
+      Array.from({ length: 3 }, () => ['failed', null, row.message]),
+    );
+  });
+
+  it('downloads as before when the work dir holds exactly the new files', async () => {
+    const { row, calls } = await importAgain({ freeBytes: async () => 3 * LISTED_SIZE });
+
+    expect(calls).toEqual([[`${DCIM}/IMG_0001.JPG`, `${DCIM}/IMG_0002.JPG`, `${DCIM}/IMG_0003.JPG`]]);
+    expect(row.message).toBeNull();
+    expect(statusOf(worker, row.id)).toEqual({ 'IMG_0001.JPG': 'skipped', 'IMG_0002.JPG': 'failed', 'IMG_0003.JPG': 'skipped' });
+  });
+
+  it('marks a file the session returned no result for a read error', async () => {
+    cam.drop = 'IMG_0003.JPG';
+    try {
+      const { row } = await importAgain();
+      expect(filesOf(worker, row.id)[2]).toMatchObject({ status: 'failed', reason: 'read_error', error: 'No download result' });
+    } finally {
+      cam.drop = undefined;
+    }
   });
 });

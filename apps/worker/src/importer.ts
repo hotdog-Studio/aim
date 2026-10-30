@@ -6,6 +6,7 @@ import { jobFiles, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { JobStatus } from '@aim/core/events';
 import { wallClockFromEpoch, wallClockToIso } from '@aim/core/layout';
+import { formatBytes } from '@aim/core/notifications';
 import type { Materialized, MediaFile, SourceFile, SourceSession } from '@aim/core/plugins';
 import { resolveSettings, snapshotSettings } from '@aim/core/rules';
 import type { PluginSchemaLookup, ResolvedSettings } from '@aim/core/rules';
@@ -15,6 +16,7 @@ import { readDates } from './dates.ts';
 import type { FileDates } from './dates.ts';
 import { parseRules } from './devices.ts';
 import { messageOf } from './errors.ts';
+import { freeBytes } from './fsutil.ts';
 import { bytesOf, exportPhase, jobContext } from './importer/export.ts';
 import { finishPhase } from './importer/finish.ts';
 import { JobProgress } from './importer/progress.ts';
@@ -187,18 +189,31 @@ async function useLocal(st: JobState, p: PendingFile, result: Materialized, copi
 }
 
 /**
+ * Fails the job before the first download when the work dir cannot hold every new file at its
+ * listed size: otherwise each batch would fail inside gphoto2 and the next plug-in start over.
+ */
+async function checkWorkDirSpace(st: JobState, files: SourceFile[]): Promise<void> {
+  const need = files.reduce((sum, f) => sum + f.size, 0);
+  const free = await (st.deps.freeBytes ?? freeBytes)(st.workDir);
+  if (free < need) {
+    throw new Error(`Not enough free space in ${st.workDir}: need ${formatBytes(need)}, ${formatBytes(free)} free`);
+  }
+}
+
+/**
  * Makes each new file readable from disk. Directory sessions read in place, so this is only a
  * visible phase, with byte progress per file, for sessions that download (PTP) into the work dir.
  */
 async function downloadPhase(st: JobState, card: MountedCard): Promise<void> {
   const downloads = card.session.root === undefined;
-  if (downloads) {
-    setPhase(st, 'downloading');
-    await mkdir(st.workDir, { recursive: true });
-  }
   // A retried file missing from the card is already settled.
   const todo = new Map<SourceFile, PendingFile>(st.pending.filter((p) => p.final === undefined).map((p) => [p.scanned, p]));
   const files = [...todo.keys()];
+  if (downloads) {
+    setPhase(st, 'downloading');
+    await mkdir(st.workDir, { recursive: true });
+    await checkWorkDirSpace(st, files);
+  }
   // All at once when the session can download in batches (R147).
   const results = card.session.materializeMany?.(files, st.workDir) ?? oneByOne(card.session, files, st.workDir);
   for await (const result of results) {
@@ -207,6 +222,10 @@ async function downloadPhase(st: JobState, card: MountedCard): Promise<void> {
     if (p === undefined) continue;
     await useLocal(st, p, result, downloads);
     if (downloads) st.progress.downloaded(p.scanned.size, p.scanned.relpath);
+  }
+  // A session that yielded nothing for a file must not leave it to be read from an empty path.
+  for (const p of todo.values()) {
+    if (p.final === undefined && p.localPath === '') markReadError(st, p, 'No download result');
   }
   if (downloads) {
     // The live total now counts the copies' real sizes, as the exporters will (R159).
