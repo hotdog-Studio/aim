@@ -34,16 +34,12 @@ function run(command, args) {
   });
 }
 
-/** Up, smoke test, and down whatever happened; the stack's log is shown before a failed run's down. */
+/** Up, smoke test, and down whatever happened (`run` never rejects); a failed run shows the stack's log first. */
 async function smokeTheStack() {
-  let code = 1;
-  try {
-    code = await run('docker', [...COMPOSE, 'up', '-d', '--wait']);
-    if (code === 0) code = await run(process.execPath, ['scripts/smoke.mjs']);
-  } finally {
-    if (code !== 0) await run('docker', [...COMPOSE, 'logs', '--no-color', '--tail', '200']);
-    await run('docker', DOWN);
-  }
+  let code = await run('docker', [...COMPOSE, 'up', '-d', '--wait']);
+  if (code === 0) code = await run(process.execPath, ['scripts/smoke.mjs']);
+  if (code !== 0) await run('docker', [...COMPOSE, 'logs', '--no-color', '--tail', '200']);
+  await run('docker', DOWN);
   return code;
 }
 
