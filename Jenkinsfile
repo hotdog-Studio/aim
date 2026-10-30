@@ -82,6 +82,14 @@ node {
     env.CI = 'true'                      // vitest/cypress switch to junit + lcov reporters on CI (see vitest.config.ts)
 
     stage('Checkout') {
+        // A build aborted inside 'Run E2E Tests' skipped the report stage's chown: stop its stack
+        // and hand ./e2e back first, or deleteDir() fails here on every later build. The app image
+        // that stack ran is still local; --pull never keeps Docker Hub out of it, and without the
+        // image this carries on as before.
+        if (fileExists('e2e')) {
+            sh 'docker compose -f docker-compose.e2e.yml -p aim-e2e down -v --remove-orphans || true'
+            sh 'docker run --rm --pull never --entrypoint chown -v "$PWD/e2e:/e2e" "$APP_IMAGE" -R "$(id -u):$(id -g)" /e2e || true'
+        }
         deleteDir()                      // clean workspace, as in another-project
         scmVars = checkout scm
     }
