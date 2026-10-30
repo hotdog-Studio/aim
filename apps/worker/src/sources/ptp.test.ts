@@ -102,7 +102,8 @@ describe('PtpSource.poll', () => {
   it('still lists a camera whose summary is busy, as busy, and asks again on the next poll', async () => {
     let summary: Answer = BUSY;
     const { calls, runner } = recorder(camera(() => summary));
-    const source = new PtpSource({ run: runner });
+    // No time passes: a busy answer is not a failed probe, so no retry gap applies (R149).
+    const source = new PtpSource({ run: runner, now: () => 0 });
 
     expect(await source.poll()).toEqual([{ ...CAMERA, id: FALLBACK_ID, busy: true }]);
     summary = fixture('summary');
@@ -110,14 +111,51 @@ describe('PtpSource.poll', () => {
     expect(calls.filter((c) => c.args.includes('--summary'))).toHaveLength(2);
   });
 
-  it('skips a camera whose summary fails for another reason until one answers', async () => {
+  it('skips a camera whose summary fails for another reason, asking it again only every 30 s', async () => {
+    let clock = 0;
     let summary: Answer = NO_CAMERA;
-    const { runner } = recorder(camera(() => summary));
-    const source = new PtpSource({ run: runner });
+    const { calls, runner } = recorder(camera(() => summary));
+    const source = new PtpSource({ run: runner, now: () => clock });
+    const summaries = (): number => calls.filter((c) => c.args.includes('--summary')).length;
 
     expect(await source.poll()).toEqual([]);
     summary = fixture('summary');
+    clock += 29_999;
+    // Each try can take the whole probe timeout, which every card reader's detection waits for.
+    expect(await source.poll()).toEqual([]);
+    expect(summaries()).toBe(1);
+    clock += 1;
     expect(await source.poll()).toEqual([CAMERA]);
+    expect(summaries()).toBe(2);
+  });
+
+  it('asks a camera whose summary failed at once when it comes back on a port it left', async () => {
+    let detected = fixture('auto-detect');
+    const { calls, runner } = recorder((args) => {
+      if (args[0] === '--auto-detect') return detected;
+      return calls.filter((c) => c.args.includes('--summary')).length === 1 ? NO_CAMERA : fixture('summary');
+    });
+    const source = new PtpSource({ run: runner, now: () => 0 });
+
+    expect(await source.poll()).toEqual([]);
+    detected = fixture('auto-detect-empty');
+    await source.poll();
+    detected = fixture('auto-detect');
+    expect(await source.poll()).toEqual([CAMERA]);
+    expect(calls.filter((c) => c.args.includes('--summary'))).toHaveLength(2);
+  });
+
+  it('asks at once when another model shows up on the port of a camera whose summary failed', async () => {
+    let detected = fixture('auto-detect');
+    const { calls, runner } = recorder((args) => {
+      if (args[0] === '--auto-detect') return detected;
+      return calls.filter((c) => c.args.includes('--summary')).length === 1 ? NO_CAMERA : fixture('summary-no-serial');
+    });
+    const source = new PtpSource({ run: runner, now: () => 0 });
+
+    expect(await source.poll()).toEqual([]);
+    detected = detected.replace(MODEL, 'Canon EOS R5');
+    expect(await source.poll()).toEqual([{ ...CAMERA, model: 'Canon EOS R5', id: `ptp-Canon EOS R5-${PORT}` }]);
   });
 
   it('lists nothing without a camera and asks again for a camera plugged into a port that was left', async () => {

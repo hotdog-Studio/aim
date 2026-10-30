@@ -16,6 +16,11 @@ import type { PtpFile } from './gphoto2-parse.ts';
 
 /** `--auto-detect` and `--summary`: a camera that does not answer must not stall the device poll. */
 const PROBE_TIMEOUT_MS = 30_000;
+/**
+ * A camera whose `--summary` failed (not busy) is asked again only after this: each try can take
+ * the whole probe timeout, and every source's cards wait for the poll it runs in.
+ */
+const FAILED_PROBE_RETRY_MS = 30_000;
 /** `--list-files` walks every folder of every store, and a phone can hold tens of thousands of files. */
 const LIST_TIMEOUT_MS = 5 * 60_000;
 /**
@@ -81,12 +86,16 @@ export class PtpSource implements Source {
   kind = 'ptp' as const;
   private readonly run: Runner;
   private readonly batchSize: number;
+  private readonly now: () => number;
   /** By port. `--summary` claims the camera, so it runs once per plug-in, not on every poll. */
   private readonly probes = new Map<string, Probe>();
+  /** By port: the model whose `--summary` last failed (not busy), and when that try ended. */
+  private readonly failedProbes = new Map<string, { model: string; at: number }>();
 
-  constructor(deps: { run: Runner; batchSize?: number }) {
+  constructor(deps: { run: Runner; batchSize?: number; now?: () => number }) {
     this.run = deps.run;
     this.batchSize = deps.batchSize ?? DEFAULT_BATCH_SIZE;
+    this.now = deps.now ?? Date.now;
   }
 
   async poll(): Promise<DeviceInfo[]> {
@@ -95,27 +104,39 @@ export class PtpSource implements Source {
     // A port that was left forgets its camera: whatever is plugged in there next is asked afresh.
     const ports = new Set(cameras.map((c) => c.port));
     for (const port of this.probes.keys()) if (!ports.has(port)) this.probes.delete(port);
+    for (const port of this.failedProbes.keys()) if (!ports.has(port)) this.failedProbes.delete(port);
     const devices = await Promise.all(cameras.map((c) => this.deviceOf(c.model, c.port)));
     return devices.filter((d) => d !== undefined);
   }
 
   /**
    * The camera on `port`, by the serial number its summary gave. A busy camera is still listed,
-   * as busy, under the ID it was last known by; one that does not answer is left out this poll.
+   * as busy, under the ID it was last known by; one that does not answer is left out, and asked
+   * again once `FAILED_PROBE_RETRY_MS` has passed.
    */
   private async deviceOf(model: string, port: string): Promise<DeviceInfo | undefined> {
     const known = this.probes.get(port);
     const probe = known?.model === model ? known : undefined;
     if (probe !== undefined && !probe.stale) return ptpDevice(model, port, probe.serial);
+    if (this.failedRecently(model, port)) return undefined;
     let answer: Summary;
     try {
       answer = await this.summary(port);
     } catch {
-      return undefined; // unplugged meanwhile, or a camera fault: asked again on the next poll
+      // Unplugged meanwhile, or a camera fault.
+      this.failedProbes.set(port, { model, at: this.now() });
+      return undefined;
     }
+    this.failedProbes.delete(port);
     if (answer.busy) return { ...ptpDevice(model, port, probe?.serial ?? null), busy: true };
     this.probes.set(port, { model, serial: answer.serial, stale: false });
     return ptpDevice(model, port, answer.serial);
+  }
+
+  /** Whether this model's `--summary` on `port` failed less than `FAILED_PROBE_RETRY_MS` ago. */
+  private failedRecently(model: string, port: string): boolean {
+    const failed = this.failedProbes.get(port);
+    return failed?.model === model && this.now() - failed.at < FAILED_PROBE_RETRY_MS;
   }
 
   /** `--summary` claims the camera: its serial number, or busy. Any other failure throws. */
@@ -150,7 +171,7 @@ export class PtpSource implements Source {
     if (id !== dev.id) {
       throw new Error(`The camera now reports itself as ${id}; it is listed under that ID on the next poll`);
     }
-    return new PtpSession({ volumeId: dev.id, port, run: this.run, batchSize: this.batchSize });
+    return new PtpSession({ volumeId: dev.id, port, run: this.run, batchSize: this.batchSize, now: this.now });
   }
 }
 

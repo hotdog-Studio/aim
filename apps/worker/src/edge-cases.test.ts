@@ -185,6 +185,8 @@ describe('edge cases of an import', () => {
     let secondBytes = 0;
     let inFlight: string[] = [];
     let pulling: Promise<void> | undefined;
+    /** Why removing the card's files failed, if it did; caught where the removal starts. */
+    let pullError: unknown;
     // The real folder exporter. The card's files go half-way through its second file, whose `.part`
     // is on disk by then; the card itself (what the device poll sees) goes at the next file
     // boundary, where the next file waits until the poll has seen it go. So no interval poll can
@@ -205,7 +207,9 @@ describe('edge cases of an import', () => {
                 secondBytes += bytes;
                 if (secondBytes < 1024 * 1024) return;
                 inFlight = partFilesSync(root);
-                pulling = rm(path.join(card, 'DCIM'), { recursive: true, force: true, maxRetries: 5 });
+                pulling = rm(path.join(card, 'DCIM'), { recursive: true, force: true, maxRetries: 5 }).catch((e: unknown) => {
+                  pullError = e;
+                });
               },
             };
             const unplug = async (filesGone: Promise<void>): Promise<void> => {
@@ -227,6 +231,7 @@ describe('edge cases of an import', () => {
 
     const job = await importCard(worker, 'fake-big');
 
+    expect(pullError).toBeUndefined();
     // A copy was in flight when the files went: the no-`.part` check below is not vacuous.
     expect(inFlight).toEqual([expect.stringMatching(/\/\.BIG_0002\.JPG\.[0-9a-f]{12}\.part$/)]);
     expect(worker.devices.get('fake-big')).toBeUndefined();

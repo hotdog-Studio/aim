@@ -99,7 +99,8 @@ export class BlockSource implements Source {
         failing.add(c.devPath);
         const last = this.reported.get(c.devPath);
         if (!this.probeFailing.has(c.devPath)) {
-          this.log(`blkid failed for ${c.devPath} (${last === undefined ? 'skipped' : `kept as ${last.id}`}): ${messageOf(e)}`);
+          const outcome = last === undefined ? 'skipped' : `kept as ${last.id}`;
+          this.log(`blkid failed for ${c.devPath} (${outcome}): ${messageOf(e)}`);
         }
         return last;
       }
