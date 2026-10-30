@@ -9,9 +9,11 @@ import type { RulesContext } from '../../lib/types.ts';
 import type { VolumeListItem } from '../../server/queries.ts';
 import { Badge } from '../ui/Badge.tsx';
 import { Details } from '../ui/Details.tsx';
+import { ERROR, MUTED } from '../ui/text.ts';
 import { CardHistory } from './CardHistory.tsx';
 import { ForgetHistory } from './ForgetHistory.tsx';
 import { NicknameEdit } from './NicknameEdit.tsx';
+import { OfCard } from './OfCard.tsx';
 import { RulesForm } from './RulesForm.tsx';
 
 /** A listed card without its raw `rules` text: the row gets the rules parsed, and nothing in the browser reads the text (R82). */
@@ -19,9 +21,6 @@ export type CardVolume = Omit<VolumeListItem, 'rules'>;
 
 /** What the worker answers to a PATCH: the volume row, without the list's counts. */
 type VolumeRow = Omit<VolumeListItem, 'job_count' | 'file_count' | 'last_job_at' | 'rules_errors'>;
-
-const MUTED = 'text-zinc-600 dark:text-zinc-400';
-const ERROR = 'text-red-700 dark:text-red-400';
 
 const counted = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? '' : 's'}`;
 
@@ -38,6 +37,7 @@ export interface CardRowProps {
  * vendor and model, size, id, the rules tags and the Ignored toggle; line two: last seen (in
  * `tz`), imports and files. Under them the history and the rules form, and Forget history.
  * The row keeps the card in its own state and takes each PATCH's answer, so no reload is needed.
+ * Its controls' names end with the card's for screen readers (OfCard), as every row has the same.
  */
 export function CardRow({ volume: initial, rules: initialRules, context, tz }: Readonly<CardRowProps>): ReactElement {
   const [volume, setVolume] = useState(initial);
@@ -66,6 +66,7 @@ export function CardRow({ volume: initial, rules: initialRules, context, tz }: R
 
   const model = [volume.vendor, volume.model].filter(Boolean).join(' ');
   const named = volume.nickname ?? volume.label; // the id is the name only when there is neither
+  const name = named ?? volume.id;
   const invalid = volume.rules_errors.length > 0;
 
   return (
@@ -86,6 +87,7 @@ export function CardRow({ volume: initial, rules: initialRules, context, tz }: R
             onChange={(e) => void setIgnored(e.target.checked)}
           />
           <span>Ignored</span>
+          <span className="sr-only">{` ${name}`}</span>
         </label>
       </div>
       {ignoreError && (
@@ -105,8 +107,15 @@ export function CardRow({ volume: initial, rules: initialRules, context, tz }: R
       </p>
       <div className="mt-1 flex flex-wrap items-start gap-x-4 gap-y-1">
         <div className="min-w-0 flex-1 space-y-1">
-          <CardHistory volumeId={volume.id} tz={tz} />
-          <Details summary="Rules">
+          <CardHistory volumeId={volume.id} name={name} tz={tz} />
+          <Details
+            summary={
+              <>
+                Rules
+                <OfCard name={name} />
+              </>
+            }
+          >
             <RulesForm
               volumeId={volume.id}
               rules={rules}
@@ -121,6 +130,7 @@ export function CardRow({ volume: initial, rules: initialRules, context, tz }: R
         <div className="space-y-1">
           <ForgetHistory
             volumeId={volume.id}
+            name={name}
             onDone={() => {
               setForgotten(true);
               setVolume((v) => ({ ...v, file_count: 0 })); // the files count is the dedupe records just dropped

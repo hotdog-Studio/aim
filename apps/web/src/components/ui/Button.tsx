@@ -1,9 +1,10 @@
-import type { ButtonHTMLAttributes, ReactElement } from 'react';
+import type { ComponentPropsWithRef, ReactElement } from 'react';
 
 type Variant = 'primary' | 'default' | 'danger';
 type Size = 'sm' | 'md';
 
-export type ButtonProps = { variant?: Variant; size?: Size; loading?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>;
+/** A <button>'s own props, `ref` among them (to move the focus to it), and the look. */
+export type ButtonProps = { variant?: Variant; size?: Size; loading?: boolean } & ComponentPropsWithRef<'button'>;
 
 const BASE =
   'inline-flex items-center gap-1 rounded-sm border cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ' +

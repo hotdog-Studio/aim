@@ -7,6 +7,7 @@ import { overrideKeyOf } from '../../lib/types.ts';
 import type { ExporterRef, RulesContext, RulesExporter } from '../../lib/types.ts';
 import { Button } from '../ui/Button.tsx';
 import { Field } from '../ui/Field.tsx';
+import { ERROR, HINT, MUTED } from '../ui/text.ts';
 
 /** A boolean a card may override: left to the global setting, or forced on or off. */
 type Tri = 'inherit' | 'on' | 'off';
@@ -43,7 +44,6 @@ const OVERRIDE_LABELS: Record<OverrideKey, string> = {
 const OFFSET_ERROR = 'Use a value like +1h, -30m or +90s';
 const SAVED_FOR_MS = 3000;
 const LEGEND = 'mb-1 font-semibold';
-const HINT = 'text-xs text-zinc-500';
 
 function triOf(value: boolean | undefined): Tri {
   if (value === undefined) return 'inherit';
@@ -188,15 +188,16 @@ export interface RulesFormProps {
 export function RulesForm({ volumeId, rules, context, onSaved }: Readonly<RulesFormProps>): ReactElement {
   const [form, setForm] = useState(() => formOf(rules, context));
   const [busy, setBusy] = useState(false);
-  const [saved, setSaved] = useState(false);
+  /** The form as the last save left it: "Saved" shows while the form is still that one, for 3 s at most. */
+  const [savedAs, setSavedAs] = useState<FormState>();
   const [offsetError, setOffsetError] = useState<string>();
   const [errors, setErrors] = useState<string[]>([]);
 
   useEffect(() => {
-    if (!saved) return;
-    const timer = setTimeout(() => setSaved(false), SAVED_FOR_MS);
+    if (savedAs === undefined) return;
+    const timer = setTimeout(() => setSavedAs(undefined), SAVED_FOR_MS);
     return () => clearTimeout(timer);
-  }, [saved]);
+  }, [savedAs]);
 
   function set<K extends keyof FormState>(key: K, value: FormState[K]): void {
     setForm((f) => ({ ...f, [key]: value }));
@@ -210,9 +211,14 @@ export function RulesForm({ volumeId, rules, context, onSaved }: Readonly<RulesF
     setForm((f) => ({ ...f, [name]: { ...f[name], checked } }));
   }
 
+  /**
+   * PATCHes the rules the form holds. Once stored, the form shows them as the server keeps them,
+   * unless it was edited while the request was in flight: the newer edit stays, with no "Saved".
+   */
   async function save(e: SubmitEvent<HTMLFormElement>): Promise<void> {
     e.preventDefault();
-    setSaved(false);
+    const sent = form;
+    setSavedAs(undefined);
     setOffsetError(undefined);
     setErrors([]);
     const held = rulesFrom(form, context);
@@ -230,8 +236,9 @@ export function RulesForm({ volumeId, rules, context, onSaved }: Readonly<RulesF
     setBusy(true);
     try {
       await api(`/api/volumes/${encodeURIComponent(volumeId)}`, { method: 'PATCH', json: { rules: next } });
-      setForm(formOf(next, context));
-      setSaved(true);
+      const stored = formOf(next, context);
+      setForm((now) => (now === sent ? stored : now));
+      setSavedAs(stored);
       onSaved(next);
     } catch (err) {
       setErrors(errorMessages(err, 'rules'));
@@ -311,12 +318,10 @@ export function RulesForm({ volumeId, rules, context, onSaved }: Readonly<RulesF
         <Button type="submit" variant="primary" loading={busy}>
           Save
         </Button>
-        {saved && (
-          <output className="text-zinc-600 dark:text-zinc-400">Saved</output>
-        )}
+        {savedAs === form && <output className={MUTED}>Saved</output>}
       </div>
       {errors.length > 0 && (
-        <ul role="alert" className="text-red-700 dark:text-red-400">
+        <ul role="alert" className={ERROR}>
           {errors.map((message) => (
             <li key={message}>{message}</li>
           ))}

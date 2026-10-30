@@ -7,11 +7,11 @@ import { StatusBadge } from '../jobs/StatusBadge.tsx';
 import { Details } from '../ui/Details.tsx';
 import { Link } from '../ui/Link.ts';
 import { Table } from '../ui/Table.tsx';
+import { ERROR, MUTED } from '../ui/text.ts';
+import { OfCard } from './OfCard.tsx';
 
 /** How many of the card's latest imports the history shows; the rest are a link away. */
 const HISTORY_SIZE = 20;
-
-const MUTED = 'text-zinc-600 dark:text-zinc-400';
 
 interface JobsPage {
   items: JobListItem[];
@@ -60,8 +60,9 @@ function HistoryTable({ volumeId, page, tz }: Readonly<{ volumeId: string; page:
 /**
  * "History": the card's latest imports, fetched the first time it opens and kept; a failed
  * fetch shows inline and is tried again on the next open. Start times show in `tz` (R78).
+ * `name` is the card's, for the summary's screen-reader name.
  */
-export function CardHistory({ volumeId, tz }: Readonly<{ volumeId: string; tz: string }>): ReactElement {
+export function CardHistory({ volumeId, name, tz }: Readonly<{ volumeId: string; name: string; tz: string }>): ReactElement {
   const [page, setPage] = useState<JobsPage>();
   const [error, setError] = useState<string>();
   const fetching = useRef(false);
@@ -79,11 +80,19 @@ export function CardHistory({ volumeId, tz }: Readonly<{ volumeId: string; tz: s
   }
 
   return (
-    <Details summary="History" onOpen={load}>
+    <Details
+      summary={
+        <>
+          History
+          <OfCard name={name} />
+        </>
+      }
+      onOpen={load}
+    >
       {page && <HistoryTable volumeId={volumeId} page={page} tz={tz} />}
       {!page && !error && <p className={MUTED}>Loading…</p>}
       {error && (
-        <p role="alert" className="text-red-700 dark:text-red-400">
+        <p role="alert" className={ERROR}>
           {error}
         </p>
       )}

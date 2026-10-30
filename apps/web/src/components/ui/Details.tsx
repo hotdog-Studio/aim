@@ -5,13 +5,14 @@ import type { ReactElement, ReactNode } from 'react';
 /**
  * "See details…": a native <details> that expands inline under its row (never a modal).
  * `onOpen` runs on every open, so the caller can fetch the detail then and cache it itself.
+ * `summary` may carry screen-reader text naming the row, when several rows' summaries read alike.
  */
 export function Details({
   summary = 'See details…',
   onOpen,
   children,
 }: Readonly<{
-  summary?: string;
+  summary?: ReactNode;
   onOpen?: () => void;
   children: ReactNode;
 }>): ReactElement {

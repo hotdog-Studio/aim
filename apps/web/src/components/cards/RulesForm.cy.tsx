@@ -233,6 +233,33 @@ describe('<RulesForm>', () => {
     cy.get('[role=alert]').should('have.text', 'Unknown card v1');
   });
 
+  it('takes "Saved" away at the next edit', () => {
+    cy.intercept(PATCH, { body: { id: 'v1' } }).as('patch');
+    cy.clock(Date.now(), ['setTimeout', 'clearTimeout']); // "Saved" stays until the edit, not 3 s
+    mountForm();
+    cy.contains('label', 'NAS').find('input[type=checkbox]').check();
+    cy.contains('button', 'Save').click();
+    cy.wait('@patch');
+    cy.contains('output', 'Saved').should('be.visible');
+    cy.contains('label', 'Extensions').find('input').type('jpg');
+    cy.contains('output', 'Saved').should('not.exist');
+  });
+
+  it('keeps an edit made while the save is in flight, with no "Saved" beside it', () => {
+    cy.intercept(PATCH, { delay: 500, body: { id: 'v1' } }).as('patch');
+    mountForm();
+    cy.contains('label', 'NAS').find('input[type=checkbox]').check();
+    cy.contains('button', 'Save').click();
+    cy.contains('button', 'Save').should('have.attr', 'aria-busy', 'true');
+    cy.contains('label', 'Clock offset').find('input').type('+1h');
+    cy.wait('@patch').its('request.body').should('deep.equal', { rules: { exporters: ['nas'] } });
+    cy.contains('button', 'Save').should('not.have.attr', 'aria-busy');
+    cy.contains('label', 'Clock offset').find('input').should('have.value', '+1h');
+    cy.contains('label', 'NAS').find('input[type=checkbox]').should('be.checked');
+    cy.contains('output', 'Saved').should('not.exist');
+    cy.get('@saved').should('have.been.calledOnceWithExactly', { exporters: ['nas'] });
+  });
+
   it('puts the volume id through encodeURIComponent', () => {
     cy.intercept({ method: 'PATCH', url: /\/api\/volumes\// }, { body: {} }).as('patch');
     cy.mount(<RulesForm volumeId="SD 1/2" rules={null} context={context} onSaved={cy.stub()} />);

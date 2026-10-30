@@ -250,6 +250,54 @@ describe('<CardRow>', () => {
     cy.contains('· 3 imports · 0 files').should('be.visible');
   });
 
+  it('names each row’s controls after its card, so the rows’ are told apart', () => {
+    cy.mount(
+      <ul>
+        <CardRow volume={volume()} rules={null} context={context} tz="UTC" />
+        <CardRow volume={volume({ id: 'v2', label: null, nickname: 'Drone' })} rules={null} context={context} tz="UTC" />
+      </ul>,
+    );
+    cy.get('button[aria-label^="Edit nickname"]')
+      .then((buttons) => [...buttons].map((b) => b.getAttribute('aria-label')))
+      .should('deep.equal', ['Edit nickname of SONY_A7', 'Edit nickname of Drone']);
+    cy.get('button:contains("Forget history")')
+      .then((buttons) => [...buttons].map((b) => b.textContent))
+      .should('deep.equal', ['Forget history of SONY_A7', 'Forget history of Drone']);
+    cy.get('summary')
+      .then((summaries) => [...summaries].map((s) => s.textContent))
+      .should('deep.equal', ['History of SONY_A7', 'Rules of SONY_A7', 'History of Drone', 'Rules of Drone']);
+    cy.get('label:contains("Ignored")')
+      .then((labels) => [...labels].map((l) => l.textContent))
+      .should('deep.equal', ['Ignored SONY_A7', 'Ignored Drone']);
+    // The names' card part is for screen readers; the row already shows it.
+    cy.contains('button', 'Forget history').find('.sr-only').should('have.text', ' of SONY_A7');
+  });
+
+  it('moves the focus into the inline edit and confirm, and back to the button that opened them', () => {
+    cy.intercept(PATCH, { body: row({ nickname: 'Holiday card' }) }).as('patch');
+    cy.intercept(FORGET, { body: { deleted: 1204 } }).as('forget');
+    mountRow();
+    cy.contains('button', 'Edit').click();
+    cy.get('input[aria-label="Nickname"]').should('have.focus');
+    cy.contains('button', 'Cancel').click();
+    cy.contains('button', 'Edit').should('have.focus');
+    cy.contains('button', 'Edit').click();
+    cy.get('input[aria-label="Nickname"]').type('Holiday card{enter}');
+    cy.wait('@patch');
+    cy.get('h2').should('have.text', 'Holiday card');
+    cy.contains('button', 'Edit').should('have.focus');
+    // The confirm takes the focus on its safe choice.
+    cy.contains('button', 'Forget history').click();
+    cy.contains('button', 'Cancel').should('have.focus');
+    cy.contains('button', 'Cancel').click();
+    cy.contains('button', 'Forget history').should('have.focus');
+    cy.contains('button', 'Forget history').click();
+    cy.contains('button', 'Yes, forget').click();
+    cy.wait('@forget');
+    cy.contains('History forgotten').should('be.visible');
+    cy.contains('button', 'Forget history').should('have.focus');
+  });
+
   it('puts the volume id through encodeURIComponent in every URL', () => {
     const URL_OF = /\/api\/(volumes|jobs)/;
     cy.intercept({ url: URL_OF }, (req) => {
