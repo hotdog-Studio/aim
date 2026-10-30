@@ -14,7 +14,14 @@ export interface ExportContext {
   jobId: number; volume: { id: string; label?: string; nickname?: string }; workDir: string; bytesTotal: number; wantSha1: boolean;
   cancelled(): boolean; progress(bytes: number, currentFile?: string): void; log(level: 'info' | 'warn' | 'error', line: string): void;
   render(template: string, file: MediaFile): string; tokenContext(file: MediaFile): TokenContext;
-  /** The worker's zone (IANA name, the worker's `TZ`) for reading wall clocks as instants; the process zone when absent. */
+  /**
+   * The worker's time zone: the IANA name in its `TZ` (e.g. `Europe/London`), or undefined when
+   * `TZ` is unset, which means the process zone. A file's `taken` (and `taken_at`) is the capture
+   * wall clock with no zone, and `tokenContext(file).imported` is the job's start as a wall clock
+   * in this zone: an exporter whose destination wants an instant (Immich's `fileCreatedAt`) reads
+   * them in `tz`. `mtime` is already an instant (epoch ms). Templates need nothing from it:
+   * `render()` shows capture times as written and `{mtime}` in this zone.
+   */
   tz?: string;
 }
 export interface Exporter { validate(ctx?: Pick<ExportContext, 'bytesTotal'>): Promise<string[]>; test?(): Promise<TestResult>; export(files: MediaFile[], ctx: ExportContext): AsyncIterable<FileResult> }

@@ -13,7 +13,11 @@ export interface TokenBase {
   card: string;
   label?: string;
   imported: WallClock;
-  /** Zone for mtime wall clocks (process zone when omitted); capture times are never shifted. */
+  /**
+   * The zone (IANA name, the worker's `TZ`; the process zone when omitted) the file's mtime is
+   * rendered in for `{mtime}` tokens. `taken` is the capture wall clock as written and is never
+   * shifted into it; `imported` arrives already in it.
+   */
   tz?: string;
   seq: number;
 }
@@ -64,7 +68,11 @@ export interface ExportContextArgs {
   importedAt: WallClock;
   /** `{card}`: the nickname, else the label, else the volume id. */
   card: string;
-  /** Zone for mtime wall clocks (the worker's `TZ`). */
+  /**
+   * The worker's `TZ` (an IANA name; the process zone when omitted): the zone `{mtime}` tokens
+   * render in, and the context's `tz`, in which an exporter reads a wall clock as an instant.
+   * `importedAt` must be a wall clock in this zone.
+   */
   tz?: string;
   seqOf: (file: MediaFile) => number;
   /** Per-chunk byte deltas from the exporter, with the file being moved. */

@@ -1,10 +1,13 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import fs, { readFileSync } from 'node:fs';
+import { appendFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { defaults, init } from '@immich/sdk';
-import { http, HttpResponse } from 'msw';
+import { http, HttpResponse, passthrough } from 'msw';
 import { setupServer } from 'msw/node';
 import { wallClockToIso } from '@aim/core/layout';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
@@ -53,6 +56,15 @@ afterEach(async () => {
 
 const nameOf = (relpath: string): string => path.posix.basename(relpath);
 
+/** A loopback port nothing listens on: one the OS just handed out and took back. */
+async function closedPort(): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
+  const { port } = probe.address() as AddressInfo;
+  await new Promise((resolve) => probe.close(resolve));
+  return port;
+}
+
 /** `count` photos with distinct bytes, all taken at TAKEN; `DSC00001.JPG` first. */
 async function cardFiles(count: number): Promise<MediaFile[]> {
   const files: MediaFile[] = [];
@@ -65,6 +77,27 @@ async function cardFiles(count: number): Promise<MediaFile[]> {
     files.push({ path: file, relpath, size, mtime: MTIME, kind: 'photo', fileRowId: i, taken: TAKEN, taken_at: wallClockToIso(TAKEN) });
   }
   return files;
+}
+
+/** `count` files that are not on the card, so reading one fails it as a read error; `0.JPG` first. */
+function missingFiles(count: number): MediaFile[] {
+  return Array.from({ length: count }, (_, i): MediaFile => ({
+    path: path.join(dir, `missing-${i}.JPG`),
+    relpath: `DCIM/${i}.JPG`,
+    size: 1,
+    mtime: MTIME,
+    kind: 'photo',
+    fileRowId: i + 1,
+  }));
+}
+
+/** `count` missing files whose sha1 the server already holds, as `asset-<i>`: each is skipped unread. */
+function knownFiles(count: number): MediaFile[] {
+  return missingFiles(count).map((file, i) => {
+    const sha1 = i.toString(16).padStart(40, '0');
+    state.assets.set(sha1, `asset-${i}`);
+    return { ...file, sha1 };
+  });
 }
 
 const sha1Of = async (file: MediaFile): Promise<string> =>
@@ -131,6 +164,20 @@ describe('export', () => {
     expect(results.get('DSC00001.JPG')).toMatchObject({ status: 'skipped', location: 'existing-asset' });
     expect(state.uploads.map((u) => u.sha1)).not.toContain(known);
     expect(state.uploads).toHaveLength(2);
+  });
+
+  it("skips a file Immich holds in its trash with a warning, since it shows in no timeline until restored", async () => {
+    const files = await cardFiles(2);
+    state.assets.set(await sha1Of(files[0]!), 'trashed-asset');
+    state.trashed.add('trashed-asset');
+    state.assets.set(await sha1Of(files[1]!), 'kept-asset');
+
+    const results = await run(files);
+
+    expect(results.get('DSC00001.JPG')).toMatchObject({ status: 'skipped', location: 'trashed-asset' });
+    expect(ctx.logs).toEqual([
+      "warn: DCIM/100MSDCF/DSC00001.JPG: not uploaded: Immich already has it as asset trashed-asset, which is in its trash",
+    ]);
   });
 
   it('uploads new files with the capture date, the mtime, the filename and the checksum header', async () => {
@@ -220,6 +267,25 @@ describe('export', () => {
     expect(ctx.logs.some((l) => l.startsWith('warn: ') && l.includes('DSC00002.JPG'))).toBe(true);
   });
 
+  it('leaves out of any album a file whose album name renders empty, with a warning', async () => {
+    // The fixture files name no camera, so `{camera}` renders ''.
+    const results = await run(await cardFiles(1), { album_template: ' {camera} ' });
+
+    expect(results.get('DSC00001.JPG')).toMatchObject({ status: 'done' });
+    expect(state.albums.size).toBe(0);
+    expect(ctx.logs).toEqual(['warn: DCIM/100MSDCF/DSC00001.JPG: not added to an Immich album: the album name renders empty']);
+  });
+
+  it('adds no file to an album when the albums cannot be listed, says so once, and still reports the files done', async () => {
+    server.use(http.get('*/api/albums', () => HttpResponse.json({ message: 'down' }, { status: 500 })));
+
+    const results = await run(await cardFiles(2), { album_template: '{date} Fixture' });
+
+    expect([...results.values()].map((r) => r.status)).toEqual(['done', 'done']);
+    expect(state.albums.size).toBe(0);
+    expect(ctx.logs).toEqual(['warn: Immich albums could not be listed, so no file was added to one: HTTP 500 Internal Server Error: down']);
+  });
+
   it('logs an album it could not fill and still reports the files done', async () => {
     server.use(http.put('*/api/albums/:id/assets', () => HttpResponse.json({ message: 'nope' }, { status: 500 })));
 
@@ -285,17 +351,59 @@ describe('export', () => {
         sizes.push(body.assets.length);
       }),
     );
-    const files: MediaFile[] = Array.from({ length: 1001 }, (_, i) => {
-      const sha1 = i.toString(16).padStart(40, '0');
-      state.assets.set(sha1, `asset-${i}`);
-      return { path: path.join(dir, `missing-${i}.JPG`), relpath: `DCIM/${i}.JPG`, size: 1, mtime: MTIME, kind: 'photo', fileRowId: i + 1, sha1 };
-    });
-
-    const results = await run(files);
+    const results = await run(knownFiles(1001));
 
     expect(sizes).toEqual([1000, 1]);
     expect([...results.values()].every((r) => r.status === 'skipped')).toBe(true);
     expect(results.get('1000.JPG')).toMatchObject({ location: 'asset-1000' });
+  });
+
+  it('fails the batch whose duplicate check refuses the key and every file after it, and checks no further', async () => {
+    const sizes: number[] = [];
+    server.use(
+      http.post('*/api/assets/bulk-upload-check', async ({ request }) => {
+        sizes.push(((await request.clone().json()) as { assets: unknown[] }).assets.length);
+        // Revoked after the second batch's probe: its check is the call that is refused.
+        if (sizes.length === 2) state.apiKey = 'revoked';
+      }),
+    );
+    const files = knownFiles(2001);
+
+    const results: FileResult[] = [];
+    for await (const r of exporterWith().export(files, ctx)) results.push(r);
+
+    expect(sizes).toEqual([1000, 1000]);
+    // Each file once, in order: the first batch skipped, the refused one and the rest Invalid API key.
+    expect(results.map((r) => r.file)).toEqual(files);
+    expect(results.slice(0, 1000).every((r) => r.status === 'skipped')).toBe(true);
+    expect(results.slice(1000).map((r) => r.error)).toEqual(Array(1001).fill('Invalid API key'));
+  });
+
+  it('asks the server who it is before reading a batch, so a refused key reads nothing from the card', async () => {
+    const results = await run(missingFiles(2), { api_key: 'wrong-key' });
+
+    expect([...results.values()].map((r) => [r.status, r.error])).toEqual([
+      ['failed', 'Invalid API key'],
+      ['failed', 'Invalid API key'],
+    ]);
+  });
+
+  it('fails a batch unread with the reason when the server cannot say who it is, and goes on to the next', async () => {
+    let asked = 0;
+    server.use(
+      http.get('*/api/users/me', () => {
+        asked++;
+        return asked === 1 ? HttpResponse.json({ message: 'starting up' }, { status: 503 }) : undefined;
+      }),
+    );
+    // The first batch has no sha1 yet and is not on the card: read, each file would fail as a read error.
+    const files = knownFiles(1001).map((file, i) => (i < 1000 ? { ...file, sha1: undefined } : file));
+
+    const results = await run(files);
+
+    expect(asked).toBe(2);
+    expect(files.slice(0, 1000).every((f) => results.get(nameOf(f.relpath))?.error === 'HTTP 503 Service Unavailable: starting up')).toBe(true);
+    expect(results.get('1000.JPG')).toMatchObject({ status: 'skipped', location: 'asset-1000' });
   });
 
   it('keeps at most `concurrency` uploads in flight', async () => {
@@ -356,6 +464,61 @@ describe('export', () => {
     expect(results.get('DSC00004.JPG')).toMatchObject({ status: 'failed', error: expect.stringMatching(/^ENOENT: /) });
   });
 
+  it('fails a file that grew since the scan rather than upload it cut short', async () => {
+    const [grown, kept] = await cardFiles(2);
+    await Promise.all([grown!, kept!].map(async (f) => (f.sha1 = await sha1Of(f))));
+    const send = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (new Headers(init?.headers).get('x-immich-checksum') === grown!.sha1) await appendFile(grown!.path, 'appended after the scan');
+      return send(input, init);
+    });
+
+    const results = await run([grown!, kept!]);
+
+    expect(results.get('DSC00001.JPG')).toMatchObject({
+      status: 'failed',
+      error: `${grown!.path} is longer than the ${grown!.size} bytes it had when scanned`,
+    });
+    expect(results.get('DSC00002.JPG')).toMatchObject({ status: 'done' });
+  });
+
+  it('has closed the card file of an upload a cancel cut off by the time export() ends', async () => {
+    const [landed, cutOff] = await cardFiles(2);
+    // Larger than the reads the body makes, so its file is still open when the upload is cut off.
+    await writeFile(cutOff!.path, Buffer.alloc(1024 * 1024, 7));
+    cutOff!.size = 1024 * 1024;
+    await Promise.all([landed!, cutOff!].map(async (f) => (f.sha1 = await sha1Of(f))));
+    const opened: Array<{ file: unknown; handle: FileHandle }> = [];
+    const open = fs.promises.open;
+    vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      opened.push({ file: args[0], handle });
+      return handle;
+    });
+    // The cut-off upload reads the start of its body, as a request a stalled server stops reading
+    // would, and fails on the abort as fetch does, leaving the body to its sender. The other is
+    // sent only then; its progress cancels the job (cancelAfter: 1), which aborts the stalled one.
+    const { promise: stalled, resolve: stall } = Promise.withResolvers<void>();
+    const send = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const upload = new Headers(init?.headers).get('x-immich-checksum');
+      if (upload === null) return send(input, init);
+      if (upload !== cutOff!.sha1) return stalled.then(() => send(input, init));
+      await ((init!.body as FormData).get('assetData') as Blob).stream().getReader().read();
+      stall();
+      const { signal } = init!;
+      return new Promise<Response>((_, reject) => signal!.addEventListener('abort', () => reject(signal!.reason as Error)));
+    });
+    await ctx.cleanup();
+    ctx = makeTestContext({ cancelAfter: 1 });
+
+    await run([landed!, cutOff!]);
+
+    // A closed FileHandle's fd is -1.
+    expect(opened.map(({ file }) => file)).toContain(cutOff!.path);
+    expect(opened.map(({ file, handle }) => [file, handle.fd])).toEqual(opened.map(({ file }) => [file, -1]));
+  });
+
   it('passes its own URL and key on every call, whatever the SDK globals say', async () => {
     const saved = { baseUrl: defaults.baseUrl, headers: defaults.headers };
     init({ baseUrl: 'http://elsewhere.test/api', apiKey: 'someone-else' });
@@ -402,11 +565,12 @@ describe('test()', () => {
     expect(await exporterWith({ api_key: 'wrong-key' }).test!()).toEqual({ ok: false, message: 'Invalid API key' });
   });
 
-  it('is not ok with the reason when the server cannot be reached', async () => {
-    server.use(http.get('*/api/server/version', () => HttpResponse.error()));
-    const result = await exporterWith().test!();
-    expect(result.ok).toBe(false);
-    expect(result.message).toBeTruthy();
+  it('is not ok with the reason and its cause when the server cannot be reached', async () => {
+    const port = await closedPort();
+    const url = `http://127.0.0.1:${port}`;
+    server.use(http.all(`${url}/*`, () => passthrough()));
+
+    expect(await exporterWith({ url }).test!()).toEqual({ ok: false, message: `fetch failed: connect ECONNREFUSED 127.0.0.1:${port}` });
   });
 });
 
@@ -439,12 +603,16 @@ describe('mapBulkCheck', () => {
         { id: '0', action: 'accept' },
         { id: '1', action: 'reject', reason: 'duplicate', assetId: 'asset-b' },
         { id: '2', action: 'reject', reason: 'unsupported-format' },
+        { id: '3', action: 'reject', reason: 'duplicate', assetId: 'asset-d', isTrashed: true },
+        { id: '4', action: 'reject', reason: 'duplicate', assetId: 'asset-e', isTrashed: false },
       ],
     });
     expect([...map]).toEqual([
       ['0', { duplicate: false }],
-      ['1', { duplicate: true, assetId: 'asset-b' }],
+      ['1', { duplicate: true, assetId: 'asset-b', trashed: false }],
       ['2', { duplicate: false }],
+      ['3', { duplicate: true, assetId: 'asset-d', trashed: true }],
+      ['4', { duplicate: true, assetId: 'asset-e', trashed: false }],
     ]);
   });
 

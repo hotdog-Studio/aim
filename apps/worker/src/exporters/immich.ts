@@ -76,19 +76,25 @@ export interface BulkCheckResult {
   action: 'accept' | 'reject';
   reason?: string;
   assetId?: string;
+  /** The asset Immich already holds is in its trash. */
+  isTrashed?: boolean;
 }
 
 export interface BulkCheck {
   duplicate: boolean;
   assetId?: string;
+  /** For a duplicate: its asset is in Immich's trash. */
+  trashed?: boolean;
 }
 
-/** Result id → whether Immich already holds the file, and under which asset id. */
+/** Result id → whether Immich already holds the file, under which asset id, and whether that asset is in its trash. */
 export function mapBulkCheck(resp: { results: BulkCheckResult[] }): Map<string, BulkCheck> {
   return new Map(
     resp.results.map((r): [string, BulkCheck] => [
       r.id,
-      r.action === 'reject' && r.assetId !== undefined ? { duplicate: true, assetId: r.assetId } : { duplicate: false },
+      r.action === 'reject' && r.assetId !== undefined
+        ? { duplicate: true, assetId: r.assetId, trashed: r.isTrashed === true }
+        : { duplicate: false },
     ]),
   );
 }
@@ -169,15 +175,24 @@ function readFailure(file: MediaFile, err: Error): string {
   return (file.derivedFrom === undefined && isLazyReadError(err) ? READ_ERROR_PREFIX : '') + errorMessage(err);
 }
 
+/** An upload body's stream, and how to let go of it whether or not its reader did. */
+interface FileChunks {
+  stream: ReadableStream<Uint8Array>;
+  /** Stops reading and closes the file, once a read in flight is done. Never rejects. */
+  release(): Promise<void>;
+}
+
 /**
  * `file`'s `size` bytes, read from disk only as they are asked for. A failed read, or a file that
- * ends early, goes to `onError` and ends the stream: undici loses an error a FormData part's stream
- * raises (an unhandled rejection, and a request that hangs). A cancel closes the file quietly.
+ * ends early or runs on past `size`, goes to `onError` and ends the stream: undici loses an error a
+ * FormData part's stream raises (an unhandled rejection, and a request that hangs). A cancel, or
+ * `release()`, closes the file quietly.
  */
-function fileChunks(file: MediaFile, onError: (err: Error) => void): ReadableStream<Uint8Array> {
+function fileChunks(file: MediaFile, onError: (err: Error) => void): FileChunks {
   let handle: FileHandle | undefined;
   let at = 0;
-  let cancelled = false;
+  let stopped = false;
+  let pulling: Promise<void> | undefined;
   const close = async (): Promise<void> => {
     const open = handle;
     handle = undefined;
@@ -186,34 +201,57 @@ function fileChunks(file: MediaFile, onError: (err: Error) => void): ReadableStr
   const next = async (): Promise<Uint8Array | undefined> => {
     handle ??= await fs.promises.open(file.path, 'r');
     const want = Math.min(UPLOAD_CHUNK, file.size - at);
-    if (want === 0) return undefined;
+    if (want === 0) {
+      // A byte past `size`: the file grew since the scan, and would land cut short.
+      if ((await handle.read(Buffer.alloc(1), 0, 1, at)).bytesRead > 0) {
+        throw new Error(`${file.path} is longer than the ${file.size} bytes it had when scanned`);
+      }
+      return undefined;
+    }
     const { bytesRead, buffer } = await handle.read(Buffer.alloc(want), 0, want, at);
     if (bytesRead === 0) throw new Error(`${file.path} ended after ${at} of ${file.size} bytes`);
     at += bytesRead;
     return buffer.subarray(0, bytesRead);
   };
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      let chunk: Uint8Array | undefined;
-      try {
-        chunk = await next();
-      } catch (err) {
-        if (!cancelled) onError(err instanceof Error ? err : new Error(String(err)));
-      }
-      if (cancelled) {
-        await close();
-      } else if (chunk === undefined) {
-        await close();
-        controller.close();
-      } else {
-        controller.enqueue(chunk);
-      }
-    },
-    async cancel() {
-      cancelled = true;
+  const pull = async (controller: ReadableStreamDefaultController<Uint8Array>): Promise<void> => {
+    let chunk: Uint8Array | undefined;
+    try {
+      chunk = stopped ? undefined : await next();
+    } catch (err) {
+      if (!stopped) onError(err instanceof Error ? err : new Error(String(err)));
+    }
+    if (stopped) {
       await close();
+    } else if (chunk === undefined) {
+      await close();
+      controller.close();
+    } else {
+      controller.enqueue(chunk);
+    }
+  };
+  const stop = async (): Promise<void> => {
+    stopped = true;
+    await pulling;
+    await close();
+  };
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulling = pull(controller);
+      return pulling;
     },
+    cancel: stop,
   });
+  return { stream, release: () => stop().catch(() => undefined) };
+}
+
+interface UploadBody {
+  body: File;
+  /** Aborts the upload once a read of the body fails. */
+  signal: AbortSignal;
+  /** The first read of the body that failed. */
+  readError(): Error | undefined;
+  /** Closes the file every stream of the body read, once its read in flight is done. */
+  release(): Promise<void>;
 }
 
 /**
@@ -221,18 +259,31 @@ function fileChunks(file: MediaFile, onError: (err: Error) => void): ReadableStr
  * pulled meanwhile shows as the read it fails. That read error is kept (`readError`) and aborts
  * the upload at once (`signal`). The body is a File, so the SDK's FormData sends it as is.
  */
-function uploadBody(file: MediaFile): { body: File; signal: AbortSignal; readError: () => Error | undefined } {
+function uploadBody(file: MediaFile): UploadBody {
   const sending = new AbortController();
+  const streams: FileChunks[] = [];
   let failed: Error | undefined;
   const onError = (err: Error): void => {
     failed ??= err;
     sending.abort(err);
   };
+  const stream = (): ReadableStream<Uint8Array> => {
+    const chunks = fileChunks(file, onError);
+    streams.push(chunks);
+    return chunks.stream;
+  };
   const body = Object.defineProperties(new File([], path.posix.basename(file.relpath)), {
     size: { value: file.size },
-    stream: { value: () => fileChunks(file, onError) },
+    stream: { value: stream },
   });
-  return { body, signal: sending.signal, readError: () => failed };
+  return {
+    body,
+    signal: sending.signal,
+    readError: () => failed,
+    release: async () => {
+      await Promise.all(streams.map((s) => s.release()));
+    },
+  };
 }
 
 /** The URL and key checks both Immich exporters make in validate(); never contacts the server. */
@@ -261,8 +312,15 @@ interface Hashed {
   sha1: string;
 }
 
-type Checked = { skipped: FileResult[]; uploads: Hashed[] } | { error: string; refused: boolean };
+/** A call the server failed; `refused` when it refused the key. */
+interface CallFailure {
+  error: string;
+  refused: boolean;
+}
 
+type Checked = { skipped: FileResult[]; uploads: Hashed[] } | CallFailure;
+
+const callFailure = (err: unknown): CallFailure => ({ error: describeError(err), refused: isUnauthorized(err) });
 const failure = (file: MediaFile, error: string): FileResult => ({ file, status: 'failed', error });
 const CANCELLED = 'Cancelled';
 
@@ -319,8 +377,17 @@ class ImmichExport {
     return p;
   }
 
-  /** One duplicate check's worth of files; returns true when the server refused the key. */
+  /**
+   * One duplicate check's worth of files; returns true when the server refused the key. A cheap
+   * `users/me` comes first: a refused key or a server that cannot answer fails the batch before
+   * its files are read from the card.
+   */
   private async *batch(files: MediaFile[]): AsyncGenerator<FileResult, boolean> {
+    const unasked = await this.probe();
+    if (unasked !== undefined) {
+      yield* files.map((file) => failure(file, unasked.error));
+      return unasked.refused;
+    }
     const hashed: Hashed[] = [];
     for (const r of await Promise.all(files.map((file) => this.track(() => this.hash(file))))) {
       if ('status' in r) yield r;
@@ -335,6 +402,16 @@ class ImmichExport {
     yield* checked.skipped;
     yield* asCompleted(checked.uploads.map((h) => this.track(() => this.upload(h))));
     return false;
+  }
+
+  /** Why the server cannot take a batch now, or undefined when it answers to the key. */
+  private async probe(): Promise<CallFailure | undefined> {
+    try {
+      await getMyUser(this.opts);
+      return undefined;
+    } catch (err) {
+      return callFailure(err);
+    }
   }
 
   /** `file.sha1`, read from the card when no earlier exporter left it; a failed read is a card read error. */
@@ -361,26 +438,35 @@ class ImmichExport {
       const assets = hashed.map(({ sha1 }, i) => ({ id: String(i), checksum: sha1 }));
       found = mapBulkCheck(await checkBulkUpload({ assetBulkUploadCheckDto: { assets } }, this.opts));
     } catch (err) {
-      return { error: describeError(err), refused: isUnauthorized(err) };
+      return callFailure(err);
     }
     const skipped: FileResult[] = [];
     const uploads: Hashed[] = [];
     for (const [i, h] of hashed.entries()) {
       const hit = found.get(String(i));
-      if (hit?.duplicate === true && hit.assetId !== undefined) skipped.push(this.landed(h.file, hit.assetId, 'skipped'));
+      if (hit?.duplicate === true && hit.assetId !== undefined) skipped.push(this.held(h.file, hit.assetId, hit.trashed === true));
       else uploads.push(h);
     }
     return { skipped, uploads };
   }
 
+  /** A file Immich already holds is `skipped`; one in its trash shows in no timeline until restored, so it is warned about. */
+  private held(file: MediaFile, assetId: string, trashed: boolean): FileResult {
+    if (trashed) this.ctx.log('warn', `${file.relpath}: not uploaded: Immich already has it as asset ${assetId}, which is in its trash`);
+    return this.landed(file, assetId, 'skipped');
+  }
+
   private async upload({ file, sha1 }: Hashed): Promise<FileResult> {
     if (this.stopped()) return failure(file, CANCELLED);
-    const { body, signal, readError } = uploadBody(file);
+    const { body, signal, readError, release } = uploadBody(file);
     const opts = { ...this.opts, signal: AbortSignal.any([this.abort.signal, signal]) };
     const sent = await uploadAsset({ xImmichChecksum: sha1, assetMediaCreateDto: this.dto(file, body) }, opts).then(
       (res) => ({ res }),
       (err: unknown) => ({ err }),
     );
+    // An aborted request may leave its body unread and open: the card file is closed before the
+    // upload counts as over, so nothing holds the card once export() ends.
+    await release();
     // A failed read decides, whatever the server made of the body sent up to it.
     const failedRead = readError();
     if (failedRead !== undefined) return failure(file, readFailure(file, failedRead));

@@ -18,6 +18,8 @@ export interface ImmichUpload {
 export interface ImmichState {
   /** sha1 → asset id: what the server already holds. */
   assets: Map<string, string>;
+  /** Ids of the assets it holds in its trash. */
+  trashed: Set<string>;
   /** album name → album. */
   albums: Map<string, { id: string; assetIds: string[] }>;
   serverVersion: string;
@@ -38,6 +40,7 @@ export interface ImmichState {
 export function immichState(overrides: Partial<ImmichState> = {}): ImmichState {
   return {
     assets: new Map(),
+    trashed: new Set(),
     albums: new Map(),
     serverVersion: '3.3.5',
     apiKey: 'test-key',
@@ -113,7 +116,7 @@ function bulkCheck(state: ImmichState, body: CheckBody) {
       const assetId = state.assets.get(checksum);
       return assetId === undefined
         ? { id, action: 'accept' }
-        : { id, action: 'reject', reason: 'duplicate', assetId, isTrashed: false };
+        : { id, action: 'reject', reason: 'duplicate', assetId, isTrashed: state.trashed.has(assetId) };
     }),
   };
 }
