@@ -5,6 +5,21 @@
 export const USERNAME = 'tom';
 export const PASSWORD = 'change-me-1';
 
+/** The fixture card `basic`'s five importable files, all in `DCIM/100MSDCF/`; it has two more the import ignores. */
+export const BASIC_MEDIA: readonly string[] = [
+  'DSC00001.JPG',
+  'DSC00002.JPG',
+  'DSC00003.ARW',
+  'DSC00003.JPG',
+  'MOV00004.MP4',
+];
+
+/**
+ * Where a folder exporter with the default layout (`{YYYY}/{YYYY}-{MM}-{DD}`, TZ UTC) files them,
+ * relative to its root, in `readTree`'s order.
+ */
+export const BASIC_DATED: readonly string[] = BASIC_MEDIA.map((name) => `2026/2026-10-23/${name}`);
+
 export interface ExportRoot {
   /** The exporter's `root` in the container, under the allowed `/import`. */
   stack: string;

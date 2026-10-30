@@ -35,7 +35,10 @@ declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace -- Cypress declares its command types in this namespace
   namespace Cypress {
     interface Chainable {
-      /** Back to a first start (no user, session, job, card or settings row; R178): log in, then reset. */
+      /**
+       * Back to a first start (no user, session, job, card or settings row; R178): log in, then
+       * reset, waiting up to 30 s for a worker that is still starting.
+       */
       resetAim(): Chainable<void>;
       /** `/api/auth/setup` (a 409 once a user exists is fine), then a login whose session the other commands use. */
       setupAndLogin(username?: string, password?: string): Chainable<void>;
@@ -75,6 +78,9 @@ const CSRF_HEADER = 'x-aim-csrf';
 const TERMINAL: ReadonlySet<JobStatus> = new Set(['success', 'partial', 'failed', 'cancelled']);
 const JOB_POLL_MS = 500;
 const JOB_TIMEOUT_MS = 60_000;
+/** How long a reset waits for the worker to listen (smoke.mjs gives it as long), and how often it asks. */
+const WORKER_START_MS = 30_000;
+const WORKER_RETRY_MS = 250;
 
 /** The CSRF token of the session the commands use; none before a login and after a reset. */
 let csrf: string | undefined;
@@ -111,9 +117,31 @@ Cypress.Commands.add('testHook', (hook, body) => {
     .should('eq', 204);
 });
 
+/**
+ * The reset hook, asked again every WORKER_RETRY_MS while the web answers 503 (the worker is not
+ * listening) and `deadline` has not passed; then it must answer 204.
+ */
+function resetOnceWorkerListens(deadline: number): void {
+  cy.request({
+    method: 'POST',
+    url: '/api/test/reset',
+    headers: { [CSRF_HEADER]: csrfToken() },
+    failOnStatusCode: false,
+  }).then((res) => {
+    if (res.status === 503 && Date.now() < deadline) {
+      cy.wait(WORKER_RETRY_MS, { log: false });
+      resetOnceWorkerListens(deadline);
+      return;
+    }
+    expect(res.status, `POST /api/test/reset: ${JSON.stringify(res.body)}`).to.eq(204);
+  });
+}
+
 Cypress.Commands.add('resetAim', () => {
   cy.setupAndLogin();
-  cy.testHook('reset');
+  // /api/health turns 200 once the worker has migrated the database, a moment before the worker
+  // listens; a spec run straight after `up --wait` can get the web's 503 for the hook meanwhile.
+  cy.then(() => resetOnceWorkerListens(Date.now() + WORKER_START_MS));
   // The session went with every other one.
   cy.clearCookie(SESSION_COOKIE);
   cy.then(() => {
