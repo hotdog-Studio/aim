@@ -61,6 +61,33 @@ function atBottom($box: JQuery): boolean {
 }
 
 /**
+ * Where the log box stood at its last scroll event. The component learns where the box is only
+ * from that event (onScroll), and the browser fires it at its next frame, not when the box moves:
+ * a line committed in between is placed by where the box was before. A test that moves the box
+ * waits for the event before it sends the next line (R202).
+ */
+interface Scrolls {
+  atBottom?: boolean;
+}
+
+/**
+ * The live log, with every scroll event in it recorded in `scrolls` from the first on, the box's own
+ * first scroll to its end included. Scroll events do not bubble, so this listens in the capture
+ * phase, in the same dispatch as the component's onScroll.
+ */
+function watchedLog(scrolls: Scrolls) {
+  return (
+    <div
+      onScrollCapture={(e) => {
+        scrolls.atBottom = atBottom(Cypress.$(e.target as HTMLElement));
+      }}
+    >
+      {log(stubRouter(), true)}
+    </div>
+  );
+}
+
+/**
  * Spies on the page's fetch from here on. A poll calls fetch inside the timer callback, so the
  * spy has counted it when `cy.tick` returns; the intercept only sees the request later.
  */
@@ -213,19 +240,22 @@ describe('<LogView>', () => {
     it('scrolls to new lines only while the box is scrolled to the bottom', () => {
       const many = Array.from({ length: 200 }, (_, i) => ({ ...scanning, rowid: i + 1, line: `line ${i + 1}` }));
       const line = (text: string) => ({ type: 'log', job_id: 1, ts: '2026-10-27T18:43:00.000Z', level: 'info', line: text }) as const;
+      const scrolls: Scrolls = {};
       cy.intercept('GET', '/api/state', { body: stillRunning });
       cy.intercept(LOG, { body: many });
       cy.clock(Date.now(), ['setInterval', 'clearInterval']);
-      cy.mount(log(stubRouter(), true));
+      cy.mount(watchedLog(scrolls));
       streamsOpened(1).then(() => FakeEventSource.latest().open());
       cy.contains('li', 'line 200').parents('[data-log]').should(($box) => expect(atBottom($box)).to.equal(true));
       // Someone reading older lines is not pulled down by a new one.
       cy.get('[data-log]').scrollTo('top');
+      cy.wrap(scrolls).its('atBottom').should('equal', false);
       cy.then(() => FakeEventSource.latest().emit(line('new while reading')));
       cy.contains('li', 'new while reading');
       cy.get('[data-log]').should(($box) => expect($box[0]!.scrollTop).to.equal(0));
       // Back at the bottom, the next line is followed again.
       cy.get('[data-log]').scrollTo('bottom');
+      cy.wrap(scrolls).its('atBottom').should('equal', true);
       cy.then(() => FakeEventSource.latest().emit(line('new at the bottom')));
       cy.contains('li', 'new at the bottom');
       cy.get('[data-log]').should(($box) => expect(atBottom($box)).to.equal(true));
@@ -234,12 +264,15 @@ describe('<LogView>', () => {
     it('still follows new lines after the window shrinks while the box is at the bottom', () => {
       const many = Array.from({ length: 200 }, (_, i) => ({ ...scanning, rowid: i + 1, line: `line ${i + 1}` }));
       const line = (text: string) => ({ type: 'log', job_id: 1, ts: '2026-10-27T18:43:00.000Z', level: 'info', line: text }) as const;
+      const scrolls: Scrolls = {};
       cy.intercept('GET', '/api/state', { body: stillRunning });
       cy.intercept(LOG, { body: many });
       cy.clock(Date.now(), ['setInterval', 'clearInterval']);
-      cy.mount(log(stubRouter(), true));
+      cy.mount(watchedLog(scrolls));
       streamsOpened(1).then(() => FakeEventSource.latest().open());
       cy.contains('li', 'line 200').parents('[data-log]').should(($box) => expect(atBottom($box)).to.equal(true));
+      // The box's own scroll to its end reaches the component a frame later: shrink it before that and the event reads the smaller box.
+      cy.wrap(scrolls).its('atBottom').should('equal', true);
       // A smaller window shrinks the box (max-h-[60vh]); the browser keeps its scrollTop, so the end is now below the fold.
       cy.get('[data-log]').invoke('prop', 'clientHeight').then((before) => {
         cy.viewport(1280, 400);
