@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { FolderLayoutSchema, resolvePath, validateLayout } from '@aim/core/layout';
+import { FolderLayoutSchema, refineLayout, resolvePath, validateLayout } from '@aim/core/layout';
 import { formatBytes } from '@aim/core/notifications';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import type { ExportContext, ExporterType, FileResult, MediaFile, TestResult } from '@aim/core/plugins';
@@ -13,6 +13,7 @@ import { hashFile, hashingCopy, isDestinationTaken, isSourceError, markSourceErr
 import type { CopyHashes, CopyOptions } from '../hash.ts';
 import { DestinationClaims } from './claims.ts';
 
+// The templates' syntax is checked here, so Settings and a card's override refuse one that cannot render.
 export const FolderConfigSchema = FolderLayoutSchema.extend({
   root: z.string().default('/import').meta({ widget: 'dir' }),
   videos_root: z.string().optional().meta({ widget: 'dir' }),
@@ -22,7 +23,7 @@ export const FolderConfigSchema = FolderLayoutSchema.extend({
   collision: z.enum(['suffix', 'skip', 'overwrite']).default('suffix'),
   verify: z.enum(['off', 'stream', 'reread']).default('stream'),
   write_manifest: z.boolean().default(false),
-});
+}).superRefine(refineLayout);
 export type FolderConfig = z.infer<typeof FolderConfigSchema>;
 
 const FOLDER_TYPE = 'folder';

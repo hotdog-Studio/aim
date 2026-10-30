@@ -514,12 +514,21 @@ describe('export through a stand-in rcd', () => {
     ]);
   });
 
-  it('fails a file whose name cannot be rendered with the layout error', async () => {
+  it('fails a file whose name cannot be rendered with the layout error, for a caller that skipped the schema', async () => {
     const file = media();
     const fake = installed().serve(file);
-    const results = await runExport({ folder_template: '{bogus}' }, [file]);
+    // The schema refuses this template (Settings would): the exporter is given it as it was stored.
+    const exporter = rcloneExporter.create('nas', { ...RcloneConfigSchema.parse(BASE), folder_template: '{bogus}' });
+    const results = await collect(exporter.export([file], context()));
     expect(results).toEqual([{ file, status: 'failed', error: expect.stringContaining('bogus') }]);
     expect(fake.copyFile).not.toHaveBeenCalled();
+  });
+
+  it("refuses a template with bad syntax in the config schema, at the template's key", () => {
+    const result = RcloneConfigSchema.safeParse({ ...BASE, folder_template: '{bogus}' });
+    expect(result.error?.issues.map(({ path, message }) => ({ path, message }))).toEqual([
+      { path: ['folder_template'], message: 'Unknown token {bogus}' },
+    ]);
   });
 
   it('fails every file when rcd cannot start or the destination cannot be read', async () => {

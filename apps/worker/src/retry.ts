@@ -97,17 +97,23 @@ export function planRetry(db: Db, jobId: number, app?: AppSettings): RetryPlan {
 
 /**
  * Queues a retry of `jobId` on its card and returns the new job's id. NotFoundError for an
- * unknown job; ConflictError when the card is not connected, when nothing is retryable, or
- * (from the queue) when the card is busy.
+ * unknown job; ConflictError when the card is not connected, when it is ignored (as for an
+ * import), when nothing is retryable, or (from the queue) when the card is busy.
  */
 export async function requestRetry(
   deps: { db: Db; devices: DeviceManager; queue: JobQueue },
   jobId: number,
 ): Promise<number> {
-  const job = deps.db.select({ volumeId: jobs.volume_id }).from(jobs).where(eq(jobs.id, jobId)).get();
+  const job = deps.db
+    .select({ volumeId: jobs.volume_id, ignored: volumes.ignored })
+    .from(jobs)
+    .leftJoin(volumes, eq(volumes.id, jobs.volume_id))
+    .where(eq(jobs.id, jobId))
+    .get();
   if (job === undefined) throw new NotFoundError(`Unknown job ${jobId}`);
   const { volumeId } = job;
   if (volumeId === null || deps.devices.get(volumeId) === undefined) throw new ConflictError('Card not connected');
+  if (job.ignored) throw new ConflictError('Card is ignored');
   // The plan's files, without resolving their instances.
   if (retryableRows(deps.db, jobId).length === 0) throw new ConflictError('Nothing to retry');
   const id = await deps.queue.enqueue(volumeId, 'manual', { retryOf: jobId });
@@ -129,8 +135,27 @@ export function retryInstances(st: JobState, picked: ExporterInstance[], plan: R
 }
 
 /** A listed file is the planned one only with the same relpath, size and mtime (the dedupe key). */
-function isSameFile(f: PlannedFile, listed: ScannedFile | undefined): listed is ScannedFile {
-  return listed?.size === f.size && listed.mtime === f.mtime;
+function isSameFile(f: PlannedFile, listed: ScannedFile): boolean {
+  return listed.relpath === f.relpath && listed.size === f.size && listed.mtime === f.mtime;
+}
+
+/**
+ * Each planned file's own listed file, or none: in plan order, each takes the first listed file
+ * that is the same file and that no planned file took before it. A camera's two card slots can
+ * hold one relpath (R163), listed in slot order as the job's rows were; keyed by relpath alone,
+ * both rows would read the last slot's file.
+ */
+function pairWithListing(plan: PlannedFile[], listed: ScannedFile[]): Map<PlannedFile, ScannedFile> {
+  const byRelpath = Map.groupBy(listed, (s) => s.relpath);
+  const taken = new Set<ScannedFile>();
+  const pairs = new Map<PlannedFile, ScannedFile>();
+  for (const f of plan) {
+    const own = byRelpath.get(f.relpath)?.find((s) => !taken.has(s) && isSameFile(f, s));
+    if (own === undefined) continue;
+    taken.add(own);
+    pairs.set(f, own);
+  }
+  return pairs;
 }
 
 /** A planned file the card no longer has, described from its plan. */
@@ -183,15 +208,13 @@ export async function retryInventory(st: JobState, card: MountedCard, plan: Retr
     sidecars: true,
     imported: loadImportedKeys(db, st.job.volumeId),
   });
-  const byRelpath = new Map(listed.map((s) => [s.relpath, s]));
+  const onCard = pairWithListing(plan.files, listed);
   const running = new Set(card.instances.map((i) => i.id));
   const work = plan.files.flatMap((f) => {
     const instances = f.instances.filter((id) => running.has(id));
     if (instances.length === 0) return [];
-    const s = byRelpath.get(f.relpath);
-    const found: ScannedFile | undefined = isSameFile(f, s)
-      ? { ...s, classification: { status: 'pending' } }
-      : undefined;
+    const s = onCard.get(f);
+    const found: ScannedFile | undefined = s === undefined ? undefined : { ...s, classification: { status: 'pending' } };
     return [{ f, instances, found }];
   });
   const pending = db.transaction((tx) =>

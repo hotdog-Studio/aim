@@ -313,6 +313,23 @@ describe('settings routes', () => {
     const { errors } = (await bad.json()) as { errors: Array<{ path: string }> };
     expect(errors.map((e) => e.path)).toEqual(['exporters.1.config.path']);
   });
+
+  it('POST /settings/validate refuses a folder or rclone layout template with bad syntax, at its key', async () => {
+    worker = await startWorker();
+    const res = await worker.post('/settings/validate', {
+      exporters: [
+        { id: 'nas', type: 'folder', name: 'NAS', config: { root: '/import', folder_template: '{YYYY}/{camera|bogus}' } },
+        { id: 'cloud', type: 'rclone', name: 'Cloud', config: { remote: 'b2', filename_template: '{YYYY' } },
+      ],
+    });
+    expect(await res.json()).toEqual({
+      errors: [
+        { path: 'exporters.0.config.folder_template', message: 'Unknown filter "bogus"' },
+        { path: 'exporters.1.config.filename_template', message: 'Filename template must contain {filename}, {stem} or {seq}' },
+        { path: 'exporters.1.config.filename_template', message: 'Unbalanced or malformed token near "{YYYY"' },
+      ],
+    });
+  });
 });
 
 describe('GET /plugins', () => {

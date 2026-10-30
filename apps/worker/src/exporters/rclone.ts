@@ -2,7 +2,7 @@ import path from 'node:path';
 import pLimit from 'p-limit';
 import type { LimitFunction } from 'p-limit';
 import { z } from 'zod';
-import { FolderLayoutSchema, resolvePath, validateLayout } from '@aim/core/layout';
+import { FolderLayoutSchema, refineLayout, resolvePath, validateLayout } from '@aim/core/layout';
 import type { FolderLayout } from '@aim/core/layout';
 import type { ExportContext, ExporterType, FileResult, MediaFile, TestResult } from '@aim/core/plugins';
 import { Arrivals } from '../arrivals.ts';
@@ -45,7 +45,8 @@ function isBwlimit(text: string): boolean {
   return text === '' || isBandwidth(text) || text.split(' ').every(isTimetableEntry);
 }
 
-// No sidecars: rclone copies none in v1, so the form offers no such switch (R107).
+// No sidecars: rclone copies none in v1, so the form offers no such switch (R107). The templates'
+// syntax is checked here, so Settings and a card's override refuse one that cannot render.
 export const RcloneConfigSchema = FolderLayoutSchema.omit({ sidecars: true }).extend({
   remote: z.string().regex(REMOTE_NAME, 'Not a remote name').meta({ options: 'rclone/remotes' }),
   path: z.string().default(''),
@@ -66,7 +67,7 @@ export const RcloneConfigSchema = FolderLayoutSchema.omit({ sidecars: true }).ex
         .refine((f) => !isDeniedFlag(f), FLAG_NOT_ALLOWED),
     )
     .default([]),
-});
+}).superRefine(refineLayout);
 export type RcloneConfig = z.infer<typeof RcloneConfigSchema>;
 
 /** The config as the folder layout functions take it. */

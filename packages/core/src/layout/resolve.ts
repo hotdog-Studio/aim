@@ -122,31 +122,57 @@ export function resolvePath(root: string, layout: FolderLayout, ctx: TokenContex
 
 const KNOWN_TOKENS = new Set<string>(Object.values(TOKEN_GROUPS).flat());
 
-export function validateLayout(layout: FolderLayout): string[] {
-  const errors: string[] = [];
-  const add = (message: string): void => {
-    if (!errors.includes(message)) errors.push(message);
+type TemplateKey = 'folder_template' | 'filename_template';
+const TEMPLATE_KEYS: readonly TemplateKey[] = ['folder_template', 'filename_template'];
+
+/** A problem with one of a layout's templates. */
+export interface LayoutIssue {
+  key: TemplateKey;
+  message: string;
+}
+
+/** What is wrong with the layout's templates, each under the template it is in (once per template). */
+export function layoutIssues(layout: Pick<FolderLayout, TemplateKey>): LayoutIssue[] {
+  const issues: LayoutIssue[] = [];
+  const add = (key: TemplateKey, message: string): void => {
+    if (!issues.some((i) => i.key === key && i.message === message)) issues.push({ key, message });
   };
-  const templates = [layout.folder_template, layout.filename_template];
   if (!listTokens(layout.filename_template).some((t) => t === 'filename' || t === 'stem' || t === 'seq')) {
-    add('Filename template must contain {filename}, {stem} or {seq}');
+    add('filename_template', 'Filename template must contain {filename}, {stem} or {seq}');
   }
-  const malformed = templates.map((t) => malformedTokens(t));
-  for (const snippet of malformed.flat()) add(`Unbalanced or malformed token near "${snippet}"`);
-  const unknown = [...new Set(templates.flatMap((t) => listTokens(t)).filter((t) => !KNOWN_TOKENS.has(t)))];
-  for (const t of unknown) add(`Unknown token {${t}}`);
+  const malformed = TEMPLATE_KEYS.map((key) => malformedTokens(layout[key]));
+  TEMPLATE_KEYS.forEach((key, i) => {
+    for (const snippet of malformed[i]!) add(key, `Unbalanced or malformed token near "${snippet}"`);
+  });
+  const unknown = TEMPLATE_KEYS.flatMap((key) => listTokens(layout[key]).filter((t) => !KNOWN_TOKENS.has(t)).map((t) => ({ key, t })));
+  for (const { key, t } of unknown) add(key, `Unknown token {${t}}`);
   if (unknown.length === 0) {
-    templates.forEach((template, i) => {
+    TEMPLATE_KEYS.forEach((key, i) => {
       if (malformed[i]!.length > 0) return; // already reported; rendering would only repeat it
       try {
-        renderTemplate(template, SAMPLE_FILES[0]!);
+        renderTemplate(layout[key], SAMPLE_FILES[0]!);
       } catch (e) {
         if (!(e instanceof LayoutError)) throw e;
-        add(e.message);
+        add(key, e.message);
       }
     });
   }
-  return errors;
+  return issues;
+}
+
+/** The layout's problems as messages, each once, in the order `layoutIssues` finds them. */
+export function validateLayout(layout: FolderLayout): string[] {
+  return [...new Set(layoutIssues(layout).map((i) => i.message))];
+}
+
+/**
+ * For `superRefine` on an exporter config that holds a layout: each template problem is an issue
+ * on its template's key, so saving Settings and a card's override (R136, which reports only the
+ * keys it sets) refuse a template that cannot render. Not on FolderLayoutSchema itself: zod
+ * refuses `.omit()` on a refined object, and the rclone config omits `sidecars`.
+ */
+export function refineLayout(layout: Pick<FolderLayout, TemplateKey>, ctx: z.RefinementCtx): void {
+  for (const { key, message } of layoutIssues(layout)) ctx.addIssue({ code: 'custom', path: [key], message });
 }
 
 export interface TreeNode { name: string; count?: number; children?: TreeNode[] }

@@ -539,11 +539,19 @@ describe('validate', () => {
     expect(await validate({})).toEqual([]);
   });
 
-  it('reports layout problems, the same way twice', async () => {
-    const config = { filename_template: '{YYYY}' };
-    const messages = await validate(config);
+  it('reports layout problems, the same way twice, to a caller that skipped the schema', async () => {
+    // The schema refuses this template (Settings would); validate() still checks the layout.
+    const exporter = folderExporter.create('nas', { ...FolderConfigSchema.parse({ root }), filename_template: '{YYYY}' });
+    const messages = await exporter.validate();
     expect(messages).toEqual(['Filename template must contain {filename}, {stem} or {seq}']);
-    expect(await validate(config)).toEqual(messages);
+    expect(await exporter.validate()).toEqual(messages);
+  });
+
+  it("refuses a template with bad syntax in the config schema, at the template's key", () => {
+    const result = FolderConfigSchema.safeParse({ root, folder_template: '{YYYY}/{nope}' });
+    expect(result.error?.issues.map(({ path, message }) => ({ path, message }))).toEqual([
+      { path: ['folder_template'], message: 'Unknown token {nope}' },
+    ]);
   });
 
   it('reports a missing root when create_root is off', async () => {

@@ -1,11 +1,11 @@
 import { appendFile, readdir, rm, stat, utimes } from 'node:fs/promises';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { importedFiles, jobs, settings } from '@aim/core/db';
-import type { JobRow } from '@aim/core/db';
+import { importedFiles } from '@aim/core/db';
 import { copyCard, fixtureCard, stageCard } from '../../../test/helpers/cards.ts';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
+import { tree } from '../test/helpers/tree.ts';
 import { hashFile } from './hash.ts';
 
 const BASIC_FILES = [
@@ -17,15 +17,6 @@ const BASIC_FILES = [
 ];
 
 const byName = (a: string, b: string): number => a.localeCompare(b);
-
-/** Every file under `root`, as sorted POSIX paths relative to it. */
-async function tree(root: string): Promise<string[]> {
-  const entries = await readdir(root, { recursive: true, withFileTypes: true });
-  return entries
-    .filter((e) => e.isFile())
-    .map((e) => path.relative(root, path.join(e.parentPath, e.name)).split(path.sep).join('/'))
-    .sort(byName);
-}
 
 /** `a/b.JPG` → `a/b_1.JPG`. */
 const suffixed = (relpath: string): string => relpath.replace(/(\.[^./]+)$/, '_1$1');
@@ -49,35 +40,12 @@ describe('worker end to end on generated fixture cards', () => {
   let worker: TestWorker;
   let root: string;
 
-  const jobsOf = (volumeId: string): JobRow[] =>
-    worker.db.select().from(jobs).where(eq(jobs.volume_id, volumeId)).all();
-
   function configure(nas: string, general: Record<string, unknown> = {}): void {
-    const doc = {
+    worker.writeSettings({
       version: 1,
       general: { auto_import: true, poll_interval_s: 1, ...general },
       exporters: [{ id: 'nas', type: 'folder', name: 'NAS', order: 0, enabled: true, config: { root: nas } }],
-    };
-    worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
-    worker.settings.reload();
-  }
-
-  /**
-   * Waits until the card's `count`th job has left the queued and running states, in its row and
-   * in the queue: the importer writes the terminal row before the queue lets the job go (R37).
-   */
-  async function finishedJob(volumeId: string, count: number): Promise<JobRow> {
-    await vi.waitFor(
-      () => {
-        const status = jobsOf(volumeId)[count - 1]?.status;
-        expect(status).toBeDefined();
-        expect(['queued', 'running']).not.toContain(status);
-      },
-      { timeout: 15_000, interval: 50 },
-    );
-    const id = jobsOf(volumeId)[count - 1]!.id;
-    await worker.waitFor((s) => !s.jobs.some((j) => j.id === id) && !s.queue.includes(id), 15_000);
-    return jobsOf(volumeId)[count - 1]!;
+    });
   }
 
   beforeAll(async () => {
@@ -92,7 +60,7 @@ describe('worker end to end on generated fixture cards', () => {
   });
 
   it('imports the basic card into the date layout', async () => {
-    const job = await finishedJob('fake-basic', 1);
+    const job = await worker.finishedJob('fake-basic', 1);
     expect(job).toMatchObject({ status: 'success', files_done: 5, files_skipped: 0 });
     expect(await tree(root)).toEqual(BASIC_FILES);
   });
@@ -102,7 +70,7 @@ describe('worker end to end on generated fixture cards', () => {
     await worker.waitFor((s) => !s.devices.some((d) => d.id === 'fake-basic'), 15_000);
     await copyCard(fixtureCard('basic'), path.join(worker.fakeDir, 'basic'), { staged: true });
 
-    const job = await finishedJob('fake-basic', 2);
+    const job = await worker.finishedJob('fake-basic', 2);
     expect(job).toMatchObject({ status: 'success', files_done: 0, files_skipped: 5 });
     expect(await tree(root)).toEqual(BASIC_FILES);
   });
@@ -110,7 +78,7 @@ describe('worker end to end on generated fixture cards', () => {
   it('keeps both files of a card with duplicate names', async () => {
     await copyCard(fixtureCard('dupes'), path.join(worker.fakeDir, 'dupes'), { staged: true });
 
-    const job = await finishedJob('fake-dupes', 1);
+    const job = await worker.finishedJob('fake-dupes', 1);
     expect(job).toMatchObject({ status: 'success', files_done: 2, files_skipped: 0 });
     const dupes = (await tree(root)).filter((f) => f.includes('DSC_0001'));
     expect(dupes).toHaveLength(2);
@@ -130,7 +98,7 @@ describe('worker end to end on generated fixture cards', () => {
     ]);
     await Promise.all(plugs.map((plug) => plug()));
 
-    const [a, b] = await Promise.all([finishedJob('fake-basicA', 1), finishedJob('fake-basicB', 1)]);
+    const [a, b] = await Promise.all([worker.finishedJob('fake-basicA', 1), worker.finishedJob('fake-basicB', 1)]);
     for (const job of [a, b]) expect(job).toMatchObject({ status: 'success', files_done: 5, files_failed: 0 });
     expect(await tree(shared)).toEqual([...BASIC_FILES, ...BASIC_FILES.map(suffixed)].sort(byName));
 

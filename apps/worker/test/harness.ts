@@ -2,6 +2,9 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { eq } from 'drizzle-orm';
+import { jobs, settings } from '@aim/core/db';
+import type { JobRow } from '@aim/core/db';
 import type { AimEvent, StateSnapshot } from '@aim/core/events';
 import { copyCard, fixtureCard } from '../../../test/helpers/cards.ts';
 import { createWorker } from '../src/app.ts';
@@ -24,13 +27,28 @@ export interface TestWorker extends WorkerHandle {
   url: string;
   configDir: string;
   fakeDir: string;
+  /** A request with the bearer token; a body goes as JSON (an empty JSON body is a 400). */
+  send(method: string, path: string, body?: unknown): Promise<Response>;
   get(path: string): Promise<Response>;
   post(path: string, body?: unknown): Promise<Response>;
+  /** `GET /state`, parsed. */
+  state(): Promise<StateSnapshot>;
   /** Parsed `data:` frames of `/events`; comment frames such as `: ping` are skipped. */
   events(): AsyncIterable<AimEvent>;
   /** Polls `GET /state` every 50 ms until `pred` holds. */
   waitFor(pred: (s: StateSnapshot) => boolean, ms?: number): Promise<StateSnapshot>;
+  /** Stores `doc` as the settings document, as the web saves it, and has the worker reload it. */
+  writeSettings(doc: unknown): void;
+  /**
+   * The card's `nth` job (1-based; default its latest) once it has left the queued and running
+   * states, in its row and in the queue: the importer writes the terminal row before the queue
+   * lets the job go (R37). Waits up to 15 s.
+   */
+  finishedJob(volumeId: string, nth?: number): Promise<JobRow>;
 }
+
+/** How long `finishedJob` waits for a job to end. */
+const JOB_END_MS = 15_000;
 
 async function writeFakeCards(fakeDir: string, fakeCards: NonNullable<StartOverrides['fakeCards']>): Promise<void> {
   const files = Object.entries(fakeCards).flatMap(([card, byPath]) =>
@@ -79,22 +97,27 @@ export async function startWorker(overrides: StartOverrides = {}): Promise<TestW
 
   const url = `http://127.0.0.1:${handle.port}`;
   const auth = { Authorization: `Bearer ${handle.token}` };
-  const get = (p: string) => fetch(url + p, { headers: auth });
-  const post = (p: string, body?: unknown) =>
+  const send = (method: string, p: string, body?: unknown) =>
     body === undefined
-      ? fetch(url + p, { method: 'POST', headers: auth })
+      ? fetch(url + p, { method, headers: auth })
       : fetch(url + p, {
-          method: 'POST',
+          method,
           headers: { ...auth, 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
         });
+  const get = (p: string) => send('GET', p);
+  const post = (p: string, body?: unknown) => send('POST', p, body);
+
+  async function state(): Promise<StateSnapshot> {
+    const res = await get('/state');
+    if (!res.ok) throw new Error(`GET /state answered ${res.status}: ${await res.text()}`);
+    return (await res.json()) as StateSnapshot;
+  }
 
   async function waitFor(pred: (s: StateSnapshot) => boolean, ms = 5000): Promise<StateSnapshot> {
     const deadline = Date.now() + ms;
     for (;;) {
-      const res = await get('/state');
-      if (!res.ok) throw new Error(`GET /state answered ${res.status}: ${await res.text()}`);
-      const last = (await res.json()) as StateSnapshot;
+      const last = await state();
       if (pred(last)) return last;
       if (Date.now() >= deadline) {
         throw new Error(`waitFor timed out after ${ms} ms; last state: ${JSON.stringify(last)}`);
@@ -103,15 +126,43 @@ export async function startWorker(overrides: StartOverrides = {}): Promise<TestW
     }
   }
 
+  function writeSettings(doc: unknown): void {
+    handle.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
+    handle.settings.reload();
+  }
+
+  async function finishedJob(volumeId: string, nth?: number): Promise<JobRow> {
+    const pick = (): JobRow | undefined => {
+      const all = handle.db.select().from(jobs).where(eq(jobs.volume_id, volumeId)).orderBy(jobs.id).all();
+      return nth === undefined ? all.at(-1) : all[nth - 1];
+    };
+    const deadline = Date.now() + JOB_END_MS;
+    let job = pick();
+    while (job === undefined || job.status === 'queued' || job.status === 'running') {
+      if (Date.now() >= deadline) {
+        throw new Error(`No finished job ${nth ?? '(latest)'} for ${volumeId} after ${JOB_END_MS} ms; last: ${JSON.stringify(job)}`);
+      }
+      await delay(50);
+      job = pick();
+    }
+    const { id } = job;
+    await waitFor((s) => !s.jobs.some((j) => j.id === id) && !s.queue.includes(id), JOB_END_MS);
+    return pick()!;
+  }
+
   return {
     ...handle,
     url,
     configDir: options.configDir,
     fakeDir,
+    send,
     get,
     post,
+    state,
     events: () => ({ [Symbol.asyncIterator]: () => eventStream(url + '/events', auth) }),
     waitFor,
+    writeSettings,
+    finishedJob,
     stop: async (graceMs = 2000) => {
       await handle.stop(graceMs);
       await rm(tempDir, { recursive: true, force: true });

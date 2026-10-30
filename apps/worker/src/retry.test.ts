@@ -1,11 +1,12 @@
-import { cp, mkdir, rm, utimes } from 'node:fs/promises';
+import { copyFile, cp, mkdir, mkdtemp, readFile, rm, utimes } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { exportResults, importedFiles, jobFiles, jobs, settings } from '@aim/core/db';
+import { exportResults, importedFiles, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import type { StateSnapshot } from '@aim/core/events';
-import type { ExporterType, FileResult, MediaFile } from '@aim/core/plugins';
+import type { ExporterType, FileResult, MediaFile, Source, SourceFile, SourceSession } from '@aim/core/plugins';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
@@ -115,7 +116,7 @@ describe('retry failed files', () => {
   /** `nas` files into `<configDir>/<card>`, with `layout` on top of the folder defaults. */
   function configure(card: string, layout: Record<string, unknown> = {}): void {
     const nas = { root: path.join(worker.configDir, card), ...layout };
-    const doc = {
+    worker.writeSettings({
       version: 1,
       // Jobs are started by hand; with auto_import on, the reload would start the waiting cards (R33).
       general: { auto_import: false },
@@ -123,9 +124,7 @@ describe('retry failed files', () => {
         { id: 'nas', type: 'spy-folder', name: 'NAS', order: 0, enabled: true, config: nas },
         { id: 'backup', type: 'stub-backup', name: 'Backup', order: 1, enabled: true, config: {} },
       ],
-    };
-    worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
-    worker.settings.reload();
+    });
   }
 
   /** A first import of `card` in which each instance fails the relpaths given for it. */
@@ -156,7 +155,7 @@ describe('retry failed files', () => {
     worker = await startWorker({
       prepare: async (fakeDir) => {
         await writeCard(path.join(fakeDir, 'retry'));
-        for (const name of ['mixed', 'make', 'missing', 'gone']) {
+        for (const name of ['mixed', 'make', 'missing', 'gone', 'ignored']) {
           await cp(path.join(fakeDir, 'retry'), path.join(fakeDir, name), { recursive: true, preserveTimestamps: true });
         }
       },
@@ -166,7 +165,8 @@ describe('retry failed files', () => {
     deps = { db: worker.db, devices: worker.devices, queue: worker.queue };
     // No exporters are configured yet, so every card waits instead of importing itself.
     const waiting = (s: StateSnapshot, card: string) => s.devices.some((d) => d.id === `fake-${card}` && d.state === 'waiting');
-    await worker.waitFor((s) => ['retry', 'mixed', 'make', 'missing', 'gone'].every((card) => waiting(s, card)), 15_000);
+    const cards = ['retry', 'mixed', 'make', 'missing', 'gone', 'ignored'];
+    await worker.waitFor((s) => cards.every((card) => waiting(s, card)), 15_000);
   }, 60_000);
 
   afterAll(async () => {
@@ -341,7 +341,132 @@ describe('retry failed files', () => {
     expect(worker.db.select().from(jobs).where(eq(jobs.retry_of, original.id)).all()).toEqual([]);
   });
 
+  it('refuses to retry a job of a card that is ignored now, as an import of it is refused', async () => {
+    const original = await failedImport('ignored');
+    expect(original.status).toBe('partial');
+    worker.db.update(volumes).set({ ignored: 1 }).where(eq(volumes.id, 'fake-ignored')).run();
+
+    const e = await rejectionOf(requestRetry(deps, original.id));
+    expect(e).toBeInstanceOf(ConflictError);
+    expect(e).toHaveProperty('message', 'Card is ignored');
+    expect(worker.db.select().from(jobs).where(eq(jobs.retry_of, original.id)).all()).toEqual([]);
+  });
+
   it('rejects an unknown job with NotFoundError', async () => {
     await expect(requestRetry(deps, 99_999)).rejects.toBeInstanceOf(NotFoundError);
+  });
+});
+
+const SLOTS = ['store_00010001', 'store_00020001'];
+const SLOT_RELPATH = 'DCIM/100NIKON/DSC_0001.JPG';
+
+/** A listed file of the two-slot camera: the slot it is on, as a PTP listing's folder names its store. */
+interface SlotFile extends SourceFile {
+  slot: string;
+}
+
+/**
+ * A camera whose two card slots hold one relpath (R163): the listing gives both with the same
+ * relpath, a size rounded to whole KiB and no mtime, as a PTP camera does, and each downloads
+ * from its own slot.
+ */
+class TwoSlotCamera implements Source {
+  kind = 'fake' as const;
+  private readonly dir: string;
+
+  constructor(dir: string) {
+    this.dir = dir;
+  }
+
+  async poll() {
+    return [{ id: 'cam-slots', sourceKind: 'fake' as const, label: 'slots' }];
+  }
+
+  async open(): Promise<SourceSession> {
+    const { dir } = this;
+    return {
+      volumeId: 'cam-slots',
+      hasDcim: async () => true,
+      list: async function* () {
+        for (const slot of SLOTS) yield { relpath: SLOT_RELPATH, size: 2048, mtime: 0, slot } as SlotFile;
+      },
+      materialize: async (f, workDir) => {
+        const { slot } = f as SlotFile;
+        const local = path.join(workDir, slot, ...f.relpath.split('/'));
+        await mkdir(path.dirname(local), { recursive: true });
+        await copyFile(path.join(dir, slot, ...f.relpath.split('/')), local);
+        return local;
+      },
+      close: async () => {},
+    };
+  }
+}
+
+describe('retry on a camera whose two slots hold one relpath (R163)', () => {
+  let worker: TestWorker;
+  let cards: string;
+  /** While set, the reader fails every file. */
+  let offline = true;
+  /** The slot of each file the reader got, told by its bytes. */
+  const read: string[] = [];
+
+  /** Fails every file while `offline`, else reports it done and records which slot's bytes it holds. */
+  const reader: ExporterType = {
+    pluginKind: 'exporter',
+    typeId: 'slot-reader',
+    displayName: 'Slot reader',
+    config: z.object({}),
+    create: () => ({
+      validate: async () => [],
+      export: async function* (files) {
+        for (const file of files) {
+          if (offline) {
+            yield { file, status: 'failed', error: 'reader offline' };
+            continue;
+          }
+          const bytes = await readFile(file.path);
+          const own = await Promise.all(SLOTS.map((slot) => readFile(path.join(cards, slot, ...SLOT_RELPATH.split('/')))));
+          read.push(SLOTS[own.findIndex((b) => b.equals(bytes))] ?? 'neither');
+          yield { file, status: 'done', location: 'read' };
+        }
+      },
+    }),
+  };
+
+  beforeAll(async () => {
+    cards = await mkdtemp(path.join(tmpdir(), 'aim-slots-'));
+    for (const [i, slot] of SLOTS.entries()) {
+      const file = path.join(cards, slot, ...SLOT_RELPATH.split('/'));
+      await mkdir(path.dirname(file), { recursive: true });
+      // Same date, another camera body: other bytes under one relpath.
+      await writeTinyJpeg(file, { DateTimeOriginal: '2026:10:23 14:30:01', Model: `Body ${i + 1}` });
+    }
+    worker = await startWorker({ sources: [new TwoSlotCamera(cards)] });
+    worker.plugins.register(reader);
+    await worker.waitFor((s) => s.devices.some((d) => d.id === 'cam-slots' && d.state === 'waiting'), 15_000);
+    worker.writeSettings({
+      version: 1,
+      general: { auto_import: false, thumbnails: false },
+      exporters: [{ id: 'reader', type: 'slot-reader', name: 'Reader', order: 0, enabled: true, config: {} }],
+    });
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+    await rm(cards, { recursive: true, force: true });
+  });
+
+  it("retries each slot's copy from its own slot", async () => {
+    const id = await worker.queue.enqueue('cam-slots', 'manual');
+    await worker.queue.drain();
+    expect(jobOf(worker, id)).toMatchObject({ status: 'failed', files_total: 2, files_failed: 2 });
+    expect(planRetry(worker.db, id).files.map((f) => f.relpath)).toEqual([SLOT_RELPATH, SLOT_RELPATH]);
+
+    offline = false;
+    const retryId = await requestRetry({ db: worker.db, devices: worker.devices, queue: worker.queue }, id);
+    await worker.queue.drain();
+
+    expect(jobOf(worker, retryId)).toMatchObject({ status: 'success', files_total: 2, files_done: 2 });
+    expect(read).toEqual(SLOTS);
   });
 });

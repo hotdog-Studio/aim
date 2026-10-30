@@ -1,11 +1,11 @@
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { exportResults, importedFiles, jobFiles, jobLog, jobs, settings } from '@aim/core/db';
+import { exportResults, importedFiles, jobFiles, jobLog, jobs } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import type { NotifyEvent } from '@aim/core/notifications';
 import type { ExporterType, MediaFile, TransformerType } from '@aim/core/plugins';
@@ -16,6 +16,7 @@ import { startWorker } from '../../test/harness.ts';
 import type { TestWorker } from '../../test/harness.ts';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
+import { tree } from '../../test/helpers/tree.ts';
 import { runImport } from '../importer.ts';
 import { CancelToken } from '../jobs.ts';
 import { loadDropIns } from '../plugins/load.ts';
@@ -475,15 +476,6 @@ const BASIC_ORIGINALS = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.ARW', 'DSC000
   (name) => `originals/${name}`,
 );
 
-/** Every file under `root`, as sorted POSIX paths relative to it. */
-async function tree(root: string): Promise<string[]> {
-  const entries = await readdir(root, { recursive: true, withFileTypes: true });
-  return entries
-    .filter((e) => e.isFile())
-    .map((e) => path.relative(root, path.join(e.parentPath, e.name)).split(path.sep).join('/'))
-    .sort((a, b) => a.localeCompare(b));
-}
-
 describe('transforms through the worker', { timeout: 30_000 }, () => {
   const CARDS = [
     'proxy', 'dropped', 'flaky', 'ghost', 'clash', 'refused', 'phase', 'nameless', 'still', 'cased', 'spaced',
@@ -670,14 +662,12 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
 
   /** Jobs are started by hand, so auto-import is off. */
   function configure(exporters: Array<Record<string, unknown>>, transforms: Array<Record<string, unknown>>): void {
-    const doc = {
+    worker.writeSettings({
       version: 1,
       general: { auto_import: false, thumbnails: false },
       exporters: exporters.map((e) => ({ enabled: true, ...e })),
       transforms,
-    };
-    worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
-    worker.settings.reload();
+    });
   }
 
   async function importCard(volumeId: string): Promise<JobRow> {

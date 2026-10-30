@@ -1,4 +1,16 @@
-import { LAYOUT_PRESETS, FolderLayoutSchema, SAMPLE_FILES, previewLayout, resolvePath, sanitizeSegment, validateLayout, pickDate } from './index.ts';
+import { z } from 'zod';
+import {
+  LAYOUT_PRESETS,
+  FolderLayoutSchema,
+  SAMPLE_FILES,
+  layoutIssues,
+  previewLayout,
+  refineLayout,
+  resolvePath,
+  sanitizeSegment,
+  validateLayout,
+  pickDate,
+} from './index.ts';
 import type { FolderLayout, TokenContext } from './index.ts';
 import { renderTemplate } from './tokens.ts';
 
@@ -174,6 +186,33 @@ test('validateLayout flags malformed tokens and stray braces once each', () => {
   expect(validateLayout(layout({ folder_template: '{YYYY/{MM}' }))).toEqual(['Unbalanced or malformed token near "{YYYY/"']);
   expect(validateLayout(layout({ filename_template: '{filename}}' }))).toEqual(['Unbalanced or malformed token near "}"']);
   expect(validateLayout(layout({ folder_template: '{{literal}}/{YYYY}' }))).toEqual([]);
+});
+
+test('layoutIssues names the template each problem is in; validateLayout lists their messages once each', () => {
+  const both = layout({ folder_template: '{nope}/{YYYY', filename_template: '{nope}' });
+  expect(layoutIssues(both)).toEqual([
+    { key: 'filename_template', message: 'Filename template must contain {filename}, {stem} or {seq}' },
+    { key: 'folder_template', message: 'Unbalanced or malformed token near "{YYYY"' },
+    { key: 'folder_template', message: 'Unknown token {nope}' },
+    { key: 'filename_template', message: 'Unknown token {nope}' },
+  ]);
+  expect(validateLayout(both)).toEqual([
+    'Filename template must contain {filename}, {stem} or {seq}',
+    'Unbalanced or malformed token near "{YYYY"',
+    'Unknown token {nope}',
+  ]);
+  expect(layoutIssues(layout({ filename_template: '{stem|bogus}.{ext}' }))).toEqual([
+    { key: 'filename_template', message: 'Unknown filter "bogus"' },
+  ]);
+});
+
+test('refineLayout makes a config schema holding a layout refuse a template with bad syntax, at its key', () => {
+  const ConfigSchema = FolderLayoutSchema.extend({ root: z.string() }).superRefine(refineLayout);
+  const refused = ConfigSchema.safeParse({ root: '/import', folder_template: '{YYYY}/{camera|bogus}' });
+  expect(refused.error?.issues.map(({ path, message }) => ({ path, message }))).toEqual([
+    { path: ['folder_template'], message: 'Unknown filter "bogus"' },
+  ]);
+  expect(ConfigSchema.safeParse({ root: '/import', folder_template: '{YYYY}/{camera|slug}' }).success).toBe(true);
 });
 
 test('previewLayout builds paths and a counted tree', () => {

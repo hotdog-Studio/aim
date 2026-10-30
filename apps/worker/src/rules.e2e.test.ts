@@ -1,9 +1,9 @@
-import { readdir, rm } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { exportResults, jobFiles, jobs, settings, volumes } from '@aim/core/db';
+import { exportResults, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { JobFileRow, JobRow, VolumeRow } from '@aim/core/db';
 import type { DeviceState, DeviceView, StateSnapshot } from '@aim/core/events';
 import type { ExporterType } from '@aim/core/plugins';
@@ -11,6 +11,7 @@ import type { SettingsSnapshot } from '@aim/core/rules';
 import { copyCard, fixtureCard } from '../../../test/helpers/cards.ts';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
+import { tree } from '../test/helpers/tree.ts';
 
 /** Holds its job in `uploading` until the job is cancelled, so a test can act while it runs. */
 const held: ExporterType = {
@@ -29,15 +30,6 @@ const held: ExporterType = {
 
 const NEW_CARD = 'New card: set rules or import';
 
-/** Every file under `root`, as sorted POSIX paths relative to it. */
-async function tree(root: string): Promise<string[]> {
-  const entries = await readdir(root, { recursive: true, withFileTypes: true });
-  return entries
-    .filter((e) => e.isFile())
-    .map((e) => path.relative(root, path.join(e.parentPath, e.name)).split(path.sep).join('/'))
-    .sort((a, b) => a.localeCompare(b));
-}
-
 const deviceIn = (s: StateSnapshot, id: string): DeviceView | undefined => s.devices.find((d) => d.id === id);
 
 describe('per-card rules end to end', { timeout: 30_000 }, () => {
@@ -51,13 +43,11 @@ describe('per-card rules end to end', { timeout: 30_000 }, () => {
    * with PATCH and lets the auto-import they allow run.
    */
   function configure(exporters: Array<Record<string, unknown>>): void {
-    const doc = {
+    worker.writeSettings({
       version: 1,
       general: { auto_import: true, ask_on_new_card: true, poll_interval_s: 1, thumbnails: false },
       exporters,
-    };
-    worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
-    worker.settings.reload();
+    });
   }
 
   const lastJobOf = (volumeId: string): JobRow | undefined =>
@@ -65,10 +55,6 @@ describe('per-card rules end to end', { timeout: 30_000 }, () => {
   const filesOf = (jobId: number): JobFileRow[] =>
     worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).orderBy(jobFiles.relpath).all();
   const volumeOf = (id: string): VolumeRow | undefined => worker.db.select().from(volumes).where(eq(volumes.id, id)).get();
-
-  async function stateOf(): Promise<StateSnapshot> {
-    return (await (await worker.get('/state')).json()) as StateSnapshot;
-  }
 
   /** Plugs a copy of the fixture card `fixture` as `<fakeDir>/<name>` and waits for it to reach `state`. */
   async function plug(name: string, fixture: string, state: DeviceState): Promise<DeviceView> {
@@ -82,40 +68,10 @@ describe('per-card rules end to end', { timeout: 30_000 }, () => {
     await worker.waitFor((s) => deviceIn(s, `fake-${name}`) === undefined, 15_000);
   }
 
-  /** A request with the bearer token; a body is sent as JSON (an empty JSON body is a 400). */
-  function send(method: string, route: string, body?: unknown): Promise<Response> {
-    const auth = { Authorization: `Bearer ${worker.token}` };
-    if (body === undefined) return fetch(worker.url + route, { method, headers: auth });
-    return fetch(worker.url + route, {
-      method,
-      headers: { ...auth, 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-  }
-
   async function patchOk(volumeId: string, body: unknown): Promise<VolumeRow> {
-    const res = await send('PATCH', `/volumes/${volumeId}`, body);
+    const res = await worker.send('PATCH', `/volumes/${volumeId}`, body);
     expect(res.status, await res.clone().text()).toBe(200);
     return (await res.json()) as VolumeRow;
-  }
-
-  /**
-   * Waits until the card's latest job has left the queued and running states, in its row and in
-   * the queue: the importer writes the terminal row before the queue lets the job go (R37).
-   */
-  async function finishedJob(volumeId: string): Promise<JobRow> {
-    let id = 0;
-    await vi.waitFor(
-      () => {
-        const job = lastJobOf(volumeId);
-        expect(job).toBeDefined();
-        expect(['queued', 'running']).not.toContain(job!.status);
-        id = job!.id;
-      },
-      { timeout: 15_000, interval: 50 },
-    );
-    await worker.waitFor((s) => !s.jobs.some((j) => j.id === id) && !s.queue.includes(id), 15_000);
-    return lastJobOf(volumeId)!;
   }
 
   beforeAll(async () => {
@@ -134,7 +90,7 @@ describe('per-card rules end to end', { timeout: 30_000 }, () => {
     expect(await plug('basic', 'basic', 'waiting')).toMatchObject({ message: NEW_CARD, hasRules: false });
     await patchOk('fake-basic', { rules: { exporters: ['nas'] } });
 
-    const job = await finishedJob('fake-basic');
+    const job = await worker.finishedJob('fake-basic');
     expect(job).toMatchObject({ status: 'success', files_done: 5 });
     const results = worker.db.select().from(exportResults).where(eq(exportResults.job_id, job.id)).all();
     expect(results).toHaveLength(5);
@@ -149,7 +105,7 @@ describe('per-card rules end to end', { timeout: 30_000 }, () => {
     await plug('second-camera', 'second-camera', 'waiting');
     await patchOk('fake-second-camera', { rules: { exporter_overrides: { nas: { folder_template: 'Drone/{YYYY}' } } } });
 
-    const job = await finishedJob('fake-second-camera');
+    const job = await worker.finishedJob('fake-second-camera');
     expect(job).toMatchObject({ status: 'success', files_done: 3 });
     const drone = ['DJI_0001.JPG', 'DJI_0002.JPG', 'DJI_0003.JPG'];
     expect((await tree(rootOf(nas))).filter((f) => f.includes('DJI_'))).toEqual(drone.map((f) => `Drone/2026/${f}`));
@@ -161,7 +117,7 @@ describe('per-card rules end to end', { timeout: 30_000 }, () => {
   it('leaves a card whose rules turn auto-import off waiting when it is plugged in', async () => {
     await plug('noexif', 'noexif', 'waiting');
     await patchOk('fake-noexif', { rules: { auto_import: false } });
-    expect(deviceIn(await stateOf(), 'fake-noexif')).toMatchObject({ state: 'waiting', message: 'Auto-import is off' });
+    expect(deviceIn(await worker.state(), 'fake-noexif')).toMatchObject({ state: 'waiting', message: 'Auto-import is off' });
 
     await unplug('noexif');
     expect(await plug('noexif', 'noexif', 'waiting')).toMatchObject({ message: 'Auto-import is off', hasRules: true });
@@ -172,7 +128,7 @@ describe('per-card rules end to end', { timeout: 30_000 }, () => {
     await plug('pair-sidecar', 'pair-sidecar', 'waiting');
     await patchOk('fake-pair-sidecar', { rules: { clock_offset: '+1h' } });
 
-    const job = await finishedJob('fake-pair-sidecar');
+    const job = await worker.finishedJob('fake-pair-sidecar');
     expect(job.status).toBe('success');
     // Both files carry DateTimeOriginal 2026:10:23 10:00:01 (test/fixtures/cards.ts).
     const taken = filesOf(job.id).filter((f) => f.status !== 'ignored').map((f) => [f.relpath, f.taken_at]);
@@ -186,7 +142,7 @@ describe('per-card rules end to end', { timeout: 30_000 }, () => {
     await plug('clips', 'basic', 'waiting');
     await patchOk('fake-clips', { rules: { extensions: 'mp4' } });
 
-    const job = await finishedJob('fake-clips');
+    const job = await worker.finishedJob('fake-clips');
     expect(job).toMatchObject({ status: 'success', files_total: 1 });
     const files = filesOf(job.id);
     expect(files.filter((f) => f.status !== 'ignored').map((f) => [f.relpath, f.status])).toEqual([
@@ -201,7 +157,7 @@ describe('per-card rules end to end', { timeout: 30_000 }, () => {
     await unplug('nodcim');
     await copyCard(fixtureCard('nodcim'), path.join(worker.fakeDir, 'nodcim'), { staged: true });
 
-    const job = await finishedJob('fake-nodcim');
+    const job = await worker.finishedJob('fake-nodcim');
     expect(job).toMatchObject({ status: 'success', files_done: 1 });
     expect(filesOf(job.id).map((f) => [f.relpath, f.status])).toEqual([['REC001.MP4', 'imported']]);
   });
@@ -214,13 +170,13 @@ describe('per-card rules end to end', { timeout: 30_000 }, () => {
       const id = lastJobOf('fake-dupes')!.id;
       await worker.waitFor((s) => s.jobs.some((j) => j.id === id && j.phase === 'uploading'));
 
-      const busy = await send('DELETE', '/volumes/fake-dupes/history');
+      const busy = await worker.send('DELETE', '/volumes/fake-dupes/history');
       expect(busy.status).toBe(409);
       expect(await busy.json()).toEqual({ error: 'Import in progress' });
 
       expect((await worker.post(`/jobs/${id}/cancel`)).ok).toBe(true);
-      expect((await finishedJob('fake-dupes')).status).toBe('cancelled');
-      expect((await send('DELETE', '/volumes/fake-dupes/history')).status).toBe(200);
+      expect((await worker.finishedJob('fake-dupes')).status).toBe('cancelled');
+      expect((await worker.send('DELETE', '/volumes/fake-dupes/history')).status).toBe(200);
     } finally {
       configure([nas, backup]);
     }
@@ -244,9 +200,9 @@ describe('per-card rules end to end', { timeout: 30_000 }, () => {
     await plug('strict', 'noexif', 'waiting');
     await patchOk('fake-strict', { rules: { auto_import: false } });
 
-    expect((await send('PATCH', '/volumes/fake-strict', { rules: { bogus: 1 } })).status).toBe(400);
+    expect((await worker.send('PATCH', '/volumes/fake-strict', { rules: { bogus: 1 } })).status).toBe(400);
     // R124: a card may override only the key its exporter's type offers (folder: folder_template).
-    const root = await send('PATCH', '/volumes/fake-strict', { rules: { exporter_overrides: { nas: { root: '/elsewhere' } } } });
+    const root = await worker.send('PATCH', '/volumes/fake-strict', { rules: { exporter_overrides: { nas: { root: '/elsewhere' } } } });
     expect(root.status).toBe(400);
     expect(await root.json()).toEqual({ errors: [{ path: 'rules', message: 'Override "root" is not allowed for exporter "nas"' }] });
     expect(volumeOf('fake-strict')?.rules).toBe(JSON.stringify({ auto_import: false }));
@@ -256,18 +212,27 @@ describe('per-card rules end to end', { timeout: 30_000 }, () => {
     await plug('values', 'noexif', 'waiting');
     await patchOk('fake-values', { rules: { auto_import: false } });
 
-    const typed = await send('PATCH', '/volumes/fake-values', { rules: { exporter_overrides: { nas: { folder_template: 42 } } } });
+    const typed = await worker.send('PATCH', '/volumes/fake-values', { rules: { exporter_overrides: { nas: { folder_template: 42 } } } });
     expect(typed.status).toBe(400);
     expect(await typed.json()).toEqual({
       errors: [{ path: 'rules.exporter_overrides.nas.folder_template', message: expect.any(String) }],
     });
+    // A template's syntax is the schema's too, as in Settings.
+    const syntax = await worker.send('PATCH', '/volumes/fake-values', {
+      rules: { exporter_overrides: { nas: { folder_template: 'Drone/{YYYY' } } },
+    });
+    expect(syntax.status).toBe(400);
+    expect(await syntax.json()).toEqual({
+      errors: [{ path: 'rules.exporter_overrides.nas.folder_template', message: 'Unbalanced or malformed token near "{YYYY"' }],
+    });
+    expect(volumeOf('fake-values')?.rules).toBe(JSON.stringify({ auto_import: false }));
 
     // `lost` has a type no plugin provides, so nothing can check an override for it; `backup`'s
     // stored root is invalid, which is the instance's problem (Settings), not the card's.
     const lost = { id: 'lost', type: 'lost-drop-in', name: 'Lost', order: 2, enabled: false, config: {} };
     configure([nas, { ...backup, config: { root: 42 } }, lost]);
     try {
-      const unknown = await send('PATCH', '/volumes/fake-values', { rules: { exporter_overrides: { lost: {} } } });
+      const unknown = await worker.send('PATCH', '/volumes/fake-values', { rules: { exporter_overrides: { lost: {} } } });
       expect(unknown.status).toBe(400);
       expect(await unknown.json()).toEqual({
         errors: [{ path: 'rules.exporter_overrides.lost', message: 'Unknown exporter type "lost-drop-in"' }],

@@ -66,16 +66,19 @@ export async function exportPhase(st: JobState, card: MountedCard): Promise<void
     })),
   );
   if (!st.token.cancelled) failIfNoneCanRun(st, prepared);
-  await runInOrder(st, card, prepared, false);
+  await runInOrder(st, card, prepared);
   if (st.token.cancelled) st.progress.skipUnfinished();
 }
 
-/** The instances one after another until a cancel; `recheck` once one of them has run. */
-async function runInOrder(st: JobState, card: MountedCard, prepared: Prepared[], recheck: boolean): Promise<void> {
-  const [next, ...rest] = prepared;
-  if (next === undefined || st.token.cancelled) return;
-  await runInstance(st, card, next, recheck);
-  await runInOrder(st, card, rest, recheck || typeof next.ready !== 'string');
+/** The instances one after another until a cancel; each after one that ran checks `validate()` again. */
+async function runInOrder(st: JobState, card: MountedCard, prepared: Prepared[]): Promise<void> {
+  let recheck = false;
+  for (const next of prepared) {
+    if (st.token.cancelled) return;
+    // In turn by design, so S9382 (await in a loop) is waived: one that ran may have filled a disk the next shares.
+    await runInstance(st, card, next, recheck); // NOSONAR
+    recheck ||= typeof next.ready !== 'string';
+  }
 }
 
 /**
