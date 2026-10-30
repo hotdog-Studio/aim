@@ -123,14 +123,22 @@ function listed(file: MediaFile, ids: Map<string, string | undefined>, key: stri
 }
 
 /**
+ * How the lines `immich upload` itself prints start (3.3.5's `checkForDuplicates` and
+ * `uploadFiles`), and its next `- ` entry: a multi-line error ends at the first of them.
+ */
+const CLI_LOG_STARTS = ['- ', 'Received ', 'Found ', 'Failed to ', 'All assets were already', 'Uploading ', 'Successfully uploaded ', 'Skipped '];
+const isCliLogLine = (line: string): boolean => CLI_LOG_STARTS.some((start) => line.startsWith(start));
+
+/**
  * The CLI's own `- <path> - <error>` entry for a file it could not hash or upload, the error kept
- * whole over the lines after it up to the next entry. `log` is the output before the `-j` result.
+ * whole over the lines after it up to the CLI's next log line or entry. `log` is the output
+ * before the `-j` result.
  */
 function failureText(log: string[], resolved: string): string | undefined {
   const prefix = `- ${resolved} - `;
   const at = log.findIndex((line) => line.startsWith(prefix));
   if (at === -1) return undefined;
-  const next = log.findIndex((line, i) => i > at && line.startsWith('- '));
+  const next = log.findIndex((line, i) => i > at && isCliLogLine(line));
   return [log[at].slice(prefix.length), ...log.slice(at + 1, next === -1 ? undefined : next)].join('\n').trim();
 }
 

@@ -24,15 +24,33 @@ interface CliAsset {
   filepath: string;
 }
 
-/** `immich upload -j` stdout laid out as 2.7.5 prints it: its log lines, then the result indented by 4. */
-function uploadStdout(newAssets: CliAsset[], duplicates: CliAsset[] = [], failed: Array<[string, string]> = []): string {
+const s = (n: number): string => (n === 1 ? '' : 's');
+const entries = (list: Array<[string, string]>): string[] => list.map(([p, error]) => `- ${p} - ${error}`);
+
+/**
+ * `immich upload -j --no-progress` stdout laid out as 3.3.5 prints it (`checkForDuplicates`,
+ * `uploadFiles`, then `uploadBatch`'s result indented by 4). `failed` are uploads it could not
+ * make, `unverified` files it could not hash; each is a `- <path> - <error>` entry.
+ */
+function uploadStdout(
+  newAssets: CliAsset[],
+  duplicates: CliAsset[] = [],
+  failed: Array<[string, string]> = [],
+  unverified: Array<[string, string]> = [],
+): string {
   const newFiles = [...newAssets.map((a) => a.filepath), ...failed.map(([p]) => p)].sort((a, b) => a.localeCompare(b));
   const lines = [
     'Crawling for assets...',
-    `Found ${newFiles.length} new files and ${duplicates.length} duplicates`,
-    `Successfully uploaded ${newAssets.length} new assets (16 B)`,
+    `Received ${newFiles.length + duplicates.length + unverified.length} files (16 B), hashing...`,
+    `Found ${newFiles.length} new files and ${duplicates.length} duplicate${s(duplicates.length)}`,
   ];
-  if (failed.length > 0) lines.push(`Failed to upload ${failed.length} assets:`, ...failed.map(([p, error]) => `- ${p} - ${error}`));
+  if (unverified.length > 0) lines.push(`Failed to verify ${unverified.length} file${s(unverified.length)}:`, ...entries(unverified));
+  if (newFiles.length === 0) {
+    lines.push('All assets were already uploaded, nothing to do.');
+  } else {
+    lines.push(`Uploading ${newFiles.length} asset${s(newFiles.length)} (16 B)`, `Successfully uploaded ${newAssets.length} new asset${s(newAssets.length)} (16 B)`);
+    if (failed.length > 0) lines.push(`Failed to upload ${failed.length} asset${s(failed.length)}:`, ...entries(failed));
+  }
   return [...lines, JSON.stringify({ newFiles, duplicates, newAssets }, undefined, 4), ''].join('\n');
 }
 
@@ -292,6 +310,23 @@ describe('export', () => {
     expect(outcomes(results)).toEqual([
       [first.relpath, 'failed', errors[0]],
       [second.relpath, 'failed', errors[1]],
+    ]);
+  });
+
+  it("ends a file's error at the CLI's own log lines: a file it could not hash gets none of the upload summary (R99)", async () => {
+    const [unread, fresh, refused] = cardFiles(3);
+    const readError = 'Error: EIO: i/o error, read\n    errno: -5';
+    const uploadError = 'Error: Upload failed\n    after 3 attempts';
+    // The verify section is followed by `Uploading …`, `Successfully uploaded …` and `Failed to upload …`.
+    const stdout = uploadStdout([{ id: 'asset-new-1', filepath: asCli(fresh.path) }], [], [[asCli(refused.path), uploadError]], [[asCli(unread.path), readError]]);
+    stubCli(() => Promise.resolve({ ...OK, stdout }));
+
+    const results = await exportAll([unread, fresh, refused]);
+
+    expect(outcomes(results)).toEqual([
+      [unread.relpath, 'failed', readError],
+      [fresh.relpath, 'done', 'asset-new-1'],
+      [refused.relpath, 'failed', uploadError],
     ]);
   });
 

@@ -1,4 +1,6 @@
-// Output captured from @immich/cli 2.7.5 on Node 24 (stack frames trimmed, paths generalised).
+// Output captured from @immich/cli 2.7.5 on Node 24 (stack frames trimmed, paths generalised). The
+// image installs 3.3.5 (Dockerfile), whose bundle prints the same messages: `logError`'s status
+// line and JSON body, `Server Info (via …)`, and the two missing-permission lines.
 
 /** `immich server-info` with nothing listening on the port. */
 export const ECONNREFUSED_STDERR = `node:internal/process/promises:394
