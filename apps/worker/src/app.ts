@@ -130,11 +130,22 @@ async function reportToDevice(db: Db, devices: DeviceManager, job: QueuedJob, st
  * The importer's after-export step: a thumbnail per landed file (from its local copy when a
  * folder exporter made one), when `general.thumbnails` is on. Settings are read per job.
  */
-function thumbnailStep(db: Db, bus: Bus, settings: SettingsStore, configDir: string): ImportDeps['afterExport'] {
+export function thumbnailStep(
+  db: Db,
+  bus: Bus,
+  settings: SettingsStore,
+  configDir: string,
+): NonNullable<ImportDeps['afterExport']> {
   return async (jobId, files, signal) => {
     const { thumbnails, thumb_size: size } = settings.get().general;
     if (!thumbnails) return;
-    const thumbFiles = files.map((f) => ({ rowid: f.fileRowId, path: f.path, kind: f.kind, ext: extOf(f.relpath) }));
+    const thumbFiles = files.map((f) => ({
+      rowid: f.fileRowId,
+      relpath: f.relpath,
+      path: f.path,
+      kind: f.kind,
+      ext: extOf(f.relpath),
+    }));
     await thumbsForJob({ db, configDir, size, bus, signal }, jobId, thumbFiles);
   };
 }

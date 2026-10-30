@@ -509,6 +509,16 @@ describe('thumbStripFiles', () => {
     ]);
   });
 
+  it('takes the thumbnail from the importing job only, not from another job holding the same file', () => {
+    // Job 7 imported B.MP4 again (its history forgotten) and made a thumbnail; row 62 names job 5.
+    db.insert(jobs).values({ id: 7, volume_id: 'v1', status: 'success', started_at: '2026-10-06T10:00:00Z' }).run();
+    db.insert(jobFiles).values({ id: 70, job_id: 7, relpath: 'DCIM/B.MP4', size: 2, mtime: 2, status: 'imported', thumb: 1 }).run();
+
+    expect(thumbStripFiles(db, 6).find((f) => f.rowid === 62)).toMatchObject({ thumb: false });
+    expect(thumbSource(db, 62)).toBeNull();
+    expect(thumbSource(db, 61)).toEqual({ jobId: 5, rowid: 50 });
+  });
+
   it('finds the importing row by relpath, not by scanning the importing job (and the route’s lookup too)', () => {
     // A 10,000-file card imported again would otherwise scan job 5's rows once per skipped file.
     const prepare = vi.spyOn(db.sqlite, 'prepare');

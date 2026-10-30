@@ -10,6 +10,7 @@ import { thumbPath } from '@aim/core/media';
 import type { Bus } from './bus.ts';
 import { jobLogger } from './context.ts';
 import { getExiftool } from './dates.ts';
+import { messageOf } from './errors.ts';
 import { commandExists, run } from './sys.ts';
 
 export interface ThumbInput {
@@ -22,6 +23,8 @@ export interface ThumbInput {
 export interface ThumbFile extends ThumbInput {
   /** The file's `job_files.id`. */
   rowid: number;
+  /** Names the file in the job log. */
+  relpath: string;
 }
 
 export interface ThumbsDeps {
@@ -43,7 +46,9 @@ const WEBP_QUALITY = 60;
 /**
  * EXIF orientation → whether to mirror the image left to right and the clockwise turn after it
  * that shows it upright. sharp mirrors first and then turns, whatever the call order (its typings
- * say otherwise; the orientation test checks this table against libvips' own auto-orient).
+ * say otherwise). Observed with sharp 0.35.5; re-check on a sharp bump: thumbs.test.ts pins that
+ * order ("sharp, as the UPRIGHT table relies on it") and checks this table against libvips' own
+ * auto-orient.
  */
 const UPRIGHT: ReadonlyMap<number, { flop: boolean; angle: number }> = new Map([
   [1, { flop: false, angle: 0 }],
@@ -81,6 +86,9 @@ const STILL_SIGNATURES: ReadonlyArray<ReadonlyArray<readonly [offset: number, by
 ];
 const SIGNATURE_BYTES = 12;
 
+/** A failure's reason as one log line: libvips repeats its message over several, ffmpeg's stderr may run on. */
+const reasonOf = (e: unknown): string => messageOf(e).split('\n', 1)[0]!.trim();
+
 /**
  * Writes the WebP from image bytes, upright by `orientation` when given, else by the image's own
  * EXIF orientation. Always from a buffer, never a path: libvips keeps the files it read open in
@@ -100,31 +108,34 @@ async function writeWebp(image: Buffer, out: string, size: number, orientation?:
 
 /**
  * The photo's bytes when they are a still worth handing to sharp: a still image's signature and
- * at most STILL_MAX_BYTES. Anything else (a `.wav` or `.webm` added to the extensions) is never
- * read whole, so a 2 GB recording is no 2 GB buffer.
+ * at most STILL_MAX_BYTES; else why not. Anything else (a `.wav` or `.webm` added to the
+ * extensions) is never read whole, so a 2 GB recording is no 2 GB buffer.
  */
-async function stillBytes(src: string): Promise<Buffer | undefined> {
+async function stillBytes(src: string): Promise<Buffer | string> {
   const handle = await open(src);
   try {
-    if ((await handle.stat()).size > STILL_MAX_BYTES) return undefined;
+    if ((await handle.stat()).size > STILL_MAX_BYTES) return 'too large for a still image';
     const { buffer, bytesRead } = await handle.read(Buffer.alloc(SIGNATURE_BYTES), 0, SIGNATURE_BYTES, 0);
     const head = buffer.toString('latin1', 0, bytesRead);
-    if (!STILL_SIGNATURES.some((parts) => parts.every(([at, bytes]) => head.startsWith(bytes, at)))) return undefined;
+    if (!STILL_SIGNATURES.some((parts) => parts.every(([at, bytes]) => head.startsWith(bytes, at)))) return 'not a still image';
   } finally {
     await handle.close();
   }
   return readFile(src);
 }
 
-/** The photo as sharp decodes it; false when it is no still or sharp cannot decode it (the caller then tries the embedded preview). */
-async function fromImage(src: string, out: string, size: number): Promise<boolean> {
+/**
+ * The photo as sharp decodes it: undefined once written, else why not (no still, a format this
+ * libvips cannot decode such as HEVC HEIC, or unreadable); the caller then tries the embedded preview.
+ */
+async function fromImage(src: string, out: string, size: number): Promise<string | undefined> {
   try {
     const image = await stillBytes(src);
-    if (image === undefined) return false;
+    if (typeof image === 'string') return image;
     await writeWebp(image, out, size);
-    return true;
-  } catch {
-    return false; // a format this libvips cannot decode (HEVC HEIC), or unreadable
+    return undefined;
+  } catch (e) {
+    return reasonOf(e);
   }
 }
 
@@ -149,77 +160,109 @@ async function extracted(tag: 'PreviewImage' | 'ThumbnailImage', src: string, de
 }
 
 /**
- * The camera's embedded JPEG, so no RAW (or HEVC) decoding is needed: `PreviewImage`, else the
- * smaller `ThumbnailImage`, turned upright by the file's own orientation, which the preview does
- * not carry. R121: exiftool writes it to a temp file beside the thumb, removed here.
+ * The camera's embedded JPEG, so no RAW (or HEVC) decoding is needed: `PreviewImage`, else (none,
+ * or one sharp cannot decode) the smaller `ThumbnailImage`, turned upright by the file's own
+ * orientation, which the preview does not carry. Throws why there is none. R121: exiftool writes
+ * each to a temp file beside the thumb, removed here.
  */
-async function fromPreview(src: string, out: string, size: number): Promise<boolean> {
+async function fromPreview(src: string, out: string, size: number): Promise<void> {
   const temp = `${out}.preview`;
+  let undecodable: unknown;
+  const fromTag = async (tag: 'PreviewImage' | 'ThumbnailImage'): Promise<boolean> => {
+    if (!(await extracted(tag, src, temp))) return false;
+    try {
+      await writeWebp(await readFile(temp), out, size, await orientationOf(src));
+      return true;
+    } catch (e) {
+      undecodable ??= e;
+      return false;
+    }
+  };
   try {
-    const found = (await extracted('PreviewImage', src, temp)) || (await extracted('ThumbnailImage', src, temp));
-    if (!found) return false;
-    await writeWebp(await readFile(temp), out, size, await orientationOf(src));
-    return true;
+    if ((await fromTag('PreviewImage')) || (await fromTag('ThumbnailImage'))) return;
   } finally {
     await rm(temp, { force: true });
   }
+  throw new Error(undecodable === undefined ? 'no embedded preview' : `cannot decode the embedded preview: ${reasonOf(undecodable)}`);
 }
 
 /** One frame at 1 s as PNG on stdout, read as latin1 so the bytes come back intact. */
-async function fromVideo(src: string, out: string, size: number): Promise<boolean> {
-  if (!(await commandExists('ffmpeg'))) return false;
+async function fromVideo(src: string, out: string, size: number): Promise<void> {
+  if (!(await commandExists('ffmpeg'))) throw new Error('ffmpeg not found');
   const args = [
     '-hide_banner', '-loglevel', 'error', '-ss', '1', '-i', src, '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', '-',
   ];
   const opts = { encoding: 'latin1', timeoutMs: FFMPEG_TIMEOUT_MS, maxBuffer: FRAME_MAX_BYTES } as const;
   const { stdout } = await run('ffmpeg', args, opts);
   await writeWebp(Buffer.from(stdout, 'latin1'), out, size);
-  return true;
 }
 
-async function render(input: ThumbInput, out: string, size: number): Promise<boolean> {
+/** Writes the thumbnail, or throws why there is none. */
+async function render(input: ThumbInput, out: string, size: number): Promise<void> {
   if (input.kind === 'video') return fromVideo(input.path, out, size);
   if (RAW_EXTENSIONS.has(input.ext.toLowerCase())) return fromPreview(input.path, out, size);
   // Any other photo by its content (a still's signature, so `.insp` reads as the JPEG it is); one
   // that is no still, or that sharp cannot decode (HEVC HEIC on the prebuilt libvips), gives its
   // embedded preview.
-  return (await fromImage(input.path, out, size)) || fromPreview(input.path, out, size);
+  const notDecoded = await fromImage(input.path, out, size);
+  if (notDecoded === undefined) return;
+  try {
+    await fromPreview(input.path, out, size);
+  } catch (e) {
+    throw new Error(`${notDecoded}; ${reasonOf(e)}`);
+  }
 }
 
 /**
  * A `size` px WebP of the photo or video at `input.path`, written to `out`. False, never a throw,
  * when the file cannot be read or decoded, a RAW has no embedded preview, or ffmpeg is missing or
- * fails; no file is left at `out` then.
+ * fails; no file is left at `out` then, and `warn` gets the reason.
  */
-export async function makeThumb(input: ThumbInput, out: string, size = DEFAULT_SIZE): Promise<boolean> {
-  const made = await render(input, out, size).catch(() => false);
-  if (!made) await rm(out, { force: true }).catch(() => undefined);
-  return made;
+export async function makeThumb(
+  input: ThumbInput,
+  out: string,
+  size = DEFAULT_SIZE,
+  warn?: (reason: string) => void,
+): Promise<boolean> {
+  try {
+    await render(input, out, size);
+    return true;
+  } catch (e) {
+    warn?.(reasonOf(e));
+    await rm(out, { force: true }).catch(() => undefined);
+    return false;
+  }
 }
 
 /**
  * Thumbnails for a job's landed files, `concurrency` at a time; each one made sets its row's
- * `job_files.thumb`. Stops starting new ones once `signal` aborts. Resolves with how many were made.
+ * `job_files.thumb`, and each one that could not be made or flagged is a warn line. Stops
+ * starting new ones once `signal` aborts. Resolves with how many were made once every one
+ * started has ended, so none still reads a file its job has moved on from.
  */
 export async function thumbsForJob(deps: ThumbsDeps, jobId: number, files: ThumbFile[]): Promise<number> {
   const limit = pLimit(deps.concurrency ?? DEFAULT_CONCURRENCY);
   const make = deps.makeThumb ?? makeThumb;
+  const log = jobLogger(deps.db, deps.bus, jobId);
   let made = 0;
   let stopped = false;
-  await Promise.all(
+  const ended = await Promise.allSettled(
     files.map((file) =>
       limit(async () => {
         if (deps.signal?.aborted) {
           stopped = true;
           return;
         }
-        if (!(await make(file, thumbPath(deps.configDir, jobId, file.rowid), deps.size))) return;
+        const warn = (reason: string): void => log('warn', `No thumbnail for ${file.relpath}: ${reason}`);
+        if (!(await make(file, thumbPath(deps.configDir, jobId, file.rowid), deps.size, warn))) return;
         deps.db.update(jobFiles).set({ thumb: 1 }).where(eq(jobFiles.id, file.rowid)).run();
         made++;
       }),
     ),
   );
-  const log = jobLogger(deps.db, deps.bus, jobId);
+  ended.forEach((result, i) => {
+    if (result.status === 'rejected') log('warn', `Thumbnail of ${files[i]!.relpath} failed: ${reasonOf(result.reason)}`);
+  });
   if (stopped) log('info', `Thumbnails stopped by the cancel: ${made} of ${files.length} made`);
   else log('info', `Made ${made} of ${files.length} thumbnails`);
   return made;

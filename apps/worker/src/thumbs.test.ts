@@ -17,6 +17,7 @@ import { endExiftool, getExiftool } from './dates.ts';
 import { SysError, commandExists, run, setRunner } from './sys.ts';
 import type { RunOptions } from './sys.ts';
 import { clearThumbs, makeThumb, thumbsForJob } from './thumbs.ts';
+import type { ThumbInput } from './thumbs.ts';
 
 // A pass-through spy, so a test can tell whether a file was read whole.
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -313,6 +314,119 @@ describe('makeThumb for a RAW file', () => {
       });
     }
   });
+
+  it('uses the ThumbnailImage when sharp cannot decode the PreviewImage', async () => {
+    const preview = path.join(dir, 'preview.jpg');
+    await solidImage(preview, 320, 240, 'jpeg');
+    const src = path.join(dir, 'DSC00006.ARW');
+    await writeRaw(src, preview);
+    // exiftool cannot write a PreviewImage into a JPEG: this one comes out as bytes no decoder reads.
+    const exiftool = getExiftool();
+    const extract = exiftool.extractBinaryTag.bind(exiftool);
+    const junkPreview = async (dest: string): Promise<void> => {
+      await mkdir(path.dirname(dest), { recursive: true }); // as exiftool does
+      await writeFile(dest, 'not an image');
+    };
+    const extracted = vi
+      .spyOn(exiftool, 'extractBinaryTag')
+      .mockImplementation((tag, file, dest) => (tag === 'PreviewImage' ? junkPreview(dest) : extract(tag, file, dest)));
+    const out = path.join(dir, 'thumbs', '1', '6.webp');
+    try {
+      expect(await makeThumb({ path: src, kind: 'photo', ext: 'arw' }, out)).toBe(true);
+      expect(extracted.mock.calls.map(([tag]) => tag)).toEqual(['PreviewImage', 'ThumbnailImage']);
+    } finally {
+      extracted.mockRestore();
+    }
+
+    expect(await metaOf(out)).toMatchObject({ format: 'webp', width: 160, height: 120 });
+    expect(await readdir(path.dirname(out))).toEqual(['6.webp']);
+  });
+});
+
+/**
+ * UPRIGHT (thumbs.ts) is written for sharp applying `flop` before `rotate` whatever the call
+ * order, as observed with sharp 0.35.5. A sharp that honours the call order fails this first.
+ */
+describe('sharp, as the UPRIGHT table relies on it', () => {
+  it('mirrors before it turns, in either call order', async () => {
+    const image = await quadrantImage(path.join(dir, 'quadrants.jpg'));
+    const flopFirst = await sharp(image).flop().rotate(90).png().toBuffer();
+    const rotateFirst = await sharp(image).rotate(90).flop().png().toBuffer();
+
+    // Mirrored, the red top-left quadrant goes top-right; turned 90° clockwise after that, bottom-right.
+    expect(await redCorner(flopFirst)).toBe('bottom-right');
+    expect(await redCorner(rotateFirst)).toBe('bottom-right');
+  });
+});
+
+describe('makeThumb failure reasons', () => {
+  /** makeThumb's answer and every reason it gave for it. */
+  async function reasonsOf(input: ThumbInput, out: string): Promise<{ made: boolean; reasons: string[] }> {
+    const reasons: string[] = [];
+    const made = await makeThumb(input, out, 160, (reason) => reasons.push(reason));
+    return { made, reasons };
+  }
+
+  it('gives none for a thumbnail it made', async () => {
+    const src = path.join(dir, 'DSC00001.JPG');
+    await writeFile(src, TINY_JPEG);
+    expect(await reasonsOf({ path: src, kind: 'photo', ext: 'jpg' }, path.join(dir, 'made.webp'))).toEqual({ made: true, reasons: [] });
+  });
+
+  it('gives one for a file that is no still and has no embedded preview', async () => {
+    const src = path.join(dir, 'EMPTY.JPG');
+    await writeFile(src, '');
+    expect(await reasonsOf({ path: src, kind: 'photo', ext: 'jpg' }, path.join(dir, 'empty.webp'))).toEqual({
+      made: false,
+      reasons: ['not a still image; no embedded preview'],
+    });
+  });
+
+  it("gives sharp's decode error for a photo it cannot decode that has no preview", async () => {
+    const src = path.join(dir, 'IMG_0003.HEIC');
+    await writeTagged(src, { orientation: 1 }); // a tag, so there is an EXIF segment to cut after
+    await dropImageData(src);
+    const { made, reasons } = await reasonsOf({ path: src, kind: 'photo', ext: 'heic' }, path.join(dir, 'heic.webp'));
+    expect(made).toBe(false);
+    // sharp's own error, on one line though libvips repeats its message over several.
+    expect(reasons).toEqual([expect.stringMatching(/^[^\n]*VipsJpeg[^\n]*; no embedded preview$/)]);
+  });
+
+  it('gives one for a RAW without a preview, and for one whose previews sharp cannot decode', async () => {
+    const bare = path.join(dir, 'DSC00007.ARW');
+    await writeRaw(bare);
+    expect(await reasonsOf({ path: bare, kind: 'photo', ext: 'arw' }, path.join(dir, 'bare.webp'))).toEqual({
+      made: false,
+      reasons: ['no embedded preview'],
+    });
+
+    // A ThumbnailImage that starts like a JPEG, which is all exiftool checks, and holds no image.
+    const junk = path.join(dir, 'junk.jpg');
+    await writeFile(junk, Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.from('not an image'), Buffer.from([0xff, 0xd9])]));
+    const src = path.join(dir, 'DSC00008.ARW');
+    await writeRaw(src, junk);
+    const { made, reasons } = await reasonsOf({ path: src, kind: 'photo', ext: 'arw' }, path.join(dir, 'junk.webp'));
+    expect(made).toBe(false);
+    expect(reasons).toEqual([expect.stringMatching(/^cannot decode the embedded preview: ./)]);
+  });
+
+  it('gives one for a video without ffmpeg, and passes ffmpeg’s own failure on', async () => {
+    const src = path.join(dir, 'MOV00005.MP4');
+    await writeTinyMp4(src);
+    const empty = path.join(dir, 'no-bin');
+    await mkdir(empty);
+    const clip = { path: src, kind: 'video' as const, ext: 'mp4' };
+    expect(await withPath([empty], () => reasonsOf(clip, path.join(dir, 'clip.webp')))).toEqual({
+      made: false,
+      reasons: ['ffmpeg not found'],
+    });
+
+    setRunner(async (cmd, args) => {
+      throw new SysError(cmd, args, 1, 'moov atom not found');
+    });
+    const failed = await withPath([await fakeFfmpegDir()], () => reasonsOf(clip, path.join(dir, 'clip.webp')));
+    expect(failed).toEqual({ made: false, reasons: [expect.stringMatching(/exited with code 1: moov atom not found$/)] });
+  });
 });
 
 describe('makeThumb for a photo sharp cannot decode', () => {
@@ -436,7 +550,7 @@ const linesOf = (db: Db, jobId: number) =>
   db.select().from(jobLog).where(eq(jobLog.job_id, jobId)).all().map((r) => `${r.level}: ${r.line}`);
 
 describe('thumbsForJob', () => {
-  it('flags only the rows whose thumbnail was made and returns how many', async () => {
+  it('flags only the rows whose thumbnail was made and returns how many, with a warn line for each one it could not make', async () => {
     const { db, jobId } = memoryDb();
     const good = path.join(dir, 'A.JPG');
     const empty = path.join(dir, 'B.JPG');
@@ -445,9 +559,9 @@ describe('thumbsForJob', () => {
     await writeFile(empty, '');
     await solidImage(png, 64, 48, 'png');
     const files = [
-      { rowid: addRow(db, jobId, 'A.JPG'), path: good, kind: 'photo' as const, ext: 'jpg' },
-      { rowid: addRow(db, jobId, 'B.JPG'), path: empty, kind: 'photo' as const, ext: 'jpg' },
-      { rowid: addRow(db, jobId, 'C.PNG'), path: png, kind: 'photo' as const, ext: 'png' },
+      { rowid: addRow(db, jobId, 'DCIM/A.JPG'), relpath: 'DCIM/A.JPG', path: good, kind: 'photo' as const, ext: 'jpg' },
+      { rowid: addRow(db, jobId, 'DCIM/B.JPG'), relpath: 'DCIM/B.JPG', path: empty, kind: 'photo' as const, ext: 'jpg' },
+      { rowid: addRow(db, jobId, 'DCIM/C.PNG'), relpath: 'DCIM/C.PNG', path: png, kind: 'photo' as const, ext: 'png' },
     ];
 
     const made = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus() }, jobId, files);
@@ -455,7 +569,10 @@ describe('thumbsForJob', () => {
     expect(made).toBe(2);
     expect(flagsOf(db, jobId)).toEqual(files.map((f, i) => ({ id: f.rowid, thumb: i === 1 ? 0 : 1 })));
     expect(files.map((f) => existsSync(thumbPath(dir, jobId, f.rowid)))).toEqual([true, false, true]);
-    expect(linesOf(db, jobId)).toEqual(['info: Made 2 of 3 thumbnails']);
+    expect(linesOf(db, jobId)).toEqual([
+      'warn: No thumbnail for DCIM/B.JPG: not a still image; no embedded preview',
+      'info: Made 2 of 3 thumbnails',
+    ]);
   });
 
   it('makes at most two at a time', async () => {
@@ -471,6 +588,7 @@ describe('thumbsForJob', () => {
     };
     const files = Array.from({ length: 6 }, (_, i) => ({
       rowid: addRow(db, jobId, `${i}.JPG`),
+      relpath: `${i}.JPG`,
       path: path.join(dir, `${i}.JPG`),
       kind: 'photo' as const,
       ext: 'jpg',
@@ -482,19 +600,56 @@ describe('thumbsForJob', () => {
     expect(peak).toBe(2);
   });
 
-  it('hands makeThumb each file, its thumb path and the size', async () => {
+  it('hands makeThumb each file, its thumb path and the size, and logs the reason it gives', async () => {
     const { db, jobId } = memoryDb();
     const calls: unknown[] = [];
-    const recording = async (input: unknown, out: string, size?: number): Promise<boolean> => {
+    const recording = async (input: unknown, out: string, size?: number, warn?: (reason: string) => void): Promise<boolean> => {
       calls.push([input, out, size]);
+      warn?.('no decoder');
       return false;
     };
-    const file = { rowid: addRow(db, jobId, 'A.MP4'), path: path.join(dir, 'A.MP4'), kind: 'video' as const, ext: 'mp4' };
+    const file = { rowid: addRow(db, jobId, 'A.MP4'), relpath: 'A.MP4', path: path.join(dir, 'A.MP4'), kind: 'video' as const, ext: 'mp4' };
 
     expect(await thumbsForJob({ db, configDir: dir, size: 96, bus: new Bus(), makeThumb: recording }, jobId, [file])).toBe(0);
 
     expect(calls).toEqual([[file, thumbPath(dir, jobId, file.rowid), 96]]);
     expect(flagsOf(db, jobId)).toEqual([{ id: file.rowid, thumb: 0 }]);
+    expect(linesOf(db, jobId)).toEqual(['warn: No thumbnail for A.MP4: no decoder', 'info: Made 0 of 1 thumbnails']);
+  });
+
+  it('waits for every thumbnail when one row cannot be flagged, and logs that row', async () => {
+    const { db, jobId } = memoryDb();
+    const files = ['A.JPG', 'B.JPG'].map((name) => ({
+      rowid: addRow(db, jobId, name),
+      relpath: name,
+      path: path.join(dir, name),
+      kind: 'photo' as const,
+      ext: 'jpg',
+    }));
+    const [refused, slow] = files;
+    // Real SQLite refusing the flag of the first row, as a full disk would.
+    db.sqlite.exec(
+      `CREATE TRIGGER refuse_thumb BEFORE UPDATE OF thumb ON job_files WHEN NEW.id = ${refused!.rowid}
+       BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`,
+    );
+    let slowDone = false;
+    const making = async (input: ThumbInput): Promise<boolean> => {
+      if (input.path === slow!.path) {
+        await delay(50);
+        slowDone = true;
+      }
+      return true;
+    };
+
+    const made = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), makeThumb: making }, jobId, files);
+
+    expect(slowDone).toBe(true);
+    expect(made).toBe(1);
+    expect(flagsOf(db, jobId).map((r) => r.thumb)).toEqual([0, 1]);
+    expect(linesOf(db, jobId)).toEqual([
+      'warn: Thumbnail of A.JPG failed: database or disk is full',
+      'info: Made 1 of 2 thumbnails',
+    ]);
   });
 
   it('starts no thumbnail once the signal aborts; the one under way still lands', async () => {
@@ -508,6 +663,7 @@ describe('thumbsForJob', () => {
     };
     const files = Array.from({ length: 4 }, (_, i) => ({
       rowid: addRow(db, jobId, `${i}.JPG`),
+      relpath: `${i}.JPG`,
       path: path.join(dir, `${i}.JPG`),
       kind: 'photo' as const,
       ext: 'jpg',
