@@ -1,10 +1,13 @@
 # The e2e stack (plan Tasks 57–58): the built image with fake devices, the fixture cards and the
-# test hooks, driven by scripts/smoke.mjs (and Task 58's Cypress suite). Jenkins builds the image
-# as $APP_IMAGE; locally `corepack pnpm preflight:image` builds `aim` and runs the whole cycle.
+# test hooks, driven by scripts/smoke.mjs and the Cypress e2e suite. Jenkins builds the image as
+# $APP_IMAGE; locally `corepack pnpm preflight:image` builds `aim` and runs the whole cycle.
 #
 #   docker compose -f docker-compose.e2e.yml -p aim-e2e up -d --wait
-#   node scripts/smoke.mjs
+#   node scripts/smoke.mjs                   # or, on a fresh stack: corepack pnpm cypress:e2e
 #   docker compose -f docker-compose.e2e.yml -p aim-e2e down -v --remove-orphans
+#
+# The port is 127.0.0.1:8000 unless AIM_E2E_PORT says otherwise; preflight:image sets 0 (any free
+# port) and reads it back with `docker compose port aim 8000`.
 #
 # ./e2e is gitignored and outlives `down -v` (bind mounts): /setup only works on an empty
 # ./e2e/config. The container runs as root, so on Linux what it writes there is root-owned; the
@@ -19,7 +22,7 @@ services:
     image: ${APP_IMAGE:-aim}
     # Docker's 10 s default would SIGKILL the worker inside its 30 s grace.
     stop_grace_period: 40s
-    ports: ["127.0.0.1:8000:8000"]
+    ports: ["127.0.0.1:${AIM_E2E_PORT:-8000}:8000"]
     # No AIM_USERNAME/AIM_PASSWORD, so the login is created on /setup; no TZ, so dates are UTC.
     environment:
       - AIM_AUTH=on
@@ -35,6 +38,9 @@ services:
       # A drop-in transform in /config/plugins, loaded at the worker's start, which the smoke
       # test enables (only the image can show a drop-in resolving `zod` through the app's modules).
       - ${AIM_E2E_ROOT:-.}/apps/worker/test/fixtures/plugins/proxy-transform.mjs:/config/plugins/proxy-transform.mjs:ro
+      # A drop-in exporter that waits before each file (R185), so the Cypress specs can watch a
+      # job's live progress and cancel one mid-job without racing the copy.
+      - ${AIM_E2E_ROOT:-.}/apps/worker/test/fixtures/plugins/slow-exporter.mjs:/config/plugins/slow-exporter.mjs:ro
     # The image's own check keeps Docker's 30 s interval; here `up --wait` returns as soon as
     # /api/health answers. The test is the image's.
     healthcheck:

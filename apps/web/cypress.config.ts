@@ -1,7 +1,20 @@
+import path from 'node:path';
 import { defineConfig } from 'cypress';
+import { e2eTasks } from './cypress/tasks.ts';
 
-// Component tests only; the e2e lane arrives with the compose stack.
-// Cypress has no Turbopack support, so the Next preset runs on webpack.
+// Two testing types; paths here are relative to apps/web.
+// - component: the client components, mounted by the Next preset. Cypress has no Turbopack
+//   support, so the preset runs on webpack.
+// - e2e (plan Task 58): the built image's stack (docker-compose.e2e.yml) through the browser, at
+//   CYPRESS_BASE_URL. Every runner sets it: Jenkins to this build's alias on nginx_net, the local
+//   mirror (scripts/preflight-image.mjs) to the port it reads back; by hand the compose file
+//   publishes 127.0.0.1:8000 (R177). The push run never picks up cypress/e2e/nightly/** (R189):
+//   the nightly job sets AIM_E2E_NIGHTLY=1, which runs those specs and only those.
+// On CI each type writes junit where its Jenkins Report stage reads it, under results/ at the repo root.
+const junit = (dir: string) =>
+  process.env.CI ? { reporter: 'junit', reporterOptions: { mochaFile: `../../results/${dir}/[hash].xml` } } : {};
+const nightly = process.env.AIM_E2E_NIGHTLY === '1';
+
 export default defineConfig({
   component: {
     devServer: { framework: 'next', bundler: 'webpack' },
@@ -13,11 +26,27 @@ export default defineConfig({
     // clipped depends on the host's fonts (it did on Jenkins, not here). Mount at a desktop size.
     viewportWidth: 1280,
     viewportHeight: 800,
+    ...junit('cypress-component'),
+  },
+  e2e: {
+    baseUrl: process.env.CYPRESS_BASE_URL ?? 'http://127.0.0.1:8000',
+    specPattern: nightly ? 'cypress/e2e/nightly/**/*.cy.ts' : 'cypress/e2e/**/*.cy.ts',
+    excludeSpecPattern: nightly ? [] : ['cypress/e2e/nightly/**'],
+    supportFile: 'cypress/support/e2e.ts',
+    // A desktop size, for the component block's reason: the job pages are wide tables.
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    // A real stack: pages render on the server and live state arrives over SSE, a while after
+    // the request that caused it.
+    defaultCommandTimeout: 10_000,
+    // The web gives the worker 30 s for a test hook (a plug copies a card, a reset waits for jobs).
+    responseTimeout: 45_000,
+    setupNodeEvents(on, config) {
+      // cy.task paths are relative to the repo root, two levels up (R182).
+      on('task', e2eTasks(path.resolve(config.projectRoot, '..', '..')));
+    },
+    ...junit('cypress-e2e'),
   },
   video: false,
   allowCypressEnv: false,
-  // Jenkins reads results/cypress-component/*.xml at the repo root (paths here are relative to apps/web).
-  ...(process.env.CI
-    ? { reporter: 'junit', reporterOptions: { mochaFile: '../../results/cypress-component/[hash].xml' } }
-    : {}),
 });
