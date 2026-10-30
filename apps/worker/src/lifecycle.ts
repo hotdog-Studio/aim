@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { inspect } from 'node:util';
 import { and, eq, inArray } from 'drizzle-orm';
 import { exportResults, jobFiles, jobs } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
@@ -157,14 +158,35 @@ export async function trueWithin(wait: Promise<boolean>, ms: number): Promise<bo
   }
 }
 
+/** R161: what a crash gives running jobs before they are marked interrupted. */
+export const CRASH_GRACE_MS = 5000;
+/** The whole crash shutdown (unmounts, rcd) is cut here, so a hung close still exits. */
+const CRASH_LIMIT_MS = 15_000;
+
+/** The process events a crash arrives on, and how the log names each. */
+const CRASH_EVENTS = [
+  ['unhandledRejection', 'Unhandled rejection'],
+  ['uncaughtException', 'Uncaught exception'],
+] as const;
+
+type ProcessEvent = NodeJS.Signals | (typeof CRASH_EVENTS)[number][0];
+type Listener = (reason?: unknown) => void;
+
 export interface SignalSeam {
   exit?: (code: number) => void;
-  on?: (signal: NodeJS.Signals, fn: () => void) => void;
-  off?: (signal: NodeJS.Signals, fn: () => void) => void;
+  on?: (event: ProcessEvent, fn: Listener) => void;
+  off?: (event: ProcessEvent, fn: Listener) => void;
   log?: (line: string) => void;
+  /** Error-level lines: a crash. Default `console.error`. */
+  error?: (line: string) => void;
 }
 
-/** Runs `shutdown` on the first of `signals`, then exits; returns a function that removes the handlers. */
+/**
+ * Runs `shutdown` on the first of `signals`, then exits 0 (1 when it throws). An unhandled
+ * rejection or uncaught exception (R161) is logged at error level with its stack, gets the same
+ * shutdown with a 5 s grace and exits 1, so the supervisor restarts the container; any failure
+ * while a shutdown runs exits 1 at once. Returns a function that removes the handlers.
+ */
 export function installSignalHandlers(
   target: Stoppable,
   graceMs = 30_000,
@@ -172,30 +194,52 @@ export function installSignalHandlers(
   seam: SignalSeam = {},
 ): () => void {
   const exit = seam.exit ?? ((code: number) => process.exit(code));
-  const on = seam.on ?? ((s: NodeJS.Signals, fn: () => void) => process.on(s, fn));
-  const off = seam.off ?? ((s: NodeJS.Signals, fn: () => void) => process.off(s, fn));
+  const on = seam.on ?? ((e: ProcessEvent, fn: Listener) => process.on(e, fn));
+  const off = seam.off ?? ((e: ProcessEvent, fn: Listener) => process.off(e, fn));
   const log = seam.log ?? ((line: string) => console.log(line));
+  const error = seam.error ?? ((line: string) => console.error(line));
   let shuttingDown = false;
-  const handlers = signals.map((signal) => {
-    const handler = (): void => {
-      if (shuttingDown) {
-        log(`${signal} received during shutdown; ignored`);
-        return;
-      }
-      shuttingDown = true;
-      log(`${signal} received; shutting down`);
-      shutdown(target, graceMs).then(
-        () => exit(0),
-        (e: unknown) => {
-          log(`shutdown failed: ${messageOf(e)}`);
-          exit(1);
-        },
-      );
-    };
-    on(signal, handler);
-    return [signal, handler] as const;
-  });
+
+  const onSignal = (signal: NodeJS.Signals): Listener => () => {
+    if (shuttingDown) {
+      log(`${signal} received during shutdown; ignored`);
+      return;
+    }
+    shuttingDown = true;
+    log(`${signal} received; shutting down`);
+    shutdown(target, graceMs).then(
+      () => exit(0),
+      (e: unknown) => {
+        log(`shutdown failed: ${messageOf(e)}`);
+        exit(1);
+      },
+    );
+  };
+
+  const onCrash = (what: string): Listener => (reason) => {
+    if (shuttingDown) {
+      error(`${what} during shutdown; exiting 1 now: ${inspect(reason)}`);
+      exit(1);
+      return;
+    }
+    shuttingDown = true;
+    error(`${what}; shutting down, then exiting 1: ${inspect(reason)}`);
+    // Not unref'd: the process lives until one of the two exits.
+    const limit = setTimeout(() => exit(1), CRASH_LIMIT_MS);
+    shutdown(target, CRASH_GRACE_MS)
+      .catch((e: unknown) => error(`shutdown failed: ${messageOf(e)}`))
+      .finally(() => {
+        clearTimeout(limit);
+        exit(1);
+      });
+  };
+
+  const handlers: Array<readonly [ProcessEvent, Listener]> = [
+    ...signals.map((signal) => [signal, onSignal(signal)] as const),
+    ...CRASH_EVENTS.map(([event, what]) => [event, onCrash(what)] as const),
+  ];
+  for (const [event, handler] of handlers) on(event, handler);
   return () => {
-    for (const [signal, handler] of handlers) off(signal, handler);
+    for (const [event, handler] of handlers) off(event, handler);
   };
 }

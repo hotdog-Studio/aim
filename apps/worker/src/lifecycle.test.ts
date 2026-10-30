@@ -197,14 +197,16 @@ describe('shutdown and signal handlers', () => {
 
   function install(target: Stoppable, graceMs: number) {
     const exit = vi.fn<(code: number) => void>();
-    const handlers = new Map<string, () => void>();
+    const handlers = new Map<string, (reason?: unknown) => void>();
+    const errors: string[] = [];
     const uninstall = installSignalHandlers(target, graceMs, ['SIGTERM', 'SIGINT'], {
       exit,
       log: () => {},
+      error: (line) => errors.push(line),
       on: (s, fn) => handlers.set(s, fn),
       off: (s) => handlers.delete(s),
     });
-    return { exit, handlers, uninstall };
+    return { exit, handlers, errors, uninstall };
   }
 
   it('closes without failing the jobs when they end inside the grace period', async () => {
@@ -275,11 +277,113 @@ describe('shutdown and signal handlers', () => {
     expect(exit).toHaveBeenCalledWith(1);
   });
 
-  it('uninstalls its handlers', () => {
+  it('uninstalls its handlers, the crash ones included', () => {
     const { target } = stub();
     const { handlers, uninstall } = install(target, 1000);
-    expect(handlers.size).toBe(2);
+    expect([...handlers.keys()]).toEqual(['SIGTERM', 'SIGINT', 'unhandledRejection', 'uncaughtException']);
     uninstall();
     expect(handlers.size).toBe(0);
+  });
+});
+
+describe('the crash policy (R161)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function install(target: Stoppable) {
+    const exit = vi.fn<(code: number) => void>();
+    const handlers = new Map<string, (reason?: unknown) => void>();
+    const errors: string[] = [];
+    const lines: string[] = [];
+    installSignalHandlers(target, 30_000, ['SIGTERM'], {
+      exit,
+      log: (line) => lines.push(line),
+      error: (line) => errors.push(line),
+      on: (s, fn) => handlers.set(s, fn),
+      off: (s) => handlers.delete(s),
+    });
+    const fire = (event: string, reason?: unknown) => handlers.get(event)!(reason);
+    return { exit, fire, errors, lines };
+  }
+
+  it.each([
+    ['unhandledRejection', 'Unhandled rejection'],
+    ['uncaughtException', 'Uncaught exception'],
+  ])('%s: logs the reason at error level, shuts down with a 5 s grace, then exits 1', async (event, what) => {
+    // Jobs that never reach a file boundary: the 5 s grace, not the signal's 30 s, must end the wait.
+    const { calls, target } = stub({ waitForFileBoundary: () => new Promise<boolean>(() => {}) });
+    const { exit, fire, errors, lines } = install(target);
+
+    fire(event, new Error('db handle gone'));
+    // The stack comes with it.
+    expect(errors).toEqual([expect.stringMatching(new RegExp(`^${what}; shutting down, then exiting 1: Error: db handle gone\\n\\s+at `))]);
+    expect(lines).toEqual([]);
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(calls).toEqual(['stopAccepting']);
+    expect(exit).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toEqual(['stopAccepting', 'failRunning:interrupted', 'drainNotifications:0', 'close']);
+    expect(exit.mock.calls).toEqual([[1]]);
+  });
+
+  it('logs a reason that is not an Error as written', async () => {
+    const { target } = stub({ runningJobs: () => 0 });
+    const { exit, fire, errors } = install(target);
+    fire('unhandledRejection', { code: 'EIO' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(errors).toEqual(["Unhandled rejection; shutting down, then exiting 1: { code: 'EIO' }"]);
+    expect(exit).toHaveBeenCalledWith(1);
+  });
+
+  it('a second failure during that shutdown exits 1 at once', async () => {
+    const { calls, target } = stub({ runningJobs: () => 0, close: () => new Promise<void>(() => {}) });
+    const { exit, fire, errors } = install(target);
+    fire('unhandledRejection', new Error('first'));
+    await vi.advanceTimersByTimeAsync(0);
+    // In close(), which never ends.
+    expect(calls).toEqual(['stopAccepting', 'drainNotifications:5000']);
+    expect(exit).not.toHaveBeenCalled();
+
+    fire('uncaughtException', new Error('second'));
+    expect(exit.mock.calls).toEqual([[1]]);
+    expect(errors).toHaveLength(2);
+    expect(errors[1]).toMatch(/^Uncaught exception during shutdown; exiting 1 now: Error: second\n/);
+  });
+
+  it('a failure during a signal shutdown exits 1 at once; a signal during a crash shutdown is ignored', async () => {
+    const hanging = stub({ runningJobs: () => 0, close: () => new Promise<void>(() => {}) });
+    const signalled = install(hanging.target);
+    signalled.fire('SIGTERM');
+    signalled.fire('unhandledRejection', new Error('late'));
+    expect(signalled.exit.mock.calls).toEqual([[1]]);
+    expect(signalled.errors).toEqual([expect.stringMatching(/^Unhandled rejection during shutdown; exiting 1 now: Error: late/)]);
+
+    const crashed = install(stub({ runningJobs: () => 0 }).target);
+    crashed.fire('uncaughtException', new Error('boom'));
+    crashed.fire('SIGTERM');
+    expect(crashed.lines).toEqual(['SIGTERM received during shutdown; ignored']);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(crashed.exit.mock.calls).toEqual([[1]]);
+  });
+
+  it('exits 1 when the shutdown throws, and when it hangs past 15 s', async () => {
+    const failing = install(stub({ runningJobs: () => 0, close: () => Promise.reject(new Error('db busy')) }).target);
+    failing.fire('unhandledRejection', new Error('boom'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(failing.errors.at(-1)).toBe('shutdown failed: db busy');
+    expect(failing.exit.mock.calls).toEqual([[1]]);
+
+    const hung = install(stub({ runningJobs: () => 0, close: () => new Promise<void>(() => {}) }).target);
+    hung.fire('unhandledRejection', new Error('boom'));
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(hung.exit).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(hung.exit.mock.calls).toEqual([[1]]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
