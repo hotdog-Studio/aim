@@ -27,6 +27,13 @@ describe('env', () => {
     expect(publicUrl()).toBe('https://aim.local');
   });
 
+  it('drops trailing slashes from AIM_WORKER_URL, so a path appends without `//`', () => {
+    vi.stubEnv('AIM_WORKER_URL', 'http://127.0.0.1:9001/');
+    expect(workerUrl()).toBe('http://127.0.0.1:9001');
+    vi.stubEnv('AIM_WORKER_URL', 'http://worker:8001/aim//');
+    expect(workerUrl()).toBe('http://worker:8001/aim');
+  });
+
   it('reads the time zone from TZ, UTC when unset or empty', () => {
     vi.stubEnv('TZ', 'Europe/Berlin');
     expect(timeZone()).toBe('Europe/Berlin');
