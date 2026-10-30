@@ -39,6 +39,10 @@ describe('isHiddenPath', () => {
     expect(isHiddenPath('a/.b/c.jpg')).toBe(true);
     expect(isHiddenPath('DCIM/100X/A.JPG')).toBe(false);
     expect(isHiddenPath('a/b_.jpg')).toBe(false);
+    // Path steps are not hidden names (R164): a camera listing one shows it as a read error.
+    expect(isHiddenPath('DCIM/../../x.jpg')).toBe(false);
+    expect(isHiddenPath('DCIM/100X/..')).toBe(false);
+    expect(isHiddenPath('../.Trashes/x')).toBe(true);
   });
 });
 

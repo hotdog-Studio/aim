@@ -32,6 +32,7 @@ const DEFAULT_BATCH_SIZE = 20;
 const CAMERA_PORT = /^(usb|ptpip):/;
 
 const NOT_LISTED = "Not in the camera's file list";
+const UNSAFE_PATH = 'unsafe path';
 const NOT_DOWNLOADED = 'gphoto2 did not download this file';
 
 /** Every gphoto2 call: the argument guard first, and English messages for the parsers (R157). */
@@ -160,6 +161,31 @@ function isPtpFile(f: SourceFile): f is PtpFile {
   return typeof p.folder === 'string' && typeof p.index === 'number' && typeof p.name === 'string';
 }
 
+/** A path step (`.`, `..`), or a name holding a separator or a control character (NUL included). */
+function unsafeSegment(s: string): boolean {
+  if (s === '' || s === '.' || s === '..' || s.includes('/') || s.includes('\\')) return true;
+  return [...s].some((c) => {
+    const code = c.codePointAt(0) ?? 0;
+    return code < 0x20 || code === 0x7f;
+  });
+}
+
+const folderSegments = (folder: string): string[] => folder.split('/').filter((s) => s !== '');
+
+/** R164: a listed file whose folder or name could lead its download anywhere but its own folder. */
+function unsafePath(f: PtpFile): boolean {
+  return folderSegments(f.folder).some(unsafeSegment) || unsafeSegment(f.name);
+}
+
+/** The camera folder under the work dir, store included (R163). */
+const localDir = (workDir: string, folder: string): string => path.join(workDir, ...folderSegments(folder));
+
+/** True when `target` resolves to a path below `root`. */
+function within(root: string, target: string): boolean {
+  const rel = path.relative(path.resolve(root), path.resolve(target));
+  return rel !== '' && !path.isAbsolute(rel) && rel.split(path.sep)[0] !== '..';
+}
+
 /** `%` starts a gphoto2 `--filename` pattern token; `%%` is a literal one. */
 const literal = (s: string): string => s.replaceAll('%', '%%');
 
@@ -219,13 +245,21 @@ export class PtpSession implements SourceSession {
       if (e instanceof SysError && isBusyError(e.stderr)) throw new BusyError();
       throw new Error(`Cannot list the camera: ${gphoto2Error(e)}`, { cause: e });
     }
-    const files = parseListFiles(stdout);
+    // R164: a file that could be written outside its folder is listed as unreadable, never downloaded.
+    const files = parseListFiles(stdout).map((f) => (unsafePath(f) ? { ...f, readError: UNSAFE_PATH } : f));
     this.listed = new Map(files.map((f) => [f.relpath, f]));
     return files;
   }
 
-  private resolve(f: SourceFile): PtpFile | undefined {
-    return isPtpFile(f) ? f : this.listed.get(f.relpath);
+  /**
+   * The listed file behind `f`, or why it is not downloaded. Whatever the listing said, a target
+   * outside the work dir is refused here too (R164).
+   */
+  private downloadable(f: SourceFile, workDir: string): PtpFile | string {
+    const ptp = isPtpFile(f) ? f : this.listed.get(f.relpath);
+    if (ptp === undefined) return NOT_LISTED;
+    const target = path.join(localDir(workDir, ptp.folder), ptp.name);
+    return unsafePath(ptp) || !within(workDir, target) ? UNSAFE_PATH : ptp;
   }
 
   /**
@@ -238,9 +272,9 @@ export class PtpSession implements SourceSession {
   async *materializeMany(files: SourceFile[], workDir: string): AsyncIterable<Materialized> {
     const byFolder = new Map<string, Batch['items']>();
     for (const file of files) {
-      const ptp = this.resolve(file);
-      if (ptp === undefined) {
-        yield { file, error: NOT_LISTED };
+      const ptp = this.downloadable(file, workDir);
+      if (typeof ptp === 'string') {
+        yield { file, error: ptp };
         continue;
       }
       const items = byFolder.get(ptp.folder) ?? [];
@@ -260,8 +294,8 @@ export class PtpSession implements SourceSession {
 
   /** `materializeMany` for one file: its local path, or its error thrown. */
   async materialize(f: SourceFile, workDir: string): Promise<string> {
-    const ptp = this.resolve(f);
-    if (ptp === undefined) throw new Error(NOT_LISTED);
+    const ptp = this.downloadable(f, workDir);
+    if (typeof ptp === 'string') throw new Error(ptp);
     const [result] = await this.download({ folder: ptp.folder, items: [{ file: f, ptp }] }, workDir);
     if ('error' in result) throw new Error(result.error);
     return result.path;
@@ -271,7 +305,7 @@ export class PtpSession implements SourceSession {
   private async download({ folder, items }: Batch, workDir: string): Promise<Materialized[]> {
     // The store stays in the local path (R163): two slots holding the same relpath never share a
     // copy. The relpath, which keys dedupe and the destination, has it stripped.
-    const dir = path.join(workDir, ...folder.split('/').filter((s) => s !== ''));
+    const dir = localDir(workDir, folder);
     let failure: string | undefined;
     try {
       // gphoto2 does not create the directories of its --filename pattern.

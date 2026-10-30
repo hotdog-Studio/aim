@@ -3,9 +3,13 @@ import { access, lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { SourceFile } from '@aim/core/plugins';
 
-/** True when any segment starts with '.', or the basename starts with '._' (AppleDouble). */
+/**
+ * True when any segment starts with '.', or the basename starts with '._' (AppleDouble). `.` and
+ * `..` are path steps, not hidden names: a camera that lists one has the file marked unsafe and
+ * read as an error (R164), which hiding it would bury.
+ */
 export function isHiddenPath(relpath: string): boolean {
-  const segments = relpath.split('/').filter((s) => s !== '');
+  const segments = relpath.split('/').filter((s) => s !== '' && s !== '.' && s !== '..');
   return segments.some((s) => s.startsWith('.'));
 }
 

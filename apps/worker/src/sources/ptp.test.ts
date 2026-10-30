@@ -12,6 +12,7 @@ import { copyCard, fixtureCard } from '../../../../test/helpers/cards.ts';
 import { writeTinyJpeg } from '../../../../test/helpers/media.ts';
 import { startWorker } from '../../test/harness.ts';
 import type { TestWorker } from '../../test/harness.ts';
+import { scanVolume } from '../scan.ts';
 import { SysError, run, setRunner } from '../sys.ts';
 import type { RunOptions, RunResult, Runner } from '../sys.ts';
 import { FORBIDDEN_GPHOTO2_ARGS, parseListFiles } from './gphoto2-parse.ts';
@@ -282,6 +283,54 @@ describe('PtpSession', () => {
 
     const { runner: failing } = recorder(() => NO_CAMERA);
     await expect(collect(session(failing).list())).rejects.toThrow('Cannot list the camera: Error: No camera found.');
+  });
+
+  it('lists a file whose folder or name could leave its folder as unsafe; the scan records it a read error (R164)', async () => {
+    const line = (n: number, name: string): string => `#${String(n).padEnd(5)} ${name.padEnd(27)}rd     1 KB`;
+    const listing = [
+      "There is 1 file in folder '/store_00010001/DCIM/../../..'.",
+      line(1, 'ESCAPE.JPG'),
+      "There are 4 files in folder '/store_00010001/DCIM/100NIKON'.",
+      line(2, '..'),
+      line(3, 'A\\B.JPG'),
+      line(4, 'BEL\u0007.JPG'),
+      line(5, 'DSC_0001.JPG'),
+    ].join('\n');
+    const s = session(recorder(() => listing).runner);
+
+    const files = await collect(s.list());
+    expect(files.map((f) => [f.relpath, f.readError])).toEqual([
+      ['DCIM/../../../ESCAPE.JPG', 'unsafe path'],
+      ['DCIM/100NIKON/..', 'unsafe path'],
+      ['DCIM/100NIKON/A\\B.JPG', 'unsafe path'],
+      ['DCIM/100NIKON/BEL\u0007.JPG', 'unsafe path'],
+      ['DCIM/100NIKON/DSC_0001.JPG', undefined],
+    ]);
+    const scanned = await scanVolume(s, { requireDcim: true, extensions: new Set(['jpg']), sidecars: true, imported: new Map() });
+    expect(scanned.map((f) => [f.relpath, f.classification])).toEqual([
+      ['DCIM/../../../ESCAPE.JPG', { status: 'failed', reason: 'read_error', error: 'unsafe path' }],
+      ['DCIM/100NIKON/..', { status: 'failed', reason: 'read_error', error: 'unsafe path' }],
+      ['DCIM/100NIKON/A\\B.JPG', { status: 'failed', reason: 'read_error', error: 'unsafe path' }],
+      ['DCIM/100NIKON/BEL\u0007.JPG', { status: 'failed', reason: 'read_error', error: 'unsafe path' }],
+      ['DCIM/100NIKON/DSC_0001.JPG', { status: 'pending' }],
+    ]);
+  });
+
+  it('refuses to download a crafted file whose target would leave the work dir (R164)', async () => {
+    const { calls, runner } = recorder(downloader(LISTED));
+    const outside: PtpFile = { ...LISTED[0], relpath: 'DCIM/x.JPG', folder: '/store_00010001/../../outside', name: 'x.JPG' };
+    const parent: PtpFile = { ...LISTED[1], name: '..' };
+
+    const results = await collect(session(runner).materializeMany([outside, parent, LISTED[0]], work));
+    expect(results).toEqual([
+      { file: outside, error: 'unsafe path' },
+      { file: parent, error: 'unsafe path' },
+      { file: LISTED[0], path: localOf(work, LISTED[0]) },
+    ]);
+    await expect(session(runner).materialize(outside, work)).rejects.toThrow('unsafe path');
+    expect(argsOf(calls)).toEqual([getArgs(work, '/store_00010001/DCIM/100NIKON', [1])]);
+    // Not even its folder is made: the old code created `<work>/../outside`.
+    expect(existsSync(path.join(work, '..', 'outside'))).toBe(false);
   });
 
   it('finds no DCIM on a camera whose files sit elsewhere', async () => {
