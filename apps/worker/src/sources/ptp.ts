@@ -33,6 +33,8 @@ const BATCH_TIMEOUT_MS = 10 * 60_000;
 /** …and longer when its files are too big to move in that time at this slowest working rate. */
 const SLOWEST_BYTES_PER_S = 2 * 1024 * 1024;
 const DEFAULT_BATCH_SIZE = 20;
+/** Progress moves once per call, so a call holds at most this (~9 s at 30 MB/s) or one bigger file. */
+const BATCH_BYTES = 256 * 1024 * 1024;
 
 /**
  * Ports a camera answers on: USB, and PTP/IP for a network camera. gphoto2's disk port lists every
@@ -221,9 +223,21 @@ const isFile = (p: string): Promise<boolean> =>
     () => false,
   );
 
-/** `items` in runs of at most `size`, in order. */
-function chunks<T>(items: T[], size: number): T[][] {
-  return Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size));
+/** `items` in order, in runs of at most `size` files and `BATCH_BYTES` listed bytes, or one bigger file. */
+function chunks(items: Batch['items'], size: number): Array<Batch['items']> {
+  const runs: Array<Batch['items']> = [];
+  let bytes = 0;
+  for (const item of items) {
+    const last = runs.at(-1);
+    if (last === undefined || last.length >= size || bytes + item.ptp.size > BATCH_BYTES) {
+      runs.push([item]);
+      bytes = item.ptp.size;
+    } else {
+      last.push(item);
+      bytes += item.ptp.size;
+    }
+  }
+  return runs;
 }
 
 /** At least ten minutes (R151), and longer for files too big to move in that time at the slowest rate. */
@@ -299,10 +313,10 @@ export class PtpSession implements SourceSession {
 
   /**
    * Downloads `files` to `<workDir>/<camera folder>/<name>`: each folder's files, in their order, in
-   * gphoto2 calls of at most `batchSize` (R147), however the folders interleave (two mirrored stores
-   * do under a relpath sort). A failed call still returns the files that landed; the others come
-   * back as errors. The next call starts only when the consumer asks for more, so a cancel stops
-   * between batches (R151).
+   * gphoto2 calls of at most `batchSize` files and `BATCH_BYTES` (R147), however the folders
+   * interleave (two mirrored stores do under a relpath sort). A failed call still returns the files
+   * that landed; the others come back as errors. The next call starts only when the consumer asks
+   * for more, so a cancel stops between batches (R151).
    */
   async *materializeMany(files: SourceFile[], workDir: string): AsyncIterable<Materialized> {
     const byFolder = new Map<string, Batch['items']>();

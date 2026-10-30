@@ -448,6 +448,40 @@ describe('PtpSession', () => {
     expect(results.every((r) => 'path' in r)).toBe(true);
   });
 
+  /** `sizes.length` files of one folder, each of its size in bytes. */
+  const sized = (sizes: number[], ext: string): PtpFile[] =>
+    sizes.map((size, i) => ({
+      relpath: `DCIM/100NIKON/DSC_${1000 + i}.${ext}`,
+      size,
+      mtime: 0,
+      folder: '/store_00010001/DCIM/100NIKON',
+      index: i + 1,
+      name: `DSC_${1000 + i}.${ext}`,
+    }));
+  const filesPerCall = (calls: Call[]): number[] => calls.map((c) => c.args.filter((a) => a === '--get-file').length);
+  const MiB = 1024 * 1024;
+
+  it('cuts a call at 256 MiB of listed bytes as well as at batchSize files; a bigger file goes alone', async () => {
+    const clips = sized([100, 100, 100, 100, 300, 100].map((n) => n * MiB), 'MOV');
+    const { calls, runner } = recorder(downloader(clips));
+    const results = await collect(session(runner, 20).materializeMany(clips, work));
+
+    expect(filesPerCall(calls)).toEqual([2, 2, 1, 1]);
+    expect(results.every((r) => 'path' in r)).toBe(true);
+  });
+
+  it('still takes 20 JPEGs of 12 MB per call; 25 MB RAWs go 10 per call under the byte cap', async () => {
+    const jpegs = sized(Array.from({ length: 25 }, () => 12_000_000), 'JPG');
+    const raws = sized(Array.from({ length: 20 }, () => 25_000_000), 'NEF');
+    const small = recorder(downloader(jpegs));
+    const big = recorder(downloader(raws));
+    await collect(session(small.runner).materializeMany(jpegs, work));
+    await collect(session(big.runner).materializeMany(raws, work));
+
+    expect(filesPerCall(small.calls)).toEqual([20, 5]);
+    expect(filesPerCall(big.calls)).toEqual([10, 10]);
+  });
+
   it('runs every gphoto2 call with LC_ALL=C, and a download in the work dir with at least ten minutes (R151, R157)', async () => {
     const { calls, runner } = recorder(async (args) => (args.includes('--get-file') ? downloader(LISTED)(args) : camera()(args)));
     const source = new PtpSource({ run: runner });
