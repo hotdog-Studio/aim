@@ -5,10 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { migrateDb, users } from '@aim/core/db';
 import { startStubWorker } from '../../../../test/stub-worker.ts';
 import type { StubRoutes, StubWorker } from '../../../../test/stub-worker.ts';
-import { CSRF_HEADER, SESSION_COOKIE, createSession } from '../../../server/auth.ts';
+import { CSRF_HEADER, SESSION_COOKIE, createSession, hashPassword } from '../../../server/auth.ts';
 import { getDb, resetDbForTests } from '../../../server/db.ts';
 import type { RouteHandler } from '../../../server/http.ts';
+import { globalLoginLimiter, loginLimiter } from '../../../server/rate-limit.ts';
 import { resetWorkerClientForTests } from '../../../server/worker-client.ts';
+import * as loginRoute from '../auth/login/route.ts';
 import * as plugRoute from './plug/route.ts';
 import * as resetRoute from './reset/route.ts';
 import * as unplugRoute from './unplug/route.ts';
@@ -145,5 +147,69 @@ describe('test-hook routes (AIM_TEST_HOOKS, R153)', () => {
     const unplugged = await post(unplugRoute.POST, { body: { name: 'gone' } });
     expect(unplugged.status).toBe(404);
     expect(await unplugged.json()).toEqual({ error: 'Card "gone" is not plugged in' });
+  });
+});
+
+describe('POST /api/test/reset and the login limiters (R179)', () => {
+  const PASSWORD = 'correct horse';
+  const LOCKED_IP = '10.9.0.1';
+  const OTHER_IP = '10.9.0.2';
+
+  const logIn = (ip: string): Promise<Response> =>
+    loginRoute.POST(
+      new Request('http://localhost/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-forwarded-for': ip },
+        body: JSON.stringify({ username: 'admin', password: PASSWORD }),
+      }),
+      { params: Promise.resolve({}) },
+    );
+
+  /** One failure past the per-ip limit for `ip`. */
+  const lockOut = (ip: string): void => {
+    for (let i = 0; i < 6; i++) loginLimiter.fail(ip);
+  };
+
+  beforeEach(async () => {
+    getDb().update(users).set({ password_hash: await hashPassword(PASSWORD) }).run();
+  });
+
+  afterEach(() => {
+    loginLimiter.clear();
+    globalLoginLimiter.clear();
+  });
+
+  it('lifts a per-ip lockout once the worker has reset', async () => {
+    vi.stubEnv('AIM_TEST_HOOKS', '1');
+    const s = await startStub({ 'POST /test/reset': () => ({ status: 204 }) });
+    lockOut(LOCKED_IP);
+    expect((await logIn(LOCKED_IP)).status).toBe(429);
+    expect((await post(resetRoute.POST)).status).toBe(204);
+    expect(s.calls).toEqual([{ method: 'POST', path: '/test/reset', body: undefined }]);
+    expect(loginLimiter.blocked(LOCKED_IP)).toBe(false);
+    expect((await logIn(LOCKED_IP)).status).toBe(200);
+  });
+
+  it('lifts the global lockout too', async () => {
+    vi.stubEnv('AIM_TEST_HOOKS', '1');
+    await startStub({ 'POST /test/reset': () => ({ status: 204 }) });
+    for (let i = 0; i < 51; i++) globalLoginLimiter.fail('*');
+    expect((await logIn(OTHER_IP)).status).toBe(429);
+    expect((await post(resetRoute.POST)).status).toBe(204);
+    expect(globalLoginLimiter.tracked).toBe(0);
+    expect((await logIn(OTHER_IP)).status).toBe(200);
+  });
+
+  it('leaves the limiters alone when no reset ran: hooks off, no CSRF, or the worker refused', async () => {
+    const s = await startStub({ 'POST /test/reset': () => ({ status: 500, body: { error: 'boom' } }) });
+    lockOut(LOCKED_IP);
+    vi.stubEnv('AIM_TEST_HOOKS', undefined);
+    expect((await post(resetRoute.POST)).status).toBe(404);
+    vi.stubEnv('AIM_TEST_HOOKS', '1');
+    expect((await post(resetRoute.POST, { csrf: false })).status).toBe(403);
+    expect((await post(resetRoute.POST)).status).toBe(500);
+    expect(s.calls).toHaveLength(1);
+    expect(loginLimiter.blocked(LOCKED_IP)).toBe(true);
+    expect((await logIn(LOCKED_IP)).status).toBe(429);
   });
 });

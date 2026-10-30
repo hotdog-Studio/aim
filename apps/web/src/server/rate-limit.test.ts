@@ -54,6 +54,18 @@ describe('LoginRateLimiter', () => {
     expect(limiter.retryAfterMs('a')).toBe(0);
   });
 
+  it('clear forgets every ip', () => {
+    const { limiter } = make();
+    for (let i = 0; i < 6; i++) {
+      limiter.fail('a');
+      limiter.fail('b');
+    }
+    limiter.clear();
+    expect(limiter.tracked).toBe(0);
+    expect(limiter.blocked('a')).toBe(false);
+    expect(limiter.blocked('b')).toBe(false);
+  });
+
   it('undo takes back only the most recent failure, and is a no-op for a key with none', () => {
     let t = 0;
     const limiter = new LoginRateLimiter(1, 15 * MIN, () => t);

@@ -64,6 +64,11 @@ export class LoginRateLimiter {
     this.failures.delete(ip);
   }
 
+  /** Forgets every ip (the e2e reset hook, R179). */
+  clear(): void {
+    this.failures.clear();
+  }
+
   /** Takes back the most recent failure for `key`: an attempt charged before it was checked, which then succeeded. */
   undo(key: string): void {
     const kept = this.recent(key);
