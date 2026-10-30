@@ -204,18 +204,126 @@ describe('HealthMonitor', () => {
     expect(dispatched[1]).toMatchObject({ name: 'system.error', at: iso(T0 + 60 * MINUTE) });
   });
 
-  it('check() runs no second check while one is in flight', async () => {
+  it('a check() while one runs gets one more run after it, shared by every such call, so a settings change shows', async () => {
     const gate = Promise.withResolvers<TestResult>();
     testImpl = () => gate.promise;
     const m = monitorWith([immich()]);
     const first = m.check();
+    // The settings change lands after the running check read its settings.
+    settings = AppSettingsSchema.parse({ exporters: [immich(), immich({ id: 'im2' })] });
     const second = m.check();
+    const third = m.check();
     gate.resolve({ ok: true, message: 'up' });
-    await Promise.all([first, second]);
-    expect(tested).toEqual(['im1']);
+    await Promise.all([first, second, third]);
+    expect(tested).toEqual(['im1', 'im1', 'im2']);
+    expect(Object.keys(m.view().immich)).toEqual(['im1', 'im2']);
 
     await m.check();
-    expect(tested).toEqual(['im1', 'im1']);
+    expect(tested).toHaveLength(5);
+  });
+
+  it('a run-once-more asked for before stop() does not run after it', async () => {
+    const gate = Promise.withResolvers<TestResult>();
+    testImpl = () => gate.promise;
+    const m = monitorWith([immich()]);
+    const first = m.check();
+    const again = m.check();
+    m.stop();
+    gate.resolve({ ok: true, message: 'up' });
+    await Promise.all([first, again]);
+    expect(tested).toEqual(['im1']);
+  });
+
+  it('an Immich instance whose type is not registered is ok false, naming the type; a folder one is left out', async () => {
+    registry = new PluginRegistry();
+    const m = monitorWith([immich(), nas(dir)]);
+    await m.check();
+    expect(m.view().immich).toEqual({ im1: { ok: false, message: 'Unknown exporter type "immich"', checked_at: iso(T0) } });
+    expect(m.view().roots).toEqual({});
+  });
+
+  it('an Immich type without a connection test is ok false: This exporter has no connection test', async () => {
+    registry = new PluginRegistry();
+    registry.register({ ...stubImmich, supportsTest: false, create: () => ({ validate: async () => [], export: async function* () {} }) });
+    const m = monitorWith([immich()]);
+    await m.check();
+    expect(m.view().immich).toEqual({
+      im1: { ok: false, message: 'This exporter has no connection test', checked_at: iso(T0) },
+    });
+  });
+
+  it('a folder instance whose config does not parse is left out of the roots and raises no alert', async () => {
+    // Any root read would be short of space here; the Immich instance shows the check ran.
+    const m = monitorWith([immich(), nas(dir, { config: { root: 5 } })], { lowDiskBytes: Number.MAX_SAFE_INTEGER });
+    await m.check();
+    expect(m.view().immich.im1?.ok).toBe(true);
+    expect(m.view().roots).toEqual({});
+    expect(dispatched).toEqual([]);
+  });
+
+  it('a check that ends after stop() raises no low-disk alert', async () => {
+    const m = monitorWith([nas(dir)], { lowDiskBytes: Number.MAX_SAFE_INTEGER });
+    const pending = m.check();
+    m.stop();
+    await pending;
+    expect(dispatched).toEqual([]);
+    expect(m.view().roots.nas?.free_bytes).toBeGreaterThan(0);
+  });
+
+  it('a low-disk alert that throws leaves the root as read, never unreadable', async () => {
+    const m = monitorWith([nas(dir)], {
+      lowDiskBytes: Number.MAX_SAFE_INTEGER,
+      notify: {
+        dispatch: () => {
+          throw new Error('queue gone');
+        },
+        lastResults: () => ({}),
+      },
+    });
+    await m.check();
+    expect(m.view().roots).toEqual({ nas: { path: dir, free_bytes: expect.any(Number), mounted: false } });
+    expect(m.view().roots.nas?.free_bytes).toBeGreaterThan(0);
+  });
+
+  it('forgets the alert of an instance gone from the settings: back within the hour, it alerts again', async () => {
+    const m = monitorWith([nas(dir)], { lowDiskBytes: Number.MAX_SAFE_INTEGER });
+    await m.check();
+    settings = AppSettingsSchema.parse({ exporters: [nas(dir, { enabled: false })] });
+    clock = T0 + MINUTE;
+    await m.check();
+    settings = AppSettingsSchema.parse({ exporters: [nas(dir)] });
+    clock = T0 + 2 * MINUTE;
+    await m.check();
+    expect(dispatched.map((e) => e.at)).toEqual([iso(T0), iso(T0 + 2 * MINUTE)]);
+  });
+
+  it('a new root under the same instance id starts its own hour: it alerts at once', async () => {
+    const other = path.join(dir, 'other');
+    await mkdir(other);
+    const m = monitorWith([nas(dir)], { lowDiskBytes: Number.MAX_SAFE_INTEGER });
+    await m.check();
+    settings = AppSettingsSchema.parse({ exporters: [nas(other)] });
+    clock = T0 + MINUTE;
+    await m.check();
+    expect(dispatched.map((e) => e.message?.split(' free on ')[1])).toEqual([dir, other]);
+  });
+
+  it('calls no onChange while free_bytes moves less than the status strip shows it (formatBytes)', async () => {
+    let free = 123_456_000_000;
+    const changes: HealthView[] = [];
+    const m = monitorWith([nas(dir)], { lowDiskBytes: 0, freeBytes: async () => free, onChange: (v) => changes.push(v) });
+    await m.check();
+    expect(changes).toHaveLength(1);
+
+    free = 123_401_000_000; // still "123 GB"
+    await m.check();
+    expect(changes).toHaveLength(1);
+    expect(m.view().roots.nas?.free_bytes).toBe(123_401_000_000);
+
+    free = 122_000_000_000;
+    await m.check();
+    expect(changes).toHaveLength(2);
+    expect(changes[1]?.roots.nas?.free_bytes).toBe(122_000_000_000);
   });
 
   it('check() never throws; unreadable settings keep the last result', async () => {
@@ -399,6 +507,31 @@ describe('health in the worker', () => {
       await reloadWith(worker, { version: 1, exporters: [folder('nas'), folder('usb')] });
       const state = await stateWhere(stream, (s) => s.health.roots.usb !== undefined);
       expect(state.health.roots.usb).toEqual({ path: path.join(configDir, 'usb'), free_bytes: expect.any(Number), mounted: false });
+    } finally {
+      await stream.return?.();
+    }
+  }, 15_000);
+
+  it("pushes a state frame for a change the monitor's own interval check finds: a root gone", async () => {
+    let root = '';
+    worker = await startWorker({
+      healthIntervalMs: 100,
+      prepare: async (fakeDir) => {
+        const configDir = path.dirname(fakeDir);
+        root = path.join(configDir, 'nas');
+        await mkdir(root);
+        seedSettings(configDir, { version: 1, exporters: [{ id: 'nas', type: 'folder', name: 'NAS', config: { root } }] });
+      },
+    });
+    await worker.waitFor((s) => (s.health.roots.nas?.free_bytes ?? 0) > 0);
+
+    const stream = worker.events()[Symbol.asyncIterator]();
+    try {
+      expect((await stateWhere(stream)).health.roots.nas?.free_bytes).toBeGreaterThan(0);
+      // No reload and no paused flip: only a health check can push the next frame.
+      await rm(root, { recursive: true });
+      const state = await stateWhere(stream, (s) => s.health.roots.nas?.free_bytes === 0);
+      expect(state.health.roots.nas).toEqual({ path: root, free_bytes: 0, mounted: false });
     } finally {
       await stream.return?.();
     }

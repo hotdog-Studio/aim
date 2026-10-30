@@ -54,6 +54,8 @@ export interface WorkerOptions {
   env?: NodeJS.ProcessEnv;
   /** Gap between SSE `: ping` comments. Default 15000. */
   pingMs?: number;
+  /** Gap between health checks. Default 60000. */
+  healthIntervalMs?: number;
   /** Worker log lines; tests pass a no-op. Default: console logging. */
   log?: (line: string) => void;
   /**
@@ -281,6 +283,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       notify,
       version,
       schema: schemaVersion(db),
+      intervalMs: opts.healthIntervalMs,
       onChange: pushState,
     });
     const devices = new DeviceManager({

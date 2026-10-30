@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
-import { EXPECTED_SCHEMA_VERSION, migrateDb, openDb, schemaVersion } from './open.ts';
+import { EXPECTED_SCHEMA_VERSION, coreMigrationsFolder, migrateDb, openDb, schemaVersion } from './open.ts';
 
 let tmp: string;
 beforeEach(() => {
@@ -21,6 +21,13 @@ test('openDb sets WAL and busy_timeout', () => {
   } finally {
     db.sqlite.close();
   }
+});
+
+test('coreMigrationsFolder is the folder migrateDb runs by default: the journal that sets the expected version', () => {
+  const journal = JSON.parse(fs.readFileSync(path.join(coreMigrationsFolder(), 'meta', '_journal.json'), 'utf8')) as {
+    entries: unknown[];
+  };
+  expect(journal.entries).toHaveLength(EXPECTED_SCHEMA_VERSION);
 });
 
 test('migrateDb creates every table and reports the version', () => {

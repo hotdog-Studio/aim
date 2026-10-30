@@ -18,17 +18,25 @@ export function openDb(path: string): Db {
 }
 
 /**
+ * `packages/core/migrations`, beside this file: the folder `migrateDb` runs by
+ * default, and the one tests copy. Built with `join(import.meta.dirname, …)`,
+ * not `new URL('…', import.meta.url)`: Next's bundler (the web imports this
+ * module) resolves the URL form as an asset and fails on a directory. A
+ * function, so nothing is resolved until a caller asks.
+ */
+export function coreMigrationsFolder(): string {
+  return join(import.meta.dirname, '..', '..', 'migrations');
+}
+
+/**
  * Run the drizzle migrations. Foreign keys are switched off for the run
  * (the pragma is a no-op inside the migrator's transaction, so drizzle-kit's
  * own table-rebuild pragmas cannot do it), checked afterwards and always
- * switched back on. `migrationsFolder` defaults to `packages/core/migrations`
- * beside this file; a bundled build passes the folder it copied them to.
- * The default is built with `join(import.meta.dirname, …)`, not
- * `new URL('…', import.meta.url)`: Next's bundler (the web imports this
- * module) resolves the URL form as an asset and fails on a directory.
+ * switched back on. `migrationsFolder` defaults to `coreMigrationsFolder()`;
+ * a bundled build passes the folder it copied them to.
  */
 export function migrateDb(db: Db, opts?: { migrationsFolder?: string }): void {
-  const migrationsFolder = opts?.migrationsFolder ?? join(import.meta.dirname, '..', '..', 'migrations');
+  const migrationsFolder = opts?.migrationsFolder ?? coreMigrationsFolder();
   db.sqlite.pragma('foreign_keys = OFF');
   try {
     migrate(db, { migrationsFolder });

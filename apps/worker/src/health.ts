@@ -19,6 +19,8 @@ export interface HealthMonitorDeps {
   /** A folder root with less free space raises a `system.error`. Default 5 GiB. */
   lowDiskBytes?: number;
   now?: () => Date;
+  /** A root's free space in bytes. Default: the filesystem's (`statfs`). */
+  freeBytes?: (root: string) => Promise<number>;
   /** Called after a check whose view differs from the one before it. */
   onChange?: (view: HealthView) => void;
 }
@@ -63,11 +65,15 @@ async function bounded(test: () => Promise<TestResult>, ms: number): Promise<Tes
 
 /**
  * The view as `announce()` compares it: without the Immich `checked_at`, which moves on every
- * check, so an unchanged result pushes no state frame each interval.
+ * check, and with each root's free space as the status strip shows it (`formatBytes`), which
+ * moves whenever anything writes to that disk; so neither pushes a state frame each interval.
  */
 function comparable(view: HealthView): string {
   const immich = Object.fromEntries(Object.entries(view.immich).map(([id, { ok, message }]) => [id, { ok, message }]));
-  return JSON.stringify({ ...view, immich });
+  const roots = Object.fromEntries(
+    Object.entries(view.roots).map(([id, root]) => [id, { ...root, free_bytes: formatBytes(root.free_bytes) }]),
+  );
+  return JSON.stringify({ ...view, immich, roots });
 }
 
 /** The entries that have a value, as a map by instance id. */
@@ -78,18 +84,21 @@ function byId<T>(entries: ReadonlyArray<readonly [string, T | undefined]>): Reco
 /**
  * Checks every enabled Immich instance's connection and every enabled folder instance's root,
  * once at `start()` and then every interval, for `/state.health`. A root short of space raises a
- * `system.error`, at most once an hour per instance.
+ * `system.error`, at most once an hour per instance and root.
  */
 export class HealthMonitor {
   private readonly deps: HealthMonitorDeps;
   private readonly intervalMs: number;
   private readonly lowDiskBytes: number;
   private readonly now: () => Date;
-  /** Instance id → when its last low-disk alert went out (epoch ms). */
-  private readonly alerted = new Map<string, number>();
+  private readonly freeBytes: (root: string) => Promise<number>;
+  /** Instance id → the root of its last low-disk alert and when it went out (epoch ms). */
+  private readonly alerted = new Map<string, { root: string; at: number }>();
   private last: Checked = { immich: {}, roots: {} };
   private shown: string;
   private inFlight: Promise<void> | undefined;
+  /** The one extra check queued behind `inFlight` (see `check()`). */
+  private rerun: Promise<void> | undefined;
   private timer: ReturnType<typeof setInterval> | undefined;
   private stopped = false;
 
@@ -98,6 +107,7 @@ export class HealthMonitor {
     this.intervalMs = deps.intervalMs ?? DEFAULT_INTERVAL_MS;
     this.lowDiskBytes = deps.lowDiskBytes ?? DEFAULT_LOW_DISK_BYTES;
     this.now = deps.now ?? (() => new Date());
+    this.freeBytes = deps.freeBytes ?? freeBytes;
     this.shown = comparable(this.view());
   }
 
@@ -118,12 +128,23 @@ export class HealthMonitor {
     this.timer = undefined;
   }
 
-  /** Never rejects; a call while a check runs shares that check. */
+  /**
+   * Never rejects. A call while a check runs gets one more check after it, shared by every such
+   * call: it may come from a settings change that the running check read too early. That extra
+   * check is skipped once `stop()` was called.
+   */
   check(): Promise<void> {
-    this.inFlight ??= this.runCheck().finally(() => {
-      this.inFlight = undefined;
+    if (this.inFlight === undefined) {
+      this.inFlight = this.runCheck().finally(() => {
+        this.inFlight = undefined;
+      });
+      return this.inFlight;
+    }
+    this.rerun ??= this.inFlight.then(() => {
+      this.rerun = undefined;
+      return this.stopped ? undefined : this.check();
     });
-    return this.inFlight;
+    return this.rerun;
   }
 
   /** The last check's result (empty before the first) and the notifiers' last outcomes. */
@@ -147,10 +168,18 @@ export class HealthMonitor {
         Promise.all(ofType(FOLDER).map(async (e) => [e.id, await this.checkRoot(e)] as const)),
       ]);
       this.last = { immich: byId(immich), roots: byId(roots) };
+      this.forgetAlerts();
     } catch {
       // Unreadable settings keep the last result.
     }
     this.announce();
+  }
+
+  /** Drops the alert times of instances this check had no root for: deleted, disabled or broken. */
+  private forgetAlerts(): void {
+    for (const id of this.alerted.keys()) {
+      if (!(id in this.last.roots)) this.alerted.delete(id);
+    }
   }
 
   private async checkImmich(instance: ExporterInstance): Promise<ImmichHealth> {
@@ -179,13 +208,15 @@ export class HealthMonitor {
   private async checkRoot(instance: ExporterInstance): Promise<RootHealth | undefined> {
     const root = this.rootOf(instance);
     if (root === undefined) return undefined;
+    let health: RootHealth;
     try {
-      const [free, mounted] = await Promise.all([freeBytes(root), onMountedFilesystem(root)]);
-      this.warnLowDisk(instance.id, root, free);
-      return { path: root, free_bytes: free, mounted };
+      const [free, mounted] = await Promise.all([this.freeBytes(root), onMountedFilesystem(root)]);
+      health = { path: root, free_bytes: free, mounted };
     } catch {
       return { path: root, free_bytes: 0, mounted: false };
     }
+    this.warnLowDisk(instance.id, root, health.free_bytes);
+    return health;
   }
 
   private rootOf(instance: ExporterInstance): string | undefined {
@@ -196,21 +227,28 @@ export class HealthMonitor {
     }
   }
 
-  /** A `system.error` when `root` is short of space, unless this instance had one within the hour. */
+  /**
+   * A `system.error` when `root` is short of space, unless this instance had one for the same root
+   * within the hour; none once `stop()` was called. Never throws, so the root's health stands.
+   */
   private warnLowDisk(id: string, root: string, free: number): void {
-    if (free >= this.lowDiskBytes) return;
+    if (this.stopped || free >= this.lowDiskBytes) return;
     const at = this.now();
     const previous = this.alerted.get(id);
-    if (previous !== undefined && at.getTime() - previous < ALERT_GAP_MS) return;
-    this.alerted.set(id, at.getTime());
-    this.deps.notify.dispatch({
-      name: 'system.error',
-      at: at.toISOString(),
-      message: `Only ${formatBytes(free)} free on ${root}`,
-    });
+    if (previous?.root === root && at.getTime() - previous.at < ALERT_GAP_MS) return;
+    this.alerted.set(id, { root, at: at.getTime() });
+    try {
+      this.deps.notify.dispatch({
+        name: 'system.error',
+        at: at.toISOString(),
+        message: `Only ${formatBytes(free)} free on ${root}`,
+      });
+    } catch {
+      // The alert is lost; the next one is due in an hour.
+    }
   }
 
-  /** Tells `onChange` when the view differs from the last one it saw, `checked_at` aside; never throws. */
+  /** Tells `onChange` when the view differs from the last one it saw, as `comparable` sees them; never throws. */
   private announce(): void {
     if (this.stopped) return;
     try {

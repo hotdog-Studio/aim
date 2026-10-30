@@ -1,9 +1,8 @@
 import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { EXPECTED_SCHEMA_VERSION, migrateDb, openDb } from '@aim/core/db';
+import { EXPECTED_SCHEMA_VERSION, coreMigrationsFolder, migrateDb, openDb } from '@aim/core/db';
 import { getDb, resetDbForTests } from '../../../server/db.ts';
 import { GET, runtime } from './route.ts';
 
@@ -36,9 +35,8 @@ function migrateAsWorker(file = path.join(configDir, 'aim.db'), migrationsFolder
 
 /** A copy of core's migrations whose journal lists only its first `n` entries: the worker part-way through. */
 async function firstMigrations(n: number): Promise<string> {
-  const source = path.join(path.dirname(createRequire(import.meta.url).resolve('@aim/core/db')), '..', '..', 'migrations');
   const folder = path.join(configDir, 'migrations');
-  await cp(source, folder, { recursive: true });
+  await cp(coreMigrationsFolder(), folder, { recursive: true });
   const journalFile = path.join(folder, 'meta', '_journal.json');
   const journal = JSON.parse(await readFile(journalFile, 'utf8')) as { entries: unknown[] };
   await writeFile(journalFile, JSON.stringify({ ...journal, entries: journal.entries.slice(0, n) }));

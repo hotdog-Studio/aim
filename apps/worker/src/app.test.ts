@@ -4,13 +4,12 @@ import type { AddressInfo, Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { EXPECTED_SCHEMA_VERSION, schemaVersion } from '@aim/core/db';
+import { EXPECTED_SCHEMA_VERSION, coreMigrationsFolder, schemaVersion } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import { createWorker, migrationsBeside } from './app.ts';
 import type { WorkerOptions } from './app.ts';
 import type { SharedRcdOptions } from './rclone/shared.ts';
 
-const CORE_MIGRATIONS = path.join(import.meta.dirname, '..', '..', '..', 'packages', 'core', 'migrations');
 const WORKER_MODULES = path.join(import.meta.dirname, '..', 'node_modules');
 
 // Records every database the worker opens, so a test can check a failed start closed it.
@@ -101,7 +100,7 @@ describe('createWorker migrations folder', () => {
   it('migrates from a provided folder instead of core’s', async () => {
     // A copy holding only the first migration: the schema version says which folder ran.
     const folder = path.join(configDir, 'migrations');
-    await cp(CORE_MIGRATIONS, folder, { recursive: true });
+    await cp(coreMigrationsFolder(), folder, { recursive: true });
     const journalFile = path.join(folder, 'meta', '_journal.json');
     const journal = JSON.parse(await readFile(journalFile, 'utf8')) as { entries: unknown[] };
     await writeFile(journalFile, JSON.stringify({ ...journal, entries: journal.entries.slice(0, 1) }));
