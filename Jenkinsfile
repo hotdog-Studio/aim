@@ -80,13 +80,19 @@ node {
     def registry  = env.AIM_REGISTRY ?: '127.0.0.1:5000'
     def target    = "${registry}/hotdogstudio/aim"
     env.CI = 'true'                      // vitest/cypress switch to junit + lcov reporters on CI (see vitest.config.ts)
+    // The e2e stack's compose project, also its name on nginx_net (docker-compose.e2e.ci.yml), one
+    // per executor (R188): unique among the builds that can run at once on this Docker host, so two
+    // branches' E2E stages never share a stack or answer for each other, and a stack an aborted
+    // build left behind goes at the next E2E stage on its executor (`down` before `up`).
+    env.AIM_E2E_ALIAS = "aim-e2e-${env.EXECUTOR_NUMBER}"
+    def e2eCompose = "docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.ci.yml -p ${env.AIM_E2E_ALIAS}"
 
     stage('Checkout') {
         // The report stage removes ./e2e, so it is here only when a build was aborted inside
         // 'Run E2E Tests': its root-owned files would fail deleteDir() on every later build, so hand
-        // them back first. Its stack is left to that stage's own `down` before `up` (the project is
-        // shared across branches). The app image is still local; --pull never keeps Docker Hub out
-        // of it, and without the image this carries on as before.
+        // them back first. Its stack is left to the next E2E stage on its executor (`down` before
+        // `up`). The app image is still local; --pull never keeps Docker Hub out of it, and without
+        // the image this carries on as before.
         if (fileExists('e2e')) {
             // This agent is a container: the bind source must be the HOST's path of the workspace
             // (scripts/ci-host-path.sh, from the previous checkout; $PWD if it is not there).
@@ -186,24 +192,37 @@ node {
     stage('Run E2E Tests') {
         // The built image, started with fake devices and the fixture cards
         // (docker-compose.e2e.yml): scripts/smoke.mjs imports a card over HTTP,
-        // then Cypress drives it through the browser.
-        // Sequential, one stack, same reasoning as another-project's E2E lanes.
+        // then, on a fresh stack, Cypress drives it through the browser.
+        // Sequential, one stack at a time, same reasoning as another-project's E2E lanes.
         if (fileExists('docker-compose.e2e.yml')) {
             // The agent is a container with the host's Docker socket (DooD): compose bind sources
             // must be HOST paths (AIM_E2E_ROOT from scripts/ci-host-path.sh), and a port published
             // on the host's loopback is out of the agent's reach, so docker-compose.e2e.ci.yml joins
-            // the stack to the agent's `nginx_net` and the smoke dials the service by its compose
-            // name. Build #14 (2026-10-30) failed on exactly this: healthy stack, ECONNREFUSED.
+            // the stack to the agent's `nginx_net` and the smoke and Cypress dial it by this build's
+            // alias there. Build #14 (2026-10-30) failed on exactly this: healthy stack, ECONNREFUSED.
             env.AIM_E2E_ROOT = sh(returnStdout: true, script: 'bash scripts/ci-host-path.sh').trim()
-            echo "e2e bind sources under ${env.AIM_E2E_ROOT}"
-            def compose = 'docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.ci.yml -p aim-e2e'
-            sh "${compose} down -v --remove-orphans || true"
-            runGated("${compose} up -d --wait")
-            withEnv(['SMOKE_URL=http://aim:8000']) {
+            echo "e2e bind sources under ${env.AIM_E2E_ROOT}, stack ${env.AIM_E2E_ALIAS}"
+            def stackUrl = "http://${env.AIM_E2E_ALIAS}:8000"
+            // The stack mounts test/fixtures/cards: made here rather than left to the Vitest
+            // worker project's globalSetup (a no-op when they exist).
+            sh 'node scripts/make-fixture-cards.mjs'
+            sh "${e2eCompose} down -v --remove-orphans || true"
+            runGated("${e2eCompose} up -d --wait")
+            withEnv(["SMOKE_URL=${stackUrl}"]) {
                 runGated('node scripts/smoke.mjs')
             }
+            // Before the reset below takes it away (archived by the Report stage).
+            sh "${e2eCompose} logs --no-color > results/e2e-smoke-stack.log 2>&1 || true"
             if (fileExists('apps/web/cypress/e2e')) {
-                runGated('pnpm --filter @aim/web cypress:e2e')
+                // The smoke left its user in ./e2e/config (/setup then answers 409, so no spec could
+                // log in to reset) and its card in ./e2e/fake: Cypress gets a fresh stack. Emptied
+                // through the image after `down`, as the Report stage does: the files are root-owned.
+                sh "${e2eCompose} down -v --remove-orphans || true"
+                runGated('docker run --rm --pull never --entrypoint rm -v "$AIM_E2E_ROOT/e2e:/e2e" "$APP_IMAGE" -rf /e2e/config /e2e/fake')
+                runGated("${e2eCompose} up -d --wait")
+                withEnv(["CYPRESS_BASE_URL=${stackUrl}"]) {
+                    runGated('pnpm --filter @aim/web cypress:e2e')
+                }
             } else {
                 echo 'Skipping Cypress e2e — no apps/web/cypress/e2e yet (plan Task 58)'
             }
@@ -216,16 +235,18 @@ node {
         junit testResults: 'results/cypress-e2e/*.xml', skipPublishingChecks: true, allowEmptyResults: true
         archiveArtifacts artifacts: 'apps/web/cypress/screenshots/**/*.png', allowEmptyArchive: true
         if (fileExists('docker-compose.e2e.yml')) {
-            def compose = 'docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.ci.yml -p aim-e2e'
-            sh "${compose} logs --no-color > results/e2e-stack.log 2>&1 || true"
-            archiveArtifacts artifacts: 'results/e2e-stack.log', allowEmptyArchive: true
-            sh "${compose} down -v --remove-orphans || true"
+            sh "${e2eCompose} logs --no-color > results/e2e-stack.log 2>&1 || true"
+            archiveArtifacts artifacts: 'results/e2e-*.log', allowEmptyArchive: true
+            sh "${e2eCompose} down -v --remove-orphans || true"
             // The container ran as root, so what it wrote to ./e2e is root-owned and the next
             // checkout's deleteDir() could not remove it: hand it back to this user, after `down`
-            // so nothing writes there any more, then remove it (the stack log is archived above),
-            // so an ./e2e at the next checkout means an aborted build. The image is already here;
-            // nothing to pull. The bind source is the HOST path (AIM_E2E_ROOT, set in 'Run E2E Tests').
+            // so nothing writes there any more, then remove it (the stack logs are archived above,
+            // the exported tree's listing below), so an ./e2e at the next checkout means an aborted
+            // build. The image is already here; nothing to pull. The bind source is the HOST path
+            // (AIM_E2E_ROOT, set in 'Run E2E Tests').
             sh 'docker run --rm --pull never --entrypoint chown -v "${AIM_E2E_ROOT:-$PWD}/e2e:/e2e" "$APP_IMAGE" -R "$(id -u):$(id -g)" /e2e'
+            sh 'ls -lR e2e/import > results/e2e-import.txt 2>&1 || true'
+            archiveArtifacts artifacts: 'results/e2e-import.txt', allowEmptyArchive: true
             sh 'rm -rf e2e'
         }
         stopIfFailed('E2E tests')

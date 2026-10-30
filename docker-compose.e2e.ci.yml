@@ -1,21 +1,24 @@
 # Jenkins-only override, stacked on docker-compose.e2e.yml:
 #
-#   docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.ci.yml -p aim-e2e up -d --wait
-#   SMOKE_URL=http://aim:8000 node scripts/smoke.mjs
+#   docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.ci.yml -p "$AIM_E2E_ALIAS" up -d --wait
+#   SMOKE_URL="http://$AIM_E2E_ALIAS:8000" node scripts/smoke.mjs
 #
 # The agent is itself a container on the-ci-host (Jenkins with the host's Docker socket), so a port
 # published on the host's loopback is out of its reach: build #14 saw ECONNREFUSED on 127.0.0.1:8000
 # while the stack was healthy. Instead the stack joins the host's shared `nginx_net` bridge (the
-# another-project test stack's pattern), where the Jenkins container already sits, and the smoke dials the
-# service by its compose name. Nothing is published, so no host port can collide between branches.
-# Bind sources come from AIM_E2E_ROOT (scripts/ci-host-path.sh), see the base file.
-# `!override` needs Compose 2.24 or newer.
+# another-project test stack's pattern), where the Jenkins container already sits, and the smoke and
+# Cypress dial the service by AIM_E2E_ALIAS. That name is this build's own (the Jenkinsfile sets it,
+# R188): the compose service name `aim` is an alias on nginx_net for every stack, so two branches'
+# E2E stages running at once would answer for each other's `aim`. Nothing is published, so no host
+# port can collide between branches. Bind sources come from AIM_E2E_ROOT (scripts/ci-host-path.sh),
+# see the base file. `!override` needs Compose 2.24 or newer.
 services:
   aim:
     ports: !override []
     networks:
       default: {}
-      nginx_net: {}
+      nginx_net:
+        aliases: ["${AIM_E2E_ALIAS:?AIM_E2E_ALIAS must name this build's e2e stack on nginx_net}"]
 
 networks:
   nginx_net:
