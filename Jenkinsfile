@@ -82,12 +82,12 @@ node {
     env.CI = 'true'                      // vitest/cypress switch to junit + lcov reporters on CI (see vitest.config.ts)
 
     stage('Checkout') {
-        // A build aborted inside 'Run E2E Tests' skipped the report stage's chown: stop its stack
-        // and hand ./e2e back first, or deleteDir() fails here on every later build. The app image
-        // that stack ran is still local; --pull never keeps Docker Hub out of it, and without the
-        // image this carries on as before.
+        // The report stage removes ./e2e, so it is here only when a build was aborted inside
+        // 'Run E2E Tests': its root-owned files would fail deleteDir() on every later build, so hand
+        // them back first. Its stack is left to that stage's own `down` before `up` (the project is
+        // shared across branches). The app image is still local; --pull never keeps Docker Hub out
+        // of it, and without the image this carries on as before.
         if (fileExists('e2e')) {
-            sh 'docker compose -f docker-compose.e2e.yml -p aim-e2e down -v --remove-orphans || true'
             sh 'docker run --rm --pull never --entrypoint chown -v "$PWD/e2e:/e2e" "$APP_IMAGE" -R "$(id -u):$(id -g)" /e2e || true'
         }
         deleteDir()                      // clean workspace, as in another-project
@@ -209,8 +209,11 @@ node {
             sh 'docker compose -f docker-compose.e2e.yml -p aim-e2e down -v --remove-orphans || true'
             // The container ran as root, so what it wrote to ./e2e is root-owned and the next
             // checkout's deleteDir() could not remove it: hand it back to this user, after `down`
-            // so nothing writes there any more. The image is already here; nothing to pull.
-            sh 'docker run --rm --entrypoint chown -v "$PWD/e2e:/e2e" "$APP_IMAGE" -R "$(id -u):$(id -g)" /e2e'
+            // so nothing writes there any more, then remove it (the stack log is archived above),
+            // so an ./e2e at the next checkout means an aborted build. The image is already here;
+            // nothing to pull.
+            sh 'docker run --rm --pull never --entrypoint chown -v "$PWD/e2e:/e2e" "$APP_IMAGE" -R "$(id -u):$(id -g)" /e2e'
+            sh 'rm -rf e2e'
         }
         stopIfFailed('E2E tests')
     }
