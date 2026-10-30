@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { migrateDb, openDb, volumes } from '@aim/core/db';
+import { jobs, migrateDb, openDb, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { AimEvent } from '@aim/core/events';
 import type { NotifyEvent } from '@aim/core/notifications';
@@ -10,6 +10,7 @@ import { BusyError } from '@aim/core/plugins';
 import type { DeviceInfo, Source, SourceSession } from '@aim/core/plugins';
 import { defaultSettings } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
+import { startWorker } from '../test/harness.ts';
 import { Bus } from './bus.ts';
 import { ConflictError, DeviceManager } from './devices.ts';
 import { NotFoundError } from './errors.ts';
@@ -983,6 +984,52 @@ describe('DeviceManager.reevaluate (R33)', () => {
 
 describe('busy cameras (R149)', () => {
   const ID = 'ptp-6012345';
+  const FALLBACK_ID = 'ptp-Nikon Z 6_2-usb:001,004';
+
+  const volumeIds = (): string[] => db.select({ id: volumes.id }).from(volumes).all().map((r) => r.id);
+
+  /** A camera with a serial number, busy at first: listed by its fallback ID until it answers. */
+  function serialCamera() {
+    const src = {
+      busy: true,
+      kind: 'ptp' as const,
+      poll: async (): Promise<DeviceInfo[]> => [
+        src.busy
+          ? { id: FALLBACK_ID, sourceKind: 'ptp', port: 'usb:001,004', model: 'Nikon Z 6_2', busy: true }
+          : { id: ID, sourceKind: 'ptp', port: 'usb:001,004', model: 'Nikon Z 6_2' },
+      ],
+      open: async (): Promise<SourceSession> => okSession(ID),
+    };
+    return src;
+  }
+
+  it('writes no row for a camera polled busy; free under its serial, that is its one row (R162)', async () => {
+    const src = serialCamera();
+    const dm = make([src]);
+    await dm.tick();
+    expect(dm.get(FALLBACK_ID)).toMatchObject({ state: 'error', message: 'Camera busy or locked' });
+    expect(volumeIds()).toEqual([]);
+
+    src.busy = false;
+    await dm.tick();
+    expect(dm.get(FALLBACK_ID)).toBeUndefined();
+    expect(dm.get(ID)).toMatchObject({ state: 'importing', isNew: true });
+    expect(volumeIds()).toEqual([ID]);
+  });
+
+  it('refuses a manual import of a camera polled busy, and writes no row for it (R162)', async () => {
+    const worker = await startWorker({ sources: [serialCamera()] });
+    try {
+      await worker.waitFor((s) => s.devices.some((d) => d.id === FALLBACK_ID && d.state === 'error'), 15_000);
+      const res = await worker.post(`/devices/${encodeURIComponent(FALLBACK_ID)}/import`, {});
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ error: 'Camera busy or locked' });
+      expect(worker.db.select().from(volumes).all()).toEqual([]);
+      expect(worker.db.select().from(jobs).all()).toEqual([]);
+    } finally {
+      await worker.stop();
+    }
+  });
 
   /** A camera on one port: `busy` is what its poll reports, `openFails` what its open() throws. */
   function camera() {
@@ -1016,14 +1063,16 @@ describe('busy cameras (R149)', () => {
     expect(notified).toEqual([]);
   });
 
-  it('admits the camera as if just plugged in once a poll finds it free', async () => {
+  it('admits the camera as if just plugged in once a poll finds it free, writing its row then (R162)', async () => {
     const src = camera();
     src.busy = true;
     const dm = make([src]);
     await dm.tick();
+    expect(volumeIds()).toEqual([]);
     src.busy = false;
     await dm.tick();
-    expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 1, message: undefined });
+    expect(volumeIds()).toEqual([ID]);
+    expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 1, message: undefined, isNew: true });
     expect(dm.list()[0]?.busy).toBeUndefined();
     expect(src.opens).toBe(1);
     expect(enqueued).toEqual([[ID, 'auto']]);

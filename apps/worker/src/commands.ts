@@ -7,6 +7,7 @@ import type { ImportCommand, PluginTestBody } from '@aim/core/events';
 import { FolderLayoutSchema, SAMPLE_FILES, previewLayout, wallClockFromEpoch, wallClockFromIso } from '@aim/core/layout';
 import type { TokenContext, TreeNode, WallClock } from '@aim/core/layout';
 import { mediaKindOf } from '@aim/core/media';
+import { CAMERA_BUSY_MESSAGE } from '@aim/core/plugins';
 import type { TestResult } from '@aim/core/plugins';
 import { VolumePatchSchema, validateRules } from '@aim/core/rules';
 import type { CardRules, VolumePatch } from '@aim/core/rules';
@@ -207,6 +208,8 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
     async import(deviceId, body) {
       const { exporters } = ImportCommandSchema.parse(body);
       const device = devices.require(deviceId);
+      // A camera another program holds may have no row yet, and a job needs one (R162).
+      if (device.info.busy === true) throw new ConflictError(CAMERA_BUSY_MESSAGE);
       // The add-time gate is still opening and checking the card; it decides first.
       if (device.state === 'detected') throw new ConflictError('Card is still being detected');
       if (device.state === 'importing') throw new ConflictError('Import in progress');

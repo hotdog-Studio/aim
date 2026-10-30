@@ -102,15 +102,23 @@ function instantOf(w: WallClock, tz?: string): number {
 }
 
 /**
- * The capture wall clock (`taken`, else `taken_at`) read in `tz`, else the process zone; without
- * one, the mtime. A file with no usable date (an mtime before 1990, as for the folder layout) gets
- * `imported`, the job's start, so a camera file without one never lands in 1970 (R150).
+ * The mtime, unless it is no usable date (before 1990, as for the folder layout): then `imported`,
+ * the job's start, so a camera file without a date never reaches Immich as 1970 (R150).
  */
+function usableMtime(file: MediaFile, tz?: string, imported?: WallClock): number {
+  const usable = wallClockFromEpoch(file.mtime, tz).year >= 1990;
+  return usable || imported === undefined ? file.mtime : instantOf(imported, tz);
+}
+
+/** The capture wall clock (`taken`, else `taken_at`) read in `tz`, else the process zone; without one, the usable mtime. */
 export function fileCreatedAt(file: MediaFile, tz?: string, imported?: WallClock): Date {
   const taken = file.taken ?? (file.taken_at === undefined ? undefined : wallClockFromIso(file.taken_at));
-  if (taken !== undefined) return new Date(instantOf(taken, tz));
-  const usable = wallClockFromEpoch(file.mtime, tz).year >= 1990;
-  return new Date(usable || imported === undefined ? file.mtime : instantOf(imported, tz));
+  return new Date(taken === undefined ? usableMtime(file, tz, imported) : instantOf(taken, tz));
+}
+
+/** The usable mtime (R150). */
+export function fileModifiedAt(file: MediaFile, tz?: string, imported?: WallClock): Date {
+  return new Date(usableMtime(file, tz, imported));
 }
 
 type RequestOpts = NonNullable<Parameters<typeof getServerVersion>[0]>;
@@ -391,11 +399,12 @@ class ImmichExport {
   }
 
   private dto(file: MediaFile, assetData: Blob): AssetMediaCreateDto {
+    const { imported } = this.ctx.tokenContext(file);
     return {
       assetData,
       filename: path.posix.basename(file.relpath),
-      fileCreatedAt: fileCreatedAt(file, this.ctx.tz, this.ctx.tokenContext(file).imported).toISOString(),
-      fileModifiedAt: new Date(file.mtime).toISOString(),
+      fileCreatedAt: fileCreatedAt(file, this.ctx.tz, imported).toISOString(),
+      fileModifiedAt: fileModifiedAt(file, this.ctx.tz, imported).toISOString(),
       visibility: VISIBILITY[this.cfg.visibility],
     };
   }

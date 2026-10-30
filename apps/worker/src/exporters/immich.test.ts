@@ -18,6 +18,7 @@ import {
   IMMICH_SDK_MAJOR,
   ImmichConfigSchema,
   fileCreatedAt,
+  fileModifiedAt,
   immichExporter,
   majorOf,
   mapBulkCheck,
@@ -500,9 +501,14 @@ describe('fileCreatedAt', () => {
     const imported = { year: 2026, month: 10, day: 30, hour: 9, minute: 15, second: 0 };
     const undated = photo({ taken: undefined, mtime: 0 });
     expect(fileCreatedAt(undated, 'Europe/Berlin', imported).toISOString()).toBe('2026-10-30T08:15:00.000Z');
+    expect(fileModifiedAt(undated, 'Europe/Berlin', imported).toISOString()).toBe('2026-10-30T08:15:00.000Z');
     expect(fileCreatedAt(photo({ taken: undefined, mtime: Date.UTC(1989, 11, 31, 22) }), 'UTC', imported).toISOString()).toBe(
       '2026-10-30T09:15:00.000Z',
     );
+    // A capture date sets fileCreatedAt; an mtime before 1990 still never reaches fileModifiedAt.
+    expect(fileCreatedAt(photo({ mtime: 0 }), 'UTC', imported).toISOString()).toBe('2026-10-23T14:30:12.000Z');
+    expect(fileModifiedAt(photo({ mtime: 0 }), 'UTC', imported).toISOString()).toBe('2026-10-30T09:15:00.000Z');
     expect(fileCreatedAt(photo({ taken: undefined }), 'UTC', imported).getTime()).toBe(MTIME);
+    expect(fileModifiedAt(photo(), 'UTC', imported).getTime()).toBe(MTIME);
   });
 });

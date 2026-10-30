@@ -134,43 +134,36 @@ export class DeviceManager {
       const current = present.get(key);
       if (current?.info.id !== d.info.id) await this.handleRemoved(key, d);
     }
-    const freed: Array<[string, Device, Source]> = [];
+    const freed: Array<[string, Device, Source, VolumeRow]> = [];
     for (const [key, { info, source }] of present) {
       const known = this.devices.get(key);
       if (known) {
-        if (this.refresh(known, info)) freed.push([key, known, source]);
+        const row = this.refresh(known, info);
+        if (row !== undefined) freed.push([key, known, source, row]);
       } else {
         await this.handleAdded(key, info, source);
       }
     }
-    await Promise.all(freed.map(([key, device, source]) => this.readmit(key, device, source)));
+    await Promise.all(freed.map(([key, device, source, row]) => this.gate(device, () => this.admit(key, device, source, row))));
     this.updateWarnings();
   }
 
   /**
-   * Takes a connected card's polled info. True for a camera held busy that the poll finds free: it
-   * is admitted again as if just plugged in (R149). A change of `busy` alone is announced.
+   * Takes a connected card's polled info; a change of `busy` alone is announced. A camera held busy
+   * that the poll finds free is detected again as if just plugged in (R149): its row is written now
+   * (R162) and returned for the add-time gate, which keeps `isNew` from the plug-in.
    */
-  private refresh(device: Device, info: DeviceInfo): boolean {
+  private refresh(device: Device, info: DeviceInfo): VolumeRow | undefined {
     const busyChanged = (device.info.busy === true) !== (info.busy === true);
     device.info = info;
     device.seenAt = this.now();
-    if (info.busy !== true && heldBusy(device)) return true;
+    if (info.busy !== true && heldBusy(device) && !this.gating.has(device)) {
+      device.state = 'detected';
+      device.message = undefined;
+      return this.recordVolume(device);
+    }
     if (busyChanged) this.emitDevice(device);
-    return false;
-  }
-
-  /**
-   * Back to `detected` and through the add-time gate, keeping `isNew` from the plug-in, unless
-   * something took the card over since the poll saw it (a job, a gate, a removal).
-   */
-  private async readmit(key: string, device: Device, source: Source): Promise<void> {
-    if (this.devices.get(key) !== device || !heldBusy(device) || this.gating.has(device)) return;
-    const row = this.currentRow(device.info.id);
-    if (row === undefined) return;
-    device.state = 'detected';
-    device.message = undefined;
-    await this.gate(device, () => this.admit(key, device, source, row));
+    return undefined;
   }
 
   /** Records what `source` reports in `present`. */
@@ -211,7 +204,23 @@ export class DeviceManager {
   }
 
   private async handleAdded(key: string, info: DeviceInfo, source: Source): Promise<void> {
+    const device: Device = { info, state: 'detected', seenAt: this.now(), isNew: false };
+    this.devices.set(key, device);
+    this.sourceOf.set(device, source);
+    // A busy camera's ID may stand in for a serial number it has not given yet, so it gets no row
+    // until it is admitted free (R162); it is not opened meanwhile (R149).
+    if (info.busy === true) {
+      this.fail(device, CAMERA_BUSY_MESSAGE);
+      return;
+    }
+    const row = this.recordVolume(device);
+    await this.gate(device, () => this.admit(key, device, source, row));
+  }
+
+  /** Writes the card's row (new, or seen again) and returns it; a card whose row this inserts is new. */
+  private recordVolume(device: Device): VolumeRow {
     const { db } = this.deps;
+    const { info } = device;
     const at = this.iso();
     const meta = {
       label: info.label,
@@ -220,24 +229,18 @@ export class DeviceManager {
       fstype: info.fstype,
       size: info.size,
     };
-    let row = db.select().from(volumes).where(eq(volumes.id, info.id)).get();
-    const isNew = row === undefined;
-    if (row === undefined) {
+    if (this.currentRow(info.id) === undefined) {
       db.insert(volumes)
         .values({ id: info.id, ...meta, first_seen: at, last_seen: at })
         .run();
+      device.isNew = true;
     } else {
       db.update(volumes)
         .set({ ...meta, last_seen: at })
         .where(eq(volumes.id, info.id))
         .run();
     }
-    row = db.select().from(volumes).where(eq(volumes.id, info.id)).get()!;
-
-    const device: Device = { info, state: 'detected', seenAt: this.now(), isNew };
-    this.devices.set(key, device);
-    this.sourceOf.set(device, source);
-    await this.gate(device, () => this.admit(key, device, source, row));
+    return this.currentRow(info.id)!;
   }
 
   /**
