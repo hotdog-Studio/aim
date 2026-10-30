@@ -10,6 +10,8 @@ coverage/
 *.log
 .DS_Store
 Thumbs.db
+# docker-compose.yml's ./config:/config (database, worker token) when run from the checkout
+/config/
 e2e/config/
 e2e/fake/
 e2e/import/

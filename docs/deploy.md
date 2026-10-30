@@ -1,0 +1,173 @@
+# Deploying AIM
+
+AIM runs as one container: the web UI on port 8000 and the import worker on loopback port 8001,
+both started by `start.mjs` under `tini`. Plug a card or a camera into the host and the container
+sees it through `/dev`. Settings and plugins are covered in the app itself; day-to-day operation is
+in `docs/operations.md`.
+
+## First run
+
+```sh
+git clone https://github.com/hotdog-Studio/aim.git && cd aim
+docker compose up -d --build
+```
+
+Then open `http://<host>:8090` and create the login on `/setup`. To create the login from the
+environment instead, uncomment `AIM_USERNAME` and `AIM_PASSWORD` (8 characters or more) in
+`docker-compose.yml`: that user is created or reset on every start, and `/setup` is closed.
+
+`docker-compose.yml` mounts:
+
+| Host | Container | What |
+| --- | --- | --- |
+| `./config` | `/config` | database, settings, worker token, `plugins/` |
+| `~/.config/rclone` | `/config/rclone` | your `rclone.conf` |
+| `/srv/photos/inbox` | `/import` | the folder exporter's default destination |
+| `/dev` | `/dev` | cards and cameras appear as they are plugged in |
+| `/run/udev` | `/run/udev` (read-only) | lets `lsblk` read labels and UUIDs |
+
+Set `TZ` to your time zone: the UI shows times in it, and the Immich exporter reads camera clocks
+in it.
+
+To run a release build instead of building from the checkout, replace `build: .` with
+`image: <registry>/hotdogstudio/aim:<version>` (see `docs/versioning.md`) and run
+`docker compose pull && docker compose up -d`.
+
+## Stopping
+
+`docker stop` sends SIGTERM. The worker gives a running import 30 s to finish the current file,
+marks anything still running `failed (interrupted)` and exits; the web exits with it. The compose
+file sets `stop_grace_period: 40s` because Docker's default of 10 s would kill the worker part way
+through that grace. Keep it at 35 s or more if you write your own compose file.
+
+If either process dies on its own, `start.mjs` stops the other and the container exits non-zero,
+so `restart: unless-stopped` brings both back.
+
+## Devices and privileges
+
+Mounting a card needs `CAP_SYS_ADMIN` and access to the block devices, so the compose file uses
+`privileged: true`. That gives the container full access to the host's devices, which is
+acceptable on a home server.
+
+A hardened alternative is commented out in `docker-compose.yml`. Drop `privileged: true` and use:
+
+```yaml
+cap_add: [SYS_ADMIN]
+device_cgroup_rules: ['b *:* rmw', 'c 189:* rmw']
+security_opt: ['apparmor:unconfined']
+```
+
+`b *:* rmw` covers cards (block devices). `c 189:* rmw` covers USB devices, which PTP/MTP cameras
+are; leave it out if you only import from cards. `security_opt` is needed on hosts with AppArmor
+(Debian, Ubuntu), whose default Docker profile refuses `mount`. Test it on your kernel before you
+rely on it: plug a card, check it mounts and imports, then do the same with a camera.
+
+### Headless host, automount and cameras
+
+Run AIM on a host that does not grab removable media itself. A desktop session's `udisks2`
+automounts cards, and `gvfs-gphoto2-volume-monitor` claims cameras, before AIM can. A camera that
+is already claimed shows as "Camera busy or locked". On a headless server neither normally runs. If
+yours does, disable automounting or stop the gvfs monitor.
+
+Cameras (PTP/MTP over USB, via `gphoto2`) are on by default in the image. Two switches exist for
+special cases:
+
+- `AIM_PTP=1` keeps cameras on even when `AIM_FAKE_DEVICES` is set (tests and demos).
+- `AIM_ALLOW_LOOP=1` treats loop devices as cards, for importing from a disk image you attach with
+  `losetup`.
+
+## rclone
+
+The image carries rclone 1.75.2, copied from the official `rclone/rclone:1.75.2` image (Debian's
+package is older). AIM reads `/config/rclone/rclone.conf`. Mount it read-only if you'd rather AIM
+never touch it, but remotes whose OAuth tokens refresh need a writable file. For an encrypted
+config, set `RCLONE_CONFIG_PASS` (or `RCLONE_PASSWORD_COMMAND`) in the compose `environment`. The
+image itself sets no `RCLONE_*` variables.
+
+To move to a newer rclone, change the tag on the `COPY --from=rclone/rclone:<tag>` line in the
+`Dockerfile` to an exact `x.y.z` release, rebuild, and check an rclone exporter's "Test" button
+before the next import. Pin a full version, never `latest`, so a rebuild cannot change rclone under
+you.
+
+## Immich
+
+If Immich runs on the same host, put both containers on a shared Docker network and use
+`http://immich-server:2283` as the server URL in the Immich exporter:
+
+```yaml
+services:
+  aim:
+    networks: [default, immich]
+networks:
+  immich:
+    external: true
+    name: immich_default # the network your Immich compose project created
+```
+
+The image also includes the Immich CLI (`@immich/cli` 3.3.5), so the `immich-cli` exporter, the
+fallback for when the server and the bundled SDK drift apart, works without extra setup. The image
+sets no `IMMICH_*` variables.
+
+## Behind a reverse proxy
+
+Put AIM behind your reverse proxy for HTTPS. The session cookie is marked `Secure` when the request
+arrives over HTTPS, so the proxy must say so with `X-Forwarded-Proto`. The live dashboard uses
+server-sent events on `/api/events`, which a buffering proxy holds back. On nginx:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8090;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+
+location /api/events {
+    proxy_pass http://127.0.0.1:8090;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    proxy_read_timeout 1h;
+}
+```
+
+Set `AIM_PUBLIC_URL` to the address people use (`https://aim.example.com`) so notification links
+point there.
+
+## Drop-in plugins
+
+Drop-in exporters, transforms and notifiers go in `./config/plugins` (`/config/plugins` in the
+container) as `.mjs` files, loaded at start. At start the worker also creates
+`/config/plugins/node_modules` as a link to its own `node_modules`, so a drop-in can
+`import { z } from 'zod'` like the built-in plugins do. An existing `node_modules` there is left
+alone. If the link cannot be made (a filesystem without symlinks), the log says so and drop-ins that
+import packages fail to load. `docs/plugins.md` covers writing them.
+
+## Thumbnails
+
+Photos are thumbnailed with sharp's prebuilt libvips, which cannot decode HEIC. For a HEIC file AIM
+falls back to the preview embedded in its EXIF data. When that preview is itself HEVC-encoded, as
+on many iPhone photos, the thumbnail is a plain tile. The import is unaffected. Videos are
+thumbnailed with `ffmpeg`, which the image includes.
+
+## What is in the image
+
+`node:24-bookworm-slim` plus `util-linux` (lsblk, blkid, mount), `exfatprogs`, `perl` (for
+exiftool), `ffmpeg`, `gphoto2`, `tini`, `ca-certificates` (rclone's TLS), rclone and the Immich CLI.
+`/app/web` holds the Next standalone server, and `/app/worker` holds the bundled worker
+(`dist/main.mjs`, its migrations) and its production `node_modules`.
+
+Measured on 2026-10-30 (amd64): a 344 MB download (compressed) and about 1.05 GB unpacked. Docker
+Desktop's containerd store reports the two together as 1.39 GB. The unpacked layers:
+
+| Layer | Size |
+| --- | --- |
+| Debian packages above | 542 MB |
+| `node:24-bookworm-slim` | 250 MB |
+| worker (`node_modules` 108 MB: exiftool's Perl distribution 22 MB, libvips 18 MB, drizzle-orm 17 MB, better-sqlite3 13 MB) | 113 MB |
+| rclone | 84 MB |
+| web (Next standalone) | 51 MB |
+| Immich CLI | 8 MB |
+
+`ffmpeg` dominates. Debian's package depends on about 200 libraries, including Mesa with LLVM
+(114 MB on its own), Intel's media SDK and the flite speech synthesiser. These are hard dependencies
+of the ffmpeg libraries, so `--no-install-recommends` cannot leave them out.

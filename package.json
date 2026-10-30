@@ -9,16 +9,17 @@
   },
   "scripts": {
     "dev": "pnpm --filter @aim/worker dev",
-    "build": "pnpm -r --if-present build",
+    "build": "corepack pnpm --filter @aim/web build && corepack pnpm --filter @aim/worker build",
     "test": "vitest run",
     "test:unit": "vitest run",
     "test:ci": "vitest run --coverage",
+    "test:scripts": "node --test scripts/*.test.mjs",
     "lint": "eslint .",
     "lint:report": "eslint . -f json -o results/eslint/eslint-report.json",
     "typecheck": "pnpm -r --if-present typecheck",
     "cypress:component": "node scripts/cypress-component.mjs",
     "sonar": "node --env-file-if-exists=../../../.env.sonar --env-file-if-exists=.env.sonar node_modules/@sonar/scan/bin/sonar-scanner.js -Dsonar.qualitygate.wait=true",
-    "preflight": "corepack pnpm lint && corepack pnpm -r --if-present typecheck && corepack pnpm test:ci && corepack pnpm cypress:component && corepack pnpm lint:report && corepack pnpm sonar",
+    "preflight": "corepack pnpm lint && corepack pnpm -r --if-present typecheck && corepack pnpm test:scripts && corepack pnpm test:ci &&corepack pnpm cypress:component && corepack pnpm lint:report && corepack pnpm sonar",
     "preflight:linux": "node scripts/preflight-linux.mjs"
   },
   "devDependencies": {

@@ -1,0 +1,28 @@
+# AIM on a home server (docs/deploy.md). `docker compose up -d --build`, then open
+# http://<host>:8090 and create the login on /setup (or set AIM_USERNAME/AIM_PASSWORD below).
+services:
+  aim:
+    build: .
+    container_name: aim
+    privileged: true # required for mount; the hardened alternative is below
+    restart: unless-stopped
+    # Docker's 10 s default would SIGKILL a running import before the worker's 30 s grace ends.
+    stop_grace_period: 40s
+    ports: ["8090:8000"]
+    environment:
+      - TZ=Europe/London
+      # Optional: the login, created or refreshed on every start. Leave out to use /setup.
+      # - AIM_USERNAME=tom
+      # - AIM_PASSWORD=change-me
+    volumes:
+      - ./config:/config # database, settings, worker token, plugins
+      - ~/.config/rclone:/config/rclone # your existing rclone.conf
+      - /srv/photos/inbox:/import # copy destination
+      - /dev:/dev # hot-plugged devices appear
+      - /run/udev:/run/udev:ro # lets lsblk read labels/UUIDs
+    # Hardened alternative to `privileged: true` (test it per kernel; docs/deploy.md): drop the
+    # privileged line and use these. AppArmor hosts also need the security_opt line, and PTP
+    # cameras (USB, char major 189) need the second rule.
+    # cap_add: [SYS_ADMIN]
+    # device_cgroup_rules: ['b *:* rmw', 'c 189:* rmw']
+    # security_opt: ['apparmor:unconfined']

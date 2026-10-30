@@ -1,0 +1,22 @@
+# The build context: sources and lockfile only. Dependencies are installed inside the image
+# (a host node_modules holds the wrong platform's natives), and build output is rebuilt there.
+**/node_modules
+**/.next
+**/dist
+**/coverage
+**/.aim
+.git
+.claude
+.superpowers
+.scannerwork
+results
+e2e
+test/fixtures/cards
+apps/web/cypress/screenshots
+apps/web/cypress/videos
+# Secrets never enter a layer: .env.sonar holds the SonarQube token, and ./config is the
+# compose file's /config (database, worker token, rclone.conf).
+.env
+.env.*
+config
+*.log

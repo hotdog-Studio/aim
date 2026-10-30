@@ -1,0 +1,61 @@
+# AIM image (spec "Deployment"): the Next standalone server for the web, one bundled file for the
+# worker, both started by scripts/start.mjs under tini. Build and run: docs/deploy.md.
+#
+#   docker build -t aim .
+#   docker build -t aim --build-arg APP_VERSION=1.7.3 --build-arg NEXT_PUBLIC_APP_VERSION=1.7.3 .
+
+# ── deps: the workspace's dependencies, cached until a manifest or the lockfile changes ──────────
+FROM node:24-bookworm-slim AS deps
+WORKDIR /app
+# No compiler: better-sqlite3, sharp and @node-rs/argon2 install prebuilt linux binaries.
+COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
+COPY packages/core/package.json packages/core/
+COPY apps/worker/package.json apps/worker/
+COPY apps/web/package.json apps/web/
+# CYPRESS_INSTALL_BINARY=0: the image never runs Cypress, so its binary is not downloaded.
+RUN corepack enable && corepack prepare --activate \
+ && CYPRESS_INSTALL_BINARY=0 pnpm install --frozen-lockfile
+
+# ── build: web standalone output, the worker bundle and the worker's production node_modules ────
+FROM deps AS build
+ENV NEXT_TELEMETRY_DISABLED=1
+COPY . .
+# Next inlines NEXT_PUBLIC_* at build time; empty shows as "dev".
+ARG NEXT_PUBLIC_APP_VERSION=
+ENV NEXT_PUBLIC_APP_VERSION=$NEXT_PUBLIC_APP_VERSION
+RUN pnpm --filter @aim/web build
+RUN pnpm --filter @aim/worker build
+# --legacy: pnpm 10's deploy otherwise wants inject-workspace-packages, which would stop dev
+# from seeing @aim/core edits live. --prod leaves tsup, msw and the other dev tools behind.
+RUN pnpm --filter @aim/worker deploy --prod --legacy /out/worker
+
+# ── runtime ──────────────────────────────────────────────────────────────────────────────────────
+FROM node:24-bookworm-slim
+# util-linux: lsblk, blkid, mount, umount. perl: exiftool (slim ships perl-base only).
+# ffmpeg: video thumbnails. gphoto2: PTP/MTP cameras. tini: PID 1, reaps and forwards signals.
+# ca-certificates: rclone's TLS to cloud remotes (Node carries its own CA bundle, Go does not).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates util-linux exfatprogs perl ffmpeg gphoto2 tini \
+ && rm -rf /var/lib/apt/lists/*
+# The official static build, newer than Debian's package; bump the tag on purpose (docs/deploy.md).
+COPY --from=rclone/rclone:1.75.2 /usr/local/bin/rclone /usr/local/bin/rclone
+# The immich-cli exporter's fallback runs `immich` from PATH. /config exists before the worker's
+# first start, so a web request that comes first (no volume mounted) finds no schema and answers
+# 503 instead of failing to open the database.
+RUN npm install -g @immich/cli@3.3.5 && npm cache clean --force \
+ && mkdir -p /config
+WORKDIR /app
+ARG APP_VERSION=
+ENV NODE_ENV=production PORT=8000 HOSTNAME=0.0.0.0 AIM_WORKER_URL=http://127.0.0.1:8001 \
+    AIM_CONFIG_DIR=/config NEXT_TELEMETRY_DISABLED=1 APP_VERSION=$APP_VERSION
+COPY --from=build /app/apps/web/.next/standalone ./web
+COPY --from=build /app/apps/web/.next/static ./web/apps/web/.next/static
+COPY --from=build /app/apps/web/public ./web/apps/web/public
+COPY --from=build /out/worker ./worker
+COPY scripts/start.mjs ./
+EXPOSE 8000
+ENTRYPOINT ["tini", "--"]
+# worker/dist/main.mjs + web/apps/web/server.js
+CMD ["node", "start.mjs"]
+HEALTHCHECK CMD node -e "fetch('http://localhost:8000/api/health').then(r=>process.exit(r.ok?0:1))"
