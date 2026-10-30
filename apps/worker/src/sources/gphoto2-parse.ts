@@ -156,11 +156,21 @@ export const FORBIDDEN_GPHOTO2_ARGS = [
   '-r',
   '--capture-tethered',
   '--capture-sound',
+  // Waiting for events downloads new captures and deletes them unless --keep; the shell runs anything.
+  '--wait-event',
+  '--no-keep',
+  '--shell',
 ];
 
-/** Throws when any argument starts with a forbidden flag (so `--delete-file=1` is refused too). */
+/** A cluster of short options (`-qD`), which popt reads as several flags. */
+const isCluster = (arg: string): boolean => arg.length > 2 && arg.startsWith('-') && !arg.startsWith('--');
+
+/**
+ * Throws when any argument starts with a forbidden flag (so `--delete-file=1` is refused too) or
+ * is a cluster of short options, which could hide one.
+ */
 export function assertSafeArgs(args: string[]): void {
-  if (args.some((a) => FORBIDDEN_GPHOTO2_ARGS.some((f) => a.startsWith(f)))) {
+  if (args.some((a) => isCluster(a) || FORBIDDEN_GPHOTO2_ARGS.some((f) => a.startsWith(f)))) {
     throw new Error('forbidden gphoto2 argument');
   }
 }

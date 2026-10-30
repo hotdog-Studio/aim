@@ -223,6 +223,19 @@ describe('assertSafeArgs', () => {
     expect(() => assertSafeArgs(['--capture-tethered'])).toThrow('forbidden gphoto2 argument');
   });
 
+  it('refuses event waiting, --no-keep and the shell, which delete captures or run anything', () => {
+    for (const arg of ['--wait-event-and-download', '--wait-event=5s', '--no-keep', '--shell']) {
+      expect(() => assertSafeArgs(['--port', 'usb:001,004', arg])).toThrow('forbidden gphoto2 argument');
+    }
+  });
+
+  it('refuses a cluster of short options, which could hide a forbidden one', () => {
+    for (const arg of ['-qD', '-Ld', '-LR']) {
+      expect(() => assertSafeArgs(['--port', 'usb:001,004', arg])).toThrow('forbidden gphoto2 argument');
+    }
+    expect(() => assertSafeArgs(['-L', '-q'])).not.toThrow();
+  });
+
   it('does not mistake a value for a short forbidden flag (R157)', () => {
     expect(() =>
       assertSafeArgs([
