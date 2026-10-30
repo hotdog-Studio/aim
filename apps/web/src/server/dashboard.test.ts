@@ -3,7 +3,7 @@ import type { StateSnapshot } from '@aim/core/events';
 import { startStubWorker } from '../../test/stub-worker.ts';
 import type { StubRoutes, StubWorker } from '../../test/stub-worker.ts';
 import { emptyState } from '../hooks/applyEvent.ts';
-import { dashboardState } from './dashboard.ts';
+import { dashboardState, notifierHealth } from './dashboard.ts';
 import { resetWorkerClientForTests, workerToken } from './worker-client.ts';
 
 let stub: StubWorker | undefined;
@@ -58,5 +58,40 @@ describe('dashboardState', () => {
     await start({});
     vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected'));
     await expect(dashboardState()).rejects.toThrow('unexpected');
+  });
+});
+
+describe('notifierHealth (the Settings page, R117)', () => {
+  const phone = { ok: false, error: 'ntfy: HTTP 401 Unauthorized', at: '2026-10-28T09:15:02.000Z' };
+  const desk = { ok: true, at: '2026-10-28T09:15:03.000Z' };
+  const stateWith = (notifiers: unknown) => ({ ...emptyState, health: { ...emptyState.health, notifiers } });
+
+  it("is the worker's last delivery per notifier", async () => {
+    await start({ 'GET /state': () => ({ status: 200, body: stateWith({ phone, desk }) }) });
+    expect(await notifierHealth()).toEqual({ phone, desk });
+  });
+
+  it.each([
+    { what: 'an empty body', body: undefined },
+    { what: 'a list', body: [] },
+    { what: 'no health', body: { devices: [] } },
+    { what: 'a health that is not an object', body: { health: 'ok' } },
+    { what: 'notifiers that are not an object', body: { health: { notifiers: [phone] } } },
+  ])('is undefined, so the page still renders, for a malformed /state body: $what', async ({ body }) => {
+    await start({ 'GET /state': () => ({ status: 200, body }) });
+    expect(await notifierHealth()).toBeUndefined();
+  });
+
+  it('keeps only the entries that are deliveries', async () => {
+    const entries = { phone, odd: 'x', none: null, noFlag: { at: phone.at }, noTime: { ok: false }, badError: { ok: false, at: phone.at, error: 4 } };
+    await start({ 'GET /state': () => ({ status: 200, body: stateWith(entries) }) });
+    expect(await notifierHealth()).toEqual({ phone });
+  });
+
+  it('is undefined when the worker is down or answers an error', async () => {
+    const s = await start({ 'GET /state': () => ({ status: 500, body: { error: 'boom' } }) });
+    expect(await notifierHealth()).toBeUndefined();
+    await s.close();
+    expect(await notifierHealth()).toBeUndefined();
   });
 });

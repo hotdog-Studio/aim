@@ -5,13 +5,10 @@ import type { PluginDescription, PluginKind, PluginLoadError } from '@aim/core/p
 import { UNKNOWN_CONFIG_SCHEMA, maskConfig, mergeMaskedConfig } from '@aim/core/secrets';
 import { AppSettingsSchema } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
+import type { FieldError } from '../lib/api.ts';
+import { isRecord } from '../lib/json.ts';
 import { readStoredSettings } from './queries.ts';
 import { WorkerDownError, workerJson } from './worker-client.ts';
-
-export interface FieldError {
-  path: string;
-  message: string;
-}
 
 export interface MaskedSettings {
   settings: AppSettings;
@@ -40,10 +37,6 @@ const INSTANCE_LISTS = [
  */
 function schemaOf(plugins: PluginDescription[], kind: PluginKind, type: string): JsonSchema {
   return plugins.find((p) => p.kind === kind && p.typeId === type)?.schema ?? UNKNOWN_CONFIG_SCHEMA;
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
 /**
@@ -172,8 +165,10 @@ export type SaveResult = { ok: true; reloaded: boolean } | { ok: false; errors: 
  * Validates `incoming` (the schema here, then each instance config by the worker), restores the
  * masked secrets from the stored document, writes it and has the worker reload it. A worker that
  * is down before the write (plugins, validate) throws WorkerDownError (503): nothing is saved. On
- * the reload the row is already written, so a worker down then answers `reloaded: false`, and the
- * worker picks the document up at its next start; a retried save is idempotent (rulings R53, R85).
+ * the reload the row is already written, so any failure then answers `reloaded: false` rather
+ * than an error that would read as "not saved": the worker picks the document up at its next
+ * start, and a retried save is idempotent (rulings R53, R85). A reload failure other than the
+ * worker being down (an error answer, a bug) is logged, since a restart will not explain it.
  */
 export async function saveSettings(db: Db, incoming: unknown): Promise<SaveResult> {
   const parsed = AppSettingsSchema.safeParse(incoming);
@@ -194,8 +189,8 @@ export async function saveSettings(db: Db, incoming: unknown): Promise<SaveResul
   try {
     await workerJson<undefined>('/settings/reload', { method: 'POST' });
   } catch (e) {
-    if (e instanceof WorkerDownError) return { ok: true, reloaded: false };
-    throw e;
+    if (!(e instanceof WorkerDownError)) console.error('Settings saved, but the worker could not reload them:', e);
+    return { ok: true, reloaded: false };
   }
   return { ok: true, reloaded: true };
 }

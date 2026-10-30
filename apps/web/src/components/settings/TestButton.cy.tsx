@@ -1,6 +1,19 @@
+import { useState } from 'react';
+import type { ReactElement } from 'react';
 import type { TestResult } from '@aim/core/plugins';
 import { ApiError } from '../../lib/api.ts';
 import { TestButton } from './TestButton.tsx';
+
+/** An instance's form in little: a config field, and the Test button for that config. */
+function Instance({ run }: Readonly<{ run(): Promise<TestResult> }>): ReactElement {
+  const [url, setUrl] = useState('http://immich.lan');
+  return (
+    <div>
+      <input aria-label="Url" value={url} onChange={(e) => setUrl(e.target.value)} />
+      <TestButton run={run} subject={{ url }} />
+    </div>
+  );
+}
 
 describe('<TestButton>', () => {
   it('shows ok and the message from a resolved test', () => {
@@ -45,5 +58,23 @@ describe('<TestButton>', () => {
     cy.then(() => finish({ ok: true, message: 'Connected again' }));
     cy.contains('button', 'Test').should('be.enabled');
     cy.contains('Connected again').should('be.visible');
+  });
+
+  it('drops a result once what it tested changes, also when the edit came while it ran', () => {
+    let finish: (r: TestResult) => void = () => undefined;
+    const run = cy.stub().callsFake(() => new Promise<TestResult>((resolve) => (finish = resolve)));
+    cy.mount(<Instance run={run} />);
+    cy.contains('button', 'Test').click();
+    cy.then(() => finish({ ok: true, message: 'Connected' }));
+    cy.contains('Connected').should('be.visible');
+    cy.get('input[aria-label="Url"]').type('x');
+    cy.contains('Connected').should('not.exist');
+    cy.get('input[aria-label="Url"]').type('{backspace}'); // back to what was tested
+    cy.contains('Connected').should('be.visible');
+    cy.contains('button', 'Test').click();
+    cy.get('input[aria-label="Url"]').type('/2');
+    cy.then(() => finish({ ok: false, message: 'Not found' }));
+    cy.contains('button', 'Test').should('be.enabled');
+    cy.contains('Not found').should('not.exist');
   });
 });

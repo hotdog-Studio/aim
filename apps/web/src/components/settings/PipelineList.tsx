@@ -3,17 +3,14 @@ import type { DragEvent, ReactElement } from 'react';
 import type { PluginDescription, PluginKind, PluginLoadError } from '@aim/core/plugins';
 import type { ExporterInstance, TransformInstance } from '@aim/core/settings';
 import type { FieldError } from '../../lib/api.ts';
-import { messagesAt } from '../../lib/schema-form.ts';
 import { moved, newExporter, newTransform, pluginFor, removedAt } from '../../lib/settings-form.ts';
 import type { PipelineLists } from '../../lib/settings-form.ts';
-import { Badge } from '../ui/Badge.tsx';
 import { Button } from '../ui/Button.tsx';
-import { Checkbox } from '../ui/Checkbox.tsx';
-import { Field } from '../ui/Field.tsx';
+import { ERROR, HINT, WARNING } from '../ui/text.ts';
 import { AddInstance } from './AddInstance.tsx';
-import { ConfirmAction } from './ConfirmAction.tsx';
 import { ExporterInstanceForm } from './ExporterInstanceForm.tsx';
 import type { PipelineListName } from './ExporterInstanceForm.tsx';
+import { InstanceHeader } from './InstanceHeader.tsx';
 import type { Widgets } from './SchemaForm.tsx';
 import { UnknownConfig } from './UnknownConfig.tsx';
 
@@ -31,8 +28,6 @@ export interface PipelineListProps {
 
 const KIND: Record<PipelineListName, PluginKind> = { exporters: 'exporter', transforms: 'transformer' };
 const NOUN: Record<PipelineListName, string> = { exporters: 'exporter', transforms: 'transform' };
-const MUTED = 'text-xs text-zinc-500';
-const ERROR = 'mt-0.5 text-xs text-red-700 dark:text-red-400';
 
 /** Where a drag started: a row of one list. */
 interface Dragging {
@@ -59,13 +54,13 @@ interface RowProps<T extends ExporterInstance> {
 }
 
 /**
- * One instance: drag handle, move up/down, name, enable toggle, type, remove (inline confirm),
- * then its form, or for a type no plugin describes an error and its config read-only.
+ * One instance: drag handle and move up/down (named after the instance, so each row's are told
+ * apart), its header (InstanceHeader), then its form, or for a type no plugin describes its
+ * config read-only.
  */
 function InstanceRow<T extends ExporterInstance>(props: Readonly<RowProps<T>>): ReactElement {
   const { list, index, count, instance, plugin, errors, widgets, dropTarget, onMove, onChange } = props;
   const prefix = `${list}.${index}`;
-  const typeError = messagesAt(errors, `${prefix}.type`, false);
 
   function startDrag(e: DragEvent<HTMLElement>): void {
     e.dataTransfer.effectAllowed = 'move';
@@ -87,41 +82,50 @@ function InstanceRow<T extends ExporterInstance>(props: Readonly<RowProps<T>>): 
         props.onDrop();
       }}
     >
-      <div className="flex flex-wrap items-end gap-2">
-        <span
-          role="img"
-          aria-label="Drag to reorder"
-          title="Drag to reorder"
-          draggable
-          className="cursor-grab pb-1 text-zinc-400 select-none"
-          onDragStart={startDrag}
-          onDragEnd={props.onDragEnd}
-        >
-          ⠿
-        </span>
-        <Button size="sm" aria-label="Move up" className="mb-1" disabled={index === 0} onClick={() => onMove(index - 1)}>
-          ▲
-        </Button>
-        <Button size="sm" aria-label="Move down" className="mb-1" disabled={index === count - 1} onClick={() => onMove(index + 1)}>
-          ▼
-        </Button>
-        <Field label="Name" error={messagesAt(errors, `${prefix}.name`, false)}>
-          <input className="w-48" value={instance.name} onChange={(e) => onChange({ ...instance, name: e.target.value })} />
-        </Field>
-        <div className="pb-1">
-          <Checkbox label="Enabled" checked={instance.enabled} onChange={(enabled) => onChange({ ...instance, enabled })} />
-        </div>
-        <span className="pb-1 text-zinc-600 dark:text-zinc-400">{plugin?.displayName ?? instance.type}</span>
-        {!plugin && (
-          <span className="pb-1">
-            <Badge tone="fail">{`Unknown ${NOUN[list]} type "${instance.type}"`}</Badge>
-          </span>
-        )}
-        <span className="ml-auto pb-1">
-          <ConfirmAction label="Remove" prompt={`Remove "${instance.name}"?`} confirm="Yes, remove" onConfirm={props.onRemove} />
-        </span>
-      </div>
-      {plugin && typeError && <p className={ERROR}>{typeError}</p>}
+      <InstanceHeader
+        instance={instance}
+        prefix={prefix}
+        noun={NOUN[list]}
+        plugin={plugin}
+        errors={errors}
+        leading={
+          <>
+            <span
+              role="img"
+              aria-label={`Drag ${instance.name} to reorder`}
+              title="Drag to reorder"
+              draggable
+              className="cursor-grab pb-1 text-zinc-400 select-none"
+              onDragStart={startDrag}
+              onDragEnd={props.onDragEnd}
+            >
+              ⠿
+            </span>
+            <Button
+              size="sm"
+              aria-label={`Move ${instance.name} up`}
+              title="Move up"
+              className="mb-1"
+              disabled={index === 0}
+              onClick={() => onMove(index - 1)}
+            >
+              ▲
+            </Button>
+            <Button
+              size="sm"
+              aria-label={`Move ${instance.name} down`}
+              title="Move down"
+              className="mb-1"
+              disabled={index === count - 1}
+              onClick={() => onMove(index + 1)}
+            >
+              ▼
+            </Button>
+          </>
+        }
+        onChange={(patch) => onChange({ ...instance, ...patch })}
+        onRemove={props.onRemove}
+      />
       {plugin ? (
         <ExporterInstanceForm
           list={list}
@@ -157,7 +161,7 @@ function InstanceList<T extends ExporterInstance>(props: Readonly<ListProps<T>>)
     const next = moved(items, from, to);
     if (next !== items) onChange(next);
   };
-  if (items.length === 0) return <p className={MUTED}>{list === 'exporters' ? 'No exporters yet.' : 'No transforms.'}</p>;
+  if (items.length === 0) return <p className={HINT}>{list === 'exporters' ? 'No exporters yet.' : 'No transforms.'}</p>;
   return (
     <ul className="space-y-2">
       {items.map((instance, index) => (
@@ -209,7 +213,7 @@ export function PipelineList({
     <div className="space-y-3">
       {pluginErrors.length > 0 && (
         <div className="space-y-1 rounded-sm border border-red-700/40 p-2 dark:border-red-400/40">
-          <p className="text-red-700 dark:text-red-400">Plugins that failed to load</p>
+          <p className={ERROR}>Plugins that failed to load</p>
           <ul className="text-xs">
             {pluginErrors.map((e) => (
               <li key={`${e.file}\n${e.error}`}>
@@ -228,7 +232,7 @@ export function PipelineList({
         <h3 className="font-semibold">Exporters</h3>
         <InstanceList list="exporters" items={exporters} onChange={setExporters} {...shared} />
         {!exporters.some((e) => e.enabled) && (
-          <p className="text-amber-700 dark:text-amber-400">No exporter is enabled: auto-import waits until one is.</p>
+          <p className={WARNING}>No exporter is enabled: auto-import waits until one is.</p>
         )}
         <AddInstance kind="exporter" plugins={plugins} onAdd={(p) => setExporters([...exporters, newExporter(p, exporters)])} />
       </div>

@@ -7,6 +7,7 @@ import { passwordProblems } from '../../lib/settings-form.ts';
 import type { PasswordForm } from '../../lib/settings-form.ts';
 import { Button } from '../ui/Button.tsx';
 import { Field } from '../ui/Field.tsx';
+import { ERROR, MUTED, WARNING } from '../ui/text.ts';
 import { ConfirmAction } from './ConfirmAction.tsx';
 
 const EMPTY: PasswordForm = { current: '', next: '', confirm: '' };
@@ -69,10 +70,10 @@ function ChangePassword(): ReactElement {
         <Button type="submit" variant="primary" loading={busy}>
           Change password
         </Button>
-        {changed && <output className="text-zinc-600 dark:text-zinc-400">Password changed</output>}
+        {changed && <output className={MUTED}>Password changed</output>}
       </div>
       {error && (
-        <p role="alert" className="text-red-700 dark:text-red-400">
+        <p role="alert" className={ERROR}>
           {error}
         </p>
       )}
@@ -96,7 +97,7 @@ function ClearThumbnails(): ReactElement {
             setCleared(true);
           }}
         />
-        {cleared && <output className="text-zinc-600 dark:text-zinc-400">Thumbnails cleared</output>}
+        {cleared && <output className={MUTED}>Thumbnails cleared</output>}
       </div>
     </div>
   );
@@ -124,7 +125,7 @@ export function AccountSection({
         Account and storage
       </h2>
       {authDisabled ? (
-        <p className="text-zinc-600 dark:text-zinc-400">
+        <p className={MUTED}>
           Login is disabled (<span className="font-mono">AIM_AUTH=off</span>).
         </p>
       ) : (
@@ -133,7 +134,7 @@ export function AccountSection({
             Signed in as <span className="font-semibold">{username}</span>
           </p>
           {envUser && (
-            <p className="text-amber-700 dark:text-amber-400">
+            <p className={WARNING}>
               This account comes from <span className="font-mono">AIM_USERNAME</span>. A password changed here is reset at
               the next restart.
             </p>

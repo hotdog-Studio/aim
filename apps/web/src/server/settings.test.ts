@@ -4,12 +4,11 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { migrateDb, settings, users } from '@aim/core/db';
-import { HttpError } from '@aim/core/events';
 import type { PluginDescription, PluginLoadError } from '@aim/core/plugins';
 import { NotifierInstanceSchema, TransformInstanceSchema, defaultSettings } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
 import { startStubWorker } from '../../test/stub-worker.ts';
-import type { StubHandler, StubRoutes, StubWorker } from '../../test/stub-worker.ts';
+import type { StubHandler, StubReply, StubRoutes, StubWorker } from '../../test/stub-worker.ts';
 import * as route from '../app/api/settings/route.ts';
 import { CSRF_HEADER, SESSION_COOKIE, createSession } from './auth.ts';
 import { getDb, resetDbForTests } from './db.ts';
@@ -164,6 +163,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await stub?.close();
   stub = undefined;
   resetWorkerClientForTests();
@@ -381,10 +381,33 @@ describe('saveSettings', () => {
     expect(callsOf(s)).toEqual(calls);
   });
 
-  it('lets an error answer to the reload through: only an unreachable worker means "not reloaded"', async () => {
-    await startStub({ 'POST /settings/reload': () => ({ status: 500, body: { error: 'boom' } }) });
+  it.each([
+    { reply: 'a 500', answer: (): StubReply => ({ status: 500, body: { error: 'boom' } }), logged: 'boom' },
+    { reply: 'a 401 for the token', answer: (): StubReply => ({ status: 401, body: { error: 'unauthorized' } }), logged: 'rejected the worker token' },
+  ])('answers reloaded: false for $reply to the reload too, and logs it: the row is written, so the save is no failure (R85)', async ({ answer, logged }) => {
+    await startStub({ 'POST /settings/reload': answer });
+    const logs = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     writeRow(storedDoc());
-    await expect(saveSettings(getDb(), storedDoc())).rejects.toBeInstanceOf(HttpError);
+    const incoming = { ...storedDoc(), general: { ...defaultSettings().general, thumbnails: false } };
+    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true, reloaded: false });
+    expect(row()).toEqual(incoming);
+    expect(logs).toHaveBeenCalledOnce();
+    expect(String(logs.mock.calls[0]?.join(' '))).toContain(logged);
+  });
+
+  it('answers reloaded: false for a reload that fails any other way, and logs why', async () => {
+    await startStub();
+    const logs = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    writeRow(storedDoc());
+    const incoming = { ...storedDoc(), general: { ...defaultSettings().general, thumbnails: false } };
+    const realFetch = globalThis.fetch;
+    // GET /plugins and validate reach the stub; the reload meets a bug, not the worker.
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) =>
+      String(input).endsWith('/settings/reload') ? Promise.reject(new Error('unexpected')) : realFetch(input, init),
+    );
+    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true, reloaded: false });
+    expect(row()).toEqual(incoming);
+    expect(String(logs.mock.calls[0]?.join(' '))).toContain('unexpected');
   });
 
   it('answers the schema errors with dotted paths and never calls the worker', async () => {
@@ -416,6 +439,44 @@ describe('/api/settings', () => {
     expect(body.settings.exporters[0]?.config).toEqual({ root: '/mnt/nas', api_key: '••••1a2b' });
     expect(body.plugins).toEqual(plugins);
     expect(body.plugin_errors).toEqual([loadError]);
+  });
+
+  it('GET answers 503 when the worker is down for the plugin list: nothing can be masked without it', async () => {
+    await startStub({ 'GET /plugins': hangUp });
+    writeRow(storedDoc());
+    const res = await call('GET');
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'Import service restarting' });
+  });
+
+  it('GET answers the worker’s own error status when it refuses the plugin list', async () => {
+    await startStub({ 'GET /plugins': () => ({ status: 500, body: { error: 'boom' } }) });
+    writeRow(storedDoc());
+    const res = await call('GET');
+    expect(res.status).toBe(500);
+    expect(JSON.stringify(await res.json())).not.toContain(API_KEY);
+  });
+
+  it('reads a corrupt row as the defaults, and a PUT writes a good document over it', async () => {
+    const s = await startStub();
+    getDb().insert(settings).values({ key: 'app', value: '{"general": {"auto_import": ' }).run();
+    const read = await call('GET');
+    expect(read.status).toBe(200);
+    expect(((await read.json()) as { settings: AppSettings }).settings).toEqual(defaultSettings());
+    const incoming = { ...defaultSettings(), general: { ...defaultSettings().general, auto_import: false } };
+    const put = await call('PUT', { body: incoming });
+    expect(put.status).toBe(200);
+    expect(await put.json()).toEqual({ ok: true, reloaded: true });
+    expect(row()).toEqual(incoming);
+    expect(callsOf(s)).toEqual(['GET /plugins', 'GET /plugins', 'POST /settings/validate', 'POST /settings/reload']);
+  });
+
+  it('reads a row that is valid JSON but not a settings document as the defaults, field by field', async () => {
+    await startStub();
+    writeRow({ general: { auto_import: 'yes', poll_interval_s: 7 }, exporters: 'none' });
+    const read = (await (await call('GET')).json()) as { settings: AppSettings };
+    expect(read.settings.general).toEqual({ ...defaultSettings().general, poll_interval_s: 7 });
+    expect(read.settings.exporters).toEqual([]);
   });
 
   it('GET and PUT answer 401 without a session and never call the worker', async () => {

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import { errorMessages } from '../../lib/api.ts';
 import { Button } from '../ui/Button.tsx';
+import { ERROR } from '../ui/text.ts';
 
 /**
  * A destructive action: red text, then a plain inline confirm saying what it does. `onConfirm`
@@ -56,7 +57,7 @@ export function ConfirmAction({
         </Button>
       </div>
       {error && (
-        <p role="alert" className="text-red-700 dark:text-red-400">
+        <p role="alert" className={ERROR}>
           {error}
         </p>
       )}

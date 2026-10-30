@@ -1,12 +1,13 @@
 'use client';
 
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import type { HealthView } from '@aim/core/events';
 import { AppSettingsSchema } from '@aim/core/settings';
 import type { AppSettings, GeneralSettings, NotifierInstance } from '@aim/core/settings';
 import { ApiError, api, errorMessages } from '../../lib/api.ts';
 import type { FieldError } from '../../lib/api.ts';
+import { sameJson } from '../../lib/json.ts';
 import type { Claim } from '../../lib/schema-form.ts';
 import {
   errorLine,
@@ -26,6 +27,7 @@ import {
 import type { GeneralForm, PipelineLists, SectionName } from '../../lib/settings-form.ts';
 import type { MaskedSettings } from '../../server/settings.ts';
 import { Button } from '../ui/Button.tsx';
+import { ERROR, HINT, MUTED, WARNING } from '../ui/text.ts';
 import { AccountSection } from './AccountSection.tsx';
 import { AddInstance } from './AddInstance.tsx';
 import { ImportBehaviour } from './ImportBehaviour.tsx';
@@ -75,8 +77,10 @@ async function putSettings(doc: AppSettings): Promise<PutResult> {
   }
 }
 
-const ALERT = 'text-red-700 dark:text-red-400';
-
+/**
+ * Save, and what the section's last save came to. "Saved" shows only while the section holds
+ * nothing newer (an edit made while the save was in flight keeps the section dirty).
+ */
 function SaveBar({ dirty, busy, locked, outcome }: Readonly<{ dirty: boolean; busy: boolean; locked: boolean; outcome?: Outcome }>): ReactElement {
   return (
     <div className="space-y-1">
@@ -84,15 +88,13 @@ function SaveBar({ dirty, busy, locked, outcome }: Readonly<{ dirty: boolean; bu
         <Button type="submit" variant="primary" loading={busy} disabled={!dirty || locked}>
           Save
         </Button>
-        {outcome?.kind === 'saved' && <output className="text-zinc-600 dark:text-zinc-400">Saved</output>}
+        {outcome?.kind === 'saved' && !dirty && <output className={MUTED}>Saved</output>}
       </div>
       {outcome?.kind === 'not-reloaded' && (
-        <p className="text-amber-700 dark:text-amber-400">
-          Saved, but the worker did not reload; it picks the change up at its next start.
-        </p>
+        <output className={`block ${WARNING}`}>Saved, but the worker did not reload; it picks the change up at its next start.</output>
       )}
       {outcome?.kind === 'refused' && (
-        <div role="alert" className={ALERT}>
+        <div role="alert" className={ERROR}>
           <p>Not saved.</p>
           {outcome.lines.length > 0 && (
             <ul className="list-disc pl-5">
@@ -104,7 +106,7 @@ function SaveBar({ dirty, busy, locked, outcome }: Readonly<{ dirty: boolean; bu
         </div>
       )}
       {outcome?.kind === 'failed' && (
-        <div role="alert" className={ALERT}>
+        <div role="alert" className={ERROR}>
           {outcome.lines.map((line) => (
             <p key={line}>{line}</p>
           ))}
@@ -154,15 +156,14 @@ function SettingsSection({
 }
 
 const pipelineOf = (doc: AppSettings): PipelineLists => ({ transforms: doc.transforms, exporters: doc.exporters });
-const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 /**
  * A section's draft once its save succeeded: `saved` (the saved form of `sent`, its secrets
  * masked), unless it was edited while the save was in flight; then the newer edit stays, and
- * the section stays dirty.
+ * the section stays dirty. Drafts compare by value, whatever their keys' order (`sameJson`).
  */
 function afterSave<T>(sent: T, saved: T): (current: T) => T {
-  return (current) => (same(current, sent) ? saved : current);
+  return (current) => (sameJson(current, sent) ? saved : current);
 }
 
 export interface SettingsPageProps {
@@ -204,6 +205,8 @@ export function SettingsPage({
   const [notifiers, setNotifiers] = useState(() => doc.notifiers);
   const [outcomes, setOutcomes] = useState<Partial<Record<SectionName, Outcome>>>({});
   const [saving, setSaving] = useState<SectionName>();
+  /** Each section's count of structure edits (a move, an add, a remove): a refusal's indexes hold only while it is unchanged. */
+  const moves = useRef<Record<SectionName, number>>({ general: 0, pipeline: 0, notifiers: 0 });
 
   const setOutcome = (section: SectionName, outcome: Outcome | undefined): void =>
     setOutcomes((all) => ({ ...all, [section]: outcome }));
@@ -213,6 +216,7 @@ export function SettingsPage({
    * instance stays where it was: after a move, an add or a remove their indexes are stale.
    */
   function edited(section: SectionName, moved: boolean): void {
+    if (moved) moves.current[section] += 1;
     setOutcomes((all) => {
       const last = all[section];
       if (last === undefined || (last.kind === 'refused' && !moved)) return all;
@@ -234,6 +238,9 @@ export function SettingsPage({
    * masked as the server shows them, so a secret typed for this save shows as its mask) becomes
    * `doc`: `reset` hands the section its draft back from it, through `afterSave`, so an edit made
    * while the request was in flight is kept, and the other sections follow it unless they hold edits.
+   * A refusal's errors carry the indexes of the document sent: when an instance was moved, added
+   * or removed while it was in flight, they would land under the wrong instances, so they all go
+   * to the summary instead, each named by the instance it was about.
    */
   async function save(
     section: SectionName,
@@ -243,6 +250,7 @@ export function SettingsPage({
   ): Promise<void> {
     setSaving(section);
     setOutcome(section, undefined);
+    const movesAtSend = moves.current[section];
     try {
       const stored = await currentSettings();
       if (stored === undefined) {
@@ -255,8 +263,10 @@ export function SettingsPage({
         ? await putSettings(parsed.data)
         : { kind: 'refused', errors: issuesOf(parsed.error) };
       if (result.kind === 'refused') {
-        const lines = unclaimed(result.errors, section, claims).map((e) => errorLine(e, next));
-        setOutcome(section, { ...result, lines: [...new Set(lines)] });
+        const moved = moves.current[section] !== movesAtSend;
+        const summary = moved ? result.errors : unclaimed(result.errors, section, claims);
+        const lines = summary.map((e) => errorLine(e, next));
+        setOutcome(section, { kind: 'refused', errors: moved ? [] : result.errors, lines: [...new Set(lines)] });
       } else if (result.kind === 'failed') {
         setOutcome(section, result);
       } else if (parsed.success) {
@@ -299,11 +309,11 @@ export function SettingsPage({
     <div className="space-y-6">
       <div>
         <h1 className="font-semibold">Settings</h1>
-        <p className="text-zinc-600 dark:text-zinc-400">Changes apply to the next job.</p>
+        <p className={MUTED}>Changes apply to the next job.</p>
       </div>
       <SettingsSection
         title="Import behaviour"
-        {...sectionProps('general', !same(general, generalFormOf(doc.general)))}
+        {...sectionProps('general', !sameJson(general, generalFormOf(doc.general)))}
         onSave={() =>
           void save(
             'general',
@@ -318,7 +328,7 @@ export function SettingsPage({
       </SettingsSection>
       <SettingsSection
         title="Pipeline"
-        {...sectionProps('pipeline', !same(pipeline, pipelineOf(doc)))}
+        {...sectionProps('pipeline', !sameJson(pipeline, pipelineOf(doc)))}
         onSave={() =>
           void save('pipeline', (stored) => ({ ...stored, ...pipeline }), pipelineClaims(pipeline, plugins, REGISTERED), (saved) =>
             setPipeline(afterSave(pipeline, pipelineOf(saved))),
@@ -337,7 +347,7 @@ export function SettingsPage({
       </SettingsSection>
       <SettingsSection
         title="Notifications"
-        {...sectionProps('notifiers', !same(notifiers, doc.notifiers))}
+        {...sectionProps('notifiers', !sameJson(notifiers, doc.notifiers))}
         onSave={() =>
           void save('notifiers', (stored) => ({ ...stored, notifiers }), notifierClaims(notifiers, plugins, REGISTERED), (saved) =>
             setNotifiers(afterSave(notifiers, saved.notifiers)),
@@ -345,7 +355,7 @@ export function SettingsPage({
         }
       >
         {notifiers.length === 0 ? (
-          <p className="text-xs text-zinc-500">No notifiers yet.</p>
+          <p className={HINT}>No notifiers yet.</p>
         ) : (
           <ul className="space-y-2">
             {notifiers.map((notifier, index) => (

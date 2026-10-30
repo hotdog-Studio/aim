@@ -11,7 +11,8 @@ import { TEMPLATE_TOKENS } from '../../lib/settings-form.ts';
 import { Badge } from '../ui/Badge.tsx';
 import { Checkbox } from '../ui/Checkbox.tsx';
 import { Field } from '../ui/Field.tsx';
-import { ConfirmAction } from './ConfirmAction.tsx';
+import { FIELD_ERROR, HINT, MUTED } from '../ui/text.ts';
+import { InstanceHeader } from './InstanceHeader.tsx';
 import { SchemaForm } from './SchemaForm.tsx';
 import type { Widgets } from './SchemaForm.tsx';
 import { TestButton } from './TestButton.tsx';
@@ -36,13 +37,12 @@ export interface NotifierInstanceFormProps {
   onRemove(): void;
 }
 
-const ERROR = 'mt-0.5 text-xs text-red-700 dark:text-red-400';
-
 /**
- * One notifier (spec "Settings", group 4): name, enable toggle, the events it sends, its title
- * and body templates, its plugin's config and "Send test", which tests the config as held here
- * under the instance's id so the server restores the saved secrets (R66). A failed last delivery
- * shows as a badge in its header, with when it was and the error under it.
+ * One notifier (spec "Settings", group 4): its header (InstanceHeader: name, enable toggle, type,
+ * Remove), the events it sends, its title and body templates, its plugin's config and "Send test",
+ * which tests the config as held here under the instance's id so the server restores the saved
+ * secrets (R66). A failed last delivery shows as a badge in its header, with when it was and the
+ * error under it.
  */
 export function NotifierInstanceForm({
   instance,
@@ -57,7 +57,6 @@ export function NotifierInstanceForm({
 }: Readonly<NotifierInstanceFormProps>): ReactElement {
   const failedDelivery = lastDelivery?.ok === false ? lastDelivery : undefined;
   const prefix = `notifiers.${index}`;
-  const typeError = messagesAt(errors, `${prefix}.type`, false);
   const eventsError = messagesAt(errors, `${prefix}.events`);
   const setEvent = (event: (typeof NOTIFY_EVENTS)[number], on: boolean): void =>
     onChange({ ...instance, events: NOTIFY_EVENTS.filter((e) => (e === event ? on : instance.events.includes(e))) });
@@ -68,35 +67,28 @@ export function NotifierInstanceForm({
     });
   return (
     <div className="space-y-2 rounded-sm border border-zinc-300 p-2 dark:border-zinc-700">
-      <div className="flex flex-wrap items-end gap-2">
-        <Field label="Name" error={messagesAt(errors, `${prefix}.name`, false)}>
-          <input className="w-48" value={instance.name} onChange={(e) => onChange({ ...instance, name: e.target.value })} />
-        </Field>
-        <div className="pb-1">
-          <Checkbox label="Enabled" checked={instance.enabled} onChange={(enabled) => onChange({ ...instance, enabled })} />
-        </div>
-        <span className="pb-1 text-zinc-600 dark:text-zinc-400">{plugin?.displayName ?? instance.type}</span>
-        {!plugin && (
-          <span className="pb-1">
-            <Badge tone="fail">{`Unknown notifier type "${instance.type}"`}</Badge>
-          </span>
-        )}
-        {failedDelivery && (
-          <span className="pb-1">
-            <Badge tone="fail">last delivery failed</Badge>
-          </span>
-        )}
-        <span className="ml-auto pb-1">
-          <ConfirmAction label="Remove" prompt={`Remove "${instance.name}"?`} confirm="Yes, remove" onConfirm={onRemove} />
-        </span>
-      </div>
+      <InstanceHeader
+        instance={instance}
+        prefix={prefix}
+        noun="notifier"
+        plugin={plugin}
+        errors={errors}
+        badges={
+          failedDelivery && (
+            <span className="pb-1">
+              <Badge tone="fail">last delivery failed</Badge>
+            </span>
+          )
+        }
+        onChange={(patch) => onChange({ ...instance, ...patch })}
+        onRemove={onRemove}
+      />
       {failedDelivery && (
-        <p className="text-xs text-zinc-600 dark:text-zinc-400">
+        <p className={`text-xs ${MUTED}`}>
           <span className="font-mono">{formatTimestamp(failedDelivery.at, tz)}</span>
           {failedDelivery.error && ` · ${failedDelivery.error}`}
         </p>
       )}
-      {plugin && typeError && <p className={ERROR}>{typeError}</p>}
       <fieldset className="rounded-sm border border-zinc-300 p-2 dark:border-zinc-700">
         <legend className="px-1 font-semibold">Events</legend>
         <div className="flex flex-wrap gap-x-3 gap-y-1">
@@ -104,7 +96,7 @@ export function NotifierInstanceForm({
             <Checkbox key={event} label={humanise(event)} checked={instance.events.includes(event)} onChange={(on) => setEvent(event, on)} />
           ))}
         </div>
-        {eventsError && <p className={ERROR}>{eventsError}</p>}
+        {eventsError && <p className={FIELD_ERROR}>{eventsError}</p>}
       </fieldset>
       <div className="grid gap-2 sm:grid-cols-2">
         <Field label="Title" error={messagesAt(errors, `${prefix}.title`, false)}>
@@ -125,7 +117,7 @@ export function NotifierInstanceForm({
           />
         </Field>
       </div>
-      <p className="text-xs text-zinc-500">
+      <p className={HINT}>
         Tokens: <span className="font-mono">{TEMPLATE_TOKENS.join(' ')}</span>
       </p>
       {plugin ? (
@@ -138,7 +130,7 @@ export function NotifierInstanceForm({
             widgets={widgets}
             onChange={(config) => onChange({ ...instance, config })}
           />
-          <TestButton label="Send test" run={test} />
+          <TestButton label="Send test" run={test} subject={instance.config} />
         </>
       ) : (
         <UnknownConfig config={instance.config} />

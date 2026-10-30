@@ -1,6 +1,7 @@
 import { HttpError } from '@aim/core/events';
-import type { StateSnapshot } from '@aim/core/events';
+import type { HealthView, StateSnapshot } from '@aim/core/events';
 import { emptyState } from '../hooks/applyEvent.ts';
+import { isRecord } from '../lib/json.ts';
 import { WorkerDownError, workerJson } from './worker-client.ts';
 
 /**
@@ -16,4 +17,23 @@ export async function dashboardState(): Promise<{ state: StateSnapshot; serviceO
     if (e instanceof WorkerDownError || e instanceof HttpError) return { state: emptyState, serviceOk: false };
     throw e;
   }
+}
+
+type Delivery = HealthView['notifiers'][string];
+
+const isDelivery = (v: unknown): v is Delivery =>
+  isRecord(v) && typeof v['ok'] === 'boolean' && typeof v['at'] === 'string' && (v['error'] === undefined || typeof v['error'] === 'string');
+
+/**
+ * The worker's last delivery per notifier (`/state` `health.notifiers`, R117), for the Settings
+ * page; undefined when the worker cannot say (down, an error answer, as `dashboardState`) or
+ * answers a body without them, so the page renders with no notifier flagged. An entry that is
+ * not a delivery is left out. Any other failure propagates.
+ */
+export async function notifierHealth(): Promise<HealthView['notifiers'] | undefined> {
+  const { state, serviceOk } = await dashboardState();
+  const health: unknown = isRecord(state) ? state['health'] : undefined;
+  const notifiers: unknown = isRecord(health) ? health['notifiers'] : undefined;
+  if (!serviceOk || !isRecord(notifiers)) return undefined;
+  return Object.fromEntries(Object.entries(notifiers).filter((entry): entry is [string, Delivery] => isDelivery(entry[1])));
 }

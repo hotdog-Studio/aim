@@ -22,6 +22,7 @@ import type { LayoutFields } from '../../lib/layout-editor.ts';
 import { messagesAt, withValue } from '../../lib/schema-form.ts';
 import { Checkbox } from '../ui/Checkbox.tsx';
 import { Field } from '../ui/Field.tsx';
+import { FIELD_ERROR } from '../ui/text.ts';
 import { RootPicker } from './RootPicker.tsx';
 import type { WidgetProps } from './SchemaForm.tsx';
 import { TokenPalette } from './TokenPalette.tsx';
@@ -43,7 +44,6 @@ export interface LayoutEditorProps {
 }
 
 const PREVIEW_DEBOUNCE_MS = 300;
-const ERROR = 'mt-0.5 text-xs text-red-700 dark:text-red-400';
 
 /** The root pickers, with what the editor adds to their property schemas: the directory widget and help. */
 const ROOTS: ReadonlyArray<{ key: string; label: string; schema: Record<string, unknown> }> = [
@@ -166,11 +166,13 @@ function RootPickers({ value, fields, errorAt, set, pathPrefix }: Readonly<PartP
   );
 }
 
-/** The split, date and copy options the type declares; a choice's options and default come from its schema. */
+/** The split, date and copy options the type declares; each one's default (and a choice's options) come from its schema. */
 function LayoutOptions({ value, fields, errorAt, set }: Readonly<PartProps>): ReactElement {
   const has = (key: string): boolean => Object.hasOwn(fields, key);
   const flag = (key: string, label: string, help: string) =>
-    has(key) && <Checkbox label={label} help={help} checked={flagSetting(value, key)} error={errorAt(key)} onChange={(on) => set(key, on)} />;
+    has(key) && (
+      <Checkbox label={label} help={help} checked={flagSetting(value, key, fields[key])} error={errorAt(key)} onChange={(on) => set(key, on)} />
+    );
   const choice = (key: string, label: string, help: string) =>
     has(key) && (
       <Choice
@@ -190,7 +192,7 @@ function LayoutOptions({ value, fields, errorAt, set }: Readonly<PartProps>): Re
           <input
             className="w-full"
             placeholder="RAW"
-            value={textSetting(value, 'raw_subfolder')}
+            value={textSetting(value, 'raw_subfolder', fields['raw_subfolder'])}
             onChange={(e) => set('raw_subfolder', e.target.value)}
           />
         </Field>
@@ -207,7 +209,7 @@ function LayoutOptions({ value, fields, errorAt, set }: Readonly<PartProps>): Re
           label="Unknown date folder"
           help="Where files with no usable date go."
           error={errorAt('unknown_date_folder')}
-          shown={textSetting(value, 'unknown_date_folder')}
+          shown={textSetting(value, 'unknown_date_folder', fields['unknown_date_folder'])}
           onChange={(v) => set('unknown_date_folder', v)}
         />
       )}
@@ -246,16 +248,16 @@ export function LayoutEditor({ value, onChange, errors, pathPrefix, fields }: Re
     pending.input.setSelectionRange(pending.at, pending.at);
   });
 
-  const folderTemplate = textSetting(value, 'folder_template');
-  const preset = presetOf(value['preset'], folderTemplate);
-  const problems = layoutProblems(value);
-  const preview = useLayoutPreview(problems.length === 0 ? JSON.stringify(previewRequest(value)) : undefined);
+  const folderTemplate = textSetting(value, 'folder_template', fields['folder_template']);
+  const preset = presetOf(value['preset'], folderTemplate, fields['preset']);
+  const problems = layoutProblems(value, fields);
+  const preview = useLayoutPreview(problems.length === 0 ? JSON.stringify(previewRequest(value, fields)) : undefined);
 
   const errorAt = (key: string): string | undefined => messagesAt(errors, `${pathPrefix}.${key}`);
   const emit = (next: Record<string, unknown>): void => onChange(withoutUndeclared(next, fields));
   const set = (key: string, next: unknown): void => emit(withValue(value, key, next));
   function setTemplate(which: Template, text: string): void {
-    if (which === 'folder') emit(withFolderTemplate(value, text));
+    if (which === 'folder') emit(withFolderTemplate(value, text, fields));
     else set('filename_template', text);
   }
 
@@ -275,7 +277,7 @@ export function LayoutEditor({ value, onChange, errors, pathPrefix, fields }: Re
   const templateInput = (which: Template, key: string) => ({
     ref: inputOf(which),
     className: 'w-full font-mono',
-    value: textSetting(value, key),
+    value: textSetting(value, key, fields[key]),
     'aria-describedby': problems.length > 0 ? problemsId : undefined,
     onFocus: () => {
       target.current = which;
@@ -309,7 +311,7 @@ export function LayoutEditor({ value, onChange, errors, pathPrefix, fields }: Re
           </Field>
         )}
         {problems.length > 0 && (
-          <ul id={problemsId} className={ERROR}>
+          <ul id={problemsId} className={FIELD_ERROR}>
             {problems.map((p) => (
               <li key={p}>{p}</li>
             ))}
@@ -320,7 +322,7 @@ export function LayoutEditor({ value, onChange, errors, pathPrefix, fields }: Re
         <div className="space-y-1 border-t border-zinc-200 pt-2 dark:border-zinc-800">
           <h4 className="font-semibold">Preview</h4>
           {preview.problem && (
-            <p role="alert" className={ERROR}>
+            <p role="alert" className={FIELD_ERROR}>
               {preview.problem}
             </p>
           )}

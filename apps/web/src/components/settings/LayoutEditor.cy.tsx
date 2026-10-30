@@ -459,6 +459,46 @@ describe('<LayoutEditor>', () => {
     cy.get('@change').should('not.have.been.called');
   });
 
+  it('reads the flag and text defaults from the schema too', () => {
+    const p = folderSchema.properties;
+    mount({}, {
+      schema: {
+        ...folderSchema,
+        properties: {
+          ...p,
+          preset: { ...p.preset, default: 'year_month' },
+          folder_template: { default: '{YYYY}/{MM}', type: 'string' },
+          filename_template: { default: '{stem}_{seq}', type: 'string' },
+          split_kind: { default: true, type: 'boolean' },
+          raw_subfolder: { default: 'RAW', type: 'string' },
+          sidecars: { default: true, type: 'boolean' },
+          lowercase_ext: { default: true, type: 'boolean' },
+          unknown_date_folder: { default: 'No date', type: 'string' },
+          write_manifest: { default: true, type: 'boolean' },
+        },
+      },
+    });
+    cy.contains('label', 'Preset').find('select').should('have.value', 'year_month');
+    cy.contains('label', 'Folder template').find('input').should('have.value', '{YYYY}/{MM}');
+    cy.contains('label', 'Filename template').find('input').should('have.value', '{stem}_{seq}');
+    cy.contains('label', 'RAW subfolder').find('input').should('have.value', 'RAW');
+    cy.contains('label', 'Unknown date folder').find('input').should('have.value', 'No date');
+    for (const label of ['Videos in a separate tree', 'Copy sidecar files (.xmp, .wav)', 'Lowercase extensions', 'Write manifest']) {
+      cy.contains('label', label).find('input[type=checkbox]').should('be.checked');
+    }
+    cy.get('ul[id]').should('not.exist'); // the declared templates are checked, and they are fine
+    // Unchecking a flag whose default is on stores false.
+    cy.contains('label', 'Write manifest').find('input').uncheck();
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { write_manifest: false });
+    cy.contains('label', 'Write manifest').find('input').should('not.be.checked');
+  });
+
+  it('starts the preview at the root the picker shows: the schema default while none is stored', () => {
+    mount({}, { showRoot: true });
+    cy.contains('label', 'Root').find('input').should('have.value', '/import');
+    cy.wait('@preview').its('request.body').should('deep.equal', { layout: {}, root: '/import' });
+  });
+
   it('renders without a React warning', () => {
     cy.window().then((win) => {
       cy.spy(win.console, 'error').as('consoleError');
@@ -525,8 +565,13 @@ describe('<RootPicker>', () => {
     mountPicker();
     cy.contains('label', 'Root').find('input').should('have.value', '/import');
     cy.contains('Where the files go').should('be.visible');
+    cy.contains('label', 'Root').parent().contains('button', 'Browse').should('not.have.attr', 'aria-controls');
     cy.contains('label', 'Root').parent().contains('button', 'Browse').should('have.attr', 'aria-expanded', 'false').click();
     cy.wait('@dirs').its('request.url').should('include', '?path=%2Fimport');
+    // Open, Browse names the browser it controls.
+    cy.contains('label', 'Root').parent().contains('button', 'Browse').invoke('attr', 'aria-controls').then((id) => {
+      cy.get('[data-dirs]').should('have.attr', 'id', id);
+    });
     cy.contains('412 GB free').should('be.visible');
     cy.contains('not a mountpoint').should('not.exist');
     cy.contains('button', '..').should('not.exist'); // a root has nothing above it to browse
@@ -542,6 +587,7 @@ describe('<RootPicker>', () => {
     cy.contains('[data-dirs] button', 'scans').should('be.visible');
     cy.contains('label', 'Root').parent().contains('button', 'Browse').should('have.attr', 'aria-expanded', 'true').click();
     cy.get('[data-dirs]').should('not.exist');
+    cy.contains('label', 'Root').parent().contains('button', 'Browse').should('not.have.attr', 'aria-controls');
   });
 
   it('lists the allowed roots for an empty value, without a free-space line', () => {
@@ -686,6 +732,15 @@ describe('<ExporterInstanceForm> for a folder type', () => {
 });
 
 describe('<ExporterInstanceForm> for an rclone type', () => {
+  it('previews the layout under its path on the remote, and follows an edited path', () => {
+    cy.intercept('POST', PREVIEW, { body: answer(yearDate) }).as('preview');
+    cy.intercept('GET', '/api/rclone/remotes', { body: { remotes: ['b2'] } });
+    cy.mount(<InstanceHarness initial={b2} plugin={rclone} onChange={cy.stub().as('change')} />);
+    cy.wait('@preview').its('request.body').should('deep.equal', { layout: {}, root: '/photos' });
+    cy.contains('label', 'Path').find('input').type('/2026');
+    cy.wait('@preview').its('request.body').should('deep.equal', { layout: {}, root: '/photos/2026' });
+  });
+
   it('edits the layout in the editor and the remote and transfer settings in the generated form, each field once', () => {
     cy.intercept('POST', PREVIEW, { body: answer(yearDate) });
     cy.intercept('GET', '/api/rclone/remotes', { body: { remotes: ['b2', 'nas-sftp'] } }).as('remotes');

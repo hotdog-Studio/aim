@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { PluginDescription, PluginKind } from '@aim/core/plugins';
 import { Button } from '../ui/Button.tsx';
+import { HINT } from '../ui/text.ts';
 
 const NOUN: Record<PluginKind, string> = { exporter: 'exporter', transformer: 'transform', notifier: 'notifier' };
 
@@ -17,7 +18,7 @@ export function AddInstance({
   const choices = plugins.filter((p) => p.kind === kind);
   const [typeId, setTypeId] = useState(choices[0]?.typeId ?? '');
   const noun = NOUN[kind];
-  if (choices.length === 0) return <p className="text-xs text-zinc-500">{`No ${noun} types are installed.`}</p>;
+  if (choices.length === 0) return <p className={HINT}>{`No ${noun} types are installed.`}</p>;
   const chosen = choices.find((p) => p.typeId === typeId) ?? choices[0]!;
   return (
     <div className="flex flex-wrap items-center gap-2">

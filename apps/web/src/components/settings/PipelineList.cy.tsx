@@ -102,20 +102,30 @@ describe('<PipelineList>', () => {
 
   it('moves the second exporter up by swapping the order values', () => {
     mount();
-    cy.get(row('NAS')).find('button[aria-label="Move up"]').should('be.disabled');
-    cy.get(row('Photos')).find('button[aria-label="Move down"]').should('be.disabled');
-    cy.get(row('Photos')).find('button[aria-label="Move up"]').click();
+    cy.get(row('NAS')).find('button[aria-label="Move NAS up"]').should('be.disabled').and('have.attr', 'title', 'Move up');
+    cy.get(row('Photos')).find('button[aria-label="Move Photos down"]').should('be.disabled').and('have.attr', 'title', 'Move down');
+    cy.get(row('Photos')).find('button[aria-label="Move Photos up"]').click();
     cy.get('@change').its(last('exporters')).should('deep.equal', [{ ...photos, order: 0 }, { ...nas, order: 1 }]);
     cy.get('li[aria-label]').first().should('have.attr', 'aria-label', 'Photos');
+  });
+
+  it('names each row’s move buttons and drag handle after its instance, so the rows’ are told apart', () => {
+    mount({ transforms: [jpg] });
+    cy.get('button[title^="Move"]')
+      .then((buttons) => [...buttons].map((b) => b.getAttribute('aria-label')))
+      .should('deep.equal', ['Move JPG copies up', 'Move JPG copies down', 'Move NAS up', 'Move NAS down', 'Move Photos up', 'Move Photos down']);
+    cy.get('[role=img][draggable]')
+      .then((handles) => [...handles].map((h) => h.getAttribute('aria-label')))
+      .should('deep.equal', ['Drag JPG copies to reorder', 'Drag NAS to reorder', 'Drag Photos to reorder']);
   });
 
   it('reorders by dragging a row by its handle onto another of the same list', () => {
     mount({ transforms: [jpg] });
     const dataTransfer = new DataTransfer();
-    cy.get(row('Photos')).find('[aria-label="Drag to reorder"]').should('have.attr', 'draggable', 'true').trigger('dragstart', { dataTransfer });
+    cy.get(row('Photos')).find('[aria-label="Drag Photos to reorder"]').should('have.attr', 'draggable', 'true').trigger('dragstart', { dataTransfer });
     cy.get(row('JPG copies')).trigger('dragover', { dataTransfer }).trigger('drop', { dataTransfer }); // another list: ignored
     cy.get('@change').should('not.have.been.called');
-    cy.get(row('Photos')).find('[aria-label="Drag to reorder"]').trigger('dragstart', { dataTransfer });
+    cy.get(row('Photos')).find('[aria-label="Drag Photos to reorder"]').trigger('dragstart', { dataTransfer });
     cy.get(row('NAS')).trigger('dragover', { dataTransfer }).trigger('drop', { dataTransfer });
     cy.get('@change').its(last('exporters')).should('deep.equal', [{ ...photos, order: 0 }, { ...nas, order: 1 }]);
   });

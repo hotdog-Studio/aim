@@ -121,7 +121,7 @@ describe('values', () => {
     expect(linesOf('')).toEqual([]);
   });
 
-  it('reads typed text: emptied text and numbers are left out so the default applies', () => {
+  it('reads typed text: emptied text and numbers are left out so the default applies; a bad number stays bad', () => {
     expect(valueFromText('text', 'abc', {})).toBe('abc');
     expect(valueFromText('text', '', { default: '/import' })).toBeUndefined();
     expect(valueFromText('text', '', { default: '' })).toBe('');
@@ -130,7 +130,10 @@ describe('values', () => {
     expect(valueFromText('integer', '8', {})).toBe(8);
     expect(valueFromText('number', '1.5', {})).toBe(1.5);
     expect(valueFromText('number', '', { default: 0 })).toBeUndefined();
-    expect(valueFromText('number', 'abc', {})).toBeUndefined();
+    expect(valueFromText('number', ' ', { default: 0 })).toBeUndefined();
+    // As Import behaviour does: kept as NaN, for the schema to refuse rather than the default to apply.
+    expect(valueFromText('number', 'abc', {})).toBeNaN();
+    expect(valueFromText('integer', '1e', {})).toBeNaN();
     expect(valueFromText('lines', 'a\nb', {})).toEqual(['a', 'b']);
   });
 

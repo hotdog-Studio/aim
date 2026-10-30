@@ -8,6 +8,7 @@ import { layoutSchemaSplit } from '../../lib/layout-editor.ts';
 import { linesOf, messagesAt, textOf } from '../../lib/schema-form.ts';
 import { Checkbox } from '../ui/Checkbox.tsx';
 import { Field } from '../ui/Field.tsx';
+import { FIELD_ERROR } from '../ui/text.ts';
 import { LayoutEditor } from './LayoutEditor.tsx';
 import { SchemaForm } from './SchemaForm.tsx';
 import type { Widgets } from './SchemaForm.tsx';
@@ -33,7 +34,6 @@ const KINDS = [
   { kind: 'photo', label: 'Photos' },
   { kind: 'video', label: 'Videos' },
 ] as const;
-const ERROR = 'mt-0.5 text-xs text-red-700 dark:text-red-400';
 
 type TransformPatch = Partial<Pick<TransformInstance, 'apply_to' | 'keep_original'>>;
 
@@ -65,7 +65,7 @@ function TransformFilter({
             />
           ))}
         </div>
-        {kindsError && <p className={ERROR}>{kindsError}</p>}
+        {kindsError && <p className={FIELD_ERROR}>{kindsError}</p>}
         <Field
           label="Extensions"
           help="One per line; leave empty for every file of those kinds."
@@ -139,7 +139,7 @@ export function ExporterInstanceForm<T extends ExporterInstance>({
       {list === 'transforms' && isTransform(instance) && (
         <TransformFilter instance={instance} prefix={prefix} errors={errors} onPatch={(patch) => onChange({ ...instance, ...patch })} />
       )}
-      {list === 'exporters' && plugin.supportsTest && <TestButton run={test} />}
+      {list === 'exporters' && plugin.supportsTest && <TestButton run={test} subject={instance.config} />}
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { useId } from 'react';
 import type { ReactElement } from 'react';
+import { FIELD_ERROR, HINT } from './text.ts';
 
 /**
  * A checkbox with its label beside it, and optional help and a validation error under it,
@@ -35,12 +36,12 @@ export function Checkbox({
         <span>{label}</span>
       </label>
       {help && (
-        <p id={helpId} className="mt-0.5 ml-5 text-xs text-zinc-500">
+        <p id={helpId} className={`mt-0.5 ml-5 ${HINT}`}>
           {help}
         </p>
       )}
       {error && (
-        <p id={errorId} className="mt-0.5 ml-5 text-xs text-red-700 dark:text-red-400">
+        <p id={errorId} className={`ml-5 ${FIELD_ERROR}`}>
           {error}
         </p>
       )}

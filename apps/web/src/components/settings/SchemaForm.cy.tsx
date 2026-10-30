@@ -217,6 +217,25 @@ describe('<SchemaForm>', () => {
     cy.contains('label', 'Remote').find('select').should('have.value', '');
   });
 
+  it('asks for the options again on Try again after a failed load', () => {
+    cy.intercept('GET', '/api/rclone/remotes', { statusCode: 503, body: { error: 'Import service restarting' } }).as('down');
+    mount(rclone, {});
+    cy.wait('@down');
+    cy.intercept('GET', '/api/rclone/remotes', { delay: 300, body: { remotes: ['b2'] } }).as('remotes');
+    cy.get('[role=alert]').contains('button', 'Try again').click();
+    cy.get('[role=alert]').should('not.exist');
+    cy.contains('label', 'Remote').find('option').first().should('have.text', 'Loading…');
+    cy.wait('@remotes');
+    cy.contains('label', 'Remote').find('select').select('b2');
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { remote: 'b2' });
+  });
+
+  it('offers no Try again for a source AIM does not serve', () => {
+    mount({ type: 'object', properties: { remote: { type: 'string', options: '../etc' } } }, {});
+    cy.get('[role=alert]').should('contain.text', '"../etc" is not a list AIM serves');
+    cy.contains('button', 'Try again').should('not.exist');
+  });
+
   it('renders checkboxes, line lists, fieldsets, read-only JSON and mono paths, defaults shown', () => {
     cy.window().then((win) => {
       cy.spy(win.console, 'error').as('consoleError');

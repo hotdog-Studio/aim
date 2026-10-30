@@ -9,7 +9,7 @@ import type {
   TransformInstance,
 } from '@aim/core/settings';
 import type { FieldError } from './api.ts';
-import { claimed, schemaClaims } from './schema-form.ts';
+import { claimed, numberFromText, schemaClaims } from './schema-form.ts';
 import type { Claim } from './schema-form.ts';
 
 /** The Settings sections that save the document; each owns the paths under its lists. */
@@ -42,16 +42,17 @@ export function generalFormOf(general: GeneralSettings): GeneralForm {
 }
 
 /**
- * The general settings the form holds: extensions trimmed, an emptied number left out so its
- * default applies, and a number that does not parse kept as NaN for the schema to refuse.
+ * The general settings the form holds: extensions trimmed, and the numbers read as a plugin
+ * config's are (`numberFromText`): an emptied one left out so its default applies, one that
+ * does not parse kept as NaN for the schema to refuse.
  */
 export function generalFrom(form: GeneralForm): Partial<GeneralSettings> {
   const general: Partial<GeneralSettings> = {};
   for (const key of FLAGS) general[key] = form[key];
   general.extensions = form.extensions.trim();
   for (const key of NUMBERS) {
-    const text = form[key].trim();
-    if (text !== '') general[key] = Number(text);
+    const n = numberFromText(form[key]);
+    if (n !== undefined) general[key] = n;
   }
   return general;
 }

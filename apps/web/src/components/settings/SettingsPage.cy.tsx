@@ -61,7 +61,7 @@ describe('<SettingsPage>', () => {
     mount();
     cy.get(section('Import behaviour')).contains('label', 'Poll interval').find('input').clear().type('7');
     cy.get(section('Pipeline')).find('li[aria-label="NAS"]').contains('label', 'Root').find('input').type('/x');
-    cy.get(section('Pipeline')).find('button[aria-label="Move down"]').first().click();
+    cy.get(section('Pipeline')).find('button[title="Move down"]').first().click();
     cy.get(section('Notifications')).contains('button', 'Add notifier').click();
     cy.get(section('Notifications')).find('li[aria-label="ntfy"]').contains('label', 'Card detected').find('input').check();
     cy.get(section('Account and storage')).contains('button', 'Clear thumbnails').click();
@@ -208,7 +208,7 @@ describe('<SettingsPage>', () => {
       .and('not.contain.text', 'type:');
     cy.get(section('Pipeline')).contains('button', 'Save').should('be.enabled');
     // Moving an instance makes the refusal's indexes stale, so its field errors go.
-    cy.get(section('Pipeline')).find('li[aria-label="NAS"]').find('button[aria-label="Move down"]').click();
+    cy.get(section('Pipeline')).find('li[aria-label="NAS"]').find('button[aria-label="Move NAS down"]').click();
     cy.get(section('Pipeline')).contains('Does not exist').should('not.exist');
   });
 
@@ -230,7 +230,7 @@ describe('<SettingsPage>', () => {
     cy.get(section('Import behaviour')).contains('label', 'Require DCIM').find('input').uncheck();
     cy.get(section('Import behaviour')).contains('button', 'Save').click();
     cy.get(section('Import behaviour'))
-      .contains('Saved, but the worker did not reload; it picks the change up at its next start.')
+      .contains('output', 'Saved, but the worker did not reload; it picks the change up at its next start.')
       .should('have.class', 'text-amber-700');
     cy.get(section('Import behaviour')).find('[role=alert]').should('not.exist');
     cy.get(section('Import behaviour')).contains('button', 'Save').should('be.disabled');
@@ -247,7 +247,7 @@ describe('<SettingsPage>', () => {
     cy.get(section('Import behaviour')).contains('button', 'Save').should('be.enabled');
   });
 
-  it('keeps an edit made while its own save is in flight, and stays dirty', () => {
+  it('keeps an edit made while its own save is in flight, and stays dirty with no "Saved" beside it', () => {
     cy.intercept(PUT, (req) => req.reply({ delay: 500, body: { ok: true, reloaded: true } })).as('put');
     mount();
     cy.get(section('Import behaviour')).contains('label', 'Auto-import').find('input').uncheck();
@@ -259,6 +259,39 @@ describe('<SettingsPage>', () => {
     cy.get(section('Import behaviour')).contains('label', 'Extensions').find('input').should('have.value', `${doc.general.extensions},raw`);
     cy.get(section('Import behaviour')).contains('label', 'Auto-import').find('input').should('not.be.checked');
     cy.get(section('Import behaviour')).contains('button', 'Save').should('be.enabled');
+    cy.get(section('Import behaviour')).find('output').should('not.exist');
+  });
+
+  it('reads a draft whose keys only changed order as unchanged: nothing to save', () => {
+    const labelled = [described('exporter', 'folder', { root: { default: '/import', type: 'string' }, label: { type: 'string' } })];
+    const settings = AppSettingsSchema.parse({
+      exporters: [{ id: 'nas', type: 'folder', name: 'NAS', order: 0, config: { root: '/mnt/nas', label: 'Home' } }],
+    });
+    cy.mount(<SettingsPage initial={{ settings, plugins: labelled, plugin_errors: [] }} username="admin" envUser={false} tz="UTC" />);
+    // Emptied, Root's key goes; typed back, it comes after Label: the same config, its keys reordered.
+    cy.get(section('Pipeline')).contains('label', 'Root').find('input').clear();
+    cy.get(section('Pipeline')).contains('button', 'Save').should('be.enabled');
+    cy.get(section('Pipeline')).contains('label', 'Root').find('input').type('/mnt/nas');
+    cy.get(section('Pipeline')).contains('label', 'Root').find('input').should('have.value', '/mnt/nas');
+    cy.get(section('Pipeline')).contains('button', 'Save').should('be.disabled');
+  });
+
+  it('puts every error of a refusal in the summary when an instance moved while it was in flight', () => {
+    cy.intercept(PUT, {
+      delay: 500,
+      statusCode: 400,
+      body: { error: 'validation', errors: [{ path: 'exporters.0.config.root', message: 'Does not exist' }] },
+    }).as('put');
+    mount();
+    cy.get(section('Pipeline')).find('li[aria-label="NAS"]').contains('label', 'Root').find('input').clear().type('/mnt/gone');
+    cy.get(section('Pipeline')).contains('button', 'Save').click();
+    cy.get(section('Pipeline')).contains('button', 'Save').should('have.attr', 'aria-busy', 'true');
+    // While the PUT is out, NAS moves below Old: index 0 is Old's now.
+    cy.get(section('Pipeline')).find('button[aria-label="Move NAS down"]').click();
+    cy.wait('@put');
+    cy.get(section('Pipeline')).find('[role=alert]').should('contain.text', 'Not saved.').and('contain.text', 'NAS · root: Does not exist');
+    cy.get(section('Pipeline')).find('li[aria-label="Old"]').should('not.contain.text', 'Does not exist');
+    cy.get(section('Pipeline')).find('li[aria-label="NAS"]').should('not.contain.text', 'Does not exist');
   });
 
   it('keeps the edits when AIM cannot be reached', () => {

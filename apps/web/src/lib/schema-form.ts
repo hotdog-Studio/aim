@@ -1,4 +1,5 @@
 import type { FieldError } from './api.ts';
+import { isRecord } from './json.ts';
 
 /** A JSON Schema node as the worker emits a plugin config's (`z.toJSONSchema(config, { io: 'input' })`). */
 export type JsonSchema = Record<string, unknown>;
@@ -21,10 +22,6 @@ export type Control =
 export interface Claim {
   path: string;
   nested: boolean;
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
 /** The declared properties of an object schema, in declaration order. */
@@ -113,16 +110,23 @@ export function linesOf(text: string): string[] {
 }
 
 /**
+ * A typed number, as every settings form reads one: emptied (blank) it is undefined, so the
+ * key is left out and its default applies; one that does not parse is NaN, for the schema to
+ * refuse rather than the default to apply in its place.
+ */
+export function numberFromText(text: string): number | undefined {
+  const trimmed = text.trim();
+  return trimmed === '' ? undefined : Number(trimmed);
+}
+
+/**
  * The value typed into a text-like control. Emptied text or numbers give undefined, which
  * removes the key so the schema default applies, except text whose default is `''`. A number
- * that does not parse gives undefined too.
+ * is read by `numberFromText`.
  */
 export function valueFromText(control: Control, text: string, prop: JsonSchema): unknown {
   if (control === 'lines') return linesOf(text);
-  if (control === 'integer' || control === 'number') {
-    const n = text.trim() === '' ? Number.NaN : Number(text);
-    return Number.isFinite(n) ? n : undefined;
-  }
+  if (control === 'integer' || control === 'number') return numberFromText(text);
   if (text === '') return prop['default'] === '' && control === 'text' ? '' : undefined;
   return text;
 }

@@ -1,6 +1,7 @@
 import { FolderLayoutSchema, LAYOUT_PRESETS, PRESET_IDS, validateLayout } from '@aim/core/layout';
 import type { PresetId } from '@aim/core/layout';
 import { ApiError } from './api.ts';
+import { isRecord } from './json.ts';
 import type { JsonSchema } from './schema-form.ts';
 
 /** The folder layout's own keys (core's `FolderLayoutSchema`): what the preview renders. */
@@ -39,10 +40,12 @@ export function textSetting(value: Config, key: string, prop?: JsonSchema): stri
   return typeof declared === 'string' ? declared : String(LAYOUT_DEFAULTS[key] ?? '');
 }
 
-/** A flag as shown: the stored boolean, else its default. */
-export function flagSetting(value: Config, key: string): boolean {
+/** A flag as shown: the stored boolean, else (unset, or not a flag) the default `prop` declares, else the editor's. */
+export function flagSetting(value: Config, key: string, prop?: JsonSchema): boolean {
   const v = stored(value, key);
-  return typeof v === 'boolean' ? v : LAYOUT_DEFAULTS[key] === true;
+  if (typeof v === 'boolean') return v;
+  const declared = prop?.['default'];
+  return typeof declared === 'boolean' ? declared : LAYOUT_DEFAULTS[key] === true;
 }
 
 /** A property's choices, as text: its `enum`; none when it has no enum. */
@@ -54,11 +57,12 @@ export function choicesOf(prop: JsonSchema | undefined): string[] {
 const isPresetId = (v: unknown): v is PresetId => typeof v === 'string' && (PRESET_IDS as readonly string[]).includes(v);
 
 /**
- * The preset the select shows: the stored one (else the default) while the folder template is
- * that preset's own; Custom for any other template, and for a preset AIM does not know.
+ * The preset the select shows: the stored one (else the default `prop` declares, else the
+ * editor's) while the folder template is that preset's own; Custom for any other template, and
+ * for a preset AIM does not know.
  */
-export function presetOf(preset: unknown, folderTemplate: string): PresetId {
-  const id = preset ?? LAYOUT_DEFAULTS['preset'];
+export function presetOf(preset: unknown, folderTemplate: string, prop?: JsonSchema): PresetId {
+  const id = preset ?? textSetting({}, 'preset', prop);
   if (!isPresetId(id) || id === 'custom') return 'custom';
   return LAYOUT_PRESETS[id].folderTemplate === folderTemplate ? id : 'custom';
 }
@@ -68,9 +72,12 @@ export function withPreset(value: Config, id: PresetId): Record<string, unknown>
   return id === 'custom' ? { ...value, preset: id } : { ...value, preset: id, folder_template: LAYOUT_PRESETS[id].folderTemplate };
 }
 
-/** The config with a typed folder template: it keeps the shown preset while it is that preset's own, else it is Custom. */
-export function withFolderTemplate(value: Config, text: string): Record<string, unknown> {
-  const shown = presetOf(stored(value, 'preset'), textSetting(value, 'folder_template'));
+/**
+ * The config with a typed folder template: it keeps the shown preset (read with the defaults
+ * `fields` declares) while it is that preset's own, else it is Custom.
+ */
+export function withFolderTemplate(value: Config, text: string, fields: LayoutFields = {}): Record<string, unknown> {
+  const shown = presetOf(stored(value, 'preset'), textSetting(value, 'folder_template', fields['folder_template']), fields['preset']);
   return { ...value, preset: LAYOUT_PRESETS[shown].folderTemplate === text ? shown : 'custom', folder_template: text };
 }
 
@@ -84,18 +91,33 @@ export function layoutPart(value: Config): Record<string, unknown> {
   return Object.fromEntries(Object.entries(value).filter(([key]) => FOLDER_LAYOUT_KEYS.includes(key)));
 }
 
-/** The body of `POST /api/layout/preview`: the layout, and the root the paths start at when there is one. */
-export function previewRequest(value: Config): { layout: Record<string, unknown>; root?: string } {
-  const root = stored(value, 'root');
-  return typeof root === 'string' ? { layout: layoutPart(value), root } : { layout: layoutPart(value) };
+/**
+ * Where the preview's paths start. A type with roots: the root as its picker shows it (the
+ * stored text, else the schema default). A type without (rclone): its `path` under the remote,
+ * made absolute, so the paths read as they land there; `/` while it has none.
+ */
+function previewRoot(value: Config, fields: LayoutFields): string | undefined {
+  if (Object.hasOwn(fields, 'root')) {
+    const root = stored(value, 'root');
+    const shown = typeof root === 'string' ? root : fields['root']?.['default'];
+    return typeof shown === 'string' ? shown : undefined;
+  }
+  const remotePath = stored(value, 'path');
+  return typeof remotePath === 'string' ? `/${remotePath.split('/').filter(Boolean).join('/')}` : undefined;
 }
 
-/** What is wrong with the templates, as the worker would say it (an empty list when nothing is). */
-export function layoutProblems(value: Config): string[] {
+/** The body of `POST /api/layout/preview`: the layout, and the root the paths start at when there is one (`previewRoot`). */
+export function previewRequest(value: Config, fields: LayoutFields = {}): { layout: Record<string, unknown>; root?: string } {
+  const root = previewRoot(value, fields);
+  return root === undefined ? { layout: layoutPart(value) } : { layout: layoutPart(value), root };
+}
+
+/** What is wrong with the templates as shown (an unset one is its declared default), as the worker would say it; none: an empty list. */
+export function layoutProblems(value: Config, fields: LayoutFields = {}): string[] {
   return validateLayout({
     ...FolderLayoutSchema.parse({}),
-    folder_template: textSetting(value, 'folder_template'),
-    filename_template: textSetting(value, 'filename_template'),
+    folder_template: textSetting(value, 'folder_template', fields['folder_template']),
+    filename_template: textSetting(value, 'filename_template', fields['filename_template']),
   });
 }
 
@@ -103,10 +125,6 @@ export function layoutProblems(value: Config): string[] {
 export function previewProblem(err: unknown): string {
   if (err instanceof ApiError && err.status === 400) return err.errors?.[0]?.message ?? err.message;
   return 'Preview unavailable';
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
 /** The keys the editor owns: the layout keys, and the roots when the type declares `root` (else they are the generated form's). */

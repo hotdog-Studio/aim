@@ -4,6 +4,7 @@ import { isMasked } from '@aim/core/secrets';
 import { useDraftText } from '../../hooks/useDraftText.ts';
 import { api, errorMessages } from '../../lib/api.ts';
 import type { FieldError } from '../../lib/api.ts';
+import { isRecord } from '../../lib/json.ts';
 import {
   isPathKey,
   labelOf,
@@ -19,6 +20,7 @@ import {
 import type { Control, JsonSchema } from '../../lib/schema-form.ts';
 import { Checkbox } from '../ui/Checkbox.tsx';
 import { Field } from '../ui/Field.tsx';
+import { FIELD_ERROR, HINT, LINK_BUTTON, MUTED } from '../ui/text.ts';
 
 /**
  * What a custom widget gets. `value` is the stored value, or the schema default while there is
@@ -50,8 +52,6 @@ export interface SchemaFormProps {
 }
 
 const NO_WIDGETS: Widgets = {};
-const ERROR = 'mt-0.5 text-xs text-red-700 dark:text-red-400';
-const MUTED = 'text-xs text-zinc-500';
 
 interface FieldProps {
   name: string;
@@ -171,12 +171,16 @@ function EnumSelect({ prop, value, label, help, error, onChange }: Readonly<Fiel
   );
 }
 
-/** A select filled once from `GET /api/<options>`; a stored value the list lacks stays offered. */
+/**
+ * A select filled from `GET /api/<options>`; a stored value the list lacks stays offered. A
+ * failed load says why, with Try again, which asks once more.
+ */
 function OptionsSelect({ value, label, help, error, onChange, source }: Readonly<FieldProps & { source: string }>): ReactElement {
   const [options, setOptions] = useState<string[]>();
   const [loadError, setLoadError] = useState<string>();
+  const [attempt, setAttempt] = useState(0);
+  const url = optionsUrl(source);
   useEffect(() => {
-    const url = optionsUrl(source);
     if (url === undefined) {
       setOptions([]);
       setLoadError(`"${source}" is not a list AIM serves`);
@@ -196,7 +200,12 @@ function OptionsSelect({ value, label, help, error, onChange, source }: Readonly
     return () => {
       live = false;
     };
-  }, [source]);
+  }, [source, url, attempt]);
+  function retry(): void {
+    setOptions(undefined);
+    setLoadError(undefined);
+    setAttempt((n) => n + 1);
+  }
   const current = textOf(value);
   const listed = options ?? [];
   return (
@@ -213,8 +222,13 @@ function OptionsSelect({ value, label, help, error, onChange, source }: Readonly
         </select>
       </Field>
       {loadError && (
-        <p role="alert" className={ERROR}>
+        <p role="alert" className={FIELD_ERROR}>
           {`Could not load the choices: ${loadError}`}
+          {url !== undefined && (
+            <button type="button" className={`ml-2 ${LINK_BUTTON}`} onClick={retry}>
+              Try again
+            </button>
+          )}
         </p>
       )}
     </div>
@@ -225,18 +239,14 @@ function OptionsSelect({ value, label, help, error, onChange, source }: Readonly
 function ReadOnly({ value, label, help, error }: Readonly<FieldProps>): ReactElement {
   return (
     <div>
-      <span className="mb-0.5 block text-zinc-600 dark:text-zinc-400">{label}</span>
+      <span className={`mb-0.5 block ${MUTED}`}>{label}</span>
       <pre className="overflow-x-auto rounded-sm border border-zinc-200 p-1 font-mono text-xs dark:border-zinc-800">
         {value === undefined ? '—' : JSON.stringify(value, null, 2)}
       </pre>
-      <p className={MUTED}>{help ? `${help} Not editable here.` : 'Not editable here.'}</p>
-      {error && <p className={ERROR}>{error}</p>}
+      <p className={HINT}>{help ? `${help} Not editable here.` : 'Not editable here.'}</p>
+      {error && <p className={FIELD_ERROR}>{error}</p>}
     </div>
   );
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
 /** Controls that take the full width of the form's two columns. */
@@ -289,7 +299,7 @@ function SchemaField({
       return (
         <fieldset className="space-y-2 rounded-sm border border-zinc-300 p-2 dark:border-zinc-700">
           <legend className="px-1 font-semibold">{field.label}</legend>
-          {field.help && <p className={MUTED}>{field.help}</p>}
+          {field.help && <p className={HINT}>{field.help}</p>}
           <SchemaForm
             schema={prop}
             value={isRecord(field.value) ? field.value : {}}
@@ -298,7 +308,7 @@ function SchemaField({
             pathPrefix={path}
             widgets={widgets}
           />
-          {field.error && <p className={ERROR}>{field.error}</p>}
+          {field.error && <p className={FIELD_ERROR}>{field.error}</p>}
         </fieldset>
       );
     case 'json':

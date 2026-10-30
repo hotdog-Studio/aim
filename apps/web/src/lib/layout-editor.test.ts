@@ -74,6 +74,15 @@ describe('settings as shown', () => {
     expect(flagSetting({}, 'split_kind')).toBe(false);
     expect(flagSetting({ write_manifest: 'yes' }, 'write_manifest')).toBe(false);
   });
+
+  it('takes the flag default the property declares over the editor’s own', () => {
+    const on = { default: true, type: 'boolean' };
+    expect(flagSetting({}, 'write_manifest', on)).toBe(true);
+    expect(flagSetting({ write_manifest: false }, 'write_manifest', on)).toBe(false);
+    expect(flagSetting({ write_manifest: 'yes' }, 'write_manifest', on)).toBe(true); // not a flag: the default
+    expect(flagSetting({}, 'write_manifest', { type: 'boolean' })).toBe(false); // none declared
+    expect(flagSetting({}, 'write_manifest', { default: 'yes' })).toBe(false); // not a flag
+  });
 });
 
 describe('presets', () => {
@@ -86,6 +95,13 @@ describe('presets', () => {
     expect(presetOf('gone', '{YYYY}/{MM}')).toBe('custom');
     expect(presetOf(undefined, '{YYYY}/{YYYY}-{MM}-{DD}')).toBe('year_date'); // the default preset
     expect(presetOf(undefined, '{YYYY}')).toBe('custom');
+  });
+
+  it('takes the default preset the property declares', () => {
+    const yearMonth = { default: 'year_month', type: 'string' };
+    expect(presetOf(undefined, '{YYYY}/{MM}', yearMonth)).toBe('year_month');
+    expect(presetOf(undefined, '{YYYY}/{YYYY}-{MM}-{DD}', yearMonth)).toBe('custom');
+    expect(presetOf('flat', '', yearMonth)).toBe('flat');
   });
 
   it('brings a chosen preset’s folder template; Custom keeps the template', () => {
@@ -106,6 +122,12 @@ describe('presets', () => {
     // Typed back to a preset's template, it stays Custom: only choosing a preset picks one.
     expect(withFolderTemplate({ preset: 'custom', folder_template: 'x' }, '{YYYY}/{MM}')).toEqual({ preset: 'custom', folder_template: '{YYYY}/{MM}' });
   });
+
+  it('reads the shown preset with the defaults the schema declares', () => {
+    const fields = { preset: { default: 'year_month' }, folder_template: { default: '{YYYY}/{MM}' } };
+    expect(withFolderTemplate({}, '{YYYY}/{MM}', fields)).toEqual({ preset: 'year_month', folder_template: '{YYYY}/{MM}' });
+    expect(withFolderTemplate({}, '{YYYY}/{MM}/x', fields)).toEqual({ preset: 'custom', folder_template: '{YYYY}/{MM}/x' });
+  });
 });
 
 describe('insertAt', () => {
@@ -117,12 +139,30 @@ describe('insertAt', () => {
 });
 
 describe('the preview', () => {
+  const withRoot = { root: { default: '/import', type: 'string', widget: 'dir' } };
+
   it('sends the folder layout’s own keys and the root', () => {
     const config = { preset: 'custom', folder_template: '{YYYY}', collision: 'skip', root: '/mnt/nas', create_root: false, api_key: '••••1a2b' };
     expect(layoutPart(config)).toEqual({ preset: 'custom', folder_template: '{YYYY}' });
-    expect(previewRequest(config)).toEqual({ layout: { preset: 'custom', folder_template: '{YYYY}' }, root: '/mnt/nas' });
-    expect(previewRequest({ root: 5 })).toEqual({ layout: {} });
+    expect(previewRequest(config, withRoot)).toEqual({ layout: { preset: 'custom', folder_template: '{YYYY}' }, root: '/mnt/nas' });
+    expect(previewRequest({}, { root: { type: 'string' } })).toEqual({ layout: {} });
+    expect(previewRequest({ root: 5 }, { root: { type: 'string' } })).toEqual({ layout: {} });
     expect(previewRequest({})).toEqual({ layout: {} });
+  });
+
+  it('starts the paths at the root the picker shows: the schema default while the root is unset', () => {
+    expect(previewRequest({}, withRoot)).toEqual({ layout: {}, root: '/import' });
+    expect(previewRequest({ root: 5 }, withRoot)).toEqual({ layout: {}, root: '/import' });
+  });
+
+  it('starts an rclone layout’s paths at its path under the remote: a type without roots posts its path as the root', () => {
+    const rclone = { folder_template: { type: 'string' } };
+    expect(previewRequest({ remote: 'b2', path: 'photos/inbox' }, rclone)).toEqual({ layout: {}, root: '/photos/inbox' });
+    expect(previewRequest({ remote: 'b2', path: '/photos/' }, rclone)).toEqual({ layout: {}, root: '/photos' });
+    expect(previewRequest({ remote: 'b2', path: '' }, rclone)).toEqual({ layout: {}, root: '/' });
+    expect(previewRequest({ remote: 'b2' }, rclone)).toEqual({ layout: {} }); // no path yet: the worker's own `/`
+    // A type with roots never reads `path`.
+    expect(previewRequest({ path: 'photos', root: '/mnt/nas' }, withRoot)).toEqual({ layout: {}, root: '/mnt/nas' });
   });
 
   it('checks the templates as the worker does', () => {
@@ -132,6 +172,12 @@ describe('the preview', () => {
     expect(layoutProblems({ folder_template: '{YYYY' })).toEqual(['Unbalanced or malformed token near "{YYYY"']);
     // A template that is not text is checked as its default.
     expect(layoutProblems({ folder_template: 42, filename_template: null })).toEqual([]);
+  });
+
+  it('checks an unset template as the default its schema declares', () => {
+    const fields = { filename_template: { default: '{YYYY}', type: 'string' } };
+    expect(layoutProblems({}, fields)).toEqual(['Filename template must contain {filename}, {stem} or {seq}']);
+    expect(layoutProblems({ filename_template: '{stem}' }, fields)).toEqual([]);
   });
 
   it('reads a refusal as its first message, and anything else as unavailable', () => {
