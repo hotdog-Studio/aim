@@ -1103,6 +1103,29 @@ describe('busy cameras (R149)', () => {
     expect(dm.get(ID)).toMatchObject({ state: 'error', message: 'Camera busy or locked' });
   });
 
+  it('shows a camera that is busy when listed for its DCIM check as Camera busy or locked, and admits it once free', async () => {
+    let listBusy = true;
+    const src: Source = {
+      kind: 'ptp',
+      poll: async () => [{ id: ID, sourceKind: 'ptp', port: 'usb:001,004' }],
+      open: async () => ({
+        ...okSession(ID),
+        hasDcim: async () => {
+          if (listBusy) throw new BusyError();
+          return true;
+        },
+      }),
+    };
+    const dm = make([src]);
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'error', message: 'Camera busy or locked' });
+    expect(dm.get(ID)?.session).toBeUndefined();
+
+    listBusy = false;
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 1 });
+  });
+
   it('leaves a camera that failed for another reason in error', async () => {
     const src = camera();
     src.openFails = new Error('Cannot open the camera: Error: No camera found.');

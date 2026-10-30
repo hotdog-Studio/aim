@@ -59,7 +59,7 @@ for arg in "$@"; do
   esac
   case $arg in
     --delete*|-d*|-D*|--set-config*|--capture*|--trigger-capture*|--reset*|--storage-info*|\
-    --upload*|-u*|--mkdir*|-m*|--rmdir*|-r*|--wait-event*|--no-keep*|--shell*)
+    --upload*|-u*|--mkdir*|-m*|--rmdir*|-r*|--wait-event*|--no-keep*|--shell*|--hook-script*)
       refuse "$arg" ;;
   esac
 done

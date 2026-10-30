@@ -160,6 +160,8 @@ export const FORBIDDEN_GPHOTO2_ARGS = [
   '--wait-event',
   '--no-keep',
   '--shell',
+  // Runs the named program after each download: arbitrary execution.
+  '--hook-script',
 ];
 
 /** A cluster of short options (`-qD`), which popt reads as several flags. */

@@ -9,11 +9,12 @@ import type { JobRow } from '@aim/core/db';
 import { BusyError } from '@aim/core/plugins';
 import type { DeviceInfo, Materialized, SourceFile } from '@aim/core/plugins';
 import { copyCard, fixtureCard } from '../../../../test/helpers/cards.ts';
+import { writeTinyJpeg } from '../../../../test/helpers/media.ts';
 import { startWorker } from '../../test/harness.ts';
 import type { TestWorker } from '../../test/harness.ts';
 import { SysError, run, setRunner } from '../sys.ts';
 import type { RunOptions, RunResult, Runner } from '../sys.ts';
-import { FORBIDDEN_GPHOTO2_ARGS, parseListFiles, stripStore } from './gphoto2-parse.ts';
+import { FORBIDDEN_GPHOTO2_ARGS, parseListFiles } from './gphoto2-parse.ts';
 import type { PtpFile } from './gphoto2-parse.ts';
 import { PtpSession, PtpSource } from './ptp.ts';
 
@@ -131,6 +132,19 @@ describe('PtpSource.poll', () => {
     expect(calls.filter((c) => c.args.includes('--summary'))).toHaveLength(2);
   });
 
+  it('leaves out ports other than usb: and ptpip:, such as a card mounted under /media/aim', async () => {
+    const detected = [
+      fixture('auto-detect').trimEnd(),
+      `${'Mass Storage Camera'.padEnd(31)}disk:/media/aim/x`,
+      `${'Canon EOS R5'.padEnd(31)}ptpip:192.168.1.20`,
+    ].join('\n');
+    const { calls, runner } = recorder((args) => (args[0] === '--auto-detect' ? detected : fixture('summary-no-serial')));
+
+    const devices = await new PtpSource({ run: runner }).poll();
+    expect(devices.map((d) => d.port)).toEqual([PORT, 'ptpip:192.168.1.20']);
+    expect(calls.flatMap((c) => c.args).filter((a) => a.startsWith('disk:'))).toEqual([]);
+  });
+
   it('never passes a port that looks like a forbidden flag to gphoto2', async () => {
     const detected = [`${'Model'.padEnd(31)}Port`, '-'.repeat(58), `${'Evil'.padEnd(31)}-D`].join('\n');
     const { calls, runner } = recorder((args) => (args[0] === '--auto-detect' ? detected : fixture('summary')));
@@ -191,7 +205,10 @@ describe('PtpSource.open', () => {
 /** The fixture listing (`list-files.txt`): three files in each of two folders. */
 const LISTED = parseListFiles(fixture('list-files'));
 
-const patternOf = (work: string, folder: string): string => path.join(work, ...stripStore(folder).split('/'), '%f.%C');
+/** The camera folder under the work dir, store included (R163). */
+const localDir = (work: string, folder: string): string => path.join(work, ...folder.split('/').filter((s) => s !== ''));
+const patternOf = (work: string, folder: string): string => path.join(localDir(work, folder), '%f.%C');
+const localOf = (work: string, f: PtpFile): string => path.join(localDir(work, f.folder), f.name);
 
 /** The download call for `indices` of `folder`, in the argument order gphoto2 needs (R148). */
 function getArgs(work: string, folder: string, indices: number[]): string[] {
@@ -224,7 +241,7 @@ function downloader(listed: PtpFile[], fail?: { landed: number; stderr: string }
         if (f === undefined) return;
         const dot = f.name.lastIndexOf('.');
         const target = pattern.replace('%f', f.name.slice(0, dot)).replace('%C', f.name.slice(dot + 1));
-        await writeFile(target, `bytes of ${f.relpath}`);
+        await writeFile(target, `bytes of ${f.folder}/${f.name}`);
       }),
     );
     return fail === undefined ? '' : { stdout: '', stderr: fail.stderr, code: 1 };
@@ -258,13 +275,22 @@ describe('PtpSession', () => {
     ]);
   });
 
+  it('rejects with BusyError when another program holds the camera as it lists; another failure names gphoto2\'s error', async () => {
+    const { runner } = recorder(() => BUSY);
+    await expect(collect(session(runner).list())).rejects.toBeInstanceOf(BusyError);
+    await expect(session(runner).hasDcim()).rejects.toBeInstanceOf(BusyError);
+
+    const { runner: failing } = recorder(() => NO_CAMERA);
+    await expect(collect(session(failing).list())).rejects.toThrow('Cannot list the camera: Error: No camera found.');
+  });
+
   it('finds no DCIM on a camera whose files sit elsewhere', async () => {
     const listing = "There is 1 file in folder '/store_00010001/MISC'.\n#1     NOTES.TXT                  rd     1 KB\n";
     const { runner } = recorder(() => listing);
     expect(await session(runner).hasDcim()).toBe(false);
   });
 
-  it('downloads consecutive files of a folder in calls of at most batchSize, in argument order (R147, R148)', async () => {
+  it("downloads each folder's files in calls of at most batchSize, in argument order (R147, R148)", async () => {
     const { calls, runner } = recorder(downloader(LISTED));
     const results = await collect(session(runner, 2).materializeMany(LISTED, work));
 
@@ -274,10 +300,32 @@ describe('PtpSession', () => {
       getArgs(work, '/store_00010001/DCIM/101NIKON', [1, 2]),
       getArgs(work, '/store_00010001/DCIM/101NIKON', [3]),
     ]);
-    expect(results).toEqual(LISTED.map((file) => ({ file, path: path.join(work, ...file.relpath.split('/')) })));
-    expect(await readFile(path.join(work, 'DCIM', '101NIKON', 'DSC_0102.JPG'), 'utf8')).toBe(
-      'bytes of DCIM/101NIKON/DSC_0102.JPG',
-    );
+    expect(results).toEqual(LISTED.map((file) => ({ file, path: localOf(work, file) })));
+    expect(results[4]).toEqual({ file: LISTED[4], path: path.join(work, 'store_00010001', 'DCIM', '101NIKON', 'DSC_0102.JPG') });
+    expect(await readFile(localOf(work, LISTED[4]), 'utf8')).toBe('bytes of /store_00010001/DCIM/101NIKON/DSC_0102.JPG');
+  });
+
+  it("keeps two stores' files with one relpath apart, and batches each folder however they interleave (R163)", async () => {
+    const twin = (store: string, index: number): PtpFile => ({
+      relpath: `DCIM/100NIKON/DSC_000${index}.JPG`,
+      size: 1024,
+      mtime: 0,
+      folder: `/${store}/DCIM/100NIKON`,
+      index,
+      name: `DSC_000${index}.JPG`,
+    });
+    // In the scan's relpath order the two slots alternate.
+    const files = [twin('store_00010001', 1), twin('store_00020001', 1), twin('store_00010001', 2), twin('store_00020001', 2)];
+    const { calls, runner } = recorder(downloader(files));
+    const results = await collect(session(runner).materializeMany(files, work));
+
+    expect(argsOf(calls)).toEqual([
+      getArgs(work, '/store_00010001/DCIM/100NIKON', [1, 2]),
+      getArgs(work, '/store_00020001/DCIM/100NIKON', [1, 2]),
+    ]);
+    expect(results).toEqual([files[0], files[2], files[1], files[3]].map((file) => ({ file, path: localOf(work, file) })));
+    expect(await readFile(localOf(work, files[0]), 'utf8')).toBe('bytes of /store_00010001/DCIM/100NIKON/DSC_0001.JPG');
+    expect(await readFile(localOf(work, files[1]), 'utf8')).toBe('bytes of /store_00020001/DCIM/100NIKON/DSC_0001.JPG');
   });
 
   it('downloads at most 20 files per call by default', async () => {
@@ -316,7 +364,7 @@ describe('PtpSession', () => {
     const results = await collect(session(runner).materializeMany(LISTED.slice(0, 3), work));
 
     expect(results).toEqual([
-      { file: LISTED[0], path: path.join(work, 'DCIM', '100NIKON', 'DSC_0001.JPG') },
+      { file: LISTED[0], path: localOf(work, LISTED[0]) },
       { file: LISTED[1], error: "Download failed: Error (-7: 'PTP I/O Error')" },
       { file: LISTED[2], error: "Download failed: Error (-7: 'PTP I/O Error')" },
     ]);
@@ -347,14 +395,14 @@ describe('PtpSession', () => {
     const results: Materialized[] = await collect(s.materializeMany([scanned, unlisted], work));
     expect(results).toEqual([
       { file: unlisted, error: "Not in the camera's file list" },
-      { file: scanned, path: path.join(work, 'DCIM', '101NIKON', 'DSC_0102.JPG') },
+      { file: scanned, path: localOf(work, LISTED[4]) },
     ]);
     expect(calls.at(-1)?.args).toEqual(getArgs(work, '/store_00010001/DCIM/101NIKON', [2]));
   });
 
   it('materialize returns the one local path, or throws its error', async () => {
     const { runner } = recorder(downloader(LISTED));
-    expect(await session(runner).materialize(LISTED[3], work)).toBe(path.join(work, 'DCIM', '101NIKON', 'DSC_0101.MOV'));
+    expect(await session(runner).materialize(LISTED[3], work)).toBe(localOf(work, LISTED[3]));
 
     const { runner: failing } = recorder(() => NO_CAMERA);
     await expect(session(failing).materialize(LISTED[0], work)).rejects.toThrow('Download failed: Error: No camera found.');
@@ -479,7 +527,7 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX)'
     const work = path.join(tmp, 'work');
 
     const local = await session.materialize(first, work);
-    expect(local).toBe(path.join(work, 'DCIM', '100NIKON', 'DSC_0001.JPG'));
+    expect(local).toBe(path.join(work, 'store_00010001', 'DCIM', '100NIKON', 'DSC_0001.JPG'));
     expect(await readFile(local)).toEqual(Buffer.alloc(3000, 1));
     expect((await stat(local)).mtimeMs).toBe(OCT_23.getTime());
   });
@@ -535,6 +583,34 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX)'
     } finally {
       await worker?.stop();
       setRunner(null);
+      restore();
+    }
+  }, 60_000);
+
+  it('imports both slots of a camera whose stores hold one relpath, each with its own bytes (R163)', async () => {
+    const cameraDir = path.join(tmp, 'dual-camera');
+    const slot = (store: string): string => path.join(cameraDir, store, 'DCIM', '100NIKON', 'DSC_0001.JPG');
+    await mkdir(path.dirname(slot('store_00010001')), { recursive: true });
+    await mkdir(path.dirname(slot('store_00020001')), { recursive: true });
+    await writeTinyJpeg(slot('store_00010001'), { DateTimeOriginal: '2026:10:23 10:00:00', Model: 'Slot one' });
+    await writeTinyJpeg(slot('store_00020001'), { DateTimeOriginal: '2026:10:23 10:00:00', Model: 'Slot two, other bytes' });
+    const restore = setEnv({ GPHOTO2_FIXTURE_DIR: cameraDir });
+    const worker = await startWorker({ env: { AIM_PTP: '1' } });
+    try {
+      await worker.waitFor((s) => s.devices.some((d) => d.id === SERIAL_ID && d.state === 'waiting'), 15_000);
+      const nas = path.join(worker.configDir, 'nas');
+      configure(worker, nas);
+
+      const job = await importCard(worker, SERIAL_ID);
+      expect(job).toMatchObject({ status: 'success', files_done: 2 });
+      const copies = await filesByName(nas);
+      expect(new Set(copies.keys())).toEqual(new Set(['DSC_0001.JPG', 'DSC_0001_1.JPG']));
+      const landed = await Promise.all([...copies.values()].map((p) => readFile(p, 'base64')));
+      const originals = await Promise.all(['store_00010001', 'store_00020001'].map((s) => readFile(slot(s), 'base64')));
+      expect(originals[0]).not.toBe(originals[1]);
+      expect(new Set(landed)).toEqual(new Set(originals));
+    } finally {
+      await worker.stop();
       restore();
     }
   }, 60_000);

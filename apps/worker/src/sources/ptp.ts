@@ -11,7 +11,6 @@ import {
   parseAutoDetect,
   parseListFiles,
   parseSummarySerial,
-  stripStore,
 } from './gphoto2-parse.ts';
 import type { PtpFile } from './gphoto2-parse.ts';
 
@@ -24,6 +23,13 @@ const BATCH_TIMEOUT_MS = 10 * 60_000;
 /** …and longer when its files are too big to move in that time at this slowest working rate. */
 const SLOWEST_BYTES_PER_S = 2 * 1024 * 1024;
 const DEFAULT_BATCH_SIZE = 20;
+
+/**
+ * Ports a camera answers on: USB, and PTP/IP for a network camera. gphoto2's disk port lists every
+ * mounted folder holding a DCIM, the block source's own cards among them, which must not come back
+ * as cameras.
+ */
+const CAMERA_PORT = /^(usb|ptpip):/;
 
 const NOT_LISTED = "Not in the camera's file list";
 const NOT_DOWNLOADED = 'gphoto2 did not download this file';
@@ -79,7 +85,7 @@ export class PtpSource implements Source {
 
   async poll(): Promise<DeviceInfo[]> {
     const { stdout } = await gphoto2(this.run, ['--auto-detect'], { timeoutMs: PROBE_TIMEOUT_MS });
-    const cameras = parseAutoDetect(stdout);
+    const cameras = parseAutoDetect(stdout).filter((c) => CAMERA_PORT.test(c.port));
     // A port that was left forgets its camera: whatever is plugged in there next is asked afresh.
     const ports = new Set(cameras.map((c) => c.port));
     for (const port of this.probes.keys()) if (!ports.has(port)) this.probes.delete(port);
@@ -142,7 +148,7 @@ export class PtpSource implements Source {
   }
 }
 
-/** Consecutive files of one camera folder, downloaded by one gphoto2 call. */
+/** Files of one camera folder, downloaded by one gphoto2 call. */
 interface Batch {
   folder: string;
   items: Array<{ file: SourceFile; ptp: PtpFile }>;
@@ -162,6 +168,11 @@ const isFile = (p: string): Promise<boolean> =>
     (s) => s.isFile(),
     () => false,
   );
+
+/** `items` in runs of at most `size`, in order. */
+function chunks<T>(items: T[], size: number): T[][] {
+  return Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size));
+}
 
 /** At least ten minutes (R151), and longer for files too big to move in that time at the slowest rate. */
 function batchTimeout(items: Batch['items']): number {
@@ -204,6 +215,8 @@ export class PtpSession implements SourceSession {
     try {
       ({ stdout } = await gphoto2(this.run, ['--port', this.port, '--list-files'], { timeoutMs: LIST_TIMEOUT_MS }));
     } catch (e) {
+      // Listing claims the camera as --summary does: another program holding it is the busy case.
+      if (e instanceof SysError && isBusyError(e.stderr)) throw new BusyError();
       throw new Error(`Cannot list the camera: ${gphoto2Error(e)}`, { cause: e });
     }
     const files = parseListFiles(stdout);
@@ -216,23 +229,27 @@ export class PtpSession implements SourceSession {
   }
 
   /**
-   * Downloads `files` to `<workDir>/<relpath>`: consecutive files of one folder in one gphoto2 call
-   * of at most `batchSize` (R147). A failed call still returns the files that landed; the others
-   * come back as errors. The next call starts only when the consumer asks for more, so a cancel
-   * stops between batches (R151).
+   * Downloads `files` to `<workDir>/<camera folder>/<name>`: each folder's files, in their order, in
+   * gphoto2 calls of at most `batchSize` (R147), however the folders interleave (two mirrored stores
+   * do under a relpath sort). A failed call still returns the files that landed; the others come
+   * back as errors. The next call starts only when the consumer asks for more, so a cancel stops
+   * between batches (R151).
    */
   async *materializeMany(files: SourceFile[], workDir: string): AsyncIterable<Materialized> {
-    const batches: Batch[] = [];
+    const byFolder = new Map<string, Batch['items']>();
     for (const file of files) {
       const ptp = this.resolve(file);
       if (ptp === undefined) {
         yield { file, error: NOT_LISTED };
         continue;
       }
-      const last = batches.at(-1);
-      if (last?.folder === ptp.folder && last.items.length < this.batchSize) last.items.push({ file, ptp });
-      else batches.push({ folder: ptp.folder, items: [{ file, ptp }] });
+      const items = byFolder.get(ptp.folder) ?? [];
+      items.push({ file, ptp });
+      byFolder.set(ptp.folder, items);
     }
+    const batches = [...byFolder].flatMap(([folder, items]) =>
+      chunks(items, this.batchSize).map((batch): Batch => ({ folder, items: batch })),
+    );
     for await (const results of this.downloads(batches, workDir)) yield* results;
   }
 
@@ -252,7 +269,9 @@ export class PtpSession implements SourceSession {
 
   /** One gphoto2 call for the batch, in the argument order gphoto2 applies them (R148), then what landed. */
   private async download({ folder, items }: Batch, workDir: string): Promise<Materialized[]> {
-    const dir = path.join(workDir, ...stripStore(folder).split('/'));
+    // The store stays in the local path (R163): two slots holding the same relpath never share a
+    // copy. The relpath, which keys dedupe and the destination, has it stripped.
+    const dir = path.join(workDir, ...folder.split('/').filter((s) => s !== ''));
     let failure: string | undefined;
     try {
       // gphoto2 does not create the directories of its --filename pattern.
