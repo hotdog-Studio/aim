@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { FolderLayoutSchema, resolvePath, validateLayout } from '@aim/core/layout';
 import type { FolderLayout } from '@aim/core/layout';
 import type { ExportContext, ExporterType, FileResult, MediaFile, TestResult } from '@aim/core/plugins';
+import { Arrivals } from '../arrivals.ts';
 import { errorMessage } from '../plugins/registry.ts';
 import { RCLONE_FLAG_ALLOWLIST, isAllowedFlag, isDeniedFlag } from '../rclone/flags.ts';
 import type { RcClient } from '../rclone/flags.ts';
@@ -233,23 +234,6 @@ interface InFlight {
   reported: number;
 }
 
-/** Results in the order they land; `take()` waits for the next one. */
-class Arrivals {
-  private readonly ready: FileResult[] = [];
-  private readonly waiting: Array<(r: FileResult) => void> = [];
-
-  push(r: FileResult): void {
-    const taker = this.waiting.shift();
-    if (taker === undefined) this.ready.push(r);
-    else taker(r);
-  }
-
-  take(): Promise<FileResult> {
-    const r = this.ready.shift();
-    return r === undefined ? new Promise((resolve) => this.waiting.push(resolve)) : Promise.resolve(r);
-  }
-}
-
 /**
  * One `export()` call: each file is an async `operations/copyfile` job under a limit of
  * `transfers`, its destination name claimed in the process (R38), and a `core/stats` sampler
@@ -258,7 +242,8 @@ class Arrivals {
 class RcloneExport {
   private readonly limit: LimitFunction;
   private readonly started: Array<Promise<void>> = [];
-  private readonly arrivals = new Arrivals();
+  /** Results in the order they land. */
+  private readonly arrivals = new Arrivals<FileResult>();
   private readonly jobs = new Map<number, InFlight>();
   /** Each job's `job/stop`, sent at most once, and whether it landed. */
   private readonly stops = new Map<number, Promise<boolean>>();

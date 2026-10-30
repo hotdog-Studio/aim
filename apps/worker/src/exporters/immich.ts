@@ -23,6 +23,7 @@ import { wallClockFromEpoch, wallClockFromIso } from '@aim/core/layout';
 import type { WallClock } from '@aim/core/layout';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import type { ExportContext, ExporterType, FileResult, MediaFile, TestResult } from '@aim/core/plugins';
+import { asCompleted } from '../arrivals.ts';
 import { hashFile } from '../hash.ts';
 import { errorMessage } from '../plugins/registry.ts';
 
@@ -264,16 +265,6 @@ type Checked = { skipped: FileResult[]; uploads: Hashed[] } | { error: string; r
 
 const failure = (file: MediaFile, error: string): FileResult => ({ file, status: 'failed', error });
 const CANCELLED = 'Cancelled';
-
-/** Yields each value as its promise settles, fastest first. The promises never reject. */
-async function* asCompleted<T>(promises: Array<Promise<T>>): AsyncGenerator<T> {
-  const pending = new Map(promises.map((p, i) => [i, p.then((value) => ({ i, value }))]));
-  while (pending.size > 0) {
-    const { i, value } = await Promise.race(pending.values());
-    pending.delete(i);
-    yield value;
-  }
-}
 
 /**
  * One `export()` call: card reads for SHA-1 and uploads share one concurrency limit, and the
