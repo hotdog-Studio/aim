@@ -88,7 +88,9 @@ node {
         // shared across branches). The app image is still local; --pull never keeps Docker Hub out
         // of it, and without the image this carries on as before.
         if (fileExists('e2e')) {
-            sh 'docker run --rm --pull never --entrypoint chown -v "$PWD/e2e:/e2e" "$APP_IMAGE" -R "$(id -u):$(id -g)" /e2e || true'
+            // This agent is a container: the bind source must be the HOST's path of the workspace
+            // (scripts/ci-host-path.sh, from the previous checkout; $PWD if it is not there).
+            sh 'E2E_HOST="$( [ -f scripts/ci-host-path.sh ] && bash scripts/ci-host-path.sh || echo "$PWD" )"; docker run --rm --pull never --entrypoint chown -v "$E2E_HOST/e2e:/e2e" "$APP_IMAGE" -R "$(id -u):$(id -g)" /e2e || true'
         }
         deleteDir()                      // clean workspace, as in another-project
         scmVars = checkout scm
@@ -187,9 +189,19 @@ node {
         // then Cypress drives it through the browser.
         // Sequential, one stack, same reasoning as another-project's E2E lanes.
         if (fileExists('docker-compose.e2e.yml')) {
-            sh 'docker compose -f docker-compose.e2e.yml -p aim-e2e down -v --remove-orphans || true'
-            runGated('docker compose -f docker-compose.e2e.yml -p aim-e2e up -d --wait')
-            runGated('node scripts/smoke.mjs')
+            // The agent is a container with the host's Docker socket (DooD): compose bind sources
+            // must be HOST paths (AIM_E2E_ROOT from scripts/ci-host-path.sh), and a port published
+            // on the host's loopback is out of the agent's reach, so docker-compose.e2e.ci.yml joins
+            // the stack to the agent's `nginx_net` and the smoke dials the service by its compose
+            // name. Build #14 (2026-10-30) failed on exactly this: healthy stack, ECONNREFUSED.
+            env.AIM_E2E_ROOT = sh(returnStdout: true, script: 'bash scripts/ci-host-path.sh').trim()
+            echo "e2e bind sources under ${env.AIM_E2E_ROOT}"
+            def compose = 'docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.ci.yml -p aim-e2e'
+            sh "${compose} down -v --remove-orphans || true"
+            runGated("${compose} up -d --wait")
+            withEnv(['SMOKE_URL=http://aim:8000']) {
+                runGated('node scripts/smoke.mjs')
+            }
             if (fileExists('apps/web/cypress/e2e')) {
                 runGated('pnpm --filter @aim/web cypress:e2e')
             } else {
@@ -204,15 +216,16 @@ node {
         junit testResults: 'results/cypress-e2e/*.xml', skipPublishingChecks: true, allowEmptyResults: true
         archiveArtifacts artifacts: 'apps/web/cypress/screenshots/**/*.png', allowEmptyArchive: true
         if (fileExists('docker-compose.e2e.yml')) {
-            sh 'docker compose -f docker-compose.e2e.yml -p aim-e2e logs --no-color > results/e2e-stack.log 2>&1 || true'
+            def compose = 'docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.ci.yml -p aim-e2e'
+            sh "${compose} logs --no-color > results/e2e-stack.log 2>&1 || true"
             archiveArtifacts artifacts: 'results/e2e-stack.log', allowEmptyArchive: true
-            sh 'docker compose -f docker-compose.e2e.yml -p aim-e2e down -v --remove-orphans || true'
+            sh "${compose} down -v --remove-orphans || true"
             // The container ran as root, so what it wrote to ./e2e is root-owned and the next
             // checkout's deleteDir() could not remove it: hand it back to this user, after `down`
             // so nothing writes there any more, then remove it (the stack log is archived above),
             // so an ./e2e at the next checkout means an aborted build. The image is already here;
-            // nothing to pull.
-            sh 'docker run --rm --pull never --entrypoint chown -v "$PWD/e2e:/e2e" "$APP_IMAGE" -R "$(id -u):$(id -g)" /e2e'
+            // nothing to pull. The bind source is the HOST path (AIM_E2E_ROOT, set in 'Run E2E Tests').
+            sh 'docker run --rm --pull never --entrypoint chown -v "${AIM_E2E_ROOT:-$PWD}/e2e:/e2e" "$APP_IMAGE" -R "$(id -u):$(id -g)" /e2e'
             sh 'rm -rf e2e'
         }
         stopIfFailed('E2E tests')
