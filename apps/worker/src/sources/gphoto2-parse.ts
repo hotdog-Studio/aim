@@ -130,7 +130,7 @@ export function isBusyError(stderr: string): boolean {
   return BUSY_PHRASES.some((p) => stderr.includes(p));
 }
 
-/** Flags that delete, configure or capture: AIM only reads from a camera. */
+/** Flags that delete, write, configure or capture: AIM only reads from a camera. */
 export const FORBIDDEN_GPHOTO2_ARGS = [
   '--delete-all-files',
   '--delete-file',
@@ -146,6 +146,16 @@ export const FORBIDDEN_GPHOTO2_ARGS = [
   '--trigger-capture',
   '--reset',
   '--storage-info' /* harmless but unused */,
+  // R157: writing to the card and the remaining capture actions.
+  '--upload-file',
+  '-u',
+  '--upload-metadata',
+  '--mkdir',
+  '-m',
+  '--rmdir',
+  '-r',
+  '--capture-tethered',
+  '--capture-sound',
 ];
 
 /** Throws when any argument starts with a forbidden flag (so `--delete-file=1` is refused too). */

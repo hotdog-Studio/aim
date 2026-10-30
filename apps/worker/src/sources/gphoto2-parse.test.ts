@@ -212,4 +212,29 @@ describe('assertSafeArgs', () => {
       );
     }
   });
+
+  it('refuses upload, directory and tethered or sound capture flags (R157)', () => {
+    expect(() => assertSafeArgs(['--upload-file', '/w/DSC_0001.JPG'])).toThrow(
+      'forbidden gphoto2 argument',
+    );
+    expect(() => assertSafeArgs(['--folder', '/store_00010001/DCIM', '-r', '100NIKON'])).toThrow(
+      'forbidden gphoto2 argument',
+    );
+    expect(() => assertSafeArgs(['--capture-tethered'])).toThrow('forbidden gphoto2 argument');
+  });
+
+  it('does not mistake a value for a short forbidden flag (R157)', () => {
+    expect(() =>
+      assertSafeArgs([
+        '--port',
+        'usb:001,004',
+        '--folder',
+        '/store_00010001/DCIM/100NIKON',
+        '--get-file',
+        '1',
+        '--filename',
+        '/w/DCIM/100NIKON/DSC_0001.JPG',
+      ]),
+    ).not.toThrow();
+  });
 });
