@@ -183,11 +183,14 @@ export function jobContext(
 
 /**
  * The file a result is about: the very object the exporter was given, else (an exporter that
- * reports a copy) the first file of its row with its variant that has no result yet.
+ * reports a copy) the first file of its row with its variant and relpath that has no result yet:
+ * one transform may derive several files of one variant from a file.
  */
 function itemFor(r: FileResult, byRow: ReadonlyMap<number, Item[]>, reported: ReadonlySet<MediaFile>): Item | undefined {
   const items = byRow.get(r.file.fileRowId) ?? [];
-  return items.find((i) => i.file === r.file) ?? items.find((i) => !reported.has(i.file) && i.file.variant === r.file.variant);
+  const isCopyOf = ({ file }: Item): boolean =>
+    !reported.has(file) && file.variant === r.file.variant && file.relpath === r.file.relpath;
+  return items.find((i) => i.file === r.file) ?? items.find(isCopyOf);
 }
 
 /** One `export()` call per instance per job (the folder exporter's in-job duplicates live per call). */

@@ -6,9 +6,11 @@ import type { TransformInstance } from '@aim/core/settings';
 import { invalidSettings, messageOf } from '../errors.ts';
 import type { PluginRegistry } from '../plugins/registry.ts';
 
-/** A file one instance could not transform: its original flows on to the exporters. */
+/** A file one instance could not transform: it flows on to the exporters as it was. */
 export interface TransformFailure {
   relpath: string;
+  /** The file's variant when an earlier instance derived it; none for an original. */
+  variant?: string;
   /** The instance id. */
   instance: string;
   error: string;
@@ -71,7 +73,7 @@ async function runInstance(
   const input = files.filter((f) => appliesTo(instance, f));
   if (input.length === 0) return files;
   const fail = (file: MediaFile, error: string): void => {
-    outcome.failures.push({ relpath: file.relpath, instance: instance.id, error });
+    outcome.failures.push({ relpath: file.relpath, variant: file.variant, instance: instance.id, error });
   };
   const transformer = transformerFor(instance, registry);
   if (typeof transformer === 'string') {
@@ -93,6 +95,8 @@ async function runInstance(
       }
       derived.set(file, made);
     } catch (e) {
+      // Under a cancel, a throw (an aborted ffmpeg, a pulled card) is the cancel itself, not the file's failure.
+      if (ctx.cancelled()) break;
       fail(file, messageOf(e));
     }
   }
@@ -148,14 +152,15 @@ function transformerFor(instance: TransformInstance, registry: PluginRegistry): 
 }
 
 /**
- * The files derived from `source`. The plugin gets a copy, so it cannot change the original; what
- * it hands back at the source's relpath and path is the original itself, which the stage keeps or
+ * The files derived from `source`. Its input is read-only to the plugin, which gets a deep copy
+ * (sidecars and capture time included), so nothing it writes there reaches the original; what it
+ * hands back at the source's relpath and path is the original itself, which the stage keeps or
  * drops by `keep_original` (R125). Any other output is a derived file, even under the same relpath
  * (a derived file differs by path).
  */
 async function transformFile(transformer: Transformer, source: MediaFile, ctx: ExportContext): Promise<MediaFile[]> {
   const derived: MediaFile[] = [];
-  for await (const out of transformer.transform([{ ...source }], ctx)) {
+  for await (const out of transformer.transform([structuredClone(source)], ctx)) {
     if (out.relpath === source.relpath && out.path === source.path) continue;
     derived.push(await adopt(out, source));
   }

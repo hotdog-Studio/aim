@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { exportResults, jobFiles, jobLog, jobs, settings } from '@aim/core/db';
+import { exportResults, importedFiles, jobFiles, jobLog, jobs, settings } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import type { NotifyEvent } from '@aim/core/notifications';
 import type { ExporterType, MediaFile, TransformerType } from '@aim/core/plugins';
@@ -160,6 +160,35 @@ describe('runTransforms', () => {
       create: () => {
         throw new Error('no codec');
       },
+    });
+    registry.register({
+      pluginKind: 'transformer',
+      typeId: 'cancelled-mid-file',
+      displayName: 'Cancelled mid-file',
+      config: z.object({}),
+      create: () => ({
+        // The job is cancelled while the plugin works on its first file, and its work aborts.
+        transform: async function* (_files, c) {
+          (c as TestExportContext).cancel();
+          yield* [];
+          throw new Error('This operation was aborted');
+        },
+      }),
+    });
+    registry.register({
+      pluginKind: 'transformer',
+      typeId: 'meddler',
+      displayName: 'Meddler',
+      config: z.object({}),
+      create: () => ({
+        // Writes into the file it was handed, nested values included, and derives nothing.
+        transform: async function* ([f]) {
+          f!.path = '/elsewhere';
+          f!.sidecars?.push('DCIM/extra.XMP');
+          if (f!.taken !== undefined) f!.taken.year = 1999;
+          yield* [];
+        },
+      }),
     });
   });
 
@@ -381,6 +410,43 @@ describe('runTransforms', () => {
     }
   });
 
+  it('records no failure for a file whose transform aborts once the job is cancelled: that is the cancel', async () => {
+    const files = cardFiles();
+    const out = await runTransforms([transform({ id: 'cut', type: 'cancelled-mid-file' })], registry, files, ctx);
+    expect(out).toEqual({ files, failures: [], broken: [] });
+  });
+
+  it('hands each plugin its own copy of the file, so writing into it, nested values included, changes nothing', async () => {
+    const files = cardFiles();
+    const before = structuredClone(files);
+    const out = await runTransforms([transform({ id: 'meddler', type: 'meddler' })], registry, files, ctx);
+
+    expect(out.failures).toEqual([]);
+    out.files.forEach((f, i) => expect(f).toBe(files[i]));
+    expect(files).toEqual(before);
+  });
+
+  it('names the variant of a derived file a later transform failed for', async () => {
+    const out = await runTransforms(
+      [
+        transform({ apply_to: { kinds: ['video'] }, keep_original: false }),
+        transform({ id: 'flaky', type: 'flaky-transform', name: 'Flaky', apply_to: { kinds: ['video'] } }),
+      ],
+      registry,
+      cardFiles(),
+      ctx,
+    );
+    // The clip was dropped for its proxy, the only video the flaky transform is given.
+    expect(out.failures).toEqual([
+      { relpath: `${DCIM}/C.MP4`, variant: 'proxy', instance: 'flaky', error: `flaky: gave up on ${DCIM}/C.MP4` },
+    ]);
+    expect(out.files.map((f) => [path.basename(f.path), f.variant])).toEqual([
+      ['A.JPG', undefined],
+      ['B.JPG', undefined],
+      ['C.proxy.mp4', 'proxy'],
+    ]);
+  });
+
   it('runs the transforms in order, a later one taking the files an earlier one derived', async () => {
     const out = await runTransforms(
       [
@@ -419,7 +485,10 @@ async function tree(root: string): Promise<string[]> {
 }
 
 describe('transforms through the worker', { timeout: 30_000 }, () => {
-  const CARDS = ['proxy', 'dropped', 'flaky', 'ghost', 'clash', 'refused', 'phase', 'nameless', 'still', 'cased', 'spaced'];
+  const CARDS = [
+    'proxy', 'dropped', 'flaky', 'ghost', 'clash', 'refused', 'phase', 'nameless', 'still', 'cased', 'spaced',
+    'proxied-flaky', 'stills', 'cut', 'again',
+  ];
   let worker: TestWorker;
   /** What the recorder instance was given: each file as it reached it, and its row's status once reported. */
   const recorded: { bytesTotal: number; files: Array<{ variant?: string; path: string; row: string | null }> } = {
@@ -499,6 +568,83 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     }),
   };
 
+  /** Writes two JPEG stills of each file, both the `still` variant, under relpaths of their own. */
+  const twoStills: TransformerType = {
+    pluginKind: 'transformer',
+    typeId: 'two-stills',
+    displayName: 'Two stills',
+    config: z.object({}),
+    create: () => ({
+      transform: async function* (files, ctx) {
+        await mkdir(ctx.workDir, { recursive: true });
+        for (const f of files) {
+          const { name } = path.parse(f.path);
+          for (const n of [1, 2]) {
+            const still = path.join(ctx.workDir, `${name}-${n}.jpg`);
+            await writeFile(still, `still ${n}`);
+            yield { path: still, relpath: `Stills/${name}-${n}.jpg`, variant: 'still' } as MediaFile;
+          }
+        }
+      },
+    }),
+  };
+
+  /** A local copy that reports a copy of each file it was given (not the file itself), last file first. */
+  const reverseCopier: ExporterType = {
+    pluginKind: 'exporter',
+    typeId: 'reverse-copier',
+    displayName: 'Reverse copier',
+    config: z.object({}),
+    producesLocalCopy: true,
+    create: () => ({
+      validate: async () => [],
+      export: async function* (files) {
+        for (const file of [...files].reverse()) {
+          const copy = path.posix.join('/copies', file.relpath);
+          yield { file: { ...file, path: copy }, status: 'done', location: copy };
+        }
+      },
+    }),
+  };
+
+  /** Each derived file as it reached this instance: `[relpath, path]`. */
+  const derivedSeen: Array<[string, string]> = [];
+  const derivedRecorder: ExporterType = {
+    pluginKind: 'exporter',
+    typeId: 'derived-recorder',
+    displayName: 'Derived recorder',
+    config: z.object({}),
+    create: () => ({
+      validate: async () => [],
+      export: async function* (files) {
+        for (const file of files) {
+          if (file.derivedFrom !== undefined) derivedSeen.push([file.relpath, file.path]);
+          yield { file, status: 'done', location: 'seen' };
+        }
+      },
+    }),
+  };
+
+  /** Reports every original done and cancels its job on the first derived file, before any result for it. */
+  const cutter: ExporterType = {
+    pluginKind: 'exporter',
+    typeId: 'cutter',
+    displayName: 'Cutter',
+    config: z.object({}),
+    create: () => ({
+      validate: async () => [],
+      export: async function* (files, ctx) {
+        for (const file of files) {
+          if (file.derivedFrom !== undefined) {
+            await worker.queue.cancel(ctx.jobId);
+            return;
+          }
+          yield { file, status: 'done', location: 'cut' };
+        }
+      },
+    }),
+  };
+
   const filesOf = (jobId: number) => worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
   const clipOf = (jobId: number) => filesOf(jobId).find((f) => f.relpath === `${DCIM}/MOV00004.MP4`)!;
   const resultsOf = (jobId: number, rowId: number) =>
@@ -556,6 +702,10 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     worker.plugins.register(nameless);
     worker.plugins.register(jpegStill);
     worker.plugins.register(spelled);
+    worker.plugins.register(twoStills);
+    worker.plugins.register(reverseCopier);
+    worker.plugins.register(derivedRecorder);
+    worker.plugins.register(cutter);
     await worker.waitFor(
       (s) => CARDS.every((n) => s.devices.some((d) => d.id === `fake-${n}` && d.state === 'waiting')),
       15_000,
@@ -771,5 +921,93 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
 
     expect(job).toMatchObject({ status: 'success', message: null, files_done: 5 });
     expect(phases).toEqual(['transforming']);
+  });
+
+  it('names the variant of a derived file a later transform failed for in the job log', async () => {
+    const root = path.join(worker.configDir, 'nas-proxied-flaky');
+    configure(
+      [nas(root)],
+      [
+        { id: 'proxy', type: 'proxy-transform', name: 'Proxy', apply_to: { kinds: ['video'] }, keep_original: false },
+        { id: 'flaky', type: 'flaky-transform', name: 'Flaky', apply_to: { kinds: ['video'] } },
+      ],
+    );
+    const job = await importCard('fake-proxied-flaky');
+
+    expect(job).toMatchObject({ status: 'partial', message: '1 transform failure', files_done: 5 });
+    expect(logOf(job.id)).toContain(
+      `warn: Transform "Flaky" (flaky) failed for ${DCIM}/MOV00004.MP4 (proxy): flaky: gave up on ${DCIM}/MOV00004.MP4`,
+    );
+    // The clip was dropped for its proxy, which the failure left as it was.
+    expect(await tree(root)).toEqual([...BASIC_ORIGINALS.slice(0, 4), 'proxy/MOV00004.MP4']);
+  });
+
+  it('pairs a reported copy with the derived file of its variant and relpath, so each reaches the next instance from its own copy', async () => {
+    derivedSeen.length = 0;
+    configure(
+      [
+        { id: 'copier', type: 'reverse-copier', name: 'Copier', order: 0, config: {} },
+        { id: 'seen', type: 'derived-recorder', name: 'Seen', order: 1, config: {} },
+      ],
+      [{ id: 'stills', type: 'two-stills', name: 'Stills', apply_to: { kinds: ['video'] } }],
+    );
+    const job = await importCard('fake-stills');
+
+    expect(job).toMatchObject({ status: 'success', files_done: 5 });
+    expect(derivedSeen).toEqual([
+      ['Stills/MOV00004-1.jpg', '/copies/Stills/MOV00004-1.jpg'],
+      ['Stills/MOV00004-2.jpg', '/copies/Stills/MOV00004-2.jpg'],
+    ]);
+  });
+
+  it('cancels the row of a file cancelled between its original and its derived file: no result for the proxy, not indexed', async () => {
+    configure(
+      [{ id: 'cut', type: 'cutter', name: 'Cutter', order: 0, config: {} }],
+      [{ id: 'proxy', type: 'proxy-transform', name: 'Proxy', apply_to: { kinds: ['video'] } }],
+    );
+    const job = await importCard('fake-cut');
+
+    expect(job).toMatchObject({ status: 'cancelled', files_done: 4 });
+    const clip = clipOf(job.id);
+    expect(clip.status).toBe('cancelled');
+    expect(resultsOf(job.id, clip.id)).toEqual([['cut', 'done', 'cut']]);
+    const indexed = worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, 'fake-cut')).all();
+    expect(indexed.map((r) => path.posix.basename(r.relpath)).sort((a, b) => a.localeCompare(b))).toEqual([
+      'DSC00001.JPG',
+      'DSC00002.JPG',
+      'DSC00003.ARW',
+      'DSC00003.JPG',
+    ]);
+  });
+
+  it('retries a row with derived results: the transform runs again and the instance gets the original and its proxy', async () => {
+    const root = path.join(worker.configDir, 'nas-again');
+    const blocker = path.join(root, 'proxy', 'MOV00004.MP4');
+    await mkdir(path.dirname(blocker), { recursive: true });
+    await writeFile(blocker, 'another proxy');
+    configure(
+      [nas(root, { collision: 'skip' })],
+      [{ id: 'proxy', type: 'proxy-transform', name: 'Proxy', apply_to: { kinds: ['video'] } }],
+    );
+    const first = await importCard('fake-again');
+    expect(first).toMatchObject({ status: 'partial', files_done: 4, files_failed: 1 });
+    expect(clipOf(first.id).status).toBe('failed');
+
+    await rm(blocker);
+    const res = await worker.post(`/jobs/${first.id}/retry`);
+    expect(res.status).toBe(202);
+    const { job_id: retryId } = (await res.json()) as { job_id: number };
+    await worker.queue.drain();
+    const retry = worker.db.select().from(jobs).where(eq(jobs.id, retryId)).get();
+
+    expect(retry).toMatchObject({ retry_of: first.id, status: 'success', files_total: 1, files_done: 1 });
+    const clip = clipOf(retryId);
+    expect(clip.status).toBe('imported');
+    const original = path.join(root, 'originals', 'MOV00004.MP4');
+    expect(resultsOf(retryId, clip.id)).toEqual([
+      ['nas', 'skipped', original],
+      ['nas', 'done', `proxy:${blocker}`],
+    ]);
+    expect(await readFile(blocker, 'utf8')).toBe(await readFile(original, 'utf8'));
   });
 });

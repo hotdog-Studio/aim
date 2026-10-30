@@ -283,7 +283,8 @@ async function transformPhase(st: JobState, card: MountedCard): Promise<void> {
   }
   const nameOf = (id: string): string => transforms.find((t) => t.id === id)?.name ?? id;
   for (const f of outcome.failures) {
-    st.log('warn', `Transform "${nameOf(f.instance)}" (${f.instance}) failed for ${f.relpath}: ${f.error}`);
+    const file = f.variant === undefined ? f.relpath : `${f.relpath} (${f.variant})`;
+    st.log('warn', `Transform "${nameOf(f.instance)}" (${f.instance}) failed for ${file}: ${f.error}`);
   }
   for (const b of outcome.broken) notifyJob(st, 'system.error', `Transform "${nameOf(b.instance)}" (${b.instance}): ${b.error}`);
   st.transformFailures += outcome.failures.length;
