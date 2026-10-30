@@ -1,0 +1,598 @@
+# Operating AIM
+
+This guide is for running AIM day to day: what the logs and the UI show and why, what each setting
+does at its edges, and what to do about it. Installing, the compose file, devices and privileges,
+the reverse proxy and what the image contains are in [deploy.md](deploy.md).
+
+Setting names below are the keys of the settings document (`general.poll_interval_s`) or of an
+instance's `config` (`collision`). Messages in code spans are quoted as AIM writes them, with
+`<...>` and `N` standing for the parts that vary.
+
+## Time zones
+
+Set `TZ` to an IANA zone name such as `Europe/London`. When it is unset, AIM uses UTC.
+
+- The UI shows every instant (job start and end, a card's last seen time, job log timestamps) in
+  `TZ`.
+- The `from` and `to` date filters on `/jobs` are whole calendar days in `TZ`.
+- EXIF capture dates are shown as the camera wrote them. They are never converted to or from
+  `TZ`.
+- Folder and rclone layouts render capture-date tokens as the camera wrote them. `{mtime}` and the
+  import date render in `TZ`.
+- The Immich exporter reads the camera's capture clock in `TZ` to give Immich an instant. A wrong
+  `TZ` shifts every photo in Immich's timeline by the difference.
+- A file without a capture date goes to Immich at its file time. A file time before 1990, as a
+  camera without a set clock writes, is replaced by the job's start.
+
+## Login and sessions
+
+- One client may fail 5 logins in 15 minutes. The 6th failure answers 429 with
+  `Too many attempts. Try again in N min` and a `Retry-After` header.
+- Refused attempts are not counted. The block lifts when the oldest of those failures is 15 minutes
+  old. A successful login clears that client's count.
+- AIM takes the client's address from the last `X-Forwarded-For` entry. A request without that
+  header counts as the client `local`.
+- Without a reverse proxy, or behind one that does not set `X-Forwarded-For`, every login counts as
+  the same client, so 6 failures from anyone block everyone. On nginx, add
+  `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` to the locations in
+  [deploy.md](deploy.md#behind-a-reverse-proxy).
+- A second limit counts the failures of all clients together. 51 failures in 15 minutes block every
+  login, for every user, for up to 15 minutes.
+- Anyone who can reach the login page can trigger that block. Sessions that already exist keep
+  working while it lasts.
+- A client's failures are forgotten 15 minutes after its last one. Idle clients are dropped from
+  memory, at most once every 15 minutes, when the next login fails.
+- A session lasts 12 hours, or 30 days with "Remember me". The UI's requests extend it, at most
+  once every 5 minutes.
+- Each login, and the first-run setup, deletes every expired session of every user.
+- When `AIM_USERNAME` and `AIM_PASSWORD` are both set, the web creates that user, or resets its
+  password to `AIM_PASSWORD`, once per start, before it answers the first login or page.
+- An `AIM_PASSWORD` shorter than 8 characters creates and changes nothing. The web logs
+  `AIM_PASSWORD is shorter than 8 characters; not creating or updating the AIM_USERNAME user`.
+- A password changed in Settings for the `AIM_USERNAME` user lasts until the next restart. Settings
+  says so under "Account and storage".
+- Removing `AIM_USERNAME` and `AIM_PASSWORD` keeps the user, with the password it last had.
+- `AIM_AUTH=off` turns login off. Every request then runs as an anonymous user, and the web logs
+  `AIM_AUTH=off disables login: every request runs as an anonymous user`.
+
+## Immich
+
+- AIM is built against Immich 3.x. On a 2.x server, the Test button reports success with the
+  warning `Server major 2 differs from SDK major 3`, and uploads may be refused.
+- When the server and AIM's built-in Immich support drift apart, use the `immich-cli` exporter
+  instead. It takes the same settings and uploads with the Immich CLI the image ships (see
+  [deploy.md](deploy.md#immich)).
+- Set `url` to the server's root, such as `http://immich-server:2283`. It may end in one `/`. Both
+  exporters add `/api` themselves, so a `url` that already ends in `/api` fails.
+- The Test button reports an unreachable server as `fetch failed: connect ECONNREFUSED <address>:<port>`.
+- The status strip runs the `immich` exporter's connection test every 60 seconds. A test still
+  unanswered after 15 seconds shows `Timed out after 15 s`.
+
+### API keys
+
+- The `immich` exporter uploads with a key that lacks `user.read`. Its Test button and the status
+  strip's check then fail with HTTP 403, because both ask the server who the key belongs to.
+- The `immich-cli` exporter's key needs `user.read`. The CLI asks who the key belongs to whenever it
+  connects.
+- A key missing a permission the CLI needs fails with the CLI's own line, such as
+  `Missing required permission: "asset.upload".`
+
+### Uploads
+
+- Before each batch of up to 1,000 files, the `immich` exporter calls `GET /api/users/me`.
+- A 401 answer fails that batch, and every later file for that exporter in the job, with
+  `Invalid API key`, before anything is read from the card.
+- A 403 answer lets the batch go ahead, so a key scoped to uploads still imports.
+- Any other failure (an unreachable server, an error status) fails that batch with the reason. The
+  next batch tries again.
+- A file Immich already holds is `skipped`. When that asset is in Immich's trash, the job log says
+  `<relpath>: not uploaded: Immich already has it as asset <id>, which is in its trash`. The file
+  shows in no timeline until you restore it in Immich.
+- A file whose size changed between the scan and the upload fails, and it is not counted as a card
+  read error. A file that grew reads `<path> is longer than the N bytes it had when scanned`. One
+  that shrank reads `<path> ended after X of N bytes`.
+
+### Albums
+
+- When `album_template` renders empty for a file (`{camera}` for a file with no camera model), the
+  file still uploads, outside any album. The job log says
+  `<relpath>: not added to an Immich album: the album name renders empty`.
+- When Immich's albums cannot be listed, no file of the job joins an album. The job log says once
+  `Immich albums could not be listed, so no file was added to one: <reason>`.
+
+### The `immich-cli` exporter
+
+- It runs `immich upload -j --no-progress --concurrency <n> [--album-name <album>] <paths>`, with
+  at most 100 paths per call.
+- The server URL and key reach the CLI in `IMMICH_INSTANCE_URL` and `IMMICH_API_KEY`, never on its
+  command line. Every other `IMMICH_*` variable of the container is removed from the CLI's
+  environment.
+- Without the CLI on `PATH`, the exporter fails with `immich CLI not found on PATH`.
+- Its Test button runs `immich server-info` and gives up after 30 seconds.
+- Each file's result comes from the JSON that `-j` prints, not from the CLI's exit code. A CLI
+  without `-j` cannot be used.
+- No JSON at all fails every file of that call with `immich-cli gave no JSON result`.
+- A file the JSON lists without an asset id fails with `immich-cli gave no asset id`. It may still
+  have reached Immich.
+- A file the JSON does not list fails with the CLI's error for it, or `Not uploaded by immich-cli`.
+- A CLI that exits non-zero fails every file of that call, even files it uploaded. A retry finds
+  them in Immich and marks them `skipped`.
+- A CLI crash shows its cause, such as `Error: connect ECONNREFUSED 127.0.0.1:2283`. On a host
+  that resolves `localhost` to two addresses, it shows the last address refused.
+- AIM does not pass a visibility to the CLI. With `visibility` set to `archive`, the job log says
+  `Immich (CLI) cannot set visibility; files land in the timeline`, and they do.
+
+## rclone
+
+### One rcd for every instance
+
+- The worker runs one `rclone rcd` for all rclone exporters. It starts on first use, listens on
+  `127.0.0.1:5572` inside the container, and stops at shutdown.
+- rcd starts with the `extra_flags` of every enabled rclone instance and one `--bwlimit`. Each
+  option therefore applies to every instance, and to every remote of its backend.
+- When instances set different `bwlimit` values, the instance with the lowest `order` wins. The log
+  says `rclone instances set different bandwidth limits (...); rclone keeps one for all, so "<name>"'s <limit> applies`.
+- A settings save that changes rcd's options (an `extra_flags` or `bwlimit` change, or enabling,
+  disabling or reordering an instance that sets one) restarts rcd.
+- Copies in flight during that restart fail with `rclone restarted`. They can be retried.
+
+### `extra_flags`
+
+- An entry is `--<backend>-<option>=<value>` for the backends `s3`, `drive`, `b2`, `sftp`, `smb`,
+  `onedrive`, `azureblob`, `gcs`, `webdav` and `ftp`.
+- The value always follows `=`. A boolean option is written `=true` or `=false`.
+- The four bare switches `--fast-list`, `--no-check-dest`, `--ignore-checksum` and `--size-only`
+  are also allowed.
+- Anything else is refused with `Flag not allowed`. `--s3-storage-class STANDARD_IA` as two entries
+  is refused; write `--s3-storage-class=STANDARD_IA`.
+- Options that run a program, point a backend elsewhere or carry a credential are refused even in
+  that form. That covers names ending in `-command`, `-host`, `-url`, `-endpoint`, `-proxy`,
+  `-socks-proxy` or `-port`, the credential endings (`-user`, `-pass`, `-key`, `-token` and the
+  like), and `--sftp-ssh`.
+- Put those settings in `rclone.conf` instead.
+- An entry that fails both rules gets one `Flag not allowed` error.
+- When rclone refuses an option at start, every rclone instance fails with a message that names the
+  instances that set it, followed by rclone's own error output:
+  `rclone rcd did not start: unknown flag --x in the extra_flags of "NAS" (nas)`, or
+  `rclone rcd did not start: invalid value for --sftp-set-modtime in the extra_flags of "NAS" (nas)`.
+
+### `bwlimit`
+
+- `bwlimit` takes one rate (`20M`), an upload and download pair (`10M:1M`), `off`, or a timetable
+  such as `08:00,5M 23:00,off`.
+- Spaces around the value are ignored. The entries of a timetable are separated by single spaces.
+
+### Remotes
+
+- Remotes must be defined in `rclone.conf` (`/config/rclone/rclone.conf`).
+- rcd starts with `--config` pointing at that file, so `RCLONE_CONFIG` has no effect.
+- rcd starts without the container's `RCLONE_*` variables, except `RCLONE_CONFIG_PASS` and
+  `RCLONE_PASSWORD_COMMAND`. A remote defined only by `RCLONE_CONFIG_<NAME>_*` variables does not
+  exist for AIM.
+- `remote` is a bare remote name. It starts with an ASCII letter, digit or `_`, and holds only
+  those, spaces, `.`, `@`, `+` and `-`.
+- A name `rclone.conf` does not hold fails with `Unknown rclone remote "<name>"`.
+- When the Settings page cannot load the remote list, it says why and offers Try again.
+
+### Copies
+
+- A file already at the destination name is the same file when its size matches and its modtime
+  is within the backend's modtime precision of the source's, with at least 1 second allowed. The
+  copy is then `skipped`.
+- On a backend that keeps no modtimes, the size alone decides.
+- Any other file at that name sends the copy to `_1`, `_2` and so on. rclone has no `collision`
+  setting.
+- With `--sftp-set-modtime=false`, uploaded files keep the server's time. Every re-run then lands
+  new `_n` copies.
+- rclone copies no sidecars.
+- A cancelled copy may leave a partial file at the destination (seen with rclone 1.60).
+- When rcd will not stop a cancelled copy, AIM does not wait for it. The job log says
+  `rclone job N was not stopped: …`, and the file may still appear at the destination.
+
+### rcd errors
+
+- Each call to rcd gives up after 120 seconds with `rclone rcd did not answer <path> within 120 s`.
+- A call that cannot connect reads `rclone rcd unreachable: fetch failed (ECONNREFUSED)`.
+- A new rcd has 10 seconds to answer with its own process id, and each probe may take 1 second.
+- An rcd that never answers fails with `rclone rcd did not answer on 127.0.0.1:5572 within 10 s`.
+  When another process answered on that port, the message adds
+  `; the port is held by another process (pid N)`. rclone's own error output, if any, follows.
+
+## Notifications and health
+
+### Delivery
+
+- Notifications go out one at a time, in the order they were raised, for all instances together.
+- Each message to an instance gets one attempt and up to 3 retries, after 1, 5 and 20 seconds.
+  Each attempt is abandoned after 10 seconds.
+- A dead instance therefore holds the queue for up to about 66 seconds per message. Every other
+  instance waits behind it.
+- An instance whose settings fail its schema fails at once with `Invalid settings: …`, without
+  holding the queue.
+- Every delivery's outcome is written to the notification log. A failed message about a job also
+  adds `Notification "<name>" failed: <error>` to that job's log.
+- An answer outside 2xx fails with its status line only, such as `503 Service Unavailable`. Its body
+  is not read.
+- A connection failure reads `fetch failed (<code>)`, such as `fetch failed (ECONNREFUSED)`.
+- An instance's "last delivery" badge shows the outcome of its newest message.
+- At shutdown, notifications get at most 5 seconds and no retries. What is left is dropped, and the
+  log says `N notifications dropped at shutdown`.
+
+### Events and templates
+
+- A new instance sends `job.finished`, `job.problem` and `system.error`. `card.detected` and
+  `card.removable` must be picked.
+- `job.problem` covers jobs that end `partial` or `failed`, and goes out with high priority. A job
+  you cancel sends nothing.
+- The default `title` and `body` describe a finished job. While an instance keeps them, the other
+  events use their own:
+
+  | Event | Title | Body |
+  | --- | --- | --- |
+  | `system.error` | `AIM: system error` | `{message}` |
+  | `card.detected` | `AIM: {card} detected` | empty |
+  | `card.removable` | `AIM: {card} safe to remove` | empty |
+
+- A custom `title` or `body` is used for every event.
+- Gotify gets the app token in the `X-Gotify-Key` header, not in the URL. A message for
+  `job.problem` uses `priority_problem` (default 8), others `priority_default` (default 5).
+
+### Health checks and the status strip
+
+- Health checks run every 60 seconds, and again after every settings save.
+- A save that lands while a check runs gets one more check right after it.
+- Each enabled folder exporter's root shows its free space and whether it is `mounted`.
+- `mounted` means the root sits on a mounted filesystem other than the container's own disk:
+  the root itself, or a folder above it, is a mountpoint.
+- A root that cannot be read shows 0 free and not mounted, and raises no alert.
+- A root with less than 5 GiB free raises a `system.error`, `Only <free> free on <root>`, at most
+  once an hour per instance and root.
+- Pointing an instance at a new root alerts at once. Disabling or deleting an instance forgets its
+  hour. No alert is sent while the worker shuts down.
+- The strip updates when a root's free space changes at the precision it shows (`123 GB`), when a
+  check result changes, or when a notifier's result changes.
+- A deleted notifier's last result is dropped from the health view.
+
+## For plugin authors
+
+This section is for people writing drop-in exporters, transforms and notifiers. Drop-ins are
+`.mjs` files in `/config/plugins`, loaded at start, whose default export is the plugin type.
+[deploy.md](deploy.md#drop-in-plugins) covers where they go and how `import 'zod'` resolves.
+
+### Loading and errors
+
+- A drop-in that fails to load raises a `system.error`, `Plugin <file>: <error>`.
+- A throw of anything other than an `Error` or a string is reported as `Unknown error`.
+- An instance whose settings fail the type's schema reports
+  `Invalid settings: <field>: <reason>; …`, with dotted field paths and `config` for the whole
+  object. The job log, the notification log and the status strip use the same words.
+
+### Exporters
+
+- Every exporter instance's `validate()` runs before the first file is copied. An instance that
+  runs after another is validated again at its turn, since the first may have filled a shared
+  disk. `validate()` can therefore run twice per job.
+- An exporter that reports a copy rather than the file object it was given must keep the file's
+  `relpath` and `variant`. AIM matches each result to its file by them.
+- `ExportContext.tz` is the IANA name in the worker's `TZ`, or undefined when `TZ` is unset, which
+  means the process zone.
+- A file's `taken` and `taken_at` are the capture clock with no zone.
+  `tokenContext(file).imported` is the job's start as a clock time in `tz`.
+- An exporter whose destination wants an instant (as Immich's `fileCreatedAt` does) reads those in
+  `tz`. `mtime` is already an instant, in epoch milliseconds.
+- Templates need nothing from `tz`: `render()` shows capture times as written and `{mtime}` in
+  `tz`.
+
+### Transforms
+
+- The stage calls `transform([file], ctx)` once per file, with a one-element array.
+- The file object a transform receives is a deep copy. Changing it changes nothing; derive new
+  files and yield them.
+- Yielding a file with the input's `relpath` and `path` means "the original". The stage keeps or
+  drops it by the instance's `keep_original`; the plugin does not.
+- Any other yielded file is a derived file. It needs a `path`.
+- A derived file keeps its own `size`, read from disk, and its kind follows its own extension.
+- It has no `sidecars`, `checksum` or `sha1`, even when the plugin copied them from its source.
+- `derivedFrom` defaults to the source's `relpath`.
+- A derived file without a `relpath`, or with the source's, gets the source's `relpath` with the
+  derived file's extension. With the same extension in any case, it is the source's `relpath`.
+- `variant` is lower-cased and must match `[a-z0-9_-]+`. A derived file without one gets the
+  instance id, lower-cased with every run of other characters turned into `-`, and the job log
+  says so once.
+- A `variant` outside that set fails the source file, `invalid variant "<variant>"`.
+- `ctx.workDir` exists only for camera imports. A transform that needs temporary files creates it.
+- A transform that throws fails that file only. The original goes on to the exporters unchanged,
+  and the job ends `partial` at best.
+- The job log names the failure, with the variant for a derived file:
+  `Transform "<name>" (<id>) failed for DCIM/…/MOV00004.MP4 (proxy): <error>`.
+- A throw after the job was cancelled is not counted as a failure.
+- An unknown transformer type, invalid settings or a `create()` that throws fails every file the
+  instance applies to, and raises one `system.error`, `Transform "<name>" (<id>): <error>`.
+- A job that is `partial` only because of transform failures has nothing to retry.
+- A derived file's export results store their location as `<variant>:<location>`. A failed one
+  stores `<variant>:`.
+- The job's CSV export has a `variant` column, with one line per file and variant.
+
+## Thumbnails
+
+- `general.thumbnails` (default on) and `general.thumb_size` (64 to 512 pixels, default 160) are
+  read when each job makes its thumbnails.
+- Thumbnails are WebP files under `/config/thumbs/<job id>/`. They are made after the export, for
+  each file that was imported fully or partly, from the folder exporter's copy when there is one.
+- A job that ends cancelled makes no thumbnails. That includes a cancel, a pulled card and a
+  shutdown.
+- A file without a thumbnail gets one warning in the job log, `No thumbnail for <relpath>: <reason>`.
+  Reasons include `no embedded preview`, `cannot decode the embedded preview: …`, `ffmpeg not found`
+  and ffmpeg's own error.
+- The job log ends the step with `Made N of M thumbnails`.
+- A RAW file, or a photo the image library cannot decode, uses its embedded `PreviewImage`, else
+  its `ThumbnailImage`.
+- HEIC photos may show a plain tile; see [deploy.md](deploy.md#thumbnails).
+- A video thumbnail is one frame at 1 second, made by `ffmpeg`, which the image includes.
+- "Clear thumbnails" in Settings, under "Account and storage", deletes every thumbnail. Jobs that
+  already ran get no new ones.
+
+## Settings, jobs and retries
+
+### Saving Settings
+
+- A save is checked, written, and then sent to the worker to reload.
+- When the worker is down before the write, the save answers 503 and nothing is written.
+- When the worker does not take the reload after the write, the save answers
+  `{ ok: true, reloaded: false }`. The page says
+  "Saved, but the worker did not reload; it picks the change up at its next start."
+- When the worker answered the reload with an error or refused the web's token, the web also logs
+  `Settings saved, but the worker could not reload them: …`.
+- Folder and rclone `folder_template` and `filename_template` are checked at save, and when a
+  card's override sets them. A bad template is a field error such as `Unknown token {x}` or
+  `Unbalanced or malformed token near "…"`.
+- A template stored by a version before 1.7.0 stays stored. If it cannot render, that exporter
+  fails at job start with `Invalid settings: folder_template: …`.
+- Emptying a number field saves its default. A number field holding text the browser cannot read
+  counts as empty.
+- A Test result disappears once the instance's settings are edited.
+- Two saves that land within about a second of each other can overwrite each other. The later one
+  wins.
+- The layout preview of an rclone instance starts at `/<path>`, its path under the remote. A folder
+  instance's starts at its `root`, `/import` while unset.
+- The Settings page still renders when the worker's state cannot be read.
+- Auto-import is paused while no exporter is enabled. A card then waits with
+  `No exporters enabled`.
+
+### Stored settings and the environment
+
+- The `AIM_<KEY>` variables (`AIM_POLL_INTERVAL_S`, `AIM_THUMB_SIZE` and the other `general`
+  keys) seed the settings only when the database holds none yet. After that, Settings wins.
+- A seed value that fails its field's check is logged as
+  `settings: ignoring AIM_<KEY>="<value>" (<reason>)` and left out.
+- Whenever the worker loads the settings, a stored field that fails its check is replaced by its
+  default, and an instance that fails its check is dropped. Each gets a
+  `settings: replaced <field> (<reason>) with default` line. Nothing is written back.
+
+### Database
+
+- The database is at schema version 3. Migration `0002` replaces the `job_files` relpath index with
+  `ix_job_files_relpath_job (relpath, job_id)`.
+- The worker migrates the database at start.
+- Until it has, `/api/health` answers 503 with `"status": "migrating"`, so the image's Docker health
+  check fails.
+
+### Jobs and retries
+
+- The jobs list reloads itself when a job it shows as queued or running ends.
+- A job's results show a location of the form `<scheme>://…` whole, never as a derived file's
+  variant.
+- A job page carries one thumbnail entry per file, so a very large job's page is large.
+- Retry needs the card plugged in (`Card not connected`), and is refused for an ignored card
+  (`Card is ignored`).
+- Files that ended `partial`, or `failed` without a card read error, can be retried. A card read
+  error is not retryable. With none left, Retry answers `Nothing to retry`.
+- A camera with two card slots can hold two files with the same path and size. A retry of both
+  re-reads each from its own slot. A retry of only one of them may read the other slot's copy.
+
+## Start-up, shutdown and crashes
+
+### Start-up
+
+At start the worker migrates the database, loads the settings and recovers from the last run, in
+this order:
+
+1. Every job still `running` or `queued` is marked `failed` with the message `interrupted`. The log
+   says `N interrupted jobs marked failed`.
+2. If any were, the worker sweeps every enabled folder exporter's root, the videos root included,
+   for its own partial copies. Each removal is logged as `Removed a stale partial copy: <path>`.
+3. `/config/work` is emptied.
+4. Job log lines of jobs that finished more than 90 days ago are deleted.
+5. Card mounts left under `/media/aim` are unmounted.
+
+Then it starts device polling and its API.
+
+- Cards and cameras still plugged in are detected again. With `auto_import` on, they import again,
+  and the files the interrupted job finished are skipped as already imported.
+- The partial-copy sweep walks each root completely before the API listens. It has no time limit,
+  so a root with many files on a NAS delays the start by that walk.
+- A root that is not mounted at that moment is not swept, and its partial copies stay.
+- Partial copies are hidden files named `.<name>.<12 hex digits>.part`. They are safe to delete by
+  hand while no job runs.
+- On Windows, a failed copy can leave its `.part` file behind while its file handle is still
+  closing. Only the sweep after a crash removes it.
+
+### Shutdown
+
+`docker stop` gives running jobs 30 seconds; see [deploy.md](deploy.md#stopping).
+
+- Once shutdown starts, device polling stops for good. No card is mounted, checked or queued
+  after that, and a settings reload does not restart polling.
+- Shutdown waits for a card check that is already running. A camera's file listing can take up to
+  5 minutes, so Docker may kill the container at its stop timeout first.
+
+### Crashes
+
+An unhandled promise rejection or an uncaught exception in the worker is treated as fatal.
+
+- The worker logs `Unhandled rejection; shutting down, then exiting 1: <reason>` (or
+  `Uncaught exception; …`) with the stack, to stderr.
+- It asks running jobs to stop and gives them 5 seconds. They end `failed` with `interrupted`,
+  either on their own or marked so when the 5 seconds are up.
+- Notifications get what is left of those 5 seconds, so an interrupted job's `job.problem` may not
+  go out.
+- It then stops rcd and closes the database. Cards it leaves mounted are cleaned up at the next
+  start.
+- The whole shutdown is cut off after 15 seconds. The worker exits with code 1, the container exits,
+  and Docker's restart policy starts it again.
+- A failure during any shutdown, a crash one or a `docker stop`, exits with code 1 at once.
+- The worker handles crashes only once it has started. A crash during start-up ends it at once,
+  without these steps.
+
+## Card readers and polling
+
+### Polling
+
+- Devices are polled every `general.poll_interval_s` seconds (1 to 30, default 3).
+- A poll asks the card readers (`lsblk`) and then the cameras (`gphoto2`), and handles what it
+  found only once both have answered.
+- Card readers are therefore held up by the camera calls a poll makes: `gphoto2 --auto-detect` on
+  every poll, and `--summary` for a newly seen camera. Each may take up to 30 seconds.
+- A camera that does not answer `--summary` is asked again 30 seconds after its last try ended,
+  not on every poll. A camera that always runs into the 30-second limit is tried about once a
+  minute, and each try holds the card readers up to 30 seconds.
+- A busy camera is asked on every poll.
+- Opening a newly found card and checking it for `DCIM` run outside the poll, one card at a time per
+  source.
+- A camera's open (`--summary`, up to 30 seconds) and its file listing (`--list-files`, up to
+  5 minutes) hold up neither the card readers nor later polls.
+- A card queued behind a slow card from the same source shows `detected` until its own check
+  starts.
+
+### Card commands
+
+- Every system command for cards has a time limit: `lsblk` 5 s, `blkid` 10 s, `mount` 30 s,
+  `umount` 30 s. A command that runs out of time fails only that step.
+- When `blkid` fails for a card, the poll keeps what it last knew about that card, or skips a card it
+  has never seen. It is not treated as pulled.
+- The log says `blkid failed for <device> (skipped): <reason>` or
+  `blkid failed for <device> (kept as <id>): <reason>`, once each time a card starts failing.
+
+### Mounting
+
+- Cards are mounted read-only under `/media/aim/<volume id>`.
+- At start, AIM lazily unmounts and removes the directories it finds under `/media/aim`. Files there
+  are left alone.
+- A card pulled while it is being mounted is unmounted again as soon as the mount returns. A job
+  waiting on that mount fails with `Device removed`.
+- Once a card's unmount starts, AIM reads nothing more from it. The card shows "Safe to remove" only
+  after the unmount has finished.
+
+## Destinations
+
+These apply to the folder exporter. rclone's rules are under [rclone](#copies).
+
+- `collision` decides what happens when a different file already has the name:
+  `suffix` (the default) copies to `_1`, `_2` and so on before the extension; `skip` fails the file
+  with `A different file already has this name (collision: skip)` and leaves it retryable;
+  `overwrite` replaces the file.
+- A name that already holds the same file is not copied again, and the result is `skipped`. Same
+  means the same size and, unless `verify` is `off`, the same XXH3-128 hash.
+- A name that another export in the worker has claimed, this job's earlier files included, always
+  takes `_n`, whatever `collision` says. A claim lasts until that exporter has finished its job.
+- Finding a free `_n` reads every existing candidate of the same size in full, unless `verify` is
+  `off`. Uncompressed RAW files of one camera are often all the same size, so a folder holding many
+  `_n` copies of one name makes each new copy read them all first.
+- On Linux, AIM compares destination names case-sensitively. A destination that ignores case (an
+  SMB share, an exFAT or FAT disk) treats `DSC_0001.JPG` and `dsc_0001.jpg` as one file.
+- On such a destination, a different file whose name differs only in case gets `_1` under `suffix`
+  and fails under `skip`. Under `overwrite` it replaces the first, even when the same job just
+  copied it.
+- `create_root` (default on) creates a missing root.
+- `require_mountpoint` (default off) refuses a root that is not itself a mountpoint, with
+  `Root is not a mountpoint: <root>`. A folder below a mountpoint does not pass.
+- The status strip's `mounted` is looser: it is true when the root or any folder above it is a
+  mountpoint. `/import/photos` under a mounted `/import` shows `mounted`, and fails
+  `require_mountpoint`.
+- In the container, a bind-mounted root such as `/import` is a mountpoint whether or not the host
+  has its share mounted behind it.
+- To catch a share the host failed to mount, point `root` at a folder that exists only on the share
+  and turn `create_root` off. The exporter then fails with `Root does not exist: <root>` instead of
+  writing into the empty host directory.
+
+## Cameras (PTP/MTP)
+
+- Cameras, and phones in file-transfer mode, are read with `gphoto2` over USB or PTP/IP.
+- The camera source runs when `gphoto2` is on `PATH` and `AIM_FAKE_DEVICES` is unset. `AIM_PTP=1`
+  turns it on in any case.
+- A camera's id is `ptp-<serial>`. A camera that reports no serial number is `ptp-<model>-<port>`,
+  which changes when it is plugged into another port.
+- AIM runs `gphoto2` with `LC_ALL=C`, so its messages in the log are in English.
+- AIM never deletes, uploads, configures or captures on a camera.
+
+### "Camera busy or locked"
+
+A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
+
+- Unlock the phone and choose "File transfer" (MTP) in its USB prompt.
+- Stop whatever on the host has claimed the camera: a desktop's gvfs volume monitor or a photo app.
+  See [deploy.md](deploy.md#headless-host-automount-and-cameras).
+- A busy camera is asked again on every poll, and is picked up as soon as it answers.
+- Re-plug it if it stays busy.
+- A camera that is busy when first seen is listed under `ptp-<model>-<port>`, without its card
+  settings. Once it answers, it is listed under `ptp-<serial>`.
+
+### Importing from a camera
+
+- A camera runs one job at a time, as every card does. A second import answers
+  `A job for this card is already queued or running`.
+- An auto-import reuses the file list from the `DCIM` check if its scan starts within 60 seconds of
+  it. After that, the camera is listed again.
+- Only the files AIM has not imported before are downloaded, during a `downloading` phase, into
+  `/config/work/<job id>`. The directory is deleted when the job ends.
+- Every new file is downloaded before the export starts, so `/config` needs room for all of them.
+- Downloads go in batches of up to 20 files from one camera folder. Progress moves once per batch,
+  with the rate and time left counted from the phase's start.
+- Expect roughly 10 to 40 MB/s. A card reader is faster for large video dumps.
+- Each batch may take 10 minutes, or as long as its files take at 2 MiB/s when that is longer. A
+  batch that runs out of time fails the files it did not download, as card read errors.
+- A cancel takes effect after the batch in progress.
+- A listed file whose folder or name is not a safe path is not downloaded. It is recorded as a read
+  error, `unsafe path`.
+
+### Cameras with two card slots
+
+- A camera that writes to both slots (backup mode) lists each photo twice under the same path.
+- The first import downloads and exports both copies.
+- Immich keeps one asset: the second copy is `skipped` as a duplicate.
+- The folder and rclone exporters land the second copy as `_1`, identical or not, because a name
+  the same job has already written always takes `_n`.
+- Later imports skip both copies as already imported.
+
+## Developing AIM
+
+- AIM's layout code builds POSIX paths. On Windows, the layout preview of a root such as `C:\import`
+  fails with `Root must be an absolute path`.
+- The rclone integration suites skip when `rclone` is not on `PATH`.
+- The fake-`gphoto2` camera suite and other POSIX-only tests (file modes, symlinks, mountpoints)
+  skip on Windows.
+- `corepack pnpm preflight:linux` runs all of them in a Linux container, against the rclone version
+  the `Dockerfile` pins. It tests the committed tree (`git archive HEAD`), not uncommitted changes.
+- Jenkins has no rclone, so `preflight:linux` is the only gate for the rclone suites.
+- On Windows, an `rclone` installed by Scoop or Chocolatey is a shim that starts the real rclone as
+  a child. AIM drives only the rcd it started itself, so rcd fails to start with
+  `the port is held by another process (pid N)`. Put the real `rclone.exe` ahead of the shim on
+  `PATH`.
+- Thumbnail orientation assumes sharp mirrors a photo before it rotates it (checked with sharp
+  0.35.5). After a sharp upgrade, the `thumbs.test.ts` test "sharp, as the UPRIGHT table relies on
+  it" fails if that changed.
+
+## Security notes
+
+- Every signed-in user can do everything; AIM has no roles.
+- The Test buttons for exporters and notifiers (`POST /api/exporters/test`,
+  `POST /api/notifiers/test`) make the worker call whatever URL the form holds. A signed-in user
+  can therefore make the worker request any address it can reach, including services on the
+  host's private network.
+- The worker's API listens on `127.0.0.1:8001` only. Every request needs the bearer token in
+  `/config/worker.token`, which the worker keeps at mode 0600 and reuses across restarts.
+- rclone's remote-control API listens on `127.0.0.1:5572` without authentication, and can read
+  and write every remote in `rclone.conf`.
+- With the compose file's own network, only processes inside the container reach those two
+  ports. With `network_mode: host`, every process on the host can.
+- `AIM_AUTH=off` removes login altogether; see [Login and sessions](#login-and-sessions).
