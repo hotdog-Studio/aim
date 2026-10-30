@@ -41,6 +41,17 @@ describe('ensureWorkerToken', () => {
     expect((await stat(tokenFile())).mode & 0o777).toBe(0o600);
   });
 
+  // A /config on vfat, exFAT or some CIFS mounts cannot hold mode bits, and chmod fails with EPERM.
+  it('keeps an existing token and warns once when the filesystem refuses its mode', async () => {
+    await writeFile(tokenFile(), 'abc123\n');
+    const lines: string[] = [];
+    const refuse = async (): Promise<void> => {
+      throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+    };
+    expect(await ensureWorkerToken(dir, { chmod: refuse, log: (line) => lines.push(line) })).toBe('abc123');
+    expect(lines).toEqual([`Could not set mode 0600 on ${tokenFile()}: EPERM: operation not permitted`]);
+  });
+
   it('reuses an existing token and leaves the file alone', async () => {
     await writeFile(tokenFile(), 'abc123\n');
     expect(await ensureWorkerToken(dir)).toBe('abc123');

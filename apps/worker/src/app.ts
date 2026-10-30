@@ -254,7 +254,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     const settings = new SettingsStore(db, env, { log: opts.log });
     settings.load();
     await recover(db, opts.configDir, sources, settings.get(), log);
-    const token = await ensureWorkerToken(opts.configDir);
+    const token = await ensureWorkerToken(opts.configDir, { log: opts.log });
     // One rcd for every rclone instance, started on first use; the shutdown stops it, so no
     // orphan is left holding the rc port.
     const rcd = new SharedRcd({
