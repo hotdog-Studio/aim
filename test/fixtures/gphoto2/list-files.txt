@@ -1,0 +1,11 @@
+There is no file in folder '/'.
+There is no file in folder '/store_00010001'.
+There is no file in folder '/store_00010001/DCIM'.
+There are 3 files in folder '/store_00010001/DCIM/100NIKON'.
+#1     DSC_0001.JPG               rd  4521 KB 6000x4000 image/jpeg
+#2     DSC_0002.JPG               rd  4388 KB 6000x4000 image/jpeg
+#3     DSC_0003.NEF               rd 28912 KB 6000x4000 image/x-nikon-nef
+There are 3 files in folder '/store_00010001/DCIM/101NIKON'.
+#4     DSC_0101.MOV               rd 98304 KB           video/quicktime
+#5     DSC_0102.JPG               rd  4100 KB 6000x4000 image/jpeg
+#6     DSC_0103.NEF               rd 29011 KB          

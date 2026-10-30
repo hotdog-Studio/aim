@@ -1,0 +1,29 @@
+Camera summary:
+Manufacturer: Nikon Corporation
+Model: Z 6_2
+  Version: V1.40
+Vendor Extension ID: 0xa (1.0)
+Vendor Extension Description: microsoft.com: 1.0; microsoft.com/WPDNA: 1.0; nikon.com: 1.0;
+
+Capture Formats: JPEG
+Display Formats: Association/Directory, Defined Type, Apple Quicktime, JPEG, TIFF/EP, Microsoft Windows Media Video, MP4
+
+Device Capabilities:
+	File Download, File Deletion, File Upload
+	Generic Image Capture, No Open Capture, Nikon Capture 1, Nikon Capture 2, Nikon Capture 3
+	Nikon Wifi support
+
+Storage Devices Summary:
+store_00010001:
+	StorageDescription: None
+	VolumeLabel: None
+	Storage Type: Removable RAM (memory card)
+	Filesystemtype: Digital Camera Layout (DCIM)
+	Access Capability: Read Only with Object deletion
+	Maximum Capability: 127790563328 (121870 MB)
+	Free Space (Bytes): 121562021888 (115930 MB)
+	Free Space (Images): -1
+
+Device Property Summary:
+Battery Level(0x5001):(read only) (type=0x2) Range [0 - 100, step 1] value: 85% (85)
+Date & Time(0x5011):(readwrite) (type=0xffff) '20261030T101500'
