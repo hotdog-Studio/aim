@@ -276,6 +276,23 @@ describe('PtpSession', () => {
     ]);
   });
 
+  it("lets the scan right after the DCIM check take that check's listing, once and within a minute", async () => {
+    let clock = 0;
+    const { calls, runner } = recorder(camera());
+    const s = new PtpSession({ volumeId: SERIAL_ID, port: PORT, run: runner, now: () => clock });
+
+    expect(await s.hasDcim()).toBe(true);
+    clock += 30_000;
+    expect((await collect(s.list())).map((f) => f.relpath)).toEqual(LISTED.map((f) => f.relpath));
+    expect(calls).toHaveLength(1);
+    // A second scan lists afresh, and so does one that comes too late.
+    await collect(s.list());
+    await s.hasDcim();
+    clock += 60_001;
+    await collect(s.list());
+    expect(argsOf(calls)).toEqual(Array.from({ length: 4 }, () => ['--port', PORT, '--list-files']));
+  });
+
   it('rejects with BusyError when another program holds the camera as it lists; another failure names gphoto2\'s error', async () => {
     const { runner } = recorder(() => BUSY);
     await expect(collect(session(runner).list())).rejects.toBeInstanceOf(BusyError);

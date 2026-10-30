@@ -13,7 +13,7 @@ import { buildApi } from './api.ts';
 import { Bus } from './bus.ts';
 import { makeCommands } from './commands.ts';
 import { endExiftool } from './dates.ts';
-import { DeviceManager } from './devices.ts';
+import { DEVICE_REMOVED, DeviceManager } from './devices.ts';
 import { messageOf } from './errors.ts';
 import { folderRoots } from './exporters/folder.ts';
 import { setRcdProvider } from './exporters/rclone.ts';
@@ -106,10 +106,10 @@ function cleansMounts(source: Source): source is Source & MountCleaner {
 
 const MOUNT_ROOT = '/media/aim';
 
-async function defaultSources(env: NodeJS.ProcessEnv): Promise<Source[]> {
+async function defaultSources(env: NodeJS.ProcessEnv, log: (line: string) => void): Promise<Source[]> {
   const sources: Source[] = env.AIM_FAKE_DEVICES
     ? [new FakeSource(env.AIM_FAKE_DEVICES)]
-    : [new BlockSource({ run, mountRoot: MOUNT_ROOT, allowLoop: env.AIM_ALLOW_LOOP === '1' })];
+    : [new BlockSource({ run, mountRoot: MOUNT_ROOT, allowLoop: env.AIM_ALLOW_LOOP === '1', log })];
   // R156: AIM_PTP=1 forces cameras on, also beside fake cards (tests and the e2e stack use a fake gphoto2).
   const ptp = env.AIM_PTP === '1' || (!env.AIM_FAKE_DEVICES && (await commandExists('gphoto2')));
   if (ptp) sources.push(new PtpSource({ run }));
@@ -239,7 +239,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
 
   try {
     migrateDb(db, { migrationsFolder: opts.migrationsFolder ?? migrationsBeside(import.meta.dirname) });
-    const sources = opts.sources ?? (await defaultSources(env));
+    const sources = opts.sources ?? (await defaultSources(env, log));
     const settings = new SettingsStore(db, env, { log: opts.log });
     settings.load();
     await recover(db, opts.configDir, sources, settings.get(), log);
@@ -294,7 +294,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       enqueue: (volumeId, trigger, o) => queue.enqueue(volumeId, trigger, o),
       // The spec fails a job whose card is pulled (R6); a queued one never starts.
       onDeviceRemoved: (jobId) => {
-        queue.cancel(jobId, 'Device removed').catch((e: unknown) => {
+        queue.cancel(jobId, DEVICE_REMOVED).catch((e: unknown) => {
           log(`cancel of job ${jobId} after removal failed: ${messageOf(e)}`);
         });
       },

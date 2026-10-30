@@ -44,10 +44,21 @@ export { ConflictError } from './errors.ts';
 
 const DUPLICATE_ID_WARNING = 'Another connected card has the same ID';
 
+/** Why a job fails when its card is pulled (R6), and why an open that ended after the pull fails. */
+export const DEVICE_REMOVED = 'Device removed';
+
 /** A device seen in this poll, with the source that reported it. */
 interface PolledDevice {
   info: DeviceInfo;
   source: Source;
+}
+
+/** A poll in progress. */
+interface Tick {
+  /** Settles, never rejecting, once the sources are polled and the device map reconciled. */
+  poll: Promise<void>;
+  /** Settles once the admissions that poll queued have ended too. */
+  done: Promise<void>;
 }
 
 function keyOf(info: DeviceInfo): string {
@@ -88,11 +99,17 @@ export class DeviceManager {
   /** Cards in a gate (`admit` or `regate`): a re-evaluation leaves them to it. */
   private readonly gating = new WeakSet<Device>();
   private readonly failingSources = new Set<Source>();
+  /** Each source's admissions run one at a time, in poll order: the tail of its queue, which never rejects. */
+  private readonly admissions = new Map<Source, Promise<void>>();
+  /** Cards a poll queued for admission whose gate has not begun yet. */
+  private readonly queued = new WeakSet<Device>();
   private readonly deps: DeviceManagerDeps;
   private readonly now: () => number;
   private readonly log: (level: LogLevel, line: string) => void;
   private timer: ReturnType<typeof setInterval> | null = null;
-  private inflight: Promise<void> | null = null;
+  private inflight: Tick | null = null;
+  /** Set by `stop()` for good: nothing is polled, mounted or enqueued after it. */
+  private stopped = false;
 
   constructor(deps: DeviceManagerDeps) {
     this.deps = deps;
@@ -104,24 +121,47 @@ export class DeviceManager {
     return new Date(this.now()).toISOString();
   }
 
-  /** Polls every source and reconciles the device map. Overlapping calls return at once. */
+  /**
+   * Polls every source and reconciles the device map; resolves once the cards this poll found are
+   * through their admission. Overlapping calls, and calls after `stop()`, return at once. Only the
+   * poll itself counts as overlapping: one card's slow admission never holds up the next poll.
+   */
   tick(): Promise<void> {
-    if (this.inflight) return Promise.resolve();
-    const run = this.poll().finally(() => {
-      this.inflight = null;
-    });
-    this.inflight = run;
-    return run;
+    if (this.inflight || this.stopped) return Promise.resolve();
+    const polled = this.poll();
+    const tick: Tick = {
+      poll: polled
+        .then(
+          () => undefined,
+          () => undefined,
+        )
+        .finally(() => {
+          this.inflight = null;
+        }),
+      done: polled.then((admitted) => Promise.all(admitted)).then(() => this.updateWarnings()),
+    };
+    this.inflight = tick;
+    return tick.done;
   }
 
-  /** Waits for a poll in progress, then polls again, so a change made before the call is seen. */
+  /**
+   * Waits for a poll in progress, then polls again, so a change made before the call is seen, and
+   * resolves once every card waiting for its admission has had it.
+   */
   async pollNow(): Promise<void> {
-    await this.inflight?.catch(() => undefined);
+    await this.inflight?.poll;
     // A poll another caller started meanwhile began after this call, so joining it is enough.
-    await (this.inflight ?? this.tick());
+    await (this.inflight?.done ?? this.tick());
+    await this.admitted();
   }
 
-  private async poll(): Promise<void> {
+  /** Resolves once the admissions queued so far have ended. */
+  private async admitted(): Promise<void> {
+    await Promise.all(this.admissions.values());
+  }
+
+  /** Polls the sources and reconciles the map; returns the admissions it queued. */
+  private async poll(): Promise<Array<Promise<void>>> {
     const present = new Map<string, PolledDevice>();
     for (const source of this.deps.sources) await this.pollSource(source, present);
 
@@ -134,36 +174,48 @@ export class DeviceManager {
       const current = present.get(key);
       if (current?.info.id !== d.info.id) await this.handleRemoved(key, d);
     }
-    const freed: Array<[string, Device, Source, VolumeRow]> = [];
+    const admitted: Array<Promise<void>> = [];
     for (const [key, { info, source }] of present) {
       const known = this.devices.get(key);
-      if (known) {
-        const row = this.refresh(known, info);
-        if (row !== undefined) freed.push([key, known, source, row]);
-      } else {
-        await this.handleAdded(key, info, source);
-      }
+      const admission = known ? this.refresh(key, known, info, source) : this.handleAdded(key, info, source);
+      if (admission !== undefined) admitted.push(admission);
     }
-    await Promise.all(freed.map(([key, device, source, row]) => this.gate(device, () => this.admit(key, device, source, row))));
-    this.updateWarnings();
+    return admitted;
   }
 
   /**
    * Takes a connected card's polled info; a change of `busy` alone is announced. A camera held busy
    * that the poll finds free is detected again as if just plugged in (R149): its row is written now
-   * (R162) and returned for the add-time gate, which keeps `isNew` from the plug-in.
+   * (R162) and it is queued for the add-time gate, which keeps `isNew` from the plug-in.
    */
-  private refresh(device: Device, info: DeviceInfo): VolumeRow | undefined {
+  private refresh(key: string, device: Device, info: DeviceInfo, source: Source): Promise<void> | undefined {
     const busyChanged = (device.info.busy === true) !== (info.busy === true);
     device.info = info;
     device.seenAt = this.now();
     if (info.busy !== true && heldBusy(device) && !this.gating.has(device)) {
       device.state = 'detected';
       device.message = undefined;
-      return this.recordVolume(device);
+      return this.admitLater(key, device, source, this.recordVolume(device));
     }
     if (busyChanged) this.emitDevice(device);
     return undefined;
+  }
+
+  /**
+   * Queues the card's add-time gate behind its source's earlier admissions, off the poll: opening a
+   * camera and listing it for DCIM can take minutes, which must hold up neither polling nor the
+   * other sources' cards. A card pulled, taken over by a job, or met by `stop()` while it waited is
+   * left alone; the gate starts from the card's row as it is then.
+   */
+  private admitLater(key: string, device: Device, source: Source, row: VolumeRow): Promise<void> {
+    this.queued.add(device);
+    const admission = (this.admissions.get(source) ?? Promise.resolve()).then(async () => {
+      this.queued.delete(device);
+      const current = this.currentRow(device.info.id) ?? row;
+      await this.gate(device, () => this.admit(key, device, source, current));
+    });
+    this.admissions.set(source, admission.catch(() => undefined));
+    return admission;
   }
 
   /** Records what `source` reports in `present`. */
@@ -186,9 +238,12 @@ export class DeviceManager {
     for (const info of infos) present.set(keyOf(info), { info, source });
   }
 
-  /** Whether a connected device other than the one at `key` has volume id `id`. */
+  /**
+   * Whether a connected device other than the one at `key` has volume id `id`. A card still queued
+   * for admission does not count yet, so of two found in one poll the first admitted is opened.
+   */
   private sharesId(key: string, id: string): boolean {
-    for (const [k, d] of this.devices) if (k !== key && d.info.id === id) return true;
+    for (const [k, d] of this.devices) if (k !== key && d.info.id === id && !this.queued.has(d)) return true;
     return false;
   }
 
@@ -203,7 +258,8 @@ export class DeviceManager {
     }
   }
 
-  private async handleAdded(key: string, info: DeviceInfo, source: Source): Promise<void> {
+  /** Takes a card the poll found at `key`; returns its queued admission, if it gets one now. */
+  private handleAdded(key: string, info: DeviceInfo, source: Source): Promise<void> | undefined {
     const device: Device = { info, state: 'detected', seenAt: this.now(), isNew: false };
     this.devices.set(key, device);
     this.sourceOf.set(device, source);
@@ -211,10 +267,9 @@ export class DeviceManager {
     // until it is admitted free (R162); it is not opened meanwhile (R149).
     if (info.busy === true) {
       this.fail(device, CAMERA_BUSY_MESSAGE);
-      return;
+      return undefined;
     }
-    const row = this.recordVolume(device);
-    await this.gate(device, () => this.admit(key, device, source, row));
+    return this.admitLater(key, device, source, this.recordVolume(device));
   }
 
   /** Writes the card's row (new, or seen again) and returns it; a card whose row this inserts is new. */
@@ -258,10 +313,15 @@ export class DeviceManager {
 
   /**
    * Whether the gate still owns the card after an await: it is still connected at `key` and still
-   * `detected`. A job that started meanwhile (a retry), an unmount or a removal takes it over.
+   * `detected`. A job that started meanwhile (a retry), an unmount, a removal or `stop()` takes it over.
    */
   private stillGating(key: string, device: Device): boolean {
-    return this.devices.get(key) === device && device.state === 'detected';
+    return this.devices.get(key) === device && device.state === 'detected' && !this.stopped;
+  }
+
+  /** Whether `device` is still the card connected at its key: not pulled, nor replaced by a re-plug. */
+  private isConnected(device: Device): boolean {
+    return this.devices.get(keyOf(device.info)) === device;
   }
 
   /**
@@ -272,6 +332,8 @@ export class DeviceManager {
    * row that has gone.
    */
   private async admit(key: string, device: Device, source: Source, row: VolumeRow): Promise<void> {
+    // Queued behind other cards, or reached after an unmount: the card may have moved on, or a stop begun.
+    if (!this.stillGating(key, device)) return;
     const rowNow = (): VolumeRow => this.currentRow(device.info.id) ?? row;
     if (row.ignored) {
       device.state = 'ignored';
@@ -411,8 +473,10 @@ export class DeviceManager {
   }
 
   private async reevaluateOne(key: string, device: Device): Promise<boolean> {
-    // A card mid-gate (an overlapping call) is left to that call, so one card never starts twice.
-    if (this.gating.has(device) || (device.state !== 'waiting' && device.state !== 'ignored')) return false;
+    // A card mid-gate (an overlapping call) is left to that call, so one card never starts twice;
+    // after `stop()` no card is opened or started again.
+    if (this.stopped || this.gating.has(device)) return false;
+    if (device.state !== 'waiting' && device.state !== 'ignored') return false;
     const row = this.currentRow(device.info.id);
     const source = this.sourceOf.get(device);
     if (row === undefined || source === undefined) return false;
@@ -474,7 +538,9 @@ export class DeviceManager {
     this.deps.bus.emit({ type: 'device_removed', id: device.info.id });
   }
 
+  /** Polls every `intervalMs` (again, at a new interval); after `stop()` it does nothing. */
   start(intervalMs: number): void {
+    if (this.stopped) return;
     this.clearTimer();
     this.timer = setInterval(() => {
       this.tick().catch((e) => this.log('error', `device tick failed: ${messageOf(e)}`));
@@ -482,10 +548,16 @@ export class DeviceManager {
     this.timer.unref();
   }
 
-  /** Stops polling; resolves once a poll that is already running has ended (its failure is not reported here). */
+  /**
+   * Stops polling for good: a later `start()`, `tick()` or re-evaluation does nothing, and a poll or
+   * admission still running mounts and enqueues nothing more. Resolves once they have ended (their
+   * failures are not reported here).
+   */
   async stop(): Promise<void> {
+    this.stopped = true;
     this.clearTimer();
-    await this.inflight?.catch(() => undefined);
+    await this.inflight?.poll;
+    await this.admitted();
   }
 
   private clearTimer(): void {
@@ -523,7 +595,8 @@ export class DeviceManager {
     try {
       return await this.openOnce(device, source);
     } catch (e) {
-      this.fail(device, openFailure(e));
+      // A card pulled meanwhile is gone from the dashboard; it is not brought back as an error.
+      if (this.isConnected(device)) this.fail(device, openFailure(e));
       throw e;
     }
   }
@@ -537,15 +610,29 @@ export class DeviceManager {
     if (pending) return pending;
     const opened = source
       .open(device.info)
-      .then((session) => {
-        device.session = session;
-        return session;
-      })
+      .then((session) => this.keep(device, session))
       .finally(() => {
         this.opening.delete(device);
       });
     this.opening.set(device, opened);
     return opened;
+  }
+
+  /**
+   * Stores the session an open gave the card. A card pulled while it was being opened never gets
+   * it: the mount the open made is undone (a failure only logged), and the open fails as removed.
+   */
+  private async keep(device: Device, session: SourceSession): Promise<SourceSession> {
+    if (this.isConnected(device)) {
+      device.session = session;
+      return session;
+    }
+    try {
+      await session.close();
+    } catch (e) {
+      this.log('warn', `unmount of ${device.info.id} after it was pulled failed: ${messageOf(e)}`);
+    }
+    throw new Error(DEVICE_REMOVED);
   }
 
   async unmount(id: string): Promise<void> {

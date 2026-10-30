@@ -1160,6 +1160,230 @@ describe('busy cameras (R149)', () => {
   });
 });
 
+/** Lets pending callbacks run until `pred` holds. */
+async function until(pred: () => boolean): Promise<void> {
+  while (!pred()) await new Promise((r) => setImmediate(r));
+}
+
+describe('DeviceManager.stop', () => {
+  it('stays stopped: a later start(), tick() or re-evaluation neither polls, mounts nor enqueues', async () => {
+    vi.useFakeTimers();
+    try {
+      let polls = 0;
+      let opens = 0;
+      const src: Source = {
+        kind: 'fake',
+        poll: async () => {
+          polls++;
+          return [{ id: 'A', sourceKind: 'fake' }];
+        },
+        open: async () => {
+          opens++;
+          return okSession('A');
+        },
+      };
+      settingsDoc.exporters = [];
+      const dm = make([src]);
+      await dm.tick();
+      expect(dm.get('A')?.message).toBe('No exporters enabled');
+      await dm.stop();
+      // A settings reload during the shutdown grace restarts the timer and re-evaluates the cards.
+      dm.start(1000);
+      await vi.advanceTimersByTimeAsync(5000);
+      await dm.tick();
+      settingsDoc.exporters = [FOLDER];
+      expect(await dm.reevaluate()).toBe(false);
+      expect(polls).toBe(1);
+      expect(opens).toBe(1);
+      expect(enqueued).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('lets a poll running when stop() begins neither mount nor enqueue the cards it finds', async () => {
+    let release = (): void => {};
+    const gate = new Promise<void>((r) => (release = r));
+    let opens = 0;
+    const src: Source = {
+      kind: 'fake',
+      poll: async () => {
+        await gate;
+        return [{ id: 'A', sourceKind: 'fake' }];
+      },
+      open: async () => {
+        opens++;
+        return okSession('A');
+      },
+    };
+    const dm = make([src]);
+    const ticking = dm.tick();
+    const stopping = dm.stop();
+    release();
+    await Promise.all([ticking, stopping]);
+    expect(opens).toBe(0);
+    expect(enqueued).toEqual([]);
+    expect(dm.get('A')?.state).toBe('detected');
+  });
+
+  it('waits for an admission in its open, which then enqueues nothing', async () => {
+    let finishOpen = (): void => {};
+    let opening = false;
+    const src: Source = {
+      kind: 'fake',
+      poll: async () => [{ id: 'A', sourceKind: 'fake' }],
+      open: () => {
+        opening = true;
+        return new Promise<SourceSession>((resolve) => {
+          finishOpen = () => resolve(okSession('A'));
+        });
+      },
+    };
+    const dm = make([src]);
+    const ticking = dm.tick();
+    await until(() => opening);
+    let stopped = false;
+    const stopping = dm.stop().then(() => {
+      stopped = true;
+    });
+    await new Promise((r) => setImmediate(r));
+    expect(stopped).toBe(false);
+    finishOpen();
+    await Promise.all([ticking, stopping]);
+    expect(enqueued).toEqual([]);
+    expect(notified).toEqual([]);
+  });
+});
+
+describe('a card pulled while it is being opened', () => {
+  /** A source whose opens wait until the test settles them; `present` drives what poll reports. */
+  function slowOpen() {
+    const pending: Array<(s: SourceSession) => void> = [];
+    const closed: string[] = [];
+    const src = {
+      present: true,
+      kind: 'block' as const,
+      poll: async (): Promise<DeviceInfo[]> =>
+        src.present ? [{ id: 'slow', sourceKind: 'block', devPath: '/dev/sdb1' }] : [],
+      open: () => new Promise<SourceSession>((resolve) => pending.push(resolve)),
+    };
+    /** A session that records its close. */
+    const recorded = (): SourceSession => ({
+      ...okSession('slow'),
+      close: async () => {
+        closed.push('slow');
+      },
+    });
+    const opened = (n: number): Promise<void> => until(() => pending.length >= n);
+    return { src, pending, closed, recorded, opened };
+  }
+
+  it('closes the session an add-time open gives after the pull, and stores it nowhere', async () => {
+    const { src, pending, closed, recorded, opened } = slowOpen();
+    const dm = make([src]);
+    const admitting = dm.tick();
+    await opened(1);
+    src.present = false;
+    await dm.tick();
+    expect(dm.get('slow')).toBeUndefined();
+    events = [];
+    pending[0]?.(recorded());
+    await admitting;
+    expect(closed).toEqual(['slow']);
+    expect(events).toEqual([]);
+    expect(enqueued).toEqual([]);
+  });
+
+  it("fails a job's open that ends after the pull as Device removed, closing its session", async () => {
+    const { src, pending, closed, recorded, opened } = slowOpen();
+    settingsDoc.general.auto_import = false;
+    const dm = make([src]);
+    const admitting = dm.tick();
+    await opened(1);
+    pending[0]?.(okSession('slow'));
+    await admitting;
+    await dm.unmount('slow');
+    const manual = dm.openSession('slow');
+    await opened(2);
+    src.present = false;
+    await dm.tick();
+    events = [];
+    pending[1]?.(recorded());
+    await expect(manual).rejects.toThrow('Device removed');
+    expect(closed).toEqual(['slow']);
+    expect(events).toEqual([]);
+  });
+});
+
+describe('admission off the poll path', () => {
+  it("admits another source's card while a camera's admission hangs, and polling goes on", async () => {
+    let finishOpen = (): void => {};
+    let cameraPolls = 0;
+    let cameraOpens = 0;
+    const camera: Source = {
+      kind: 'ptp',
+      poll: async () => {
+        cameraPolls++;
+        return [{ id: 'cam', sourceKind: 'ptp', port: 'usb:001,004' }];
+      },
+      open: () => {
+        cameraOpens++;
+        return new Promise<SourceSession>((resolve) => {
+          finishOpen = () => resolve(okSession('cam'));
+        });
+      },
+    };
+    let cards: DeviceInfo[] = [];
+    const block: Source = { kind: 'block', poll: async () => cards, open: async (d) => okSession(d.id) };
+    const dm = make([camera, block]);
+    const first = dm.tick();
+    await until(() => cameraOpens === 1);
+    cards = [{ id: 'card', sourceKind: 'block', devPath: '/dev/sdb1' }];
+    await dm.tick();
+    expect(cameraPolls).toBe(2);
+    expect(cameraOpens).toBe(1);
+    expect(dm.get('card')).toMatchObject({ state: 'importing', jobId: 1 });
+    expect(dm.get('cam')?.state).toBe('detected');
+    finishOpen();
+    await first;
+    expect(dm.get('cam')).toMatchObject({ state: 'importing', jobId: 2 });
+    expect(enqueued).toEqual([
+      ['card', 'auto'],
+      ['cam', 'auto'],
+    ]);
+  });
+
+  it("admits one source's new cards one at a time, in poll order", async () => {
+    const opening: string[] = [];
+    const finish = new Map<string, () => void>();
+    const src: Source = {
+      kind: 'block',
+      poll: async () => [
+        { id: 'A', sourceKind: 'block', devPath: '/dev/sdb1' },
+        { id: 'B', sourceKind: 'block', devPath: '/dev/sdc1' },
+      ],
+      open: (d) => {
+        opening.push(d.id);
+        return new Promise<SourceSession>((resolve) => finish.set(d.id, () => resolve(okSession(d.id))));
+      },
+    };
+    const dm = make([src]);
+    const ticking = dm.tick();
+    await until(() => opening.length === 1);
+    await new Promise((r) => setImmediate(r));
+    expect(opening).toEqual(['A']);
+    finish.get('A')?.();
+    await until(() => opening.length === 2);
+    finish.get('B')?.();
+    await ticking;
+    expect(opening).toEqual(['A', 'B']);
+    expect(enqueued).toEqual([
+      ['A', 'auto'],
+      ['B', 'auto'],
+    ]);
+  });
+});
+
 function okSession(volumeId: string): SourceSession {
   return {
     volumeId,

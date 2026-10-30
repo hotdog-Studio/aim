@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { access, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { DeviceInfo } from '@aim/core/plugins';
@@ -11,6 +11,12 @@ interface Call {
   cmd: string;
   args: string[];
   allowNonZero?: boolean;
+}
+
+/** Every call with the timeout it was given. */
+interface TimedCall {
+  cmd: string;
+  timeoutMs?: number;
 }
 
 function fixtureText(name: string): string {
@@ -115,6 +121,72 @@ describe('BlockSource.poll', () => {
     expect(devs).toEqual([]);
     expect(calls.map((c) => c.cmd)).toEqual(['lsblk', 'blkid']);
   });
+
+  /** Two blkid candidates (/dev/sdf1, /dev/sdg1); blkid fails for /dev/sdf1 while `failing` holds. */
+  function twoBlankCards() {
+    const blank = (name: string) => ({
+      name,
+      path: `/dev/${name}`,
+      type: 'part',
+      fstype: null,
+      label: null,
+      uuid: null,
+      size: 1000,
+      rm: true,
+      hotplug: true,
+      tran: 'usb',
+    });
+    const state = { failing: true };
+    const runner: Runner = async (cmd, args) => {
+      if (cmd === 'lsblk') return { stdout: JSON.stringify({ blockdevices: [blank('sdf1'), blank('sdg1')] }), stderr: '', code: 0 };
+      if (args.at(-1) === '/dev/sdf1' && state.failing) throw new Error('blkid -o export /dev/sdf1 timed out after 10000ms');
+      const uuid = args.at(-1) === '/dev/sdf1' ? 'AAAA-0001' : 'BBBB-0002';
+      return { stdout: `TYPE=vfat\nUUID=${uuid}\n`, stderr: '', code: 0 };
+    };
+    return { state, runner };
+  }
+
+  it('skips a candidate whose blkid fails with one warn line, and lists the others', async () => {
+    const { runner } = twoBlankCards();
+    const lines: string[] = [];
+    const src = new BlockSource({ run: runner, mountRoot, log: (l) => lines.push(l) });
+    expect((await src.poll()).map((d) => d.id)).toEqual(['BBBB-0002']);
+    expect((await src.poll()).map((d) => d.id)).toEqual(['BBBB-0002']);
+    // Once per failing streak, not on every poll.
+    expect(lines).toEqual(['blkid failed for /dev/sdf1 (skipped): blkid -o export /dev/sdf1 timed out after 10000ms']);
+  });
+
+  it('keeps what an earlier poll reported for a card whose blkid now fails, so it does not read as pulled', async () => {
+    const { state, runner } = twoBlankCards();
+    state.failing = false;
+    const lines: string[] = [];
+    const src = new BlockSource({ run: runner, mountRoot, log: (l) => lines.push(l) });
+    const before = await src.poll();
+    state.failing = true;
+    expect(await src.poll()).toEqual(before);
+    expect(lines).toEqual([expect.stringMatching(/^blkid failed for \/dev\/sdf1 \(kept as AAAA-0001\): /)]);
+    state.failing = false;
+    await src.poll();
+    state.failing = true;
+    await src.poll();
+    // A new failing streak is logged again.
+    expect(lines).toHaveLength(2);
+  });
+
+  it('bounds lsblk and blkid by a few seconds', async () => {
+    const calls: TimedCall[] = [];
+    const runner: Runner = async (cmd, _args, opts) => {
+      calls.push({ cmd, timeoutMs: opts?.timeoutMs });
+      if (cmd === 'lsblk') return { stdout: fixtureText('unpartitioned-card'), stderr: '', code: 0 };
+      return { stdout: 'TYPE=vfat\nUUID=1234-ABCD\n', stderr: '', code: 0 };
+    };
+    await new BlockSource({ run: runner, mountRoot }).poll();
+    expect(calls.map((c) => c.cmd)).toEqual(['lsblk', 'blkid']);
+    for (const c of calls) {
+      expect(c.timeoutMs).toBeGreaterThanOrEqual(2_000);
+      expect(c.timeoutMs).toBeLessThanOrEqual(15_000);
+    }
+  });
 });
 
 describe('BlockSource.open', () => {
@@ -163,6 +235,25 @@ describe('BlockSource.open', () => {
     await expect(src.open(dev({ fstype: undefined }))).rejects.toThrow();
     await expect(src.open(dev({ devPath: undefined }))).rejects.toThrow();
   });
+
+  it('bounds mount and umount by tens of seconds, the forced and start-up unmounts too', async () => {
+    const calls: TimedCall[] = [];
+    const runner: Runner = async (cmd, _args, opts) => {
+      calls.push({ cmd, timeoutMs: opts?.timeoutMs });
+      return { stdout: '', stderr: '', code: 0 };
+    };
+    const src = new BlockSource({ run: runner, mountRoot });
+    const s = await src.open(dev());
+    await s.close();
+    await src.forceUnmount('ABCD-1234');
+    await mkdir(path.join(mountRoot, 'left-behind'));
+    await src.cleanupMountRoot();
+    expect(calls.map((c) => c.cmd)).toEqual(['mount', 'umount', 'umount', 'umount']);
+    for (const c of calls) {
+      expect(c.timeoutMs).toBeGreaterThanOrEqual(10_000);
+      expect(c.timeoutMs).toBeLessThanOrEqual(120_000);
+    }
+  });
 });
 
 describe('BlockSource.cleanupMountRoot', () => {
@@ -183,6 +274,24 @@ describe('BlockSource.cleanupMountRoot', () => {
       ]);
       expect(calls.every((c) => c.cmd === 'umount' && c.allowNonZero)).toBe(true);
       expect(await readdir(root)).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves anything under the root that is not a directory alone', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'aim-mnt-'));
+    try {
+      await mkdir(path.join(root, 'A'));
+      await writeFile(path.join(root, 'notes.txt'), 'not a mount point');
+      const calls: Call[] = [];
+      const runner: Runner = async (cmd, args, opts) => {
+        calls.push({ cmd, args, allowNonZero: opts?.allowNonZero });
+        return { stdout: '', stderr: '', code: 0 };
+      };
+      await new BlockSource({ run: runner, mountRoot: root }).cleanupMountRoot();
+      expect(calls.map((c) => c.args)).toEqual([['-l', path.join(root, 'A')]]);
+      expect(await readdir(root)).toEqual(['notes.txt']);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

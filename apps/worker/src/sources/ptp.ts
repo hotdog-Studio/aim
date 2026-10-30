@@ -18,6 +18,11 @@ import type { PtpFile } from './gphoto2-parse.ts';
 const PROBE_TIMEOUT_MS = 30_000;
 /** `--list-files` walks every folder of every store, and a phone can hold tens of thousands of files. */
 const LIST_TIMEOUT_MS = 5 * 60_000;
+/**
+ * The DCIM check's listing stands in for the next scan's within this: an auto-import scans right
+ * after the check, while a manual import much later lists the camera afresh.
+ */
+const LISTING_REUSE_MS = 60_000;
 /** A download call gets at least ten minutes (R151)… */
 const BATCH_TIMEOUT_MS = 10 * 60_000;
 /** …and longer when its files are too big to move in that time at this slowest working rate. */
@@ -217,23 +222,32 @@ export class PtpSession implements SourceSession {
   private readonly port: string;
   private readonly run: Runner;
   private readonly batchSize: number;
+  private readonly now: () => number;
   /** The last listing by relpath, for a file handed back without its folder and index. */
   private listed = new Map<string, PtpFile>();
+  /** The DCIM check's listing, until the next `list()` takes it. */
+  private checked: { files: PtpFile[]; at: number } | undefined;
 
-  constructor(deps: { volumeId: string; port: string; run: Runner; batchSize?: number }) {
+  constructor(deps: { volumeId: string; port: string; run: Runner; batchSize?: number; now?: () => number }) {
     this.volumeId = deps.volumeId;
     this.port = deps.port;
     this.run = deps.run;
     this.batchSize = deps.batchSize ?? DEFAULT_BATCH_SIZE;
+    this.now = deps.now ?? Date.now;
   }
 
   /** Any file under a top-level DCIM folder, in any letter case (the store prefix is stripped). */
   async hasDcim(): Promise<boolean> {
-    return (await this.listFiles()).some((f) => /^dcim\//i.test(f.relpath));
+    const files = await this.listFiles();
+    this.checked = { files, at: this.now() };
+    return files.some((f) => /^dcim\//i.test(f.relpath));
   }
 
+  /** The camera's files; a scan right after the DCIM check takes that check's listing (once). */
   async *list(): AsyncIterable<PtpFile> {
-    yield* await this.listFiles();
+    const checked = this.checked;
+    this.checked = undefined;
+    yield* checked !== undefined && this.now() - checked.at <= LISTING_REUSE_MS ? checked.files : await this.listFiles();
   }
 
   private async listFiles(): Promise<PtpFile[]> {

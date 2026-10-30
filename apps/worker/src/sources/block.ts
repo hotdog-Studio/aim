@@ -3,8 +3,18 @@ import path from 'node:path';
 import type { DeviceInfo, Source } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 import { LSBLK_ARGS, parseBlkidExport, parseLsblk, volumeIdFor } from '../lsblk.ts';
+import type { BlockCandidate } from '../lsblk.ts';
 import type { Runner } from '../sys.ts';
 import { DirSession } from './dir-session.ts';
+
+/** lsblk reads sysfs and the udev database: milliseconds, unless the system is wedged. */
+const LSBLK_TIMEOUT_MS = 5_000;
+/** blkid reads the card's superblocks, which a slow USB reader answers within seconds. */
+const BLKID_TIMEOUT_MS = 10_000;
+/** A mount reads the filesystem's metadata (an exFAT bitmap, an NTFS log) through that reader. */
+const MOUNT_TIMEOUT_MS = 30_000;
+/** `umount -l` detaches at once; a hang here is a wedged kernel or reader, not a busy card. */
+const UMOUNT_TIMEOUT_MS = 30_000;
 
 /** The kernel driver name for `mount -t`; the in-kernel NTFS driver is ntfs3. */
 export function mountFsType(fstype: string): string {
@@ -24,17 +34,37 @@ async function removeMountDir(mp: string): Promise<void> {
   }
 }
 
+function deviceOf(c: BlockCandidate & { fstype: string }): DeviceInfo {
+  return {
+    id: volumeIdFor(c),
+    sourceKind: 'block',
+    devPath: c.devPath,
+    label: c.label,
+    vendor: c.vendor,
+    model: c.model,
+    fstype: c.fstype,
+    size: c.size,
+    uuid: c.uuid,
+  };
+}
+
 /** Removable block devices, mounted read-only under `mountRoot/<id>`. */
 export class BlockSource implements Source {
   kind = 'block' as const;
   private readonly run: Runner;
   private readonly mountRoot: string;
   private readonly allowLoop: boolean;
+  private readonly log: (line: string) => void;
+  /** What the last poll reported, by device path. */
+  private reported = new Map<string, DeviceInfo>();
+  /** Device paths whose blkid failed on the last poll, so a failing streak is logged once. */
+  private probeFailing = new Set<string>();
 
-  constructor(deps: { run: Runner; mountRoot: string; allowLoop?: boolean }) {
+  constructor(deps: { run: Runner; mountRoot: string; allowLoop?: boolean; log?: (line: string) => void }) {
     this.run = deps.run;
     this.mountRoot = deps.mountRoot;
     this.allowLoop = deps.allowLoop === true;
+    this.log = deps.log ?? ((line) => console.warn(line));
   }
 
   private mountPoint(id: string): string {
@@ -42,32 +72,40 @@ export class BlockSource implements Source {
   }
 
   async poll(): Promise<DeviceInfo[]> {
-    const { stdout } = await this.run('lsblk', LSBLK_ARGS);
+    const { stdout } = await this.run('lsblk', LSBLK_ARGS, { timeoutMs: LSBLK_TIMEOUT_MS });
     const candidates = parseLsblk(JSON.parse(stdout), { allowLoop: this.allowLoop });
-    const devices: DeviceInfo[] = [];
-    for (const c of candidates) {
-      if (c.fstype === undefined || c.uuid === undefined) {
+    const failing = new Set<string>();
+    const probed = await Promise.all(candidates.map(async (c) => [c.devPath, await this.probe(c, failing)] as const));
+    this.probeFailing = failing;
+    this.reported = new Map(probed.filter((p): p is readonly [string, DeviceInfo] => p[1] !== undefined));
+    return [...this.reported.values()];
+  }
+
+  /**
+   * The candidate as a device, with blkid filling what lsblk left out; undefined when it has nothing
+   * to mount. A candidate whose blkid fails keeps what the last poll reported for it, so a slow
+   * probe never reads as a pulled card, or is skipped; a warn line says which, once per failing streak.
+   */
+  private async probe(c: BlockCandidate, failing: Set<string>): Promise<DeviceInfo | undefined> {
+    if (c.fstype === undefined || c.uuid === undefined) {
+      try {
         // blkid exits 2 when it finds nothing
-        const res = await this.run('blkid', ['-o', 'export', c.devPath], { allowNonZero: true });
+        const res = await this.run('blkid', ['-o', 'export', c.devPath], { allowNonZero: true, timeoutMs: BLKID_TIMEOUT_MS });
         const found = parseBlkidExport(res.stdout);
         c.fstype ??= found.fstype;
         c.uuid ??= found.uuid;
         c.label ??= found.label;
+      } catch (e) {
+        failing.add(c.devPath);
+        const last = this.reported.get(c.devPath);
+        if (!this.probeFailing.has(c.devPath)) {
+          this.log(`blkid failed for ${c.devPath} (${last === undefined ? 'skipped' : `kept as ${last.id}`}): ${messageOf(e)}`);
+        }
+        return last;
       }
-      if (c.fstype === undefined) continue; // nothing to mount
-      devices.push({
-        id: volumeIdFor(c),
-        sourceKind: 'block',
-        devPath: c.devPath,
-        label: c.label,
-        vendor: c.vendor,
-        model: c.model,
-        fstype: c.fstype,
-        size: c.size,
-        uuid: c.uuid,
-      });
     }
-    return devices;
+    const { fstype } = c;
+    return fstype === undefined ? undefined : deviceOf({ ...c, fstype });
   }
 
   async open(dev: DeviceInfo): Promise<DirSession> {
@@ -76,19 +114,23 @@ export class BlockSource implements Source {
     }
     const mp = this.mountPoint(dev.id);
     await mkdir(mp, { recursive: true });
-    await this.run('mount', ['-o', 'ro', '-t', mountFsType(dev.fstype), dev.devPath, mp]);
+    await this.run('mount', ['-o', 'ro', '-t', mountFsType(dev.fstype), dev.devPath, mp], { timeoutMs: MOUNT_TIMEOUT_MS });
     return new DirSession(dev.id, mp, async () => {
-      await this.run('umount', ['-l', mp]);
+      await this.run('umount', ['-l', mp], { timeoutMs: UMOUNT_TIMEOUT_MS });
       await removeMountDir(mp);
     });
   }
 
+  /** Lazily unmounts and removes `mp`; an unmounted one is fine. */
+  private async unmountQuietly(mp: string): Promise<void> {
+    await this.run('umount', ['-l', mp], { allowNonZero: true, timeoutMs: UMOUNT_TIMEOUT_MS });
+    await removeMountDir(mp);
+  }
+
   /** Lazily unmounts a device that vanished; errors are ignored. */
   async forceUnmount(id: string): Promise<void> {
-    const mp = this.mountPoint(id);
     try {
-      await this.run('umount', ['-l', mp], { allowNonZero: true });
-      await removeMountDir(mp);
+      await this.unmountQuietly(this.mountPoint(id));
     } catch {
       // best effort
     }
@@ -96,12 +138,14 @@ export class BlockSource implements Source {
 
   /**
    * Start-up clean-up: lazily unmounts and removes every directory a process that died left
-   * under the mount root. A missing root is fine; failures go to `log`, never out.
+   * under the mount root; anything else there is left alone. A missing root is fine; failures go
+   * to `log`, never out.
    */
   async cleanupMountRoot(log: (line: string) => void = () => {}): Promise<void> {
     let names: string[];
     try {
-      names = await readdir(this.mountRoot);
+      const entries = await readdir(this.mountRoot, { withFileTypes: true });
+      names = entries.filter((e) => e.isDirectory()).map((e) => e.name);
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') log(`cannot list ${this.mountRoot}: ${messageOf(e)}`);
       return;
@@ -110,8 +154,7 @@ export class BlockSource implements Source {
       names.map(async (name) => {
         const mp = path.join(this.mountRoot, name);
         try {
-          await this.run('umount', ['-l', mp], { allowNonZero: true });
-          await removeMountDir(mp);
+          await this.unmountQuietly(mp);
         } catch (e) {
           log(`cannot clean up ${mp}: ${messageOf(e)}`);
         }

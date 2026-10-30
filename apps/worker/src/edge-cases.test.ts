@@ -1,4 +1,4 @@
-import fs, { existsSync, rmSync } from 'node:fs';
+import fs, { existsSync, readdirSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -75,6 +75,14 @@ async function tree(root: string): Promise<string[]> {
 }
 
 const partFiles = async (root: string): Promise<string[]> => (await tree(root)).filter((f) => f.endsWith('.part'));
+
+/** The `.part` files under `root` right now, as POSIX paths; for a check inside a copy's progress callback. */
+function partFilesSync(root: string): string[] {
+  if (!existsSync(root)) return [];
+  return readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile() && e.name.endsWith('.part'))
+    .map((e) => path.join(e.parentPath, e.name).split(path.sep).join('/'));
+}
 
 describe('edge cases of an import', () => {
   const CARDS = ['full', 'shared', 'unusable', 'big', 'noexif', 'twin', 'retry'];
@@ -174,9 +182,13 @@ describe('edge cases of an import', () => {
     const root = path.join(worker.configDir, 'nas-big');
     const card = path.join(worker.fakeDir, 'big');
     const second = 'DCIM/100BIG/BIG_0002.JPG';
-    let pulled = false;
-    // The real folder exporter; the card disappears on the first chunk of its second file, and the
-    // next file waits until the device poll has seen it go.
+    let secondBytes = 0;
+    let inFlight: string[] = [];
+    let pulling: Promise<void> | undefined;
+    // The real folder exporter. The card's files go half-way through its second file, whose `.part`
+    // is on disk by then; the card itself (what the device poll sees) goes at the next file
+    // boundary, where the next file waits until the poll has seen it go. So no interval poll can
+    // meet the pull mid-copy, and nothing is removed inside the copy's own progress callback.
     const pullingFolder: ExporterType<typeof FolderConfigSchema> = {
       ...folderExporter,
       typeId: 'pulling-folder',
@@ -189,14 +201,22 @@ describe('edge cases of an import', () => {
               ...ctx,
               progress: (bytes, current) => {
                 ctx.progress(bytes, current);
-                if (pulled || current !== second) return;
-                pulled = true;
-                rmSync(card, { recursive: true, force: true });
+                if (pulling !== undefined || current !== second) return;
+                secondBytes += bytes;
+                if (secondBytes < 1024 * 1024) return;
+                inFlight = partFilesSync(root);
+                pulling = rm(path.join(card, 'DCIM'), { recursive: true, force: true, maxRetries: 5 });
               },
             };
+            const unplug = async (filesGone: Promise<void>): Promise<void> => {
+              await filesGone;
+              await rm(card, { recursive: true, force: true, maxRetries: 5 });
+              await worker.devices.pollNow();
+            };
+            let unplugged: Promise<void> | undefined;
             for await (const r of inner.export(files, tapped)) {
               yield r;
-              if (pulled) await worker.devices.pollNow();
+              if (pulling !== undefined) await (unplugged ??= unplug(pulling));
             }
           },
         };
@@ -207,7 +227,8 @@ describe('edge cases of an import', () => {
 
     const job = await importCard(worker, 'fake-big');
 
-    expect(pulled).toBe(true);
+    // A copy was in flight when the files went: the no-`.part` check below is not vacuous.
+    expect(inFlight).toEqual([expect.stringMatching(/\/\.BIG_0002\.JPG\.[0-9a-f]{12}\.part$/)]);
     expect(worker.devices.get('fake-big')).toBeUndefined();
     expect(job).toMatchObject({ status: 'failed', message: 'Device removed', files_done: 2 });
     const statuses = statusOf(worker, job.id);

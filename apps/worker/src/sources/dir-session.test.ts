@@ -1,0 +1,70 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { DirSession } from './dir-session.ts';
+
+let root: string;
+
+beforeEach(async () => {
+  root = await mkdtemp(path.join(tmpdir(), 'aim-dirsession-'));
+  await mkdir(path.join(root, 'DCIM', '100X'), { recursive: true });
+  await writeFile(path.join(root, 'DCIM', '100X', 'A.JPG'), 'a');
+  await writeFile(path.join(root, 'DCIM', '100X', 'B.JPG'), 'b');
+});
+
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+/** A session whose unmount waits until the test ends it; `unmounts` counts the calls. */
+function slowUnmount() {
+  let end = (): void => {};
+  const state = { unmounts: 0 };
+  const session = new DirSession('card', root, () => {
+    state.unmounts++;
+    return new Promise<void>((resolve) => {
+      end = resolve;
+    });
+  });
+  return { session, state, end: () => end() };
+}
+
+const tick = (): Promise<void> => new Promise((r) => setImmediate(r));
+
+describe('DirSession.close', () => {
+  it('makes a second close() wait for the unmount the first one started, and unmounts once', async () => {
+    const { session, state, end } = slowUnmount();
+    let secondDone = false;
+    const first = session.close();
+    const second = session.close().then(() => {
+      secondDone = true;
+    });
+    await tick();
+    expect(secondDone).toBe(false);
+    end();
+    await Promise.all([first, second]);
+    expect(secondDone).toBe(true);
+    expect(state.unmounts).toBe(1);
+  });
+
+  it('refuses list() and materialize() from the moment close() starts, before the unmount ends', async () => {
+    const { session, end } = slowUnmount();
+    const closing = session.close();
+    await expect(session.materialize({ relpath: 'DCIM/100X/A.JPG', size: 1, mtime: 0 })).rejects.toThrow(
+      'Card card is unmounted',
+    );
+    await expect(session.list()[Symbol.asyncIterator]().next()).rejects.toThrow('Card card is unmounted');
+    end();
+    await closing;
+  });
+
+  it('stops a listing that close() overtook instead of listing the bare mount point', async () => {
+    const { session, end } = slowUnmount();
+    const files = session.list()[Symbol.asyncIterator]();
+    expect((await files.next()).value).toMatchObject({ relpath: 'DCIM/100X/A.JPG' });
+    const closing = session.close();
+    await expect(files.next()).rejects.toThrow('Card card is unmounted');
+    end();
+    await closing;
+  });
+});

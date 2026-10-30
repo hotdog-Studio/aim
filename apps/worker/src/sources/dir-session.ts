@@ -16,12 +16,16 @@ export async function dirHasDcim(root: string): Promise<boolean> {
   return false;
 }
 
-/** A session over a plain directory: a mounted card or a fake one. */
+/**
+ * A session over a plain directory: a mounted card or a fake one. It counts as closed from the
+ * moment `close()` starts: a read racing the unmount would see the bare mount point, not the card,
+ * so it is refused, and every `close()` resolves only once the one unmount has ended.
+ */
 export class DirSession implements SourceSession {
   volumeId: string;
   root: string;
   private readonly onClose: () => Promise<void>;
-  private closed = false;
+  private closing: Promise<void> | undefined;
 
   constructor(volumeId: string, root: string, onClose: () => Promise<void>) {
     this.volumeId = volumeId;
@@ -34,18 +38,27 @@ export class DirSession implements SourceSession {
   }
 
   /** Lists everything, hidden files included; the scanner decides what to ignore. */
-  list(): AsyncIterable<SourceFile> {
-    return walkDir(this.root, { skipHidden: false });
+  async *list(): AsyncIterable<SourceFile> {
+    this.assertOpen();
+    for await (const f of walkDir(this.root, { skipHidden: false })) {
+      // A walk the unmount overtook goes on in the bare mount point.
+      this.assertOpen();
+      yield f;
+    }
   }
 
   /** Files are read in place, so no work directory is taken. */
   async materialize(f: SourceFile): Promise<string> {
+    this.assertOpen();
     return path.join(this.root, f.relpath);
   }
 
   async close(): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-    await this.onClose();
+    this.closing ??= this.onClose();
+    await this.closing;
+  }
+
+  private assertOpen(): void {
+    if (this.closing !== undefined) throw new Error(`Card ${this.volumeId} is unmounted`);
   }
 }
