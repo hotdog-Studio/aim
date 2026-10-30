@@ -14,6 +14,8 @@ export interface SharedRcdOptions {
   configPath: string;
   /** The rc API's loopback `host:port`; Rcd's default when omitted. */
   addr?: string;
+  /** The worker's env (`WorkerOptions.env`), which each rcd starts with; Rcd's default when omitted. */
+  env?: NodeJS.ProcessEnv;
   /** The flags a new rcd starts with: `rcloneFlags` of the settings of that moment. */
   flags: () => RcdFlags;
   /** Worker log lines, such as the warning of a new rcd's flags. */
@@ -48,17 +50,31 @@ function ownersOf(extra: ReadonlyArray<{ flag: string; instance: ExporterInstanc
 
 /** rclone's words for a flag it does not know: `Error: unknown flag: --s3-storage-clas`. */
 const UNKNOWN_FLAG = /unknown flag: (--[\w-]+)/;
+/**
+ * pflag's words for a value it cannot parse, the value quoted as Go's %q does:
+ * `invalid argument "maybe" for "--sftp-set-modtime" flag: …`.
+ */
+const INVALID_VALUE = /invalid argument "(?:[^"\\]|\\.)*" for "(--[\w-]+)" flag/;
+
+/** The option rclone refused in `stderr`, and how to say so; undefined when it refused none. */
+function refusedFlag(stderr: string): { flag: string; why: string } | undefined {
+  const unknown = UNKNOWN_FLAG.exec(stderr)?.[1];
+  if (unknown !== undefined) return { flag: unknown, why: 'unknown flag' };
+  const invalid = INVALID_VALUE.exec(stderr)?.[1];
+  return invalid === undefined ? undefined : { flag: invalid, why: 'invalid value for' };
+}
 
 /**
- * A start failure caused by an `extra_flags` option rclone does not know, reworded to name the
- * instances that set it (R129); every rclone instance fails with these words. Anything else as is.
+ * A start failure caused by an `extra_flags` option rclone does not know or whose value it
+ * refuses, reworded to name the instances that set it (R129); every rclone instance fails with
+ * these words. Anything else as is.
  */
 function blameFlagOwners(err: unknown, owners: ReadonlyMap<string, readonly string[]> | undefined): unknown {
   if (!(err instanceof SysError) || owners === undefined) return err;
-  const flag = UNKNOWN_FLAG.exec(err.stderr)?.[1];
-  const names = flag === undefined ? undefined : owners.get(flag);
-  if (names === undefined) return err;
-  const reason = `rclone rcd did not start: unknown flag ${flag} in the extra_flags of ${names.join(', ')}`;
+  const refused = refusedFlag(err.stderr);
+  const names = refused === undefined ? undefined : owners.get(refused.flag);
+  if (refused === undefined || names === undefined) return err;
+  const reason = `rclone rcd did not start: ${refused.why} ${refused.flag} in the extra_flags of ${names.join(', ')}`;
   return new SysError(err.cmd, err.args, err.code, err.stderr, reason);
 }
 
@@ -167,13 +183,18 @@ export class SharedRcd implements RcClient {
     return id;
   }
 
-  /** A finished job is forgotten; one whose child is gone has failed, without asking. */
-  async jobStatus(id: number): Promise<JobStatus> {
-    const job = await this.live(id);
-    if (job === undefined) return { ...RESTARTED };
-    const status = await job.rcd.jobStatus(job.rcloneId);
-    if (status.finished) this.jobs.delete(id);
-    return status;
+  /**
+   * A finished job is forgotten, and so is one whose status could not be read (`forgetting`).
+   * One whose child is gone has failed, without asking.
+   */
+  jobStatus(id: number): Promise<JobStatus> {
+    return this.forgetting(id, async () => {
+      const job = await this.live(id);
+      if (job === undefined) return { ...RESTARTED };
+      const status = await job.rcd.jobStatus(job.rcloneId);
+      if (status.finished) this.jobs.delete(id);
+      return status;
+    });
   }
 
   /** `job/<id>` is a façade job: none of its bytes once its child is gone. Any other group passes. */
@@ -184,10 +205,12 @@ export class SharedRcd implements RcClient {
     return job === undefined ? { bytes: 0 } : job.rcd.stats(`job/${job.rcloneId}`);
   }
 
-  /** Nothing to stop once the job's child is gone. */
-  async stopJob(id: number): Promise<void> {
-    const job = await this.live(id);
-    if (job !== undefined) await job.rcd.stopJob(job.rcloneId);
+  /** Nothing to stop once the job's child is gone; a job that would not stop is forgotten (`forgetting`). */
+  stopJob(id: number): Promise<void> {
+    return this.forgetting(id, async () => {
+      const job = await this.live(id);
+      if (job !== undefined) await job.rcd.stopJob(job.rcloneId);
+    });
   }
 
   list(fs: string, remote: string, maxDepth?: number): Promise<ListItem[]> {
@@ -207,6 +230,19 @@ export class SharedRcd implements RcClient {
     this.closed = true;
     this.retire();
     await this.retiring;
+  }
+
+  /**
+   * `fn`, which asks about façade job `id`; when it fails, the job is forgotten, as its caller
+   * gives it up (the exporter fails the file, or leaves a cancelled copy to end on its own).
+   */
+  private async forgetting<T>(id: number, fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn();
+    } catch (err) {
+      this.jobs.delete(id);
+      throw err;
+    }
   }
 
   /** `fn` on the current rcd, once it is up (`ready()`). */
@@ -261,7 +297,8 @@ export class SharedRcd implements RcClient {
       const { flags, warning, owners } = this.opts.flags();
       if (warning !== undefined) this.opts.log(warning);
       const build = this.opts.build ?? ((o: RcdOptions) => new Rcd(o));
-      this.current = { flags, owners, rcd: build({ configPath: this.opts.configPath, addr: this.opts.addr, extraFlags: flags }) };
+      const { configPath, addr, env } = this.opts;
+      this.current = { flags, owners, rcd: build({ configPath, addr, env, extraFlags: flags }) };
     }
     return this.current;
   }

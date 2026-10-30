@@ -7,7 +7,7 @@ import { PassThrough } from 'node:stream';
 import type { ExporterInstance } from '@aim/core/settings';
 import { freePort } from '../../test/helpers/net.ts';
 import { SysError, commandExists } from '../sys.ts';
-import { Rcd } from './rcd.ts';
+import { Rcd, RcloneError } from './rcd.ts';
 import type { RcdOptions } from './rcd.ts';
 import { SharedRcd, rcloneFlags } from './shared.ts';
 import type { ManagedRcd } from './shared.ts';
@@ -221,6 +221,59 @@ describe('SharedRcd', () => {
     expect(rcd.jobStatus).toHaveBeenCalledWith(2);
     expect(rcd.list).toHaveBeenCalledWith('local:/x', '', 1);
     expect(rcd.ensure).toHaveBeenCalledTimes(9);
+  });
+
+  it("translates a façade id that differs from the child's own for stats and stopJob (R109)", async () => {
+    const h = harness(['--fast-list']);
+    await h.shared.copyFile('/card', 'a', 'local:/x', 'a');
+    await h.shared.copyFile('/card', 'b', 'local:/x', 'b');
+    h.setFlags([]);
+    h.shared.refresh();
+    h.built[0]!.release();
+    const id = await h.shared.copyFile('/card', 'c', 'local:/x', 'c');
+    const next = h.built[1]!.rcd;
+    expect([id, await next.copyFile.mock.results[0]!.value]).toEqual([3, 1]);
+    expect(await h.shared.stats(`job/${id}`)).toEqual({ bytes: 3 });
+    await h.shared.stopJob(id);
+    expect(next.stats).toHaveBeenCalledWith('job/1');
+    expect(next.stopJob).toHaveBeenCalledWith(1);
+  });
+
+  it('forgets a job whose job/status call failed, as its caller gives it up', async () => {
+    const h = harness();
+    const id = await h.shared.copyFile('/card', 'a', 'local:/x', 'a');
+    const { rcd } = h.built[0]!;
+    rcd.jobStatus.mockRejectedValueOnce(new RcloneError(0, 'rclone rcd did not answer job/status within 120 s'));
+    await expect(h.shared.jobStatus(id)).rejects.toThrow('rclone rcd did not answer job/status within 120 s');
+    expect(await h.shared.jobStatus(id)).toEqual({ finished: true, success: false, error: 'rclone restarted' });
+    expect(rcd.jobStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('forgets a job whose job/stop call failed, as its caller gives it up rather than wait it out', async () => {
+    const h = harness();
+    const id = await h.shared.copyFile('/card', 'a', 'local:/x', 'a');
+    const { rcd } = h.built[0]!;
+    rcd.stopJob.mockRejectedValueOnce(new RcloneError(500, 'job not found'));
+    await expect(h.shared.stopJob(id)).rejects.toThrow('job not found');
+    expect(await h.shared.jobStatus(id)).toEqual({ finished: true, success: false, error: 'rclone restarted' });
+    expect(rcd.jobStatus).not.toHaveBeenCalled();
+  });
+
+  it('builds each rcd with the env it was given', async () => {
+    const env = { PATH: '/usr/local/bin:/usr/bin', TZ: 'Europe/London' };
+    const built: RcdOptions[] = [];
+    const shared = new SharedRcd({
+      configPath: '/config/rclone/rclone.conf',
+      env,
+      flags: () => ({ flags: [] }),
+      log: () => {},
+      build: (opts) => {
+        built.push(opts);
+        return standIn(Promise.resolve());
+      },
+    });
+    await shared.ensure();
+    expect(built.map((o) => o.env)).toEqual([env]);
   });
 
   it('forgets a job once it reports finished; its id then answers locally (R109)', async () => {
@@ -473,6 +526,20 @@ describe('SharedRcd start failures (R129)', () => {
     await expect(shared.listRemotes()).rejects.toThrow(/in the extra_flags of "COLD" \(cold\), "HOT" \(hot\)/);
   });
 
+  it("names the instances whose extra_flags give an option a value rclone refuses, in pflag's words", async () => {
+    const nas = [rclone('nas', { extra_flags: ['--sftp-set-modtime=maybe', '--drive-chunk-size=1"0'] }), rclone('b2', { extra_flags: ['--fast-list'] })];
+    const modtime = refusedWith(
+      'Error: invalid argument "maybe" for "--sftp-set-modtime" flag: strconv.ParseBool: parsing "maybe": invalid syntax\nUsage:\n',
+      nas,
+    );
+    await expect(modtime.ensure()).rejects.toThrow(
+      /^rclone rcd did not start: invalid value for --sftp-set-modtime in the extra_flags of "NAS" \(nas\): Error: invalid argument "maybe"/,
+    );
+    // pflag quotes the value as Go's %q does, so a quote inside it comes escaped.
+    const chunk = refusedWith('Fatal error: invalid argument "1\\"0" for "--drive-chunk-size" flag: parsing "1\\"0" as fs.SizeSuffix failed\n', nas);
+    await expect(chunk.ensure()).rejects.toThrow(/^rclone rcd did not start: invalid value for --drive-chunk-size in the extra_flags of "NAS" \(nas\): /);
+  });
+
   it('leaves the error as rclone gave it when no instance set the flag, or the start failed otherwise', async () => {
     const unknown = refusedWith('Error: unknown flag: --bwlimitt\n', instances);
     await expect(unknown.ensure()).rejects.toThrow(/^rclone rcd exited with code 1 before answering: Error: unknown flag: --bwlimitt$/);
@@ -490,6 +557,22 @@ describe.skipIf(!(await commandExists('rclone')))('SharedRcd against a real rclo
 
   afterAll(async () => {
     if (dir) await rm(dir, { recursive: true, force: true });
+  });
+
+  it('names the instance whose extra_flags give a backend option a value rclone refuses', { timeout: 30_000 }, async () => {
+    const shared = new SharedRcd({
+      configPath: path.join(dir, 'rclone.conf'),
+      addr: `127.0.0.1:${await freePort()}`,
+      flags: () => rcloneFlags([rclone('nas', { extra_flags: ['--sftp-set-modtime=maybe'] })]),
+      log: () => {},
+    });
+    try {
+      await expect(shared.ensure()).rejects.toThrow(
+        /^rclone rcd did not start: invalid value for --sftp-set-modtime in the extra_flags of "NAS" \(nas\): /,
+      );
+    } finally {
+      await shared.stop();
+    }
   });
 
   it('names the instance whose extra_flags hold a misspelt backend option (R129)', { timeout: 30_000 }, async () => {

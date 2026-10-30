@@ -59,8 +59,8 @@ class FakeChild extends EventEmitter {
   }
 }
 
-/** Answers one rc post; `child` is the latest spawned FakeChild. */
-type Route = (path: string, child: FakeChild | undefined) => Response | Promise<Response>;
+/** Answers one rc post; `child` is the latest spawned FakeChild, `signal` the post's own. */
+type Route = (path: string, child: FakeChild | undefined, signal: AbortSignal | undefined) => Response | Promise<Response>;
 
 interface Harness {
   rcd: Rcd;
@@ -77,7 +77,7 @@ interface Harness {
 const ownPid: Route = (p, child) => Response.json(p === 'core/pid' ? { pid: child?.pid } : {});
 
 function harness(
-  opts: { route?: Route; addr?: string; extraFlags?: string[]; child?: () => FakeChild } = {},
+  opts: { route?: Route; addr?: string; extraFlags?: string[]; child?: () => FakeChild; env?: NodeJS.ProcessEnv } = {},
 ): Harness {
   const children: FakeChild[] = [];
   const route = opts.route ?? ownPid;
@@ -86,13 +86,14 @@ function harness(
     children.push(child);
     return child;
   });
-  const fetchMock = vi.fn<typeof fetch>(async (input) =>
-    route(new URL(String(input)).pathname.slice(1), children.at(-1)),
+  const fetchMock = vi.fn<typeof fetch>(async (input, init) =>
+    route(new URL(String(input)).pathname.slice(1), children.at(-1), init?.signal ?? undefined),
   );
   const rcd = new Rcd({
     configPath: CONFIG,
     addr: opts.addr ?? ADDR,
     extraFlags: opts.extraFlags,
+    env: opts.env,
     spawn: spawnMock as unknown as typeof spawn,
     fetch: fetchMock,
   });
@@ -118,6 +119,12 @@ function answering(answers: Record<string, unknown>): Route {
 
 const refused = (): Promise<Response> => Promise.reject(new TypeError('fetch failed'));
 
+/** An answer that never comes: rejects with the abort reason once `signal` aborts. */
+const hang = (signal: AbortSignal | undefined): Promise<Response> =>
+  new Promise((_resolve, reject) => {
+    signal?.addEventListener('abort', () => reject(signal.reason as Error));
+  });
+
 /** The settled value of `p`, error or not, so a rejection is never left unhandled. */
 const outcome = (p: Promise<unknown>): Promise<unknown> =>
   p.then(
@@ -138,6 +145,7 @@ describe('Rcd.call', () => {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ fs: '/a', remote: '' }),
+      signal: expect.any(AbortSignal),
     });
     expect(h.spawnMock).not.toHaveBeenCalled();
   });
@@ -178,6 +186,46 @@ describe('Rcd.call', () => {
     const err = await outcome(h.rcd.call('core/stats'));
     expect(err).toMatchObject({ status: 500, message: 'HTTP 500' });
   });
+
+  it('gives up on a call rcd does not answer within 120 s, with an RcloneError of status 0', async () => {
+    vi.useFakeTimers();
+    const h = harness({ route: (_p, _child, signal) => hang(signal) });
+    let settled = false;
+    const result = outcome(
+      h.rcd.call('operations/stat', { fs: '/a', remote: 'x' }).finally(() => {
+        settled = true;
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(119_900);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    const err = await result;
+    expect(err).toBeInstanceOf(RcloneError);
+    expect(err).toMatchObject({ status: 0, message: 'rclone rcd did not answer operations/stat within 120 s' });
+  });
+
+  it('wraps a request or an answer that breaks off as an RcloneError saying rcd is unreachable', async () => {
+    const cause = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5999'), { code: 'ECONNREFUSED' });
+    const down = harness({ route: () => Promise.reject(new TypeError('fetch failed', { cause })) });
+    const err = await outcome(down.rcd.call('core/stats'));
+    expect(err).toBeInstanceOf(RcloneError);
+    expect(err).toMatchObject({ status: 0, message: 'rclone rcd unreachable: fetch failed (ECONNREFUSED)' });
+    const cut = harness({
+      route: () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new TypeError('terminated'));
+            },
+          }),
+        ),
+    });
+    expect(await outcome(cut.rcd.call('core/stats'))).toMatchObject({
+      name: 'RcloneError',
+      status: 0,
+      message: 'rclone rcd unreachable: terminated',
+    });
+  });
 });
 
 describe('Rcd.ensure', () => {
@@ -211,6 +259,58 @@ describe('Rcd.ensure', () => {
     // Windows spells it `Path`; the copy keeps the parent's spelling.
     const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH');
     expect(pathKey && env[pathKey]).toBe(process.env.PATH);
+  });
+
+  it('starts the child with the env it was given, without its RCLONE_* settings', async () => {
+    vi.stubEnv('AIM_ONLY_IN_THIS_PROCESS', 'x');
+    const h = harness({ env: { PATH: '/opt/bin', TZ: 'Europe/London', RCLONE_DRY_RUN: 'true', RCLONE_CONFIG_PASS: 'secret' } });
+    await h.rcd.ensure();
+    expect(h.spawnMock.mock.calls[0][2].env).toEqual({ PATH: '/opt/bin', TZ: 'Europe/London', RCLONE_CONFIG_PASS: 'secret' });
+  });
+
+  it('counts the children it spawned in starts, a failed start included (R109)', async () => {
+    const h = harness();
+    expect(h.rcd.starts).toBe(0);
+    await h.rcd.ensure();
+    await h.rcd.ensure();
+    expect(h.rcd.starts).toBe(1);
+    h.children[0].exit(1);
+    await once(h.children[0], 'close');
+    await h.rcd.ensure();
+    expect(h.rcd.starts).toBe(2);
+    const refusing = harness({
+      route: refused,
+      child: () => {
+        const c = new FakeChild();
+        c.exit(1);
+        return c;
+      },
+    });
+    expect(await outcome(refusing.rcd.ensure())).toBeInstanceOf(SysError);
+    expect(refusing.rcd.starts).toBe(1);
+  });
+
+  it('gives each readiness probe 1 s, so a probe left hanging does not use up the start budget', async () => {
+    vi.useFakeTimers();
+    let probes = 0;
+    const h = harness({
+      route: (_p, child, signal) => {
+        probes += 1;
+        return probes === 1 ? hang(signal) : Response.json({ pid: child?.pid });
+      },
+    });
+    let settled = false;
+    const result = outcome(
+      h.rcd.ensure().finally(() => {
+        settled = true;
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(900);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(settled).toBe(true);
+    expect(await result).toBeUndefined();
+    expect(h.paths()).toEqual(['core/pid', 'core/pid']);
   });
 
   it('polls core/pid until our child answers with its pid', async () => {
@@ -404,6 +504,64 @@ describe('Rcd.stop', () => {
     await done;
     expect(stopped).toBe(true);
     expect(h.children[0].signals).toEqual(['SIGTERM', 'SIGKILL']);
+  });
+
+  it('makes a second concurrent stop() wait for the same exit', async () => {
+    const h = harness();
+    await h.rcd.ensure();
+    h.children[0].diesOn = ['SIGKILL'];
+    vi.useFakeTimers();
+    let second = false;
+    const first = h.rcd.stop();
+    const again = h.rcd.stop().then(() => {
+      second = true;
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(second).toBe(false);
+    await vi.advanceTimersByTimeAsync(2_100);
+    await Promise.all([first, again]);
+    expect(second).toBe(true);
+    expect(h.children[0].signals).toEqual(['SIGTERM', 'SIGKILL']);
+  });
+
+  it('stops a start in flight: the start fails, and stop() returns once it has', async () => {
+    vi.useFakeTimers();
+    let up = false;
+    const h = harness({ route: (_p, child) => (up ? Response.json({ pid: child?.pid }) : refused()) });
+    const started = outcome(h.rcd.ensure());
+    // Probes at 0, 100 and 200 ms were refused; the next is due at 300 ms.
+    await vi.advanceTimersByTimeAsync(250);
+    let stopped = false;
+    const stopping = h.rcd.stop().then(() => {
+      stopped = true;
+    });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(stopped).toBe(false);
+    await vi.advanceTimersByTimeAsync(100);
+    await stopping;
+    const err = await started;
+    expect(err).toBeInstanceOf(SysError);
+    expect((err as Error).message).toMatch(/^rclone rcd was stopped before it answered/);
+    expect(h.children[0].signals).toEqual(['SIGTERM']);
+    // So the next ensure() spawns a fresh child rather than joining the failed start.
+    up = true;
+    await h.rcd.ensure();
+    expect(h.spawnMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails a start that stop() overtook, though the child answered meanwhile', async () => {
+    let stopping: Promise<void> | undefined;
+    const h: Harness = harness({
+      route: (_p, child) => {
+        stopping ??= h.rcd.stop();
+        return Response.json({ pid: child?.pid });
+      },
+    });
+    const err = await outcome(h.rcd.ensure());
+    await stopping;
+    expect(err).toBeInstanceOf(SysError);
+    expect((err as Error).message).toMatch(/^rclone rcd was stopped before it answered/);
+    expect(h.children[0].signals).toEqual(['SIGTERM']);
   });
 
   it('resolves without spawning when rcd never started', async () => {

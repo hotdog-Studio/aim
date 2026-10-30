@@ -247,6 +247,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     const rcd = new SharedRcd({
       configPath: path.join(opts.configDir, 'rclone', 'rclone.conf'),
       addr: opts.rcloneAddr,
+      env,
       flags: () => rcloneFlags(settings.enabledExporters()),
       log,
     });

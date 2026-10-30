@@ -8,6 +8,7 @@ import { EXPECTED_SCHEMA_VERSION, schemaVersion } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import { createWorker, migrationsBeside } from './app.ts';
 import type { WorkerOptions } from './app.ts';
+import type { SharedRcdOptions } from './rclone/shared.ts';
 
 const CORE_MIGRATIONS = path.join(import.meta.dirname, '..', '..', '..', 'packages', 'core', 'migrations');
 const WORKER_MODULES = path.join(import.meta.dirname, '..', 'node_modules');
@@ -26,10 +27,26 @@ vi.mock('@aim/core/db', async (importOriginal) => {
   };
 });
 
+// Records the options of every shared rcd the worker builds.
+const rcdOptions = vi.hoisted(() => [] as SharedRcdOptions[]);
+vi.mock('./rclone/shared.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./rclone/shared.ts')>();
+  return {
+    ...actual,
+    SharedRcd: class extends actual.SharedRcd {
+      constructor(opts: SharedRcdOptions) {
+        super(opts);
+        rcdOptions.push(opts);
+      }
+    },
+  };
+});
+
 let configDir: string;
 
 beforeEach(async () => {
   opened.length = 0;
+  rcdOptions.length = 0;
   configDir = await mkdtemp(path.join(tmpdir(), 'aim-app-'));
 });
 afterEach(async () => {
@@ -110,6 +127,15 @@ describe('createWorker migrations folder', () => {
     expect(migrationsBeside(configDir)).toBeUndefined();
     await mkdir(path.join(configDir, 'migrations'));
     expect(migrationsBeside(configDir)).toBe(path.join(configDir, 'migrations'));
+  });
+});
+
+describe('createWorker rclone rcd', () => {
+  it('starts rcd with the worker’s env, not the process’s', async () => {
+    const env = { AIM_FAKE_DEVICES: path.join(configDir, 'fake'), PATH: path.join(configDir, 'bin') };
+    const worker = await createWorker(options({ env }));
+    await worker.stop();
+    expect(rcdOptions.map((o) => o.env)).toEqual([env]);
   });
 });
 

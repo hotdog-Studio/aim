@@ -179,6 +179,14 @@ describe('the rclone config', () => {
     expect(RcloneConfigSchema.safeParse({ remote: 'b2', extra_flags: ['--sftp-set-modtime=true', '--s3-storage-class='] }).success).toBe(true);
   });
 
+  it('gives a flag both off the allowlist and denied one issue', () => {
+    const issues = RcloneConfigSchema.safeParse({ remote: 'b2', extra_flags: ['--sftp-ssh', '--fast-list', '--sftp-host'] }).error?.issues;
+    expect(issues?.map((i) => [i.path.join('.'), i.message])).toEqual([
+      ['extra_flags.0', 'Flag not allowed'],
+      ['extra_flags.2', 'Flag not allowed'],
+    ]);
+  });
+
   it('refuses the backend options that run a program, which the pattern lets through (R105)', () => {
     const running = [
       "--webdav-bearer-token-command=sh -c 'id > /tmp/x'",
@@ -242,12 +250,18 @@ describe('the rclone config', () => {
     const accepted = ['', 'off', '20M', '1.5G', '512k', '10M:1M', '10M:off', '08:00,5M 23:00,off', 'Sat-10:00,20M', 'Mon-08:00,512k 18:00,10M:1M'];
     expect(accepted.filter((bwlimit) => !RcloneConfigSchema.safeParse({ remote: 'b2', bwlimit }).success)).toEqual([]);
     // rclone takes one day per timetable entry: a range such as Mon-Fri would stop rcd from starting.
-    const refused = ['20 MB', 'fast', '20MB', 'M', '-5M', 'off:5M', '24:00,5M', '08:60,5M', '8:00,5M', '08:00 5M', '08:00,5M  23:00,off', 'Sat10:00,5M', 'Mon-Fri-08:00,5M', ' 20M'];
+    const refused = ['20 MB', 'fast', '20MB', 'M', '-5M', 'off:5M', '24:00,5M', '08:60,5M', '8:00,5M', '08:00 5M', '08:00,5M  23:00,off', 'Sat10:00,5M', 'Mon-Fri-08:00,5M', ' 20 MB '];
     for (const bwlimit of refused) {
       expect(RcloneConfigSchema.safeParse({ remote: 'b2', bwlimit }).error?.issues.map((i) => [i.path.join('.'), i.message])).toEqual([
         ['bwlimit', 'Not a bandwidth limit (e.g. 20M, 10M:1M or 08:00,5M 23:00,off)'],
       ]);
     }
+  });
+
+  it('takes a bandwidth limit with spaces around it, which rcd gets trimmed (R108)', () => {
+    const padded = [' 20M', '20M ', ' 08:00,5M 23:00,off ', '   '];
+    expect(padded.filter((bwlimit) => !RcloneConfigSchema.safeParse({ remote: 'b2', bwlimit }).success)).toEqual([]);
+    expect(rcloneFlags([{ id: 'nas', type: 'rclone', name: 'NAS', enabled: true, order: 0, config: { bwlimit: ' 20M' } }]).flags).toEqual(['--bwlimit', '20M']);
   });
 
   it('refuses a flag off the allowlist, an empty remote and out-of-range transfers', () => {
@@ -387,6 +401,30 @@ describe('export through a stand-in rcd', () => {
     fake.modTimes.set(at(DST_FS, `${DATED}/B.JPG`), new Date(MTIME - 1900).toISOString());
     fake.info = { ...fake.info, Precision: 2e9 };
     expect((await runExport({}, files)).map((r) => r.status)).toEqual(['skipped', 'skipped']);
+  });
+
+  it('takes a modtime exactly a second off as the same file and a millisecond more as another, on a fine backend (R106)', async () => {
+    const files = [media('DCIM/A.JPG'), media('DCIM/B.JPG')];
+    const fake = installed().serve(...files);
+    for (const f of files) fake.objects.set(at(DST_FS, `${DATED}/${path.posix.basename(f.relpath)}`), f.size);
+    fake.modTimes.set(at(DST_FS, `${DATED}/A.JPG`), new Date(MTIME + 1000).toISOString());
+    fake.modTimes.set(at(DST_FS, `${DATED}/B.JPG`), new Date(MTIME - 1001).toISOString());
+    const results = await runExport({ transfers: 1 }, files);
+    expect(results.map((r) => [r.status, r.location])).toEqual([
+      ['skipped', `${DST_FS}/${DATED}/A.JPG`],
+      ['done', `${DST_FS}/${DATED}/B_1.JPG`],
+    ]);
+  });
+
+  it('decides by size alone from a Precision of exactly one hour, and by modtime just below it (R106)', async () => {
+    const file = media();
+    const fake = installed().serve(file);
+    fake.objects.set(at(DST_FS, NAME), file.size);
+    fake.modTimes.set(at(DST_FS, NAME), new Date(MTIME + 2 * HOUR).toISOString());
+    fake.info = { ...fake.info, Precision: 3600e9 };
+    expect(await runExport({}, [file])).toMatchObject([{ status: 'skipped', location: `${DST_FS}/${NAME}` }]);
+    fake.info = { ...fake.info, Precision: 3600e9 - 1 };
+    expect(await runExport({}, [file])).toMatchObject([{ status: 'done', location: `${DST_FS}/${DATED}/DSC04512_1.ARW` }]);
   });
 
   it('sends a same-size file of another modtime to the first free _n, which the next run skips (R106)', async () => {
@@ -572,6 +610,21 @@ describe('export through a stand-in rcd', () => {
     expect(fake.stopJob).toHaveBeenCalledWith(1);
   });
 
+  it('gives up on a copy whose job/stop failed once cancelled, rather than waiting it out', async () => {
+    const file = media('DCIM/BIG.MP4', 10_000);
+    const fake = installed().serve(file);
+    // A copy that would run for days, and an rcd that does not stop it.
+    fake.polls = () => 1_000_000;
+    fake.stopJob.mockRejectedValue(new RcloneError(0, 'rclone rcd did not answer job/stop within 120 s'));
+    const ctx = context();
+    const done = runExport({}, [file], ctx);
+    await vi.waitFor(() => expect(fake.copyFile).toHaveBeenCalled());
+    ctx.cancel();
+    expect(await done).toEqual([]);
+    expect(fake.stopJob).toHaveBeenCalledTimes(1);
+    expect(ctx.logs).toEqual(['warn: rclone job 1 was not stopped: rclone rcd did not answer job/stop within 120 s']);
+  });
+
   it('stops what is in flight when the consumer stops early', async () => {
     const files = [media('DCIM/SMALL.JPG', 10), media('DCIM/BIG.MP4', 10_000)];
     const fake = installed().serve(...files);
@@ -711,7 +764,11 @@ async function serveSftp(root: string, config: string): Promise<{ port: number; 
   child.stderr.setEncoding('utf8');
   let seen = '';
   const port = await new Promise<number>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`rclone serve sftp did not start: ${seen}`)), 15_000);
+    // A server that never says it listens is killed, so no child outlives the suite.
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error(`rclone serve sftp did not start: ${seen}`));
+    }, 15_000);
     child.stderr.on('data', (chunk: string) => {
       seen += chunk;
       const m = /listening on \S*:(\d+)/i.exec(seen);

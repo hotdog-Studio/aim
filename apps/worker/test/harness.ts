@@ -47,8 +47,9 @@ async function writeFakeCards(fakeDir: string, fakeCards: NonNullable<StartOverr
 /**
  * A real worker on a random loopback port with a temp config dir and fake
  * cards. The env is built from scratch so the developer's AIM_* values never
- * reach a test; `TZ` defaults to UTC and can be overridden. The rclone rc API
- * gets a free loopback port. `stop()` stops the worker, then removes the temp dir.
+ * reach a test; `TZ` defaults to UTC and can be overridden, and `PATH` is the
+ * process's, which rcd is spawned with. The rclone rc API gets a free loopback
+ * port. `stop()` stops the worker, then removes the temp dir.
  */
 export async function startWorker(overrides: StartOverrides = {}): Promise<TestWorker> {
   const { fakeCards = {}, fixtureCards = [], env: extraEnv, prepare, ...rest } = overrides;
@@ -62,7 +63,7 @@ export async function startWorker(overrides: StartOverrides = {}): Promise<TestW
     // Never the real 5572: parallel test files each get their own rcd.
     rcloneAddr: `127.0.0.1:${await freePort()}`,
     ...rest,
-    env: { AIM_FAKE_DEVICES: fakeDir, TZ: 'UTC', ...extraEnv },
+    env: { AIM_FAKE_DEVICES: fakeDir, TZ: 'UTC', PATH: process.env.PATH, ...extraEnv },
   };
   let handle: WorkerHandle;
   try {

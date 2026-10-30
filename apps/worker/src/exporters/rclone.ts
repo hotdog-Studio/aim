@@ -25,6 +25,7 @@ const RATE = /^\d+(?:\.\d+)?[BKMGTP]?$/i;
 /** One timetable entry: an optional day, the time, and the bandwidth from then on. */
 const TIMETABLE_ENTRY = /^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)-)?([01]\d|2[0-3]):[0-5]\d,(\S+)$/;
 const NOT_A_BWLIMIT = 'Not a bandwidth limit (e.g. 20M, 10M:1M or 08:00,5M 23:00,off)';
+const FLAG_NOT_ALLOWED = 'Flag not allowed';
 
 /** `off`, or a rate optionally followed by `:<rate|off>` (upload:download). */
 function isBandwidth(text: string): boolean {
@@ -49,14 +50,20 @@ export const RcloneConfigSchema = FolderLayoutSchema.omit({ sidecars: true }).ex
   path: z.string().default(''),
   transfers: z.number().int().min(1).max(32).default(4),
   checksum: z.boolean().default(true),
-  // rclone's limiter is process-wide: the shared rcd starts with one `--bwlimit` (R108).
+  // rclone's limiter is process-wide: the shared rcd starts with one `--bwlimit` (R108), trimmed.
   bwlimit: z
     .string()
-    .refine(isBwlimit, NOT_A_BWLIMIT)
+    .refine((text) => isBwlimit(text.trim()), NOT_A_BWLIMIT)
     .default('')
     .meta({ description: 'Bandwidth limit shared by every rclone instance, e.g. 20M or a timetable 08:00,5M 23:00,off' }),
+  // A flag off the allowlist is not also checked against the deny list: one issue per flag.
   extra_flags: z
-    .array(z.string().regex(RCLONE_FLAG_ALLOWLIST, 'Flag not allowed').refine((f) => !isDeniedFlag(f), 'Flag not allowed'))
+    .array(
+      z
+        .string()
+        .regex(RCLONE_FLAG_ALLOWLIST, { message: FLAG_NOT_ALLOWED, abort: true })
+        .refine((f) => !isDeniedFlag(f), FLAG_NOT_ALLOWED),
+    )
     .default([]),
 });
 export type RcloneConfig = z.infer<typeof RcloneConfigSchema>;
@@ -137,7 +144,7 @@ const isDirNotFound = (err: unknown): boolean =>
   err instanceof RcloneError && err.message.toLowerCase().includes('directory not found');
 
 const flagProblems = (flags: string[]): string[] =>
-  flags.filter((f) => !isAllowedFlag(f)).map((f) => `Flag not allowed: ${f}`);
+  flags.filter((f) => !isAllowedFlag(f)).map((f) => `${FLAG_NOT_ALLOWED}: ${f}`);
 
 /** Starts rcd; why `remote` cannot be used when rclone.conf has no remote of that name. */
 async function unknownRemote(rcd: RcClient, remote: string): Promise<string | undefined> {
@@ -253,7 +260,8 @@ class RcloneExport {
   private readonly started: Array<Promise<void>> = [];
   private readonly arrivals = new Arrivals();
   private readonly jobs = new Map<number, InFlight>();
-  private readonly stopsSent = new Set<number>();
+  /** Each job's `job/stop`, sent at most once, and whether it landed. */
+  private readonly stops = new Map<number, Promise<boolean>>();
   private readonly claims = new DestinationClaims(claimKeyOf);
   private readonly dstFs: string;
   private readonly cfg: RcloneConfig;
@@ -375,24 +383,32 @@ class RcloneExport {
     return { file, status: 'done', location, verified: this.verified };
   }
 
-  /** Polls `job/status` until the job ends, sooner at first; a cancel stops the job on the way. */
+  /**
+   * Polls `job/status` until the job ends, sooner at first; a cancel stops the job on the way,
+   * and when rclone would not stop it, the copy is left to end on its own rather than waited out.
+   */
   private async waitJob(id: number, polls: number): Promise<JobStatus> {
-    if (this.isStopped()) await this.stopJob(id);
+    if (this.isStopped() && !(await this.stopJob(id))) return { finished: true, success: false, error: CANCELLED };
     const status = await this.rcd.jobStatus(id);
     if (status.finished) return status;
     await sleep(Math.min(POLL_MS, FIRST_POLL_MS * 2 ** polls));
     return this.waitJob(id, polls + 1);
   }
 
-  /** `job/stop`, once per job; when it fails, the polls still see the job end or rcd gone. */
-  private async stopJob(id: number): Promise<void> {
-    if (this.stopsSent.has(id)) return;
-    this.stopsSent.add(id);
-    try {
-      await this.rcd.stopJob(id);
-    } catch (err) {
-      this.ctx.log('warn', `rclone job ${id} was not stopped: ${rcError(err)}`);
+  /** `job/stop`, once per job: whether it landed. */
+  private stopJob(id: number): Promise<boolean> {
+    let stop = this.stops.get(id);
+    if (stop === undefined) {
+      stop = this.rcd.stopJob(id).then(
+        () => true,
+        (err: unknown) => {
+          this.ctx.log('warn', `rclone job ${id} was not stopped: ${rcError(err)}`);
+          return false;
+        },
+      );
+      this.stops.set(id, stop);
     }
+    return stop;
   }
 
   /** One round of `core/stats`, unless the last one is still out. */

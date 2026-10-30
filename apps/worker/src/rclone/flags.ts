@@ -17,15 +17,17 @@ export const RCLONE_FLAG_ALLOWLIST = new RegExp(
 
 /**
  * The endings of backend option names the allowlist's pattern would let through but rcd must
- * never get: options that run a program (R105), and options that point a backend elsewhere or
- * carry a credential (R115). rcd's flags apply to every remote of that backend, so one
- * `--sftp-host=attacker` would send each sftp remote's stored password to the attacker.
+ * never get: options that run a program (R105), and options that point a backend elsewhere (a
+ * proxy included) or carry a credential (R115). rcd's flags apply to every remote of that backend,
+ * so one `--sftp-host=attacker` would send each sftp remote's stored password to the attacker.
  */
 const DENIED_ENDINGS = [
   '-command',
   '-host',
   '-url',
   '-endpoint',
+  '-proxy',
+  '-socks-proxy',
   '-port',
   '-user',
   '-pass',

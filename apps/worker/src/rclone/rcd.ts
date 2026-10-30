@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcessByStdio } from 'node:child_process';
 import type { Readable } from 'node:stream';
+import { messageOf } from '../errors.ts';
 import { SysError } from '../sys.ts';
 
 /** How AIM starts and reaches `rclone rcd`. */
@@ -11,6 +12,8 @@ export interface RcdOptions {
   addr?: string;
   /** Appended to the rcd argv verbatim; the caller allowlists them. */
   extraFlags?: string[];
+  /** The worker's env, which rcd starts with less its RCLONE_* settings; `process.env` when omitted. */
+  env?: NodeJS.ProcessEnv;
   /** Test seam: replaces `node:child_process` spawn. */
   spawn?: typeof spawn;
   /** Test seam: replaces the global fetch. */
@@ -64,6 +67,13 @@ const DEFAULT_ADDR = '127.0.0.1:5572';
 /** How long a new rcd has to answer `core/pid` with its own pid. */
 const READY_TIMEOUT_MS = 10_000;
 const POLL_MS = 100;
+/** How long one `core/pid` probe may take, so a probe left hanging does not use up READY_TIMEOUT_MS. */
+const PROBE_TIMEOUT_MS = 1_000;
+/**
+ * How long any other rc call may take: above rclone's own 1 min connect timeout, so a remote that
+ * cannot be reached fails in rclone's words; a wedged rcd (a hung mount, say) fails here.
+ */
+const CALL_TIMEOUT_MS = 120_000;
 /** How long the child has to exit after SIGTERM, and again after SIGKILL. */
 const STOP_GRACE_MS = 3_000;
 /** The stderr kept for error messages. */
@@ -86,7 +96,7 @@ function rcdEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   );
 }
 
-/** A non-2xx rc answer: its HTTP status and rclone's `error` text. */
+/** A failed rc call: a non-2xx answer's HTTP status and rclone's `error` text, or status 0 when no answer came. */
 export class RcloneError extends Error {
   readonly status: number;
 
@@ -121,6 +131,13 @@ async function settlesWithin(p: Promise<void>, ms: number): Promise<boolean> {
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** An rc answer, read whole. */
+interface Answer {
+  ok: boolean;
+  status: number;
+  text: string;
 }
 
 type RcdProcess = ChildProcessByStdio<null, Readable, Readable>;
@@ -189,10 +206,13 @@ class RcdChild {
 export class Rcd {
   private readonly addr: string;
   private readonly args: string[];
+  private readonly env: NodeJS.ProcessEnv | undefined;
   private readonly spawnFn: typeof spawn;
   private readonly fetchFn: typeof fetch;
   private proc: RcdChild | null = null;
   private starting: Promise<void> | null = null;
+  /** Settles once every stop() so far has seen its child exit and the start it cut short fail. */
+  private stopped: Promise<void> = Promise.resolve();
   private spawned = 0;
 
   constructor(opts: RcdOptions) {
@@ -206,6 +226,7 @@ export class Rcd {
       opts.configPath,
       ...(opts.extraFlags ?? []),
     ];
+    this.env = opts.env;
     this.spawnFn = opts.spawn ?? spawn;
     this.fetchFn = opts.fetch ?? fetch;
   }
@@ -227,11 +248,13 @@ export class Rcd {
     await this.starting;
   }
 
-  /** POSTs `body` to the rc `path`; a non-2xx answer throws RcloneError. Does not start rcd. */
+  /**
+   * POSTs `body` to the rc `path`; a non-2xx answer, no answer within CALL_TIMEOUT_MS, or no
+   * answer at all throws RcloneError. Does not start rcd.
+   */
   async call<T>(path: string, body: Record<string, unknown> = {}): Promise<T> {
-    const res = await this.post(path, body);
-    const text = await res.text();
-    if (!res.ok) throw new RcloneError(res.status, errorText(res.status, text));
+    const { ok, status, text } = await this.post(path, body, CALL_TIMEOUT_MS);
+    if (!ok) throw new RcloneError(status, errorText(status, text));
     return JSON.parse(text) as T;
   }
 
@@ -299,11 +322,18 @@ export class Rcd {
     return list ?? [];
   }
 
-  /** Stops the child (SIGTERM, then SIGKILL) and waits for it; safe to repeat. */
+  /**
+   * Stops the child (SIGTERM, then SIGKILL) and waits for it to exit, and for a start it cut
+   * short to fail; a stop() while another is under way waits for that one too. Safe to repeat.
+   */
   async stop(): Promise<void> {
     const proc = this.proc;
     this.proc = null;
-    await proc?.terminate();
+    const starting = this.starting?.catch(() => undefined);
+    const stopping = Promise.all([this.stopped, proc?.terminate(), starting]).then(() => undefined);
+    // A failed stop is this caller's to see; a later stop() still waits for it, then goes on.
+    this.stopped = stopping.catch(() => undefined);
+    await stopping;
   }
 
   private async start(): Promise<void> {
@@ -312,7 +342,7 @@ export class Rcd {
       this.spawnFn(RCLONE, this.args, {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
-        env: rcdEnv(process.env),
+        env: rcdEnv(this.env ?? process.env),
       }),
     );
     this.proc = proc;
@@ -327,18 +357,19 @@ export class Rcd {
 
   /**
    * Polls `core/pid` every POLL_MS until it answers with our child's pid, so an rcd some other
-   * process left on the port is never driven (R101); fails once the child ends, or at `deadline`.
-   * `foreignPid` is the last other pid that answered.
+   * process left on the port is never driven (R101); fails once the child ends, once stop() has
+   * taken it, or at `deadline`. `foreignPid` is the last other pid that answered.
    */
   private async waitReady(proc: RcdChild, deadline: number, foreignPid?: number): Promise<void> {
+    if (this.proc !== proc) throw this.startError(proc, 'rclone rcd was stopped before it answered', foreignPid);
     if (proc.ended) throw this.startError(proc, proc.endReason(), foreignPid);
     const left = deadline - Date.now();
     if (left <= 0) {
       const reason = `rclone rcd did not answer on ${this.addr} within ${READY_TIMEOUT_MS / 1000} s`;
       throw this.startError(proc, reason, foreignPid);
     }
-    const pid = await this.answeringPid(left);
-    if (pid !== undefined && pid === proc.child.pid) return;
+    const pid = await this.answeringPid(Math.min(left, PROBE_TIMEOUT_MS));
+    if (pid !== undefined && pid === proc.child.pid && this.proc === proc) return;
     await sleep(Math.min(POLL_MS, left));
     return this.waitReady(proc, deadline, pid ?? foreignPid);
   }
@@ -346,21 +377,34 @@ export class Rcd {
   /** The pid the rcd on `addr` reports from `core/pid`; undefined while nothing answers with one. */
   private async answeringPid(timeoutMs: number): Promise<number | undefined> {
     try {
-      const res = await this.post('core/pid', {}, AbortSignal.timeout(timeoutMs));
-      const { pid } = JSON.parse(await res.text()) as { pid?: unknown };
-      return res.ok && typeof pid === 'number' ? pid : undefined;
+      const { ok, text } = await this.post('core/pid', {}, timeoutMs);
+      const { pid } = JSON.parse(text) as { pid?: unknown };
+      return ok && typeof pid === 'number' ? pid : undefined;
     } catch {
       return undefined; // not listening yet, or not rclone
     }
   }
 
-  private post(path: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<Response> {
-    return this.fetchFn(`http://${this.addr}/${path}`, {
-      method: 'POST',
-      headers: JSON_HEADERS,
-      body: JSON.stringify(body),
-      signal,
-    });
+  /** POSTs `body` to the rc `path` and reads the answer; RcloneError (status 0) when none came within `timeoutMs`. */
+  private async post(path: string, body: Record<string, unknown>, timeoutMs: number): Promise<Answer> {
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), timeoutMs);
+    try {
+      const res = await this.fetchFn(`http://${this.addr}/${path}`, {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: JSON.stringify(body),
+        signal: abort.signal,
+      });
+      return { ok: res.ok, status: res.status, text: await res.text() };
+    } catch (err) {
+      const reason = abort.signal.aborted
+        ? `rclone rcd did not answer ${path} within ${timeoutMs / 1000} s`
+        : `rclone rcd unreachable: ${messageOf(err)}`;
+      throw new RcloneError(0, reason);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** `reason`, the port's holder when another rcd answered, and the stderr tail. */
