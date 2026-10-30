@@ -1,0 +1,38 @@
+# The e2e stack (plan Tasks 57–58): the built image with fake devices, the fixture cards and the
+# test hooks, driven by scripts/smoke.mjs (and Task 58's Cypress suite). Jenkins builds the image
+# as $APP_IMAGE; locally `corepack pnpm preflight:image` builds `aim` and runs the whole cycle.
+#
+#   docker compose -f docker-compose.e2e.yml -p aim-e2e up -d --wait
+#   node scripts/smoke.mjs
+#   docker compose -f docker-compose.e2e.yml -p aim-e2e down -v --remove-orphans
+#
+# ./e2e is gitignored and outlives `down -v` (bind mounts): /setup only works on an empty
+# ./e2e/config. The container runs as root, so on Linux what it writes there is root-owned; the
+# Jenkinsfile hands ./e2e back to the build user after the run.
+services:
+  aim:
+    image: ${APP_IMAGE:-aim}
+    # Docker's 10 s default would SIGKILL the worker inside its 30 s grace.
+    stop_grace_period: 40s
+    ports: ["127.0.0.1:8000:8000"]
+    # No AIM_USERNAME/AIM_PASSWORD, so the login is created on /setup; no TZ, so dates are UTC.
+    environment:
+      - AIM_AUTH=on
+      - AIM_FAKE_DEVICES=/fake
+      - AIM_TEST_HOOKS=1
+      - AIM_TEST_CARDS=/cards
+      - AIM_ALLOWED_ROOTS=/import
+    volumes:
+      - ./e2e/config:/config
+      - ./e2e/fake:/fake
+      - ./e2e/import:/import
+      - ./test/fixtures/cards:/cards:ro
+      # A drop-in transform in /config/plugins, loaded at the worker's start, which the smoke
+      # test enables (only the image can show a drop-in resolving `zod` through the app's modules).
+      - ./apps/worker/test/fixtures/plugins/proxy-transform.mjs:/config/plugins/proxy-transform.mjs:ro
+    # The image's own check keeps Docker's 30 s interval; here `up --wait` returns as soon as
+    # /api/health answers. The test is the image's.
+    healthcheck:
+      interval: 2s
+      timeout: 5s
+      retries: 30

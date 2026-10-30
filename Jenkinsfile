@@ -29,6 +29,7 @@
 //   Build image      → Dockerfile               (plan Task 56)
 //   Component tests  → apps/web/cypress.config.ts (Task 35)
 //   E2E tests        → docker-compose.e2e.yml   (Tasks 57–58)
+//   Cypress e2e      → apps/web/cypress/e2e     (Task 58; the smoke test runs without it)
 
 // Push the build outcome to ntfy (topic `ci`). Missing credential → a log line,
 // never a failed build. Only failures/aborts and the first green after a
@@ -132,6 +133,8 @@ node {
     }
 
     stage('Run Unit & Integration Tests') {
+        // The scripts' node:test specs (start.mjs, the container's supervisor), as in preflight.
+        runGated('pnpm test:scripts')
         // One Vitest workspace (core, worker, web). `pnpm test:ci` writes
         // results/vitest/test-results.xml (junit) and coverage/lcov.info (v8).
         runGated('pnpm test:ci')
@@ -172,12 +175,18 @@ node {
 
     stage('Run E2E Tests') {
         // The built image, started with fake devices and the fixture cards
-        // (docker-compose.e2e.yml), driven by Cypress through the browser.
+        // (docker-compose.e2e.yml): scripts/smoke.mjs imports a card over HTTP,
+        // then Cypress drives it through the browser.
         // Sequential, one stack, same reasoning as another-project's E2E lanes.
         if (fileExists('docker-compose.e2e.yml')) {
             sh 'docker compose -f docker-compose.e2e.yml -p aim-e2e down -v --remove-orphans || true'
             runGated('docker compose -f docker-compose.e2e.yml -p aim-e2e up -d --wait')
-            runGated('pnpm --filter @aim/web cypress:e2e')
+            runGated('node scripts/smoke.mjs')
+            if (fileExists('apps/web/cypress/e2e')) {
+                runGated('pnpm --filter @aim/web cypress:e2e')
+            } else {
+                echo 'Skipping Cypress e2e — no apps/web/cypress/e2e yet (plan Task 58)'
+            }
         } else {
             echo 'Skipping e2e — no docker-compose.e2e.yml yet (plan Tasks 57–58)'
         }
@@ -190,6 +199,10 @@ node {
             sh 'docker compose -f docker-compose.e2e.yml -p aim-e2e logs --no-color > results/e2e-stack.log 2>&1 || true'
             archiveArtifacts artifacts: 'results/e2e-stack.log', allowEmptyArchive: true
             sh 'docker compose -f docker-compose.e2e.yml -p aim-e2e down -v --remove-orphans || true'
+            // The container ran as root, so what it wrote to ./e2e is root-owned and the next
+            // checkout's deleteDir() could not remove it: hand it back to this user, after `down`
+            // so nothing writes there any more. The image is already here; nothing to pull.
+            sh 'docker run --rm --entrypoint chown -v "$PWD/e2e:/e2e" "$APP_IMAGE" -R "$(id -u):$(id -g)" /e2e'
         }
         stopIfFailed('E2E tests')
     }
