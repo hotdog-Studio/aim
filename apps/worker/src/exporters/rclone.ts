@@ -6,7 +6,7 @@ import { FolderLayoutSchema, resolvePath, validateLayout } from '@aim/core/layou
 import type { FolderLayout } from '@aim/core/layout';
 import type { ExportContext, ExporterType, FileResult, MediaFile, TestResult } from '@aim/core/plugins';
 import { Arrivals } from '../arrivals.ts';
-import { errorMessage } from '../plugins/registry.ts';
+import { messageOf } from '../errors.ts';
 import { RCLONE_FLAG_ALLOWLIST, isAllowedFlag, isDeniedFlag } from '../rclone/flags.ts';
 import type { RcClient } from '../rclone/flags.ts';
 import { RcloneError } from '../rclone/rcd.ts';
@@ -138,7 +138,7 @@ export function destFor(
 /** A failed rc call as a message: rclone's own words, or why rcd could not be reached. */
 function rcError(err: unknown): string {
   if (err instanceof RcloneError || err instanceof SysError) return err.message;
-  return `rclone rcd unreachable: ${errorMessage(err)}`;
+  return `rclone rcd unreachable: ${messageOf(err)}`;
 }
 
 const isDirNotFound = (err: unknown): boolean =>
@@ -317,7 +317,7 @@ class RcloneExport {
     try {
       remote = destFor(this.cfg, file, this.ctx).dstRemote;
     } catch (err) {
-      return failure(file, errorMessage(err));
+      return failure(file, messageOf(err));
     }
     try {
       return await this.place(file, remote);

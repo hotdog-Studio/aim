@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { messageOf } from './errors.ts';
-import { errorMessage } from './plugins/registry.ts';
+import { invalidSettings, messageOf } from './errors.ts';
 
 /** What undici's fetch throws when nothing listens: the code is on the cause, the address in its message. */
 function fetchFailed(code: unknown): TypeError {
@@ -23,16 +22,21 @@ describe('messageOf', () => {
     }
   });
 
-  it('is a value that is not an Error as text', () => {
+  it('is a thrown string as is, and anything else that is not an Error Unknown error', () => {
     expect(messageOf('plain')).toBe('plain');
-    expect(messageOf(7)).toBe('7');
+    for (const value of [7, undefined, null, { code: 'EIO' }]) expect(messageOf(value)).toBe('Unknown error');
   });
 });
 
-describe('errorMessage', () => {
-  it("adds the cause's code like messageOf, for the rclone rcd unreachable texts", () => {
-    expect(errorMessage(fetchFailed('ECONNREFUSED'))).toBe('fetch failed (ECONNREFUSED)');
-    expect(errorMessage('plain')).toBe('plain');
-    expect(errorMessage(7)).toBe('Unknown error');
+describe('invalidSettings', () => {
+  it('words a config its schema refused, one way for every caller (R155): dotted paths, config for the root', () => {
+    const issues = [
+      { path: ['url'], message: 'Invalid URL' },
+      { path: ['headers', 'X-Token'], message: 'Not a valid header value' },
+      { path: [], message: 'Expected object' },
+    ];
+    expect(invalidSettings(issues)).toBe(
+      'Invalid settings: url: Invalid URL; headers.X-Token: Not a valid header value; config: Expected object',
+    );
   });
 });

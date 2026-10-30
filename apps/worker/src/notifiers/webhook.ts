@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import type { Notifier, NotifierType, NotifyMessage, TestResult } from '@aim/core/plugins';
-import { HeaderRecordSchema, sendJson, sendTest } from './http.ts';
+import type { NotifyMessage } from '@aim/core/plugins';
+import { HeaderRecordSchema, httpNotifier, sendJson } from './http.ts';
 
 export const WebhookConfigSchema = z.object({
   url: z.url({ protocol: /^https?$/ }),
@@ -26,32 +26,15 @@ function summaryOf(msg: NotifyMessage): Record<string, unknown> {
 }
 
 /** Sends JSON to any URL: the summary, or with `raw_json` the event itself. */
-class WebhookNotifier implements Notifier {
-  private readonly cfg: WebhookConfig;
-
-  constructor(cfg: WebhookConfig) {
-    this.cfg = cfg;
-  }
-
-  validate(): Promise<string[]> {
-    return Promise.resolve([]);
-  }
-
-  test(): Promise<TestResult> {
-    return sendTest((msg) => this.send(msg));
-  }
-
-  async send(msg: NotifyMessage): Promise<void> {
-    // The emit points strip settings_snapshot from an event's job, so the raw body cannot leak it.
-    const body = this.cfg.raw_json ? msg.event : summaryOf(msg);
-    await sendJson(this.cfg.url, body, { method: this.cfg.method, headers: this.cfg.headers });
-  }
+async function post(cfg: WebhookConfig, msg: NotifyMessage): Promise<void> {
+  // The emit points strip settings_snapshot from an event's job, so the raw body cannot leak it.
+  const body = cfg.raw_json ? msg.event : summaryOf(msg);
+  await sendJson(cfg.url, body, { method: cfg.method, headers: cfg.headers });
 }
 
-export const webhookNotifier: NotifierType<typeof WebhookConfigSchema> = {
-  pluginKind: 'notifier',
+export const webhookNotifier = httpNotifier({
   typeId: 'webhook',
   displayName: 'Webhook',
   config: WebhookConfigSchema,
-  create: (_instanceId, config) => new WebhookNotifier(config),
-};
+  send: post,
+});

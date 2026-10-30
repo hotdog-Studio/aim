@@ -50,16 +50,26 @@ export function fieldErrors(
   });
 }
 
+/**
+ * An instance config its type's schema refused, worded once for every caller (R155): each issue
+ * as `path: message`, the path dotted, `config` for the object itself.
+ */
+export function invalidSettings(issues: ReadonlyArray<{ path: PropertyKey[]; message: string }>): string {
+  return `Invalid settings: ${fieldErrors(issues)
+    .map((i) => `${i.path || 'config'}: ${i.message}`)
+    .join('; ')}`;
+}
+
 /** A Node or undici error code such as `ECONNREFUSED` or `UND_ERR_CONNECT_TIMEOUT`. */
 const ERROR_CODE = /^[A-Z][A-Z0-9_]*$/;
 
 /**
- * The message of an Error, or the value as text. When the error's cause carries a code, the code
- * follows in brackets, `fetch failed (ECONNREFUSED)`: nothing else of the cause, whose message
- * may name addresses.
+ * The message of an Error; a thrown string as is, anything else (a plugin throwing `undefined`)
+ * `Unknown error`. When the error's cause carries a code, the code follows in brackets,
+ * `fetch failed (ECONNREFUSED)`: nothing else of the cause, whose message may name addresses.
  */
 export function messageOf(e: unknown): string {
-  if (!(e instanceof Error)) return String(e);
+  if (!(e instanceof Error)) return typeof e === 'string' ? e : 'Unknown error';
   const code = (e.cause as { code?: unknown } | null | undefined)?.code;
   return typeof code === 'string' && ERROR_CODE.test(code) ? `${e.message} (${code})` : e.message;
 }

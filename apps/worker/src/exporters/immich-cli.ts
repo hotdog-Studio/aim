@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { z } from 'zod';
 import type { ExportContext, ExporterType, FileResult, MediaFile, TestResult } from '@aim/core/plugins';
-import { errorMessage } from '../plugins/registry.ts';
+import { messageOf } from '../errors.ts';
 import { commandExists, run, SysError } from '../sys.ts';
 import type { RunResult } from '../sys.ts';
 import { cliFailure, findJson, meaningful, rawLines } from './cli-output.ts';
@@ -63,7 +63,7 @@ type CliResult = z.infer<typeof CliResultSchema>;
 
 /** A run that never finished (spawn failure, kill, timeout), or a stub's error. */
 function thrownFailure(sub: string, err: unknown, timeoutMs: number): string {
-  if (!(err instanceof SysError)) return errorMessage(err);
+  if (!(err instanceof SysError)) return messageOf(err);
   const said = cliFailure(err.stderr, '');
   if (said !== undefined) return said;
   const timedOut = timeoutMs > 0 && err.message.includes(' timed out after ');

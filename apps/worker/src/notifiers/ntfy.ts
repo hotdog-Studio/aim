@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import type { Notifier, NotifierType, NotifyMessage, TestResult } from '@aim/core/plugins';
-import { HeaderValueSchema, joinUrl, sendRequest, sendTest } from './http.ts';
+import type { NotifyMessage } from '@aim/core/plugins';
+import { HeaderValueSchema, httpNotifier, joinUrl, sendRequest } from './http.ts';
 
 export const NtfyConfigSchema = z.object({
   server: z.url({ protocol: /^https?$/ }).default('https://ntfy.sh'),
@@ -19,43 +19,24 @@ function headerText(text: string): string {
   return PLAIN_ASCII.test(text) ? text : `=?UTF-8?B?${Buffer.from(text, 'utf8').toString('base64')}?=`;
 }
 
-/** Publishes to one topic: the body as the message, the rest as ntfy headers. */
-class NtfyNotifier implements Notifier {
-  private readonly cfg: NtfyConfig;
-
-  constructor(cfg: NtfyConfig) {
-    this.cfg = cfg;
-  }
-
-  validate(): Promise<string[]> {
-    return Promise.resolve([]);
-  }
-
-  test(): Promise<TestResult> {
-    return sendTest((msg) => this.send(msg));
-  }
-
-  async send(msg: NotifyMessage): Promise<void> {
-    const url = joinUrl(this.cfg.server, encodeURIComponent(this.cfg.topic));
-    await sendRequest(url, { method: 'POST', headers: this.headers(msg), body: msg.body });
-  }
-
-  private headers(msg: NotifyMessage): Record<string, string> {
-    const headers: Record<string, string> = {
-      Title: headerText(msg.title),
-      Priority: msg.priority === 'high' ? 'high' : 'default',
-    };
-    if (msg.url !== undefined) headers.Click = msg.url;
-    // An empty token is a form left blank, not a credential.
-    if (this.cfg.token) headers.Authorization = `Bearer ${this.cfg.token}`;
-    return headers;
-  }
+function headersOf(cfg: NtfyConfig, msg: NotifyMessage): Record<string, string> {
+  // ntfy takes the message's own priority names, `default` and `high`.
+  const headers: Record<string, string> = { Title: headerText(msg.title), Priority: msg.priority };
+  if (msg.url !== undefined) headers.Click = msg.url;
+  // An empty token is a form left blank, not a credential.
+  if (cfg.token) headers.Authorization = `Bearer ${cfg.token}`;
+  return headers;
 }
 
-export const ntfyNotifier: NotifierType<typeof NtfyConfigSchema> = {
-  pluginKind: 'notifier',
+/** Publishes to one topic: the body as the message, the rest as ntfy headers. */
+async function publish(cfg: NtfyConfig, msg: NotifyMessage): Promise<void> {
+  const url = joinUrl(cfg.server, encodeURIComponent(cfg.topic));
+  await sendRequest(url, { method: 'POST', headers: headersOf(cfg, msg), body: msg.body });
+}
+
+export const ntfyNotifier = httpNotifier({
   typeId: 'ntfy',
   displayName: 'ntfy',
   config: NtfyConfigSchema,
-  create: (_instanceId, config) => new NtfyNotifier(config),
-};
+  send: publish,
+});

@@ -24,8 +24,8 @@ import type { WallClock } from '@aim/core/layout';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import type { ExportContext, ExporterType, FileResult, MediaFile, TestResult } from '@aim/core/plugins';
 import { asCompleted } from '../arrivals.ts';
+import { messageOf } from '../errors.ts';
 import { hashFile } from '../hash.ts';
-import { errorMessage } from '../plugins/registry.ts';
 import { albumOf, immichApiUrl } from './immich-shared.ts';
 
 export const ImmichConfigSchema = z.object({
@@ -153,9 +153,9 @@ function describeError(err: unknown): string {
     const detail = serverMessage(err.data);
     return detail === undefined || detail === '' ? head : `${head}: ${detail}`;
   }
-  // The cause's own message already names its code: errorMessage's `(CODE)` would repeat it.
+  // The cause's own message already names its code: messageOf's `(CODE)` would repeat it.
   if (err instanceof Error && err.cause instanceof Error) return `${err.message}: ${err.cause.message}`;
-  return errorMessage(err);
+  return messageOf(err);
 }
 
 /** The codes of a file that cannot be read: gone, unreadable, or its device removed. */
@@ -172,7 +172,7 @@ function isLazyReadError(err: Error): boolean {
 
 /** A failed read of `file`'s upload body: a card read error, unless the file is derived and so not on the card. */
 function readFailure(file: MediaFile, err: Error): string {
-  return (file.derivedFrom === undefined && isLazyReadError(err) ? READ_ERROR_PREFIX : '') + errorMessage(err);
+  return (file.derivedFrom === undefined && isLazyReadError(err) ? READ_ERROR_PREFIX : '') + messageOf(err);
 }
 
 /** An upload body's stream, and how to let go of it whether or not its reader did. */
@@ -424,7 +424,7 @@ class ImmichExport {
       file.sha1 = sha1;
       return { file, sha1 };
     } catch (err) {
-      return failure(file, READ_ERROR_PREFIX + errorMessage(err));
+      return failure(file, READ_ERROR_PREFIX + messageOf(err));
     }
   }
 

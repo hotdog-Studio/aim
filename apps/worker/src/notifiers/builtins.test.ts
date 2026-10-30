@@ -1,7 +1,7 @@
 import { copyFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { http, HttpResponse } from 'msw';
+import { delay, http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import { migrateDb, openDb, settings } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
@@ -10,6 +10,7 @@ import { startWorker } from '../../test/harness.ts';
 import type { TestWorker } from '../../test/harness.ts';
 import { builtinRegistry } from '../plugins/load.ts';
 import { GotifyConfigSchema, gotifyNotifier } from './gotify.ts';
+import { sendRequest } from './http.ts';
 import { NtfyConfigSchema, ntfyNotifier } from './ntfy.ts';
 import { WebhookConfigSchema, webhookNotifier } from './webhook.ts';
 
@@ -212,7 +213,7 @@ describe('built-in notifiers', () => {
     ['ntfy', () => ntfy({ server: NTFY, topic: 'aim' })],
     ['gotify', () => gotify()],
     ['webhook', () => webhook()],
-  ])('%s: a 2xx whose body breaks off counts as delivered, so no retry pushes it twice', async (_name, make) => {
+  ])('%s: a 2xx whose body breaks off resolves after one request: delivered, not a failure', async (_name, make) => {
     answer = { status: 200, statusText: 'OK', brokenBody: true };
     await expect(make().send(PROBLEM)).resolves.toBeUndefined();
     expect(requests).toHaveLength(1);
@@ -221,6 +222,27 @@ describe('built-in notifiers', () => {
   it('a non-2xx whose body breaks off still rejects with its status', async () => {
     answer = { status: 502, statusText: 'Bad Gateway', brokenBody: true };
     await expect(webhook().send(PROBLEM)).rejects.toThrow(new Error('502 Bad Gateway'));
+  });
+});
+
+describe('sendRequest', () => {
+  const POST = { method: 'POST', headers: {}, body: 'x' };
+
+  it('aborts a request still unanswered at its timeout', async () => {
+    server.use(http.post(`${NTFY}/hang`, () => delay('infinite')));
+    const started = Date.now();
+    await expect(sendRequest(`${NTFY}/hang`, { ...POST, timeoutMs: 50 })).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  it('gives a request 10 s unless told otherwise', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    try {
+      await sendRequest(`${NTFY}/aim`, POST);
+      expect(timeout.mock.calls).toEqual([[10_000]]);
+    } finally {
+      timeout.mockRestore();
+    }
   });
 });
 

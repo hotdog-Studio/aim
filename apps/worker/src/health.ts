@@ -2,7 +2,7 @@ import type { HealthView } from '@aim/core/events';
 import { formatBytes } from '@aim/core/notifications';
 import type { ExporterType, TestResult } from '@aim/core/plugins';
 import type { AppSettings, ExporterInstance } from '@aim/core/settings';
-import { fieldErrors, messageOf } from './errors.ts';
+import { invalidSettings, messageOf } from './errors.ts';
 import type { FolderConfig } from './exporters/folder.ts';
 import { freeBytes, onMountedFilesystem } from './fsutil.ts';
 import type { NotifyQueue } from './notifiers/queue.ts';
@@ -44,8 +44,7 @@ function parseConfig(registry: PluginRegistry, instance: ExporterInstance): { ty
   if (type === undefined) throw new Error(`Unknown exporter type "${instance.type}"`);
   const parsed = type.config.safeParse(instance.config);
   if (parsed.success) return { type, config: parsed.data };
-  const issues = fieldErrors(parsed.error.issues).map((i) => `${i.path || 'config'}: ${i.message}`);
-  throw new Error(`Invalid settings: ${issues.join('; ')}`);
+  throw new Error(invalidSettings(parsed.error.issues));
 }
 
 /** `test` raced against `ms`; the timer never outlives the race. */

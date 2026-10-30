@@ -4,9 +4,10 @@ import { pathToFileURL } from 'node:url';
 import type { NotifyEvent } from '@aim/core/notifications';
 import { isExporterType, isNotifierType, isTransformerType } from '@aim/core/plugins';
 import type { PluginType } from '@aim/core/plugins';
+import { messageOf } from '../errors.ts';
 import { BUILTIN_EXPORTERS } from '../exporters/index.ts';
 import { BUILTIN_NOTIFIERS } from '../notifiers/index.ts';
-import { PluginRegistry, errorMessage } from './registry.ts';
+import { PluginRegistry } from './registry.ts';
 
 function isPluginType(x: unknown): x is PluginType {
   return isExporterType(x) || isTransformerType(x) || isNotifierType(x);
@@ -33,7 +34,7 @@ async function importDropIn(file: string): Promise<Loaded> {
     if (isPluginType(mod.default)) return { file, plugin: mod.default };
     return { file, error: 'Default export is not a valid exporter, transformer or notifier type' };
   } catch (err) {
-    return { file, error: errorMessage(err) };
+    return { file, error: messageOf(err) };
   }
 }
 
@@ -54,7 +55,7 @@ export async function linkPluginModules(dir: string, modulesDir: string, warn: (
     await symlink(modulesDir, link, 'junction');
   } catch (e) {
     // Our link from an earlier start, or the operator's own node_modules: either way, left alone.
-    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') warn(`Could not link ${link} to ${modulesDir}: ${errorMessage(e)}`);
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') warn(`Could not link ${link} to ${modulesDir}: ${messageOf(e)}`);
   }
 }
 

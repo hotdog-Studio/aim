@@ -1,5 +1,5 @@
 import type { ExportContext, MediaFile } from '@aim/core/plugins';
-import { errorMessage } from '../plugins/registry.ts';
+import { messageOf } from '../errors.ts';
 
 /** The server's API root, as the SDK and the CLI both take it: the configured URL, then `/api`. */
 export function immichApiUrl(url: string): string {
@@ -14,7 +14,7 @@ export function albumOf(template: string, file: MediaFile, ctx: ExportContext): 
     if (name === '') ctx.log('warn', `${file.relpath}: not added to an Immich album: the album name renders empty`);
     return name;
   } catch (err) {
-    ctx.log('warn', `${file.relpath}: not added to an Immich album: ${errorMessage(err)}`);
+    ctx.log('warn', `${file.relpath}: not added to an Immich album: ${messageOf(err)}`);
     return '';
   }
 }

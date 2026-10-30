@@ -4,7 +4,7 @@ import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import type { ExportContext, Exporter, FileResult, MediaFile } from '@aim/core/plugins';
 import type { ExporterInstance } from '@aim/core/settings';
 import { makeExportContext } from '../context.ts';
-import { messageOf } from '../errors.ts';
+import { invalidSettings, messageOf } from '../errors.ts';
 import { cardName, markReadError, notifyJob, outputsOf, runsFor, setPhase, settleIfComplete } from './state.ts';
 import type { JobState, MountedCard, PendingFile } from './state.ts';
 
@@ -134,10 +134,7 @@ async function prepare(
   const type = st.deps.plugins.exporters.get(instance.type);
   if (type === undefined) return `Unknown exporter type "${instance.type}"`;
   const parsed = type.config.safeParse(instance.config);
-  if (!parsed.success) {
-    const issues = parsed.error.issues.map((i) => `${i.path.map(String).join('.') || 'config'}: ${i.message}`);
-    return `Invalid settings: ${issues.join('; ')}`;
-  }
+  if (!parsed.success) return invalidSettings(parsed.error.issues);
   let ready: Ready;
   try {
     const exporter = type.create(instance.id, parsed.data);

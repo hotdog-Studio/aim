@@ -70,7 +70,7 @@ export class PluginRegistry {
   }
 
   private recordSchemaError(t: PluginType, err: unknown): void {
-    const reason = errorMessage(err);
+    const reason = messageOf(err);
     const entry = {
       file: this.files.get(t) ?? 'builtin',
       error: `Cannot describe the config schema of ${t.pluginKind} "${t.typeId}": ${reason}`,
@@ -101,12 +101,6 @@ export class PluginRegistry {
     if (kind === 'transformer') return this.transformers.get(typeId);
     return this.notifiers.get(typeId);
   }
-}
-
-/** An Error as `messageOf` words it (its cause's code included), a string as is, anything else as Unknown error. */
-export function errorMessage(err: unknown): string {
-  if (err instanceof Error) return messageOf(err);
-  return typeof err === 'string' ? err : 'Unknown error';
 }
 
 function addOnce<T extends PluginType>(map: Map<string, T>, t: T): boolean {

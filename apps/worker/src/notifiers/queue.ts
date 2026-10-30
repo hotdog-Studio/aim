@@ -7,7 +7,7 @@ import type { Notifier, NotifyMessage } from '@aim/core/plugins';
 import type { AppSettings, NotifierInstance } from '@aim/core/settings';
 import type { Bus } from '../bus.ts';
 import { jobLogger } from '../context.ts';
-import { messageOf } from '../errors.ts';
+import { invalidSettings, messageOf } from '../errors.ts';
 import type { PluginRegistry } from '../plugins/registry.ts';
 
 export interface NotifyQueueDeps {
@@ -24,9 +24,11 @@ export interface NotifyQueueDeps {
   /** One attempt's limit; a send still pending then is abandoned. Default 10000. */
   timeoutMs?: number;
   now?: () => Date;
-  setTimer?: typeof setTimeout;
+  setTimer?: (fn: () => void, ms: number) => Timer;
+  clearTimer?: (handle: Timer) => void;
 }
 
+type Timer = ReturnType<typeof setTimeout>;
 type NotifierResult = HealthView['notifiers'][string];
 
 /** A message for one instance, waiting for or in delivery. */
@@ -34,6 +36,14 @@ interface Delivery {
   readonly instance: NotifierInstance;
   readonly notifier: Notifier;
   readonly msg: NotifyMessage;
+  /** Which `dispatch()` it came from: the later one's outcome is the instance's last result. */
+  readonly seq: number;
+}
+
+/** An instance's last result, and the `dispatch()` it answers. */
+interface LastResult {
+  readonly seq: number;
+  readonly result: NotifierResult;
 }
 
 const DEFAULT_RETRIES = 3;
@@ -78,9 +88,11 @@ export class NotifyQueue {
   private readonly backoffMs: readonly number[];
   private readonly timeoutMs: number;
   private readonly now: () => Date;
-  private readonly setTimer: typeof setTimeout;
+  private readonly setTimer: (fn: () => void, ms: number) => Timer;
+  private readonly clearTimer: (handle: Timer) => void;
   private readonly waiting: Delivery[] = [];
-  private readonly results = new Map<string, NotifierResult>();
+  private readonly results = new Map<string, LastResult>();
+  private dispatched = 0;
   private idleWaiters: Array<() => void> = [];
   /** Ends the retry wait in progress, if any. */
   private readonly retryWakers = new Set<() => void>();
@@ -94,13 +106,15 @@ export class NotifyQueue {
     this.timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.now = deps.now ?? (() => new Date());
     this.setTimer = deps.setTimer ?? setTimeout;
+    this.clearTimer = deps.clearTimer ?? clearTimeout;
   }
 
   /** Queues `ev` for every enabled instance that picked it; returns at once and never throws. */
   dispatch(ev: NotifyEvent): void {
+    const seq = ++this.dispatched;
     try {
       for (const instance of this.deps.settings().notifiers) {
-        if (instance.enabled && instance.events.includes(ev.name)) this.enqueue(instance, ev);
+        if (instance.enabled && instance.events.includes(ev.name)) this.enqueue(instance, ev, seq);
       }
     } catch {
       // Unreadable settings send nothing; the caller (an import, a card) carries on regardless.
@@ -108,9 +122,14 @@ export class NotifyQueue {
     this.pump();
   }
 
-  /** The last delivery outcome per instance id. */
+  /**
+   * Per instance id, the outcome of the newest message that has one: an instance that cannot be
+   * built fails a message at once, and a message dispatched before it but still queued or in
+   * delivery then never replaces that. Instances no longer in the settings are dropped here.
+   */
   lastResults(): HealthView['notifiers'] {
-    return Object.fromEntries(this.results);
+    this.forgetDeleted();
+    return Object.fromEntries([...this.results].map(([id, last]) => [id, last.result]));
   }
 
   /** Messages queued plus the one in delivery. */
@@ -137,11 +156,24 @@ export class NotifyQueue {
     for (const wake of this.retryWakers) wake();
   }
 
+  /** Drops the results of instances deleted from the settings; unreadable settings keep them all. */
+  private forgetDeleted(): void {
+    let ids: Set<string>;
+    try {
+      ids = new Set(this.deps.settings().notifiers.map((n) => n.id));
+    } catch {
+      return;
+    }
+    for (const id of this.results.keys()) {
+      if (!ids.has(id)) this.results.delete(id);
+    }
+  }
+
   /** An instance that cannot be built is a failed delivery of its own; the others are unaffected. */
-  private enqueue(instance: NotifierInstance, ev: NotifyEvent): void {
+  private enqueue(instance: NotifierInstance, ev: NotifyEvent, seq: number): void {
     const notifier = this.notifierFor(instance);
     if (typeof notifier === 'string') {
-      this.record(instance, ev, notifier);
+      this.record(instance, ev, seq, notifier);
       return;
     }
     const tokens = jobTokens(ev, this.deps.publicUrl);
@@ -149,6 +181,7 @@ export class NotifyQueue {
     this.waiting.push({
       instance,
       notifier,
+      seq,
       msg: {
         event: ev,
         title: renderNotification(title, tokens),
@@ -165,12 +198,7 @@ export class NotifyQueue {
     if (type === undefined) return `Unknown notifier type "${instance.type}"`;
     try {
       const parsed = type.config.safeParse(instance.config);
-      if (!parsed.success) {
-        const issues = parsed.error.issues.map(
-          (i) => `${i.path.map(String).join('.') || 'config'}: ${i.message}`,
-        );
-        return `Invalid settings: ${issues.join('; ')}`;
-      }
+      if (!parsed.success) return invalidSettings(parsed.error.issues);
       return type.create(instance.id, parsed.data);
     } catch (e) {
       return messageOf(e);
@@ -201,7 +229,7 @@ export class NotifyQueue {
 
   private async deliver(d: Delivery): Promise<void> {
     const error = await this.sendWithRetries(d, 0);
-    this.record(d.instance, d.msg.event, error);
+    this.record(d.instance, d.msg.event, d.seq, error);
   }
 
   /** Resolves to the last attempt's error, or undefined once one attempt succeeded. */
@@ -222,7 +250,7 @@ export class NotifyQueue {
     const wait = this.backoffMs[Math.min(attempt, this.backoffMs.length - 1)] ?? 0;
     return new Promise<void>((resolve) => {
       const wake = (): void => {
-        clearTimeout(handle);
+        this.clearTimer(handle);
         this.retryWakers.delete(wake);
         resolve();
       };
@@ -237,7 +265,7 @@ export class NotifyQueue {
    */
   private async attempt(d: Delivery): Promise<void> {
     const sending = sendOnce(d);
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timer: Timer | undefined;
     const timeout = new Promise<never>((_, reject) => {
       const error = new Error(`Timed out after ${this.timeoutMs / 1000} s`);
       timer = this.timer(() => reject(error), this.timeoutMs);
@@ -245,21 +273,26 @@ export class NotifyQueue {
     try {
       await Promise.race([sending, timeout]);
     } finally {
-      clearTimeout(timer);
+      if (timer !== undefined) this.clearTimer(timer);
     }
   }
 
   /** A timer that never keeps the process alive on its own. */
-  private timer(fn: () => void, ms: number): ReturnType<typeof setTimeout> {
+  private timer(fn: () => void, ms: number): Timer {
     const handle = this.setTimer(fn, ms);
     handle.unref?.();
     return handle;
   }
 
-  /** The final outcome of one message to one instance; a database that cannot be written is ignored. */
-  private record(instance: NotifierInstance, ev: NotifyEvent, error: string | undefined): void {
+  /**
+   * The final outcome of message `seq` to one instance; it is the instance's last result unless a
+   * later message already has one. A database that cannot be written is ignored.
+   */
+  private record(instance: NotifierInstance, ev: NotifyEvent, seq: number, error: string | undefined): void {
     const at = this.now().toISOString();
-    this.results.set(instance.id, error === undefined ? { ok: true, at } : { ok: false, error, at });
+    if ((this.results.get(instance.id)?.seq ?? 0) < seq) {
+      this.results.set(instance.id, { seq, result: error === undefined ? { ok: true, at } : { ok: false, error, at } });
+    }
     const jobId = ev.job?.id ?? null;
     const { db, bus } = this.deps;
     try {

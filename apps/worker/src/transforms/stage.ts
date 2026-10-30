@@ -3,7 +3,7 @@ import path from 'node:path';
 import { extOf, mediaKindOf } from '@aim/core/media';
 import type { ExportContext, MediaFile, Transformer } from '@aim/core/plugins';
 import type { TransformInstance } from '@aim/core/settings';
-import { errorMessage } from '../plugins/registry.ts';
+import { invalidSettings, messageOf } from '../errors.ts';
 import type { PluginRegistry } from '../plugins/registry.ts';
 
 /** A file one instance could not transform: its original flows on to the exporters. */
@@ -93,7 +93,7 @@ async function runInstance(
       }
       derived.set(file, made);
     } catch (e) {
-      fail(file, errorMessage(e));
+      fail(file, messageOf(e));
     }
   }
   return files.flatMap((f) => {
@@ -139,14 +139,11 @@ function transformerFor(instance: TransformInstance, registry: PluginRegistry): 
   const type = registry.transformers.get(instance.type);
   if (type === undefined) return `Unknown transformer type "${instance.type}"`;
   const parsed = type.config.safeParse(instance.config);
-  if (!parsed.success) {
-    const issues = parsed.error.issues.map((i) => `${i.path.map(String).join('.') || 'config'}: ${i.message}`);
-    return `Invalid settings: ${issues.join('; ')}`;
-  }
+  if (!parsed.success) return invalidSettings(parsed.error.issues);
   try {
     return type.create(instance.id, parsed.data);
   } catch (e) {
-    return errorMessage(e);
+    return messageOf(e);
   }
 }
 

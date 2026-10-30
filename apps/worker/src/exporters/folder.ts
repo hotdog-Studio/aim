@@ -7,10 +7,10 @@ import { formatBytes } from '@aim/core/notifications';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import type { ExportContext, ExporterType, FileResult, MediaFile, TestResult } from '@aim/core/plugins';
 import type { ExporterInstance } from '@aim/core/settings';
+import { messageOf } from '../errors.ts';
 import { freeBytes, isMountpoint } from '../fsutil.ts';
 import { hashFile, hashingCopy, isDestinationTaken, isSourceError, markSourceError, partPathFor } from '../hash.ts';
 import type { CopyHashes, CopyOptions } from '../hash.ts';
-import { errorMessage } from '../plugins/registry.ts';
 import { DestinationClaims } from './claims.ts';
 
 export const FolderConfigSchema = FolderLayoutSchema.extend({
@@ -86,7 +86,7 @@ async function rootProblem(root: string, cfg: FolderConfig): Promise<string | un
     if (cfg.require_mountpoint && !(await isMountpoint(root))) return `Root is not a mountpoint: ${root}`;
     return undefined;
   } catch (err) {
-    return `Cannot use root ${root}: ${errorMessage(err)}`;
+    return `Cannot use root ${root}: ${messageOf(err)}`;
   }
 }
 
@@ -95,7 +95,7 @@ async function spaceProblem(root: string, need: number): Promise<string | undefi
     const free = await freeBytes(root);
     return free < need ? `Not enough free space: need ${formatBytes(need)}, ${formatBytes(free)} free` : undefined;
   } catch (err) {
-    return `Cannot read the free space of ${root}: ${errorMessage(err)}`;
+    return `Cannot read the free space of ${root}: ${messageOf(err)}`;
   }
 }
 
@@ -114,7 +114,7 @@ async function writeProbe(root: string): Promise<string | undefined> {
     await fs.promises.unlink(probe);
     return undefined;
   } catch (err) {
-    return `Cannot write to ${root}: ${errorMessage(err)}`;
+    return `Cannot write to ${root}: ${messageOf(err)}`;
   }
 }
 
@@ -127,7 +127,7 @@ async function testRoot(root: string, cfg: FolderConfig): Promise<RootTest> {
   try {
     return { ok: true, free: formatBytes(await freeBytes(root)) };
   } catch (err) {
-    return { ok: false, message: `Cannot read the free space of ${root}: ${errorMessage(err)}` };
+    return { ok: false, message: `Cannot read the free space of ${root}: ${messageOf(err)}` };
   }
 }
 
@@ -243,7 +243,7 @@ class FolderExport {
     try {
       return await this.place(file);
     } catch (err) {
-      const message = errorMessage(err);
+      const message = messageOf(err);
       return { file, status: 'failed', error: isSourceError(err) ? READ_ERROR_PREFIX + message : message };
     }
   }
@@ -439,7 +439,7 @@ class FolderExport {
       const st = await fs.promises.stat(from);
       await hashingCopy(from, to, { mtime: st.mtimeMs, place: at.place });
     } catch (err) {
-      this.ctx.log('warn', `Sidecar ${relpath} not copied: ${errorMessage(err)}`);
+      this.ctx.log('warn', `Sidecar ${relpath} not copied: ${messageOf(err)}`);
     }
   }
 
@@ -447,7 +447,7 @@ class FolderExport {
     try {
       await addManifestLine(dest, xxh128, replacing);
     } catch (err) {
-      this.ctx.log('warn', `Manifest not updated for ${dest}: ${errorMessage(err)}`);
+      this.ctx.log('warn', `Manifest not updated for ${dest}: ${messageOf(err)}`);
     }
   }
 }

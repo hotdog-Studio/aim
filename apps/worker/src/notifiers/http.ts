@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { NotifyMessage, TestResult } from '@aim/core/plugins';
+import type { NotifierType, NotifyMessage, TestResult } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 
 /**
@@ -53,6 +53,8 @@ export interface HttpRequest {
   readonly method: string;
   readonly headers: Readonly<Record<string, string>>;
   readonly body: string;
+  /** Aborts the request, its answer's body included, after this long. Default 10 s. */
+  readonly timeoutMs?: number;
 }
 
 /**
@@ -66,7 +68,7 @@ export async function sendRequest(url: string, req: HttpRequest): Promise<void> 
     method: req.method,
     headers,
     body: req.body,
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    signal: AbortSignal.timeout(req.timeoutMs ?? REQUEST_TIMEOUT_MS),
   });
   // The timeout covers the body too; whatever it ends with, the status has decided.
   await res.arrayBuffer().catch(() => undefined);
@@ -97,11 +99,38 @@ function testMessage(): NotifyMessage {
 }
 
 /** Sends the test message through `send`; a failure is a not-ok result, never a throw. */
-export async function sendTest(send: (msg: NotifyMessage) => Promise<void>): Promise<TestResult> {
+async function sendTest(send: (msg: NotifyMessage) => Promise<void>): Promise<TestResult> {
   try {
     await send(testMessage());
     return { ok: true, message: 'Test notification sent' };
   } catch (e) {
     return { ok: false, message: messageOf(e) };
   }
+}
+
+/** What a built-in HTTP notifier type supplies: its names, its settings schema and one send. */
+export interface HttpNotifierDef<C extends z.ZodType> {
+  readonly typeId: string;
+  readonly displayName: string;
+  readonly config: C;
+  /** Delivers `msg` with the instance's parsed settings; rejects on any failure. */
+  send(cfg: z.infer<C>, msg: NotifyMessage): Promise<void>;
+}
+
+/**
+ * The notifier type around `def.send`, shared by ntfy, Gotify and the webhook: its settings need
+ * no check beyond the schema, so `validate()` finds nothing and never contacts the server, and
+ * `test()` sends the fixed test message.
+ */
+export function httpNotifier<C extends z.ZodType>(def: HttpNotifierDef<C>): NotifierType<C> {
+  return {
+    pluginKind: 'notifier',
+    typeId: def.typeId,
+    displayName: def.displayName,
+    config: def.config,
+    create: (_instanceId, cfg) => {
+      const send = (msg: NotifyMessage): Promise<void> => def.send(cfg, msg);
+      return { validate: () => Promise.resolve([]), test: () => sendTest(send), send };
+    },
+  };
 }

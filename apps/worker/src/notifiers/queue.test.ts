@@ -363,13 +363,150 @@ describe('NotifyQueue', () => {
     ]);
   });
 
-  it('keeps delivering when the database cannot be written', async () => {
-    const q = queueWith([phone({ events: ['card.detected'] })]);
+  it('keeps delivering when the database cannot be written: the message after a failed record still goes out', async () => {
+    const q = queueWith([phone({ events: ['card.detected', 'card.removable'] })]);
     db.sqlite.close();
     q.dispatch({ name: 'card.detected', at: iso(0) });
+    q.dispatch({ name: 'card.removable', at: iso(0) });
     await q.drain();
-    expect(sends).toHaveLength(1);
+    expect(sends.map((s) => s.msg.event.name)).toEqual(['card.detected', 'card.removable']);
     expect(q.lastResults()).toEqual({ phone: { ok: true, at: iso(0) } });
+  });
+
+  it('repeats the last backoff entry for the retries beyond it', async () => {
+    sendImpl = async () => {
+      throw new Error('down');
+    };
+    const q = queueWith([phone({ events: ['card.detected'] })], { retries: 4, backoffMs: [1000, 5000] });
+    q.dispatch({ name: 'card.detected', at: iso(0) });
+    await vi.runAllTimersAsync();
+    await q.drain();
+    expect(sends.map((s) => s.at)).toEqual([0, 1_000, 6_000, 11_000, 16_000]);
+    expect(logRows()).toMatchObject([{ ts: iso(16_000), ok: 0, error: 'down' }]);
+  });
+
+  it('holds a message dispatched during a backoff sleep behind the retried one, then sends it in order', async () => {
+    let calls = 0;
+    sendImpl = async () => {
+      calls++;
+      if (calls === 1) throw new Error('down');
+    };
+    const q = queueWith([phone({ events: ['card.detected', 'card.removable'] })]);
+    q.dispatch({ name: 'card.detected', at: iso(0) });
+    await vi.advanceTimersByTimeAsync(500);
+    q.dispatch({ name: 'card.removable', at: iso(500) });
+    expect(q.pending()).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(499);
+    const sent = () => sends.map((s) => [s.msg.event.name, s.at]);
+    expect(sent()).toEqual([['card.detected', 0]]);
+    await vi.advanceTimersByTimeAsync(1);
+    await q.drain();
+    expect(sent()).toEqual([
+      ['card.detected', 0],
+      ['card.detected', 1_000],
+      ['card.removable', 1_000],
+    ]);
+    expect(logRows().map((r) => [r.event, r.ok, r.ts])).toEqual([
+      ['card.detected', 1, iso(1_000)],
+      ['card.removable', 1, iso(1_000)],
+    ]);
+  });
+
+  it('lastResults() holds the newest message per instance: an older delivery ending later never replaces it', async () => {
+    let release: () => void = () => {};
+    sendImpl = () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    const q = queueWith([phone({ events: ['card.detected'] })]);
+    q.dispatch({ name: 'card.detected', at: iso(0) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sends).toHaveLength(1);
+
+    // The instance breaks while that message is still out: the next one fails at once.
+    settings = AppSettingsSchema.parse({ notifiers: [phone({ events: ['card.detected'], config: { topic: 5 } })] });
+    q.dispatch({ name: 'card.detected', at: iso(0) });
+    const broken = { ok: false, error: expect.stringMatching(/^Invalid settings: topic: /), at: iso(0) };
+    expect(q.lastResults()).toEqual({ phone: broken });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    release();
+    await q.drain();
+    expect(logRows().map((r) => [r.ok, r.ts])).toEqual([
+      [0, iso(0)],
+      [1, iso(1_000)],
+    ]);
+    expect(q.lastResults()).toEqual({ phone: broken });
+  });
+
+  it('lastResults() forgets an instance deleted from the settings, even one whose delivery ends afterwards', async () => {
+    let release: () => void = () => {};
+    sendImpl = (msg) =>
+      msg.event.name === 'card.removable'
+        ? new Promise<void>((resolve) => {
+            release = resolve;
+          })
+        : Promise.resolve();
+    const mail = { id: 'mail', type: 'rec', name: 'Mail', events: ['card.removable'] };
+    const q = queueWith([phone({ events: ['card.detected'] }), mail]);
+    q.dispatch({ name: 'card.detected', at: iso(0) });
+    q.dispatch({ name: 'card.removable', at: iso(0) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(q.lastResults()).toEqual({ phone: { ok: true, at: iso(0) } });
+
+    settings = AppSettingsSchema.parse({ notifiers: [phone({ events: ['card.detected'] })] });
+    release();
+    await q.drain();
+    expect(logRows().map((r) => r.notifier_id)).toEqual(['phone', 'mail']);
+    expect(q.lastResults()).toEqual({ phone: { ok: true, at: iso(0) } });
+  });
+
+  it('lastResults() keeps every outcome while the settings cannot be read', async () => {
+    let readable = true;
+    settings = AppSettingsSchema.parse({ notifiers: [phone({ events: ['card.detected'] })] });
+    const q = new NotifyQueue({
+      db,
+      bus,
+      registry,
+      settings: () => {
+        if (!readable) throw new Error('settings row unreadable');
+        return settings;
+      },
+    });
+    q.dispatch({ name: 'card.detected', at: iso(0) });
+    await q.drain();
+    readable = false;
+    expect(q.lastResults()).toEqual({ phone: { ok: true, at: iso(0) } });
+  });
+
+  it('clears its timers through the injected clearTimer: the attempt timeout and an ended retry wait', async () => {
+    sendImpl = async () => {
+      throw new Error('down');
+    };
+    const handles: Array<ReturnType<typeof setTimeout>> = [];
+    const cleared: Array<ReturnType<typeof setTimeout>> = [];
+    const q = queueWith([phone({ events: ['card.detected'] })], {
+      setTimer: (fn, ms) => {
+        const handle = setTimeout(fn, ms);
+        handles.push(handle);
+        return handle;
+      },
+      clearTimer: (handle) => {
+        cleared.push(handle);
+        clearTimeout(handle);
+      },
+    });
+    q.dispatch({ name: 'card.detected', at: iso(0) });
+    await vi.advanceTimersByTimeAsync(0);
+    // The first attempt's timeout, then the first retry wait.
+    expect(handles).toHaveLength(2);
+    expect(cleared).toEqual([handles[0]]);
+
+    q.shuttingDown();
+    await q.drain();
+    expect(cleared).toEqual(handles);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('sends nothing and never throws when the settings cannot be read', async () => {
