@@ -26,6 +26,7 @@ import type { ExportContext, ExporterType, FileResult, MediaFile, TestResult } f
 import { asCompleted } from '../arrivals.ts';
 import { hashFile } from '../hash.ts';
 import { errorMessage } from '../plugins/registry.ts';
+import { albumOf, immichApiUrl } from './immich-shared.ts';
 
 export const ImmichConfigSchema = z.object({
   url: z.url({ protocol: /^https?$/ }),
@@ -132,8 +133,7 @@ type RequestOpts = NonNullable<Parameters<typeof getServerVersion>[0]>;
 
 /** Per-call options: the SDK's process-wide `init()` would let two instances clobber each other (R92). */
 function requestOpts(cfg: ImmichConfig): RequestOpts {
-  const root = cfg.url.endsWith('/') ? cfg.url.slice(0, -1) : cfg.url;
-  return { baseUrl: `${root}/api`, headers: { 'x-api-key': cfg.api_key } };
+  return { baseUrl: immichApiUrl(cfg.url), headers: { 'x-api-key': cfg.api_key } };
 }
 
 const isUnauthorized = (err: unknown): boolean => isHttpError(err) && err.status === 401;
@@ -492,20 +492,10 @@ class ImmichExport {
     return { file, status, location: assetId };
   }
 
-  /** An album name that cannot be rendered leaves the file out of any album, with a warning. */
+  /** An album name that cannot be rendered, or renders empty, leaves the file out of any album (`albumOf` warns). */
   private joinAlbum(file: MediaFile, assetId: string): void {
-    if (this.cfg.album_template === '') return;
-    let name: string;
-    try {
-      name = this.ctx.render(this.cfg.album_template, file).trim();
-    } catch (err) {
-      this.ctx.log('warn', `${file.relpath}: not added to an Immich album: ${errorMessage(err)}`);
-      return;
-    }
-    if (name === '') {
-      this.ctx.log('warn', `${file.relpath}: not added to an Immich album: the album name renders empty`);
-      return;
-    }
+    const name = albumOf(this.cfg.album_template, file, this.ctx);
+    if (name === '') return;
     const ids = this.albums.get(name) ?? new Set<string>();
     ids.add(assetId);
     this.albums.set(name, ids);

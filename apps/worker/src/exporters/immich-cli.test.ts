@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { wallClockToIso } from '@aim/core/layout';
 import type { FileResult, MediaFile } from '@aim/core/plugins';
+import { ECONNREFUSED_STDERR, PROGRESS_STDERR, SERVER_INFO_STDOUT } from '../../test/fixtures/immich-cli.ts';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
 import { builtinRegistry } from '../plugins/load.ts';
@@ -17,62 +18,6 @@ const OK: RunResult = { stdout: '', stderr: '', code: 0 };
 /** The only defined `IMMICH_*` values a call may carry (`toEqual` ignores the undefined, unset ones). */
 const CLI_ENV = { IMMICH_INSTANCE_URL: `${BASE}/api`, IMMICH_API_KEY: KEY };
 const VISIBILITY_WARNING = 'warn: Immich (CLI) cannot set visibility; files land in the timeline';
-
-// Fixtures captured from @immich/cli 2.7.5 on Node 24 (stack frames trimmed, paths generalised).
-/** `immich server-info` with nothing listening on the port. */
-const ECONNREFUSED_STDERR = `node:internal/process/promises:394
-    triggerUncaughtException(err, true /* fromPromise */);
-    ^
-
-[TypeError: fetch failed] {
-  [cause]: Error: connect ECONNREFUSED 127.0.0.1:59999
-      at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2017:16) {
-    errno: -4078,
-    code: 'ECONNREFUSED',
-    syscall: 'connect',
-    address: '127.0.0.1',
-    port: 59999
-  }
-}
-
-Node.js v24.20.0
-`;
-/** `immich server-info` against `http://127.0.0.1:9/api`, a port fetch refuses to dial. */
-const BAD_PORT_STDERR = `node:internal/process/promises:394
-    triggerUncaughtException(err, true /* fromPromise */);
-    ^
-
-[TypeError: fetch failed] {
-  [cause]: Error: bad port
-      at makeNetworkError (node:internal/deps/undici/undici:11806:35)
-      at mainFetch (node:internal/deps/undici/undici:13189:22)
-      at getMyApiKey (file:///usr/lib/node_modules/@immich/cli/dist/index.js:2870:30)
-}
-
-Node.js v24.20.0
-`;
-/** `immich server-info` with a key the server refuses: the CLI's `logError` status line and body. */
-const BAD_KEY_STDERR = `Failed to connect to server ${BASE}/api: 401
-{
-  "message": "Invalid API key",
-  "error": "Unauthorized",
-  "statusCode": 401,
-  "correlationId": "abc123"
-}
-`;
-/** `immich upload -j` writes its hashing bars to stderr even without a terminal. */
-const PROGRESS_STDERR = '{message} | ████████████████████░░░░░░░░░░░░░░░░░░░░ | 49% | ETA: NFs | 49 B/100 B\n'.repeat(2);
-const SERVER_INFO_STDOUT = `Server Info (via tom@example.com)
-  Url: ${BASE}/api
-  Version: 2.3.1
-  Formats:
-    Images: jpg
-    Videos: mp4
-`;
-/** An exit-1 message the CLI prints to stdout. */
-const NO_PERMISSION_STDOUT = `Missing required permission: "asset.upload".
-Please make sure your API key has the correct permissions.
-`;
 
 interface CliAsset {
   id: string;
@@ -111,6 +56,11 @@ const uploadsAll = (call: Call): Promise<RunResult> =>
       : OK,
   );
 
+/** The `IMMICH_*` variables of the host running the tests. */
+const immichEnv = (): Record<string, string | undefined> =>
+  Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase().startsWith('IMMICH_')));
+const HOST_IMMICH_ENV = immichEnv();
+
 let ctx: TestExportContext;
 
 beforeEach(() => {
@@ -120,7 +70,13 @@ beforeEach(() => {
 afterEach(async () => {
   setRunner(null);
   setCommandExists(null);
+  vi.unstubAllEnvs();
   await ctx.cleanup();
+});
+
+afterAll(() => {
+  // A test that sets an IMMICH_* variable puts the host's value back, or leaves it unset as it was.
+  expect(immichEnv()).toEqual(HOST_IMMICH_ENV);
 });
 
 /** Records every command run; `answer` gets the 1-based call number. */
@@ -170,10 +126,11 @@ describe('immichCliExporter', () => {
 });
 
 describe('cliArgs', () => {
-  it('is upload -j with the concurrency, the album name when there is one, then the paths', () => {
-    expect(cliArgs(config({ concurrency: 7 }), ['/a.jpg', '/b.jpg'])).toEqual(['upload', '-j', '--concurrency', '7', '/a.jpg', '/b.jpg']);
-    expect(cliArgs(config(), ['/a.jpg'], '2026-10-23 Trip')).toEqual(['upload', '-j', '--concurrency', '4', '--album-name', '2026-10-23 Trip', '/a.jpg']);
-    expect(cliArgs(config(), ['/a.jpg'], '')).toEqual(['upload', '-j', '--concurrency', '4', '/a.jpg']);
+  it('is upload -j without progress bars, with the concurrency, the album name when there is one, then the paths', () => {
+    const upload = ['upload', '-j', '--no-progress', '--concurrency'];
+    expect(cliArgs(config({ concurrency: 7 }), ['/a.jpg', '/b.jpg'])).toEqual([...upload, '7', '/a.jpg', '/b.jpg']);
+    expect(cliArgs(config(), ['/a.jpg'], '2026-10-23 Trip')).toEqual([...upload, '4', '--album-name', '2026-10-23 Trip', '/a.jpg']);
+    expect(cliArgs(config(), ['/a.jpg'], '')).toEqual([...upload, '4', '/a.jpg']);
   });
 
   it('never passes --delete, the URL or the key', () => {
@@ -200,25 +157,23 @@ describe('export', () => {
   });
 
   it('unsets every inherited IMMICH_* variable on every call, upload and server-info alike, and sets its own two (R97)', async () => {
-    const inherited = { IMMICH_IGNORE_PATHS: '**/*.JPG', IMMICH_DELETE_ASSETS: 'true', IMMICH_API_KEY: 'inherited-key' };
-    Object.assign(process.env, inherited);
-    try {
-      const calls = stubCli();
+    // Stubbed, so the host's own values come back after the test (afterEach).
+    vi.stubEnv('IMMICH_IGNORE_PATHS', '**/*.JPG');
+    vi.stubEnv('IMMICH_DELETE_ASSETS', 'true');
+    vi.stubEnv('IMMICH_API_KEY', 'inherited-key');
+    const calls = stubCli();
 
-      await exportAll(cardFiles(1));
-      await exporterWith().test!();
+    await exportAll(cardFiles(1));
+    await exporterWith().test!();
 
-      expect(calls.map((c) => c.args[0])).toEqual(['upload', 'server-info']);
-      for (const { opts } of calls) {
-        const env = opts!.env!;
-        for (const key of ['IMMICH_IGNORE_PATHS', 'IMMICH_DELETE_ASSETS']) {
-          expect(Object.hasOwn(env, key), key).toBe(true);
-          expect(env[key], key).toBeUndefined();
-        }
-        expect(env).toMatchObject(CLI_ENV);
+    expect(calls.map((c) => c.args[0])).toEqual(['upload', 'server-info']);
+    for (const { opts } of calls) {
+      const env = opts!.env!;
+      for (const key of ['IMMICH_IGNORE_PATHS', 'IMMICH_DELETE_ASSETS']) {
+        expect(Object.hasOwn(env, key), key).toBe(true);
+        expect(env[key], key).toBeUndefined();
       }
-    } finally {
-      for (const key of Object.keys(inherited)) delete process.env[key];
+      expect(env).toMatchObject(CLI_ENV);
     }
   });
 
@@ -279,6 +234,64 @@ describe('export', () => {
     expect(outcomes(results)).toEqual([
       [kept.relpath, 'done', 'asset-new-1'],
       [dropped.relpath, 'failed', 'Not uploaded by immich-cli'],
+    ]);
+  });
+
+  it('matches the -j result to the files on resolved paths, whichever side names a path unnormalised (R99)', async () => {
+    const [ownDotted, cliDotted] = cardFiles(2);
+    ownDotted.path = '/card/DCIM/100MSDCF/../100MSDCF/DSC00001.JPG';
+    // The CLI names the first file resolved, and the second with a `.` segment in it.
+    const named = [
+      { id: 'asset-1', filepath: path.resolve(ownDotted.path) },
+      { id: 'asset-2', filepath: '/card/DCIM/./100MSDCF/DSC00002.JPG' },
+    ];
+    stubCli(() => Promise.resolve({ ...OK, stdout: uploadStdout(named) }));
+
+    const results = await exportAll([ownDotted, cliDotted]);
+
+    expect(outcomes(results)).toEqual([
+      [ownDotted.relpath, 'done', 'asset-1'],
+      [cliDotted.relpath, 'done', 'asset-2'],
+    ]);
+  });
+
+  it('fails only the file whose -j entry gives no asset id, and drops an entry that names no file, keeping the chunk', async () => {
+    const [fresh, unnamed, known] = cardFiles(3);
+    const result = {
+      newFiles: [],
+      newAssets: [{ id: 'asset-new-1', filepath: asCli(fresh.path) }, { filepath: asCli(unnamed.path) }],
+      duplicates: [{ id: 'asset-dup', filepath: asCli(known.path) }, { id: 'asset-stray' }],
+    };
+    stubCli(() => Promise.resolve({ ...OK, stdout: `Crawling for assets...\n${JSON.stringify(result, undefined, 4)}\n` }));
+
+    const results = await exportAll([fresh, unnamed, known]);
+
+    expect(outcomes(results)).toEqual([
+      [fresh.relpath, 'done', 'asset-new-1'],
+      [unnamed.relpath, 'failed', 'immich-cli gave no asset id'],
+      [known.relpath, 'skipped', 'asset-dup'],
+    ]);
+    expect(ctx.progressCalls).toEqual([fresh, known].map((f) => [f.size, f.relpath]));
+  });
+
+  it("keeps a failed upload's error whole when it runs over several lines, up to the next file (R99)", async () => {
+    const [first, second] = cardFiles(2);
+    const errors = ['Error: Upload failed\n{"message":"disk full","statusCode":507}', 'Error: Upload failed\n    after 3 attempts'];
+    stubCli(() =>
+      Promise.resolve({
+        ...OK,
+        stdout: uploadStdout([], [], [
+          [asCli(first.path), errors[0]],
+          [asCli(second.path), errors[1]],
+        ]),
+      }),
+    );
+
+    const results = await exportAll([first, second]);
+
+    expect(outcomes(results)).toEqual([
+      [first.relpath, 'failed', errors[0]],
+      [second.relpath, 'failed', errors[1]],
     ]);
   });
 
@@ -347,9 +360,9 @@ describe('export', () => {
 
     const results = await exportAll(files, { album_template: '{date} Trip' });
 
-    expect(calls.map((c) => [c.args.slice(4, 6), pathsOf(c.args)])).toEqual([
-      [['--album-name', '2026-10-23 Trip'], [files[0].path, files[2].path]],
-      [['--album-name', '2026-10-24 Trip'], [files[1].path]],
+    expect(calls.map((c) => [c.args[c.args.indexOf('--album-name') + 1], pathsOf(c.args)])).toEqual([
+      ['2026-10-23 Trip', [files[0].path, files[2].path]],
+      ['2026-10-24 Trip', [files[1].path]],
     ]);
     expect(results.map((r) => r.status)).toEqual(['done', 'done', 'done']);
   });
@@ -412,22 +425,14 @@ describe('test()', () => {
     expect(await exporterWith().test!()).toEqual({ ok: true, message: 'immich CLI reachable' });
   });
 
-  // R100: what the CLI said, never Node's banner, a stack frame or execFile's argv.
-  it.each([
-    ['the cause of a crash, not the Node banner', { stderr: ECONNREFUSED_STDERR }, 'Error: connect ECONNREFUSED 127.0.0.1:59999'],
-    ['the cause of a crash on a port fetch refuses', { stderr: BAD_PORT_STDERR }, 'Error: bad port'],
-    ['the status line and message of an HTTP error', { stderr: BAD_KEY_STDERR }, `Failed to connect to server ${BASE}/api: 401: Invalid API key`],
-    [
-      'the last Error: line of a crash without a cause',
-      { stderr: 'file:///cli/index.js:10\n    throw new Error(x);\n    ^\n\nError: Album not found\n    at main (file:///cli/index.js:10:11)\n\nNode.js v24.20.0\n' },
-      'Error: Album not found',
-    ],
-    ['the last stderr line', { stderr: 'Something odd\nhappened here\n' }, 'happened here'],
-    ['the last stdout line when stderr is silent', { stdout: NO_PERMISSION_STDOUT }, 'Please make sure your API key has the correct permissions.'],
-    ['the exit code when it says nothing', {}, 'immich server-info exited with code 1'],
-  ])('is not ok with %s', async (_what, out, message) => {
-    stubCli(() => Promise.resolve({ stdout: '', stderr: '', code: 1, ...out }));
-    expect(await exporterWith().test!()).toEqual({ ok: false, message });
+  it('is not ok with what the CLI said went wrong, not its Node banner (R100)', async () => {
+    stubCli(() => Promise.resolve({ stdout: '', stderr: ECONNREFUSED_STDERR, code: 1 }));
+    expect(await exporterWith().test!()).toEqual({ ok: false, message: 'Error: connect ECONNREFUSED 127.0.0.1:59999' });
+  });
+
+  it('is not ok with the exit code when it says nothing', async () => {
+    stubCli(() => Promise.resolve({ stdout: '', stderr: '', code: 1 }));
+    expect(await exporterWith().test!()).toEqual({ ok: false, message: 'immich server-info exited with code 1' });
   });
 
   it('is not ok with the time limit when server-info never answers', async () => {
