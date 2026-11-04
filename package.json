@@ -13,6 +13,7 @@
     "test": "vitest run",
     "test:unit": "vitest run",
     "test:ci": "vitest run --coverage",
+    "test:coverage": "vitest run --project web --coverage --coverage.include=apps/web/src/server/**",
     "test:scripts": "node --test scripts/*.test.mjs",
     "lint": "eslint .",
     "lint:report": "eslint . -f json -o results/eslint/eslint-report.json",

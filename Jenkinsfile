@@ -20,18 +20,17 @@
 // MAJOR is pinned to 1, MINOR is the sprint number from the root package.json version, PATCH is
 // the newest reachable v1.<sprint>.* tag + 1 (one step per green main build; commit prefixes do
 // not move the number). Tags are the source of truth for the patch — nothing is written back by
-// CI. A green build of `main` is a release: the Release stage pushes
-// the git tag FIRST (a number is consumed only once its tag exists), then — once a Dockerfile
-// exists — the image as <registry>/hotdogstudio/aim:<sha8>, :<version> and :latest. The
-// card-reader box pulls a :<version> from the registry; that is the deploy.
+// CI. A green build of `main` is a release: the Release stage pushes the git tag FIRST (a number
+// is consumed only once its tag exists), then the image as <registry>/hotdogstudio/aim:<sha8>,
+// :<version> and :latest. The card-reader box pulls a :<version> from the registry; that is the
+// deploy.
 //
-// The repo is built sprint by sprint (docs/superpowers/plans/). Stages whose
-// inputs do not exist yet are skipped on a fileExists() guard rather than
-// failing, so the pipeline is green from Sprint 0 and grows with the code:
-//   Build image      → Dockerfile               (plan Task 56)
-//   Component tests  → apps/web/cypress.config.ts (Task 35)
-//   E2E tests        → docker-compose.e2e.yml   (Tasks 57–58)
-//   Cypress e2e      → apps/web/cypress/e2e     (Task 58; the smoke test runs without it)
+// STAGES, in order: Checkout → Version → Install → Lint → Typecheck → Unit & Integration (+ report)
+// → Loop (only with AIM_ALLOW_LOOP=1) → Build image → Component (+ report) → E2E, the smoke and
+// then Cypress against the image (+ report) → SonarQube analysis → quality gate → Release (main
+// only) → Cleanup. Every stage's inputs are in the repo, so none is skipped for a missing file:
+// the only conditions left are Checkout's recovery from an aborted E2E stage, the AIM_ALLOW_LOOP
+// switch and Release's. Local mirrors and the nightly job (Jenkinsfile.nightly): docs/testing.md.
 
 // Push the build outcome to ntfy (topic `ci`). Missing credential → a log line,
 // never a failed build. Only failures/aborts and the first green after a
@@ -132,9 +131,7 @@ node {
         // --frozen-lockfile: reproducible, matches the Dockerfile's deps stage.
         sh 'corepack enable && corepack prepare --activate'
         sh 'pnpm install --frozen-lockfile'
-        if (fileExists('apps/web/cypress.config.ts')) {
-            sh 'pnpm --filter @aim/web exec cypress install'   // idempotent; fails loudly if the download is blocked
-        }
+        sh 'pnpm --filter @aim/web exec cypress install'   // idempotent; fails loudly if the download is blocked
     }
 
     stage('Lint') {
@@ -184,24 +181,16 @@ node {
     }
 
     stage('Build image') {
-        if (fileExists('Dockerfile')) {
-            // APP_VERSION reaches the worker (plain env), NEXT_PUBLIC_APP_VERSION the web bundle
-            // (footer, /api/health) — both build args, see docs/versioning.md
-            app = docker.build(env.APP_IMAGE, "--build-arg APP_VERSION=${version} --build-arg NEXT_PUBLIC_APP_VERSION=${version} --label org.opencontainers.image.revision=${scmVars?.GIT_COMMIT ?: 'unknown'} --label org.opencontainers.image.version=${version} --label org.opencontainers.image.source=https://github.com/hotdog-Studio/aim .")
-        } else {
-            echo 'Skipping image build — no Dockerfile yet (plan Task 56)'
-        }
+        // APP_VERSION reaches the worker (plain env), NEXT_PUBLIC_APP_VERSION the web bundle
+        // (footer, /api/health) — both build args, see docs/versioning.md
+        app = docker.build(env.APP_IMAGE, "--build-arg APP_VERSION=${version} --build-arg NEXT_PUBLIC_APP_VERSION=${version} --label org.opencontainers.image.revision=${scmVars?.GIT_COMMIT ?: 'unknown'} --label org.opencontainers.image.version=${version} --label org.opencontainers.image.source=https://github.com/hotdog-Studio/aim .")
     }
 
     stage('Run Component Tests') {
         // Cypress component tests mount the client components against the Next
         // dev server; no worker, no image. Single lane: this node is the shared
         // i5-6500 that cannot run concurrent instrumented Next dev servers.
-        if (fileExists('apps/web/cypress.config.ts')) {
-            runGated('pnpm --filter @aim/web cypress:component')
-        } else {
-            echo 'Skipping component tests — no cypress config yet (plan Task 35)'
-        }
+        runGated('pnpm --filter @aim/web cypress:component')
     }
 
     stage('Report Component Tests') {
@@ -215,61 +204,52 @@ node {
         // (docker-compose.e2e.yml): scripts/smoke.mjs imports a card over HTTP,
         // then, on a fresh stack, Cypress drives it through the browser.
         // Sequential, one stack at a time, same reasoning as another-project's E2E lanes.
-        if (fileExists('docker-compose.e2e.yml')) {
-            // The agent is a container with the host's Docker socket (DooD): compose bind sources
-            // must be HOST paths (AIM_E2E_ROOT from scripts/ci-host-path.sh), and a port published
-            // on the host's loopback is out of the agent's reach, so docker-compose.e2e.ci.yml joins
-            // the stack to the agent's `nginx_net` and the smoke and Cypress dial it by this build's
-            // alias there. Build #14 (2026-10-30) failed on exactly this: healthy stack, ECONNREFUSED.
-            env.AIM_E2E_ROOT = sh(returnStdout: true, script: 'bash scripts/ci-host-path.sh').trim()
-            echo "e2e bind sources under ${env.AIM_E2E_ROOT}, stack ${env.AIM_E2E_ALIAS}"
-            def stackUrl = "http://${env.AIM_E2E_ALIAS}:8000"
-            // The stack mounts test/fixtures/cards: made here rather than left to the Vitest
-            // worker project's globalSetup (a no-op when they exist).
-            sh 'node scripts/make-fixture-cards.mjs'
-            sh "${e2eCompose} down -v --remove-orphans || true"
-            runGated("${e2eCompose} up -d --wait")
-            withEnv(["SMOKE_URL=${stackUrl}"]) {
-                runGated('node scripts/smoke.mjs')
-            }
-            // Before the reset below takes it away (archived by the Report stage).
-            sh "${e2eCompose} logs --no-color > results/e2e-smoke-stack.log 2>&1 || true"
-            if (fileExists('apps/web/cypress/e2e')) {
-                // The smoke left its user in ./e2e/config (/setup then answers 409, so no spec could
-                // log in to reset) and its card in ./e2e/fake: Cypress gets a fresh stack. Emptied
-                // through the image after `down`, as the Report stage does: the files are root-owned.
-                sh "${e2eCompose} down -v --remove-orphans || true"
-                runGated('docker run --rm --pull never --entrypoint rm -v "$AIM_E2E_ROOT/e2e:/e2e" "$APP_IMAGE" -rf /e2e/config /e2e/fake')
-                runGated("${e2eCompose} up -d --wait")
-                withEnv(["CYPRESS_BASE_URL=${stackUrl}"]) {
-                    runGated('pnpm --filter @aim/web cypress:e2e')
-                }
-            } else {
-                echo 'Skipping Cypress e2e — no apps/web/cypress/e2e yet (plan Task 58)'
-            }
-        } else {
-            echo 'Skipping e2e — no docker-compose.e2e.yml yet (plan Tasks 57–58)'
+        //
+        // The agent is a container with the host's Docker socket (DooD): compose bind sources
+        // must be HOST paths (AIM_E2E_ROOT from scripts/ci-host-path.sh), and a port published
+        // on the host's loopback is out of the agent's reach, so docker-compose.e2e.ci.yml joins
+        // the stack to the agent's `nginx_net` and the smoke and Cypress dial it by this build's
+        // alias there. Build #14 (2026-10-30) failed on exactly this: healthy stack, ECONNREFUSED.
+        env.AIM_E2E_ROOT = sh(returnStdout: true, script: 'bash scripts/ci-host-path.sh').trim()
+        echo "e2e bind sources under ${env.AIM_E2E_ROOT}, stack ${env.AIM_E2E_ALIAS}"
+        def stackUrl = "http://${env.AIM_E2E_ALIAS}:8000"
+        // The stack mounts test/fixtures/cards: made here rather than left to the Vitest
+        // worker project's globalSetup (a no-op when they exist).
+        sh 'node scripts/make-fixture-cards.mjs'
+        sh "${e2eCompose} down -v --remove-orphans || true"
+        runGated("${e2eCompose} up -d --wait")
+        withEnv(["SMOKE_URL=${stackUrl}"]) {
+            runGated('node scripts/smoke.mjs')
+        }
+        // Before the reset below takes it away (archived by the Report stage).
+        sh "${e2eCompose} logs --no-color > results/e2e-smoke-stack.log 2>&1 || true"
+        // The smoke left its user in ./e2e/config (/setup then answers 409, so no spec could
+        // log in to reset) and its card in ./e2e/fake: Cypress gets a fresh stack. Emptied
+        // through the image after `down`, as the Report stage does: the files are root-owned.
+        sh "${e2eCompose} down -v --remove-orphans || true"
+        runGated('docker run --rm --pull never --entrypoint rm -v "$AIM_E2E_ROOT/e2e:/e2e" "$APP_IMAGE" -rf /e2e/config /e2e/fake')
+        runGated("${e2eCompose} up -d --wait")
+        withEnv(["CYPRESS_BASE_URL=${stackUrl}"]) {
+            runGated('pnpm --filter @aim/web cypress:e2e')
         }
     }
 
     stage('Report E2E Tests') {
         junit testResults: 'results/cypress-e2e/*.xml', skipPublishingChecks: true, allowEmptyResults: true
         archiveArtifacts artifacts: 'apps/web/cypress/screenshots/**/*.png', allowEmptyArchive: true
-        if (fileExists('docker-compose.e2e.yml')) {
-            sh "${e2eCompose} logs --no-color > results/e2e-stack.log 2>&1 || true"
-            archiveArtifacts artifacts: 'results/e2e-*.log', allowEmptyArchive: true
-            sh "${e2eCompose} down -v --remove-orphans || true"
-            // The container ran as root, so what it wrote to ./e2e is root-owned and the next
-            // checkout's deleteDir() could not remove it: hand it back to this user, after `down`
-            // so nothing writes there any more, then remove it (the stack logs are archived above,
-            // the exported tree's listing below), so an ./e2e at the next checkout means an aborted
-            // build. The image is already here; nothing to pull. The bind source is the HOST path
-            // (AIM_E2E_ROOT, set in 'Run E2E Tests').
-            sh 'docker run --rm --pull never --entrypoint chown -v "${AIM_E2E_ROOT:-$PWD}/e2e:/e2e" "$APP_IMAGE" -R "$(id -u):$(id -g)" /e2e'
-            sh 'ls -lR e2e/import > results/e2e-import.txt 2>&1 || true'
-            archiveArtifacts artifacts: 'results/e2e-import.txt', allowEmptyArchive: true
-            sh 'rm -rf e2e'
-        }
+        sh "${e2eCompose} logs --no-color > results/e2e-stack.log 2>&1 || true"
+        archiveArtifacts artifacts: 'results/e2e-*.log', allowEmptyArchive: true
+        sh "${e2eCompose} down -v --remove-orphans || true"
+        // The container ran as root, so what it wrote to ./e2e is root-owned and the next
+        // checkout's deleteDir() could not remove it: hand it back to this user, after `down`
+        // so nothing writes there any more, then remove it (the stack logs are archived above,
+        // the exported tree's listing below), so an ./e2e at the next checkout means an aborted
+        // build. The image is already here; nothing to pull. The bind source is the HOST path
+        // (AIM_E2E_ROOT, set in 'Run E2E Tests').
+        sh 'docker run --rm --pull never --entrypoint chown -v "${AIM_E2E_ROOT:-$PWD}/e2e:/e2e" "$APP_IMAGE" -R "$(id -u):$(id -g)" /e2e'
+        sh 'ls -lR e2e/import > results/e2e-import.txt 2>&1 || true'
+        archiveArtifacts artifacts: 'results/e2e-import.txt', allowEmptyArchive: true
+        sh 'rm -rf e2e'
         stopIfFailed('E2E tests')
     }
 
@@ -310,8 +290,7 @@ node {
         } else {
             withCredentials([sshUserPrivateKey(credentialsId: gitCred, keyFileVariable: 'TAG_KEY')]) {
                 withEnv(['GIT_SSH_COMMAND=ssh -i "$TAG_KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new',
-                         "TARGET=${target}", "SHA=${scmVars.GIT_COMMIT.substring(0, 8)}", "VERSION=${version}",
-                         "HAVE_IMAGE=${fileExists('Dockerfile') ? '1' : ''}"]) {
+                         "TARGET=${target}", "SHA=${scmVars.GIT_COMMIT.substring(0, 8)}", "VERSION=${version}"]) {
                     sh '''
                         set -e
                         # 1. the git tag FIRST — a number is consumed only once its tag exists; a rebuild of
@@ -328,15 +307,11 @@ node {
                           rm -f "$WORKSPACE/.tagmsg"
                           git push origin "refs/tags/v$VERSION"
                         fi
-                        # 2. the image, once there is one: sha, version, latest last
-                        if [ -n "$HAVE_IMAGE" ]; then
-                          docker tag "$APP_IMAGE" "$TARGET:$SHA"     && docker push "$TARGET:$SHA"
-                          docker tag "$APP_IMAGE" "$TARGET:$VERSION" && docker push "$TARGET:$VERSION"
-                          docker tag "$APP_IMAGE" "$TARGET:latest"   && docker push "$TARGET:latest"
-                          echo "released v$VERSION ($SHA): git tag v$VERSION, registry :$VERSION + :latest"
-                        else
-                          echo "released v$VERSION ($SHA): git tag only — no Dockerfile yet (plan Task 56), nothing pushed to the registry"
-                        fi
+                        # 2. the image: sha, version, latest last
+                        docker tag "$APP_IMAGE" "$TARGET:$SHA"     && docker push "$TARGET:$SHA"
+                        docker tag "$APP_IMAGE" "$TARGET:$VERSION" && docker push "$TARGET:$VERSION"
+                        docker tag "$APP_IMAGE" "$TARGET:latest"   && docker push "$TARGET:latest"
+                        echo "released v$VERSION ($SHA): git tag v$VERSION, registry :$VERSION + :latest"
                     '''
                 }
             }
