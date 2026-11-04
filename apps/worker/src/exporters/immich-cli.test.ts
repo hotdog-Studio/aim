@@ -202,20 +202,24 @@ describe('export', () => {
     }
   });
 
-  it('passes the configured visibility to every invocation and logs nothing about it (R98)', async () => {
+  it('passes the configured visibility to every invocation and logs nothing (R98)', async () => {
     const calls = stubCli();
 
     const results = await exportAll(cardFiles(150), { visibility: 'archive' });
 
     expect(calls.map((c) => c.args[c.args.indexOf('--visibility') + 1])).toEqual(['archive', 'archive']);
-    expect(ctx.logs.filter((l) => l.toLowerCase().includes('visibility'))).toEqual([]);
+    expect(ctx.logs).toEqual([]);
     expect(results.every((r) => r.status === 'done')).toBe(true);
   });
 
-  it('does not warn about visibility when it is timeline', async () => {
+  it('gives every file of a chunk a result, even two that name one path', async () => {
     stubCli();
-    await exportAll(cardFiles(1));
-    expect(ctx.logs).toEqual([]);
+    const files = cardFiles(2);
+    files[1].path = files[0].path;
+
+    const results = await exportAll(files);
+
+    expect(results.map((r) => [r.file, r.status, r.location])).toEqual(files.map((f) => [f, 'done', idOf(f.path)]));
   });
 
   it('reports each file the CLI uploaded done at its asset id, with its bytes as progress', async () => {
@@ -453,8 +457,10 @@ describe('a file whose mtime is no usable date (R150)', () => {
     return { path: file, relpath: `DCIM/100MSDCF/${name}`, size: name.length, mtime, kind: 'photo', fileRowId, ...dated };
   }
 
-  /** Where the exporter stages `file`. */
-  const stagedAt = (file: MediaFile): string => path.join(ctx.workDir, 'immich-cli', String(file.fileRowId), path.basename(file.path));
+  /** The directory that holds `file`'s staged copies: one per row. */
+  const rowOf = (file: MediaFile): string => path.join(ctx.workDir, 'immich-cli', String(file.fileRowId));
+  /** Where the exporter stages `file`, the `at`th file (0-based) of its chunk. */
+  const stagedAt = (file: MediaFile, at = 0): string => path.join(rowOf(file), String(at), path.basename(file.path));
   /** The job's start as an instant: a staged copy's mtime. */
   const jobStart = (file: MediaFile): number => instantOf(ctx.tokenContext(file).imported, ctx.tz);
   /** To the second: a file system may keep an mtime coarser than milliseconds. */
@@ -490,7 +496,7 @@ describe('a file whose mtime is no usable date (R150)', () => {
     expect(given.map((g) => [g.path, seconds(g.mtime)])).toEqual([[stagedAt(undated), seconds(jobStart(undated))]]);
     expect(results).toEqual([{ file: undated, status: 'done', location: 'asset-NOCLOCK.JPG' }]);
     expect(ctx.progressCalls).toEqual([[undated.size, undated.relpath]]);
-    expect(existsSync(path.dirname(stagedAt(undated)))).toBe(false);
+    expect(existsSync(rowOf(undated))).toBe(false);
     expect((await stat(undated.path)).mtimeMs).toBe(OLD_CLOCK);
   });
 
@@ -509,7 +515,7 @@ describe('a file whose mtime is no usable date (R150)', () => {
       [badClock.relpath, 'done', 'asset-BADCLOCK.JPG'],
       [dated.relpath, 'done', 'asset-DATED.JPG'],
     ]);
-    expect(existsSync(path.dirname(stagedAt(badClock)))).toBe(false);
+    expect(existsSync(rowOf(badClock))).toBe(false);
   });
 
   it('copies a camera download in the work dir too, so the instances after this one still read its own mtime', async () => {
@@ -523,22 +529,27 @@ describe('a file whose mtime is no usable date (R150)', () => {
     expect((await stat(download.path)).mtimeMs).toBe(0);
   });
 
-  it('stages a derived file under its variant, apart from its source, though the two share a row and a name', async () => {
+  it("stages each file of a chunk apart, so two same-named derived files of one variant both land, though they share their source's row", async () => {
     const source = await onDisk('IMG_0001.JPG', OLD_CLOCK, 1);
-    const smallDir = path.join(ctx.workDir, 'small');
-    await mkdir(smallDir);
-    const small: MediaFile = { ...(await onDisk('IMG_0001.JPG', OLD_CLOCK, 1, { dir: smallDir })), derivedFrom: source.relpath, variant: 'small' };
+    /** A `small` file derived from `source` into its own directory, under the source's name. */
+    const derived = async (dir: string): Promise<MediaFile> => {
+      await mkdir(path.join(ctx.workDir, dir));
+      const file = await onDisk('IMG_0001.JPG', OLD_CLOCK, 1, { dir: path.join(ctx.workDir, dir) });
+      return { ...file, derivedFrom: source.relpath, variant: 'small' };
+    };
+    const left = await derived('left');
+    const right = await derived('right');
     const given = recordingCli();
 
-    const results = await exportAll([source, small]);
+    const results = await exportAll([source, left, right]);
 
-    const row = path.dirname(stagedAt(source));
-    expect(given.map((g) => g.path)).toEqual([stagedAt(source), path.join(row, 'small', 'IMG_0001.JPG')]);
+    expect(given.map((g) => g.path)).toEqual([stagedAt(source, 0), stagedAt(left, 1), stagedAt(right, 2)]);
     expect(results.map((r) => [r.file, r.status])).toEqual([
       [source, 'done'],
-      [small, 'done'],
+      [left, 'done'],
+      [right, 'done'],
     ]);
-    expect(existsSync(row)).toBe(false);
+    expect(existsSync(rowOf(source))).toBe(false);
   });
 
   it("reads the mtime's year in the job's zone: 1990-01-01 03:00 UTC is still 1989 in New York", async () => {
@@ -562,7 +573,7 @@ describe('a file whose mtime is no usable date (R150)', () => {
     // The stub read the copy's mtime, so it was there while the CLI ran.
     expect(given.map((g) => g.path)).toEqual([stagedAt(undated)]);
     expect(outcomes(results)).toEqual([[undated.relpath, 'failed', 'Error: connect ECONNREFUSED 127.0.0.1:59999']]);
-    expect(existsSync(path.dirname(stagedAt(undated)))).toBe(false);
+    expect(existsSync(rowOf(undated))).toBe(false);
   });
 
   it('fails only a file whose copy cannot read the card, as a read error, and uploads the rest of its chunk', async () => {
@@ -573,13 +584,13 @@ describe('a file whose mtime is no usable date (R150)', () => {
 
     const results = await exportAll([lost, undated]);
 
-    expect(given.map((g) => g.path)).toEqual([stagedAt(undated)]);
+    expect(given.map((g) => g.path)).toEqual([stagedAt(undated, 1)]);
     expect(results.map((r) => [r.file, r.status])).toEqual([
       [lost, 'failed'],
       [undated, 'done'],
     ]);
     expect(results[0].error?.startsWith(`${READ_ERROR_PREFIX}ENOENT`)).toBe(true);
-    expect(existsSync(path.dirname(stagedAt(lost)))).toBe(false);
+    expect(existsSync(rowOf(lost))).toBe(false);
   });
 
   it('fails a file whose copy cannot be written with the plain error, and runs no upload for a chunk left with nothing', async () => {

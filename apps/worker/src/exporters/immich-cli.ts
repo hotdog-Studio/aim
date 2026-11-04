@@ -185,35 +185,34 @@ interface Upload {
 
 /** A chunk ready for `immich upload` (R150). */
 interface StagedChunk {
-  /** What the CLI is given, in chunk order. */
-  paths: string[];
-  /** Resolved uploaded path → its file, to read the `-j` result and the CLI's errors back. */
-  fileOf: Map<string, MediaFile>;
+  /** The files the CLI is given, each with the path it uploads from, in chunk order. */
+  uploads: Upload[];
   /** The files whose copy could not be made, each failed. */
   failed: FileResult[];
   /** Removes the chunk's staged copies. */
   cleanup: () => Promise<void>;
 }
 
-/** A staged file's directory: one per row. */
+/** The directory of a row's staged copies. */
 const rowDir = (file: MediaFile, ctx: ExportContext): string => path.join(ctx.workDir, STAGING_DIR, String(file.fileRowId));
 
 /**
- * Where `file` is staged, under its own name, which the CLI names the asset by. A derived file
- * shares its source's row and may share its name, so it goes one level down, under its variant.
+ * Where `file`, the `at`th of its chunk, is staged: under its own name, which the CLI names the
+ * asset by, in a directory of its own. Files derived from one source share its row and may share
+ * a name, within one variant too, so the position in the chunk keeps every copy apart.
  */
-const stagedPath = (file: MediaFile, ctx: ExportContext): string =>
-  path.join(rowDir(file, ctx), file.variant ?? '', path.basename(file.path));
+const stagedPath = (file: MediaFile, at: number, ctx: ExportContext): string =>
+  path.join(rowDir(file, ctx), String(at), path.basename(file.path));
 
 /**
- * Where `file` uploads from. With no usable mtime, a copy in the work dir whose mtime is the job's
- * start, which the CLI sends as the asset's dates (R150). The file itself is never touched: a card
- * is read-only, and the instances after this one read a camera download's own mtime. A copy that
- * fails fails the file, a card read error as a read error.
+ * Where `file`, the `at`th of its chunk, uploads from. With no usable mtime, a copy in the work dir
+ * whose mtime is the job's start, which the CLI sends as the asset's dates (R150). The file itself
+ * is never touched: a card is read-only, and the instances after this one read a camera
+ * download's own mtime. A copy that fails fails the file, a card read error as a read error.
  */
-async function uploadFrom(file: MediaFile, ctx: ExportContext): Promise<Upload | FileResult> {
+async function uploadFrom(file: MediaFile, at: number, ctx: ExportContext): Promise<Upload | FileResult> {
   if (!needsJobStartMtime(file, ctx.tz)) return { file, from: file.path };
-  const copy = stagedPath(file, ctx);
+  const copy = stagedPath(file, at, ctx);
   try {
     await mkdir(path.dirname(copy), { recursive: true });
     await hashingCopy(file.path, copy, { mtime: instantOf(ctx.tokenContext(file).imported, ctx.tz) });
@@ -230,12 +229,10 @@ async function uploadFrom(file: MediaFile, ctx: ExportContext): Promise<Upload |
  */
 async function stageChunk(chunk: MediaFile[], ctx: ExportContext): Promise<StagedChunk> {
   const limit = pLimit(STAGE_CONCURRENCY);
-  const sources = await Promise.all(chunk.map((file) => limit(() => uploadFrom(file, ctx))));
-  const uploads = sources.filter((s): s is Upload => 'from' in s);
+  const sources = await Promise.all(chunk.map((file, at) => limit(() => uploadFrom(file, at, ctx))));
   const dirs = new Set(chunk.filter((file) => needsJobStartMtime(file, ctx.tz)).map((file) => rowDir(file, ctx)));
   return {
-    paths: uploads.map((u) => u.from),
-    fileOf: new Map(uploads.map((u) => [path.resolve(u.from), u.file])),
+    uploads: sources.filter((s): s is Upload => 'from' in s),
     failed: sources.filter((s): s is FileResult => !('from' in s)),
     cleanup: async () => {
       await Promise.all([...dirs].map((dir) => rm(dir, { recursive: true, force: true }).catch(() => undefined)));
@@ -243,13 +240,17 @@ async function stageChunk(chunk: MediaFile[], ctx: ExportContext): Promise<Stage
   };
 }
 
-/** One chunk's results, its staged copies removed whether or not the CLI ran or worked. */
+/**
+ * One chunk's results, one per file, its staged copies removed whether or not the CLI ran or
+ * worked. Each upload is read back by the resolved path it went from, so two files that name one
+ * path both get a result.
+ */
 async function uploadChunk(cfg: ImmichConfig, chunk: MediaFile[], album: string, ctx: ExportContext): Promise<FileResult[]> {
   const staged = await stageChunk(chunk, ctx);
   try {
-    if (staged.paths.length === 0) return staged.failed;
-    const resultOf = await chunkOutcome(cliArgs(cfg, staged.paths, album), cliEnv(cfg));
-    return [...staged.failed, ...Array.from(staged.fileOf, ([key, file]) => resultOf(file, key))];
+    if (staged.uploads.length === 0) return staged.failed;
+    const resultOf = await chunkOutcome(cliArgs(cfg, staged.uploads.map((u) => u.from), album), cliEnv(cfg));
+    return [...staged.failed, ...staged.uploads.map((u) => resultOf(u.file, path.resolve(u.from)))];
   } finally {
     await staged.cleanup();
   }
