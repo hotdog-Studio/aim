@@ -65,7 +65,9 @@ corepack pnpm test:coverage     # the web project only, apps/web/src/server, int
 80 %. That is the gate, set in `vitest.config.ts`. `test:coverage` is the quick way to check it:
 only the web project's tests reach that code, and its report lists only those files. It writes
 that report to `coverage/server/`, so it never replaces the `coverage/lcov.info` that `test:ci`
-left for SonarQube. The UI's coverage comes from the component tests instead.
+left for SonarQube. The UI is tested by the component suite instead, and no coverage of it is
+measured: nothing instruments Cypress, and `sonar-project.properties` leaves the components, pages
+and hooks out of SonarQube's coverage.
 
 ### Tests that skip on some machines
 
@@ -117,9 +119,13 @@ The end-to-end tests run against the image itself, started by `docker-compose.e2
 
 - the image `aim`, with fake devices (`AIM_FAKE_DEVICES=/fake`), the test hooks
   (`AIM_TEST_HOOKS=1`) and the fixture cards mounted read-only at `/cards`;
-- two drop-in plugins from `apps/worker/test/fixtures/plugins/` in `/config/plugins`: a transform
-  that makes a `proxy` copy of each file, and an exporter that waits before each file, so a spec can
-  watch an import's live progress or cancel it part way;
+- four drop-in plugins from `apps/worker/test/fixtures/plugins/` in `/config/plugins`:
+  `proxy-transform`, which makes a `proxy` copy of each file; `slow-exporter`, which waits before
+  each file, so a spec can watch an import's live progress or cancel it part way;
+  `flaky-transform`, which fails the first file it is given, so a job can end partial; and
+  `url-exporter`, which reports web addresses as its locations, so the job page links them;
+- the fixture `rclone.conf` (`apps/worker/test/fixtures/rclone/`) at
+  `/config/rclone/rclone.conf`, with two remotes for the Settings rclone form to list;
 - `./e2e/config`, `./e2e/fake` and `./e2e/import` bound to the container's `/config`, `/fake` and
   `/import`;
 - the web published on `127.0.0.1:8000`, or on the port `AIM_E2E_PORT` names.
@@ -149,6 +155,7 @@ way. The stack logs and a listing of `./e2e/import` stay in `results/`.
 By hand, to run one spec again and again against a stack you keep up:
 
 ```sh
+node scripts/make-fixture-cards.mjs                                  # the cards the stack mounts at /cards
 docker build -t aim --build-arg APP_VERSION=dev --build-arg NEXT_PUBLIC_APP_VERSION=dev .
 docker run --rm --entrypoint rm -v "$PWD/e2e:/e2e" aim -rf /e2e/config /e2e/fake /e2e/import
 docker compose -f docker-compose.e2e.yml -p aim-e2e up -d --wait
