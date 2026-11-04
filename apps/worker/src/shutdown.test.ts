@@ -279,9 +279,10 @@ describe('stop() with a job that outlives the grace', () => {
       configDir,
       tz: 'UTC',
       // The step outlives the grace: the shutdown cancels the job, then failRunning ends its row.
-      afterExport: async (jobId) => {
+      afterExport: (jobId) => {
         token.cancel(INTERRUPTED);
         failUnfinished(worker.db, INTERRUPTED, failedAt, [jobId]);
+        return Promise.resolve();
       },
       notify: (ev) => events.push(ev),
     };

@@ -421,7 +421,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
           return false;
         }
       },
-      failRunning: async (message) => {
+      failRunning: (message) => {
         const now = new Date();
         const views = queue.running();
         const ids = failUnfinished(db, message, now, views.map((v) => v.id));
@@ -432,6 +432,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
           bus.emit({ type: 'job', job: { ...view, status: 'failed' } });
           notify.dispatch(jobEvent(db, { id: view.id, volumeId: view.volume_id }, 'job.problem', now, message));
         }
+        return Promise.resolve();
       },
       drainNotifications: (ms) => drainNotifications(notify, ms, log),
       close,

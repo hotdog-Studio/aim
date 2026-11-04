@@ -8,6 +8,7 @@ import { exportResults, importedFileExporters, importedFiles, jobFiles, jobLog, 
 import type { JobRow } from '@aim/core/db';
 import type { JobView } from '@aim/core/events';
 import type { NotifyEvent } from '@aim/core/notifications';
+import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import type {
   ExportContext,
   ExporterType,
@@ -172,7 +173,7 @@ async function writeTwoJpegs(cardDir: string): Promise<void> {
 }
 
 describe('runImport through the worker', () => {
-  const CARDS = ['basic', 'multi', 'broken', 'cancel', 'removed', 'release', 'offset', 'noexif', 'hooks', 'landed', 'sidecar', 'clash', 'secret', 'notify', 'late', 'added', 'override', 'pair-sidecar'];
+  const CARDS = ['basic', 'multi', 'broken', 'cancel', 'removed', 'release', 'offset', 'noexif', 'hooks', 'landed', 'sidecar', 'clash', 'secret', 'notify', 'late', 'added', 'override', 'rerun', 'pair-sidecar'];
   let worker: TestWorker;
 
   /** Polls the cards until `done` holds, rather than waiting for the worker's own poll. */
@@ -192,7 +193,7 @@ describe('runImport through the worker', () => {
         await writeTwoJpegs(path.join(fakeDir, 'notify'));
         await writeTwoJpegs(path.join(fakeDir, 'late'));
         await writeBasicCard(path.join(fakeDir, 'basic'));
-        for (const name of ['multi', 'broken', 'cancel', 'removed', 'release', 'hooks', 'landed', 'added', 'override']) {
+        for (const name of ['multi', 'broken', 'cancel', 'removed', 'release', 'hooks', 'landed', 'added', 'override', 'rerun']) {
           await cp(path.join(fakeDir, 'basic'), path.join(fakeDir, name), { recursive: true, preserveTimestamps: true });
         }
         await mkdir(path.join(fakeDir, 'offset', ...DCIM.split('/')), { recursive: true });
@@ -555,6 +556,39 @@ describe('runImport through the worker', () => {
       // The instance that already had the files is not run again: no `_1` copies.
       expect(await tree(nas)).toEqual(copied);
       expect(await tree(backup)).toEqual(copied);
+    });
+
+    it('a card read error on a file re-run for a new exporter leaves it failed and retryable, not read_error (R22)', async () => {
+      // `backup` cannot read DSC00002.JPG from the card; `nas` landed it in the first job, which is why it runs for `backup` alone.
+      worker.plugins.register({
+        pluginKind: 'exporter',
+        typeId: 'unreadable',
+        displayName: 'Unreadable',
+        config: z.object({}),
+        create: () => ({
+          validate: async () => [],
+          export: async function* (files: MediaFile[]) {
+            for (const file of files) {
+              yield file.relpath.endsWith('DSC00002.JPG')
+                ? { file, status: 'failed' as const, error: `${READ_ERROR_PREFIX}EIO on ${file.path}` }
+                : { file, status: 'done' as const, location: `kept-${file.fileRowId}` };
+            }
+          },
+        }),
+      });
+      const { nas } = roots('rerun');
+      await configure(worker, [folder('nas', nas)]);
+      expect(await importCard(worker, 'fake-rerun')).toMatchObject({ status: 'success', files_done: 5 });
+
+      await configure(worker, [folder('nas', nas), { id: 'backup', type: 'unreadable', name: 'Backup', order: 1, config: {} }]);
+      const rerun = await importCard(worker, 'fake-rerun');
+      expect(exportersOf(rerun.id)).toEqual(['backup']);
+      const row = filesOf(worker, rerun.id).find((f) => f.relpath?.endsWith('DSC00002.JPG'));
+      expect(row).toMatchObject({ status: 'failed', reason: null });
+      expect(row?.error?.startsWith(`backup: ${READ_ERROR_PREFIX}EIO on `)).toBe(true);
+      expect(planRetry(worker.db, rerun.id).files.map((f) => [path.posix.basename(f.relpath), f.instances])).toEqual([
+        ['DSC00002.JPG', ['backup']],
+      ]);
     });
   });
 

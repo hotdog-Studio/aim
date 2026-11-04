@@ -225,9 +225,11 @@ export function settleIfComplete(st: JobState, card: MountedCard, p: PendingFile
 
 /**
  * The file landed somewhere (R22): an instance other than `instanceId` did or skipped it in this
- * job, or, for a retried file, in the job it retries or one before that.
+ * job, or, for a retried file, in the job it retries or one before that. A known file re-run for
+ * some instances (`only`, GC7) has a record for at least one other instance, so it landed too.
  */
 export function landed(p: PendingFile, instanceId?: string): boolean {
+  if (p.only !== undefined) return true;
   if (p.results.some((r) => r.exporter_id !== instanceId && r.status !== 'failed')) return true;
   return (p.retry?.landed.length ?? 0) > 0;
 }
