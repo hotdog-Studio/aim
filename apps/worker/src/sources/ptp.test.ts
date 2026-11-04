@@ -775,3 +775,80 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX)'
     }
   }, 60_000);
 });
+
+/**
+ * The worker's importer with a camera answering in-process, on any platform. `busy` makes every
+ * claim (`--summary`) and listing answer as a camera another program holds; `onDownload` runs as
+ * each `--get-file` call begins, which `downloads` records.
+ */
+describe('the importer and a PTP camera (R149, R151)', () => {
+  let worker: TestWorker | undefined;
+
+  afterEach(async () => {
+    await worker?.stop();
+    worker = undefined;
+    setRunner(null);
+  });
+
+  function inProcessCamera() {
+    const cam = { busy: false, downloads: [] as string[][], onDownload: (): void => {} };
+    const download = downloader(LISTED);
+    const { runner } = recorder(async (args) => {
+      if (args.includes('--get-file')) {
+        cam.downloads.push(args);
+        cam.onDownload();
+        return download(args);
+      }
+      if (cam.busy && (args.includes('--summary') || args.includes('--list-files'))) return BUSY;
+      return camera()(args);
+    });
+    setRunner(runner);
+    return cam;
+  }
+
+  /** A worker with the camera waiting and a folder exporter; jobs are started by hand. */
+  async function startWithCamera(): Promise<TestWorker> {
+    const started = await startWorker({ env: { AIM_PTP: '1' } });
+    worker = started;
+    await started.waitFor((s) => s.devices.some((d) => d.id === SERIAL_ID && d.state === 'waiting'), 15_000);
+    configure(started, path.join(started.configDir, 'nas'));
+    return started;
+  }
+
+  const folderOf = (args: string[]): string | undefined => args[args.indexOf('--folder') + 1];
+
+  it('asks for no further batch once the job is cancelled: the second folder is never downloaded (R151)', async () => {
+    const cam = inProcessCamera();
+    const w = await startWithCamera();
+    // The user cancels while the first batch (100NIKON's three files) is on its way.
+    cam.onDownload = () => {
+      for (const job of w.queue.running()) void w.queue.cancel(job.id);
+    };
+
+    const job = await importCard(w, SERIAL_ID);
+
+    expect(job).toMatchObject({ status: 'cancelled', files_done: 0 });
+    expect(cam.downloads.map(folderOf)).toEqual(['/store_00010001/DCIM/100NIKON']);
+  }, 60_000);
+
+  it('fails the job of a camera another program claimed, and imports again once a poll finds it free (R149)', async () => {
+    const cam = inProcessCamera();
+    const w = await startWithCamera();
+    const first = await importCard(w, SERIAL_ID);
+    expect(first).toMatchObject({ status: 'success', files_done: LISTED.length });
+    // The job let the camera go; another program (gvfs) takes it before the next import.
+    cam.busy = true;
+
+    const claimed = await importCard(w, SERIAL_ID);
+
+    expect(claimed).toMatchObject({ status: 'failed', message: 'Camera busy or locked' });
+    expect((await w.state()).devices).toEqual([
+      expect.objectContaining({ id: SERIAL_ID, state: 'error', message: 'Camera busy or locked' }),
+    ]);
+    cam.busy = false;
+    await w.devices.pollNow();
+    await w.waitFor((s) => s.devices.some((d) => d.id === SERIAL_ID && d.state === 'waiting'), 15_000);
+    const again = await importCard(w, SERIAL_ID);
+    expect(again).toMatchObject({ status: 'success', files_total: 0, files_skipped: LISTED.length });
+  }, 60_000);
+});

@@ -63,6 +63,16 @@ afterEach(async () => {
   dirs = [];
 });
 
+/** Polls the worker's cards every 25 ms until `pred` holds; throws after 15 s. */
+async function until(worker: WorkerHandle, pred: () => boolean): Promise<void> {
+  const deadline = Date.now() + 15_000;
+  while (!pred()) {
+    if (Date.now() > deadline) throw new Error('timed out');
+    await worker.devices.tick();
+    await delay(25);
+  }
+}
+
 describe('stop() with a job running', () => {
   it('ends the job failed/interrupted at a file boundary and leaves no work dir', async () => {
     const configDir = await tempDir();
@@ -75,15 +85,7 @@ describe('stop() with a job running', () => {
     }
     const worker = await startRaw(configDir, { AIM_FAKE_DEVICES: fakeDir });
     worker.plugins.register(slowFolder);
-    const until = async (pred: () => boolean) => {
-      const deadline = Date.now() + 15_000;
-      while (!pred()) {
-        if (Date.now() > deadline) throw new Error('timed out');
-        await worker.devices.tick();
-        await delay(25);
-      }
-    };
-    await until(() => worker.devices.list().some((d) => d.id === 'fake-card' && d.state === 'waiting'));
+    await until(worker, () => worker.devices.list().some((d) => d.id === 'fake-card' && d.state === 'waiting'));
     const doc = {
       version: 1,
       // The job is started by hand; with auto_import on, the reload would start the card (R33).
@@ -95,7 +97,7 @@ describe('stop() with a job running', () => {
     worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
     worker.settings.reload();
     const jobId = await worker.queue.enqueue('fake-card', 'manual');
-    await until(() => (worker.queue.view(jobId)?.files_done ?? 0) >= 1);
+    await until(worker, () => (worker.queue.view(jobId)?.files_done ?? 0) >= 1);
 
     await worker.stop(5000);
 
@@ -115,6 +117,67 @@ describe('stop() with a job running', () => {
       db.sqlite.close();
     }
     expect(existsSync(path.join(configDir, 'work', String(jobId)))).toBe(false);
+  }, 60_000);
+});
+
+describe('stop() with a job that outlives the grace', () => {
+  it('fails the job as interrupted itself, streams that as its one terminal event, then closes', async () => {
+    let stuck = false;
+    // Its first file never ends, and it never looks at ctx.cancelled().
+    const deaf: ExporterType = {
+      pluginKind: 'exporter',
+      typeId: 'deaf',
+      displayName: 'Deaf',
+      config: z.object({}),
+      create: () => ({
+        validate: async () => [],
+        export: async function* (files) {
+          for (const file of files) {
+            stuck = true;
+            await new Promise<void>(() => {});
+            yield { file, status: 'done' as const };
+          }
+        },
+      }),
+    };
+    const configDir = await tempDir();
+    const fakeDir = path.join(configDir, 'fake');
+    await mkdir(path.join(fakeDir, 'card', DCIM), { recursive: true });
+    await writeTinyJpeg(path.join(fakeDir, 'card', DCIM, 'DSC01.JPG'), { DateTimeOriginal: '2026:10:23 14:30:01' });
+    const worker = await startRaw(configDir, { AIM_FAKE_DEVICES: fakeDir });
+    worker.plugins.register(deaf);
+    await until(worker, () => worker.devices.list().some((d) => d.id === 'fake-card' && d.state === 'waiting'));
+    const doc = {
+      version: 1,
+      general: { auto_import: false },
+      exporters: [{ id: 'nas', type: 'deaf', name: 'NAS', order: 0, enabled: true, config: {} }],
+    };
+    worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
+    worker.settings.reload();
+    const jobId = await worker.queue.enqueue('fake-card', 'manual');
+    await until(worker, () => stuck);
+    // Progress frames are `job` events too: only the statuses a job ends with count.
+    const ended: string[] = [];
+    worker.bus.on((e) => {
+      const live = e.type === 'job' && ['queued', 'running'].includes(e.job.status);
+      if (e.type === 'job' && e.job.id === jobId && !live) ended.push(e.job.status);
+    });
+
+    const started = Date.now();
+    await worker.stop(500);
+    // Stopped already: the job it gave up on would only hold up a second stop.
+    workers = workers.filter((w) => w !== worker);
+
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(ended).toEqual(['failed']);
+    const db: Db = openDb(path.join(configDir, 'aim.db'));
+    try {
+      const job = db.select().from(jobs).where(eq(jobs.id, jobId)).get();
+      expect(job).toMatchObject({ status: 'failed', message: 'interrupted' });
+      expect(job?.finished_at).toBeTruthy();
+    } finally {
+      db.sqlite.close();
+    }
   }, 60_000);
 });
 
