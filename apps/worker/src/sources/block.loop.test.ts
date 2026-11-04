@@ -1,0 +1,273 @@
+import { existsSync, readdirSync } from 'node:fs';
+import path from 'node:path';
+import type { ExportContext, ExporterType } from '@aim/core/plugins';
+import { copyCard, fixtureCard } from '../../../../test/helpers/cards.ts';
+import { LOOP_FILESYSTEMS, canLoop, makeLoopImage, skippedFilesystems } from '../../../../test/helpers/loop.ts';
+import type { LoopFs, LoopImage } from '../../../../test/helpers/loop.ts';
+import { startWorker } from '../../test/harness.ts';
+import type { TestWorker } from '../../test/harness.ts';
+import { tree } from '../../test/helpers/tree.ts';
+import { folderExporter } from '../exporters/folder.ts';
+import type { FolderConfigSchema } from '../exporters/folder.ts';
+import { run } from '../sys.ts';
+import type { Runner } from '../sys.ts';
+import { BlockSource } from './block.ts';
+
+// The worker's real block path, lsblk → blkid → mount -o ro → import, on exFAT, FAT32 and NTFS loop
+// images (the spec's Linux-only suite). Root on Linux with AIM_ALLOW_LOOP=1 only: `corepack pnpm
+// preflight:loop` runs it in a privileged throwaway container (R191). Never on a real host: the
+// worker mounts under its own /media/aim and empties that at every start.
+
+/** app.ts's mount root: the worker mounts a card at `<root>/<volume id>`. */
+const MOUNT_ROOT = '/media/aim';
+const MIB = 1024 * 1024;
+const BASIC_FILES = [
+  '2026/2026-10-23/DSC00001.JPG',
+  '2026/2026-10-23/DSC00002.JPG',
+  '2026/2026-10-23/DSC00003.ARW',
+  '2026/2026-10-23/DSC00003.JPG',
+  '2026/2026-10-23/MOV00004.MP4',
+];
+/** The `big` card's file that is in flight when the card is pulled. */
+const PULLED_AT = 'DCIM/100BIG/BIG_0002.JPG';
+/** What `mount -t` gets, as `findmnt` reports it: the in-kernel NTFS driver is ntfs3. */
+const DRIVER: Record<LoopFs, string> = { exfat: 'exfat', vfat: 'vfat', ntfs: 'ntfs3' };
+
+interface LsblkNode {
+  name?: string;
+  path?: string;
+}
+
+/**
+ * The commands the test worker's block source runs: the real ones, with lsblk's output cut down to
+ * the plugged loop devices. So the host's own (snap loops, Docker Desktop's ISOs) never reach the
+ * worker, and an image stays out of sight until it is built and filled (R190). `hold()` makes every
+ * lsblk and blkid wait until `resume()`, so no poll can look at a card between its pull and the
+ * moment the test lets the worker see it go.
+ */
+class LoopDevices {
+  readonly plugged = new Set<string>();
+  private held: Promise<void> | undefined;
+  private release: () => void = () => {};
+
+  readonly run: Runner = async (cmd, args, opts) => {
+    if (cmd === 'lsblk' || cmd === 'blkid') await this.held;
+    const res = await run(cmd, args, opts);
+    if (cmd !== 'lsblk') return res;
+    const { blockdevices } = JSON.parse(res.stdout) as { blockdevices: LsblkNode[] };
+    const plugged = blockdevices.filter((d) => this.plugged.has(d.path ?? `/dev/${d.name}`));
+    return { ...res, stdout: JSON.stringify({ blockdevices: plugged }) };
+  };
+
+  hold(): void {
+    this.held = new Promise((resolve) => {
+      this.release = resolve;
+    });
+  }
+
+  resume(): void {
+    this.release();
+    this.held = undefined;
+  }
+}
+
+interface Mount {
+  source: string;
+  fstype: string;
+  options: string;
+}
+
+/** What is mounted exactly at `mountpoint`, from findmnt; undefined when nothing is. */
+async function mountAt(mountpoint: string): Promise<Mount | undefined> {
+  const res = await run('findmnt', ['--json', '--output', 'SOURCE,FSTYPE,OPTIONS', '--mountpoint', mountpoint], {
+    allowNonZero: true,
+  });
+  if (res.code !== 0) return undefined;
+  return (JSON.parse(res.stdout) as { filesystems: Mount[] }).filesystems[0];
+}
+
+/** The `.part` files under `root` right now; for a check inside a copy's progress callback. */
+function partFilesSync(root: string): string[] {
+  if (!existsSync(root)) return [];
+  return readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile() && e.name.endsWith('.part'))
+    .map((e) => path.join(e.parentPath, e.name));
+}
+
+interface Pull {
+  /** Pulls the card; called once `PULLED_AT` is 1 MiB into its copy, and not awaited there. */
+  start(): Promise<void>;
+  /** Called at the next file boundary, once the pull has ended: lets the worker see the card go. */
+  seen(): Promise<void>;
+}
+
+/**
+ * The real folder exporter with a card pull in it (edge-cases.test.ts's deterministic pull): once
+ * `PULLED_AT` is 1 MiB into its copy, its `.part` on disk, `pull.start()` begins and `inFlight` holds
+ * the `.part` files of that moment; the next file waits until the pull has ended and the worker has
+ * seen it. So the copy in flight runs on through the pull, and no poll meets the pull mid-copy.
+ */
+function pullingFolder(root: string, pull: Pull): { exporter: ExporterType<typeof FolderConfigSchema>; inFlight: string[] } {
+  const inFlight: string[] = [];
+  let pulled: Promise<void> | undefined;
+  let seen: Promise<void> | undefined;
+  let bytes = 0;
+  const exporter: ExporterType<typeof FolderConfigSchema> = {
+    ...folderExporter,
+    typeId: 'pulling-folder',
+    create: (id, config) => {
+      const inner = folderExporter.create(id, config);
+      return {
+        ...inner,
+        export: async function* (files, ctx) {
+          const tapped: ExportContext = {
+            ...ctx,
+            progress: (n, current) => {
+              ctx.progress(n, current);
+              if (pulled !== undefined || current !== PULLED_AT) return;
+              bytes += n;
+              if (bytes < MIB) return;
+              inFlight.push(...partFilesSync(root));
+              pulled = pull.start();
+            },
+          };
+          for await (const result of inner.export(files, tapped)) {
+            yield result;
+            if (pulled !== undefined) await (seen ??= pulled.then(() => pull.seen()));
+          }
+        },
+      };
+    },
+  };
+  return { exporter, inFlight };
+}
+
+if (canLoop && skippedFilesystems.size > 0) {
+  console.warn(
+    [
+      '',
+      '!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!',
+      `!!! AIM_LOOP_SKIP=${[...skippedFilesystems].join(',')}: the loop suite does NOT cover ${[...skippedFilesystems].join(' or ')} on this run.`,
+      '!!! Only for a kernel without those drivers (R191); never on CI.',
+      '!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!',
+      '',
+    ].join('\n'),
+  );
+}
+
+describe.runIf(canLoop)('the block source on loop images: lsblk → blkid → mount -o ro → import', () => {
+  for (const fs of LOOP_FILESYSTEMS) {
+    const skipped = skippedFilesystems.has(fs);
+    const title = skipped ? `${fs} (SKIPPED: AIM_LOOP_SKIP)` : fs;
+
+    describe.skipIf(skipped)(title, { timeout: 60_000 }, () => {
+      const devices = new LoopDevices();
+      const images: LoopImage[] = [];
+      let worker: TestWorker;
+
+      /** A loop image of `fs` filled with a fixture card, still out of the worker's sight. */
+      async function cardImage(card: string, sizeMb: number): Promise<LoopImage> {
+        const image = await makeLoopImage(fs, sizeMb, (mnt) => copyCard(fixtureCard(card), mnt));
+        images.push(image);
+        return image;
+      }
+
+      /** Plugs `image` in; resolves with its filesystem UUID once the worker has admitted it. */
+      async function plug(image: LoopImage): Promise<string> {
+        const { stdout } = await run('blkid', ['-o', 'value', '-s', 'UUID', image.dev]);
+        devices.plugged.add(image.dev);
+        await worker.devices.pollNow();
+        return stdout.trim();
+      }
+
+      /** One folder exporter at `root`; jobs start by hand, unmount when done, make no thumbnails. */
+      function configure(root: string, type = 'folder'): void {
+        worker.writeSettings({
+          version: 1,
+          general: { auto_import: false, unmount_when_done: true, thumbnails: false },
+          exporters: [{ id: 'nas', type, name: 'NAS', order: 0, enabled: true, config: { root } }],
+        });
+      }
+
+      async function importCard(volumeId: string) {
+        const res = await worker.post(`/devices/${encodeURIComponent(volumeId)}/import`);
+        if (res.status !== 202) throw new Error(`import of ${volumeId} answered ${res.status}: ${await res.text()}`);
+        return worker.finishedJob(volumeId);
+      }
+
+      beforeAll(async () => {
+        const source = new BlockSource({ run: devices.run, mountRoot: MOUNT_ROOT, allowLoop: true });
+        worker = await startWorker({ sources: [source] });
+      }, 60_000);
+
+      afterEach(async () => {
+        devices.resume();
+        const detached = await Promise.allSettled(images.splice(0).map((image) => image.detach()));
+        devices.plugged.clear();
+        await worker.devices.pollNow();
+        const failed = detached.find((r) => r.status === 'rejected');
+        if (failed) throw failed.reason;
+      }, 60_000);
+
+      afterAll(async () => {
+        await worker?.stop();
+      });
+
+      it(`sees the one card by its UUID, mounts it read-only with ${DRIVER[fs]}, imports its 5 files and unmounts it`, async () => {
+        const root = path.join(worker.configDir, 'nas-basic');
+        configure(root);
+        const image = await cardImage('basic', 64);
+
+        const uuid = await plug(image);
+
+        expect(uuid).toMatch(/^[0-9A-F]{4}-[0-9A-F]{4}$|^[0-9A-F]{16}$/);
+        const { devices: seen } = await worker.state();
+        expect(seen).toEqual([expect.objectContaining({ id: uuid, sourceKind: 'block', fstype: fs, state: 'waiting' })]);
+        const mountpoint = path.posix.join(MOUNT_ROOT, uuid);
+        const mount = await mountAt(mountpoint);
+        expect(mount).toMatchObject({ source: image.dev, fstype: DRIVER[fs] });
+        expect(mount?.options.split(',')).toContain('ro');
+
+        const job = await importCard(uuid);
+
+        expect(job).toMatchObject({ status: 'success', files_done: 5, files_failed: 0 });
+        expect(await tree(root)).toEqual(BASIC_FILES);
+        // unmount_when_done: the job's end unmounted the card and removed its mountpoint.
+        expect(await mountAt(mountpoint)).toBeUndefined();
+        expect(existsSync(mountpoint)).toBe(false);
+      });
+
+      it('fails the job with "Device removed" when the card is pulled mid-copy; finished files stay, no .part is left', async () => {
+        const root = path.join(worker.configDir, 'nas-big');
+        const image = await cardImage('big', 96);
+        // The pull: the worker's mount is unmounted lazily and the loop detached while the copy reads
+        // from it; the kernel lets the loop go once that copy closes its file. Until the next file
+        // boundary no poll looks, then one does, and finds the device gone.
+        const { exporter, inFlight } = pullingFolder(root, {
+          start: () => {
+            devices.hold();
+            return image.detach();
+          },
+          seen: async () => {
+            devices.resume();
+            await worker.devices.pollNow();
+          },
+        });
+        worker.plugins.register(exporter);
+        configure(root, exporter.typeId);
+        const uuid = await plug(image);
+
+        const job = await importCard(uuid);
+
+        // A copy was in flight when the card went: the no-`.part` check below is not vacuous.
+        expect(inFlight).toEqual([expect.stringMatching(/\/\.BIG_0002\.JPG\.[0-9a-f]{12}\.part$/)]);
+        expect(job).toMatchObject({ status: 'failed', message: 'Device removed', files_done: 2 });
+        expect((await worker.state()).devices).toEqual([]);
+        const files = await tree(root);
+        expect(files.filter((f) => f.endsWith('.part'))).toEqual([]);
+        expect(files).toEqual(['2026/2026-10-23/BIG_0001.JPG', '2026/2026-10-23/BIG_0002.JPG']);
+        expect(existsSync(path.posix.join(MOUNT_ROOT, uuid))).toBe(false);
+      });
+    });
+  }
+});
