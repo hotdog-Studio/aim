@@ -67,6 +67,17 @@ test('imported_files primary key rejects a duplicate dedupe key', () => {
   );
 });
 
+test('imported_files rejects a NULL key column, which SQLite would let into the primary key (S0-R)', () => {
+  const db = openDb(':memory:');
+  migrateDb(db);
+  const insert = db.sqlite.prepare(
+    'insert into imported_files (volume_id, relpath, size, mtime, job_id, imported_at) values (?, ?, ?, ?, ?, ?)',
+  );
+  expect(() => insert.run('vol', 'DCIM/a.jpg', 10, null, 1, '2026-01-01T00:00:00Z')).toThrow(
+    expect.objectContaining({ code: 'SQLITE_CONSTRAINT_NOTNULL' }),
+  );
+});
+
 test('schemaVersion is 0 before migration', () => {
   expect(schemaVersion(openDb(':memory:'))).toBe(0);
 });

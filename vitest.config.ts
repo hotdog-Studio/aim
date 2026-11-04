@@ -1,16 +1,24 @@
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 
-const project = (dir: string, globalSetup: string[] = []) => ({
+const project = (dir: string, globalSetup: string[] = [], exclude: string[] = configDefaults.exclude) => ({
   extends: true as const,
-  test: { name: dir.split('/')[1], root: dir, globalSetup },
+  test: { name: dir.split('/')[1], root: dir, globalSetup, exclude },
 });
+
+// The web project also runs the e2e suite's node-side tests (apps/web/cypress/*.test.ts, R182), so
+// cypress/ is not excluded there; the Cypress specs are *.cy.* and never match the include.
+const WEB_EXCLUDE = configDefaults.exclude.filter((p) => p !== '**/cypress/**');
 
 export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
     passWithNoTests: true,
-    projects: [project('packages/core'), project('apps/worker', ['../../test/global-setup.ts']), project('apps/web')],
+    projects: [
+      project('packages/core'),
+      project('apps/worker', ['../../test/global-setup.ts']),
+      project('apps/web', [], WEB_EXCLUDE),
+    ],
     reporters: process.env.CI
       ? ['default', ['junit', { outputFile: 'results/vitest/test-results.xml' }]]
       : ['default'],

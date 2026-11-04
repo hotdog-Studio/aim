@@ -22,7 +22,7 @@ import { TINY_JPEG } from '../../../test/helpers/media.ts';
 import { createWorker, migrationsBeside, thumbnailStep } from './app.ts';
 import type { WorkerOptions } from './app.ts';
 import { Bus } from './bus.ts';
-import type { SharedRcdOptions } from './rclone/shared.ts';
+import type { SharedRcd, SharedRcdOptions } from './rclone/shared.ts';
 import { SettingsStore } from './settings-store.ts';
 
 const WORKER_MODULES = path.join(import.meta.dirname, '..', 'node_modules');
@@ -41,8 +41,9 @@ vi.mock('@aim/core/db', async (importOriginal) => {
   };
 });
 
-// Records the options of every shared rcd the worker builds.
+// Records every shared rcd the worker builds, and its options.
 const rcdOptions = vi.hoisted(() => [] as SharedRcdOptions[]);
+const rcds = vi.hoisted(() => [] as SharedRcd[]);
 vi.mock('./rclone/shared.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./rclone/shared.ts')>();
   return {
@@ -51,6 +52,7 @@ vi.mock('./rclone/shared.ts', async (importOriginal) => {
       constructor(opts: SharedRcdOptions) {
         super(opts);
         rcdOptions.push(opts);
+        rcds.push(this);
       }
     },
   };
@@ -61,6 +63,7 @@ let configDir: string;
 beforeEach(async () => {
   opened.length = 0;
   rcdOptions.length = 0;
+  rcds.length = 0;
   configDir = await mkdtemp(path.join(tmpdir(), 'aim-app-'));
 });
 afterEach(async () => {
@@ -150,6 +153,23 @@ describe('createWorker rclone rcd', () => {
     const worker = await createWorker(options({ env }));
     await worker.stop();
     expect(rcdOptions.map((o) => o.env)).toEqual([env]);
+  });
+
+  it('keeps its config under <configDir>/rclone, refreshes it on a settings change and stops it at shutdown (R90)', async () => {
+    const worker = await createWorker(options());
+    expect(rcds).toHaveLength(1);
+    const [rcd] = rcds;
+    const refresh = vi.spyOn(rcd, 'refresh');
+    const stop = vi.spyOn(rcd, 'stop');
+    try {
+      worker.settings.reload();
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(stop).not.toHaveBeenCalled();
+    } finally {
+      await worker.stop();
+    }
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(rcdOptions[0]?.configPath).toBe(path.join(configDir, 'rclone', 'rclone.conf'));
   });
 });
 

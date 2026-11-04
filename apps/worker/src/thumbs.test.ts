@@ -60,6 +60,20 @@ async function solidImage(file: string, width: number, height: number, format: '
   await writeFile(file, await sharp({ create: { width, height, channels: 3, background: '#2563eb' } })[format]().toBuffer());
 }
 
+/** A JPEG of colour gradients: unlike a solid colour, its WebP comes out different at each quality. */
+async function gradientJpeg(width: number, height: number): Promise<Buffer> {
+  const pixels = Buffer.alloc(width * height * 3);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const at = (y * width + x) * 3;
+      pixels[at] = Math.round((x / width) * 255);
+      pixels[at + 1] = Math.round((y / height) * 255);
+      pixels[at + 2] = (x * 7 + y * 13) % 256;
+    }
+  }
+  return sharp(pixels, { raw: { width, height, channels: 3 } }).jpeg().toBuffer();
+}
+
 /**
  * The tiny JPEG with an embedded EXIF `ThumbnailImage` of `thumb` and an `Orientation`, when
  * given, under `file`'s name. exiftool cannot write a `PreviewImage` into a JPEG, so the
@@ -169,6 +183,22 @@ describe('makeThumb', () => {
     expect(meta.width).toBeLessThanOrEqual(160);
     expect(meta.height).toBeLessThanOrEqual(160);
     expect((await stat(out)).size).toBeLessThan(10 * 1024);
+  });
+
+  it('encodes the WebP at quality 60 (GC8)', async () => {
+    const image = await gradientJpeg(320, 240);
+    const src = path.join(dir, 'DSC00002.JPG');
+    await writeFile(src, image);
+    const out = path.join(dir, 'thumbs', '1', '2.webp');
+    const webpAt = (quality: number): Promise<Buffer> =>
+      sharp(image, { failOn: 'none' }).rotate().resize(160, 160, { fit: 'inside' }).webp({ quality }).toBuffer();
+
+    expect(await makeThumb({ path: src, kind: 'photo', ext: 'jpg' }, out)).toBe(true);
+
+    const written = await readFile(out);
+    expect(written.equals(await webpAt(60))).toBe(true);
+    // sharp's default quality, 80, gives other bytes, so the comparison above can tell them apart.
+    expect(written.equals(await webpAt(80))).toBe(false);
   });
 
   it('reads a photo by its content, whatever its extension (an Insta360 .INSP is a JPEG)', async () => {
