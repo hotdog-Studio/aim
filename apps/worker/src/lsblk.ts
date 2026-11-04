@@ -60,6 +60,18 @@ function toSize(v: unknown): number {
 }
 
 /**
+ * Whether a node of a loop device (with allowLoop) may hold a card's filesystem: a partition, or the
+ * loop itself unless it holds partitions (those are the candidates then). Its type is not needed,
+ * as for any partition: without a udev database (a container that does not bind /run/udev) lsblk
+ * cannot name a filesystem and reports FSTYPE null, while blkid, which reads the device, can, and
+ * BlockSource drops a candidate blkid finds no filesystem on.
+ */
+function loopShape(type: string, fstype: string | undefined, partitioned: boolean): boolean {
+  if (type === 'part') return true;
+  return type === 'loop' && (fstype !== undefined || !partitioned);
+}
+
+/**
  * Walks the lsblk tree. Children inherit tran/hotplug/rm/vendor/model from their parent where
  * their own value is null. Throws TypeError when the input is not lsblk JSON.
  */
@@ -91,7 +103,7 @@ export function parseLsblk(json: unknown, opts: { allowLoop?: boolean } = {}): B
     const removable = tran === 'usb' || hotplug || rm;
     // Loop images carry no usb/rm/hotplug flags, so with allowLoop they are kept regardless.
     const keep = isLoop
-      ? opts.allowLoop === true && fstype !== undefined && (type === 'loop' || type === 'part')
+      ? opts.allowLoop === true && loopShape(type, fstype, Array.isArray(node.children) && node.children.length > 0)
       : shape && removable;
     if (keep) {
       out.push({

@@ -101,6 +101,18 @@ describe('parseLsblk', () => {
     expect(found[0]).toMatchObject({ devPath: '/dev/loop0', type: 'loop', fstype: 'squashfs' });
   });
 
+  it('keeps a loop lsblk cannot name a filesystem for with allowLoop, for blkid to name, and still ignores it by default', () => {
+    // Without a udev database (a container without /run/udev) lsblk reports every FSTYPE as null.
+    const withoutUdev = fixture('loop-device') as { blockdevices: Array<Record<string, unknown>> };
+    const loop = withoutUdev.blockdevices.find((d) => d.type === 'loop')!;
+    loop.fstype = null;
+
+    expect(parseLsblk(withoutUdev)).toEqual([]);
+    const found = parseLsblk(withoutUdev, { allowLoop: true });
+    expect(found.map((c) => [c.devPath, c.type])).toEqual([['/dev/loop0', 'loop']]);
+    expect(found[0]?.fstype).toBeUndefined();
+  });
+
   it('lets a child own value win over the parent', () => {
     const found = parseLsblk({
       blockdevices: [
@@ -180,9 +192,9 @@ describe('parseLsblk', () => {
       expect(parseLsblk(partitionedLoop)).toEqual([]);
     });
 
-    it('returns loop partitions that have a filesystem with allowLoop', () => {
+    it('returns the partitions under a loop with allowLoop, unnamed ones too for blkid, but not the loop holding them', () => {
       const found = parseLsblk(partitionedLoop, { allowLoop: true });
-      expect(found.map((c) => c.devPath)).toEqual(['/dev/loop1p1']);
+      expect(found.map((c) => c.devPath)).toEqual(['/dev/loop1p1', '/dev/loop1p2']);
     });
   });
 });
