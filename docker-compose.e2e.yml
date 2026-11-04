@@ -41,6 +41,11 @@ services:
       # A drop-in exporter that waits before each file (R185), so the Cypress specs can watch a
       # job's live progress and cancel one mid-job without racing the copy.
       - ${AIM_E2E_ROOT:-.}/apps/worker/test/fixtures/plugins/slow-exporter.mjs:/config/plugins/slow-exporter.mjs:ro
+      # A drop-in transform that fails the first file it is given, so a job can end partial from
+      # a transform failure alone, which leaves nothing to retry (R141).
+      - ${AIM_E2E_ROOT:-.}/apps/worker/test/fixtures/plugins/flaky-transform.mjs:/config/plugins/flaky-transform.mjs:ro
+      # Two rclone remotes, so the Settings rclone form has something to list.
+      - ${AIM_E2E_ROOT:-.}/apps/worker/test/fixtures/rclone/rclone.conf:/config/rclone/rclone.conf:ro
     # The image's own check keeps Docker's 30 s interval; here `up --wait` returns as soon as
     # /api/health answers. The test is the image's.
     healthcheck:

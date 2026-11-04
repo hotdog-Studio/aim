@@ -46,6 +46,13 @@ const bigFile = (n: number): FileSpec => ({
   jpeg: { tags: { DateTimeOriginal: '2026:10:23 10:00:00' }, size: 2 * MIB },
 });
 
+/** Untagged, so no exiftool run: the mtime dates it. */
+const manyFile = (n: number): FileSpec => ({
+  path: `DCIM/100MANY/IMG_${String(n).padStart(4, '0')}.JPG`,
+  mtime: OCT_23,
+  jpeg: {},
+});
+
 export const CARDS: Record<string, CardSpec> = {
   basic: {
     purpose: 'Four photos (one RAW), a clip, a GoPro proxy and an AppleDouble file: the happy path.',
@@ -81,6 +88,10 @@ export const CARDS: Record<string, CardSpec> = {
   big: {
     purpose: 'Twenty 2 MiB JPEGs: an import long enough to cancel or interrupt.',
     files: Array.from({ length: 20 }, (_, i) => bigFile(i + 1)),
+  },
+  many: {
+    purpose: 'Sixty-one tiny JPEGs: one more than the job page shows thumbnails of before "Show all".',
+    files: Array.from({ length: 61 }, (_, i) => manyFile(i + 1)),
   },
   'pair-sidecar': {
     purpose: 'A RAW+JPEG pair with an XMP sidecar: pairing and sidecar handling.',

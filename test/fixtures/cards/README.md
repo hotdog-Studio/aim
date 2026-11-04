@@ -18,4 +18,5 @@ or one card: `node scripts/make-fixture-cards.mjs --force dupes`. Definitions li
 | `nodcim` | `REC001.MP4` at the card root, no `DCIM`. |
 | `second-camera` | Three JPEGs from a `DJI Mini 4`, dated 2026-10-24. |
 | `big` | Twenty 2 MiB JPEGs, long enough to cancel or interrupt an import. |
+| `many` | Sixty-one tiny JPEGs without EXIF, dated 2026-10-23 by their mtime: one more than the job page's thumbnail strip shows before "Show all". |
 | `pair-sidecar` | `DSC.ARW`, `DSC.JPG` and `DSC.xmp`: a RAW+JPEG pair with a sidecar. |

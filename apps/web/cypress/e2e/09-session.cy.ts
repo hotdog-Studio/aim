@@ -1,0 +1,76 @@
+// The session as the top bar keeps it (Sprint 4 carry-overs): every page view touches /api/state,
+// which slides a session last slid more than 5 minutes ago (server components look it up without
+// sliding), and sends the page to /login once the session is gone.
+import type { StackSqlResult } from '../tasks.ts';
+
+const HOUR_MS = 3_600_000;
+/** A short session's lifetime (apps/web/src/server/auth.ts SESSION_SHORT_MS). */
+const SESSION_MS = 12 * HOUR_MS;
+
+describe('session', () => {
+  beforeEach(() => {
+    cy.resetAim();
+    cy.setupAndLogin();
+  });
+
+  it("slides the session on the top bar's touch: the browser's cookie and the stored session move on", () => {
+    // A session with an hour left, so last slid 11 h ago: the next authenticated request slides it.
+    const inAnHour = Date.now() + HOUR_MS;
+    cy.task<StackSqlResult>('stackSql', {
+      sql: 'update sessions set expires_at = ?',
+      params: [new Date(inAnHour).toISOString()],
+    })
+      .its('changes')
+      .should('be.greaterThan', 0);
+    // The browser's copy ends then too.
+    cy.getCookie('aim_session').should('exist').then((cookie) => {
+      cy.setCookie('aim_session', cookie?.value ?? '', {
+        domain: cookie?.domain,
+        httpOnly: true,
+        sameSite: 'lax',
+        expiry: inAnHour / 1000,
+      });
+    });
+    cy.getCookie('aim_session').its('expiry').should('be.closeTo', inAnHour / 1000, 1);
+
+    cy.intercept('GET', '/api/state').as('touch');
+    cy.visit('/jobs');
+    cy.wait('@touch').then(({ response }) => {
+      expect(response?.statusCode).to.eq(200);
+      const cookie = String(response?.headers['set-cookie']);
+      expect(cookie, 'the slid cookie').to.match(/^aim_session=[^;]+; Path=\/; HttpOnly/);
+    });
+    cy.getCookie('aim_session')
+      .its('expiry')
+      .should('be.greaterThan', (Date.now() + SESSION_MS) / 1000 - 120)
+      .and('be.lessThan', (Date.now() + SESSION_MS) / 1000 + 120);
+    // The presented session moved too; the setup's own session (never presented) did not.
+    cy.task<StackSqlResult>('stackSql', { sql: 'select expires_at from sessions order by expires_at' })
+      .its('rows')
+      .should((rows) => {
+        const ends = (rows as Array<{ expires_at: string }>).map((r) => Date.parse(r.expires_at));
+        expect(ends).to.have.length(2);
+        expect(ends[0], 'the setup session').to.eq(inAnHour);
+        expect(ends[1], 'the presented session').to.be.closeTo(Date.now() + SESSION_MS, 120_000);
+      });
+  });
+
+  it("sends the open page to /login when its touch finds the session gone", () => {
+    // Hold the page's touch until the session has ended elsewhere ("log out everywhere"), so the
+    // page itself rendered signed in and only the touch's 401 can send it away.
+    let release: (() => void) | undefined;
+    cy.intercept({ method: 'GET', url: '/api/state', times: 1 }, () => new Promise<void>((resolve) => {
+      release = resolve;
+    })).as('touch');
+    cy.visit('/jobs');
+    cy.contains('h1', 'Jobs').should('be.visible');
+    cy.contains('header span', 'tom').should('be.visible');
+    cy.wrap(null).should(() => expect(release, 'the held touch').to.be.a('function'));
+    cy.apiRequest('POST', '/api/auth/logout?all=1').its('status').should('eq', 204);
+    cy.then(() => release?.());
+
+    cy.wait('@touch').its('response.statusCode').should('eq', 401);
+    cy.location('pathname').should('eq', '/login');
+    cy.contains('h1', 'Sign in').should('be.visible');
+  });
+});
