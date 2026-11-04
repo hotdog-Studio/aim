@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // The container's supervisor (spec: tini runs it as `node start.mjs` in /app). Starts the worker
 // and the Next server side by side and forwards SIGTERM/SIGINT to both. When either one exits it
-// stops the other (SIGTERM, then SIGKILL after 35 s, past the worker's 30 s grace) and exits with
-// the first non-zero code, or 1, so Docker's restart policy brings the pair back. After a
-// forwarded signal it exits 0 when both stopped cleanly.
+// stops the other (SIGTERM, then SIGKILL after 38 s: past the worker's 30 s grace, the 5 s its
+// notifications get after a forced fail and its close) and exits with the first non-zero code, or
+// 1, so Docker's restart policy brings the pair back. After a forwarded signal it exits 0 when both
+// stopped cleanly.
 //
 //   node start.mjs                                        # in the image
 //   AIM_START_CMDS='[["node","a.mjs"],["node","b.mjs"]]' node scripts/start.mjs
@@ -16,7 +17,7 @@ import { constants } from 'node:os';
 import process from 'node:process';
 import { clearTimeout, setTimeout } from 'node:timers';
 
-const KILL_AFTER_MS = Number(process.env.AIM_START_KILL_AFTER_MS) || 35_000;
+const KILL_AFTER_MS = Number(process.env.AIM_START_KILL_AFTER_MS) || 38_000;
 // Relative to this file's directory: /app in the image.
 const DEFAULT_CMDS = [
   ['node', 'worker/dist/main.mjs'],

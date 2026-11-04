@@ -214,7 +214,7 @@ These are read at every start, and nothing in the UI changes them.
 | `AIM_TEST_HOOKS` | unset | `1` adds the end-to-end tests' routes, one of which deletes every row in the database. Never set it on a real install. |
 | `AIM_TEST_CARDS` | unset | The folder of test cards that the test routes plug in. Tests only. |
 | `AIM_START_CMDS` | the worker and the web | The commands the container's supervisor (`start.mjs`) runs, as a JSON list of argument lists. Its tests only. |
-| `AIM_START_KILL_AFTER_MS` | `35000` | How long the supervisor waits after stopping a process before it kills it. Its tests only. |
+| `AIM_START_KILL_AFTER_MS` | `38000` | How long the supervisor waits after stopping a process before it kills it. Its tests only. |
 
 ### Settings seeds
 

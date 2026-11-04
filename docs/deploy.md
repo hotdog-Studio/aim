@@ -38,12 +38,13 @@ To run a release build instead of building from the checkout, replace `build: .`
 
 ## Stopping
 
-`docker stop` sends SIGTERM. The worker gives a running import 30 s to finish the current file,
-marks anything still running `failed (interrupted)` and exits. The web exits within about a second
-of SIGTERM, so the UI is down while the worker uses its 30 s. The compose file sets
-`stop_grace_period: 40s` because Docker's default of 10 s would kill the worker part way through
-that grace. If you write your own compose file, use 40 s as well: `start.mjs` kills what is still
-running at 35 s, and a grace of exactly 35 s races it.
+`docker stop` sends SIGTERM. The worker gives a running import 30 s to finish the current file and
+marks anything still running `failed (interrupted)`. When it had to mark a job, the job's
+`job.problem` notification gets up to 5 s more to go out; then the worker closes and exits. The web
+exits within about a second of SIGTERM, so the UI is down while the worker uses that time. The
+compose file sets `stop_grace_period: 40s` because Docker's default of 10 s would kill the worker
+part way through. If you write your own compose file, use 40 s as well: `start.mjs` kills what is
+still running at 38 s, and a grace of 38 s or less cuts the worker's close short.
 
 If either process dies on its own, `start.mjs` stops the other and the container exits non-zero,
 so `restart: unless-stopped` brings both back.

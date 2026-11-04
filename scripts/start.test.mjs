@@ -19,7 +19,7 @@ const AUTH_OFF_WARNING = 'AIM_AUTH=off disables login';
 // uncaught exception, which is also the supervisor's fallback), a signal gives 128 + its number
 // and a shell 126 or 127: the supervisor can only exit 37 by passing this one on.
 const DIED = 37;
-// The SIGKILL delay (AIM_START_KILL_AFTER_MS) the escalation test gives the supervisor instead of 35 s.
+// The SIGKILL delay (AIM_START_KILL_AFTER_MS) the escalation test gives the supervisor instead of 38 s.
 const KILL_AFTER_MS = 500;
 
 // The fixtures. Each one also exits once its test's directory is gone: afterEach removes it, which
