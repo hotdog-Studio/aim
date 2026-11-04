@@ -10,12 +10,11 @@
 // Exits with the failing step's code. Needs Docker.
 //
 //   corepack pnpm preflight:image
-import { Buffer } from 'node:buffer';
-import { spawn } from 'node:child_process';
 import console from 'node:console';
-import { closeSync, mkdirSync, openSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+import { runner } from './run.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const RESULTS = path.join(ROOT, 'results');
@@ -34,35 +33,8 @@ const clearE2e = (...dirs) => [
 ];
 const LIST_IMPORT = ['run', '--rm', '--entrypoint', 'ls', '-v', `${E2E}:/e2e:ro`, IMAGE, '-lR', '/e2e/import'];
 
-/**
- * Runs a command from the repo root with the stack's environment plus `env`; resolves with its
- * exit code (1 if it could not start). Its output goes to the terminal, or with `capture` its
- * stdout comes back as `output` and with `toFile` both streams go to that file.
- */
-function run(command, args, { env = {}, capture = false, toFile } = {}) {
-  return new Promise((resolve) => {
-    const fd = toFile === undefined ? undefined : openSync(toFile, 'w');
-    const out = capture ? 'pipe' : (fd ?? 'inherit');
-    const child = spawn(command, args, {
-      cwd: ROOT,
-      env: { ...STACK_ENV, ...env },
-      stdio: ['inherit', out, fd ?? 'inherit'],
-    });
-    const chunks = [];
-    child.stdout?.on('data', (chunk) => chunks.push(chunk));
-    const done = (code) => {
-      if (fd !== undefined) closeSync(fd);
-      resolve({ code, output: Buffer.concat(chunks).toString().trim() });
-    };
-    child.on('error', (err) => {
-      console.error(`${command} could not start: ${err.message}`);
-      done(1);
-    });
-    child.on('exit', (code) => done(code ?? 1));
-  });
-}
-
-const exitCode = async (command, args, options) => (await run(command, args, options)).code;
+// Commands run from the repo root with the stack's environment.
+const { run, exitCode } = runner(ROOT, STACK_ENV);
 
 /** `up --wait`, then the stack's URL on the port Docker picked. */
 async function up() {

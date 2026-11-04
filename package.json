@@ -23,7 +23,8 @@
     "preflight": "corepack pnpm lint && corepack pnpm -r --if-present typecheck && corepack pnpm test:scripts && corepack pnpm test:ci && corepack pnpm cypress:component && corepack pnpm preflight:image && corepack pnpm lint:report && corepack pnpm sonar",
     "preflight:linux": "node scripts/preflight-linux.mjs",
     "preflight:image": "node scripts/preflight-image.mjs",
-    "preflight:loop": "node scripts/preflight-loop.mjs"
+    "preflight:loop": "node scripts/preflight-loop.mjs",
+    "preflight:nightly": "node scripts/preflight-nightly.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

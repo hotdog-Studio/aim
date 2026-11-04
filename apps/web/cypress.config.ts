@@ -9,7 +9,8 @@ import { e2eTasks } from './cypress/tasks.ts';
 //   CYPRESS_BASE_URL. Every runner sets it: Jenkins to this build's alias on nginx_net, the local
 //   mirror (scripts/preflight-image.mjs) to the port it reads back; by hand the compose file
 //   publishes 127.0.0.1:8000 (R177). The push run never picks up cypress/e2e/nightly/** (R189):
-//   the nightly job sets AIM_E2E_NIGHTLY=1, which runs those specs and only those.
+//   the nightly job sets AIM_E2E_NIGHTLY=1, which runs those specs and only those, each lane
+//   naming its own with --spec (each needs its lane's stack: Jenkinsfile.nightly, preflight:nightly).
 // On CI each type writes junit where its Jenkins Report stage reads it, under results/ at the repo root.
 const junit = (dir: string) =>
   process.env.CI ? { reporter: 'junit', reporterOptions: { mochaFile: `../../results/${dir}/[hash].xml` } } : {};
@@ -41,6 +42,13 @@ export default defineConfig({
     defaultCommandTimeout: 10_000,
     // The web gives the worker 30 s for a test hook (a plug copies a card, a reset waits for jobs).
     responseTimeout: 45_000,
+    // The nightly Immich lane's Immich and ntfy as this machine reaches them, which a spec reads with
+    // Cypress.expose(): the ports scripts/preflight-nightly.mjs read back, or on Jenkins this
+    // build's aliases on nginx_net; by hand the ports docker-compose.e2e.immich.yml publishes.
+    expose: {
+      immichUrl: process.env.AIM_E2E_IMMICH_URL ?? 'http://127.0.0.1:2283',
+      ntfyUrl: process.env.AIM_E2E_NTFY_URL ?? 'http://127.0.0.1:2586',
+    },
     setupNodeEvents(on, config) {
       // cy.task paths are relative to the repo root, two levels up (R182); its polls ask the stack
       // at the base URL the specs visit.

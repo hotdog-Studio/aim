@@ -1,0 +1,87 @@
+# The nightly loop lane's stack (plan Task 60, R197), stacked on docker-compose.e2e.yml: the image
+# started as the shipped compose starts it (privileged, the host's /dev) with AIM_ALLOW_LOOP=1 and no
+# fake devices, so its worker finds a card through the real lsblk → blkid → mount -o ro path; and a
+# privileged helper, `loop`, that holds the card's FAT32 image and plugs and pulls it as a loop device
+# (the spec asks it to through `docker exec`; on Jenkins the agent itself cannot losetup).
+#
+#   corepack pnpm preflight:loop      # builds the helper's image, aim-loop-test (and runs Task 59's suite)
+#   docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.loop.yml -p aim-nightly-loop up -d --wait
+#   AIM_E2E_NIGHTLY=1 AIM_E2E_ALIAS=aim-nightly-loop \
+#     corepack pnpm cypress:e2e --spec cypress/e2e/nightly/loop-import.cy.ts
+#   docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.loop.yml -p aim-nightly-loop down -v --remove-orphans
+#
+# `corepack pnpm preflight:nightly loop` runs the suite and that cycle. Needs a Docker host that
+# allows --privileged (under Docker Desktop that reaches only its Linux VM). The helper builds the
+# image before `aim` starts, so no worker sees it half-written; with no udev database in the
+# container, lsblk names no filesystem and blkid does (R208). Every other loop device the host has
+# bound (Docker Desktop's ISOs, a host's snaps) reaches the worker too and is released as not a
+# camera, so the spec looks for its own card by the image's UUID, never by counting devices.
+services:
+  aim:
+    privileged: true
+    environment:
+      - AIM_FAKE_DEVICES=
+      - AIM_ALLOW_LOOP=1
+    volumes:
+      - /dev:/dev
+    # Up after the helper has made the card's image; down before it, so the worker's mounts are
+    # gone by the time the helper detaches what is left.
+    depends_on:
+      loop:
+        condition: service_healthy
+
+  loop:
+    # Task 59's loop image (util-linux, dosfstools …), which scripts/preflight-loop.mjs builds.
+    image: aim-loop-test
+    pull_policy: never
+    privileged: true
+    environment:
+      AIM_LOOP_CARD: basic
+      AIM_LOOP_LABEL: BASIC
+    volumes:
+      - /dev:/dev
+      - ${AIM_E2E_ROOT:-.}/test/fixtures/cards:/cards:ro
+      - loop-images:/loop
+    # The card's image at /loop/card.img, populated through a mount nobody else can see yet, then
+    # detached; /loop/ready says so. Whatever the stop, the loop devices backed by it are detached
+    # on the way out (their mounts lazily first, or the detach would only set AUTOCLEAR).
+    command:
+      - sh
+      - -c
+      - |
+        set -eu
+        img=/loop/card.img
+        detach_own() {
+          trap '' INT TERM
+          set +e
+          losetup --list --noheadings --output NAME,BACK-FILE | while read -r dev file; do
+            case "$$file" in /loop/*)
+              findmnt --raw --noheadings --source "$$dev" --output TARGET | while read -r target; do umount -l "$$target"; done
+              losetup --detach "$$dev" && echo "loop: detached $$dev ($$file)" ;;
+            esac
+          done
+        }
+        trap detach_own EXIT
+        trap 'exit 143' TERM
+        trap 'exit 130' INT
+        rm -f /loop/ready "$$img"
+        fallocate --length 64MiB "$$img"
+        mkfs.vfat -F 32 -n "$$AIM_LOOP_LABEL" "$$img" >/dev/null
+        dev=$$(losetup --find --show "$$img")
+        mkdir -p /mnt/card
+        mount -t vfat "$$dev" /mnt/card
+        cp -r --preserve=timestamps "/cards/$$AIM_LOOP_CARD/." /mnt/card/
+        umount /mnt/card
+        losetup --detach "$$dev"
+        touch /loop/ready
+        echo "loop: $$img holds the card $$AIM_LOOP_CARD"
+        sleep infinity &
+        wait $$!
+    healthcheck:
+      test: test -f /loop/ready
+      interval: 1s
+      timeout: 5s
+      retries: 60
+
+volumes:
+  loop-images:

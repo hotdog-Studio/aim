@@ -1,0 +1,92 @@
+# The nightly Immich lane's services (plan Task 60, R194–R196), stacked on docker-compose.e2e.yml:
+# a real Immich for the Immich exporter to upload to and an ntfy server for a notifier to post to.
+# The `aim` service reaches both by service name on the project's own network; the spec reaches
+# them at the ports published here (on Jenkins: docker-compose.e2e.immich.ci.yml).
+#
+#   docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.immich.yml -p aim-nightly up -d --wait
+#   AIM_E2E_NIGHTLY=1 corepack pnpm cypress:e2e --spec cypress/e2e/nightly/immich.cy.ts
+#   docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.immich.yml -p aim-nightly down -v --remove-orphans
+#
+# `corepack pnpm preflight:nightly immich` runs that cycle on ephemeral ports (AIM_E2E_PORT,
+# AIM_E2E_IMMICH_PORT, AIM_E2E_NTFY_PORT = 0) and hands the spec the URLs it reads back.
+#
+# Immich is the official compose of v3.3.5, the server release matching the @immich/sdk and
+# @immich/cli AIM ships (3.3.5, IMMICH_SDK_MAJOR 3; R194): its server, Postgres and Valkey images
+# exactly as that release pins them
+# (https://github.com/immich-app/immich/releases/download/v3.3.5/docker-compose.yml). Changed:
+# - no machine learning: the service is left out and the server is told so;
+# - named volumes instead of the .env file's bind paths, so `down -v` leaves nothing behind and a
+#   Docker-outside-of-Docker agent needs no host path; no container_name, restart policy or .env;
+# - healthchecks every few seconds, so `up --wait` returns once the API answers its ping, and the
+#   server started once its database and Valkey are healthy (the release relies on `restart: always`
+#   to retry a server that started before Postgres listened);
+# - the services are named for this stack, not immich-server/database/redis: on CI the server and
+#   ntfy join the shared nginx_net, where Compose gives a service its name as an alias too, so a
+#   common name there would answer for another stack's service, or be answered by it. The
+#   database and Valkey stay on the project's network; the server is pointed at their names.
+# A re-pin follows the SDK (R194): take the new release's docker-compose.yml and carry these over.
+services:
+  e2e-immich:
+    image: ghcr.io/immich-app/immich-server:v3.3.5
+    environment:
+      DB_HOSTNAME: e2e-immich-database
+      DB_USERNAME: postgres
+      DB_PASSWORD: postgres
+      DB_DATABASE_NAME: immich
+      REDIS_HOSTNAME: e2e-immich-redis
+      IMMICH_MACHINE_LEARNING_ENABLED: 'false'
+    volumes:
+      - e2e-immich-data:/data
+    ports: ["127.0.0.1:${AIM_E2E_IMMICH_PORT:-2283}:2283"]
+    # The server exits when Postgres refuses its first connection; with no restart policy it starts
+    # only once the database and Valkey answer.
+    depends_on:
+      e2e-immich-redis:
+        condition: service_healthy
+      e2e-immich-database:
+        condition: service_healthy
+    # The image's own check (immich-healthcheck pings /api/server/ping), asked every 3 s while the
+    # first start migrates the database.
+    healthcheck:
+      interval: 3s
+      timeout: 5s
+      start_period: 5m
+      retries: 3
+
+  e2e-immich-redis:
+    image: docker.io/valkey/valkey:9@sha256:c123e3715db63d06d4ad6964884037aa0d5d4d703939b9929954112889708e1d
+    healthcheck:
+      test: redis-cli ping | grep -q PONG || exit 1
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  e2e-immich-database:
+    image: ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0@sha256:bcf63357191b76a916ae5eb93464d65c07511da41e3bf7a8416db519b40b1c23
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_USER: postgres
+      POSTGRES_DB: immich
+      POSTGRES_INITDB_ARGS: '--data-checksums'
+    volumes:
+      - e2e-immich-db:/var/lib/postgresql/data
+    shm_size: 128mb
+    # The image's own check; its 5 min interval would hold `up --wait` back.
+    healthcheck:
+      interval: 2s
+
+  # ntfy's own server, which keeps the last 12 h of messages in memory: the spec reads a topic back
+  # through its JSON poll API to see the title ntfy decoded from AIM's RFC 2047 header (R195).
+  e2e-ntfy:
+    image: binwiederhier/ntfy:v2.37.2
+    command: serve
+    ports: ["127.0.0.1:${AIM_E2E_NTFY_PORT:-2586}:80"]
+    healthcheck:
+      test: wget -q --tries=1 -O - http://localhost:80/v1/health | grep -q '"healthy":true'
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  e2e-immich-data:
+  e2e-immich-db:

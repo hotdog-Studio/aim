@@ -3,7 +3,9 @@
 // is the container's `/import/<root>`), and must stay under `e2e/`. There is no rm or chmod: on
 // Jenkins what the stack wrote is root-owned, out of the agent user's reach. Waiting for the stack
 // happens here too (R207): a bounded poll sends the browser session's cookie to the stack's base URL
-// from Node, so no spec or command waits a fixed time in the browser.
+// from Node, so no spec or command waits a fixed time in the browser. The nightly lanes' services
+// are driven from here as well (plan Task 60): Immich's first admin and API key, ntfy's cached
+// messages, and the loop helper that plugs a card image in as a loop device.
 import { execFile } from 'node:child_process';
 import { readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -49,6 +51,39 @@ export interface Polling {
   timeoutMs: number;
 }
 
+/** What `immichBootstrap` answers: the secret of a new API key with every permission. */
+export interface ImmichKey {
+  apiKey: string;
+}
+
+/** Wait for `count` messages on ntfy `topic` at `server` (as this machine reaches it). */
+export interface NtfyPoll {
+  server: string;
+  topic: string;
+  count: number;
+  intervalMs: number;
+  timeoutMs: number;
+}
+
+/** A message as ntfy's JSON poll API lists it: `title` as ntfy decoded it from the header. */
+export interface NtfyMessage {
+  id: string;
+  time: number;
+  event: string;
+  topic: string;
+  title?: string;
+  message?: string;
+}
+
+/**
+ * The card image the loop helper plugged in: its loop device, and its filesystem's UUID (the
+ * worker's id for the card).
+ */
+export interface LoopCard {
+  dev: string;
+  uuid: string;
+}
+
 // A type, not an interface: Cypress's task map wants the index signature only a type literal has.
 export type E2eTasks = {
   /** Every file under `dir`, as sorted POSIX paths relative to it; none when `dir` does not exist. */
@@ -70,16 +105,84 @@ export type E2eTasks = {
   waitForJob(poll: Polling & { after: number }): Promise<JobItem>;
   /** Notifier `id`'s last delivery once the worker has one; past `timeoutMs` an error with the notifiers seen. */
   lastDelivery(poll: Polling & { id: string }): Promise<NotifierDelivery>;
+  /**
+   * The nightly Immich at `baseUrl` (as this machine reaches it) once it answers its ping: its first
+   * admin signed up (one already there is fine), logged in, and a new API key with every permission
+   * made for AIM (R194). The key is the answer's `secret`; no error message carries it.
+   */
+  immichBootstrap(baseUrl: string): Promise<ImmichKey>;
+  /** The messages ntfy holds for the topic once there are `count`; past `timeoutMs` an error with those seen. */
+  ntfyMessages(poll: NtfyPoll): Promise<NtfyMessage[]>;
+  /** Plugs the loop helper's card image in as a read-only loop device (docker-compose.e2e.loop.yml). */
+  loopPlug(): Promise<LoopCard>;
+  /** Pulls the card: the helper detaches loop device `dev`. */
+  loopPull(dev: string): Promise<null>;
 };
 
 const TERMINAL: ReadonlySet<JobStatus> = new Set(['success', 'partial', 'failed', 'cancelled']);
 
 /**
- * The e2e stack's compose project: on Jenkins this executor's (R201), which the Jenkinsfile exports
- * as AIM_E2E_ALIAS; otherwise `aim-e2e`, as scripts/preflight-image.mjs and the by-hand commands
- * in task 58a's notes name it.
+ * The e2e stack's compose project, which a runner names in AIM_E2E_ALIAS: on Jenkins this
+ * executor's (R201) or the nightly lane's, locally the nightly lane's (scripts/preflight-nightly.mjs);
+ * otherwise `aim-e2e`, as scripts/preflight-image.mjs and the by-hand commands in task 58a's notes
+ * name it.
  */
 const composeProject = (): string => process.env.AIM_E2E_ALIAS ?? 'aim-e2e';
+
+/** The nightly Immich's first admin. */
+const IMMICH_ADMIN = { email: 'admin@aim.test', password: 'aim-e2e-admin', name: 'AIM e2e' };
+/** Immich 3.3.5's answer (a 400) to an admin sign-up once it has an admin. */
+const ADMIN_EXISTS = 'Admin setup is not available';
+/**
+ * How long Immich may take to answer its ping (`up --wait` has normally seen it already), and how
+ * often it is asked.
+ */
+const IMMICH_START_MS = 120_000;
+const IMMICH_PING_MS = 1_000;
+/** Where the loop helper keeps the card's image (docker-compose.e2e.loop.yml). */
+const LOOP_CARD_IMAGE = '/loop/card.img';
+
+interface SendInit {
+  method?: string;
+  headers?: Record<string, string>;
+  /** A body to send as JSON. */
+  json?: unknown;
+}
+
+/** A JSON request from Node to any of the stacks' services: its status and body (text when not JSON). */
+async function send(url: string, { method = 'GET', headers = {}, json }: SendInit = {}): Promise<StackAnswer> {
+  const res = await fetch(url, {
+    method,
+    headers: json === undefined ? headers : { ...headers, 'content-type': 'application/json' },
+    body: json === undefined ? undefined : JSON.stringify(json),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  return { status: res.status, body: parseBody(await res.text()) };
+}
+
+/** The answer when its status is `status`; otherwise an error naming the request and the answer. */
+function expectStatus(answer: StackAnswer, status: number, request: string): StackAnswer {
+  if (answer.status !== status) throw new Error(`${request} answered ${answer.status}: ${JSON.stringify(answer.body)}`);
+  return answer;
+}
+
+/** The id of the one running container of this stack's compose service `service`. */
+async function containerOf(service: string): Promise<string> {
+  const project = composeProject();
+  const labels = [`label=com.docker.compose.project=${project}`, `label=com.docker.compose.service=${service}`];
+  const { stdout } = await execFileAsync('docker', ['ps', '-q', ...labels.flatMap((l) => ['--filter', l])]);
+  const ids = stdout.split('\n').map((id) => id.trim()).filter((id) => id !== '');
+  if (ids.length !== 1) {
+    throw new Error(`Expected one running "${service}" in compose project ${project}, found ${ids.length}`);
+  }
+  return ids[0];
+}
+
+/** `command` in the loop helper's container; its trimmed stdout. */
+async function inLoopHelper(...command: string[]): Promise<string> {
+  const { stdout } = await execFileAsync('docker', ['exec', await containerOf('loop'), ...command]);
+  return stdout.trim();
+}
 
 // Runs in the container: the statement and its JSON params arrive as arguments, never in the source.
 const SQL_SCRIPT = `
@@ -131,13 +234,9 @@ export function e2eTasks(repoRoot: string, baseUrl: string): E2eTasks {
     return abs;
   };
 
-  async function ask(method: 'GET' | 'POST', route: string, { cookie, csrf }: StackSession): Promise<StackAnswer> {
-    const res = await fetch(new URL(route, baseUrl), {
-      method,
-      headers: csrf === undefined ? { cookie } : { cookie, 'x-aim-csrf': csrf },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-    return { status: res.status, body: parseBody(await res.text()) };
+  function ask(method: 'GET' | 'POST', route: string, { cookie, csrf }: StackSession): Promise<StackAnswer> {
+    const headers: Record<string, string> = csrf === undefined ? { cookie } : { cookie, 'x-aim-csrf': csrf };
+    return send(new URL(route, baseUrl).href, { method, headers });
   }
 
   /** `GET route`'s JSON body; anything but a 200 is an error naming the answer. */
@@ -200,6 +299,55 @@ export function e2eTasks(repoRoot: string, baseUrl: string): E2eTasks {
       };
       const failure = (seen: string) => `No delivery result for ${id} within ${timeoutMs} ms; the notifiers: ${seen}`;
       return pollUntil(look, intervalMs, Date.now() + timeoutMs, failure);
+    },
+    async immichBootstrap(immich) {
+      const api = (route: string): string => new URL(`/api/${route}`, immich).href;
+      const ping: Look<true> = async () => {
+        // Refused while the server starts: fetch rejects (`fetch failed`).
+        const answer = await send(api('server/ping')).catch((e: Error) => ({ status: 0, body: e.message }));
+        return { value: answer.status === 200 ? true : undefined, seen: JSON.stringify(answer) };
+      };
+      const noPong = (seen: string) =>
+        `Immich at ${immich} did not answer its ping within ${IMMICH_START_MS} ms: ${seen}`;
+      await pollUntil(ping, IMMICH_PING_MS, Date.now() + IMMICH_START_MS, noPong);
+      const signUp = await send(api('auth/admin-sign-up'), { method: 'POST', json: IMMICH_ADMIN });
+      const exists = signUp.status === 400 && (signUp.body as { message?: unknown } | null)?.message === ADMIN_EXISTS;
+      if (!exists) expectStatus(signUp, 201, 'POST /api/auth/admin-sign-up');
+      const { email, password } = IMMICH_ADMIN;
+      const login = await send(api('auth/login'), { method: 'POST', json: { email, password } });
+      const { accessToken } = expectStatus(login, 201, 'POST /api/auth/login').body as { accessToken: string };
+      const key = await send(api('api-keys'), {
+        method: 'POST',
+        headers: { authorization: `Bearer ${accessToken}` },
+        json: { name: 'aim', permissions: ['all'] },
+      });
+      return { apiKey: (expectStatus(key, 201, 'POST /api/api-keys').body as { secret: string }).secret };
+    },
+    async ntfyMessages({ server, topic, count, intervalMs, timeoutMs }) {
+      // `since=all`: every message the server still holds for the topic, as JSON lines.
+      const url = new URL(`/${encodeURIComponent(topic)}/json?poll=1&since=all`, server).href;
+      const look: Look<NtfyMessage[]> = async () => {
+        const res = await fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+        const text = await res.text();
+        if (res.status !== 200) throw new Error(`GET ${url} answered ${res.status}: ${text}`);
+        const messages = text
+          .split('\n')
+          .filter((line) => line.trim() !== '')
+          .map((line) => JSON.parse(line) as NtfyMessage)
+          .filter((m) => m.event === 'message');
+        return { value: messages.length >= count ? messages : undefined, seen: JSON.stringify(messages) };
+      };
+      const failure = (seen: string) =>
+        `Fewer than ${count} messages on ntfy topic ${topic} within ${timeoutMs} ms: ${seen}`;
+      return pollUntil(look, intervalMs, Date.now() + timeoutMs, failure);
+    },
+    async loopPlug() {
+      const dev = await inLoopHelper('losetup', '--find', '--show', '--read-only', LOOP_CARD_IMAGE);
+      return { dev, uuid: await inLoopHelper('blkid', '-o', 'value', '-s', 'UUID', dev) };
+    },
+    async loopPull(dev) {
+      await inLoopHelper('losetup', '--detach', dev);
+      return null;
     },
   };
 }
