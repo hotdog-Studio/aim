@@ -7,6 +7,7 @@ import type { AppSettings, ExporterInstance } from '@aim/core/settings';
 import { parseRules } from './devices.ts';
 import type { DeviceManager } from './devices.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
+import { keepSidecarSources } from './importer/state.ts';
 import type { JobState, MountedCard, PendingFile, RetryPlan } from './importer/state.ts';
 import type { JobQueue } from './jobs.ts';
 import { loadImportedKeys, scanVolume } from './scan.ts';
@@ -236,9 +237,9 @@ function missingResult(jobId: number, rowId: number, instanceId: string): Export
 /**
  * A retry's inventory, in place of the scan: one `job_files` row per planned file that an
  * instance of this job retries. The card is listed once (as a scan lists it, so sidecars still
- * go with their media file, R26). A planned file it no longer holds as the same file fails
- * `missing from card` with no reason, so it stays retryable, and gets a failed result for each
- * of its instances, so a later retry asks only them again (R29).
+ * go with their media file, R26, and a camera downloads them with it, DO5). A planned file it no
+ * longer holds as the same file fails `missing from card` with no reason, so it stays retryable,
+ * and gets a failed result for each of its instances, so a later retry asks only them again (R29).
  */
 export async function retryInventory(st: JobState, card: MountedCard, plan: RetryPlan): Promise<PendingFile[]> {
   const { db } = st.deps;
@@ -249,6 +250,7 @@ export async function retryInventory(st: JobState, card: MountedCard, plan: Retr
     imported: loadImportedKeys(db, st.job.volumeId),
     instances: card.instances.map((i) => i.id),
   });
+  keepSidecarSources(st, listed);
   const onCard = pairWithListing(plan.files, listed);
   const running = new Set(card.instances.map((i) => i.id));
   const work = plan.files.flatMap((f) => {

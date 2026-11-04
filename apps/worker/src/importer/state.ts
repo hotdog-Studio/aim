@@ -129,6 +129,14 @@ export function setPhase(st: JobState, phase: JobPhase): void {
   st.progress.phase(phase);
 }
 
+/** Keeps the scan's sidecar entries, so a camera downloads a file's sidecars with it (DO5). */
+export function keepSidecarSources(st: JobState, scanned: readonly ScannedFile[]): void {
+  for (const s of scanned) {
+    const c = s.classification;
+    if (c.status === 'ignored' && c.reason === 'sidecar') st.sidecarSources.set(s.relpath, s);
+  }
+}
+
 /** `nas: checksum mismatch; usb: …` for the failed results, or null. */
 export function failureText(results: ExportResultRow[]): string | null {
   const parts = results.filter((r) => r.status === 'failed').map((r) => `${r.exporter_id}: ${r.error ?? 'failed'}`);

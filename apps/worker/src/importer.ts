@@ -20,7 +20,7 @@ import { freeBytes } from './fsutil.ts';
 import { bytesOf, exportPhase, jobContext } from './importer/export.ts';
 import { finishPhase } from './importer/finish.ts';
 import { JobProgress } from './importer/progress.ts';
-import { markReadError, notifyJob, setPhase, updateJob } from './importer/state.ts';
+import { keepSidecarSources, markReadError, notifyJob, setPhase, updateJob } from './importer/state.ts';
 import type { ImportDeps, JobState, MountedCard, PendingFile } from './importer/state.ts';
 import type { CancelToken, QueuedJob } from './jobs.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
@@ -149,14 +149,12 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
   });
   const pending: PendingFile[] = [];
   for (const { s, rowId } of insertInventory(db, st.job.id, scanned)) {
-    const c = s.classification;
-    if (c.status === 'pending') {
-      pending.push({ scanned: s, rowId, seq: pending.length + 1, localPath: '', results: [], only: c.only });
-    } else if (c.status === 'ignored' && c.reason === 'sidecar') {
-      // A camera downloads a new file's sidecars with it (DO5).
-      st.sidecarSources.set(s.relpath, s);
+    if (s.classification.status === 'pending') {
+      const { only } = s.classification;
+      pending.push({ scanned: s, rowId, seq: pending.length + 1, localPath: '', results: [], only });
     }
   }
+  keepSidecarSources(st, scanned);
   st.log('info', scanSummary(scanned, pending));
   return pending;
 }

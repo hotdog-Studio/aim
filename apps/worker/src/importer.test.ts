@@ -1276,9 +1276,8 @@ describe('a camera that downloads in batches (R147, R159)', () => {
     expect(seen).toEqual([{ phase: 'downloading', downloaded: true }]);
   });
 
-  it('keeps a retried file another instance landed retryable when its download fails (R22)', async () => {
-    // The job retried: IMG_0002 landed on "other" (not enabled now) and failed on nas.
-    const relpath = `${DCIM}/IMG_0002.JPG`;
+  /** A `partial` job of the camera in which `relpath` landed on "other" (not enabled now) and failed on nas: its id. */
+  function landedOnOtherOnly(relpath: string): number {
     const original = worker.db
       .insert(jobs)
       .values({ volume_id: 'cam-batch', trigger: 'manual', status: 'partial' })
@@ -1296,6 +1295,12 @@ describe('a camera that downloads in batches (R147, R159)', () => {
         { job_id: original, file_rowid: rowId, exporter_id: 'nas', status: 'failed', error: 'nas offline' },
       ])
       .run();
+    return original;
+  }
+
+  it('keeps a retried file another instance landed retryable when its download fails (R22)', async () => {
+    const relpath = `${DCIM}/IMG_0002.JPG`;
+    const original = landedOnOtherOnly(relpath);
 
     const { row, calls } = await importAgain({}, original);
 
@@ -1385,5 +1390,17 @@ describe('a camera that downloads in batches (R147, R159)', () => {
     const workDir = path.join(worker.configDir, 'work', String(row.id));
     expect(row).toMatchObject({ status: 'failed', message: `Not enough free space in ${workDir}: need 8.2 KB, 6.1 KB free` });
     expect(calls).toEqual([]);
+  });
+
+  it("downloads a retried camera file's sidecar with it (DO5)", async () => {
+    const root = await sidecarsOn('nas-sidecar-retry');
+    const relpath = `${DCIM}/IMG_0001.JPG`;
+    const original = landedOnOtherOnly(relpath);
+
+    const { row, calls } = await withSidecar(() => importAgain({}, original));
+
+    expect(calls).toEqual([[relpath, `${DCIM}/IMG_0001.XMP`]]);
+    expect(row).toMatchObject({ retry_of: original, status: 'success', files_total: 1, files_done: 1 });
+    expect(await tree(root)).toEqual(['2026/2026-10-23/IMG_0001.JPG', '2026/2026-10-23/IMG_0001.XMP']);
   });
 });
