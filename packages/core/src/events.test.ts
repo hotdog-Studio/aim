@@ -20,6 +20,11 @@ describe('request schemas', () => {
     expect(q.view).toBe('list');
     expect(q.per_page).toBe(200);
   });
+  it('JobFilesQuerySchema reads around as a rowid from a string, and leaves it out by default (R122)', () => {
+    expect(JobFilesQuerySchema.parse({ around: '207' }).around).toBe(207);
+    expect(JobFilesQuerySchema.parse({})).not.toHaveProperty('around');
+    expect(JobFilesQuerySchema.safeParse({ around: '0' }).success).toBe(false);
+  });
   it('PluginTestBodySchema validates kind', () => {
     expect(PluginTestBodySchema.safeParse({ kind: 'transformer', type: 'a', config: {} }).success).toBe(false);
   });

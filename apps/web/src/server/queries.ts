@@ -354,6 +354,18 @@ export function listJobFiles(
   return { items: attachResults(db, jobId, files), total, counts: jobFileCounts(db, jobId) };
 }
 
+/**
+ * The page of the list (the filters, the order and `per_page` of `listJobFiles`) that holds the
+ * job's file `rowid`; undefined when the filters leave it out or the job has no such file (R122).
+ */
+export function pageOfRow(db: Db, jobId: number, rowid: number, q: JobFilesQuery): number | undefined {
+  const { where, params } = filesWhere(jobId, q);
+  const row = db.sqlite
+    .prepare(`SELECT n FROM (SELECT f.id, ROW_NUMBER() OVER (${FILE_ORDER}) AS n FROM job_files f ${where}) WHERE id = ?`)
+    .get(...params, rowid) as { n: number } | undefined;
+  return row === undefined ? undefined : Math.floor((row.n - 1) / q.per_page) + 1;
+}
+
 /** Every file of the job that matches the filters, unpaged, with its results: the tree's and the csv's input. */
 export function allJobFiles(db: Db, jobId: number, q: JobFilesFilter): JobFileItem[] {
   const { where, params } = filesWhere(jobId, q);

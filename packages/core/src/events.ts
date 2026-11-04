@@ -44,6 +44,7 @@ export const JobFilesQuerySchema = z.object({
   q: z.string().optional(),
   page: z.coerce.number().int().min(1).default(1),
   per_page: z.coerce.number().int().min(1).max(1000).default(200),
+  around: z.coerce.number().int().min(1).optional(), // a job_files rowid: the list answers with the page that holds it under the same filters; `page` is ignored
   format: z.enum(['json', 'csv']).default('json'),
   view: z.enum(['list', 'tree']).default('list'),
 });

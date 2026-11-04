@@ -19,6 +19,7 @@ import {
   listJobFiles,
   listJobs,
   listVolumes,
+  pageOfRow,
   parseCardRules,
   readStoredSettings,
   recentJobs,
@@ -411,6 +412,22 @@ describe('listJobFiles', () => {
     const reads = prepare.mock.calls.map(([sql]) => sql).filter((sql) => sql.includes('export_results'));
     expect(reads).toHaveLength(1);
     expect(reads[0]).toMatch(/file_rowid IN \(\?\)/);
+  });
+});
+
+describe('pageOfRow (R122)', () => {
+  it('is the page of the list that holds the row, in relpath order under the same filters', () => {
+    // Job 2 in relpath order: 12, 13, then 14 (MISC/readme.txt, ignored).
+    expect(pageOfRow(db, 2, 14, fq({ per_page: 1 }))).toBe(3);
+    expect(pageOfRow(db, 2, 12, fq({ per_page: 1 }))).toBe(1);
+    expect(pageOfRow(db, 2, 14, fq({ per_page: 2 }))).toBe(2);
+    expect(pageOfRow(db, 2, 14, fq({ per_page: 1, q: 'readme' }))).toBe(1);
+  });
+
+  it('is undefined for a row the filters leave out, or one the job does not have', () => {
+    expect(pageOfRow(db, 2, 14, fq({ per_page: 1, status: 'imported' }))).toBeUndefined();
+    expect(pageOfRow(db, 2, 10, fq({ per_page: 1 }))).toBeUndefined(); // job 1's
+    expect(pageOfRow(db, 2, 999, fq())).toBeUndefined();
   });
 });
 

@@ -147,6 +147,29 @@ describe('query routes', () => {
       expect((await call(getFiles, '/api/jobs/99/files', { id: '99' })).status).toBe(404);
     });
 
+    it('answers the page holding the file `around` names, ignoring `page`; page 1 for a file the list leaves out (R122)', async () => {
+      const db = getDb();
+      db.insert(jobs).values({ id: 2, volume_id: 'v1', status: 'success', started_at: '2026-10-02T10:00:00Z' }).run();
+      // Rowid order is not relpath order: 21 (A), 22 (B), then 20 (C).
+      db.insert(jobFiles)
+        .values([
+          { id: 20, job_id: 2, relpath: 'DCIM/C.JPG', size: 1, status: 'imported' },
+          { id: 21, job_id: 2, relpath: 'DCIM/A.JPG', size: 1, status: 'imported' },
+          { id: 22, job_id: 2, relpath: 'DCIM/B.JPG', size: 1, status: 'skipped' },
+        ])
+        .run();
+      type Body = { items: Array<{ id: number }>; total: number; page: number; per_page: number };
+      const files = async (query: string): Promise<Body> =>
+        (await (await call(getFiles, `/api/jobs/2/files?${query}`, { id: '2' })).json()) as Body;
+
+      const held = await files('around=20&per_page=1&page=1');
+      expect(held).toMatchObject({ total: 3, page: 3, per_page: 1 });
+      expect(held.items.map((f) => f.id)).toEqual([20]);
+      // An unknown rowid, or one the status filter leaves out, answers the first page.
+      expect(await files('around=999&per_page=1&page=2')).toMatchObject({ items: [{ id: 21 }], page: 1 });
+      expect(await files('around=20&per_page=1&status=skipped')).toMatchObject({ items: [{ id: 22 }], total: 1, page: 1 });
+    });
+
     it('filters the tree and the csv like the list, and counts the whole job', async () => {
       const tree = await (await call(getFiles, '/api/jobs/1/files?view=tree&status=skipped', { id: '1' })).json();
       expect(tree).toEqual({

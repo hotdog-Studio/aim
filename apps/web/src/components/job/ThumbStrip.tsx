@@ -8,6 +8,13 @@ import { Button } from '../ui/Button.tsx';
 /** Tiles shown before "Show all". */
 const FIRST_TILES = 60;
 
+/** The window event a tile click sends, naming its file: the Files tab brings the file's row into view (R122). */
+export const SHOW_FILE_EVENT = 'aim:show-file';
+
+export interface ShowFileDetail {
+  rowid: number;
+}
+
 const TILE =
   'flex size-24 items-center justify-center overflow-hidden rounded-sm border border-zinc-300 bg-zinc-100 text-zinc-600 ' +
   'hover:border-blue-600 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-600 ' +
@@ -20,8 +27,12 @@ const TILE =
  */
 function Tile({ file, ref }: Readonly<{ file: StripFile; ref?: Ref<HTMLAnchorElement> }>): ReactElement {
   const [gone, setGone] = useState(false);
+  // The hash changes only for another tile; the event goes on every click, the same tile again too.
+  const show = (): void => {
+    window.dispatchEvent(new CustomEvent<ShowFileDetail>(SHOW_FILE_EVENT, { detail: { rowid: file.rowid } }));
+  };
   return (
-    <a ref={ref} href={`#file-${file.rowid}`} className={TILE}>
+    <a ref={ref} href={`#file-${file.rowid}`} className={TILE} onClick={show}>
       {file.thumb && !gone ? (
         <img
           src={`/api/thumbs/${file.rowid}`}
@@ -45,7 +56,8 @@ function Tile({ file, ref }: Readonly<{ file: StripFile; ref?: Ref<HTMLAnchorEle
 /**
  * The job's thumbnail strip, under the summary tiles: the first 60 tiles, then all of them after
  * "Show all (N)", which hands the focus to the first tile it reveals as it goes. A click sets
- * `location.hash` to `file-<rowid>`, which the Files tab scrolls to. Nothing for a job without files.
+ * `location.hash` to `file-<rowid>` and sends `aim:show-file`, on which the Files tab opens the
+ * page that holds the file's row and scrolls to it. Nothing for a job without files.
  */
 export function ThumbStrip({ jobId, files }: Readonly<{ jobId: number; files: StripFile[] }>): ReactElement | null {
   const [all, setAll] = useState(false);

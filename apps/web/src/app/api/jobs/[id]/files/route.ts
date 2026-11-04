@@ -9,6 +9,7 @@ import {
   jobFilesCsv,
   jobFilesTree,
   listJobFiles,
+  pageOfRow,
   parseRowId,
 } from '../../../../../server/queries.ts';
 
@@ -35,6 +36,8 @@ export const GET = handle(async (req, ctx) => {
   if (query.view === 'tree') {
     return json({ tree: jobFilesTree(allJobFiles(db, id, query)), counts: jobFileCounts(db, id) });
   }
-  const { items, total, counts } = listJobFiles(db, id, query);
-  return json({ items, total, counts, page: query.page, per_page: query.per_page });
+  // `around` asks for the page that holds that file, the first page when the list leaves it out (R122).
+  const page = query.around === undefined ? query.page : (pageOfRow(db, id, query.around, query) ?? 1);
+  const { items, total, counts } = listJobFiles(db, id, { ...query, page });
+  return json({ items, total, counts, page, per_page: query.per_page });
 });

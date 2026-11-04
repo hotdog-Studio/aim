@@ -1,7 +1,7 @@
 'use client';
 
-import { Fragment, useEffect, useRef, useState } from 'react';
-import type { ChangeEvent, ReactElement, RefObject } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import type { ChangeEvent, ReactElement } from 'react';
 import type { TreeNode } from '@aim/core/layout';
 import { ApiError, api } from '../../lib/api.ts';
 import type { JobFileItem } from '../../server/queries.ts';
@@ -11,6 +11,8 @@ import { ERROR, LINK_BUTTON, MUTED } from '../ui/text.ts';
 import { FileRow } from './FileRow.tsx';
 import type { ExporterName } from './FileRow.tsx';
 import { FileTree } from './FileTree.tsx';
+import { SHOW_FILE_EVENT } from './ThumbStrip.tsx';
+import type { ShowFileDetail } from './ThumbStrip.tsx';
 
 type View = 'list' | 'tree';
 
@@ -58,40 +60,60 @@ function errorText(err: unknown): string {
 }
 
 /** `#file-<rowid>`: the row a thumbnail strip tile points at. */
-const ROW_HASH = /^#file-\d+$/;
+const ROW_HASH = /^#file-(\d+)$/;
 
-/**
- * Scrolls the row the URL's `#file-<rowid>` names to the middle of the view (the browser's own
- * jump leaves it under the table's sticky header), once per hash: `shownFor` holds the hash
- * whose row was last shown. A row that is not rendered (another page or filter) is left alone.
- */
-function showHashedRow(shownFor: RefObject<string | undefined>): void {
-  const hash = window.location.hash;
-  if (!ROW_HASH.test(hash) || hash === shownFor.current) return;
-  const row = document.getElementById(hash.slice(1));
-  if (row === null) return;
-  row.scrollIntoView({ block: 'center' });
-  shownFor.current = hash;
+/** The rowid the URL's `#file-<rowid>` names, if it names one. */
+function hashedRowid(): number | undefined {
+  const match = ROW_HASH.exec(window.location.hash);
+  return match === null ? undefined : Number(match[1]);
+}
+
+/** One ask to bring a row into view: its own object, so asking for the same row again is a new ask. */
+interface RowAsk {
+  rowid: number;
 }
 
 /**
- * Shows the hashed row (`showHashedRow`) whenever the hash changes, and once rows load if it was
- * not shown yet: a strip click before the rows arrive still lands on its row, and a later filter
- * or page change does not jump back to it.
+ * Brings a row into view (R122). A strip click (`aim:show-file`) or a hash change to
+ * `#file-<rowid>` calls `open`, which sets the list up to load the page that holds the row; once
+ * the list for `url` has loaded with the row in it, the row is scrolled to the middle of the view
+ * (the browser's own jump leaves it under the table's sticky header). When that list is already
+ * shown (the same tile again) that is at once. The row the hash names as the tab mounts is
+ * scrolled to once rows that hold it load. Each ask scrolls once: a later filter or page change
+ * does not jump back to it.
  */
-function useHashedRow(loaded: Loaded | undefined): void {
-  const shownFor = useRef<string>(undefined);
+function useShownRow(loaded: Loaded | undefined, url: string, open: (rowid: number) => void): void {
+  const [ask, setAsk] = useState<RowAsk>();
+  const shown = useRef<RowAsk>(undefined);
   useEffect(() => {
-    const onHashChange = (): void => {
-      shownFor.current = undefined;
-      showHashedRow(shownFor);
-    };
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
+    const rowid = hashedRowid();
+    if (rowid !== undefined) setAsk({ rowid });
   }, []);
   useEffect(() => {
-    if (loaded !== undefined && 'list' in loaded) showHashedRow(shownFor);
-  }, [loaded]);
+    const show = (rowid: number): void => {
+      open(rowid);
+      setAsk({ rowid });
+    };
+    const onShowFile = (event: Event): void => show((event as CustomEvent<ShowFileDetail>).detail.rowid);
+    const onHashChange = (): void => {
+      const rowid = hashedRowid();
+      if (rowid !== undefined) show(rowid);
+    };
+    window.addEventListener(SHOW_FILE_EVENT, onShowFile);
+    window.addEventListener('hashchange', onHashChange);
+    return () => {
+      window.removeEventListener(SHOW_FILE_EVENT, onShowFile);
+      window.removeEventListener('hashchange', onHashChange);
+    };
+  }, [open]);
+  useEffect(() => {
+    if (ask === undefined || ask === shown.current) return;
+    if (loaded === undefined || loaded.url !== url || !('list' in loaded)) return; // not until the list for `url` is in
+    const row = document.getElementById(`file-${ask.rowid}`);
+    if (row === null) return;
+    row.scrollIntoView({ block: 'center' });
+    shown.current = ask;
+  }, [ask, loaded, url]);
 }
 
 function Pager({ list, onPage }: Readonly<{ list: ListBody; onPage: (page: number) => void }>): ReactElement {
@@ -137,8 +159,10 @@ function FileList({ list, exporters }: Readonly<{ list: ListBody; exporters: Exp
 /**
  * Every file found on the card: filter links with the job's counts, a filename search, a
  * list/tree toggle and the current view as CSV. The list pages 200 at a time; the tree shows
- * the folders of every matching file. Filters, search and paging stay in this component. The
- * row the URL's `#file-<rowid>` names (a thumbnail strip click) is scrolled into view.
+ * the folders of every matching file. Filters, search and paging stay in this component. A
+ * thumbnail strip click (`aim:show-file`, or the URL's `#file-<rowid>` changing) switches to the
+ * list with no filter and no search, opens the page that holds the file's row and scrolls it into
+ * view (R122).
  */
 export function FilesTab({
   jobId,
@@ -150,6 +174,7 @@ export function FilesTab({
   const [q, setQ] = useState(''); // what was typed, once typing settles
   const [view, setView] = useState<View>('list');
   const [page, setPage] = useState(1);
+  const [around, setAround] = useState<number>(); // a strip click's row: the list is the page that holds it
   const [loaded, setLoaded] = useState<Loaded>();
 
   useEffect(() => {
@@ -157,19 +182,28 @@ export function FilesTab({
     const timer = setTimeout(() => {
       setQ(typed);
       setPage(1);
+      setAround(undefined);
     }, SEARCH_SETTLE_MS);
     return () => clearTimeout(timer);
   }, [typed, q]);
 
-  const extra: Record<string, string> = view === 'tree' ? { view: 'tree' } : {};
-  if (view === 'list' && page > 1) extra.page = String(page);
+  const extra: Record<string, string> = {};
+  if (view === 'tree') extra.view = 'tree';
+  else if (around !== undefined) extra.around = String(around);
+  else if (page > 1) extra.page = String(page);
   const url = `/api/jobs/${jobId}/files${filtersQuery(status, q, extra)}`;
 
   useEffect(() => {
     let stale = false;
     api<ListBody | TreeBody>(url)
       .then((body) => {
-        if (!stale) setLoaded('tree' in body ? { url, tree: body.tree } : { url, list: body });
+        if (stale) return;
+        if ('tree' in body) {
+          setLoaded({ url, tree: body.tree });
+        } else {
+          setLoaded({ url, list: body });
+          setPage(body.page); // for `around`, the page that holds the row: Prev and Next go on from it
+        }
       })
       .catch((err: unknown) => {
         if (!stale) setLoaded({ url, error: errorText(err) });
@@ -178,11 +212,25 @@ export function FilesTab({
       stale = true;
     };
   }, [url]);
-  useHashedRow(loaded);
+
+  // A strip click: the list, with no filter and no search, at the page that holds the row.
+  const open = useCallback((rowid: number): void => {
+    setView('list');
+    setStatus(undefined);
+    setTyped('');
+    setQ('');
+    setAround(rowid);
+  }, []);
+  useShownRow(loaded, url, open);
 
   const filter = (next: string | undefined): void => {
     setStatus(next);
     setPage(1);
+    setAround(undefined);
+  };
+  const toPage = (next: number): void => {
+    setPage(next);
+    setAround(undefined);
   };
   const shown = FILTERS.filter((f) => f.key !== 'partial' || (counts.partial ?? 0) > 0);
 
@@ -229,7 +277,7 @@ export function FilesTab({
       {loaded !== undefined && 'list' in loaded && (
         <>
           <FileList list={loaded.list} exporters={exporters} />
-          {loaded.list.total > loaded.list.per_page && <Pager list={loaded.list} onPage={setPage} />}
+          {loaded.list.total > loaded.list.per_page && <Pager list={loaded.list} onPage={toPage} />}
         </>
       )}
     </section>

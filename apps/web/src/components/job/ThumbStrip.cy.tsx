@@ -123,6 +123,18 @@ describe('<ThumbStrip>', () => {
     cy.location('hash').should('eq', '#file-43');
   });
 
+  it('asks the Files tab for the row on every click, the same tile again too: aim:show-file with the rowid (R122)', () => {
+    const asked: unknown[] = [];
+    cy.mount(<ThumbStrip jobId={7} files={photos(2, 41)} />);
+    cy.window().then((win) => {
+      win.addEventListener('aim:show-file', (event) => asked.push((event as CustomEvent).detail));
+    });
+    tile(42).click();
+    tile(42).click();
+    tile(41).click();
+    cy.wrap(asked).should('deep.equal', [{ rowid: 42 }, { rowid: 42 }, { rowid: 41 }]);
+  });
+
   it('renders nothing for a job without files', () => {
     cy.mount(
       <div data-testid="host">

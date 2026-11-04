@@ -411,13 +411,18 @@ describe('<FilesTab>', () => {
     });
   });
 
-  describe('the row the URL’s #file-<rowid> names (a thumbnail strip click)', () => {
-    /** A full page of 200 files, rowids 1–200, under `folder`. */
-    const fullPage = (folder: string): JobFileItem[] =>
-      Array.from({ length: 200 }, (_, i) => file({ id: i + 1, relpath: `${folder}/DSC${String(i + 1).padStart(5, '0')}.ARW` }));
+  describe('the row a thumbnail strip click names (aim:show-file, or the URL’s #file-<rowid>)', () => {
+    /** A full page of 200 files, rowids `from` to `from` + 199, under `folder`. */
+    const fullPage = (folder: string, from = 1): JobFileItem[] =>
+      Array.from({ length: 200 }, (_, i) => file({ id: from + i, relpath: `${folder}/DSC${String(from + i).padStart(5, '0')}.ARW` }));
     const setHash = (hash: string) =>
       cy.window().then((win) => {
         win.location.hash = hash;
+      });
+    /** What a strip tile's click sends the Files tab. */
+    const showFile = (rowid: number) =>
+      cy.window().then((win) => {
+        win.dispatchEvent(new win.CustomEvent('aim:show-file', { detail: { rowid } }));
       });
     /** Two animation frames: React has run the effects of what it rendered last. */
     const settle = () =>
@@ -467,13 +472,55 @@ describe('<FilesTab>', () => {
       scrollBox().its('0.scrollTop').should('eq', 0);
     });
 
-    it('is left alone when it is not among the loaded rows', () => {
-      setHash('file-999');
+    it('fetches the page holding the row and scrolls to it', () => {
+      cy.intercept(FILES, (req) =>
+        req.reply(
+          req.query.around === '207'
+            ? page(fullPage('DCIM', 201), { total: 500, page: 2 })
+            : page(fullPage('DCIM'), { total: 500, page: Number(req.query.page ?? 1) }),
+        ),
+      ).as('paged');
+      mountTab();
+      cy.wait('@paged');
+      cy.get('#file-200').should('exist');
+      setHash('file-207');
+      cy.wait('@paged').its('request.query').should('deep.equal', { around: '207' });
+      cy.get('#file-207').should(inView);
+      cy.contains('Showing 201–400 of 500').should('be.visible');
+      // Prev and Next go on from the page that holds it.
+      cy.contains('button', 'Next').click();
+      cy.wait('@paged').its('request.query').should('deep.equal', { page: '3' });
+    });
+
+    it('a strip click clears the filter, the search and the tree view', () => {
+      cy.intercept(FILES, (req) => req.reply(req.query.view === 'tree' ? { tree, counts } : page(fullPage('DCIM')))).as('any');
+      mountTab();
+      cy.wait('@any');
+      cy.contains('button', 'Skipped 210').click();
+      cy.wait('@any');
+      cy.get('input[placeholder="Filename contains…"]').type('DSC');
+      cy.wait('@any').its('request.query').should('deep.equal', { status: 'skipped', q: 'DSC' });
+      cy.contains('button', 'Tree').click();
+      cy.wait('@any').its('request.query').should('deep.equal', { view: 'tree', status: 'skipped', q: 'DSC' });
+      showFile(150);
+      cy.wait('@any').its('request.query').should('deep.equal', { around: '150' });
+      cy.contains('button', 'List').should('have.attr', 'aria-pressed', 'true');
+      cy.contains('button', 'All 340').should('have.attr', 'aria-pressed', 'true');
+      cy.get('input[placeholder="Filename contains…"]').should('have.value', '');
+      cy.get('#file-150').should(inView);
+    });
+
+    it('is scrolled to again when a strip click asks for it again, without a second request', () => {
       mountTab();
       cy.wait('@files');
-      cy.get('#file-200').should('exist');
-      settle();
+      showFile(180);
+      cy.wait('@files').its('request.query').should('deep.equal', { around: '180' });
+      cy.get('#file-180').should(inView);
+      scrollBox().scrollTo('top');
       scrollBox().its('0.scrollTop').should('eq', 0);
+      showFile(180);
+      cy.get('#file-180').should(inView);
+      cy.get('@files.all').should('have.length', 2);
     });
   });
 });
