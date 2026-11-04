@@ -57,14 +57,15 @@ corepack pnpm test:scripts                                      # the supervisor
 
 ```sh
 corepack pnpm test:ci           # the whole suite with coverage, as Jenkins runs it
-corepack pnpm test:coverage     # the web project only, reporting apps/web/src/server
+corepack pnpm test:coverage     # the web project only, apps/web/src/server, into coverage/server/
 ```
 
 `test:ci` writes `coverage/lcov.info`, which SonarQube reads, and with `CI` set a JUnit report in
 `results/vitest/`. Both commands fail when the line coverage of `apps/web/src/server/**` drops below
 80 %. That is the gate, set in `vitest.config.ts`. `test:coverage` is the quick way to check it:
-only the web project's tests reach that code, and its report lists only those files. The UI's
-coverage comes from the component tests instead.
+only the web project's tests reach that code, and its report lists only those files. It writes
+that report to `coverage/server/`, so it never replaces the `coverage/lcov.info` that `test:ci`
+left for SonarQube. The UI's coverage comes from the component tests instead.
 
 ### Tests that skip on some machines
 
@@ -184,7 +185,9 @@ A preflight is a local run of what Jenkins will run, from the same commands.
 - `preflight:linux` tests the committed tree (`git archive HEAD`), not uncommitted changes. Jenkins
   has no rclone, so this is the only gate for the rclone suites.
 - The scan needs `.env.sonar` at the repository root (it is gitignored), holding `SONAR_HOST_URL` and
-  `SONAR_TOKEN`. `corepack pnpm sonar` alone scans the coverage and ESLint reports already on disk.
+  `SONAR_TOKEN`. `corepack pnpm sonar` alone scans the reports already on disk, so run
+  `corepack pnpm test:ci` and `corepack pnpm lint:report` first: it reads `coverage/lcov.info` and
+  `results/eslint/eslint-report.json`.
 - `preflight:nightly immich` or `preflight:nightly loop` runs one lane. Their first run pulls about
   3.6 GB of Immich images.
 
