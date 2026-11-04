@@ -6,6 +6,11 @@ import type { JobItem } from '../../support/commands.ts';
 import { checkEveryLook, focusOn, tabThroughBothSizes } from '../../support/looks.ts';
 import { exportRoot } from '../../support/stack.ts';
 
+/** The slow drop-in's wait before each file in the Live-only test: `basic`'s 5 files take about 20 s. */
+const LIVE_SLOW_MS = 4000;
+/** How long the Live-only line may take: the rest of `basic`'s copy, `big`'s scan and a 5 s poll, and room to spare. */
+const LIVE_ONLY_TIMEOUT_MS = 60_000;
+
 /** The job's page once it has rendered its header. */
 function visitJob(job: JobItem): void {
   cy.visit(`/jobs/${job.id}`);
@@ -83,12 +88,16 @@ describe('accessibility: job page', () => {
 
   it('a running job whose streamed log lines the stored log never gets: Live only', () => {
     const out = exportRoot('a11y-job-live');
-    // One job at a time, and the slow drop-in (R185): `basic` runs for about 8 s, `big` waits
-    // behind it, then runs for 30 s.
+    // One job at a time (R215): `big` cannot start while `basic` runs, however slow the machine,
+    // so it is queued until then. The slow drop-in (R185) at 4 s a file makes `basic` take about
+    // 20 s, far longer than the setup below (two badge waits, `big`'s detection at the 3 s poll,
+    // the page's render), then `big` takes about 80 s, longer than the checks.
     cy.readSettings().then((settings) => {
-      cy.saveSettings({ ...settings, general: { ...settings.general, max_concurrent_jobs: 1 } });
+      cy.apiPut('/api/settings', { ...settings, general: { ...settings.general, max_concurrent_jobs: 1 } })
+        .its('body')
+        .should('deep.equal', { ok: true, reloaded: true });
     });
-    cy.addExporter('slow-exporter', 'slow', { root: `${out.stack}/slow`, delay_ms: 1500 });
+    cy.addExporter('slow-exporter', 'slow', { root: `${out.stack}/slow`, delay_ms: LIVE_SLOW_MS });
     cy.visit('/');
     cy.plug('basic');
     cy.contains('li', 'basic').contains('[data-tone]', 'Importing').should('be.visible');
@@ -96,15 +105,16 @@ describe('accessibility: job page', () => {
     cy.contains('li', 'big').contains('[data-tone]', 'Importing').should('be.visible');
     cy.jobs().then((jobs) => {
       const big = jobs.find((j) => j.volume_id === 'fake-big');
-      expect(big?.status, 'the second job, waiting for the first').to.equal('queued');
+      expect(big?.status, 'the second job, held by max_concurrent_jobs 1 behind the first').to.equal('queued');
       // A line only streamed, as a queue-level one is (58c item i): the page's reads of the stored
       // log find nothing, so the lines `big` logs as it starts stay unstored, then Live only.
       cy.intercept('GET', `/api/jobs/${big?.id}/log*`, []);
       if (big !== undefined) visitJob(big);
     });
-    // The header as the page was rendered; the log is live, and `big` starts once `basic` is done.
+    // The header as the page was rendered; the log is live, and `big` starts once `basic` is done:
+    // its first lines stream then, and the next 5 s poll marks them Live only.
     cy.get('h1').contains('[data-tone]', /^queued$/).should('be.visible');
-    cy.contains('[data-log] li[data-pending]', 'Live only', { timeout: 30_000 }).should('be.visible');
+    cy.contains('[data-log] li[data-pending]', 'Live only', { timeout: LIVE_ONLY_TIMEOUT_MS }).should('be.visible');
     checkEveryLook();
   });
 
