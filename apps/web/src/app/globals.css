@@ -1,7 +1,33 @@
 @import 'tailwindcss';
 
+/* `dark:` follows the OS (prefers-color-scheme) unless the theme toggle stored Light or Dark, which
+   the root layout's head script and the toggle put on <html> as data-theme (lib/theme.ts). The two
+   selectors are variants of their own so that no rule starts with a bare `&` (Sonar css:S8776). */
+@custom-variant theme-dark (&:where([data-theme=dark], [data-theme=dark] *));
+@custom-variant theme-not-light (&:where(:not([data-theme=light], [data-theme=light] *)));
+@custom-variant dark {
+  @variant theme-dark {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    @variant theme-not-light {
+      @slot;
+    }
+  }
+}
+
+/* The browser's own parts (scrollbars, checkboxes, a select's list) in the page's scheme: the OS's
+   with no theme picked, else the picked one, on body as well since body names its own. */
 body {
   color-scheme: light dark;
+}
+html[data-theme=light],
+html[data-theme=light] body {
+  color-scheme: light;
+}
+html[data-theme=dark],
+html[data-theme=dark] body {
+  color-scheme: dark;
 }
 
 /* Element defaults; any utility on the element still wins over these. */

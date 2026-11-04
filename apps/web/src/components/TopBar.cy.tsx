@@ -25,13 +25,21 @@ describe('<TopBar>', () => {
     cy.document().then((doc) => doc.head.querySelector('meta[name="aim-csrf"]')?.remove());
   });
 
-  it('shows AIM, the four sections with the active one bold, and the user', () => {
+  it('shows AIM, the four sections as pills with the active one filled and bold, and the user', () => {
     cy.mount(<TopBar username="admin" active="jobs" />);
     cy.contains('AIM');
-    cy.contains('a', 'Dashboard').should('have.attr', 'href', '/').and('not.have.attr', 'aria-current');
+    // The links alone, in order: no separators between them.
+    cy.get('header nav a').should(($links) => {
+      expect($links.toArray().map((a) => a.textContent)).to.deep.equal(['Dashboard', 'Jobs', 'Cards', 'Settings']);
+    });
+    cy.get('header nav span').should('not.exist');
     cy.contains('a', 'Jobs').should('have.attr', 'href', '/jobs').and('have.attr', 'aria-current', 'page');
-    cy.contains('a', 'Jobs').should('have.class', 'font-bold');
-    cy.contains('a', 'Cards').should('not.have.class', 'font-bold');
+    cy.contains('a', 'Jobs').should('have.class', 'bg-zinc-100').and('have.class', 'font-bold');
+    for (const label of ['Dashboard', 'Cards', 'Settings']) {
+      cy.contains('a', label).should('not.have.attr', 'aria-current');
+      cy.contains('a', label).should('not.have.class', 'bg-zinc-100').and('not.have.class', 'font-bold');
+    }
+    cy.contains('a', 'Dashboard').should('have.attr', 'href', '/');
     cy.contains('a', 'Cards').should('have.attr', 'href', '/cards');
     cy.contains('a', 'Settings').should('have.attr', 'href', '/settings');
     cy.contains('admin');

@@ -35,18 +35,21 @@ describe('accessibility: dashboard', () => {
     cy.get('h1').should('have.length', 1).and('have.text', 'Dashboard').and('have.class', 'sr-only');
     checkEveryLook();
 
-    tabThroughBothSizes({ atLeast: 9 }).should('deep.equal', [
+    tabThroughBothSizes({ atLeast: 12 }).should('deep.equal', [
       'Skip to content',
       'Dashboard',
       'Jobs',
       'Cards',
       'Settings',
       'Log out',
+      'System',
+      'Light',
+      'Dark',
       'Auto-import',
       'Settings',
       'All jobs',
     ]);
-    // The skip link passes over the top bar: the next stop is the page's own first control.
+    // The skip link passes over the top bar and the theme toggle: the next stop is the page's own first control.
     cy.visit('/');
     cy.press(Cypress.Keyboard.Keys.TAB);
     cy.focused().should('have.text', 'Skip to content').and('be.visible');

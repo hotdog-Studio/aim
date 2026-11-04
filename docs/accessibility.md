@@ -7,6 +7,10 @@ in every look against a fixed checklist, covers what the automated checks cannot
 what is checked and how to run it, what the visual pass found and what was done about it, what is
 left as a known exception and why, and the measured contrast ratios.
 
+Dark mode follows the OS unless the theme toggle under the top bar says otherwise: System, Light or
+Dark, remembered per browser. With System, the default and what the suite runs with, the page
+follows `prefers-color-scheme`, which is how the checks below get their light and dark.
+
 ## What the suite checks
 
 ### On every push
@@ -223,8 +227,6 @@ thumbnail named "photo".
 
 ## Known exceptions
 
-- **The top bar's `·` separators** are zinc-400 on white, 2.62:1. They are decoration, hidden from
-  screen readers, between links that are already apart (WCAG exempts pure decoration from 1.4.3).
 - **Disabled controls** are drawn at half opacity: a disabled button's text is 3.40:1 in light and
   4.95:1 in dark. WCAG exempts inactive controls; they still read.
 - **Checkboxes** are the browser's own, unstyled, so their look is the browser's (1.4.11 exempts
@@ -263,9 +265,10 @@ measured on their components' classes, which a test holds the components to (see
 | Thumbnail tile without a thumbnail | the job's thumbnail strip | #52525c on #f4f4f5, 7.02 | #9f9fa9 on #18181b, 6.75 | 4.5 |
 | Text in a field | inputs, selects, text areas | #18181b on #ffffff, 17.72 | #f4f4f5 on #18181b, 16.12 | 4.5 |
 | Placeholder | | #71717b on #ffffff, 4.83 | #9f9fa9 on #18181b, 6.75 | 4.5 |
+| Top bar's current section, on its fill | the top bar; the theme toggle's pressed button | #1447e6 on #f4f4f5, 6.22 | #51a2ff on #27272a, 5.65 | 4.5 |
+| Top bar's other sections | the top bar; the theme toggle's other buttons | #3f3f47 on #ffffff, 10.43 | #d4d4d8 on #09090b, 13.46 | 4.5 |
 | Field border, against the page | inputs, selects, text areas | #71717b on #ffffff, 4.83 | #71717b on #09090b, 4.12 | 3 |
 | Focus ring, against the page | buttons, thumbnail tiles, token chips | #155dfc on #ffffff, 5.25 | #155dfc on #09090b, 3.79 | 3 |
 | Progress bar fill, against its track | the dashboard's import bar | #155dfc on #e4e4e7, 4.13 | #2b7fff on #27272a, 3.96 | 3 |
 | Drag handle | the pipeline's rows | #71717b on #ffffff, 4.83 | #9f9fa9 on #09090b, 7.59 | 3 |
 | Disabled button (exempt) | | #8b8b8d on #ffffff, 3.40 | #828284 on #101013, 4.95 | — |
-| Top bar separator (exempt) | | #9f9fa9 on #ffffff, 2.62 | #9f9fa9 on #09090b, 7.59 | — |

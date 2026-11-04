@@ -1,7 +1,7 @@
 'use client';
 
 import { usePathname } from 'next/navigation.js';
-import { Fragment, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import { ApiError, api, sessionExpired } from '../lib/api.ts';
 import { Button } from './ui/Button.tsx';
@@ -15,6 +15,17 @@ const SECTIONS: ReadonlyArray<{ id: Section; href: string; label: string }> = [
   { id: 'cards', href: '/cards', label: 'Cards' },
   { id: 'settings', href: '/settings', label: 'Settings' },
 ];
+
+/**
+ * A top-bar link as a pill, which fills on hover; the current one stays filled, bold and blue. The
+ * theme toggle's buttons wear the same, the pressed one as the current section.
+ */
+export function pillClass(current: boolean): string {
+  const base = 'rounded-sm px-2.5 py-1 no-underline hover:bg-zinc-100 dark:hover:bg-zinc-800';
+  return current
+    ? `${base} bg-zinc-100 font-bold text-blue-700 dark:bg-zinc-800 dark:text-blue-400`
+    : `${base} text-zinc-700 dark:text-zinc-300`;
+}
 
 /** The section a path belongs to: `/` is the dashboard, `/jobs/12` is under jobs. */
 export function sectionOf(pathname: string | null): Section | undefined {
@@ -33,8 +44,8 @@ async function touchSession(): Promise<void> {
 }
 
 /**
- * "AIM" · Dashboard · Jobs · Cards · Settings · username · Log out, on one line that wraps
- * on narrow screens. `active` defaults to the section of the current URL.
+ * "AIM", the Dashboard, Jobs, Cards and Settings pills, the username and Log out, on one slim line
+ * that wraps on narrow screens. `active` defaults to the section of the current URL.
  */
 export function TopBar({ username, active }: Readonly<{ username: string; active?: Section }>): ReactElement {
   const pathname = usePathname();
@@ -60,24 +71,20 @@ export function TopBar({ username, active }: Readonly<{ username: string; active
   }
 
   return (
-    <header className="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-b border-zinc-200 py-2 dark:border-zinc-800">
-      <span className="font-bold">AIM</span>
-      <nav className="flex flex-wrap items-baseline gap-x-1.5">
-        {SECTIONS.map((s, i) => (
-          <Fragment key={s.id}>
-            {i > 0 && (
-              <span aria-hidden="true" className="text-zinc-400">
-                ·
-              </span>
-            )}
-            <Link
-              href={s.href}
-              aria-current={s.id === current ? 'page' : undefined}
-              className={s.id === current ? 'font-bold no-underline' : 'no-underline hover:underline'}
-            >
-              {s.label}
-            </Link>
-          </Fragment>
+    <header className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-zinc-200 py-2.5 dark:border-zinc-800">
+      <span className="inline-flex items-center gap-1.5 font-bold">
+        <span aria-hidden="true" className="inline-block size-2.5 rounded-sm bg-blue-600 dark:bg-blue-400" />AIM
+      </span>
+      <nav className="flex flex-wrap items-center gap-1">
+        {SECTIONS.map((s) => (
+          <Link
+            key={s.id}
+            href={s.href}
+            aria-current={s.id === current ? 'page' : undefined}
+            className={pillClass(s.id === current)}
+          >
+            {s.label}
+          </Link>
         ))}
       </nav>
       <div className="ml-auto flex items-baseline gap-2">

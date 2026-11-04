@@ -34,13 +34,16 @@ describe('accessibility: not found', () => {
     cy.title().should('equal', 'Job not found · AIM');
     cy.get('h1').should('have.length', 1);
     checkEveryLook();
-    tabThroughBothSizes({ atLeast: 7 }).should('deep.equal', [
+    tabThroughBothSizes({ atLeast: 10 }).should('deep.equal', [
       'Skip to content',
       'Dashboard',
       'Jobs',
       'Cards',
       'Settings',
       'Log out',
+      'System',
+      'Light',
+      'Dark',
       'All jobs',
     ]);
   });

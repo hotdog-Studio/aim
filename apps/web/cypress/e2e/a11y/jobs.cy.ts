@@ -4,8 +4,8 @@ import type { JobItem } from '../../support/commands.ts';
 import { checkEveryLook, tabThroughBothSizes } from '../../support/looks.ts';
 import { exportRoot } from '../../support/stack.ts';
 
-/** The first stops of every signed-in page: the skip link, the top bar's links and Log out. */
-const TOP_BAR = ['Skip to content', 'Dashboard', 'Jobs', 'Cards', 'Settings', 'Log out'];
+/** The first stops of every signed-in page: the skip link, the top bar's links and Log out, the theme toggle. */
+const TOP_BAR = ['Skip to content', 'Dashboard', 'Jobs', 'Cards', 'Settings', 'Log out', 'System', 'Light', 'Dark'];
 /** The filter form's controls. axe names the empty Filename field after its label and its placeholder. */
 const FILTERS = ['Status', 'Card', 'Exporter', 'From', 'To', 'Filename Filename contains…', 'Apply', 'Reset'];
 
@@ -22,7 +22,7 @@ describe('accessibility: jobs', () => {
     cy.title().should('equal', 'Jobs · AIM');
     cy.get('h1').should('have.length', 1);
     checkEveryLook();
-    tabThroughBothSizes({ atLeast: 14 }).should('deep.equal', [...TOP_BAR, ...FILTERS]);
+    tabThroughBothSizes({ atLeast: 17 }).should('deep.equal', [...TOP_BAR, ...FILTERS]);
   });
 
   it('/jobs with a partial job and the retry that succeeded', () => {
@@ -50,10 +50,10 @@ describe('accessibility: jobs', () => {
     checkEveryLook();
     // After the filters: each row's date, linking to its job, and the retry's note to the job it retried.
     cy.get<JobItem>('@first').then((first) => {
-      tabThroughBothSizes({ atLeast: 17 }).should((stops) => {
-        expect(stops.slice(0, 14)).to.deep.equal([...TOP_BAR, ...FILTERS]);
-        expect(stops.slice(14)).to.have.length(3);
-        expect(stops[15]).to.equal(`#${first.id}`);
+      tabThroughBothSizes({ atLeast: 20 }).should((stops) => {
+        expect(stops.slice(0, 17)).to.deep.equal([...TOP_BAR, ...FILTERS]);
+        expect(stops.slice(17)).to.have.length(3);
+        expect(stops[18]).to.equal(`#${first.id}`);
       });
     });
   });

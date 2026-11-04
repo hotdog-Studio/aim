@@ -297,3 +297,5 @@ desktop and phone sizes, and walks it with the keyboard alone; the component tes
 contrast of every colour pair the UI uses. A review of screenshots of every page, down to 320 px
 wide and at 200 % zoom, found fourteen problems on 2026-11-04, all fixed.
 [docs/accessibility.md](docs/accessibility.md) lists them, with the few known exceptions and why.
+Dark mode follows the OS unless the theme toggle under the top bar says otherwise: System, Light
+or Dark, remembered per browser.
