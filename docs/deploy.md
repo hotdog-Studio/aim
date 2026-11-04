@@ -3,7 +3,7 @@
 AIM runs as one container: the web UI on port 8000 and the import worker on loopback port 8001,
 both started by `start.mjs` under `tini`. Plug a card or a camera into the host and the container
 sees it through `/dev`. Settings and plugins are covered in the app itself; day-to-day operation is
-in `docs/operations.md`.
+in [operations.md](operations.md).
 
 ## First run
 
@@ -25,6 +25,9 @@ environment instead, uncomment `AIM_USERNAME` and `AIM_PASSWORD` (8 characters o
 | `/srv/photos/inbox` | `/import` | the folder exporter's default destination |
 | `/dev` | `/dev` | cards and cameras appear as they are plugged in |
 | `/run/udev` | `/run/udev` (read-only) | lets `lsblk` read labels and UUIDs |
+
+Keep the `/run/udev` line. Without it `lsblk` cannot name a card's filesystem, and a card formatted
+without a partition table, with the filesystem on the whole device, is not seen at all.
 
 Set `TZ` to your time zone: the UI shows times in it, and the Immich exporter reads camera clocks
 in it.
@@ -147,7 +150,7 @@ container) as `.mjs` files, loaded at start. At start the worker also creates
 `/config/plugins/node_modules` as a link to its own `node_modules`, so a drop-in can
 `import { z } from 'zod'` like the built-in plugins do. An existing `node_modules` there is left
 alone. If the link cannot be made (a filesystem without symlinks), the log says so and drop-ins that
-import packages fail to load. A guide to writing them, `docs/plugins.md`, follows in Sprint 8.
+import packages fail to load. How to write them is in [plugins.md](plugins.md).
 
 ## Thumbnails
 

@@ -1,0 +1,487 @@
+# Writing plugins
+
+AIM has three kinds of plugin. An exporter copies the files of an import to a destination. A
+transform runs before the exporters and makes other files from them, such as a video proxy. A
+notifier sends messages about jobs and cards. The built-ins are plugins too: the `folder`, `immich`,
+`immich-cli` and `rclone` exporters, and the `ntfy`, `gotify` and `webhook` notifiers. AIM ships no
+built-in transform.
+
+A drop-in is one ES module file, `.mjs`, whose default export is a plugin type. This guide covers
+where drop-ins go, the shapes AIM expects, how AIM runs each kind, and how to test an exporter with
+the contract suite every exporter passes. Installing AIM is in [deploy.md](deploy.md), and running it
+in [operations.md](operations.md).
+
+## Adding an exporter (checklist)
+
+1. Write an `ExporterType`: a zod `config` schema, and a `create()` that returns `validate`, an
+   optional `test`, and `export` as an async generator.
+2. Drop it into `/config/plugins/` as an `.mjs` file. A built-in goes into the `BUILTIN_EXPORTERS`
+   list in `apps/worker/src/exporters/index.ts` instead.
+3. The Settings form, the settings check on save, the Test button (with `supportsTest: true`), the
+   job page's per-exporter results and "Retry failed" all work without more code.
+4. Run the shared exporter contract suite, `describeExporter`, against the new type: see
+   [Testing an exporter](#testing-an-exporter-describeexporter).
+
+## Where drop-ins go
+
+Drop-ins live in `/config/plugins`, which is `./config/plugins` beside the compose file. The worker
+loads every `*.mjs` file there once, at start, in file-name order. Restart the container after you
+add or change one (`docker compose restart aim`). Settings lists the drop-ins' types beside the
+built-ins under the names they give themselves.
+
+At start the worker also creates `/config/plugins/node_modules` as a link to its own `node_modules`,
+so a drop-in can `import { z } from 'zod'` as the built-ins do. The worker's other dependencies
+(such as `p-limit` and `sharp`) resolve the same way, and Node's built-in modules always do.
+
+- An existing `node_modules` there is left alone, whether it is the link from an earlier start or a
+  folder of your own.
+- If the link cannot be made (on a filesystem without symlinks), the log says
+  `Could not link /config/plugins/node_modules to …` and drop-ins that import packages fail to load.
+- The link is made only when `/config/plugins` exists at start.
+- Do not import `@aim/core`. In the image it is TypeScript source inside `node_modules`, which Node
+  refuses to load (`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`). A plugin needs only the shapes
+  below; AIM checks the default export's fields, not its class.
+
+### Loading and errors
+
+- The default export must have `pluginKind`, a string `typeId` and `displayName`, a zod `config` and
+  a `create` function. Anything else fails with
+  `Default export is not a valid exporter, transformer or notifier type`.
+- A type whose `typeId` is already taken for its kind, by a built-in or by a file loaded earlier, is
+  refused with `Duplicate plugin type id "<id>"`.
+- A drop-in that fails to load raises a `system.error`, `Plugin <file>: <error>`, and Settings shows
+  the error. A broken plugin never stops AIM from starting.
+- A throw of anything other than an `Error` or a string is reported as `Unknown error`.
+- An instance whose settings fail the type's schema reports
+  `Invalid settings: <field>: <reason>; …`, with dotted field paths and `config` for the whole
+  object. The job log, the notification log and the status strip use the same words.
+- An unhandled promise rejection or an uncaught exception in the worker, a plugin's included, shuts
+  the worker down and restarts the container (see [operations.md](operations.md#crashes)). Await
+  every promise you start.
+
+## The shapes
+
+These are AIM's own definitions, from `packages/core/src/plugins.ts`. `z` is zod 4.
+
+```ts
+interface ExporterType<C extends z.ZodType = z.ZodType> {
+  pluginKind: 'exporter';
+  typeId: string;
+  displayName: string;
+  config: C;
+  producesLocalCopy?: boolean;
+  supportsTest?: boolean;
+  create(instanceId: string, config: z.infer<C>): Exporter;
+}
+interface Exporter {
+  validate(ctx?: Pick<ExportContext, 'bytesTotal'>): Promise<string[]>;
+  test?(): Promise<TestResult>;
+  export(files: MediaFile[], ctx: ExportContext): AsyncIterable<FileResult>;
+}
+
+interface TransformerType<C extends z.ZodType = z.ZodType> {
+  pluginKind: 'transformer';
+  typeId: string;
+  displayName: string;
+  config: C;
+  create(instanceId: string, config: z.infer<C>): Transformer;
+}
+interface Transformer {
+  transform(files: MediaFile[], ctx: ExportContext): AsyncIterable<MediaFile>;
+}
+
+interface NotifierType<C extends z.ZodType = z.ZodType> {
+  pluginKind: 'notifier';
+  typeId: string;
+  displayName: string;
+  config: C;
+  create(instanceId: string, config: z.infer<C>): Notifier;
+}
+interface Notifier {
+  validate(): Promise<string[]>;
+  test(): Promise<TestResult>;
+  send(msg: NotifyMessage): Promise<void>;
+}
+
+interface MediaFile {
+  path: string;          // where to read the file now
+  relpath: string;       // its path on the card, '/'-separated: 'DCIM/100MSDCF/DSC00001.JPG'
+  size: number;          // bytes
+  mtime: number;         // epoch milliseconds
+  taken_at?: string;     // the EXIF capture time as the camera wrote it, with no zone
+  taken?: WallClock;     // the same, as parts
+  camera?: string;
+  make?: string;
+  kind: 'photo' | 'video';
+  checksum?: string;     // XXH3-128 hex, once an earlier exporter has hashed the file
+  sha1?: string;
+  fileRowId: number;     // the file's row in the job
+  sidecars?: string[];   // paths of the .xmp and .wav files beside it
+  derivedFrom?: string;  // a derived file's source relpath
+  variant?: string;      // a derived file's variant, such as 'proxy'
+}
+interface FileResult {
+  file: MediaFile;
+  status: 'done' | 'skipped' | 'failed';
+  location?: string;     // where it went: a path, an asset id, a remote path
+  verified?: boolean;
+  error?: string;
+}
+interface TestResult { ok: boolean; message: string; warning?: string }
+
+interface ExportContext {
+  jobId: number;
+  volume: { id: string; label?: string; nickname?: string };
+  workDir: string;       // /config/work/<job id>
+  bytesTotal: number;
+  wantSha1: boolean;
+  cancelled(): boolean;
+  progress(bytes: number, currentFile?: string): void;
+  log(level: 'info' | 'warn' | 'error', line: string): void;
+  render(template: string, file: MediaFile): string;
+  tokenContext(file: MediaFile): TokenContext;
+  tz?: string;
+}
+
+interface NotifyMessage {
+  event: NotifyEvent;    // { name, at, job?, volume?, message? }
+  title: string;
+  body: string;
+  url?: string;
+  priority: 'default' | 'high';
+}
+```
+
+### Every type
+
+- `typeId` is stored in each instance's `type`, so keep it stable. `displayName` is what the
+  Settings type picker shows.
+- `config` is checked when Settings are saved, and parsed, with its defaults, before `create()` gets
+  it.
+- AIM calls `create()` whenever it needs an instance: for each job (exporters and transforms), for
+  each message (notifiers) and for each press of a Test button. Keep no state that matters between
+  calls.
+- An instance in the settings document is `{ id, type, name, enabled, order, config }`. A transform
+  instance adds `apply_to` and `keep_original`; a notifier instance adds `events`, `title` and `body`
+  in place of `order`.
+
+### Settings forms
+
+The Settings form for an instance is generated from the input JSON Schema of `config`
+(`z.toJSONSchema`):
+
+- A field's label is its `title` (`.meta({ title: '…' })`), else its key in words. Its
+  `description` is the help text under it.
+- A field shows its `.default(…)` until it is set, and an emptied text or number field goes back to
+  it.
+- `.meta({ secret: true })` on a string makes a password input. The API answers `••••` and the last
+  four characters, and saving that masked value keeps the stored secret.
+- `.meta({ widget: 'dir' })` adds a directory picker over `AIM_ALLOWED_ROOTS`.
+- `.meta({ options: 'rclone/remotes' })` makes a select filled with the remotes in `rclone.conf`.
+- An enum is a select, a boolean a checkbox, a number or integer a number input, a string a text
+  input, an array of strings one entry per line, and a nested object a group of fields. Anything else
+  shows as read-only JSON.
+
+### Exporters
+
+- An exporter instance gets one `export(files, ctx)` call per job, with the job's files (on a
+  retry, only the ones it failed) and the files transforms derived from them. Instances run one
+  after another, in their `order`.
+- Every exporter instance's `validate()` runs before the first file is copied, not when Settings are
+  saved. An instance that runs after another is validated again at its turn, since the first may
+  have filled a shared disk. `validate()` can therefore run twice per job.
+- `validate()` returns problems as strings. Any problem, or a throw from `validate()` or `create()`,
+  skips the instance for this job and fails its files with the problems joined by `; `. The other
+  instances still run; when none can, the job fails at once.
+- Yield one `FileResult` per file as each finishes. A per-file problem is a `failed` result with an
+  `error`, never a throw. A failed result whose `error` starts with `read error: ` blames the source
+  (the card), not the destination.
+- A throw from `export()` stops the instance. The job log says
+  `Exporter "<name>" (<id>) stopped: Exporter error: <error>`, and every file it had not reported
+  fails with `Exporter error: <error>`. Returning without reporting a file fails it with
+  `No result from exporter`.
+- A file already at the destination is `skipped`, with its `location`. A second export of the same
+  files must skip every one.
+- Check `ctx.cancelled()` between files, and stop yielding once it is true. A file you were given
+  but did not report then ends `cancelled`, and an abort error reported after the cancel is not
+  counted as a failure.
+- Report bytes with `ctx.progress(bytes, relpath)` as they move: each call adds `bytes` to the
+  exporter's total. `ctx.bytesTotal` is the total of the files it was given.
+- Treat the files you are given as read-only. An exporter that reports a copy rather than the file
+  object it was given must keep the file's `relpath` and `variant`: AIM matches each result to its
+  file by them. A result for a file it was not given is logged and dropped.
+- `producesLocalCopy: true` means the exporter leaves a complete local copy of each file. The
+  exporters after it then read that copy: the `path` of the file in each result that did not fail.
+  The job's phase shows `copying` rather than `uploading`.
+- `wantSha1` asks the built-in Folder exporter to compute SHA-1 as it copies, for an Immich
+  exporter after it. A drop-in can ignore it.
+- `ctx.log(level, line)` writes to the job log.
+- `ctx.render(template, file)` renders a layout template with the same tokens as the Folder exporter
+  (`{YYYY}/{date}/{filename}`), and `ctx.tokenContext(file)` gives the values behind them.
+- `ExportContext.tz` is the IANA name in the worker's `TZ`, or undefined when `TZ` is unset, which
+  means the process zone.
+- A file's `taken` and `taken_at` are the capture clock with no zone.
+  `tokenContext(file).imported` is the job's start as a clock time in `tz`.
+- An exporter whose destination wants an instant (as Immich's `fileCreatedAt` does) reads those in
+  `tz`. `mtime` is already an instant, in epoch milliseconds.
+- Templates need nothing from `tz`: `render()` shows capture times as written and `{mtime}` in
+  `tz`.
+
+### Transforms
+
+A transform instance runs on the files its `apply_to` takes: `kinds` (`photo`, `video` or both) and,
+when it lists any, `extensions`. Instances run in their order, and a later one also takes the files
+an earlier one derived.
+
+- The stage calls `transform([file], ctx)` once per file, with a one-element array.
+- The file object a transform receives is a deep copy. Changing it changes nothing; derive new
+  files and yield them.
+- Yielding a file with the input's `relpath` and `path` means "the original". The stage keeps or
+  drops it by the instance's `keep_original`; the plugin does not.
+- Any other yielded file is a derived file. It needs a `path`.
+- A derived file keeps its own `size`, read from disk, and its kind follows its own extension.
+- It has no `sidecars`, `checksum` or `sha1`, even when the plugin copied them from its source.
+- `derivedFrom` defaults to the source's `relpath`.
+- A derived file without a `relpath`, or with the source's, gets the source's `relpath` with the
+  derived file's extension. With the same extension in any case, it is the source's `relpath`.
+- `variant` is lower-cased and must match `[a-z0-9_-]+`. A derived file without one gets the
+  instance id, lower-cased with every run of other characters turned into `-`, and the job log
+  says so once.
+- A `variant` outside that set fails the source file, `invalid variant "<variant>"`.
+- `ctx.workDir` exists only for camera imports. A transform that needs temporary files creates it.
+  It is removed when the job ends.
+- A transform that throws fails that file only. The original goes on to the exporters unchanged,
+  and the job ends `partial` at best.
+- The job log names the failure, with the variant for a derived file:
+  `Transform "<name>" (<id>) failed for DCIM/…/MOV00004.MP4 (proxy): <error>`.
+- A throw after the job was cancelled is not counted as a failure.
+- An unknown transformer type, invalid settings or a `create()` that throws fails every file the
+  instance applies to, and raises one `system.error`, `Transform "<name>" (<id>): <error>`.
+- A job that is `partial` only because of transform failures has nothing to retry.
+- A derived file's export results store their location as `<variant>:<location>`. A failed one
+  stores `<variant>:`.
+- The job's CSV export has a `variant` column, with one line per file and variant.
+
+### Notifiers
+
+- `send(msg)` delivers one message and rejects on any failure. `title` and `body` arrive rendered
+  from the instance's templates, and `url` is the job's page when `AIM_PUBLIC_URL` is set.
+  `priority` is `high` for `job.problem`.
+- The events are `job.finished`, `job.problem`, `card.detected`, `card.removable` and
+  `system.error`. An instance receives only the events it lists.
+- Messages go out one at a time, in the order they were raised. Each gets one attempt and up to 3
+  retries, after 1, 5 and 20 seconds. An attempt still running after 10 seconds is abandoned.
+- `test()` backs the Test button, which every notifier has. Send a test message and report the
+  outcome as a `TestResult`, never a throw.
+- `validate()` is part of the shape, but AIM does not call it yet. Check settings in the `config`
+  schema.
+
+## Examples
+
+These load as drop-ins as they are. Each depends only on Node and `zod`.
+
+An exporter that copies each file to `<root>/<relpath>`, skipping a file already there at the same
+size:
+
+```js
+// /config/plugins/copy-exporter.mjs
+import { copyFile, mkdir, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { z } from 'zod';
+
+async function sizeOf(file) {
+  try {
+    return (await stat(file)).size;
+  } catch {
+    return undefined;
+  }
+}
+
+export default {
+  pluginKind: 'exporter',
+  typeId: 'copy',
+  displayName: 'Plain copy',
+  config: z.object({
+    root: z.string().min(1).meta({ widget: 'dir', description: 'Where the files go.' }),
+  }),
+  create: (_instanceId, { root }) => ({
+    async validate() {
+      return path.isAbsolute(root) ? [] : [`Root must be an absolute path: ${root}`];
+    },
+    async *export(files, ctx) {
+      for (const file of files) {
+        if (ctx.cancelled()) return;
+        const location = path.join(root, ...file.relpath.split('/'));
+        try {
+          if ((await sizeOf(location)) === file.size) {
+            yield { file, status: 'skipped', location };
+            continue;
+          }
+          await mkdir(path.dirname(location), { recursive: true });
+          await copyFile(file.path, location);
+          ctx.progress(file.size, file.relpath);
+          yield { file, status: 'done', location };
+        } catch (e) {
+          yield { file, status: 'failed', error: e instanceof Error ? e.message : String(e) };
+        }
+      }
+    },
+  }),
+};
+```
+
+A transform that adds a copy of each file as the `copy` variant. With `keep_original` on, the
+default, the exporters get both:
+
+```js
+// /config/plugins/copy-transform.mjs
+import { copyFile, mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import { z } from 'zod';
+
+export default {
+  pluginKind: 'transformer',
+  typeId: 'copy-variant',
+  displayName: 'Copy variant',
+  config: z.object({}),
+  create: () => ({
+    async *transform(files, ctx) {
+      await mkdir(ctx.workDir, { recursive: true });
+      for (const file of files) {
+        const { name, ext } = path.parse(file.path);
+        const copy = path.join(ctx.workDir, `${name}.copy${ext}`);
+        await copyFile(file.path, copy);
+        yield file; // the original
+        yield { path: copy, relpath: file.relpath, variant: 'copy' };
+      }
+    },
+  }),
+};
+```
+
+A notifier that posts each message as JSON:
+
+```js
+// /config/plugins/json-notifier.mjs
+import { z } from 'zod';
+
+export default {
+  pluginKind: 'notifier',
+  typeId: 'json-post',
+  displayName: 'JSON POST',
+  config: z.object({
+    url: z.url({ protocol: /^https?$/ }),
+    token: z.string().optional().meta({ secret: true }),
+  }),
+  create: (_instanceId, { url, token }) => {
+    async function send(msg) {
+      const headers = { 'content-type': 'application/json' };
+      if (token) headers.authorization = `Bearer ${token}`;
+      const { event, title, body, priority } = msg;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ event: event.name, title, body, url: msg.url, priority }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+    }
+    return {
+      validate: async () => [],
+      async test() {
+        const event = { name: 'system.error', at: new Date().toISOString(), message: 'Test' };
+        try {
+          await send({ event, title: 'AIM: test', body: 'A test notification from AIM.', priority: 'default' });
+          return { ok: true, message: 'Test notification sent' };
+        } catch (e) {
+          return { ok: false, message: e instanceof Error ? e.message : String(e) };
+        }
+      },
+      send,
+    };
+  },
+};
+```
+
+## Testing an exporter: `describeExporter`
+
+`describeExporter(name, setup)` in `apps/worker/test/contract/describeExporter.ts` is the contract
+every exporter passes, the built-ins included. For each case it calls `setup()` for a fresh fixture,
+parses the fixture's `config` with the type's schema, creates an instance and checks that:
+
+- `validate()` gives the same answer twice;
+- an export yields exactly one result per file, each `done` or `skipped` with a `location`;
+- a file that cannot be read (`breakFile`) is `failed` with an `error`, the others `done`, and
+  nothing throws;
+- `ctx.progress` is called at least once;
+- a cancel after the first result stops the export with that one result;
+- a second export of the same files skips every one, each with a `location`.
+
+To run it against a drop-in, in a checkout of this repository (with Node 24 and
+`corepack pnpm install`):
+
+1. Put the plugin in a folder of its own under the worker, such as
+   `apps/worker/test/my-plugins/copy-exporter.mjs`. It resolves `zod` from the worker's
+   `node_modules` there, as in the image. Keep it out of `apps/worker/test/fixtures/plugins`, which
+   other tests load whole.
+2. Write `apps/worker/src/plugins/copy-exporter.contract.test.ts`. It loads the folder the way the
+   worker loads `/config/plugins`, so a default export AIM would refuse fails here too:
+
+   ```ts
+   import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+   import { tmpdir } from 'node:os';
+   import path from 'node:path';
+   import { fileURLToPath } from 'node:url';
+   import type { MediaFile } from '@aim/core/plugins';
+   import { describeExporter } from '../../test/contract/describeExporter.ts';
+   import type { ExporterFixture } from '../../test/contract/describeExporter.ts';
+   import { makeTestContext } from '../../test/helpers/context.ts';
+   import { loadDropIns } from './load.ts';
+   import { PluginRegistry } from './registry.ts';
+
+   const PLUGINS = fileURLToPath(new URL('../../test/my-plugins', import.meta.url));
+
+   async function setup(): Promise<ExporterFixture> {
+     const reg = new PluginRegistry();
+     await loadDropIns(PLUGINS, reg);
+     const type = reg.exporters.get('copy');
+     if (type === undefined) throw new Error(`copy-exporter.mjs did not load: ${JSON.stringify(reg.errors)}`);
+     const card = await mkdtemp(path.join(tmpdir(), 'card-'));
+     const root = await mkdtemp(path.join(tmpdir(), 'root-'));
+     const files: MediaFile[] = await Promise.all(
+       ['A.JPG', 'B.JPG', 'C.JPG'].map(async (name, i) => {
+         const relpath = `DCIM/100TEST/${name}`;
+         const file = path.join(card, ...relpath.split('/'));
+         await mkdir(path.dirname(file), { recursive: true });
+         await writeFile(file, Buffer.alloc(100 + i, i));
+         return { path: file, relpath, size: (await stat(file)).size, mtime: 0, kind: 'photo', fileRowId: i + 1 };
+       }),
+     );
+     const ctx = makeTestContext();
+     return {
+       type,
+       config: { root },
+       files,
+       ctx,
+       teardown: async () => {
+         await Promise.all([rm(card, { recursive: true, force: true }), rm(root, { recursive: true, force: true }), ctx.cleanup()]);
+       },
+       breakFile: (f) => rm(f.path, { force: true }),
+     };
+   }
+
+   describeExporter('copy', setup);
+   ```
+
+3. Run it:
+
+   ```sh
+   corepack pnpm exec vitest run --project worker apps/worker/src/plugins/copy-exporter.contract.test.ts
+   ```
+
+`setup()` must give at least three readable files, a context from `makeTestContext()` (which counts
+progress calls and adds `cancel()`), a `teardown()` that removes what it made and, if the exporter
+can meet an unreadable file, a `breakFile()`. A built-in exporter's contract test sits beside it, as
+`apps/worker/src/exporters/folder.contract.test.ts` does. For a plugin kept in a repository of its
+own, copy `describeExporter.ts` and `apps/worker/test/helpers/context.ts` into its Vitest tests.
+How the rest of AIM's suites run is in [testing.md](testing.md).

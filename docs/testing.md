@@ -1,0 +1,278 @@
+# Testing AIM
+
+AIM is tested in four layers. Vitest runs the unit and integration tests, one config across
+`packages/core`, `apps/worker` and `apps/web`. Cypress runs the component tests and the end-to-end
+tests, which drive the built Docker image through a browser. Every push runs all four without
+hardware, using fake devices and fixture cards. A nightly job adds a real Immich server and cards
+plugged in as loop devices.
+
+| Layer | Tool | Where | Covers |
+| --- | --- | --- | --- |
+| Unit | Vitest | `*.test.ts` beside the code | Pure logic: layout tokens, `lsblk` parsing, dedupe keys, settings schemas, Immich response mapping |
+| Integration | Vitest, a real SQLite file, temp dirs | `*.test.ts` beside the code | The importer, exporters, migrations and queries, the worker's HTTP API and events, the web's route handlers |
+| Component | Cypress component testing | `apps/web/src/**/*.cy.tsx` | Client components in isolation, with props, intercepted requests and a fake event stream |
+| End to end | Cypress against the built image | `apps/web/cypress/e2e/*.cy.ts` | Whole flows through the browser: first run, imports, re-inserts, layouts, retries, cancels, settings, phone width |
+
+The container's supervisor, `scripts/start.mjs`, has its own `node:test` suite,
+`scripts/start.test.mjs`.
+
+## Setting up
+
+You need Node 24 and Docker. pnpm comes through corepack, at the version `package.json` pins, so
+every command here is spelled `corepack pnpm …` and works without pnpm on `PATH`.
+
+```sh
+corepack pnpm install
+```
+
+The install downloads Cypress's binary. On Linux, exiftool (which the fixture cards and the worker's
+date reading use) needs Perl.
+
+## Unit and integration tests
+
+```sh
+corepack pnpm test                                              # everything, once
+corepack pnpm exec vitest run --project worker                  # one project: core, worker or web
+corepack pnpm exec vitest run apps/worker/src/lsblk.test.ts     # one file
+corepack pnpm exec vitest --project core                        # watch mode
+corepack pnpm test:scripts                                      # the supervisor's node:test suite
+```
+
+- Tests mock only the edges: system commands (`apps/worker/src/sys.ts`), the clock and `fetch`.
+  Everything else is real.
+- Database tests use a fresh SQLite file in a temp dir, or `:memory:`, with the real migrations.
+- `apps/worker/test/harness.ts` starts a whole worker in the test process, on a free port, with a
+  temp config dir and fixture cards as fake devices, and drives it over HTTP.
+- The web's route handlers are called directly with a `Request`. Routes that forward to the worker
+  run against a stub worker (`apps/web/test/stub-worker.ts`), a small HTTP server in the test.
+- The Immich exporter runs against MSW handlers that mimic the Immich API
+  (`apps/worker/test/msw/immich.ts`).
+- `apps/worker/test/contract/describeExporter.ts` is the contract every exporter passes. Writing and
+  testing an exporter is in [plugins.md](plugins.md#testing-an-exporter-describeexporter).
+- Camera tests run a fake `gphoto2` (`test/fixtures/bin/gphoto2`, a POSIX shell script) over a
+  folder that stands in for the camera's storage. Card-reader parsing uses real `lsblk -J` captures
+  in `test/fixtures/lsblk/`.
+
+### Coverage
+
+```sh
+corepack pnpm test:ci           # the whole suite with coverage, as Jenkins runs it
+corepack pnpm test:coverage     # the web project only, reporting apps/web/src/server
+```
+
+`test:ci` writes `coverage/lcov.info`, which SonarQube reads, and with `CI` set a JUnit report in
+`results/vitest/`. Both commands fail when the line coverage of `apps/web/src/server/**` drops below
+80 %. That is the gate, set in `vitest.config.ts`. `test:coverage` is the quick way to check it:
+only the web project's tests reach that code, and its report lists only those files. The UI's
+coverage comes from the component tests instead.
+
+### Tests that skip on some machines
+
+- POSIX-only tests (file modes, symlinks, mountpoints, the supervisor's signal handling, the fake
+  `gphoto2`) skip on Windows.
+- The rclone integration suites skip when `rclone` is not on `PATH`.
+- The loop-device suite skips everywhere except inside its own container (see
+  [Loop devices](#loop-devices-preflightloop)).
+
+`corepack pnpm preflight:linux` runs the first two groups for real.
+
+## Fixture cards
+
+The worker tests and the end-to-end stack read fake camera cards from `test/fixtures/cards/<name>/`.
+They are generated, not committed:
+
+```sh
+node scripts/make-fixture-cards.mjs                    # build any card that is missing
+node scripts/make-fixture-cards.mjs --force            # rebuild them all
+node scripts/make-fixture-cards.mjs --force basic big  # rebuild some
+```
+
+- Each card is built from a 1×1 JPEG and a 2-second MP4 clip. `exiftool` writes the dates and camera
+  models, and the file times are fixed, so dedupe keys stay the same across rebuilds.
+- The definitions are in `test/fixtures/cards.ts`, and `test/fixtures/cards/README.md` says what
+  each card is for (`basic`, `noexif`, `dupes`, `nodcim`, `second-camera`, `big`, `many`,
+  `pair-sidecar`).
+- The worker project's Vitest `globalSetup` (`test/global-setup.ts`) builds any card that is
+  missing before its tests start, so a plain `corepack pnpm test` needs no extra step.
+- A card that already exists is left as it is. After changing a definition, rebuild that card with
+  `--force`.
+
+## Component tests
+
+```sh
+corepack pnpm cypress:component
+corepack pnpm cypress:component --spec src/components/job/LogView.cy.tsx    # one spec, relative to apps/web
+```
+
+Cypress mounts each client component with the Next.js preset (on webpack), at 1280×800. The specs sit
+beside the components as `*.cy.tsx`, and the support files are in `apps/web/cypress/support/`. The
+root script runs Cypress through `scripts/cypress.mjs`, which drops `ELECTRON_RUN_AS_NODE` from the
+environment: a terminal inside an Electron app (VS Code's, for one) sets it, and Cypress will not
+start with it. With `CI` set, the JUnit reports go to `results/cypress-component/`.
+
+## End-to-end tests
+
+The end-to-end tests run against the image itself, started by `docker-compose.e2e.yml`:
+
+- the image `aim`, with fake devices (`AIM_FAKE_DEVICES=/fake`), the test hooks
+  (`AIM_TEST_HOOKS=1`) and the fixture cards mounted read-only at `/cards`;
+- two drop-in plugins from `apps/worker/test/fixtures/plugins/` in `/config/plugins`: a transform
+  that makes a `proxy` copy of each file, and an exporter that waits before each file, so a spec can
+  watch an import's live progress or cancel it part way;
+- `./e2e/config`, `./e2e/fake` and `./e2e/import` bound to the container's `/config`, `/fake` and
+  `/import`;
+- the web published on `127.0.0.1:8000`, or on the port `AIM_E2E_PORT` names.
+
+The test hooks are `POST /api/test/plug`, `/api/test/unplug` and `/api/test/reset`. They need a
+session and the CSRF header like any other command, and they answer 404 unless `AIM_TEST_HOOKS=1`.
+`plug` copies a fixture card into the fake devices folder, `unplug` removes it, and `reset` takes the
+stack back to its first start: no user, no jobs, no cards, default settings.
+
+`scripts/smoke.mjs` checks the image over plain HTTP before Cypress runs. It creates a user, sets up
+a folder exporter and the drop-in transform, plugs in `basic`, and checks the five imported files,
+the derived `proxy` copy and a video thumbnail made by the image's `ffmpeg`.
+
+### Running them
+
+The whole lane, as Jenkins runs it:
+
+```sh
+corepack pnpm preflight:image
+```
+
+It builds the fixture cards and the image, runs the smoke test on a fresh stack, then the Cypress
+suite on another fresh stack, and always brings the stack down and empties `./e2e`. Each stack
+publishes a free port, read back with `docker compose port`, so nothing else on port 8000 gets in the
+way. The stack logs and a listing of `./e2e/import` stay in `results/`.
+
+By hand, to run one spec again and again against a stack you keep up:
+
+```sh
+docker build -t aim --build-arg APP_VERSION=dev --build-arg NEXT_PUBLIC_APP_VERSION=dev .
+docker run --rm --entrypoint rm -v "$PWD/e2e:/e2e" aim -rf /e2e/config /e2e/fake /e2e/import
+docker compose -f docker-compose.e2e.yml -p aim-e2e up -d --wait
+corepack pnpm cypress:e2e                                            # every push spec
+corepack pnpm cypress:e2e --spec cypress/e2e/03-reinsert.cy.ts       # one spec, relative to apps/web
+docker compose -f docker-compose.e2e.yml -p aim-e2e down -v --remove-orphans
+docker run --rm --entrypoint rm -v "$PWD/e2e:/e2e" aim -rf /e2e/config /e2e/fake /e2e/import
+```
+
+- Rebuild the image only when the app's code changes. The specs, their support files and the
+  drop-in fixtures are not in the image.
+- Cypress reads the stack's address from `CYPRESS_BASE_URL`, `http://127.0.0.1:8000` by default.
+- Each spec resets the stack before each test, through the hooks, so specs can run in any order and
+  again. That needs a stack with no user yet, or one whose user is `tom` / `change-me-1`, as the
+  specs leave it. A stack the smoke test ran on has the user `smoke`: empty `./e2e` and start it
+  again first.
+- `./e2e` outlives `down -v`, because it is bind-mounted, and the container runs as root, so on
+  Linux it fills with root-owned files. That is why it is emptied through the image.
+- Specs read the exported files through `cy.task` (`apps/web/cypress/tasks.ts`), with paths under
+  `e2e/` relative to the repository root.
+
+## The preflights
+
+A preflight is a local run of what Jenkins will run, from the same commands.
+
+| Command | What it proves | Needs |
+| --- | --- | --- |
+| `corepack pnpm preflight` | The whole push pipeline passes here: lint, typecheck, `test:scripts`, `test:ci` with the coverage gate, the component suite, `preflight:image`, the ESLint report and the SonarQube scan with its quality gate. About 20 minutes. | Docker, and `.env.sonar` (below) |
+| `corepack pnpm preflight:image` | The image builds, the smoke test passes on it, and every push end-to-end spec passes against it. | Docker |
+| `corepack pnpm preflight:linux` | The committed tree passes lint, typecheck, `test:scripts` and `test:ci` on Linux as an unprivileged user, so the POSIX-only tests run, and so do the rclone suites, against the rclone release the `Dockerfile` pins. | Docker |
+| `corepack pnpm preflight:loop` | The worker's real card path (`lsblk`, `blkid`, `mount -o ro`) works on exFAT, FAT32 and NTFS images attached as loop devices, including a card pulled mid-copy. | Docker that allows `--privileged` |
+| `corepack pnpm preflight:nightly` | The nightly job's two lanes pass: an import into a real Immich server, and a card plugged in as a loop device. | Docker that allows `--privileged` for the loop lane |
+
+- `preflight:linux` tests the committed tree (`git archive HEAD`), not uncommitted changes. Jenkins
+  has no rclone, so this is the only gate for the rclone suites.
+- The scan needs `.env.sonar` at the repository root (it is gitignored), holding `SONAR_HOST_URL` and
+  `SONAR_TOKEN`. `corepack pnpm sonar` alone scans the coverage and ESLint reports already on disk.
+- `preflight:nightly immich` or `preflight:nightly loop` runs one lane. Their first run pulls about
+  3.6 GB of Immich images.
+
+### Loop devices (`preflight:loop`)
+
+The suite, `apps/worker/src/sources/block.loop.test.ts`, needs root, loop devices and `mount`, so it
+runs only inside the throwaway privileged container that `scripts/preflight-loop.mjs` starts. The
+script builds that container's image once (`aim-loop-test`), sends in the tree as the next commit
+would hold it, and detaches every loop device the run attached, also after a failure or Ctrl+C. Its
+JUnit report goes to `results/vitest-loop/`. Anywhere else, Windows, `preflight:linux` and Jenkins'
+`test:ci` included, the suite reports itself skipped.
+
+Mounting an exFAT or NTFS image needs the kernel's `exfat` and `ntfs3` drivers; check with
+`grep -E 'exfat|ntfs3' /proc/filesystems`. Docker Desktop's kernel has neither, so on such a machine
+leave those two out, loudly:
+
+```sh
+AIM_LOOP_SKIP=exfat,ntfs corepack pnpm preflight:loop
+```
+
+The run says before it starts and again at its end that it did not cover them, its result line reads
+`preflight:loop PASSED WITHOUT exfat,ntfs (AIM_LOOP_SKIP)`, and the skipped tests are titled
+`(SKIPPED: AIM_LOOP_SKIP)`. `AIM_LOOP_SKIP` is for a developer's machine only. The script
+refuses it when `CI`, `JENKINS_URL` or `BUILD_ID` is set, and Jenkins clears it, because CI must
+cover every filesystem. Only a host whose kernel has both drivers runs all three.
+
+## What CI runs
+
+Jenkins runs the `Jenkinsfile` on every push to every branch, in this order:
+
+| Stage | What it runs | Local equivalent |
+| --- | --- | --- |
+| Checkout, Version | A clean workspace and the build's version number ([versioning.md](versioning.md)) | `bash scripts/ci-version.sh` |
+| Install | `pnpm install --frozen-lockfile`, then `cypress install` | `corepack pnpm install` |
+| Lint | `pnpm lint:report` | `corepack pnpm lint` |
+| Typecheck | `pnpm typecheck` | `corepack pnpm -r --if-present typecheck` |
+| Unit & Integration | `pnpm test:scripts`, then `pnpm test:ci` with the coverage gate | the same, with `corepack` |
+| Loop | `node scripts/preflight-loop.mjs`, only when the Jenkins global `AIM_ALLOW_LOOP` is `1` | `corepack pnpm preflight:loop` |
+| Build image | `docker build` of the image | part of `preflight:image` |
+| Component | `pnpm --filter @aim/web cypress:component` | `corepack pnpm cypress:component` |
+| E2E | The fixture cards, the e2e stack, `scripts/smoke.mjs`, then the Cypress suite on a fresh stack | `corepack pnpm preflight:image` |
+| SonarQube analysis, quality gate | The scan, then a wait for the gate | `corepack pnpm sonar` |
+| Release | On a green `main` only: the git tag, then the image pushed to the registry | none |
+| Cleanup | Local image tags, `docker system prune -f`, the workspace | none |
+
+Each test stage publishes its JUnit report (`results/vitest/`, `results/vitest-loop/`,
+`results/cypress-component/`, `results/cypress-e2e/`) before a failure stops the build, and the E2E
+stage also keeps the stack logs and a listing of the exported files. The `Run …` stages differ from
+their local equivalents only in where things run: the agent is a container on the host's Docker, so
+the e2e stack joins the agent's network and is reached by its name there rather than by a published
+port. The job's Jenkins globals (`AIM_ALLOW_LOOP`, `AIM_APP_IMAGE`, `AIM_REGISTRY`,
+`AIM_SONAR_PROJECT_KEY`, `AIM_GIT_CREDENTIALS_ID`) are described at the top of the `Jenkinsfile`.
+
+### The nightly job
+
+`Jenkinsfile.nightly` is a second Jenkins job, `aim-nightly`, that runs at about 03:00 every night
+on `main`. Locally the same lanes run with `corepack pnpm preflight:nightly`.
+
+- **Immich E2E** starts the e2e stack together with `docker-compose.e2e.immich.yml`: an Immich
+  server pinned to the release AIM's Immich support targets (machine learning off), its Postgres and
+  Valkey, and an ntfy server. `apps/web/cypress/e2e/nightly/immich.cy.ts` creates an Immich admin
+  and API key, imports `basic` into an album, checks the assets through Immich's API, re-imports
+  after "Forget history" and checks that Immich skipped every file, then reads the ntfy messages
+  back, non-ASCII title included.
+- **Loop E2E**, only when `AIM_ALLOW_LOOP` is `1`, runs the loop-device suite, then starts the image
+  privileged with `AIM_ALLOW_LOOP=1` and no fake devices (`docker-compose.e2e.loop.yml`). A helper
+  container plugs a FAT32 image of `basic` in as a loop device, and
+  `apps/web/cypress/e2e/nightly/loop-import.cy.ts` imports it through the real mount path.
+
+The nightly specs live under `cypress/e2e/nightly/`, which the push runs leave out. They run only
+with `AIM_E2E_NIGHTLY=1`, and each needs its lane's stack. A host that runs Loop E2E sees the host's
+own removable disks too, so it should have no camera cards attached.
+
+## Variables the test runners read
+
+| Variable | Read by | What it does |
+| --- | --- | --- |
+| `CI` | Vitest, Cypress | Set: write JUnit reports under `results/`. Jenkins sets it. |
+| `CYPRESS_BASE_URL` | Cypress e2e | The stack's address; `http://127.0.0.1:8000` by default |
+| `SMOKE_URL` | `scripts/smoke.mjs` | The same for the smoke test |
+| `AIM_E2E_PORT` | `docker-compose.e2e.yml` | The host port the stack publishes; `0` picks a free one |
+| `AIM_E2E_NIGHTLY` | Cypress e2e | `1` runs the nightly specs, and only those |
+| `AIM_E2E_IMMICH_URL`, `AIM_E2E_NTFY_URL` | the Immich spec | Where Cypress reaches Immich and ntfy; by default the ports the Immich compose file publishes |
+| `AIM_E2E_IMMICH_PORT`, `AIM_E2E_NTFY_PORT` | `docker-compose.e2e.immich.yml` | Those host ports, `2283` and `2586` by default |
+| `AIM_E2E_ROOT`, `AIM_E2E_ALIAS` | the e2e compose files | On Jenkins: the checkout's path as the Docker host sees it, and the stack's name on the agent's network |
+| `AIM_LOOP_SKIP` | `preflight:loop`, the loop suite | Filesystems to leave out, such as `exfat,ntfs`. Never on CI. |
+| `AIM_LOOP_CONTAINER` | the loop suite | Set by `preflight:loop` inside its container; the suite runs only there |
+| `PREFLIGHT_IMAGE` | `preflight:linux` | The image to run in; `node:24-bookworm-slim` by default |
+
+The variables the app itself reads, `AIM_TEST_HOOKS` and `AIM_FAKE_DEVICES` among them, are in the
+README's [environment reference](../README.md#environment-reference).

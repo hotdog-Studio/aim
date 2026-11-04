@@ -257,63 +257,8 @@ Set `TZ` to an IANA zone name such as `Europe/London`. When it is unset, AIM use
 
 ## For plugin authors
 
-This section is for people writing drop-in exporters, transforms and notifiers. Drop-ins are
-`.mjs` files in `/config/plugins`, loaded at start, whose default export is the plugin type.
-[deploy.md](deploy.md#drop-in-plugins) covers where they go and how `import 'zod'` resolves.
-
-### Loading and errors
-
-- A drop-in that fails to load raises a `system.error`, `Plugin <file>: <error>`.
-- A throw of anything other than an `Error` or a string is reported as `Unknown error`.
-- An instance whose settings fail the type's schema reports
-  `Invalid settings: <field>: <reason>; …`, with dotted field paths and `config` for the whole
-  object. The job log, the notification log and the status strip use the same words.
-
-### Exporters
-
-- Every exporter instance's `validate()` runs before the first file is copied. An instance that
-  runs after another is validated again at its turn, since the first may have filled a shared
-  disk. `validate()` can therefore run twice per job.
-- An exporter that reports a copy rather than the file object it was given must keep the file's
-  `relpath` and `variant`. AIM matches each result to its file by them.
-- `ExportContext.tz` is the IANA name in the worker's `TZ`, or undefined when `TZ` is unset, which
-  means the process zone.
-- A file's `taken` and `taken_at` are the capture clock with no zone.
-  `tokenContext(file).imported` is the job's start as a clock time in `tz`.
-- An exporter whose destination wants an instant (as Immich's `fileCreatedAt` does) reads those in
-  `tz`. `mtime` is already an instant, in epoch milliseconds.
-- Templates need nothing from `tz`: `render()` shows capture times as written and `{mtime}` in
-  `tz`.
-
-### Transforms
-
-- The stage calls `transform([file], ctx)` once per file, with a one-element array.
-- The file object a transform receives is a deep copy. Changing it changes nothing; derive new
-  files and yield them.
-- Yielding a file with the input's `relpath` and `path` means "the original". The stage keeps or
-  drops it by the instance's `keep_original`; the plugin does not.
-- Any other yielded file is a derived file. It needs a `path`.
-- A derived file keeps its own `size`, read from disk, and its kind follows its own extension.
-- It has no `sidecars`, `checksum` or `sha1`, even when the plugin copied them from its source.
-- `derivedFrom` defaults to the source's `relpath`.
-- A derived file without a `relpath`, or with the source's, gets the source's `relpath` with the
-  derived file's extension. With the same extension in any case, it is the source's `relpath`.
-- `variant` is lower-cased and must match `[a-z0-9_-]+`. A derived file without one gets the
-  instance id, lower-cased with every run of other characters turned into `-`, and the job log
-  says so once.
-- A `variant` outside that set fails the source file, `invalid variant "<variant>"`.
-- `ctx.workDir` exists only for camera imports. A transform that needs temporary files creates it.
-- A transform that throws fails that file only. The original goes on to the exporters unchanged,
-  and the job ends `partial` at best.
-- The job log names the failure, with the variant for a derived file:
-  `Transform "<name>" (<id>) failed for DCIM/…/MOV00004.MP4 (proxy): <error>`.
-- A throw after the job was cancelled is not counted as a failure.
-- An unknown transformer type, invalid settings or a `create()` that throws fails every file the
-  instance applies to, and raises one `system.error`, `Transform "<name>" (<id>): <error>`.
-- A job that is `partial` only because of transform failures has nothing to retry.
-- A derived file's export results store their location as `<variant>:<location>`. A failed one
-  stores `<variant>:`.
-- The job's CSV export has a `variant` column, with one line per file and variant.
+Writing drop-in exporters, transforms and notifiers, and how AIM runs them, is in
+[plugins.md](plugins.md).
 
 ## Thumbnails
 
@@ -571,6 +516,8 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
 
 ## Developing AIM
 
+- How to run each test suite, and what each preflight and CI lane proves, is in
+  [testing.md](testing.md).
 - AIM's layout code builds POSIX paths. On Windows, the layout preview of a root such as `C:\import`
   fails with `Root must be an absolute path`.
 - The rclone integration suites skip when `rclone` is not on `PATH`.

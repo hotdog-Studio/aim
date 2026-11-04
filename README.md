@@ -1,0 +1,278 @@
+# AIM: Automatic Import Machine
+
+AIM imports photos and videos from memory cards and cameras as soon as you plug them into a home
+server. It copies every new file to the destinations you choose (a folder or NAS share, Immich, or
+any rclone remote), sorted into dated folders, and remembers what it has imported, so a card plugged
+in again copies nothing twice. It runs as one Docker container whose web UI shows each import live,
+keeps a catalogue of past imports and holds the settings.
+
+## Quick start
+
+You need a Linux host with Docker Engine and Docker Compose v2, and a card reader or a camera on its
+USB ports. AIM mounts cards itself, so the container runs privileged and uses the host's `/dev`.
+Docker Desktop on macOS or Windows cannot hand USB cards to it.
+
+```sh
+git clone https://github.com/hotdog-Studio/aim.git
+cd aim
+```
+
+Before the first start, edit `docker-compose.yml`:
+
+- `TZ`: your time zone, such as `Europe/London`.
+- `/srv/photos/inbox`: the host folder that receives the imports (`/import` in the container).
+- `~/.config/rclone`: the host folder that holds your `rclone.conf`. Delete the line if you do not use
+  rclone.
+
+This is the file as it ships:
+
+```yaml
+services:
+  aim:
+    build: .
+    container_name: aim
+    privileged: true # required for mount; the hardened alternative is below
+    restart: unless-stopped
+    # Docker's 10 s default would SIGKILL a running import before the worker's 30 s grace ends.
+    stop_grace_period: 40s
+    ports: ["8090:8000"]
+    environment:
+      - TZ=Europe/London
+      # Optional: the login, created or refreshed on every start. Leave out to use /setup.
+      # - AIM_USERNAME=tom
+      # - AIM_PASSWORD=change-me
+    volumes:
+      - ./config:/config # database, settings, worker token, plugins
+      - ~/.config/rclone:/config/rclone # your existing rclone.conf
+      - /srv/photos/inbox:/import # copy destination
+      - /dev:/dev # hot-plugged devices appear
+      - /run/udev:/run/udev:ro # lets lsblk read labels/UUIDs
+```
+
+Then build and start it:
+
+```sh
+docker compose up -d --build
+```
+
+The first build takes several minutes. Open `http://<host>:8090`. Once the worker has set up its
+database, `docker compose ps` shows the container as `healthy` and `http://<host>:8090/api/health`
+answers `{"status":"ok", …}`. To update, `git pull` and run the same command again.
+
+- `./config`, beside the compose file, holds the database, the settings and the drop-in plugins.
+  Back it up and keep it across rebuilds.
+- Keep the `/run/udev` line. Without it `lsblk` cannot read a card's label, UUID or filesystem, and a
+  card formatted without a partition table, with the filesystem on the whole device as some cameras
+  write it, is not seen at all.
+- Docker creates a missing host folder as an empty one owned by root. The container runs as root, so
+  the files it copies to the host are owned by root too.
+- `stop_grace_period: 40s` lets a running import finish the file it is copying when the container
+  stops. Keep it in a compose file of your own.
+
+## First run
+
+The first visit opens `/setup`, which creates the login: a username and a password of 8 characters
+or more. To create it from the environment instead, uncomment `AIM_USERNAME` and `AIM_PASSWORD` in
+the compose file. That user is created, or its password reset, at every start, and `/setup` stays
+closed. A password changed in Settings for that user lasts until the next restart.
+
+Nothing is imported until a destination is set up:
+
+1. Open Settings. Under Pipeline, pick `Folder`, press `Add exporter`, check its root (`/import` by
+   default) and press Save.
+2. Plug in a card. The dashboard shows it importing, with live progress, then `Safe to remove`.
+3. `/jobs` lists every import with its counts and per-destination results. `/cards` lists every card
+   AIM has seen, with its nickname and any rules of its own.
+
+By default a card is imported as soon as it is detected, only when it has a `DCIM` folder, and is
+unmounted when its import ends. Settings changes these under Import behaviour. Notifications (ntfy,
+Gotify or a webhook) are added under Notifications.
+
+## Destinations
+
+Each destination is an exporter in Settings → Pipeline. You can add several, of any type, such as a
+NAS folder plus Immich, or two folders on different disks. They run in the order listed, and a file
+counts as imported once every enabled exporter has copied it or found it already there. "Retry
+failed" on a job re-runs only the exporters that failed.
+
+### Folder
+
+The `Folder` exporter copies into a folder inside the container, `/import` by default, which the
+compose file binds to a host folder or to a NAS share mounted on the host.
+
+- Files land in `{YYYY}/{YYYY}-{MM}-{DD}/` by capture date, such as `2026/2026-10-23/DSC00001.JPG`.
+  Settings has presets and a template editor with a live preview.
+- Each copy is written to a hidden `.part` file and renamed into place once complete, with the card's
+  file time. `verify: reread` also reads every copy back and compares its hash.
+- A file already at the destination with the same size and hash is skipped. A different file with
+  the same name is copied as `_1`, `_2` and so on.
+- To give it a second root, such as a backup disk, bind that folder too and list both in
+  `AIM_ALLOWED_ROOTS` (`/import:/backup`), so the directory picker offers them.
+
+### Immich
+
+AIM supports Immich 3.x. If Immich runs on the same Docker host, put AIM on Immich's network and
+use `http://immich-server:2283` as the exporter's URL:
+
+```yaml
+services:
+  aim:
+    networks: [default, immich]
+networks:
+  immich:
+    external: true
+    name: immich_default # the network your Immich compose project created
+```
+
+- Create an API key in Immich under Account Settings → API Keys. A key with every permission is
+  simplest. A narrower one needs to upload assets and manage albums, plus `user.read`, which the
+  Test button and the status strip's check use.
+- A file Immich already has is skipped, and still added to the album.
+- `album_template` names an album per file, such as `{date}`. Left empty, files go into no album.
+- The `Immich (CLI)` exporter takes the same settings and uploads with the Immich CLI the image
+  includes: a fallback for when the server and AIM's built-in Immich support drift apart.
+
+### rclone
+
+The `rclone` exporter reaches any rclone remote (SFTP, SMB, S3, B2, Drive, OneDrive and more) through
+the `rclone.conf` you already have.
+
+- The compose file binds `~/.config/rclone` to `/config/rclone`. AIM reads
+  `/config/rclone/rclone.conf`, and the exporter's remote list comes from it.
+- Remotes must be defined in that file. A remote defined only by `RCLONE_CONFIG_<NAME>_*` variables
+  does not exist for AIM.
+- Keep the file writable if a remote's OAuth token refreshes.
+- For an encrypted config, set `RCLONE_CONFIG_PASS` (or `RCLONE_PASSWORD_COMMAND`) in the compose
+  file's `environment`.
+
+## Cameras in PTP/MTP mode
+
+AIM reads cameras, and phones in file-transfer mode, over USB with `gphoto2`, which the image
+includes. Nothing has to be turned on.
+
+- Unlock the phone and choose "File transfer" (MTP) in its USB prompt. A camera that `gphoto2`
+  cannot claim, because it is locked or another program holds it, shows `Camera busy or locked`.
+- Run AIM on a headless host, or turn the desktop's automounter off. A desktop session's `udisks2`
+  mounts cards, and `gvfs-gphoto2-volume-monitor` claims cameras, before AIM can.
+- A camera's new files are downloaded into `/config/work/<job id>` before they are exported, so
+  `/config` needs room for them. Expect roughly 10 to 40 MB/s; a card reader is faster for large
+  video dumps.
+
+## Reverse proxy
+
+Put AIM behind your reverse proxy for HTTPS. The session cookie is marked `Secure` automatically
+when the request arrived over HTTPS, which the proxy reports in `X-Forwarded-Proto`. The proxy must
+also append the client's address to `X-Forwarded-For`: the login limiter counts failures per client
+by its last entry, and without it every client counts as one. The dashboard's live updates are
+server-sent events on `/api/events`, which a buffering proxy holds back. On nginx:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8090;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+
+location /api/events {
+    proxy_pass http://127.0.0.1:8090;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_buffering off;
+    proxy_read_timeout 1h;
+}
+```
+
+Set `AIM_PUBLIC_URL` to the address people use, such as `https://aim.example.com`, so notification
+links point there.
+
+## Environment reference
+
+Set these in the compose file's `environment` list. They are read at start; the UI does not change
+them.
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `TZ` | UTC | The time zone, as an IANA name. The UI shows times in it, the `/jobs` date filters are days in it, and `{mtime}` and the import date render in it. The Immich exporter reads camera clocks in it. EXIF capture dates are never converted. |
+| `AIM_USERNAME`, `AIM_PASSWORD` | unset | With both set and a password of 8 characters or more, that user is created, or its password reset, at every start, and `/setup` is closed. A shorter password changes nothing and is logged. |
+| `AIM_AUTH` | on | `off` turns login off: every request runs as an anonymous user. |
+| `AIM_PUBLIC_URL` | unset | The address AIM is reached at, such as `https://aim.example.com`. Notifications link to the job there (the `{job_url}` token). |
+| `AIM_ALLOWED_ROOTS` | `/import` | The folders the Settings directory picker offers, separated by `:`. |
+| `AIM_PTP` | unset | `1` keeps cameras on even when `AIM_FAKE_DEVICES` is set. Otherwise cameras are on when `gphoto2` is installed, as in the image, and `AIM_FAKE_DEVICES` is unset. |
+| `AIM_ALLOW_LOOP` | unset | `1` treats loop devices as cards, for importing from a disk image attached with `losetup`. |
+| `AIM_FAKE_DEVICES` | unset | A folder whose subfolders stand in for plugged-in cards: no block devices, no mounting. For development and tests. |
+| `AIM_CONFIG_DIR` | `/config` | Where the database, settings, worker token, thumbnails, camera downloads and `plugins/` live. The image sets it. |
+| `AIM_WORKER_URL` | `http://127.0.0.1:8001` | Where the web finds the worker inside the container. The image sets it. |
+| `PORT`, `HOSTNAME` | `8000`, `0.0.0.0` | The web server's port and address inside the container. The image sets them, and its health check calls port 8000, so change the published port (`"9000:8000"`) instead. |
+| `AIM_TEST_HOOKS` | unset | `1` adds the end-to-end tests' routes, one of which deletes every row in the database. Never set it on a real install. |
+| `AIM_TEST_CARDS` | unset | The folder of test cards that the test routes plug in. Tests only. |
+| `AIM_START_CMDS` | the worker and the web | The commands the container's supervisor (`start.mjs`) runs, as a JSON list of argument lists. Its tests only. |
+| `AIM_START_KILL_AFTER_MS` | `35000` | How long the supervisor waits after stopping a process before it kills it. Its tests only. |
+
+These seed the Import behaviour settings. They are read only while the database holds no settings,
+which means the first start; after that Settings wins and they are ignored. Booleans take `true` or
+`false`, `1` or `0`, `on` or `off`, `yes` or `no`. A value that fails its check is logged as
+`settings: ignoring AIM_<KEY>="<value>" (<reason>)` and left out.
+
+| Variable | Default | Setting |
+| --- | --- | --- |
+| `AIM_AUTO_IMPORT` | `true` | Start a job as soon as a card is detected |
+| `AIM_REQUIRE_DCIM` | `true` | Only treat volumes with a `DCIM` folder as camera cards |
+| `AIM_UNMOUNT_WHEN_DONE` | `true` | Unmount the card once every exporter has finished |
+| `AIM_ASK_ON_NEW_CARD` | `false` | Hold a card AIM has never seen until you import it or set its rules |
+| `AIM_EXTENSIONS` | `jpg,jpeg,heic,heif,png,dng,cr2,cr3,nef,arw,raf,orf,rw2,mp4,mov,mts,m2ts,insv,insp` | The extensions imported, comma-separated, case-insensitive |
+| `AIM_POLL_INTERVAL_S` | `3` | Seconds between device polls, 1 to 30 |
+| `AIM_MAX_CONCURRENT_JOBS` | `2` | Imports that run at once, 1 to 4 |
+| `AIM_THUMBNAILS` | `true` | Keep small previews of imported photos for the job page |
+| `AIM_THUMB_SIZE` | `160` | Thumbnail size in pixels, 64 to 512 |
+
+The variables only the test runners read (`AIM_E2E_*`, `AIM_LOOP_SKIP` and the like) are in
+[docs/testing.md](docs/testing.md#variables-the-test-runners-read). What each setting does at its
+edges is in [docs/operations.md](docs/operations.md).
+
+## Hardened compose variant
+
+`privileged: true` gives the container full access to the host's devices, which is acceptable on a
+home server. Mounting needs only `CAP_SYS_ADMIN` and access to the block devices, so you can drop
+the `privileged` line and use these instead (they are in the compose file, commented out):
+
+```yaml
+cap_add: [SYS_ADMIN]
+device_cgroup_rules: ['b *:* rmw', 'c 189:* rmw']
+security_opt: ['apparmor:unconfined']
+```
+
+- `b *:* rmw` covers cards, which are block devices.
+- `c 189:* rmw` covers USB devices, which PTP/MTP cameras are. Leave it out if you only import from
+  cards.
+- `security_opt` is needed on hosts with AppArmor (Debian, Ubuntu), whose default Docker profile
+  refuses `mount`.
+
+Test it on your kernel before you rely on it: plug in a card, check it mounts and imports, then do
+the same with a camera.
+
+## What AIM never does
+
+- It never writes to a card. Every card is mounted read-only, and AIM only reads from it.
+- It never deletes from or formats a card. Unmount when done only unmounts it.
+- It never deletes, uploads, changes a setting or takes a picture on a camera. AIM refuses to run
+  `gphoto2` with any of those options.
+- It never deletes a file at a destination, apart from its own unfinished `.part` copies. The one
+  way it replaces a file is the Folder exporter's `collision: overwrite`, which replaces a different
+  file of the same name. The default, `suffix`, never does.
+
+## More
+
+- [docs/deploy.md](docs/deploy.md): deployment in more detail, including stopping, devices and
+  privileges, rclone, Immich, drop-in plugins and what is in the image.
+- [docs/operations.md](docs/operations.md): running AIM day to day, including what each setting does
+  at its edges and what the log and the UI tell you.
+- [docs/plugins.md](docs/plugins.md): writing drop-in exporters, transforms and notifiers.
+- [docs/testing.md](docs/testing.md): the test suites, how to run them locally, and what CI runs.
+- [docs/versioning.md](docs/versioning.md): version numbers and releases.
+
+Every push to the repository runs lint, typecheck, the unit and integration tests, the image build,
+a smoke test against the image, and the Cypress component and end-to-end suites. A nightly job adds
+an import into a real Immich server and cards plugged in as loop devices. `docs/testing.md` covers
+how to run each of them locally.
