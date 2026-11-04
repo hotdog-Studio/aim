@@ -1,5 +1,10 @@
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { wallClockToIso } from '@aim/core/layout';
+import type { WallClock } from '@aim/core/layout';
+import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import type { FileResult, MediaFile } from '@aim/core/plugins';
 import { ECONNREFUSED_STDERR, PROGRESS_STDERR, SERVER_INFO_STDOUT } from '../../test/fixtures/immich-cli.ts';
 import { makeTestContext } from '../../test/helpers/context.ts';
@@ -8,16 +13,17 @@ import { builtinRegistry } from '../plugins/load.ts';
 import { setRunner, SysError } from '../sys.ts';
 import type { RunOptions, RunResult } from '../sys.ts';
 import { cliArgs, immichCliExporter, setCommandExists } from './immich-cli.ts';
-import { ImmichConfigSchema } from './immich.ts';
+import { ImmichConfigSchema, instantOf, needsJobStartMtime } from './immich.ts';
 import type { ImmichConfig } from './immich.ts';
 
 const BASE = 'http://immich.test';
 const KEY = 'test-key';
 const TAKEN = { year: 2026, month: 10, day: 23, hour: 14, minute: 30, second: 12 };
+/** A usable mtime (1990 or later), so a file uploads in place. */
+const MTIME = Date.UTC(2026, 9, 23, 14, 30, 12);
 const OK: RunResult = { stdout: '', stderr: '', code: 0 };
 /** The only defined `IMMICH_*` values a call may carry (`toEqual` ignores the undefined, unset ones). */
 const CLI_ENV = { IMMICH_INSTANCE_URL: `${BASE}/api`, IMMICH_API_KEY: KEY };
-const VISIBILITY_WARNING = 'warn: Immich (CLI) cannot set visibility; files land in the timeline';
 
 interface CliAsset {
   id: string;
@@ -57,8 +63,8 @@ function uploadStdout(
 const idOf = (p: string): string => `asset-${p.slice(p.lastIndexOf('/') + 1)}`;
 /** As the CLI names a path: resolved, like its crawl does. */
 const asCli = (p: string): string => path.resolve(p);
-/** The paths an `immich upload` argv names, after its options. */
-const pathsOf = (args: string[]): string[] => args.filter((a) => a.startsWith('/card/'));
+/** The paths an `immich upload` argv names, after its options (none of which is an absolute path). */
+const pathsOf = (args: string[]): string[] => args.filter((a) => path.isAbsolute(a));
 
 interface Call {
   cmd: string;
@@ -108,11 +114,11 @@ function stubCli(answer: (call: Call, n: number) => Promise<RunResult> = uploads
   return calls;
 }
 
-/** `count` photos taken at TAKEN; nothing reads them, so they need not exist. */
+/** `count` photos taken at TAKEN with a usable mtime, so they upload in place; nothing reads them, so they need not exist. */
 function cardFiles(count: number): MediaFile[] {
   return Array.from({ length: count }, (_, i): MediaFile => {
     const relpath = `DCIM/100MSDCF/DSC${String(i + 1).padStart(5, '0')}.JPG`;
-    return { path: `/card/${relpath}`, relpath, size: 1000 + i, mtime: 0, kind: 'photo', fileRowId: i + 1, taken: TAKEN, taken_at: wallClockToIso(TAKEN) };
+    return { path: `/card/${relpath}`, relpath, size: 1000 + i, mtime: MTIME, kind: 'photo', fileRowId: i + 1, taken: TAKEN, taken_at: wallClockToIso(TAKEN) };
   });
 }
 
@@ -144,11 +150,12 @@ describe('immichCliExporter', () => {
 });
 
 describe('cliArgs', () => {
-  it('is upload -j without progress bars, with the concurrency, the album name when there is one, then the paths', () => {
+  it('is upload -j without progress bars, with the concurrency, the visibility, the album name when there is one, then the paths (R98)', () => {
     const upload = ['upload', '-j', '--no-progress', '--concurrency'];
-    expect(cliArgs(config({ concurrency: 7 }), ['/a.jpg', '/b.jpg'])).toEqual([...upload, '7', '/a.jpg', '/b.jpg']);
-    expect(cliArgs(config(), ['/a.jpg'], '2026-10-23 Trip')).toEqual([...upload, '4', '--album-name', '2026-10-23 Trip', '/a.jpg']);
-    expect(cliArgs(config(), ['/a.jpg'], '')).toEqual([...upload, '4', '/a.jpg']);
+    expect(cliArgs(config({ concurrency: 7 }), ['/a.jpg', '/b.jpg'])).toEqual([...upload, '7', '--visibility', 'timeline', '/a.jpg', '/b.jpg']);
+    expect(cliArgs(config(), ['/a.jpg'], '2026-10-23 Trip')).toEqual([...upload, '4', '--visibility', 'timeline', '--album-name', '2026-10-23 Trip', '/a.jpg']);
+    expect(cliArgs(config(), ['/a.jpg'], '')).toEqual([...upload, '4', '--visibility', 'timeline', '/a.jpg']);
+    expect(cliArgs(config({ visibility: 'archive' }), ['/a.jpg'])).toEqual([...upload, '4', '--visibility', 'archive', '/a.jpg']);
   });
 
   it('never passes --delete, the URL or the key', () => {
@@ -195,13 +202,13 @@ describe('export', () => {
     }
   });
 
-  it('warns once per call that it cannot set a visibility other than timeline, and still uploads (R98)', async () => {
+  it('passes the configured visibility to every invocation and logs nothing about it (R98)', async () => {
     const calls = stubCli();
 
     const results = await exportAll(cardFiles(150), { visibility: 'archive' });
 
-    expect(ctx.logs.filter((l) => l === VISIBILITY_WARNING)).toHaveLength(1);
-    expect(calls).toHaveLength(2);
+    expect(calls.map((c) => c.args[c.args.indexOf('--visibility') + 1])).toEqual(['archive', 'archive']);
+    expect(ctx.logs.filter((l) => l.toLowerCase().includes('visibility'))).toEqual([]);
     expect(results.every((r) => r.status === 'done')).toBe(true);
   });
 
@@ -423,6 +430,170 @@ describe('export', () => {
 
     expect(calls).toHaveLength(1);
     expect(results).toHaveLength(100);
+  });
+});
+
+describe('a file whose mtime is no usable date (R150)', () => {
+  const OLD_CLOCK = Date.UTC(1980, 0, 1, 12);
+  const GOOD_CLOCK = Date.UTC(2024, 5, 1, 12);
+  let cardDir: string;
+
+  beforeEach(async () => {
+    cardDir = await mkdtemp(path.join(tmpdir(), 'aim-card-'));
+  });
+
+  afterEach(() => rm(cardDir, { recursive: true, force: true }));
+
+  /** A photo on disk in `dir` (the card by default) whose mtime is `mtime`, dated when `taken` is given. */
+  async function onDisk(name: string, mtime: number, fileRowId: number, opts: { taken?: WallClock; dir?: string } = {}): Promise<MediaFile> {
+    const file = path.join(opts.dir ?? cardDir, name);
+    await writeFile(file, name);
+    await utimes(file, mtime / 1000, mtime / 1000);
+    const dated = opts.taken === undefined ? {} : { taken: opts.taken, taken_at: wallClockToIso(opts.taken) };
+    return { path: file, relpath: `DCIM/100MSDCF/${name}`, size: name.length, mtime, kind: 'photo', fileRowId, ...dated };
+  }
+
+  /** Where the exporter stages `file`. */
+  const stagedAt = (file: MediaFile): string => path.join(ctx.workDir, 'immich-cli', String(file.fileRowId), path.basename(file.path));
+  /** The job's start as an instant: a staged copy's mtime. */
+  const jobStart = (file: MediaFile): number => instantOf(ctx.tokenContext(file).imported, ctx.tz);
+  /** To the second: a file system may keep an mtime coarser than milliseconds. */
+  const seconds = (ms: number): number => Math.floor(ms / 1000);
+  const assetOf = (p: string): string => `asset-${path.basename(p)}`;
+
+  interface Given {
+    path: string;
+    mtime: number;
+  }
+
+  /**
+   * Records each path an upload names with that file's mtime as the CLI reads it, then lands every
+   * one as a new asset named after the file, or fails the call when `refuse` is set.
+   */
+  function recordingCli(refuse = false): Given[] {
+    const given: Given[] = [];
+    stubCli(async (call) => {
+      const paths = pathsOf(call.args);
+      given.push(...(await Promise.all(paths.map(async (p) => ({ path: p, mtime: (await stat(p)).mtimeMs })))));
+      if (refuse) return { stdout: '', stderr: ECONNREFUSED_STDERR, code: 1 };
+      return { ...OK, stdout: uploadStdout(paths.map((p) => ({ id: assetOf(p), filepath: asCli(p) }))) };
+    });
+    return given;
+  }
+
+  it('uploads a copy whose mtime is the job start for a file with a pre-1990 mtime, matches it back to the file and removes it', async () => {
+    const undated = await onDisk('NOCLOCK.JPG', OLD_CLOCK, 1);
+    const given = recordingCli();
+
+    const results = await exportAll([undated]);
+
+    expect(given.map((g) => [g.path, seconds(g.mtime)])).toEqual([[stagedAt(undated), seconds(jobStart(undated))]]);
+    expect(results).toEqual([{ file: undated, status: 'done', location: 'asset-NOCLOCK.JPG' }]);
+    expect(ctx.progressCalls).toEqual([[undated.size, undated.relpath]]);
+    expect(existsSync(path.dirname(stagedAt(undated)))).toBe(false);
+    expect((await stat(undated.path)).mtimeMs).toBe(OLD_CLOCK);
+  });
+
+  it('stages a dated file whose mtime is before 1990 too, as the immich exporter dates it, and uploads a usable mtime in place', async () => {
+    const badClock = await onDisk('BADCLOCK.JPG', OLD_CLOCK, 1, { taken: TAKEN });
+    const dated = await onDisk('DATED.JPG', GOOD_CLOCK, 2, { taken: TAKEN });
+    const given = recordingCli();
+
+    const results = await exportAll([badClock, dated]);
+
+    expect(given.map((g) => [g.path, seconds(g.mtime)])).toEqual([
+      [stagedAt(badClock), seconds(jobStart(badClock))],
+      [dated.path, seconds(GOOD_CLOCK)],
+    ]);
+    expect(outcomes(results)).toEqual([
+      [badClock.relpath, 'done', 'asset-BADCLOCK.JPG'],
+      [dated.relpath, 'done', 'asset-DATED.JPG'],
+    ]);
+    expect(existsSync(path.dirname(stagedAt(badClock)))).toBe(false);
+  });
+
+  it('copies a camera download in the work dir too, so the instances after this one still read its own mtime', async () => {
+    const download = await onDisk('DSC_0001.JPG', 0, 1, { dir: ctx.workDir });
+    const given = recordingCli();
+
+    const results = await exportAll([download]);
+
+    expect(given.map((g) => [g.path, seconds(g.mtime)])).toEqual([[stagedAt(download), seconds(jobStart(download))]]);
+    expect(outcomes(results)).toEqual([[download.relpath, 'done', 'asset-DSC_0001.JPG']]);
+    expect((await stat(download.path)).mtimeMs).toBe(0);
+  });
+
+  it('stages a derived file under its variant, apart from its source, though the two share a row and a name', async () => {
+    const source = await onDisk('IMG_0001.JPG', OLD_CLOCK, 1);
+    const smallDir = path.join(ctx.workDir, 'small');
+    await mkdir(smallDir);
+    const small: MediaFile = { ...(await onDisk('IMG_0001.JPG', OLD_CLOCK, 1, { dir: smallDir })), derivedFrom: source.relpath, variant: 'small' };
+    const given = recordingCli();
+
+    const results = await exportAll([source, small]);
+
+    const row = path.dirname(stagedAt(source));
+    expect(given.map((g) => g.path)).toEqual([stagedAt(source), path.join(row, 'small', 'IMG_0001.JPG')]);
+    expect(results.map((r) => [r.file, r.status])).toEqual([
+      [source, 'done'],
+      [small, 'done'],
+    ]);
+    expect(existsSync(row)).toBe(false);
+  });
+
+  it("reads the mtime's year in the job's zone: 1990-01-01 03:00 UTC is still 1989 in New York", async () => {
+    await ctx.cleanup();
+    ctx = makeTestContext({ tz: 'America/New_York' });
+    const newYear = await onDisk('NEWYEAR.JPG', Date.UTC(1990, 0, 1, 3), 1);
+    const given = recordingCli();
+
+    await exportAll([newYear]);
+
+    expect(needsJobStartMtime(newYear, 'UTC')).toBe(false);
+    expect(given.map((g) => [g.path, seconds(g.mtime)])).toEqual([[stagedAt(newYear), seconds(jobStart(newYear))]]);
+  });
+
+  it('removes the copies when the CLI fails, and fails their files with its error', async () => {
+    const undated = await onDisk('NOCLOCK.JPG', OLD_CLOCK, 1);
+    const given = recordingCli(true);
+
+    const results = await exportAll([undated]);
+
+    // The stub read the copy's mtime, so it was there while the CLI ran.
+    expect(given.map((g) => g.path)).toEqual([stagedAt(undated)]);
+    expect(outcomes(results)).toEqual([[undated.relpath, 'failed', 'Error: connect ECONNREFUSED 127.0.0.1:59999']]);
+    expect(existsSync(path.dirname(stagedAt(undated)))).toBe(false);
+  });
+
+  it('fails only a file whose copy cannot read the card, as a read error, and uploads the rest of its chunk', async () => {
+    const lost = await onDisk('LOST.JPG', OLD_CLOCK, 1);
+    await rm(lost.path);
+    const undated = await onDisk('NOCLOCK.JPG', OLD_CLOCK, 2);
+    const given = recordingCli();
+
+    const results = await exportAll([lost, undated]);
+
+    expect(given.map((g) => g.path)).toEqual([stagedAt(undated)]);
+    expect(results.map((r) => [r.file, r.status])).toEqual([
+      [lost, 'failed'],
+      [undated, 'done'],
+    ]);
+    expect(results[0].error?.startsWith(`${READ_ERROR_PREFIX}ENOENT`)).toBe(true);
+    expect(existsSync(path.dirname(stagedAt(lost)))).toBe(false);
+  });
+
+  it('fails a file whose copy cannot be written with the plain error, and runs no upload for a chunk left with nothing', async () => {
+    const undated = await onDisk('NOCLOCK.JPG', OLD_CLOCK, 1);
+    // A directory holds the copy's name, so the copy cannot take it.
+    await mkdir(stagedAt(undated), { recursive: true });
+    const calls = stubCli();
+
+    const results = await exportAll([undated]);
+
+    expect(calls).toEqual([]);
+    expect(results.map((r) => [r.file, r.status])).toEqual([[undated, 'failed']]);
+    expect(results[0].error).toContain('EEXIST');
+    expect(results[0].error?.startsWith(READ_ERROR_PREFIX)).toBe(false);
   });
 });
 

@@ -133,7 +133,9 @@ networks:
 - A file Immich already has is skipped, and still added to the album.
 - `album_template` names an album per file, such as `{date}`. Left empty, files go into no album.
 - The `Immich (CLI)` exporter takes the same settings and uploads with the Immich CLI the image
-  includes: a fallback for when the server and AIM's built-in Immich support drift apart.
+  includes: a fallback for when the server and AIM's built-in Immich support drift apart. It does
+  what the built-in exporter does, the visibility and the job's start as the date of an undated
+  file included.
 
 ### rclone
 

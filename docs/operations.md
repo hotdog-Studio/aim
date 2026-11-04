@@ -22,7 +22,8 @@ Set `TZ` to an IANA zone name such as `Europe/London`. When it is unset, AIM use
 - The Immich exporter reads the camera's capture clock in `TZ` to give Immich an instant. A wrong
   `TZ` shifts every photo in Immich's timeline by the difference.
 - A file without a capture date goes to Immich at its file time. A file time before 1990, as a
-  camera without a set clock writes, is replaced by the job's start.
+  camera without a set clock writes, is replaced by the job's start. Both Immich exporters do
+  this: `immich-cli` uploads a copy whose file time is the job's start.
 
 ## Login and sessions
 
@@ -102,8 +103,8 @@ Set `TZ` to an IANA zone name such as `Europe/London`. When it is unset, AIM use
 
 ### The `immich-cli` exporter
 
-- It runs `immich upload -j --no-progress --concurrency <n> [--album-name <album>] <paths>`, with
-  at most 100 paths per call.
+- It runs `immich upload -j --no-progress --concurrency <n> --visibility <visibility>
+  [--album-name <album>] <paths>`, with at most 100 paths per call.
 - The server URL and key reach the CLI in `IMMICH_INSTANCE_URL` and `IMMICH_API_KEY`, never on its
   command line. Every other `IMMICH_*` variable of the container is removed from the CLI's
   environment.
@@ -119,10 +120,14 @@ Set `TZ` to an IANA zone name such as `Europe/London`. When it is unset, AIM use
   them in Immich and marks them `skipped`.
 - A CLI crash shows its cause, such as `Error: connect ECONNREFUSED 127.0.0.1:2283`. On a host
   that resolves `localhost` to two addresses, it shows the last address refused.
-- AIM does not pass a visibility to the CLI. With `visibility` set to `archive`, the job log says
-  `Immich (CLI) cannot set visibility; files land in the timeline`, and they do. The shipped
-  `@immich/cli` 3.3.5 accepts `--visibility`, but AIM does not pass it yet, so the warning stands
-  until a later release wires it through.
+- `visibility` reaches the CLI as `--visibility timeline` or `--visibility archive`, which the
+  shipped `@immich/cli` 3.3.5 accepts.
+- The CLI dates an asset by its file time. A file whose file time is before 1990 is uploaded from
+  a copy in `<AIM_CONFIG_DIR>/work/<job id>/immich-cli/` whose file time is the job's start; the
+  file itself is never changed. The copies go when their call ends, whether it worked or not, so
+  the config volume needs room for up to 100 of them.
+- A copy that cannot be made fails that file alone. A card that cannot be read fails it as a read
+  error.
 
 ## rclone
 

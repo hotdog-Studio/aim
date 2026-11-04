@@ -1,11 +1,15 @@
+import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
+import pLimit from 'p-limit';
 import { z } from 'zod';
+import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import type { ExportContext, ExporterType, FileResult, MediaFile, TestResult } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
+import { hashingCopy, isSourceError } from '../hash.ts';
 import { commandExists, run, SysError } from '../sys.ts';
 import type { RunResult } from '../sys.ts';
 import { cliFailure, findJson, meaningful, rawLines } from './cli-output.ts';
-import { ImmichConfigSchema, validateImmich } from './immich.ts';
+import { ImmichConfigSchema, instantOf, needsJobStartMtime, validateImmich } from './immich.ts';
 import type { ImmichConfig } from './immich.ts';
 import { albumOf, immichApiUrl } from './immich-shared.ts';
 
@@ -17,7 +21,10 @@ const TEST_TIMEOUT_MS = 30_000;
 const NO_JSON = 'immich-cli gave no JSON result';
 const NO_ASSET_ID = 'immich-cli gave no asset id';
 const NOT_UPLOADED = 'Not uploaded by immich-cli';
-const VISIBILITY_WARNING = 'Immich (CLI) cannot set visibility; files land in the timeline';
+/** The directory under the job's work dir that holds a chunk's staged copies (R150). */
+const STAGING_DIR = 'immich-cli';
+/** Copies staged at a time: a camera whose clock was never set dates a whole chunk before 1990. */
+const STAGE_CONCURRENCY = 4;
 
 type Lookup = typeof commandExists;
 let lookup: Lookup | null = null;
@@ -29,12 +36,13 @@ export function setCommandExists(fn: Lookup | null): void {
 
 /**
  * One `immich upload` call's argv; `-j` makes the CLI print where each file landed, and
- * `--no-progress` keeps its progress bars out of stderr, which nobody watches. The URL and key
- * travel in `cliEnv`, never here, and `--delete` never does.
+ * `--no-progress` keeps its progress bars out of stderr, which nobody watches. The visibility goes
+ * as configured: the image's CLI (3.3.5) takes `timeline` and `archive` as they are (R98). The URL
+ * and key travel in `cliEnv`, never here, and `--delete` never does.
  */
 export function cliArgs(config: ImmichConfig, paths: string[], album?: string): string[] {
-  const options = ['-j', '--no-progress', '--concurrency', String(config.concurrency), ...(album ? ['--album-name', album] : [])];
-  return ['upload', ...options, ...paths];
+  const options = ['-j', '--no-progress', '--concurrency', String(config.concurrency), '--visibility', config.visibility];
+  return ['upload', ...options, ...(album ? ['--album-name', album] : []), ...paths];
 }
 
 type CliEnv = Record<string, string | undefined>;
@@ -142,25 +150,25 @@ function failureText(log: string[], resolved: string): string | undefined {
   return [log[at].slice(prefix.length), ...log.slice(at + 1, next === -1 ? undefined : next)].join('\n').trim();
 }
 
+/** A file's result, read from the CLI's output by `key`, the resolved path the file was uploaded from. */
+type Outcome = (file: MediaFile, key: string) => FileResult;
+
 /**
- * Each file's result from a finished `immich upload -j`, matched on its resolved path: uploaded
- * is `done` and a duplicate `skipped`, both at the asset id; anything else did not make it.
+ * Each file's result from a finished `immich upload -j`, matched on the resolved path it was
+ * uploaded from: uploaded is `done` and a duplicate `skipped`, both at the asset id; anything else
+ * did not make it.
  */
-function landing(result: CliResult, log: string[]): (file: MediaFile) => FileResult {
+function landing(result: CliResult, log: string[]): Outcome {
   const uploaded = byPath(result.newAssets);
   const duplicates = byPath(result.duplicates);
-  return (file) => {
-    const key = path.resolve(file.path);
-    return (
-      listed(file, uploaded, key, 'done') ??
-      listed(file, duplicates, key, 'skipped') ??
-      failure(file, failureText(log, key) ?? NOT_UPLOADED)
-    );
-  };
+  return (file, key) =>
+    listed(file, uploaded, key, 'done') ??
+    listed(file, duplicates, key, 'skipped') ??
+    failure(file, failureText(log, key) ?? NOT_UPLOADED);
 }
 
 /** How one chunk's files fared: by file from the `-j` result, or all failed with one reason. */
-async function chunkOutcome(args: string[], env: CliEnv): Promise<(file: MediaFile) => FileResult> {
+async function chunkOutcome(args: string[], env: CliEnv): Promise<Outcome> {
   const ran = await runCli(args, env, 0);
   if (!ran.ok) return (file) => failure(file, ran.error);
   const lines = rawLines(ran.stdout);
@@ -169,18 +177,94 @@ async function chunkOutcome(args: string[], env: CliEnv): Promise<(file: MediaFi
   return landing(found.value, lines.slice(0, found.at));
 }
 
+/** A file and the path it uploads from: its own, or its staged copy. */
+interface Upload {
+  file: MediaFile;
+  from: string;
+}
+
+/** A chunk ready for `immich upload` (R150). */
+interface StagedChunk {
+  /** What the CLI is given, in chunk order. */
+  paths: string[];
+  /** Resolved uploaded path → its file, to read the `-j` result and the CLI's errors back. */
+  fileOf: Map<string, MediaFile>;
+  /** The files whose copy could not be made, each failed. */
+  failed: FileResult[];
+  /** Removes the chunk's staged copies. */
+  cleanup: () => Promise<void>;
+}
+
+/** A staged file's directory: one per row. */
+const rowDir = (file: MediaFile, ctx: ExportContext): string => path.join(ctx.workDir, STAGING_DIR, String(file.fileRowId));
+
+/**
+ * Where `file` is staged, under its own name, which the CLI names the asset by. A derived file
+ * shares its source's row and may share its name, so it goes one level down, under its variant.
+ */
+const stagedPath = (file: MediaFile, ctx: ExportContext): string =>
+  path.join(rowDir(file, ctx), file.variant ?? '', path.basename(file.path));
+
+/**
+ * Where `file` uploads from. With no usable mtime, a copy in the work dir whose mtime is the job's
+ * start, which the CLI sends as the asset's dates (R150). The file itself is never touched: a card
+ * is read-only, and the instances after this one read a camera download's own mtime. A copy that
+ * fails fails the file, a card read error as a read error.
+ */
+async function uploadFrom(file: MediaFile, ctx: ExportContext): Promise<Upload | FileResult> {
+  if (!needsJobStartMtime(file, ctx.tz)) return { file, from: file.path };
+  const copy = stagedPath(file, ctx);
+  try {
+    await mkdir(path.dirname(copy), { recursive: true });
+    await hashingCopy(file.path, copy, { mtime: instantOf(ctx.tokenContext(file).imported, ctx.tz) });
+  } catch (err) {
+    return failure(file, (isSourceError(err) ? READ_ERROR_PREFIX : '') + messageOf(err));
+  }
+  return { file, from: copy };
+}
+
+/**
+ * Stages the chunk's files that need it, a few at a time. `cleanup` removes every row directory
+ * the chunk staged into, a failed copy's too; one that will not go is left to the job's end, which
+ * removes the work dir.
+ */
+async function stageChunk(chunk: MediaFile[], ctx: ExportContext): Promise<StagedChunk> {
+  const limit = pLimit(STAGE_CONCURRENCY);
+  const sources = await Promise.all(chunk.map((file) => limit(() => uploadFrom(file, ctx))));
+  const uploads = sources.filter((s): s is Upload => 'from' in s);
+  const dirs = new Set(chunk.filter((file) => needsJobStartMtime(file, ctx.tz)).map((file) => rowDir(file, ctx)));
+  return {
+    paths: uploads.map((u) => u.from),
+    fileOf: new Map(uploads.map((u) => [path.resolve(u.from), u.file])),
+    failed: sources.filter((s): s is FileResult => !('from' in s)),
+    cleanup: async () => {
+      await Promise.all([...dirs].map((dir) => rm(dir, { recursive: true, force: true }).catch(() => undefined)));
+    },
+  };
+}
+
+/** One chunk's results, its staged copies removed whether or not the CLI ran or worked. */
+async function uploadChunk(cfg: ImmichConfig, chunk: MediaFile[], album: string, ctx: ExportContext): Promise<FileResult[]> {
+  const staged = await stageChunk(chunk, ctx);
+  try {
+    if (staged.paths.length === 0) return staged.failed;
+    const resultOf = await chunkOutcome(cliArgs(cfg, staged.paths, album), cliEnv(cfg));
+    return [...staged.failed, ...Array.from(staged.fileOf, ([key, file]) => resultOf(file, key))];
+  } finally {
+    await staged.cleanup();
+  }
+}
+
 /** One chunk's results; a file the CLI uploaded or already had counts its bytes as progress. */
 async function* chunkResults(cfg: ImmichConfig, chunk: MediaFile[], album: string, ctx: ExportContext): AsyncGenerator<FileResult> {
-  const resultOf = await chunkOutcome(cliArgs(cfg, chunk.map((file) => file.path), album), cliEnv(cfg));
-  for (const file of chunk) {
-    const r = resultOf(file);
-    if (r.status !== 'failed') ctx.progress(file.size, file.relpath);
+  const results = await uploadChunk(cfg, chunk, album, ctx);
+  for (const r of results) {
+    if (r.status !== 'failed') ctx.progress(r.file.size, r.file.relpath);
     yield r;
   }
 }
 
 async function* exportFiles(cfg: ImmichConfig, files: MediaFile[], ctx: ExportContext): AsyncGenerator<FileResult> {
-  if (cfg.visibility !== 'timeline') ctx.log('warn', VISIBILITY_WARNING);
   for (const [album, group] of byAlbum(cfg.album_template, files, ctx)) {
     for (let at = 0; at < group.length; at += CHUNK) {
       if (ctx.cancelled()) return;

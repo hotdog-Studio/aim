@@ -103,19 +103,26 @@ export function mapBulkCheck(resp: { results: BulkCheckResult[] }): Map<string, 
 const utcOf = (w: WallClock): number => Date.UTC(w.year, w.month - 1, w.day, w.hour, w.minute, w.second);
 
 /** The instant `w` shows in `tz` (process zone when omitted); the second pass settles a DST change. */
-function instantOf(w: WallClock, tz?: string): number {
+export function instantOf(w: WallClock, tz?: string): number {
   const asUtc = utcOf(w);
   const offsetAt = (ms: number): number => utcOf(wallClockFromEpoch(ms, tz)) - ms;
   return asUtc - offsetAt(asUtc - offsetAt(asUtc));
 }
 
 /**
- * The mtime, unless it is no usable date (before 1990, as for the folder layout): then `imported`,
- * the job's start, so a camera file without a date never reaches Immich as 1970 (R150).
+ * True when `file`'s mtime is no usable date (its year in `tz` is before 1990, as for the folder
+ * layout), so Immich gets the job's start instead (R150): both Immich exporters ask this.
+ */
+export function needsJobStartMtime(file: MediaFile, tz?: string): boolean {
+  return wallClockFromEpoch(file.mtime, tz).year < 1990;
+}
+
+/**
+ * The mtime, unless it is no usable date: then `imported`, the job's start, so a camera file
+ * without a date never reaches Immich as 1970 (R150).
  */
 function usableMtime(file: MediaFile, tz?: string, imported?: WallClock): number {
-  const usable = wallClockFromEpoch(file.mtime, tz).year >= 1990;
-  return usable || imported === undefined ? file.mtime : instantOf(imported, tz);
+  return imported !== undefined && needsJobStartMtime(file, tz) ? instantOf(imported, tz) : file.mtime;
 }
 
 /** The capture wall clock (`taken`, else `taken_at`) read in `tz`, else the process zone; without one, the usable mtime. */
