@@ -2,7 +2,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import type { ExportContext, ExporterType } from '@aim/core/plugins';
 import { copyCard, fixtureCard } from '../../../../test/helpers/cards.ts';
-import { LOOP_FILESYSTEMS, canLoop, makeLoopImage, skippedFilesystems } from '../../../../test/helpers/loop.ts';
+import { LOOP_FILESYSTEMS, loopSuiteEnabled, makeLoopImage, skippedFilesystems } from '../../../../test/helpers/loop.ts';
 import type { LoopFs, LoopImage } from '../../../../test/helpers/loop.ts';
 import { startWorker } from '../../test/harness.ts';
 import type { TestWorker } from '../../test/harness.ts';
@@ -14,9 +14,10 @@ import type { Runner } from '../sys.ts';
 import { BlockSource } from './block.ts';
 
 // The worker's real block path, lsblk → blkid → mount -o ro → import, on exFAT, FAT32 and NTFS loop
-// images (the spec's Linux-only suite). Root on Linux with AIM_ALLOW_LOOP=1 only: `corepack pnpm
-// preflight:loop` runs it in a privileged throwaway container (R191). Never on a real host: the
-// worker mounts under its own /media/aim and empties that at every start.
+// images (the spec's Linux-only suite). Only inside `corepack pnpm preflight:loop`'s privileged
+// throwaway container (R191), which sets AIM_LOOP_CONTAINER, and there as root on Linux with
+// AIM_ALLOW_LOOP=1 (loopSuiteEnabled). Never on a real host: the worker mounts under its own
+// /media/aim and empties that at every start.
 
 /** app.ts's mount root: the worker mounts a card at `<root>/<volume id>`. */
 const MOUNT_ROOT = '/media/aim';
@@ -142,7 +143,10 @@ function pullingFolder(root: string, pull: Pull): { exporter: ExporterType<typeo
   return { exporter, inFlight };
 }
 
-if (canLoop && skippedFilesystems.size > 0) {
+/** In preflight:loop's container and able to loop; throws there when it cannot, so nothing passes by skipping. */
+const enabled = loopSuiteEnabled();
+
+if (enabled && skippedFilesystems.size > 0) {
   console.warn(
     [
       '',
@@ -155,7 +159,7 @@ if (canLoop && skippedFilesystems.size > 0) {
   );
 }
 
-describe.runIf(canLoop)('the block source on loop images: lsblk → blkid → mount -o ro → import', () => {
+describe.runIf(enabled)('the block source on loop images: lsblk → blkid → mount -o ro → import', () => {
   for (const fs of LOOP_FILESYSTEMS) {
     const skipped = skippedFilesystems.has(fs);
     const title = skipped ? `${fs} (SKIPPED: AIM_LOOP_SKIP)` : fs;

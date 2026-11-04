@@ -30,6 +30,23 @@ export const LOOP_FILESYSTEMS: readonly LoopFs[] = ['exfat', 'vfat', 'ntfs'];
 /** Root on Linux, with AIM_ALLOW_LOOP=1: in preflight:loop's container, never on a real host. */
 export const canLoop = process.platform === 'linux' && process.getuid?.() === 0 && process.env.AIM_ALLOW_LOOP === '1';
 
+/**
+ * Whether the loop suite runs: only inside preflight:loop's throwaway container, which alone sets
+ * AIM_LOOP_CONTAINER. canLoop alone is not enough: AIM_ALLOW_LOOP is also the production opt-in, and
+ * on a host the suite's worker would empty /media/aim, a live AIM's mount root on a card-reader box.
+ * Inside that container it must be able to loop, or it throws: an image that lost root (a `USER`,
+ * say) fails the run instead of turning it into "6 skipped, PASSED".
+ */
+export function loopSuiteEnabled(): boolean {
+  if ((process.env.AIM_LOOP_CONTAINER ?? '') === '') return false;
+  if (canLoop) return true;
+  throw new Error(
+    `AIM_LOOP_CONTAINER is set but this process cannot use loop devices (it needs Linux, root and ` +
+      `AIM_ALLOW_LOOP=1; it has ${process.platform}, uid ${process.getuid?.() ?? 'none'}, ` +
+      `AIM_ALLOW_LOOP=${process.env.AIM_ALLOW_LOOP ?? '(unset)'})`,
+  );
+}
+
 /** How long a detached loop may take to go once nothing reads from it any more. */
 const LET_GO_MS = 15_000;
 const POLL_MS = 50;
@@ -105,8 +122,8 @@ async function fill(fs: LoopFs, dev: string, mnt: string, populate: (mnt: string
   } catch (e) {
     if (!messageOf(e).includes('unknown filesystem type')) throw e;
     throw new Error(
-      `This kernel has no ${driver} driver, so ${fs} images cannot be mounted here; on such a machine ` +
-        `AIM_LOOP_SKIP=${fs} leaves ${fs} out of the run, loudly (R191). ${messageOf(e)}`,
+      `This kernel has no ${driver} driver, so ${fs} images cannot be mounted here. On CI that is a ` +
+        `failure; only on a developer's machine may AIM_LOOP_SKIP=${fs} leave ${fs} out, loudly (R191). ${messageOf(e)}`,
       { cause: e },
     );
   }
