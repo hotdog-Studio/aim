@@ -170,6 +170,16 @@ docker run --rm --entrypoint rm -v "$PWD/e2e:/e2e" aim -rf /e2e/config /e2e/fake
 - Specs read the exported files through `cy.task` (`apps/web/cypress/tasks.ts`), with paths under
   `e2e/` relative to the repository root.
 
+### Accessibility
+
+The specs in `apps/web/cypress/e2e/a11y/` run axe-core's WCAG 2.1 A and AA rules on every page and
+state, at 1280×800 and 375×812, light and dark, and walk each page with the Tab key; they are
+ordinary end-to-end specs, so the lane above runs them. `contrast.cy.tsx` among the component tests
+measures every colour pair the UI uses. With `CYPRESS_A11Y_SHOTS=1` and `--browser chrome` the same
+specs take the visual pass's screenshots and measurements into `apps/web/cypress/screenshots/`.
+[accessibility.md](accessibility.md) has what is checked, how to add a page, the visual pass's
+findings, the known exceptions and the measured ratios.
+
 ## The preflights
 
 A preflight is a local run of what Jenkins will run, from the same commands.
@@ -270,6 +280,7 @@ own removable disks too, so it should have no camera cards attached.
 | `SMOKE_URL` | `scripts/smoke.mjs` | The same for the smoke test |
 | `AIM_E2E_PORT` | `docker-compose.e2e.yml` | The host port the stack publishes; `0` picks a free one |
 | `AIM_E2E_NIGHTLY` | Cypress e2e | `1` runs the nightly specs, and only those |
+| `CYPRESS_A11Y_SHOTS` | the a11y specs | `1` takes the visual pass's screenshots and measurements as well |
 | `AIM_E2E_IMMICH_URL`, `AIM_E2E_NTFY_URL` | the Immich spec | Where Cypress reaches Immich and ntfy; by default the ports the Immich compose file publishes |
 | `AIM_E2E_IMMICH_PORT`, `AIM_E2E_NTFY_PORT` | `docker-compose.e2e.immich.yml` | Those host ports, `2283` and `2586` by default |
 | `AIM_E2E_ROOT`, `AIM_E2E_ALIAS` | the e2e compose files | On Jenkins: the checkout's path as the Docker host sees it, and the stack's name on the agent's network |

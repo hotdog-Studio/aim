@@ -275,9 +275,17 @@ the same with a camera.
   at its edges and what the log and the UI tell you.
 - [docs/plugins.md](docs/plugins.md): writing drop-in exporters, transforms and notifiers.
 - [docs/testing.md](docs/testing.md): the test suites, how to run them locally, and what CI runs.
+- [docs/accessibility.md](docs/accessibility.md): what the accessibility checks cover, the visual
+  review's findings, the known exceptions and the measured contrast ratios.
 - [docs/versioning.md](docs/versioning.md): version numbers and releases.
 
 Every push to the repository runs lint, typecheck, the unit and integration tests, the image build,
 a smoke test against the image, and the Cypress component and end-to-end suites. A nightly job adds
 an import into a real Immich server and cards plugged in as loop devices. `docs/testing.md` covers
 how to run each of them locally.
+
+The web UI aims at WCAG 2.1 AA. Every push checks each page with axe-core in light and dark, at
+desktop and phone sizes, and walks it with the keyboard alone; the component tests measure the
+contrast of every colour pair the UI uses. A review of screenshots of every page, down to 320 px
+wide and at 200 % zoom, found fourteen problems on 2026-11-04, all fixed.
+[docs/accessibility.md](docs/accessibility.md) lists them, with the few known exceptions and why.
