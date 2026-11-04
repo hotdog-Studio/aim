@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { exportResults, importedFiles, jobFiles, jobLog, jobs, notificationLog, openDb, settings, volumes } from '@aim/core/db';
-import type { Db } from '@aim/core/db';
+import type { Db, JobRow } from '@aim/core/db';
 import type { ExporterType, NotifierType, Source } from '@aim/core/plugins';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
@@ -121,9 +121,10 @@ describe('stop() with a job running', () => {
 });
 
 describe('stop() with a job that outlives the grace', () => {
-  it('fails the job as interrupted itself, streams that as its one terminal event, then closes', async () => {
+  it("fails the job as interrupted itself; the run's own late end leaves it so, in the row and every terminal event", async () => {
     let stuck = false;
-    // Its first file never ends, and it never looks at ctx.cancelled().
+    let release = (): void => {};
+    // Its first file ends only on `release()`, and it never looks at ctx.cancelled().
     const deaf: ExporterType = {
       pluginKind: 'exporter',
       typeId: 'deaf',
@@ -134,7 +135,9 @@ describe('stop() with a job that outlives the grace', () => {
         export: async function* (files) {
           for (const file of files) {
             stuck = true;
-            await new Promise<void>(() => {});
+            await new Promise<void>((resolve) => {
+              release = resolve;
+            });
             yield { file, status: 'done' as const };
           }
         },
@@ -156,25 +159,39 @@ describe('stop() with a job that outlives the grace', () => {
     worker.settings.reload();
     const jobId = await worker.queue.enqueue('fake-card', 'manual');
     await until(worker, () => stuck);
-    // Progress frames are `job` events too: only the statuses a job ends with count.
+    // Progress frames are `job` events too: only the statuses a job ends with count. The first
+    // one is failRunning's: the row as it wrote it is kept, and the stuck file is let go, so the
+    // job's own run goes on to its end while the worker closes.
     const ended: string[] = [];
+    let failedRow: JobRow | undefined;
     worker.bus.on((e) => {
       const live = e.type === 'job' && ['queued', 'running'].includes(e.job.status);
-      if (e.type === 'job' && e.job.id === jobId && !live) ended.push(e.job.status);
+      if (e.type !== 'job' || e.job.id !== jobId || live) return;
+      ended.push(e.job.status);
+      if (ended.length === 1) {
+        failedRow = worker.db.select().from(jobs).where(eq(jobs.id, jobId)).get();
+        release();
+      }
     });
 
     const started = Date.now();
     await worker.stop(500);
-    // Stopped already: the job it gave up on would only hold up a second stop.
+    // Stopped already: a second stop would only wait for nothing.
     workers = workers.filter((w) => w !== worker);
-
     expect(Date.now() - started).toBeLessThan(5000);
-    expect(ended).toEqual(['failed']);
+    // The run, released, has ended too: the queue holds nothing.
+    await worker.queue.drain();
+
+    expect(ended[0]).toBe('failed');
+    expect(failedRow).toMatchObject({ status: 'failed', message: 'interrupted', files_done: 0 });
+    expect(failedRow?.finished_at).toBeTruthy();
+    // Its own end (a cancel for `interrupted`) never turns the job into a success or a cancel.
+    // Not pinned: that end streams a terminal event of its own and rewrites the row's counters.
+    expect(new Set(ended)).toEqual(new Set(['failed']));
     const db: Db = openDb(path.join(configDir, 'aim.db'));
     try {
-      const job = db.select().from(jobs).where(eq(jobs.id, jobId)).get();
-      expect(job).toMatchObject({ status: 'failed', message: 'interrupted' });
-      expect(job?.finished_at).toBeTruthy();
+      const row = db.select().from(jobs).where(eq(jobs.id, jobId)).get();
+      expect(row).toMatchObject({ status: 'failed', message: 'interrupted' });
     } finally {
       db.sqlite.close();
     }

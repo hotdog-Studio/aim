@@ -44,6 +44,9 @@ services:
       # A drop-in transform that fails the first file it is given, so a job can end partial from
       # a transform failure alone, which leaves nothing to retry (R141).
       - ${AIM_E2E_ROOT:-.}/apps/worker/test/fixtures/plugins/flaky-transform.mjs:/config/plugins/flaky-transform.mjs:ro
+      # A drop-in exporter that reports web addresses as its locations, so the job page links them,
+      # a derived file's by its variant (R139).
+      - ${AIM_E2E_ROOT:-.}/apps/worker/test/fixtures/plugins/url-exporter.mjs:/config/plugins/url-exporter.mjs:ro
       # Two rclone remotes, so the Settings rclone form has something to list.
       - ${AIM_E2E_ROOT:-.}/apps/worker/test/fixtures/rclone/rclone.conf:/config/rclone/rclone.conf:ro
     # The image's own check keeps Docker's 30 s interval; here `up --wait` returns as soon as

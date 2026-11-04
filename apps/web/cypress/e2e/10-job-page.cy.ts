@@ -7,6 +7,20 @@ import { exportRoot } from '../support/stack.ts';
 
 /** The folder of the basic card's files, as the Files tab's paths start. */
 const ON_CARD = 'DCIM/100MSDCF';
+/** Where the url-exporter drop-in says it put each file. */
+const WEB_BASE = 'https://photos.example.test/aim/';
+
+/**
+ * A file detail's result row as its cells show it: the exporter, the status, the variant label
+ * (empty for an original), the location's own text, and the address it links to (empty when none).
+ */
+function resultOf(row: HTMLElement): string[] {
+  const [exporter, status, location] = Array.from((row as HTMLTableRowElement).cells);
+  const variant = location?.querySelector('span')?.textContent ?? '';
+  const text = (location?.textContent ?? '').slice(variant.length);
+  const href = location?.querySelector('a')?.getAttribute('href') ?? '';
+  return [exporter?.textContent ?? '', status?.textContent ?? '', variant, text, href];
+}
 
 /** The job's page once it has rendered its header. */
 function visitJob(job: JobItem): void {
@@ -132,28 +146,38 @@ describe('job page', () => {
     cy.get('@detail.all').should('have.length', 1);
   });
 
-  it("labels a derived file's result by its variant, its location without the prefix (R139)", () => {
+  it("labels a derived file's results by its variant: a path without the prefix, a web address as its link (R139)", () => {
     const out = exportRoot('10-job-page-variant');
     cy.addFolderExporter('nas', `${out.stack}/nas`, { folder_template: '{variant}/{YYYY}/{YYYY}-{MM}-{DD}' });
+    // apps/worker/test/fixtures/plugins/url-exporter.mjs: every file done at `<base><variant>/<relpath>`.
+    cy.addExporter('url-exporter', 'web', { base: WEB_BASE });
     // apps/worker/test/fixtures/plugins/proxy-transform.mjs: a `proxy` copy of each clip.
     addTransform('proxy-transform', 'proxy', ['video']);
     cy.plug('basic');
     cy.waitForJob().as('job', { type: 'static' }).should('include', { status: 'success', files_done: 5 });
     cy.get<JobItem>('@job').then(visitJob);
 
-    // The chip counts files, not results: the clip's two results are one file.
+    // The chips count files, not results: the clip's two results per exporter are one file.
     cy.get('h1').find('[title="nas: 5 done · 0 skipped · 0 failed"]').should('be.visible');
+    cy.get('h1').find('[title="web: 5 done · 0 skipped · 0 failed"]').should('be.visible');
     cy.contains('tr[id^="file-"]', `${ON_CARD}/MOV00004.MP4`).as('row');
     cy.get('@row').contains('summary', 'See details…').click();
-    cy.get('@row').contains('th', 'Exporter').closest('table').find('tbody tr').as('results');
-    cy.get('@results').should('have.length', 2);
-    cy.get('@results').eq(0).find('td').eq(2).should('have.text', `${out.stack}/nas/2026/2026-10-23/MOV00004.MP4`);
-    cy.get('@results').eq(1).find('td').eq(0).should('have.text', 'nas');
-    cy.get('@results').eq(1).find('td').eq(1).should('have.text', 'done');
-    cy.get('@results').eq(1).find('td').eq(2).as('derived');
-    // An .mp4 of an .MP4 keeps its source's relpath (R140).
-    cy.get('@derived').find('span').first().should('have.text', 'proxy');
-    cy.get('@derived').should('have.text', `proxy${out.stack}/nas/proxy/2026/2026-10-23/MOV00004.MP4`);
+    // Each result as exporter, status, variant label, location text and link. The original's web
+    // address is no variant (`https:` followed by `//`); the derived one's `proxy:` prefix is, and
+    // the link goes to the address after it. An .mp4 of an .MP4 keeps its source's relpath (R140).
+    cy.get('@row')
+      .contains('th', 'Exporter')
+      .closest('table')
+      .find('tbody tr')
+      .should(($rows) => {
+        expect($rows.toArray().map(resultOf)).to.deep.equal([
+          ['nas', 'done', '', `${out.stack}/nas/2026/2026-10-23/MOV00004.MP4`, ''],
+          ['nas', 'done', 'proxy', `${out.stack}/nas/proxy/2026/2026-10-23/MOV00004.MP4`, ''],
+          ['web', 'done', '', `${WEB_BASE}original/${ON_CARD}/MOV00004.MP4`, `${WEB_BASE}original/${ON_CARD}/MOV00004.MP4`],
+          ['web', 'done', 'proxy', `${WEB_BASE}proxy/${ON_CARD}/MOV00004.MP4`, `${WEB_BASE}proxy/${ON_CARD}/MOV00004.MP4`],
+        ]);
+      });
+    cy.get('@row').find('a[href^="https://"]').should('have.length', 2).and('have.attr', 'target', '_blank');
     cy.task<string[]>('readTree', `${out.repo}/nas`).should('include', 'proxy/2026/2026-10-23/MOV00004.MP4');
   });
 
