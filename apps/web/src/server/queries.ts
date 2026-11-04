@@ -475,6 +475,8 @@ export function jobFilesCsv(items: JobFileItem[], exporters: readonly CsvExporte
 /** One tile of a job's thumbnail strip. */
 export interface StripFile {
   rowid: number;
+  /** The file's path on the card: its tile's name. */
+  relpath: string;
   kind: MediaKind;
   /** `GET /api/thumbs/<rowid>` has a thumbnail to send. */
   thumb: boolean;
@@ -504,7 +506,12 @@ export function thumbStripFiles(db: Db, jobId: number): StripFile[] {
          FROM job_files f WHERE f.job_id = ? AND f.status IS NOT 'ignored' ORDER BY f.id`,
     )
     .all(jobId) as Array<{ rowid: number; relpath: string | null; thumb: number }>;
-  return rows.map((r) => ({ rowid: r.rowid, kind: mediaKindOf(r.relpath ?? ''), thumb: r.thumb === 1 }));
+  return rows.map((r) => ({
+    rowid: r.rowid,
+    relpath: r.relpath ?? '',
+    kind: mediaKindOf(r.relpath ?? ''),
+    thumb: r.thumb === 1,
+  }));
 }
 
 /** The job and row whose thumbnail file a file shows (see THUMB_ROW_OF_F); null when it has none. */

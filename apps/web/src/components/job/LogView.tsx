@@ -68,7 +68,11 @@ function logUrl(jobId: number, after?: string | null): string {
  */
 function PendingLine({ line, liveOnly, tz }: Readonly<{ line: LogLine; liveOnly: boolean; tz: string }>): ReactElement {
   return (
-    <li data-pending="true" title={liveOnly ? 'Not in the stored log: gone on reload' : 'Not stored yet'} className="text-zinc-500">
+    <li
+      data-pending="true"
+      title={liveOnly ? 'Not in the stored log: gone on reload' : 'Not stored yet'}
+      className="text-zinc-500 dark:text-zinc-400"
+    >
       {lineText(line, tz)}
       {liveOnly && <span className={`ml-2 ${MUTED}`}>Live only</span>}
     </li>

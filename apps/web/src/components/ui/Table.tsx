@@ -13,10 +13,17 @@ const TABLE =
  * (overflow-x forces overflow-y off `visible`), so it is capped at 80vh and scrolls
  * vertically too: a long list keeps its header in view.
  * `className` goes on the <table>; mark numeric <th>/<td> cells with className="num".
+ * A table with no link or button in it gets a `label`: its wrapper is then a region named so and
+ * in the Tab order, so a keyboard can scroll it too (nothing inside could take the focus).
  */
-export function Table({ children, className }: Readonly<{ children: ReactNode; className?: string }>): ReactElement {
+export function Table({
+  children,
+  className,
+  label,
+}: Readonly<{ children: ReactNode; className?: string; label?: string }>): ReactElement {
+  const region = label === undefined ? {} : { role: 'region', 'aria-label': label, tabIndex: 0 };
   return (
-    <div className="max-h-[80vh] overflow-auto">
+    <div className="max-h-[80vh] overflow-auto" {...region}>
       <table className={className ? `${TABLE} ${className}` : TABLE}>{children}</table>
     </div>
   );

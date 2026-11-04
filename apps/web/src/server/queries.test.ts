@@ -488,13 +488,13 @@ describe('thumbStripFiles', () => {
       .run();
   });
 
-  it('lists every file but the ignored ones by rowid, its kind from the relpath', () => {
-    expect(thumbStripFiles(db, 6).map(({ rowid, kind }) => ({ rowid, kind }))).toEqual([
-      { rowid: 60, kind: 'photo' },
-      { rowid: 61, kind: 'photo' },
-      { rowid: 62, kind: 'video' },
-      { rowid: 64, kind: 'video' },
-      { rowid: 65, kind: 'photo' },
+  it('lists every file but the ignored ones by rowid, with its relpath (its tile name) and its kind from it', () => {
+    expect(thumbStripFiles(db, 6).map(({ rowid, relpath, kind }) => ({ rowid, relpath, kind }))).toEqual([
+      { rowid: 60, relpath: 'DCIM/Z.JPG', kind: 'photo' },
+      { rowid: 61, relpath: 'DCIM/A.JPG', kind: 'photo' },
+      { rowid: 62, relpath: 'DCIM/B.MP4', kind: 'video' },
+      { rowid: 64, relpath: 'DCIM/C.mov', kind: 'video' },
+      { rowid: 65, relpath: 'DCIM/A.JPG', kind: 'photo' },
     ]);
     expect(thumbStripFiles(db, 99)).toEqual([]);
   });

@@ -16,7 +16,9 @@ export default async function AppLayout({ children }: Readonly<{ children: React
       {/* React hoists this into <head>; under AIM_AUTH=off the token is 'off' and api() still sends it. */}
       <meta name="aim-csrf" content={session.csrf} />
       <TopBar username={session.user.username} />
-      <main className="py-4">{children}</main>
+      <main id="main" className="py-4">
+        {children}
+      </main>
     </div>
   );
 }

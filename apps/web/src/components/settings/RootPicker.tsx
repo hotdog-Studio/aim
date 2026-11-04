@@ -24,7 +24,9 @@ function Listing({ listing, onPick }: Readonly<{ listing: DirListing; onPick(pat
             <span className="font-mono">{formatBytes(listing.free_bytes)}</span> free
           </span>
         )}
-        {listing.path !== '' && !listing.is_mountpoint && <span className="text-zinc-500">not a mountpoint</span>}
+        {listing.path !== '' && !listing.is_mountpoint && (
+          <span className="text-zinc-500 dark:text-zinc-400">not a mountpoint</span>
+        )}
       </p>
       <ul>
         {up !== undefined && (

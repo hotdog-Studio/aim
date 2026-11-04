@@ -10,7 +10,7 @@ export const FIELD_ERROR = `mt-0.5 text-xs ${ERROR}`;
 export const MUTED = 'text-zinc-600 dark:text-zinc-400';
 
 /** A small hint: a field's help, what an empty list means. */
-export const HINT = 'text-xs text-zinc-500';
+export const HINT = 'text-xs text-zinc-500 dark:text-zinc-400';
 
 /** A warning that does not stop anything (amber). */
 export const WARNING = 'text-amber-700 dark:text-amber-400';

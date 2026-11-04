@@ -4,6 +4,7 @@ import type { ExporterRef } from '../../lib/types.ts';
 import type { JobListItem } from '../../server/queries.ts';
 import { Link } from '../ui/Link.ts';
 import { Table } from '../ui/Table.tsx';
+import { HINT } from '../ui/text.ts';
 import { ExporterChips } from './ExporterChips.tsx';
 import { StatusBadge } from './StatusBadge.tsx';
 
@@ -53,7 +54,7 @@ export function JobTable({
             <td>
               {job.nickname ?? job.label ?? job.volume_id ?? '—'}
               {job.retry_of !== null && (
-                <div className="text-xs text-zinc-500">
+                <div className={HINT}>
                   retry of <Link href={`/jobs/${job.retry_of}`}>#{job.retry_of}</Link>
                 </div>
               )}

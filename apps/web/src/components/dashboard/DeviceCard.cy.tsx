@@ -164,6 +164,19 @@ describe('<DeviceCard> importing', () => {
     cy.contains('button', 'Yes, cancel').click();
     cy.get('@cancel').should('have.been.calledOnce');
   });
+
+  it('gives the prompt the focus on No, its question describing both buttons, and Cancel the focus back after No', () => {
+    cy.contains('button', 'Cancel').click();
+    cy.focused().should('have.text', 'No');
+    cy.contains('Cancel this import?')
+      .invoke('attr', 'id')
+      .then((id) => {
+        cy.contains('button', 'No').should('have.attr', 'aria-describedby', id);
+        cy.contains('button', 'Yes, cancel').should('have.attr', 'aria-describedby', id);
+      });
+    cy.focused().click();
+    cy.focused().should('have.text', 'Cancel');
+  });
 });
 
 describe('<DeviceCard> cancel prompt', () => {

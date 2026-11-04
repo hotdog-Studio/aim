@@ -72,18 +72,24 @@ describe('job page', () => {
     cy.get<JobItem>('@job').then(visitJob);
 
     cy.get('section[aria-label="Thumbnails"] a').as('tiles').should('have.length', 20);
-    // Each tile is its file's thumbnail, linking to its row; its name is the file's kind.
+    // Each tile is its file's thumbnail, linking to its row; its name is the file's path, no two alike.
     cy.get('@tiles').each(($tile) => {
       const rowid = /^#file-(\d+)$/.exec($tile.attr('href') ?? '')?.[1];
       expect(rowid, $tile.attr('href')).to.match(/^\d+$/);
       cy.wrap($tile)
         .find('img')
-        .should('have.attr', 'alt', 'photo')
-        .and('have.attr', 'src', `/api/thumbs/${rowid}`)
+        .should('have.attr', 'alt')
+        .and('match', /^DCIM\/100BIG\/BIG_00\d\d\.JPG$/);
+      cy.wrap($tile)
+        .find('img')
+        .should('have.attr', 'src', `/api/thumbs/${rowid}`)
         .and(($img) => {
           expect(($img[0] as HTMLImageElement).naturalWidth, 'a decoded thumbnail').to.be.greaterThan(0);
         });
     });
+    cy.get('@tiles')
+      .find('img')
+      .should(($imgs) => expect(new Set($imgs.toArray().map((img) => img.getAttribute('alt'))).size).to.equal(20));
     cy.get('tr[id^="file-"]').should('have.length', 20);
 
     cy.get('@tiles')
@@ -116,6 +122,12 @@ describe('job page', () => {
     cy.get('@showAll').click();
     cy.get('@strip').find('li').should('have.length', 61);
     cy.get('@strip').find('button').should('not.exist');
+    // The button went; the focus went on to the tile it revealed, not back to the top of the page.
+    cy.get('@strip')
+      .find('li a')
+      .eq(60)
+      .invoke('attr', 'href')
+      .then((href) => cy.focused().should('have.attr', 'href', href));
   });
 
   it("fetches a file's detail on its first open only: capture date, camera, checksum and each result", () => {

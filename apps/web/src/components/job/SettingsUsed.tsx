@@ -18,7 +18,7 @@ export function SettingsUsed({ snapshot }: Readonly<{ snapshot: Record<string, u
       {snapshot === null ? (
         <p className={MUTED}>No settings snapshot</p>
       ) : (
-        <Table>
+        <Table label="Settings used">
           <thead>
             <tr>
               <th>Setting</th>

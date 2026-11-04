@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { DeviceState, DeviceView, JobView } from '@aim/core/events';
 import { ApiError } from '../../lib/api.ts';
@@ -69,6 +69,8 @@ function Progress({ job, name }: Readonly<{ job: JobView; name: string }>): Reac
 /**
  * One bordered row per connected volume: name, model, size and state badge on the left, the
  * actions on the right; progress while importing; new-file count, warning and notes below.
+ * The cancel prompt takes the focus on No, the safe choice, and its buttons are described by its
+ * question; once it closes, the focus goes back to Cancel (while the import still shows it).
  */
 export function DeviceCard({
   device,
@@ -84,6 +86,21 @@ export function DeviceCard({
   // The job the cancel prompt is open for: a new job (or none) on the same card closes it.
   const [confirmFor, setConfirmFor] = useState<number>();
   const confirmCancel = confirmFor !== undefined && confirmFor === device.jobId;
+  const promptId = useId();
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const noButton = useRef<HTMLButtonElement>(null);
+  /** The prompt was open: once it closes, Cancel takes the focus back. */
+  const wasConfirming = useRef(false);
+
+  useEffect(() => {
+    if (confirmCancel) {
+      wasConfirming.current = true;
+      noButton.current?.focus();
+    } else if (wasConfirming.current) {
+      wasConfirming.current = false;
+      cancelButton.current?.focus();
+    }
+  }, [confirmCancel]);
 
   async function run(action: Action, command: () => Promise<void>): Promise<void> {
     setBusy(action);
@@ -142,6 +159,7 @@ export function DeviceCard({
           )}
           {importing && !confirmCancel && (
             <Button
+              ref={cancelButton}
               size="sm"
               variant="danger"
               loading={busy === 'cancel'}
@@ -153,10 +171,11 @@ export function DeviceCard({
           )}
           {importing && confirmCancel && (
             <span className="flex items-center gap-1">
-              <span>Cancel this import?</span>
+              <span id={promptId}>Cancel this import?</span>
               <Button
                 size="sm"
                 variant="danger"
+                aria-describedby={promptId}
                 onClick={() => {
                   setConfirmFor(undefined);
                   void run('cancel', onCancel);
@@ -164,7 +183,7 @@ export function DeviceCard({
               >
                 Yes, cancel
               </Button>
-              <Button size="sm" onClick={() => setConfirmFor(undefined)}>
+              <Button ref={noButton} size="sm" aria-describedby={promptId} onClick={() => setConfirmFor(undefined)}>
                 No
               </Button>
             </span>

@@ -61,7 +61,7 @@ export function ExporterMenu({ exporters, onImport, busy = false }: Readonly<Exp
                 <label key={e.id} className="flex items-center gap-1.5">
                   <input type="checkbox" checked={checked.has(e.id)} onChange={(ev) => toggle(e.id, ev.target.checked)} />
                   <span>{e.name}</span>
-                  <span className="text-zinc-500">{e.type}</span>
+                  <span className="text-zinc-500 dark:text-zinc-400">{e.type}</span>
                 </label>
               ))}
             </>
