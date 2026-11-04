@@ -6,7 +6,7 @@ import { e2eTasks } from './cypress/tasks.ts';
 // - component: the client components, mounted by the Next preset. Cypress has no Turbopack
 //   support, so the preset runs on webpack.
 // - e2e (plan Task 58): the built image's stack (docker-compose.e2e.yml) through the browser, at
-//   CYPRESS_BASE_URL. Every runner sets it: Jenkins to this build's alias on nginx_net, the local
+//   CYPRESS_BASE_URL. Every runner sets it: Jenkins to this executor's alias on nginx_net, the local
 //   mirror (scripts/preflight-image.mjs) to the port it reads back; by hand the compose file
 //   publishes 127.0.0.1:8000 (R177). The push run never picks up cypress/e2e/nightly/** (R189):
 //   the nightly job sets AIM_E2E_NIGHTLY=1, which runs those specs and only those, each lane

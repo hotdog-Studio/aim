@@ -208,7 +208,7 @@ node {
         // The agent is a container with the host's Docker socket (DooD): compose bind sources
         // must be HOST paths (AIM_E2E_ROOT from scripts/ci-host-path.sh), and a port published
         // on the host's loopback is out of the agent's reach, so docker-compose.e2e.ci.yml joins
-        // the stack to the agent's `nginx_net` and the smoke and Cypress dial it by this build's
+        // the stack to the agent's `nginx_net` and the smoke and Cypress dial it by this executor's
         // alias there. Build #14 (2026-10-30) failed on exactly this: healthy stack, ECONNREFUSED.
         env.AIM_E2E_ROOT = sh(returnStdout: true, script: 'bash scripts/ci-host-path.sh').trim()
         echo "e2e bind sources under ${env.AIM_E2E_ROOT}, stack ${env.AIM_E2E_ALIAS}"

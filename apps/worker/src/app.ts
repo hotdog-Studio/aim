@@ -110,7 +110,8 @@ async function defaultSources(env: NodeJS.ProcessEnv, log: (line: string) => voi
   const sources: Source[] = env.AIM_FAKE_DEVICES
     ? [new FakeSource(env.AIM_FAKE_DEVICES)]
     : [new BlockSource({ run, mountRoot: MOUNT_ROOT, allowLoop: env.AIM_ALLOW_LOOP === '1', log })];
-  // R156: AIM_PTP=1 forces cameras on, also beside fake cards (tests and the e2e stack use a fake gphoto2).
+  // R156: AIM_PTP=1 forces cameras on, also beside fake cards (worker tests use the fake gphoto2
+  // on PATH; the e2e stack ships the real one).
   const ptp = env.AIM_PTP === '1' || (!env.AIM_FAKE_DEVICES && (await commandExists('gphoto2')));
   if (ptp) sources.push(new PtpSource({ run }));
   return sources;
