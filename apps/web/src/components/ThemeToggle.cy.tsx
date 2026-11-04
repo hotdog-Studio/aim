@@ -31,7 +31,7 @@ function lookOf($page: JQuery): { page: string | undefined; body: string } {
   return { page: swatch, body: win.getComputedStyle(doc.body).colorScheme };
 }
 
-/** Runs the script as the root layout's <head> does: an inline <script>, synchronously. */
+/** Runs the script as the root layout does: an inline <script>, synchronously. */
 function runHeadScript(doc: Document): void {
   const script = doc.createElement('script');
   script.textContent = HEAD_SCRIPT;

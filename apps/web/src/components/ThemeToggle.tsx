@@ -24,8 +24,9 @@ const storage = {
 
 /**
  * System, Light or Dark, remembered by this browser. The server renders System pressed; once
- * mounted, the toggle presses the stored theme and puts it on <html> again: the head script set it
- * before the first paint, but React's development remount clears what it does not manage there.
+ * mounted, the toggle presses the stored theme and puts it on <html> again: the root layout's
+ * script set it before the first paint, but React's development remount clears what it does not
+ * manage there.
  */
 export function ThemeToggle(): ReactElement {
   const [theme, setTheme] = useState<Theme>('system');

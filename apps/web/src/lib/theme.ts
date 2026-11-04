@@ -34,8 +34,9 @@ export function storeTheme(storage: Pick<Storage, 'setItem' | 'removeItem'>, the
 }
 
 /**
- * The root layout's inline <head> script, one line run before the first paint: a stored Light or
- * Dark goes on <html>; anything else, or a storage that throws, leaves the OS to decide.
+ * The root layout's inline script, one line run before the first paint (it opens <body>, before
+ * any content; app/layout.tsx says why not in <head>): a stored Light or Dark goes on <html>;
+ * anything else, or a storage that throws, leaves the OS to decide.
  */
 export const HEAD_SCRIPT =
   `try{var t=localStorage.getItem(${JSON.stringify(THEME_KEY)});` +
