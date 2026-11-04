@@ -11,10 +11,11 @@ body {
     @apply text-blue-700 underline underline-offset-2 dark:text-blue-400;
   }
 
-  /* Text-like controls share one bordered look. */
+  /* Text-like controls share one bordered look. The border is what shows a field is there, so it
+     keeps 3:1 against the page, and a placeholder 4.5:1 against the field (WCAG 1.4.11, 1.4.3). */
   input:where(:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='hidden'])),
   select,
   textarea {
-    @apply rounded-sm border border-zinc-300 bg-white px-2 py-1 dark:border-zinc-700 dark:bg-zinc-900;
+    @apply rounded-sm border border-zinc-500 bg-white px-2 py-1 placeholder:text-zinc-500 dark:bg-zinc-900 dark:placeholder:text-zinc-400;
   }
 }

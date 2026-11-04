@@ -225,7 +225,8 @@ function OptionsSelect({ value, label, help, error, onChange, source }: Readonly
         <p role="alert" className={FIELD_ERROR}>
           {`Could not load the choices: ${loadError}`}
           {url !== undefined && (
-            <button type="button" className={`ml-2 ${LINK_BUTTON}`} onClick={retry}>
+            // Underlined, as a link in a sentence is: red and blue alone do not tell it from the text.
+            <button type="button" className={`ml-2 underline ${LINK_BUTTON}`} onClick={retry}>
               Try again
             </button>
           )}

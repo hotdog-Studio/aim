@@ -1,3 +1,4 @@
+import type { Metadata } from 'next';
 import { notFound } from 'next/navigation.js';
 import { connection } from 'next/server.js';
 import { FilesTab } from '../../../../components/job/FilesTab.tsx';
@@ -15,11 +16,22 @@ import { timeZone } from '../../../../server/env.ts';
 import { destinationFolders, getJob, jobFileCounts, parseRowId, thumbStripFiles } from '../../../../server/queries.ts';
 import { requireSessionRSC } from '../../../../server/session-rsc.ts';
 
+type JobRoute = Readonly<{ params: Promise<{ id: string }> }>;
+
+/** The tab's title: the job's number, or that there is no such job. */
+export async function generateMetadata({ params }: JobRoute): Promise<Metadata> {
+  await connection();
+  await requireSessionRSC();
+  const jobId = parseRowId((await params).id);
+  const job = jobId === null ? null : getJob(getDb(), jobId);
+  return { title: job ? `Job #${job.id}` : 'Job not found' };
+}
+
 /**
  * Job detail (`/jobs/:id`): the summary, the thumbnail strip, the settings it ran with, every file found on the
  * card, the log and the actions. An unknown id is a 404: `retry of #N` can name a deleted job.
  */
-export default async function JobPage({ params }: Readonly<{ params: Promise<{ id: string }> }>) {
+export default async function JobPage({ params }: JobRoute) {
   await connection(); // never prerendered: reads SQLite
   await requireSessionRSC();
   const jobId = parseRowId((await params).id);

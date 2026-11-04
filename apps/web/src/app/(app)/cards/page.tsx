@@ -1,3 +1,4 @@
+import type { Metadata } from 'next';
 import { connection } from 'next/server.js';
 import { CardRow } from '../../../components/cards/CardRow.tsx';
 import { rulesContext } from '../../../lib/types.ts';
@@ -5,6 +6,8 @@ import { getDb } from '../../../server/db.ts';
 import { timeZone } from '../../../server/env.ts';
 import { listVolumes, parseCardRules, readStoredSettings } from '../../../server/queries.ts';
 import { requireSessionRSC } from '../../../server/session-rsc.ts';
+
+export const metadata: Metadata = { title: 'Cards' };
 
 /** Cards (`/cards`): every card ever seen, last seen first, each with its rules, history and actions. */
 export default async function CardsPage() {

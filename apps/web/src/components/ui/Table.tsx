@@ -15,6 +15,8 @@ const TABLE =
  * `className` goes on the <table>; mark numeric <th>/<td> cells with className="num".
  * A table with no link or button in it gets a `label`: its wrapper is then a region named so and
  * in the Tab order, so a keyboard can scroll it too (nothing inside could take the focus).
+ * The wrapper is `relative`, so screen-reader-only text in a cell (absolutely placed) scrolls with
+ * the table instead of widening the page when the table is wider than the screen.
  */
 export function Table({
   children,
@@ -23,7 +25,7 @@ export function Table({
 }: Readonly<{ children: ReactNode; className?: string; label?: string }>): ReactElement {
   const region = label === undefined ? {} : { role: 'region', 'aria-label': label, tabIndex: 0 };
   return (
-    <div className="max-h-[80vh] overflow-auto" {...region}>
+    <div className="relative max-h-[80vh] overflow-auto" {...region}>
       <table className={className ? `${TABLE} ${className}` : TABLE}>{children}</table>
     </div>
   );

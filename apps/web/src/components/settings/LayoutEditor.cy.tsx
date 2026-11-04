@@ -245,6 +245,18 @@ describe('<LayoutEditor>', () => {
     cy.contains('button', '{camera}').should('have.class', 'font-mono').and('have.attr', 'type', 'button');
   });
 
+  it('gives every token chip a target at least 24 px tall: its rows are 4 px apart (WCAG 2.5.8)', () => {
+    mount();
+    cy.contains('p', 'Click a token to insert it at the cursor.')
+      .parent()
+      .find('fieldset button')
+      .should('have.length', 32)
+      .and(($chips) => {
+        const short = [...$chips].filter((c) => c.getBoundingClientRect().height < 24).map((c) => c.textContent);
+        expect(short, 'chips under 24 px tall').to.deep.equal([]);
+      });
+  });
+
   it('renders the preview the API answers as a folder tree', () => {
     cy.intercept('POST', PREVIEW, { body: answer(yearDate) }).as('preview');
     mount({ root: '/mnt/nas', folder_template: '{YYYY}/{YYYY}-{MM}-{DD}', collision: 'skip', create_root: false }, { showRoot: true });
@@ -588,6 +600,22 @@ describe('<RootPicker>', () => {
     cy.contains('label', 'Root').parent().contains('button', 'Browse').should('have.attr', 'aria-expanded', 'true').click();
     cy.get('[data-dirs]').should('not.exist');
     cy.contains('label', 'Root').parent().contains('button', 'Browse').should('not.have.attr', 'aria-controls');
+  });
+
+  it('gives each folder in the listing, `..` among them, a target at least 24 × 24 px: they stand one under the other (WCAG 2.5.8)', () => {
+    cy.intercept(DIRS, { body: listing('/import/photos', ['a', 'b']) }).as('dirs');
+    mountPicker();
+    cy.contains('label', 'Root').parent().contains('button', 'Browse').click();
+    cy.wait('@dirs');
+    cy.get('[data-dirs] li button')
+      .should('have.length', 3)
+      .and(($entries) => {
+        const small = [...$entries].filter((b) => {
+          const box = b.getBoundingClientRect();
+          return box.width < 24 || box.height < 24;
+        });
+        expect(small.map((b) => b.textContent), 'entries under 24 × 24 px').to.deep.equal([]);
+      });
   });
 
   it('lists the allowed roots for an empty value, without a free-space line', () => {

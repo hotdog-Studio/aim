@@ -222,6 +222,8 @@ describe('<SchemaForm>', () => {
     mount(rclone, {});
     cy.wait('@down');
     cy.intercept('GET', '/api/rclone/remotes', { delay: 300, body: { remotes: ['b2'] } }).as('remotes');
+    // In the middle of a sentence, it is told from its text by more than its colour (WCAG 1.4.1).
+    cy.get('[role=alert]').contains('button', 'Try again').should('have.css', 'text-decoration-line', 'underline');
     cy.get('[role=alert]').contains('button', 'Try again').click();
     cy.get('[role=alert]').should('not.exist');
     cy.contains('label', 'Remote').find('option').first().should('have.text', 'Loading…');

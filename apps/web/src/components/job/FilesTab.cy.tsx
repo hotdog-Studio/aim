@@ -392,6 +392,25 @@ describe('<FilesTab>', () => {
     cy.get('[role=alert]').should('contain.text', 'Database busy');
   });
 
+  it('names each row’s See details… after its file, for a list of the page’s controls', () => {
+    cy.intercept(FILES, { body: page([file(), skipped]) });
+    mountTab();
+    cy.get('#file-7 summary').should('have.text', 'See details… of DCIM/100MSDCF/DSC04512.ARW');
+    cy.get('#file-8 summary .sr-only').should('have.text', ' of DCIM/100MSDCF/DSC04513.ARW');
+  });
+
+  it('keeps a path at least 10rem wide on a 320 px screen, where the table scrolls sideways instead', () => {
+    cy.viewport(320, 640);
+    cy.intercept(FILES, { body: page([file()]) });
+    mountTab();
+    cy.get('#file-7 td').first().should(($path) => {
+      expect($path[0]?.getBoundingClientRect().width, 'the path cell').to.be.at.least(160);
+    });
+    cy.get('#file-7').closest('.overflow-auto').should(($box) => {
+      expect($box[0]?.scrollWidth, 'the table, wider than its box').to.be.greaterThan($box[0]?.clientWidth ?? Infinity);
+    });
+  });
+
   describe('the row the URL’s #file-<rowid> names (a thumbnail strip click)', () => {
     /** A full page of 200 files, rowids 1–200, under `folder`. */
     const fullPage = (folder: string): JobFileItem[] =>

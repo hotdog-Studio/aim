@@ -11,6 +11,9 @@ import type { WidgetProps } from './SchemaForm.tsx';
 /** What the inline browser shows: nothing yet, a listing, or why there is none. */
 type Browsed = { kind: 'loading' } | { kind: 'listed'; listing: DirListing } | { kind: 'failed'; message: string };
 
+/** A folder in the listing: a path in mono, its target at least 24 × 24 px. */
+const ENTRY = 'min-h-6 min-w-6 text-left font-mono';
+
 function Listing({ listing, onPick }: Readonly<{ listing: DirListing; onPick(path: string): void }>): ReactElement {
   const up = parentOf(listing.path, listing.roots);
   return (
@@ -28,17 +31,18 @@ function Listing({ listing, onPick }: Readonly<{ listing: DirListing; onPick(pat
           <span className="text-zinc-500 dark:text-zinc-400">not a mountpoint</span>
         )}
       </p>
+      {/* Each entry at least 24 × 24 px: one under the other, they are each other's neighbours (WCAG 2.5.8). */}
       <ul>
         {up !== undefined && (
           <li>
-            <button type="button" className={`${LINK_BUTTON} font-mono`} onClick={() => onPick(up)}>
+            <button type="button" className={`${LINK_BUTTON} ${ENTRY}`} onClick={() => onPick(up)}>
               ..
             </button>
           </li>
         )}
         {listing.dirs.map((dir) => (
           <li key={dir.path}>
-            <button type="button" className={`${LINK_BUTTON} font-mono break-all`} onClick={() => onPick(dir.path)}>
+            <button type="button" className={`${LINK_BUTTON} ${ENTRY} break-all`} onClick={() => onPick(dir.path)}>
               {dir.name}
             </button>
           </li>

@@ -37,7 +37,7 @@ export function Pagination({
       <ul className="flex flex-wrap gap-2">
         {pageList(page, pages).map((p) =>
           typeof p === 'string' ? (
-            <li key={p} aria-hidden="true" className="text-zinc-500">
+            <li key={p} aria-hidden="true" className="text-zinc-500 dark:text-zinc-400">
               …
             </li>
           ) : (

@@ -19,7 +19,7 @@ function TreeItem({ node }: Readonly<{ node: TreeNode }>): ReactElement {
   return (
     <li className="font-mono">
       {isFolder(node) ? `${node.name}/` : node.name}
-      {node.count !== undefined && <span className="ml-2 text-zinc-500">{node.count}</span>}
+      {node.count !== undefined && <span className="ml-2 text-zinc-500 dark:text-zinc-400">{node.count}</span>}
       {node.children && node.children.length > 0 && <Branch nodes={node.children} />}
     </li>
   );

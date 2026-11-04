@@ -77,10 +77,21 @@ describe('<JobTable>', () => {
     ];
     cy.mount(<JobTable items={[job({ status: 'partial', exporter_summary: summary })]} exporters={[nas, cold]} tz="UTC" />);
     cy.get('[title^="Cold storage:"]')
-      .should('have.text', 'CS')
+      .should('have.text', 'CS✕ failed')
       .and('have.attr', 'title', 'Cold storage: 116 done · 210 skipped · 2 failed');
     cy.get('[title^="Cold storage:"]').should('have.attr', 'class').and('match', /text-red-700/);
     cy.get('[title^="NAS:"]').should('have.text', 'N').and('have.attr', 'class').and('not.match', /text-red/);
+  });
+
+  it('marks a failed exporter’s chip with a ✕ as well as its colour, and names it failed (WCAG 1.4.1)', () => {
+    const summary = [
+      { exporter_id: 'nas', done: 118, skipped: 210, failed: 0 },
+      { exporter_id: 'cold', done: 116, skipped: 210, failed: 2 },
+    ];
+    cy.mount(<ExporterChips summary={summary} exporters={[nas, cold]} />);
+    cy.get('[title^="Cold storage:"] [aria-hidden="true"]').should('have.text', '✕').and('be.visible');
+    cy.get('[title^="Cold storage:"] .sr-only').should('have.text', ' failed');
+    cy.get('[title^="NAS:"]').children().should('have.length', 0);
   });
 
   it('reads the files cell as on card / imported / skipped / ignored / failed', () => {
@@ -175,7 +186,7 @@ describe('<ExporterChips>', () => {
     ];
     cy.mount(<ExporterChips summary={summary} exporters={snapshot} />);
     cy.get('[title]').should((chips) => {
-      expect([...chips].map((chip) => chip.textContent)).to.deep.equal(['ON', 'C']);
+      expect([...chips].map((chip) => chip.textContent)).to.deep.equal(['ON✕ failed', 'C']);
       expect([...chips].map((chip) => chip.title)).to.deep.equal([
         'Old NAS: 3 done · 0 skipped · 1 failed',
         'cold: 2 done · 1 skipped · 0 failed',

@@ -1,4 +1,8 @@
+import type { Metadata } from 'next';
 import { Link } from '../components/ui/Link.ts';
+
+// The root layout's title template does not reach a file of its own segment: the title in full.
+export const metadata: Metadata = { title: { absolute: 'Page not found · AIM' } };
 
 /**
  * A URL no page answers: a 404 in the root layout (no session gate, no top bar). Next's own page

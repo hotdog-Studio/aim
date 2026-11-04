@@ -19,8 +19,9 @@ function initials(id: string, name: string | undefined): string {
 
 /**
  * One small chip per exporter of a job, in the order of `exporters` (the pipeline's, or the
- * job's own snapshot; ids not in it last): the instance name's initials, red when any file
- * failed there. The title spells out the name and its done, skipped and failed counts.
+ * job's own snapshot; ids not in it last): the instance name's initials, red and marked ✕ (read
+ * "failed") when any file failed there, so the colour is not all that says so. The title spells
+ * out the name and its done, skipped and failed counts.
  */
 export function ExporterChips({
   summary,
@@ -42,6 +43,12 @@ export function ExporterChips({
             className={`${CHIP} ${failed > 0 ? FAILED : OK}`}
           >
             {initials(exporter_id, name)}
+            {failed > 0 && (
+              <>
+                <span aria-hidden="true">✕</span>
+                <span className="sr-only"> failed</span>
+              </>
+            )}
           </span>
         );
       })}

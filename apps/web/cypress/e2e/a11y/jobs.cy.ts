@@ -19,6 +19,8 @@ describe('accessibility: jobs', () => {
     cy.visit('/jobs');
     cy.contains('h1', 'Jobs').should('be.visible');
     cy.contains('p', 'No imports yet').should('be.visible');
+    cy.title().should('equal', 'Jobs · AIM');
+    cy.get('h1').should('have.length', 1);
     checkEveryLook();
     tabThroughBothSizes({ atLeast: 14 }).should('deep.equal', [...TOP_BAR, ...FILTERS]);
   });

@@ -1,3 +1,4 @@
+import type { Metadata } from 'next';
 import { connection } from 'next/server.js';
 import { Dashboard } from '../../components/dashboard/Dashboard.tsx';
 import { exporterRefs } from '../../lib/types.ts';
@@ -7,7 +8,12 @@ import { timeZone } from '../../server/env.ts';
 import { readStoredSettings, recentJobs } from '../../server/queries.ts';
 import { requireSessionRSC } from '../../server/session-rsc.ts';
 
-/** Dashboard (`/`): live devices, status strip and the last five jobs. */
+export const metadata: Metadata = { title: 'Dashboard' };
+
+/**
+ * Dashboard (`/`): live devices, status strip and the last five jobs. Its h1 is for screen readers
+ * only: the top bar shows where you are, and the status strip starts the page.
+ */
 export default async function DashboardPage() {
   await connection(); // never prerendered: reads SQLite and the worker
   await requireSessionRSC();
@@ -15,13 +21,16 @@ export default async function DashboardPage() {
   const db = getDb();
   const settings = readStoredSettings(db);
   return (
-    <Dashboard
-      initial={state}
-      serviceOk={serviceOk}
-      recent={recentJobs(db, 5)}
-      exporters={exporterRefs(settings)}
-      autoImport={settings.general.auto_import}
-      tz={timeZone()}
-    />
+    <>
+      <h1 className="sr-only">Dashboard</h1>
+      <Dashboard
+        initial={state}
+        serviceOk={serviceOk}
+        recent={recentJobs(db, 5)}
+        exporters={exporterRefs(settings)}
+        autoImport={settings.general.auto_import}
+        tz={timeZone()}
+      />
+    </>
   );
 }

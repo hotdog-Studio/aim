@@ -1,3 +1,4 @@
+import type { Metadata } from 'next';
 import { connection } from 'next/server.js';
 import { JobFilters } from '../../../components/jobs/JobFilters.tsx';
 import { JobTable } from '../../../components/jobs/JobTable.tsx';
@@ -10,6 +11,8 @@ import { getDb } from '../../../server/db.ts';
 import { timeZone } from '../../../server/env.ts';
 import { listJobs, listVolumes, readStoredSettings } from '../../../server/queries.ts';
 import { requireSessionRSC } from '../../../server/session-rsc.ts';
+
+export const metadata: Metadata = { title: 'Jobs' };
 
 /** Jobs (`/jobs`): every import, filtered by the GET form and 50 to a page; a page listing live jobs refreshes as each ends. */
 export default async function JobsPage({ searchParams }: Readonly<{ searchParams: Promise<SearchParams> }>) {

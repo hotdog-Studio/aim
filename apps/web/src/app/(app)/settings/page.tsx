@@ -1,3 +1,4 @@
+import type { Metadata } from 'next';
 import { connection } from 'next/server.js';
 import { AccountSection } from '../../../components/settings/AccountSection.tsx';
 import { SettingsPage } from '../../../components/settings/SettingsPage.tsx';
@@ -7,6 +8,8 @@ import { getDb } from '../../../server/db.ts';
 import { authDisabled, timeZone } from '../../../server/env.ts';
 import { requireSessionRSC } from '../../../server/session-rsc.ts';
 import { settingsForPage } from '../../../server/settings.ts';
+
+export const metadata: Metadata = { title: 'Settings' };
 
 /**
  * Settings (`/settings`). The client gets only the masked document (R68). Without the worker

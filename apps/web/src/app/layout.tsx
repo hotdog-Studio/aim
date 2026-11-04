@@ -2,7 +2,8 @@ import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import './globals.css';
 
-export const metadata: Metadata = { title: 'AIM' };
+// Each page names itself first: "Jobs · AIM" (WCAG 2.4.2).
+export const metadata: Metadata = { title: { default: 'AIM', template: '%s · AIM' } };
 
 /** Hidden until it has the focus, then in the top left corner over the page. */
 const SKIP_LINK =

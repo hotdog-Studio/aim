@@ -13,6 +13,8 @@ describe('accessibility: not found', () => {
     cy.request({ url: '/no-such-page', failOnStatusCode: false }).its('status').should('eq', 404);
     cy.visit('/no-such-page', { failOnStatusCode: false });
     cy.contains('h1', 'Page not found').should('be.visible');
+    cy.title().should('equal', 'Page not found · AIM');
+    cy.get('h1').should('have.length', 1);
     checkEveryLook();
     tabThroughBothSizes({ atLeast: 2 }).should('deep.equal', ['Skip to content', 'Dashboard']);
     // Afresh, the skip link takes the first Tab and leads into the page's content.
@@ -28,6 +30,9 @@ describe('accessibility: not found', () => {
   it('a job id that is no job', () => {
     cy.visit('/jobs/999999', { failOnStatusCode: false });
     cy.contains('p', 'No such job.').should('be.visible');
+    cy.contains('h1', 'Job not found').should('be.visible');
+    cy.title().should('equal', 'Job not found · AIM');
+    cy.get('h1').should('have.length', 1);
     checkEveryLook();
     tabThroughBothSizes({ atLeast: 7 }).should('deep.equal', [
       'Skip to content',

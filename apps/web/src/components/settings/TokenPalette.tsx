@@ -9,8 +9,9 @@ const GROUPS = [
   { heading: 'File', tokens: TOKEN_GROUPS.file },
 ] as const;
 
+/** At least 24 px tall: four pixels apart, the rows of chips are each other's neighbours (WCAG 2.5.8). */
 const CHIP =
-  'cursor-pointer rounded-sm border border-zinc-300 px-1 font-mono text-xs hover:bg-zinc-100 ' +
+  'min-h-6 cursor-pointer rounded-sm border border-zinc-300 px-1 font-mono text-xs hover:bg-zinc-100 ' +
   'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-600 ' +
   'dark:border-zinc-700 dark:hover:bg-zinc-800';
 

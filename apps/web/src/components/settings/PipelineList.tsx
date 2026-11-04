@@ -95,7 +95,7 @@ function InstanceRow<T extends ExporterInstance>(props: Readonly<RowProps<T>>): 
               aria-label={`Drag ${instance.name} to reorder`}
               title="Drag to reorder"
               draggable
-              className="cursor-grab pb-1 text-zinc-400 select-none"
+              className="cursor-grab pb-1 text-zinc-500 select-none dark:text-zinc-400"
               onDragStart={startDrag}
               onDragEnd={props.onDragEnd}
             >

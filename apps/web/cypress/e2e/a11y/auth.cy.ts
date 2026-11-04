@@ -17,6 +17,8 @@ describe('accessibility: sign-in pages', () => {
   it('/setup, empty', () => {
     cy.visit('/setup');
     cy.contains('h1', 'Create the first user').should('be.visible');
+    cy.title().should('equal', 'Create the first user · AIM');
+    cy.get('h1').should('have.length', 1);
     checkEveryLook();
   });
 
@@ -34,6 +36,8 @@ describe('accessibility: sign-in pages', () => {
     cy.setupAndLogin();
     cy.clearCookie('aim_session');
     visitLogin();
+    cy.title().should('equal', 'Sign in · AIM');
+    cy.get('h1').should('have.length', 1);
     checkEveryLook();
     tabThroughBothSizes({ atLeast: 5 }).should('deep.equal', [
       'Skip to content',

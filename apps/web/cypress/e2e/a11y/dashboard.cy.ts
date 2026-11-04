@@ -30,6 +30,9 @@ describe('accessibility: dashboard', () => {
     cy.visit('/');
     cy.contains('output', 'No exporters enabled. Imports are paused.').should('be.visible');
     cy.contains('Plug in a camera or card reader.').should('be.visible');
+    // Named in the tab, and one h1 for a screen reader (the top bar shows where you are).
+    cy.title().should('equal', 'Dashboard · AIM');
+    cy.get('h1').should('have.length', 1).and('have.text', 'Dashboard').and('have.class', 'sr-only');
     checkEveryLook();
 
     tabThroughBothSizes({ atLeast: 9 }).should('deep.equal', [

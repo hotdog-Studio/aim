@@ -14,9 +14,8 @@ const VARIANTS: Record<Variant, string> = {
   default:
     'border-zinc-300 bg-white text-zinc-900 enabled:hover:bg-zinc-100 ' +
     'dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:enabled:hover:bg-zinc-800',
-  primary:
-    'border-blue-700 bg-blue-600 text-white enabled:hover:bg-blue-700 ' +
-    'dark:border-blue-500 dark:enabled:hover:bg-blue-500',
+  // Blue-700 hovered in both schemes: white on dark mode's blue-500 was 3.8:1.
+  primary: 'border-blue-700 bg-blue-600 text-white enabled:hover:bg-blue-700 dark:border-blue-500',
   danger:
     'border-zinc-300 bg-white text-red-700 enabled:hover:bg-red-50 ' +
     'dark:border-zinc-700 dark:bg-zinc-900 dark:text-red-400 dark:enabled:hover:bg-red-950',

@@ -139,7 +139,9 @@ function FileDetail({ file, exporters }: Readonly<{ file: JobFileItem; exporters
 /**
  * One file on one line: path, size, state and reason. "See details…" expands under it and
  * fetches the file's detail the first time it opens; a failed fetch is tried again on the next
- * open. A file skipped as already imported links to the job that imported it.
+ * open. A file skipped as already imported links to the job that imported it. The summary names
+ * its file for screen readers ("See details… of DCIM/…"), so a list of the rows' controls tells
+ * them apart.
  */
 export function FileRow({ item, exporters }: Readonly<{ item: JobFileItem; exporters: ExporterName[] }>): ReactElement {
   const [detail, setDetail] = useState<JobFileItem>();
@@ -161,14 +163,22 @@ export function FileRow({ item, exporters }: Readonly<{ item: JobFileItem; expor
   const status = item.status ?? 'unknown';
   return (
     <tr id={`file-${item.id}`} className="align-top">
-      <td className="font-mono break-all">{item.relpath}</td>
+      {/* At least 10rem, so a narrow screen scrolls the table instead of breaking a path every few letters. */}
+      <td className="min-w-40 font-mono break-all">{item.relpath}</td>
       <td className="num whitespace-nowrap">{formatBytes(item.size ?? 0)}</td>
       <td>
         <Badge tone={TONES[status] ?? 'muted'}>{status}</Badge>
       </td>
       <td className={MUTED}>{item.reason}</td>
       <td>
-        <Details onOpen={load}>
+        <Details
+          summary={
+            <>
+              See details…<span className="sr-only">{` of ${item.relpath}`}</span>
+            </>
+          }
+          onOpen={load}
+        >
           {item.reason === 'already_imported' && item.previous_job_id !== null && (
             <p>
               <Link href={`/jobs/${item.previous_job_id}`}>Already imported in job #{item.previous_job_id}</Link>

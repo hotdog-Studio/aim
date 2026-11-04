@@ -13,6 +13,8 @@ describe('accessibility: cards', () => {
     cy.visit('/cards');
     cy.contains('h1', 'Cards').should('be.visible');
     cy.contains('p', 'No cards seen yet.').should('be.visible');
+    cy.title().should('equal', 'Cards · AIM');
+    cy.get('h1').should('have.length', 1);
     checkEveryLook();
   });
 

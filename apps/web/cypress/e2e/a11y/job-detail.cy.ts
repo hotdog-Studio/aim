@@ -32,7 +32,12 @@ describe('accessibility: job page', () => {
   });
 
   it('a finished job: header, tiles, thumbnails, Settings used, files and log; its destination folder opened by keyboard', () => {
-    importBasic('a11y-job-finished').then(visitJob);
+    importBasic('a11y-job-finished').then((job) => {
+      visitJob(job);
+      // The tab names the job, and the page has one h1 (WCAG 2.4.2).
+      cy.title().should('equal', `Job #${job.id} · AIM`);
+    });
+    cy.get('h1').should('have.length', 1);
     // Four thumbnails and the raw file's plain tile.
     cy.get('section[aria-label="Thumbnails"] a').should('have.length', 5);
     cy.contains('h2', 'Settings used').should('be.visible');
@@ -48,7 +53,8 @@ describe('accessibility: job page', () => {
       'All 7',
       'Skipped 0',
       'Download CSV',
-      'See details…',
+      // Each row's summary names its file, so a list of the controls tells them apart.
+      'See details… of DCIM/100MSDCF/DSC00001.JPG',
       'Download log',
     ]);
 
@@ -126,6 +132,9 @@ describe('accessibility: job page', () => {
     cy.waitForJob().as('first', { type: 'static' }).its('status').should('eq', 'partial');
     cy.get<JobItem>('@first').then(visitJob);
     cy.contains('button', 'Retry failed').should('be.enabled');
+    // The exporter that failed says so by a mark as well as its red (WCAG 1.4.1).
+    cy.get('h1').find('[title^="backup:"]').should('contain.text', '✕').and('contain.text', 'failed');
+    cy.get('h1').find('[title^="nas:"]').should('have.text', 'N');
     checkEveryLook();
     tabThroughBothSizes({ atLeast: 30 }).should('include', 'Retry failed');
 

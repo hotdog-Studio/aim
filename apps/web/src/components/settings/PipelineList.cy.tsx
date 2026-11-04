@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { PAGE, contrastOf } from '../../../cypress/support/contrast.ts';
 import type { PluginDescription, PluginLoadError } from '@aim/core/plugins';
 import type { ExporterInstance, TransformInstance } from '@aim/core/settings';
 import type { FieldError } from '../../lib/api.ts';
@@ -118,6 +119,23 @@ describe('<PipelineList>', () => {
       .then((handles) => [...handles].map((h) => h.getAttribute('aria-label')))
       .should('deep.equal', ['Drag JPG copies to reorder', 'Drag NAS to reorder', 'Drag Photos to reorder']);
   });
+
+  for (const scheme of ['light', 'dark'] as const) {
+    it(`draws the drag handle at 3:1 against the page in ${scheme}, a graphic that marks a control (WCAG 1.4.11)`, () => {
+      cy.emulateColorScheme(scheme);
+      cy.mount(
+        <div data-page className={PAGE}>
+          <Harness initial={{ transforms: [], exporters: [nas] }} onChange={cy.stub()} />
+        </div>,
+      );
+      cy.get('[aria-label="Drag NAS to reorder"]').should(($handle) => {
+        const handle = $handle[0];
+        const page = handle?.closest('[data-page]');
+        if (handle === undefined || page === null || page === undefined) throw new Error('No handle on the page');
+        expect(contrastOf(handle, page, 'text').ratio, 'the handle against the page').to.be.at.least(3);
+      });
+    });
+  }
 
   it('reorders by dragging a row by its handle onto another of the same list', () => {
     mount({ transforms: [jpg] });
