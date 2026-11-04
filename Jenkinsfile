@@ -12,6 +12,8 @@
 //                          into its own tailnet service VIP, so the push goes over loopback)
 //   AIM_GIT_CREDENTIALS_ID fallback for the checkout credential when scm.userRemoteConfigs
 //                          is not script-approved (the Version/Release stages push tags with it)
+//   AIM_ALLOW_LOOP         '1' runs 'Run Loop Tests' (needs a Docker host that allows --privileged
+//                          and a kernel with the exfat and ntfs3 drivers); anything else skips it
 // Credentials: Secret text `ntfy-ci-token` (shared with the other jobs).
 //
 // VERSIONING + RELEASE (docs/versioning.md). scripts/ci-version.sh derives 1.<sprint>.<patch>:
@@ -160,6 +162,21 @@ node {
         junit testResults: 'results/vitest/test-results.xml', skipPublishingChecks: true
         archiveArtifacts artifacts: 'coverage/lcov.info', allowEmptyArchive: true
         stopIfFailed('Unit/integration tests')
+    }
+
+    stage('Run Loop Tests') {
+        // The Linux loop-image suite (apps/worker/src/sources/block.loop.test.ts, R191): exFAT, FAT32
+        // and NTFS images through the worker's real lsblk → blkid → mount -o ro path, as root in a
+        // privileged throwaway container (scripts/preflight-loop.mjs, as `corepack pnpm
+        // preflight:loop` locally). This agent is a DooD container, so sudo here would give neither
+        // CAP_SYS_ADMIN nor /dev/loop-control. The owner turns it on with the global (R176).
+        if (env.AIM_ALLOW_LOOP == '1') {
+            runGated('node scripts/preflight-loop.mjs')
+            junit testResults: 'results/vitest-loop/test-results.xml', skipPublishingChecks: true, allowEmptyResults: true
+            stopIfFailed('Loop tests')
+        } else {
+            echo 'Skipping loop tests — the Jenkins global AIM_ALLOW_LOOP is not 1 (it needs a host that allows privileged containers)'
+        }
     }
 
     stage('Build image') {
