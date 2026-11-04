@@ -3,15 +3,14 @@
 // its CSRF token in this module, because `Cypress.env()` is switched off (allowCypressEnv: false).
 // The test hooks need both (R153), and a reset deletes every user and session, so `resetAim` logs in
 // first and leaves the stack at first run: a spec's beforeEach is `cy.resetAim()`, then, unless it
-// tests the first run itself, `cy.setupAndLogin()`.
-import type { JobRow } from '@aim/core/db';
-import type { JobStatus } from '@aim/core/events';
+// tests the first run itself, `cy.setupAndLogin()`. Waiting for the stack is a node-side poll
+// (cypress/tasks.ts, R207): the browser never waits a fixed time.
 import type { FolderLayout } from '@aim/core/layout';
 import type { AppSettings } from '@aim/core/settings';
-import { PASSWORD, USERNAME } from './stack.ts';
+import type { JobItem, StackAnswer, StackSession } from '../tasks.ts';
+import { PASSWORD, USERNAME, taskTimeout } from './stack.ts';
 
-/** A job as `GET /api/jobs` lists it (the counters as the jobs table holds them). */
-export type JobItem = Omit<JobRow, 'settings_snapshot' | 'status'> & { status: JobStatus };
+export type { JobItem } from '../tasks.ts';
 
 /** The folder exporter's options besides `root` (apps/worker/src/exporters/folder.ts `FolderConfigSchema`). */
 export type FolderOptions = Partial<FolderLayout> & {
@@ -42,6 +41,8 @@ declare global {
       resetAim(): Chainable<void>;
       /** `/api/auth/setup` (a 409 once a user exists is fine), then a login whose session the other commands use. */
       setupAndLogin(username?: string, password?: string): Chainable<void>;
+      /** That session as a node-side task sends it to the stack: its cookie and CSRF token. */
+      stackSession(): Chainable<StackSession>;
       /** `POST /api/test/<hook>` with the session's CSRF token; it must answer 204. */
       testHook(hook: 'plug' | 'unplug' | 'reset', body?: RequestBody): Chainable<void>;
       /** Copies the fixture card `test/fixtures/cards/<name>` into the fake devices folder. */
@@ -75,7 +76,6 @@ declare global {
 
 const SESSION_COOKIE = 'aim_session';
 const CSRF_HEADER = 'x-aim-csrf';
-const TERMINAL: ReadonlySet<JobStatus> = new Set(['success', 'partial', 'failed', 'cancelled']);
 const JOB_POLL_MS = 500;
 const JOB_TIMEOUT_MS = 60_000;
 /** How long a reset waits for the worker to listen (smoke.mjs gives it as long), and how often it asks. */
@@ -111,37 +111,32 @@ Cypress.Commands.add('setupAndLogin', (username = USERNAME, password = PASSWORD)
   });
 });
 
+Cypress.Commands.add('stackSession', () =>
+  cy.getCookie(SESSION_COOKIE, { log: false }).then((cookie): StackSession => {
+    if (cookie === null) throw new Error('No session: run cy.setupAndLogin() first (cy.resetAim() ends the session)');
+    return { cookie: `${SESSION_COOKIE}=${cookie.value}`, csrf: csrfToken() };
+  }),
+);
+
 Cypress.Commands.add('testHook', (hook, body) => {
   cy.request({ method: 'POST', url: `/api/test/${hook}`, headers: { [CSRF_HEADER]: csrfToken() }, body })
     .its('status')
     .should('eq', 204);
 });
 
-/**
- * The reset hook, asked again every WORKER_RETRY_MS while the web answers 503 (the worker is not
- * listening) and `deadline` has not passed; then it must answer 204.
- */
-function resetOnceWorkerListens(deadline: number): void {
-  cy.request({
-    method: 'POST',
-    url: '/api/test/reset',
-    headers: { [CSRF_HEADER]: csrfToken() },
-    failOnStatusCode: false,
-  }).then((res) => {
-    if (res.status === 503 && Date.now() < deadline) {
-      cy.wait(WORKER_RETRY_MS, { log: false });
-      resetOnceWorkerListens(deadline);
-      return;
-    }
-    expect(res.status, `POST /api/test/reset: ${JSON.stringify(res.body)}`).to.eq(204);
-  });
-}
-
 Cypress.Commands.add('resetAim', () => {
   cy.setupAndLogin();
   // /api/health turns 200 once the worker has migrated the database, a moment before the worker
-  // listens; a spec run straight after `up --wait` can get the web's 503 for the hook meanwhile.
-  cy.then(() => resetOnceWorkerListens(Date.now() + WORKER_START_MS));
+  // listens; a spec run straight after `up --wait` can get the web's 503 for the hook meanwhile,
+  // so the hook is asked again every WORKER_RETRY_MS for up to WORKER_START_MS; then it must be 204.
+  cy.stackSession()
+    .then((session) => {
+      const poll = { session, intervalMs: WORKER_RETRY_MS, timeoutMs: WORKER_START_MS };
+      return cy.task<StackAnswer>('resetStack', poll, { log: false, timeout: taskTimeout(WORKER_START_MS) });
+    })
+    .then(({ status, body }) => {
+      expect(status, `POST /api/test/reset: ${JSON.stringify(body)}`).to.eq(204);
+    });
   // The session went with every other one.
   cy.clearCookie(SESSION_COOKIE);
   cy.then(() => {
@@ -186,20 +181,10 @@ Cypress.Commands.add('jobs', () =>
   cy.request<{ items: JobItem[] }>('/api/jobs').then((res) => res.body.items),
 );
 
-/** One look at the catalogue, then another every JOB_POLL_MS until the job has ended or `deadline` passed. */
-function pollForJob(after: number, timeout: number, deadline: number): Cypress.Chainable<JobItem> {
-  return cy.request<{ items: JobItem[] }>({ url: '/api/jobs', log: false }).then(({ body }) => {
-    const [newest] = body.items.filter((j) => j.id > after).toSorted((a, b) => b.id - a.id);
-    if (newest !== undefined && TERMINAL.has(newest.status)) return cy.wrap(newest, { log: false });
-    if (Date.now() > deadline) {
-      const seen = JSON.stringify(newest ?? null);
-      throw new Error(`No job after #${after} ended within ${timeout} ms; the newest: ${seen}`);
-    }
-    cy.wait(JOB_POLL_MS, { log: false });
-    return pollForJob(after, timeout, deadline);
-  });
-}
-
+// The catalogue looked at every JOB_POLL_MS until the job has ended or `timeout` passed.
 Cypress.Commands.add('waitForJob', ({ after = 0, timeout = JOB_TIMEOUT_MS } = {}) =>
-  pollForJob(after, timeout, Date.now() + timeout),
+  cy.stackSession().then((session) => {
+    const poll = { session, intervalMs: JOB_POLL_MS, timeoutMs: timeout, after };
+    return cy.task<JobItem>('waitForJob', poll, { log: false, timeout: taskTimeout(timeout) });
+  }),
 );

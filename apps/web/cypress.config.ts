@@ -42,8 +42,9 @@ export default defineConfig({
     // The web gives the worker 30 s for a test hook (a plug copies a card, a reset waits for jobs).
     responseTimeout: 45_000,
     setupNodeEvents(on, config) {
-      // cy.task paths are relative to the repo root, two levels up (R182).
-      on('task', e2eTasks(path.resolve(config.projectRoot, '..', '..')));
+      // cy.task paths are relative to the repo root, two levels up (R182); its polls ask the stack
+      // at the base URL the specs visit.
+      on('task', e2eTasks(path.resolve(config.projectRoot, '..', '..'), config.baseUrl ?? ''));
     },
     ...junit('cypress-e2e'),
   },

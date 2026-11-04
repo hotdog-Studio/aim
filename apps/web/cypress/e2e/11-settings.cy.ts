@@ -2,7 +2,8 @@
 // read back, the layout preview and the root browser, a notifier's test and its failed last
 // delivery (R117), and an rclone instance's form filled from rclone.conf.
 import type { NotifierInstance } from '@aim/core/settings';
-import { BASIC_MEDIA, exportRoot } from '../support/stack.ts';
+import { BASIC_MEDIA, exportRoot, taskTimeout } from '../support/stack.ts';
+import type { NotifierDelivery } from '../tasks.ts';
 
 /** A port nothing in the container listens on: every delivery to it is refused at once. */
 const REFUSED_URL = 'http://127.0.0.1:9/hook';
@@ -29,27 +30,16 @@ function addWebhook(url: string, events: NotifierInstance['events']): void {
   });
 }
 
-interface NotifierHealth {
-  ok: boolean;
-  at: string;
-  error?: string;
-}
-
 /** How often `lastDelivery` asks, and for how long: a refused delivery is retried after 1, 5 and 20 s. */
 const DELIVERY_POLL_MS = 500;
 const DELIVERY_TIMEOUT_MS = 60_000;
 
 /** The worker's last delivery result for notifier `id` once it has one (`/api/state` `health.notifiers`). */
-function lastDelivery(id: string, deadline = Date.now() + DELIVERY_TIMEOUT_MS): Cypress.Chainable<NotifierHealth> {
-  return cy
-    .request<{ health: { notifiers: Record<string, NotifierHealth> } }>({ url: '/api/state', log: false })
-    .then(({ body }) => {
-      const last = body.health.notifiers[id];
-      if (last !== undefined) return cy.wrap(last);
-      if (Date.now() > deadline) throw new Error(`No delivery result for ${id} within ${DELIVERY_TIMEOUT_MS} ms`);
-      cy.wait(DELIVERY_POLL_MS, { log: false });
-      return lastDelivery(id, deadline);
-    });
+function lastDelivery(id: string): Cypress.Chainable<NotifierDelivery> {
+  return cy.stackSession().then((session) => {
+    const poll = { session, intervalMs: DELIVERY_POLL_MS, timeoutMs: DELIVERY_TIMEOUT_MS, id };
+    return cy.task<NotifierDelivery>('lastDelivery', poll, { timeout: taskTimeout(DELIVERY_TIMEOUT_MS) });
+  });
 }
 
 describe('settings', () => {

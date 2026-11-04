@@ -1,9 +1,19 @@
-// What the e2e specs and commands.ts share about the stack. Nothing here registers commands or
-// holds state, so a spec may import it (a spec importing commands.ts would bundle a second copy).
+// What the e2e specs, commands.ts and the node side (tasks.ts) share about the stack. Nothing here
+// registers commands, holds state or needs Node, so a spec may import it (a spec importing
+// commands.ts would bundle a second copy).
 
 /** The account `cy.setupAndLogin()` creates and logs in with by default. */
 export const USERNAME = 'tom';
 export const PASSWORD = 'change-me-1';
+
+/** How long one request to the stack may take (the web gives a test hook's worker call 30 s). */
+export const REQUEST_TIMEOUT_MS = 45_000;
+
+/**
+ * The `cy.task` timeout of a node-side poll bounded at `pollMs`: past its bound the poll still
+ * finishes the request in flight, then fails with its own message, which this leaves room for.
+ */
+export const taskTimeout = (pollMs: number): number => pollMs + REQUEST_TIMEOUT_MS + 5_000;
 
 /** The fixture card `basic`'s five importable files, all in `DCIM/100MSDCF/`; it has two more the import ignores. */
 export const BASIC_MEDIA: readonly string[] = [
