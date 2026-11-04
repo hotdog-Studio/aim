@@ -125,7 +125,11 @@ function insertInventory(db: Db, jobId: number, scanned: ScannedFile[]): Array<{
   );
 }
 
-/** Each listed file counted once: new, re-run for exporters without a record of it (GC7), skipped, ignored or unreadable. */
+/**
+ * Each listed file counted once: new, re-run for exporters without a record of it (GC7), skipped,
+ * ignored or unreadable. "For new exporters" also counts a file whose records are all for
+ * instances outside this job: the job's instances are new to it.
+ */
 function scanSummary(scanned: ScannedFile[], pending: PendingFile[]): string {
   const count = (status: string) => scanned.filter((s) => s.classification.status === status).length;
   const known = pending.filter((p) => p.only !== undefined).length;
@@ -257,7 +261,7 @@ async function downloadPhase(st: JobState, card: MountedCard): Promise<void> {
   // A retried file missing from the card is already settled.
   const todo = new Map<SourceFile, PendingFile>(st.pending.filter((p) => p.final === undefined).map((p) => [p.scanned, p]));
   const sidecarOf = new Map<SourceFile, PendingFile>();
-  // Each sidecar right after its file, so a batch takes them together.
+  // Each sidecar right after its file, so it is usually in the same batch (the batch caps can split them).
   const files = downloads ? [...todo].flatMap(([file, p]) => [file, ...sidecarsOf(st, p, sidecarOf)]) : [...todo.keys()];
   if (downloads) {
     setPhase(st, 'downloading');

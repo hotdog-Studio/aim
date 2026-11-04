@@ -528,9 +528,10 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
   it. After that, the camera is listed again.
 - Only the files AIM has not imported before are downloaded, during a `downloading` phase, into
   `/config/work/<job id>`. The directory is deleted when the job ends.
-- A downloaded file's sidecars (`.xmp`, `.wav`) are downloaded with it, in a retry too, for a
-  folder exporter with `sidecars` on. One that fails to download is logged, `Sidecar <relpath> not downloaded: <error>`,
-  and its file imports as usual.
+- A downloaded file's sidecars (`.xmp`, `.wav`) are downloaded with it on every camera job, in a
+  retry too, so a folder exporter with `sidecars` on can copy them. A job without one (Immich
+  alone, say) downloads them as well and needs the room. One that fails to download is logged,
+  `Sidecar <relpath> not downloaded: <error>`, and its file imports as usual.
 - Every new file and its sidecars are downloaded before the export starts, so `/config` needs room
   for all of them. Without it, the job fails before the first download with
   `Not enough free space in /config/work/<job id>: need X, Y free`.

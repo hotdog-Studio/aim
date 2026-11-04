@@ -44,7 +44,7 @@ marks anything still running `failed (interrupted)`. When it had to mark a job, 
 exits within about a second of SIGTERM, so the UI is down while the worker uses that time. The
 compose file sets `stop_grace_period: 40s` because Docker's default of 10 s would kill the worker
 part way through. If you write your own compose file, use 40 s as well: `start.mjs` kills what is
-still running at 38 s, and a grace of 38 s or less cuts the worker's close short.
+still running at 38 s, and a grace of 38 s or less can cut the worker's close short.
 
 If either process dies on its own, `start.mjs` stops the other and the container exits non-zero,
 so `restart: unless-stopped` brings both back.
