@@ -23,15 +23,17 @@
 //   AIM_LOOP_SKIP=exfat,ntfs corepack pnpm preflight:loop
 //
 // Jenkins 'Run Loop Tests' runs this script when the global AIM_ALLOW_LOOP is 1.
-import { spawn, spawnSync } from 'node:child_process';
 import console from 'node:console';
 import { randomBytes } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
+import { runner } from './run.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
+// Every command runs from the repo root with this process's environment.
+const { start, runSync } = runner(ROOT, process.env);
 const IMAGE = 'aim-loop-test';
 const CACHE_VOLUME = 'aim-loop-cache';
 const SUITE = 'apps/worker/src/sources/block.loop.test.ts';
@@ -98,9 +100,9 @@ const IN_CONTAINER = [
   'wait $!',
 ].join('\n');
 
-/** `git` in the repo root with `env`; its trimmed stdout. Throws when it fails. */
-function git(args, env = process.env) {
-  const res = spawnSync('git', args, { cwd: ROOT, env, encoding: 'utf8' });
+/** `git` in the repo root with `env` laid over this process's; its trimmed stdout. Throws when it fails. */
+function git(args, env = {}) {
+  const res = runSync('git', args, { env });
   if (res.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${res.stderr || res.error?.message}`);
   return res.stdout.trim();
 }
@@ -115,7 +117,7 @@ function workingTree() {
   const real = path.resolve(ROOT, git(['rev-parse', '--git-path', 'index']));
   if (existsSync(real)) copyFileSync(real, index);
   try {
-    const env = { ...process.env, GIT_INDEX_FILE: index };
+    const env = { GIT_INDEX_FILE: index };
     git(['add', '--all'], env);
     return git(['write-tree'], env);
   } finally {
@@ -129,7 +131,7 @@ function workingTree() {
  */
 function daemonPath(dir) {
   if (process.platform === 'win32') return dir;
-  const res = spawnSync('bash', ['scripts/ci-host-path.sh'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+  const res = runSync('bash', ['scripts/ci-host-path.sh'], { stdio: ['ignore', 'pipe', 'inherit'] });
   if (res.status !== 0) throw new Error(`scripts/ci-host-path.sh failed with exit ${res.status}`);
   return path.posix.join(res.stdout.trim(), path.relative(ROOT, dir).split(path.sep).join('/'));
 }
@@ -137,7 +139,7 @@ function daemonPath(dir) {
 /** Runs a command from the repo root, its output on the terminal and `input` on its stdin; resolves with its exit code. */
 function exitCode(command, args, input) {
   return new Promise((resolve) => {
-    const child = spawn(command, args, { cwd: ROOT, stdio: ['pipe', 'inherit', 'inherit'] });
+    const child = start(command, args, { stdio: ['pipe', 'inherit', 'inherit'] });
     child.on('error', (err) => {
       console.error(`${command} could not start: ${err.message}`);
       resolve(1);
@@ -172,8 +174,8 @@ function containerArgs(results) {
 /** The suite on `tree` in the container; resolves with the container's exit code. */
 function runSuite(tree, results) {
   return new Promise((resolve) => {
-    const archive = spawn('git', ['archive', '--format=tar', tree], { cwd: ROOT, stdio: ['ignore', 'pipe', 'inherit'] });
-    const docker = spawn('docker', containerArgs(results), { cwd: ROOT, stdio: ['pipe', 'inherit', 'inherit'] });
+    const archive = start('git', ['archive', '--format=tar', tree], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const docker = start('docker', containerArgs(results), { stdio: ['pipe', 'inherit', 'inherit'] });
     archive.stdout.pipe(docker.stdin);
     // A terminal's Ctrl+C reaches docker itself, which hands it to the container's traps; a signal
     // sent to this process alone is passed on (on POSIX: on Windows, kill() would end docker at once
