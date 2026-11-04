@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { exportResults, importedFiles, jobFiles, jobLog, jobs, notificationLog, openDb, settings, volumes } from '@aim/core/db';
 import type { Db, JobRow } from '@aim/core/db';
 import type { JobView } from '@aim/core/events';
+import type { NotifyEvent } from '@aim/core/notifications';
 import type { ExporterType, NotifierType, Source } from '@aim/core/plugins';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
@@ -15,6 +16,10 @@ import { createWorker } from './app.ts';
 import type { WorkerHandle } from './app.ts';
 import { folderExporter } from './exporters/folder.ts';
 import type { FolderConfigSchema } from './exporters/folder.ts';
+import { runImport } from './importer.ts';
+import type { ImportDeps } from './importer.ts';
+import { CancelToken } from './jobs.ts';
+import { INTERRUPTED, failUnfinished } from './lifecycle.ts';
 
 const DCIM = path.join('DCIM', '100MSDCF');
 
@@ -89,6 +94,15 @@ const readJob = (configDir: string, jobId: number): JobRow =>
 
 const fileStatuses = (configDir: string, jobId: number): Array<string | null> =>
   readDb(configDir, (db) => db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all().map((f) => f.status));
+
+/** A notifier type whose every send is `send()`. */
+const notifierType = (typeId: string, send: () => Promise<void>): NotifierType => ({
+  pluginKind: 'notifier',
+  typeId,
+  displayName: typeId,
+  config: z.object({}),
+  create: () => ({ validate: async () => [], test: async () => ({ ok: true, message: 'ok' }), send }),
+});
 
 describe('stop() with a job running', () => {
   it('ends the job failed/interrupted at a file boundary and leaves no work dir', async () => {
@@ -166,11 +180,14 @@ describe('stop() with a job that outlives the grace', () => {
     await writeTinyJpeg(path.join(fakeDir, 'card', DCIM, 'DSC01.JPG'), { DateTimeOriginal: '2026:10:23 14:30:01' });
     const worker = await startRaw(configDir, { AIM_FAKE_DEVICES: fakeDir });
     worker.plugins.register(deaf);
+    // A notifier that takes 300 ms, so its delivery needs the drain after failRunning (R223).
+    worker.plugins.register(notifierType('slow', () => delay(300)));
     await until(worker, () => worker.devices.list().some((d) => d.id === 'fake-card' && d.state === 'waiting'));
     const doc = {
       version: 1,
       general: { auto_import: false },
       exporters: [{ id: 'nas', type: 'deaf', name: 'NAS', order: 0, enabled: true, config: {} }],
+      notifiers: [{ id: 'phone', type: 'slow', name: 'Phone', events: ['job.problem'] }],
     };
     worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
     worker.settings.reload();
@@ -206,6 +223,10 @@ describe('stop() with a job that outlives the grace', () => {
     expect(terminal.map((v) => v.status)).toEqual(['failed']);
     const problems = dispatch.mock.calls.map(([ev]) => ev).filter((ev) => ev.name === 'job.problem');
     expect(problems.map((ev) => [ev.job?.id, ev.message])).toEqual([[jobId, 'interrupted']]);
+    // The grace was spent, yet the drain gave it time to go out.
+    expect(readDb(configDir, (db) => db.select().from(notificationLog).all())).toMatchObject([
+      { notifier_id: 'phone', event: 'job.problem', job_id: jobId, ok: 1 },
+    ]);
     expect(failedRow).toMatchObject({ status: 'failed', message: 'interrupted', files_done: 0, bytes_done: 0 });
     expect(failedRow?.finished_at).toBeTruthy();
     // The frame is the live view; its counters are the ones failRunning recomputed from the rows.
@@ -223,18 +244,62 @@ describe('stop() with a job that outlives the grace', () => {
     expect(row.finished_at).toBe(failedRow?.finished_at);
     expect(fileStatuses(configDir, jobId)).toEqual(['imported']);
   }, 60_000);
+
+  it('keeps the end failRunning wrote while the after-export step ran (R224)', async () => {
+    const configDir = await tempDir();
+    const fakeDir = path.join(configDir, 'fake');
+    await mkdir(path.join(fakeDir, 'card', DCIM), { recursive: true });
+    for (const sec of ['01', '02']) {
+      await writeTinyJpeg(path.join(fakeDir, 'card', DCIM, `DSC${sec}.JPG`), { DateTimeOriginal: `2026:10:23 14:30:${sec}` });
+    }
+    const worker = await startRaw(configDir, { AIM_FAKE_DEVICES: fakeDir });
+    await until(worker, () => worker.devices.list().some((d) => d.id === 'fake-card' && d.state === 'waiting'));
+    const doc = {
+      version: 1,
+      general: { auto_import: false },
+      exporters: [{ id: 'nas', type: 'folder', name: 'NAS', order: 0, enabled: true, config: { root: path.join(configDir, 'nas') } }],
+    };
+    worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
+    worker.settings.reload();
+    const { id } = worker.db
+      .insert(jobs)
+      .values({ volume_id: 'fake-card', trigger: 'manual', status: 'running' })
+      .returning({ id: jobs.id })
+      .get();
+    const token = new CancelToken();
+    const failedAt = new Date('2026-10-25T10:00:00.000Z');
+    const events: NotifyEvent[] = [];
+    const deps: ImportDeps = {
+      db: worker.db,
+      bus: worker.bus,
+      devices: worker.devices,
+      settings: worker.settings,
+      plugins: worker.plugins,
+      queue: worker.queue,
+      configDir,
+      tz: 'UTC',
+      // The step outlives the grace: the shutdown cancels the job, then failRunning ends its row.
+      afterExport: async (jobId) => {
+        token.cancel(INTERRUPTED);
+        failUnfinished(worker.db, INTERRUPTED, failedAt, [jobId]);
+      },
+      notify: (ev) => events.push(ev),
+    };
+
+    const status = await runImport(deps, { id, volumeId: 'fake-card', trigger: 'manual' }, token);
+
+    expect(status).toBe('failed');
+    expect(worker.db.select().from(jobs).where(eq(jobs.id, id)).get()).toMatchObject({
+      status: 'failed',
+      message: 'interrupted',
+      finished_at: failedAt.toISOString(),
+      files_done: 2,
+    });
+    expect(events).toEqual([]);
+  }, 60_000);
 });
 
 describe('stop() and notifications still going out (R116)', () => {
-  /** A notifier type whose every send is `send()`. */
-  const notifierType = (typeId: string, send: () => Promise<void>): NotifierType => ({
-    pluginKind: 'notifier',
-    typeId,
-    displayName: typeId,
-    config: z.object({}),
-    create: () => ({ validate: async () => [], test: async () => ({ ok: true, message: 'ok' }), send }),
-  });
-
   /** A worker with one instance of `type` taking system errors, one of which is already on its way. */
   async function sending(type: NotifierType, lines: string[]): Promise<{ worker: WorkerHandle; configDir: string }> {
     const configDir = await tempDir();

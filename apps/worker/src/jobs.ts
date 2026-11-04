@@ -313,13 +313,15 @@ export class JobQueue {
 
   /**
    * Safety net when `run` rejects (the importer normally writes its own terminal row): the
-   * failure, or for a job that was cancelled the R6 outcome of its cancel reason.
+   * failure, or for a job that was cancelled the R6 outcome of its cancel reason. A job a forced
+   * shutdown already ended and abandoned keeps its row and its one `job.problem` (R224).
    */
   private recordRejection(job: QueuedJob, token: CancelToken, e: unknown): JobStatus {
     const { status, message } = token.cancelled
       ? cancelOutcome(token.reason)
       : { status: 'failed' as const, message: messageOf(e) };
     this.deps.bus.log(job.id, 'error', `Job ended by an error: ${messageOf(e)}`);
+    if (!this.views.has(job.id)) return status;
     try {
       this.deps.db
         .update(jobs)

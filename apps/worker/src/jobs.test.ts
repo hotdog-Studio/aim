@@ -7,6 +7,7 @@ import { Bus } from './bus.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
 import { CancelToken, JobQueue, cancelOutcome } from './jobs.ts';
 import type { QueuedJob } from './jobs.ts';
+import { INTERRUPTED, failUnfinished } from './lifecycle.ts';
 
 interface Deferred {
   job: QueuedJob;
@@ -252,6 +253,23 @@ describe('JobQueue', () => {
     expect(t.queue.isBusy('v1')).toBe(false);
     // Its own end streams nothing: no progress frame, no second terminal frame.
     expect(t.events.slice(before).filter((e) => e.type === 'job' && e.job.id === a)).toEqual([]);
+  });
+
+  it('leaves the row and the notifications of an abandoned job whose run then rejects (R224)', async () => {
+    const t = setup(1);
+    const a = await t.queue.enqueue('v1', 'auto');
+    await settle();
+    // What a forced shutdown does: the token is cancelled, then failRunning ends the row and abandons it.
+    t.started[0]?.token.cancel(INTERRUPTED);
+    failUnfinished(t.db, INTERRUPTED, new Date('2026-10-25T09:59:00.000Z'), [a]);
+    const ended = t.row(a);
+    t.queue.abandon([a]);
+
+    t.started[0]?.reject(new Error('session closed'));
+    await t.queue.drain();
+    expect(t.row(a)).toEqual(ended);
+    expect(t.notified).toEqual([]);
+    expect(t.finished).toEqual([[a, 'failed']]);
   });
 
   it('raising maxConcurrent lets the next pick start more jobs', async () => {

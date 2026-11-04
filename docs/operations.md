@@ -393,8 +393,9 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
 - It asks running jobs to stop and gives them 5 seconds. They end `failed` with `interrupted`,
   either on their own or marked so when the 5 seconds are up, and each sends one `job.problem`.
   A job marked so keeps that end if its run still finishes later: only its file counts change.
-- Notifications get what is left of those 5 seconds, so that `job.problem` may not go out. A job
-  still `running` when the worker exits sends its `job.problem` at the next start.
+- Notifications get what is left of those 5 seconds. When jobs had to be marked, the 5 seconds are
+  spent, and notifications get up to 5 seconds more of their own. A job still `running` when the
+  worker exits sends its `job.problem` at the next start.
 - It then stops rcd and closes the database. Cards it leaves mounted are cleaned up at the next
   start.
 - The whole shutdown is cut off after 15 seconds. The worker exits with code 1, the container exits,

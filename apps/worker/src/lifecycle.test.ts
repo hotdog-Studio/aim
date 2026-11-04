@@ -228,8 +228,8 @@ describe('shutdown and signal handlers', () => {
     await vi.advanceTimersByTimeAsync(29_999);
     expect(calls).toEqual(['stopAccepting']);
     await vi.advanceTimersByTimeAsync(1);
-    // The grace is spent: notifications get no time of their own.
-    expect(calls).toEqual(['stopAccepting', 'failRunning:interrupted', 'drainNotifications:0', 'close']);
+    // The grace is spent, yet the job.problem failRunning raised gets 5 s of its own (R223).
+    expect(calls).toEqual(['stopAccepting', 'failRunning:interrupted', 'drainNotifications:5000', 'close']);
     expect(exit).toHaveBeenCalledWith(0);
   });
 
@@ -264,6 +264,24 @@ describe('shutdown and signal handlers', () => {
     await done;
     expect(calls).toEqual(['stopAccepting', 'drainNotifications:5000', 'close']);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('after a forced fail, holds a drain that never settles to 5 s of its own, then closes (R223)', async () => {
+    const { calls, target } = stub({
+      waitForFileBoundary: () => new Promise<boolean>(() => {}),
+      drainNotifications: (ms) => {
+        calls.push(`drainNotifications:${ms}`);
+        return new Promise<boolean>(() => {});
+      },
+    });
+    const done = shutdown(target, 1000);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(calls).toEqual(['stopAccepting', 'failRunning:interrupted', 'drainNotifications:5000']);
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(calls).not.toContain('close');
+    await vi.advanceTimersByTimeAsync(1);
+    await done;
+    expect(calls).toEqual(['stopAccepting', 'failRunning:interrupted', 'drainNotifications:5000', 'close']);
   });
 
   it('runs once for a second signal and exits 1 when shutdown throws', async () => {
@@ -327,7 +345,7 @@ describe('the crash policy (R161)', () => {
     expect(exit).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(1);
-    expect(calls).toEqual(['stopAccepting', 'failRunning:interrupted', 'drainNotifications:0', 'close']);
+    expect(calls).toEqual(['stopAccepting', 'failRunning:interrupted', 'drainNotifications:5000', 'close']);
     expect(exit.mock.calls).toEqual([[1]]);
   });
 

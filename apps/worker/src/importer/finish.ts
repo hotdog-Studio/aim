@@ -88,6 +88,19 @@ function settledCounts(st: JobState): { rows: JobFileRow[]; counts: Counts } {
   return { rows, counts: countsFromRows(rows, results) };
 }
 
+/** The status the job's row already ended with, if it has: a forced shutdown failed it (R209). */
+function storedEnd(st: JobState): JobStatus | undefined {
+  const stored = st.deps.db.select({ status: jobs.status }).from(jobs).where(eq(jobs.id, st.job.id)).get()?.status;
+  return isTerminal(stored) ? stored : undefined;
+}
+
+/** A job that has already ended keeps that end: its files settle and its counters follow them. */
+function keepEnd(st: JobState, ended: JobStatus): JobStatus {
+  const { rows, counts } = settledCounts(st);
+  updateJob(st, counterColumns(counts, rows));
+  return ended;
+}
+
 /**
  * Settles every file, derives the counters and the outcome from the rows, runs the after-export
  * step (thumbnails), then writes the terminal row and notifies. The work dir is removed by the caller.
@@ -95,18 +108,18 @@ function settledCounts(st: JobState): { rows: JobFileRow[]; counts: Counts } {
  * keeps that end: its files settle and its counters follow them, nothing else is written or sent.
  */
 export async function finishPhase(st: JobState): Promise<JobStatus> {
-  const stored = st.deps.db.select({ status: jobs.status }).from(jobs).where(eq(jobs.id, st.job.id)).get()?.status;
-  if (isTerminal(stored)) {
-    const { rows, counts } = settledCounts(st);
-    updateJob(st, counterColumns(counts, rows));
-    return stored;
-  }
+  const ended = storedEnd(st);
+  if (ended !== undefined) return keepEnd(st, ended);
   setPhase(st, 'finishing');
   const { rows, counts } = settledCounts(st);
   const outcome = outcomeOf(st, counts);
   // R120: every file has settled, so the outcome is fixed before the after-export step; a cancel
   // or a pulled card while it runs stops it and leaves the job as its files determined.
   await runAfterExport(st);
+  // The shutdown may have failed the job while the step ran (R224); this read and the write below
+  // run with no await between them.
+  const endedMeanwhile = storedEnd(st);
+  if (endedMeanwhile !== undefined) return keepEnd(st, endedMeanwhile);
   updateJob(st, {
     status: outcome.status,
     message: outcome.message,

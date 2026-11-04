@@ -117,6 +117,12 @@ export function pruneJobLog(db: Db, days = 90, now: Date = new Date()): number {
 /** The most a shutdown waits for notifications still going out, and never more than the grace left (R116). */
 export const NOTIFY_DRAIN_MS = 5000;
 
+/**
+ * What notifications get after `failRunning` (R223): the grace is spent by then, and the
+ * `job.problem` it raised gets this much of its own.
+ */
+export const NOTIFY_DRAIN_FLOOR_MS = 5000;
+
 export interface Stoppable {
   /** Stops polling for cards and picking up queued jobs. */
   stopAccepting(): void;
@@ -131,15 +137,15 @@ export interface Stoppable {
 
 /**
  * The one shutdown sequence: stop taking work, give running jobs `graceMs` to end, give the
- * notifications they raised what is left of it (at most 5 s), then close.
+ * notifications they raised what is left of it (at most 5 s), then close. Jobs that outlive the
+ * grace are failed, and their notifications get 5 s of their own (R223).
  */
 export async function shutdown(target: Stoppable, graceMs: number): Promise<void> {
   const deadline = Date.now() + graceMs;
   target.stopAccepting();
-  if (target.runningJobs() > 0 && !(await trueWithin(target.waitForFileBoundary(graceMs), graceMs))) {
-    await target.failRunning(INTERRUPTED);
-  }
-  const drainMs = Math.min(NOTIFY_DRAIN_MS, Math.max(0, deadline - Date.now()));
+  const forced = target.runningJobs() > 0 && !(await trueWithin(target.waitForFileBoundary(graceMs), graceMs));
+  if (forced) await target.failRunning(INTERRUPTED);
+  const drainMs = forced ? NOTIFY_DRAIN_FLOOR_MS : Math.min(NOTIFY_DRAIN_MS, Math.max(0, deadline - Date.now()));
   await trueWithin(target.drainNotifications(drainMs), drainMs);
   await target.close();
 }
