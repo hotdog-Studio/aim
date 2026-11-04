@@ -1,18 +1,24 @@
 // The palette's contrast (WCAG 2.1 1.4.3 and 1.4.11), measured from the colours the browser
 // computes for the components, in light and in dark: text at least 4.5:1 (all of it is 12 or
 // 14 px), the parts that identify a control or show its state or its focus at least 3:1.
-// docs/accessibility.md's ratio table lists these pairs. A sample renders the component itself
-// where that is cheap, otherwise the classes its component writes, named beside it; what WCAG
-// exempts (a disabled control, decoration) is measured for the record only.
+// docs/accessibility.md's ratio table lists these pairs. A sample renders the component itself;
+// where the browser cannot show the pair at rest (a hover, a focus ring, a progress bar's
+// pseudo-elements), it paints the classes the component writes, and a test below checks that the
+// component writes exactly those, so a changed token fails here too. What WCAG exempts (a disabled
+// control, decoration) is measured for the record only.
 import type { ReactElement } from 'react';
 import { PAGE, contrastOf } from '../../../cypress/support/contrast.ts';
 import type { Paint } from '../../../cypress/support/contrast.ts';
+import { TopBar } from '../TopBar.tsx';
 import { FileTree } from '../job/FileTree.tsx';
+import { ThumbStrip } from '../job/ThumbStrip.tsx';
 import { ExporterChips } from '../jobs/ExporterChips.tsx';
 import { Pagination } from '../jobs/Pagination.tsx';
+import { TokenPalette } from '../settings/TokenPalette.tsx';
 import { Badge } from './Badge.tsx';
 import { Button } from './Button.tsx';
 import { Details } from './Details.tsx';
+import { ProgressBar } from './ProgressBar.tsx';
 import { Table } from './Table.tsx';
 import { ERROR, HINT, LINK_BUTTON, MUTED, WARNING } from './text.ts';
 
@@ -26,15 +32,27 @@ interface Sample {
   node: ReactElement;
 }
 
-/** The background each Button variant hovers to, light then dark, as Button.tsx writes it. */
-const HOVER_BACKGROUNDS = {
-  default: ['bg-zinc-100', 'dark:bg-zinc-800'],
-  primary: ['bg-blue-700'],
-  danger: ['bg-red-50', 'dark:bg-red-950'],
-} as const;
+// The classes the copied samples paint, as their components write them (the tests at the end
+// hold the components to them).
 
-const hovered = (variant: keyof typeof HOVER_BACKGROUNDS, text: string): ReactElement => (
-  <span className={`${HOVER_BACKGROUNDS[variant].join(' ')} ${text}`}>Save</span>
+/** Each Button variant hovered: the background it hovers to and the text it keeps, light then dark. */
+const HOVERED = {
+  default: { bg: ['bg-zinc-100', 'dark:bg-zinc-800'], text: ['text-zinc-900', 'dark:text-zinc-100'] },
+  primary: { bg: ['bg-blue-700'], text: ['text-white'] },
+  danger: { bg: ['bg-red-50', 'dark:bg-red-950'], text: ['text-red-700', 'dark:text-red-400'] },
+} as const;
+type Variant = keyof typeof HOVERED;
+
+/** The ring Button, ThumbStrip's tiles and TokenPalette's chips draw at focus-visible, in both schemes. */
+const RING = ['outline-2', 'outline-offset-1', 'outline-blue-600'];
+/** ProgressBar's track and fill. */
+const TRACK = ['bg-zinc-200', 'dark:bg-zinc-800'];
+const FILL = ['bg-blue-600', 'dark:bg-blue-500'];
+/** PipelineList's drag handle; PipelineList.cy.tsx measures the handle itself. */
+const HANDLE = ['text-zinc-500', 'dark:text-zinc-400'];
+
+const hovered = (variant: Variant): ReactElement => (
+  <span className={[...HOVERED[variant].bg, ...HOVERED[variant].text].join(' ')}>Save</span>
 );
 
 const SAMPLES: readonly Sample[] = [
@@ -52,16 +70,11 @@ const SAMPLES: readonly Sample[] = [
   { name: 'Badge muted', min: 4.5, paint: 'text', node: <Badge tone="muted">cancelled</Badge> },
   { name: 'Badge info', min: 4.5, paint: 'text', node: <Badge tone="info">running</Badge> },
   { name: 'Button', min: 4.5, paint: 'text', node: <Button>Save</Button> },
-  { name: 'Button, hovered', min: 4.5, paint: 'text', node: hovered('default', 'text-zinc-900 dark:text-zinc-100') },
+  { name: 'Button, hovered', min: 4.5, paint: 'text', node: hovered('default') },
   { name: 'Primary button', min: 4.5, paint: 'text', node: <Button variant="primary">Sign in</Button> },
-  { name: 'Primary button, hovered', min: 4.5, paint: 'text', node: hovered('primary', 'text-white') },
+  { name: 'Primary button, hovered', min: 4.5, paint: 'text', node: hovered('primary') },
   { name: 'Danger button', min: 4.5, paint: 'text', node: <Button variant="danger">Forget history</Button> },
-  {
-    name: 'Danger button, hovered',
-    min: 4.5,
-    paint: 'text',
-    node: hovered('danger', 'text-red-700 dark:text-red-400'),
-  },
+  { name: 'Danger button, hovered', min: 4.5, paint: 'text', node: hovered('danger') },
   { name: 'Disabled button (exempt: inactive)', min: 0, paint: 'text', node: <Button disabled>Retry failed</Button> },
   {
     name: 'Table header',
@@ -93,11 +106,11 @@ const SAMPLES: readonly Sample[] = [
     node: <ExporterChips summary={[{ exporter_id: 'nas', done: 3, skipped: 0, failed: 2 }]} exporters={[{ id: 'nas', name: 'nas' }]} />,
   },
   {
-    // ThumbStrip.tsx's tile for a file without a thumbnail.
-    name: 'Thumbnail tile without a thumbnail',
+    name: 'Thumbnail tile without a thumbnail (ThumbStrip)',
     min: 4.5,
     paint: 'text',
-    node: <span className="bg-zinc-100 text-zinc-600 dark:bg-zinc-900 dark:text-zinc-400">raw</span>,
+    pick: 'a',
+    node: <ThumbStrip jobId={1} files={[{ rowid: 1, relpath: 'DCIM/100MSDCF/DSC00003.ARW', kind: 'photo', thumb: false }]} />,
   },
   { name: 'Text field', min: 4.5, paint: 'text', node: <input aria-label="Root" defaultValue="/import/nas" /> },
   {
@@ -121,11 +134,11 @@ const SAMPLES: readonly Sample[] = [
     node: <Pagination page={1} per_page={50} total={1000} href={(p) => `/jobs?page=${p}`} />,
   },
   {
-    // TopBar.tsx's `·` between the sections, aria-hidden.
-    name: 'Top bar separator (exempt: decoration)',
+    name: 'Top bar separator (TopBar; exempt: decoration)',
     min: 0,
     paint: 'text',
-    node: <span className="text-zinc-400">·</span>,
+    pick: 'nav span[aria-hidden]',
+    node: <TopBar username="tom" active="jobs" />,
   },
   { name: 'Text field border', min: 3, paint: 'border', node: <input aria-label="Root" /> },
   {
@@ -139,33 +152,26 @@ const SAMPLES: readonly Sample[] = [
     ),
   },
   {
-    // Button.tsx, ThumbStrip.tsx and TokenPalette.tsx draw this ring at focus-visible; the other
-    // controls keep the browser's own two-tone ring.
+    // The other controls keep the browser's own two-tone ring.
     name: 'Focus ring',
     min: 3,
     paint: 'outline',
-    node: <span className="outline-2 outline-offset-1 outline-blue-600">Save</span>,
+    node: <span className={RING.join(' ')}>Save</span>,
   },
   {
-    // ProgressBar.tsx's fill (::-webkit-progress-value) on its track: a pseudo-element's colours
-    // cannot be read, so its classes on two boxes.
+    // A pseudo-element's colours (::-webkit-progress-value on ::-webkit-progress-bar) cannot be
+    // read, so the bar's classes on two boxes.
     name: 'Progress bar fill against its track',
     min: 3,
     paint: 'background',
     pick: 'span > span',
     node: (
-      <span className="block h-2 bg-zinc-200 dark:bg-zinc-800">
-        <span className="block h-2 w-1/2 bg-blue-600 dark:bg-blue-500" />
+      <span className={`block h-2 ${TRACK.join(' ')}`}>
+        <span className={`block h-2 w-1/2 ${FILL.join(' ')}`} />
       </span>
     ),
   },
-  {
-    // PipelineList.tsx's drag handle (role="img"): a graphic that identifies a control.
-    name: 'Drag handle',
-    min: 3,
-    paint: 'text',
-    node: <span className="text-zinc-500 dark:text-zinc-400">⠿</span>,
-  },
+  { name: 'Drag handle', min: 3, paint: 'text', node: <span className={HANDLE.join(' ')}>⠿</span> },
 ];
 
 /** A sample's measured pair, as the failure message and the command log show it. */
@@ -190,7 +196,50 @@ function Palette(): ReactElement {
   );
 }
 
+/** A class's variants and its utility, split at the colons outside brackets: `[&::x]:bg-y` is two parts. */
+function partsOf(cls: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let part = '';
+  for (const ch of cls) {
+    if (ch === '[') depth += 1;
+    else if (ch === ']') depth -= 1;
+    if (ch === ':' && depth === 0) {
+      parts.push(part);
+      part = '';
+    } else {
+      part += ch;
+    }
+  }
+  return [...parts, part];
+}
+
+/**
+ * The element's classes for `utility` (a prefix such as `bg-`) that apply exactly under
+ * `variants`, written without them and keeping `dark:`: under ['enabled', 'hover'],
+ * `dark:enabled:hover:bg-zinc-800` reads `dark:bg-zinc-800`. With no variants, the classes that
+ * always apply, light or dark.
+ */
+function classesUnder($el: JQuery, variants: readonly string[], utility: string): string[] {
+  return ($el.attr('class') ?? '')
+    .split(/\s+/)
+    .filter(Boolean)
+    .flatMap((cls) => {
+      const parts = partsOf(cls);
+      const name = parts.pop() ?? '';
+      const others = parts.filter((p) => p !== 'dark');
+      const exact = others.length === variants.length && variants.every((v) => others.includes(v));
+      if (!exact || !name.startsWith(utility)) return [];
+      return [parts.includes('dark') ? `dark:${name}` : name];
+    });
+}
+
 describe('the palette’s contrast (WCAG 1.4.3, 1.4.11)', () => {
+  beforeEach(() => {
+    // The top bar's session touch.
+    cy.intercept('GET', '/api/state', { statusCode: 200, body: {} });
+  });
+
   for (const scheme of ['light', 'dark'] as const) {
     it(`gives text 4.5:1, and a control's boundary, state and focus ring 3:1, in ${scheme}`, () => {
       cy.emulateColorScheme(scheme);
@@ -199,23 +248,51 @@ describe('the palette’s contrast (WCAG 1.4.3, 1.4.11)', () => {
       cy.get('[data-page]').then(($page) => {
         const page = $page[0] as HTMLElement;
         const measured = [...page.querySelectorAll<HTMLElement>('[data-sample]')].map((s) => measure(s, page));
-        Cypress.log({ name: 'contrast', message: measured.map((m) => m.line).join('\n') });
-        const under = measured.filter((m) => m.ratio < m.min).map((m) => m.line);
+        Cypress.log({ name: 'contrast', message: measured.map((m) => m.line).join('\n') });        const under = measured.filter((m) => m.ratio < m.min).map((m) => m.line);
         expect(under, `pairs under their minimum in ${scheme}`).to.deep.equal([]);
       });
     });
   }
+});
 
-  it('measures each Button variant hovered as Button.tsx hovers it', () => {
-    for (const variant of ['default', 'primary', 'danger'] as const) {
+describe('the copied samples, as their components write them', () => {
+  it('hovers each Button variant to the sampled background, its text the sampled colour throughout', () => {
+    for (const variant of Object.keys(HOVERED) as Variant[]) {
       cy.mount(<Button variant={variant}>Save</Button>);
       cy.get('button').should(($button) => {
-        const hovers = ($button.attr('class') ?? '')
-          .split(' ')
-          .filter((c) => c.includes('hover:bg-'))
-          .map((c) => c.replace('enabled:hover:', ''));
-        expect(hovers, variant).to.deep.equal(HOVER_BACKGROUNDS[variant]);
+        expect(classesUnder($button, ['enabled', 'hover'], 'bg-'), `${variant}: hovered background`).to.deep.equal(
+          HOVERED[variant].bg,
+        );
+        expect(classesUnder($button, [], 'text-'), `${variant}: text`).to.deep.equal(HOVERED[variant].text);
+        expect(classesUnder($button, ['enabled', 'hover'], 'text-'), `${variant}: hovered text`).to.deep.equal([]);
       });
     }
+  });
+
+  it('draws the sampled ring at focus-visible on a button, a thumbnail tile and a token chip, and no other', () => {
+    const owners: Array<[string, ReactElement, string]> = [
+      ['Button', <Button key="b">Save</Button>, 'button'],
+      ['ThumbStrip', <ThumbStrip key="t" jobId={1} files={[{ rowid: 1, relpath: 'a.ARW', kind: 'photo', thumb: false }]} />, 'a'],
+      ['TokenPalette', <TokenPalette key="p" onInsert={() => undefined} />, 'fieldset button'],
+    ];
+    for (const [owner, node, pick] of owners) {
+      cy.mount(node);
+      cy.get(pick)
+        .first()
+        .should(($control) => {
+          expect(classesUnder($control, ['focus-visible'], 'outline'), `${owner}: ring`).to.deep.equal(RING);
+          expect(classesUnder($control, [], 'outline'), `${owner}: ring at rest`).to.deep.equal([]);
+        });
+    }
+  });
+
+  it('paints the progress bar with the sampled track and fill, in Chromium and in Firefox', () => {
+    cy.mount(<ProgressBar value={1} max={2} label="Import of basic" />);
+    cy.get('progress').should(($bar) => {
+      expect(classesUnder($bar, ['[&::-webkit-progress-value]'], 'bg-'), 'fill').to.deep.equal(FILL);
+      expect(classesUnder($bar, ['[&::-moz-progress-bar]'], 'bg-'), 'fill (Firefox)').to.deep.equal(FILL);
+      expect(classesUnder($bar, ['[&::-webkit-progress-bar]'], 'bg-'), 'track').to.deep.equal(TRACK);
+      expect(classesUnder($bar, [], 'bg-'), 'track (Firefox: the element)').to.deep.equal(TRACK);
+    });
   });
 });

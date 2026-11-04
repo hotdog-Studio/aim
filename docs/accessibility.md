@@ -52,9 +52,12 @@ No spec does this today.
 - `apps/web/src/components/ui/contrast.cy.tsx` measures every colour pair in the table at the end of
   this page, in light and in dark, from the colours the browser computes: text must reach 4.5:1,
   and the parts that mark a control, its state or its focus 3:1. A sample is the component itself
-  where that is cheap (badges, buttons, links, fields, the file tree, the pagination), otherwise the
-  classes its component uses. A further test checks that the hovered button samples are the ones
-  `Button.tsx` hovers to.
+  (badges, buttons, links, fields, chips, the table header, the thumbnail tile, the file tree, the
+  pagination, the top bar). Where the browser cannot show the pair at rest (a hovered button, the
+  focus ring, the progress bar's fill on its track) the sample paints the classes its component
+  writes, and a test beside it checks that `Button.tsx`, `ThumbStrip.tsx`, `TokenPalette.tsx` and
+  `ProgressBar.tsx` write exactly those classes, so a changed token fails the spec. The drag
+  handle's sample is a copy too; `PipelineList.cy.tsx` measures the handle itself.
 - The fixes below each have a test beside the component: the drag handle's contrast
   (`PipelineList.cy.tsx`), the token chips' and the root browser's target sizes
   (`LayoutEditor.cy.tsx`), the failed exporter's mark (`JobTable.cy.tsx`), the Files table at 320 px
@@ -237,7 +240,9 @@ thumbnail named "photo".
 Measured by `contrast.cy.tsx`, from the colours the browser computes (Tailwind 4's zinc, blue,
 green, amber and red, painted as the screen shows them), on the page's white or zinc-950 unless the
 pair says otherwise. Text needs 4.5:1 (all of it is 12 or 14 px); what marks a control, its state or
-its focus needs 3:1.
+its focus needs 3:1. The hovered buttons, the focus ring, the progress bar and the drag handle are
+measured on their components' classes, which a test holds the components to (see
+[In the component tests](#in-the-component-tests)); every other pair is measured on the component.
 
 | Pair | Used by | Light | Dark | Needs |
 | --- | --- | --- | --- | --- |
