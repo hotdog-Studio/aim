@@ -229,6 +229,31 @@ describe('JobQueue', () => {
     expect(t.queue.view(a)).toBeUndefined();
   });
 
+  it('abandon forgets the view but waits for the run', async () => {
+    const t = setup(1);
+    const a = await t.queue.enqueue('v1', 'auto');
+    await settle();
+    const before = t.events.length;
+    t.queue.abandon([a]);
+    expect(t.queue.view(a)).toBeUndefined();
+    expect(t.queue.running()).toEqual([]);
+    expect(t.queue.isBusy('v1')).toBe(true);
+    let drained = false;
+    const draining = t.queue.drain().then(() => {
+      drained = true;
+    });
+    await settle();
+    expect(drained).toBe(false);
+
+    t.queue.updateView(a, { files_done: 1 });
+    t.started[0]?.resolve('failed');
+    await draining;
+    expect(t.finished).toEqual([[a, 'failed']]);
+    expect(t.queue.isBusy('v1')).toBe(false);
+    // Its own end streams nothing: no progress frame, no second terminal frame.
+    expect(t.events.slice(before).filter((e) => e.type === 'job' && e.job.id === a)).toEqual([]);
+  });
+
   it('raising maxConcurrent lets the next pick start more jobs', async () => {
     const t = setup(1);
     await t.queue.enqueue('v1', 'auto');

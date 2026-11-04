@@ -345,7 +345,7 @@ At start the worker migrates the database, loads the settings and recovers from 
 this order:
 
 1. Every job still `running` or `queued` is marked `failed` with the message `interrupted`. The log
-   says `N interrupted jobs marked failed`.
+   says `N interrupted jobs marked failed`, and each of those jobs sends one `job.problem`.
 2. If any were, the worker sweeps every enabled folder exporter's root, the videos root included,
    for its own partial copies. Each removal is logged as `Removed a stale partial copy: <path>`.
 3. `/config/work` is emptied.
@@ -380,9 +380,10 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
 - The worker logs `Unhandled rejection; shutting down, then exiting 1: <reason>` (or
   `Uncaught exception; …`) with the stack, to stderr.
 - It asks running jobs to stop and gives them 5 seconds. They end `failed` with `interrupted`,
-  either on their own or marked so when the 5 seconds are up.
-- Notifications get what is left of those 5 seconds, so an interrupted job's `job.problem` may not
-  go out.
+  either on their own or marked so when the 5 seconds are up, and each sends one `job.problem`.
+  A job marked so keeps that end if its run still finishes later: only its file counts change.
+- Notifications get what is left of those 5 seconds, so that `job.problem` may not go out. A job
+  still `running` when the worker exits sends its `job.problem` at the next start.
 - It then stops rcd and closes the database. Cards it leaves mounted are cleaned up at the next
   start.
 - The whole shutdown is cut off after 15 seconds. The worker exits with code 1, the container exits,

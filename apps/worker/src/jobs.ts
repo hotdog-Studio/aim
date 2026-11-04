@@ -229,6 +229,15 @@ export class JobQueue {
   }
 
   /**
+   * Forgets the views of jobs a forced shutdown already ended (R209): `running()` and /state no
+   * longer list them and their own late end emits no terminal event. Their runs stay active, so
+   * `drain()` and `isBusy()` still wait for them.
+   */
+  abandon(ids: readonly number[]): void {
+    for (const id of ids) this.views.delete(id);
+  }
+
+  /**
    * Shutdown: no further job starts and `enqueue` throws. Jobs still waiting keep their `queued`
    * rows (the next start-up marks them interrupted); `drain()` no longer waits for them.
    */

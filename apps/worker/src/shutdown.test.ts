@@ -7,6 +7,7 @@ import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { exportResults, importedFiles, jobFiles, jobLog, jobs, notificationLog, openDb, settings, volumes } from '@aim/core/db';
 import type { Db, JobRow } from '@aim/core/db';
+import type { JobView } from '@aim/core/events';
 import type { ExporterType, NotifierType, Source } from '@aim/core/plugins';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
@@ -72,6 +73,22 @@ async function until(worker: WorkerHandle, pred: () => boolean): Promise<void> {
     await delay(25);
   }
 }
+
+/** Reads the database file: a stopped worker's own handle is closed. */
+function readDb<T>(configDir: string, read: (db: Db) => T): T {
+  const db: Db = openDb(path.join(configDir, 'aim.db'));
+  try {
+    return read(db);
+  } finally {
+    db.sqlite.close();
+  }
+}
+
+const readJob = (configDir: string, jobId: number): JobRow =>
+  readDb(configDir, (db) => db.select().from(jobs).where(eq(jobs.id, jobId)).get()!);
+
+const fileStatuses = (configDir: string, jobId: number): Array<string | null> =>
+  readDb(configDir, (db) => db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all().map((f) => f.status));
 
 describe('stop() with a job running', () => {
   it('ends the job failed/interrupted at a file boundary and leaves no work dir', async () => {
@@ -159,42 +176,52 @@ describe('stop() with a job that outlives the grace', () => {
     worker.settings.reload();
     const jobId = await worker.queue.enqueue('fake-card', 'manual');
     await until(worker, () => stuck);
-    // Progress frames are `job` events too: only the statuses a job ends with count. The first
+    // Progress frames are `job` events too: only the frames a job ends with count. The first
     // one is failRunning's: the row as it wrote it is kept, and the stuck file is let go, so the
     // job's own run goes on to its end while the worker closes.
-    const ended: string[] = [];
+    const terminal: JobView[] = [];
     let failedRow: JobRow | undefined;
     worker.bus.on((e) => {
       const live = e.type === 'job' && ['queued', 'running'].includes(e.job.status);
       if (e.type !== 'job' || e.job.id !== jobId || live) return;
-      ended.push(e.job.status);
-      if (ended.length === 1) {
+      terminal.push(e.job);
+      if (terminal.length === 1) {
         failedRow = worker.db.select().from(jobs).where(eq(jobs.id, jobId)).get();
         release();
       }
     });
+    const dispatch = vi.spyOn(worker.notify, 'dispatch');
 
     const started = Date.now();
     await worker.stop(500);
     // Stopped already: a second stop would only wait for nothing.
     workers = workers.filter((w) => w !== worker);
     expect(Date.now() - started).toBeLessThan(5000);
+    const rowAtStop = readJob(configDir, jobId);
     // The run, released, has ended too: the queue holds nothing.
     await worker.queue.drain();
 
-    expect(ended[0]).toBe('failed');
-    expect(failedRow).toMatchObject({ status: 'failed', message: 'interrupted', files_done: 0 });
+    // One terminal event and one job.problem, both failRunning's: the run's own end (a cancel
+    // for `interrupted`) streams nothing and sends nothing.
+    expect(terminal.map((v) => v.status)).toEqual(['failed']);
+    const problems = dispatch.mock.calls.map(([ev]) => ev).filter((ev) => ev.name === 'job.problem');
+    expect(problems.map((ev) => [ev.job?.id, ev.message])).toEqual([[jobId, 'interrupted']]);
+    expect(failedRow).toMatchObject({ status: 'failed', message: 'interrupted', files_done: 0, bytes_done: 0 });
     expect(failedRow?.finished_at).toBeTruthy();
-    // Its own end (a cancel for `interrupted`) never turns the job into a success or a cancel.
-    // Not pinned: that end streams a terminal event of its own and rewrites the row's counters.
-    expect(new Set(ended)).toEqual(new Set(['failed']));
-    const db: Db = openDb(path.join(configDir, 'aim.db'));
-    try {
-      const row = db.select().from(jobs).where(eq(jobs.id, jobId)).get();
-      expect(row).toMatchObject({ status: 'failed', message: 'interrupted' });
-    } finally {
-      db.sqlite.close();
-    }
+    // The frame is the live view; its counters are the ones failRunning recomputed from the rows.
+    expect(terminal[0]).toMatchObject({ files_done: failedRow?.files_done, bytes_done: failedRow?.bytes_done });
+    // Its late end rewrites the counters only: status, message, phase and finished_at stay as
+    // failRunning wrote them. The stuck file, let go, landed after failRunning; the counters follow it.
+    const row = readJob(configDir, jobId);
+    expect(row).toMatchObject({
+      status: 'failed',
+      message: 'interrupted',
+      phase: failedRow?.phase,
+      finished_at: rowAtStop.finished_at,
+      files_done: 1,
+    });
+    expect(row.finished_at).toBe(failedRow?.finished_at);
+    expect(fileStatuses(configDir, jobId)).toEqual(['imported']);
   }, 60_000);
 });
 
@@ -271,9 +298,19 @@ describe('start-up recovery', () => {
     file('DCIM/F.JPG', 'skipped', 70, null, 'already_imported');
     await mkdir(path.join(configDir, 'work', String(running)), { recursive: true });
     await writeFile(path.join(configDir, 'work', String(running), 'half.tmp'), 'x');
+    const doc = { version: 1, notifiers: [{ id: 'phone', type: 'recorder', name: 'Phone', events: ['job.problem'] }] };
+    first.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
     await first.stop(1000);
 
     const second = await startRaw(configDir, {}, []);
+    // One job.problem per job it failed. It is sent during start-up, before a test could register
+    // the recorder type with the new worker, so each delivery fails at once; its log row is the trace.
+    await second.notify.drain();
+    const sent = second.db.select().from(notificationLog).orderBy(notificationLog.job_id).all();
+    expect(sent.map((n) => [n.event, n.job_id])).toEqual([
+      ['job.problem', running],
+      ['job.problem', queued],
+    ]);
     for (const id of [running, queued]) {
       expect(second.db.select().from(jobs).where(eq(jobs.id, id)).get()).toMatchObject({
         status: 'failed',

@@ -1,5 +1,6 @@
 import { eq } from 'drizzle-orm';
-import { exportResults, jobFiles } from '@aim/core/db';
+import { exportResults, jobFiles, jobs } from '@aim/core/db';
+import type { JobFileRow } from '@aim/core/db';
 import type { JobStatus } from '@aim/core/events';
 import type { NotifyEventName } from '@aim/core/notifications';
 import type { MediaFile } from '@aim/core/plugins';
@@ -74,17 +75,34 @@ function finishEvent(status: JobStatus): NotifyEventName | undefined {
   return undefined;
 }
 
-/**
- * Settles every file, derives the counters and the outcome from the rows, runs the after-export
- * step (thumbnails), then writes the terminal row and notifies. The work dir is removed by the caller.
- */
-export async function finishPhase(st: JobState): Promise<JobStatus> {
-  setPhase(st, 'finishing');
+const TERMINAL: ReadonlySet<JobStatus> = new Set(['success', 'partial', 'failed', 'cancelled']);
+
+const isTerminal = (status: string | null | undefined): status is JobStatus => TERMINAL.has(status as JobStatus);
+
+/** Settles the files left and derives the counters from the rows. */
+function settledCounts(st: JobState): { rows: JobFileRow[]; counts: Counts } {
   settleRemaining(st);
   const { db } = st.deps;
   const rows = db.select().from(jobFiles).where(eq(jobFiles.job_id, st.job.id)).all();
   const results = db.select().from(exportResults).where(eq(exportResults.job_id, st.job.id)).all();
-  const counts = countsFromRows(rows, results);
+  return { rows, counts: countsFromRows(rows, results) };
+}
+
+/**
+ * Settles every file, derives the counters and the outcome from the rows, runs the after-export
+ * step (thumbnails), then writes the terminal row and notifies. The work dir is removed by the caller.
+ * A job whose row has already ended (a forced shutdown failed it while this run went on, R209)
+ * keeps that end: its files settle and its counters follow them, nothing else is written or sent.
+ */
+export async function finishPhase(st: JobState): Promise<JobStatus> {
+  const stored = st.deps.db.select({ status: jobs.status }).from(jobs).where(eq(jobs.id, st.job.id)).get()?.status;
+  if (isTerminal(stored)) {
+    const { rows, counts } = settledCounts(st);
+    updateJob(st, counterColumns(counts, rows));
+    return stored;
+  }
+  setPhase(st, 'finishing');
+  const { rows, counts } = settledCounts(st);
   const outcome = outcomeOf(st, counts);
   // R120: every file has settled, so the outcome is fixed before the after-export step; a cancel
   // or a pulled card while it runs stops it and leaves the job as its files determined.

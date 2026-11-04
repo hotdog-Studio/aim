@@ -20,13 +20,12 @@ import { setRcdProvider } from './exporters/rclone.ts';
 import { HealthMonitor } from './health.ts';
 import { runImport } from './importer.ts';
 import type { ImportDeps } from './importer.ts';
-import { JobQueue } from './jobs.ts';
+import { JobQueue, jobEvent } from './jobs.ts';
 import type { QueuedJob } from './jobs.ts';
 import {
   INTERRUPTED,
   cleanWorkDirs,
   failUnfinished,
-  markInterruptedJobs,
   pruneJobLog,
   shutdown,
   sweepPartFiles,
@@ -199,7 +198,8 @@ async function drainNotifications(notify: NotifyQueue, ms: number, log: (line: s
 
 /**
  * Start-up recovery: a crash leaves running jobs, their `.part` copies in the folder roots of
- * `app`, work dirs and mounts behind, and old log lines pile up.
+ * `app`, work dirs and mounts behind, and old log lines pile up. Returns the ids of the jobs it
+ * marked interrupted.
  */
 async function recover(
   db: Db,
@@ -207,10 +207,10 @@ async function recover(
   sources: Source[],
   app: AppSettings,
   log: (line: string) => void,
-): Promise<void> {
-  const interrupted = markInterruptedJobs(db);
-  if (interrupted > 0) {
-    log(`${interrupted} interrupted jobs marked failed`);
+): Promise<number[]> {
+  const interrupted = failUnfinished(db, INTERRUPTED);
+  if (interrupted.length > 0) {
+    log(`${interrupted.length} interrupted jobs marked failed`);
     // Only a job that was running can have had a copy in flight (R131).
     await sweepPartFiles(folderRoots(app.exporters), log);
   }
@@ -218,6 +218,17 @@ async function recover(
   const pruned = pruneJobLog(db);
   if (pruned > 0) log(`${pruned} job log lines older than 90 days pruned`);
   await Promise.all(sources.filter(cleansMounts).map((source) => source.cleanupMountRoot(log)));
+  return interrupted;
+}
+
+/** One `job.problem` for each job start-up recovery marked interrupted. */
+function reportInterrupted(db: Db, ids: readonly number[], notify: NotifyQueue): void {
+  const now = new Date();
+  for (const id of ids) {
+    const row = db.select({ volumeId: jobs.volume_id }).from(jobs).where(eq(jobs.id, id)).get();
+    // Every job has its card's volume; without one the event still goes out, with no volume.
+    notify.dispatch(jobEvent(db, { id, volumeId: row?.volumeId ?? '' }, 'job.problem', now, INTERRUPTED));
+  }
 }
 
 /** Opens the database, starts device polling and the loopback API. */
@@ -253,7 +264,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     const sources = opts.sources ?? (await defaultSources(env, log));
     const settings = new SettingsStore(db, env, { log: opts.log });
     settings.load();
-    await recover(db, opts.configDir, sources, settings.get(), log);
+    const interrupted = await recover(db, opts.configDir, sources, settings.get(), log);
     const token = await ensureWorkerToken(opts.configDir, { log: opts.log });
     // One rcd for every rclone instance, started on first use; the shutdown stops it, so no
     // orphan is left holding the rc port.
@@ -285,6 +296,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       publicUrl: env.AIM_PUBLIC_URL,
     });
     reportLoadErrors(plugins, (ev) => notify.dispatch(ev));
+    reportInterrupted(db, interrupted, notify);
     // A changed health or paused reaches open streams as a fresh state frame; the stream itself
     // sends one only when it opens.
     const pushState = (): void => bus.emit({ type: 'state', state: state() });
@@ -408,10 +420,15 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
         }
       },
       failRunning: async (message) => {
+        const now = new Date();
         const views = queue.running();
-        const ids = failUnfinished(db, message, new Date(), views.map((v) => v.id));
+        const ids = failUnfinished(db, message, now, views.map((v) => v.id));
+        // These runs may still end late: the queue forgets them, so failRunning's frame is their
+        // one terminal event and its job.problem their one notification (R209).
+        queue.abandon(ids);
         for (const view of views.filter((v) => ids.includes(v.id))) {
           bus.emit({ type: 'job', job: { ...view, status: 'failed' } });
+          notify.dispatch(jobEvent(db, { id: view.id, volumeId: view.volume_id }, 'job.problem', now, message));
         }
       },
       drainNotifications: (ms) => drainNotifications(notify, ms, log),
