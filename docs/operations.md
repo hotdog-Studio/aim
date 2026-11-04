@@ -470,7 +470,8 @@ These apply to the folder exporter. rclone's rules are under [rclone](#copies).
   with `A different file already has this name (collision: skip)` and leaves it retryable;
   `overwrite` replaces the file.
 - A name that already holds the same file is not copied again, and the result is `skipped`. Same
-  means the same size and, unless `verify` is `off`, the same XXH3-128 hash.
+  means the same size and, unless `verify` is `off`, the same XXH3-128 hash. A match on size alone
+  never sends the exporters after it to that file: they read the card's.
 - A name that another export in the worker has claimed, this job's earlier files included, always
   takes `_n`, whatever `collision` says. A claim lasts until that exporter has finished its job.
 - Finding a free `_n` reads every existing candidate of the same size in full, unless `verify` is
@@ -527,8 +528,11 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
   it. After that, the camera is listed again.
 - Only the files AIM has not imported before are downloaded, during a `downloading` phase, into
   `/config/work/<job id>`. The directory is deleted when the job ends.
-- Every new file is downloaded before the export starts, so `/config` needs room for all of them.
-  Without it, the job fails before the first download with
+- A new file's sidecars (`.xmp`, `.wav`) are downloaded with it, for a folder exporter with
+  `sidecars` on. One that fails to download is logged, `Sidecar <relpath> not downloaded: <error>`,
+  and its file imports as usual.
+- Every new file and its sidecars are downloaded before the export starts, so `/config` needs room
+  for all of them. Without it, the job fails before the first download with
   `Not enough free space in /config/work/<job id>: need X, Y free`.
 - Downloads go in batches of up to 20 files, and up to 256 MiB unless one file is bigger, from one
   camera folder. Progress moves once per batch, with the rate and time left counted from the

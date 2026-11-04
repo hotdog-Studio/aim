@@ -178,6 +178,13 @@ async function addManifestLine(dest: string, xxh128: string, replacing: boolean)
 
 const stemOf = (name: string): string => name.slice(0, name.length - path.extname(name).length);
 
+/** Copies the `ext` sidecar beside `media`, under `media`'s stem, to `to` with its own time. */
+async function copySidecarBeside(media: string, ext: string, to: string, place: CopyOptions['place']): Promise<void> {
+  const from = path.join(path.dirname(media), stemOf(path.basename(media)) + ext);
+  const st = await fs.promises.stat(from);
+  await hashingCopy(from, to, { mtime: st.mtimeMs, place });
+}
+
 /** Fills in hashes the file does not carry yet; a known checksum is compared, never replaced. */
 function fillHashes(file: MediaFile, hashes: CopyHashes): void {
   file.checksum ??= hashes.xxh128;
@@ -205,6 +212,8 @@ interface CopyHow {
 
 interface SidecarCopy {
   readonly src: string;
+  /** Where the file was read from before an earlier exporter moved it (`MediaFile.sourcePath`). */
+  readonly source: string | undefined;
   readonly dest: string;
   readonly stem: string;
   readonly place: CopyHow['place'];
@@ -264,7 +273,9 @@ class FolderExport {
         this.ctx.log('warn', `${file.relpath}: ${target.dest} already holds a different file; not copied (collision: skip)`);
         return { file, status: 'failed', error: SKIP_COLLISION_ERROR };
       case 'present':
-        file.path = target.dest;
+        // A hash match is this very file, so later instances read it there. A size-only match
+        // (`verify: off`) may be another photo of that size: they keep reading the card's (R39).
+        if (target.verified) file.path = target.dest;
         return { file, status: 'skipped', location: target.dest, verified: target.verified };
       case 'copy':
         return this.copyOrMove(file, dest, target, attempt);
@@ -424,21 +435,25 @@ class FolderExport {
   private async copySidecars(file: MediaFile, src: string, dest: string, place: CopyHow['place']): Promise<void> {
     if (!this.cfg.sidecars) return;
     const stem = stemOf(path.basename(dest));
-    await Promise.all((file.sidecars ?? []).map((relpath) => this.copySidecar(relpath, { src, dest, stem, place })));
+    const source = file.sourcePath;
+    await Promise.all((file.sidecars ?? []).map((relpath) => this.copySidecar(relpath, { src, source, dest, stem, place })));
   }
 
   /**
    * A sidecar shares its media file's stem, so it is found beside `src` under `src`'s stem
    * (on the card, or after an earlier exporter renamed the copy) with the sidecar's own
-   * extension, and lands beside `dest` under `dest`'s stem.
+   * extension, and lands beside `dest` under `dest`'s stem. When an earlier exporter left `src`
+   * without it (its `sidecars` off, or a skip at a destination that has none), it is copied from
+   * beside `source`: the card, or the camera download (DO5).
    */
   private async copySidecar(relpath: string, at: SidecarCopy): Promise<void> {
     const ext = path.posix.extname(relpath);
-    const from = path.join(path.dirname(at.src), stemOf(path.basename(at.src)) + ext);
     const to = path.join(path.dirname(at.dest), at.stem + ext);
     try {
-      const st = await fs.promises.stat(from);
-      await hashingCopy(from, to, { mtime: st.mtimeMs, place: at.place });
+      await copySidecarBeside(at.src, ext, to, at.place).catch((err: unknown) => {
+        if (!isNotFound(err) || at.source === undefined || at.source === at.src) throw err;
+        return copySidecarBeside(at.source, ext, to, at.place);
+      });
     } catch (err) {
       this.ctx.log('warn', `Sidecar ${relpath} not copied: ${messageOf(err)}`);
     }

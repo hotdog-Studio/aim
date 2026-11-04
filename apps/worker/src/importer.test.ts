@@ -172,7 +172,7 @@ async function writeTwoJpegs(cardDir: string): Promise<void> {
 }
 
 describe('runImport through the worker', () => {
-  const CARDS = ['basic', 'multi', 'broken', 'cancel', 'removed', 'release', 'offset', 'noexif', 'hooks', 'landed', 'sidecar', 'clash', 'secret', 'notify', 'late', 'added', 'override'];
+  const CARDS = ['basic', 'multi', 'broken', 'cancel', 'removed', 'release', 'offset', 'noexif', 'hooks', 'landed', 'sidecar', 'clash', 'secret', 'notify', 'late', 'added', 'override', 'pair-sidecar'];
   let worker: TestWorker;
 
   /** Polls the cards until `done` holds, rather than waiting for the worker's own poll. */
@@ -185,6 +185,7 @@ describe('runImport through the worker', () => {
 
   beforeAll(async () => {
     worker = await startWorker({
+      fixtureCards: ['pair-sidecar'],
       prepare: async (fakeDir) => {
         await writeTwoJpegs(path.join(fakeDir, 'clash'));
         await writeTwoJpegs(path.join(fakeDir, 'secret'));
@@ -434,6 +435,22 @@ describe('runImport through the worker', () => {
     expect(second.status).toBe('success');
     expect(filesOf(worker, second.id).find((f) => f.relpath?.endsWith('.xmp'))).toMatchObject({ reason: 'sidecar' });
     expect(await tree(on)).toEqual(['2026/2026-10-23/DSC00003.ARW', '2026/2026-10-23/DSC00003.xmp']);
+  });
+
+  it('a later instance copies the sidecar the first instance left behind (DO5)', async () => {
+    const nas = path.join(worker.configDir, 'nas-pair');
+    const backup = path.join(worker.configDir, 'backup-pair');
+    await configure(worker, [
+      { ...folder('nas', nas, 0), config: { root: nas, sidecars: false } },
+      { ...folder('backup', backup, 1), config: { root: backup, sidecars: true } },
+    ]);
+    const job = await importCard(worker, 'fake-pair-sidecar');
+
+    expect(job.status).toBe('success');
+    // `backup` reads nas's copy of DSC.ARW, which has no sidecar beside it: the card's is copied.
+    expect(await tree(nas)).toEqual(['2026/2026-10-23/DSC.ARW', '2026/2026-10-23/DSC.JPG']);
+    expect(await tree(backup)).toEqual(['2026/2026-10-23/DSC.ARW', '2026/2026-10-23/DSC.JPG', '2026/2026-10-23/DSC.xmp']);
+    expect(logOf(worker, job.id).filter((line) => line.includes('Sidecar'))).toEqual([]);
   });
 
   it('leaves a file whose name holds a different file under collision skip failed, unindexed and retryable (R39)', async () => {
@@ -1032,8 +1049,9 @@ describe('source read errors', () => {
 const LISTED_SIZE = 2048;
 
 /**
- * A camera that downloads in batches (`materializeMany`), as the PTP source does. Each copy
- * keeps its real size and time; IMG_0002 fails to download.
+ * A camera that downloads in batches (`materializeMany`), as the PTP source does. It lists and
+ * copies whatever its folder holds (a sidecar too); each copy keeps its real size and time;
+ * IMG_0002 fails to download, and so does `fail`.
  */
 class BatchSource implements Source {
   kind = 'fake' as const;
@@ -1041,6 +1059,8 @@ class BatchSource implements Source {
   readonly calls: string[][] = [];
   /** A name whose result `materializeMany` leaves out, as a faulty session might. */
   drop?: string;
+  /** A name whose download fails, besides IMG_0002. */
+  fail?: string;
   private readonly dir: string;
 
   constructor(dir: string) {
@@ -1053,8 +1073,10 @@ class BatchSource implements Source {
 
   async open(): Promise<SourceSession> {
     const { dir, calls } = this;
-    // Read at download time: the device manager opens the session before a test sets `drop`.
+    // Read at download time: the device manager opens the session before a test sets `drop` or `fail`.
     const dropped = (file: SourceFile): boolean => this.drop !== undefined && file.relpath.endsWith(this.drop);
+    const failed = (file: SourceFile): boolean =>
+      file.relpath.endsWith('IMG_0002.JPG') || (this.fail !== undefined && file.relpath.endsWith(this.fail));
     return {
       volumeId: 'cam-batch',
       hasDcim: async () => true,
@@ -1068,7 +1090,7 @@ class BatchSource implements Source {
         calls.push(files.map((f) => f.relpath));
         for (const file of files) {
           if (dropped(file)) continue;
-          if (file.relpath.endsWith('IMG_0002.JPG')) {
+          if (failed(file)) {
             yield { file, error: "Download failed: Error (-7: 'PTP I/O Error')" };
             continue;
           }
@@ -1285,5 +1307,83 @@ describe('a camera that downloads in batches (R147, R159)', () => {
     expect(planRetry(worker.db, row.id).files.map((f) => [f.relpath, f.instances, f.landed])).toEqual([
       [relpath, ['nas'], ['other']],
     ]);
+  });
+
+  /** IMG_0001.XMP, a sidecar of IMG_0001.JPG, on the camera while `run` runs. */
+  async function withSidecar<T>(run: () => Promise<T>): Promise<T> {
+    const xmp = path.join(cards, 'cam', ...DCIM.split('/'), 'IMG_0001.XMP');
+    await writeFile(xmp, '<x:xmpmeta/>');
+    try {
+      return await run();
+    } finally {
+      await rm(xmp, { force: true });
+    }
+  }
+
+  /** One folder instance, `nas`, with `sidecars` on, under `name` in the config dir: its root. */
+  async function sidecarsOn(name: string): Promise<string> {
+    const root = path.join(worker.configDir, name);
+    await configure(worker, [{ ...folder('nas', root), config: { root, sidecars: true } }]);
+    return root;
+  }
+
+  it("downloads a camera file's sidecar with it, outside the download progress (DO5)", async () => {
+    const root = await sidecarsOn('nas-sidecars');
+    const spy = vi.spyOn(worker.queue, 'updateView');
+    let updates: Array<[number, Partial<JobView>]> = [];
+    const { row, calls } = await withSidecar(() => importAgain()).finally(() => {
+      updates = [...spy.mock.calls];
+      spy.mockRestore();
+    });
+
+    expect(calls).toEqual([[`${DCIM}/IMG_0001.JPG`, `${DCIM}/IMG_0001.XMP`, `${DCIM}/IMG_0002.JPG`, `${DCIM}/IMG_0003.JPG`]]);
+    expect(statusOf(worker, row.id)).toEqual({
+      'IMG_0001.JPG': 'imported',
+      'IMG_0001.XMP': 'ignored',
+      'IMG_0002.JPG': 'failed',
+      'IMG_0003.JPG': 'imported',
+    });
+    expect(await tree(root)).toEqual([
+      '2026/2026-10-23/IMG_0001.JPG',
+      '2026/2026-10-23/IMG_0001.XMP',
+      '2026/2026-10-25/IMG_0003.JPG',
+    ]);
+    // The download progress counts the media files alone.
+    const patches = updates.filter(([id]) => id === row.id).map(([, patch]) => patch);
+    const from = patches.findIndex((p) => p.phase === 'downloading');
+    const to = patches.findIndex((p) => p.phase === 'reading_dates');
+    expect(
+      patches
+        .slice(from, to)
+        .filter((p) => p.current_file !== undefined)
+        .map((p) => [p.current_file, p.bytes_done]),
+    ).toEqual([
+      [`${DCIM}/IMG_0001.JPG`, LISTED_SIZE],
+      [`${DCIM}/IMG_0002.JPG`, 2 * LISTED_SIZE],
+      [`${DCIM}/IMG_0003.JPG`, 3 * LISTED_SIZE],
+    ]);
+  });
+
+  it('a sidecar that fails to download leaves the parent imported (DO5)', async () => {
+    const root = await sidecarsOn('nas-sidecar-lost');
+    cam.fail = 'IMG_0001.XMP';
+    const { row } = await withSidecar(() => importAgain()).finally(() => {
+      cam.fail = undefined;
+    });
+
+    expect(statusOf(worker, row.id)).toMatchObject({ 'IMG_0001.JPG': 'imported', 'IMG_0001.XMP': 'ignored' });
+    expect(logOf(worker, row.id)).toContain(
+      `warn: Sidecar ${DCIM}/IMG_0001.XMP not downloaded: Download failed: Error (-7: 'PTP I/O Error')`,
+    );
+    expect(await tree(root)).toEqual(['2026/2026-10-23/IMG_0001.JPG', '2026/2026-10-25/IMG_0003.JPG']);
+  });
+
+  it("counts a sidecar in the work dir's space check (DO5)", async () => {
+    await sidecarsOn('nas-sidecar-space');
+    const { row, calls } = await withSidecar(() => importAgain({ freeBytes: async () => 3 * LISTED_SIZE }));
+
+    const workDir = path.join(worker.configDir, 'work', String(row.id));
+    expect(row).toMatchObject({ status: 'failed', message: `Not enough free space in ${workDir}: need 8.2 KB, 6.1 KB free` });
+    expect(calls).toEqual([]);
   });
 });

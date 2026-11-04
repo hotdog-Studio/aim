@@ -4,7 +4,7 @@ import type { Db, ExportResultRow, JobRow, VolumeRow } from '@aim/core/db';
 import type { JobPhase } from '@aim/core/events';
 import type { WallClock } from '@aim/core/layout';
 import type { NotifyEvent, NotifyEventName } from '@aim/core/notifications';
-import type { MediaFile, SourceSession } from '@aim/core/plugins';
+import type { MediaFile, SourceFile, SourceSession } from '@aim/core/plugins';
 import type { ResolvedSettings } from '@aim/core/rules';
 import type { ExporterInstance } from '@aim/core/settings';
 import type { Bus } from '../bus.ts';
@@ -112,6 +112,8 @@ export interface JobState {
   readonly progress: JobProgress;
   card?: MountedCard;
   pending: PendingFile[];
+  /** The scan's sidecar entries (`ignored` / `sidecar`) by relpath, kept so a download session can fetch them (DO5). */
+  readonly sidecarSources: Map<string, SourceFile>;
   fatal?: string;
   /** Files a transform failed for: the job ends `partial` (their originals were still exported). */
   transformFailures: number;

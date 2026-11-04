@@ -243,9 +243,9 @@ describe('runTransforms', () => {
   it("gives a derived file its source's dates and camera unless it has its own, its own size and kind, no sidecars", async () => {
     // From a plugin that names only its path and relpath, and from one that spreads its source in.
     for (const type of ['still', 'spread-still']) {
-      // The clip carries the hashes its original job recorded, as in a retry.
+      // The clip carries the hashes its original job recorded, as in a retry, and where it was read from (DO5).
       const files = cardFiles();
-      Object.assign(files[2]!, { checksum: 'c'.repeat(32), sha1: 's'.repeat(40) });
+      Object.assign(files[2]!, { checksum: 'c'.repeat(32), sha1: 's'.repeat(40), sourcePath: files[2]!.path });
       const out = await runTransforms(
         [transform({ id: 'still', type, apply_to: { kinds: ['video'] } })],
         registry,
@@ -257,6 +257,7 @@ describe('runTransforms', () => {
       // The clip is 10 bytes with a sidecar and hashes; the still is 3 bytes with none of them.
       expect(derived).toMatchObject({ mtime: 1_761_229_801_000, size: 3, kind: 'photo' });
       expect(derived.sidecars).toBeUndefined();
+      expect(derived.sourcePath).toBeUndefined();
       expect(derived.checksum).toBeUndefined();
       expect(derived.sha1).toBeUndefined();
       // R140: the clip's relpath with the still's own extension, so `{filename}` names a JPEG.

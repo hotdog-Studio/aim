@@ -34,8 +34,17 @@ export type { ImportDeps } from './importer/state.ts';
 /** Files per `readDates` call, so a cancel is seen between batches. */
 const DATE_BATCH = 64;
 
+/** `localPath` is also the file's `sourcePath`: its sidecars stay beside it when an exporter moves `path` (DO5). */
 export function buildMediaFile(s: ScannedFile, d: FileDates, localPath: string, rowId: number): MediaFile {
-  const file: MediaFile = { path: localPath, relpath: s.relpath, size: s.size, mtime: s.mtime, kind: s.kind, fileRowId: rowId };
+  const file: MediaFile = {
+    path: localPath,
+    sourcePath: localPath,
+    relpath: s.relpath,
+    size: s.size,
+    mtime: s.mtime,
+    kind: s.kind,
+    fileRowId: rowId,
+  };
   if (d.taken !== undefined) {
     file.taken = d.taken;
     file.taken_at = wallClockToIso(d.taken);
@@ -140,9 +149,12 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
   });
   const pending: PendingFile[] = [];
   for (const { s, rowId } of insertInventory(db, st.job.id, scanned)) {
-    if (s.classification.status === 'pending') {
-      const { only } = s.classification;
-      pending.push({ scanned: s, rowId, seq: pending.length + 1, localPath: '', results: [], only });
+    const c = s.classification;
+    if (c.status === 'pending') {
+      pending.push({ scanned: s, rowId, seq: pending.length + 1, localPath: '', results: [], only: c.only });
+    } else if (c.status === 'ignored' && c.reason === 'sidecar') {
+      // A camera downloads a new file's sidecars with it (DO5).
+      st.sidecarSources.set(s.relpath, s);
     }
   }
   st.log('info', scanSummary(scanned, pending));
@@ -205,15 +217,50 @@ async function checkWorkDirSpace(st: JobState, files: SourceFile[]): Promise<voi
   }
 }
 
+/** The scanned sidecar entries of `p`, each mapped back to it in `sidecarOf`. */
+function sidecarsOf(st: JobState, p: PendingFile, sidecarOf: Map<SourceFile, PendingFile>): SourceFile[] {
+  return p.scanned.sidecars.flatMap((relpath) => {
+    const sidecar = st.sidecarSources.get(relpath);
+    if (sidecar === undefined) return [];
+    sidecarOf.set(sidecar, p);
+    return [sidecar];
+  });
+}
+
+/**
+ * One result: a file gets its local path, or its read error, and a download's progress. A sidecar
+ * is auxiliary: one that cannot be downloaded is logged and leaves its file as it is.
+ */
+async function takeResult(
+  st: JobState,
+  result: Materialized,
+  todo: ReadonlyMap<SourceFile, PendingFile>,
+  sidecarOf: ReadonlyMap<SourceFile, PendingFile>,
+  downloads: boolean,
+): Promise<void> {
+  if (sidecarOf.has(result.file)) {
+    if ('error' in result) st.log('warn', `Sidecar ${result.file.relpath} not downloaded: ${result.error}`);
+    return;
+  }
+  const p = todo.get(result.file);
+  if (p === undefined) return;
+  await useLocal(st, p, result, downloads);
+  if (downloads) st.progress.downloaded(p.scanned.size, p.scanned.relpath);
+}
+
 /**
  * Makes each new file readable from disk. Directory sessions read in place, so this is only a
  * visible phase, with byte progress per file, for sessions that download (PTP) into the work dir.
+ * A download takes each file's sidecars along, for the exporters that copy them (DO5): they need
+ * room in the work dir, but the progress counts the media files alone.
  */
 async function downloadPhase(st: JobState, card: MountedCard): Promise<void> {
   const downloads = card.session.root === undefined;
   // A retried file missing from the card is already settled.
   const todo = new Map<SourceFile, PendingFile>(st.pending.filter((p) => p.final === undefined).map((p) => [p.scanned, p]));
-  const files = [...todo.keys()];
+  const sidecarOf = new Map<SourceFile, PendingFile>();
+  // Each sidecar right after its file, so a batch takes them together.
+  const files = downloads ? [...todo].flatMap(([file, p]) => [file, ...sidecarsOf(st, p, sidecarOf)]) : [...todo.keys()];
   if (downloads) {
     setPhase(st, 'downloading');
     await mkdir(st.workDir, { recursive: true });
@@ -223,10 +270,7 @@ async function downloadPhase(st: JobState, card: MountedCard): Promise<void> {
   const results = card.session.materializeMany?.(files, st.workDir) ?? oneByOne(card.session, files, st.workDir);
   for await (const result of results) {
     if (st.token.cancelled) return;
-    const p = todo.get(result.file);
-    if (p === undefined) continue;
-    await useLocal(st, p, result, downloads);
-    if (downloads) st.progress.downloaded(p.scanned.size, p.scanned.relpath);
+    await takeResult(st, result, todo, sidecarOf, downloads);
   }
   // A session that yielded nothing for a file must not leave it to be read from an empty path.
   for (const p of todo.values()) {
@@ -348,6 +392,7 @@ function newJobState(deps: ImportDeps, job: QueuedJob, token: CancelToken): JobS
       () => now().getTime(),
     ),
     pending: [],
+    sidecarSources: new Map(),
     transformFailures: 0,
   };
 }

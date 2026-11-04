@@ -105,6 +105,8 @@ interface Notifier {
 
 interface MediaFile {
   path: string;          // where to read the file now
+  sourcePath?: string;   // where it was read from before an exporter moved `path`: the card, or the
+                         // camera download; sidecars are looked for beside `path`, then beside this
   relpath: string;       // its path on the card, '/'-separated: 'DCIM/100MSDCF/DSC00001.JPG'
   size: number;          // bytes
   mtime: number;         // epoch milliseconds
@@ -240,7 +242,8 @@ an earlier one derived.
   drops it by the instance's `keep_original`; the plugin does not.
 - Any other yielded file is a derived file. It needs a `path`.
 - A derived file keeps its own `size`, read from disk, and its kind follows its own extension.
-- It has no `sidecars`, `checksum` or `sha1`, even when the plugin copied them from its source.
+- It has no `sidecars`, `sourcePath`, `checksum` or `sha1`, even when the plugin copied them from
+  its source.
 - `derivedFrom` defaults to the source's `relpath`.
 - A derived file without a `relpath`, or with the source's, gets the source's `relpath` with the
   derived file's extension. With the same extension in any case, it is the source's `relpath`.
@@ -248,8 +251,8 @@ an earlier one derived.
   instance id, lower-cased with every run of other characters turned into `-`, and the job log
   says so once.
 - A `variant` outside that set fails the source file, `invalid variant "<variant>"`.
-- `ctx.workDir` exists only for camera imports. A transform that needs temporary files creates it.
-  It is removed when the job ends.
+- `ctx.workDir` exists only for camera imports, where it holds the downloaded files and their
+  sidecars. A transform that needs temporary files creates it. It is removed when the job ends.
 - A transform that throws fails that file only. The original goes on to the exporters unchanged,
   and the job ends `partial` at best.
 - The job log names the failure, with the variant for a derived file:

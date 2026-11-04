@@ -2,7 +2,12 @@ import type { z } from 'zod';
 import type { WallClock, TokenContext } from './layout/tokens.ts';
 import type { NotifyEvent } from './notifications.ts';
 
-export interface MediaFile { path: string; relpath: string; size: number; mtime: number; taken_at?: string; taken?: WallClock; camera?: string; make?: string; kind: 'photo' | 'video'; checksum?: string; sha1?: string; fileRowId: number; sidecars?: string[]; derivedFrom?: string; variant?: string }
+/**
+ * `sourcePath`: where the file was read from before any exporter moved `path` (the card path, or
+ * the camera download in the work dir). Sidecars are looked for beside `path`, then beside it.
+ * Derived files have none.
+ */
+export interface MediaFile { path: string; sourcePath?: string; relpath: string; size: number; mtime: number; taken_at?: string; taken?: WallClock; camera?: string; make?: string; kind: 'photo' | 'video'; checksum?: string; sha1?: string; fileRowId: number; sidecars?: string[]; derivedFrom?: string; variant?: string }
 export interface FileResult { file: MediaFile; status: 'done' | 'skipped' | 'failed'; location?: string; verified?: boolean; error?: string }
 /**
  * A `failed` result whose `error` starts with this was caused by reading the source (the card),

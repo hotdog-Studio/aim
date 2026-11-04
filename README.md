@@ -108,8 +108,9 @@ compose file binds to a host folder or to a NAS share mounted on the host.
   Settings has presets and a template editor with a live preview.
 - Each copy is written to a hidden `.part` file and renamed into place once complete, with the card's
   file time. `verify: reread` also reads every copy back and compares its hash.
-- A file already at the destination with the same size and hash is skipped. A different file with
-  the same name is copied as `_1`, `_2` and so on.
+- A file already at the destination with the same size and hash is skipped (under `verify: off`, the
+  same size alone, and later exporters still read the card's file). A different file with the same
+  name is copied as `_1`, `_2` and so on.
 - To give it a second root, such as a backup disk, bind that folder too and list both in
   `AIM_ALLOWED_ROOTS` (`/import:/backup`), so the directory picker offers them.
 

@@ -218,6 +218,15 @@ describe('export', () => {
       expect(result).toMatchObject({ status: 'skipped', location: dated('DSC04512.ARW'), verified: false });
       expect(await text(dated('DSC04512.ARW'))).toBe('first');
     });
+
+    it('keeps the card path on a size-only match under verify: off (R39)', async () => {
+      const file = await cardFile(ARW, 'FIRST');
+      const src = file.path;
+      const [result] = await runExport({ verify: 'off' }, [file]);
+      expect(result).toMatchObject({ status: 'skipped', location: dated('DSC04512.ARW'), verified: false });
+      // The destination may hold another photo of that size: later instances read the card's.
+      expect(result!.file.path).toBe(src);
+    });
   });
 
   /** Same name in two camera folders (a counter reset): both render to `DSC04512.ARW` under `{filename}`. */
@@ -436,6 +445,21 @@ describe('export', () => {
       const [result] = await runExport(renamed, [file], ctx);
       expect(result).toMatchObject({ status: 'done', location: dated('20261023_DSC.ARW') });
       expect(await text(dated('20261023_DSC.xmp'))).toBe('<xmp renamed/>');
+      expect(ctx.logs).toEqual([]);
+    });
+
+    it('copies the sidecar from sourcePath when the moved copy has none (DO5)', async () => {
+      const xmp = await cardFile('DCIM/100MSDCF/IMG.xmp', '<xmp card/>');
+      const onCard = await cardFile('DCIM/100MSDCF/IMG.ARW', 'raw', { sidecars: [xmp.relpath] });
+      // An earlier instance's copy, renamed and without the sidecar (its `sidecars` off).
+      const prev = path.join(dir, 'prev', '2026');
+      await mkdir(prev, { recursive: true });
+      await writeFile(path.join(prev, 'IMG_1.ARW'), 'raw');
+      const file: MediaFile = { ...onCard, path: path.join(prev, 'IMG_1.ARW'), sourcePath: onCard.path };
+      const ctx = context();
+      const [result] = await runExport(renamed, [file], ctx);
+      expect(result).toMatchObject({ status: 'done', location: dated('20261023_IMG.ARW') });
+      expect(await text(dated('20261023_IMG.xmp'))).toBe('<xmp card/>');
       expect(ctx.logs).toEqual([]);
     });
 

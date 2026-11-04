@@ -170,8 +170,9 @@ async function transformFile(transformer: Transformer, source: MediaFile, ctx: E
 /**
  * A derived file as the exporters get it: on its source's row, from its source, with the source's
  * capture time, camera and mtime unless it has its own. Its size, kind and extension are its own,
- * its variant a lower-case token (R144), and it has no sidecars, checksum or SHA-1, even from a
- * plugin that spread its source into it. Drop-ins are plain JavaScript, so any field may be missing.
+ * its variant a lower-case token (R144), and it has no sidecars, source path, checksum or SHA-1,
+ * even from a plugin that spread its source into it. Drop-ins are plain JavaScript, so any field
+ * may be missing.
  */
 async function adopt(out: Partial<MediaFile>, source: MediaFile): Promise<MediaFile> {
   if (typeof out.path !== 'string') throw new TypeError('A derived file has no path');
@@ -193,8 +194,10 @@ async function adopt(out: Partial<MediaFile>, source: MediaFile): Promise<MediaF
     camera: out.camera ?? source.camera,
     make: out.make ?? source.make,
   };
-  // Exporters copy a file's sidecars beside it; the source's belong beside the source.
+  // Exporters copy a file's sidecars beside it, from beside its path or its `sourcePath`; the
+  // source's belong beside the source.
   delete file.sidecars;
+  delete file.sourcePath;
   // A hash a plugin hands over is its source's (no plugin knows one for the file it just made);
   // exporters verify copies against a known hash, so the derived file's own is computed on export.
   delete file.checksum;
