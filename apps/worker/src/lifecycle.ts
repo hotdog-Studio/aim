@@ -51,9 +51,12 @@ export function failUnfinished(db: Db, message: string, now: Date = new Date(), 
   });
 }
 
-/** Start-up recovery: whatever was running or queued when the last process died has failed. */
-export function markInterruptedJobs(db: Db, now: Date = new Date()): number {
-  return failUnfinished(db, INTERRUPTED, now).length;
+/**
+ * Start-up recovery: whatever was running or queued when the last process died has failed.
+ * Returns the ids of the jobs it marked.
+ */
+export function markInterruptedJobs(db: Db, now: Date = new Date()): number[] {
+  return failUnfinished(db, INTERRUPTED, now);
 }
 
 /** Removes every per-job work dir left behind by a crash; a missing `work` dir is fine. */

@@ -26,6 +26,7 @@ import {
   INTERRUPTED,
   cleanWorkDirs,
   failUnfinished,
+  markInterruptedJobs,
   pruneJobLog,
   shutdown,
   sweepPartFiles,
@@ -208,7 +209,7 @@ async function recover(
   app: AppSettings,
   log: (line: string) => void,
 ): Promise<number[]> {
-  const interrupted = failUnfinished(db, INTERRUPTED);
+  const interrupted = markInterruptedJobs(db);
   if (interrupted.length > 0) {
     log(`${interrupted.length} interrupted jobs marked failed`);
     // Only a job that was running can have had a copy in flight (R131).

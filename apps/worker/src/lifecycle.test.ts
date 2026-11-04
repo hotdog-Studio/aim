@@ -33,13 +33,13 @@ describe('markInterruptedJobs', () => {
     const running = add('running');
     const queued = add('queued');
     const done = add('done');
-    expect(markInterruptedJobs(db, NOW)).toBe(2);
+    expect(markInterruptedJobs(db, NOW).toSorted((a, b) => a - b)).toEqual([running, queued]);
     for (const id of [running, queued]) {
       const row = db.select().from(jobs).where(eq(jobs.id, id)).get()!;
       expect(row).toMatchObject({ status: 'failed', message: 'interrupted', finished_at: NOW.toISOString() });
     }
     expect(db.select().from(jobs).where(eq(jobs.id, done)).get()!.status).toBe('done');
-    expect(markInterruptedJobs(db, NOW)).toBe(0);
+    expect(markInterruptedJobs(db, NOW)).toEqual([]);
   });
 });
 
