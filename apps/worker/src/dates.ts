@@ -51,9 +51,12 @@ export function isSuspiciousDate(w: WallClock): boolean {
 
 let instance: ExifTool | null = null;
 
-/** The worker's exiftool, created on first use and again after endExiftool(). */
+/**
+ * The worker's exiftool, created on first use and again after endExiftool(). Four processes
+ * (GC8) whatever the CPU count; exiftool-vendored's default is a quarter of the CPUs.
+ */
 export function getExiftool(): ExifTool {
-  instance ??= new ExifTool();
+  instance ??= new ExifTool({ maxProcs: 4 });
   return instance;
 }
 

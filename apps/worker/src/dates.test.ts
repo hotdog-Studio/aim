@@ -183,6 +183,12 @@ describe('writeTinyMp4', () => {
   });
 });
 
+describe('getExiftool', () => {
+  it('runs four exiftool processes, whatever the CPU count (GC8)', () => {
+    expect(getExiftool().options.maxProcs).toBe(4);
+  });
+});
+
 describe('endExiftool', () => {
   it('is safe to call twice, and with nothing created', async () => {
     await expect(endExiftool()).resolves.toBeUndefined();
