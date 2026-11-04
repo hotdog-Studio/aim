@@ -62,10 +62,14 @@ function errorText(err: unknown): string {
 /** `#file-<rowid>`: the row a thumbnail strip tile points at. */
 const ROW_HASH = /^#file-(\d+)$/;
 
-/** The rowid the URL's `#file-<rowid>` names, if it names one. */
+/**
+ * The rowid the URL's `#file-<rowid>` names, if it names one: a safe integer from 1 up. Anything
+ * else (a hand-typed `#file-0`, a number too long to be one) is left alone, as the files API
+ * would refuse it.
+ */
 function hashedRowid(): number | undefined {
-  const match = ROW_HASH.exec(window.location.hash);
-  return match === null ? undefined : Number(match[1]);
+  const rowid = Number(ROW_HASH.exec(window.location.hash)?.[1]);
+  return Number.isSafeInteger(rowid) && rowid >= 1 ? rowid : undefined;
 }
 
 /** One ask to bring a row into view: its own object, so asking for the same row again is a new ask. */

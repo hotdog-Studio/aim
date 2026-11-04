@@ -125,14 +125,17 @@ describe('<ThumbStrip>', () => {
 
   it('asks the Files tab for the row on every click, the same tile again too: aim:show-file with the rowid (R122)', () => {
     const asked: unknown[] = [];
+    const onShowFile = (event: Event): void => {
+      asked.push((event as CustomEvent).detail);
+    };
     cy.mount(<ThumbStrip jobId={7} files={photos(2, 41)} />);
-    cy.window().then((win) => {
-      win.addEventListener('aim:show-file', (event) => asked.push((event as CustomEvent).detail));
-    });
+    cy.window().then((win) => win.addEventListener('aim:show-file', onShowFile));
     tile(42).click();
     tile(42).click();
     tile(41).click();
     cy.wrap(asked).should('deep.equal', [{ rowid: 42 }, { rowid: 42 }, { rowid: 41 }]);
+    // The spec's window outlives the test; the listener does not.
+    cy.window().then((win) => win.removeEventListener('aim:show-file', onShowFile));
   });
 
   it('renders nothing for a job without files', () => {

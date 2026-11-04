@@ -492,6 +492,23 @@ describe('<FilesTab>', () => {
       cy.wait('@paged').its('request.query').should('deep.equal', { page: '3' });
     });
 
+    it('leaves a hash that names no rowid alone: #file-0, or a number past a safe integer (R226)', () => {
+      setHash('file-0');
+      mountTab();
+      cy.wait('@files').its('request.query').should('deep.equal', {});
+      cy.get('#file-1').should('exist');
+      // Each hash is handled, and anything it asks for sent, before the next is set.
+      setHash('file-99999999999999999999');
+      settle();
+      setHash('file-0');
+      settle();
+      setHash('file-20');
+      // The first request since the load is the good hash's: the bad ones asked for nothing.
+      cy.wait('@files').its('request.query').should('deep.equal', { around: '20' });
+      cy.get('#file-20').should(inView);
+      cy.get('[role=alert]').should('not.exist');
+    });
+
     it('a strip click clears the filter, the search and the tree view', () => {
       cy.intercept(FILES, (req) => req.reply(req.query.view === 'tree' ? { tree, counts } : page(fullPage('DCIM')))).as('any');
       mountTab();
