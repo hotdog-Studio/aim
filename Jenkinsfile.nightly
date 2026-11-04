@@ -1,0 +1,193 @@
+// AIM — nightly Jenkins pipeline (plan Task 60): the e2e lanes too slow or too privileged for every
+// push. Run it as a plain pipeline job, `aim-nightly`, on `main` of this repo with this file as its
+// script path; not as a multibranch job, where the cron would fire once per branch. Same shape as
+// the Jenkinsfile: a scripted `node { try { stages } catch { } finally { notifyNtfy() } }`.
+//
+//   Immich E2E  the image's e2e stack plus a real Immich v3.3.5 and an ntfy server
+//               (docker-compose.e2e.immich.yml): cypress/e2e/nightly/immich.cy.ts imports a card into
+//               Immich, checks the album and assets through Immich's API, re-imports it after Forget
+//               history (skipped there), and reads an ntfy notifier's non-ASCII title back (R193–R195)
+//   Loop E2E    only when the global AIM_ALLOW_LOOP is '1': Task 59's loop-image suite
+//               (scripts/preflight-loop.mjs), then flow 2 with a loop device for the card, against the
+//               image started privileged with AIM_ALLOW_LOOP=1 and no fake devices
+//               (docker-compose.e2e.loop.yml, cypress/e2e/nightly/loop-import.cy.ts; R197)
+//
+// Each lane runs whatever the other did, and a failure in either fails the build. Locally:
+// `corepack pnpm preflight:nightly` (scripts/preflight-nightly.mjs).
+//
+// Globals, shared with the push job (Jenkinsfile), all optional:
+//   AIM_APP_IMAGE   base name of the image; this job builds `<it>-nightly` (default aim-nightly), so a
+//                   push build's E2E stage never finds its `aim` re-tagged under it
+//   AIM_ALLOW_LOOP  '1' runs the Loop E2E lane (needs a Docker host that allows --privileged and a
+//                   kernel with the exfat and ntfs3 drivers); anything else skips it
+// Credentials: Secret text `ntfy-ci-token` (shared with the other jobs).
+//
+// The agent is a container on the host's Docker socket, as for the push job: compose bind sources
+// must be HOST paths (AIM_E2E_ROOT, scripts/ci-host-path.sh), and what the agent dials sits on the
+// shared nginx_net (docker-compose.e2e.ci.yml, docker-compose.e2e.immich.ci.yml). Each lane's stack
+// has its own compose project, which is also its name there: `aim-nightly` (Immich and ntfy as
+// aim-nightly-immich and aim-nightly-ntfy) and `aim-nightly-loop`. One build runs at a time
+// (disableConcurrentBuilds), so those names are this build's alone, and a stack an aborted build
+// left behind goes at the lane's next `down` before `up`.
+
+// Push the build outcome to ntfy (topic `ci`). Missing credential → a log line,
+// never a failed build. Only failures/aborts and the first green after a
+// failure notify, so a healthy pipeline stays silent.
+def notifyNtfy() {
+    def result   = currentBuild.currentResult ?: 'SUCCESS'
+    def previous = currentBuild.previousBuild?.result
+    def fixed    = (result == 'SUCCESS' && previous != null && previous != 'SUCCESS')
+    if (result == 'SUCCESS' && !fixed) { return }
+    def priority = (result == 'SUCCESS') ? '1' : (result == 'UNSTABLE' ? '3' : '4')
+    def title    = fixed ? "${env.JOB_NAME} #${env.BUILD_NUMBER} fixed" : "${env.JOB_NAME} #${env.BUILD_NUMBER} ${result}"
+    try {
+        withCredentials([string(credentialsId: 'ntfy-ci-token', variable: 'NTFY_TOKEN')]) {
+            sh """curl -fsS -m 15 -H "Authorization: Bearer \$NTFY_TOKEN" -H "Title: ${title}" -H "Priority: ${priority}" \\
+                  -H "Click: ${env.BUILD_URL}" -H "Tags: ${fixed ? 'white_check_mark' : 'x'}" \\
+                  -d "${env.BUILD_URL}console" https://ntfy.example.com/ci >/dev/null || true"""
+        }
+    } catch (ignored) {
+        echo 'ntfy: credential ntfy-ci-token not configured — build notification skipped'
+    }
+}
+
+// Run a test command under catchError so the lane's reports still publish and
+// the other lane still runs; the stage and the build end FAILURE.
+def runGated(String cmd) {
+    catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+        sh cmd
+    }
+}
+
+// runGated that says whether `cmd` passed, so a lane skips its later steps after a failure.
+def passed(String cmd) {
+    def ok = false
+    catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+        sh cmd
+        ok = true
+    }
+    return ok
+}
+
+// A lane's stack from an empty ./e2e: a leftover stack down, ./e2e emptied through the image (what
+// a container wrote there is root-owned), then `up --wait`, which waits for every healthcheck
+// (Immich's pings /api/server/ping). True when it is up.
+def stackUp(String compose) {
+    sh "${compose} down -v --remove-orphans || true"
+    return passed('docker run --rm --pull never --entrypoint rm -v "$AIM_E2E_ROOT/e2e:/e2e" "$APP_IMAGE" -rf /e2e/config /e2e/fake /e2e/import') &&
+        passed("${compose} up -d --wait")
+}
+
+// What a lane leaves, whatever happened, as the push job's Report E2E Tests stage: the Cypress junit
+// and screenshots, the stack's log and a listing of the exported tree; the stack goes down with its
+// volumes, ./e2e is handed back to this user and removed, and so are this lane's reports, so the
+// next lane publishes only its own.
+def reportLane(String lane, String compose) {
+    junit testResults: 'results/cypress-e2e/*.xml', skipPublishingChecks: true, allowEmptyResults: true
+    archiveArtifacts artifacts: 'apps/web/cypress/screenshots/**/*.png', allowEmptyArchive: true
+    sh 'mkdir -p results'   // not there yet when the stack never came up for Cypress to write to it
+    sh "${compose} logs --no-color > results/nightly-${lane}-stack.log 2>&1 || true"
+    sh "${compose} down -v --remove-orphans || true"
+    sh 'docker run --rm --pull never --entrypoint chown -v "${AIM_E2E_ROOT:-$PWD}/e2e:/e2e" "$APP_IMAGE" -R "$(id -u):$(id -g)" /e2e'
+    sh "ls -lR e2e/import > results/nightly-${lane}-import.txt 2>&1 || true"
+    archiveArtifacts artifacts: "results/nightly-${lane}-*", allowEmptyArchive: true
+    sh 'rm -rf e2e results/cypress-e2e apps/web/cypress/screenshots'
+}
+
+// One build at a time, and the nightly trigger: properties() replaces every job property, so both
+// sit in this one call.
+properties([disableConcurrentBuilds(), pipelineTriggers([cron('H 3 * * *')])])
+
+node {
+  try {
+    def scmVars
+    env.APP_IMAGE = "${env.AIM_APP_IMAGE ?: 'aim'}-nightly"
+    env.CI = 'true'                      // the Cypress junit reporter (cypress.config.ts)
+    def immichStack = 'aim-nightly'
+    def loopStack   = 'aim-nightly-loop'
+    def immichCompose = "docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.ci.yml -f docker-compose.e2e.immich.yml -f docker-compose.e2e.immich.ci.yml -p ${immichStack}"
+    def loopCompose   = "docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.ci.yml -f docker-compose.e2e.loop.yml -p ${loopStack}"
+
+    stage('Checkout') {
+        // A lane's report removes ./e2e, so it is here only when a build was aborted inside a lane:
+        // hand its root-owned files back first, or deleteDir() would fail on every later build.
+        if (fileExists('e2e')) {
+            sh 'E2E_HOST="$( [ -f scripts/ci-host-path.sh ] && bash scripts/ci-host-path.sh || echo "$PWD" )"; docker run --rm --pull never --entrypoint chown -v "$E2E_HOST/e2e:/e2e" "$APP_IMAGE" -R "$(id -u):$(id -g)" /e2e || true'
+        }
+        deleteDir()
+        scmVars = checkout scm
+        // Where the Docker daemon finds this checkout, for the stacks' bind mounts.
+        env.AIM_E2E_ROOT = sh(returnStdout: true, script: 'bash scripts/ci-host-path.sh').trim()
+        echo "e2e bind sources under ${env.AIM_E2E_ROOT}"
+    }
+
+    stage('Install') {
+        sh 'corepack enable && corepack prepare --activate'
+        sh 'pnpm install --frozen-lockfile'
+        sh 'pnpm --filter @aim/web exec cypress install'
+        // The stacks mount test/fixtures/cards (the loop helper makes its card image from one).
+        sh 'node scripts/make-fixture-cards.mjs'
+    }
+
+    stage('Build image') {
+        def appVersion = scmVars?.GIT_COMMIT ? "nightly-${scmVars.GIT_COMMIT.substring(0, 8)}" : 'nightly'
+        docker.build(env.APP_IMAGE, "--build-arg APP_VERSION=${appVersion} --build-arg NEXT_PUBLIC_APP_VERSION=${appVersion} --label org.opencontainers.image.revision=${scmVars?.GIT_COMMIT ?: 'unknown'} .")
+    }
+
+    stage('Immich E2E') {
+        withEnv(["AIM_E2E_ALIAS=${immichStack}"]) {
+            if (stackUp(immichCompose)) {
+                // AIM reaches Immich and ntfy by service name inside the stack; Cypress by this lane's
+                // names on nginx_net.
+                withEnv(['AIM_E2E_NIGHTLY=1', "CYPRESS_BASE_URL=http://${immichStack}:8000",
+                         "AIM_E2E_IMMICH_URL=http://${immichStack}-immich:2283", "AIM_E2E_NTFY_URL=http://${immichStack}-ntfy"]) {
+                    runGated('pnpm --filter @aim/web cypress:e2e --spec cypress/e2e/nightly/immich.cy.ts')
+                }
+            }
+            reportLane('immich', immichCompose)
+        }
+    }
+
+    stage('Loop E2E') {
+        // As 'Run Loop Tests' in the Jenkinsfile, sudo would give this agent neither CAP_SYS_ADMIN nor
+        // /dev/loop-control: the suite and the stack run in privileged containers. The owner turns the
+        // lane on with the global (R176).
+        if (env.AIM_ALLOW_LOOP == '1') {
+            // AIM_LOOP_SKIP is a developer machine's opt-out for a kernel without a driver, never CI's:
+            // cleared here, and the script refuses it on CI anyway. It also builds the loop helper's
+            // image, aim-loop-test.
+            withEnv(['AIM_LOOP_SKIP=']) {
+                runGated('node scripts/preflight-loop.mjs')
+            }
+            junit testResults: 'results/vitest-loop/test-results.xml', skipPublishingChecks: true, allowEmptyResults: true
+            withEnv(["AIM_E2E_ALIAS=${loopStack}"]) {
+                if (stackUp(loopCompose)) {
+                    // AIM_E2E_ALIAS also names the stack whose `loop` helper the spec's tasks docker-exec into.
+                    withEnv(['AIM_E2E_NIGHTLY=1', "CYPRESS_BASE_URL=http://${loopStack}:8000"]) {
+                        runGated('pnpm --filter @aim/web cypress:e2e --spec cypress/e2e/nightly/loop-import.cy.ts')
+                    }
+                }
+                reportLane('loop', loopCompose)
+            }
+        } else {
+            echo 'Skipping the loop lane — the Jenkins global AIM_ALLOW_LOOP is not 1 (it needs a host that allows privileged containers)'
+        }
+    }
+
+    stage('Cleanup') {
+        // The images stay (this job's, Immich's, aim-loop-test): the next night builds and pulls from them.
+        sh 'docker system prune -f || true'
+        cleanWs(cleanWhenNotBuilt: false,
+            deleteDirs: true,
+            disableDeferredWipeout: true,
+            notFailBuild: true,
+            patterns: [[pattern: '.gitignore', type: 'INCLUDE'],
+                       [pattern: '.propsfile', type: 'EXCLUDE']])
+    }
+  } catch (e) {
+    currentBuild.result = currentBuild.result ?: 'FAILURE'
+    throw e
+  } finally {
+    notifyNtfy()
+  }
+}

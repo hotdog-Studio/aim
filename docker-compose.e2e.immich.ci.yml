@@ -1,0 +1,28 @@
+# Jenkins-only override for the nightly Immich lane, stacked last (Jenkinsfile.nightly):
+#
+#   docker compose -f docker-compose.e2e.yml -f docker-compose.e2e.ci.yml \
+#     -f docker-compose.e2e.immich.yml -f docker-compose.e2e.immich.ci.yml -p "$AIM_E2E_ALIAS" up -d --wait
+#
+# The spec dials Immich (its bootstrap and API checks) and ntfy (its poll) from the agent, which is a
+# container on the host's Docker socket: a port published on the host's loopback is out of its
+# reach, as for `aim` (docker-compose.e2e.ci.yml). So these two, and only these two of the lane's
+# services, join the shared nginx_net, under this lane's own names: `$AIM_E2E_ALIAS-immich` and
+# `$AIM_E2E_ALIAS-ntfy` (R196). Nothing is published. `aim` still reaches them by service name on the
+# project's network; the database and Valkey stay there alone.
+services:
+  e2e-immich:
+    ports: !override []
+    networks:
+      default: {}
+      nginx_net:
+        aliases: ["${AIM_E2E_ALIAS:?AIM_E2E_ALIAS must name this lane's stack on nginx_net}-immich"]
+  e2e-ntfy:
+    ports: !override []
+    networks:
+      default: {}
+      nginx_net:
+        aliases: ["${AIM_E2E_ALIAS:?AIM_E2E_ALIAS must name this lane's stack on nginx_net}-ntfy"]
+
+networks:
+  nginx_net:
+    external: true
