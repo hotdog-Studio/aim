@@ -1,3 +1,4 @@
+import { ThemeToggle } from './ThemeToggle.tsx';
 import { TopBar, sectionOf } from './TopBar.tsx';
 
 describe('sectionOf', () => {
@@ -44,6 +45,20 @@ describe('<TopBar>', () => {
     cy.contains('a', 'Settings').should('have.attr', 'href', '/settings');
     cy.contains('admin');
     cy.contains('button', 'Log out');
+  });
+
+  it('holds the theme toggle inside the header, on a row under the line, after Log out', () => {
+    cy.mount(
+      <TopBar username="admin" active="jobs">
+        <ThemeToggle />
+      </TopBar>,
+    );
+    // Inside the banner landmark, so landmark navigation reaches it, and after Log out in the Tab order.
+    cy.get('header button').should(($buttons) => {
+      expect($buttons.toArray().map((b) => b.textContent)).to.deep.equal(['Log out', 'System', 'Light', 'Dark']);
+    });
+    cy.get('header > div').should('have.length', 2).first().should('have.class', 'border-b');
+    cy.get('header > div').last().should('have.class', 'justify-end').children('fieldset').should('have.length', 1);
   });
 
   it('touches the session with one /api/state call on mount', () => {

@@ -6,7 +6,7 @@ import { requireSessionRSC } from '../../server/session-rsc.ts';
 
 /**
  * Every signed-in screen: the session gate (redirects to /setup or /login), the CSRF token
- * for `api()`, the top bar and the theme toggle under it on the right. The gate covers this
+ * for `api()`, the top bar with the theme toggle under its line on the right. The gate covers this
  * layout only: a page that reads data still looks the session up itself, since a layout does
  * not stop its children rendering.
  */
@@ -17,10 +17,9 @@ export default async function AppLayout({ children }: Readonly<{ children: React
     <div className="mx-auto max-w-5xl px-4">
       {/* React hoists this into <head>; under AIM_AUTH=off the token is 'off' and api() still sends it. */}
       <meta name="aim-csrf" content={session.csrf} />
-      <TopBar username={session.user.username} />
-      <div className="flex justify-end py-1">
+      <TopBar username={session.user.username}>
         <ThemeToggle />
-      </div>
+      </TopBar>
       <main id="main" className="py-4">
         {children}
       </main>

@@ -2,7 +2,7 @@
 
 import { usePathname } from 'next/navigation.js';
 import { useEffect, useState } from 'react';
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import { ApiError, api, sessionExpired } from '../lib/api.ts';
 import { Button } from './ui/Button.tsx';
 import { Link } from './ui/Link.ts';
@@ -45,9 +45,15 @@ async function touchSession(): Promise<void> {
 
 /**
  * "AIM", the Dashboard, Jobs, Cards and Settings pills, the username and Log out, on one slim line
- * that wraps on narrow screens. `active` defaults to the section of the current URL.
+ * that wraps on narrow screens. `active` defaults to the section of the current URL. `children`
+ * (the theme toggle) form a second row under the line, on the right, inside the same <header>
+ * landmark and after Log out in the Tab order.
  */
-export function TopBar({ username, active }: Readonly<{ username: string; active?: Section }>): ReactElement {
+export function TopBar({
+  username,
+  active,
+  children,
+}: Readonly<{ username: string; active?: Section; children?: ReactNode }>): ReactElement {
   const pathname = usePathname();
   const current = active ?? sectionOf(pathname);
   const [busy, setBusy] = useState(false);
@@ -71,33 +77,36 @@ export function TopBar({ username, active }: Readonly<{ username: string; active
   }
 
   return (
-    <header className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-zinc-200 py-2.5 dark:border-zinc-800">
-      <span className="inline-flex items-center gap-1.5 font-bold">
-        <span aria-hidden="true" className="inline-block size-2.5 rounded-sm bg-blue-600 dark:bg-blue-400" />AIM
-      </span>
-      <nav className="flex flex-wrap items-center gap-1">
-        {SECTIONS.map((s) => (
-          <Link
-            key={s.id}
-            href={s.href}
-            aria-current={s.id === current ? 'page' : undefined}
-            className={pillClass(s.id === current)}
-          >
-            {s.label}
-          </Link>
-        ))}
-      </nav>
-      <div className="ml-auto flex items-baseline gap-2">
-        <span className="text-zinc-600 dark:text-zinc-400">{username}</span>
-        {error && (
-          <span role="alert" className="text-red-700 dark:text-red-400">
-            {error}
-          </span>
-        )}
-        <Button size="sm" loading={busy} onClick={() => void logOut()}>
-          Log out
-        </Button>
+    <header>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-zinc-200 py-2.5 dark:border-zinc-800">
+        <span className="inline-flex items-center gap-1.5 font-bold">
+          <span aria-hidden="true" className="inline-block size-2.5 rounded-sm bg-blue-600 dark:bg-blue-400" />AIM
+        </span>
+        <nav className="flex flex-wrap items-center gap-1">
+          {SECTIONS.map((s) => (
+            <Link
+              key={s.id}
+              href={s.href}
+              aria-current={s.id === current ? 'page' : undefined}
+              className={pillClass(s.id === current)}
+            >
+              {s.label}
+            </Link>
+          ))}
+        </nav>
+        <div className="ml-auto flex items-baseline gap-2">
+          <span className="text-zinc-600 dark:text-zinc-400">{username}</span>
+          {error && (
+            <span role="alert" className="text-red-700 dark:text-red-400">
+              {error}
+            </span>
+          )}
+          <Button size="sm" loading={busy} onClick={() => void logOut()}>
+            Log out
+          </Button>
+        </div>
       </div>
+      {children !== undefined && <div className="flex justify-end py-1">{children}</div>}
     </header>
   );
 }
