@@ -78,7 +78,7 @@ scripts/start.mjs            # container entrypoint: runs both, exits if either 
   | `GET /rclone/remotes` | Remote list |
   | `POST /settings/reload` | Pick up saved settings |
 - **Database ownership:**
-  - The worker is the only writer of `volumes`, `jobs`, `job_files`, `export_results`, `imported_files`, `job_log` and `notification_log`.
+  - The worker is the only writer of `volumes`, `jobs`, `job_files`, `export_results`, `imported_files`, `imported_file_exporters`, `job_log` and `notification_log`.
   - The web app writes `users`, `sessions` and `settings`, then calls `/settings/reload`.
   - Both open the database in WAL mode with `busy_timeout = 5000`.
 - **Migrations:** the worker runs them at startup. Web's `/api/health` reports unhealthy until the schema version matches.
@@ -610,6 +610,13 @@ CREATE TABLE imported_files (    -- dedupe index
   volume_id TEXT, relpath TEXT, size INTEGER, mtime INTEGER,
   job_id INTEGER, imported_at TEXT,
   PRIMARY KEY (volume_id, relpath, size, mtime)
+);
+
+CREATE TABLE imported_file_exporters (  -- dedupe index per exporter instance
+  volume_id TEXT, relpath TEXT, size INTEGER, mtime INTEGER,
+  exporter_id TEXT,              -- the instance that did or skipped the file
+  job_id INTEGER, imported_at TEXT,
+  PRIMARY KEY (volume_id, relpath, size, mtime, exporter_id)
 );
 
 CREATE TABLE job_log (
