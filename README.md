@@ -24,7 +24,7 @@ Before the first start, edit `docker-compose.yml`:
 - `~/.config/rclone`: the host folder that holds your `rclone.conf`. Delete the line if you do not use
   rclone.
 
-This is the file as it ships:
+The file as it ships, without its header comment and the commented-out hardened variant:
 
 ```yaml
 services:
@@ -189,8 +189,11 @@ links point there.
 
 ## Environment reference
 
-Set these in the compose file's `environment` list. They are read at start; the UI does not change
-them.
+Set these in the compose file's `environment` list.
+
+### Environment only
+
+These are read at every start, and nothing in the UI changes them.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
@@ -209,6 +212,8 @@ them.
 | `AIM_TEST_CARDS` | unset | The folder of test cards that the test routes plug in. Tests only. |
 | `AIM_START_CMDS` | the worker and the web | The commands the container's supervisor (`start.mjs`) runs, as a JSON list of argument lists. Its tests only. |
 | `AIM_START_KILL_AFTER_MS` | `35000` | How long the supervisor waits after stopping a process before it kills it. Its tests only. |
+
+### Settings seeds
 
 These seed the Import behaviour settings. They are read only while the database holds no settings,
 which means the first start; after that Settings wins and they are ignored. Booleans take `true` or
