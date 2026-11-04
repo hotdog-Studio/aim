@@ -7,13 +7,16 @@
 //
 //   node start.mjs                                        # in the image
 //   AIM_START_CMDS='[["node","a.mjs"],["node","b.mjs"]]' node scripts/start.mjs
+//
+// AIM_START_CMDS (the commands) and AIM_START_KILL_AFTER_MS (the SIGKILL delay) exist for the
+// supervisor's own tests (scripts/start.test.mjs); the image sets neither.
 import { spawn } from 'node:child_process';
 import console from 'node:console';
 import { constants } from 'node:os';
 import process from 'node:process';
 import { clearTimeout, setTimeout } from 'node:timers';
 
-const KILL_AFTER_MS = 35_000;
+const KILL_AFTER_MS = Number(process.env.AIM_START_KILL_AFTER_MS) || 35_000;
 // Relative to this file's directory: /app in the image.
 const DEFAULT_CMDS = [
   ['node', 'worker/dist/main.mjs'],
