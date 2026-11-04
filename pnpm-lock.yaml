@@ -72,9 +72,15 @@ importers:
       '@types/react-dom':
         specifier: 19.3.0
         version: 19.3.0(@types/react@19.3.0)
+      axe-core:
+        specifier: 4.14.0
+        version: 4.14.0
       cypress:
         specifier: 15.17.0
         version: 15.17.0
+      cypress-axe:
+        specifier: 1.7.0
+        version: 1.7.0(axe-core@4.14.0)(cypress@15.17.0)
       tailwindcss:
         specifier: 4.3.3
         version: 4.3.3
@@ -1753,6 +1759,10 @@ packages:
   aws4@1.13.2:
     resolution: {integrity: sha512-lHe62zvbTB5eEABUVi/AwVh0ZKY9rMMDhmm+eeyuuUQbQ3+J+fONVQOZyj+DdrvD4BY33uYniyRJ4UJIaSKAfw==}
 
+  axe-core@4.14.0:
+    resolution: {integrity: sha512-9WTZxEjsZ7b13TH8JPmbV2z8CHbl80/2hm3XPEG4JgNdQLK81IBRXmSxHfMAOkSqQeRxT/0dwNDz2GOm3zzpcQ==}
+    engines: {node: '>=4'}
+
   axios@1.20.0:
     resolution: {integrity: sha512-r8aOh8j9cGKpgQAqpzrUHnSIc6a59Y3Xf/cv8sy1DrHCkZHzQGEuoq1tARk6qSyDdtQGSDgpb9kFlruzPvrgwg==}
 
@@ -1994,6 +2004,13 @@ packages:
 
   csstype@3.2.3:
     resolution: {integrity: sha512-z1HGKcYy2xA8AGQfwrn0PAy+PB7X/GSj3UVJW9qKyn43xWa+gl5nXmU4qqLMRzWVLFC8KusUX8T/0kCiOYpAIQ==}
+
+  cypress-axe@1.7.0:
+    resolution: {integrity: sha512-zzJpvAAjauEB3GZl0KYXb8i3w6MztWAt2WM3czYTFyNVC30alDmqCm9E7GwZ4bgkldZJlmHakaVEyu73R5St4w==}
+    engines: {node: '>=10'}
+    peerDependencies:
+      axe-core: ^3 || ^4
+      cypress: ^10 || ^11 || ^12 || ^13 || ^14 || ^15
 
   cypress@15.17.0:
     resolution: {integrity: sha512-WL5Gcqi1GaDWozBwXmkSAtOPafTsVSRS764iX6xvuz3DPzvBAxbkRyEi4BreVdVWxLDpiYRgZCyJUafBw44njw==}
@@ -4912,6 +4929,8 @@ snapshots:
 
   aws4@1.13.2: {}
 
+  axe-core@4.14.0: {}
+
   axios@1.20.0:
     dependencies:
       follow-redirects: 1.16.2
@@ -5121,6 +5140,11 @@ snapshots:
       which: 2.0.2
 
   csstype@3.2.3: {}
+
+  cypress-axe@1.7.0(axe-core@4.14.0)(cypress@15.17.0):
+    dependencies:
+      axe-core: 4.14.0
+      cypress: 15.17.0
 
   cypress@15.17.0:
     dependencies:

@@ -1,0 +1,173 @@
+// The accessibility commands' own tests (plan Task 64 Step 1): each check fails on a page given a
+// known fault and passes on the same page without it, so none can be a silent no-op. The page is
+// /setup, as a stack at its first run shows it: five controls, each named, nothing else.
+
+/** What the spec puts on the page to fail a check: one control or image, by id. */
+const PROBE = 'a11y-probe';
+/** Thrown when a check that must fail passed instead. */
+const PASSED = 'The check passed a page it must fail';
+/** A 1×1 GIF: an image with no alt text, and no request for it. */
+const PIXEL = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
+
+/** The first-run page, showing. */
+function visitSetup(): void {
+  cy.visit('/setup');
+  cy.contains('h1', 'Create the first user').should('be.visible');
+}
+
+/**
+ * Adds `html` (one element, id PROBE) at the end of the page's body, where React's hydration skips
+ * an element it did not render (inside its own markup, the probe would fail the hydration).
+ */
+function addProbe(html: string): void {
+  cy.get('body').then(($body) => {
+    $body.append(html);
+  });
+}
+
+/**
+ * Expects the test to fail with a message containing every one of `parts`: the check under test
+ * must throw, and its message must say what it found. The test then ends at that failure.
+ */
+function expectFailure(parts: string[]): void {
+  cy.on('fail', (err) => {
+    if (err.message.includes(PASSED)) throw err;
+    for (const part of parts) expect(err.message).to.contain(part);
+    return false;
+  });
+}
+
+const failIfReached = (): void => {
+  cy.then(() => {
+    throw new Error(PASSED);
+  });
+};
+
+describe('the accessibility commands', () => {
+  beforeEach(() => {
+    cy.resetAim();
+    // The browser's own scheme follows the machine's; these tests name the look they expect.
+    cy.emulateColorScheme('light');
+  });
+
+  it('checkA11y passes the first-run page as it is', () => {
+    visitSetup();
+    cy.checkA11y();
+    cy.get('img').should('not.exist');
+  });
+
+  it('checkA11y fails the page with an image without alt text, again after a reload, naming the rule, its help and the element', () => {
+    visitSetup();
+    cy.checkA11y();
+    // A new page load: axe has to be put into the page again.
+    cy.reload();
+    cy.contains('h1', 'Create the first user').should('be.visible');
+    addProbe(`<img id="${PROBE}" src="${PIXEL}" width="16" height="16">`);
+    cy.get(`#${PROBE}`).should('not.have.attr', 'alt');
+    expectFailure([
+      '1 accessibility violation (WCAG 2.1 A/AA) on /setup at 1280×800, light',
+      'image-alt (critical): Images must have alternative text',
+      'https://dequeuniversity.com/rules/axe/',
+      `- #${PROBE}`,
+    ]);
+    cy.checkA11y();
+    failIfReached();
+  });
+
+  it('checkA11y leaves out a rule only where disabledRules names it', () => {
+    visitSetup();
+    addProbe(`<img id="${PROBE}" src="${PIXEL}" width="16" height="16">`);
+    cy.checkA11y(undefined, { disabledRules: ['image-alt'] });
+    cy.get(`#${PROBE}`).should('not.have.attr', 'alt');
+  });
+
+  it('emulateColorScheme turns the page dark and back to light', () => {
+    visitSetup();
+    cy.emulateColorScheme('dark');
+    // bg-zinc-950 (an oklch colour, which the browser computes as lab()), then bg-white.
+    cy.get('body').should('not.have.css', 'background-color', 'rgb(255, 255, 255)');
+    cy.emulateColorScheme('light');
+    cy.get('body').should('have.css', 'background-color', 'rgb(255, 255, 255)');
+  });
+
+  it('pressKey presses a button with Enter and with Space, and opens and closes a <details>', () => {
+    visitSetup();
+    addProbe(
+      `<div id="${PROBE}"><button type="button">Count</button><details><summary>More</summary>Hi</details></div>`,
+    );
+    cy.get(`#${PROBE} button`).then(($button) => {
+      $button.on('click', () => $button.attr('data-presses', Number($button.attr('data-presses') ?? 0) + 1));
+      $button[0]?.focus();
+    });
+    cy.pressKey('Enter');
+    cy.get(`#${PROBE} button`).should('have.attr', 'data-presses', '1');
+    cy.pressKey('Space');
+    cy.get(`#${PROBE} button`).should('have.attr', 'data-presses', '2');
+    cy.get(`#${PROBE} summary`).then(($summary) => $summary[0]?.focus());
+    cy.pressKey('Enter');
+    cy.get(`#${PROBE} details`).should('have.attr', 'open');
+    cy.pressKey('Space');
+    cy.get(`#${PROBE} details`).should('not.have.attr', 'open');
+  });
+
+  it('tabThrough walks the first-run page: the skip link, three fields and the button, in order', () => {
+    visitSetup();
+    cy.tabThrough({ atLeast: 5 }).should('deep.equal', [
+      'Skip to content',
+      'Username',
+      'Password',
+      'Confirm password',
+      'Create account',
+    ]);
+  });
+
+  it('tabThrough fails a page with fewer stops than it expects', () => {
+    visitSetup();
+    cy.get('form').find('input, button').should('have.length', 4);
+    expectFailure(['the focus left the page after 5 stops, before the 6 expected']);
+    cy.tabThrough({ atLeast: 6 });
+    failIfReached();
+  });
+
+  it('tabThrough fails a control without an accessible name', () => {
+    visitSetup();
+    addProbe(`<button id="${PROBE}" type="button"></button>`);
+    cy.get(`#${PROBE}`).should('have.text', '');
+    expectFailure(['stop 6 <button> "": no accessible name']);
+    cy.tabThrough({ atLeast: 6 });
+    failIfReached();
+  });
+
+  it('tabThrough fails a control that takes the focus off screen', () => {
+    visitSetup();
+    addProbe(`<a id="${PROBE}" href="#main" style="position: absolute; left: -9999px">Hidden away</a>`);
+    cy.get(`#${PROBE}`).should('have.css', 'left', '-9999px');
+    expectFailure(['stop 6 <a> "Hidden away": not visible on screen']);
+    cy.tabThrough({ atLeast: 6 });
+    failIfReached();
+  });
+
+  it('tabThrough fails a control without a focus indicator', () => {
+    visitSetup();
+    addProbe(`<button id="${PROBE}" type="button" style="outline: none">No ring</button>`);
+    cy.get(`#${PROBE}`).should('have.css', 'outline-style', 'none');
+    expectFailure(['stop 6 <button> "No ring": no focus indicator']);
+    cy.tabThrough({ atLeast: 6 });
+    failIfReached();
+  });
+
+  it('tabThrough fails a control Tab never reaches', () => {
+    visitSetup();
+    addProbe(`<button id="${PROBE}" type="button">Unreachable</button>`);
+    // Whenever it gets the focus, the focus goes straight back to the form's button.
+    cy.get(`#${PROBE}`)
+      .should('be.visible')
+      .then(($probe) => {
+        const submit = $probe[0]?.ownerDocument.querySelector<HTMLButtonElement>('button[type=submit]');
+        $probe[0]?.addEventListener('focus', () => submit?.focus());
+      });
+    expectFailure(['never reached: <button> "Unreachable"']);
+    cy.tabThrough({ atLeast: 5 });
+    failIfReached();
+  });
+});
