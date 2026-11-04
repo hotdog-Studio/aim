@@ -10,8 +10,9 @@
 // being written runs before it is committed. The JUnit report lands in
 // results/vitest-loop/test-results.xml (CLI reporter flags: the CI config's path is results/vitest/)
 // and is chowned back to this user. Every loop device the run attached is detached at the end, also
-// after a failure or a signal (the container's other processes are killed first, so nothing attaches
-// another meanwhile): those whose image sits under this run's own TMPDIR, never another's. The suite
+// after a failure or a signal (the container's other processes are killed, and gone, before the
+// scan, so nothing attaches another after it): those whose image sits under this run's own TMPDIR,
+// never another's. The suite
 // runs only where AIM_LOOP_CONTAINER, which only this script sets, says it is in that container.
 //
 // A kernel without the exfat or ntfs3 driver (Docker Desktop's WSL2 kernel has neither) cannot
@@ -53,14 +54,31 @@ const DOCKERFILE = [
 
 const IN_CONTAINER = [
   'set -eu',
-  // Runs on every exit: no signal cuts it short. From PID 1, `kill -1` ends every other process in
-  // the container first (after a signal the suite is still running in the background), so nothing
-  // attaches a loop after the scan. A loop device whose image is under this run's TMPDIR is this
-  // run's: its mounts go lazily (a mounted loop would only get AUTOCLEAR), then it.
+  // True while a process other than PID 1 (this shell) is alive in the container; a zombie has
+  // closed its files. Builtins only, so the check forks nothing it would then count.
+  'others_alive() {',
+  '  for proc in /proc/[0-9]*; do',
+  '    [ "${proc#/proc/}" = 1 ] && continue',
+  '    state=',
+  '    while read -r key value rest; do',
+  '      if [ "$key" = State: ]; then state=$value; break; fi',
+  '    done 2>/dev/null < "$proc/status"',
+  '    [ -n "$state" ] && [ "$state" != Z ] && return 0',
+  '  done',
+  '  return 1',
+  '}',
+  // Runs on every exit: no signal cuts it short. After a signal the suite is still running in the
+  // background, so PID 1 first kills every other process in the container (dash needs the `--`,
+  // or it reads -1 as an option) and waits, at most 10 s, until none is left: SIGKILL lands
+  // asynchronously, and a losetup inside its ioctl binds before it dies. Only then does the scan
+  // run, so nothing attaches a loop after it. A loop device whose image is under this run's
+  // TMPDIR is this run's: its mounts go lazily (a mounted loop would only get AUTOCLEAR), then it.
   'detach_own() {',
   "  trap '' INT TERM",
   '  set +e',
-  '  kill -s KILL -1 2>/dev/null',
+  '  kill -s KILL -- -1 2>/dev/null',
+  '  tries=0',
+  '  while others_alive && [ "$tries" -lt 100 ]; do sleep 0.1; tries=$((tries + 1)); done',
   '  losetup --list --noheadings --output NAME,BACK-FILE | while read -r dev file; do',
   '    case "$file" in "$TMPDIR"/*)',
   '      findmnt --raw --noheadings --source "$dev" --output TARGET | while read -r target; do umount -l "$target"; done',
