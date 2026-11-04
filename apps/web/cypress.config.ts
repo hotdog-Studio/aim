@@ -45,9 +45,12 @@ export default defineConfig({
     // The nightly Immich lane's Immich and ntfy as this machine reaches them, which a spec reads with
     // Cypress.expose(): the ports scripts/preflight-nightly.mjs read back, or on Jenkins this
     // build's aliases on nginx_net; by hand the ports docker-compose.e2e.immich.yml publishes.
+    // CYPRESS_A11Y_SHOTS=1 has the a11y specs take the visual pass as well (support/visual.ts):
+    // screenshots of every state and their measurements under cypress/screenshots/; off on every push.
     expose: {
       immichUrl: process.env.AIM_E2E_IMMICH_URL ?? 'http://127.0.0.1:2283',
       ntfyUrl: process.env.AIM_E2E_NTFY_URL ?? 'http://127.0.0.1:2586',
+      a11yShots: process.env.CYPRESS_A11Y_SHOTS === '1',
     },
     setupNodeEvents(on, config) {
       // cy.task paths are relative to the repo root, two levels up (R182); its polls ask the stack

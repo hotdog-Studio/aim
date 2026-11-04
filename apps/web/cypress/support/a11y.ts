@@ -1,7 +1,8 @@
 // The accessibility commands (plan Task 64, R204). `checkA11y` runs axe-core's WCAG 2.1 A and AA
 // rules through cypress-axe, whose own checkA11y it replaces, and fails with every violation in one
-// message, so the junit report shows them; `emulateColorScheme` turns the page light or dark through
-// Chromium's DevTools protocol; `tabThrough` walks the page with the Tab key. A rule leaves a check
+// message, so the junit report shows them; `emulateColorScheme` turns the page light or dark, and
+// `emulateReducedMotion` has it prefer less motion, through Chromium's DevTools protocol;
+// `tabThrough` walks the page with the Tab key. A rule leaves a check
 // only by name, at that one call, with its reason beside it: there is no global exclusion. Specs
 // import nothing from here (it registers the commands); looks.ts holds what they share.
 import 'cypress-axe';
@@ -26,6 +27,11 @@ declare global {
        * afterEach gives the browser its own back.
        */
       emulateColorScheme(scheme: ColorScheme): Chainable<void>;
+      /**
+       * Emulates `prefers-reduced-motion: reduce` for the rest of the test, as emulateColorScheme
+       * does the scheme (Chromium and Electron only).
+       */
+      emulateReducedMotion(): Chainable<void>;
       /**
        * Tabs through the page from its top. Every stop must show on screen, have an accessible name
        * and a focus indicator (an outline or box-shadow it does not have unfocused), every control
@@ -126,16 +132,21 @@ function sendEmulatedMedia(): Promise<unknown> {
   return Cypress.automation('remote:debugger:protocol', command);
 }
 
-Cypress.Commands.add('emulateColorScheme', (scheme) => {
+/** Emulates one media feature, with the others this test set, and waits until the page matches it. */
+function emulateFeature(name: string, value: string): void {
   cy.then(() => {
-    emulated.set('prefers-color-scheme', scheme);
+    emulated.set(name, value);
     return sendEmulatedMedia();
   });
   cy.window({ log: false }).should((win) => {
-    const query = `(prefers-color-scheme: ${scheme})`;
+    const query = `(${name}: ${value})`;
     expect(win.matchMedia(query).matches, query).to.equal(true);
   });
-});
+}
+
+Cypress.Commands.add('emulateColorScheme', (scheme) => emulateFeature('prefers-color-scheme', scheme));
+
+Cypress.Commands.add('emulateReducedMotion', () => emulateFeature('prefers-reduced-motion', 'reduce'));
 
 // The emulation outlives the test otherwise; an empty value is the browser's own again.
 afterEach(() => {
