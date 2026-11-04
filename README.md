@@ -2,9 +2,10 @@
 
 AIM imports photos and videos from memory cards and cameras as soon as you plug them into a home
 server. It copies every new file to the destinations you choose (a folder or NAS share, Immich, or
-any rclone remote), sorted into dated folders, and remembers what it has imported, so a card plugged
-in again copies nothing twice. It runs as one Docker container whose web UI shows each import live,
-keeps a catalogue of past imports and holds the settings.
+any rclone remote), sorted into dated folders, and remembers what each destination has, so a card
+plugged in again copies nothing twice and a destination you add later still gets the earlier files.
+It runs as one Docker container whose web UI shows each import live, keeps a catalogue of past
+imports and holds the settings.
 
 ## Quick start
 
@@ -91,9 +92,11 @@ Gotify or a webhook) are added under Notifications.
 ## Destinations
 
 Each destination is an exporter in Settings → Pipeline. You can add several, of any type, such as a
-NAS folder plus Immich, or two folders on different disks. They run in the order listed, and a file
-counts as imported once every enabled exporter has copied it or found it already there. "Retry
-failed" on a job re-runs only the exporters that failed.
+NAS folder plus Immich, or two folders on different disks. They run in the order listed. A file is
+recorded per exporter once that exporter has copied it or found it already there, and counts as
+imported once every exporter its job ran has. A card plugged in again runs a known file only for the
+exporters with no record of it, so an exporter added later, or one a manual import left out, gets
+the earlier files on the next insert. "Retry failed" on a job re-runs only the exporters that failed.
 
 ### Folder
 

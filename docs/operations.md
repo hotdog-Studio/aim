@@ -318,8 +318,13 @@ Writing drop-in exporters, transforms and notifiers, and how AIM runs them, is i
 
 ### Database
 
-- The database is at schema version 3. Migration `0002` replaces the `job_files` relpath index with
+- The schema version is the number of migrations applied, and the build expects every migration it
+  ships. Migration `0002` replaces the `job_files` relpath index with
   `ix_job_files_relpath_job (relpath, job_id)`.
+- Migration `0003` adds `imported_file_exporters`, the import index per exporter. It fills it from
+  past results: each file on the index gets a row for every exporter whose results for it in a job
+  were all `done` or `skipped`. A file on the index with no such row counts as imported for every
+  exporter.
 - The worker migrates the database at start.
 - Until it has, `/api/health` answers 503 with `"status": "migrating"`, so the image's Docker health
   check fails.
@@ -336,6 +341,11 @@ Writing drop-in exporters, transforms and notifiers, and how AIM runs them, is i
   error is not retryable. With none left, Retry answers `Nothing to retry`.
 - A camera with two card slots can hold two files with the same path and size. A retry of both
   re-reads each from its own slot. A retry of only one of them may read the other slot's copy.
+- A file is recorded per exporter as each exporter copies it or finds it already there. A card
+  plugged in again runs a known file only for the job's exporters with no record of it, so an
+  exporter added later, or one a manual import left out, gets the earlier files on the next insert.
+  The exporters that already have a file are not run for it again. The scan's log line counts these
+  files as `N for new exporters`.
 
 ## Start-up, shutdown and crashes
 
@@ -355,7 +365,8 @@ this order:
 Then it starts device polling and its API.
 
 - Cards and cameras still plugged in are detected again. With `auto_import` on, they import again,
-  and the files the interrupted job finished are skipped as already imported.
+  and the files the interrupted job finished are skipped as already imported. A file it finished
+  for only some exporters runs for the rest.
 - The partial-copy sweep walks each root completely before the API listens. It has no time limit,
   so a root with many files on a NAS delays the start by that walk.
 - A root that is not mounted at that moment is not swept, and its partial copies stay.
@@ -513,7 +524,8 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
 - Immich keeps one asset: the second copy is `skipped` as a duplicate.
 - The folder and rclone exporters land the second copy as `_1`, identical or not, because a name
   the same job has already written always takes `_n`.
-- Later imports skip both copies as already imported.
+- Later imports skip both copies as already imported: they share one dedupe key, so an exporter
+  that has either copy counts as having both.
 
 ## Developing AIM
 

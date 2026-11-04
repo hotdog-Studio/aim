@@ -132,6 +132,28 @@ export const importedFiles = sqliteTable(
   ],
 );
 
+/**
+ * The dedupe index per exporter instance (GC7): one row each time an instance did or skipped a
+ * file. A key in `imported_files` with no row here was indexed before migration 0003 and counts as
+ * imported for every instance.
+ */
+export const importedFileExporters = sqliteTable(
+  'imported_file_exporters',
+  {
+    volume_id: text('volume_id').notNull(),
+    relpath: text('relpath').notNull(),
+    size: integer('size').notNull(),
+    mtime: integer('mtime').notNull(),
+    exporter_id: text('exporter_id').notNull(),
+    job_id: integer('job_id'),
+    imported_at: text('imported_at'),
+  },
+  (t) => [
+    primaryKey({ columns: [t.volume_id, t.relpath, t.size, t.mtime, t.exporter_id] }),
+    index('ix_imported_file_exporters_volume').on(t.volume_id),
+  ],
+);
+
 export const jobLog = sqliteTable(
   'job_log',
   {
@@ -150,5 +172,6 @@ export type JobRow = typeof jobs.$inferSelect;
 export type JobFileRow = typeof jobFiles.$inferSelect;
 export type ExportResultRow = typeof exportResults.$inferSelect;
 export type ImportedFileRow = typeof importedFiles.$inferSelect;
+export type ImportedFileExporterRow = typeof importedFileExporters.$inferSelect;
 export type JobLogRow = typeof jobLog.$inferSelect;
 export type NotificationLogRow = typeof notificationLog.$inferSelect;

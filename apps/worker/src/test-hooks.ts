@@ -6,6 +6,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
   exportResults,
+  importedFileExporters,
   importedFiles,
   jobFiles,
   jobLog,
@@ -50,6 +51,7 @@ const TABLES: SQLiteTable[] = [
   jobFiles,
   jobs,
   importedFiles,
+  importedFileExporters,
   notificationLog,
   sessions,
   users,

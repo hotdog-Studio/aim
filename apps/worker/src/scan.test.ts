@@ -1,8 +1,9 @@
-import { importedFiles, migrateDb, openDb } from '@aim/core/db';
+import { importedFileExporters, importedFiles, migrateDb, openDb } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { SourceFile, SourceSession } from '@aim/core/plugins';
 import { afterEach, describe, expect, it } from 'vitest';
 import { classifyFile, dedupeKey, loadImportedKeys, scanVolume } from './scan.ts';
+import type { ImportedEntry } from './scan.ts';
 
 const extensions = new Set(['jpg', 'arw', 'mp4']);
 const f = (relpath: string, size = 10, mtime = 100, readError?: string): SourceFile =>
@@ -20,10 +21,14 @@ function stub(files: SourceFile[]): SourceSession {
   } as unknown as SourceSession;
 }
 
-const base = { requireDcim: true, extensions, sidecars: true, imported: new Map<string, number>() };
+/** The index holding `relpath` (size 10, mtime 100) from job `jobId`, for `exporters`: every instance by default (indexed before 0003). */
+const indexed = (relpath: string, jobId: number, exporters: ImportedEntry['exporters'] = 'all'): Map<string, ImportedEntry> =>
+  new Map([[dedupeKey('vol', relpath, 10, 100), { jobId, exporters }]]);
+
+const base = { requireDcim: true, extensions, sidecars: true, imported: new Map<string, ImportedEntry>(), instances: ['nas'] };
 
 describe('classifyFile', () => {
-  const opts = { volumeId: 'vol', extensions, imported: new Map<string, number>() };
+  const opts = { volumeId: 'vol', extensions, imported: new Map<string, ImportedEntry>(), instances: ['nas'] };
 
   it('ignores non-listed extensions as file_type', () => {
     expect(classifyFile(f('DCIM/100/GOPR0001.LRV'), opts)).toEqual({
@@ -40,7 +45,7 @@ describe('classifyFile', () => {
   });
 
   it('skips already imported files with the previous job id', () => {
-    const imported = new Map([[dedupeKey('vol', 'DCIM/100/A.JPG', 10, 100), 7]]);
+    const imported = indexed('DCIM/100/A.JPG', 7);
     expect(classifyFile(f('DCIM/100/A.JPG'), { ...opts, imported })).toEqual({
       status: 'skipped',
       reason: 'already_imported',
@@ -49,9 +54,30 @@ describe('classifyFile', () => {
   });
 
   it('treats a different size as pending', () => {
-    const imported = new Map([[dedupeKey('vol', 'DCIM/100/A.JPG', 10, 100), 7]]);
+    const imported = indexed('DCIM/100/A.JPG', 7);
     expect(classifyFile(f('DCIM/100/A.JPG', 11), { ...opts, imported })).toEqual({
       status: 'pending',
+    });
+  });
+
+  it('runs a known file only for the instances without a record', () => {
+    const two = { ...opts, instances: ['nas', 'backup'] };
+    const a = f('DCIM/100/A.JPG');
+    expect(classifyFile(a, { ...two, imported: indexed(a.relpath, 1, new Set(['nas'])) })).toEqual({
+      status: 'pending',
+      only: ['backup'],
+    });
+    const skipped = { status: 'skipped', reason: 'already_imported', previousJobId: 1 };
+    expect(classifyFile(a, { ...two, imported: indexed(a.relpath, 1, new Set(['nas', 'backup'])) })).toEqual(skipped);
+    expect(classifyFile(a, { ...two, imported: indexed(a.relpath, 1, 'all') })).toEqual(skipped);
+    expect(classifyFile(a, two)).toEqual({ status: 'pending' });
+  });
+
+  it('lists the missing instances in the job order, ignoring records of instances the job does not run', () => {
+    const imported = indexed('DCIM/100/A.JPG', 2, new Set(['usb', 'cloud']));
+    expect(classifyFile(f('DCIM/100/A.JPG'), { ...opts, imported, instances: ['nas', 'cloud', 'backup'] })).toEqual({
+      status: 'pending',
+      only: ['nas', 'backup'],
     });
   });
 
@@ -113,7 +139,7 @@ describe('scanVolume', () => {
   });
 
   it('marks but does not attach a sidecar of a skipped parent', async () => {
-    const imported = new Map([[dedupeKey('vol', 'DCIM/100/DSC.ARW', 10, 100), 3]]);
+    const imported = indexed('DCIM/100/DSC.ARW', 3);
     const out = await scanVolume(stub([f('DCIM/100/DSC.ARW'), f('DCIM/100/DSC.xmp')]), {
       ...base,
       imported,
@@ -123,8 +149,18 @@ describe('scanVolume', () => {
     expect(out[1]?.classification).toEqual({ status: 'ignored', reason: 'sidecar' });
   });
 
+  it('attaches sidecars to a file re-run for a new instance', async () => {
+    const out = await scanVolume(stub([f('DCIM/100/DSC.ARW'), f('DCIM/100/DSC.xmp')]), {
+      ...base,
+      imported: indexed('DCIM/100/DSC.ARW', 3, new Set(['nas'])),
+      instances: ['nas', 'backup'],
+    });
+    expect(out[0]).toMatchObject({ classification: { status: 'pending', only: ['backup'] }, sidecars: ['DCIM/100/DSC.xmp'] });
+    expect(out[1]?.classification).toEqual({ status: 'ignored', reason: 'sidecar' });
+  });
+
   it('gives the sidecar to a pending parent over a skipped one with the same stem', async () => {
-    const imported = new Map([[dedupeKey('vol', 'DCIM/100/DSC.ARW', 10, 100), 3]]);
+    const imported = indexed('DCIM/100/DSC.ARW', 3);
     const out = await scanVolume(stub([f('DCIM/100/DSC.ARW'), f('DCIM/100/DSC.JPG'), f('DCIM/100/DSC.xmp')]), {
       ...base,
       imported,
@@ -219,7 +255,30 @@ describe('loadImportedKeys', () => {
       .run();
     const keys = loadImportedKeys(db, 'v1');
     expect(keys.size).toBe(2);
-    expect(keys.get(dedupeKey('v1', 'a', 1, 2))).toBe(5);
-    expect(keys.get(dedupeKey('v1', 'b', 1, 2))).toBe(0);
+    expect(keys.get(dedupeKey('v1', 'a', 1, 2))).toEqual({ jobId: 5, exporters: 'all' });
+    expect(keys.get(dedupeKey('v1', 'b', 1, 2))).toEqual({ jobId: 0, exporters: 'all' });
+  });
+
+  it('reads the per-instance rows first; a key only in imported_files is imported for every instance', () => {
+    db = openDb(':memory:');
+    migrateDb(db);
+    const key = { volume_id: 'v1', size: 1, mtime: 2 };
+    db.insert(importedFileExporters)
+      .values([
+        { ...key, relpath: 'a', exporter_id: 'nas', job_id: 3 },
+        { ...key, relpath: 'a', exporter_id: 'backup', job_id: 6 },
+        { ...key, volume_id: 'v2', relpath: 'a', exporter_id: 'usb', job_id: 7 },
+      ])
+      .run();
+    db.insert(importedFiles)
+      .values([
+        { ...key, relpath: 'a', job_id: 3 },
+        { ...key, relpath: 'legacy', job_id: 1 },
+      ])
+      .run();
+    const keys = loadImportedKeys(db, 'v1');
+    expect(keys.size).toBe(2);
+    expect(keys.get(dedupeKey('v1', 'a', 1, 2))).toEqual({ jobId: 6, exporters: new Set(['nas', 'backup']) });
+    expect(keys.get(dedupeKey('v1', 'legacy', 1, 2))).toEqual({ jobId: 1, exporters: 'all' });
   });
 });

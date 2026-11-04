@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { and, desc, eq, ne } from 'drizzle-orm';
-import { importedFiles, jobFiles, jobs, volumes } from '@aim/core/db';
+import { importedFileExporters, importedFiles, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { Db, JobFileRow, VolumeRow } from '@aim/core/db';
 import { ImportCommandSchema, LayoutPreviewBodySchema, PluginTestBodySchema } from '@aim/core/events';
 import type { ImportCommand, PluginTestBody } from '@aim/core/events';
@@ -256,8 +256,12 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
       promised(() => {
         if (queue.isBusy(id)) throw new ConflictError('Import in progress');
         if (volumeRow(db, id) === undefined) throw new NotFoundError(`Unknown card ${id}`);
-        const { changes } = db.delete(importedFiles).where(eq(importedFiles.volume_id, id)).run();
-        return { deleted: changes };
+        // The per-instance rows go too, or the next import would still skip the files for those instances (GC7).
+        const deleted = db.transaction((tx) => {
+          tx.delete(importedFileExporters).where(eq(importedFileExporters.volume_id, id)).run();
+          return tx.delete(importedFiles).where(eq(importedFiles.volume_id, id)).run().changes;
+        });
+        return { deleted };
       }),
 
     layoutPreview: (body) =>

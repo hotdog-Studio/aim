@@ -1,12 +1,13 @@
 import { eq } from 'drizzle-orm';
-import { importedFiles } from '@aim/core/db';
+import { importedFileExporters, importedFiles } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import { extOf, mediaKindOf } from '@aim/core/media';
 import type { SourceFile, SourceSession } from '@aim/core/plugins';
 import { compareCodeUnits, isHiddenPath } from './sources/walk.ts';
 
 export type Classification =
-  | { status: 'pending' }
+  // `only`: a known file, re-run for the job's instances that have no record of it (GC7).
+  | { status: 'pending'; only?: string[] }
   | { status: 'ignored'; reason: 'file_type' | 'hidden' | 'sidecar' }
   | { status: 'skipped'; reason: 'already_imported'; previousJobId: number }
   | { status: 'failed'; reason: 'read_error'; error: string };
@@ -20,34 +21,64 @@ export interface ScannedFile extends SourceFile {
 
 export const SIDECAR_EXTENSIONS = new Set(['xmp', 'wav']);
 
-/** Dedupe key for `imported_files`: the four key fields joined with NUL. */
+/** Dedupe key for `imported_files` and `imported_file_exporters`: the four key fields joined with NUL. */
 export function dedupeKey(volumeId: string, relpath: string, size: number, mtime: number): string {
   return [volumeId, relpath, String(size), String(mtime)].join('\0');
 }
 
-/** Loads every imported-file key of a volume, mapped to the job that imported it (0 if unknown). */
-export function loadImportedKeys(db: Db, volumeId: string): Map<string, number> {
-  const rows = db.select().from(importedFiles).where(eq(importedFiles.volume_id, volumeId)).all();
-  return new Map(
-    rows.map((r) => [dedupeKey(r.volume_id, r.relpath, r.size, r.mtime), r.job_id ?? 0]),
-  );
+/** A known file: the job that last recorded it, and the instances that have it. */
+export interface ImportedEntry {
+  jobId: number;
+  /** `'all'`: in `imported_files` with no per-instance row (indexed before migration 0003). */
+  exporters: ReadonlySet<string> | 'all';
 }
 
-/** Pure classification of one file; sidecar handling is layered on top by `scanVolume`. */
-export function classifyFile(
-  f: SourceFile,
-  opts: { volumeId: string; extensions: Set<string>; imported: Map<string, number> },
-): Classification {
+/**
+ * Every known file of a volume by dedupe key: the instances its per-instance rows name, with the
+ * latest of their jobs; a key only in `imported_files` counts for every instance. A missing job is 0.
+ */
+export function loadImportedKeys(db: Db, volumeId: string): Map<string, ImportedEntry> {
+  const recorded = new Map<string, { jobId: number; exporters: Set<string> }>();
+  for (const r of db.select().from(importedFileExporters).where(eq(importedFileExporters.volume_id, volumeId)).all()) {
+    const key = dedupeKey(r.volume_id, r.relpath, r.size, r.mtime);
+    const entry = recorded.get(key) ?? { jobId: 0, exporters: new Set<string>() };
+    entry.jobId = Math.max(entry.jobId, r.job_id ?? 0);
+    entry.exporters.add(r.exporter_id);
+    recorded.set(key, entry);
+  }
+  const keys = new Map<string, ImportedEntry>(recorded);
+  for (const r of db.select().from(importedFiles).where(eq(importedFiles.volume_id, volumeId)).all()) {
+    const key = dedupeKey(r.volume_id, r.relpath, r.size, r.mtime);
+    if (!keys.has(key)) keys.set(key, { jobId: r.job_id ?? 0, exporters: 'all' });
+  }
+  return keys;
+}
+
+/** What classifying a file needs: the card, the extensions, the known files and the job's instances in order. */
+interface ClassifyOptions {
+  volumeId: string;
+  extensions: Set<string>;
+  imported: Map<string, ImportedEntry>;
+  instances: readonly string[];
+}
+
+/**
+ * Pure classification of one file; sidecar handling is layered on top by `scanVolume`. A known file
+ * runs only for the job's instances without a record of it (`only`, in the job's order); with none
+ * missing it is already imported.
+ */
+export function classifyFile(f: SourceFile, opts: ClassifyOptions): Classification {
   if (isHiddenPath(f.relpath)) return { status: 'ignored', reason: 'hidden' };
   if (f.readError !== undefined) {
     return { status: 'failed', reason: 'read_error', error: f.readError };
   }
   if (!opts.extensions.has(extOf(f.relpath))) return { status: 'ignored', reason: 'file_type' };
-  const previousJobId = opts.imported.get(dedupeKey(opts.volumeId, f.relpath, f.size, f.mtime));
-  if (previousJobId !== undefined) {
-    return { status: 'skipped', reason: 'already_imported', previousJobId };
-  }
-  return { status: 'pending' };
+  const entry = opts.imported.get(dedupeKey(opts.volumeId, f.relpath, f.size, f.mtime));
+  if (entry === undefined) return { status: 'pending' };
+  const { exporters } = entry;
+  const only = exporters === 'all' ? [] : opts.instances.filter((id) => !exporters.has(id));
+  if (only.length === 0) return { status: 'skipped', reason: 'already_imported', previousJobId: entry.jobId };
+  return { status: 'pending', only };
 }
 
 /** Lower-cased directory + stem, used to pair sidecars with their media file. */
@@ -63,10 +94,7 @@ function inDcim(relpath: string): boolean {
 }
 
 /** One listed entry with its classification, extension and media kind; no sidecars yet. */
-function scanEntry(
-  f: SourceFile,
-  opts: { volumeId: string; extensions: Set<string>; imported: Map<string, number> },
-): ScannedFile {
+function scanEntry(f: SourceFile, opts: ClassifyOptions): ScannedFile {
   const ext = extOf(f.relpath);
   return {
     ...f,
@@ -114,8 +142,9 @@ function isRootFailure(f: SourceFile): boolean {
 }
 
 /**
- * Lists the volume (DCIM only when `requireDcim`), classifies every entry and attaches sidecars
- * to their pending parents. Output is sorted by relpath. Throws when the card root cannot be read.
+ * Lists the volume (DCIM only when `requireDcim`), classifies every entry for the job's `instances`
+ * and attaches sidecars to their pending parents, a file re-run for some instances included. Output
+ * is sorted by relpath. Throws when the card root cannot be read.
  */
 export async function scanVolume(
   session: SourceSession,
@@ -123,7 +152,8 @@ export async function scanVolume(
     requireDcim: boolean;
     extensions: Set<string>;
     sidecars: boolean;
-    imported: Map<string, number>;
+    imported: Map<string, ImportedEntry>;
+    instances: readonly string[];
   },
 ): Promise<ScannedFile[]> {
   const entryOpts = { ...opts, volumeId: session.volumeId };

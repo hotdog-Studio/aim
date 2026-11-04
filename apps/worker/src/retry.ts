@@ -207,6 +207,7 @@ export async function retryInventory(st: JobState, card: MountedCard, plan: Retr
     extensions: card.resolved.extensions,
     sidecars: true,
     imported: loadImportedKeys(db, st.job.volumeId),
+    instances: card.instances.map((i) => i.id),
   });
   const onCard = pairWithListing(plan.files, listed);
   const running = new Set(card.instances.map((i) => i.id));

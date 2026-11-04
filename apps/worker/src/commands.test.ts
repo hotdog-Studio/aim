@@ -4,7 +4,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { exportResults, importedFiles, jobFiles, jobLog, jobs, settings, volumes } from '@aim/core/db';
+import { exportResults, importedFileExporters, importedFiles, jobFiles, jobLog, jobs, settings, volumes } from '@aim/core/db';
 import type { JobRow, VolumeRow } from '@aim/core/db';
 import type { DeviceView, StateSnapshot } from '@aim/core/events';
 import type { TreeNode } from '@aim/core/layout';
@@ -123,6 +123,8 @@ const jobsOfVolume = (worker: TestWorker, volumeId: string): JobRow[] =>
   worker.db.select().from(jobs).where(eq(jobs.volume_id, volumeId)).all();
 const dedupeOf = (worker: TestWorker, volumeId: string) =>
   worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, volumeId)).all();
+const recordsOf = (worker: TestWorker, volumeId: string) =>
+  worker.db.select().from(importedFileExporters).where(eq(importedFileExporters.volume_id, volumeId)).all();
 
 /** Plugs a test card through the hook and waits until it is waiting. */
 async function plug(worker: TestWorker, name: string): Promise<DeviceView> {
@@ -160,7 +162,7 @@ async function held(worker: TestWorker, id: number): Promise<void> {
 }
 
 describe('worker commands', () => {
-  const CARDS = ['import', 'busy', 'holder', 'queued', 'pulled', 'failing', 'retry', 'patch', 'rules', 'ignore', 'skipped', 'reignore', 'history', 'preview', 'unmount', 'plugme'];
+  const CARDS = ['import', 'busy', 'holder', 'queued', 'pulled', 'failing', 'retry', 'patch', 'rules', 'ignore', 'skipped', 'reignore', 'history', 'forget', 'preview', 'unmount', 'plugme'];
   let scratch: string;
   let cards: string;
   let roots: string;
@@ -379,6 +381,20 @@ describe('worker commands', () => {
       expect(await res.json()).toEqual({ deleted: 5 });
       expect(dedupeOf(worker, 'fake-history')).toEqual([]);
       expect((await send(worker, 'DELETE', '/volumes/fake-nope/history')).status).toBe(404);
+    });
+
+    it('clears the per-instance rows too, so the next import runs every exporter again (GC7)', async () => {
+      await plug(worker, 'forget');
+      await jobEnds(worker, await startImport(worker, 'forget', ['nas']), 'success');
+      expect(recordsOf(worker, 'fake-forget').map((r) => r.exporter_id)).toEqual(Array(5).fill('nas'));
+      const res = await send(worker, 'DELETE', '/volumes/fake-forget/history');
+      expect(await res.json()).toEqual({ deleted: 5 });
+      expect(recordsOf(worker, 'fake-forget')).toEqual([]);
+      expect(dedupeOf(worker, 'fake-forget')).toEqual([]);
+
+      const again = await jobEnds(worker, await startImport(worker, 'forget', ['nas']), 'success');
+      expect(again).toMatchObject({ files_total: 5, files_skipped: 5 });
+      expect(recordsOf(worker, 'fake-forget').map((r) => r.job_id)).toEqual(Array(5).fill(again.id));
     });
   });
 
@@ -769,9 +785,11 @@ describe('settings reload and POST /test/reset', () => {
       await writeFile(path.join(worker.configDir, dir, '1', 'x'), 'x');
     }
 
+    worker.db.insert(importedFileExporters).values({ volume_id: 'fake-two', relpath: 'DCIM/a.jpg', size: 1, mtime: 2, exporter_id: 'gate' }).run();
+
     const res = await worker.post('/test/reset');
     expect(res.status).toBe(204);
-    for (const table of [jobs, jobFiles, exportResults, jobLog, importedFiles, volumes]) {
+    for (const table of [jobs, jobFiles, exportResults, jobLog, importedFiles, importedFileExporters, volumes]) {
       expect(worker.db.select().from(table).all()).toEqual([]);
     }
     expect(worker.settings.get()).toMatchObject({ general: { auto_import: false }, exporters: [] });

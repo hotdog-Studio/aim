@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { eq } from 'drizzle-orm';
-import { exportResults, importedFiles, jobFiles, jobLog, jobs, settings, volumes } from '@aim/core/db';
+import { exportResults, importedFileExporters, importedFiles, jobFiles, jobLog, jobs, settings, volumes } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import type { JobView } from '@aim/core/events';
 import type { NotifyEvent } from '@aim/core/notifications';
@@ -109,8 +109,23 @@ const resultsOf = (worker: TestWorker, jobId: number) =>
   worker.db.select().from(exportResults).where(eq(exportResults.job_id, jobId)).all();
 const dedupeOf = (worker: TestWorker, volumeId: string) =>
   worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, volumeId)).all();
+/** The per-instance records of a card (GC7): `<exporter> <basename>` with the job, sorted. */
+const recordsOf = (worker: TestWorker, volumeId: string) =>
+  worker.db
+    .select()
+    .from(importedFileExporters)
+    .where(eq(importedFileExporters.volume_id, volumeId))
+    .all()
+    .map((r) => ({ record: `${r.exporter_id} ${path.posix.basename(r.relpath)}`, job: r.job_id }))
+    .sort((a, b) => a.record.localeCompare(b.record));
 const logOf = (worker: TestWorker, jobId: number) =>
   worker.db.select().from(jobLog).where(eq(jobLog.job_id, jobId)).all().map((r) => `${r.level}: ${r.line}`);
+
+/** "Forget this card": its dedupe rows go, the per-instance ones too (as Forget history does); the copies stay. */
+function forget(worker: TestWorker, volumeId: string): void {
+  worker.db.delete(importedFiles).where(eq(importedFiles.volume_id, volumeId)).run();
+  worker.db.delete(importedFileExporters).where(eq(importedFileExporters.volume_id, volumeId)).run();
+}
 
 function statusOf(worker: TestWorker, jobId: number): Record<string, string> {
   return Object.fromEntries(filesOf(worker, jobId).map((f) => [path.posix.basename(f.relpath!), f.status!]));
@@ -157,7 +172,7 @@ async function writeTwoJpegs(cardDir: string): Promise<void> {
 }
 
 describe('runImport through the worker', () => {
-  const CARDS = ['basic', 'multi', 'broken', 'cancel', 'removed', 'offset', 'noexif', 'hooks', 'landed', 'sidecar', 'clash', 'secret', 'notify', 'late'];
+  const CARDS = ['basic', 'multi', 'broken', 'cancel', 'removed', 'offset', 'noexif', 'hooks', 'landed', 'sidecar', 'clash', 'secret', 'notify', 'late', 'added', 'override'];
   let worker: TestWorker;
 
   beforeAll(async () => {
@@ -168,7 +183,7 @@ describe('runImport through the worker', () => {
         await writeTwoJpegs(path.join(fakeDir, 'notify'));
         await writeTwoJpegs(path.join(fakeDir, 'late'));
         await writeBasicCard(path.join(fakeDir, 'basic'));
-        for (const name of ['multi', 'broken', 'cancel', 'removed', 'hooks', 'landed']) {
+        for (const name of ['multi', 'broken', 'cancel', 'removed', 'hooks', 'landed', 'added', 'override']) {
           await cp(path.join(fakeDir, 'basic'), path.join(fakeDir, name), { recursive: true, preserveTimestamps: true });
         }
         await mkdir(path.join(fakeDir, 'offset', ...DCIM.split('/')), { recursive: true });
@@ -263,8 +278,7 @@ describe('runImport through the worker', () => {
     });
 
     it('records files already at the destination as skipped at_destination and indexes them again (R25)', async () => {
-      // "Forget this card": the dedupe rows go, the copies stay.
-      worker.db.delete(importedFiles).where(eq(importedFiles.volume_id, 'fake-basic')).run();
+      forget(worker, 'fake-basic');
       const third = await importCard(worker, 'fake-basic');
 
       expect(third).toMatchObject({ status: 'success', files_total: 5, files_done: 0, files_skipped: 5, files_partial: 0 });
@@ -405,7 +419,7 @@ describe('runImport through the worker', () => {
     expect(xmp).toMatchObject({ status: 'ignored', reason: 'sidecar' });
     expect(await tree(off)).toEqual(['2026/2026-10-23/DSC00003.ARW']);
 
-    worker.db.delete(importedFiles).where(eq(importedFiles.volume_id, 'fake-sidecar')).run();
+    forget(worker, 'fake-sidecar');
     const on = path.join(worker.configDir, 'nas-sidecar-on');
     await configure(worker, [{ ...folder('nas', on), config: { root: on, sidecars: true } }]);
     const second = await importCard(worker, 'fake-sidecar');
@@ -466,8 +480,57 @@ describe('runImport through the worker', () => {
     expect(job.exporters).toBe(JSON.stringify(['usb']));
     expect(new Set(resultsOf(worker, job.id).map((r) => r.exporter_id))).toEqual(new Set(['usb']));
     expect(logOf(worker, job.id)).toContain('warn: Exporter "gone" is not enabled; ignored');
-    // Reset for the clock-offset case below, which imports this card again.
-    worker.db.delete(importedFiles).where(eq(importedFiles.volume_id, 'fake-offset')).run();
+    // No reset: the clock-offset case below imports this card again through `nas`, which has no record of it (GC7).
+    expect(recordsOf(worker, 'fake-offset')).toEqual([{ record: 'usb DSC00001.JPG', job: job.id }]);
+  });
+
+  describe('the per-instance index (GC7)', () => {
+    const roots = (card: string) => ({
+      nas: path.join(worker.configDir, `nas-${card}`),
+      backup: path.join(worker.configDir, `backup-${card}`),
+    });
+    const copied = BASIC_MEDIA.map((f) => `2026/2026-10-23/${f}`);
+    const exportersOf = (jobId: number) => [...new Set(resultsOf(worker, jobId).map((r) => r.exporter_id))];
+
+    it('a second exporter added after an import receives the files on the next insert', async () => {
+      const { nas, backup } = roots('added');
+      await configure(worker, [folder('nas', nas)]);
+      const first = await importCard(worker, 'fake-added');
+      expect(first).toMatchObject({ status: 'success', files_done: 5 });
+      expect(recordsOf(worker, 'fake-added').map((r) => r.job)).toEqual(Array(5).fill(first.id));
+
+      await configure(worker, [folder('nas', nas), folder('backup', backup, 1)]);
+      const second = await importCard(worker, 'fake-added');
+      expect(second).toMatchObject({ status: 'success', files_total: 5, files_done: 5, files_skipped: 0, files_ignored: 2 });
+      expect(resultsOf(worker, second.id)).toHaveLength(5);
+      expect(exportersOf(second.id)).toEqual(['backup']);
+      expect(await tree(backup)).toEqual(copied);
+      expect(await tree(nas)).toEqual(copied);
+      expect(logOf(worker, second.id)).toContain(
+        'info: Scanned 7 files: 0 new, 5 for new exporters, 0 already imported, 2 ignored, 0 unreadable',
+      );
+      expect(recordsOf(worker, 'fake-added').filter((r) => r.record.startsWith('backup '))).toHaveLength(5);
+
+      const third = await importCard(worker, 'fake-added');
+      expect(third).toMatchObject({ status: 'success', files_total: 0, files_skipped: 5 });
+      const skipped = filesOf(worker, third.id).filter((f) => f.status === 'skipped');
+      expect(skipped.every((f) => f.reason === 'already_imported' && f.previous_job_id === second.id)).toBe(true);
+    });
+
+    it('an override that names one exporter does not count the files as imported for the rest', async () => {
+      const { nas, backup } = roots('override');
+      await configure(worker, [folder('nas', nas), folder('backup', backup, 1)]);
+      const override = await importCard(worker, 'fake-override', ['nas']);
+      expect(override).toMatchObject({ status: 'success', files_done: 5, exporters: JSON.stringify(['nas']) });
+
+      const next = await importCard(worker, 'fake-override');
+      expect(next).toMatchObject({ status: 'success', files_total: 5, files_done: 5, exporters: JSON.stringify(['nas', 'backup']) });
+      expect(resultsOf(worker, next.id)).toHaveLength(5);
+      expect(exportersOf(next.id)).toEqual(['backup']);
+      // The instance that already had the files is not run again: no `_1` copies.
+      expect(await tree(nas)).toEqual(copied);
+      expect(await tree(backup)).toEqual(copied);
+    });
   });
 
   it('cancelled after the first result: that file imported and indexed, the rest cancelled', async () => {
@@ -577,7 +640,7 @@ describe('runImport through the worker', () => {
     expect(events[0]?.job).not.toHaveProperty('settings_snapshot');
 
     // Hooks that throw are logged and never change the outcome (a fresh root, so the files are copied again).
-    worker.db.delete(importedFiles).where(eq(importedFiles.volume_id, 'fake-hooks')).run();
+    forget(worker, 'fake-hooks');
     await configure(worker, [folder('nas', path.join(worker.configDir, 'nas-hooks-again'))]);
     const second = await run({
       ...deps,
@@ -610,7 +673,7 @@ describe('runImport through the worker', () => {
     afterExport: NonNullable<ImportDeps['afterExport']>,
     type = 'folder',
   ): Promise<{ id: number; status: string; events: NotifyEvent[] }> {
-    worker.db.delete(importedFiles).where(eq(importedFiles.volume_id, 'fake-late')).run();
+    forget(worker, 'fake-late');
     await configure(worker, [folder('nas', path.join(worker.configDir, root), 0, type)]);
     const events: NotifyEvent[] = [];
     const deps: ImportDeps = {
@@ -716,7 +779,7 @@ describe('runImport through the worker', () => {
 
     // validate() fails for the only instance: a system error for it, then the failed job.
     sent.length = 0;
-    worker.db.delete(importedFiles).where(eq(importedFiles.volume_id, 'fake-notify')).run();
+    forget(worker, 'fake-notify');
     const notADir = path.join(worker.configDir, 'notify-not-a-dir');
     await writeFile(notADir, 'a regular file where the root should be');
     await configure(worker, [folder('nas', notADir)], {}, [phone]);
@@ -1060,7 +1123,7 @@ describe('a camera that downloads in batches (R147, R159)', () => {
    * with `extra` on top of the worker's own deps: the job row and the `materializeMany` calls made.
    */
   async function importAgain(extra: Partial<ImportDeps> = {}): Promise<{ row: JobRow; calls: string[][] }> {
-    worker.db.delete(importedFiles).where(eq(importedFiles.volume_id, 'cam-batch')).run();
+    forget(worker, 'cam-batch');
     const before = cam.calls.length;
     const { id } = worker.db
       .insert(jobs)

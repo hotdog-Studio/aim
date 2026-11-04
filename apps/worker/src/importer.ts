@@ -116,15 +116,18 @@ function insertInventory(db: Db, jobId: number, scanned: ScannedFile[]): Array<{
   );
 }
 
-function scanSummary(scanned: ScannedFile[], pending: number): string {
+/** Each listed file counted once: new, re-run for exporters without a record of it (GC7), skipped, ignored or unreadable. */
+function scanSummary(scanned: ScannedFile[], pending: PendingFile[]): string {
   const count = (status: string) => scanned.filter((s) => s.classification.status === status).length;
+  const known = pending.filter((p) => p.only !== undefined).length;
+  const forNew = known > 0 ? `, ${known} for new exporters` : '';
   return (
-    `Scanned ${scanned.length} files: ${pending} new, ${count('skipped')} already imported, ` +
+    `Scanned ${scanned.length} files: ${pending.length - known} new${forNew}, ${count('skipped')} already imported, ` +
     `${count('ignored')} ignored, ${count('failed')} unreadable`
   );
 }
 
-/** The full scan: every listed file gets a row; the new ones are the job's work. */
+/** The full scan: every listed file gets a row; the new ones, and the known ones an instance lacks, are the job's work. */
 async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]> {
   const { db } = st.deps;
   const scanned = await scanVolume(card.session, {
@@ -133,14 +136,16 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
     // Always inventoried as sidecars of their media file (R26); copying them is each exporter's choice.
     sidecars: true,
     imported: loadImportedKeys(db, st.job.volumeId),
+    instances: card.instances.map((i) => i.id),
   });
   const pending: PendingFile[] = [];
   for (const { s, rowId } of insertInventory(db, st.job.id, scanned)) {
     if (s.classification.status === 'pending') {
-      pending.push({ scanned: s, rowId, seq: pending.length + 1, localPath: '', results: [] });
+      const { only } = s.classification;
+      pending.push({ scanned: s, rowId, seq: pending.length + 1, localPath: '', results: [], only });
     }
   }
-  st.log('info', scanSummary(scanned, pending.length));
+  st.log('info', scanSummary(scanned, pending));
   return pending;
 }
 

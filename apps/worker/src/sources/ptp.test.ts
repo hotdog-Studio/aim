@@ -361,7 +361,7 @@ describe('PtpSession', () => {
       ['DCIM/100NIKON/BEL\u0007.JPG', 'unsafe path'],
       ['DCIM/100NIKON/DSC_0001.JPG', undefined],
     ]);
-    const scanned = await scanVolume(s, { requireDcim: true, extensions: new Set(['jpg']), sidecars: true, imported: new Map() });
+    const scanned = await scanVolume(s, { requireDcim: true, extensions: new Set(['jpg']), sidecars: true, imported: new Map(), instances: ['nas'] });
     expect(scanned.map((f) => [f.relpath, f.classification])).toEqual([
       ['DCIM/../../../ESCAPE.JPG', { status: 'failed', reason: 'read_error', error: 'unsafe path' }],
       ['DCIM/100NIKON/..', { status: 'failed', reason: 'read_error', error: 'unsafe path' }],

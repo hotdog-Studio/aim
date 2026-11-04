@@ -47,6 +47,7 @@ test('migrateDb creates every table and reports the version', () => {
       'export_results',
       'notification_log',
       'imported_files',
+      'imported_file_exporters',
       'job_log',
     ]),
   );
@@ -104,7 +105,8 @@ test('migrateDb indexes job_files by job, and by relpath then job', () => {
   expect(jobFilesIndexes(db)).toEqual({ ix_job_files_job: ['job_id'], ix_job_files_relpath_job: ['relpath', 'job_id'] });
 });
 
-test('the newest migration applies to a database at the version before it, keeping its rows', () => {
+/** A copy of the migrations folder without its newest entry: it migrates a database to the version before. */
+function previousMigrations(): string {
   const full = coreMigrationsFolder();
   const journal = JSON.parse(fs.readFileSync(path.join(full, 'meta', '_journal.json'), 'utf8')) as {
     entries: Array<{ tag: string }>;
@@ -114,10 +116,13 @@ test('the newest migration applies to a database at the version before it, keepi
   const older = journal.entries.slice(0, -1);
   for (const { tag } of older) fs.copyFileSync(path.join(full, `${tag}.sql`), path.join(previous, `${tag}.sql`));
   fs.writeFileSync(path.join(previous, 'meta', '_journal.json'), JSON.stringify({ ...journal, entries: older }));
+  return previous;
+}
 
+test('the newest migration applies to a database at the version before it, keeping its rows', () => {
   const db = openDb(path.join(tmp, 'aim.db'));
   try {
-    migrateDb(db, { migrationsFolder: previous });
+    migrateDb(db, { migrationsFolder: previousMigrations() });
     expect(schemaVersion(db)).toBe(EXPECTED_SCHEMA_VERSION - 1);
     db.sqlite.prepare("insert into volumes (id) values ('v1')").run();
     db.sqlite.prepare("insert into jobs (id, volume_id, status) values (1, 'v1', 'success')").run();
@@ -128,6 +133,37 @@ test('the newest migration applies to a database at the version before it, keepi
     expect(schemaVersion(db)).toBe(EXPECTED_SCHEMA_VERSION);
     expect(jobFilesIndexes(db)).toEqual({ ix_job_files_job: ['job_id'], ix_job_files_relpath_job: ['relpath', 'job_id'] });
     expect(db.sqlite.prepare('select id, job_id, relpath from job_files').all()).toEqual([{ id: 10, job_id: 1, relpath: 'DCIM/A.JPG' }]);
+  } finally {
+    db.sqlite.close();
+  }
+});
+
+test('migration 0003 backfills per-instance rows from past results', () => {
+  const db = openDb(path.join(tmp, 'aim.db'));
+  try {
+    migrateDb(db, { migrationsFolder: previousMigrations() });
+    const run = (sql: string) => db.sqlite.prepare(sql).run();
+    run("insert into volumes (id) values ('v')");
+    run("insert into jobs (id, volume_id, status) values (4, 'v', 'partial')");
+    // A and B are on the index; C was forgotten (Forget history leaves its results behind); the last has no relpath.
+    run(`insert into job_files (id, job_id, relpath, size, mtime, status) values
+      (1, 4, 'DCIM/A.JPG', 10, 100, 'imported'), (2, 4, 'DCIM/B.JPG', 20, 200, 'partial'),
+      (3, 4, 'DCIM/C.JPG', 30, 300, 'imported'), (5, 4, null, null, null, 'failed')`);
+    run(`insert into export_results (job_id, file_rowid, exporter_id, status) values
+      (4, 1, 'nas', 'done'), (4, 2, 'nas', 'done'), (4, 1, 'backup', 'done'), (4, 2, 'backup', 'failed'),
+      (4, 3, 'nas', 'done'), (4, 5, 'nas', 'done')`);
+    run(`insert into imported_files (volume_id, relpath, size, mtime, job_id, imported_at) values
+      ('v', 'DCIM/A.JPG', 10, 100, 4, '2026-10-01T10:00:00.000Z'), ('v', 'DCIM/B.JPG', 20, 200, 4, '2026-10-01T10:00:01.000Z')`);
+
+    migrateDb(db);
+
+    expect(
+      db.sqlite.prepare('select * from imported_file_exporters order by relpath, exporter_id desc').all(),
+    ).toEqual([
+      { volume_id: 'v', relpath: 'DCIM/A.JPG', size: 10, mtime: 100, exporter_id: 'nas', job_id: 4, imported_at: '2026-10-01T10:00:00.000Z' },
+      { volume_id: 'v', relpath: 'DCIM/A.JPG', size: 10, mtime: 100, exporter_id: 'backup', job_id: 4, imported_at: '2026-10-01T10:00:00.000Z' },
+      { volume_id: 'v', relpath: 'DCIM/B.JPG', size: 20, mtime: 200, exporter_id: 'nas', job_id: 4, imported_at: '2026-10-01T10:00:01.000Z' },
+    ]);
   } finally {
     db.sqlite.close();
   }

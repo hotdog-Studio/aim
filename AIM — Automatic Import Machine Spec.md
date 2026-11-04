@@ -169,7 +169,7 @@ Each job runs scan, then diff, then dates, then export, then record, then unmoun
 **2. Diff (dedupe)**
 
 - Key = `(volume_id, relpath, size, mtime)`. Cameras reset counters, so `DSC_0001.JPG` repeats; size and mtime separate those.
-- Files whose key is already in `imported_files` count as skipped. Never re-import them.
+- A known file runs only for the job's exporter instances that have no record of it in `imported_file_exporters`. With none missing it counts as skipped. A key in `imported_files` with no per-instance row (indexed before migration 0003) counts for every instance. Never re-import a file to an instance that has it; a new instance gets it on the next insert.
 
 **File states**
 
@@ -211,7 +211,7 @@ const camera = t.Model;
 
 **5. Record and finish**
 
-- Insert rows into `imported_files` per file as each one succeeds, so a crash mid-job loses nothing.
+- Insert a row into `imported_file_exporters` as each instance succeeds or skips a file, and into `imported_files` once every instance the job ran for it has, so a crash mid-job loses nothing.
 - Final job status: `success` (0 failed), `partial` (some failed), `failed` (all failed or a fatal error), or `cancelled`.
 - Cancelling sets a flag that is checked between files and between upload chunks. A cancelled job keeps whatever it already completed.
 - Run at most one job per volume at a time, with a global limit of 2 concurrent jobs.
@@ -269,7 +269,7 @@ export interface Exporter {
 **Failure semantics**
 
 - Each instance's result is recorded per file in `export_results`.
-- A file goes into `imported_files` only when every enabled instance succeeded or skipped it.
+- A file is recorded per instance (`imported_file_exporters`) as each one succeeds or skips it, and goes into `imported_files` once every instance its job ran for it has. A new instance, or one a manual import left out, gets the file on the next insert.
 - "Retry failed" re-runs only the instances that failed for each file.
 - If an instance fails `validate()` at job start, that instance is skipped with an error and the others still run.
 
@@ -621,7 +621,7 @@ CREATE INDEX ix_job_files_job ON job_files(job_id);
 ```
 
 - Prune `job_log` for jobs older than 90 days. Keep `jobs` and `job_files` forever; they're the catalogue.
-- "Forget this card" in the UI deletes its `imported_files` rows, so the next import treats every file as new.
+- "Forget this card" in the UI deletes its `imported_files` and `imported_file_exporters` rows, so the next import treats every file as new.
 
 ## API
 

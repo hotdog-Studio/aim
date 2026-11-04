@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import { importedFiles, jobFiles, jobs } from '@aim/core/db';
+import { importedFileExporters, importedFiles, jobFiles, jobs } from '@aim/core/db';
 import type { Db, ExportResultRow, JobRow, VolumeRow } from '@aim/core/db';
 import type { JobPhase } from '@aim/core/events';
 import type { WallClock } from '@aim/core/layout';
@@ -79,6 +79,8 @@ export interface PendingFile {
   final?: FinalFileStatus;
   /** Set in a retry job. */
   readonly retry?: RetriedFile;
+  /** A known file: the instances it still runs for, those with no record of it (GC7); undefined = every instance. */
+  readonly only?: readonly string[];
 }
 
 /** What the mounting phase established. */
@@ -128,8 +130,8 @@ export function failureText(results: ExportResultRow[]): string | null {
 
 /**
  * Writes a file's final status (its error: the instances' failures, else `fallback`). A file every
- * instance did or skipped enters the dedupe index at once (R23); one they all skipped is
- * `skipped` / `at_destination` (R25).
+ * instance that ran for it did or skipped enters the dedupe index at once (R23); one they all
+ * skipped is `skipped` / `at_destination` (R25).
  */
 export function settleFile(st: JobState, p: PendingFile, status: FinalFileStatus, fallback?: string): void {
   p.final = status;
@@ -159,9 +161,29 @@ export function settleFile(st: JobState, p: PendingFile, status: FinalFileStatus
   if (status === 'imported') st.progress.fileImported();
 }
 
-/** Whether `instanceId` runs for the file: every instance does, except in a retry. */
+/**
+ * Whether `instanceId` runs for the file: every instance does, except for a known file (only those
+ * without a record of it, GC7) and in a retry (only those it is retried against).
+ */
 export function runsFor(p: PendingFile, instanceId: string): boolean {
-  return p.retry === undefined || p.retry.instances.includes(instanceId);
+  return (p.only ?? p.retry?.instances)?.includes(instanceId) ?? true;
+}
+
+/** `instanceId` has the file (it did or skipped every file of the row): its per-instance record (GC7). */
+export function recordInstanceHas(st: JobState, p: PendingFile, instanceId: string): void {
+  st.deps.db
+    .insert(importedFileExporters)
+    .values({
+      volume_id: st.job.volumeId,
+      relpath: p.scanned.relpath,
+      size: p.scanned.size,
+      mtime: p.scanned.mtime,
+      exporter_id: instanceId,
+      job_id: st.job.id,
+      imported_at: st.now().toISOString(),
+    })
+    .onConflictDoNothing()
+    .run();
 }
 
 /** The job's instances that run for the file, and so settle it. */

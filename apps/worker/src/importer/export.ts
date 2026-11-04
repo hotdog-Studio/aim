@@ -5,7 +5,17 @@ import type { ExportContext, Exporter, FileResult, MediaFile } from '@aim/core/p
 import type { ExporterInstance } from '@aim/core/settings';
 import { makeExportContext } from '../context.ts';
 import { invalidSettings, messageOf } from '../errors.ts';
-import { cardName, markReadError, notifyJob, outputsOf, runsFor, setPhase, settleIfComplete } from './state.ts';
+import {
+  cardName,
+  markReadError,
+  notifyJob,
+  outputsOf,
+  recordInstanceHas,
+  resultsOwed,
+  runsFor,
+  setPhase,
+  settleIfComplete,
+} from './state.ts';
 import type { JobState, MountedCard, PendingFile } from './state.ts';
 
 type Exportable = PendingFile & { media: MediaFile };
@@ -250,6 +260,7 @@ function recordResult(
   const row = resultRow(st, item, instance.id, r);
   st.deps.db.insert(exportResults).values(row).run();
   p.results.push(row);
+  if (hasEveryFile(p, instance.id)) recordInstanceHas(st, p, instance.id);
   // Later instances read each file's own local copy (the folder exporter already moved `path` on the object it was given).
   if (local && r.status !== 'failed') {
     file.path = r.file.path;
@@ -258,6 +269,15 @@ function recordResult(
   st.progress.reported(instance.id, file.size, r.status !== 'failed');
   if (isCardReadError(item, instance.id, r)) markReadError(st, p, r.error ?? READ_ERROR_PREFIX);
   else settleIfComplete(st, card, p);
+}
+
+/**
+ * The instance did or skipped each file it owes the row: the original and every derived file share
+ * it (R127), so it has the file only once all of them landed, as `fileStatusFrom` counts it.
+ */
+function hasEveryFile(p: PendingFile, instanceId: string): boolean {
+  const own = p.results.filter((r) => r.exporter_id === instanceId);
+  return own.length === resultsOwed(p) && own.every((r) => r.status !== 'failed');
 }
 
 /**
