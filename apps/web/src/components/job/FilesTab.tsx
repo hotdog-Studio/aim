@@ -112,7 +112,7 @@ function useShownRow(loaded: Loaded | undefined, url: string, open: (rowid: numb
   }, [open]);
   useEffect(() => {
     if (ask === undefined || ask === shown.current) return;
-    if (loaded === undefined || loaded.url !== url || !('list' in loaded)) return; // not until the list for `url` is in
+    if (loaded?.url !== url || !('list' in loaded)) return; // not until the list for `url` is in
     const row = document.getElementById(`file-${ask.rowid}`);
     if (row === null) return;
     row.scrollIntoView({ block: 'center' });
