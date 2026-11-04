@@ -76,7 +76,7 @@ export default async function JobPage({ params }: JobRoute) {
         )}
       </header>
       <JobActions
-        job={{ id: job.id, files_failed: job.files_failed, files_partial: job.files_partial }}
+        job={{ id: job.id, files_failed: job.files_failed, files_retryable: job.files_retryable }}
         destinations={destinationFolders(db, job)}
       />
       <SummaryTiles job={job} />

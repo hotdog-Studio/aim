@@ -59,7 +59,7 @@ describe('<JobTable>', () => {
         'Date', 'Card', 'Exporters', 'Status', 'Files', 'Size', 'Capture range', 'Duration',
       ]);
     });
-    cy.get('thead th').eq(4).should('have.attr', 'title', 'On card / imported / skipped / ignored / failed');
+    cy.get('thead th').eq(4).should('have.attr', 'title', 'To import / imported / skipped / ignored / failed');
   });
 
   it('renders a partial job with an amber badge', () => {
@@ -94,7 +94,7 @@ describe('<JobTable>', () => {
     cy.get('[title^="NAS:"]').children().should('have.length', 0);
   });
 
-  it('reads the files cell as on card / imported / skipped / ignored / failed', () => {
+  it('reads the files cell as to import / imported / skipped / ignored / failed', () => {
     cy.mount(<JobTable items={[job()]} exporters={[nas, cold]} tz="UTC" />);
     cy.get('tbody td').eq(4).should('have.text', '340 / 118 / 210 / 12 / 0').and('have.class', 'num');
   });

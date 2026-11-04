@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { migrateDb, sessions, users } from '@aim/core/db';
-import { createSession } from './auth.ts';
+import { createSession, userCount } from './auth.ts';
 import { resetBootstrapForTests } from './bootstrap.ts';
 import { getDb, resetDbForTests } from './db.ts';
 
@@ -64,6 +64,15 @@ describe('session-rsc', () => {
     vi.stubEnv('AIM_AUTH', 'off');
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     expect((await requireSessionRSC()).user).toEqual({ id: 0, username: 'anonymous' });
+  });
+
+  it('bootstraps itself: the AIM_USERNAME user exists even under AIM_AUTH=off, which never asks setupAvailable (R47)', async () => {
+    vi.stubEnv('AIM_AUTH', 'off');
+    vi.stubEnv('AIM_USERNAME', 'envuser');
+    vi.stubEnv('AIM_PASSWORD', 'env password 1');
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await expect(requireSessionRSC()).resolves.toMatchObject({ user: { id: 0, username: 'anonymous' } });
+    expect(await userCount(getDb())).toBe(1);
   });
 
   it('redirects to /setup when there are no users', async () => {

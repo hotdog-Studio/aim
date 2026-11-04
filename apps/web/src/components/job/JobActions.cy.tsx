@@ -1,14 +1,14 @@
 import { JobActions } from './JobActions.tsx';
 
-const job = { id: 9, files_failed: 2, files_partial: 0 };
+const job = { id: 9, files_failed: 2, files_retryable: 2 };
 const nas = { exporterId: 'nas', name: 'NAS', path: '/photos/2026/10' };
 
 describe('<JobActions>', () => {
-  it('cannot retry a job with nothing failed or partial', () => {
+  it('cannot retry a job with nothing retryable', () => {
     cy.intercept('POST', '/api/jobs/9/retry', cy.spy().as('retry'));
-    cy.mount(<JobActions job={{ ...job, files_failed: 0 }} />);
+    cy.mount(<JobActions job={{ ...job, files_failed: 0, files_retryable: 0 }} />);
     cy.contains('button', 'Retry failed').should('be.disabled');
-    cy.mount(<JobActions job={{ ...job, files_failed: null, files_partial: null }} />);
+    cy.mount(<JobActions job={{ ...job, files_failed: null, files_retryable: 0 }} />);
     cy.contains('button', 'Retry failed').should('be.disabled');
     cy.get('@retry').should('not.have.been.called');
   });
@@ -16,14 +16,24 @@ describe('<JobActions>', () => {
   it('says why there is nothing to retry for a job partial only from transform failures (R141)', () => {
     // Its message reads '2 transform failures', yet every file was imported: no file row to retry.
     cy.intercept('POST', '/api/jobs/9/retry', cy.spy().as('retry'));
-    cy.mount(<JobActions job={{ ...job, files_failed: 0, files_partial: 0 }} />);
+    cy.mount(<JobActions job={{ ...job, files_failed: 0, files_retryable: 0 }} />);
     cy.contains('button', 'Retry failed').should('be.disabled').and('have.attr', 'title', 'No failed or partial files to retry');
+    cy.get('@retry').should('not.have.been.called');
+  });
+
+  it('cannot retry a job whose only failures are card read errors, and says so (R141)', () => {
+    // The worker never retries a read error: its retry would answer 409 Nothing to retry.
+    cy.intercept('POST', '/api/jobs/9/retry', cy.spy().as('retry'));
+    cy.mount(<JobActions job={{ ...job, files_failed: 2, files_retryable: 0 }} />);
+    cy.contains('button', 'Retry failed')
+      .should('be.disabled')
+      .and('have.attr', 'title', 'Nothing to retry: card read errors are not retryable');
     cy.get('@retry').should('not.have.been.called');
   });
 
   it('retries the failed and partial files and hands over the new job', () => {
     cy.intercept('POST', '/api/jobs/9/retry', { statusCode: 202, body: { job_id: 10 } }).as('retry');
-    cy.mount(<JobActions job={{ ...job, files_failed: 0, files_partial: 1 }} onRetried={cy.stub().as('retried')} />);
+    cy.mount(<JobActions job={{ ...job, files_failed: 0, files_retryable: 1 }} onRetried={cy.stub().as('retried')} />);
     cy.contains('button', 'Retry failed').should('not.have.attr', 'title');
     cy.contains('button', 'Retry failed').click();
     cy.wait('@retry');

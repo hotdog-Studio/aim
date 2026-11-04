@@ -27,7 +27,7 @@ function HistoryTable({ volumeId, page, tz }: Readonly<{ volumeId: string; page:
           <tr>
             <th>Date</th>
             <th>Status</th>
-            <th className="num" title="Imported / on card">
+            <th className="num" title="Imported / to import">
               Files
             </th>
             <th className="num">Size</th>

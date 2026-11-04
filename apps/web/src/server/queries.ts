@@ -45,6 +45,8 @@ export interface JobDetail extends Omit<JobListItem, 'exporter_summary'> {
   exporter_summary: Array<ExporterSummary & { name: string; type: string; url?: string; verified: number }>;
   /** Files that landed (imported or partial) with at least one verified copy that did not fail: the worker's `Counts.verified`. */
   files_verified: number;
+  /** Files a retry would take (`countRetryableFiles`); Retry is disabled at zero (R141). */
+  files_retryable: number;
   snapshot: Record<string, unknown> | null;
 }
 
@@ -138,6 +140,17 @@ function countVerifiedFiles(db: Db, jobId: number): number {
          FROM export_results r JOIN job_files f ON f.id = r.file_rowid AND f.job_id = r.job_id
         WHERE r.job_id = ? AND r.verified = 1 AND r.status IS NOT 'failed' AND f.status IN ('imported', 'partial')`,
     )
+    .get(jobId) as { n: number };
+  return row.n;
+}
+
+/**
+ * The job's files a retry would take, by the worker's own rule (`retryableRows`, apps/worker/src/retry.ts):
+ * `partial`, and `failed` with no reason. A card read error (`failed`/`read_error`) is never retried (R141).
+ */
+export function countRetryableFiles(db: Db, jobId: number): number {
+  const row = db.sqlite
+    .prepare(`SELECT COUNT(*) AS n FROM job_files WHERE job_id = ? AND status IN ('partial', 'failed') AND reason IS NULL`)
     .get(jobId) as { n: number };
   return row.n;
 }
@@ -279,7 +292,13 @@ export function getJob(db: Db, id: number): JobDetail | null {
       ...(url === undefined ? {} : { url }),
     };
   });
-  return { ...row, exporter_summary, files_verified: countVerifiedFiles(db, row.id), snapshot };
+  return {
+    ...row,
+    exporter_summary,
+    files_verified: countVerifiedFiles(db, row.id),
+    files_retryable: countRetryableFiles(db, row.id),
+    snapshot,
+  };
 }
 
 // --- job files ------------------------------------------------------------

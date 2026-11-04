@@ -9,6 +9,7 @@ import { defaultSettings } from '@aim/core/settings';
 import { getDb, resetDbForTests } from './db.ts';
 import {
   allJobFiles,
+  countRetryableFiles,
   destinationFolders,
   getJob,
   getJobFile,
@@ -378,6 +379,19 @@ describe('getJob', () => {
     expect(j.exporter_summary.map((e) => e.verified)).toEqual([6, 1]); // copies per exporter, unchanged
     expect(getJob(db, 1)!.files_verified).toBe(1);
     expect(getJob(db, 2)!.files_verified).toBe(0);
+  });
+});
+
+describe('countRetryableFiles (R141)', () => {
+  it('counts what the worker retries: partial, and failed without a card read error', () => {
+    // Job 3 has one plain failure (row 15); a card read error beside it is not retryable.
+    db.insert(jobFiles)
+      .values({ id: 16, job_id: 3, relpath: 'GP/GOPR0002.MP4', size: 9, status: 'failed', reason: 'read_error', error: 'read error: EIO' })
+      .run();
+    expect(countRetryableFiles(db, 3)).toBe(1);
+    expect(getJob(db, 3)!.files_retryable).toBe(1);
+    expect(countRetryableFiles(db, 2)).toBe(1); // row 12 partial; imported and ignored rows are not retried
+    expect(getJob(db, 1)!.files_retryable).toBe(0);
   });
 });
 

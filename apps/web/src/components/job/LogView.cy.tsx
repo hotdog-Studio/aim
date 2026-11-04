@@ -283,6 +283,69 @@ describe('<LogView>', () => {
       cy.get('[data-log]').should(($box) => expect(atBottom($box)).to.equal(true));
     });
 
+    it('keeps following when a line and a shrink land in the same frame (R203)', () => {
+      const many = Array.from({ length: 200 }, (_, i) => ({ ...scanning, rowid: i + 1, line: `line ${i + 1}` }));
+      const line = (text: string) => ({ type: 'log', job_id: 1, ts: '2026-10-27T18:43:00.000Z', level: 'info', line: text }) as const;
+      const scrolls: Scrolls = {};
+      cy.intercept('GET', '/api/state', { body: stillRunning });
+      cy.intercept(LOG, { body: many });
+      cy.clock(Date.now(), ['setInterval', 'clearInterval']);
+      cy.mount(watchedLog(scrolls));
+      streamsOpened(1).then(() => FakeEventSource.latest().open());
+      cy.contains('li', 'line 200').parents('[data-log]').should(($box) => expect(atBottom($box)).to.equal(true));
+      cy.wrap(scrolls).its('atBottom').should('equal', true);
+      // The box shrinks right after the next line's commit: an observer of the list runs after React's
+      // commit and the follow in its layout effect, before the browser's next frame sends that follow's
+      // scroll event.
+      cy.get('[data-log]').then(($box) => {
+        const box = $box[0]!;
+        const shrink = new MutationObserver(() => {
+          shrink.disconnect();
+          box.style.maxHeight = `${box.clientHeight / 2}px`;
+        });
+        shrink.observe(box.querySelector('ol')!, { childList: true });
+        delete scrolls.atBottom;
+        FakeEventSource.latest().emit(line('before the shrink'));
+      });
+      // The follow's own scroll event arrives in the smaller box, whose end is below the fold by then.
+      cy.wrap(scrolls).its('atBottom').should('equal', false);
+      cy.then(() => FakeEventSource.latest().emit(line('after the shrink')));
+      cy.contains('li', 'after the shrink');
+      cy.get('[data-log]').should(($box) => expect(atBottom($box)).to.equal(true));
+    });
+
+    it('follows again once scrolled back to the bottom after a stored row took a streamed line’s place (R203)', () => {
+      const many = Array.from({ length: 200 }, (_, i) => ({ ...scanning, rowid: i + 1, line: `line ${i + 1}` }));
+      const ts = '2026-10-27T18:43:00.000Z';
+      const stored = { ...scanning, rowid: 201, ts, line: 'stored later' } satisfies JobLogEntry;
+      const line = (text: string) => ({ type: 'log', job_id: 1, ts, level: 'info', line: text }) as const;
+      const scrolls: Scrolls = {};
+      cy.intercept('GET', '/api/state', { body: stillRunning });
+      cy.intercept(LOG, (req) => req.reply(req.query.after ? [stored] : many));
+      cy.clock(Date.now(), ['setInterval', 'clearInterval']);
+      cy.mount(watchedLog(scrolls));
+      streamsOpened(1).then(() => FakeEventSource.latest().open());
+      cy.contains('li', 'line 200').parents('[data-log]').should(($box) => expect(atBottom($box)).to.equal(true));
+      cy.wrap(scrolls).its('atBottom').should('equal', true);
+      cy.then(() => {
+        delete scrolls.atBottom;
+        FakeEventSource.latest().emit(line('stored later'));
+      });
+      cy.contains('li', 'stored later').should('have.attr', 'data-pending', 'true');
+      cy.wrap(scrolls).its('atBottom').should('equal', true); // the follow's scroll to it
+      // The poll brings its row: the same line in the same place, so the follow finds the box where it
+      // wants it and no scroll event comes of it.
+      cy.tick(5000);
+      cy.contains('li', 'stored later').should('not.have.attr', 'data-pending');
+      cy.get('[data-log]').scrollTo('top');
+      cy.wrap(scrolls).its('atBottom').should('equal', false);
+      cy.get('[data-log]').scrollTo('bottom');
+      cy.wrap(scrolls).its('atBottom').should('equal', true);
+      cy.then(() => FakeEventSource.latest().emit(line('back at the bottom')));
+      cy.contains('li', 'back at the bottom');
+      cy.get('[data-log]').should(($box) => expect(atBottom($box)).to.equal(true));
+    });
+
     it('refreshes the job page once this job leaves the live set, and not when another job does (R132)', () => {
       const other: JobView = { ...runningJob, id: 2, volume_id: 'GOPRO-1' };
       cy.intercept('GET', '/api/state', { body: stillRunning });

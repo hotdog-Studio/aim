@@ -167,7 +167,7 @@ export type SaveResult = { ok: true; reloaded: boolean } | { ok: false; errors: 
  * is down before the write (plugins, validate) throws WorkerDownError (503): nothing is saved. On
  * the reload the row is already written, so any failure then answers `reloaded: false` rather
  * than an error that would read as "not saved": the worker picks the document up at its next
- * start, and a retried save is idempotent (rulings R53, R85). A reload failure other than the
+ * start, and a retried save is idempotent (ruling R85). A reload failure other than the
  * worker being down (an error answer, a bug) is logged, since a restart will not explain it.
  */
 export async function saveSettings(db: Db, incoming: unknown): Promise<SaveResult> {

@@ -8,7 +8,7 @@ import { Button } from '../ui/Button.tsx';
 import { ERROR, MUTED } from '../ui/text.ts';
 
 export interface JobActionsProps {
-  job: Pick<JobDetail, 'id' | 'files_failed' | 'files_partial'>;
+  job: Pick<JobDetail, 'id' | 'files_failed' | 'files_retryable'>;
   /** Where the job's files landed, one entry per folder exporter that wrote any; without one there is no folder to open. */
   destinations?: readonly DestinationFolder[];
   /** Runs once the worker accepts the retry, with the new job's id. Default: open that job, or reload. */
@@ -22,9 +22,15 @@ function openRetry(jobId: number | undefined): void {
   else window.location.assign(`/jobs/${jobId}`);
 }
 
+/** Why Retry is disabled: the job's failures are all card read errors, which the worker never retries, or it has none. */
+function nothingToRetry(job: Pick<JobDetail, 'files_failed'>): string {
+  return (job.files_failed ?? 0) > 0 ? 'Nothing to retry: card read errors are not retryable' : 'No failed or partial files to retry';
+}
+
 /**
- * The job's actions. "Retry failed" re-runs the failed and partial files as a new job; without
- * any it is disabled and says so, also for a job partial only from transform failures, whose
+ * The job's actions. "Retry failed" re-runs the retryable files (`files_retryable`: partial, and
+ * failed other than by a card read error, what the worker's retry takes) as a new job; without
+ * any it is disabled and says why, also for a job partial only from transform failures, whose
  * files all landed (R141). "Open destination folder" shows the folder's path inline to copy (a
  * browser cannot open a folder on the server), falling back to selecting the text when the
  * clipboard refuses. A job with several folder exporters has one per exporter, named after it;
@@ -36,7 +42,7 @@ export function JobActions({ job, destinations = NO_DESTINATIONS, onRetried = op
   const [open, setOpen] = useState<string>(); // the exporter whose folder shows
   const [copy, setCopy] = useState<'copied' | 'by-hand'>();
   const path = useRef<HTMLInputElement>(null);
-  const retryable = (job.files_failed ?? 0) + (job.files_partial ?? 0) > 0;
+  const retryable = job.files_retryable > 0;
   const several = destinations.length > 1;
   const shown = destinations.find((d) => d.exporterId === open);
   /** A destination's own words: its exporter's name, when there are several to tell apart. */
@@ -73,7 +79,7 @@ export function JobActions({ job, destinations = NO_DESTINATIONS, onRetried = op
         <Button
           loading={busy}
           disabled={!retryable}
-          title={retryable ? undefined : 'No failed or partial files to retry'}
+          title={retryable ? undefined : nothingToRetry(job)}
           onClick={() => void retry()}
         >
           Retry failed

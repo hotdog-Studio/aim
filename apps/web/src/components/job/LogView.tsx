@@ -97,6 +97,13 @@ function LogPanel({ jobId, live, tz, streamed }: Readonly<LogViewProps & { strea
    * window) keeps its scrollTop, so its end drops out of view without anyone scrolling away.
    */
   const atBottom = useRef(true);
+  /**
+   * The scrollTop the follow last set (clamped, as read back), until the next scroll event. An
+   * event at that position is the follow's own: the box was at the bottom, also when it shrank
+   * before the event came and now reads short of its end (R203). Any scroll event clears it, since
+   * a follow that left scrollTop where it was sends none.
+   */
+  const followedTo = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     streamedNow.current = streamed;
@@ -130,7 +137,9 @@ function LogPanel({ jobId, live, tz, streamed }: Readonly<LogViewProps & { strea
   // Newest at the bottom, kept in view while the box was at the bottom: someone reading older lines stays put.
   useLayoutEffect(() => {
     const el = box.current;
-    if (el && atBottom.current) el.scrollTop = el.scrollHeight;
+    if (!el || !atBottom.current) return;
+    el.scrollTop = el.scrollHeight;
+    followedTo.current = el.scrollTop;
   }, [rows, pending]);
 
   const empty = rows?.length === 0 && pending.length === 0;
@@ -153,7 +162,9 @@ function LogPanel({ jobId, live, tz, streamed }: Readonly<LogViewProps & { strea
         className="max-h-[60vh] overflow-auto rounded-sm border border-zinc-300 px-2 py-1 dark:border-zinc-700"
         onScroll={(e) => {
           const el = e.currentTarget;
-          atBottom.current = el.scrollTop + el.clientHeight >= el.scrollHeight - NEAR_BOTTOM_PX;
+          const followed = el.scrollTop === followedTo.current;
+          followedTo.current = undefined;
+          if (!followed) atBottom.current = el.scrollTop + el.clientHeight >= el.scrollHeight - NEAR_BOTTOM_PX;
         }}
       >
         {rows === undefined && !error && <p className={MUTED}>Loading…</p>}

@@ -344,7 +344,8 @@ Writing drop-in exporters, transforms and notifiers, and how AIM runs them, is i
 - Retry needs the card plugged in (`Card not connected`), and is refused for an ignored card
   (`Card is ignored`).
 - Files that ended `partial`, or `failed` without a card read error, can be retried. A card read
-  error is not retryable. With none left, Retry answers `Nothing to retry`.
+  error is not retryable. With none left, the job page disables Retry and its tooltip says why; a
+  retry sent anyway answers `Nothing to retry`.
 - A read error on a file another exporter already has is not a card read error. That holds in a
   retry too, for an exporter that copied the file in the job retried or an earlier one: the file
   ends `failed` without a reason and can be retried again.

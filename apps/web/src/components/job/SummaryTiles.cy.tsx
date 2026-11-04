@@ -33,6 +33,7 @@ const job = (o: Partial<JobDetail> = {}): JobDetail => ({
     { exporter_id: 'photos', name: 'Immich', type: 'immich', done: 100, skipped: 18, failed: 0, verified: 100 },
   ],
   files_verified: 118,
+  files_retryable: 0,
   snapshot: null,
   ...o,
 });
@@ -48,7 +49,7 @@ describe('<SummaryTiles>', () => {
   it('shows the counts, verified files (not copies), bytes, photos/videos, duration and average speed', () => {
     cy.mount(<SummaryTiles job={job()} />);
     readTiles().should('deep.equal', [
-      ['Files on card', '340'],
+      ['Files to import', '340'],
       ['Imported', '118'],
       ['Skipped', '210'],
       ['Ignored', '12'],
@@ -67,7 +68,7 @@ describe('<SummaryTiles>', () => {
   it('has no duration or speed before the job finishes', () => {
     cy.mount(<SummaryTiles job={job({ finished_at: null, files_total: null })} />);
     readTiles().then((tiles) => {
-      expect(tiles[0]).to.deep.equal(['Files on card', '0']);
+      expect(tiles[0]).to.deep.equal(['Files to import', '0']);
       expect(tiles.slice(-2)).to.deep.equal([
         ['Duration', '—'],
         ['Average speed', '—'],

@@ -219,6 +219,14 @@ describe('auth routes', () => {
   });
 
   describe('bootstrap', () => {
+    it('runs from setup: with the AIM_USERNAME user set, a first setup finds setup already complete (R47)', async () => {
+      vi.stubEnv('AIM_USERNAME', 'envuser');
+      vi.stubEnv('AIM_PASSWORD', 'env password 1');
+      const res = await doSetup();
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ error: 'Setup is already complete' });
+    });
+
     it('does not cache a failure: a retry after migration succeeds', async () => {
       const fresh = path.join(configDir, 'fresh');
       await mkdir(fresh);

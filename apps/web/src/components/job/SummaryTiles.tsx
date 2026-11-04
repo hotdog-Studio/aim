@@ -17,7 +17,7 @@ export function mentionsSuspiciousDates(message: string | null): boolean {
 export function SummaryTiles({ job }: Readonly<{ job: JobDetail }>): ReactElement {
   const count = (n: number | null): string => String(n ?? 0);
   const tiles: Array<[label: string, value: string]> = [
-    ['Files on card', count(job.files_total)],
+    ['Files to import', count(job.files_total)],
     ['Imported', count(job.files_done)],
     ['Skipped', count(job.files_skipped)],
     ['Ignored', count(job.files_ignored)],

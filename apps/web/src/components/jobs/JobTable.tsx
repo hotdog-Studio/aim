@@ -8,9 +8,9 @@ import { HINT } from '../ui/text.ts';
 import { ExporterChips } from './ExporterChips.tsx';
 import { StatusBadge } from './StatusBadge.tsx';
 
-const FILES_ORDER = 'On card / imported / skipped / ignored / failed';
+const FILES_ORDER = 'To import / imported / skipped / ignored / failed';
 
-/** `340 / 118 / 210 / 12 / 0`: on card, imported, skipped, ignored, failed. */
+/** `340 / 118 / 210 / 12 / 0`: to import, imported, skipped, ignored, failed. */
 function filesCell(job: JobListItem): string {
   return [job.files_total, job.files_done, job.files_skipped, job.files_ignored, job.files_failed]
     .map((n) => n ?? 0)
