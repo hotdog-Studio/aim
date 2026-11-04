@@ -10,10 +10,13 @@
 // being written runs before it is committed. The JUnit report lands in
 // results/vitest-loop/test-results.xml (CLI reporter flags: the CI config's path is results/vitest/)
 // and is chowned back to this user. Every loop device the run attached is detached at the end, also
-// after a failure or a signal: those whose image sits under this run's own TMPDIR, never another's.
+// after a failure or a signal (the container's other processes are killed first, so nothing attaches
+// another meanwhile): those whose image sits under this run's own TMPDIR, never another's. The suite
+// runs only where AIM_LOOP_CONTAINER, which only this script sets, says it is in that container.
 //
 // A kernel without the exfat or ntfs3 driver (Docker Desktop's WSL2 kernel has neither) cannot
-// mount those images: AIM_LOOP_SKIP opts them out for that machine, loudly, never on CI (R191).
+// mount those images: AIM_LOOP_SKIP opts them out for that machine, loudly (R191). On CI (CI,
+// JENKINS_URL or BUILD_ID set) it is refused before any container starts.
 //
 //   corepack pnpm preflight:loop
 //   AIM_LOOP_SKIP=exfat,ntfs corepack pnpm preflight:loop
@@ -36,6 +39,8 @@ const RUN_ID = randomBytes(4).toString('hex');
 /** The container's TMPDIR: the suite's images live under it, which is how the clean-up knows its own. */
 const RUN_TMP = `/tmp/aim-loop-${RUN_ID}`;
 const SKIP = (process.env.AIM_LOOP_SKIP ?? '').trim();
+/** The CI markers set here: Jenkins sets JENKINS_URL and BUILD_ID, the Jenkinsfile CI. */
+const CI_MARKERS = ['CI', 'JENKINS_URL', 'BUILD_ID'].filter((name) => (process.env[name] ?? '') !== '');
 
 const DOCKERFILE = [
   'FROM node:24-bookworm-slim',
@@ -48,11 +53,14 @@ const DOCKERFILE = [
 
 const IN_CONTAINER = [
   'set -eu',
-  // Runs on every exit: no signal cuts it short. A loop device whose image is under this run's
-  // TMPDIR is this run's: its mounts go lazily (a mounted loop would only get AUTOCLEAR), then it.
+  // Runs on every exit: no signal cuts it short. From PID 1, `kill -1` ends every other process in
+  // the container first (after a signal the suite is still running in the background), so nothing
+  // attaches a loop after the scan. A loop device whose image is under this run's TMPDIR is this
+  // run's: its mounts go lazily (a mounted loop would only get AUTOCLEAR), then it.
   'detach_own() {',
   "  trap '' INT TERM",
   '  set +e',
+  '  kill -s KILL -1 2>/dev/null',
   '  losetup --list --noheadings --output NAME,BACK-FILE | while read -r dev file; do',
   '    case "$file" in "$TMPDIR"/*)',
   '      findmnt --raw --noheadings --source "$dev" --output TARGET | while read -r target; do umount -l "$target"; done',
@@ -130,6 +138,8 @@ function containerArgs(results) {
     '-v', `${CACHE_VOLUME}:/cache`,
     '-v', `${results}:/w/${RESULTS}`,
     '-e', 'AIM_ALLOW_LOOP=1',
+    // The suite's licence to run: never on a host, where its worker would empty /media/aim.
+    '-e', `AIM_LOOP_CONTAINER=${RUN_ID}`,
     '-e', `TMPDIR=${RUN_TMP}`,
     '-e', 'COREPACK_HOME=/cache/corepack',
     '-e', 'npm_config_store_dir=/cache/pnpm-store',
@@ -179,6 +189,11 @@ function warnSkip() {
 }
 
 async function preflight() {
+  if (SKIP !== '' && CI_MARKERS.length > 0) {
+    // CI runs every filesystem: a kernel there without a driver is a failure, not a skip (R191).
+    console.error(`AIM_LOOP_SKIP=${SKIP} is refused on CI (${CI_MARKERS.join(', ')} set): CI covers every filesystem.`);
+    return 2;
+  }
   if (SKIP !== '') warnSkip();
   const built = await exitCode('docker', ['build', '-t', IMAGE, '-'], DOCKERFILE);
   if (built !== 0) return built;

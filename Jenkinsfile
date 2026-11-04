@@ -171,7 +171,11 @@ node {
         // preflight:loop` locally). This agent is a DooD container, so sudo here would give neither
         // CAP_SYS_ADMIN nor /dev/loop-control. The owner turns it on with the global (R176).
         if (env.AIM_ALLOW_LOOP == '1') {
-            runGated('node scripts/preflight-loop.mjs')
+            // AIM_LOOP_SKIP is a developer machine's opt-out for a kernel without a driver, never CI's:
+            // cleared here, and the script refuses it on CI anyway.
+            withEnv(['AIM_LOOP_SKIP=']) {
+                runGated('node scripts/preflight-loop.mjs')
+            }
             junit testResults: 'results/vitest-loop/test-results.xml', skipPublishingChecks: true, allowEmptyResults: true
             stopIfFailed('Loop tests')
         } else {
