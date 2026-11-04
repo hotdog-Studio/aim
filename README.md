@@ -157,7 +157,8 @@ AIM reads cameras, and phones in file-transfer mode, over USB with `gphoto2`, wh
 includes. Nothing has to be turned on.
 
 - Unlock the phone and choose "File transfer" (MTP) in its USB prompt. A camera that `gphoto2`
-  cannot claim, because it is locked or another program holds it, shows `Camera busy or locked`.
+  cannot claim, because it is locked or another program holds it, shows `Camera busy or locked`;
+  one that stays busy while it is listed is asked again less often, up to every 5 minutes.
 - Run AIM on a headless host, or turn the desktop's automounter off. A desktop session's `udisks2`
   mounts cards, and `gvfs-gphoto2-volume-monitor` claims cameras, before AIM can.
 - A camera's new files are downloaded into `/config/work/<job id>` before they are exported, so

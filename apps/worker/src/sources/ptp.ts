@@ -21,6 +21,13 @@ const PROBE_TIMEOUT_MS = 30_000;
  * the whole probe timeout, and every source's cards wait for the poll it runs in.
  */
 const FAILED_PROBE_RETRY_MS = 30_000;
+/**
+ * A camera whose listing was busy is listed busy, and not asked again, until this has passed since
+ * that listing (R149): one whose `--summary` answers while its listing stays busy would otherwise be
+ * admitted on every poll. Each further busy listing waits the next entry, the last repeating; a
+ * listing that works, or the port left, starts it over.
+ */
+const BUSY_LISTING_BACKOFF_MS = [30_000, 60_000, 120_000, 300_000];
 /** `--list-files` walks every folder of every store, and a phone can hold tens of thousands of files. */
 const LIST_TIMEOUT_MS = 5 * 60_000;
 /**
@@ -77,7 +84,7 @@ interface Probe {
   model: string;
   /** null: the camera reports no serial number. */
   serial: string | null;
-  /** An open found the camera busy, so the next poll asks again (R149). */
+  /** An open or a listing found the camera busy, so a later poll asks again (R149). */
   stale: boolean;
 }
 
@@ -93,6 +100,8 @@ export class PtpSource implements Source {
   private readonly probes = new Map<string, Probe>();
   /** By port: the model whose `--summary` last failed (not busy), and when that try ended. */
   private readonly failedProbes = new Map<string, { model: string; at: number }>();
+  /** By port: the model whose listing was last busy, when that listing ended, and how many in a row (R149). */
+  private readonly busyListings = new Map<string, { model: string; at: number; attempts: number }>();
 
   constructor(deps: { run: Runner; batchSize?: number; now?: () => number }) {
     this.run = deps.run;
@@ -105,21 +114,25 @@ export class PtpSource implements Source {
     const cameras = parseAutoDetect(stdout).filter((c) => CAMERA_PORT.test(c.port));
     // A port that was left forgets its camera: whatever is plugged in there next is asked afresh.
     const ports = new Set(cameras.map((c) => c.port));
-    for (const port of this.probes.keys()) if (!ports.has(port)) this.probes.delete(port);
-    for (const port of this.failedProbes.keys()) if (!ports.has(port)) this.failedProbes.delete(port);
+    for (const byPort of [this.probes, this.failedProbes, this.busyListings]) {
+      for (const port of byPort.keys()) if (!ports.has(port)) byPort.delete(port);
+    }
     const devices = await Promise.all(cameras.map((c) => this.deviceOf(c.model, c.port)));
     return devices.filter((d) => d !== undefined);
   }
 
   /**
    * The camera on `port`, by the serial number its summary gave. A busy camera is still listed,
-   * as busy, under the ID it was last known by; one that does not answer is left out, and asked
+   * as busy, under the ID it was last known by; after a busy listing it is listed so without being
+   * asked until its back-off has passed (R149). One that does not answer is left out, and asked
    * again once `FAILED_PROBE_RETRY_MS` has passed.
    */
   private async deviceOf(model: string, port: string): Promise<DeviceInfo | undefined> {
     const known = this.probes.get(port);
     const probe = known?.model === model ? known : undefined;
     if (probe !== undefined && !probe.stale) return ptpDevice(model, port, probe.serial);
+    const busy: DeviceInfo = { ...ptpDevice(model, port, probe?.serial ?? null), busy: true };
+    if (this.listedBusyRecently(model, port)) return busy;
     if (this.failedRecently(model, port)) return undefined;
     let answer: Summary;
     try {
@@ -130,7 +143,7 @@ export class PtpSource implements Source {
       return undefined;
     }
     this.failedProbes.delete(port);
-    if (answer.busy) return { ...ptpDevice(model, port, probe?.serial ?? null), busy: true };
+    if (answer.busy) return busy;
     this.probes.set(port, { model, serial: answer.serial, stale: false });
     return ptpDevice(model, port, answer.serial);
   }
@@ -139,6 +152,28 @@ export class PtpSource implements Source {
   private failedRecently(model: string, port: string): boolean {
     const failed = this.failedProbes.get(port);
     return failed?.model === model && this.now() - failed.at < FAILED_PROBE_RETRY_MS;
+  }
+
+  /** Whether this model's last listing on `port` was busy and its back-off has not passed yet (R149). */
+  private listedBusyRecently(model: string, port: string): boolean {
+    const last = this.busyListings.get(port);
+    if (last?.model !== model) return false;
+    const wait = BUSY_LISTING_BACKOFF_MS[Math.min(last.attempts - 1, BUSY_LISTING_BACKOFF_MS.length - 1)];
+    return this.now() - last.at < wait;
+  }
+
+  /** A session's listing found the camera busy: the next poll that asks claims it afresh, after the next wait (R149). */
+  private listedBusy(model: string, port: string): void {
+    this.markStale(port);
+    const last = this.busyListings.get(port);
+    const attempts = last?.model === model ? last.attempts : 0;
+    this.busyListings.set(port, { model, at: this.now(), attempts: attempts + 1 });
+  }
+
+  /** The camera on `port` was found busy: its cached summary no longer stands for it. */
+  private markStale(port: string): void {
+    const probe = this.probes.get(port);
+    if (probe !== undefined) probe.stale = true;
   }
 
   /** `--summary` claims the camera: its serial number, or busy. Any other failure throws. */
@@ -163,8 +198,7 @@ export class PtpSource implements Source {
       throw new Error(`Cannot open the camera: ${gphoto2Error(e)}`, { cause: e });
     }
     if (answer.busy) {
-      const probe = this.probes.get(port);
-      if (probe !== undefined) probe.stale = true;
+      this.markStale(port);
       throw new BusyError();
     }
     this.probes.set(port, { model, serial: answer.serial, stale: false });
@@ -173,7 +207,17 @@ export class PtpSource implements Source {
     if (id !== dev.id) {
       throw new Error(`The camera now reports itself as ${id}; it is listed under that ID on the next poll`);
     }
-    return new PtpSession({ volumeId: dev.id, port, run: this.run, batchSize: this.batchSize, now: this.now });
+    return new PtpSession({
+      volumeId: dev.id,
+      port,
+      run: this.run,
+      batchSize: this.batchSize,
+      now: this.now,
+      onBusyListing: () => this.listedBusy(model, port),
+      onListed: () => {
+        this.busyListings.delete(port);
+      },
+    });
   }
 }
 
@@ -262,13 +306,27 @@ export class PtpSession implements SourceSession {
   private listed = new Map<string, PtpFile>();
   /** The DCIM check's listing, until the next `list()` takes it. */
   private checked: { files: PtpFile[]; at: number } | undefined;
+  private readonly onBusyListing: (() => void) | undefined;
+  private readonly onListed: (() => void) | undefined;
 
-  constructor(deps: { volumeId: string; port: string; run: Runner; batchSize?: number; now?: () => number }) {
+  constructor(deps: {
+    volumeId: string;
+    port: string;
+    run: Runner;
+    batchSize?: number;
+    now?: () => number;
+    /** Called before a busy listing throws BusyError, so the source backs off asking the camera (R149). */
+    onBusyListing?: () => void;
+    /** Called once a listing has worked, so that back-off starts over (R149). */
+    onListed?: () => void;
+  }) {
     this.volumeId = deps.volumeId;
     this.port = deps.port;
     this.run = deps.run;
     this.batchSize = deps.batchSize ?? DEFAULT_BATCH_SIZE;
     this.now = deps.now ?? Date.now;
+    this.onBusyListing = deps.onBusyListing;
+    this.onListed = deps.onListed;
   }
 
   /** Any file under a top-level DCIM folder, in any letter case (the store prefix is stripped). */
@@ -291,9 +349,13 @@ export class PtpSession implements SourceSession {
       ({ stdout } = await gphoto2(this.run, ['--port', this.port, '--list-files'], { timeoutMs: LIST_TIMEOUT_MS }));
     } catch (e) {
       // Listing claims the camera as --summary does: another program holding it is the busy case.
-      if (e instanceof SysError && isBusyError(e.stderr)) throw new BusyError();
+      if (e instanceof SysError && isBusyError(e.stderr)) {
+        this.onBusyListing?.();
+        throw new BusyError();
+      }
       throw new Error(`Cannot list the camera: ${gphoto2Error(e)}`, { cause: e });
     }
+    this.onListed?.();
     // R164: a file that could be written outside its folder is listed as unreadable, never downloaded.
     const files = parseListFiles(stdout).map((f) => (unsafePath(f) ? { ...f, readError: UNSAFE_PATH } : f));
     this.listed = new Map(files.map((f) => [f.relpath, f]));

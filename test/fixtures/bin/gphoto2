@@ -5,6 +5,7 @@
 #   GPHOTO2_FIXTURE_DIR  the camera's storage
 #   GPHOTO2_BUSY=1       --summary, --list-files and --get-file fail as when another program holds
 #                        the camera; --auto-detect still lists it
+#   GPHOTO2_BUSY_LIST=1  only --list-files fails so: the camera answers --summary but cannot be listed
 #   GPHOTO2_MODEL        default "Nikon Z 6_2"
 #   GPHOTO2_PORT         default "usb:001,004"; another --port finds no camera
 #   GPHOTO2_SERIAL       default 6012345; GPHOTO2_NO_SERIAL=1 prints no serial number
@@ -93,6 +94,7 @@ EOF
 # Every folder, parents first, with its files numbered on across folders as gphoto2 prints them.
 list_files() {
   if_busy
+  if [ "${GPHOTO2_BUSY_LIST:-}" = 1 ]; then busy; fi
   [ -d "$FIXTURE" ] || fail 'GPHOTO2_FIXTURE_DIR is not a directory'
   n=0
   find "$FIXTURE" -type d | sort | while IFS= read -r dir; do

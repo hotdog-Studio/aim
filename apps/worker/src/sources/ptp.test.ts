@@ -1,13 +1,15 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eq } from 'drizzle-orm';
-import { jobs, settings } from '@aim/core/db';
+import { importedFiles, jobs, settings } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
+import type { DeviceView } from '@aim/core/events';
 import { BusyError } from '@aim/core/plugins';
 import type { DeviceInfo, Materialized, SourceFile } from '@aim/core/plugins';
+import { z } from 'zod';
 import { copyCard, fixtureCard } from '../../../../test/helpers/cards.ts';
 import { writeTinyJpeg } from '../../../../test/helpers/media.ts';
 import { startWorker } from '../../test/harness.ts';
@@ -219,6 +221,89 @@ describe('PtpSource.open', () => {
     summary = fixture('summary');
     expect(await source.poll()).toEqual([CAMERA]);
     expect(calls.filter((c) => c.args.includes('--summary'))).toHaveLength(4);
+  });
+
+  /** A camera whose `--summary` answers and whose listing answers `listing()`, on the test's clock. */
+  function listingCamera(listing: () => Answer) {
+    const clock = { now: 0 };
+    let detected = fixture('auto-detect');
+    const { calls, runner } = recorder((args) => {
+      if (args[0] === '--auto-detect') return detected;
+      return args.includes('--list-files') ? listing() : camera()(args);
+    });
+    const source = new PtpSource({ run: runner, now: () => clock.now });
+    return {
+      clock,
+      source,
+      summaries: (): number => calls.filter((c) => c.args.includes('--summary')).length,
+      /** The camera leaves its port (`false`) or is back on it. */
+      plug: (plugged: boolean): void => {
+        detected = fixture(plugged ? 'auto-detect' : 'auto-detect-empty');
+      },
+      /** Opens the camera and has its DCIM check's listing come back busy. */
+      listBusy: async (): Promise<void> => {
+        await expect((await source.open(CAMERA)).hasDcim()).rejects.toBeInstanceOf(BusyError);
+      },
+    };
+  }
+
+  it('a busy listing marks the port stale and backs off: 30 s, 60 s, 120 s, then 300 s each time (R149)', async () => {
+    const { clock, source, summaries, listBusy } = listingCamera(() => BUSY);
+    await source.poll();
+
+    for (const wait of [30_000, 60_000, 120_000, 300_000, 300_000]) {
+      await listBusy();
+      const listedAt = clock.now;
+      const asked = summaries();
+      // Listed busy under the ID it was known by, and not asked until the wait is over.
+      clock.now = listedAt + 3_000;
+      expect(await source.poll()).toEqual([{ ...CAMERA, busy: true }]);
+      clock.now = listedAt + wait - 1;
+      expect(await source.poll()).toEqual([{ ...CAMERA, busy: true }]);
+      expect(summaries()).toBe(asked);
+      clock.now = listedAt + wait;
+      expect(await source.poll()).toEqual([CAMERA]);
+      expect(summaries()).toBe(asked + 1);
+    }
+  });
+
+  it('never holds a camera that answers within the back-off; a listing that works starts the back-off over at 30 s (R149)', async () => {
+    let listing: Answer = BUSY;
+    const { clock, source, summaries, listBusy } = listingCamera(() => listing);
+    await source.poll();
+    await listBusy();
+    clock.now = 30_000;
+    await source.poll();
+    await listBusy();
+
+    // An open within the second wait (60 s) finds the camera free, and its listing works.
+    clock.now = 40_000;
+    listing = fixture('list-files');
+    expect(await (await source.open(CAMERA)).hasDcim()).toBe(true);
+    expect(await source.poll()).toEqual([CAMERA]);
+
+    // The next busy listing waits 30 s again, not 120 s.
+    listing = BUSY;
+    await listBusy();
+    const asked = summaries();
+    clock.now = 69_999;
+    expect(await source.poll()).toEqual([{ ...CAMERA, busy: true }]);
+    clock.now = 70_000;
+    expect(await source.poll()).toEqual([CAMERA]);
+    expect(summaries()).toBe(asked + 1);
+  });
+
+  it('asks a camera whose listing was busy at once when it is plugged in again (R149)', async () => {
+    const { source, summaries, plug, listBusy } = listingCamera(() => BUSY);
+    await source.poll();
+    await listBusy();
+
+    plug(false);
+    expect(await source.poll()).toEqual([]);
+    plug(true);
+    const asked = summaries();
+    expect(await source.poll()).toEqual([CAMERA]);
+    expect(summaries()).toBe(asked + 1);
   });
 
   it('refuses to open a camera listed by its fallback ID that now reports a serial number', async () => {
@@ -496,6 +581,18 @@ describe('PtpSession', () => {
     expect(download?.opts?.timeoutMs).toBeGreaterThanOrEqual(10 * 60_000);
   });
 
+  it('gives a lone file too big for ten minutes at 2 MiB/s that long: 1300 MiB 650 s, 1200 MiB 600 s (R151)', async () => {
+    const timeoutFor = async (bytes: number): Promise<number | undefined> => {
+      const clip = sized([bytes], 'MOV');
+      const { calls, runner } = recorder(downloader(clip));
+      await collect(session(runner).materializeMany(clip, work));
+      return calls.find((c) => c.args.includes('--get-file'))?.opts?.timeoutMs;
+    };
+
+    expect(await timeoutFor(1300 * MiB)).toBe(650_000);
+    expect(await timeoutFor(1200 * MiB)).toBe(600_000);
+  });
+
   it('returns the files of a failed call that landed, and an error for the others (R147)', async () => {
     const stderr = "\n*** Error ***\nPTP I/O Error\n*** Error (-7: 'PTP I/O Error') ***\n\nFor debugging messages, please use the --debug option.\n";
     const { runner } = recorder(downloader(LISTED, { landed: 1, stderr }));
@@ -753,6 +850,40 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX)'
     }
   }, 60_000);
 
+  it('imports both slots of a backup-mode pair with identical bytes, and indexes their one key once (R158)', async () => {
+    const cameraDir = path.join(tmp, 'mirrored-camera');
+    const slot = (store: string): string => path.join(cameraDir, store, 'DCIM', '100NIKON', 'DSC_0001.JPG');
+    await mkdir(path.dirname(slot('store_00010001')), { recursive: true });
+    await mkdir(path.dirname(slot('store_00020001')), { recursive: true });
+    await writeTinyJpeg(slot('store_00010001'), { DateTimeOriginal: '2026:10:23 10:00:00' });
+    await copyFile(slot('store_00010001'), slot('store_00020001'));
+    const restore = setEnv({ GPHOTO2_FIXTURE_DIR: cameraDir });
+    const worker = await startWorker({ env: { AIM_PTP: '1' } });
+    try {
+      await worker.waitFor((s) => s.devices.some((d) => d.id === SERIAL_ID && d.state === 'waiting'), 15_000);
+      const nas = path.join(worker.configDir, 'nas');
+      configure(worker, nas);
+
+      // Not deduped inside the job: both slots export, the second under `_1`.
+      const job = await importCard(worker, SERIAL_ID);
+      expect(job).toMatchObject({ status: 'success', files_done: 2 });
+      const copies = await filesByName(nas);
+      expect(new Set(copies.keys())).toEqual(new Set(['DSC_0001.JPG', 'DSC_0001_1.JPG']));
+      const original = await readFile(slot('store_00010001'), 'base64');
+      const landed = await Promise.all([...copies.values()].map((p) => readFile(p, 'base64')));
+      expect(landed).toEqual([original, original]);
+      // The store is not in the key (relpath, KB × 1024, mtime 0): the pair leaves one index row…
+      const indexed = worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, SERIAL_ID)).all();
+      expect(indexed.map((r) => r.relpath)).toEqual(['DCIM/100NIKON/DSC_0001.JPG']);
+      // …which skips both on the next import.
+      const again = await importCard(worker, SERIAL_ID);
+      expect(again).toMatchObject({ status: 'success', files_total: 0, files_skipped: 2 });
+    } finally {
+      await worker.stop();
+      restore();
+    }
+  }, 60_000);
+
   it('shows a busy camera as error / Camera busy or locked, then admits it once it is free (R149)', async () => {
     const restore = setEnv({ GPHOTO2_BUSY: '1' });
     const worker = await startWorker({ env: { AIM_PTP: '1' } });
@@ -774,12 +905,39 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX)'
       restore();
     }
   }, 60_000);
+
+  it('holds a camera whose listing is busy through the back-off, and asks it at once when re-plugged (R149)', async () => {
+    const restore = setEnv({ GPHOTO2_BUSY_LIST: '1', GPHOTO2_PORT: undefined });
+    const worker = await startWorker({ env: { AIM_PTP: '1' } });
+    try {
+      // Its summary answers, so it is known by its serial number; its DCIM check's listing is busy.
+      await worker.waitFor((s) => s.devices.some((d) => d.state === 'error'), 15_000);
+      delete process.env.GPHOTO2_BUSY_LIST;
+      await worker.devices.pollNow();
+      // Free now, but not asked again until the back-off has passed: still held, and no re-admission.
+      expect((await worker.state()).devices).toEqual([
+        expect.objectContaining({ id: SERIAL_ID, state: 'error', message: 'Camera busy or locked', busy: true }),
+      ]);
+
+      // A re-plug comes back under a new USB device number: asked afresh, and admitted.
+      process.env.GPHOTO2_PORT = 'usb:001,005';
+      await worker.devices.pollNow();
+      const freed = await worker.waitFor(
+        (s) => s.devices.some((d) => d.id === SERIAL_ID && d.state === 'waiting'),
+        15_000,
+      );
+      expect(freed.devices).toEqual([expect.objectContaining({ id: SERIAL_ID, state: 'waiting' })]);
+    } finally {
+      await worker.stop();
+      restore();
+    }
+  }, 60_000);
 });
 
 /**
  * The worker's importer with a camera answering in-process, on any platform. `busy` makes every
- * claim (`--summary`) and listing answer as a camera another program holds; `onDownload` runs as
- * each `--get-file` call begins, which `downloads` records.
+ * claim (`--summary`) and listing answer as a camera another program holds, `listBusy` only the
+ * listing; `onDownload` runs as each `--get-file` call begins, which `downloads` records.
  */
 describe('the importer and a PTP camera (R149, R151)', () => {
   let worker: TestWorker | undefined;
@@ -791,7 +949,7 @@ describe('the importer and a PTP camera (R149, R151)', () => {
   });
 
   function inProcessCamera() {
-    const cam = { busy: false, downloads: [] as string[][], onDownload: (): void => {} };
+    const cam = { busy: false, listBusy: false, downloads: [] as string[][], onDownload: (): void => {} };
     const download = downloader(LISTED);
     const { runner } = recorder(async (args) => {
       if (args.includes('--get-file')) {
@@ -800,6 +958,7 @@ describe('the importer and a PTP camera (R149, R151)', () => {
         return download(args);
       }
       if (cam.busy && (args.includes('--summary') || args.includes('--list-files'))) return BUSY;
+      if (cam.listBusy && args.includes('--list-files')) return BUSY;
       return camera()(args);
     });
     setRunner(runner);
@@ -850,5 +1009,59 @@ describe('the importer and a PTP camera (R149, R151)', () => {
     await w.waitFor((s) => s.devices.some((d) => d.id === SERIAL_ID && d.state === 'waiting'), 15_000);
     const again = await importCard(w, SERIAL_ID);
     expect(again).toMatchObject({ status: 'success', files_total: 0, files_skipped: LISTED.length });
+  }, 60_000);
+
+  it('holds a camera whose listing stays busy: over three polls one error frame, and no further card.detected or job (R149)', async () => {
+    const cam = inProcessCamera();
+    // Seen busy first, so it is held unopened while the notifier is set up.
+    cam.busy = true;
+    const w = await startWorker({ env: { AIM_PTP: '1' } });
+    worker = w;
+    await w.waitFor((s) => s.devices.some((d) => d.state === 'error'), 15_000);
+    const sent: string[] = [];
+    w.plugins.register({
+      pluginKind: 'notifier',
+      typeId: 'recorder',
+      displayName: 'Recorder',
+      config: z.object({}),
+      create: () => ({
+        validate: async () => [],
+        test: async () => ({ ok: true, message: 'ok' }),
+        send: async (msg) => {
+          sent.push(msg.event.name);
+        },
+      }),
+    });
+    // Auto-import without the DCIM check: every admission sends card.detected and starts a job.
+    // The 30 s interval outlasts the test, so only its own polls run.
+    w.writeSettings({
+      version: 1,
+      general: { auto_import: true, require_dcim: false, poll_interval_s: 30 },
+      exporters: [{ id: 'nas', type: 'folder', name: 'NAS', enabled: true, order: 0, config: { root: path.join(w.configDir, 'nas') } }],
+      notifiers: [{ id: 'phone', type: 'recorder', name: 'Phone', events: ['card.detected', 'job.problem'] }],
+    });
+
+    // Its summary answers now, but its listing stays busy: the auto-import's scan fails.
+    cam.busy = false;
+    cam.listBusy = true;
+    await w.devices.pollNow();
+    expect(await w.finishedJob(SERIAL_ID)).toMatchObject({ status: 'failed', message: 'Camera busy or locked' });
+    await w.waitFor((s) => s.devices.some((d) => d.id === SERIAL_ID && d.state === 'error'), 15_000);
+
+    const frames: DeviceView[] = [];
+    const off = w.bus.on((e) => {
+      if (e.type === 'device') frames.push(e.device);
+    });
+    await w.devices.pollNow();
+    await w.devices.pollNow();
+    await w.devices.pollNow();
+    off();
+    await w.notify.drain();
+
+    expect(frames).toEqual([
+      expect.objectContaining({ id: SERIAL_ID, state: 'error', message: 'Camera busy or locked', busy: true }),
+    ]);
+    expect(sent.filter((name) => name === 'card.detected')).toHaveLength(1);
+    expect(sent.filter((name) => name === 'job.problem')).toHaveLength(1);
   }, 60_000);
 });

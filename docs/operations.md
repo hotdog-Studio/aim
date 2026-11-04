@@ -426,7 +426,10 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
 - A camera that does not answer `--summary` is asked again 30 seconds after its last try ended,
   not on every poll. A camera that always runs into the 30-second limit is tried about once a
   minute, and each try holds the card readers up to 30 seconds.
-- A busy camera is asked on every poll.
+- A camera whose `--summary` is busy is asked on every poll.
+- A camera whose file listing was busy is not asked again for 30 seconds. While its listing stays
+  busy, the wait grows to 60, 120 and then 300 seconds, and stays at 300. A listing that works, or
+  a re-plug, starts it over at 30 seconds.
 - Opening a newly found card and checking it for `DCIM` run outside the poll, one card at a time per
   source.
 - A camera's open (`--summary`, up to 30 seconds) and its file listing (`--list-files`, up to
@@ -507,8 +510,12 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
 - Unlock the phone and choose "File transfer" (MTP) in its USB prompt.
 - Stop whatever on the host has claimed the camera: a desktop's gvfs volume monitor or a photo app.
   See [deploy.md](deploy.md#headless-host-automount-and-cameras).
-- A busy camera is asked again on every poll, and is picked up as soon as it answers.
-- Re-plug it if it stays busy.
+- A camera whose `--summary` is busy is asked again on every poll, and is picked up as soon as it
+  answers.
+- A camera that answers `--summary` but whose file listing is busy is asked again after 30
+  seconds, then after 60, 120 and 300 seconds while its listing stays busy. Until then it stays
+  `Camera busy or locked`, and no import starts.
+- Re-plug it if it stays busy. A re-plugged camera is asked at once.
 - A camera that is busy when first seen is listed under `ptp-<model>-<port>`, without its card
   settings. Once it answers, it is listed under `ptp-<serial>`.
 
