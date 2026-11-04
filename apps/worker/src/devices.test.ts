@@ -191,6 +191,32 @@ describe('DeviceManager', () => {
     expect(events).toContainEqual({ type: 'device_removed', id: 'fake-basic' });
   });
 
+  it('a removal after cardReleased does not cancel the job', async () => {
+    await card('basic');
+    const dm = make();
+    await dm.tick();
+    const jobId = dm.get('fake-basic')?.jobId;
+    expect(jobId).toBe(1);
+    dm.cardReleased('fake-basic', 1);
+    await rm(path.join(root, 'cards', 'basic'), { recursive: true });
+    await dm.tick();
+    expect(removedJobs).toEqual([]);
+    expect(dm.get('fake-basic')).toBeUndefined();
+    expect(events).toContainEqual({ type: 'device_removed', id: 'fake-basic' });
+  });
+
+  it('ignores cardReleased for another job or card: the removal still cancels the job', async () => {
+    await card('basic');
+    const dm = make();
+    await dm.tick();
+    dm.cardReleased('fake-basic', 2);
+    dm.cardReleased('fake-other', 1);
+    await rm(path.join(root, 'cards', 'basic'), { recursive: true });
+    await dm.tick();
+    expect(removedJobs).toEqual([1]);
+    expect(dm.get('fake-basic')).toBeUndefined();
+  });
+
   it('finishes a job: done, session closed with unmount_when_done, card.removable', async () => {
     await card('basic');
     const dm = make();
@@ -1157,6 +1183,44 @@ describe('busy cameras (R149)', () => {
     expect(dm.get(ID)).toMatchObject({ state: 'error', message: "Cannot list the camera: Error (-7: 'PTP I/O Error')" });
     expect(dm.get(ID)?.session).toBeUndefined();
     expect(closed).toEqual([ID]);
+  });
+});
+
+describe('a camera is safe to remove after every finished job (R111)', () => {
+  const ID = 'ptp-6012345';
+
+  /** A camera that answers on one port; a PTP session has nothing to unmount. */
+  const camera = (): Source => ({
+    kind: 'ptp',
+    poll: async () => [{ id: ID, sourceKind: 'ptp', port: 'usb:001,004', model: 'Nikon Z 6_2' }],
+    open: async () => okSession(ID),
+  });
+
+  it('sends card.removable after a finished job although unmount_when_done is off', async () => {
+    settingsDoc.general.unmount_when_done = false;
+    const dm = make([camera()]);
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 1 });
+
+    await dm.jobFinished(ID, 'success');
+    expect(dm.get(ID)?.state).toBe('done');
+    expect(dm.get(ID)?.session).toBeUndefined();
+    expect(notified.map((n) => n.name)).toEqual(['card.detected', 'card.removable']);
+
+    // A partial or cancelled job is finished too.
+    dm.jobStarted(ID, 2);
+    await dm.jobFinished(ID, 'partial');
+    dm.jobStarted(ID, 3);
+    await dm.jobFinished(ID, 'cancelled');
+    expect(notified.map((n) => n.name)).toEqual(['card.detected', 'card.removable', 'card.removable', 'card.removable']);
+  });
+
+  it('sends no card.removable after a failed job', async () => {
+    const dm = make([camera()]);
+    await dm.tick();
+    await dm.jobFinished(ID, 'failed', 'No exporters enabled');
+    expect(dm.get(ID)).toMatchObject({ state: 'error', message: 'No exporters enabled' });
+    expect(notified.map((n) => n.name)).toEqual(['card.detected']);
   });
 });
 

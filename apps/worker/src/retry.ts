@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { exportResults, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { Db, ExportResultRow, JobFileRow } from '@aim/core/db';
 import { extOf, mediaKindOf } from '@aim/core/media';
@@ -30,6 +30,13 @@ function retryableRows(db: Db, jobId: number): JobFileRow[] {
     .all();
 }
 
+/** Adds `id` to the ids listed under `key`, once. */
+function addOnce<K>(map: Map<K, string[]>, key: K, id: string): void {
+  const ids = map.get(key) ?? [];
+  if (!ids.includes(id)) ids.push(id);
+  map.set(key, ids);
+}
+
 /** Each file's failed instances in the job, in the order they were recorded. */
 function failedInstances(db: Db, jobId: number): Map<number, string[]> {
   const rows = db
@@ -40,10 +47,41 @@ function failedInstances(db: Db, jobId: number): Map<number, string[]> {
     .all();
   const byFile = new Map<number, string[]>();
   for (const { file, instance } of rows) {
-    if (file === null || instance === null) continue;
-    const ids = byFile.get(file) ?? [];
-    if (!ids.includes(instance)) ids.push(instance);
-    byFile.set(file, ids);
+    if (file !== null && instance !== null) addOnce(byFile, file, instance);
+  }
+  return byFile;
+}
+
+/** A file as a job and its retries all know it (each job has its own rows): its relpath, size and mtime. */
+const fileKey = (relpath: string | null, size: number | null, mtime: number | null): string =>
+  `${relpath ?? ''}\0${size ?? 0}\0${mtime ?? 0}`;
+
+/** `jobId` and the jobs it retries, back to the first import. */
+function retryChain(db: Db, jobId: number): number[] {
+  const chain: number[] = [];
+  let id: number | null | undefined = jobId;
+  while (typeof id === 'number' && !chain.includes(id)) {
+    chain.push(id);
+    id = db.select({ of: jobs.retry_of }).from(jobs).where(eq(jobs.id, id)).get()?.of;
+  }
+  return chain;
+}
+
+/**
+ * Each file's landed instances (R22): those that did or skipped it in `jobId` or in a job it
+ * retries, in the order they were recorded, keyed by `fileKey`.
+ */
+export function landedInstances(db: Db, jobId: number): Map<string, string[]> {
+  const rows = db
+    .select({ relpath: jobFiles.relpath, size: jobFiles.size, mtime: jobFiles.mtime, instance: exportResults.exporter_id })
+    .from(exportResults)
+    .innerJoin(jobFiles, eq(jobFiles.id, exportResults.file_rowid))
+    .where(and(inArray(exportResults.job_id, retryChain(db, jobId)), ne(exportResults.status, 'failed')))
+    .orderBy(sql`${exportResults}.rowid`)
+    .all();
+  const byFile = new Map<string, string[]>();
+  for (const { relpath, size, mtime, instance } of rows) {
+    if (instance !== null) addOnce(byFile, fileKey(relpath, size, mtime), instance);
   }
   return byFile;
 }
@@ -70,13 +108,14 @@ function enabledInstanceIds(db: Db, jobId: number, app: AppSettings): string[] {
 
 /**
  * What a retry of `jobId` re-runs: each retryable file with the instances that failed it, or
- * every instance now enabled for the card when none was recorded (the job never got to it).
- * `app` defaults to the stored settings.
+ * every instance now enabled for the card when none was recorded (the job never got to it), and
+ * the instances that landed it (`landedInstances`). `app` defaults to the stored settings.
  */
 export function planRetry(db: Db, jobId: number, app?: AppSettings): RetryPlan {
   const rows = retryableRows(db, jobId);
   if (rows.length === 0) return { files: [] };
   const failed = failedInstances(db, jobId);
+  const landed = landedInstances(db, jobId);
   let enabled: string[] | undefined;
   const instancesOf = (row: JobFileRow): string[] => {
     const recorded = failed.get(row.id);
@@ -91,6 +130,7 @@ export function planRetry(db: Db, jobId: number, app?: AppSettings): RetryPlan {
       size: row.size ?? 0,
       mtime: row.mtime ?? 0,
       instances: instancesOf(row),
+      landed: landed.get(fileKey(row.relpath, row.size, row.mtime)) ?? [],
     })),
   };
 }
@@ -234,7 +274,8 @@ export async function retryInventory(st: JobState, card: MountedCard, plan: Retr
         seq: i + 1,
         localPath: '',
         results: [],
-        retry: { instances, checksum: checksum ?? undefined },
+        // A card read error on a file another instance landed is not the card's (R22).
+        retry: { instances, landed: f.landed, checksum: checksum ?? undefined },
       };
       if (found === undefined) {
         // `instances` is never empty here: files no instance of this job retries were left out.

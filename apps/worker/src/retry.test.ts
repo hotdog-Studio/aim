@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { exportResults, importedFiles, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import type { StateSnapshot } from '@aim/core/events';
+import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import type { ExporterType, FileResult, MediaFile, Source, SourceFile, SourceSession } from '@aim/core/plugins';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
@@ -69,8 +70,8 @@ function rejectionOf(p: Promise<unknown>): Promise<unknown> {
 describe('retry failed files', () => {
   let worker: TestWorker;
   let deps: Parameters<typeof requestRetry>[0];
-  /** Relpaths each instance fails while set; cleared after each first import. */
-  const failing = { nas: new Set<string>(), backup: new Set<string>() };
+  /** Relpaths each instance fails while set; cleared after each first import. `misread`: backup's card read errors. */
+  const failing = { nas: new Set<string>(), backup: new Set<string>(), misread: new Set<string>() };
   const nasCalls: ExportCall[] = [];
   const backupCalls: ExportCall[] = [];
 
@@ -93,7 +94,14 @@ describe('retry failed files', () => {
     },
   };
 
-  /** A backup that fails the relpaths in `failing.backup` and does every other file. */
+  /** What the backup reports for `file`: a failure for the relpaths in `failing`, else done. */
+  function backupResult(file: MediaFile): FileResult {
+    if (failing.misread.has(file.relpath)) return { file, status: 'failed', error: `${READ_ERROR_PREFIX}EIO` };
+    if (failing.backup.has(file.relpath)) return { file, status: 'failed', error: 'backup disk full' };
+    return { file, status: 'done', location: `backup:${file.relpath}` };
+  }
+
+  /** A backup that fails the relpaths in `failing.backup` (and `failing.misread`) and does every other file. */
   const stubBackup: ExporterType = {
     pluginKind: 'exporter',
     typeId: 'stub-backup',
@@ -103,12 +111,7 @@ describe('retry failed files', () => {
       validate: async () => [],
       export: async function* (files: MediaFile[], ctx) {
         backupCalls.push({ jobId: ctx.jobId, files: files.map((f) => f.relpath) });
-        for (const file of files) {
-          const result: FileResult = failing.backup.has(file.relpath)
-            ? { file, status: 'failed', error: 'backup disk full' }
-            : { file, status: 'done', location: `backup:${file.relpath}` };
-          yield result;
-        }
+        for (const file of files) yield backupResult(file);
       },
     }),
   };
@@ -155,7 +158,7 @@ describe('retry failed files', () => {
     worker = await startWorker({
       prepare: async (fakeDir) => {
         await writeCard(path.join(fakeDir, 'retry'));
-        for (const name of ['mixed', 'make', 'missing', 'gone', 'ignored']) {
+        for (const name of ['mixed', 'make', 'missing', 'gone', 'ignored', 'misread']) {
           await cp(path.join(fakeDir, 'retry'), path.join(fakeDir, name), { recursive: true, preserveTimestamps: true });
         }
       },
@@ -165,7 +168,7 @@ describe('retry failed files', () => {
     deps = { db: worker.db, devices: worker.devices, queue: worker.queue };
     // No exporters are configured yet, so every card waits instead of importing itself.
     const waiting = (s: StateSnapshot, card: string) => s.devices.some((d) => d.id === `fake-${card}` && d.state === 'waiting');
-    const cards = ['retry', 'mixed', 'make', 'missing', 'gone', 'ignored'];
+    const cards = ['retry', 'mixed', 'make', 'missing', 'gone', 'ignored', 'misread'];
     await worker.waitFor((s) => cards.every((card) => waiting(s, card)), 15_000);
   }, 60_000);
 
@@ -189,6 +192,7 @@ describe('retry failed files', () => {
           size: rows.get(relpath)?.size,
           mtime: rows.get(relpath)?.mtime,
           instances: ['backup'],
+          landed: ['nas'],
         })),
       });
     });
@@ -249,6 +253,25 @@ describe('retry failed files', () => {
       expect(e).toBeInstanceOf(ConflictError);
       expect(e).toHaveProperty('message', 'Nothing to retry');
     });
+  });
+
+  it('keeps a file another instance landed retryable after a card read error in the retry (R22)', async () => {
+    const [misread] = FAILING;
+    const original = await failedImport('misread', { backup: [misread] });
+    expect(original).toMatchObject({ status: 'partial', files_done: 4, files_partial: 1 });
+
+    // Only the retry's backup run cannot read the file; nas copied it in the original job.
+    failing.misread.add(misread);
+    const job = await retried(original.id).finally(() => failing.misread.clear());
+
+    expect(job).toMatchObject({ status: 'failed', files_total: 1, files_failed: 1, exporters: JSON.stringify(['backup']) });
+    expect(backupCalls).toEqual([{ jobId: job.id, files: [misread] }]);
+    expect(filesOf(worker, job.id)).toEqual([
+      expect.objectContaining({ relpath: misread, status: 'failed', reason: null, error: `backup: ${READ_ERROR_PREFIX}EIO` }),
+    ]);
+    expect(planRetry(worker.db, job.id).files.map((f) => [f.relpath, f.instances, f.landed])).toEqual([
+      [misread, ['backup'], ['nas']],
+    ]);
   });
 
   it('gives each instance only the files it failed', async () => {

@@ -86,7 +86,8 @@ Nothing is imported until a destination is set up:
    AIM has seen, with its nickname and any rules of its own.
 
 By default a card is imported as soon as it is detected, only when it has a `DCIM` folder, and is
-unmounted when its import ends. Settings changes these under Import behaviour. Notifications (ntfy,
+unmounted when its import ends. Settings changes these under Import behaviour. A camera has nothing
+to unmount, so it reads `Safe to remove` after every import that did not fail. Notifications (ntfy,
 Gotify or a webhook) are added under Notifications.
 
 ## Destinations

@@ -272,7 +272,8 @@ Writing drop-in exporters, transforms and notifiers, and how AIM runs them, is i
 - Thumbnails are WebP files under `/config/thumbs/<job id>/`. They are made after the export, for
   each file that was imported fully or partly, from the folder exporter's copy when there is one.
 - A job that ends cancelled makes no thumbnails. That includes a cancel, a pulled card and a
-  shutdown.
+  shutdown. A card pulled after the job stopped reading it does not end the job (see
+  [Mounting](#mounting)); a thumbnail that had to come from the card is then a warning.
 - A file without a thumbnail gets one warning in the job log, `No thumbnail for <relpath>: <reason>`.
   Reasons include `no embedded preview`, `cannot decode the embedded preview: …`, `ffmpeg not found`
   and ffmpeg's own error.
@@ -344,6 +345,9 @@ Writing drop-in exporters, transforms and notifiers, and how AIM runs them, is i
   (`Card is ignored`).
 - Files that ended `partial`, or `failed` without a card read error, can be retried. A card read
   error is not retryable. With none left, Retry answers `Nothing to retry`.
+- A read error on a file another exporter already has is not a card read error. That holds in a
+  retry too, for an exporter that copied the file in the job retried or an earlier one: the file
+  ends `failed` without a reason and can be retried again.
 - A camera with two card slots can hold two files with the same path and size. A retry of both
   re-reads each from its own slot. A retry of only one of them may read the other slot's copy.
 - A file is recorded per exporter as each exporter copies it or finds it already there. A card
@@ -445,8 +449,13 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
   are left alone.
 - A card pulled while it is being mounted is unmounted again as soon as the mount returns. A job
   waiting on that mount fails with `Device removed`.
+- A card pulled while the job still reads it fails the job with `Device removed`. The job stops
+  reading a card once every file it has left to export reads a copy an earlier exporter made, and a
+  camera once its downloads end. A pull after that lets the job finish as usual.
 - Once a card's unmount starts, AIM reads nothing more from it. The card shows "Safe to remove" only
   after the unmount has finished.
+- A camera has nothing to unmount. It shows "Safe to remove", and sends `card.removable`, after every
+  job that did not fail, whatever Unmount when done says.
 
 ## Destinations
 

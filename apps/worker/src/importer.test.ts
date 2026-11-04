@@ -172,8 +172,16 @@ async function writeTwoJpegs(cardDir: string): Promise<void> {
 }
 
 describe('runImport through the worker', () => {
-  const CARDS = ['basic', 'multi', 'broken', 'cancel', 'removed', 'offset', 'noexif', 'hooks', 'landed', 'sidecar', 'clash', 'secret', 'notify', 'late', 'added', 'override'];
+  const CARDS = ['basic', 'multi', 'broken', 'cancel', 'removed', 'release', 'offset', 'noexif', 'hooks', 'landed', 'sidecar', 'clash', 'secret', 'notify', 'late', 'added', 'override'];
   let worker: TestWorker;
+
+  /** Polls the cards until `done` holds, rather than waiting for the worker's own poll. */
+  const tickUntil = async (done: () => boolean): Promise<void> => {
+    while (!done()) {
+      await worker.devices.tick();
+      await delay(20);
+    }
+  };
 
   beforeAll(async () => {
     worker = await startWorker({
@@ -183,7 +191,7 @@ describe('runImport through the worker', () => {
         await writeTwoJpegs(path.join(fakeDir, 'notify'));
         await writeTwoJpegs(path.join(fakeDir, 'late'));
         await writeBasicCard(path.join(fakeDir, 'basic'));
-        for (const name of ['multi', 'broken', 'cancel', 'removed', 'hooks', 'landed', 'added', 'override']) {
+        for (const name of ['multi', 'broken', 'cancel', 'removed', 'release', 'hooks', 'landed', 'added', 'override']) {
           await cp(path.join(fakeDir, 'basic'), path.join(fakeDir, name), { recursive: true, preserveTimestamps: true });
         }
         await mkdir(path.join(fakeDir, 'offset', ...DCIM.split('/')), { recursive: true });
@@ -556,12 +564,6 @@ describe('runImport through the worker', () => {
 
   it('fails the job with "Device removed" when the card is pulled mid-copy', async () => {
     const card = path.join(worker.fakeDir, 'removed');
-    const tickUntil = async (done: () => boolean) => {
-      while (!done()) {
-        await worker.devices.tick();
-        await delay(20);
-      }
-    };
     worker.plugins.register(
       tapped('tap-remove', async () => {
         await rm(card, { recursive: true, force: true });
@@ -581,6 +583,40 @@ describe('runImport through the worker', () => {
     expect(statuses.filter((s) => s === 'imported')).toHaveLength(1);
     expect(statuses.filter((s) => s === 'cancelled')).toHaveLength(4);
     expect(dedupeOf(worker, 'fake-removed')).toHaveLength(1);
+  });
+
+  it('releases the card once every pending file reads from a local copy, so a pull then lets the job finish', async () => {
+    const card = path.join(worker.fakeDir, 'release');
+    const nas = path.join(worker.configDir, 'nas-release');
+    const backup = path.join(worker.configDir, 'backup-release');
+    const spy = vi.spyOn(worker.devices, 'cardReleased');
+    /** How often the card had been released as each result came in: nas's five, then backup's. */
+    const released: number[] = [];
+    worker.plugins.register(
+      tapped('tap-release', async () => {
+        released.push(spy.mock.calls.length);
+        if (released.length !== BASIC_MEDIA.length + 1) return;
+        // Backup's first file: it reads nas's copies, so the card is pulled while the job runs.
+        await rm(card, { recursive: true, force: true });
+        await tickUntil(() => worker.devices.get('fake-release') === undefined);
+      }),
+    );
+    await configure(worker, [folder('nas', nas, 0, 'tap-release'), folder('backup', backup, 1, 'tap-release')]);
+    let job: JobRow | undefined;
+    let calls: unknown[][] = [];
+    try {
+      job = await importCard(worker, 'fake-release');
+      calls = [...spy.mock.calls];
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(calls).toEqual([['fake-release', job?.id]]);
+    expect(released).toEqual([0, 0, 0, 0, 0, 1, 1, 1, 1, 1]);
+    expect(job).toMatchObject({ status: 'success', message: null, files_done: 5 });
+    expect(worker.devices.get('fake-release')).toBeUndefined();
+    expect(await tree(backup)).toEqual(await tree(nas));
+    expect(await tree(backup)).toHaveLength(5);
   });
 
   it('applies the card clock offset to taken_at', async () => {
@@ -960,6 +996,16 @@ describe('source read errors', () => {
     expect(dedupeOf(worker, 'stub-bad')).toHaveLength(2);
   });
 
+  it('has nothing to retry when every failed file is a card read error (R141)', async () => {
+    const job = await importCard(worker, 'stub-bad');
+    expect(Object.values(statusOf(worker, job.id))).toContain('failed');
+
+    expect(planRetry(worker.db, job.id)).toEqual({ files: [] });
+    const res = await worker.post(`/jobs/${job.id}/retry`);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'Nothing to retry' });
+  });
+
   it('downloads a non-directory card into the work dir, then removes the work dir', async () => {
     const job = await importCard(worker, 'cam-ptp');
     const workDir = path.join(worker.configDir, 'work', String(job.id));
@@ -1120,14 +1166,15 @@ describe('a camera that downloads in batches (R147, R159)', () => {
 
   /**
    * The camera imported again from scratch (its dedupe rows cleared), straight through `runImport`
-   * with `extra` on top of the worker's own deps: the job row and the `materializeMany` calls made.
+   * with `extra` on top of the worker's own deps, as a retry of `retryOf` when given: the job row
+   * and the `materializeMany` calls made.
    */
-  async function importAgain(extra: Partial<ImportDeps> = {}): Promise<{ row: JobRow; calls: string[][] }> {
+  async function importAgain(extra: Partial<ImportDeps> = {}, retryOf?: number): Promise<{ row: JobRow; calls: string[][] }> {
     forget(worker, 'cam-batch');
     const before = cam.calls.length;
     const { id } = worker.db
       .insert(jobs)
-      .values({ volume_id: 'cam-batch', trigger: 'manual', status: 'running' })
+      .values({ volume_id: 'cam-batch', trigger: 'manual', status: 'running', retry_of: retryOf ?? null })
       .returning({ id: jobs.id })
       .get();
     const deps: ImportDeps = {
@@ -1141,7 +1188,7 @@ describe('a camera that downloads in batches (R147, R159)', () => {
       tz: 'UTC',
       ...extra,
     };
-    await runImport(deps, { id, volumeId: 'cam-batch', trigger: 'manual' }, new CancelToken());
+    await runImport(deps, { id, volumeId: 'cam-batch', trigger: 'manual', retryOf }, new CancelToken());
     return { row: worker.db.select().from(jobs).where(eq(jobs.id, id)).get()!, calls: cam.calls.slice(before) };
   }
 
@@ -1180,5 +1227,63 @@ describe('a camera that downloads in batches (R147, R159)', () => {
     } finally {
       cam.drop = undefined;
     }
+  });
+
+  it('releases the camera once its download phase ends', async () => {
+    const release = worker.devices.cardReleased.bind(worker.devices);
+    /** The job's phase, and whether the last file was downloaded, when the camera was released. */
+    const seen: Array<{ phase: string | null | undefined; downloaded: boolean }> = [];
+    const spy = vi.spyOn(worker.devices, 'cardReleased').mockImplementation((volumeId, jobId) => {
+      const workDir = path.join(worker.configDir, 'work', String(jobId));
+      seen.push({
+        phase: worker.db.select({ phase: jobs.phase }).from(jobs).where(eq(jobs.id, jobId)).get()?.phase,
+        downloaded: existsSync(path.join(workDir, ...DCIM.split('/'), 'IMG_0003.JPG')),
+      });
+      release(volumeId, jobId);
+    });
+    let row: JobRow | undefined;
+    let calls: unknown[][] = [];
+    try {
+      ({ row } = await importAgain());
+      calls = [...spy.mock.calls];
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(calls).toEqual([['cam-batch', row?.id]]);
+    expect(seen).toEqual([{ phase: 'downloading', downloaded: true }]);
+  });
+
+  it('keeps a retried file another instance landed retryable when its download fails (R22)', async () => {
+    // The job retried: IMG_0002 landed on "other" (not enabled now) and failed on nas.
+    const relpath = `${DCIM}/IMG_0002.JPG`;
+    const original = worker.db
+      .insert(jobs)
+      .values({ volume_id: 'cam-batch', trigger: 'manual', status: 'partial' })
+      .returning({ id: jobs.id })
+      .get().id;
+    const rowId = worker.db
+      .insert(jobFiles)
+      .values({ job_id: original, relpath, size: LISTED_SIZE, mtime: 0, status: 'partial' })
+      .returning({ id: jobFiles.id })
+      .get().id;
+    worker.db
+      .insert(exportResults)
+      .values([
+        { job_id: original, file_rowid: rowId, exporter_id: 'other', status: 'done' },
+        { job_id: original, file_rowid: rowId, exporter_id: 'nas', status: 'failed', error: 'nas offline' },
+      ])
+      .run();
+
+    const { row, calls } = await importAgain({}, original);
+
+    expect(calls).toEqual([[relpath]]);
+    expect(row).toMatchObject({ retry_of: original, status: 'failed', files_total: 1, files_failed: 1 });
+    expect(filesOf(worker, row.id)).toEqual([
+      expect.objectContaining({ relpath, status: 'failed', reason: null, error: "Download failed: Error (-7: 'PTP I/O Error')" }),
+    ]);
+    expect(planRetry(worker.db, row.id).files.map((f) => [f.relpath, f.instances, f.landed])).toEqual([
+      [relpath, ['nas'], ['other']],
+    ]);
   });
 });

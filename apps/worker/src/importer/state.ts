@@ -44,16 +44,21 @@ export interface ImportDeps {
 
 /**
  * The files a retry re-runs (see `planRetry`): a file `partial`, or `failed` with no reason, in
- * the original job, with the instances to run for it.
+ * the original job, with the instances to run for it and the instances that already landed it.
  */
 export interface RetryPlan {
-  files: Array<{ fileRowId: number; relpath: string; size: number; mtime: number; instances: string[] }>;
+  files: Array<{ fileRowId: number; relpath: string; size: number; mtime: number; instances: string[]; landed: string[] }>;
 }
 
-/** A retried file: the instances it is retried against, and the checksum its original job recorded. */
+/**
+ * A retried file: the instances it is retried against, those that landed it before, and the
+ * checksum its original job recorded.
+ */
 export interface RetriedFile {
   /** Only these instances run for the file, and only they settle it. */
   readonly instances: readonly string[];
+  /** The instances that did or skipped it in the job retried or one it retries (R22). */
+  readonly landed: readonly string[];
   readonly checksum?: string;
 }
 
@@ -208,12 +213,24 @@ export function settleIfComplete(st: JobState, card: MountedCard, p: PendingFile
   settleFile(st, p, fileStatusFrom(p.results, ids, false, owed));
 }
 
-/** The card could not be read for this file: `failed` / `read_error`, never partial (R22). */
+/**
+ * The file landed somewhere (R22): an instance other than `instanceId` did or skipped it in this
+ * job, or, for a retried file, in the job it retries or one before that.
+ */
+export function landed(p: PendingFile, instanceId?: string): boolean {
+  if (p.results.some((r) => r.exporter_id !== instanceId && r.status !== 'failed')) return true;
+  return (p.retry?.landed.length ?? 0) > 0;
+}
+
+/**
+ * The card could not be read for this file: `failed` / `read_error`, never partial (R22). A file
+ * that landed elsewhere ends plain `failed` with the error instead, so a retry offers it again.
+ */
 export function markReadError(st: JobState, p: PendingFile, error: string): void {
   p.final = 'failed';
   st.deps.db
     .update(jobFiles)
-    .set({ status: 'failed', reason: 'read_error', error })
+    .set({ status: 'failed', reason: landed(p) ? null : 'read_error', error })
     .where(eq(jobFiles.id, p.rowId))
     .run();
   st.log('warn', `Cannot read ${p.scanned.relpath}: ${error}`);

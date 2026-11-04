@@ -18,6 +18,8 @@ export interface Device {
   warning?: string;
   session?: SourceSession;
   jobId?: number;
+  /** The job that reads nothing more from the card (`cardReleased`): pulling the card does not cancel it. */
+  releasedBy?: number;
   newFiles?: number;
   seenAt: number;
   /** The volume was first seen with this plug-in, so `ask_on_new_card` holds it until it has rules. */
@@ -507,7 +509,8 @@ export class DeviceManager {
   }
 
   private async handleRemoved(key: string, device: Device): Promise<void> {
-    if (device.state === 'importing' && device.jobId !== undefined) {
+    // A job still reading the card fails with it (R6); one that only reads its local copies finishes.
+    if (device.state === 'importing' && device.jobId !== undefined && device.releasedBy !== device.jobId) {
       this.deps.onDeviceRemoved(device.jobId);
     }
     const source = this.sourceOf.get(device);
@@ -669,6 +672,17 @@ export class DeviceManager {
     this.emitDevice(device);
   }
 
+  /**
+   * The job importing the card reads nothing more from it: what it still exports reads local
+   * copies, or a camera's downloads have ended. Pulling the card then lets the job finish instead
+   * of failing it (R6). Ignored unless that job is the card's.
+   */
+  cardReleased(volumeId: string, jobId: number): void {
+    const device = this.get(volumeId);
+    if (device?.jobId !== jobId) return;
+    device.releasedBy = jobId;
+  }
+
   async jobFinished(volumeId: string, status: JobStatus, message?: string): Promise<void> {
     const device = this.get(volumeId); // the runner reports 'Device removed' after the entry is gone
     if (!device) return;
@@ -682,9 +696,11 @@ export class DeviceManager {
 
     const row = this.currentRow(volumeId);
     const resolved = resolveSettings(this.deps.settings(), parseRules(row?.rules));
-    // "Safe to remove" (R111): only once this finish actually unmounted the card.
-    const unmounted = resolved.general.unmount_when_done && (await this.release(device));
-    if (unmounted && device.state === 'done' && row) {
+    // "Safe to remove" (R111) once the device is released: a card only once this finish actually
+    // unmounted it; a camera after every finished job, as a PTP session has nothing to unmount.
+    const camera = device.info.sourceKind === 'ptp';
+    const released = (camera || resolved.general.unmount_when_done) && (await this.release(device));
+    if ((camera || released) && device.state === 'done' && row) {
       this.deps.notify?.({ name: 'card.removable', at: this.iso(), volume: row });
     }
     this.emitDevice(device);

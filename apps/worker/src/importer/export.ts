@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { exportResults } from '@aim/core/db';
 import type { ExportResultRow } from '@aim/core/db';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
@@ -7,6 +8,7 @@ import { makeExportContext } from '../context.ts';
 import { invalidSettings, messageOf } from '../errors.ts';
 import {
   cardName,
+  landed,
   markReadError,
   notifyJob,
   outputsOf,
@@ -80,15 +82,42 @@ export async function exportPhase(st: JobState, card: MountedCard): Promise<void
   if (st.token.cancelled) st.progress.skipUnfinished();
 }
 
-/** The instances one after another until a cancel; each after one that ran checks `validate()` again. */
+/**
+ * The instances one after another until a cancel; each after one that ran checks `validate()` again.
+ * After each, the card is released once nothing left to export reads from it (`releaseCard`).
+ */
 async function runInOrder(st: JobState, card: MountedCard, prepared: Prepared[]): Promise<void> {
   let recheck = false;
+  let released = false;
   for (const next of prepared) {
     if (st.token.cancelled) return;
     // In turn by design, so S9382 (await in a loop) is waived: one that ran may have filled a disk the next shares.
     await runInstance(st, card, next, recheck); // NOSONAR
     recheck ||= typeof next.ready !== 'string';
+    released ||= releaseCard(st, card);
   }
+}
+
+/** Whether `file` is `root` or lies below it. */
+function isUnder(root: string, file: string): boolean {
+  const rel = path.relative(root, file);
+  return !path.isAbsolute(rel) && rel.split(path.sep)[0] !== '..';
+}
+
+/**
+ * Tells the device manager that the job reads nothing more from the mounted card (R6): every file
+ * not settled yet, and each file derived from it, is read from outside the card's root (a local
+ * copy an earlier instance made). Pulling the card then lets the job finish. A camera (no root)
+ * is released once its downloads end instead. True when released.
+ */
+function releaseCard(st: JobState, card: MountedCard): boolean {
+  const { root } = card.session;
+  if (root === undefined) return false;
+  const readsCard = (p: PendingFile): boolean =>
+    [p.media, ...(p.outputs ?? [])].some((f) => f !== undefined && isUnder(root, f.path));
+  if (st.pending.some((p) => p.final === undefined && readsCard(p))) return false;
+  st.deps.devices.cardReleased(st.job.volumeId, st.job.id);
+  return true;
 }
 
 /**
@@ -282,14 +311,15 @@ function hasEveryFile(p: PendingFile, instanceId: string): boolean {
 
 /**
  * A read error makes the file unreadable (`failed` / `read_error`) only while no other instance
- * has it. Once another instance did or skipped it, the file landed somewhere: the failed read is
- * this instance's problem and the file ends `partial`, so it stays retryable. A derived file is
+ * has it. Once another instance did or skipped it, in this job or, for a retried file, in the job
+ * it retries (R22), the file landed somewhere: the failed read is this instance's problem and the
+ * file ends `partial` (or plain `failed` in a retry), so it stays retryable. A derived file is
  * read from the work dir, not the card, so its read error is never the card's.
  */
 function isCardReadError({ p, file }: Item, instanceId: string, r: FileResult): boolean {
   if (file.derivedFrom !== undefined) return false;
   if (r.status !== 'failed' || r.error?.startsWith(READ_ERROR_PREFIX) !== true) return false;
-  return !p.results.some((x) => x.exporter_id !== instanceId && x.status !== 'failed');
+  return !landed(p, instanceId);
 }
 
 /** One `failed` row per file for this instance, then settle whatever that completes. */

@@ -235,6 +235,8 @@ async function downloadPhase(st: JobState, card: MountedCard): Promise<void> {
   if (downloads) {
     // The live total now counts the copies' real sizes, as the exporters will (R159).
     st.progress.totals(st.pending.length, st.pending.reduce((sum, p) => sum + (p.local?.size ?? p.scanned.size), 0));
+    // Everything after this reads the work dir: unplugging the camera now lets the job finish (R6).
+    st.deps.devices.cardReleased(st.job.volumeId, st.job.id);
   }
 }
 
