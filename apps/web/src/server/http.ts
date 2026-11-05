@@ -64,7 +64,10 @@ function withRefreshCookie(req: Request, res: Response): Response {
   return res;
 }
 
-/** The largest body `readJson` reads (1 MB); a longer one is 413, so no POST, not even an unauthenticated login, is buffered whole. */
+/**
+ * The largest body `readJson` reads unless a route allows more (1 MB); a longer one is 413, so no
+ * POST, not even an unauthenticated login, is buffered whole.
+ */
 export const MAX_BODY_BYTES = 1024 * 1024;
 
 const tooLarge = (): HttpError => new HttpError(413, 'Body too large');
@@ -79,18 +82,18 @@ async function readChunk(reader: ReadableStreamDefaultReader<Uint8Array>): Promi
 }
 
 /**
- * The body as text, read no further than MAX_BODY_BYTES: a larger declared Content-Length is
+ * The body as text, read no further than `maxBytes`: a larger declared Content-Length is
  * refused before reading, a longer stream as soon as it passes the cap.
  */
-async function readBodyText(req: Request): Promise<string> {
-  if (Number(req.headers.get('content-length')) > MAX_BODY_BYTES) throw tooLarge();
+async function readBodyText(req: Request, maxBytes: number): Promise<string> {
+  if (Number(req.headers.get('content-length')) > maxBytes) throw tooLarge();
   if (req.body === null) return '';
   const reader = req.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
   for (let r = await readChunk(reader); !r.done; r = await readChunk(reader)) {
     size += r.value.byteLength;
-    if (size > MAX_BODY_BYTES) {
+    if (size > maxBytes) {
       await reader.cancel().catch(() => undefined);
       throw tooLarge();
     }
@@ -100,11 +103,16 @@ async function readBodyText(req: Request): Promise<string> {
 }
 
 /**
- * Parses the JSON body (at most MAX_BODY_BYTES) against `schema`; a schema failure throws the
- * ZodError for `handle`. With `optional`, an empty body parses as `{}`.
+ * Parses the JSON body (at most `maxBytes`, MAX_BODY_BYTES by default; the upload manifest routes
+ * allow MAX_MANIFEST_BYTES) against `schema`; a schema failure throws the ZodError for `handle`.
+ * With `optional`, an empty body parses as `{}`.
  */
-export async function readJson<T>(req: Request, schema: z.ZodType<T>, opts: { optional?: boolean } = {}): Promise<T> {
-  const text = await readBodyText(req);
+export async function readJson<T>(
+  req: Request,
+  schema: z.ZodType<T>,
+  opts: { optional?: boolean; maxBytes?: number } = {},
+): Promise<T> {
+  const text = await readBodyText(req, opts.maxBytes ?? MAX_BODY_BYTES);
   if (text === '' && opts.optional) return schema.parse({});
   let body: unknown;
   try {

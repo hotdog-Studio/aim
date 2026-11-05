@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, api, errorMessages, sessionExpired } from './api.ts';
+import { ApiError, api, apiRaw, csrfToken, errorMessages, sessionExpired } from './api.ts';
 
 const fetchMock = vi.fn();
 
@@ -72,6 +72,71 @@ describe('api', () => {
     expect(err).toBeInstanceOf(ApiError);
     expect(err).toMatchObject({ status: 502, message: 'Bad Gateway' });
     expect((err as ApiError).errors).toBeUndefined();
+  });
+});
+
+describe('csrfToken', () => {
+  it("is the page's aim-csrf meta tag, and undefined without a document or a token", () => {
+    expect(csrfToken()).toBeUndefined();
+    vi.stubGlobal('document', { querySelector: () => ({ content: '' }) });
+    expect(csrfToken()).toBeUndefined();
+    vi.stubGlobal('document', { querySelector: (q: string) => (q === 'meta[name="aim-csrf"]' ? { content: 'tok' } : null) });
+    expect(csrfToken()).toBe('tok');
+  });
+});
+
+describe('apiRaw', () => {
+  const chunk = new Uint8Array([1, 2, 3]);
+  const RANGE = { 'Content-Type': 'application/octet-stream', 'Content-Range': 'bytes 0-2/3' };
+
+  it('sends the body as is with X-AIM-CSRF and its own headers, and resolves the JSON answer', async () => {
+    vi.stubGlobal('document', { querySelector: () => ({ content: 'tok' }) });
+    stubFetch(reply(200, { offset: 3, done: true }));
+    const signal = new AbortController().signal;
+    const out = await apiRaw<{ offset: number; done: boolean }>('/api/uploads/7/files/0', {
+      method: 'PUT',
+      body: chunk,
+      headers: RANGE,
+      signal,
+    });
+    expect(out).toEqual({ offset: 3, done: true });
+    const [url, init] = fetchMock.mock.calls[0]! as [string, RequestInit];
+    expect(url).toBe('/api/uploads/7/files/0');
+    expect(init).toMatchObject({ method: 'PUT', body: chunk, credentials: 'same-origin', signal });
+    expect(Object.fromEntries(new Headers(init.headers))).toEqual({
+      'content-type': 'application/octet-stream',
+      'content-range': 'bytes 0-2/3',
+      'x-aim-csrf': 'tok',
+    });
+  });
+
+  it('resolves undefined for a 204', async () => {
+    stubFetch(reply(204));
+    expect(await apiRaw('/api/uploads/7/finish', { method: 'POST' })).toBeUndefined();
+  });
+
+  it("throws ApiError with the body's error, keeping a 416's offset on details", async () => {
+    stubFetch(reply(416, { error: 'Chunk does not start at the received offset', offset: 1024 }, 'Range Not Satisfiable'));
+    const err = await apiRaw('/api/uploads/7/files/0', { method: 'PUT', body: chunk, headers: RANGE }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ status: 416, message: 'Chunk does not start at the received offset', details: { offset: 1024 } });
+  });
+
+  it("keeps a 409's queued flag on details, and leaves details out when the body has nothing more", async () => {
+    stubFetch(reply(409, { error: 'Upload is not receiving', queued: true }));
+    const queued = await apiRaw('/api/uploads/7/files/0', { method: 'PUT', body: chunk }).catch((e: unknown) => e);
+    expect(queued).toMatchObject({ status: 409, message: 'Upload is not receiving', details: { queued: true } });
+    stubFetch(reply(404, { error: 'Job 7 not found' }));
+    const gone = await apiRaw('/api/uploads/7/files/0', { method: 'PUT', body: chunk }).catch((e: unknown) => e);
+    expect(gone).toMatchObject({ status: 404, message: 'Job 7 not found' });
+    expect((gone as ApiError).details).toBeUndefined();
+  });
+
+  it('uses the status text for an error body that is not JSON', async () => {
+    stubFetch(reply(502, '<html>bad gateway</html>', 'Bad Gateway'));
+    const err = await apiRaw('/api/uploads/7/files/0', { method: 'PUT', body: chunk }).catch((e: unknown) => e);
+    expect(err).toMatchObject({ status: 502, message: 'Bad Gateway' });
+    expect((err as ApiError).details).toBeUndefined();
   });
 });
 

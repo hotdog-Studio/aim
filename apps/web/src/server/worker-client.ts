@@ -68,6 +68,9 @@ function send(url: string, init: RequestInit, token: string): Promise<Response> 
   return fetch(url, { ...init, headers });
 }
 
+/** A worker that refuses the token just read from its file: a 502, since the web cannot fix it. */
+const tokenRejected = (): HttpError => new HttpError(502, 'Import service rejected the worker token');
+
 /**
  * Calls the worker's loopback API at `workerUrl() + path`. A 401 means the token was rotated: the
  * file is read again and the request sent once more (so a body must be re-sendable, e.g. a string);
@@ -88,9 +91,35 @@ export async function workerFetch(path: string, init: WorkerInit = {}): Promise<
     const retried = await send(url, request, await workerToken());
     if (retried.status !== 401) return retried;
     await retried.body?.cancel();
-    throw new HttpError(502, 'Import service rejected the worker token');
+    throw tokenRejected();
   } catch (e) {
     throw failureOf(e, caller, timeout);
+  }
+}
+
+/**
+ * One streamed request to the worker: `body` (an upload chunk's `req.body`) is piped through as it
+ * arrives (`duplex: 'half'`, which undici needs for a stream body) and never buffered, so it cannot
+ * be sent twice: a 401 drops the cached token for the next request and is a 502 at once. No timeout:
+ * a 16 MiB chunk from a slow phone takes as long as it takes, and `signal` (the browser's request)
+ * ends it. The caller's headers go as given (no JSON label); the worker's answer is passed back as
+ * is. Down: WorkerDownError.
+ */
+export async function workerStream(
+  path: string,
+  init: { method: string; headers: HeadersInit; body: ReadableStream<Uint8Array> | null; signal?: AbortSignal },
+): Promise<Response> {
+  const { headers: given, signal, ...rest } = init;
+  const headers = new Headers(given);
+  try {
+    headers.set('authorization', `Bearer ${await workerToken()}`);
+    const res = await fetch(workerUrl() + path, { ...rest, headers, signal, duplex: 'half' } as RequestInit);
+    if (res.status !== 401) return res;
+    await res.body?.cancel();
+    cachedToken = undefined;
+    throw tokenRejected();
+  } catch (e) {
+    throw failureOf(e, signal, undefined);
   }
 }
 

@@ -5,7 +5,14 @@ import { HttpError } from '@aim/core/events';
 import { startStubWorker } from '../../test/stub-worker.ts';
 import type { StubRoutes, StubWorker } from '../../test/stub-worker.ts';
 import { WorkerDownError as HttpWorkerDownError } from './errors.ts';
-import { WorkerDownError, resetWorkerClientForTests, workerFetch, workerJson, workerToken } from './worker-client.ts';
+import {
+  WorkerDownError,
+  resetWorkerClientForTests,
+  workerFetch,
+  workerJson,
+  workerStream,
+  workerToken,
+} from './worker-client.ts';
 
 let stub: StubWorker | undefined;
 
@@ -221,5 +228,65 @@ describe('workerJson', () => {
     const ac = new AbortController();
     ac.abort();
     expect(await failure(workerJson('/state', { signal: ac.signal }))).toBeInstanceOf(TypeError);
+  });
+});
+
+describe('workerStream', () => {
+  const CHUNK = '/uploads/7/files/0';
+  const RAW = { 'content-type': 'application/octet-stream' };
+  /** A stream body of `text`, as a route's `req.body` is. */
+  const streamOf = (text: string): ReadableStream<Uint8Array> =>
+    new ReadableStream({
+      start(c) {
+        c.enqueue(new TextEncoder().encode(text));
+        c.close();
+      },
+    });
+
+  it("streams the body with the bearer token and the caller's headers, and passes the answer back as is", async () => {
+    const seen: Record<string, string | undefined> = {};
+    const s = await start({
+      [`PUT ${CHUNK}`]: (req) => {
+        seen.auth = req.headers.authorization;
+        seen.type = req.headers['content-type'];
+        return { status: 416, body: { error: 'Chunk does not start at the received offset', offset: 4 } };
+      },
+    });
+    const res = await workerStream(CHUNK, { method: 'PUT', headers: RAW, body: streamOf('abcdef') });
+    expect(res.status).toBe(416);
+    expect(await res.json()).toEqual({ error: 'Chunk does not start at the received offset', offset: 4 });
+    expect(seen).toEqual({ auth: `Bearer ${s.token}`, type: 'application/octet-stream' });
+    expect(s.calls).toMatchObject([{ method: 'PUT', path: CHUNK, body: { bytes: 6 } }]);
+  });
+
+  it('answers 502 on a 401 without sending the body again, and reads the token file afresh next time', async () => {
+    const s = await start({ [`PUT ${CHUNK}`]: () => ({ status: 200, body: { offset: 6, done: true } }) });
+    const file = path.join(s.configDir, 'worker.token');
+    await writeFile(file, 'a'.repeat(64));
+    expect(await workerToken()).toBe('a'.repeat(64)); // cached: the worker has since rotated it
+    await writeFile(file, s.token);
+
+    const err = await failure(workerStream(CHUNK, { method: 'PUT', headers: RAW, body: streamOf('abcdef') }));
+    expect(err).toBeInstanceOf(HttpError);
+    expect(err).toMatchObject({ status: 502, message: 'Import service rejected the worker token' });
+    expect(s.calls).toHaveLength(1);
+    expect(await workerToken()).toBe(s.token);
+  });
+
+  it('throws WorkerDownError when the connection is refused', async () => {
+    const s = await start({});
+    await workerToken();
+    await s.close();
+    expect(await failure(workerStream(CHUNK, { method: 'PUT', headers: RAW, body: streamOf('abcdef') }))).toBeInstanceOf(WorkerDownError);
+  });
+
+  it("rethrows the caller's own abort untouched", async () => {
+    const s = await start({ [`PUT ${CHUNK}`]: never });
+    const ac = new AbortController();
+    const pending = failure(workerStream(CHUNK, { method: 'PUT', headers: RAW, body: streamOf('abcdef'), signal: ac.signal }));
+    await vi.waitFor(() => expect(s.calls).toHaveLength(1));
+    const reason = new Error('the browser went away');
+    ac.abort(reason);
+    expect(await pending).toBe(reason);
   });
 });

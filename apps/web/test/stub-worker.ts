@@ -13,7 +13,21 @@ export interface StubReply {
   sse?: string[];
 }
 
-/** `req` carries the query and headers; `body` is the parsed JSON body (the raw text when not JSON), else undefined. */
+/**
+ * What the stub keeps of a body sent with a content type other than JSON (an upload chunk): its
+ * length and when its first and last bytes arrived (`performance.now()`), never the bytes themselves.
+ */
+export interface StubRawBody {
+  bytes: number;
+  /** Both undefined for an empty body. */
+  firstChunkAt?: number;
+  lastChunkAt?: number;
+}
+
+/**
+ * `req` carries the query and headers; `body` is the parsed JSON body (the raw text when not JSON),
+ * a StubRawBody for a non-JSON content type, else undefined.
+ */
 export type StubHandler = (req: IncomingMessage, body: unknown) => StubReply | Promise<StubReply>;
 
 /** Keyed `'<METHOD> <pathname>'`, matched exactly; the query is not part of the key. */
@@ -23,6 +37,7 @@ export interface StubCall {
   method: string;
   /** The request path with its query. */
   path: string;
+  /** As the handler gets it: JSON, text, a StubRawBody or undefined. */
   body: unknown;
 }
 
@@ -39,7 +54,21 @@ export interface StubWorker {
   close(): Promise<void>;
 }
 
+/** A non-JSON body's length and arrival times as it streams in, so a test can tell it was not buffered upstream. */
+async function readRaw(req: IncomingMessage): Promise<StubRawBody> {
+  const raw: StubRawBody = { bytes: 0 };
+  for await (const chunk of req) {
+    const now = performance.now();
+    raw.firstChunkAt ??= now;
+    raw.lastChunkAt = now;
+    raw.bytes += (chunk as Buffer).byteLength;
+  }
+  return raw;
+}
+
 async function readBody(req: IncomingMessage): Promise<unknown> {
+  const type = req.headers['content-type'];
+  if (type !== undefined && !type.includes('json')) return readRaw(req);
   const chunks: Buffer[] = [];
   for await (const chunk of req) chunks.push(chunk as Buffer);
   const text = Buffer.concat(chunks).toString('utf8');

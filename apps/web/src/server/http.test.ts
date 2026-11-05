@@ -199,6 +199,38 @@ describe('readJson', () => {
       expect(await res.json()).toEqual({ error: 'Body too large' });
     });
   });
+
+  // The upload manifest routes read up to 4 MiB (MAX_MANIFEST_BYTES), above the 1 MiB default.
+  describe('with maxBytes', () => {
+    const MiB = 1024 * 1024;
+
+    it('reads a body past the default cap and up to maxBytes', async () => {
+      const text = JSON.stringify('a'.repeat(2 * MiB - 2));
+      expect(text).toHaveLength(2 * MiB);
+      await expect(readJson(post(text), z.string(), { maxBytes: 4 * MiB })).resolves.toHaveLength(2 * MiB - 2);
+    });
+
+    it('answers 413 for a declared Content-Length past maxBytes before reading the body', async () => {
+      const req = new Request('http://localhost/api/x', {
+        method: 'POST',
+        body: '{"name":"nas"}',
+        headers: { 'content-type': 'application/json', 'content-length': String(5 * MiB) },
+      });
+      const err = await readJson(req, Body, { maxBytes: 4 * MiB }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(HttpError);
+      expect(err).toMatchObject({ status: 413, message: 'Body too large' });
+      expect(req.bodyUsed).toBe(false);
+    });
+
+    it('answers 413 for a streamed body past maxBytes and stops reading it', async () => {
+      const { req, pulled } = endless();
+      const err = await readJson(req, Body, { maxBytes: 4 * MiB }).catch((e: unknown) => e);
+      expect(err).toMatchObject({ status: 413, message: 'Body too large' });
+      // 64 chunks fill 4 MiB and the 65th passes it; the stream may have queued one more.
+      expect(pulled()).toBeGreaterThan(17);
+      expect(pulled()).toBeLessThanOrEqual(66);
+    });
+  });
 });
 
 describe('clientIp', () => {

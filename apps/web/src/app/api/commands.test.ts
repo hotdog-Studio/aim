@@ -24,6 +24,11 @@ import * as rcloneRemotes from './rclone/remotes/route.ts';
 import * as settingsRoute from './settings/route.ts';
 import * as state from './state/route.ts';
 import * as thumbsClear from './thumbs/clear/route.ts';
+import * as uploadChunk from './uploads/[job]/files/[n]/route.ts';
+import * as uploadFinish from './uploads/[job]/finish/route.ts';
+import * as uploadOffsets from './uploads/[job]/route.ts';
+import * as uploadCheck from './uploads/check/route.ts';
+import * as uploadCreate from './uploads/route.ts';
 import * as volume from './volumes/[id]/route.ts';
 import * as volumeHistory from './volumes/[id]/history/route.ts';
 
@@ -69,6 +74,11 @@ const importCard = (o: CallOpts = {}) =>
 const callsOf = (s: StubWorker): string[] => s.calls.map((c) => `${c.method} ${c.path}`);
 /** The body the stub's `POST /plugins/test` received. */
 const sentToTest = (s: StubWorker): unknown => s.calls.find((c) => c.path === '/plugins/test')?.body;
+/** A valid upload manifest of one file. */
+const UPLOAD_MANIFEST = {
+  card: { id: 'a1b2c3d4e5f60718293a4b5c6d7e8f90', name: 'iPhone · Safari' },
+  files: [{ n: 0, relpath: 'IMG_0001.HEIC', size: 6, mtime: 1_700_000_000_000, xxh128: '0123456789abcdef0123456789abcdef' }],
+};
 
 beforeEach(async () => {
   // The session database lives apart from the stub's config dir, which close() removes mid-test.
@@ -100,6 +110,7 @@ describe('command routes', () => {
     const routes = [
       importRoute, unmountRoute, exportersTest, fsDirs, cancelRoute, retryRoute, layoutPreview,
       notifiersTest, plugins, rcloneRemotes, state, thumbsClear, volume, volumeHistory,
+      uploadCheck, uploadCreate, uploadOffsets, uploadChunk, uploadFinish,
     ];
     expect(routes.map((r) => r.runtime)).toEqual(Array(routes.length).fill('nodejs'));
   });
@@ -130,6 +141,10 @@ describe('command routes', () => {
     { name: 'POST /api/exporters/test', route: exportersTest.POST, method: 'POST', body: { id: 'nas', type: 'folder', config: {} } },
     { name: 'POST /api/notifiers/test', route: notifiersTest.POST, method: 'POST', body: { id: 'phone', type: 'ntfy', config: {} } },
     { name: 'PUT /api/settings', route: settingsRoute.PUT, method: 'PUT', body: {} },
+    { name: 'POST /api/uploads/check', route: uploadCheck.POST, method: 'POST', body: UPLOAD_MANIFEST },
+    { name: 'POST /api/uploads', route: uploadCreate.POST, method: 'POST', body: UPLOAD_MANIFEST },
+    { name: 'PUT /api/uploads/{job}/files/{n}', route: uploadChunk.PUT, method: 'PUT' },
+    { name: 'POST /api/uploads/{job}/finish', route: uploadFinish.POST, method: 'POST' },
   ])('$name answers 403 without the right X-AIM-CSRF and never calls the worker', async ({ route, method, body }) => {
     const s = await startStub({});
     for (const given of [false, 'not-the-token'] as const) {

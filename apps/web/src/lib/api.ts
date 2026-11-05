@@ -6,37 +6,73 @@ export interface FieldError {
 export class ApiError extends Error {
   status: number;
   errors?: FieldError[];
-  constructor(status: number, message: string, errors?: FieldError[]) {
+  /** The answer's other fields: a refused chunk's `offset` (416), a queued upload's `queued` (409). */
+  details?: Record<string, unknown>;
+  constructor(status: number, message: string, errors?: FieldError[], details?: Record<string, unknown>) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     if (errors !== undefined) this.errors = errors;
+    if (details !== undefined) this.details = details;
   }
 }
 
-function csrfToken(): string | undefined {
+/** The page's CSRF token from its `aim-csrf` meta tag; undefined outside a browser or without one. */
+export function csrfToken(): string | undefined {
   if (typeof document === 'undefined') return undefined;
   const meta = document.querySelector<HTMLMetaElement>('meta[name="aim-csrf"]');
   return meta?.content || undefined;
 }
 
-export async function api<T>(path: string, init: Omit<RequestInit, 'body'> & { json?: unknown } = {}): Promise<T> {
-  const { json, headers: initHeaders, ...rest } = init;
-  const headers = new Headers(initHeaders);
+/** The caller's headers plus X-AIM-CSRF when the page carries a token. */
+function withCsrf(init: HeadersInit | undefined): Headers {
+  const headers = new Headers(init);
   const csrf = csrfToken();
   if (csrf) headers.set('X-AIM-CSRF', csrf);
+  return headers;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** A refusal as ApiError: the body's `error` (else the status text), its field `errors`, any other fields on `details`. */
+async function refusalOf(res: Response): Promise<ApiError> {
+  const body: unknown = await res.json().catch(() => undefined);
+  const fields: Record<string, unknown> = isRecord(body) ? body : {};
+  const { error, errors, ...details } = fields;
+  const message = typeof error === 'string' ? error : res.statusText;
+  return new ApiError(res.status, message, errors as FieldError[] | undefined, Object.keys(details).length > 0 ? details : undefined);
+}
+
+/** A 2xx answer's JSON (undefined for a 204); anything else throws its ApiError. */
+async function answerOf<T>(res: Response): Promise<T> {
+  if (!res.ok) throw await refusalOf(res);
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+export async function api<T>(path: string, init: Omit<RequestInit, 'body'> & { json?: unknown } = {}): Promise<T> {
+  const { json, headers: initHeaders, ...rest } = init;
+  const headers = withCsrf(initHeaders);
   const req: RequestInit = { ...rest, headers, credentials: 'same-origin' };
   if (json !== undefined) {
     headers.set('Content-Type', 'application/json');
     req.body = JSON.stringify(json);
   }
-  const res = await fetch(path, req);
-  if (!res.ok) {
-    const body = (await res.json().catch(() => undefined)) as { error?: string; errors?: FieldError[] } | undefined;
-    throw new ApiError(res.status, body?.error ?? res.statusText, body?.errors);
-  }
-  if (res.status === 204) return undefined as T;
-  return (await res.json()) as T;
+  return answerOf<T>(await fetch(path, req));
+}
+
+/**
+ * A request whose body is not JSON (an upload chunk), sent with the CSRF header and the session
+ * cookie as `api()` sends them: the parsed JSON answer (undefined for a 204), else ApiError with the
+ * body's `error` as its message and the body's other fields (`offset`, `queued`) on `details`.
+ */
+export async function apiRaw<T>(
+  path: string,
+  init: { method: string; body?: BodyInit; headers?: HeadersInit; signal?: AbortSignal },
+): Promise<T> {
+  const { headers, ...rest } = init;
+  return answerOf<T>(await fetch(path, { ...rest, headers: withCsrf(headers), credentials: 'same-origin' }));
 }
 
 const UNREACHABLE = 'Cannot reach AIM. Try again.';
