@@ -125,7 +125,7 @@ proxy holds back. A browser upload sends its photos in chunks of 8 MiB, and AIM 
 to 16 MiB; nginx refuses a request body over 1 MB by default (`413 Request Entity Too Large`), so
 `/api/uploads` gets 20 MB. Write that location without a trailing slash: under
 `location /api/uploads/` nginx answers the upload's `POST /api/uploads` with a 301, and its manifest
-of up to 4 MB would otherwise fall under `location /` and its 1 MB. Cloudflare's 100 MB request cap
+of up to 4 MiB would otherwise fall under `location /` and its 1 MB. Cloudflare's 100 MB request cap
 needs nothing. On nginx:
 
 ```nginx
