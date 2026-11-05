@@ -841,6 +841,32 @@ describe('UploadEngine: sending', () => {
     expect(engine.state.phase).toBe('done');
   });
 
+  it.each([
+    ['done', (): void => undefined],
+    [
+      'failed',
+      (aim: FakeAim): void => {
+        aim.once.push({ when: isPut(0), answer: () => reply(404, { error: 'Not found' }) });
+      },
+    ],
+  ])('lets an upload that ended %s go before a re-check, so no checked state names its job', async (phase, arrange) => {
+    const aim = new FakeAim();
+    arrange(aim);
+    const engine = engineOf(aim);
+    await engine.pick([photo('a.jpg', 10)]);
+    await engine.start();
+    expect(engine.state).toMatchObject({ phase, jobId: JOB });
+    const states = record(engine);
+
+    await engine.setCard({ id: 'b'.repeat(32), name: 'Kitchen iPad', isNew: false });
+
+    expect(states[0]).toMatchObject({ phase, card: { name: 'Kitchen iPad' } });
+    expect(states.every((s) => s.jobId === undefined)).toBe(true);
+    expect(engine.state).toMatchObject({ phase: 'checked', card: { name: 'Kitchen iPad' } });
+    expect(engine.state.message).toBeUndefined();
+    expect(aim.log().at(-1)).toBe('POST /api/uploads/check');
+  });
+
   it('says so when the create is refused, and Start can be pressed again', async () => {
     const aim = new FakeAim();
     aim.once.push({
@@ -1031,6 +1057,25 @@ describe('UploadEngine: resuming after a reload (R250)', () => {
 
     expect(aim.calls).toHaveLength(calls);
     expect(aim.log().filter((line) => line === OFFSETS)).toHaveLength(2);
+  });
+
+  it('says the page is signed out and stops watching when the waiting job answers 401 (R269)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const storage = memoryStorage();
+    rememberJob({ jobId: JOB, files: [[0, 'a'.repeat(32), 10]] }, storage);
+    const aim = new FakeAim();
+    aim.sizes.set(0, 10);
+    const engine = engineOf(aim, storage);
+    await engine.restore();
+    aim.once.push({ when: () => true, answer: () => reply(401, { error: 'Unauthorized' }) });
+
+    await quietFor(aim, QUEUE_POLL_MS);
+
+    expect(engine.state).toMatchObject({ phase: 'paused', jobId: JOB, picked: 0, message: SIGNED_OUT });
+    expect(rememberedJob(storage)?.jobId).toBe(JOB);
+    const calls = aim.calls.length;
+    await vi.advanceTimersByTimeAsync(10 * QUEUE_POLL_MS);
+    expect(aim.calls).toHaveLength(calls);
   });
 
   it.each([

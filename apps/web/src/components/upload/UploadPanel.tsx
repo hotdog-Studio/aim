@@ -25,6 +25,8 @@ const NEW_DEVICE = 'new';
  */
 const hasJob = ({ phase, jobId }: EngineState): boolean =>
   phase === 'starting' || (jobId !== undefined && phase !== 'done' && phase !== 'failed');
+/** The panel still shows an upload that has ended: done or failed, its job named until Clear or a new pick. */
+const hasEnded = ({ phase, jobId }: EngineState): boolean => jobId !== undefined && (phase === 'done' || phase === 'failed');
 /** React has no prop for it; the attribute alone turns the picker into a folder picker. */
 const FOLDER_PICK: Record<string, string> = { webkitdirectory: '' };
 
@@ -68,7 +70,15 @@ function CardChooser({
   engine,
   card,
   disabled,
-}: Readonly<{ cards: UploadPanelProps['cards']; engine: UploadEngine; card: UploadCard; disabled: boolean }>): ReactElement {
+  ended,
+}: Readonly<{
+  cards: UploadPanelProps['cards'];
+  engine: UploadEngine;
+  card: UploadCard;
+  disabled: boolean;
+  /** The panel still shows an upload that has ended (done or failed): its card is left as it was sent. */
+  ended: boolean;
+}>): ReactElement {
   const options = cardOptions(cards, engine.identity.cardId ?? engine.identity.id);
   const own = options.find((o) => o.own);
   const listed = options.find((o) => o.id === card.id);
@@ -77,11 +87,12 @@ function CardChooser({
   const stale = target !== undefined && (card.isNew || card.name !== target.label);
   const value = listed === undefined || card.isNew ? (own?.id ?? NEW_DEVICE) : card.id;
 
-  // `target` is rebuilt every render: its id and label are what the effect depends on.
+  // `target` is rebuilt every render: its id and label are what the effect depends on. Never while a job
+  // runs, nor while an ended upload is still shown: a re-check then would replace its done or failed state.
   useEffect(() => {
-    if (disabled || !stale || target === undefined) return;
+    if (disabled || ended || !stale || target === undefined) return;
     void engine.setCard({ id: target.id, name: target.label, isNew: false });
-  }, [engine, disabled, stale, target?.id, target?.label]);
+  }, [engine, disabled, ended, stale, target?.id, target?.label]);
 
   function choose(e: ChangeEvent<HTMLSelectElement>): void {
     const option = options.find((o) => o.id === e.target.value);
@@ -300,7 +311,7 @@ export function UploadPanel({ cards, exporters }: Readonly<UploadPanelProps>): R
           Close
         </Button>
       </div>
-      <CardChooser cards={cards} engine={engine} card={state.card} disabled={running} />
+      <CardChooser cards={cards} engine={engine} card={state.card} disabled={running} ended={hasEnded(state)} />
       {(!running || repick) && <Pickers onPick={pick} />}
       <Summary state={state} />
       {state.phase === 'checked' && (

@@ -275,6 +275,37 @@ describe('<UploadPanel>', () => {
     cy.contains(KEEP_OPEN).should('be.visible');
   });
 
+  it('leaves an ended upload as it is when the card it made shows up in the list afterwards', () => {
+    const aim = stubAim({ chunk: () => reply(200, { offset: 4, done: true }) });
+    const engine = new UploadEngine({ fetch: aim.fetch });
+    const panel = (cards: Array<{ id: string; label: string }>) => (
+      <UploadProvider engine={engine}>
+        <UploadPanel cards={cards} exporters={exporters} />
+      </UploadProvider>
+    );
+    const label = deviceLabel(navigator.userAgent);
+    cy.mount(panel([])).then(({ rerender }) => {
+      pickFour();
+      cy.contains('button', 'Start upload').click();
+      cy.contains('Upload sent. The import carries on like any other job.').should('be.visible');
+      // The Dashboard reads the cards again when the panel mounts again: the new card is listed now.
+      cy.then(() => rerender(panel([{ id: `upload-${engine.identity.id}`, label }])));
+    });
+    cy.contains('label', 'Upload as')
+      .find('option')
+      .should(($options) => {
+        expect($options.toArray().map((o) => o.textContent)).to.deep.equal([`${label} (this device)`]);
+      });
+    cy.wrap(engine).its('state').should('include', { phase: 'done', jobId: 7 });
+    cy.wrap(aim.calls).should((calls) => {
+      expect(calls.filter((c) => c.path === '/api/uploads/check')).to.have.length(1);
+    });
+    cy.contains('Upload sent. The import carries on like any other job.').should('be.visible');
+    cy.contains('button', 'Clear').should('be.visible');
+    cy.contains('button', 'Cancel').should('not.exist');
+    cy.contains(KEEP_OPEN).should('be.visible');
+  });
+
   describe('where the browser cannot pick folders', () => {
     let descriptor: PropertyDescriptor | undefined;
 

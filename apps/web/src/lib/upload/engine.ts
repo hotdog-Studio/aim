@@ -325,15 +325,24 @@ export class UploadEngine {
 
   /** Re-checks the picked files for this card. */
   setCard(card: UploadCard): Promise<void> {
-    if (this.busy()) return Promise.resolve();
-    this.patch({ card });
-    return this.recheck();
+    return this.rechoose({ card });
   }
 
   /** Re-checks the picked files for these exporters (undefined: the card's rules decide). */
   setExporters(ids: string[] | undefined): Promise<void> {
+    return this.rechoose({ exporters: ids });
+  }
+
+  /**
+   * A new card or exporter choice, then a re-check. Refused while a job runs. An upload that has ended
+   * (done or failed) is let go first, so a re-check never yields a checked state that still points at
+   * a job, whose Cancel would cancel an import under way.
+   */
+  private rechoose(change: Partial<EngineState>): Promise<void> {
     if (this.busy()) return Promise.resolve();
-    this.patch({ exporters: ids });
+    const { phase, jobId } = this.current;
+    const ended = (phase === 'done' || phase === 'failed') && jobId !== undefined;
+    this.patch(ended ? { ...change, jobId: undefined, message: undefined } : change);
     return this.recheck();
   }
 
@@ -537,11 +546,15 @@ export class UploadEngine {
   private async pollRemembered(watch: number, jobId: number): Promise<void> {
     await sleep(QUEUE_POLL_MS);
     if (!this.stillAwaiting(watch, jobId)) return;
-    const gone = await this.hasLeftReceiving(jobId);
+    const seen = await this.lookAtRemembered(jobId);
     if (!this.stillAwaiting(watch, jobId)) return;
-    if (gone) {
+    if (seen === 'gone') {
       forgetJob(this.storage);
       this.reset();
+      return;
+    }
+    if (seen === 'signed out') {
+      this.patch({ message: SIGNED_OUT }); // still paused, the job kept for a page that signs in again
       return;
     }
     await this.pollRemembered(watch, jobId);
@@ -551,13 +564,18 @@ export class UploadEngine {
     return watch === this.watch && awaitingRepick(this.current) && this.current.jobId === jobId;
   }
 
-  /** The job no longer waits for chunks: ended, past receiving, or gone (404). No answer is no news. */
-  private async hasLeftReceiving(jobId: number): Promise<boolean> {
+  /**
+   * The waiting job as the server sees it: gone (ended, past receiving, or a 404), or still waiting
+   * for chunks; a 401 means this page is signed out. Any other failure is no news.
+   */
+  private async lookAtRemembered(jobId: number): Promise<'waits' | 'gone' | 'signed out'> {
     try {
       const offsets = await this.call<UploadOffsets>(`/api/uploads/${jobId}`, { method: 'GET' });
-      return !waiting(offsets) && !receiving(offsets);
+      return waiting(offsets) || receiving(offsets) ? 'waits' : 'gone';
     } catch (err) {
-      return err instanceof ApiError && err.status === 404;
+      if (err instanceof ApiError && err.status === 404) return 'gone';
+      if (err instanceof ApiError && err.status === 401) return 'signed out';
+      return 'waits';
     }
   }
 
