@@ -352,7 +352,7 @@ Ships in v1 alongside Folder and Immich. One exporter reaches every rclone backe
 
 A second plugin type runs *before* the exporters and turns files into other files. Exporters don't need to know about it.
 
-**In v1:** the transform stage, its interface and plugin loading ship, but no built-in transforms do. With none configured, files go straight from the importer to the exporters and the stage costs nothing. A drop-in `.mjs` transform in `/config/plugins/` works from day one. Video proxies is the first planned built-in (see Candidate plugins).
+**In v1:** the transform stage, its interface and plugin loading ship, but no built-in transforms do. With none configured, files go straight from the importer to the exporters and the stage costs nothing. A drop-in `.mjs` transform in `/config/plugins/` works from day one. Video proxy / compatible MP4 is the first planned built-in (see Candidate plugins).
 
 ```ts
 export interface TransformerType<C extends z.ZodType = z.ZodType> {
@@ -373,20 +373,38 @@ export interface Transformer {
 
 **Candidate plugins (after v1)**
 
-| Plugin | Type | What it does | Priority |
+Exporters:
+
+| Plugin | What it does | Priority |
+| --- | --- | --- |
+| Webhook / script | POST the job manifest JSON, or run a user script with it; the escape hatch for anything else | High |
+| Jellyfin home videos | Folder copy of videos, then a call to Jellyfin's library refresh API | Medium |
+| PhotoPrism | Upload via its API, then trigger an index | Medium |
+| Nextcloud | WebDAV upload into a user's Photos folder (rclone covers the plain copy) | Low |
+| S3 native | `@aws-sdk/client-s3` multipart with checksum metadata; only if rclone's progress isn't good enough | Low |
+| Restic | An encrypted, deduplicated snapshot per import | Low |
+| Google Photos | Upload into an app-created album; API limits make it backup-only | Low |
+| Manifest | Write a CSV/JSON of what was imported, per job | Low |
+
+Transforms:
+
+| Plugin | What it does | Needs | Priority |
 | --- | --- | --- | --- |
-| Webhook / script | exporter | POST the job manifest JSON, or run a user script with it; the escape hatch for anything else | High |
-| Video proxies | transform | ffmpeg makes 1080p H.264 copies of 4K/HEVC clips for scrubbing and sharing | High |
-| Jellyfin home videos | exporter | Folder copy of videos, then a call to Jellyfin's library refresh API | Medium |
-| HEIC → JPEG | transform | Compatible JPEG copies alongside the originals | Medium |
-| PhotoPrism | exporter | Upload via its API, then trigger an index | Medium |
-| Nextcloud | exporter | WebDAV upload into a user's Photos folder (rclone covers the plain copy) | Low |
-| S3 native | exporter | `@aws-sdk/client-s3` multipart with checksum metadata; only if rclone's progress isn't good enough | Low |
-| Restic | exporter | An encrypted, deduplicated snapshot per import | Low |
-| DNG conversion | transform | `dnglab` to standardise RAW files | Low |
-| Metadata stamp | transform | XMP sidecars with card nickname, job ID, or GPS from a GPX log | Low |
-| Google Photos | exporter | Upload into an app-created album; API limits make it backup-only | Low |
-| Manifest | exporter | Write a CSV/JSON of what was imported, per job | Low |
+| Video proxy / compatible MP4 | One type with two presets. **Proxy:** 1080p H.264 copies of 4K, HEVC or 10-bit clips for scrubbing, editing and sharing, with an optional `.cube` LUT for log footage. **Compatible:** full-resolution H.264 MP4s of files browsers won't play (AVCHD `.MTS`, the 3DS's Motion-JPEG `.AVI`, `.3GP`), repackaged without re-encoding when the video is already H.264 | ffmpeg (in the image) | High |
+| HEIC/HEIF → JPEG | JPEG copies of phone HEIC and Canon/Sony `.HIF` stills, with the EXIF copied across so the capture date and camera survive | `heif-convert` (Debian's `libheif-examples`; sharp's prebuilt libvips cannot decode HEIC) and exiftool | High |
+| RAW/MPO → JPEG | The largest JPEG the camera embedded in a RAW file, read the way the thumbnailer already reads it (full size on some bodies, screen size on others; a full-resolution render needs a RAW decoder such as LibRaw), or the left-eye image of a 3D `.MPO` (Nintendo 3DS, Fujifilm W3) | exiftool (in the image) | Medium |
+| Share copy | A resized JPEG (long edge configurable) with GPS and other location data removed, for sending or posting. Placed after the HEIC and RAW transforms, it takes their JPEGs too | sharp (in the image) | Medium |
+| Metadata stamp | Artist, copyright, keywords, card nickname, job ID, or GPS from a GPX track, written as XMP sidecars. Originals are never written to | exiftool (in the image) | Low |
+| DNG conversion | `dnglab` to standardise RAW files as DNG | dnglab (Debian does not package it) | Low |
+| Timelapse | Assemble an interval sequence into an H.264 video | ffmpeg (in the image) | Low |
+| HDR merge | Merge a bracketed exposure set into one HDR or tone-mapped image | `align_image_stack` and `enfuse` (Debian's `hugin-tools`, `enblend-enfuse`) | Low |
+| Panorama | Stitch an overlapping sequence into one panorama | Hugin's command-line tools (`hugin-tools`) | Low |
+| Focus stacking | Merge a focus-bracketed macro set into one sharp image | `align_image_stack` and `enfuse` | Low |
+
+- **Multi-file merges.** Timelapse, HDR, panorama and focus stacking each need a group of files at once, but the stage calls `transform([file], ctx)` with one file at a time. They wait on a batch mode: a way to group files (by the bracket or burst data in EXIF, a time gap, or a folder) and hand the group to one call, and a rule for which file's row the merged result belongs to, since a derived file sits on its source's row today.
+- **Sidecar output.** A metadata stamp hands back `.xmp` files, which the stage would treat as derived media (a photo, by extension). It needs a way to return a sidecar for its source instead.
+- **Extensions.** The HEIF, MPO and compatible-MP4 rows need `hif`, `mpo` and `avi` (and `3gp`, `mkv`) in the default `extensions`, or those files never reach the stage.
+- **Pro footage and stills.** A proxy keeps its source's timecode, frame rate and audio channel count, or editing software will not relink it, and a camera-made proxy (`.LRV`, `.LRF`, Sony `SUB`, P2 `PROXY`, paired with its clip in Sprint 13) is used instead of encoding one. HDR video (HLG, PQ, Dolby Vision from phones) and 10-bit HDR HEIF are tone-mapped to SDR, or the copies look washed out. Compatible MP4s get a constant frame rate: phones record a variable one, which drifts out of sync in editors. RAW video (`.braw`, `.r3d`, `.crm`, `.nev`, ProRes RAW) is left out: the image's ffmpeg cannot decode it, and the makers' decoders are SDKs. The share copy converts to sRGB before it removes metadata, or Display P3 and Adobe RGB photos look dull. The metadata stamp writes the IPTC Core fields press agencies read.
 
 ## Per-card rules
 
