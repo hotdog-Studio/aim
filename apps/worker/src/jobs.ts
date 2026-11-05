@@ -220,11 +220,18 @@ export class JobQueue {
     return this.views.get(jobId);
   }
 
-  /** Merges `patch` into the live view and emits it as throttled progress. */
+  /**
+   * Merges `patch` into the live view and emits it as throttled progress. A key patched to
+   * `undefined` is removed, so no frame carries it (an upload's cleared `waiting`, R248c).
+   */
   updateView(jobId: number, patch: Partial<JobView>): void {
     const view = this.views.get(jobId);
     if (!view) return;
     Object.assign(view, patch);
+    const keys: Partial<JobView> = view;
+    for (const key of Object.keys(patch) as Array<keyof JobView>) {
+      if (patch[key] === undefined) delete keys[key];
+    }
     this.deps.bus.emitProgress({ ...view });
   }
 

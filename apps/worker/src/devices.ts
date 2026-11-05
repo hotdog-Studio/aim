@@ -46,6 +46,9 @@ export { ConflictError } from './errors.ts';
 
 const DUPLICATE_ID_WARNING = 'Another connected card has the same ID';
 
+/** What an upload's row says until its job starts, when a poll finds it before it was attached. */
+const UPLOAD_MESSAGE = 'Upload';
+
 /** Why a job fails when its card is pulled (R6), and why an open that ended after the pull fails. */
 export const DEVICE_REMOVED = 'Device removed';
 
@@ -262,6 +265,10 @@ export class DeviceManager {
 
   /** Takes a card the poll found at `key`; returns its queued admission, if it gets one now. */
   private handleAdded(key: string, info: DeviceInfo, source: Source): Promise<void> | undefined {
+    if (info.sourceKind === 'upload') {
+      this.addUngated(key, info, source, UPLOAD_MESSAGE);
+      return undefined;
+    }
     const device: Device = { info, state: 'detected', seenAt: this.now(), isNew: false };
     this.devices.set(key, device);
     this.sourceOf.set(device, source);
@@ -272,6 +279,29 @@ export class DeviceManager {
       return undefined;
     }
     return this.admitLater(key, device, source, this.recordVolume(device));
+  }
+
+  /**
+   * A device no poll found: the upload source's card, added as `waiting` with `message` and
+   * recorded (a row, `last_seen`), synchronously, so a poll in the same tick refreshes rather than
+   * admits it. ConflictError when the id is connected.
+   */
+  attach(info: DeviceInfo, source: Source, message: string): VolumeRow {
+    if (this.get(info.id) !== undefined) throw new ConflictError(`${info.id} is already connected`);
+    return this.addUngated(keyOf(info), info, source, message);
+  }
+
+  /**
+   * An upload's card: never gated (no open, no DCIM check, no auto-import); its job is started by
+   * the upload itself. Its row is written now, keeping an existing nickname.
+   */
+  private addUngated(key: string, info: DeviceInfo, source: Source, message: string): VolumeRow {
+    const device: Device = { info, state: 'waiting', message, seenAt: this.now(), isNew: false };
+    this.devices.set(key, device);
+    this.sourceOf.set(device, source);
+    const row = this.recordVolume(device);
+    this.emitDevice(device);
+    return row;
   }
 
   /** Writes the card's row (new, or seen again) and returns it; a card whose row this inserts is new. */
@@ -476,8 +506,8 @@ export class DeviceManager {
 
   private async reevaluateOne(key: string, device: Device): Promise<boolean> {
     // A card mid-gate (an overlapping call) is left to that call, so one card never starts twice;
-    // after `stop()` no card is opened or started again.
-    if (this.stopped || this.gating.has(device)) return false;
+    // after `stop()` no card is opened or started again. An upload is never gated: its job is its own.
+    if (this.stopped || this.gating.has(device) || device.info.sourceKind === 'upload') return false;
     if (device.state !== 'waiting' && device.state !== 'ignored') return false;
     const row = this.currentRow(device.info.id);
     const source = this.sourceOf.get(device);
@@ -537,6 +567,11 @@ export class DeviceManager {
     } catch {
       // ignored
     }
+    this.forget(key, device);
+  }
+
+  /** Takes the card off the dashboard. */
+  private forget(key: string, device: Device): void {
     this.devices.delete(key);
     this.deps.bus.emit({ type: 'device_removed', id: device.info.id });
   }
@@ -690,6 +725,12 @@ export class DeviceManager {
     if (status === 'success' || status === 'partial' || status === 'cancelled') state = 'done';
     else if (status === 'failed') state = 'error';
     else return;
+    // R243: an upload's row exists only while its job runs; it has nothing to release and is never
+    // "Safe to remove".
+    if (device.info.sourceKind === 'upload') {
+      this.forget(keyOf(device.info), device);
+      return;
+    }
     device.jobId = undefined;
     device.state = state;
     device.message = message;

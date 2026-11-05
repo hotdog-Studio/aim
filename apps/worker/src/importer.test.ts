@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { eq } from 'drizzle-orm';
 import { exportResults, importedFileExporters, importedFiles, jobFiles, jobLog, jobs, settings, volumes } from '@aim/core/db';
@@ -19,19 +20,26 @@ import type {
   SourceFile,
   SourceSession,
 } from '@aim/core/plugins';
+import { resolveSettings } from '@aim/core/rules';
+import { uploadVolumeId } from '@aim/core/upload';
+import type { ManifestFile, UploadCheck } from '@aim/core/upload';
 import { z } from 'zod';
 import { writeTinyJpeg, writeTinyMp4 } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { getExiftool } from './dates.ts';
+import { NotFoundError } from './errors.ts';
 import { SKIP_COLLISION_ERROR, folderExporter } from './exporters/folder.ts';
 import type { FolderConfigSchema } from './exporters/folder.ts';
+import { hashFile } from './hash.ts';
 import { runImport } from './importer.ts';
 import type { ImportDeps } from './importer.ts';
 import { CancelToken, USER_CANCEL } from './jobs.ts';
 import { planRetry } from './retry.ts';
 import { DirSession } from './sources/dir-session.ts';
+import { UploadSource } from './sources/upload.ts';
 import { walkDir } from './sources/walk.ts';
+import { classifyManifest } from './uploads/manifest.ts';
 
 const DCIM = 'DCIM/100MSDCF';
 const BASIC_MEDIA = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.ARW', 'DSC00003.JPG', 'MOV00004.MP4'];
@@ -1436,5 +1444,241 @@ describe('a camera that downloads in batches (R147, R159)', () => {
     expect(calls).toEqual([[relpath, `${DCIM}/IMG_0001.XMP`]]);
     expect(row).toMatchObject({ retry_of: original, status: 'success', files_total: 1, files_done: 1 });
     expect(await tree(root)).toEqual(['2026/2026-10-23/IMG_0001.JPG', '2026/2026-10-23/IMG_0001.XMP']);
+  });
+});
+
+describe('an upload (R238–R255)', () => {
+  const BROWSER = 'c'.repeat(32);
+  const VOLUME = uploadVolumeId(BROWSER);
+  const MTIME = Date.UTC(2026, 9, 24, 8, 0, 0);
+  let worker: TestWorker;
+  let photos: string;
+  let nas: string;
+  let first: JobRow;
+
+  /** A picked photo: its bytes and their XXH128, as the browser hashes them. */
+  interface Photo {
+    bytes: Buffer;
+    xxh128: string;
+  }
+
+  async function photo(name: string, tags: Record<string, string>): Promise<Photo> {
+    const file = path.join(photos, name);
+    await writeTinyJpeg(file, tags);
+    return { bytes: await readFile(file), xxh128: (await hashFile(file)).xxh128 };
+  }
+
+  const entry = (n: number, relpath: string, p: Photo, mtime = MTIME): ManifestFile => ({
+    n,
+    relpath,
+    size: p.bytes.length,
+    mtime,
+    xxh128: p.xxh128,
+  });
+
+  /**
+   * Task 77's create sequence over the worker's registry: classify against the card's history,
+   * register, attach the device, queue the job, track it and bind it.
+   */
+  async function create(files: ManifestFile[]): Promise<{ jobId: number; check: UploadCheck }> {
+    const { extensions, exporters } = resolveSettings(worker.settings.get(), null);
+    const check = classifyManifest(worker.db, VOLUME, files, extensions, exporters.map((i) => i.id));
+    worker.uploads.register(VOLUME, { card: { id: BROWSER, name: 'iPhone · Safari' }, files }, check.send);
+    const info = { id: VOLUME, sourceKind: 'upload' as const, label: 'iPhone · Safari', model: 'Upload', fstype: 'upload' };
+    worker.devices.attach(info, new UploadSource(worker.uploads), 'Upload');
+    const jobId = await worker.queue.enqueue(VOLUME, 'manual');
+    worker.devices.jobStarted(VOLUME, jobId);
+    worker.uploads.bind(VOLUME, jobId);
+    return { jobId, check };
+  }
+
+  async function receivingStarts(jobId: number): Promise<void> {
+    await vi.waitFor(() => expect(worker.uploads.offsets(jobId).phase).toBe('receiving'), { timeout: 10_000, interval: 20 });
+  }
+
+  /** Sends file `n` in chunks of at most `chunk` bytes, one after the other, as the browser does. */
+  function send(jobId: number, n: number, p: Photo, chunk = p.bytes.length): Promise<unknown> {
+    const starts = Array.from({ length: Math.ceil(p.bytes.length / chunk) }, (_, i) => i * chunk);
+    return starts.reduce<Promise<unknown>>(
+      (previous, start) =>
+        previous.then(() => {
+          const end = Math.min(start + chunk, p.bytes.length) - 1;
+          const range = { start, end, total: p.bytes.length };
+          return worker.uploads.appendChunk(jobId, n, range, Readable.from([p.bytes.subarray(start, end + 1)]));
+        }),
+      Promise.resolve(),
+    );
+  }
+
+  const rowsOf = (jobId: number) =>
+    filesOf(worker, jobId).map((f) => ({ relpath: f.relpath, status: f.status, reason: f.reason, previous_job_id: f.previous_job_id }));
+
+  let a: Photo;
+  let b: Photo;
+
+  beforeAll(async () => {
+    photos = await mkdtemp(path.join(tmpdir(), 'aim-upload-photos-'));
+    a = await photo('a.jpg', { DateTimeOriginal: '2026:10:23 14:30:01' });
+    b = await photo('b.jpg', { DateTimeOriginal: '2026:10:23 14:30:02' });
+    // No source of its own: only the upload source the worker always has.
+    worker = await startWorker({ sources: [] });
+    nas = path.join(worker.configDir, 'nas');
+    await configure(worker, [folder('nas', nas)]);
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+    await rm(photos, { recursive: true, force: true });
+  });
+
+  it('receives the files in chunks, then exports them as a camera download is (R244, R251a)', async () => {
+    const spy = vi.spyOn(worker.queue, 'updateView');
+    const third = Math.ceil(a.bytes.length / 3);
+    let patches: Array<Partial<JobView>> = [];
+    try {
+      const { jobId, check } = await create([entry(0, 'IMG_0001.JPG', a), entry(1, 'DCIM/IMG_0002.JPG', b)]);
+      expect(check.send).toEqual([0, 1]);
+      await receivingStarts(jobId);
+      await send(jobId, 0, a, third);
+      await send(jobId, 1, b);
+      first = await worker.finishedJob(VOLUME);
+      patches = spy.mock.calls.filter(([id]) => id === jobId).map(([, patch]) => patch);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(first).toMatchObject({ status: 'success', files_total: 2, files_done: 2 });
+    expect(await tree(nas)).toEqual(['2026/2026-10-23/IMG_0001.JPG', '2026/2026-10-23/IMG_0002.JPG']);
+    expect(existsSync(path.join(worker.configDir, 'work', String(first.id)))).toBe(false);
+    // The rows carry the hashes the browser sent (in relpath order), which a later upload looks up.
+    expect(filesOf(worker, first.id).map((f) => f.checksum)).toEqual([b.xxh128, a.xxh128]);
+
+    // Received bytes drive the progress, chunk by chunk, and never pass the total.
+    const from = patches.findIndex((p) => p.phase === 'receiving');
+    const to = patches.findIndex((p) => p.phase === 'reading_dates');
+    expect(from).toBeGreaterThan(-1);
+    const done = patches.slice(from, to).flatMap((p) => (p.bytes_done === undefined ? [] : [p.bytes_done]));
+    expect([...new Set(done)]).toEqual([third, 2 * third, a.bytes.length, a.bytes.length + b.bytes.length]);
+    const views = patches.map((_, i) => Object.assign({}, ...patches.slice(0, i + 1)) as Partial<JobView>);
+    expect(views.filter((v) => (v.bytes_done ?? 0) > (v.bytes_total ?? 0))).toEqual([]);
+
+    // The row lasts as long as the job; the registry lets the upload go.
+    expect(worker.devices.get(VOLUME)).toBeUndefined();
+    expect(worker.uploads.entries()).toEqual([]);
+  });
+
+  it('sends nothing for the same photos under new names and times, nor for a type it ignores (R253)', async () => {
+    const later = MTIME + 86_400_000;
+    const files = [
+      entry(0, 'Camera/IMG_9001.JPG', a, later),
+      entry(1, 'Camera/IMG_9002.JPG', b, later),
+      { n: 2, relpath: 'Camera/notes.txt', size: 4, mtime: later, xxh128: '0'.repeat(32) },
+    ];
+    const { jobId, check } = await create(files);
+    expect(check).toEqual({
+      send: [],
+      skipped: [
+        { n: 0, job_id: first.id },
+        { n: 1, job_id: first.id },
+      ],
+      ignored: [{ n: 2, reason: 'file_type' }],
+      bytes_to_send: 0,
+    });
+
+    const job = await worker.finishedJob(VOLUME);
+    expect(job).toMatchObject({ id: jobId, status: 'success', files_done: 0, files_skipped: 2, files_ignored: 1 });
+    expect(rowsOf(jobId)).toEqual([
+      { relpath: 'Camera/IMG_9001.JPG', status: 'skipped', reason: 'already_imported', previous_job_id: first.id },
+      { relpath: 'Camera/IMG_9002.JPG', status: 'skipped', reason: 'already_imported', previous_job_id: first.id },
+      { relpath: 'Camera/notes.txt', status: 'ignored', reason: 'file_type', previous_job_id: null },
+    ]);
+    expect(await tree(nas)).toHaveLength(2);
+  });
+
+  it('goes on without a file the browser finished without, which is failed / not received', async () => {
+    const c = await photo('c.jpg', { DateTimeOriginal: '2026:10:25 09:00:00' });
+    const d = await photo('d.jpg', { DateTimeOriginal: '2026:10:25 09:00:01' });
+    const { jobId } = await create([entry(0, 'IMG_0003.JPG', c), entry(1, 'IMG_0004.JPG', d)]);
+    await receivingStarts(jobId);
+    await send(jobId, 0, c);
+    worker.uploads.finish(jobId);
+
+    const job = await worker.finishedJob(VOLUME);
+    expect(job).toMatchObject({ status: 'partial', files_done: 1, files_failed: 1 });
+    expect(rowsOf(jobId)).toEqual([
+      { relpath: 'IMG_0003.JPG', status: 'imported', reason: null, previous_job_id: null },
+      { relpath: 'IMG_0004.JPG', status: 'failed', reason: 'not_received', previous_job_id: null },
+    ]);
+  });
+
+  it('lists a sidecar the browser picked as a file type it ignores (R254)', async () => {
+    const e = await photo('e.jpg', { DateTimeOriginal: '2026:10:26 09:00:00' });
+    const { jobId, check } = await create([
+      entry(0, 'IMG_0005.JPG', e),
+      { n: 1, relpath: 'IMG_0005.XMP', size: 12, mtime: MTIME, xxh128: '1'.repeat(32) },
+    ]);
+    expect(check.send).toEqual([0]);
+    await receivingStarts(jobId);
+    await send(jobId, 0, e);
+
+    expect(await worker.finishedJob(VOLUME)).toMatchObject({ status: 'success', files_done: 1, files_ignored: 1 });
+    expect(rowsOf(jobId)[1]).toEqual({ relpath: 'IMG_0005.XMP', status: 'ignored', reason: 'file_type', previous_job_id: null });
+  });
+
+  it('receives two picked files with one name and exports both (R255)', async () => {
+    const f = await photo('f.jpg', { DateTimeOriginal: '2026:10:27 09:00:00', Model: 'iPhone 15' });
+    const g = await photo('g.jpg', { DateTimeOriginal: '2026:10:27 09:00:00', Model: 'iPhone 16' });
+    const { jobId } = await create([entry(0, 'IMG_0001.JPG', f), entry(1, 'IMG_0001.JPG', g, MTIME + 1000)]);
+    await receivingStarts(jobId);
+    await Promise.all([send(jobId, 0, f), send(jobId, 1, g)]);
+
+    expect(await worker.finishedJob(VOLUME)).toMatchObject({ status: 'success', files_done: 2 });
+    const exported = (await tree(nas)).filter((p) => p.startsWith('2026/2026-10-27/'));
+    expect(exported).toHaveLength(2);
+    const copies = await Promise.all(exported.map((p) => readFile(path.join(nas, ...p.split('/')))));
+    expect(copies.map((bytes) => bytes.equals(f.bytes) || bytes.equals(g.bytes))).toEqual([true, true]);
+    expect(copies[0].equals(copies[1])).toBe(false);
+  });
+
+  it('cancels a receiving job at once, discarding what arrived', async () => {
+    const h = await photo('h.jpg', { DateTimeOriginal: '2026:10:28 09:00:00' });
+    const { jobId } = await create([entry(0, 'IMG_0008.JPG', h)]);
+    await receivingStarts(jobId);
+    const half = Math.ceil(h.bytes.length / 2);
+    const head = { start: 0, end: half - 1, total: h.bytes.length };
+    await worker.uploads.appendChunk(jobId, 0, head, Readable.from([h.bytes.subarray(0, half)]));
+
+    await worker.queue.cancel(jobId);
+    expect(await worker.finishedJob(VOLUME)).toMatchObject({ id: jobId, status: 'cancelled' });
+    expect(rowsOf(jobId)).toEqual([{ relpath: 'IMG_0008.JPG', status: 'cancelled', reason: null, previous_job_id: null }]);
+    expect(existsSync(path.join(worker.configDir, 'work', String(jobId)))).toBe(false);
+    const tail = { start: half, end: h.bytes.length - 1, total: h.bytes.length };
+    await expect(worker.uploads.appendChunk(jobId, 0, tail, Readable.from([h.bytes.subarray(half)]))).rejects.toBeInstanceOf(
+      NotFoundError,
+    );
+  });
+
+  it('keeps the manifest hash on the rows when no exporter hashes the files (R251a)', async () => {
+    // An exporter that sends files on without reading them, so it computes no checksum.
+    worker.plugins.register({
+      pluginKind: 'exporter',
+      typeId: 'remote',
+      displayName: 'Remote',
+      config: z.object({}),
+      create: () => ({
+        validate: async () => [],
+        export: async function* (files: MediaFile[]) {
+          for (const file of files) yield { file, status: 'done' as const };
+        },
+      }),
+    });
+    await configure(worker, [{ id: 'remote', type: 'remote', name: 'Remote', order: 0, config: {} }]);
+    const i = await photo('i.jpg', { DateTimeOriginal: '2026:10:29 09:00:00' });
+    const { jobId } = await create([entry(0, 'IMG_0009.JPG', i)]);
+    await receivingStarts(jobId);
+    await send(jobId, 0, i);
+
+    expect(await worker.finishedJob(VOLUME)).toMatchObject({ status: 'success', files_done: 1 });
+    expect(filesOf(worker, jobId).map((f) => f.checksum)).toEqual([i.xxh128]);
   });
 });

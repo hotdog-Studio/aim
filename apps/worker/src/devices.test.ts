@@ -10,6 +10,7 @@ import { BusyError } from '@aim/core/plugins';
 import type { DeviceInfo, Source, SourceSession } from '@aim/core/plugins';
 import { defaultSettings } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
+import { uploadVolumeId } from '@aim/core/upload';
 import { startWorker } from '../test/harness.ts';
 import { Bus } from './bus.ts';
 import { ConflictError, DeviceManager } from './devices.ts';
@@ -1221,6 +1222,81 @@ describe('a camera is safe to remove after every finished job (R111)', () => {
     await dm.jobFinished(ID, 'failed', 'No exporters enabled');
     expect(dm.get(ID)).toMatchObject({ state: 'error', message: 'No exporters enabled' });
     expect(notified.map((n) => n.name)).toEqual(['card.detected']);
+  });
+});
+
+describe('an upload is never gated, and leaves when its job ends (R243)', () => {
+  const ID = uploadVolumeId('d'.repeat(32));
+  const INFO: DeviceInfo = { id: ID, sourceKind: 'upload', label: 'iPhone · Safari', model: 'Upload', fstype: 'upload' };
+
+  /** The upload source while the registry holds the upload: it lists the card and opens a session that records its close. */
+  function uploads() {
+    const closed: string[] = [];
+    const source = {
+      kind: 'upload' as const,
+      poll: vi.fn(async () => [INFO]),
+      open: vi.fn(async () => ({
+        ...okSession(ID),
+        close: async () => {
+          closed.push(ID);
+        },
+      })),
+    };
+    return { source, closed };
+  }
+
+  it('attaches the card as waiting with its row at once; a poll then only refreshes it', async () => {
+    const { source } = uploads();
+    const dm = make([source]);
+
+    const row = dm.attach(INFO, source, 'Upload');
+    expect(row).toMatchObject({ id: ID, label: 'iPhone · Safari', model: 'Upload', fstype: 'upload', last_seen: '2026-01-01T00:00:00.000Z' });
+    expect(dm.get(ID)).toMatchObject({ state: 'waiting', message: 'Upload' });
+    expect(events).toEqual([{ type: 'device', device: expect.objectContaining({ id: ID, state: 'waiting', sourceKind: 'upload' }) }]);
+    expect(() => dm.attach(INFO, source, 'Upload')).toThrow(ConflictError);
+
+    await dm.tick();
+    expect(source.open).not.toHaveBeenCalled();
+    expect(enqueued).toEqual([]);
+    expect(notified).toEqual([]);
+    expect(dm.get(ID)).toMatchObject({ state: 'waiting', message: 'Upload' });
+  });
+
+  it('records an upload a poll finds first as attach does: no open, no DCIM check, no auto-import', async () => {
+    const { source } = uploads();
+    const dm = make([source]);
+    await dm.tick();
+
+    expect(dm.get(ID)?.state).toBe('waiting');
+    expect(db.select().from(volumes).where(eq(volumes.id, ID)).get()).toMatchObject({ model: 'Upload' });
+    expect(source.open).not.toHaveBeenCalled();
+    expect(enqueued).toEqual([]);
+  });
+
+  it('never starts an upload on a re-evaluation', async () => {
+    const { source } = uploads();
+    const dm = make([source]);
+    dm.attach(INFO, source, 'Upload');
+    // A session, as the job's mount opens one: the gate would now auto-import the card.
+    await dm.openSession(ID);
+
+    expect(await dm.reevaluate()).toBe(false);
+    expect(enqueued).toEqual([]);
+    expect(dm.get(ID)).toMatchObject({ state: 'waiting', message: 'Upload' });
+  });
+
+  it('removes the card when its job finishes: device_removed, no release, no card.removable', async () => {
+    const { source, closed } = uploads();
+    const dm = make([source]);
+    dm.attach(INFO, source, 'Upload');
+    dm.jobStarted(ID, 4);
+    await dm.openSession(ID);
+
+    await dm.jobFinished(ID, 'success');
+    expect(dm.get(ID)).toBeUndefined();
+    expect(events.at(-1)).toEqual({ type: 'device_removed', id: ID });
+    expect(closed).toEqual([]);
+    expect(notified).toEqual([]);
   });
 });
 

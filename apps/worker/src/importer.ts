@@ -27,7 +27,9 @@ import type { PluginRegistry } from './plugins/registry.ts';
 import { planRetry, retryInstances, retryInventory } from './retry.ts';
 import { loadImportedHashes, loadImportedKeys, scanVolume } from './scan.ts';
 import type { ScannedFile } from './scan.ts';
+import { UploadSession } from './sources/upload.ts';
 import { runTransforms } from './transforms/stage.ts';
+import { NOT_RECEIVED } from './uploads/registry.ts';
 
 export type { ImportDeps } from './importer/state.ts';
 
@@ -149,8 +151,9 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
   const scanned = await scanVolume(card.session, {
     requireDcim: card.resolved.general.require_dcim,
     extensions: card.resolved.extensions,
-    // Always inventoried as sidecars of their media file (R26); copying them is each exporter's choice.
-    sidecars: true,
+    // Inventoried as sidecars of their media file (R26); copying them is each exporter's choice. An
+    // upload sends no sidecars, so its `.xmp` and `.wav` entries are file types it ignores (R254).
+    sidecars: card.session.kind !== 'upload',
     imported: loadImportedKeys(db, st.job.volumeId),
     // Only an upload's files carry a hash (their manifest's), so only an upload reads the card's hashes.
     hashes: card.session.kind === 'upload' ? loadImportedHashes(db, st.job.volumeId) : undefined,
@@ -193,13 +196,21 @@ async function* oneByOne(session: SourceSession, files: SourceFile[], workDir: s
   for (const file of files) yield materializeOne(session, file, workDir);
 }
 
+/** An upload's file the browser never sent: `failed` / `not_received`; the card's next upload sends it. */
+function markNotReceived(st: JobState, p: PendingFile): void {
+  p.final = 'failed';
+  st.deps.db.update(jobFiles).set({ status: 'failed', reason: 'not_received' }).where(eq(jobFiles.id, p.rowId)).run();
+  st.log('warn', `${p.scanned.relpath} was not received from the browser`);
+}
+
 /**
  * Where the file can be read, or its read error. A downloaded copy carries its own size and time
  * (R159): the listing's stay the dedupe key, but dates and exporters read the copy.
  */
 async function useLocal(st: JobState, p: PendingFile, result: Materialized, copied: boolean): Promise<void> {
   if ('error' in result) {
-    markReadError(st, p, result.error);
+    if (result.error === NOT_RECEIVED) markNotReceived(st, p);
+    else markReadError(st, p, result.error);
     return;
   }
   p.localPath = result.path;
@@ -252,12 +263,43 @@ async function takeResult(
   const p = todo.get(result.file);
   if (p === undefined) return;
   await useLocal(st, p, result, downloads);
-  if (downloads) st.progress.downloaded(p.scanned.size, p.scanned.relpath);
+  // An upload's bytes were counted chunk by chunk as they arrived (`received`).
+  if (downloads) st.progress.downloaded(st.card?.session.kind === 'upload' ? 0 : p.scanned.size, p.scanned.relpath);
+}
+
+/** An upload's files as they land; meanwhile each accepted chunk counts toward the progress. */
+async function* receivedFiles(st: JobState, session: UploadSession, files: SourceFile[]): AsyncGenerator<Materialized> {
+  const unsubscribe = session.onChunk((bytes, relpath) => st.progress.received(bytes, relpath));
+  try {
+    yield* session.materializeMany(files, st.workDir, st.token.signal);
+  } finally {
+    unsubscribe();
+  }
+}
+
+/**
+ * Each file's local path, or why it has none: an upload's as the browser sends them (the job's
+ * cancel ends the wait); all at once when the session downloads in batches (R147); else one by one.
+ */
+function materializeAll(st: JobState, session: SourceSession, files: SourceFile[]): AsyncIterable<Materialized> {
+  if (session instanceof UploadSession) return receivedFiles(st, session, files);
+  return session.materializeMany?.(files, st.workDir) ?? oneByOne(session, files, st.workDir);
+}
+
+/**
+ * The work dir, checked for room for every file (an upload's too, R244), then the phase: set
+ * last, so a browser told `receiving` finds its chunks taken from that moment.
+ */
+async function prepareWorkDir(st: JobState, session: SourceSession, files: SourceFile[]): Promise<void> {
+  await mkdir(st.workDir, { recursive: true });
+  await checkWorkDirSpace(st, files);
+  setPhase(st, session.kind === 'upload' ? 'receiving' : 'downloading');
 }
 
 /**
  * Makes each new file readable from disk. Directory sessions read in place, so this is only a
- * visible phase, with byte progress per file, for sessions that download (PTP) into the work dir.
+ * visible phase, with byte progress per file, for sessions that download (PTP) into the work dir;
+ * an upload receives its files there (`receiving`), its progress counted per chunk.
  * A download takes each file's sidecars along, for the exporters that copy them (DO5): they need
  * room in the work dir, but the progress counts the media files alone.
  */
@@ -268,17 +310,14 @@ async function downloadPhase(st: JobState, card: MountedCard): Promise<void> {
   const sidecarOf = new Map<SourceFile, PendingFile>();
   // Each sidecar right after its file, so it is usually in the same batch (the batch caps can split them).
   const files = downloads ? [...todo].flatMap(([file, p]) => [file, ...sidecarsOf(st, p, sidecarOf)]) : [...todo.keys()];
-  if (downloads) {
-    setPhase(st, 'downloading');
-    await mkdir(st.workDir, { recursive: true });
-    await checkWorkDirSpace(st, files);
-  }
-  // All at once when the session can download in batches (R147).
-  const results = card.session.materializeMany?.(files, st.workDir) ?? oneByOne(card.session, files, st.workDir);
+  if (downloads) await prepareWorkDir(st, card.session, files);
+  const results = materializeAll(st, card.session, files);
   for await (const result of results) {
     if (st.token.cancelled) return;
     await takeResult(st, result, todo, sidecarOf, downloads);
   }
+  // A cancel that ended an upload's wait for the browser leaves its files to be cancelled.
+  if (st.token.cancelled) return;
   // A session that yielded nothing for a file must not leave it to be read from an empty path.
   for (const p of todo.values()) {
     if (p.final === undefined && p.localPath === '') markReadError(st, p, 'No download result');
@@ -292,13 +331,15 @@ async function downloadPhase(st: JobState, card: MountedCard): Promise<void> {
 }
 
 /**
- * The file as exporters get it: a downloaded copy with its own size and time (R159), and a retried
- * file with the checksum its original job recorded.
+ * The file as exporters get it: a downloaded copy with its own size and time (R159), a retried
+ * file with the checksum its original job recorded, and an upload's with its manifest hash, which
+ * the registry checked the received bytes against (R251a): the exporters compare it, never replace it.
  */
 function mediaOf(p: PendingFile, d: FileDates): MediaFile {
   const media = buildMediaFile(p.scanned, d, p.localPath, p.rowId);
   if (p.local !== undefined) Object.assign(media, p.local);
-  if (p.retry?.checksum !== undefined) media.checksum = p.retry.checksum;
+  const checksum = p.retry?.checksum ?? p.scanned.xxh128;
+  if (checksum !== undefined) media.checksum = checksum;
   return media;
 }
 

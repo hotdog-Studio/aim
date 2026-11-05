@@ -22,6 +22,28 @@ export class ForbiddenError extends Error {
   }
 }
 
+/**
+ * An upload chunk that does not continue its file where it stands (or names another size): the
+ * API answers 416 with `offset`, the bytes the file holds, so the browser resends from there.
+ */
+export class ChunkRangeError extends Error {
+  readonly offset: number;
+
+  constructor(offset: number, message = `The file continues at byte ${offset}`) {
+    super(message);
+    this.name = 'ChunkRangeError';
+    this.offset = offset;
+  }
+}
+
+/** An upload chunk over `MAX_CHUNK_BYTES`, or a body longer than its range: the API answers 413. */
+export class TooLargeError extends Error {
+  constructor(message?: string) {
+    super(message);
+    this.name = 'TooLargeError';
+  }
+}
+
 /** One rejected field of a request: its dotted path and why. */
 export interface FieldError {
   path: string;

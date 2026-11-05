@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
@@ -10,16 +11,19 @@ import type { Db, JobRow } from '@aim/core/db';
 import type { JobView } from '@aim/core/events';
 import type { NotifyEvent } from '@aim/core/notifications';
 import type { ExporterType, NotifierType, Source } from '@aim/core/plugins';
+import { uploadVolumeId } from '@aim/core/upload';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
 import { createWorker } from './app.ts';
 import type { WorkerHandle } from './app.ts';
+import { NotFoundError } from './errors.ts';
 import { folderExporter } from './exporters/folder.ts';
 import type { FolderConfigSchema } from './exporters/folder.ts';
 import { runImport } from './importer.ts';
 import type { ImportDeps } from './importer.ts';
 import { CancelToken } from './jobs.ts';
 import { INTERRUPTED, failUnfinished } from './lifecycle.ts';
+import { UploadSource } from './sources/upload.ts';
 
 const DCIM = path.join('DCIM', '100MSDCF');
 
@@ -413,6 +417,41 @@ describe('start-up recovery', () => {
       date_max: '2026-10-23T14:30:05',
     });
     expect(second.db.select().from(jobs).where(eq(jobs.id, queued)).get()).toMatchObject({ files_done: 0, date_min: null });
+  });
+
+  it('fails an upload stopped while receiving as interrupted; its work dir and its upload are gone (review focus 4)', async () => {
+    const configDir = await tempDir();
+    const first = await startRaw(configDir, {}, []);
+    const exporters = [{ id: 'nas', type: 'folder', name: 'NAS', enabled: true, order: 0, config: { root: path.join(configDir, 'nas') } }];
+    const doc = { version: 1, general: { auto_import: false }, exporters };
+    first.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
+    first.settings.reload();
+    const browser = 'f'.repeat(32);
+    const volumeId = uploadVolumeId(browser);
+    const files = [{ n: 0, relpath: 'IMG_0001.JPG', size: 10, mtime: 0, xxh128: '2'.repeat(32) }];
+    first.uploads.register(volumeId, { card: { id: browser, name: 'Pixel · Chrome' }, files }, [0]);
+    const info = { id: volumeId, sourceKind: 'upload' as const, label: 'Pixel · Chrome', model: 'Upload', fstype: 'upload' };
+    first.devices.attach(info, new UploadSource(first.uploads), 'Upload');
+    const jobId = await first.queue.enqueue(volumeId, 'manual');
+    first.devices.jobStarted(volumeId, jobId);
+    first.uploads.bind(volumeId, jobId);
+    await vi.waitFor(() => expect(first.uploads.offsets(jobId).phase).toBe('receiving'), { timeout: 10_000, interval: 20 });
+    await first.uploads.appendChunk(jobId, 0, { start: 0, end: 3, total: 10 }, Readable.from([Buffer.from('half')]));
+    const workDir = path.join(configDir, 'work', String(jobId));
+    expect(existsSync(path.join(workDir, '0.part'))).toBe(true);
+
+    const stopping = Date.now();
+    await first.stop(10_000);
+    // The shutdown's cancel ends the wait for the browser; the grace is not spent on it.
+    expect(Date.now() - stopping).toBeLessThan(5000);
+
+    const second = await startRaw(configDir, {}, []);
+    expect(second.db.select().from(jobs).where(eq(jobs.id, jobId)).get()).toMatchObject({ status: 'failed', message: 'interrupted' });
+    expect(existsSync(workDir)).toBe(false);
+    // The upload lived in the first process: the browser's next chunk finds nothing (a 404).
+    const rest = { start: 4, end: 9, total: 10 };
+    await expect(second.uploads.appendChunk(jobId, 0, rest, Readable.from([Buffer.from('rest!!')]))).rejects.toBeInstanceOf(NotFoundError);
+    expect(() => second.uploads.offsets(jobId)).toThrow(NotFoundError);
   });
 });
 

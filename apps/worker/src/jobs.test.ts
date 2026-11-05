@@ -300,6 +300,25 @@ describe('JobQueue', () => {
     await t.queue.drain();
   });
 
+  it('updateView removes a key patched to undefined, so the next frame does not carry it (R248c)', async () => {
+    const t = setup(1);
+    const a = await t.queue.enqueue('v1', 'auto');
+    await settle();
+    t.queue.updateView(a, { waiting: { reason: 'browser', gives_up_at: '2026-10-25T10:30:00.000Z' } });
+    expect(t.events.at(-1)).toMatchObject({ type: 'job', job: { id: a, waiting: { reason: 'browser' } } });
+    const frames = t.events.length;
+
+    t.queue.updateView(a, { waiting: undefined });
+    expect(Object.keys(t.queue.view(a) ?? {})).not.toContain('waiting');
+    // The bus sends the throttled frame on its trailing edge.
+    await vi.waitFor(() => expect(t.events).toHaveLength(frames + 1), { timeout: 2000 });
+    const last = t.events.at(-1);
+    expect(last).toMatchObject({ type: 'job', job: { id: a } });
+    expect(last?.type === 'job' ? Object.keys(last.job) : undefined).not.toContain('waiting');
+    t.started[0]?.resolve('success');
+    await t.queue.drain();
+  });
+
   it('marks the row failed when run rejects, and the next job still runs', async () => {
     const t = setup(1);
     const a = await t.queue.enqueue('v1', 'auto');

@@ -8,6 +8,7 @@ import type { JobRow } from '@aim/core/db';
 import type { StateSnapshot } from '@aim/core/events';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import type { ExporterType, FileResult, MediaFile, Source, SourceFile, SourceSession } from '@aim/core/plugins';
+import { uploadVolumeId } from '@aim/core/upload';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
@@ -377,6 +378,22 @@ describe('retry failed files', () => {
 
   it('rejects an unknown job with NotFoundError', async () => {
     await expect(requestRetry(deps, 99_999)).rejects.toBeInstanceOf(NotFoundError);
+  });
+
+  it('refuses to retry an upload job: its files come from the browser', async () => {
+    const volumeId = uploadVolumeId('e'.repeat(32));
+    worker.db.insert(volumes).values({ id: volumeId, model: 'Upload' }).run();
+    const original = worker.db
+      .insert(jobs)
+      .values({ volume_id: volumeId, trigger: 'manual', status: 'partial' })
+      .returning({ id: jobs.id })
+      .get().id;
+    worker.db.insert(jobFiles).values({ job_id: original, relpath: 'IMG_0001.JPG', size: 5, mtime: 0, status: 'failed' }).run();
+
+    const e = await rejectionOf(requestRetry(deps, original));
+    expect(e).toBeInstanceOf(ConflictError);
+    expect(e).toHaveProperty('message', 'Upload the files again');
+    expect(worker.db.select().from(jobs).where(eq(jobs.retry_of, original)).all()).toEqual([]);
   });
 });
 

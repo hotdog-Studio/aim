@@ -4,6 +4,7 @@ import type { Db, ExportResultRow, JobFileRow } from '@aim/core/db';
 import { extOf, mediaKindOf } from '@aim/core/media';
 import { resolveSettings } from '@aim/core/rules';
 import type { AppSettings, ExporterInstance } from '@aim/core/settings';
+import { isUploadVolume } from '@aim/core/upload';
 import { parseRules } from './devices.ts';
 import type { DeviceManager } from './devices.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
@@ -138,8 +139,9 @@ export function planRetry(db: Db, jobId: number, app?: AppSettings): RetryPlan {
 
 /**
  * Queues a retry of `jobId` on its card and returns the new job's id. NotFoundError for an
- * unknown job; ConflictError when the card is not connected, when it is ignored (as for an
- * import), when nothing is retryable, or (from the queue) when the card is busy.
+ * unknown job; ConflictError for an upload's job ("Upload the files again"), when the card is not
+ * connected, when it is ignored (as for an import), when nothing is retryable, or (from the
+ * queue) when the card is busy.
  */
 export async function requestRetry(
   deps: { db: Db; devices: DeviceManager; queue: JobQueue },
@@ -153,6 +155,8 @@ export async function requestRetry(
     .get();
   if (job === undefined) throw new NotFoundError(`Unknown job ${jobId}`);
   const { volumeId } = job;
+  // An upload's files come from the browser, which sends them again with its next upload.
+  if (volumeId !== null && isUploadVolume(volumeId)) throw new ConflictError('Upload the files again');
   if (volumeId === null || deps.devices.get(volumeId) === undefined) throw new ConflictError('Card not connected');
   if (job.ignored) throw new ConflictError('Card is ignored');
   // The plan's files, without resolving their instances.

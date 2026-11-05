@@ -41,9 +41,11 @@ import { SettingsStore } from './settings-store.ts';
 import { BlockSource } from './sources/block.ts';
 import { FakeSource } from './sources/fake.ts';
 import { PtpSource } from './sources/ptp.ts';
+import { UploadSource } from './sources/upload.ts';
 import { commandExists, run } from './sys.ts';
 import { thumbsForJob } from './thumbs.ts';
 import { ensureWorkerToken } from './token.ts';
+import { UploadRegistry } from './uploads/registry.ts';
 
 export interface WorkerOptions {
   configDir: string;
@@ -60,7 +62,8 @@ export interface WorkerOptions {
   log?: (line: string) => void;
   /**
    * Card sources; default: fake cards under AIM_FAKE_DEVICES, else block devices, plus PTP cameras
-   * when gphoto2 is on PATH (without AIM_FAKE_DEVICES) or AIM_PTP=1.
+   * when gphoto2 is on PATH (without AIM_FAKE_DEVICES) or AIM_PTP=1. The upload source is always
+   * added after them.
    */
   sources?: Source[];
   /** The rclone rc API's loopback `host:port`; default 127.0.0.1:5572 (tests pass a free port). */
@@ -87,6 +90,8 @@ export interface WorkerHandle extends Stoppable {
   settings: SettingsStore;
   plugins: PluginRegistry;
   queue: JobQueue;
+  /** The browser uploads in progress, which the upload source lists as cards. */
+  uploads: UploadRegistry;
   /** Notification delivery; `drain()` waits for every queued message. */
   notify: NotifyQueue;
   /** The whole shutdown: running jobs get `graceMs` (default 30 s) to end, then everything closes. */
@@ -263,9 +268,18 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
 
   try {
     migrateDb(db, { migrationsFolder: opts.migrationsFolder ?? migrationsBeside(import.meta.dirname) });
-    const sources = opts.sources ?? (await defaultSources(env, log));
     const settings = new SettingsStore(db, env, { log: opts.log });
     settings.load();
+    // The browser uploads in progress, in memory only; the upload source lists each as a card.
+    const uploads = new UploadRegistry({
+      // The importer's own work dir for the job: the files arrive where its other phases read them.
+      workDirOf: (id) => path.join(opts.configDir, 'work', String(id)),
+      resumeWindowMs: () => settings.get().general.upload_resume_window_s * 1000,
+      updateView: (id, patch) => queue.updateView(id, patch),
+      jobView: (id) => queue.view(id),
+      log,
+    });
+    const sources = [...(opts.sources ?? (await defaultSources(env, log))), new UploadSource(uploads)];
     const interrupted = await recover(db, opts.configDir, sources, settings.get(), log);
     const token = await ensureWorkerToken(opts.configDir, { log: opts.log });
     // One rcd for every rclone instance, started on first use; the shutdown stops it, so no
@@ -331,7 +345,14 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       bus,
       maxConcurrent: () => settings.get().general.max_concurrent_jobs,
       run: (job, token) => runImport(importDeps, job, token),
-      onFinished: (job, status) => reportToDevice(db, devices, job, status),
+      onFinished: async (job, status) => {
+        try {
+          await reportToDevice(db, devices, job, status);
+        } finally {
+          // An upload ends with its job: a later chunk finds nothing (404).
+          uploads.drop(job.id);
+        }
+      },
       notify: (ev) => notify.dispatch(ev),
     });
     const importDeps: ImportDeps = {
@@ -407,6 +428,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       settings,
       plugins,
       queue,
+      uploads,
       notify,
       stopAccepting: () => {
         devices.stop().catch((e: unknown) => log(`device poll ended with an error: ${messageOf(e)}`));

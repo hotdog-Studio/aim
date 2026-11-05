@@ -42,13 +42,21 @@ export class JobProgress {
    * ETA count from the phase's start.
    */
   downloaded(bytes: number, file: string): void {
+    this.received(bytes, file);
+  }
+
+  /**
+   * Bytes of a partly received file (chunks): counted toward bytes_done, rate and ETA like
+   * `downloaded`; `downloaded` for an upload session's file then adds no bytes (the chunks did).
+   */
+  received(bytes: number, current: string): void {
     this.downloadedBytes += bytes;
     const elapsed = (this.clock() - this.phaseStartedAt) / 1000;
     const rate = elapsed > 0 ? Math.round(this.downloadedBytes / elapsed) : 0;
     const left = Math.max(0, this.bytesTotal - this.downloadedBytes);
     this.push({
       bytes_done: Math.min(this.bytesTotal, this.downloadedBytes),
-      current_file: file,
+      current_file: current,
       rate_bps: rate,
       eta_s: rate > 0 ? Math.round(left / rate) : null,
     });
