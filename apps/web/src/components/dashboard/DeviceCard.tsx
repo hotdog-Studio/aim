@@ -23,11 +23,14 @@ export interface DeviceCardProps {
   onUnmount(): Promise<void>;
   onIgnore(): Promise<void>;
   onCancel(): Promise<void>;
+  /** A waiting upload's "Go on without the rest": the job goes on with the files that arrived. Without it the row offers only Cancel. */
+  onFinishUpload?(): Promise<void>;
 }
 
-type Action = 'import' | 'unmount' | 'ignore' | 'cancel';
+type Action = 'import' | 'unmount' | 'ignore' | 'cancel' | 'finish';
+type BadgeLook = Readonly<{ text: string; tone: Tone }>;
 
-const BADGES: Record<Exclude<DeviceState, 'error'>, { text: string; tone: Tone }> = {
+const BADGES: Record<Exclude<DeviceState, 'error'>, BadgeLook> = {
   detected: { text: 'Detected', tone: 'muted' },
   not_camera: { text: 'Not a camera card', tone: 'muted' },
   ignored: { text: 'Ignored', tone: 'muted' },
@@ -35,23 +38,69 @@ const BADGES: Record<Exclude<DeviceState, 'error'>, { text: string; tone: Tone }
   importing: { text: 'Importing', tone: 'info' },
   done: { text: 'Safe to remove', tone: 'ok' },
 };
+/** `done` for a source with nothing to remove (a drop folder, an upload). */
+const IMPORTED: BadgeLook = { text: 'Imported', tone: 'ok' };
+/** An upload whose browser has sent nothing for a while (R248c). */
+const WAITING_FOR_BROWSER: BadgeLook = { text: 'Waiting for the browser', tone: 'warn' };
 
 const IMPORTABLE: ReadonlySet<DeviceState> = new Set(['waiting', 'done', 'detected', 'error']);
 
-function badgeOf(device: DeviceView): { text: string; tone: Tone } {
-  return device.state === 'error' ? { text: device.message || 'Error', tone: 'fail' } : BADGES[device.state];
+/** The sources with something to unplug: only they offer Unmount, and their `done` reads "Safe to remove" (R243). */
+const REMOVABLE: ReadonlySet<DeviceView['sourceKind']> = new Set(['block', 'fake', 'ptp']);
+
+/** How often a waiting upload's countdown reads the clock again; no event arrives while the browser is quiet. */
+const COUNTDOWN_TICK_MS = 15_000;
+
+function badgeOf(device: DeviceView, waitingForBrowser: boolean): BadgeLook {
+  if (device.state === 'error') return { text: device.message || 'Error', tone: 'fail' };
+  if (waitingForBrowser) return WAITING_FOR_BROWSER;
+  if (device.state === 'done' && !REMOVABLE.has(device.sourceKind)) return IMPORTED;
+  return BADGES[device.state];
 }
 
-/** The thin bar (named after the card), `copying · 118/340 · 84 MB/s · ETA 51 s`, the current file and one line per exporter. */
+/** Whole minutes from `now` until the instant `iso`, rounded up and never below 0. */
+function minutesUntil(iso: string, now: number): number {
+  return Math.max(0, Math.ceil((Date.parse(iso) - now) / 60_000));
+}
+
+/**
+ * A quiet upload's line, `receiving · paused · 118/203 · resumes when the page reopens · gives
+ * up in 28 min`, counting the minutes down by itself.
+ */
+function PausedLine({ job, givesUpAt }: Readonly<{ job: JobView; givesUpAt: string }>): ReactElement {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), COUNTDOWN_TICK_MS);
+    return () => clearInterval(timer);
+  }, []);
+  const line =
+    `${job.phase} · paused · ${job.files_done}/${job.files_total} · resumes when the page reopens · ` +
+    `gives up in ${minutesUntil(givesUpAt, now)} min`;
+  // The server's clock and the browser's may round to different minutes; the browser's shows from its next tick.
+  return (
+    <p className="font-mono" suppressHydrationWarning>
+      {line}
+    </p>
+  );
+}
+
+/**
+ * The thin bar (named after the card), `copying · 118/340 · 84 MB/s · ETA 51 s` (or a quiet
+ * upload's paused line), the current file and one line per exporter.
+ */
 function Progress({ job, name }: Readonly<{ job: JobView; name: string }>): ReactElement {
   // Bytes move the bar smoothly through large files; before the scan knows them, files do.
   const [value, max] = job.bytes_total > 0 ? [job.bytes_done, job.bytes_total] : [job.files_done, job.files_total];
   return (
     <div className="mt-1 space-y-0.5">
       <ProgressBar value={value} max={max} label={`Import of ${name}`} />
-      <p className="font-mono">
-        {`${job.phase} · ${job.files_done}/${job.files_total} · ${formatRate(job.rate_bps)} · ETA ${formatEta(job.eta_s)}`}
-      </p>
+      {job.waiting ? (
+        <PausedLine job={job} givesUpAt={job.waiting.gives_up_at} />
+      ) : (
+        <p className="font-mono">
+          {`${job.phase} · ${job.files_done}/${job.files_total} · ${formatRate(job.rate_bps)} · ETA ${formatEta(job.eta_s)}`}
+        </p>
+      )}
       {job.current_file && <p className="truncate font-mono text-zinc-600 dark:text-zinc-400">{job.current_file}</p>}
       {job.exporters.length > 0 && (
         <ul className="text-zinc-600 dark:text-zinc-400">
@@ -69,6 +118,9 @@ function Progress({ job, name }: Readonly<{ job: JobView; name: string }>): Reac
 /**
  * One bordered row per connected volume: name, model, size and state badge on the left, the
  * actions on the right; progress while importing; new-file count, warning and notes below.
+ * A drop folder or an upload has nothing to unmount or remove: no Unmount, and `done` reads
+ * "Imported"; an upload's model reads "Upload", and while its browser is quiet the row turns
+ * amber and offers "Go on without the rest" beside Cancel (R243, R248c).
  * The cancel prompt takes the focus on No, the safe choice, and its buttons are described by its
  * question; once it closes, the focus goes back to Cancel (while the import still shows it).
  */
@@ -80,6 +132,7 @@ export function DeviceCard({
   onUnmount,
   onIgnore,
   onCancel,
+  onFinishUpload,
 }: Readonly<DeviceCardProps>): ReactElement {
   const [busy, setBusy] = useState<Action>();
   const [error, setError] = useState<string>();
@@ -115,9 +168,12 @@ export function DeviceCard({
   }
 
   const importing = device.state === 'importing';
-  const badge = badgeOf(device);
+  const removable = REMOVABLE.has(device.sourceKind);
+  const waitingForBrowser = importing && job?.waiting !== undefined;
+  const badge = badgeOf(device, waitingForBrowser);
   const name = device.nickname ?? device.label ?? device.id;
-  const model = [device.vendor, device.model].filter(Boolean).join(' ');
+  // An upload's "device" is the sending browser: the row names the source instead.
+  const model = device.sourceKind === 'upload' ? 'Upload' : [device.vendor, device.model].filter(Boolean).join(' ');
   // The worker's note ('Auto-import is off', 'Unmounted'); an error's is already the badge.
   const note = device.state !== 'error' && device.message !== device.warning ? device.message : undefined;
 
@@ -147,7 +203,7 @@ export function DeviceCard({
               Set rules first
             </Link>
           )}
-          {!importing && (
+          {!importing && removable && (
             <Button size="sm" loading={busy === 'unmount'} onClick={() => void run('unmount', onUnmount)}>
               Unmount
             </Button>
@@ -155,6 +211,11 @@ export function DeviceCard({
           {!importing && (
             <Button size="sm" loading={busy === 'ignore'} onClick={() => void run('ignore', onIgnore)}>
               Ignore
+            </Button>
+          )}
+          {waitingForBrowser && onFinishUpload && !confirmCancel && (
+            <Button size="sm" loading={busy === 'finish'} onClick={() => void run('finish', onFinishUpload)}>
+              Go on without the rest
             </Button>
           )}
           {importing && !confirmCancel && (

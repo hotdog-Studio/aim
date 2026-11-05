@@ -2,13 +2,14 @@
 
 import { useRef, useState } from 'react';
 import type { ReactElement } from 'react';
+import { isUploadVolume } from '@aim/core/upload';
 import { ApiError, api } from '../../lib/api.ts';
 import type { DestinationFolder, JobDetail } from '../../server/queries.ts';
 import { Button } from '../ui/Button.tsx';
 import { ERROR, MUTED } from '../ui/text.ts';
 
 export interface JobActionsProps {
-  job: Pick<JobDetail, 'id' | 'files_failed' | 'files_retryable'>;
+  job: Pick<JobDetail, 'id' | 'files_failed' | 'files_retryable' | 'volume_id'>;
   /** Where the job's files landed, one entry per folder exporter that wrote any; without one there is no folder to open. */
   destinations?: readonly DestinationFolder[];
   /** Runs once the worker accepts the retry, with the new job's id. Default: open that job, or reload. */
@@ -22,8 +23,14 @@ function openRetry(jobId: number | undefined): void {
   else window.location.assign(`/jobs/${jobId}`);
 }
 
-/** Why Retry is disabled: the job's failures are all card read errors, which the worker never retries, or it has none. */
-function nothingToRetry(job: Pick<JobDetail, 'files_failed'>): string {
+/**
+ * Why Retry is disabled, or undefined when it is not: an upload's source is the browser that sent
+ * it, so its files are uploaded again (R242); any other job's failures are all card read errors,
+ * which the worker never retries, or it has none.
+ */
+function retryRefusal(job: JobActionsProps['job']): string | undefined {
+  if (job.volume_id !== null && isUploadVolume(job.volume_id)) return 'Upload the files again';
+  if (job.files_retryable > 0) return undefined;
   return (job.files_failed ?? 0) > 0 ? 'Nothing to retry: card read errors are not retryable' : 'No failed or partial files to retry';
 }
 
@@ -31,10 +38,11 @@ function nothingToRetry(job: Pick<JobDetail, 'files_failed'>): string {
  * The job's actions. "Retry failed" re-runs the retryable files (`files_retryable`: partial, and
  * failed other than by a card read error, what the worker's retry takes) as a new job; without
  * any it is disabled and says why, also for a job partial only from transform failures, whose
- * files all landed (R141). "Open destination folder" shows the folder's path inline to copy (a
- * browser cannot open a folder on the server), falling back to selecting the text when the
- * clipboard refuses. A job with several folder exporters has one per exporter, named after it;
- * one folder shows at a time.
+ * files all landed (R141). An upload's is always disabled, saying to upload the files again
+ * (R242). "Open destination folder" shows the folder's path inline to copy (a browser cannot
+ * open a folder on the server), falling back to selecting the text when the clipboard refuses.
+ * A job with several folder exporters has one per exporter, named after it; one folder shows at
+ * a time.
  */
 export function JobActions({ job, destinations = NO_DESTINATIONS, onRetried = openRetry }: Readonly<JobActionsProps>): ReactElement {
   const [busy, setBusy] = useState(false);
@@ -42,7 +50,7 @@ export function JobActions({ job, destinations = NO_DESTINATIONS, onRetried = op
   const [open, setOpen] = useState<string>(); // the exporter whose folder shows
   const [copy, setCopy] = useState<'copied' | 'by-hand'>();
   const path = useRef<HTMLInputElement>(null);
-  const retryable = job.files_retryable > 0;
+  const refusal = retryRefusal(job);
   const several = destinations.length > 1;
   const shown = destinations.find((d) => d.exporterId === open);
   /** A destination's own words: its exporter's name, when there are several to tell apart. */
@@ -78,8 +86,8 @@ export function JobActions({ job, destinations = NO_DESTINATIONS, onRetried = op
       <div className="flex flex-wrap items-center gap-2">
         <Button
           loading={busy}
-          disabled={!retryable}
-          title={retryable ? undefined : nothingToRetry(job)}
+          disabled={refusal !== undefined}
+          title={refusal}
           onClick={() => void retry()}
         >
           Retry failed

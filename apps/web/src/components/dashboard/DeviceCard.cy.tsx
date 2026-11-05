@@ -253,3 +253,119 @@ describe('<DeviceCard> actions', () => {
     cy.contains('button', 'Unmount').should('be.enabled');
   });
 });
+
+describe('<DeviceCard> by source', () => {
+  it('keeps Unmount and "Safe to remove" for a card reader and a camera', () => {
+    for (const sourceKind of ['block', 'ptp'] as const) {
+      mountCard({ device: device({ sourceKind, state: 'done' }) });
+      badgeShouldBe('Safe to remove', 'ok');
+      buttonsShouldBe(['Import ▾', 'Unmount', 'Ignore']);
+      cy.contains('[data-tone]', 'Imported').should('not.exist');
+    }
+  });
+
+  it('reads Imported for a drop folder when done, with Import ▾ and Ignore but no Unmount', () => {
+    mountCard({ device: device({ sourceKind: 'drop', state: 'done', label: 'phone', vendor: undefined, model: 'Drop folder' }) });
+    badgeShouldBe('Imported', 'ok');
+    cy.contains('[data-tone]', 'Safe to remove').should('not.exist');
+    buttonsShouldBe(['Import ▾', 'Ignore']);
+  });
+
+  it('offers a settling drop folder Import ▾ and Ignore but no Unmount', () => {
+    mountCard({ device: device({ sourceKind: 'drop', state: 'detected', message: 'Settling…', vendor: undefined, model: 'Drop folder' }) });
+    cy.contains('Settling…').should('be.visible');
+    buttonsShouldBe(['Import ▾', 'Ignore']);
+  });
+
+  it('reads Imported for an upload when done, with no Unmount', () => {
+    mountCard({ device: device({ sourceKind: 'upload', state: 'done' }) });
+    badgeShouldBe('Imported', 'ok');
+    buttonsShouldBe(['Import ▾', 'Ignore']);
+    cy.contains('button', 'Unmount').should('not.exist');
+  });
+});
+
+describe('<DeviceCard> an upload', () => {
+  const NOW = Date.UTC(2026, 10, 5, 12, 0, 0);
+  const upload = device({
+    id: 'upload-0f1e2d3c4b5a69788796a5b4c3d2e1f0',
+    sourceKind: 'upload',
+    state: 'importing',
+    jobId: 21,
+    label: 'iPhone · Safari',
+    vendor: undefined,
+    model: undefined,
+    size: undefined,
+    fstype: 'upload',
+  });
+  const receiving: JobView = {
+    id: 21,
+    volume_id: upload.id,
+    status: 'running',
+    phase: 'receiving',
+    files_done: 118,
+    files_total: 203,
+    bytes_done: 1.2e9,
+    bytes_total: 1.7e9,
+    rate_bps: 4.2e6,
+    eta_s: 360,
+    current_file: 'IMG_0412.HEIC',
+    exporters: [],
+  };
+  // The browser went quiet; the worker gives up 27.5 minutes from NOW.
+  const waiting: JobView = {
+    ...receiving,
+    rate_bps: 0,
+    eta_s: null,
+    waiting: { reason: 'browser', gives_up_at: new Date(NOW + 27.5 * 60_000).toISOString() },
+  };
+
+  it('is an ordinary row: the name, Upload as its model, the receiving line and Cancel, no Unmount', () => {
+    mountCard({ device: upload, job: receiving, onFinishUpload: cy.stub().as('finish').resolves() });
+    cy.contains('iPhone · Safari').should('have.class', 'font-semibold');
+    cy.contains('span', /^Upload$/).should('be.visible');
+    badgeShouldBe('Importing', 'info');
+    cy.contains('receiving · 118/203 · 4.2 MB/s · ETA 6 min 00 s');
+    cy.contains('IMG_0412.HEIC').should('have.class', 'font-mono');
+    buttonsShouldBe(['Cancel']);
+  });
+
+  it('turns amber while the browser is quiet, says when it gives up, and goes on without the rest', () => {
+    cy.clock(NOW, ['Date']);
+    mountCard({ device: upload, job: waiting, onFinishUpload: cy.stub().as('finish').resolves() });
+    badgeShouldBe('Waiting for the browser', 'warn');
+    cy.contains('receiving · paused · 118/203 · resumes when the page reopens · gives up in 28 min');
+    buttonsShouldBe(['Go on without the rest', 'Cancel']);
+    cy.contains('button', 'Go on without the rest').click();
+    cy.get('@finish').should('have.been.calledOnceWithExactly');
+    cy.get('@cancel').should('not.have.been.called');
+  });
+
+  it('counts the minutes down while it waits, never below 0', () => {
+    cy.clock(NOW, ['Date', 'setInterval', 'clearInterval']);
+    mountCard({ device: upload, job: waiting, onFinishUpload: cy.stub().as('finish').resolves() });
+    cy.contains('gives up in 28 min').should('be.visible');
+    cy.tick(60_000);
+    cy.contains('gives up in 27 min').should('be.visible');
+    cy.tick(30 * 60_000);
+    cy.contains('gives up in 0 min').should('be.visible');
+  });
+
+  it('shows a refused finish inline and lets it be tried again', () => {
+    mountCard({ device: upload, job: waiting, onFinishUpload: cy.stub().as('finish').rejects(new ApiError(409, 'Upload is not receiving')) });
+    cy.contains('button', 'Go on without the rest').click();
+    cy.get('[role=alert]').should('have.text', 'Upload is not receiving');
+    cy.contains('button', 'Go on without the rest').should('be.enabled');
+  });
+
+  it('hides the way on while the cancel prompt is open, and without a finish command', () => {
+    mountCard({ device: upload, job: waiting, onFinishUpload: cy.stub().as('finish').resolves() });
+    cy.contains('button', 'Cancel').click();
+    buttonsShouldBe(['Yes, cancel', 'No']);
+    cy.contains('button', 'No').click();
+    buttonsShouldBe(['Go on without the rest', 'Cancel']);
+    mountCard({ device: upload, job: waiting });
+    badgeShouldBe('Waiting for the browser', 'warn');
+    buttonsShouldBe(['Cancel']);
+  });
+});

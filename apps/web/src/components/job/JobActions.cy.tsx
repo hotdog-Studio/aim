@@ -1,9 +1,24 @@
 import { JobActions } from './JobActions.tsx';
 
-const job = { id: 9, files_failed: 2, files_retryable: 2 };
+const job = { id: 9, files_failed: 2, files_retryable: 2, volume_id: 'SONY-1' };
 const nas = { exporterId: 'nas', name: 'NAS', path: '/photos/2026/10' };
 
 describe('<JobActions>', () => {
+  it('offers no retry of an upload, whose files only the browser has, and says to upload them again (R242)', () => {
+    cy.intercept('POST', '/api/jobs/9/retry', cy.spy().as('retry'));
+    cy.mount(<JobActions job={{ ...job, volume_id: 'upload-0f1e2d3c4b5a69788796a5b4c3d2e1f0' }} />);
+    cy.contains('button', 'Retry failed').should('be.disabled').and('have.attr', 'title', 'Upload the files again');
+    // Nothing retryable either: the upload's hint still wins over the card's.
+    cy.mount(<JobActions job={{ ...job, files_retryable: 0, volume_id: 'upload-0f1e2d3c4b5a69788796a5b4c3d2e1f0' }} />);
+    cy.contains('button', 'Retry failed').should('be.disabled').and('have.attr', 'title', 'Upload the files again');
+    cy.get('@retry').should('not.have.been.called');
+  });
+
+  it('retries a job without a volume like any other', () => {
+    cy.mount(<JobActions job={{ ...job, volume_id: null }} />);
+    cy.contains('button', 'Retry failed').should('be.enabled').and('not.have.attr', 'title');
+  });
+
   it('cannot retry a job with nothing retryable', () => {
     cy.intercept('POST', '/api/jobs/9/retry', cy.spy().as('retry'));
     cy.mount(<JobActions job={{ ...job, files_failed: 0, files_retryable: 0 }} />);

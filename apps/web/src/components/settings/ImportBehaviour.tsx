@@ -26,6 +26,7 @@ const NUMBERS: ReadonlyArray<{ key: GeneralNumber; label: string; min: number; m
   { key: 'poll_interval_s', label: 'Poll interval (seconds)', min: 1, max: 30 },
   { key: 'max_concurrent_jobs', label: 'Concurrent jobs', min: 1, max: 4 },
   { key: 'thumb_size', label: 'Thumbnail size (px)', min: 64, max: 512 },
+  { key: 'upload_resume_window_s', label: 'Upload patience (seconds)', min: 60, max: 86400 },
 ];
 
 /**

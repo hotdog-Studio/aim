@@ -76,6 +76,16 @@ describe('the Import behaviour form', () => {
     expect(sent.thumb_size).toBeNaN();
     expect(sent.extensions).toBe('jpg,arw');
   });
+
+  it('holds the upload patience as text and keeps it on the way back, so saving the section never resets it (R252)', () => {
+    const general = { ...defaultSettings().general, upload_resume_window_s: 3600 };
+    const form = generalFormOf(general);
+    expect(form.upload_resume_window_s).toBe('3600');
+    expect(generalFrom(form)).toEqual(general);
+    expect(generalFrom({ ...form, upload_resume_window_s: '900' }).upload_resume_window_s).toBe(900);
+    expect(generalFrom({ ...form, upload_resume_window_s: '' })).not.toHaveProperty('upload_resume_window_s');
+    expect(generalClaims()).toContainEqual({ path: 'general.upload_resume_window_s', nested: false });
+  });
 });
 
 describe('pipeline order', () => {
