@@ -70,6 +70,19 @@ declare global {
       jobs(): Chainable<JobItem[]>;
       /** Polls `/api/jobs` until the newest job after `options.after` has ended; yields it. */
       waitForJob(options?: WaitForJobOptions): Chainable<JobItem>;
+      /**
+       * Picks `files` in the open upload panel's "Choose photos…" input (the one with `multiple`;
+       * hidden behind its button, so forced), as the browser's file dialog would hand them over.
+       */
+      uploadFiles(files: readonly FileReferenceObject[]): Chainable<JQuery<HTMLElement>>;
+      /**
+       * Holds the uploader's first look at its job's offsets (`GET /api/uploads/<job>`), so it
+       * sends no byte until `cy.releaseUpload()`: a few small files otherwise arrive within a frame
+       * of the job starting to receive, and its row would never be seen `receiving`.
+       */
+      holdUpload(): Chainable<void>;
+      /** Lets the upload `cy.holdUpload()` held go on. */
+      releaseUpload(): Chainable<void>;
     }
   }
 }
@@ -82,8 +95,13 @@ const JOB_TIMEOUT_MS = 60_000;
 const WORKER_START_MS = 30_000;
 const WORKER_RETRY_MS = 250;
 
+/** The uploader's offsets: `GET /api/uploads/<job>`, which it asks before it sends a byte. */
+const UPLOAD_OFFSETS = /\/api\/uploads\/\d+$/;
+
 /** The CSRF token of the session the commands use; none before a login and after a reset. */
 let csrf: string | undefined;
+/** Lets the upload `cy.holdUpload()` held go on; none before it is first called. */
+let releaseHeld: (() => void) | undefined;
 
 function csrfToken(): string {
   if (csrf === undefined) throw new Error('No session: run cy.setupAndLogin() first (cy.resetAim() ends the session)');
@@ -180,6 +198,20 @@ Cypress.Commands.add('addFolderExporter', (name, root, options = {}) => {
 Cypress.Commands.add('jobs', () =>
   cy.request<{ items: JobItem[] }>('/api/jobs').then((res) => res.body.items),
 );
+
+Cypress.Commands.add('uploadFiles', (files) => cy.get('input[type=file][multiple]').selectFile([...files], { force: true }));
+
+Cypress.Commands.add('holdUpload', () => {
+  const held = new Promise<void>((resolve) => {
+    releaseHeld = resolve;
+  });
+  // A route handler's promise is awaited before the request goes on to the stack.
+  cy.intercept('GET', UPLOAD_OFFSETS, () => held);
+});
+
+Cypress.Commands.add('releaseUpload', () => {
+  releaseHeld?.();
+});
 
 // The catalogue looked at every JOB_POLL_MS until the job has ended or `timeout` passed.
 Cypress.Commands.add('waitForJob', ({ after = 0, timeout = JOB_TIMEOUT_MS } = {}) =>

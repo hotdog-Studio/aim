@@ -17,7 +17,7 @@ describe('auto-import', () => {
     // Second in order, so the job's files settle one a second (R185); it writes its own root.
     cy.addExporter('slow-exporter', 'slow', { root: `${out.stack}/slow`, delay_ms: SLOW_MS });
     cy.visit('/');
-    cy.contains('Plug in a camera or card reader.').should('be.visible');
+    cy.contains('Plug in a camera or card reader, or upload photos.').should('be.visible');
     cy.plug('basic');
 
     cy.contains('li', 'basic').as('card');

@@ -30,6 +30,26 @@ export const BASIC_MEDIA: readonly string[] = [
  */
 export const BASIC_DATED: readonly string[] = BASIC_MEDIA.map((name) => `2026/2026-10-23/${name}`);
 
+/** The mtime of every file on `basic` (test/fixtures/cards.ts `OCT_23`). */
+const BASIC_MTIME = Date.parse('2026-10-23T10:00:00Z');
+
+/**
+ * All seven of `basic`'s files as the upload panel's photo picker gets them from a desktop browser:
+ * the five media, the GoPro proxy (ignored, file type) and the AppleDouble file (ignored, hidden),
+ * read from the fixture card (paths from apps/web), each with the card's mtime as its
+ * `lastModified`. Cypress would stamp the pick time instead, and the clip, which carries no date of
+ * its own, would then be filed under the day the spec ran.
+ */
+export const BASIC_PICK: readonly Cypress.FileReferenceObject[] = [
+  ...BASIC_MEDIA,
+  'GOPR0005.LRV',
+  '._DSC00001.JPG',
+].map((name) => ({
+  contents: `../../test/fixtures/cards/basic/DCIM/100MSDCF/${name}`,
+  fileName: name,
+  lastModified: BASIC_MTIME,
+}));
+
 export interface ExportRoot {
   /** The exporter's `root` in the container, under the allowed `/import`. */
   stack: string;

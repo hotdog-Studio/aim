@@ -20,7 +20,7 @@ describe('cancel', () => {
   it('stops the import mid-job on Cancel and keeps the files already copied', () => {
     cy.addExporter('slow-exporter', 'slow', { root: `${out.stack}/slow`, delay_ms: SLOW_MS });
     cy.visit('/');
-    cy.contains('Plug in a camera or card reader.').should('be.visible');
+    cy.contains('Plug in a camera or card reader, or upload photos.').should('be.visible');
     cy.plug('big');
 
     cy.contains('li', 'big').as('card');

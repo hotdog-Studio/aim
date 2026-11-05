@@ -11,7 +11,7 @@ plugged in as loop devices.
 | Unit | Vitest | `*.test.ts` beside the code | Pure logic: layout tokens, `lsblk` parsing, dedupe keys, settings schemas, Immich response mapping |
 | Integration | Vitest, a real SQLite file, temp dirs | `*.test.ts` beside the code | The importer, exporters, migrations and queries, the worker's HTTP API and events, the web's route handlers |
 | Component | Cypress component testing | `apps/web/src/**/*.cy.tsx` | Client components in isolation, with props, intercepted requests and a fake event stream |
-| End to end | Cypress against the built image | `apps/web/cypress/e2e/*.cy.ts` | Whole flows through the browser: first run, imports, re-inserts, layouts, retries, cancels, settings, phone width |
+| End to end | Cypress against the built image | `apps/web/cypress/e2e/*.cy.ts` | Whole flows through the browser: first run, imports, re-inserts, layouts, retries, cancels, settings, browser uploads, phone width |
 
 The container's supervisor, `scripts/start.mjs`, has its own `node:test` suite,
 `scripts/start.test.mjs`.
@@ -137,7 +137,21 @@ stack back to its first start: no user, no jobs, no cards, default settings.
 
 `scripts/smoke.mjs` checks the image over plain HTTP before Cypress runs. It creates a user, sets up
 a folder exporter and the drop-in transform, plugs in `basic`, and checks the five imported files,
-the derived `proxy` copy and a video thumbnail made by the image's `ffmpeg`.
+the derived `proxy` copy and a video thumbnail made by the image's `ffmpeg`. Then it uploads one
+photo as a browser would, from `second-camera`: it hashes it with `hash-wasm` (loaded through the
+worker's `package.json`, since pnpm does not make it resolvable from `scripts/`), posts the
+manifest to `/api/uploads/check` and `/api/uploads`, waits for the job to be receiving, sends the
+photo in one `PUT` chunk, waits for the job to end `success`, and checks the file under
+`e2e/import` byte for byte.
+
+The upload flow, `14-upload.cy.ts`, picks the `basic` card's seven files in the Dashboard's upload
+panel with `cy.uploadFiles(BASIC_PICK)` (the files from `test/fixtures/cards/basic`, each with the
+card's mtime as its `lastModified`, as a desktop browser reports it). It sees `7 files`, then
+`5 new · 0 already imported`, starts the upload and watches the row receive, then checks the job's
+counts and the files on disk, and that the same files picked again are `0 new · 5 already imported`
+with Start upload off. Five small files arrive within a frame of the job starting to receive, so
+`cy.holdUpload()` holds the uploader's first request for the job's offsets, and nothing is sent,
+until the spec has seen the row `receiving` and calls `cy.releaseUpload()`.
 
 ### Running them
 
@@ -181,8 +195,9 @@ docker run --rm --entrypoint rm -v "$PWD/e2e:/e2e" aim -rf /e2e/config /e2e/fake
 
 The specs in `apps/web/cypress/e2e/a11y/` run axe-core's WCAG 2.1 A and AA rules on every page and
 state, at 1280×800 and 375×812, light and dark, and walk each page with the Tab key; they are
-ordinary end-to-end specs, so the lane above runs them. `contrast.cy.tsx` among the component tests
-measures every colour pair the UI uses. With `CYPRESS_A11Y_SHOTS=1` and `--browser chrome` the same
+ordinary end-to-end specs, so the lane above runs them; `upload.cy.ts` covers the upload panel and
+an upload's row. `contrast.cy.tsx` among the component tests measures every colour pair the UI
+uses. With `CYPRESS_A11Y_SHOTS=1` and `--browser chrome` the same
 specs take the visual pass's screenshots and measurements into `apps/web/cypress/screenshots/`.
 [accessibility.md](accessibility.md) has what is checked, how to add a page, the visual pass's
 findings, the known exceptions and the measured ratios.

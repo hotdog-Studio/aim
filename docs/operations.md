@@ -555,6 +555,99 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
 - Later imports skip both copies as already imported: they share one dedupe key, so an exporter
   that has either copy counts as having both.
 
+## Browser uploads
+
+- "Upload photos…" at the head of the Dashboard's device list opens the upload panel in the page.
+  "Choose photos…" picks photos and videos; "Choose a folder…" picks a folder, on browsers that can
+  (desktop ones), and is not shown on the others.
+- The uploader belongs to the app, not the Dashboard: moving between Dashboard, Jobs and Cards does
+  not stop it. While it runs, a line under the top bar reads `Uploading · 118/203 · 4.2 MB/s` and
+  links to the Dashboard.
+- An upload is an ordinary job from Start upload on, so its Dashboard row, the catalogue,
+  notifications and per-card rules work as they do for a card. The row's model reads `Upload`; it
+  has Cancel but no Unmount, and it goes away when the job ends.
+- At most 10,000 files at a time. A card has one upload at a time: a second answers
+  `An upload from this device is already running`. An upload counts toward `max_concurrent_jobs`
+  and queues like any other job; the panel then says `Queued behind other imports`.
+- The files arrive in `/config/work/<job id>`, which is deleted when the job ends, so `/config` needs
+  room for them. Without it, Start upload answers `Not enough free space for this upload: need X, Y
+  free` and nothing is sent.
+
+### The card per browser
+
+- Each browser is a card of its own, `upload-<id>`: the id is random and kept in the browser's
+  storage. Its label is what the browser says about itself, such as `iPhone · Safari` or
+  `Windows · Chrome`, since a browser cannot read the device's name. Give it a nickname on Cards.
+- Nicknames, per-card rules and history work as for any card. "Forget history" on an upload card
+  makes its next upload send everything again.
+- "Upload as" lists this browser's card first, as `<name> (this device)`, then the other upload
+  cards. A browser that has lost its storage (cleared, or a private window) has no card yet: pick
+  its old card in the list to keep that card's history, or "New device…" for a new one.
+
+### The hash check
+
+- Before anything is created, the browser hashes every picked file (XXH128, the digest the folder
+  exporter stores) and AIM checks the list against the card's history. The panel shows
+  `218 files · 1.9 GB`, then `203 new · 15 already imported · 1.7 GB to send`.
+- Hidden files (`._*` and the like) and extensions outside the import list are ignored, and counted
+  under that line.
+- A file whose hash this card has imported before, for the exporters in play, is already imported,
+  whatever name or modified time the browser gives it. Phones hand over fresh copies with new times,
+  so the name and time alone would not catch a repeat.
+- The exporters line reads `inherits card rules: Immich, NAS`. Its change link picks the exporters
+  for this upload and checks the files again for them.
+- Only new files send a byte, and no job exists before Start upload. With nothing new, Start upload
+  is off and the panel says "Nothing new to upload".
+- Each file is hashed again when its last chunk lands. A file that changed after it was picked is
+  sent once more, then fails with `checksum mismatch`; it never lands under its name.
+
+### Resume, and the 30 minutes
+
+- A browser that goes quiet (the phone slept, the tab closed) leaves the job `receiving`. After 60
+  seconds without a chunk the row's badge turns amber, `Waiting for the browser`, and the row reads
+  `receiving · paused · 118/203 · resumes when the page reopens · gives up in 28 min`.
+- A tab that went to the background carries on by itself, from where each file had got to.
+- A reloaded page finds its upload and opens the panel with "Pick the same photos again to resume;
+  what already arrived is kept." The files picked again are matched by hash, and only what has not
+  arrived is sent.
+- The browser tells AIM once it has sent everything it can, so picking only some of the photos
+  again, or a file it cannot read, does not leave the job waiting.
+- After `upload_resume_window_s` without a chunk (Upload patience in Settings, Import behaviour;
+  1800 seconds by default, 30 minutes) the job goes on by itself, and its log says
+  `Upload of job <id>: no chunk for 30 min; going on without the files not received`. The time
+  counts only while the job is receiving, not while it is queued.
+- Going on imports the complete files and marks the rest `failed` with `not received`. The next
+  upload from that card sends them again.
+- A dropped connection shows "Reconnecting…", and the browser tries again, waiting longer each
+  time. An expired session shows "Signed out. Log in again to continue." and sends nothing more. If
+  the worker restarts during an upload, the job ends `failed` (interrupted) and the panel says
+  "The import service restarted; start the upload again."
+
+### Phones and HEIC
+
+- On a phone, "Choose photos…" opens the phone's own picker. The panel asks you to "Keep this page
+  open and your phone awake until the upload finishes.", and the page holds a screen wake lock
+  while it uploads, where the browser has one.
+- The iOS Photos app gives the browser a fresh copy of each shot, so its modified time is the time
+  you picked it. A HEIC arrives as a JPEG unless Settings, Photos, Transfer to Mac or PC is set to
+  Keep Originals. The hash check does not look at the time, so both are fine, and EXIF capture
+  dates still date the photos. A file with no capture date in it is dated by that pick time.
+
+### "Go on without the rest"
+
+- A waiting row has "Go on without the rest" beside Cancel, in any browser, so a desktop can finish
+  what a phone started. The job goes on at once with the complete files, and the rest are
+  `not received`, as when the patience runs out.
+- Cancel, on the row or in the panel, cancels the job and discards what had arrived.
+
+### Why Retry is off
+
+- An upload's files come from the browser, and AIM keeps none of them after the job, so there is
+  nothing to retry from. Retry failed is off on an upload's job, with the hint "Upload the files
+  again".
+- Uploading the same photos again sends only what the card is missing: the files that failed or
+  were not received, and those an exporter failed, for that exporter.
+
 ## Developing AIM
 
 - How to run each test suite, and what each preflight and CI lane proves, is in

@@ -121,7 +121,9 @@ Put AIM behind your reverse proxy for HTTPS. The session cookie is marked `Secur
 arrives over HTTPS, so the proxy must say so with `X-Forwarded-Proto`. The login limiter counts
 failures per client by the last `X-Forwarded-For` entry, so the proxy must append the client's
 address there too. The live dashboard uses server-sent events on `/api/events`, which a buffering
-proxy holds back. On nginx:
+proxy holds back. A browser upload sends its photos in chunks of 8 MiB, and AIM takes chunks of up
+to 16 MiB; nginx refuses a request body over 1 MB by default (`413 Request Entity Too Large`), so
+`/api/uploads/` gets 20 MB. Cloudflare's 100 MB request cap needs nothing. On nginx:
 
 ```nginx
 location / {
@@ -138,6 +140,14 @@ location /api/events {
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_buffering off;
     proxy_read_timeout 1h;
+}
+
+location /api/uploads/ {
+    proxy_pass http://127.0.0.1:8090;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    client_max_body_size 20m;
 }
 ```
 

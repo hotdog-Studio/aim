@@ -1,7 +1,7 @@
-// Flow 8 (spec "E2E", phone viewport): the dashboard and a job's page fit a phone's width, the
-// top bar wrapping so that every nav link stays on screen.
+// The phone viewport (spec "E2E"): the dashboard, a job's page and the upload panel fit a
+// phone's width, the top bar wrapping so that every nav link stays on screen.
 import type { JobItem } from '../support/commands.ts';
-import { exportRoot } from '../support/stack.ts';
+import { BASIC_PICK, exportRoot } from '../support/stack.ts';
 
 const out = exportRoot('08-mobile');
 const NAV = ['Dashboard', 'Jobs', 'Cards', 'Settings'];
@@ -60,6 +60,33 @@ describe('phone viewport', () => {
     // The files table and the log have loaded.
     cy.get('tr[id^="file-"]').should('have.length', 7);
     cy.contains('h2', 'Log').closest('section').find('ol li').should('have.length.greaterThan', 0);
+    fitsThePhone();
+  });
+
+  it('fits the upload panel with its files checked: every control on screen, no sideways scrolling', () => {
+    cy.addFolderExporter('nas', `${out.stack}/nas`);
+    cy.visit('/');
+    cy.window().its('innerWidth').should('eq', IPHONE_X_WIDTH);
+    cy.contains('button', 'Upload photos…').click();
+    cy.contains('h2', 'Upload photos').closest('section').as('panel');
+    cy.uploadFiles(BASIC_PICK);
+    // The checked panel shows the most: the chooser, both pickers, the counts, the exporters line, Start and Cancel.
+    cy.get('@panel').contains('p', /^5 new · 0 already imported · /).should('be.visible');
+    cy.get('@panel').contains('inherits card rules: nas').should('be.visible');
+    cy.get('@panel')
+      .find('button, select')
+      .should('have.length.at.least', 6)
+      .each(($control) => {
+        cy.wrap($control)
+          .should('be.visible')
+          .and(($el) => {
+            const page = $el[0]?.ownerDocument.defaultView;
+            const box = $el[0]?.getBoundingClientRect();
+            const name = $el.text() || String($el.prop('tagName'));
+            expect(box?.left, `${name}: left edge`).to.be.at.least(0);
+            expect(box?.right, `${name}: right edge`).to.be.at.most(page?.innerWidth ?? 0);
+          });
+      });
     fitsThePhone();
   });
 });

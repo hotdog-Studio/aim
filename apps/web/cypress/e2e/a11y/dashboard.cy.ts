@@ -29,13 +29,13 @@ describe('accessibility: dashboard', () => {
   it('no card and no exporter: the paused banner; the skip link and every control by keyboard', () => {
     cy.visit('/');
     cy.contains('output', 'No exporters enabled. Imports are paused.').should('be.visible');
-    cy.contains('Plug in a camera or card reader.').should('be.visible');
+    cy.contains('Plug in a camera or card reader, or upload photos.').should('be.visible');
     // Named in the tab, and one h1 for a screen reader (the top bar shows where you are).
     cy.title().should('equal', 'Dashboard · AIM');
     cy.get('h1').should('have.length', 1).and('have.text', 'Dashboard').and('have.class', 'sr-only');
     checkEveryLook();
 
-    tabThroughBothSizes({ atLeast: 12 }).should('deep.equal', [
+    tabThroughBothSizes({ atLeast: 13 }).should('deep.equal', [
       'Skip to content',
       'Dashboard',
       'Jobs',
@@ -47,6 +47,7 @@ describe('accessibility: dashboard', () => {
       'Dark',
       'Auto-import',
       'Settings',
+      'Upload photos…',
       'All jobs',
     ]);
     // The skip link passes over the top bar and the theme toggle: the next stop is the page's own first control.
