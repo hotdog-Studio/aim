@@ -1,7 +1,7 @@
 'use client';
 
 import { UPLOAD_VOLUME_PREFIX } from '@aim/core/upload';
-import { useId, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import type { ChangeEvent, ReactElement } from 'react';
 import { formatBytes } from '../../lib/format.ts';
 import type { ExporterRef } from '../../lib/types.ts';
@@ -57,6 +57,12 @@ function cardOptions(cards: UploadPanelProps['cards'], ownId: string): CardOptio
   return [...options.filter((o) => o.own), ...options.filter((o) => !o.own)];
 }
 
+/**
+ * "Upload as": this browser's card first, "(this device)", then the other upload cards; "New device…"
+ * (named after the browser) only while this browser has no card in the list (R267). The engine's card
+ * always carries the listed label of a card that exists, pushed in as soon as `cards` shows it, so a
+ * manifest never names an existing card after the user agent.
+ */
 function CardChooser({
   cards,
   engine,
@@ -64,7 +70,18 @@ function CardChooser({
   disabled,
 }: Readonly<{ cards: UploadPanelProps['cards']; engine: UploadEngine; card: UploadCard; disabled: boolean }>): ReactElement {
   const options = cardOptions(cards, engine.identity.cardId ?? engine.identity.id);
-  const value = !card.isNew && options.some((o) => o.id === card.id) ? card.id : NEW_DEVICE;
+  const own = options.find((o) => o.own);
+  const listed = options.find((o) => o.id === card.id);
+  // The listed card the engine names; a new card while this browser's own is listed becomes that one.
+  const target = listed ?? (card.isNew ? own : undefined);
+  const stale = target !== undefined && (card.isNew || card.name !== target.label);
+  const value = listed === undefined || card.isNew ? (own?.id ?? NEW_DEVICE) : card.id;
+
+  // `target` is rebuilt every render: its id and label are what the effect depends on.
+  useEffect(() => {
+    if (disabled || !stale || target === undefined) return;
+    void engine.setCard({ id: target.id, name: target.label, isNew: false });
+  }, [engine, disabled, stale, target?.id, target?.label]);
 
   function choose(e: ChangeEvent<HTMLSelectElement>): void {
     const option = options.find((o) => o.id === e.target.value);
@@ -84,7 +101,7 @@ function CardChooser({
             {o.own ? `${o.label} (this device)` : o.label}
           </option>
         ))}
-        <option value={NEW_DEVICE}>New device…</option>
+        {own === undefined && <option value={NEW_DEVICE}>New device…</option>}
       </select>
     </label>
   );

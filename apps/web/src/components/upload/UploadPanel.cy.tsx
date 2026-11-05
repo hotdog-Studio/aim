@@ -31,7 +31,7 @@ const never = (): Promise<Response> => new Promise<Response>(() => undefined);
 interface Call {
   method: string;
   path: string;
-  json?: { exporters?: string[] };
+  json?: { card: { id: string; name: string }; exporters?: string[] };
 }
 
 /**
@@ -209,9 +209,10 @@ describe('<UploadPanel>', () => {
     });
   });
 
-  it('lists the remembered card first and New device… last', () => {
+  it('lists this browser’s card first, offers no New device… once it exists, and uploads it under its listed label', () => {
     localStorage.setItem(KEY, JSON.stringify({ id: OWN, cardId: KITCHEN }));
-    const engine = new UploadEngine({ fetch: stubAim().fetch });
+    const aim = stubAim();
+    const engine = new UploadEngine({ fetch: aim.fetch });
     mountPanel(engine, [
       { id: `upload-${PIXEL}`, label: 'Pixel · Chrome' },
       { id: `upload-${KITCHEN}`, label: 'Kitchen iPad' },
@@ -219,12 +220,58 @@ describe('<UploadPanel>', () => {
     cy.contains('label', 'Upload as')
       .find('option')
       .should(($options) => {
-        expect($options.toArray().map((o) => o.textContent)).to.deep.equal(['Kitchen iPad (this device)', 'Pixel · Chrome', 'New device…']);
+        expect($options.toArray().map((o) => o.textContent)).to.deep.equal(['Kitchen iPad (this device)', 'Pixel · Chrome']);
       });
-    cy.contains('label', 'Upload as').find('select').should('have.value', KITCHEN).select('New device…');
-    cy.wrap(engine).its('state.card').should('deep.equal', { id: OWN, name: deviceLabel(navigator.userAgent), isNew: true });
+    cy.contains('label', 'Upload as').find('select').should('have.value', KITCHEN);
+    // The engine names the card by its label, never by the user agent (the worker would write it over the label).
+    cy.wrap(engine).its('state.card').should('deep.equal', { id: KITCHEN, name: 'Kitchen iPad', isNew: false });
+    pickFour();
+    cy.wrap(aim.calls).should((calls) => {
+      expect(calls[0]!.json!.card).to.deep.equal({ id: KITCHEN, name: 'Kitchen iPad' });
+    });
     cy.contains('label', 'Upload as').find('select').select('Pixel · Chrome');
     cy.wrap(engine).its('state.card').should('deep.equal', { id: PIXEL, name: 'Pixel · Chrome', isNew: false });
+    cy.wrap(aim.calls).should((calls) => {
+      expect(calls.at(-1)!.json!.card).to.deep.equal({ id: PIXEL, name: 'Pixel · Chrome' });
+    });
+    cy.contains(KEEP_OPEN).should('be.visible');
+  });
+
+  it('offers New device…, named after the browser, while this browser has no card (R267)', () => {
+    const engine = new UploadEngine({ fetch: stubAim().fetch });
+    mountPanel(engine, [{ id: `upload-${PIXEL}`, label: 'Pixel · Chrome' }]);
+    cy.contains('label', 'Upload as')
+      .find('option')
+      .should(($options) => {
+        expect($options.toArray().map((o) => o.textContent)).to.deep.equal(['Pixel · Chrome', 'New device…']);
+      });
+    cy.contains('label', 'Upload as').find('select').should('have.value', 'new');
+    cy.wrap(engine).its('state.card').should('include', { name: deviceLabel(navigator.userAgent), isNew: true });
+    cy.contains('label', 'Upload as').find('select').select('Pixel · Chrome');
+    cy.wrap(engine).its('state.card').should('deep.equal', { id: PIXEL, name: 'Pixel · Chrome', isNew: false });
+    cy.contains('label', 'Upload as').find('select').select('New device…');
+    cy.wrap(engine).its('state.card').should('deep.equal', { id: engine.identity.id, name: deviceLabel(navigator.userAgent), isNew: true });
+    cy.contains(KEEP_OPEN).should('be.visible');
+  });
+
+  it('names the remembered card by its label once the cards arrive after the panel opened', () => {
+    localStorage.setItem(KEY, JSON.stringify({ id: OWN, cardId: KITCHEN }));
+    const engine = new UploadEngine({ fetch: stubAim().fetch });
+    const panel = (cards: Array<{ id: string; label: string }>) => (
+      <UploadProvider engine={engine}>
+        <UploadPanel cards={cards} exporters={exporters} />
+      </UploadProvider>
+    );
+    cy.mount(panel([])).then(({ rerender }) => {
+      cy.wrap(engine).its('state.card').should('deep.equal', { id: KITCHEN, name: deviceLabel(navigator.userAgent), isNew: false });
+      rerender(panel([{ id: `upload-${KITCHEN}`, label: 'Kitchen iPad' }]));
+    });
+    cy.wrap(engine).its('state.card').should('deep.equal', { id: KITCHEN, name: 'Kitchen iPad', isNew: false });
+    cy.contains('label', 'Upload as')
+      .find('option')
+      .should(($options) => {
+        expect($options.toArray().map((o) => o.textContent)).to.deep.equal(['Kitchen iPad (this device)']);
+      });
     cy.contains(KEEP_OPEN).should('be.visible');
   });
 

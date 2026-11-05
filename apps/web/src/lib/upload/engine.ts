@@ -95,6 +95,8 @@ interface Sending {
   /** n → the 409s (not `queued`) its chunks have met in a row. */
   readonly conflicts: Map<number, number>;
   readonly controller: AbortController;
+  /** Lost answers and 5xx since the last accepted chunk: the next resync waits RETRY_MS[failures] (the last one from then on). */
+  failures: number;
   queue: number[];
   /** Σ offsets. */
   sent: number;
@@ -508,6 +510,7 @@ export class UploadEngine {
       refused: new Set(),
       conflicts: new Map(),
       controller: new AbortController(),
+      failures: 0,
       queue: [],
       sent: 0,
       samples: [],
@@ -524,7 +527,7 @@ export class UploadEngine {
     this.sending = s;
     this.patch({ phase: 'queued', jobId: s.jobId, bytesToSend: sumOf(s.sizes.values()), message: undefined });
     const offsets = await this.receivingOffsets(s, 0);
-    if (offsets === undefined) return;
+    if (offsets === undefined || !this.live(s)) return; // R266: a 401 or Cancel may land after the answer
     this.receive(s, offsets);
     s.queue = [...s.files.keys()].filter((n) => !s.done.has(n) && !s.skipped.has(n));
     await Promise.all(Array.from({ length: PARALLEL_FILES }, () => this.work(s)));
@@ -626,6 +629,7 @@ export class UploadEngine {
     if (!this.live(s)) return;
     s.refused.delete(n);
     s.conflicts.delete(n);
+    s.failures = 0;
     if (answer.mismatch === true && s.resent.has(n)) {
       this.skip(s, n);
       return;
@@ -646,7 +650,7 @@ export class UploadEngine {
     const offset = refusedOffset(err);
     const conflict = conflictOf(err);
     if (offset !== undefined) await this.resyncFile(s, n, start, offset);
-    else if (isTransient(err)) await this.afterResync(s, n, () => this.reconnect(s, 0));
+    else if (isTransient(err)) await this.afterTransient(s, n);
     else if (isQueued(err)) await this.afterResync(s, n, () => this.receivingOffsets(s, 0));
     else if (conflict !== undefined) await this.conflicted(s, n, conflict);
     else this.stop(s, err);
@@ -677,7 +681,7 @@ export class UploadEngine {
       offsets = await this.call<UploadOffsets>(`/api/uploads/${s.jobId}`, { method: 'GET' });
     } catch (err) {
       if (!this.live(s)) return;
-      if (isTransient(err)) await this.afterResync(s, n, () => this.reconnect(s, 0));
+      if (isTransient(err)) await this.afterTransient(s, n);
       else this.stop(s, err);
       return;
     }
@@ -723,10 +727,22 @@ export class UploadEngine {
     await this.sendFile(s, n);
   }
 
+  /**
+   * A lost answer or a 5xx: the shared reconnect, waiting longer after each failure in a row (RETRY_MS,
+   * then its last value for good). A failure that joins a reconnect already waiting does not count again.
+   */
+  private async afterTransient(s: Sending, n: number): Promise<void> {
+    await this.afterResync(s, n, () => {
+      const attempt = s.failures;
+      s.failures += 1;
+      return this.reconnect(s, attempt);
+    });
+  }
+
   private async resync(s: Sending, begin: () => Promise<UploadOffsets | undefined>): Promise<boolean> {
     const offsets = await begin();
     s.resync = undefined;
-    if (offsets === undefined) return false;
+    if (offsets === undefined || !this.live(s)) return false; // R266: a 401 or Cancel may land after the answer
     this.receive(s, offsets);
     return true;
   }
@@ -745,23 +761,38 @@ export class UploadEngine {
     this.patch({ filesDone: s.done.size, bytesSent: s.sent, rateBps });
   }
 
-  /** Tells the worker the browser has sent all it can; the rest of the files become not received. */
+  /**
+   * Tells the worker the browser has sent all it can; the rest of the files become not received. A
+   * lost answer or a 5xx is tried once more after RETRY_MS[0] (R266), so the worker does not wait out its
+   * patience. A 404 or 409: the job left receiving by itself, every file having arrived. A second
+   * failure: the worker goes on by itself once its patience runs out, with what arrived. A 401 pauses.
+   */
   private async finish(s: Sending): Promise<void> {
     this.patch({ phase: 'finishing' });
-    try {
-      await this.call(`/api/uploads/${s.jobId}/finish`, { method: 'POST' });
-    } catch (err) {
-      // A 404 or 409: the job left receiving by itself, every file having arrived. Anything else but a
-      // 401: the worker goes on by itself once its patience runs out, with what arrived.
-      if (err instanceof ApiError && err.status === 401 && this.live(s)) {
-        this.halt(s);
-        return;
-      }
+    let refusal = await this.postFinish(s);
+    if (refusal !== undefined && isTransient(refusal) && this.live(s)) {
+      await sleep(RETRY_MS[0]!);
+      if (!this.live(s)) return;
+      refusal = await this.postFinish(s);
     }
     if (!this.live(s)) return;
+    if (refusal instanceof ApiError && refusal.status === 401) {
+      this.halt(s);
+      return;
+    }
     s.halted = true;
     forgetJob(this.storage);
     this.patch({ phase: 'done', rateBps: 0 });
+  }
+
+  /** The finish call's refusal, or undefined once it is answered. */
+  private async postFinish(s: Sending): Promise<unknown> {
+    try {
+      await this.call(`/api/uploads/${s.jobId}/finish`, { method: 'POST' });
+      return undefined;
+    } catch (err) {
+      return err;
+    }
   }
 
   /** Signed out: phase paused, nothing more is sent; the job stays remembered for a page that signs in again. */

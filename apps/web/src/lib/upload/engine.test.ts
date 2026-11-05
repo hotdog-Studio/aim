@@ -99,13 +99,12 @@ class FakeAim {
   readonly once: Array<{ when: (c: Call) => boolean; answer: (c: Call) => Answer }> = [];
   clock: { t: number } | undefined;
 
-  readonly fetch = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
+  readonly fetch = (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
     const call = callOf(String(input), init);
     this.calls.push(call);
     const i = this.once.findIndex((o) => o.when(call));
     const answer = i >= 0 ? this.once.splice(i, 1)[0]!.answer(call) : this.answer(call);
-    if (answer instanceof Error) throw answer;
-    return answer;
+    return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
   };
 
   /** The calls so far as `METHOD path [bytes range]`. */
@@ -208,6 +207,18 @@ async function until(ready: () => boolean, tries = 10_000): Promise<void> {
   await new Promise<void>((resolve) => setImmediate(resolve));
   return until(ready, tries - 1);
 }
+
+/** Under fake timers: no request for `ms - 1` ms, then at `ms` the engine asks again. */
+async function quietFor(aim: FakeAim, ms: number): Promise<void> {
+  const before = aim.calls.length;
+  await vi.advanceTimersByTimeAsync(ms - 1);
+  expect(aim.calls).toHaveLength(before);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(aim.calls.length).toBeGreaterThan(before);
+}
+
+/** The engine's private steps a test wraps to land a Cancel right after an answer (R266). */
+type Steps = Record<'receivingOffsets' | 'reconnect', (s: unknown, attempt: number) => Promise<unknown>>;
 
 afterEach(() => {
   vi.useRealTimers();
@@ -433,6 +444,116 @@ describe('UploadEngine: sending', () => {
 
     expect(aim.log().slice(5)).toEqual([OFFSETS, put(0, '0-9/10'), FINISH]);
     expect(engine.state.phase).toBe('done');
+  });
+
+  it('waits longer after each chunk that fails in a row, and starts over once a chunk lands', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const aim = new FakeAim();
+    // The offsets answer every time; the chunk itself keeps answering 502 (a proxy timing out the body).
+    const badGateway = { when: isPut(0), answer: () => reply(502, { error: 'Bad gateway' }) };
+    aim.once.push(badGateway, { ...badGateway }, { ...badGateway });
+    aim.once.push({ when: (c) => isPut(0)(c) && c.range === 'bytes 8388608-9437183/9437184', answer: () => reply(502, { error: 'Bad gateway' }) });
+    const engine = engineOf(aim);
+    await engine.pick([photo('big.mov', 9 * MiB)]);
+
+    const started = engine.start();
+    await until(() => engine.state.phase === 'paused');
+    await quietFor(aim, RETRY_MS[0]!);
+    await quietFor(aim, RETRY_MS[1]!);
+    await quietFor(aim, RETRY_MS[2]!); // the first chunk lands, the second fails: the wait starts over
+    expect(engine.state).toMatchObject({ phase: 'paused', message: 'Reconnecting…' });
+    await quietFor(aim, RETRY_MS[0]!);
+    await started;
+
+    expect(aim.ranges(0)).toEqual([
+      ...Array(4).fill('bytes 0-8388607/9437184'),
+      'bytes 8388608-9437183/9437184',
+      'bytes 8388608-9437183/9437184',
+    ]);
+    expect(aim.log().filter((line) => line === OFFSETS)).toHaveLength(5);
+    expect(engine.state.phase).toBe('done');
+  });
+
+  it('never goes back to receiving when Cancel lands right after the offsets answered (R266)', async () => {
+    const aim = new FakeAim();
+    const engine = engineOf(aim);
+    await engine.pick([photo('a.jpg', 10)]);
+    const steps = engine as unknown as Steps;
+    const askOffsets = steps.receivingOffsets.bind(engine);
+    vi.spyOn(steps, 'receivingOffsets').mockImplementation(async (s, attempt) => {
+      const offsets = await askOffsets(s, attempt);
+      await engine.cancel();
+      return offsets;
+    });
+    const states = record(engine);
+
+    await engine.start();
+
+    expect(states.some((s) => s.phase === 'receiving')).toBe(false);
+    expect(aim.calls.some(isPut())).toBe(false);
+    expect(engine.state.phase).toBe('idle');
+  });
+
+  it('never goes back to receiving when Cancel lands right after a reconnect’s offsets answered (R266)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const aim = new FakeAim();
+    aim.once.push({ when: isPut(0), answer: () => new TypeError('fetch failed') });
+    const engine = engineOf(aim);
+    await engine.pick([photo('a.jpg', 10)]);
+    const steps = engine as unknown as Steps;
+    const reconnect = steps.reconnect.bind(engine);
+    vi.spyOn(steps, 'reconnect').mockImplementation(async (s, attempt) => {
+      const offsets = await reconnect(s, attempt);
+      await engine.cancel();
+      return offsets;
+    });
+    const states = record(engine);
+
+    const started = engine.start();
+    await until(() => engine.state.phase === 'paused');
+    await vi.advanceTimersByTimeAsync(RETRY_MS[0]!);
+    await started;
+
+    const sincePaused = states.slice(states.findIndex((s) => s.phase === 'paused'));
+    expect(sincePaused.some((s) => s.phase === 'receiving')).toBe(false);
+    expect(aim.calls.filter(isPut())).toHaveLength(1);
+    expect(engine.state.phase).toBe('idle');
+  });
+
+  it('tries finish once more after RETRY_MS[0] when its answer is lost (R266)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const aim = new FakeAim();
+    aim.once.push({ when: (c) => c.path.endsWith('/finish'), answer: () => new TypeError('fetch failed') });
+    const engine = engineOf(aim);
+    await engine.pick([photo('a.jpg', 10)]);
+
+    const started = engine.start();
+    await until(() => aim.log().includes(FINISH));
+    expect(engine.state.phase).toBe('finishing');
+    await quietFor(aim, RETRY_MS[0]!);
+    await started;
+
+    expect(aim.log().filter((line) => line === FINISH)).toHaveLength(2);
+    expect(engine.state.phase).toBe('done');
+  });
+
+  it('gives up on finish after a second 5xx and ends done all the same (R266)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const aim = new FakeAim();
+    const unavailable = { when: (c: Call) => c.path.endsWith('/finish'), answer: () => reply(503, { error: 'Import service restarting' }) };
+    aim.once.push(unavailable, { ...unavailable });
+    const storage = memoryStorage();
+    const engine = engineOf(aim, storage);
+    await engine.pick([photo('a.jpg', 10)]);
+
+    const started = engine.start();
+    await until(() => aim.log().includes(FINISH));
+    await vi.advanceTimersByTimeAsync(60_000);
+    await started;
+
+    expect(aim.log().filter((line) => line === FINISH)).toHaveLength(2);
+    expect(engine.state.phase).toBe('done');
+    expect(rememberedJob(storage)).toBeUndefined();
   });
 
   it('resends a file whose hash did not match once', async () => {
@@ -871,16 +992,17 @@ describe('UploadEngine: the screen wake lock', () => {
   it('holds it while receiving, asks again when the page shows, and lets go at the end', async () => {
     type Sentinel = { released: boolean; release: () => Promise<void> };
     const sentinels: Sentinel[] = [];
-    const request = vi.fn(async (type: string) => {
+    const request = vi.fn((type: string): Promise<Sentinel> => {
       expect(type).toBe('screen');
       const sentinel: Sentinel = {
         released: false,
-        release: vi.fn(async () => {
+        release: vi.fn((): Promise<void> => {
           sentinel.released = true;
+          return Promise.resolve();
         }),
       };
       sentinels.push(sentinel);
-      return sentinel;
+      return Promise.resolve(sentinel);
     });
     vi.stubGlobal('navigator', { userAgent: WINDOWS_CHROME, wakeLock: { request } });
     const page = Object.assign(new EventTarget(), { visibilityState: 'visible', querySelector: () => null });
