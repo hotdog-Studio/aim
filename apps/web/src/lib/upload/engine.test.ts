@@ -191,8 +191,13 @@ const stalled = (c: Call): Promise<Response> =>
     c.signal?.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')));
   });
 
+/** Every engine a test made, disposed after it so no watch (R269) polls on in the background. */
+const engines: UploadEngine[] = [];
+
 function engineOf(aim: FakeAim, storage: Storage = memoryStorage(), deps: Partial<EngineDeps> = {}): UploadEngine {
-  return new UploadEngine({ fetch: aim.fetch, storage, userAgent: WINDOWS_CHROME, ...deps });
+  const engine = new UploadEngine({ fetch: aim.fetch, storage, userAgent: WINDOWS_CHROME, ...deps });
+  engines.push(engine);
+  return engine;
 }
 
 function record(engine: UploadEngine): EngineState[] {
@@ -221,6 +226,7 @@ async function quietFor(aim: FakeAim, ms: number): Promise<void> {
 type Steps = Record<'receivingOffsets' | 'reconnect', (s: unknown, attempt: number) => Promise<unknown>>;
 
 afterEach(() => {
+  for (const engine of engines.splice(0)) engine.dispose();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -970,6 +976,61 @@ describe('UploadEngine: resuming after a reload (R250)', () => {
       picked: 0,
       message: 'None of these files are in the paused upload; pick the same photos again.',
     });
+  });
+
+  it.each([
+    ['moved on past receiving ("Go on without the rest")', (aim: FakeAim) => {
+      aim.movedOn = true;
+    }],
+    ['is gone', (aim: FakeAim) => {
+      aim.once.push({ when: () => true, answer: () => reply(404, { error: 'Not found' }) });
+    }],
+  ])('goes back to idle, the job forgotten, when a waiting job %s before the re-pick (R269)', async (_case, end) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const storage = memoryStorage();
+    rememberJob({ jobId: JOB, files: [[0, 'a'.repeat(32), 10]] }, storage);
+    const aim = new FakeAim();
+    aim.sizes.set(0, 10);
+    const engine = engineOf(aim, storage);
+    await engine.restore();
+    expect(engine.state).toMatchObject({ phase: 'paused', jobId: JOB, picked: 0 });
+
+    await quietFor(aim, QUEUE_POLL_MS); // still receiving: the prompt stays
+    expect(engine.state.phase).toBe('paused');
+    end(aim);
+    await quietFor(aim, QUEUE_POLL_MS);
+
+    expect(engine.state.phase).toBe('idle');
+    expect(engine.state.jobId).toBeUndefined();
+    expect(rememberedJob(storage)).toBeUndefined();
+    const calls = aim.calls.length;
+    await vi.advanceTimersByTimeAsync(10 * QUEUE_POLL_MS);
+    expect(aim.calls).toHaveLength(calls);
+    expect(aim.log().every((line) => line === OFFSETS)).toBe(true);
+  });
+
+  it.each([
+    ['Cancel', (engine: UploadEngine) => engine.cancel()],
+    ['a teardown', (engine: UploadEngine) => {
+      engine.dispose();
+      return Promise.resolve();
+    }],
+  ])('stops watching a waiting job on %s (R269)', async (_case, stop) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const storage = memoryStorage();
+    rememberJob({ jobId: JOB, files: [[0, 'a'.repeat(32), 10]] }, storage);
+    const aim = new FakeAim();
+    aim.sizes.set(0, 10);
+    const engine = engineOf(aim, storage);
+    await engine.restore();
+    await quietFor(aim, QUEUE_POLL_MS);
+
+    await stop(engine);
+    const calls = aim.calls.length;
+    await vi.advanceTimersByTimeAsync(10 * QUEUE_POLL_MS);
+
+    expect(aim.calls).toHaveLength(calls);
+    expect(aim.log().filter((line) => line === OFFSETS)).toHaveLength(2);
   });
 
   it.each([

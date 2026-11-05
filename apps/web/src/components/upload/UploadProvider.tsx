@@ -20,12 +20,14 @@ const UploadContext = createContext<UploadContextValue | undefined>(undefined);
  * pages never interrupts an upload, and the engine takes the screen wake lock while it sends. A
  * component spec passes its own `engine` (a stubbed fetch). The engine's first state is the same on
  * the server and in the browser (idle, nothing rendered), so hydration agrees; a remembered upload
- * (R250) is looked up once mounted, in the browser only.
+ * (R250) is looked up once mounted, in the browser only, and watched while it waits for a re-pick
+ * until the provider unmounts (R269).
  */
 export function UploadProvider({ engine: given, children }: Readonly<{ engine?: UploadEngine; children: ReactNode }>): ReactElement {
   const [engine] = useState(() => given ?? new UploadEngine({ wakeLock: true }));
   useEffect(() => {
     void engine.restore();
+    return () => engine.dispose();
   }, [engine]);
   const state = useSyncExternalStore(
     engine.subscribe,

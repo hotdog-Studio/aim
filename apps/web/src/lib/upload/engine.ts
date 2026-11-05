@@ -127,6 +127,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const relpathOf = (file: File): string => file.webkitRelativePath || file.name;
 
 const receiving = (o: UploadOffsets): boolean => o.status === 'running' && o.phase === 'receiving';
+/** A reloaded page's job waiting for its photos to be picked again (the panel's resume prompt uses the same rule). */
+const awaitingRepick = (s: EngineState): boolean => s.phase === 'paused' && s.jobId !== undefined && s.picked === 0;
 const waiting = (o: UploadOffsets): boolean =>
   o.status === 'queued' || (o.status === 'running' && (o.phase === 'mounting' || o.phase === 'scanning'));
 
@@ -246,6 +248,9 @@ export class UploadEngine {
   private lock: WakeLockSentinel | undefined;
   private lockWanted = false;
   private restoring: Promise<void> | undefined;
+  /** Bumped by dispose(): a watch of an older generation stops (R269). */
+  private watch = 0;
+  private watching = false;
 
   constructor(deps: EngineDeps = {}) {
     this.fetcher = deps.fetch ?? ((input, init) => globalThis.fetch(input, init));
@@ -261,12 +266,21 @@ export class UploadEngine {
 
   /**
    * Looks up the job a reloaded page remembers (R250): still queued or receiving → phase paused with
-   * the resume prompt; ended or gone → forgotten. The provider calls it once mounted, in the browser
-   * only; a second call answers the same lookup.
+   * the resume prompt; ended or gone → forgotten. While the prompt waits for a re-pick, the job is
+   * watched (R269). The provider calls it once mounted, in the browser only; a second call answers the
+   * same lookup and watches again if a teardown stopped the watch.
    */
   restore(): Promise<void> {
+    const watch = this.watch;
     this.restoring ??= this.lookUpRemembered();
-    return this.restoring;
+    return this.restoring.then(() => {
+      if (watch === this.watch) this.watchWhileAwaitingRepick();
+    });
+  }
+
+  /** The engine's owner is going away: the watch of R269 stops. An upload under way is left alone. */
+  dispose(): void {
+    this.watch += 1;
   }
 
   get state(): EngineState {
@@ -374,6 +388,7 @@ export class UploadEngine {
     const matched = matchFiles(wanted, files, hashes);
     if (matched.size === 0) {
       this.patch({ phase: 'paused', picked: 0, hashed: 0, bytesPicked: 0, message: NO_MATCH });
+      this.watchWhileAwaitingRepick();
       return;
     }
     await this.transfer(this.sendingOf(run, jobId, new Map(wanted.map(([n, , size]) => [n, size])), matched));
@@ -495,6 +510,55 @@ export class UploadEngine {
       return;
     }
     this.patch(pausedAfterReload(job, offsets));
+  }
+
+  /**
+   * R269: while a restored job waits for its photos to be picked again, ask every QUEUE_POLL_MS whether
+   * it still receives. "Go on without the rest" from any browser, the worker's own patience, the end of
+   * the job or a 404 all end the wait here: the job is forgotten and the engine goes back to idle, so no
+   * stale prompt (or a Cancel that would cancel the files that did arrive) stays on screen. One watch at
+   * a time; it stops on resume (hashing), Cancel (idle) and dispose().
+   */
+  private watchWhileAwaitingRepick(): void {
+    const { jobId } = this.current;
+    if (this.watching || !awaitingRepick(this.current) || jobId === undefined) return;
+    void this.watchRemembered(this.watch, jobId);
+  }
+
+  private async watchRemembered(watch: number, jobId: number): Promise<void> {
+    this.watching = true;
+    try {
+      await this.pollRemembered(watch, jobId);
+    } finally {
+      this.watching = false;
+    }
+  }
+
+  private async pollRemembered(watch: number, jobId: number): Promise<void> {
+    await sleep(QUEUE_POLL_MS);
+    if (!this.stillAwaiting(watch, jobId)) return;
+    const gone = await this.hasLeftReceiving(jobId);
+    if (!this.stillAwaiting(watch, jobId)) return;
+    if (gone) {
+      forgetJob(this.storage);
+      this.reset();
+      return;
+    }
+    await this.pollRemembered(watch, jobId);
+  }
+
+  private stillAwaiting(watch: number, jobId: number): boolean {
+    return watch === this.watch && awaitingRepick(this.current) && this.current.jobId === jobId;
+  }
+
+  /** The job no longer waits for chunks: ended, past receiving, or gone (404). No answer is no news. */
+  private async hasLeftReceiving(jobId: number): Promise<boolean> {
+    try {
+      const offsets = await this.call<UploadOffsets>(`/api/uploads/${jobId}`, { method: 'GET' });
+      return !waiting(offsets) && !receiving(offsets);
+    } catch (err) {
+      return err instanceof ApiError && err.status === 404;
+    }
   }
 
   private sendingOf(run: number, jobId: number, sizes: ReadonlyMap<number, number>, files: ReadonlyMap<number, File>): Sending {
