@@ -133,7 +133,13 @@ describe('<JobTable>', () => {
       expect(tds.eq(7).text()).to.equal('—');
     });
     cy.get('tbody tr').eq(1).find('td').eq(0).find('a').should('have.attr', 'href', '/jobs/8');
-    cy.get('@consoleError').should('not.have.been.called');
+    // The CT dev server's own HMR client may log at any time; nothing else may.
+    cy.get('@consoleError')
+      .its('args')
+      .should((args: unknown[][]) => {
+        const logged = args.map((a) => a.map(String).join(' ')).filter((line) => !line.startsWith('[webpack-dev-server]'));
+        expect(logged).to.deep.equal([]);
+      });
   });
 
   it('notes a retry under the card, linking to the job it retried', () => {
@@ -229,7 +235,13 @@ describe('<Pagination>', () => {
     });
     cy.get('[aria-current="page"]').should('have.text', '10');
     cy.contains('a', '20').should('have.attr', 'href', href(20));
-    cy.get('@consoleError').should('not.have.been.called');
+    // The CT dev server's own HMR client may log at any time; nothing else may.
+    cy.get('@consoleError')
+      .its('args')
+      .should((args: unknown[][]) => {
+        const logged = args.map((a) => a.map(String).join(' ')).filter((line) => !line.startsWith('[webpack-dev-server]'));
+        expect(logged).to.deep.equal([]);
+      });
   });
 
   it('keeps the window inside the pages at either end', () => {

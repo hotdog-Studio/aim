@@ -62,6 +62,12 @@ describe('<JobFilters>', () => {
     cy.get('select[name=volume]').should('have.value', 'OLD-9');
     cy.get('select[name=exporter]').should('have.value', 'gone');
     expectOptions('Exporter', [['', 'Any'], ['nas', 'NAS'], ['cold', 'Cold storage'], ['gone', 'gone']]);
-    cy.get('@consoleError').should('not.have.been.called');
+    // The CT dev server's own HMR client may log at any time; nothing else may.
+    cy.get('@consoleError')
+      .its('args')
+      .should((args: unknown[][]) => {
+        const logged = args.map((a) => a.map(String).join(' ')).filter((line) => !line.startsWith('[webpack-dev-server]'));
+        expect(logged).to.deep.equal([]);
+      });
   });
 });

@@ -441,7 +441,13 @@ describe('<Dashboard>', () => {
     mountDashboard({ initial: state({ devices: [card, held] }) });
     cy.contains('li', 'SONY_A7').should('be.visible');
     cy.contains('li', 'Second card').should('contain', 'Another connected card has the same ID');
-    cy.get('@consoleError').should('not.have.been.called');
+    // The CT dev server's own HMR client may log at any time; nothing else may.
+    cy.get('@consoleError')
+      .its('args')
+      .should((args: unknown[][]) => {
+        const logged = args.map((a) => a.map(String).join(' ')).filter((line) => !line.startsWith('[webpack-dev-server]'));
+        expect(logged).to.deep.equal([]);
+      });
   });
 
   it('refreshes the page when any job finishes, so Recent jobs lists it', () => {
