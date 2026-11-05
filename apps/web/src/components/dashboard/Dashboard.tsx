@@ -70,10 +70,15 @@ function commandsFor(d: DeviceView) {
   };
 }
 
-/** "Upload as": the upload cards (GET /api/volumes, fstype 'upload'), each by its nickname, else its label. */
+/**
+ * "Upload as": the upload cards (GET /api/volumes, fstype 'upload'), each by its nickname, else its
+ * label. An ignored card takes no upload (R270), so it is not offered.
+ */
 async function readUploadCards(): Promise<UploadPanelProps['cards']> {
   const volumes = await api<VolumeListItem[]>('/api/volumes');
-  return volumes.filter((v) => v.fstype === 'upload').map((v) => ({ id: v.id, label: v.nickname ?? v.label ?? v.id }));
+  return volumes
+    .filter((v) => v.fstype === 'upload' && !v.ignored)
+    .map((v) => ({ id: v.id, label: v.nickname ?? v.label ?? v.id }));
 }
 
 /** The upload panel, reading the upload cards each time it opens, so a card renamed on Cards meanwhile shows its new name. */

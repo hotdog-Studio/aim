@@ -119,8 +119,9 @@ function Progress({ job, name }: Readonly<{ job: JobView; name: string }>): Reac
  * One bordered row per connected volume: name, model, size and state badge on the left, the
  * actions on the right; progress while importing; new-file count, warning and notes below.
  * A drop folder or an upload has nothing to unmount or remove: no Unmount, and `done` reads
- * "Imported"; an upload's model reads "Upload", and while its browser is quiet the row turns
- * amber and offers "Go on without the rest" beside Cancel (R243, R248c).
+ * "Imported"; an upload's model reads "Upload", it offers no Import ▾ (it queues its own job), and
+ * while its browser is quiet the row turns amber and offers "Go on without the rest" beside Cancel
+ * (R243, R248c).
  * The cancel prompt takes the focus on No, the safe choice, and its buttons are described by its
  * question; once it closes, the focus goes back to Cancel (while the import still shows it).
  */
@@ -169,6 +170,9 @@ export function DeviceCard({
 
   const importing = device.state === 'importing';
   const removable = REMOVABLE.has(device.sourceKind);
+  // An upload queues its own job: Import ▾ on its row (waiting between the attach and the job's start,
+  // or done) would race that, and its rules are set on Cards like any card's.
+  const upload = device.sourceKind === 'upload';
   const waitingForBrowser = importing && job?.waiting !== undefined;
   const badge = badgeOf(device, waitingForBrowser);
   const name = device.nickname ?? device.label ?? device.id;
@@ -190,14 +194,14 @@ export function DeviceCard({
           <Badge tone={badge.tone}>{badge.text}</Badge>
         </div>
         <div className="ml-auto flex flex-wrap items-start justify-end gap-1">
-          {IMPORTABLE.has(device.state) && (
+          {!upload && IMPORTABLE.has(device.state) && (
             <ExporterMenu
               exporters={exporters}
               busy={busy === 'import'}
               onImport={(ids) => void run('import', () => (ids ? onImport(ids) : onImport()))}
             />
           )}
-          {device.state === 'waiting' && (
+          {!upload && device.state === 'waiting' && (
             // A card held for the user (ask_on_new_card): import with the defaults, or set its rules first.
             <Link href="/cards" className="py-px text-xs leading-5">
               Set rules first

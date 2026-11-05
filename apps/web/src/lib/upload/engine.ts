@@ -28,6 +28,8 @@ export const RECONNECTING = 'Reconnecting…';
 const SIGNED_OUT = 'Signed out. Log in again to continue.';
 const RESTARTED = 'The import service restarted; start the upload again.';
 const NO_MATCH = 'None of these files are in the paused upload; pick the same photos again.';
+/** What letting an ended upload go clears: its job, its message and its counts. */
+const LET_GO = { jobId: undefined, message: undefined, filesDone: 0, bytesSent: 0, rateBps: 0 } satisfies Partial<EngineState>;
 /** A job that ended on the server while this page waited for it to receive. */
 const ENDED: Partial<Record<JobStatus, string>> = {
   cancelled: 'The upload was cancelled.',
@@ -142,9 +144,16 @@ function refusedOffset(err: unknown): number | undefined {
   const offset = err instanceof ApiError && err.status === 416 ? err.details?.offset : undefined;
   return typeof offset === 'number' ? offset : undefined;
 }
-/** One line for the panel: signed out for a 401, else the server's message (the first field error) or "Cannot reach AIM". */
-const messageOf = (err: unknown): string =>
-  err instanceof ApiError && err.status === 401 ? SIGNED_OUT : (errorMessages(err)[0] ?? '');
+/** A 401, or a 403 (the CSRF token of an older session, after a login in another tab): this page is signed out. */
+const signedOut = (err: unknown): boolean => err instanceof ApiError && (err.status === 401 || err.status === 403);
+/** One line for the panel: signed out for a 401 or 403, else the server's message (the first field error) or "Cannot reach AIM". */
+const messageOf = (err: unknown): string => (signedOut(err) ? SIGNED_OUT : (errorMessages(err)[0] ?? ''));
+/** The worker gave up on these rows' files (an error, not done): none of them is sent again (R260). */
+function applyRows(s: Sending, offsets: UploadOffsets): void {
+  for (const f of offsets.files) {
+    if (f.error !== undefined && !f.done) s.skipped.add(f.n);
+  }
+}
 
 function requestOf({ method, json, chunk, signal }: Request): RequestInit {
   const headers = new Headers();
@@ -335,14 +344,20 @@ export class UploadEngine {
 
   /**
    * A new card or exporter choice, then a re-check. Refused while a job runs. An upload that has ended
-   * (done or failed) is let go first, so a re-check never yields a checked state that still points at
-   * a job, whose Cancel would cancel an import under way.
+   * (done or failed) is let go first, its counts with it, so a re-check never yields a checked state
+   * that still points at a job (whose Cancel would cancel an import under way) and a Start never shows
+   * the last upload's count while queued. One that a reloaded page resumed has no manifest to check
+   * again: the panel goes back to idle.
    */
   private rechoose(change: Partial<EngineState>): Promise<void> {
     if (this.busy()) return Promise.resolve();
     const { phase, jobId } = this.current;
     const ended = (phase === 'done' || phase === 'failed') && jobId !== undefined;
-    this.patch(ended ? { ...change, jobId: undefined, message: undefined } : change);
+    this.patch(ended ? { ...change, ...LET_GO } : change);
+    if (ended && this.manifest.length === 0) {
+      this.reset();
+      return Promise.resolve();
+    }
     return this.recheck();
   }
 
@@ -566,7 +581,7 @@ export class UploadEngine {
 
   /**
    * The waiting job as the server sees it: gone (ended, past receiving, or a 404), or still waiting
-   * for chunks; a 401 means this page is signed out. Any other failure is no news.
+   * for chunks; a 401 or 403 means this page is signed out. Any other failure is no news.
    */
   private async lookAtRemembered(jobId: number): Promise<'waits' | 'gone' | 'signed out'> {
     try {
@@ -574,7 +589,7 @@ export class UploadEngine {
       return waiting(offsets) || receiving(offsets) ? 'waits' : 'gone';
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) return 'gone';
-      if (err instanceof ApiError && err.status === 401) return 'signed out';
+      if (signedOut(err)) return 'signed out';
       return 'waits';
     }
   }
@@ -658,10 +673,8 @@ export class UploadEngine {
    * (skipped, R260); an empty file counts as sent at once (the worker needs no chunk for it).
    */
   private receive(s: Sending, offsets: UploadOffsets): void {
-    for (const f of offsets.files) {
-      this.setOffset(s, f.n, f.offset, f.done);
-      if (f.error !== undefined && !f.done) s.skipped.add(f.n);
-    }
+    for (const f of offsets.files) this.setOffset(s, f.n, f.offset, f.done);
+    applyRows(s, offsets);
     for (const [n, size] of s.sizes) {
       if (size === 0) s.done.add(n);
     }
@@ -725,7 +738,7 @@ export class UploadEngine {
   /**
    * A 416 resyncs to its offset at once; a lost answer or a 5xx waits and asks for the offsets first;
    * a 409 `queued` polls until the job receives again; any other 409 asks for the file's row (R260);
-   * a 401 pauses signed out; a 404 or anything else fails.
+   * a 401 or 403 pauses signed out; a 404 or anything else fails.
    */
   private async chunkRefused(s: Sending, n: number, start: number, err: unknown): Promise<void> {
     if (!this.live(s)) return;
@@ -753,7 +766,9 @@ export class UploadEngine {
    * R260: file n's row, asked after RETRY_MS[0]. Done → finished; the job waiting to receive → poll
    * (R263); the job ended → the upload is over (with the 409's message when one prompted this).
    * Receiving or later, the row decides: failed or missing → skipped; every byte there but not done →
-   * the worker is hashing it, ask again; else resend from its offset.
+   * the worker is hashing it, ask again; else resend from its offset. Every other failed row is
+   * skipped as well, so after "Go on without the rest" (or the window's end) no other file costs a
+   * chunk, a 409 and a look of its own.
    */
   private async settleFile(s: Sending, n: number, conflict?: ApiError): Promise<void> {
     await sleep(RETRY_MS[0]!);
@@ -768,6 +783,7 @@ export class UploadEngine {
       return;
     }
     if (!this.live(s)) return;
+    this.skipRows(s, offsets);
     const row = offsets.files.find((f) => f.n === n);
     if (row?.done === true) {
       this.setOffset(s, n, row.offset, true);
@@ -784,6 +800,13 @@ export class UploadEngine {
       this.setOffset(s, n, row.offset);
       await this.sendFile(s, n);
     }
+  }
+
+  /** The rows' failed files are skipped (`applyRows`); the message counts any newly skipped at once. */
+  private skipRows(s: Sending, offsets: UploadOffsets): void {
+    const before = s.skipped.size;
+    applyRows(s, offsets);
+    if (s.skipped.size > before) this.patch({ message: skippedNote(s.skipped.size) });
   }
 
   /** The job ended while file n was unfinished: failed with the 409's message when one prompted the look. */
@@ -847,7 +870,7 @@ export class UploadEngine {
    * Tells the worker the browser has sent all it can; the rest of the files become not received. A
    * lost answer or a 5xx is tried once more after RETRY_MS[0] (R266), so the worker does not wait out its
    * patience. A 404 or 409: the job left receiving by itself, every file having arrived. A second
-   * failure: the worker goes on by itself once its patience runs out, with what arrived. A 401 pauses.
+   * failure: the worker goes on by itself once its patience runs out, with what arrived. A 401 or 403 pauses.
    */
   private async finish(s: Sending): Promise<void> {
     this.patch({ phase: 'finishing' });
@@ -858,7 +881,7 @@ export class UploadEngine {
       refusal = await this.postFinish(s);
     }
     if (!this.live(s)) return;
-    if (refusal instanceof ApiError && refusal.status === 401) {
+    if (signedOut(refusal)) {
       this.halt(s);
       return;
     }
@@ -891,9 +914,12 @@ export class UploadEngine {
     this.patch({ phase: 'failed', message, rateBps: 0 });
   }
 
-  /** A refusal nothing will mend: a 401 pauses signed out, a 404 means the job is gone, else the server's message. */
+  /**
+   * A refusal nothing will mend: a 401 or 403 (a CSRF token of an older session) pauses signed out with
+   * the job remembered, a 404 means the job is gone, else the server's message.
+   */
   private stop(s: Sending, err: unknown): void {
-    if (err instanceof ApiError && err.status === 401) this.halt(s);
+    if (signedOut(err)) this.halt(s);
     else this.fail(s, err instanceof ApiError && err.status === 404 ? RESTARTED : messageOf(err));
   }
 

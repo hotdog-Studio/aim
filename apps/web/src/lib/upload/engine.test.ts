@@ -641,6 +641,36 @@ describe('UploadEngine: sending', () => {
     expect(rememberedJob(storage)?.jobId).toBe(JOB);
   });
 
+  it.each([
+    ['a chunk', isPut(0), 0],
+    ['the finish', (c: Call): boolean => c.method === 'POST' && c.path === `/api/uploads/${JOB}/finish`, 1],
+  ])('pauses signed out when %s meets a 403 (a CSRF token of an older session) and keeps the job', async (_where, when, finishes) => {
+    const aim = new FakeAim();
+    aim.once.push({ when, answer: () => reply(403, { error: 'CSRF token mismatch' }) });
+    const storage = memoryStorage();
+    const engine = engineOf(aim, storage);
+    await engine.pick([photo('a.jpg', 10)]);
+
+    await engine.start();
+
+    expect(engine.state).toMatchObject({ phase: 'paused', jobId: JOB, message: SIGNED_OUT });
+    expect(rememberedJob(storage)?.jobId).toBe(JOB);
+    expect(aim.ranges(0)).toEqual(['bytes 0-9/10']);
+    expect(aim.log().filter((line) => line === FINISH)).toHaveLength(finishes);
+  });
+
+  it('says the page is signed out when the create meets a 403', async () => {
+    const aim = new FakeAim();
+    aim.once.push({ when: (c) => c.path === '/api/uploads', answer: () => reply(403, { error: 'CSRF token mismatch' }) });
+    const engine = engineOf(aim);
+    await engine.pick([photo('a.jpg', 10)]);
+
+    await engine.start();
+
+    expect(engine.state).toMatchObject({ phase: 'checked', message: SIGNED_OUT });
+    expect(engine.state.jobId).toBeUndefined();
+  });
+
   it('fails with the restarted message on a 404 and does not retry', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const aim = new FakeAim();
@@ -799,6 +829,33 @@ describe('UploadEngine: sending', () => {
     expect(engine.state).toMatchObject({ phase: 'done', message: '1 file could not be sent; the import goes on without it.' });
   });
 
+  it('sends no other file once a 409’s rows show every file not received ("Go on without the rest")', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const aim = new FakeAim();
+    const notReceiving = (): Response => reply(409, { error: 'Upload is not receiving' });
+    // Another browser pressed "Go on without the rest": the job moved on without every file not there yet.
+    aim.once.push({
+      when: isPut(0),
+      answer: () => {
+        aim.movedOn = true;
+        for (const n of [0, 1, 2]) aim.errors.set(n, 'not received');
+        return notReceiving();
+      },
+    });
+    aim.once.push({ when: isPut(1), answer: notReceiving }, { when: isPut(2), answer: notReceiving });
+    const engine = engineOf(aim);
+    await engine.pick([photo('a.jpg', 10), photo('b.jpg', 20), photo('c.jpg', 30)]);
+
+    const started = engine.start();
+    await until(() => aim.calls.some(isPut(1)));
+    await vi.advanceTimersByTimeAsync(10 * RETRY_MS[0]!);
+    await started;
+
+    expect(aim.calls.filter(isPut(2))).toEqual([]);
+    expect(aim.log().slice(2)).toEqual([OFFSETS, put(0, '0-9/10'), put(1, '0-19/20'), OFFSETS, OFFSETS, FINISH]);
+    expect(engine.state).toMatchObject({ phase: 'done', message: '3 files could not be sent; the import goes on without them.' });
+  });
+
   it('skips a file whose chunk meets five 409s in a row (R260)', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const aim = new FakeAim();
@@ -865,6 +922,24 @@ describe('UploadEngine: sending', () => {
     expect(engine.state).toMatchObject({ phase: 'checked', card: { name: 'Kitchen iPad' } });
     expect(engine.state.message).toBeUndefined();
     expect(aim.log().at(-1)).toBe('POST /api/uploads/check');
+  });
+
+  it('starts a re-checked ended upload from zero: while queued the status line never shows the last upload’s counts', async () => {
+    const aim = new FakeAim();
+    aim.clock = { t: 0 };
+    const clock = aim.clock;
+    const engine = engineOf(aim, memoryStorage(), { now: () => clock.t });
+    await engine.pick([photo('a.jpg', 5 * MiB)]);
+    await engine.start();
+    expect(engine.state).toMatchObject({ phase: 'done', filesDone: 1, bytesSent: 5 * MiB });
+
+    await engine.setCard({ id: 'b'.repeat(32), name: 'Kitchen iPad', isNew: false });
+    expect(engine.state).toMatchObject({ phase: 'checked', filesDone: 0, bytesSent: 0, rateBps: 0 });
+    const states = record(engine);
+    await engine.start();
+
+    expect(states.find((s) => s.phase === 'queued')).toMatchObject({ filesDone: 0, bytesSent: 0, rateBps: 0 });
+    expect(engine.state.phase).toBe('done');
   });
 
   it('says so when the create is refused, and Start can be pressed again', async () => {
@@ -983,6 +1058,27 @@ describe('UploadEngine: resuming after a reload (R250)', () => {
     expect(aim.log().slice(1)).toEqual([OFFSETS, put(1, '8388608-9437183/9437184'), FINISH]);
     expect(engine.state).toMatchObject({ phase: 'done', picked: 4, hashed: 4, filesDone: 2 });
     expect(rememberedJob(storage)).toBeUndefined();
+  });
+
+  it('goes back to idle when the card changes after a resumed upload failed: it has no manifest to check again', async () => {
+    const a = photo('a.jpg', 10);
+    const storage = memoryStorage();
+    rememberJob({ jobId: JOB, files: [[0, await hashFile(a), 10]] }, storage);
+    const aim = new FakeAim();
+    aim.sizes.set(0, 10);
+    aim.once.push({ when: isPut(0), answer: () => reply(404, { error: 'Not found' }) });
+    const engine = engineOf(aim, storage);
+    await engine.restore();
+    await engine.resume(JOB, [a]);
+    expect(engine.state).toMatchObject({ phase: 'failed', jobId: JOB, message: RESTARTED });
+    const states = record(engine);
+
+    await engine.setCard({ id: 'b'.repeat(32), name: 'Kitchen iPad', isNew: false });
+
+    expect(engine.state).toMatchObject({ phase: 'idle', picked: 0, filesDone: 0, bytesSent: 0, card: { name: 'Kitchen iPad' } });
+    expect(engine.state.jobId).toBeUndefined();
+    expect(states.every((s) => s.jobId === undefined)).toBe(true);
+    expect(aim.log()).not.toContain('POST /api/uploads/check');
   });
 
   it('stays paused and says so when none of the re-picked files is in the upload', async () => {

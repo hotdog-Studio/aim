@@ -202,6 +202,20 @@ describe('<Dashboard>', () => {
     cy.contains('li', 'SONY_A7').should('be.visible');
   });
 
+  it('leaves an ignored upload card out of "Upload as" (R270)', () => {
+    const ignored = volume({ id: `upload-${'e'.repeat(32)}`, label: 'Old laptop', vendor: null, model: 'Upload', fstype: 'upload', ignored: 1 });
+    cy.intercept('GET', '/api/volumes', { body: [...VOLUMES, ignored] }).as('volumes');
+    mountDashboard();
+    cy.contains('button', 'Upload photos…').click();
+    cy.wait('@volumes');
+    cy.contains('label', 'Upload as')
+      .find('option')
+      .should(($options) => {
+        expect($options.toArray().map((o) => o.textContent)).to.deep.equal(['Kitchen iPad', 'Android · Chrome', 'New device…']);
+      });
+    cy.contains('option', 'Old laptop').should('not.exist');
+  });
+
   it("hands the panel the Import ▾ exporters, and reads the cards again each time it opens", () => {
     const photos: ExporterRef = { id: 'photos', type: 'immich', name: 'Immich', enabled: true, order: 1 };
     mountDashboard({ exporters: [nas, photos] });

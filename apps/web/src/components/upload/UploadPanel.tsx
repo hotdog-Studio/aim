@@ -1,5 +1,6 @@
 'use client';
 
+import { DEFAULT_EXTENSIONS } from '@aim/core/settings';
 import { UPLOAD_VOLUME_PREFIX } from '@aim/core/upload';
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import type { ChangeEvent, ReactElement } from 'react';
@@ -29,6 +30,12 @@ const hasJob = ({ phase, jobId }: EngineState): boolean =>
 const hasEnded = ({ phase, jobId }: EngineState): boolean => jobId !== undefined && (phase === 'done' || phase === 'failed');
 /** React has no prop for it; the attribute alone turns the picker into a folder picker. */
 const FOLDER_PICK: Record<string, string> = { webkitdirectory: '' };
+/**
+ * What "Choose photos…" offers: photos and videos, and the import's default extensions by name, since
+ * Chrome and Edge on Windows filter the dialog by the OS's MIME registrations, which lack the RAW types
+ * (R273). iOS still shows its Photos picker.
+ */
+const PHOTO_PICK = ['image/*', 'video/*', ...DEFAULT_EXTENSIONS.split(',').map((ext) => `.${ext}`)].join(',');
 
 const filesCount = (n: number): string => (n === 1 ? '1 file' : `${n} files`);
 const browserIdOf = (volumeId: string): string =>
@@ -133,7 +140,7 @@ function Pickers({ onPick }: Readonly<{ onPick(files: File[]): void }>): ReactEl
   return (
     <div className="flex flex-wrap gap-2">
       <Button onClick={() => photos.current?.click()}>Choose photos…</Button>
-      <input ref={photos} type="file" multiple accept="image/*,video/*" hidden aria-label="Photos" onChange={picked} />
+      <input ref={photos} type="file" multiple accept={PHOTO_PICK} hidden aria-label="Photos" onChange={picked} />
       {folders && (
         <>
           <Button onClick={() => folder.current?.click()}>Choose a folder…</Button>

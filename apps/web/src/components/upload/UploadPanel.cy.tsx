@@ -96,7 +96,12 @@ describe('<UploadPanel>', () => {
     cy.contains('label', 'Upload as').find('select').should('be.visible');
     cy.contains('button', 'Choose photos…').should('be.visible');
     cy.contains('button', 'Choose a folder…').should('be.visible');
-    cy.get('input[type=file][multiple]').should('have.attr', 'accept', 'image/*,video/*');
+    // The import's own extensions too: Windows file dialogs filter by MIME type, and RAW files have none there (R273).
+    cy.get('input[type=file][multiple]').should(
+      'have.attr',
+      'accept',
+      'image/*,video/*,.jpg,.jpeg,.heic,.heif,.png,.dng,.cr2,.cr3,.nef,.arw,.raf,.orf,.rw2,.mp4,.mov,.mts,.m2ts,.insv,.insp',
+    );
     cy.get('input[type=file][webkitdirectory]').should('exist');
     cy.contains('Nothing picked yet.').should('be.visible');
     cy.contains(KEEP_OPEN).should('be.visible');

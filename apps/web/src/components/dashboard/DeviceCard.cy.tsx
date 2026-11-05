@@ -277,11 +277,18 @@ describe('<DeviceCard> by source', () => {
     buttonsShouldBe(['Import ▾', 'Ignore']);
   });
 
-  it('reads Imported for an upload when done, with no Unmount', () => {
+  it('reads Imported for an upload when done, with Ignore but no Import ▾ and no Unmount', () => {
     mountCard({ device: device({ sourceKind: 'upload', state: 'done' }) });
     badgeShouldBe('Imported', 'ok');
-    buttonsShouldBe(['Import ▾', 'Ignore']);
+    buttonsShouldBe(['Ignore']);
     cy.contains('button', 'Unmount').should('not.exist');
+  });
+
+  it('offers an upload waiting for its job neither Import ▾ nor "Set rules first": the upload queues its own', () => {
+    mountCard({ device: device({ sourceKind: 'upload', state: 'waiting', vendor: undefined, model: undefined, size: undefined }) });
+    badgeShouldBe('Waiting', 'info');
+    buttonsShouldBe(['Ignore']);
+    cy.contains('a', 'Set rules first').should('not.exist');
   });
 });
 
