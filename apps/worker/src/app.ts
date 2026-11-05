@@ -279,7 +279,9 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       jobView: (id) => queue.view(id),
       log,
     });
-    const sources = [...(opts.sources ?? (await defaultSources(env, log))), new UploadSource(uploads)];
+    // The create command attaches each upload's card with this same source, the one polled.
+    const uploadSource = new UploadSource(uploads);
+    const sources = [...(opts.sources ?? (await defaultSources(env, log))), uploadSource];
     const interrupted = await recover(db, opts.configDir, sources, settings.get(), log);
     const token = await ensureWorkerToken(opts.configDir, { log: opts.log });
     // One rcd for every rclone instance, started on first use; the shutdown stops it, so no
@@ -410,7 +412,19 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       pluginErrors: () => plugins.errors,
       validateInstanceConfig: (kind, typeId, config) =>
         plugins.validateInstanceConfig(kind, typeId, config),
-      commands: makeCommands({ db, devices, queue, settings, plugins, configDir, env, tz: env.TZ, rcd: () => rcd }),
+      commands: makeCommands({
+        db,
+        devices,
+        queue,
+        settings,
+        plugins,
+        configDir,
+        env,
+        tz: env.TZ,
+        rcd: () => rcd,
+        uploads,
+        uploadSource,
+      }),
       testHooks: { db, devices, queue, settings, configDir, env },
       log,
       pingMs: opts.pingMs ?? 15000,

@@ -7,8 +7,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EXPECTED_SCHEMA_VERSION } from '@aim/core/db';
 import type { AimEvent, StateSnapshot } from '@aim/core/events';
 import type { ExporterType } from '@aim/core/plugins';
+import { MAX_CHUNK_BYTES } from '@aim/core/upload';
+import type { UploadCheck } from '@aim/core/upload';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
+import { parseContentRange } from './api.ts';
+import { ChunkRangeError } from './errors.ts';
 
 const BASIC = { basic: { 'DCIM/100X/A.JPG': 'x' } };
 
@@ -370,5 +374,119 @@ describe('GET /plugins', () => {
       'gotify',
       'webhook',
     ]);
+  });
+});
+
+describe('upload routes', () => {
+  const TWO_BYTES = new Uint8Array([1, 2]);
+  const RANGE = { 'Content-Range': 'bytes 0-1/2' };
+  const RANGE_REQUIRED = { error: "Content-Range must be 'bytes <start>-<end>/<total>'" };
+
+  it('PUT /uploads/:job/files/:n needs the bearer token, then a well-formed Content-Range (400)', async () => {
+    worker = await startWorker();
+    const anonymous = await fetch(`${worker.url}/uploads/1/files/0`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/octet-stream', ...RANGE },
+      body: TWO_BYTES,
+    });
+    expect(anonymous.status).toBe(401);
+
+    const missing = await worker.put('/uploads/1/files/0', TWO_BYTES);
+    expect(missing.status).toBe(400);
+    expect(await missing.json()).toEqual(RANGE_REQUIRED);
+    const backwards = await worker.put('/uploads/1/files/0', TWO_BYTES, { 'Content-Range': 'bytes 1-0/2' });
+    expect(backwards.status).toBe(400);
+    expect(await backwards.json()).toEqual(RANGE_REQUIRED);
+  });
+
+  it('answers 413 for a range longer than MAX_CHUNK_BYTES, and takes one of exactly that length', async () => {
+    worker = await startWorker();
+    const over = await worker.put('/uploads/1/files/0', TWO_BYTES, {
+      'Content-Range': `bytes 0-${MAX_CHUNK_BYTES}/${MAX_CHUNK_BYTES + 1}`,
+    });
+    expect(over.status).toBe(413);
+    expect(await over.json()).toEqual({ error: `A chunk carries at most ${MAX_CHUNK_BYTES} bytes` });
+
+    // Within the cap the chunk reaches the registry, which has no upload for job 1.
+    const atCap = await worker.put('/uploads/1/files/0', TWO_BYTES, {
+      'Content-Range': `bytes 0-${MAX_CHUNK_BYTES - 1}/${MAX_CHUNK_BYTES}`,
+    });
+    expect(atCap.status).toBe(404);
+    expect(await atCap.json()).toEqual({ error: 'No upload for job 1' });
+  });
+
+  it('answers a ChunkRangeError with 416 and the offset the file continues at', async () => {
+    worker = await startWorker();
+    const append = vi.spyOn(worker.uploads, 'appendChunk').mockRejectedValue(new ChunkRangeError(4));
+    const res = await worker.put('/uploads/3/files/7', TWO_BYTES, { 'Content-Range': 'bytes 6-7/8' });
+    expect(res.status).toBe(416);
+    expect(await res.json()).toEqual({ error: 'The file continues at byte 4', offset: 4 });
+    expect(append).toHaveBeenCalledWith(3, 7, { start: 6, end: 7, total: 8 }, expect.anything());
+  });
+
+  it('refuses a chunk sent as JSON with Fastify’s own 415', async () => {
+    worker = await startWorker();
+    const res = await worker.put('/uploads/1/files/0', new TextEncoder().encode('{}'), {
+      'Content-Type': 'application/json',
+      'Content-Range': 'bytes 0-1/2',
+    });
+    expect(res.status).toBe(415);
+    expect(await res.json()).toEqual({ error: expect.stringContaining('Unsupported Media Type') });
+  });
+
+  it('POST /uploads/check reads a manifest over the 1 MiB default body limit', async () => {
+    worker = await startWorker();
+    const files = Array.from({ length: 8000 }, (_, n) => ({
+      n,
+      relpath: `DCIM/${'100PHONE'.repeat(10)}/IMG_${String(n).padStart(5, '0')}.JPG`,
+      size: 1,
+      mtime: 1_700_000_000_000,
+      xxh128: n.toString(16).padStart(32, '0'),
+    }));
+    const manifest = { card: { id: 'e'.repeat(32), name: 'Desktop · Firefox' }, files };
+    expect(JSON.stringify(manifest).length).toBeGreaterThan(1024 * 1024);
+
+    const res = await worker.post('/uploads/check', manifest);
+    expect(res.status).toBe(200);
+    const check = (await res.json()) as UploadCheck;
+    expect(check).toMatchObject({ skipped: [], ignored: [], bytes_to_send: 8000 });
+    expect(check.send).toHaveLength(8000);
+    expect((await worker.post('/uploads/check', { card: manifest.card, files: [] })).status).toBe(400);
+  });
+
+  it('answers 404 for the offsets and the finish of a job with no upload', async () => {
+    worker = await startWorker();
+    const offsets = await worker.get('/uploads/7');
+    expect(offsets.status).toBe(404);
+    expect(await offsets.json()).toEqual({ error: 'No upload for job 7' });
+    const finish = await worker.post('/uploads/7/finish');
+    expect(finish.status).toBe(404);
+    expect(await finish.json()).toEqual({ error: 'No upload for job 7' });
+    expect((await worker.get('/uploads/seven')).status).toBe(400);
+  });
+});
+
+describe('parseContentRange', () => {
+  it('reads bytes <start>-<end>/<total>, the end inclusive', () => {
+    expect(parseContentRange('bytes 0-1/2')).toEqual({ start: 0, end: 1, total: 2 });
+    expect(parseContentRange('bytes 8388608-9437183/9437184')).toEqual({ start: 8388608, end: 9437183, total: 9437184 });
+    expect(parseContentRange('bytes 5-5/6')).toEqual({ start: 5, end: 5, total: 6 });
+  });
+
+  it.each([
+    undefined,
+    '',
+    'bytes 0-1',
+    'bytes 0-1/*',
+    'bytes */2',
+    'bytes=0-1/2',
+    ' bytes 0-1/2',
+    'bytes 0-1/2 ',
+    'bytes -1-1/2',
+    'bytes 1-0/2',
+    'bytes 0-2/2',
+    `bytes 0-1/${'9'.repeat(20)}`,
+  ])('refuses %j', (header) => {
+    expect(parseContentRange(header)).toBeUndefined();
   });
 });

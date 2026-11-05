@@ -31,6 +31,11 @@ export interface TestWorker extends WorkerHandle {
   send(method: string, path: string, body?: unknown): Promise<Response>;
   get(path: string): Promise<Response>;
   post(path: string, body?: unknown): Promise<Response>;
+  /**
+   * A `PUT` of raw bytes with the bearer token, as an upload chunk goes: `application/octet-stream`
+   * unless `headers` names another `Content-Type`.
+   */
+  put(path: string, body: Uint8Array, headers?: Record<string, string>): Promise<Response>;
   /** `GET /state`, parsed. */
   state(): Promise<StateSnapshot>;
   /** Parsed `data:` frames of `/events`; comment frames such as `: ping` are skipped. */
@@ -107,6 +112,8 @@ export async function startWorker(overrides: StartOverrides = {}): Promise<TestW
         });
   const get = (p: string) => send('GET', p);
   const post = (p: string, body?: unknown) => send('POST', p, body);
+  const put = (p: string, body: Uint8Array, headers: Record<string, string> = {}) =>
+    fetch(url + p, { method: 'PUT', headers: { ...auth, 'Content-Type': 'application/octet-stream', ...headers }, body });
 
   async function state(): Promise<StateSnapshot> {
     const res = await get('/state');
@@ -158,6 +165,7 @@ export async function startWorker(overrides: StartOverrides = {}): Promise<TestW
     send,
     get,
     post,
+    put,
     state,
     events: () => ({ [Symbol.asyncIterator]: () => eventStream(url + '/events', auth) }),
     waitFor,

@@ -1,4 +1,6 @@
+import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
+import type { Readable } from 'node:stream';
 import { and, desc, eq, ne } from 'drizzle-orm';
 import { importedFileExporters, importedFiles, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { Db, JobFileRow, VolumeRow } from '@aim/core/db';
@@ -7,11 +9,14 @@ import type { ImportCommand, PluginTestBody } from '@aim/core/events';
 import { FolderLayoutSchema, SAMPLE_FILES, previewLayout, wallClockFromEpoch, wallClockFromIso } from '@aim/core/layout';
 import type { TokenContext, TreeNode, WallClock } from '@aim/core/layout';
 import { mediaKindOf } from '@aim/core/media';
+import { formatBytes } from '@aim/core/notifications';
 import { CAMERA_BUSY_MESSAGE } from '@aim/core/plugins';
 import type { TestResult } from '@aim/core/plugins';
-import { VolumePatchSchema, validateRules } from '@aim/core/rules';
+import { VolumePatchSchema, resolveSettings, validateRules } from '@aim/core/rules';
 import type { CardRules, VolumePatch } from '@aim/core/rules';
 import type { AppSettings } from '@aim/core/settings';
+import { UploadManifestSchema, uploadVolumeId } from '@aim/core/upload';
+import type { UploadCheck, UploadManifest, UploadOffsets } from '@aim/core/upload';
 import { parseRules } from './devices.ts';
 import type { DeviceManager } from './devices.ts';
 import { ConflictError, NotFoundError, ValidationError, fieldErrors, messageOf } from './errors.ts';
@@ -19,13 +24,18 @@ import type { FieldError } from './errors.ts';
 import { rcloneInstalled } from './exporters/rclone.ts';
 import { allowedRoots, listDirs } from './fsdirs.ts';
 import type { DirListing } from './fsdirs.ts';
+import { freeBytes } from './fsutil.ts';
 import { cardName } from './importer/state.ts';
 import type { JobQueue } from './jobs.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
 import type { RcClient } from './rclone/flags.ts';
 import { requestRetry } from './retry.ts';
 import type { SettingsStore } from './settings-store.ts';
+import type { UploadSource } from './sources/upload.ts';
 import { clearThumbs } from './thumbs.ts';
+import { classifyManifest } from './uploads/manifest.ts';
+import { NOT_RECEIVING } from './uploads/registry.ts';
+import type { ChunkAnswer, ChunkRange, UploadRegistry } from './uploads/registry.ts';
 
 /**
  * Everything the API can ask the worker to do. Bodies arrive as the client sent them and each
@@ -54,6 +64,28 @@ export interface WorkerCommands {
   rcloneRemotes(): Promise<string[]>;
   /** Removes every thumbnail and marks every file as having none. */
   clearThumbs(): Promise<void>;
+  /**
+   * Classifies an upload manifest against its card's history and creates nothing: no job, card,
+   * device or registry entry (R248a). The instances are the manifest's `exporters` among the
+   * enabled ones, else every enabled one, after the card's rules when the card exists.
+   */
+  checkUpload(body: unknown): Promise<UploadCheck>;
+  /**
+   * Starts an upload from the same manifest, classified again (R238): the card's row and device,
+   * then its job. ConflictError while the card has an upload running (review focus 3) or when the
+   * work dir cannot hold the bytes to send (R244).
+   */
+  createUpload(body: unknown): Promise<{ job_id: number; send: number[] }>;
+  /** Each wanted file's received offset, for a resuming browser; NotFoundError once the job ended. */
+  uploadOffsets(jobId: number): Promise<UploadOffsets>;
+  /**
+   * Appends one chunk of file `n`: ChunkRangeError (416) when it does not continue the file,
+   * TooLargeError (413), ConflictError (409; an UploadQueuedError while the job is queued),
+   * NotFoundError (404) once the job ended.
+   */
+  uploadChunk(jobId: number, n: number, range: ChunkRange, body: Readable): Promise<ChunkAnswer>;
+  /** Goes on with what has arrived: the files not received fail `not_received` (R248b). */
+  finishUpload(jobId: number): Promise<void>;
 }
 
 export interface CommandDeps {
@@ -68,11 +100,34 @@ export interface CommandDeps {
   tz?: string;
   /** The worker's shared rclone rcd (R90). */
   rcd: () => RcClient;
+  /** The browser uploads in progress. */
+  uploads: UploadRegistry;
+  /** The source an upload's card is attached with: the one the device manager polls. */
+  uploadSource: UploadSource;
+  /** Bytes free where the work dir is, checked when an upload is created. Default: the filesystem's (`statfs`). */
+  freeBytes?: (dir: string) => Promise<number>;
+}
+
+/**
+ * A chunk for an upload whose job is still queued: 409 'Upload is not receiving' with
+ * `queued: true`, so the browser keeps polling instead of failing the upload.
+ */
+export class UploadQueuedError extends ConflictError {
+  readonly queued = true;
+
+  constructor() {
+    super(NOT_RECEIVING);
+    this.name = 'UploadQueuedError';
+  }
 }
 
 /** How many of the last successful job's files the layout preview renders. */
 const PREVIEW_SAMPLES = 40;
 const NO_TEST = 'No connection test for this type';
+/** One upload per card at a time (R244, review focus 3). */
+const UPLOAD_RUNNING = 'An upload from this device is already running';
+/** An upload card's model, and its device's message until its job starts (R238). */
+const UPLOAD_MODEL = 'Upload';
 
 const PreviewBodySchema = LayoutPreviewBodySchema.extend({ layout: FolderLayoutSchema });
 
@@ -202,8 +257,57 @@ async function runPluginTest(plugins: PluginRegistry, body: PluginTestBody): Pro
   }
 }
 
+/**
+ * The manifest's card and its classification against that card's history; nothing is written
+ * (R248a). The instances are picked as the job will pick them (`mountPhase`): the card's rules,
+ * then the manifest's `exporters` among the enabled instances.
+ */
+function classifyUpload(db: Db, app: AppSettings, manifest: UploadManifest): { volumeId: string; check: UploadCheck } {
+  const volumeId = uploadVolumeId(manifest.card.id);
+  const resolved = resolveSettings(app, parseRules(volumeRow(db, volumeId)?.rules));
+  const enabled = resolved.exporters.map((i) => i.id);
+  const wanted = manifest.exporters;
+  const instances = wanted === undefined ? enabled : enabled.filter((id) => wanted.includes(id));
+  return { volumeId, check: classifyManifest(db, volumeId, manifest.files, resolved.extensions, instances) };
+}
+
+/** ConflictError when the work dir's filesystem cannot hold the bytes to send (R244). */
+async function ensureWorkSpace(deps: CommandDeps, need: number): Promise<void> {
+  const workDir = path.join(deps.configDir, 'work');
+  // A worker that has run no job yet may have no work dir to ask about.
+  await mkdir(workDir, { recursive: true });
+  const free = await (deps.freeBytes ?? freeBytes)(workDir);
+  if (free < need) throw new ConflictError(`Not enough free space for this upload: need ${formatBytes(need)}, ${formatBytes(free)} free`);
+}
+
+/**
+ * The create sequence after its checks (R238): the registry entry, then the card's row and device,
+ * in one synchronous stretch (a poll in between would find the entry and add the device itself),
+ * then the job. A failed attach or enqueue undoes what came before it: no entry without a device,
+ * no device without a job.
+ */
+async function startUpload(deps: CommandDeps, volumeId: string, manifest: UploadManifest, send: number[]): Promise<number> {
+  const { devices, uploads } = deps;
+  uploads.register(volumeId, manifest, send);
+  try {
+    const info = { id: volumeId, sourceKind: 'upload' as const, label: manifest.card.name, model: UPLOAD_MODEL, fstype: 'upload' };
+    devices.attach(info, deps.uploadSource, UPLOAD_MODEL);
+  } catch (e) {
+    uploads.unregister(volumeId);
+    throw e;
+  }
+  try {
+    return await deps.queue.enqueue(volumeId, 'manual', { exporters: manifest.exporters });
+  } catch (e) {
+    uploads.unregister(volumeId);
+    // An upload's device leaves the dashboard when its job ends (R243); this one's job never began.
+    await devices.jobFinished(volumeId, 'failed');
+    throw e;
+  }
+}
+
 export function makeCommands(deps: CommandDeps): WorkerCommands {
-  const { db, devices, queue, settings } = deps;
+  const { db, devices, queue, settings, uploads } = deps;
   return {
     async import(deviceId, body) {
       const { exporters } = ImportCommandSchema.parse(body);
@@ -283,5 +387,36 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
     },
 
     clearThumbs: () => clearThumbs(db, deps.configDir),
+
+    checkUpload: (body) => promised(() => classifyUpload(db, settings.get(), UploadManifestSchema.parse(body)).check),
+
+    async createUpload(body) {
+      const manifest = UploadManifestSchema.parse(body);
+      const { volumeId, check } = classifyUpload(db, settings.get(), manifest);
+      // Two tabs uploading as the same card (review focus 3).
+      if (uploads.entries().some((e) => e.volumeId === volumeId) || queue.isBusy(volumeId)) {
+        throw new ConflictError(UPLOAD_RUNNING);
+      }
+      // The only wait before the job is queued, so it comes before the registry entry.
+      await ensureWorkSpace(deps, check.bytes_to_send);
+      const jobId = await startUpload(deps, volumeId, manifest, check.send);
+      devices.jobStarted(volumeId, jobId);
+      uploads.bind(volumeId, jobId);
+      return { job_id: jobId, send: check.send };
+    },
+
+    uploadOffsets: (jobId) => promised(() => uploads.offsets(jobId)),
+
+    async uploadChunk(jobId, n, range, body) {
+      try {
+        return await uploads.appendChunk(jobId, n, range, body);
+      } catch (e) {
+        // Not receiving yet because the job waits its turn: the browser keeps polling (409 `queued`).
+        const queued = e instanceof ConflictError && e.message === NOT_RECEIVING && queue.view(jobId)?.status === 'queued';
+        throw queued ? new UploadQueuedError() : e;
+      }
+    },
+
+    finishUpload: (jobId) => promised(() => uploads.finish(jobId)),
   };
 }

@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
+import type { Readable } from 'node:stream';
 import fastify from 'fastify';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyPluginCallback } from 'fastify';
 import { ZodError, z } from 'zod';
 import { schemaVersion } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
@@ -8,14 +9,26 @@ import type { ImportCommand, LayoutPreviewBody, PluginTestBody, StateSnapshot } 
 import { LayoutError } from '@aim/core/layout';
 import type { VolumePatch } from '@aim/core/rules';
 import { AppSettingsSchema } from '@aim/core/settings';
+import { MAX_CHUNK_BYTES, MAX_MANIFEST_BYTES } from '@aim/core/upload';
 import type { Bus } from './bus.ts';
+import { UploadQueuedError } from './commands.ts';
 import type { WorkerCommands } from './commands.ts';
-import { ConflictError, ForbiddenError, NotFoundError, ValidationError, fieldErrors, messageOf } from './errors.ts';
+import {
+  ChunkRangeError,
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  TooLargeError,
+  ValidationError,
+  fieldErrors,
+  messageOf,
+} from './errors.ts';
 import type { FieldError } from './errors.ts';
 import type { PluginDescription, PluginLoadError, PluginRegistry } from './plugins/registry.ts';
 import type { SettingsStore } from './settings-store.ts';
 import { registerTestHooks } from './test-hooks.ts';
 import type { TestHookDeps } from './test-hooks.ts';
+import type { ChunkRange } from './uploads/registry.ts';
 
 export interface ApiDeps {
   token: string;
@@ -45,10 +58,30 @@ const INSTANCE_LISTS = [
   { list: 'notifiers', kind: 'notifier' },
 ] as const;
 
-const JobParamsSchema = z.object({ id: z.string().regex(/^\d+$/, 'Job id must be a whole number').transform(Number) });
+const wholeNumber = (what: string) => z.string().regex(/^\d+$/, `${what} must be a whole number`).transform(Number);
+const JobParamsSchema = z.object({ id: wholeNumber('Job id') });
+const UploadParamsSchema = z.object({ job: wholeNumber('Job id') });
+const ChunkParamsSchema = UploadParamsSchema.extend({ n: wholeNumber('File number') });
 const DirsQuerySchema = z.object({ path: z.string().optional() });
 
 const jobIdOf = (params: unknown): number => JobParamsSchema.parse(params).id;
+const uploadJobOf = (params: unknown): number => UploadParamsSchema.parse(params).job;
+
+/** `Content-Range: bytes <start>-<end>/<total>`, the end inclusive (RFC 9110). */
+const BYTE_RANGE = /^bytes (\d+)-(\d+)\/(\d+)$/;
+const RANGE_REQUIRED = "Content-Range must be 'bytes <start>-<end>/<total>'";
+
+/**
+ * A chunk's `Content-Range` as a ChunkRange; undefined when it is missing, is not a byte range of
+ * safe integers, or is one RFC 9110 calls invalid (an end before its start, or not below the total).
+ */
+export function parseContentRange(header: string | undefined): ChunkRange | undefined {
+  const match = BYTE_RANGE.exec(header ?? '');
+  if (match === null) return undefined;
+  const [start, end, total] = match.slice(1).map(Number) as [number, number, number];
+  const valid = [start, end, total].every((v) => Number.isSafeInteger(v)) && start <= end && end < total;
+  return valid ? { start, end, total } : undefined;
+}
 
 /** Constant-time check of the Authorization header against `Bearer <token>`. */
 function authorized(header: string | undefined, expected: Buffer): boolean {
@@ -88,12 +121,21 @@ function validateSettings(body: unknown, deps: ApiDeps): FieldError[] {
   return errors;
 }
 
-/** Errors that carry their own status, answered `{ error: message }`. */
-const STATUS_OF: ReadonlyArray<readonly [new (message?: string) => Error, number]> = [
+/** Errors that carry their own status, answered `{ error: message }` and what `detailsOf` adds. */
+const STATUS_OF: ReadonlyArray<readonly [new (...args: never[]) => Error, number]> = [
   [ConflictError, 409],
   [NotFoundError, 404],
   [ForbiddenError, 403],
+  [ChunkRangeError, 416],
+  [TooLargeError, 413],
 ];
+
+/** What an upload error adds to its `{ error }`: where the file continues (416), or that its job is still queued (409). */
+function detailsOf(e: unknown): Record<string, unknown> {
+  if (e instanceof ChunkRangeError) return { offset: e.offset };
+  if (e instanceof UploadQueuedError) return { queued: e.queued };
+  return {};
+}
 
 /** The rejected fields of a request error, or undefined when it is not one. */
 function fieldErrorsOf(e: unknown): FieldError[] | undefined {
@@ -112,7 +154,7 @@ function clientStatusOf(e: unknown): number | undefined {
 /** The status and body for a route error, or undefined for an unexpected one. */
 function replyFor(e: unknown): { status: number; body: Record<string, unknown> } | undefined {
   const status = STATUS_OF.find(([type]) => e instanceof type)?.[1] ?? clientStatusOf(e);
-  if (status !== undefined) return { status, body: { error: messageOf(e) } };
+  if (status !== undefined) return { status, body: { error: messageOf(e), ...detailsOf(e) } };
   const errors = fieldErrorsOf(e);
   return errors === undefined ? undefined : { status: 400, body: { errors } };
 }
@@ -157,6 +199,48 @@ function commandRoutes(app: FastifyInstance, commands: WorkerCommands): void {
     await commands.clearThumbs();
     return reply.code(204).send();
   });
+}
+
+/**
+ * `PUT /uploads/:job/files/:n` in a scope of its own, whose one body parser hands over the raw
+ * `application/octet-stream` request stream unread; any other type is Fastify's own 415. An unread
+ * stream is not held to `bodyLimit`, so the chunk cap is checked on `Content-Range` before a byte
+ * is streamed: a 413 then answers at once, where a body cut off mid-stream would reset the socket.
+ */
+function chunkRoute(commands: WorkerCommands): FastifyPluginCallback {
+  return (scope, _opts, done) => {
+    scope.removeAllContentTypeParsers();
+    scope.addContentTypeParser('application/octet-stream', (_request, payload, parsed) => parsed(null, payload));
+    scope.put<{ Body: Readable }>('/uploads/:job/files/:n', async (request, reply) => {
+      const { job, n } = ChunkParamsSchema.parse(request.params);
+      const range = parseContentRange(request.headers['content-range']);
+      if (range === undefined) return reply.code(400).send({ error: RANGE_REQUIRED });
+      if (range.end - range.start + 1 > MAX_CHUNK_BYTES) throw new TooLargeError(`A chunk carries at most ${MAX_CHUNK_BYTES} bytes`);
+      return reply.send(await commands.uploadChunk(job, n, range, request.body));
+    });
+    done();
+  };
+}
+
+/**
+ * The browser upload's routes. The two manifest routes read up to MAX_MANIFEST_BYTES, above
+ * Fastify's 1 MiB default; a chunk is streamed (`chunkRoute`).
+ */
+function uploadRoutes(app: FastifyInstance, commands: WorkerCommands): void {
+  const manifest = { bodyLimit: MAX_MANIFEST_BYTES };
+
+  app.post('/uploads/check', manifest, (request) => commands.checkUpload(request.body));
+
+  app.post('/uploads', manifest, async (request, reply) => reply.code(202).send(await commands.createUpload(request.body)));
+
+  app.get('/uploads/:job', (request) => commands.uploadOffsets(uploadJobOf(request.params)));
+
+  app.post('/uploads/:job/finish', async (request, reply) => {
+    await commands.finishUpload(uploadJobOf(request.params));
+    return reply.code(204).send();
+  });
+
+  app.register(chunkRoute(commands));
 }
 
 /** The loopback API the web app talks to. Every route needs the bearer token. */
@@ -231,6 +315,7 @@ export function buildApi(deps: ApiDeps): FastifyInstance {
   app.get('/plugins', async () => ({ plugins: deps.plugins(), errors: deps.pluginErrors() }));
 
   commandRoutes(app, deps.commands);
+  uploadRoutes(app, deps.commands);
   registerTestHooks(app, deps.testHooks);
 
   return app;

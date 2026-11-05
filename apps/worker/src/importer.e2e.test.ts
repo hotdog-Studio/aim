@@ -1,12 +1,15 @@
-import { appendFile, readdir, rm, stat, utimes } from 'node:fs/promises';
+import { appendFile, readFile, readdir, rm, stat, utimes } from 'node:fs/promises';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { importedFiles } from '@aim/core/db';
+import { importedFiles, jobFiles } from '@aim/core/db';
+import { uploadVolumeId } from '@aim/core/upload';
+import type { ManifestFile, UploadCheck, UploadOffsets } from '@aim/core/upload';
 import { copyCard, fixtureCard, stageCard } from '../../../test/helpers/cards.ts';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { tree } from '../test/helpers/tree.ts';
 import { hashFile } from './hash.ts';
+import type { ChunkAnswer } from './uploads/registry.ts';
 
 const BASIC_FILES = [
   '2026/2026-10-23/DSC00001.JPG',
@@ -121,5 +124,149 @@ describe('worker end to end on generated fixture cards', () => {
     for (const volumeId of ['fake-basicA', 'fake-basicB']) {
       expect(worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, volumeId)).all()).toHaveLength(5);
     }
+  });
+});
+
+describe('upload', () => {
+  /** The basic card as a browser picks it: the five media files first, then the GoPro proxy and the AppleDouble file. */
+  const PICKED = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.ARW', 'DSC00003.JPG', 'MOV00004.MP4', 'GOPR0005.LRV', '._DSC00001.JPG'];
+  /** The same photos as a phone hands them over again: other names, the extension kept. */
+  const RENAMED = ['IMG_1001.JPG', 'IMG_1002.JPG', 'IMG_1003.ARW', 'IMG_1003.JPG', 'IMG_1004.MP4', 'IMG_1005.LRV', '._IMG_1001.JPG'];
+  const WANTED = [0, 1, 2, 3, 4];
+  const IGNORED: UploadCheck['ignored'] = [
+    { n: 5, reason: 'file_type' },
+    { n: 6, reason: 'hidden' },
+  ];
+  /** Sent in one chunk; every other wanted file goes in 2-byte chunks. */
+  const WHOLE = 2;
+  const PHONE = '1'.repeat(32);
+  const LAPTOP = '2'.repeat(32);
+  let worker: TestWorker;
+  let root: string;
+  let files: ManifestFile[];
+  let bytes: Buffer[];
+  let firstJob: number;
+
+  const manifestOf = (browser: string, picked = files) => ({ card: { id: browser, name: 'iPhone · Safari' }, files: picked });
+
+  async function check(manifest: unknown): Promise<UploadCheck> {
+    const res = await worker.post('/uploads/check', manifest);
+    expect(res.status, await res.clone().text()).toBe(200);
+    return (await res.json()) as UploadCheck;
+  }
+
+  async function create(browser: string): Promise<{ job_id: number; send: number[] }> {
+    const res = await worker.post('/uploads', manifestOf(browser));
+    expect(res.status, await res.clone().text()).toBe(202);
+    return (await res.json()) as { job_id: number; send: number[] };
+  }
+
+  /** PUTs file `n` in chunks of at most `size` bytes, each after the answer to the one before, as a browser does. */
+  function sendFile(jobId: number, n: number, size: number): Promise<Array<ChunkAnswer & { status: number }>> {
+    const data = bytes[n]!;
+    const starts = Array.from({ length: Math.ceil(data.length / size) }, (_, i) => i * size);
+    return starts.reduce<Promise<Array<ChunkAnswer & { status: number }>>>(
+      (previous, start) =>
+        previous.then(async (answers) => {
+          const end = Math.min(start + size, data.length) - 1;
+          const res = await worker.put(`/uploads/${jobId}/files/${n}`, data.subarray(start, end + 1), {
+            'Content-Range': `bytes ${start}-${end}/${data.length}`,
+          });
+          answers.push({ status: res.status, ...((await res.json()) as ChunkAnswer) });
+          return answers;
+        }),
+      Promise.resolve([]),
+    );
+  }
+
+  /** What `sendFile` answers when every chunk is taken: the running offset, then `done` with the last one. */
+  function runningOffsets(length: number, size: number): Array<ChunkAnswer & { status: number }> {
+    return Array.from({ length: Math.ceil(length / size) }, (_, i) => {
+      const offset = Math.min((i + 1) * size, length);
+      return { status: 200, offset, done: offset === length };
+    });
+  }
+
+  beforeAll(async () => {
+    const dir = path.join(fixtureCard('basic'), 'DCIM', '100MSDCF');
+    const paths = PICKED.map((name) => path.join(dir, name));
+    const [stats, hashes] = await Promise.all([Promise.all(paths.map((p) => stat(p))), Promise.all(paths.map((p) => hashFile(p)))]);
+    bytes = await Promise.all(paths.map((p) => readFile(p)));
+    files = PICKED.map((name, n) => ({
+      n,
+      relpath: `DCIM/100MSDCF/${name}`,
+      size: stats[n]!.size,
+      mtime: Math.trunc(stats[n]!.mtimeMs),
+      xxh128: hashes[n]!.xxh128,
+    }));
+    // No card source: only the upload source the worker always has.
+    worker = await startWorker({ sources: [] });
+    root = path.join(worker.configDir, 'nas');
+    worker.writeSettings({
+      version: 1,
+      general: { auto_import: false },
+      exporters: [{ id: 'nas', type: 'folder', name: 'NAS', order: 0, enabled: true, config: { root } }],
+    });
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+  });
+
+  it('checks the basic card, receives its media files in chunks and imports them under their capture dates', { timeout: 60_000 }, async () => {
+    const volumeId = uploadVolumeId(PHONE);
+    const bytesToSend = WANTED.reduce((sum, n) => sum + files[n]!.size, 0);
+    expect(await check(manifestOf(PHONE))).toEqual({ send: WANTED, skipped: [], ignored: IGNORED, bytes_to_send: bytesToSend });
+
+    const { job_id: jobId, send } = await create(PHONE);
+    expect(send).toEqual(WANTED);
+    firstJob = jobId;
+    await vi.waitFor(
+      async () => {
+        const offsets = (await (await worker.get(`/uploads/${jobId}`)).json()) as UploadOffsets;
+        expect(offsets).toMatchObject({ job_id: jobId, phase: 'receiving' });
+      },
+      { timeout: 5000, interval: 50 },
+    );
+
+    const answers = await Promise.all(WANTED.map((n) => sendFile(jobId, n, n === WHOLE ? files[n]!.size : 2)));
+    for (const n of WANTED) {
+      const expected = runningOffsets(files[n]!.size, n === WHOLE ? files[n]!.size : 2);
+      expect(answers[n], PICKED[n]).toEqual(expected);
+    }
+
+    const job = await worker.finishedJob(volumeId);
+    expect(job).toMatchObject({ id: jobId, status: 'success', files_done: 5, files_skipped: 0, files_ignored: 2 });
+    expect(await tree(root)).toEqual(BASIC_FILES);
+    expect((await worker.state()).devices.map((d) => d.id)).not.toContain(volumeId);
+  });
+
+  it('answers a second check of the same files, and of the same photos under new names and mtimes, with nothing to send (R239)', async () => {
+    const expected = { send: [], skipped: WANTED.map((n) => ({ n, job_id: firstJob })), ignored: IGNORED, bytes_to_send: 0 };
+    expect(await check(manifestOf(PHONE))).toEqual(expected);
+
+    const renamed = files.map((f) => ({ ...f, relpath: `Camera Roll/${RENAMED[f.n]}`, mtime: f.mtime + 86_400_000 }));
+    expect(await check(manifestOf(PHONE, renamed))).toEqual(expected);
+  });
+
+  it('goes on without the files when the browser finishes before sending any; a later chunk finds nothing', { timeout: 30_000 }, async () => {
+    const { job_id: jobId, send } = await create(LAPTOP);
+    expect(send).toEqual(WANTED);
+    expect((await worker.post(`/uploads/${jobId}/finish`)).status).toBe(204);
+
+    const job = await worker.finishedJob(uploadVolumeId(LAPTOP));
+    // Nothing arrived, so nothing was imported: `finalStatus` fails a job whose every new file failed.
+    expect(job).toMatchObject({ id: jobId, status: 'failed', files_done: 0, files_failed: 5, files_ignored: 2 });
+    const rows = worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
+    expect(Object.fromEntries(rows.map((r) => [path.posix.basename(r.relpath ?? ''), [r.status, r.reason]]))).toEqual({
+      ...Object.fromEntries(WANTED.map((n) => [PICKED[n], ['failed', 'not_received']])),
+      'GOPR0005.LRV': ['ignored', 'file_type'],
+      '._DSC00001.JPG': ['ignored', 'hidden'],
+    });
+    expect(rows).toHaveLength(PICKED.length);
+
+    const late = await worker.put(`/uploads/${jobId}/files/0`, bytes[0]!.subarray(0, 2), { 'Content-Range': `bytes 0-1/${files[0]!.size}` });
+    expect(late.status).toBe(404);
+    expect(await late.json()).toEqual({ error: `No upload for job ${jobId}` });
   });
 });

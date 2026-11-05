@@ -1,4 +1,4 @@
-import { cp, mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -8,13 +8,19 @@ import { exportResults, importedFileExporters, importedFiles, jobFiles, jobLog, 
 import type { JobRow, VolumeRow } from '@aim/core/db';
 import type { DeviceView, StateSnapshot } from '@aim/core/events';
 import type { TreeNode } from '@aim/core/layout';
+import { formatBytes } from '@aim/core/notifications';
 import type { ExporterType, Source } from '@aim/core/plugins';
+import { uploadVolumeId } from '@aim/core/upload';
+import type { ManifestFile, UploadOffsets } from '@aim/core/upload';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
-import { ForbiddenError } from './errors.ts';
+import { makeCommands } from './commands.ts';
+import { ConflictError, ForbiddenError } from './errors.ts';
 import { allowedRoots, listDirs } from './fsdirs.ts';
+import { hashFile } from './hash.ts';
 import { DirSession } from './sources/dir-session.ts';
+import { UploadSource } from './sources/upload.ts';
 
 const DCIM = 'DCIM/100MSDCF';
 const NAMES = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.JPG', 'DSC00004.JPG', 'DSC00005.JPG'];
@@ -800,5 +806,196 @@ describe('settings reload and POST /test/reset', () => {
     expect(await readdir(path.join(worker.configDir, 'thumbs'))).toEqual([]);
     expect(await readdir(path.join(worker.configDir, 'work'))).toEqual([]);
     expect(await stateOf(worker)).toMatchObject({ devices: [], jobs: [], queue: [] });
+  });
+});
+
+describe('upload commands (R238, R244, R248a)', () => {
+  /** One sending browser per test, so no test sees another's card, job or history. */
+  const BROWSERS = { check: 'f'.repeat(32), create: 'a'.repeat(32), twice: 'b'.repeat(32), space: 'c'.repeat(32), rollback: 'd'.repeat(32), first: 'e'.repeat(32), queued: '0'.repeat(32) };
+  let scratch: string;
+  let worker: TestWorker;
+  /** The `five` card's photos as a browser hashes them, and their bytes. */
+  let files: ManifestFile[];
+  let bytes: Buffer[];
+  let total: number;
+
+  const nameOf = (browser: string): string => `Browser ${browser.slice(0, 4)}`;
+  const manifestOf = (browser: string, exporters?: string[]) => ({ card: { id: browser, name: nameOf(browser) }, exporters, files });
+  const volumeOf = (id: string): VolumeRow | undefined => worker.db.select().from(volumes).where(eq(volumes.id, id)).get();
+
+  /** POSTs the browser's manifest and returns the new job's id. */
+  async function createUpload(browser: string): Promise<number> {
+    const res = await worker.post('/uploads', manifestOf(browser));
+    expect(res.status, await res.clone().text()).toBe(202);
+    return (await json<{ job_id: number }>(res)).job_id;
+  }
+
+  async function offsetsOf(jobId: number): Promise<UploadOffsets> {
+    return json<UploadOffsets>(worker.get(`/uploads/${jobId}`));
+  }
+
+  /** The browser's "done": the files not sent are not received, and the job goes on and ends. */
+  async function finishUpload(jobId: number): Promise<JobRow> {
+    expect((await worker.post(`/uploads/${jobId}/finish`)).status).toBe(204);
+    const ended = (s: StateSnapshot) => !s.jobs.some((j) => j.id === jobId) && !s.queue.includes(jobId);
+    await worker.waitFor((s) => ended(s) && !['queued', 'running'].includes(jobOf(worker, jobId)?.status ?? 'queued'), 15_000);
+    return jobOf(worker, jobId)!;
+  }
+
+  beforeAll(async () => {
+    scratch = await mkdtemp(path.join(tmpdir(), 'aim-upload-commands-'));
+    const card = path.join(scratch, 'card');
+    await writeFiveCard(card);
+    const paths = NAMES.map((name) => path.join(card, ...DCIM.split('/'), name));
+    bytes = await Promise.all(paths.map((p) => readFile(p)));
+    const hashes = await Promise.all(paths.map((p) => hashFile(p)));
+    files = NAMES.map((name, n) => ({ n, relpath: `${DCIM}/${name}`, size: bytes[n]!.length, mtime: MTIME + n * 1000, xxh128: hashes[n]!.xxh128 }));
+    total = files.reduce((sum, f) => sum + f.size, 0);
+    worker = await startWorker({ sources: [], env: { AIM_AUTO_IMPORT: '0' } });
+    configure(worker, {
+      // One job at a time: an upload behind a receiving one stays queued.
+      general: { auto_import: false, max_concurrent_jobs: 1 },
+      exporters: [
+        { id: 'nas', type: 'folder', name: 'NAS', order: 0, enabled: true, config: { root: path.join(scratch, 'nas') } },
+        { id: 'usb', type: 'folder', name: 'USB', order: 1, enabled: true, config: { root: path.join(scratch, 'usb') } },
+      ],
+    });
+  }, 60_000);
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  afterAll(async () => {
+    await worker?.stop();
+    await rm(scratch, { recursive: true, force: true });
+  });
+
+  it('POST /uploads/check classifies the manifest and creates nothing: no job, no card, no device (R248a)', async () => {
+    const volumeId = uploadVolumeId(BROWSERS.check);
+    const res = await worker.post('/uploads/check', manifestOf(BROWSERS.check, ['usb']));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ send: [0, 1, 2, 3, 4], skipped: [], ignored: [], bytes_to_send: total });
+
+    expect(jobsOfVolume(worker, volumeId)).toEqual([]);
+    expect(volumeOf(volumeId)).toBeUndefined();
+    expect(deviceIn(await stateOf(worker), volumeId)).toBeUndefined();
+    expect(worker.uploads.entries()).toEqual([]);
+  });
+
+  it('POST /uploads answers 202 { job_id, send }: the card is importing and its job is queued with the override', async () => {
+    const volumeId = uploadVolumeId(BROWSERS.create);
+    const res = await worker.post('/uploads', manifestOf(BROWSERS.create, ['usb']));
+    expect(res.status).toBe(202);
+    const { job_id: jobId, send } = await json<{ job_id: number; send: number[] }>(res);
+    expect(send).toEqual([0, 1, 2, 3, 4]);
+
+    expect(jobOf(worker, jobId)).toMatchObject({ volume_id: volumeId, trigger: 'manual', exporters: JSON.stringify(['usb']) });
+    expect(deviceIn(await stateOf(worker), volumeId)).toMatchObject({
+      state: 'importing',
+      jobId,
+      sourceKind: 'upload',
+      label: nameOf(BROWSERS.create),
+      model: 'Upload',
+    });
+    expect(volumeOf(volumeId)).toMatchObject({ label: nameOf(BROWSERS.create), model: 'Upload', fstype: 'upload' });
+    expect(worker.uploads.entryOf(jobId)).toMatchObject({ volumeId, send: [0, 1, 2, 3, 4], jobId });
+
+    // Nothing was sent: the job goes on without the files and the card leaves with it (R243).
+    const ended = await finishUpload(jobId);
+    expect(ended).toMatchObject({ status: 'failed', exporters: JSON.stringify(['usb']) });
+    expect(deviceIn(await stateOf(worker), volumeId)).toBeUndefined();
+  });
+
+  it('refuses a second upload from the same card while the first runs (review focus 3)', async () => {
+    const volumeId = uploadVolumeId(BROWSERS.twice);
+    const jobId = await createUpload(BROWSERS.twice);
+
+    const second = await worker.post('/uploads', manifestOf(BROWSERS.twice));
+    expect(second.status).toBe(409);
+    expect(await second.json()).toEqual({ error: 'An upload from this device is already running' });
+    expect(jobsOfVolume(worker, volumeId).map((j) => j.id)).toEqual([jobId]);
+    expect(worker.uploads.entries().map((e) => e.jobId)).toEqual([jobId]);
+    expect(deviceIn(await stateOf(worker), volumeId)).toMatchObject({ state: 'importing', jobId });
+
+    await finishUpload(jobId);
+  });
+
+  it('refuses an upload larger than the work dir’s free space and creates nothing (R244)', async () => {
+    const volumeId = uploadVolumeId(BROWSERS.space);
+    const asked: string[] = [];
+    let free = 10;
+    const commands = makeCommands({
+      db: worker.db,
+      devices: worker.devices,
+      queue: worker.queue,
+      settings: worker.settings,
+      plugins: worker.plugins,
+      configDir: worker.configDir,
+      env: {},
+      rcd: () => {
+        throw new Error('No rclone in this test');
+      },
+      uploads: worker.uploads,
+      uploadSource: new UploadSource(worker.uploads),
+      freeBytes: (dir) => {
+        asked.push(dir);
+        return Promise.resolve(free);
+      },
+    });
+
+    await expect(commands.createUpload(manifestOf(BROWSERS.space))).rejects.toMatchObject({
+      name: 'ConflictError',
+      message: `Not enough free space for this upload: need ${formatBytes(total)}, 10 B free`,
+    });
+    expect(asked).toEqual([path.join(worker.configDir, 'work')]);
+    expect(jobsOfVolume(worker, volumeId)).toEqual([]);
+    expect(volumeOf(volumeId)).toBeUndefined();
+    expect(deviceIn(await stateOf(worker), volumeId)).toBeUndefined();
+    expect(worker.uploads.entries()).toEqual([]);
+
+    // Exactly the bytes to send is enough.
+    free = total;
+    const { job_id: jobId, send } = await commands.createUpload(manifestOf(BROWSERS.space));
+    expect(send).toEqual([0, 1, 2, 3, 4]);
+    expect(jobOf(worker, jobId)).toMatchObject({ volume_id: volumeId });
+    await finishUpload(jobId);
+  });
+
+  it('takes the card and the registry entry back when the job cannot be queued', async () => {
+    const volumeId = uploadVolumeId(BROWSERS.rollback);
+    vi.spyOn(worker.queue, 'enqueue').mockRejectedValueOnce(new ConflictError('Worker is stopping'));
+
+    const refused = await worker.post('/uploads', manifestOf(BROWSERS.rollback));
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ error: 'Worker is stopping' });
+    expect(deviceIn(await stateOf(worker), volumeId)).toBeUndefined();
+    expect(worker.uploads.entries()).toEqual([]);
+    expect(jobsOfVolume(worker, volumeId)).toEqual([]);
+
+    // Nothing is left behind to block the next try.
+    const jobId = await createUpload(BROWSERS.rollback);
+    expect(deviceIn(await stateOf(worker), volumeId)).toMatchObject({ state: 'importing', jobId });
+    await finishUpload(jobId);
+  });
+
+  it('answers a chunk for a queued upload 409 with queued: true, and takes it once the job receives', async () => {
+    const running = await createUpload(BROWSERS.first);
+    await vi.waitFor(async () => expect((await offsetsOf(running)).phase).toBe('receiving'), { timeout: 10_000, interval: 50 });
+    const queued = await createUpload(BROWSERS.queued);
+    expect(await offsetsOf(queued)).toMatchObject({ status: 'queued', files: files.map((f) => ({ n: f.n, offset: 0, done: false })) });
+
+    const range = { 'Content-Range': `bytes 0-${files[0]!.size - 1}/${files[0]!.size}` };
+    const early = await worker.put(`/uploads/${queued}/files/0`, bytes[0]!, range);
+    expect(early.status).toBe(409);
+    expect(await early.json()).toEqual({ error: 'Upload is not receiving', queued: true });
+
+    expect((await finishUpload(running)).status).toBe('failed');
+    await vi.waitFor(async () => expect((await offsetsOf(queued)).phase).toBe('receiving'), { timeout: 10_000, interval: 50 });
+    const chunk = await worker.put(`/uploads/${queued}/files/0`, bytes[0]!, range);
+    expect(chunk.status).toBe(200);
+    expect(await chunk.json()).toEqual({ offset: files[0]!.size, done: true });
+    // One photo arrived and was exported; the other four were never sent.
+    expect(await finishUpload(queued)).toMatchObject({ status: 'partial', files_done: 1, files_failed: 4 });
   });
 });
