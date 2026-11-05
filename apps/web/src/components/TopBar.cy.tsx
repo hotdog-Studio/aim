@@ -61,6 +61,13 @@ describe('<TopBar>', () => {
     cy.get('header > div').last().should('have.class', 'justify-end').children('fieldset').should('have.length', 1);
   });
 
+  it('shows the Image Arrow Up glyph beside AIM in the one blue, in place of the old square', () => {
+    cy.mount(<TopBar username="admin" active="dashboard" />);
+    cy.contains('span', 'AIM').find('svg[aria-hidden="true"]').should('have.attr', 'viewBox', '0 -960 960 960');
+    cy.contains('span', 'AIM').find('svg').should('have.class', 'text-blue-700');
+    cy.contains('span', 'AIM').find('.bg-blue-600').should('not.exist');
+  });
+
   it('touches the session with one /api/state call on mount', () => {
     cy.mount(<TopBar username="admin" active="dashboard" />);
     cy.wait('@state');

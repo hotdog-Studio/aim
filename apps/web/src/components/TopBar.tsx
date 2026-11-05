@@ -80,7 +80,16 @@ export function TopBar({
     <header>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-zinc-200 py-2.5 dark:border-zinc-800">
         <span className="inline-flex items-center gap-1.5 font-bold">
-          <span aria-hidden="true" className="inline-block size-2.5 rounded-sm bg-blue-600 dark:bg-blue-400" />AIM
+          <svg
+            aria-hidden="true"
+            focusable="false"
+            viewBox="0 -960 960 960"
+            className="size-4 fill-current text-blue-700 dark:text-blue-400"
+          >
+            {/* Material Symbols "image_arrow_up" (outlined), Google, Apache License 2.0 — the same glyph as app/icon.svg. */}
+            <path d="M480-480ZM200-120q-33 0-56.5-23.5T120-200v-560q0-33 23.5-56.5T200-840h320v80H200v560h560v-280h80v280q0 33-23.5 56.5T760-120H200Zm40-160h480L570-480 450-320l-90-120-120 160Zm480-280v-167l-64 63-56-56 160-160 160 160-56 56-64-63v167h-80Z" />
+          </svg>
+          AIM
         </span>
         <nav className="flex flex-wrap items-center gap-1">
           {SECTIONS.map((s) => (
