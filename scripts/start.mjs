@@ -27,8 +27,8 @@ const DEFAULT_CMDS = [
 const cmds = process.env.AIM_START_CMDS ? JSON.parse(process.env.AIM_START_CMDS) : DEFAULT_CMDS;
 
 // The web only logs this on its first request (R47); the container log should show it at start.
-if (process.env.AIM_AUTH === 'off') {
-  console.warn('AIM_AUTH=off disables login: every request runs as an anonymous user');
+if (process.env.AIM_AUTH === 'off' || process.env.AIM_USERNAME === '') {
+  console.warn('Login is disabled (AIM_AUTH=off or an empty AIM_USERNAME): every request runs as an anonymous user');
 }
 
 const running = new Set();

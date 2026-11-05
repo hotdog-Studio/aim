@@ -52,8 +52,15 @@ async function touchSession(): Promise<void> {
 export function TopBar({
   username,
   active,
+  loginDisabled = false,
   children,
-}: Readonly<{ username: string; active?: Section; children?: ReactNode }>): ReactElement {
+}: Readonly<{
+  username: string;
+  active?: Section;
+  /** No login (anonymous session): there is no user to name and nothing to log out of. */
+  loginDisabled?: boolean;
+  children?: ReactNode;
+}>): ReactElement {
   const pathname = usePathname();
   const current = active ?? sectionOf(pathname);
   const [busy, setBusy] = useState(false);
@@ -103,17 +110,19 @@ export function TopBar({
             </Link>
           ))}
         </nav>
-        <div className="ml-auto flex items-baseline gap-2">
-          <span className="text-zinc-600 dark:text-zinc-400">{username}</span>
-          {error && (
-            <span role="alert" className="text-red-700 dark:text-red-400">
-              {error}
-            </span>
-          )}
-          <Button size="sm" loading={busy} onClick={() => void logOut()}>
-            Log out
-          </Button>
-        </div>
+        {!loginDisabled && (
+          <div className="ml-auto flex items-baseline gap-2">
+            <span className="text-zinc-600 dark:text-zinc-400">{username}</span>
+            {error && (
+              <span role="alert" className="text-red-700 dark:text-red-400">
+                {error}
+              </span>
+            )}
+            <Button size="sm" loading={busy} onClick={() => void logOut()}>
+              Log out
+            </Button>
+          </div>
+        )}
       </div>
       {children !== undefined && <div className="flex justify-end py-1">{children}</div>}
     </header>

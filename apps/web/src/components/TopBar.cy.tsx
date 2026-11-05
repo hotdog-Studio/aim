@@ -47,6 +47,13 @@ describe('<TopBar>', () => {
     cy.contains('button', 'Log out');
   });
 
+  it('hides the username and Log out when login is disabled', () => {
+    cy.mount(<TopBar username="anonymous" active="jobs" loginDisabled />);
+    cy.contains('anonymous').should('not.exist');
+    cy.contains('button', 'Log out').should('not.exist');
+    cy.contains('a', 'Settings');
+  });
+
   it('holds the theme toggle inside the header, on a row under the line, after Log out', () => {
     cy.mount(
       <TopBar username="admin" active="jobs">

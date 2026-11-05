@@ -53,8 +53,10 @@ Set `TZ` to an IANA zone name such as `Europe/London`. When it is unset, AIM use
 - A password changed in Settings for the `AIM_USERNAME` user lasts until the next restart. Settings
   says so under "Account and storage".
 - Removing `AIM_USERNAME` and `AIM_PASSWORD` keeps the user, with the password it last had.
-- `AIM_AUTH=off` turns login off. Every request then runs as an anonymous user, and the web logs
-  `AIM_AUTH=off disables login: every request runs as an anonymous user`.
+- `AIM_AUTH=off`, or an `AIM_USERNAME` set to an empty string (`AIM_USERNAME=`), turns login off.
+  Every request then runs as an anonymous user, and the web logs
+  `Login is disabled (AIM_AUTH=off or an empty AIM_USERNAME): every request runs as an anonymous user`.
+  An unset `AIM_USERNAME` is not the same: it leaves login on, with `/setup` for the first user.
 
 ## Immich
 

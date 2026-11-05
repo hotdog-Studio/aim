@@ -12,7 +12,7 @@ services:
     environment:
       - TZ=Europe/London
       # Optional: the login, created or refreshed on every start. Leave out to use /setup.
-      # - AIM_USERNAME=tom
+      - AIM_USERNAME=
       # - AIM_PASSWORD=change-me
     volumes:
       - ./config:/config # database, settings, worker token, plugins

@@ -14,7 +14,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 const START = join(import.meta.dirname, 'start.mjs');
 const POSIX_ONLY = process.platform === 'win32' && 'Windows has no catchable SIGTERM';
-const AUTH_OFF_WARNING = 'AIM_AUTH=off disables login';
+const AUTH_OFF_WARNING = 'Login is disabled (AIM_AUTH=off or an empty AIM_USERNAME)';
 // The code the process that dies exits with. Node uses 1 to 14 for its own failures (1 for an
 // uncaught exception, which is also the supervisor's fallback), a signal gives 128 + its number
 // and a shell 126 or 127: the supervisor can only exit 37 by passing this one on.
@@ -194,6 +194,13 @@ describe('start.mjs', () => {
 
   it('warns at start that AIM_AUTH=off disables login', { timeout: 10_000 }, async () => {
     const { exited } = startSupervisor([sleeper('a'), exiter(DIED, 'a')], { AIM_AUTH: 'off' });
+    const result = await exited;
+    assert.equal(result.code, DIED);
+    assert.equal(result.stderr.split(AUTH_OFF_WARNING).length - 1, 1, result.stderr);
+  });
+
+  it('warns at start that an empty AIM_USERNAME disables login', { timeout: 10_000 }, async () => {
+    const { exited } = startSupervisor([sleeper('a'), exiter(DIED, 'a')], { AIM_USERNAME: '' });
     const result = await exited;
     assert.equal(result.code, DIED);
     assert.equal(result.stderr.split(AUTH_OFF_WARNING).length - 1, 1, result.stderr);

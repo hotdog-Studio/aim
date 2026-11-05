@@ -4,6 +4,7 @@ import { ThemeToggle } from '../../components/ThemeToggle.tsx';
 import { TopBar } from '../../components/TopBar.tsx';
 import { UploadProvider } from '../../components/upload/UploadProvider.tsx';
 import { UploadStatusLine } from '../../components/upload/UploadStatusLine.tsx';
+import { authDisabled } from '../../server/env.ts';
 import { requireSessionRSC } from '../../server/session-rsc.ts';
 
 /**
@@ -21,7 +22,7 @@ export default async function AppLayout({ children }: Readonly<{ children: React
       {/* React hoists this into <head>; under AIM_AUTH=off the token is 'off' and api() still sends it. */}
       <meta name="aim-csrf" content={session.csrf} />
       <UploadProvider>
-        <TopBar username={session.user.username}>
+        <TopBar username={session.user.username} loginDisabled={authDisabled()}>
           <ThemeToggle />
         </TopBar>
         <UploadStatusLine />
