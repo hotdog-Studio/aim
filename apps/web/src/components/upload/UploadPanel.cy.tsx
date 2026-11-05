@@ -1,0 +1,251 @@
+import type { UploadCheck, UploadOffsets } from '@aim/core/upload';
+import type { ExporterRef } from '../../lib/types.ts';
+import { UploadEngine } from '../../lib/upload/engine.ts';
+import { deviceLabel } from '../../lib/upload/label.ts';
+import { UploadPanel } from './UploadPanel.tsx';
+import { UploadProvider } from './UploadProvider.tsx';
+
+const KEEP_OPEN = 'Keep this page open and your phone awake until the upload finishes.';
+const RESUME = 'Pick the same photos again to resume; what already arrived is kept.';
+const KEY = 'aim.upload';
+const OWN = 'a'.repeat(32);
+const KITCHEN = 'b'.repeat(32);
+const PIXEL = 'c'.repeat(32);
+
+const exporters: ExporterRef[] = [
+  { id: 'immich', type: 'immich', name: 'Immich (home)', enabled: true, order: 0 },
+  { id: 'nas', type: 'folder', name: 'NAS', enabled: true, order: 1 },
+  { id: 'old', type: 'folder', name: 'Old', enabled: false, order: 2 },
+];
+const CHECKED: UploadCheck = {
+  send: [0, 1],
+  skipped: [{ n: 2, job_id: 4 }],
+  ignored: [{ n: 3, reason: 'file_type' }],
+  bytes_to_send: 1_700_000_000,
+};
+
+const reply = (status: number, body?: unknown): Promise<Response> =>
+  Promise.resolve(new Response(body === undefined ? null : JSON.stringify(body), { status }));
+const never = (): Promise<Response> => new Promise<Response>(() => undefined);
+
+interface Call {
+  method: string;
+  path: string;
+  json?: { exporters?: string[] };
+}
+
+/**
+ * AIM behind a stubbed fetch: the check answers `check`, the create job 7, the offsets `offsets`
+ * (receiving by default); a chunk's answer never comes unless `chunk` says otherwise, so a started
+ * upload stays receiving. `calls` records every request.
+ */
+function stubAim(o: { check?: UploadCheck; offsets?: Partial<UploadOffsets>; chunk?: () => Promise<Response>; offsetsOnce?: boolean } = {}) {
+  const calls: Call[] = [];
+  let gets = 0;
+  const fetch = (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
+    const call: Call = { method: init.method ?? 'GET', path: String(input) };
+    if (typeof init.body === 'string') call.json = JSON.parse(init.body) as Call['json'];
+    calls.push(call);
+    if (call.path === '/api/uploads/check') return reply(200, o.check ?? CHECKED);
+    if (call.path === '/api/uploads') return reply(202, { job_id: 7, send: (o.check ?? CHECKED).send });
+    if (call.method === 'GET') {
+      gets += 1;
+      if (o.offsetsOnce === true && gets > 1) return never();
+      return reply(200, { job_id: 7, status: 'running', phase: 'receiving', files: [], ...o.offsets });
+    }
+    if (call.method === 'PUT') return (o.chunk ?? never)();
+    return reply(204);
+  };
+  return { fetch, calls };
+}
+
+/** Four 4-byte photos as the file input hands them over. */
+const FOUR = ['IMG_0001.JPG', 'IMG_0002.JPG', 'IMG_0003.HEIC', 'IMG_0004.LRV'].map((fileName, i) => ({
+  contents: Cypress.Buffer.from(`ph${i}!`),
+  fileName,
+  lastModified: 1_700_000_000_000 + i,
+}));
+
+/** A file whose bytes never finish reading: hashing stops at it. */
+class StalledFile extends File {
+  override slice(): Blob {
+    return { arrayBuffer: () => new Promise<ArrayBuffer>(() => undefined) } as unknown as Blob;
+  }
+}
+
+function mountPanel(engine: UploadEngine, cards: Array<{ id: string; label: string }> = []): void {
+  cy.mount(
+    <UploadProvider engine={engine}>
+      <UploadPanel cards={cards} exporters={exporters} />
+    </UploadProvider>,
+  );
+}
+
+function pickFour(): void {
+  cy.get('input[type=file][multiple]').selectFile(FOUR, { force: true });
+}
+
+describe('<UploadPanel>', () => {
+  beforeEach(() => {
+    localStorage.removeItem(KEY);
+  });
+
+  it('opens empty: Upload as, both pickers, the warning, and Start disabled', () => {
+    mountPanel(new UploadEngine({ fetch: stubAim().fetch }));
+    cy.contains('h2', 'Upload photos').should('be.visible');
+    cy.contains('label', 'Upload as').find('select').should('be.visible');
+    cy.contains('button', 'Choose photos…').should('be.visible');
+    cy.contains('button', 'Choose a folder…').should('be.visible');
+    cy.get('input[type=file][multiple]').should('have.attr', 'accept', 'image/*,video/*');
+    cy.get('input[type=file][webkitdirectory]').should('exist');
+    cy.contains('Nothing picked yet.').should('be.visible');
+    cy.contains(KEEP_OPEN).should('be.visible');
+    cy.contains('button', 'Start upload').should('be.disabled');
+    cy.contains('button', 'Cancel').should('not.exist');
+  });
+
+  it('counts the hashing up: Checking 118/218…', () => {
+    const engine = new UploadEngine({ fetch: stubAim().fetch });
+    mountPanel(engine);
+    const files = Array.from({ length: 218 }, (_, i) =>
+      i === 118 ? new StalledFile(['x'], 'IMG_0118.JPG') : new File([`p${i}`], `IMG_${String(i).padStart(4, '0')}.JPG`),
+    );
+    cy.then(() => {
+      void engine.pick(files);
+    });
+    cy.contains('Checking 118/218…').should('be.visible');
+    cy.contains(/^218 files · \d+ B$/).should('be.visible');
+    cy.contains(KEEP_OPEN).should('be.visible');
+    cy.contains('button', 'Start upload').should('be.disabled');
+  });
+
+  it('shows the checked counts, the ignored hint, the exporters line and an enabled Start', () => {
+    const aim = stubAim();
+    mountPanel(new UploadEngine({ fetch: aim.fetch }));
+    pickFour();
+    cy.contains('4 files · 16 B').should('have.class', 'font-mono');
+    cy.contains('2 new · 1 already imported · 1.7 GB to send').should('have.class', 'font-mono');
+    cy.contains('1 ignored').should('be.visible');
+    cy.contains('inherits card rules: Immich (home), NAS').should('be.visible');
+    cy.contains(KEEP_OPEN).should('be.visible');
+    cy.contains('button', 'Start upload').should('be.enabled');
+    cy.contains('button', 'Cancel').should('be.visible');
+    cy.wrap(aim.calls).should('have.length', 1);
+  });
+
+  it('changes the exporters through the checkbox panel and checks again', () => {
+    const aim = stubAim();
+    mountPanel(new UploadEngine({ fetch: aim.fetch }));
+    pickFour();
+    cy.contains('button', 'change').should('have.attr', 'aria-expanded', 'false').click();
+    cy.contains('label', 'Old').should('not.exist'); // a disabled exporter is never offered
+    cy.contains('label', 'NAS').find('input[type=checkbox]').should('be.checked').uncheck();
+    cy.contains('button', 'Apply').click();
+    cy.contains('Exporters').parent().should('contain.text', 'Immich (home)').and('not.contain.text', 'NAS');
+    cy.wrap(aim.calls).should((calls) => {
+      expect(calls).to.have.length(2);
+      expect(calls[1]!.json!.exporters).to.deep.equal(['immich']);
+    });
+  });
+
+  it('says there is nothing new to upload when the check sends nothing', () => {
+    mountPanel(new UploadEngine({ fetch: stubAim({ check: { send: [], skipped: [{ n: 0, job_id: 4 }], ignored: [], bytes_to_send: 0 } }).fetch }));
+    pickFour();
+    cy.contains('0 new · 1 already imported · 0 B to send').should('be.visible');
+    cy.contains('Nothing new to upload').should('be.visible');
+    cy.contains('button', 'Start upload').should('be.disabled');
+    cy.contains(KEEP_OPEN).should('be.visible');
+  });
+
+  it('says the job is queued behind other imports', () => {
+    mountPanel(new UploadEngine({ fetch: stubAim({ offsets: { status: 'queued', phase: 'scanning' } }).fetch }));
+    pickFour();
+    cy.contains('button', 'Start upload').click();
+    cy.contains('Queued behind other imports').should('be.visible');
+    cy.contains('button', 'Cancel').should('be.visible');
+    cy.contains('button', 'Choose photos…').should('not.exist');
+    cy.contains('label', 'Upload as').find('select').should('be.disabled');
+    cy.contains(KEEP_OPEN).should('be.visible');
+  });
+
+  it('shows the progress while receiving, and Cancel posts the job’s cancel', () => {
+    const aim = stubAim();
+    mountPanel(new UploadEngine({ fetch: aim.fetch }));
+    pickFour();
+    cy.contains('button', 'Start upload').click();
+    cy.contains('Uploading · 0/2 · 0 B/s').should('have.class', 'font-mono');
+    cy.contains(KEEP_OPEN).should('be.visible');
+    cy.contains('button', 'Start upload').should('not.exist');
+    cy.contains('button', 'Cancel').click();
+    cy.contains('Nothing picked yet.').should('be.visible');
+    cy.wrap(aim.calls).should((calls) => {
+      expect(calls.at(-1)).to.deep.include({ method: 'POST', path: '/api/jobs/7/cancel' });
+    });
+  });
+
+  it("shows the engine's message while it reconnects", () => {
+    const aim = stubAim({ chunk: () => Promise.reject(new TypeError('Failed to fetch')), offsetsOnce: true });
+    mountPanel(new UploadEngine({ fetch: aim.fetch }));
+    pickFour();
+    cy.contains('button', 'Start upload').click();
+    cy.contains('Reconnecting…').should('be.visible');
+    cy.contains('Uploading · paused').should('be.visible');
+    cy.contains(KEEP_OPEN).should('be.visible');
+  });
+
+  it('asks for the same photos again after a reload, and matches them against the paused upload', () => {
+    localStorage.setItem(KEY, JSON.stringify({ id: OWN, cardId: OWN, job: { jobId: 7, files: [[0, 'd'.repeat(32), 4]] } }));
+    const aim = stubAim({ offsets: { files: [{ n: 0, offset: 0, done: false }] } });
+    mountPanel(new UploadEngine({ fetch: aim.fetch }));
+    cy.contains(RESUME).should('be.visible');
+    cy.contains('button', 'Choose photos…').should('be.visible');
+    cy.contains('button', 'Cancel').should('be.visible');
+    cy.contains(KEEP_OPEN).should('be.visible');
+    pickFour();
+    // None of the four has the remembered hash: still paused, nothing sent, and the panel says why.
+    cy.contains('None of these files are in the paused upload; pick the same photos again.').should('be.visible');
+    cy.wrap(aim.calls).should((calls) => {
+      expect(calls.map((c) => c.path)).to.deep.equal(['/api/uploads/7']);
+    });
+  });
+
+  it('lists the remembered card first and New device… last', () => {
+    localStorage.setItem(KEY, JSON.stringify({ id: OWN, cardId: KITCHEN }));
+    const engine = new UploadEngine({ fetch: stubAim().fetch });
+    mountPanel(engine, [
+      { id: `upload-${PIXEL}`, label: 'Pixel · Chrome' },
+      { id: `upload-${KITCHEN}`, label: 'Kitchen iPad' },
+    ]);
+    cy.contains('label', 'Upload as')
+      .find('option')
+      .should(($options) => {
+        expect($options.toArray().map((o) => o.textContent)).to.deep.equal(['Kitchen iPad (this device)', 'Pixel · Chrome', 'New device…']);
+      });
+    cy.contains('label', 'Upload as').find('select').should('have.value', KITCHEN).select('New device…');
+    cy.wrap(engine).its('state.card').should('deep.equal', { id: OWN, name: deviceLabel(navigator.userAgent), isNew: true });
+    cy.contains('label', 'Upload as').find('select').select('Pixel · Chrome');
+    cy.wrap(engine).its('state.card').should('deep.equal', { id: PIXEL, name: 'Pixel · Chrome', isNew: false });
+    cy.contains(KEEP_OPEN).should('be.visible');
+  });
+
+  describe('where the browser cannot pick folders', () => {
+    let descriptor: PropertyDescriptor | undefined;
+
+    beforeEach(() => {
+      descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'webkitdirectory');
+      Reflect.deleteProperty(HTMLInputElement.prototype, 'webkitdirectory');
+    });
+
+    afterEach(() => {
+      if (descriptor !== undefined) Object.defineProperty(HTMLInputElement.prototype, 'webkitdirectory', descriptor);
+    });
+
+    it('offers no folder button', () => {
+      expect('webkitdirectory' in HTMLInputElement.prototype).to.equal(false);
+      mountPanel(new UploadEngine({ fetch: stubAim().fetch }));
+      cy.contains('button', 'Choose photos…').should('be.visible');
+      cy.contains('button', 'Choose a folder…').should('not.exist');
+      cy.contains(KEEP_OPEN).should('be.visible');
+    });
+  });
+});

@@ -1,0 +1,297 @@
+'use client';
+
+import { UPLOAD_VOLUME_PREFIX } from '@aim/core/upload';
+import { useId, useRef, useState, useSyncExternalStore } from 'react';
+import type { ChangeEvent, ReactElement } from 'react';
+import { formatBytes } from '../../lib/format.ts';
+import type { ExporterRef } from '../../lib/types.ts';
+import { RECONNECTING } from '../../lib/upload/engine.ts';
+import type { EngineState, UploadCard, UploadEngine } from '../../lib/upload/engine.ts';
+import { deviceLabel } from '../../lib/upload/label.ts';
+import { Button } from '../ui/Button.tsx';
+import { Link } from '../ui/Link.ts';
+import { ERROR, HINT, LINK_BUTTON, MUTED, WARNING } from '../ui/text.ts';
+import { useUpload } from './UploadProvider.tsx';
+import { uploadProgress } from './UploadStatusLine.tsx';
+
+const KEEP_OPEN = 'Keep this page open and your phone awake until the upload finishes.';
+const RESUME_PROMPT = 'Pick the same photos again to resume; what already arrived is kept.';
+const MONO = 'font-mono text-sm';
+/** The "Upload as" value of a new card; a browser id is 32 hex, so it never collides. */
+const NEW_DEVICE = 'new';
+/**
+ * A job exists or is being made (the engine's own rule): the card and the picked files stay as they
+ * are until it ends or is cancelled. A reloaded page hashing its re-pick for the paused job counts.
+ */
+const hasJob = ({ phase, jobId }: EngineState): boolean =>
+  phase === 'starting' || (jobId !== undefined && phase !== 'done' && phase !== 'failed');
+/** React has no prop for it; the attribute alone turns the picker into a folder picker. */
+const FOLDER_PICK: Record<string, string> = { webkitdirectory: '' };
+
+const filesCount = (n: number): string => (n === 1 ? '1 file' : `${n} files`);
+const browserIdOf = (volumeId: string): string =>
+  volumeId.startsWith(UPLOAD_VOLUME_PREFIX) ? volumeId.slice(UPLOAD_VOLUME_PREFIX.length) : volumeId;
+/** A reloaded page found its upload waiting (R250): it needs the same photos picked again. */
+const awaitsRepick = (state: EngineState): boolean => state.phase === 'paused' && state.jobId !== undefined && state.picked === 0;
+
+// The folder picker is offered only where the browser has one; on the server (and so at hydration) it is not.
+const neverChanges = (): (() => void) => () => undefined;
+const canPickFolders = (): boolean => 'webkitdirectory' in HTMLInputElement.prototype;
+const cannotPickFolders = (): boolean => false;
+
+export interface UploadPanelProps {
+  /** The upload cards (GET /api/volumes, fstype 'upload'): the volume id and its name. */
+  cards: Array<{ id: string; label: string }>;
+  exporters: ExporterRef[];
+}
+
+interface CardOption {
+  id: string;
+  label: string;
+  own: boolean;
+}
+
+/** The upload cards as browser ids, this browser's remembered card first. */
+function cardOptions(cards: UploadPanelProps['cards'], ownId: string): CardOption[] {
+  const options = cards.map((c) => ({ id: browserIdOf(c.id), label: c.label, own: browserIdOf(c.id) === ownId }));
+  return [...options.filter((o) => o.own), ...options.filter((o) => !o.own)];
+}
+
+function CardChooser({
+  cards,
+  engine,
+  card,
+  disabled,
+}: Readonly<{ cards: UploadPanelProps['cards']; engine: UploadEngine; card: UploadCard; disabled: boolean }>): ReactElement {
+  const options = cardOptions(cards, engine.identity.cardId ?? engine.identity.id);
+  const value = !card.isNew && options.some((o) => o.id === card.id) ? card.id : NEW_DEVICE;
+
+  function choose(e: ChangeEvent<HTMLSelectElement>): void {
+    const option = options.find((o) => o.id === e.target.value);
+    const next: UploadCard =
+      option === undefined
+        ? { id: engine.identity.id, name: deviceLabel(navigator.userAgent), isNew: true }
+        : { id: option.id, name: option.label, isNew: false };
+    void engine.setCard(next);
+  }
+
+  return (
+    <label className="flex flex-wrap items-center gap-2">
+      <span className={MUTED}>Upload as</span>
+      <select value={value} onChange={choose} disabled={disabled}>
+        {options.map((o) => (
+          <option key={o.id} value={o.id}>
+            {o.own ? `${o.label} (this device)` : o.label}
+          </option>
+        ))}
+        <option value={NEW_DEVICE}>New device…</option>
+      </select>
+    </label>
+  );
+}
+
+/** "Choose photos…" and, where the browser can, "Choose a folder…": buttons that open hidden file inputs. */
+function Pickers({ onPick }: Readonly<{ onPick(files: File[]): void }>): ReactElement {
+  const photos = useRef<HTMLInputElement>(null);
+  const folder = useRef<HTMLInputElement>(null);
+  const folders = useSyncExternalStore(neverChanges, canPickFolders, cannotPickFolders);
+
+  function picked(e: ChangeEvent<HTMLInputElement>): void {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = ''; // so picking the same files again is a change again
+    if (files.length > 0) onPick(files);
+  }
+
+  return (
+    <div className="flex flex-wrap gap-2">
+      <Button onClick={() => photos.current?.click()}>Choose photos…</Button>
+      <input ref={photos} type="file" multiple accept="image/*,video/*" hidden aria-label="Photos" onChange={picked} />
+      {folders && (
+        <>
+          <Button onClick={() => folder.current?.click()}>Choose a folder…</Button>
+          <input ref={folder} type="file" hidden aria-label="Folder" {...FOLDER_PICK} onChange={picked} />
+        </>
+      )}
+    </div>
+  );
+}
+
+/** What was picked, how far hashing is, and what the check found. */
+function Summary({ state }: Readonly<{ state: EngineState }>): ReactElement | null {
+  const { picked, bytesPicked, hashed, phase, check } = state;
+  if (picked === 0) return phase === 'idle' ? <p className={MUTED}>Nothing picked yet.</p> : null;
+  const checked = check !== undefined && phase !== 'hashing';
+  return (
+    <div>
+      <p className={MONO}>{`${filesCount(picked)} · ${formatBytes(bytesPicked)}`}</p>
+      {phase === 'hashing' && <p className={MONO}>{`Checking ${hashed}/${picked}…`}</p>}
+      {checked && (
+        <p className={MONO}>
+          {`${check.send.length} new · ${check.skipped.length} already imported · ${formatBytes(check.bytes_to_send)} to send`}
+        </p>
+      )}
+      {checked && check.ignored.length > 0 && (
+        <p className={HINT}>{`${check.ignored.length} ignored: hidden files, or types the import list leaves out`}</p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * "inherits card rules: Immich, NAS" with a change link that opens the same checkbox panel as
+ * Import ▾ (the enabled exporters); applying it checks the files again for the chosen ones.
+ */
+function ExportersLine({
+  exporters,
+  chosen,
+  onChoose,
+}: Readonly<{ exporters: ExporterRef[]; chosen: string[] | undefined; onChoose(ids: string[] | undefined): void }>): ReactElement {
+  const enabled = exporters.filter((e) => e.enabled);
+  const [open, setOpen] = useState(false);
+  const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
+  const names = enabled.filter((e) => chosen === undefined || chosen.includes(e.id)).map((e) => e.name);
+  let text = names.join(', ');
+  if (chosen === undefined) text = names.length > 0 ? `inherits card rules: ${text}` : 'inherits card rules';
+
+  function toggleOpen(): void {
+    if (!open) setChecked(new Set(chosen ?? enabled.map((e) => e.id))); // each opening starts from what is in play
+    setOpen(!open);
+  }
+
+  function toggle(id: string, on: boolean): void {
+    const next = new Set(checked);
+    if (on) next.add(id);
+    else next.delete(id);
+    setChecked(next);
+  }
+
+  function apply(): void {
+    const ids = enabled.filter((e) => checked.has(e.id)).map((e) => e.id);
+    setOpen(false);
+    onChoose(ids.length === enabled.length ? undefined : ids);
+  }
+
+  return (
+    <div>
+      <p className="flex flex-wrap items-baseline gap-x-2">
+        <span className={MUTED}>Exporters</span>
+        <span>{text}</span>
+        <button type="button" className={LINK_BUTTON} aria-expanded={open} aria-label="Change exporters" onClick={toggleOpen}>
+          change
+        </button>
+      </p>
+      {open && (
+        <div className="mt-1 flex flex-col items-start gap-1 rounded-sm border border-zinc-300 p-2 dark:border-zinc-700">
+          {enabled.length === 0 ? (
+            <p className={MUTED}>
+              No exporter is enabled. <Link href="/settings">Enable one in Settings</Link>
+            </p>
+          ) : (
+            <>
+              {enabled.map((e) => (
+                <label key={e.id} className="flex items-center gap-1.5">
+                  <input type="checkbox" checked={checked.has(e.id)} onChange={(ev) => toggle(e.id, ev.target.checked)} />
+                  <span>{e.name}</span>
+                  <span className="text-zinc-500 dark:text-zinc-400">{e.type}</span>
+                </label>
+              ))}
+              <Button size="sm" variant="primary" disabled={checked.size === 0} onClick={apply}>
+                Apply
+              </Button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Where a started upload is: queued, its progress, the resume prompt, done; and the engine's message. */
+function JobLines({ state }: Readonly<{ state: EngineState }>): ReactElement {
+  const { phase, message } = state;
+  const repick = awaitsRepick(state);
+  const sending = phase === 'receiving' || phase === 'finishing' || (phase === 'paused' && !repick);
+  return (
+    <>
+      {phase === 'queued' && <p className={MUTED}>Queued behind other imports</p>}
+      {sending && <p className={MONO}>{uploadProgress(state)}</p>}
+      {repick && <p className={WARNING}>{RESUME_PROMPT}</p>}
+      {phase === 'done' && <p className={MUTED}>Upload sent. The import carries on like any other job.</p>}
+      {message !== undefined &&
+        (message === RECONNECTING ? (
+          <output className={`block ${WARNING}`}>{message}</output>
+        ) : (
+          <p role="alert" className={ERROR}>
+            {message}
+          </p>
+        ))}
+    </>
+  );
+}
+
+function Actions({ state, engine }: Readonly<{ state: EngineState; engine: UploadEngine }>): ReactElement {
+  const { phase, check, picked } = state;
+  if (hasJob(state)) {
+    return (
+      <div>
+        <Button variant="danger" onClick={() => void engine.cancel()}>
+          Cancel
+        </Button>
+      </div>
+    );
+  }
+  const nothingNew = phase === 'checked' && check?.send.length === 0;
+  const ready = phase === 'checked' && check !== undefined && check.send.length > 0;
+  const ended = phase === 'done' || phase === 'failed';
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button variant="primary" disabled={!ready} onClick={() => void engine.start()}>
+        Start upload
+      </Button>
+      {picked > 0 && <Button onClick={() => void engine.cancel()}>{ended ? 'Clear' : 'Cancel'}</Button>}
+      {nothingNew && <span className={HINT}>Nothing new to upload</span>}
+    </div>
+  );
+}
+
+/**
+ * The inline upload panel (R243, never a modal): "Upload as", the pickers, what was picked and what
+ * the check found, the exporters line, the job's progress or the resume prompt, the warning to keep
+ * the page open (the wake lock's fallback), Start upload and Cancel. It reads the app shell's engine.
+ */
+export function UploadPanel({ cards, exporters }: Readonly<UploadPanelProps>): ReactElement {
+  const { state, engine, setOpen } = useUpload();
+  const headingId = useId();
+  const running = hasJob(state);
+  const repick = awaitsRepick(state);
+
+  function pick(files: File[]): void {
+    if (repick && state.jobId !== undefined) void engine.resume(state.jobId, files);
+    else void engine.pick(files);
+  }
+
+  return (
+    <section
+      aria-labelledby={headingId}
+      className="flex flex-col gap-2 rounded-sm border border-zinc-300 bg-zinc-50 p-3 dark:border-zinc-700 dark:bg-zinc-900"
+    >
+      <div className="flex items-center gap-2">
+        <h2 id={headingId} className="font-semibold">
+          Upload photos
+        </h2>
+        <Button size="sm" className="ml-auto" onClick={() => setOpen(false)}>
+          Close
+        </Button>
+      </div>
+      <CardChooser cards={cards} engine={engine} card={state.card} disabled={running} />
+      {(!running || repick) && <Pickers onPick={pick} />}
+      <Summary state={state} />
+      {state.phase === 'checked' && (
+        <ExportersLine exporters={exporters} chosen={state.exporters} onChoose={(ids) => void engine.setExporters(ids)} />
+      )}
+      <JobLines state={state} />
+      <p className={WARNING}>{KEEP_OPEN}</p>
+      <Actions state={state} engine={engine} />
+    </section>
+  );
+}
