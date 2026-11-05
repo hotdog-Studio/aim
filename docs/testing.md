@@ -171,14 +171,16 @@ By hand, to run one spec again and again against a stack you keep up:
 ```sh
 node scripts/make-fixture-cards.mjs                                  # the cards the stack mounts at /cards
 docker build -t aim --build-arg APP_VERSION=dev --build-arg NEXT_PUBLIC_APP_VERSION=dev .
-docker run --rm --entrypoint rm -v "$PWD/e2e:/e2e" aim -rf /e2e/config /e2e/fake /e2e/import
+MSYS_NO_PATHCONV=1 docker run --rm --entrypoint rm -v "$PWD/e2e:/e2e" aim -rf /e2e/config /e2e/fake /e2e/import
 docker compose -f docker-compose.e2e.yml -p aim-e2e up -d --wait
 corepack pnpm cypress:e2e                                            # every push spec
 corepack pnpm cypress:e2e --spec cypress/e2e/03-reinsert.cy.ts       # one spec, relative to apps/web
 docker compose -f docker-compose.e2e.yml -p aim-e2e down -v --remove-orphans
-docker run --rm --entrypoint rm -v "$PWD/e2e:/e2e" aim -rf /e2e/config /e2e/fake /e2e/import
+MSYS_NO_PATHCONV=1 docker run --rm --entrypoint rm -v "$PWD/e2e:/e2e" aim -rf /e2e/config /e2e/fake /e2e/import
 ```
 
+- `MSYS_NO_PATHCONV=1` keeps Git Bash on Windows from turning `/e2e/...` into a Windows path, which
+  makes the cleanup fail; on Linux and macOS it does nothing.
 - Rebuild the image only when the app's code changes. The specs, their support files and the
   drop-in fixtures are not in the image.
 - Cypress reads the stack's address from `CYPRESS_BASE_URL`, `http://127.0.0.1:8000` by default.

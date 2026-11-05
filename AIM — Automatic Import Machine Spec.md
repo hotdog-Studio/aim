@@ -181,7 +181,7 @@ export interface SourceSession {
   - **Limits:** 10,000 files per upload; free space in the work dir is checked against the bytes to send before anything is sent; one receiving job per card; an upload counts as a job toward `max_concurrent_jobs` and queues like any other.
   - **Safety:** every call is session and CSRF checked. Relpaths with `..`, absolute paths, drive letters or control characters are refused at the manifest. Extensions are checked before any bytes are accepted. The chunk route streams to the worker and sits outside the web's 1 MB JSON body cap.
   - **Browsers and phones:** `<input type="file" multiple>` picks photos and videos everywhere; `webkitdirectory` adds "Choose a folder…" on desktop browsers (hidden where unsupported). The Photos app on iOS hands the browser a fresh copy of each shot, so its modified time is the pick time, and a HEIC may arrive as a JPEG unless the phone's Photos → Transfer to Mac or PC setting is "Keep Originals"; the hash check copes with both, and EXIF dates still apply. The page asks for a screen wake lock while uploading and tells you to keep the page open and the phone awake. The uploader lives in the app shell, so moving between pages does not interrupt it.
-  - **Reverse proxies:** chunks are 16 MiB, under Cloudflare's 100 MB request cap; nginx needs `client_max_body_size 20m;` for `/api/uploads/`.
+  - **Reverse proxies:** chunks are 16 MiB, under Cloudflare's 100 MB request cap; nginx needs `client_max_body_size 20m;` for `/api/uploads`.
 
 ## Import pipeline
 
@@ -876,7 +876,7 @@ services:
 - Only port 8000 (web) is exposed. The worker's 8001 stays on loopback inside the container.
 - If Immich runs on the same host, put both on a shared Docker network and use `http://immich-server:2283` as the URL.
 - Put it behind your reverse proxy for HTTPS. The session cookie is marked `Secure` automatically. On nginx, turn off buffering for `/api/events`.
-- Behind nginx, allow 20 MB bodies on `/api/uploads/` (`client_max_body_size 20m;`), since each upload chunk is up to 16 MiB. Cloudflare's 100 MB request cap needs nothing.
+- Behind nginx, allow 20 MB bodies on `/api/uploads` (`client_max_body_size 20m;`), since each upload chunk is up to 16 MiB; no trailing slash, or nginx answers the create's `POST /api/uploads` with a 301. Cloudflare's 100 MB request cap needs nothing.
 
 ## Testing
 

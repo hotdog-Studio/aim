@@ -174,8 +174,10 @@ also append the client's address to `X-Forwarded-For`: the login limiter counts 
 by its last entry, and without it every client counts as one. The dashboard's live updates are
 server-sent events on `/api/events`, which a buffering proxy holds back. A browser upload sends its
 photos in chunks of 8 MiB, and AIM takes chunks of up to 16 MiB; nginx refuses a request body over
-1 MB by default, so `/api/uploads/` gets 20 MB. Cloudflare's 100 MB request cap needs nothing. On
-nginx:
+1 MB by default, so `/api/uploads` gets 20 MB. Write that location without a trailing slash: under
+`location /api/uploads/` nginx answers the upload's `POST /api/uploads` with a 301, and its manifest
+of up to 4 MB would otherwise fall under `location /` and its 1 MB. Cloudflare's 100 MB request cap
+needs nothing. On nginx:
 
 ```nginx
 location / {
@@ -194,7 +196,7 @@ location /api/events {
     proxy_read_timeout 1h;
 }
 
-location /api/uploads/ {
+location /api/uploads {
     proxy_pass http://127.0.0.1:8090;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto $scheme;

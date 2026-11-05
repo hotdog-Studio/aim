@@ -23,7 +23,7 @@ group. They run against the built image in the same lane as the other end-to-end
 | --- | --- |
 | `auth.cy.ts` | `/setup` empty and with "Passwords do not match"; `/login` empty, after a wrong password, and locked out ("Too many attempts") |
 | `dashboard.cy.ts` | no card and no exporter (the paused banner); a card importing; its Cancel prompt open; a card safe to remove with a recent job, and its Import menu open |
-| `upload.cy.ts` | the Dashboard's upload panel opened by keyboard, nothing picked; the `basic` card's files checked, and the exporters menu opened by keyboard; an upload receiving, with its device row, the panel's Cancel and the status line under the top bar |
+| `upload.cy.ts` | the Dashboard's upload panel opened by keyboard, nothing picked; the `basic` card's files checked, and the exporters menu opened by keyboard; an upload held, the row receiving and the panel queued, with the panel's Cancel and the status line under the top bar |
 | `jobs.cy.ts` | `/jobs` empty; with a partial job and the retry that succeeded |
 | `job-detail.cy.ts` | a finished job (header, tiles, thumbnails, Settings used, files, log) and its destination folder; the Files tab with Skipped pressed and a row's details open; the tree view; a running job's log with "Live only" lines; a partial job and its Retry failed |
 | `cards.cy.ts` | no card yet; a card with its history and its rules form open |
@@ -137,11 +137,11 @@ adds " · AIM") and one h1, which may be `sr-only` where the page's look has no 
 
 A state that passes too quickly to check needs holding first. An upload of a few small files is
 received within a frame, so `upload.cy.ts` calls `cy.holdUpload()`, which holds the uploader before
-it sends a byte, and its row stays `receiving` until `cy.releaseUpload()`. The checks must finish
-within 60 seconds of the job starting to receive, after which the quiet upload's row turns amber,
-"Waiting for the browser". That waiting row, with "Go on without the rest", and the panel's other
-states (hashing, queued, reconnecting, the resume prompt after a reload) are covered by the
-component tests, `DeviceCard.cy.tsx` and `UploadPanel.cy.tsx`, without axe.
+it sends a byte: its row stays `receiving` and the panel `queued` until `cy.releaseUpload()`. The
+checks must finish within 60 seconds of the job starting to receive, after which the quiet upload's
+row turns amber, "Waiting for the browser". That waiting row, with "Go on without the rest", and the
+panel's other states (hashing, receiving, reconnecting, the resume prompt after a reload) are
+covered by the component tests, `DeviceCard.cy.tsx` and `UploadPanel.cy.tsx`, without axe.
 
 ## The visual pass of 2026-11-04
 

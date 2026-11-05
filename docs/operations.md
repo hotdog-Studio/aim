@@ -558,17 +558,19 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
 ## Browser uploads
 
 - "Upload photos…" at the head of the Dashboard's device list opens the upload panel in the page.
-  "Choose photos…" picks photos and videos; "Choose a folder…" picks a folder, on browsers that can
-  (desktop ones), and is not shown on the others.
+  "Choose photos…" picks photos and videos, RAW files included; "Choose a folder…" picks a folder,
+  on browsers that can (desktop ones), and is not shown on the others.
 - The uploader belongs to the app, not the Dashboard: moving between Dashboard, Jobs and Cards does
   not stop it. While it runs, a line under the top bar reads `Uploading · 118/203 · 4.2 MB/s` and
   links to the Dashboard.
 - An upload is an ordinary job from Start upload on, so its Dashboard row, the catalogue,
   notifications and per-card rules work as they do for a card. The row's model reads `Upload`; it
-  has Cancel but no Unmount, and it goes away when the job ends.
+  has Cancel but no Unmount and no Import ▾ (the upload starts its own job), and it goes away when
+  the job ends.
 - At most 10,000 files at a time. A card has one upload at a time: a second answers
-  `An upload from this device is already running`. An upload counts toward `max_concurrent_jobs`
-  and queues like any other job; the panel then says `Queued behind other imports`.
+  `An upload from this device is already running`. An upload counts toward
+  `general.max_concurrent_jobs` and queues like any other job; the panel then says
+  `Queued behind other imports`.
 - The files arrive in `/config/work/<job id>`, which is deleted when the job ends, so `/config` needs
   room for them. Without it, Start upload answers `Not enough free space for this upload: need X, Y
   free` and nothing is sent.
@@ -578,11 +580,16 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
 - Each browser is a card of its own, `upload-<id>`: the id is random and kept in the browser's
   storage. Its label is what the browser says about itself, such as `iPhone · Safari` or
   `Windows · Chrome`, since a browser cannot read the device's name. Give it a nickname on Cards.
+- Safari on an iPad (iPadOS 13 and later) says it is a Mac, so an iPad's card is labelled
+  `macOS · Safari`; rename it on Cards.
 - Nicknames, per-card rules and history work as for any card. "Forget history" on an upload card
   makes its next upload send everything again.
 - "Upload as" lists this browser's card first, as `<name> (this device)`, then the other upload
   cards. A browser that has lost its storage (cleared, or a private window) has no card yet: pick
   its old card in the list to keep that card's history, or "New device…" for a new one.
+- A card keeps the label it was first given; a later upload as that card never renames it.
+- An ignored upload card is left out of "Upload as", and an upload to it is refused with
+  `This device is ignored. Un-ignore it on Cards.`
 
 ### The hash check
 
@@ -606,22 +613,27 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
 - A browser that goes quiet (the phone slept, the tab closed) leaves the job `receiving`. After 60
   seconds without a chunk the row's badge turns amber, `Waiting for the browser`, and the row reads
   `receiving · paused · 118/203 · resumes when the page reopens · gives up in 28 min`.
-- A tab that went to the background carries on by itself, from where each file had got to.
+- On a desktop, a tab that went to the background carries on by itself. A phone may stop sending
+  once its screen goes off or the browser goes to the background, so keep its screen awake: the
+  page holds a wake lock where the browser has one, and the panel asks you to. Back on the page,
+  the upload goes on from where each file had got to.
 - A reloaded page finds its upload and opens the panel with "Pick the same photos again to resume;
   what already arrived is kept." The files picked again are matched by hash, and only what has not
   arrived is sent.
 - The browser tells AIM once it has sent everything it can, so picking only some of the photos
   again, or a file it cannot read, does not leave the job waiting.
-- After `upload_resume_window_s` without a chunk (Upload patience in Settings, Import behaviour;
-  1800 seconds by default, 30 minutes) the job goes on by itself, and its log says
-  `Upload of job <id>: no chunk for 30 min; going on without the files not received`. The time
+- After `general.upload_resume_window_s` without a chunk (Upload patience in Settings, Import
+  behaviour; 1800 seconds by default, 30 minutes) the job goes on by itself. The worker logs
+  `Upload of job <id>: no chunk for 30 min; going on without the files not received`, and the job
+  page shows a `<file> was not received from the browser` warning for each file left out. The time
   counts only while the job is receiving, not while it is queued.
 - Going on imports the complete files and marks the rest `failed` with `not received`. The next
   upload from that card sends them again.
 - A dropped connection shows "Reconnecting…", and the browser tries again, waiting longer each
-  time. An expired session shows "Signed out. Log in again to continue." and sends nothing more. If
-  the worker restarts during an upload, the job ends `failed` (interrupted) and the panel says
-  "The import service restarted; start the upload again."
+  time. An expired session, or a login in another tab, shows "Signed out. Log in again to
+  continue." and sends nothing more; the upload is kept for a page that signs in again. If the
+  worker restarts during an upload, the job ends `failed` (interrupted) and the panel says "The
+  import service restarted; start the upload again."
 
 ### Phones and HEIC
 
@@ -629,8 +641,8 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
   open and your phone awake until the upload finishes.", and the page holds a screen wake lock
   while it uploads, where the browser has one.
 - The iOS Photos app gives the browser a fresh copy of each shot, so its modified time is the time
-  you picked it. A HEIC arrives as a JPEG unless Settings, Photos, Transfer to Mac or PC is set to
-  Keep Originals. The hash check does not look at the time, so both are fine, and EXIF capture
+  you picked it. A HEIC may arrive as a JPEG unless Settings, Photos, Transfer to Mac or PC is set
+  to Keep Originals. The hash check does not look at the time, so both are fine, and EXIF capture
   dates still date the photos. A file with no capture date in it is dated by that pick time.
 
 ### "Go on without the rest"
