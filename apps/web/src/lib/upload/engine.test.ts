@@ -1,0 +1,915 @@
+import type { JobStatus } from '@aim/core/events';
+import type { UploadCheck, UploadOffsets } from '@aim/core/upload';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { browserIdentity, rememberJob, rememberedJob } from './browser.ts';
+import { CHUNK_BYTES, PARALLEL_FILES, QUEUE_POLL_MS, RETRY_MS, UploadEngine } from './engine.ts';
+import type { EngineDeps, EngineState } from './engine.ts';
+import { hashFile } from './hash.ts';
+
+const MiB = 1024 * 1024;
+const JOB = 7;
+const WINDOWS_CHROME =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
+const SIGNED_OUT = 'Signed out. Log in again to continue.';
+const RESTARTED = 'The import service restarted; start the upload again.';
+const FINISH = `POST /api/uploads/${JOB}/finish`;
+const OFFSETS = `GET /api/uploads/${JOB}`;
+const put = (n: number, range: string): string => `PUT /api/uploads/${JOB}/files/${n} bytes ${range}`;
+
+/** A Storage held in a Map, as a browser's localStorage behaves. */
+function memoryStorage(): Storage {
+  const items = new Map<string, string>();
+  return {
+    get length() {
+      return items.size;
+    },
+    clear: () => items.clear(),
+    getItem: (key) => items.get(key) ?? null,
+    key: (i) => [...items.keys()][i] ?? null,
+    removeItem: (key) => {
+      items.delete(key);
+    },
+    setItem: (key, value) => {
+      items.set(key, String(value));
+    },
+  };
+}
+
+/** A picked file of `size` bytes (a pattern set by `seed`), with the relpath a folder pick reports when given. */
+function photo(name: string, size: number, opts: { seed?: number; relpath?: string; lastModified?: number } = {}): File {
+  const bytes = new Uint8Array(size);
+  const seed = opts.seed ?? name.length;
+  for (let i = 0; i < size; i++) bytes[i] = (i + seed) % 253;
+  const file = new File([bytes], name, { lastModified: opts.lastModified ?? 1_700_000_000_000 });
+  if (opts.relpath !== undefined) Object.defineProperty(file, 'webkitRelativePath', { value: opts.relpath });
+  return file;
+}
+
+/** One request as the fake saw it: the JSON body, or a chunk's range, size and type. */
+interface Call {
+  method: string;
+  path: string;
+  json?: { card: { id: string; name: string }; exporters?: string[]; files: Array<{ n: number; size: number }> };
+  range?: string;
+  size?: number;
+  contentType?: string | null;
+  signal?: AbortSignal | null;
+}
+
+type Answer = Response | Error | Promise<Response>;
+
+const reply = (status: number, body: unknown): Response =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+function callOf(path: string, init: RequestInit): Call {
+  const headers = new Headers(init.headers);
+  const call: Call = { method: init.method ?? 'GET', path, signal: init.signal };
+  if (typeof init.body === 'string') call.json = JSON.parse(init.body) as Call['json'];
+  if (init.body instanceof Blob) {
+    call.size = init.body.size;
+    call.range = headers.get('Content-Range') ?? undefined;
+    call.contentType = headers.get('Content-Type');
+  }
+  return call;
+}
+
+/**
+ * AIM as the browser sees it: the check and create calls (every picked file wanted unless `send`
+ * says otherwise), the offsets (`queued` for the next `queuedGets` asks), and chunks appended as
+ * the worker's registry does: only from the received offset (else 416 with it), the last byte
+ * checked against the hash (`mismatches` per file). `once` answers one matching call its own way.
+ */
+class FakeAim {
+  readonly calls: Call[] = [];
+  queuedGets = 0;
+  /** The next asks answer `running` but still `scanning` this many times. */
+  scanningGets = 0;
+  /** The job went on past receiving ("Go on without the rest"): running, phase copying. */
+  movedOn = false;
+  /** The job's status once it has ended (the offsets then say so). */
+  ended: JobStatus | undefined;
+  send: number[] | undefined;
+  /** n → the error the offsets list for a file that failed on the worker. */
+  readonly errors = new Map<number, string>();
+  readonly sizes = new Map<number, number>();
+  readonly offsets = new Map<number, number>();
+  readonly done = new Set<number>();
+  readonly appended = new Map<number, number>();
+  readonly mismatches = new Map<number, number>();
+  readonly once: Array<{ when: (c: Call) => boolean; answer: (c: Call) => Answer }> = [];
+  clock: { t: number } | undefined;
+
+  readonly fetch = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
+    const call = callOf(String(input), init);
+    this.calls.push(call);
+    const i = this.once.findIndex((o) => o.when(call));
+    const answer = i >= 0 ? this.once.splice(i, 1)[0]!.answer(call) : this.answer(call);
+    if (answer instanceof Error) throw answer;
+    return answer;
+  };
+
+  /** The calls so far as `METHOD path [bytes range]`. */
+  log(): string[] {
+    return this.calls.map((c) => [c.method, c.path, c.range].filter(Boolean).join(' '));
+  }
+
+  /** The ranges sent for file `n`, in order. */
+  ranges(n: number): string[] {
+    return this.calls.filter((c) => c.method === 'PUT' && c.path.endsWith(`/files/${n}`)).map((c) => c.range!);
+  }
+
+  answer(c: Call): Response {
+    if (c.method === 'POST' && c.path === '/api/uploads/check') return reply(200, this.checkOf(c));
+    if (c.method === 'POST' && c.path === '/api/uploads') return this.create(c);
+    if (c.method === 'GET' && c.path === `/api/uploads/${JOB}`) return reply(200, this.offsetsView());
+    if (c.method === 'PUT') return this.chunk(c);
+    if (c.method === 'POST' && c.path === `/api/uploads/${JOB}/finish`) return new Response(null, { status: 204 });
+    if (c.method === 'POST' && c.path === `/api/jobs/${JOB}/cancel`) return reply(200, {});
+    return reply(404, { error: 'Not found' });
+  }
+
+  private checkOf(c: Call): UploadCheck {
+    const files = c.json!.files;
+    const send = this.send ?? files.map((f) => f.n);
+    const bytes = files.filter((f) => send.includes(f.n)).reduce((sum, f) => sum + f.size, 0);
+    return { send, skipped: [], ignored: [], bytes_to_send: bytes };
+  }
+
+  private create(c: Call): Response {
+    const { send } = this.checkOf(c);
+    for (const f of c.json!.files) {
+      if (send.includes(f.n)) this.sizes.set(f.n, f.size);
+    }
+    return reply(202, { job_id: JOB, send });
+  }
+
+  private offsetsView(): UploadOffsets {
+    const files = [...this.sizes.keys()].map((n) => {
+      const error = this.errors.get(n);
+      const row = { n, offset: this.offsets.get(n) ?? 0, done: this.done.has(n) };
+      return error === undefined ? row : { ...row, error };
+    });
+    if (this.ended !== undefined) return { job_id: JOB, status: this.ended, phase: 'finishing', files };
+    if (this.movedOn) return { job_id: JOB, status: 'running', phase: 'copying', files };
+    if (this.scanningGets > 0) {
+      this.scanningGets -= 1;
+      return { job_id: JOB, status: 'running', phase: 'scanning', files };
+    }
+    if (this.queuedGets === 0) return { job_id: JOB, status: 'running', phase: 'receiving', files };
+    this.queuedGets -= 1;
+    return { job_id: JOB, status: 'queued', phase: 'scanning', files };
+  }
+
+  private chunk(c: Call): Response {
+    if (this.clock) this.clock.t += 1000;
+    const n = Number(c.path.split('/').at(-1));
+    const [start, end, total] = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(c.range ?? '')!.slice(1).map(Number) as [number, number, number];
+    const offset = this.offsets.get(n) ?? 0;
+    if (start !== offset || total !== this.sizes.get(n)) return reply(416, { error: 'Range does not start at the received offset', offset });
+    if (c.size !== end - start + 1) throw new Error(`chunk of ${c.size} bytes for ${c.range}`);
+    this.appended.set(n, (this.appended.get(n) ?? 0) + c.size);
+    if (end + 1 < total) {
+      this.offsets.set(n, end + 1);
+      return reply(200, { offset: end + 1, done: false });
+    }
+    const mismatches = this.mismatches.get(n) ?? 0;
+    if (mismatches > 0) {
+      this.mismatches.set(n, mismatches - 1);
+      this.offsets.set(n, 0);
+      return reply(200, { offset: 0, done: false, mismatch: true });
+    }
+    this.offsets.set(n, total);
+    this.done.add(n);
+    return reply(200, { offset: total, done: true });
+  }
+}
+
+const isPut = (n?: number) => (c: Call): boolean => c.method === 'PUT' && (n === undefined || c.path.endsWith(`/files/${n}`));
+
+/** An answer that never comes until the request is aborted. */
+const stalled = (c: Call): Promise<Response> =>
+  new Promise((_resolve, reject) => {
+    c.signal?.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')));
+  });
+
+function engineOf(aim: FakeAim, storage: Storage = memoryStorage(), deps: Partial<EngineDeps> = {}): UploadEngine {
+  return new UploadEngine({ fetch: aim.fetch, storage, userAgent: WINDOWS_CHROME, ...deps });
+}
+
+function record(engine: UploadEngine): EngineState[] {
+  const states: EngineState[] = [];
+  engine.subscribe((s) => states.push(s));
+  return states;
+}
+
+/** Lets real work (hashing, the fake's answers) run until `ready()`, a macrotask at a time; the timers stay faked. */
+async function until(ready: () => boolean, tries = 10_000): Promise<void> {
+  if (ready() || tries === 0) return;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  return until(ready, tries - 1);
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('UploadEngine: picking and the check', () => {
+  it('hashes the picked files one at a time, then checks them with their relpaths and hashes', async () => {
+    const aim = new FakeAim();
+    const storage = memoryStorage();
+    const engine = engineOf(aim, storage);
+    const states = record(engine);
+    const a = photo('a.jpg', 10, { relpath: 'DCIM/100MSDCF/a.jpg', lastModified: 1_700_000_000_000 });
+    const b = photo('b.heic', 20, { lastModified: 1_700_000_001_000 });
+
+    await engine.pick([a, b]);
+
+    expect(states.filter((s) => s.phase === 'hashing').map((s) => s.hashed)).toEqual([0, 1, 2]);
+    expect(aim.log()).toEqual(['POST /api/uploads/check']);
+    const { id } = browserIdentity(storage);
+    expect(aim.calls[0]!.json).toEqual({
+      card: { id, name: 'Windows · Chrome' },
+      files: [
+        { n: 0, relpath: 'DCIM/100MSDCF/a.jpg', size: 10, mtime: 1_700_000_000_000, xxh128: await hashFile(a) },
+        { n: 1, relpath: 'b.heic', size: 20, mtime: 1_700_000_001_000, xxh128: await hashFile(b) },
+      ],
+    });
+    expect(engine.state).toMatchObject({
+      phase: 'checked',
+      picked: 2,
+      hashed: 2,
+      bytesPicked: 30,
+      bytesToSend: 30,
+      check: { send: [0, 1], skipped: [], ignored: [], bytes_to_send: 30 },
+      card: { id, name: 'Windows · Chrome', isNew: true },
+    });
+    expect(engine.state.message).toBeUndefined();
+  });
+
+  it('refuses more than 10,000 files with the cap message and sends nothing', async () => {
+    const aim = new FakeAim();
+    const engine = engineOf(aim);
+    await engine.pick(Array.from({ length: 10_001 }, (_, i) => new File([], `f${i}.jpg`)));
+    expect(engine.state).toMatchObject({ phase: 'idle', picked: 0, message: 'Pick at most 10,000 files at a time' });
+    expect(aim.calls).toEqual([]);
+  });
+
+  it('checks again with another card or an exporter override', async () => {
+    const aim = new FakeAim();
+    const engine = engineOf(aim);
+    await engine.pick([photo('a.jpg', 10)]);
+    await engine.setExporters(['nas']);
+    const other = { id: 'b'.repeat(32), name: 'iPhone · Safari', isNew: false };
+    await engine.setCard(other);
+    await engine.setExporters(undefined);
+
+    const bodies = aim.calls.map((c) => c.json!);
+    expect(bodies).toHaveLength(4);
+    expect(bodies[0]).not.toHaveProperty('exporters');
+    expect(bodies[1]).toMatchObject({ exporters: ['nas'] });
+    expect(bodies[2]).toMatchObject({ card: { id: other.id, name: other.name }, exporters: ['nas'] });
+    expect(bodies[3]).not.toHaveProperty('exporters');
+    expect(engine.state).toMatchObject({ phase: 'checked', card: other });
+  });
+
+  it('keeps a card or exporter change made before anything is picked, without a request', async () => {
+    const aim = new FakeAim();
+    const engine = engineOf(aim);
+    await engine.setExporters(['nas']);
+    await engine.pick([photo('a.jpg', 10)]);
+    expect(aim.calls).toHaveLength(1);
+    expect(aim.calls[0]!.json).toMatchObject({ exporters: ['nas'] });
+  });
+
+  it('leaves a file that cannot be read out of the manifest and says so', async () => {
+    const aim = new FakeAim();
+    const engine = engineOf(aim);
+    const unreadable = photo('gone.jpg', 10);
+    vi.spyOn(unreadable, 'slice').mockImplementation(
+      () => ({ arrayBuffer: () => Promise.reject(new Error('NotReadableError')) }) as unknown as Blob,
+    );
+    await engine.pick([unreadable, photo('b.jpg', 20)]);
+    expect(aim.calls[0]!.json!.files.map((f) => f.n)).toEqual([1]);
+    expect(engine.state).toMatchObject({ phase: 'checked', message: '1 file could not be read and will not be sent.' });
+  });
+
+  it('says why the check was refused', async () => {
+    const aim = new FakeAim();
+    aim.once.push({ when: () => true, answer: () => reply(503, { error: 'Import service restarting' }) });
+    const engine = engineOf(aim);
+    await engine.pick([photo('a.jpg', 10)]);
+    expect(engine.state).toMatchObject({ phase: 'idle', picked: 1, message: 'Import service restarting' });
+    expect(engine.state.check).toBeUndefined();
+  });
+
+  it('starts nothing before the check has answered files to send', async () => {
+    const aim = new FakeAim();
+    aim.send = [];
+    const engine = engineOf(aim);
+    await engine.start();
+    await engine.pick([photo('a.jpg', 10)]);
+    await engine.start();
+    expect(aim.log()).toEqual(['POST /api/uploads/check']);
+    expect(engine.state.phase).toBe('checked');
+  });
+});
+
+describe('UploadEngine: sending', () => {
+  it('creates the job, polls while it is queued, sends 8 MiB chunks two files at a time, then finishes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const aim = new FakeAim();
+    aim.queuedGets = 1;
+    const storage = memoryStorage();
+    const engine = engineOf(aim, storage);
+    const small = photo('small.jpg', 5 * MiB);
+    const big = photo('big.mov', 9 * MiB);
+    await engine.pick([small, big]);
+    const states = record(engine);
+
+    const started = engine.start();
+    await until(() => engine.state.phase === 'queued' && aim.calls.length === 3);
+    expect(aim.log()).toEqual(['POST /api/uploads/check', 'POST /api/uploads', OFFSETS]);
+    expect(aim.calls[1]!.json).toEqual(aim.calls[0]!.json);
+    expect(rememberedJob(storage)).toEqual({
+      jobId: JOB,
+      files: [
+        [0, await hashFile(small), 5 * MiB],
+        [1, await hashFile(big), 9 * MiB],
+      ],
+    });
+    await vi.advanceTimersByTimeAsync(QUEUE_POLL_MS - 1);
+    expect(aim.calls).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(1);
+    await started;
+
+    expect(PARALLEL_FILES).toBe(2);
+    expect(CHUNK_BYTES).toBe(8 * MiB);
+    expect(aim.ranges(0)).toEqual(['bytes 0-5242879/5242880']);
+    expect(aim.ranges(1)).toEqual(['bytes 0-8388607/9437184', 'bytes 8388608-9437183/9437184']);
+    // Both files go at once: the second file's first chunk leaves before the first file's answer is used.
+    expect(aim.log().slice(3, 6)).toEqual([OFFSETS, put(0, '0-5242879/5242880'), put(1, '0-8388607/9437184')]);
+    expect(aim.log().at(-1)).toBe(FINISH);
+    expect(aim.calls.filter(isPut()).map((c) => c.contentType)).toEqual(Array(3).fill('application/octet-stream'));
+    expect(aim.appended).toEqual(new Map([[0, 5 * MiB], [1, 9 * MiB]]));
+    expect(engine.state).toMatchObject({ phase: 'done', jobId: JOB, filesDone: 2, bytesSent: 14 * MiB, bytesToSend: 14 * MiB });
+    expect(new Set(states.map((s) => s.phase))).toEqual(new Set(['starting', 'queued', 'receiving', 'finishing', 'done']));
+    expect(rememberedJob(storage)).toBeUndefined();
+    const { id, cardId } = browserIdentity(storage);
+    expect(cardId).toBe(id);
+  });
+
+  it('resyncs at once to the offset a 416 answers and never appends a byte twice', async () => {
+    const aim = new FakeAim();
+    // The worker already holds the first 8 MiB: an earlier chunk's answer never reached the page.
+    aim.once.push({
+      when: isPut(0),
+      answer: () => {
+        aim.offsets.set(0, CHUNK_BYTES);
+        aim.appended.set(0, CHUNK_BYTES);
+        return reply(416, { error: 'Range does not start at the received offset', offset: CHUNK_BYTES });
+      },
+    });
+    const engine = engineOf(aim);
+    await engine.pick([photo('big.mov', 9 * MiB)]);
+    const states = record(engine);
+    await engine.start();
+
+    expect(aim.log().slice(2)).toEqual([OFFSETS, put(0, '0-8388607/9437184'), put(0, '8388608-9437183/9437184'), FINISH]);
+    expect(aim.appended.get(0)).toBe(9 * MiB);
+    expect(states.some((s) => s.phase === 'paused')).toBe(false);
+    expect(engine.state.phase).toBe('done');
+  });
+
+  it('pauses on a lost answer, then after RETRY_MS[0] asks for the offsets first and goes on from them', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const aim = new FakeAim();
+    // The chunk lands, but its answer is lost on the way back.
+    aim.once.push({
+      when: isPut(0),
+      answer: (c) => {
+        aim.answer(c);
+        return new TypeError('fetch failed');
+      },
+    });
+    const engine = engineOf(aim);
+    await engine.pick([photo('big.mov', 9 * MiB)]);
+
+    const started = engine.start();
+    await until(() => engine.state.phase === 'paused');
+    expect(engine.state.message).toBe('Reconnecting…');
+    const before = aim.calls.length;
+    await vi.advanceTimersByTimeAsync(RETRY_MS[0]! - 1);
+    expect(aim.calls).toHaveLength(before);
+    await vi.advanceTimersByTimeAsync(1);
+    await started;
+
+    expect(aim.log().slice(before)).toEqual([OFFSETS, put(0, '8388608-9437183/9437184'), FINISH]);
+    expect(aim.appended.get(0)).toBe(9 * MiB);
+    expect(engine.state.phase).toBe('done');
+    expect(engine.state.message).toBeUndefined();
+  });
+
+  it('waits longer each time the offsets cannot be read after a 5xx', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    expect(RETRY_MS).toEqual([1000, 2000, 4000, 8000, 16000, 30000]);
+    const aim = new FakeAim();
+    aim.once.push({ when: isPut(0), answer: () => reply(502, { error: 'Bad gateway' }) });
+    aim.once.push({ when: (c) => c.method === 'GET' && aim.calls.length > 4, answer: () => new TypeError('fetch failed') });
+    const engine = engineOf(aim);
+    await engine.pick([photo('a.jpg', 10)]);
+
+    const started = engine.start();
+    await until(() => engine.state.phase === 'paused');
+    await vi.advanceTimersByTimeAsync(RETRY_MS[0]!);
+    await until(() => aim.calls.length === 5);
+    expect(aim.log().at(-1)).toBe(OFFSETS);
+    await vi.advanceTimersByTimeAsync(RETRY_MS[1]! - 1);
+    expect(aim.calls).toHaveLength(5);
+    expect(engine.state).toMatchObject({ phase: 'paused', message: 'Reconnecting…' });
+    await vi.advanceTimersByTimeAsync(1);
+    await started;
+
+    expect(aim.log().slice(5)).toEqual([OFFSETS, put(0, '0-9/10'), FINISH]);
+    expect(engine.state.phase).toBe('done');
+  });
+
+  it('resends a file whose hash did not match once', async () => {
+    const aim = new FakeAim();
+    aim.mismatches.set(0, 1);
+    const engine = engineOf(aim);
+    await engine.pick([photo('a.jpg', 5 * MiB)]);
+    await engine.start();
+    expect(aim.ranges(0)).toEqual(['bytes 0-5242879/5242880', 'bytes 0-5242879/5242880']);
+    expect(engine.state).toMatchObject({ phase: 'done', filesDone: 1 });
+    expect(engine.state.message).toBeUndefined();
+  });
+
+  it('skips a file whose hash did not match twice, counts it in the message and still finishes', async () => {
+    const aim = new FakeAim();
+    aim.mismatches.set(0, 2);
+    const engine = engineOf(aim);
+    await engine.pick([photo('a.jpg', 10), photo('b.jpg', 20)]);
+    await engine.start();
+    expect(aim.ranges(0)).toEqual(['bytes 0-9/10', 'bytes 0-9/10']);
+    expect(aim.ranges(1)).toEqual(['bytes 0-19/20']);
+    expect(aim.log().at(-1)).toBe(FINISH);
+    expect(engine.state).toMatchObject({
+      phase: 'done',
+      filesDone: 1,
+      message: '1 file could not be sent; the import goes on without it.',
+    });
+  });
+
+  it('resends once from an offset a 416 repeats, then skips that file and goes on (R259)', async () => {
+    const aim = new FakeAim();
+    // The worker refuses a total that differs from the manifest's size with 416 and the unchanged offset.
+    const refused = { when: isPut(0), answer: () => reply(416, { error: 'Content-Range total does not match', offset: 0 }) };
+    aim.once.push(refused, { ...refused });
+    const engine = engineOf(aim);
+    await engine.pick([photo('a.jpg', 10), photo('b.jpg', 20)]);
+    await engine.start();
+    expect(aim.ranges(0)).toEqual(['bytes 0-9/10', 'bytes 0-9/10']);
+    expect(aim.ranges(1)).toEqual(['bytes 0-19/20']);
+    expect(aim.log().at(-1)).toBe(FINISH);
+    expect(engine.state).toMatchObject({
+      phase: 'done',
+      filesDone: 1,
+      message: '1 file could not be sent; the import goes on without it.',
+    });
+  });
+
+  it('sends no chunk for an empty file, counts it as sent and still finishes', async () => {
+    const aim = new FakeAim();
+    const engine = engineOf(aim);
+    await engine.pick([new File([], 'empty.jpg'), photo('b.jpg', 20)]);
+    await engine.start();
+    expect(aim.calls.filter(isPut(0))).toEqual([]);
+    expect(aim.log().slice(2)).toEqual([OFFSETS, put(1, '0-19/20'), FINISH]);
+    expect(engine.state).toMatchObject({ phase: 'done', filesDone: 2 });
+  });
+
+  it('pauses with the signed-out message on a 401 and sends nothing more', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const aim = new FakeAim();
+    aim.once.push({ when: isPut(0), answer: () => reply(401, { error: 'Unauthorized' }) });
+    const storage = memoryStorage();
+    const engine = engineOf(aim, storage);
+    await engine.pick([photo('small.jpg', 5 * MiB), photo('big.mov', 9 * MiB)]);
+    let callsWhenSignedOut = 0;
+    engine.subscribe((s) => {
+      if (s.message === SIGNED_OUT && callsWhenSignedOut === 0) callsWhenSignedOut = aim.calls.length;
+    });
+    await engine.start();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    // The other file's chunk in flight may still land; once the 401 is known nothing more is sent.
+    expect(aim.log().slice(2, 4)).toEqual([OFFSETS, put(0, '0-5242879/5242880')]);
+    expect(callsWhenSignedOut).toBeGreaterThan(3);
+    expect(aim.calls).toHaveLength(callsWhenSignedOut);
+    expect(aim.log()).not.toContain(FINISH);
+    expect(aim.log().filter((line) => line === OFFSETS)).toHaveLength(1);
+    expect(engine.state).toMatchObject({ phase: 'paused', jobId: JOB, message: SIGNED_OUT });
+    expect(rememberedJob(storage)?.jobId).toBe(JOB);
+  });
+
+  it('fails with the restarted message on a 404 and does not retry', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const aim = new FakeAim();
+    aim.once.push({ when: isPut(0), answer: () => reply(404, { error: 'Not found' }) });
+    const storage = memoryStorage();
+    const engine = engineOf(aim, storage);
+    await engine.pick([photo('a.jpg', 10)]);
+    await engine.start();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(aim.log().slice(2)).toEqual([OFFSETS, put(0, '0-9/10')]);
+    expect(engine.state).toMatchObject({ phase: 'failed', message: RESTARTED });
+    expect(rememberedJob(storage)).toBeUndefined();
+  });
+
+  it("fails with the 409's message when the offsets show the job has ended (R260)", async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const aim = new FakeAim();
+    aim.once.push({
+      when: isPut(0),
+      answer: () => {
+        aim.ended = 'partial'; // "Go on without the rest" was pressed on the device row
+        return reply(409, { error: 'Upload is not receiving' });
+      },
+    });
+    const storage = memoryStorage();
+    const engine = engineOf(aim, storage);
+    await engine.pick([photo('a.jpg', 10)]);
+
+    const started = engine.start();
+    await until(() => aim.calls.some(isPut(0)));
+    await vi.advanceTimersByTimeAsync(RETRY_MS[0]!);
+    await started;
+
+    expect(aim.log().slice(2)).toEqual([OFFSETS, put(0, '0-9/10'), OFFSETS]);
+    expect(engine.state).toMatchObject({ phase: 'failed', message: 'Upload is not receiving' });
+    expect(rememberedJob(storage)).toBeUndefined();
+  });
+
+  it('counts a file as sent when its last chunk’s retry meets "already arriving" and the worker then finishes it (R260)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const aim = new FakeAim();
+    // The last chunk's answer is lost while the worker still writes it: the offsets show nothing yet.
+    aim.once.push({ when: isPut(0), answer: () => new TypeError('fetch failed') });
+    // The retry meets the first copy, now written and being hashed: every byte there, not done.
+    aim.once.push({
+      when: isPut(0),
+      answer: () => {
+        aim.offsets.set(0, 10);
+        return reply(409, { error: 'A chunk of a.jpg is already arriving' });
+      },
+    });
+    // The worker finishes hashing after the next look.
+    aim.once.push({
+      when: (c) => c.method === 'GET' && aim.ranges(0).length === 2,
+      answer: (c) => {
+        const answer = aim.answer(c);
+        aim.done.add(0);
+        return answer;
+      },
+    });
+    const engine = engineOf(aim);
+    await engine.pick([photo('a.jpg', 10)]);
+
+    const started = engine.start();
+    await until(() => engine.state.phase === 'paused');
+    await vi.advanceTimersByTimeAsync(RETRY_MS[0]!); // the reconnect, then the 409
+    await vi.advanceTimersByTimeAsync(RETRY_MS[0]!); // the row: all there, being hashed
+    await vi.advanceTimersByTimeAsync(RETRY_MS[0]!); // the row: done
+    await started;
+
+    expect(aim.ranges(0)).toEqual(['bytes 0-9/10', 'bytes 0-9/10']);
+    expect(aim.log().slice(4)).toEqual([OFFSETS, put(0, '0-9/10'), OFFSETS, OFFSETS, FINISH]);
+    expect(engine.state).toMatchObject({ phase: 'done', filesDone: 1 });
+    expect(engine.state.message).toBeUndefined();
+  });
+
+  it('skips a file whose row says it failed, counts it and goes on (R260)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const aim = new FakeAim();
+    aim.once.push({
+      when: isPut(0),
+      answer: () => {
+        aim.errors.set(0, 'checksum mismatch');
+        return reply(409, { error: 'a.jpg failed: checksum mismatch' });
+      },
+    });
+    const engine = engineOf(aim);
+    await engine.pick([photo('a.jpg', 10), photo('b.jpg', 20)]);
+
+    const started = engine.start();
+    await until(() => aim.calls.some(isPut(1)));
+    await vi.advanceTimersByTimeAsync(RETRY_MS[0]!);
+    await started;
+
+    expect(aim.ranges(0)).toEqual(['bytes 0-9/10']);
+    expect(aim.ranges(1)).toEqual(['bytes 0-19/20']);
+    expect(aim.log().at(-1)).toBe(FINISH);
+    expect(engine.state).toMatchObject({
+      phase: 'done',
+      filesDone: 1,
+      message: '1 file could not be sent; the import goes on without it.',
+    });
+  });
+
+  it('sends nothing while a resync finds the job scanning, until a later poll says receiving (R263)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const aim = new FakeAim();
+    aim.once.push({
+      when: isPut(0),
+      answer: () => {
+        aim.scanningGets = 1;
+        return reply(409, { error: 'Upload is not receiving', queued: false });
+      },
+    });
+    const engine = engineOf(aim);
+    await engine.pick([photo('a.jpg', 10)]);
+
+    const started = engine.start();
+    await until(() => aim.calls.some(isPut(0)));
+    await vi.advanceTimersByTimeAsync(RETRY_MS[0]!); // the row: the job is still scanning
+    await until(() => engine.state.phase === 'queued');
+    const before = aim.calls.length;
+    expect(aim.log().at(-1)).toBe(OFFSETS);
+    await vi.advanceTimersByTimeAsync(QUEUE_POLL_MS - 1);
+    expect(aim.calls).toHaveLength(before);
+    await vi.advanceTimersByTimeAsync(1);
+    await started;
+
+    expect(aim.log().slice(before)).toEqual([OFFSETS, put(0, '0-9/10'), FINISH]);
+    expect(engine.state.phase).toBe('done');
+  });
+
+  it('goes by the rows when a resync finds the job past receiving: a failed row is skipped, not sent (R263)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const aim = new FakeAim();
+    // "Go on without the rest" was pressed while this chunk's answer was lost.
+    aim.once.push({
+      when: isPut(0),
+      answer: () => {
+        aim.movedOn = true;
+        aim.errors.set(0, 'not received');
+        return new TypeError('fetch failed');
+      },
+    });
+    const engine = engineOf(aim);
+    await engine.pick([photo('a.jpg', 10)]);
+
+    const started = engine.start();
+    await until(() => engine.state.phase === 'paused');
+    await vi.advanceTimersByTimeAsync(RETRY_MS[0]!);
+    await started;
+
+    expect(aim.ranges(0)).toEqual(['bytes 0-9/10']);
+    expect(aim.log().slice(4)).toEqual([OFFSETS, FINISH]);
+    expect(engine.state).toMatchObject({ phase: 'done', message: '1 file could not be sent; the import goes on without it.' });
+  });
+
+  it('skips a file whose chunk meets five 409s in a row (R260)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const aim = new FakeAim();
+    for (let i = 0; i < 5; i++) {
+      aim.once.push({ when: isPut(0), answer: () => reply(409, { error: 'A chunk of a.jpg is already arriving' }) });
+    }
+    const engine = engineOf(aim);
+    await engine.pick([photo('a.jpg', 10)]);
+
+    const started = engine.start();
+    await until(() => aim.calls.some(isPut(0)));
+    await vi.advanceTimersByTimeAsync(4 * RETRY_MS[0]!);
+    await started;
+
+    expect(aim.ranges(0)).toEqual(Array(5).fill('bytes 0-9/10'));
+    expect(aim.log().at(-1)).toBe(FINISH);
+    expect(engine.state).toMatchObject({ phase: 'done', message: '1 file could not be sent; the import goes on without it.' });
+  });
+
+  it('goes back to polling on a 409 queued, then carries on', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const aim = new FakeAim();
+    aim.once.push({
+      when: isPut(0),
+      answer: () => {
+        aim.queuedGets = 1;
+        return reply(409, { error: 'Upload is not receiving', queued: true });
+      },
+    });
+    const engine = engineOf(aim);
+    await engine.pick([photo('a.jpg', 10)]);
+
+    const started = engine.start();
+    await until(() => engine.state.phase === 'queued' && aim.calls.length === 5);
+    expect(aim.log().slice(2)).toEqual([OFFSETS, put(0, '0-9/10'), OFFSETS]);
+    await vi.advanceTimersByTimeAsync(QUEUE_POLL_MS);
+    await started;
+
+    expect(aim.log().slice(5)).toEqual([OFFSETS, put(0, '0-9/10'), FINISH]);
+    expect(engine.state.phase).toBe('done');
+  });
+
+  it('says so when the create is refused, and Start can be pressed again', async () => {
+    const aim = new FakeAim();
+    aim.once.push({
+      when: (c) => c.path === '/api/uploads',
+      answer: () => reply(409, { error: 'An upload from this device is already running' }),
+    });
+    const engine = engineOf(aim);
+    await engine.pick([photo('a.jpg', 10)]);
+    await engine.start();
+    expect(engine.state).toMatchObject({ phase: 'checked', message: 'An upload from this device is already running' });
+    expect(engine.state.jobId).toBeUndefined();
+
+    await engine.start();
+    expect(engine.state.phase).toBe('done');
+  });
+
+  it('reports the send rate from its clock', async () => {
+    const aim = new FakeAim();
+    aim.clock = { t: 0 };
+    const clock = aim.clock;
+    const engine = engineOf(aim, memoryStorage(), { now: () => clock.t });
+    await engine.pick([photo('a.jpg', 5 * MiB)]);
+    const states = record(engine);
+    await engine.start();
+    // One 5 MiB chunk answered a second after the job began receiving.
+    expect(states.filter((s) => s.phase === 'receiving').map((s) => s.rateBps)).toContain(5 * MiB);
+  });
+});
+
+describe('UploadEngine: cancel', () => {
+  it("posts the job's cancel, stops sending and forgets the job", async () => {
+    const aim = new FakeAim();
+    aim.once.push({ when: isPut(0), answer: stalled });
+    const storage = memoryStorage();
+    const engine = engineOf(aim, storage);
+    await engine.pick([photo('a.jpg', 10)]);
+    const started = engine.start();
+    await until(() => aim.calls.some(isPut(0)));
+
+    await engine.cancel();
+    await started;
+
+    expect(aim.log().slice(3)).toEqual([put(0, '0-9/10'), `POST /api/jobs/${JOB}/cancel`]);
+    expect(engine.state).toMatchObject({ phase: 'idle', picked: 0, bytesSent: 0 });
+    expect(engine.state.jobId).toBeUndefined();
+    expect(rememberedJob(storage)).toBeUndefined();
+  });
+
+  it('drops the picked files without a request when no job exists', async () => {
+    const aim = new FakeAim();
+    const engine = engineOf(aim);
+    await engine.pick([photo('a.jpg', 10)]);
+    await engine.cancel();
+    expect(aim.log()).toEqual(['POST /api/uploads/check']);
+    expect(engine.state).toMatchObject({ phase: 'idle', picked: 0 });
+    expect(engine.state.check).toBeUndefined();
+  });
+
+  it('cancels the job a create answers after Cancel was pressed', async () => {
+    const aim = new FakeAim();
+    let answerCreate: (() => void) | undefined;
+    aim.once.push({
+      when: (c) => c.path === '/api/uploads',
+      answer: (c) =>
+        new Promise<Response>((resolve) => {
+          answerCreate = () => resolve(aim.answer(c));
+        }),
+    });
+    const engine = engineOf(aim);
+    await engine.pick([photo('a.jpg', 10)]);
+    const started = engine.start();
+    await until(() => answerCreate !== undefined);
+    await engine.cancel();
+    answerCreate!();
+    await started;
+
+    expect(aim.log().slice(1)).toEqual(['POST /api/uploads', `POST /api/jobs/${JOB}/cancel`]);
+    expect(engine.state.phase).toBe('idle');
+  });
+});
+
+describe('UploadEngine: resuming after a reload (R250)', () => {
+  it('finds the remembered job paused, then sends only what has not arrived', async () => {
+    const small = photo('small.jpg', 5 * MiB);
+    const big = photo('big.mov', 9 * MiB);
+    const sameSize = photo('other.mov', 9 * MiB, { seed: 99 });
+    const storage = memoryStorage();
+    const files: Array<[number, string, number]> = [
+      [0, await hashFile(small), 5 * MiB],
+      [1, await hashFile(big), 9 * MiB],
+    ];
+    rememberJob({ jobId: JOB, files }, storage);
+    const aim = new FakeAim();
+    aim.sizes.set(0, 5 * MiB).set(1, 9 * MiB);
+    aim.offsets.set(0, 5 * MiB).set(1, CHUNK_BYTES);
+    aim.done.add(0);
+
+    const engine = engineOf(aim, storage);
+    expect(aim.calls).toEqual([]); // nothing is asked before restore(): the provider calls it once mounted
+    await Promise.all([engine.restore(), engine.restore()]);
+    expect(aim.log()).toEqual([OFFSETS]);
+    expect(engine.state).toMatchObject({
+      phase: 'paused',
+      jobId: JOB,
+      picked: 0,
+      filesDone: 1,
+      bytesSent: 5 * MiB + CHUNK_BYTES,
+      bytesToSend: 14 * MiB,
+      check: { send: [0, 1] },
+    });
+
+    await engine.resume(JOB, [sameSize, photo('note.txt', 3), big, small]);
+
+    expect(aim.log().slice(1)).toEqual([OFFSETS, put(1, '8388608-9437183/9437184'), FINISH]);
+    expect(engine.state).toMatchObject({ phase: 'done', picked: 4, hashed: 4, filesDone: 2 });
+    expect(rememberedJob(storage)).toBeUndefined();
+  });
+
+  it('stays paused and says so when none of the re-picked files is in the upload', async () => {
+    const storage = memoryStorage();
+    rememberJob({ jobId: JOB, files: [[0, 'a'.repeat(32), 10]] }, storage);
+    const aim = new FakeAim();
+    aim.sizes.set(0, 10);
+    const engine = engineOf(aim, storage);
+    await engine.restore();
+
+    await engine.resume(JOB, [photo('a.jpg', 10)]);
+
+    expect(aim.log()).toEqual([OFFSETS]);
+    expect(engine.state).toMatchObject({
+      phase: 'paused',
+      jobId: JOB,
+      picked: 0,
+      message: 'None of these files are in the paused upload; pick the same photos again.',
+    });
+  });
+
+  it.each([
+    ['is gone', () => reply(404, { error: 'Not found' })],
+    ['has ended', () => reply(200, { job_id: JOB, status: 'success', phase: 'finishing', files: [] })],
+  ])('forgets a remembered job that %s', async (_case, answer) => {
+    const storage = memoryStorage();
+    rememberJob({ jobId: JOB, files: [[0, 'a'.repeat(32), 10]] }, storage);
+    const aim = new FakeAim();
+    aim.once.push({ when: () => true, answer });
+    const engine = engineOf(aim, storage);
+    await engine.restore();
+    expect(engine.state.phase).toBe('idle');
+    expect(engine.state.jobId).toBeUndefined();
+    expect(rememberedJob(storage)).toBeUndefined();
+  });
+});
+
+describe('UploadEngine: the screen wake lock', () => {
+  it('holds it while receiving, asks again when the page shows, and lets go at the end', async () => {
+    type Sentinel = { released: boolean; release: () => Promise<void> };
+    const sentinels: Sentinel[] = [];
+    const request = vi.fn(async (type: string) => {
+      expect(type).toBe('screen');
+      const sentinel: Sentinel = {
+        released: false,
+        release: vi.fn(async () => {
+          sentinel.released = true;
+        }),
+      };
+      sentinels.push(sentinel);
+      return sentinel;
+    });
+    vi.stubGlobal('navigator', { userAgent: WINDOWS_CHROME, wakeLock: { request } });
+    const page = Object.assign(new EventTarget(), { visibilityState: 'visible', querySelector: () => null });
+    vi.stubGlobal('document', page);
+    const aim = new FakeAim();
+    let answerChunk: (() => void) | undefined;
+    aim.once.push({
+      when: isPut(0),
+      answer: (c) =>
+        new Promise<Response>((resolve) => {
+          answerChunk = () => resolve(aim.answer(c));
+        }),
+    });
+    const engine = engineOf(aim, memoryStorage(), { wakeLock: true });
+    await engine.pick([photo('a.jpg', 10)]);
+    expect(request).not.toHaveBeenCalled();
+
+    const started = engine.start();
+    await until(() => answerChunk !== undefined && sentinels.length === 1);
+    expect(engine.state.phase).toBe('receiving');
+    expect(request).toHaveBeenCalledWith('screen');
+    sentinels[0]!.released = true; // the browser let go while the page was hidden
+    page.dispatchEvent(new Event('visibilitychange'));
+    await until(() => sentinels.length === 2);
+    answerChunk!();
+    await started;
+
+    expect(engine.state.phase).toBe('done');
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(sentinels[1]!.release).toHaveBeenCalled();
+  });
+});
