@@ -349,8 +349,9 @@ function filesWhere(jobId: number, q: JobFilesFilter): { where: string; params: 
  * The job's files per state, and `all`: every state is a key, zero when the job has none. A
  * drop-folder job lists only the files it acted on (R245): its `skipped` is the job's own
  * `files_skipped` (the files already imported, which have no rows, and any listed new file every
- * exporter found at the destination), `skippedUnlisted` the part with no rows, and `all` stays the
- * rows it lists (R292, R300). Only a drop job has `skippedUnlisted`.
+ * exporter found at the destination), never fewer than its skipped rows; `skippedUnlisted` is the
+ * part with no rows, and `all` stays the rows it lists (R292, R300, R301). Only a drop job has
+ * `skippedUnlisted`.
  */
 export function jobFileCounts(db: Db, jobId: number): Record<string, number> {
   const counts: Record<string, number> = { all: 0 };
@@ -366,9 +367,11 @@ export function jobFileCounts(db: Db, jobId: number): Record<string, number> {
     | { volume_id: string | null; files_skipped: number | null }
     | undefined;
   if (job !== undefined && isDropVolume(job.volume_id ?? '')) {
+    const listed = counts.skipped ?? 0;
     const skipped = job.files_skipped ?? 0;
-    counts.skippedUnlisted = Math.max(0, skipped - (counts.skipped ?? 0));
-    counts.skipped = skipped;
+    counts.skippedUnlisted = Math.max(0, skipped - listed);
+    // Never fewer than the rows the Skipped filter lists (R301).
+    counts.skipped = Math.max(skipped, listed);
   }
   return counts;
 }

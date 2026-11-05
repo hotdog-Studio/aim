@@ -167,6 +167,17 @@ describe('<FilesTab>', () => {
         });
       cy.contains('button', /^Skipped 210$/).should('exist');
     });
+
+    it('reads Skipped 0 like a card’s when nothing was skipped: a folder’s first import (R301)', () => {
+      cy.intercept(FILES, { body: page([file()]) });
+      mountTab({ counts: { ...counts, all: 130, skipped: 0, skippedUnlisted: 0 }, dropJob: true });
+      cy.contains('legend', 'Filter by state')
+        .parent('fieldset')
+        .should(($group) => {
+          expect(countsLine($group)).to.equal('All 130 · Imported 118 · Skipped 0 · Ignored 12 · Failed 0');
+        });
+      cy.contains('button', /^Skipped 0$/).should('have.attr', 'aria-pressed', 'false');
+    });
   });
 
   it('lists the files one line each: path in mono, size, state badge and reason, anchored by rowid', () => {

@@ -171,14 +171,16 @@ interface CountsLineProps {
 /**
  * The filter links with the job's counts, `All 340 · Imported 118 · Skipped 210 · …`, the one in
  * force pressed. A drop job's files already imported have no rows (`counts.skippedUnlisted`, R300):
- * when none of its skipped files is listed, Skipped is plain text, `Skipped N (not listed)`, with
- * nothing to filter to; otherwise the Skipped filter lists the rows there are and `(M not listed)`
- * follows it in muted text.
+ * when it skipped some and none of them is listed, Skipped is plain text, `Skipped N (not listed)`,
+ * with nothing to filter to; otherwise the Skipped filter lists the rows there are, and
+ * `(M not listed)` follows it in muted text when some are not listed. Skipped 0 reads as a card's
+ * (R301).
  */
 function CountsLine({ counts, status, dropJob, onFilter }: Readonly<CountsLineProps>): ReactElement {
   const shown = FILTERS.filter((f) => f.key !== 'partial' || (counts.partial ?? 0) > 0);
   const unlisted = dropJob ? (counts.skippedUnlisted ?? 0) : 0;
-  const allUnlisted = dropJob && unlisted === (counts.skipped ?? 0);
+  // Skipped 0 reads like a card's: "(not listed)" only says something about a count above 0 (R301).
+  const allUnlisted = unlisted > 0 && unlisted === (counts.skipped ?? 0);
   return (
     <fieldset className="mb-1 min-w-0">
       <legend className="sr-only">Filter by state</legend>

@@ -259,7 +259,7 @@ which means the first start; after that Settings wins and they are ignored. Bool
 | `AIM_THUMBNAILS` | `true` | Keep small previews of imported photos for the job page |
 | `AIM_THUMB_SIZE` | `160` | Thumbnail size in pixels, 64 to 512 |
 | `AIM_UPLOAD_RESUME_WINDOW_S` | `1800` | Seconds a browser upload waits for a quiet browser before it goes on without the rest, 60 to 86400 |
-| `AIM_DROP_SETTLE_S` | `60` | Seconds a drop folder must stay unchanged before it is imported, 5 to 3600 |
+| `AIM_DROP_SETTLE_S` | `60` | Seconds a drop folder must stay unchanged before it is offered, 5 to 3600 |
 | `AIM_DROP_RESCAN_S` | `300` | Seconds between walks of an imported drop folder, looking for new files, 30 to 86400 |
 
 The variables only the test runners read (`AIM_E2E_*`, `AIM_LOOP_SKIP` and the like) are in

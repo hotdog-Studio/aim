@@ -379,6 +379,9 @@ Then it starts device polling and its API.
 - Cards and cameras still plugged in are detected again. With `auto_import` on, they import again,
   and the files the interrupted job finished are skipped as already imported. A file it finished
   for only some exporters runs for the rest.
+- A drop folder shows "Imported" with no job when its stored fingerprint still matches, and settles
+  and imports again otherwise, an interrupted job's folder included; see
+  [The stored fingerprint](#the-stored-fingerprint).
 - The partial-copy sweep walks each root completely before the API listens. It has no time limit,
   so a root with many files on a NAS delays the start by that walk.
 - A root that is not mounted at that moment is not swept, and its partial copies stay.
@@ -701,16 +704,17 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
   auto-import on its job starts, and `card.detected` goes out.
 - The walks read sizes and times only, on the drop folder's own schedule, so a slow walk of a large
   folder never holds up the card readers or the cameras.
-- A symlink counts as an entry and is never followed. An entry that cannot be read counts as empty
-  and is named in the log. While the drop folder itself cannot be read, the log says so once and no
-  drop card shows.
+- A symlink counts as an entry and is never followed. An entry that cannot be read counts as empty;
+  each walk that meets one writes a line to the worker log naming up to five of them and counting
+  the rest. While the drop folder itself cannot be read, the worker log says so once and no drop
+  card shows.
 
 ### The stored fingerprint
 
-- The fingerprint a job imported is stored on the card (`volumes.source_state`).
-- After a restart or an upgrade, a folder whose fingerprint still matches the stored one shows
-  "Imported" at once, with no job and no notification. Only a folder that changed while AIM was
-  down settles and imports.
+- A job that ends `success` or `partial` stores the fingerprint it started from on the card
+  (`volumes.source_state`); a cancelled, failed or interrupted one stores nothing.
+- After a restart or an upgrade, a folder whose fingerprint matches the stored one shows "Imported"
+  at once, with no job and no notification; any other settles and imports.
 
 ### Rescans and new files
 
@@ -723,9 +727,10 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
   ignored. The files it skipped as already imported have no rows, so a camera roll of 20,000 photos
   is not listed again on every burst.
 - Skipped counts the files already imported, which have no rows, and any new file every exporter
-  found already at the destination, which is listed. When none is listed, the job page's Files tab
-  reads `Skipped N (not listed)`, with no filter behind it; otherwise the Skipped filter lists the
-  rows there are and `(M not listed)` follows it. The Skipped tile shows N.
+  found already at the destination, which is listed. When some were skipped and none is listed, the
+  job page's Files tab reads `Skipped N (not listed)`, with no filter behind it; otherwise the
+  Skipped filter lists the rows there are and `(M not listed)` follows it when some are not listed.
+  The Skipped tile shows N.
 - A card's job still lists every file found on it.
 
 ### Files stay where they are
@@ -747,9 +752,9 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
 ### Export folders and the drop folder
 
 - A folder exporter whose root is inside the drop folder, or holds it, would bring its own copies
-  back as drop cards. Settings refuses to save one, with the error under the root field. One already
-  in the stored settings (saved before the drop folder was set up) is logged at start-up and raises
-  a `system.error`.
+  back as drop cards. Settings refuses to save one, with the error under the root or videos root
+  field. One already in the stored settings (saved before the drop folder was set up) is logged at
+  start-up and raises a `system.error`.
 - AIM compares the paths inside the container. Keep the host folders apart as well: an export
   folder bound from a path under `/srv/photos/drop` on the host comes back as drop cards all the
   same.
