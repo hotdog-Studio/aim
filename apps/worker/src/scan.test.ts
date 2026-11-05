@@ -101,7 +101,7 @@ describe('classifyFile', () => {
   });
 
   describe('with the card’s hashes (an upload, R251)', () => {
-    const hashes = new Map([[HASH, dedupeKey('vol', 'DCIM/100/A.JPG', 10, 100)]]);
+    const hashes = new Map([[HASH, [dedupeKey('vol', 'DCIM/100/A.JPG', 10, 100)]]]);
     /** A fresh copy of A.JPG as a phone hands it over: a new name and modified time, the same bytes. */
     const copy: SourceFile = { relpath: 'IMG_0001.JPG', size: 10, mtime: 999, xxh128: HASH };
     const two = { ...opts, hashes, instances: ['nas', 'immich'] };
@@ -120,9 +120,58 @@ describe('classifyFile', () => {
       const own = { ...f('DCIM/100/B.JPG'), xxh128: OTHER_HASH };
       const imported = indexed('DCIM/100/B.JPG', 4);
       expect(classifyFile(own, { ...two, imported })).toEqual({ status: 'skipped', reason: 'already_imported', previousJobId: 4 });
-      const stale = new Map([[OTHER_HASH, dedupeKey('vol', 'FORGOTTEN.JPG', 1, 1)]]);
+      const stale = new Map([[OTHER_HASH, [dedupeKey('vol', 'FORGOTTEN.JPG', 1, 1)]]]);
       expect(classifyFile(own, { ...two, hashes: stale, imported })).toEqual({ status: 'skipped', reason: 'already_imported', previousJobId: 4 });
       expect(classifyFile({ ...copy, xxh128: OTHER_HASH }, { ...two, imported })).toEqual({ status: 'pending' });
+    });
+
+    it('merges every key the hash was imported under with its own key: an instance that has the bytes under any name has them (R253)', () => {
+      const [k1, k2, own] = [dedupeKey('vol', 'IMG_0001.JPG', 10, 1), dedupeKey('vol', 'IMG_0001.JPG', 10, 2), dedupeKey('vol', copy.relpath, 10, 999)];
+      const across = new Map([[HASH, [k1, k2]]]);
+      const entries = (...e: Array<[string, ImportedEntry]>) => new Map<string, ImportedEntry>(e);
+      // Each instance under a different key of the same bytes: the latest job is the one linked.
+      const split = entries([k1, { jobId: 1, exporters: new Set(['nas']) }], [k2, { jobId: 2, exporters: new Set(['immich']) }]);
+      expect(classifyFile(copy, { ...two, hashes: across, imported: split })).toEqual({ status: 'skipped', reason: 'already_imported', previousJobId: 2 });
+      // The file's own key counts as well as the hash's.
+      const withOwn = entries([k1, { jobId: 1, exporters: new Set(['nas']) }], [own, { jobId: 5, exporters: new Set(['immich']) }]);
+      expect(classifyFile(copy, { ...two, hashes: across, imported: withOwn })).toEqual({ status: 'skipped', reason: 'already_imported', previousJobId: 5 });
+      // A key indexed before migration 0003 counts for every instance.
+      const legacy = entries([k1, { jobId: 3, exporters: new Set(['usb']) }], [k2, { jobId: 1, exporters: 'all' }]);
+      expect(classifyFile(copy, { ...two, hashes: across, imported: legacy })).toEqual({ status: 'skipped', reason: 'already_imported', previousJobId: 3 });
+      // The union still lacks `immich`.
+      const nasOnly = entries([k1, { jobId: 1, exporters: new Set(['nas']) }], [k2, { jobId: 2, exporters: new Set(['usb']) }]);
+      expect(classifyFile(copy, { ...two, hashes: across, imported: nasOnly })).toEqual({ status: 'pending', only: ['immich'] });
+    });
+  });
+
+  describe('three uploads of the same bytes, each with a new modified time (R253)', () => {
+    let db: Db | undefined;
+    afterEach(() => {
+      db?.sqlite.close();
+      db = undefined;
+    });
+
+    /** The photo as the phone hands it over on pick `pick`: the same name, size and bytes, a new modified time. */
+    const pick = (n: number): SourceFile => ({ relpath: 'IMG_0001.JPG', size: 5, mtime: 1000 * n, xxh128: HASH });
+    const key = (n: number) => ({ volume_id: 'vol', relpath: 'IMG_0001.JPG', size: 5, mtime: 1000 * n });
+
+    it('exports to each instance once: the third pick is already imported, linked to the second job', () => {
+      db = openDb(':memory:');
+      migrateDb(db);
+      const d = db;
+      const classify = (n: number) =>
+        classifyFile(pick(n), { ...opts, instances: ['nas', 'immich'], imported: loadImportedKeys(d, 'vol'), hashes: loadImportedHashes(d, 'vol') });
+      d.insert(volumes).values({ id: 'vol' }).run();
+      d.insert(jobs).values([{ id: 1, volume_id: 'vol', status: 'partial' }, { id: 2, volume_id: 'vol', status: 'success' }]).run();
+      // Job 1 sent pick 1: nas did it, immich failed, so the row is partial and only nas has a record.
+      d.insert(jobFiles).values({ job_id: 1, relpath: 'IMG_0001.JPG', size: 5, mtime: 1000, checksum: HASH, status: 'partial' }).run();
+      d.insert(importedFileExporters).values({ ...key(1), exporter_id: 'nas', job_id: 1 }).run();
+      expect(classify(2)).toEqual({ status: 'pending', only: ['immich'] });
+      // Job 2 sent pick 2 to immich alone; its records sit under pick 2's key.
+      d.insert(jobFiles).values({ job_id: 2, relpath: 'IMG_0001.JPG', size: 5, mtime: 2000, checksum: HASH, status: 'imported' }).run();
+      d.insert(importedFiles).values({ ...key(2), job_id: 2 }).run();
+      d.insert(importedFileExporters).values({ ...key(2), exporter_id: 'immich', job_id: 2 }).run();
+      expect(classify(3)).toEqual({ status: 'skipped', reason: 'already_imported', previousJobId: 2 });
     });
   });
 });
@@ -155,7 +204,7 @@ describe('scanVolume', () => {
     const out = await scanVolume(stub([{ relpath: 'IMG_1.JPG', size: 10, mtime: 5, xxh128: HASH }], 'upload'), {
       ...base,
       imported: indexed('DCIM/100/A.JPG', 3),
-      hashes: new Map([[HASH, dedupeKey('vol', 'DCIM/100/A.JPG', 10, 100)]]),
+      hashes: new Map([[HASH, [dedupeKey('vol', 'DCIM/100/A.JPG', 10, 100)]]]),
     });
     expect(out[0]?.classification).toEqual({ status: 'skipped', reason: 'already_imported', previousJobId: 3 });
   });
@@ -344,16 +393,19 @@ describe('loadImportedHashes', () => {
     return db;
   }
 
-  it('maps a hash two jobs imported to the later job’s key', () => {
+  it('maps a hash to every key it was imported under, in job order, each once (R253)', () => {
     const d = withJobs({ 1: 'v1', 2: 'v1' });
-    // The later job's row goes in first: the job, not the row order, decides.
+    // The later job's row goes in first: the job, not the row order, decides; job 2 also re-lists job 1's key.
     d.insert(jobFiles)
       .values([
         { job_id: 2, relpath: 'IMG_0001.JPG', size: 5, mtime: 30, checksum: HASH, status: 'imported' },
         { job_id: 1, relpath: 'DCIM/100/A.JPG', size: 5, mtime: 20, checksum: HASH, status: 'imported' },
+        { job_id: 2, relpath: 'DCIM/100/A.JPG', size: 5, mtime: 20, checksum: HASH, status: 'partial' },
       ])
       .run();
-    expect(loadImportedHashes(d, 'v1')).toEqual(new Map([[HASH, dedupeKey('v1', 'IMG_0001.JPG', 5, 30)]]));
+    expect(loadImportedHashes(d, 'v1')).toEqual(
+      new Map([[HASH, [dedupeKey('v1', 'DCIM/100/A.JPG', 5, 20), dedupeKey('v1', 'IMG_0001.JPG', 5, 30)]]]),
+    );
   });
 
   it('maps only the card’s imported and partial rows: a later skipped, ignored or failed row never hides the key (R251)', () => {
@@ -372,8 +424,8 @@ describe('loadImportedHashes', () => {
       .run();
     expect(loadImportedHashes(d, 'v1')).toEqual(
       new Map([
-        [HASH, dedupeKey('v1', 'A.JPG', 5, 20)],
-        [partialHash, dedupeKey('v1', 'B.JPG', 6, 20)],
+        [HASH, [dedupeKey('v1', 'A.JPG', 5, 20)]],
+        [partialHash, [dedupeKey('v1', 'B.JPG', 6, 20)]],
       ]),
     );
   });

@@ -55,12 +55,13 @@ export function loadImportedKeys(db: Db, volumeId: string): Map<string, Imported
 }
 
 /**
- * Every XXH128 a card's job rows carry, mapped to that row's dedupe key (the latest row wins): an
- * upload's manifest entry with a known hash resolves to the key the per-instance rule then applies
- * to. Only `imported` and `partial` rows count, whose keys can be in the index (R251): a later
- * skipped or failed row of the same bytes must not hide the key they were imported under.
+ * Every XXH128 a card's job rows carry, mapped to each dedupe key it was imported under, in job
+ * order and once each (R253): a phone hands over the same bytes with a new modified time on every
+ * pick, and each instance's record sits under the key of the upload that exported it. Only
+ * `imported` and `partial` rows count, whose keys can be in the index (R251): a skipped or failed
+ * row's key never is.
  */
-export function loadImportedHashes(db: Db, volumeId: string): Map<string, string> {
+export function loadImportedHashes(db: Db, volumeId: string): Map<string, string[]> {
   const rows = db
     .select({ relpath: jobFiles.relpath, size: jobFiles.size, mtime: jobFiles.mtime, checksum: jobFiles.checksum })
     .from(jobFiles)
@@ -68,9 +69,13 @@ export function loadImportedHashes(db: Db, volumeId: string): Map<string, string
     .where(and(eq(jobs.volume_id, volumeId), inArray(jobFiles.status, ['imported', 'partial']), isNotNull(jobFiles.checksum)))
     .orderBy(asc(jobFiles.job_id), asc(jobFiles.id))
     .all();
-  const hashes = new Map<string, string>();
+  const hashes = new Map<string, string[]>();
   for (const r of rows) {
-    if (r.checksum !== null) hashes.set(r.checksum, dedupeKey(volumeId, r.relpath ?? '', r.size ?? 0, r.mtime ?? 0));
+    if (r.checksum === null) continue;
+    const key = dedupeKey(volumeId, r.relpath ?? '', r.size ?? 0, r.mtime ?? 0);
+    const keys = hashes.get(r.checksum) ?? [];
+    if (!keys.includes(key)) keys.push(key);
+    hashes.set(r.checksum, keys);
   }
   return hashes;
 }
@@ -84,20 +89,36 @@ interface ClassifyOptions {
   extensions: Set<string>;
   imported: Map<string, ImportedEntry>;
   instances: readonly string[];
-  hashes?: Map<string, string>;
+  hashes?: Map<string, string[]>;
 }
 
-/** The index entry for a file: under the key its hash was imported with when that key is known, else under its own key. */
+/** One entry for several keys of the same bytes: the instances any of them names (`'all'` if one counts for every instance), the latest job. */
+function mergeEntries(entries: readonly ImportedEntry[]): ImportedEntry {
+  const jobId = Math.max(...entries.map((e) => e.jobId));
+  const exporters = new Set<string>();
+  for (const e of entries) {
+    if (e.exporters === 'all') return { jobId, exporters: 'all' };
+    for (const id of e.exporters) exporters.add(id);
+  }
+  return { jobId, exporters };
+}
+
+/**
+ * The index entry for a file: the entries of every key its hash was imported under and of its own
+ * key, merged (R253), so an instance that has the bytes under any name counts as having them.
+ * Undefined when none of those keys is known.
+ */
 function knownEntry(f: SourceFile, opts: ClassifyOptions): ImportedEntry | undefined {
-  const ownKey = dedupeKey(opts.volumeId, f.relpath, f.size, f.mtime);
-  const hashKey = f.xxh128 === undefined ? undefined : opts.hashes?.get(f.xxh128);
-  return opts.imported.get(hashKey ?? ownKey) ?? opts.imported.get(ownKey);
+  const hashKeys = f.xxh128 === undefined ? [] : (opts.hashes?.get(f.xxh128) ?? []);
+  const keys = new Set([...hashKeys, dedupeKey(opts.volumeId, f.relpath, f.size, f.mtime)]);
+  const entries = [...keys].flatMap((key) => opts.imported.get(key) ?? []);
+  return entries.length === 0 ? undefined : mergeEntries(entries);
 }
 
 /**
  * Pure classification of one file; sidecar handling is layered on top by `scanVolume`. A known file
- * (by its hash first, then its key) runs only for the job's instances without a record of it
- * (`only`, in the job's order); with none missing it is already imported.
+ * (by every key its hash was imported under and its own) runs only for the job's instances without
+ * a record of it (`only`, in the job's order); with none missing it is already imported.
  */
 export function classifyFile(f: SourceFile, opts: ClassifyOptions): Classification {
   if (isHiddenPath(f.relpath)) return { status: 'ignored', reason: 'hidden' };
@@ -187,7 +208,7 @@ export async function scanVolume(
     sidecars: boolean;
     imported: Map<string, ImportedEntry>;
     instances: readonly string[];
-    hashes?: Map<string, string>;
+    hashes?: Map<string, string[]>;
   },
 ): Promise<ScannedFile[]> {
   const entryOpts = { ...opts, volumeId: session.volumeId };
