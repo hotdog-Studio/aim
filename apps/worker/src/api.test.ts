@@ -318,6 +318,35 @@ describe('settings routes', () => {
     expect(errors.map((e) => e.path)).toEqual(['exporters.1.config.path']);
   });
 
+  it('POST /settings/validate refuses a folder root inside the drop folder or containing it, at its key (review focus 5)', async () => {
+    worker = await startWorker({ dropDir: true });
+    const dropDir = worker.dropDir!;
+    const folder = (id: string, config: Record<string, unknown>, enabled = true) => ({ id, type: 'folder', name: id, enabled, config });
+    const res = await worker.post('/settings/validate', {
+      exporters: [
+        folder('inside', { root: path.join(dropDir, 'imported') }),
+        folder('above', { root: path.dirname(dropDir) }, false),
+        folder('videos', { root: path.join(worker.configDir, 'nas'), videos_root: dropDir }),
+        folder('beside', { root: `${dropDir}-out` }),
+      ],
+    });
+    expect(await res.json()).toEqual({
+      errors: [
+        { path: 'exporters.0.config.root', message: 'Inside the drop folder' },
+        { path: 'exporters.1.config.root', message: 'Contains the drop folder' },
+        { path: 'exporters.2.config.videos_root', message: 'Inside the drop folder' },
+      ],
+    });
+  });
+
+  it('POST /settings/validate checks no root against a drop folder while none is set', async () => {
+    worker = await startWorker();
+    const res = await worker.post('/settings/validate', {
+      exporters: [{ id: 'nas', type: 'folder', name: 'NAS', config: { root: path.join(worker.configDir, 'drop') } }],
+    });
+    expect(await res.json()).toEqual({ errors: [] });
+  });
+
   it('POST /settings/validate refuses a folder or rclone layout template with bad syntax, at its key', async () => {
     worker = await startWorker();
     const res = await worker.post('/settings/validate', {

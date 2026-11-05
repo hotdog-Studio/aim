@@ -79,13 +79,19 @@ const TERMINAL: ReadonlySet<JobStatus> = new Set(['success', 'partial', 'failed'
 
 const isTerminal = (status: string | null | undefined): status is JobStatus => TERMINAL.has(status as JobStatus);
 
-/** Settles the files left and derives the counters from the rows. */
+/**
+ * Settles the files left and derives the counters from the rows, plus a drop folder's skipped
+ * files that have none (R285): every write of the counters, and the summary line, goes through
+ * here. The photo and video tallies count rows only.
+ */
 function settledCounts(st: JobState): { rows: JobFileRow[]; counts: Counts } {
   settleRemaining(st);
   const { db } = st.deps;
   const rows = db.select().from(jobFiles).where(eq(jobFiles.job_id, st.job.id)).all();
   const results = db.select().from(exportResults).where(eq(exportResults.job_id, st.job.id)).all();
-  return { rows, counts: countsFromRows(rows, results) };
+  const counts = countsFromRows(rows, results);
+  counts.skipped += st.unlistedSkipped;
+  return { rows, counts };
 }
 
 /** The status the job's row already ended with, if it has: a forced shutdown failed it (R209). */

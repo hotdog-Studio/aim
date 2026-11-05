@@ -14,6 +14,8 @@ import { Bus } from './bus.ts';
 import { makeCommands } from './commands.ts';
 import { endExiftool } from './dates.ts';
 import { DEVICE_REMOVED, DeviceManager } from './devices.ts';
+import { reportDropRoots } from './drop-roots.ts';
+import { storedDropStates } from './drop-state.ts';
 import { messageOf } from './errors.ts';
 import { folderRoots } from './exporters/folder.ts';
 import { setRcdProvider } from './exporters/rclone.ts';
@@ -39,6 +41,7 @@ import type { PluginRegistry } from './plugins/registry.ts';
 import { SharedRcd, rcloneFlags } from './rclone/shared.ts';
 import { SettingsStore } from './settings-store.ts';
 import { BlockSource } from './sources/block.ts';
+import { DropSource } from './sources/drop.ts';
 import { FakeSource } from './sources/fake.ts';
 import { PtpSource } from './sources/ptp.ts';
 import { UploadSource } from './sources/upload.ts';
@@ -62,10 +65,12 @@ export interface WorkerOptions {
   log?: (line: string) => void;
   /**
    * Card sources; default: fake cards under AIM_FAKE_DEVICES, else block devices, plus PTP cameras
-   * when gphoto2 is on PATH (without AIM_FAKE_DEVICES) or AIM_PTP=1. The upload source is always
-   * added after them.
+   * when gphoto2 is on PATH (without AIM_FAKE_DEVICES) or AIM_PTP=1. The drop source (while
+   * AIM_DROP_DIR is set) and the upload source are always added after them.
    */
   sources?: Source[];
+  /** The drop walker's clock, for its settle and rescan times; default `Date.now`. Tests run it ahead. */
+  dropNow?: () => number;
   /** The rclone rc API's loopback `host:port`; default 127.0.0.1:5572 (tests pass a free port). */
   rcloneAddr?: string;
   /** The drizzle migrations; default: the bundle's copy beside the entry file, else core's own. */
@@ -92,6 +97,8 @@ export interface WorkerHandle extends Stoppable {
   queue: JobQueue;
   /** The browser uploads in progress, which the upload source lists as cards. */
   uploads: UploadRegistry;
+  /** The drop folder's source while AIM_DROP_DIR is set; `walkNow()` walks it at once. */
+  drop?: DropSource;
   /** Notification delivery; `drain()` waits for every queued message. */
   notify: NotifyQueue;
   /** The whole shutdown: running jobs get `graceMs` (default 30 s) to end, then everything closes. */
@@ -110,6 +117,38 @@ function cleansMounts(source: Source): source is Source & MountCleaner {
 }
 
 const MOUNT_ROOT = '/media/aim';
+
+/** The drop folder (spec: Drop source): none while AIM_DROP_DIR is unset. */
+interface DropFolder {
+  dir?: string;
+  source?: DropSource;
+  /** The source as the device manager polls it: alone, or not at all. */
+  sources: Source[];
+}
+
+/**
+ * The drop folder from AIM_DROP_DIR, whatever the other sources: its source reads the settle and
+ * rescan times live from the settings, and the stored fingerprints from `volumes` (R279).
+ */
+function dropFolderOf(env: NodeJS.ProcessEnv, opts: WorkerOptions, db: Db, settings: SettingsStore, log: (line: string) => void): DropFolder {
+  const dir = env.AIM_DROP_DIR || undefined;
+  if (dir === undefined) return { sources: [] };
+  const source = new DropSource({
+    dir,
+    settleMs: () => settings.get().general.drop_settle_s * 1000,
+    rescanMs: () => settings.get().general.drop_rescan_s * 1000,
+    now: opts.dropNow,
+    storedState: storedDropStates(db, log),
+    log,
+  });
+  return { dir, source, sources: [source] };
+}
+
+/** Starts the drop folder's walker, if there is one; returns what stops it. */
+function startWalker(source: DropSource | undefined): () => void {
+  source?.start();
+  return () => source?.stop();
+}
 
 async function defaultSources(env: NodeJS.ProcessEnv, log: (line: string) => void): Promise<Source[]> {
   const sources: Source[] = env.AIM_FAKE_DEVICES
@@ -281,7 +320,8 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     });
     // The create command attaches each upload's card with this same source, the one polled.
     const uploadSource = new UploadSource(uploads);
-    const sources = [...(opts.sources ?? (await defaultSources(env, log))), uploadSource];
+    const drop = dropFolderOf(env, opts, db, settings, log);
+    const sources = [...(opts.sources ?? (await defaultSources(env, log))), ...drop.sources, uploadSource];
     const interrupted = await recover(db, opts.configDir, sources, settings.get(), log);
     const token = await ensureWorkerToken(opts.configDir, { log: opts.log });
     // One rcd for every rclone instance, started on first use; the shutdown stops it, so no
@@ -315,6 +355,8 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     });
     reportLoadErrors(plugins, (ev) => notify.dispatch(ev));
     reportInterrupted(db, interrupted, notify);
+    // Settings saved before AIM_DROP_DIR was set never met the save-time check (review focus 5).
+    reportDropRoots(settings.get(), drop.dir, log, (ev) => notify.dispatch(ev));
     // A changed health or paused reaches open streams as a fresh state frame; the stream itself
     // sends one only when it opens.
     const pushState = (): void => bus.emit({ type: 'state', state: state() });
@@ -370,6 +412,8 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       notify: (ev) => notify.dispatch(ev),
     };
     log(`aim v${version} starting`);
+    // The walker first, so the drop folders are on their way when the first poll asks for them.
+    undo.push(startWalker(drop.source));
     devices.start(settings.get().general.poll_interval_s * 1000);
     // One poll now, so a card that is already plugged in shows up without waiting an interval.
     const firstTick = devices.tick().catch((e: unknown) => {
@@ -426,6 +470,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
         uploadSource,
       }),
       testHooks: { db, devices, queue, settings, configDir, env },
+      dropDir: drop.dir,
       log,
       pingMs: opts.pingMs ?? 15000,
     });
@@ -443,6 +488,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       plugins,
       queue,
       uploads,
+      drop: drop.source,
       notify,
       stopAccepting: () => {
         devices.stop().catch((e: unknown) => log(`device poll ended with an error: ${messageOf(e)}`));

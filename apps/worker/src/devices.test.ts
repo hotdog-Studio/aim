@@ -1300,6 +1300,253 @@ describe('an upload is never gated, and leaves when its job ends (R243)', () => 
   });
 });
 
+describe('a drop folder settles, is gated once per revision and remembers what it imported (R278, R279, R284)', () => {
+  const ID = 'drop-phone';
+  /** Fingerprint texts as the drop source writes them (`revisionOf`): count, bytes, newest mtime. */
+  const A = '1:10:1000';
+  const B = '2:30:2000';
+  const FINGERPRINT_A = { count: 1, bytes: 10, newest: 1000 };
+
+  /** What the drop source polls for the folder at `revision`: its bytes are the size, `settling` until it has held. */
+  const folder = (revision: string, settling = false): DeviceInfo => ({
+    id: ID,
+    sourceKind: 'drop',
+    label: 'phone',
+    model: 'Drop folder',
+    fstype: 'drop',
+    size: Number(revision.split(':')[1]),
+    revision,
+    ...(settling ? { settling: true as const } : {}),
+  });
+
+  /** The drop source as the manager sees it: each poll reports `info`; `opens` counts the gate's and the jobs' opens. */
+  function drop(info: DeviceInfo) {
+    const src = {
+      kind: 'drop' as const,
+      info,
+      opens: 0,
+      poll: async () => [src.info],
+      open: async () => {
+        src.opens++;
+        return { ...okSession(ID), kind: 'drop' as const };
+      },
+    };
+    return src;
+  }
+
+  const sourceState = (): string | null => db.select().from(volumes).where(eq(volumes.id, ID)).get()?.source_state ?? null;
+  const storedFingerprint = (): unknown => {
+    const text = sourceState();
+    return text === null ? null : (JSON.parse(text) as { fingerprint: unknown }).fingerprint;
+  };
+  const storeA = (extra: Partial<typeof volumes.$inferInsert> = {}): void => {
+    db.insert(volumes)
+      .values({ id: ID, source_state: JSON.stringify({ fingerprint: FINGERPRINT_A, imported_at: '2025-12-31T00:00:00.000Z' }), ...extra })
+      .run();
+  };
+
+  /** A manager whose folder was gated at A and auto-imported; the job has opened it. */
+  async function importingAtA(src = drop(folder(A))): Promise<{ src: ReturnType<typeof drop>; dm: DeviceManager }> {
+    const dm = make([src]);
+    await dm.tick();
+    await dm.openSession(ID);
+    return { src, dm };
+  }
+
+  it('shows a settling folder as detected "Settling…", with its row, and never opens it', async () => {
+    const src = drop(folder(A, true));
+    const dm = make([src]);
+    await dm.tick();
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'detected', message: 'Settling…' });
+    expect(events).toEqual([{ type: 'device', device: expect.objectContaining({ id: ID, state: 'detected', message: 'Settling…', size: 10 }) }]);
+    expect(db.select().from(volumes).where(eq(volumes.id, ID)).get()).toMatchObject({ label: 'phone', model: 'Drop folder', fstype: 'drop', size: 10 });
+    expect({ opens: src.opens, enqueued, notified }).toEqual({ opens: 0, enqueued: [], notified: [] });
+  });
+
+  it('announces a settling folder again when its size changes', async () => {
+    const src = drop(folder(A, true));
+    const dm = make([src]);
+    await dm.tick();
+    src.info = folder(B, true);
+    await dm.tick();
+    expect(events.map((e) => (e.type === 'device' ? [e.device.message, e.device.size] : e.type))).toEqual([
+      ['Settling…', 10],
+      ['Settling…', 30],
+    ]);
+  });
+
+  it('gates the folder once it has settled: opened, card.detected, auto-imported', async () => {
+    const src = drop(folder(A, true));
+    const dm = make([src]);
+    await dm.tick();
+    src.info = folder(A);
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 1, message: undefined });
+    expect(enqueued).toEqual([[ID, 'auto']]);
+    expect(notified.map((n) => n.name)).toEqual(['card.detected']);
+    expect(src.opens).toBe(1);
+  });
+
+  it('gates a waiting folder once per revision: later polls at that revision neither open it nor notify again', async () => {
+    settingsDoc.general.auto_import = false;
+    const src = drop(folder(A));
+    const dm = make([src]);
+    await dm.tick();
+    await dm.tick();
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'waiting', message: 'Auto-import is off' });
+    expect({ opens: src.opens, notified: notified.length }).toEqual({ opens: 1, notified: 1 });
+  });
+
+  it.each(['success', 'partial'] as const)('stores the fingerprint after a %s job and shows done, never removable (R284)', async (status) => {
+    const { dm } = await importingAtA();
+    await dm.jobFinished(ID, status);
+    expect(JSON.parse(sourceState() ?? 'null')).toEqual({ fingerprint: FINGERPRINT_A, imported_at: '2026-01-01T00:00:00.000Z' });
+    expect(dm.get(ID)).toMatchObject({ state: 'done', message: undefined, jobId: undefined, session: undefined });
+    expect(notified.map((n) => n.name)).toEqual(['card.detected']);
+  });
+
+  it('stores the revision the job opened the folder at, not one polled while it ran (R278)', async () => {
+    const { src, dm } = await importingAtA();
+    src.info = folder(B, true);
+    await dm.tick();
+    src.info = folder(B);
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 1 });
+    await dm.jobFinished(ID, 'success');
+    expect(storedFingerprint()).toEqual(FINGERPRINT_A);
+  });
+
+  it('admits the folder again for the files that landed during the job: a second job at the next poll (review focus 4)', async () => {
+    const { src, dm } = await importingAtA();
+    src.info = folder(B);
+    await dm.jobFinished(ID, 'success');
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 2 });
+    expect(notified.map((n) => n.name)).toEqual(['card.detected', 'card.detected']);
+  });
+
+  it('admits a done folder again once a later revision has settled: Settling…, then a second job', async () => {
+    const { src, dm } = await importingAtA();
+    await dm.jobFinished(ID, 'success');
+    src.info = folder(B, true);
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'detected', message: 'Settling…' });
+    src.info = folder(B);
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 2 });
+    expect(enqueued).toEqual([
+      [ID, 'auto'],
+      [ID, 'auto'],
+    ]);
+  });
+
+  it('shows a folder that settles back at the revision it imported as done again, with no job', async () => {
+    const { src, dm } = await importingAtA();
+    await dm.jobFinished(ID, 'success');
+    src.info = folder(B, true);
+    await dm.tick();
+    src.info = folder(A);
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'done', message: undefined });
+    expect({ enqueued: enqueued.length, notified: notified.length }).toEqual({ enqueued: 1, notified: 1 });
+  });
+
+  it('gates a waiting folder that settles back at its revision again, with the settings of the moment', async () => {
+    settingsDoc.general.auto_import = false;
+    const src = drop(folder(A));
+    const dm = make([src]);
+    await dm.tick();
+    src.info = folder(B, true);
+    await dm.tick();
+    settingsDoc.general.auto_import = true;
+    src.info = folder(A);
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 1 });
+  });
+
+  it('shows a folder whose fingerprint is the stored one as done at once: no open, no job, no card.detected (R279)', async () => {
+    storeA();
+    const src = drop(folder(A));
+    const dm = make([src]);
+    await dm.tick();
+    await dm.tick();
+    expect([dm.get(ID)?.state, dm.get(ID)?.message]).toEqual(['done', undefined]);
+    expect(events).toEqual([{ type: 'device', device: expect.objectContaining({ id: ID, state: 'done' }) }]);
+    expect({ opens: src.opens, enqueued, notified }).toEqual({ opens: 0, enqueued: [], notified: [] });
+  });
+
+  it('imports a folder whose fingerprint differs from the stored one', async () => {
+    storeA();
+    const dm = make([drop(folder(B))]);
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 1 });
+  });
+
+  it('gates an ignored folder into ignored, at its stored fingerprint too', async () => {
+    storeA({ ignored: 1 });
+    const src = drop(folder(A));
+    const dm = make([src]);
+    await dm.tick();
+    await dm.tick();
+    expect(dm.get(ID)?.state).toBe('ignored');
+    expect({ opens: src.opens, enqueued, notified }).toEqual({ opens: 0, enqueued: [], notified: [] });
+  });
+
+  it('a cancelled job leaves the folder done with no fingerprint; it is admitted again only at a new revision (R284)', async () => {
+    const { src, dm } = await importingAtA();
+    await dm.jobFinished(ID, 'cancelled', 'Cancelled');
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'done', message: 'Cancelled' });
+    expect(sourceState()).toBeNull();
+    expect(enqueued).toHaveLength(1);
+    src.info = folder(B);
+    await dm.tick();
+    expect(enqueued).toHaveLength(2);
+  });
+
+  it('a failed job leaves the folder in error with no fingerprint; it is admitted again only at a new revision (R284)', async () => {
+    const { src, dm } = await importingAtA();
+    await dm.jobFinished(ID, 'failed', 'Device removed');
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'error', message: 'Device removed' });
+    expect(sourceState()).toBeNull();
+    expect(enqueued).toHaveLength(1);
+    src.info = folder(B);
+    await dm.tick();
+    expect(enqueued).toHaveLength(2);
+  });
+
+  it('a job cancelled before it opened the folder leaves it done at the revision polled, with no fingerprint', async () => {
+    settingsDoc.general.auto_import = false;
+    const src = drop(folder(A));
+    const dm = make([src]);
+    await dm.tick();
+    dm.jobStarted(ID, 7);
+    await dm.jobFinished(ID, 'cancelled', 'Cancelled');
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'done', message: 'Cancelled' });
+    expect({ fingerprint: sourceState(), opens: src.opens }).toEqual({ fingerprint: null, opens: 1 });
+  });
+
+  it('a retry stores no fingerprint, so a folder that changed meanwhile is still admitted at its new revision', async () => {
+    const { src, dm } = await importingAtA();
+    await dm.jobFinished(ID, 'partial');
+    const original = db.insert(jobs).values({ volume_id: ID, status: 'partial' }).returning({ id: jobs.id }).get().id;
+    const retry = db.insert(jobs).values({ volume_id: ID, status: 'running', retry_of: original }).returning({ id: jobs.id }).get().id;
+    src.info = folder(B, true);
+    await dm.tick();
+    dm.jobStarted(ID, retry);
+    await dm.openSession(ID);
+    await dm.jobFinished(ID, 'success');
+    expect(storedFingerprint()).toEqual(FINGERPRINT_A);
+    src.info = folder(B);
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 2 });
+  });
+});
+
 /** Lets pending callbacks run until `pred` holds. */
 async function until(pred: () => boolean): Promise<void> {
   while (!pred()) await new Promise((r) => setImmediate(r));

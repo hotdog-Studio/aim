@@ -143,8 +143,20 @@ function scanSummary(scanned: ScannedFile[], pending: PendingFile[]): string {
 }
 
 /**
- * The full scan: every listed file gets a row; the new ones, and the known ones an instance lacks,
- * are the job's work. A drop folder or an upload is scanned whole (`scanVolume`).
+ * The files that get a row: every one listed, except in a drop folder, whose job lists only the
+ * files it acts on (R245): there the ones already imported are counted as skipped instead (R285).
+ */
+function rowsToList(st: JobState, card: MountedCard, scanned: ScannedFile[]): ScannedFile[] {
+  if (card.session.kind !== 'drop') return scanned;
+  const listed = scanned.filter((s) => s.classification.status !== 'skipped');
+  st.unlistedSkipped = scanned.length - listed.length;
+  return listed;
+}
+
+/**
+ * The full scan: every listed file gets a row (a drop folder's already imported ones aside); the
+ * new ones, and the known ones an instance lacks, are the job's work. A drop folder or an upload
+ * is scanned whole (`scanVolume`).
  */
 async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]> {
   const { db } = st.deps;
@@ -160,7 +172,7 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
     instances: card.instances.map((i) => i.id),
   });
   const pending: PendingFile[] = [];
-  for (const { s, rowId } of insertInventory(db, st.job.id, scanned)) {
+  for (const { s, rowId } of insertInventory(db, st.job.id, rowsToList(st, card, scanned))) {
     if (s.classification.status === 'pending') {
       const { only } = s.classification;
       pending.push({ scanned: s, rowId, seq: pending.length + 1, localPath: '', results: [], only });
@@ -442,6 +454,7 @@ function newJobState(deps: ImportDeps, job: QueuedJob, token: CancelToken): JobS
     pending: [],
     sidecarSources: new Map(),
     transformFailures: 0,
+    unlistedSkipped: 0,
   };
 }
 

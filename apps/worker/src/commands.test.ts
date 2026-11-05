@@ -745,6 +745,53 @@ describe('a manual import while an un-ignored card is still being unmounted', ()
   });
 });
 
+describe('a drop folder through the commands', () => {
+  const ID = 'drop-phone';
+  let scratch: string;
+  let worker: TestWorker;
+
+  beforeAll(async () => {
+    scratch = await mkdtemp(path.join(tmpdir(), 'aim-drop-commands-'));
+    const folder = path.join(scratch, 'phone');
+    await mkdir(folder);
+    await writeTinyJpeg(path.join(folder, 'IMG_0001.JPG'), { DateTimeOriginal: '2026:10:23 14:30:01' });
+    // A folder that never stops changing: the source polls it settling for good.
+    const source: Source = {
+      kind: 'drop',
+      poll: async () => [
+        { id: ID, sourceKind: 'drop', label: 'phone', model: 'Drop folder', fstype: 'drop', size: 1, revision: '1:1:1', settling: true },
+      ],
+      open: async (dev) => new DirSession(dev.id, folder, async () => {}, { kind: 'drop' }),
+    };
+    worker = await startWorker({ sources: [source], env: { AIM_AUTO_IMPORT: '0' } });
+    configure(worker, {
+      general: { auto_import: false },
+      exporters: [{ id: 'nas', type: 'folder', name: 'NAS', config: { root: path.join(scratch, 'nas') } }],
+    });
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+    await rm(scratch, { recursive: true, force: true });
+  });
+
+  it('imports a folder still settling at once: Import ▾ during "Settling…"', async () => {
+    await worker.waitFor((s) => deviceIn(s, ID)?.message === 'Settling…');
+    const res = await worker.post(`/devices/${ID}/import`, { exporters: ['nas'] });
+    expect(res.status, await res.clone().text()).toBe(202);
+    const { job_id } = await json<{ job_id: number }>(res);
+    expect(await jobEnds(worker, job_id, 'success')).toMatchObject({ volume_id: ID, trigger: 'manual', files_done: 1 });
+  });
+
+  it('answers 409 to an unmount: a drop folder has nothing to unmount (R288)', async () => {
+    await worker.waitFor((s) => deviceIn(s, ID) !== undefined);
+    const res = await worker.post(`/devices/${ID}/unmount`);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'Nothing to unmount' });
+    expect(deviceIn(await stateOf(worker), ID)?.message).not.toBe('Unmounted');
+  });
+});
+
 describe('settings reload and POST /test/reset', () => {
   let scratch: string;
   let worker: TestWorker;

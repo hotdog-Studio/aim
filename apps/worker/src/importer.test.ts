@@ -1447,6 +1447,63 @@ describe('a camera that downloads in batches (R147, R159)', () => {
   });
 });
 
+describe('a drop folder job lists only the files it acted on (R245, R285)', () => {
+  let worker: TestWorker;
+  let folders: string;
+
+  /** The drop source as the importer meets it: each folder is a settled card, read in place by a drop session. */
+  const source: Source = {
+    kind: 'drop',
+    poll: async () =>
+      ['roll', 'mixed'].map((name) => ({ id: `drop-${name}`, sourceKind: 'drop' as const, label: name, model: 'Drop folder', fstype: 'drop', revision: '1:1:1' })),
+    open: async (dev) => new DirSession(dev.id, path.join(folders, dev.label!), async () => {}, { kind: 'drop' }),
+  };
+
+  beforeAll(async () => {
+    folders = await mkdtemp(path.join(tmpdir(), 'aim-drop-importer-'));
+    // No DCIM in either: a drop folder is scanned whole.
+    await mkdir(path.join(folders, 'roll'));
+    await writeTinyJpeg(path.join(folders, 'roll', 'IMG_0001.JPG'), { DateTimeOriginal: '2026:10:23 14:30:01' });
+    await mkdir(path.join(folders, 'mixed', 'Camera'), { recursive: true });
+    await writeTinyJpeg(path.join(folders, 'mixed', 'Camera', 'PXL_0001.JPG'), { DateTimeOriginal: '2026:10:24 09:00:01' });
+    worker = await startWorker({ sources: [source] });
+    await worker.waitFor((s) => ['drop-roll', 'drop-mixed'].every((id) => s.devices.some((d) => d.id === id && d.state === 'waiting')), 15_000);
+    await configure(worker, [folder('nas', path.join(worker.configDir, 'nas'))]);
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+    await rm(folders, { recursive: true, force: true });
+  });
+
+  it('inserts a row for the new file only and counts the one already imported as skipped (review focus 4)', async () => {
+    const first = await importCard(worker, 'drop-roll');
+    expect(first).toMatchObject({ status: 'success', files_done: 1, files_skipped: 0 });
+    await writeTinyJpeg(path.join(folders, 'roll', 'IMG_0002.JPG'), { DateTimeOriginal: '2026:10:23 14:30:02' });
+
+    const second = await importCard(worker, 'drop-roll');
+    expect(second).toMatchObject({ status: 'success', files_total: 1, files_done: 1, files_skipped: 1, photos: 1, videos: 0 });
+    expect(statusOf(worker, second.id)).toEqual({ 'IMG_0002.JPG': 'imported' });
+    expect(logOf(worker, second.id)).toEqual(
+      expect.arrayContaining([
+        'info: Scanned 2 files: 1 new, 1 already imported, 0 ignored, 0 unreadable',
+        'info: Finished success: 1 imported, 0 partial, 0 failed, 0 cancelled, 1 skipped, 0 ignored',
+      ]),
+    );
+  });
+
+  it('still lists the files it ignores, beside the new ones, while the imported ones stay unlisted', async () => {
+    await importCard(worker, 'drop-mixed');
+    await writeFile(path.join(folders, 'mixed', 'Camera', 'GOPR0001.LRV'), 'proxy');
+    await writeFile(path.join(folders, 'mixed', '.stignore'), '');
+    await writeTinyJpeg(path.join(folders, 'mixed', 'Camera', 'PXL_0002.JPG'), { DateTimeOriginal: '2026:10:24 09:00:02' });
+
+    const second = await importCard(worker, 'drop-mixed');
+    expect(second).toMatchObject({ status: 'success', files_done: 1, files_skipped: 1, files_ignored: 2 });
+    expect(statusOf(worker, second.id)).toEqual({ 'PXL_0002.JPG': 'imported', 'GOPR0001.LRV': 'ignored', '.stignore': 'ignored' });
+  });
+});
+
 describe('an upload (R238–R255)', () => {
   const BROWSER = 'c'.repeat(32);
   const VOLUME = uploadVolumeId(BROWSER);

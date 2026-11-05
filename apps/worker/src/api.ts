@@ -12,6 +12,7 @@ import { AppSettingsSchema } from '@aim/core/settings';
 import { MAX_CHUNK_BYTES, MAX_MANIFEST_BYTES } from '@aim/core/upload';
 import type { Bus } from './bus.ts';
 import type { WorkerCommands } from './commands.ts';
+import { dropRootProblems } from './drop-roots.ts';
 import {
   ChunkRangeError,
   ConflictError,
@@ -43,6 +44,8 @@ export interface ApiDeps {
   commands: WorkerCommands;
   /** What the test hooks act on; they are only routed when `env.AIM_TEST_HOOKS` is '1'. */
   testHooks: TestHookDeps;
+  /** `AIM_DROP_DIR`, when set: a folder exporter root may neither lie inside it nor hold it. */
+  dropDir?: string;
   /** Worker log lines: route errors that map to no status are written here. */
   log: (line: string) => void;
   pingMs: number;
@@ -95,6 +98,8 @@ function authorized(header: string | undefined, expected: Buffer): boolean {
  * An instance whose type no plugin provides (a drop-in that failed to load or was removed) passes
  * unchecked while the stored document has it in the same list with that id and type, so it never
  * blocks the save of anything else; a new instance of such a type, or one switched to it, is refused.
+ * Then a folder exporter root inside the drop folder, or holding it, is refused at its field
+ * (spec: Drop source, Edges).
  */
 function validateSettings(body: unknown, deps: ApiDeps): FieldError[] {
   const parsed = AppSettingsSchema.safeParse(body);
@@ -118,7 +123,8 @@ function validateSettings(body: unknown, deps: ApiDeps): FieldError[] {
       }
     });
   }
-  return errors;
+  const overlaps = deps.dropDir === undefined ? [] : dropRootProblems(parsed.data, deps.dropDir);
+  return [...errors, ...overlaps.map(({ path, message }) => ({ path, message }))];
 }
 
 /** Errors that carry their own status, answered `{ error: message }` and what `detailsOf` adds. */

@@ -21,12 +21,16 @@ export type StartOverrides = Partial<WorkerOptions> & {
    * build cards with real EXIF (`writeTinyJpeg`) that the first poll already sees.
    */
   prepare?: (fakeDir: string) => Promise<void>;
+  /** An empty drop folder `<tmp>/drop` as AIM_DROP_DIR: beside the fake dir, never in it. */
+  dropDir?: true;
 };
 
 export interface TestWorker extends WorkerHandle {
   url: string;
   configDir: string;
   fakeDir: string;
+  /** The drop folder, with the `dropDir` option. */
+  dropDir?: string;
   /** A request with the bearer token; a body goes as JSON (an empty JSON body is a 400). */
   send(method: string, path: string, body?: unknown): Promise<Response>;
   get(path: string): Promise<Response>;
@@ -75,9 +79,11 @@ async function writeFakeCards(fakeDir: string, fakeCards: NonNullable<StartOverr
  * port. `stop()` stops the worker, then removes the temp dir.
  */
 export async function startWorker(overrides: StartOverrides = {}): Promise<TestWorker> {
-  const { fakeCards = {}, fixtureCards = [], env: extraEnv, prepare, ...rest } = overrides;
+  const { fakeCards = {}, fixtureCards = [], env: extraEnv, prepare, dropDir: withDrop, ...rest } = overrides;
   const tempDir = await mkdtemp(path.join(tmpdir(), 'aim-worker-'));
   const fakeDir = path.join(tempDir, 'fake');
+  // A sibling of the fake dir: inside it, its folders would be polled as fake cards too.
+  const dropDir = withDrop ? path.join(tempDir, 'drop') : undefined;
 
   const options: WorkerOptions = {
     configDir: tempDir,
@@ -86,11 +92,18 @@ export async function startWorker(overrides: StartOverrides = {}): Promise<TestW
     // Never the real 5572: parallel test files each get their own rcd.
     rcloneAddr: `127.0.0.1:${await freePort()}`,
     ...rest,
-    env: { AIM_FAKE_DEVICES: fakeDir, TZ: 'UTC', PATH: process.env.PATH, ...extraEnv },
+    env: {
+      AIM_FAKE_DEVICES: fakeDir,
+      ...(dropDir === undefined ? {} : { AIM_DROP_DIR: dropDir }),
+      TZ: 'UTC',
+      PATH: process.env.PATH,
+      ...extraEnv,
+    },
   };
   let handle: WorkerHandle;
   try {
     await mkdir(fakeDir);
+    if (dropDir !== undefined) await mkdir(dropDir);
     await writeFakeCards(fakeDir, fakeCards);
     await Promise.all(fixtureCards.map((name) => copyCard(fixtureCard(name), path.join(fakeDir, name))));
     await prepare?.(fakeDir);
@@ -162,6 +175,7 @@ export async function startWorker(overrides: StartOverrides = {}): Promise<TestW
     url,
     configDir: options.configDir,
     fakeDir,
+    dropDir,
     send,
     get,
     post,

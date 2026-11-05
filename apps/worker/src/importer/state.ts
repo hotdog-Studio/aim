@@ -117,6 +117,11 @@ export interface JobState {
   fatal?: string;
   /** Files a transform failed for: the job ends `partial` (their originals were still exported). */
   transformFailures: number;
+  /**
+   * A drop folder's files already imported: skipped with no row (R245), so the finish adds them to
+   * the rows' skipped count (R285).
+   */
+  unlistedSkipped: number;
 }
 
 export function updateJob(st: JobState, values: Partial<JobRow>): void {

@@ -1,7 +1,11 @@
-import { appendFile, readFile, readdir, rm, stat, utimes } from 'node:fs/promises';
+import { appendFile, copyFile, readFile, readdir, rm, stat, utimes } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { eq } from 'drizzle-orm';
-import { importedFiles, jobFiles } from '@aim/core/db';
+import { z } from 'zod';
+import { importedFiles, jobFiles, jobs, volumes } from '@aim/core/db';
+import type { DeviceView } from '@aim/core/events';
+import type { ExporterType } from '@aim/core/plugins';
 import { uploadVolumeId } from '@aim/core/upload';
 import type { ManifestFile, UploadCheck, UploadOffsets } from '@aim/core/upload';
 import { copyCard, fixtureCard, stageCard } from '../../../test/helpers/cards.ts';
@@ -124,6 +128,109 @@ describe('worker end to end on generated fixture cards', () => {
     for (const volumeId of ['fake-basicA', 'fake-basicB']) {
       expect(worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, volumeId)).all()).toHaveLength(5);
     }
+  });
+});
+
+describe('drop folder', () => {
+  const SETTLE_MS = 5000;
+  const RESCAN_MS = 30_000;
+  const GENERAL = { auto_import: true, poll_interval_s: 1, drop_settle_s: SETTLE_MS / 1000, drop_rescan_s: RESCAN_MS / 1000 };
+  /** Holds its job in the export until the job is cancelled. */
+  const held: ExporterType = {
+    pluginKind: 'exporter',
+    typeId: 'held',
+    displayName: 'Held',
+    config: z.object({}),
+    create: () => ({
+      validate: async () => [],
+      export: async function* (_files, ctx) {
+        while (!ctx.cancelled()) await delay(20);
+        yield* []; // cancelled: it reports no file
+      },
+    }),
+  };
+  /** How far the drop walker's clock runs ahead of the real one, so a test reaches a settle or a rescan at once. */
+  let skew = 0;
+  let worker: TestWorker;
+  let dropDir: string;
+
+  const folderExporter = (id: string) => ({ id, type: 'folder', name: id, order: 0, enabled: true, config: { root: path.join(worker.configDir, id) } });
+  const configure = (exporters: unknown[]): void => worker.writeSettings({ version: 1, general: GENERAL, exporters });
+  const deviceOf = async (id: string): Promise<DeviceView | undefined> => (await worker.state()).devices.find((d) => d.id === id);
+  const jobsOf = (volumeId: string) => worker.db.select().from(jobs).where(eq(jobs.volume_id, volumeId)).all();
+
+  /** A walk that began after this call (one in flight may have begun before the last change), then a poll of the cards. */
+  async function walk(): Promise<void> {
+    await worker.drop!.walkNow();
+    await worker.drop!.walkNow();
+    await worker.devices.pollNow();
+  }
+
+  /** The folders walked now and again `drop_settle_s` later by the walker's clock: unchanged, they have settled. */
+  async function settle(): Promise<void> {
+    await walk();
+    skew += SETTLE_MS;
+    await walk();
+  }
+
+  beforeAll(async () => {
+    // Only the drop source (and the upload source the worker always has).
+    worker = await startWorker({ dropDir: true, sources: [], dropNow: () => Date.now() + skew });
+    dropDir = worker.dropDir!;
+    worker.plugins.register(held);
+    configure([folderExporter('nas')]);
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+  });
+
+  it('imports a card copied into <drop>/phone whole, without DCIM, once it has settled, and stores its fingerprint', async () => {
+    await copyCard(fixtureCard('nodcim'), path.join(dropDir, 'phone'), { staged: true });
+    await walk();
+    expect(await deviceOf('drop-phone')).toMatchObject({ state: 'detected', message: 'Settling…', model: 'Drop folder' });
+    expect(jobsOf('drop-phone')).toEqual([]);
+
+    skew += SETTLE_MS;
+    await walk();
+    const job = await worker.finishedJob('drop-phone', 1);
+    expect(job).toMatchObject({ status: 'success', files_done: 1, files_skipped: 0 });
+    expect(await tree(path.join(worker.configDir, 'nas'))).toEqual(['2026/2026-10-23/REC001.MP4']);
+    expect(await deviceOf('drop-phone')).toMatchObject({ state: 'done' });
+    const stored = worker.db.select().from(volumes).where(eq(volumes.id, 'drop-phone')).get()?.source_state;
+    expect(JSON.parse(stored ?? 'null')).toMatchObject({ fingerprint: { count: 1 } });
+  });
+
+  it('imports a file added later in a second job after the rescan, listing only it (review focus 4)', async () => {
+    await copyFile(path.join(fixtureCard('basic'), 'DCIM', '100MSDCF', 'MOV00004.MP4'), path.join(dropDir, 'phone', 'REC002.MP4'));
+    // Not walked before the rescan: the folder stays imported.
+    await walk();
+    expect(await deviceOf('drop-phone')).toMatchObject({ state: 'done' });
+    expect(jobsOf('drop-phone')).toHaveLength(1);
+
+    skew += RESCAN_MS;
+    await settle();
+    const job = await worker.finishedJob('drop-phone', 2);
+    expect(job).toMatchObject({ status: 'success', files_done: 1, files_skipped: 1 });
+    const rows = worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, job.id)).all();
+    expect(rows.map((r) => [r.relpath, r.status])).toEqual([['REC002.MP4', 'imported']]);
+  });
+
+  it('fails the job "Device removed" when the folder is deleted during its import, and imports it again once re-created (review focus 3)', async () => {
+    configure([{ id: 'hold', type: 'held', name: 'Hold', order: 0, enabled: true, config: {} }]);
+    await copyCard(fixtureCard('nodcim'), path.join(dropDir, 'pulled'), { staged: true });
+    await settle();
+    await worker.waitFor((s) => s.jobs.some((j) => j.volume_id === 'drop-pulled' && j.phase === 'uploading'), 15_000);
+
+    await rm(path.join(dropDir, 'pulled'), { recursive: true, force: true, maxRetries: 5 });
+    await walk();
+    expect(await worker.finishedJob('drop-pulled', 1)).toMatchObject({ status: 'failed', message: 'Device removed' });
+    expect(await deviceOf('drop-pulled')).toBeUndefined();
+
+    configure([folderExporter('again')]);
+    await copyCard(fixtureCard('nodcim'), path.join(dropDir, 'pulled'), { staged: true });
+    await settle();
+    expect(await worker.finishedJob('drop-pulled', 2)).toMatchObject({ status: 'success', files_done: 1 });
   });
 });
 

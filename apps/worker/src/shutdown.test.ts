@@ -12,6 +12,7 @@ import type { JobView } from '@aim/core/events';
 import type { NotifyEvent } from '@aim/core/notifications';
 import type { ExporterType, NotifierType, Source } from '@aim/core/plugins';
 import { uploadVolumeId } from '@aim/core/upload';
+import { copyCard, fixtureCard } from '../../../test/helpers/cards.ts';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
 import { createWorker } from './app.ts';
@@ -452,6 +453,86 @@ describe('start-up recovery', () => {
     const rest = { start: 4, end: 9, total: 10 };
     await expect(second.uploads.appendChunk(jobId, 0, rest, Readable.from([Buffer.from('rest!!')]))).rejects.toBeInstanceOf(NotFoundError);
     expect(() => second.uploads.offsets(jobId)).toThrow(NotFoundError);
+  });
+});
+
+describe('a drop folder across a restart (review focus 2)', () => {
+  /** How far the drop walker's clock runs ahead of the real one, so a test reaches a settle at once. */
+  let skew = 0;
+
+  async function startDrop(configDir: string, dropDir: string): Promise<WorkerHandle> {
+    const worker = await createWorker({
+      configDir,
+      port: 0,
+      log: () => {},
+      env: { TZ: 'UTC', AIM_DROP_DIR: dropDir },
+      sources: [],
+      dropNow: () => Date.now() + skew,
+    });
+    workers.push(worker);
+    return worker;
+  }
+
+  /** A walk that began after this call, then a poll of the cards, and the jobs and notifications that started. */
+  async function walk(worker: WorkerHandle): Promise<void> {
+    await worker.drop!.walkNow();
+    await worker.drop!.walkNow();
+    await worker.devices.pollNow();
+    await worker.queue.drain();
+    await worker.notify.drain();
+  }
+
+  const jobsOf = (worker: WorkerHandle): JobRow[] => worker.db.select().from(jobs).orderBy(jobs.id).all();
+  /** Each card.detected leaves a row: the notifier's type is unknown, so its delivery fails at once. */
+  const detectedSent = (worker: WorkerHandle): number =>
+    worker.db.select().from(notificationLog).where(eq(notificationLog.event, 'card.detected')).all().length;
+
+  /** A worker that imported `<drop>/phone` once and stopped; the config and drop dirs. */
+  async function importedOnce(): Promise<{ configDir: string; dropDir: string }> {
+    const configDir = await tempDir();
+    const dropDir = await tempDir();
+    await copyCard(fixtureCard('nodcim'), path.join(dropDir, 'phone'));
+    const first = await startDrop(configDir, dropDir);
+    const doc = {
+      version: 1,
+      general: { drop_settle_s: 5 },
+      exporters: [{ id: 'nas', type: 'folder', name: 'NAS', enabled: true, order: 0, config: { root: path.join(configDir, 'nas') } }],
+      notifiers: [{ id: 'phone', type: 'recorder', name: 'Phone', events: ['card.detected'] }],
+    };
+    first.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
+    first.settings.reload();
+    await walk(first);
+    skew += 5000;
+    await walk(first);
+    expect(jobsOf(first)).toMatchObject([{ volume_id: 'drop-phone', status: 'success', files_done: 1 }]);
+    expect(detectedSent(first)).toBe(1);
+    await first.stop(1000);
+    return { configDir, dropDir };
+  }
+
+  it('shows an unchanged folder imported after a restart: no job, no card.detected', async () => {
+    const { configDir, dropDir } = await importedOnce();
+
+    const second = await startDrop(configDir, dropDir);
+    await walk(second);
+    await walk(second);
+    const device = second.devices.get('drop-phone');
+    expect([device?.state, device?.message]).toEqual(['done', undefined]);
+    expect(jobsOf(second)).toHaveLength(1);
+    expect(detectedSent(second)).toBe(1);
+  });
+
+  it('settles and imports a folder that changed while the worker was stopped', async () => {
+    const { configDir, dropDir } = await importedOnce();
+    await writeTinyJpeg(path.join(dropDir, 'phone', 'IMG_0002.JPG'), { DateTimeOriginal: '2026:10:23 14:30:02' });
+
+    const second = await startDrop(configDir, dropDir);
+    await walk(second);
+    expect(second.devices.get('drop-phone')).toMatchObject({ state: 'detected', message: 'Settling…' });
+    skew += 5000;
+    await walk(second);
+    expect(jobsOf(second).at(-1)).toMatchObject({ status: 'success', files_done: 1, files_skipped: 1 });
+    expect(detectedSent(second)).toBe(2);
   });
 });
 

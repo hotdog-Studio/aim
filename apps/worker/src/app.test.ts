@@ -173,6 +173,31 @@ describe('createWorker rclone rcd', () => {
   });
 });
 
+describe('createWorker drop folder', () => {
+  it('polls the drop folder whatever the other sources, and stops its walker at shutdown', async () => {
+    const dropDir = path.join(configDir, 'drop');
+    await mkdir(path.join(dropDir, 'phone'), { recursive: true });
+    await writeFile(path.join(dropDir, 'phone', 'IMG_0001.JPG'), TINY_JPEG);
+    const worker = await createWorker(options({ env: { AIM_DROP_DIR: dropDir }, sources: [] }));
+    const stop = vi.spyOn(worker.drop!, 'stop');
+    try {
+      await worker.drop!.walkNow();
+      await worker.devices.pollNow();
+      expect(worker.devices.list()).toEqual([expect.objectContaining({ id: 'drop-phone', sourceKind: 'drop', message: 'Settling…' })]);
+      expect(stop).not.toHaveBeenCalled();
+    } finally {
+      await worker.stop();
+    }
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('has none while AIM_DROP_DIR is unset', async () => {
+    const worker = await createWorker(options());
+    await worker.stop();
+    expect(worker.drop).toBeUndefined();
+  });
+});
+
 describe('createWorker drop-in node_modules', () => {
   it('links <config>/plugins/node_modules to the worker’s own node_modules', async () => {
     await mkdir(path.join(configDir, 'plugins'));

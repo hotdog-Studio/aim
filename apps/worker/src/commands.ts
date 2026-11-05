@@ -17,7 +17,7 @@ import type { CardRules, VolumePatch } from '@aim/core/rules';
 import type { AppSettings } from '@aim/core/settings';
 import { UploadManifestSchema, uploadVolumeId } from '@aim/core/upload';
 import type { UploadCheck, UploadManifest, UploadOffsets } from '@aim/core/upload';
-import { parseRules } from './devices.ts';
+import { parseRules, showsSettling } from './devices.ts';
 import type { DeviceManager } from './devices.ts';
 import { ConflictError, NotFoundError, ValidationError, fieldErrors, messageOf } from './errors.ts';
 import type { FieldError } from './errors.ts';
@@ -47,6 +47,7 @@ import { NOT_RECEIVING } from './uploads/upload.ts';
  */
 export interface WorkerCommands {
   import(deviceId: string, body: ImportCommand): Promise<{ job_id: number }>;
+  /** ConflictError for a drop folder, which has nothing to unmount (R288), and while importing. */
   unmount(deviceId: string): Promise<void>;
   cancel(jobId: number): Promise<void>;
   retry(jobId: number): Promise<{ job_id: number }>;
@@ -121,6 +122,8 @@ const UPLOAD_RUNNING = 'An upload from this device is already running';
 const UPLOAD_IGNORED = 'This device is ignored. Un-ignore it on Cards.';
 /** An upload card's model, and its device's message until its job starts (R238). */
 const UPLOAD_MODEL = 'Upload';
+/** What an unmount of a drop folder answers (R288). */
+const NOTHING_TO_UNMOUNT = 'Nothing to unmount';
 
 const PreviewBodySchema = LayoutPreviewBodySchema.extend({ layout: FolderLayoutSchema });
 
@@ -313,8 +316,9 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
       const device = devices.require(deviceId);
       // A camera another program holds may have no row yet, and a job needs one (R162).
       if (device.info.busy === true) throw new ConflictError(CAMERA_BUSY_MESSAGE);
-      // The add-time gate is still opening and checking the card; it decides first.
-      if (device.state === 'detected') throw new ConflictError('Card is still being detected');
+      // The add-time gate is still opening and checking the card; it decides first. A drop folder
+      // still settling is no gate's: Import ▾ then imports it at once (spec: Drop source).
+      if (device.state === 'detected' && !showsSettling(device)) throw new ConflictError('Card is still being detected');
       if (device.state === 'importing') throw new ConflictError('Import in progress');
       // The row decides: a re-evaluation leaves a finished card's state alone, so a flag patched
       // since shows only there.
@@ -327,7 +331,11 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
       return { job_id: jobId };
     },
 
-    unmount: (deviceId) => devices.unmount(deviceId),
+    async unmount(deviceId) {
+      // A drop folder is read in place, never mounted: an unmount would only mark it "Unmounted" (R288).
+      if (devices.require(deviceId).info.sourceKind === 'drop') throw new ConflictError(NOTHING_TO_UNMOUNT);
+      await devices.unmount(deviceId);
+    },
 
     cancel: (jobId) => queue.cancel(jobId),
 
