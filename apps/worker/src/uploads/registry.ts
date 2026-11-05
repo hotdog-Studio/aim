@@ -167,7 +167,13 @@ class Patience {
 
   touch(): void {
     this.lastChunkAt = this.clock();
+    // Not quiet: the pending timer is the waiting check, which re-arms from this chunk when it fires.
+    if (!this.quiet) return;
     this.wake();
+    // Quiet: the pending timer is for the window's end, and the next quiet spell must show after
+    // WAITING_AFTER_MS again, not when the window runs out (R248c).
+    clearTimeout(this.timer);
+    this.arm(Math.min(WAITING_AFTER_MS, this.windowMs()));
   }
 
   stop(): void {

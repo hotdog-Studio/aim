@@ -87,10 +87,10 @@ const body = (bytes: string): Readable => Readable.from([Buffer.from(bytes)]);
 const range = (start: number, end: number, total: number): ChunkRange => ({ start, end, total });
 const part = (n: number): string => path.join(workDir(), `${n}.part`);
 /** What file `n` holds so far: '' before its `.part` exists. */
-const partBytes = async (n: number): Promise<string> => (existsSync(part(n)) ? readFile(part(n), 'utf8') : '');
+const partBytes = (n: number): Promise<string> => (existsSync(part(n)) ? readFile(part(n), 'utf8') : Promise.resolve(''));
 
 /** What `p` rejects with. */
-async function rejectionOf(p: Promise<unknown>): Promise<unknown> {
+function rejectionOf(p: Promise<unknown>): Promise<unknown> {
   return p.then(
     () => {
       throw new Error('expected a rejection');
@@ -220,14 +220,26 @@ describe('UploadRegistry', () => {
       [JOB, { waiting: { reason: 'browser', gives_up_at: new Date(started + WINDOW_MS).toISOString() } }],
     ]);
 
+    await advance(10_000);
     await registry.appendChunk(JOB, 0, range(0, 2, 5), body('hel'));
     expect(patches.at(-1)).toEqual([JOB, { waiting: undefined }]);
     expect(Object.keys(patches.at(-1)?.[1] ?? {})).toEqual(['waiting']);
+
+    // The browser goes quiet again: 60 s after that chunk, not at the window's end, the row says so.
+    await advance(WAITING_AFTER_MS - 1000);
+    expect(patches).toHaveLength(2);
+    await advance(1000);
+    expect(patches.at(-1)).toEqual([
+      JOB,
+      { waiting: { reason: 'browser', gives_up_at: new Date(started + 70_000 + WINDOW_MS).toISOString() } },
+    ]);
   });
 
   it('counts the window only while receiving, then goes on without the files not sent (R242)', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const registry = make(120_000);
+    // Two and a half minutes: no multiple of the 60 s waiting check.
+    const windowMs = 150_000;
+    const registry = make(windowMs);
     const manifest = await manifestOf([
       { relpath: 'IMG_0001.JPG', bytes: 'hello' },
       { relpath: 'IMG_0002.JPG', bytes: 'world' },
@@ -235,15 +247,20 @@ describe('UploadRegistry', () => {
     registry.register(VOLUME, manifest, [0, 1]);
     registry.bind(VOLUME, JOB);
     // Queued behind other jobs for longer than the window: nothing gives up.
-    await advance(600_000);
+    await advance(700_000);
     expect(patches).toEqual([]);
 
+    const receivedAt = clock;
     const results = collect(registry.receive(JOB, new AbortController().signal));
     await advance(60_000);
     await registry.appendChunk(JOB, 0, range(0, 4, 5), body('hello'));
-    await advance(119_000);
+    await advance(60_000);
+    const givesUpAt = receivedAt + 60_000 + windowMs;
+    expect(patches.at(-1)).toEqual([JOB, { waiting: { reason: 'browser', gives_up_at: new Date(givesUpAt).toISOString() } }]);
+    await advance(windowMs - 60_000 - 1000);
     expect(registry.offsets(JOB).files[1]).toEqual({ n: 1, offset: 0, done: false });
     await advance(1000);
+    expect(clock).toBe(givesUpAt);
 
     expect(await results).toEqual([
       expect.objectContaining({ n: 0, path: expect.any(String) }),

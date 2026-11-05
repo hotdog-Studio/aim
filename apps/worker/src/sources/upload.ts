@@ -13,6 +13,18 @@ function numberOf(file: SourceFile): number | undefined {
   return 'n' in file && typeof file.n === 'number' ? file.n : undefined;
 }
 
+/** A copy of each listed file, so the caller never holds the session's own. */
+function* copies(files: readonly UploadFile[]): Generator<SourceFile> {
+  for (const file of files) yield { ...file };
+}
+
+/** `items` as the AsyncIterable a session lists, with nothing to wait for. */
+function asAsync<T>(items: Iterator<T>): AsyncIterable<T> {
+  return {
+    [Symbol.asyncIterator]: () => ({ next: () => Promise.resolve(items.next()) }),
+  };
+}
+
 /** Files the browser is not sending first, each as not received; then each received file, on the object it was given as. */
 async function* materialized(
   unsent: readonly SourceFile[],
@@ -83,8 +95,8 @@ export class UploadSession implements SourceSession {
   }
 
   /** Every manifest file, with its hash, in file-number order. */
-  async *list(): AsyncIterable<SourceFile> {
-    for (const file of this.files) yield { ...file };
+  list(): AsyncIterable<SourceFile> {
+    return asAsync(copies(this.files));
   }
 
   materialize(): never {
