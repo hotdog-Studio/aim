@@ -1,14 +1,19 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { DeviceView, StateSnapshot } from '@aim/core/events';
 import type { AppSettings } from '@aim/core/settings';
 import { useEvents } from '../../hooks/useEvents.ts';
 import { api, errorMessages } from '../../lib/api.ts';
 import type { ExporterRef } from '../../lib/types.ts';
-import type { JobListItem } from '../../server/queries.ts';
+import type { EngineState } from '../../lib/upload/engine.ts';
+import type { JobListItem, VolumeListItem } from '../../server/queries.ts';
+import { Button } from '../ui/Button.tsx';
 import { WARNING } from '../ui/text.ts';
+import { UploadPanel } from '../upload/UploadPanel.tsx';
+import type { UploadPanelProps } from '../upload/UploadPanel.tsx';
+import { useUpload } from '../upload/UploadProvider.tsx';
 import { DeviceCard } from './DeviceCard.tsx';
 import { PausedBanner } from './PausedBanner.tsx';
 import { RecentJobs } from './RecentJobs.tsx';
@@ -40,6 +45,11 @@ function keyed(devices: DeviceView[]): Array<{ key: string; device: DeviceView }
   });
 }
 
+/** A waiting upload's "Go on without the rest" (R248b): the job goes on with the files that arrived. */
+const finishUpload = (jobId: number) => async (): Promise<void> => {
+  await api(`/api/uploads/${jobId}/finish`, { method: 'POST' });
+};
+
 /** The device rows' commands. Each resolves once the worker has accepted it; the row then follows the live state. */
 function commandsFor(d: DeviceView) {
   return {
@@ -55,12 +65,65 @@ function commandsFor(d: DeviceView) {
     onCancel: async () => {
       if (d.jobId !== undefined) await api(`/api/jobs/${d.jobId}/cancel`, { method: 'POST' });
     },
+    // Only an upload's job has a browser to stop waiting for.
+    onFinishUpload: d.sourceKind === 'upload' && d.jobId !== undefined ? finishUpload(d.jobId) : undefined,
   };
 }
 
+/** "Upload as": the upload cards (GET /api/volumes, fstype 'upload'), each by its nickname, else its label. */
+async function readUploadCards(): Promise<UploadPanelProps['cards']> {
+  const volumes = await api<VolumeListItem[]>('/api/volumes');
+  return volumes.filter((v) => v.fstype === 'upload').map((v) => ({ id: v.id, label: v.nickname ?? v.label ?? v.id }));
+}
+
+/** The upload panel, reading the upload cards each time it opens, so a card renamed on Cards meanwhile shows its new name. */
+function OpenUploadPanel({ exporters }: Readonly<{ exporters: ExporterRef[] }>): ReactElement {
+  const [cards, setCards] = useState<UploadPanelProps['cards']>([]);
+  useEffect(() => {
+    let live = true;
+    readUploadCards().then(
+      (read) => {
+        if (live) setCards(read);
+      },
+      // Unread, "Upload as" lists no cards; the engine still uploads as this browser's remembered card.
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+  return <UploadPanel cards={cards} exporters={exporters} />;
+}
+
+/** A reloaded page found its upload waiting for the same photos (R250): the panel's resume prompt is the way on. */
+const awaitsRepick = ({ phase, jobId, picked }: EngineState): boolean => phase === 'paused' && jobId !== undefined && picked === 0;
+
 /**
- * The live dashboard: status strip, the paused banner, one row per connected volume (or the
- * empty state) and the recent jobs.
+ * "Upload photos…" at the head of the device list and, under it when open, the inline upload panel
+ * (R243, never a modal). The open flag lives in the app shell's provider (R237), so leaving the page
+ * and coming back keeps the panel as it was. A reloaded page that finds its upload waiting opens it,
+ * so the resume prompt shows; Close still closes it.
+ */
+function UploadArea({ exporters }: Readonly<{ exporters: ExporterRef[] }>): ReactElement {
+  const { state, open, setOpen } = useUpload();
+  const resumable = awaitsRepick(state);
+  useEffect(() => {
+    if (resumable) setOpen(true);
+  }, [resumable, setOpen]);
+  return (
+    <div className="space-y-2">
+      <Button variant="primary" onClick={() => setOpen(true)}>
+        Upload photos…
+      </Button>
+      {open && <OpenUploadPanel exporters={exporters} />}
+    </div>
+  );
+}
+
+/**
+ * The live dashboard: status strip, the paused banner, "Upload photos…" with its inline panel, one
+ * row per connected volume (or the empty state) and the recent jobs. It needs the app shell's
+ * UploadProvider above it.
  */
 export function Dashboard({ initial, recent, exporters, autoImport, serviceOk, tz }: Readonly<DashboardProps>): ReactElement {
   const live = useEvents(initial);
@@ -118,8 +181,9 @@ export function Dashboard({ initial, recent, exporters, autoImport, serviceOk, t
         )}
       </div>
       {paused && <PausedBanner />}
+      <UploadArea exporters={exporters} />
       {live.devices.length === 0 ? (
-        <p className="text-zinc-600 dark:text-zinc-400">Plug in a camera or card reader.</p>
+        <p className="text-zinc-600 dark:text-zinc-400">Plug in a camera or card reader, or upload photos.</p>
       ) : (
         <ul className="space-y-2">
           {keyed(live.devices).map(({ key, device }) => (

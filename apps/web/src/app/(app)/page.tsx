@@ -11,8 +11,10 @@ import { requireSessionRSC } from '../../server/session-rsc.ts';
 export const metadata: Metadata = { title: 'Dashboard' };
 
 /**
- * Dashboard (`/`): live devices, status strip and the last five jobs. Its h1 is for screen readers
- * only: the top bar shows where you are, and the status strip starts the page.
+ * Dashboard (`/`): live devices, the upload button and its panel, status strip and the last five
+ * jobs. The panel reads the upload cards itself when it opens, and the uploader is the layout's, so
+ * nothing more is passed here. Its h1 is for screen readers only: the top bar shows where you are,
+ * and the status strip starts the page.
  */
 export default async function DashboardPage() {
   await connection(); // never prerendered: reads SQLite and the worker

@@ -1,10 +1,15 @@
 import type { DeviceView, HealthView, JobView, StateSnapshot } from '@aim/core/events';
 import { defaultSettings } from '@aim/core/settings';
+import type { UploadCheck } from '@aim/core/upload';
+import { useState } from 'react';
+import type { ReactElement } from 'react';
 import { FakeEventSource, installFakeEventSource, streamsOpened } from '../../../cypress/support/fake-event-source.ts';
 import { WithRouter, stubRouter } from '../../../cypress/support/router.tsx';
 import { emptyState } from '../../hooks/applyEvent.ts';
 import type { ExporterRef } from '../../lib/types.ts';
-import type { JobListItem } from '../../server/queries.ts';
+import { UploadEngine } from '../../lib/upload/engine.ts';
+import type { JobListItem, VolumeListItem } from '../../server/queries.ts';
+import { UploadProvider } from '../upload/UploadProvider.tsx';
 import { Dashboard } from './Dashboard.tsx';
 import type { DashboardProps } from './Dashboard.tsx';
 
@@ -54,12 +59,90 @@ const recent = (o: Partial<JobListItem> = {}): JobListItem => ({
   ...o,
 });
 
-function mountDashboard(props: Partial<DashboardProps> = {}): void {
+const EMPTY = 'Plug in a camera or card reader, or upload photos.';
+const RESUME = 'Pick the same photos again to resume; what already arrived is kept.';
+/** The engine's storage key: this browser's id, its card and a remembered upload (R250). */
+const KEY = 'aim.upload';
+const KITCHEN = 'b'.repeat(32);
+const PIXEL = 'c'.repeat(32);
+
+/** A row of GET /api/volumes. */
+const volume = (o: Partial<VolumeListItem> = {}): VolumeListItem => ({
+  id: 'SONY-1',
+  label: 'SONY_A7',
+  vendor: 'Sony',
+  model: 'ILCE-7M4',
+  fstype: 'exfat',
+  size: 64e9,
+  nickname: null,
+  ignored: 0,
+  rules: null,
+  first_seen: '2026-10-20T10:00:00.000Z',
+  last_seen: '2026-11-04T10:00:00.000Z',
+  job_count: 3,
+  file_count: 340,
+  last_job_at: null,
+  rules_errors: [],
+  ...o,
+});
+/** A camera card and two upload cards, one renamed on Cards. */
+const VOLUMES: VolumeListItem[] = [
+  volume(),
+  volume({ id: `upload-${KITCHEN}`, label: 'iPad · Safari', nickname: 'Kitchen iPad', vendor: null, model: 'Upload', fstype: 'upload' }),
+  volume({ id: `upload-${PIXEL}`, label: 'Android · Chrome', vendor: null, model: 'Upload', fstype: 'upload' }),
+];
+
+const CHECKED: UploadCheck = { send: [0], skipped: [], ignored: [], bytes_to_send: 4 };
+const reply = (body: unknown): Promise<Response> => Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+
+/**
+ * The app shell's engine behind a stubbed fetch, as `UploadPanel.cy.tsx` drives it: the check sends
+ * the one file picked; job 7's offsets say receiving, its file 0 not arrived yet.
+ */
+function stubEngine(): UploadEngine {
+  const fetch = (input: RequestInfo | URL): Promise<Response> =>
+    String(input) === '/api/uploads/check'
+      ? reply(CHECKED)
+      : reply({ job_id: 7, status: 'running', phase: 'receiving', files: [{ n: 0, offset: 0, done: false }] });
+  return new UploadEngine({ fetch });
+}
+
+/** One 4-byte photo, as the panel's photo input hands it over. */
+function pickOne(): void {
+  cy.get('input[type=file][multiple]').selectFile({ contents: Cypress.Buffer.from('ph0!'), fileName: 'IMG_0001.JPG' }, { force: true });
+}
+
+/** Mounted as the app shell has it: under the upload provider, in the page's centred column. */
+function mountDashboard(props: Partial<DashboardProps> = {}, engine: UploadEngine = stubEngine()): void {
   cy.mount(
     <WithRouter router={stubRouter()}>
-      <Dashboard initial={state()} recent={[]} exporters={[nas]} autoImport serviceOk tz="UTC" {...props} />
+      <UploadProvider engine={engine}>
+        <div className="mx-auto max-w-5xl px-4">
+          <Dashboard initial={state()} recent={[]} exporters={[nas]} autoImport serviceOk tz="UTC" {...props} />
+        </div>
+      </UploadProvider>
     </WithRouter>,
   );
+}
+
+/** The provider over a page that comes and goes, as moving to Jobs and back does in the app shell. */
+function Shell({ engine }: Readonly<{ engine: UploadEngine }>): ReactElement {
+  const [onDashboard, setOnDashboard] = useState(true);
+  return (
+    <UploadProvider engine={engine}>
+      <button type="button" onClick={() => setOnDashboard(!onDashboard)}>
+        {onDashboard ? 'To Jobs' : 'To Dashboard'}
+      </button>
+      {onDashboard && <Dashboard initial={state()} recent={[]} exporters={[nas]} autoImport serviceOk tz="UTC" />}
+    </UploadProvider>
+  );
+}
+
+/** The box of the first `selector` whose text includes `text`. */
+function boxOf(doc: Document, selector: string, text: string): DOMRect {
+  const el = Array.from(doc.querySelectorAll(selector)).find((e) => e.textContent?.includes(text));
+  if (el === undefined) throw new Error(`No ${selector} holding "${text}"`);
+  return el.getBoundingClientRect();
 }
 
 /** The health the worker reports (`HealthView`): one Immich instance, one destination root, one notifier. */
@@ -74,11 +157,145 @@ const health: HealthView = {
 describe('<Dashboard>', () => {
   installFakeEventSource();
 
-  it('shows the empty state and no recent jobs', () => {
+  beforeEach(() => {
+    localStorage.removeItem(KEY);
+    cy.intercept('GET', '/api/volumes', { body: VOLUMES }).as('volumes');
+  });
+
+  afterEach(() => {
+    cy.document().then((doc) => doc.head.querySelector('meta[name="aim-csrf"]')?.remove());
+  });
+
+  it('shows only the upload button and the empty state with no devices and the panel closed, and no recent jobs', () => {
     mountDashboard();
-    cy.contains('Plug in a camera or card reader.').should('be.visible');
+    cy.contains('button', 'Upload photos…').should('be.visible').and('have.class', 'bg-blue-600'); // the primary look
+    cy.contains('p', EMPTY).should('be.visible');
+    cy.get('button').should(($buttons) => {
+      expect($buttons.toArray().map((b) => b.textContent)).to.deep.equal(['Upload photos…']);
+    });
+    cy.get('ul').should('not.exist');
+    cy.contains('h2', 'Upload photos').should('not.exist');
     cy.contains('No imports yet').should('be.visible');
     cy.contains('Imports are paused').should('not.exist');
+    cy.get('@volumes.all').should('have.length', 0); // the cards are read only when the panel opens
+  });
+
+  it('opens the upload panel inline under the button and above the rows, with the upload cards read as it opens', () => {
+    mountDashboard({ initial: state({ devices: [card] }) });
+    cy.contains('button', 'Upload photos…').click();
+    cy.wait('@volumes');
+    cy.contains('h2', 'Upload photos').should('be.visible');
+    cy.document().should((doc) => {
+      const button = boxOf(doc, 'button', 'Upload photos…');
+      const panel = boxOf(doc, 'section', 'Upload as');
+      const row = boxOf(doc, 'li', 'SONY_A7');
+      expect(panel.top, 'the panel under the button').to.be.at.least(button.bottom);
+      expect(row.top, 'the rows under the panel').to.be.at.least(panel.bottom);
+    });
+    cy.get('dialog, [role=dialog], [aria-modal]').should('not.exist'); // inline, never a modal
+    // "Upload as": the upload cards by nickname, else label; never the camera card.
+    cy.contains('label', 'Upload as')
+      .find('option')
+      .should(($options) => {
+        expect($options.toArray().map((o) => o.textContent)).to.deep.equal(['Kitchen iPad', 'Android · Chrome', 'New device…']);
+      });
+    cy.contains('li', 'SONY_A7').should('be.visible');
+  });
+
+  it("hands the panel the Import ▾ exporters, and reads the cards again each time it opens", () => {
+    const photos: ExporterRef = { id: 'photos', type: 'immich', name: 'Immich', enabled: true, order: 1 };
+    mountDashboard({ exporters: [nas, photos] });
+    cy.contains('button', 'Upload photos…').click();
+    pickOne();
+    cy.contains('1 new · 0 already imported · 4 B to send').should('be.visible');
+    cy.contains('inherits card rules: NAS, Immich').should('be.visible');
+    cy.contains('button', 'Close').click();
+    cy.contains('h2', 'Upload photos').should('not.exist');
+    cy.contains('button', 'Upload photos…').click();
+    cy.contains('1 new · 0 already imported · 4 B to send').should('be.visible'); // the engine kept the pick
+    cy.get('@volumes.all').should('have.length', 2);
+  });
+
+  it('keeps the panel open, with its pick, when the page is left and come back to', () => {
+    cy.mount(
+      <WithRouter router={stubRouter()}>
+        <Shell engine={stubEngine()} />
+      </WithRouter>,
+    );
+    cy.contains('button', 'Upload photos…').click();
+    pickOne();
+    cy.contains('1 file · 4 B').should('be.visible');
+    cy.contains('button', 'To Jobs').click();
+    cy.contains('h2', 'Upload photos').should('not.exist');
+    cy.contains('button', 'To Dashboard').click();
+    cy.contains('h2', 'Upload photos').should('be.visible');
+    cy.contains('1 file · 4 B').should('be.visible');
+  });
+
+  it('opens the panel by itself when a reloaded page finds its upload waiting, so the resume prompt shows (R250)', () => {
+    localStorage.setItem(KEY, JSON.stringify({ id: KITCHEN, cardId: KITCHEN, job: { jobId: 7, files: [[0, 'd'.repeat(32), 4]] } }));
+    mountDashboard();
+    cy.contains(RESUME).should('be.visible');
+    cy.contains('label', 'Upload as').find('option:selected').should('have.text', 'Kitchen iPad (this device)');
+    // Closed by hand, it stays closed.
+    cy.contains('button', 'Close').click();
+    cy.contains(RESUME).should('not.exist');
+    cy.contains('button', 'Upload photos…').should('be.visible');
+  });
+
+  it("posts an upload row's Go on without the rest to its job's finish route, with the page's CSRF token (R248b)", () => {
+    cy.document().then((doc) => {
+      const meta = doc.createElement('meta');
+      meta.name = 'aim-csrf';
+      meta.content = 'csrf-80b';
+      doc.head.appendChild(meta);
+    });
+    cy.intercept('POST', '/api/uploads/21/finish', { statusCode: 204 }).as('finish');
+    const upload: DeviceView = {
+      id: `upload-${KITCHEN}`,
+      state: 'importing',
+      sourceKind: 'upload',
+      label: 'iPad · Safari',
+      nickname: 'Kitchen iPad',
+      model: 'Upload',
+      hasRules: false,
+      jobId: 21,
+    };
+    const waiting: JobView = {
+      ...running,
+      id: 21,
+      volume_id: upload.id,
+      phase: 'receiving',
+      waiting: { reason: 'browser', gives_up_at: new Date(Date.now() + 28 * 60_000).toISOString() },
+    };
+    mountDashboard({ initial: state({ devices: [upload], jobs: [waiting] }) });
+    cy.contains('li', 'Kitchen iPad').contains('[data-tone]', 'Waiting for the browser').should('be.visible');
+    cy.contains('button', 'Go on without the rest').click();
+    cy.wait('@finish').its('request.headers').should('have.property', 'x-aim-csrf', 'csrf-80b');
+    cy.get('[role=alert]').should('not.exist');
+  });
+
+  it('offers Go on without the rest only on an upload, whose browser the job waits for', () => {
+    const waiting: JobView = { ...running, waiting: { reason: 'browser', gives_up_at: new Date(Date.now() + 60_000).toISOString() } };
+    mountDashboard({ initial: state({ devices: [{ ...card, state: 'importing', jobId: 12 }], jobs: [waiting] }) });
+    cy.contains('li', 'SONY_A7').find('button').should(($buttons) => {
+      expect($buttons.toArray().map((b) => b.textContent)).to.deep.equal(['Cancel']);
+    });
+  });
+
+  it('fits a phone: the button and the open panel stay inside the page, with no sideways scroll', () => {
+    cy.viewport(375, 812);
+    mountDashboard({ initial: state({ devices: [card] }) });
+    cy.contains('button', 'Upload photos…').click();
+    cy.wait('@volumes'); // the chooser has its longest names
+    pickOne();
+    cy.contains('inherits card rules: NAS').should('be.visible');
+    cy.get('button, select').each(($el) => {
+      expect($el[0]!.getBoundingClientRect().right).to.be.at.most(375 - 16); // inside the page's gutter
+    });
+    cy.document().should((doc) => {
+      expect(doc.documentElement.scrollWidth).to.be.at.most(doc.documentElement.clientWidth);
+    });
   });
 
   it('shows the paused banner with a link to Settings when no exporter is enabled', () => {
@@ -254,7 +471,7 @@ describe('<Dashboard>', () => {
     cy.contains('Service').find('[data-tone]').should('have.text', 'ok');
     cy.contains('SONY_A7');
     cy.contains('42 new files');
-    cy.contains('Plug in a camera or card reader.').should('not.exist');
+    cy.contains(EMPTY).should('not.exist');
     cy.then(() => FakeEventSource.latest().fail());
     cy.contains('Service').find('[data-tone]').should('have.text', 'down');
   });
