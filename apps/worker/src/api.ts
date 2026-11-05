@@ -11,7 +11,6 @@ import type { VolumePatch } from '@aim/core/rules';
 import { AppSettingsSchema } from '@aim/core/settings';
 import { MAX_CHUNK_BYTES, MAX_MANIFEST_BYTES } from '@aim/core/upload';
 import type { Bus } from './bus.ts';
-import { UploadQueuedError } from './commands.ts';
 import type { WorkerCommands } from './commands.ts';
 import {
   ChunkRangeError,
@@ -28,7 +27,8 @@ import type { PluginDescription, PluginLoadError, PluginRegistry } from './plugi
 import type { SettingsStore } from './settings-store.ts';
 import { registerTestHooks } from './test-hooks.ts';
 import type { TestHookDeps } from './test-hooks.ts';
-import type { ChunkRange } from './uploads/registry.ts';
+import { UploadQueuedError } from './uploads/errors.ts';
+import type { ChunkRange } from './uploads/types.ts';
 
 export interface ApiDeps {
   token: string;

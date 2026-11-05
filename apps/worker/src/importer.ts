@@ -29,7 +29,7 @@ import { loadImportedHashes, loadImportedKeys, scanVolume } from './scan.ts';
 import type { ScannedFile } from './scan.ts';
 import { UploadSession } from './sources/upload.ts';
 import { runTransforms } from './transforms/stage.ts';
-import { NOT_RECEIVED } from './uploads/registry.ts';
+import { NOT_RECEIVED } from './uploads/upload.ts';
 
 export type { ImportDeps } from './importer/state.ts';
 

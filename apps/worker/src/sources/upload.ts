@@ -1,7 +1,8 @@
 import type { DeviceInfo, Materialized, Source, SourceFile, SourceSession } from '@aim/core/plugins';
 import { NotFoundError } from '../errors.ts';
-import { NOT_RECEIVED } from '../uploads/registry.ts';
-import type { Received, UploadEntry, UploadRegistry } from '../uploads/registry.ts';
+import type { UploadRegistry } from '../uploads/registry.ts';
+import type { Received, UploadEntry } from '../uploads/types.ts';
+import { NOT_RECEIVED } from '../uploads/upload.ts';
 
 /** A listed upload file: its number in the manifest goes with it. */
 interface UploadFile extends SourceFile {

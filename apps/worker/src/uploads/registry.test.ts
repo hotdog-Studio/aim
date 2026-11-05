@@ -9,8 +9,9 @@ import { MAX_CHUNK_BYTES, uploadVolumeId } from '@aim/core/upload';
 import type { ManifestFile, UploadManifest } from '@aim/core/upload';
 import { ChunkRangeError, ConflictError, NotFoundError, TooLargeError } from '../errors.ts';
 import { hashFile } from '../hash.ts';
-import { UploadRegistry, WAITING_AFTER_MS } from './registry.ts';
-import type { ChunkRange } from './registry.ts';
+import { WAITING_AFTER_MS } from './patience.ts';
+import { UploadRegistry } from './registry.ts';
+import type { ChunkRange, RegistryDeps } from './types.ts';
 
 const VOLUME = uploadVolumeId('a'.repeat(32));
 const JOB = 7;
@@ -39,14 +40,16 @@ afterEach(async () => {
 });
 
 const workDir = (): string => path.join(dir, 'work', String(JOB));
+/** The live view a job has while it receives. */
+const RECEIVING: Pick<JobView, 'status' | 'phase'> = { status: 'running', phase: 'receiving' };
 
-function make(windowMs = WINDOW_MS, view?: Pick<JobView, 'status' | 'phase'>): UploadRegistry {
+function make(windowMs = WINDOW_MS, jobView: RegistryDeps['jobView'] = () => RECEIVING): UploadRegistry {
   const registry = new UploadRegistry({
     workDirOf: (id) => path.join(dir, 'work', String(id)),
     resumeWindowMs: () => windowMs,
     now: () => clock,
     updateView: (id, patch) => patches.push([id, patch]),
-    jobView: view === undefined ? undefined : () => view,
+    jobView,
     log: (line) => logs.push(line),
   });
   registries.push(registry);
@@ -429,13 +432,22 @@ describe('UploadRegistry', () => {
   });
 
   it('reports the job status and phase from its live view', async () => {
-    const { registry } = await receiving([{ relpath: 'IMG_0001.JPG', bytes: 'hello' }], make(WINDOW_MS, { status: 'running', phase: 'receiving' }));
+    const { registry } = await receiving([{ relpath: 'IMG_0001.JPG', bytes: 'hello' }], make(WINDOW_MS, (id) => (id === JOB ? RECEIVING : undefined)));
     expect(registry.offsets(JOB)).toEqual({
       job_id: JOB,
       status: 'running',
       phase: 'receiving',
       files: [{ n: 0, offset: 0, done: false }],
     });
+  });
+
+  it('answers 404 for the offsets of an upload whose job has no live view any more (R293)', async () => {
+    const registry = make(WINDOW_MS, () => undefined);
+    const manifest = await manifestOf([{ relpath: 'IMG_0001.JPG', bytes: 'hello' }]);
+    registry.register(VOLUME, manifest, [0]);
+    registry.bind(VOLUME, JOB);
+    // A queued job that was cancelled: its view goes before the registry drops the upload.
+    expect(() => registry.offsets(JOB)).toThrow(new NotFoundError(`No upload for job ${JOB}`));
   });
 });
 

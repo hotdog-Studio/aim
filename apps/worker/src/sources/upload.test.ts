@@ -27,6 +27,7 @@ beforeEach(async () => {
     workDirOf: (id) => path.join(dir, String(id)),
     resumeWindowMs: () => 60_000,
     updateView: () => {},
+    jobView: () => ({ status: 'running', phase: 'receiving' }),
     log: () => {},
   });
 });

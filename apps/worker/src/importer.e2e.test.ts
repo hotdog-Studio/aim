@@ -9,7 +9,7 @@ import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { tree } from '../test/helpers/tree.ts';
 import { hashFile } from './hash.ts';
-import type { ChunkAnswer } from './uploads/registry.ts';
+import type { ChunkAnswer } from './uploads/types.ts';
 
 const BASIC_FILES = [
   '2026/2026-10-23/DSC00001.JPG',

@@ -4,8 +4,8 @@ import type { Readable } from 'node:stream';
 import { and, desc, eq, ne } from 'drizzle-orm';
 import { importedFileExporters, importedFiles, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { Db, JobFileRow, VolumeRow } from '@aim/core/db';
-import { ImportCommandSchema, JOB_PHASES, LayoutPreviewBodySchema, PluginTestBodySchema } from '@aim/core/events';
-import type { ImportCommand, JobView, PluginTestBody } from '@aim/core/events';
+import { ImportCommandSchema, LayoutPreviewBodySchema, PluginTestBodySchema } from '@aim/core/events';
+import type { ImportCommand, PluginTestBody } from '@aim/core/events';
 import { FolderLayoutSchema, SAMPLE_FILES, previewLayout, wallClockFromEpoch, wallClockFromIso } from '@aim/core/layout';
 import type { TokenContext, TreeNode, WallClock } from '@aim/core/layout';
 import { mediaKindOf } from '@aim/core/media';
@@ -33,9 +33,11 @@ import { requestRetry } from './retry.ts';
 import type { SettingsStore } from './settings-store.ts';
 import type { UploadSource } from './sources/upload.ts';
 import { clearThumbs } from './thumbs.ts';
+import { UploadQueuedError, beforeReceiving } from './uploads/errors.ts';
 import { classifyManifest } from './uploads/manifest.ts';
-import { NOT_RECEIVING } from './uploads/registry.ts';
-import type { ChunkAnswer, ChunkRange, UploadRegistry } from './uploads/registry.ts';
+import type { UploadRegistry } from './uploads/registry.ts';
+import type { ChunkAnswer, ChunkRange } from './uploads/types.ts';
+import { NOT_RECEIVING } from './uploads/upload.ts';
 
 /**
  * Everything the API can ask the worker to do. Bodies arrive as the client sent them and each
@@ -110,20 +112,6 @@ export interface CommandDeps {
   freeBytes?: (dir: string) => Promise<number>;
 }
 
-/**
- * A chunk for an upload whose job has not reached `receiving` yet (queued, or running through
- * mounting and scanning, R263): 409 'Upload is not receiving' with `queued: true`, so the browser
- * keeps polling instead of resending.
- */
-export class UploadQueuedError extends ConflictError {
-  readonly queued = true;
-
-  constructor() {
-    super(NOT_RECEIVING);
-    this.name = 'UploadQueuedError';
-  }
-}
-
 /** How many of the last successful job's files the layout preview renders. */
 const PREVIEW_SAMPLES = 40;
 const NO_TEST = 'No connection test for this type';
@@ -133,13 +121,6 @@ const UPLOAD_RUNNING = 'An upload from this device is already running';
 const UPLOAD_IGNORED = 'This device is ignored. Un-ignore it on Cards.';
 /** An upload card's model, and its device's message until its job starts (R238). */
 const UPLOAD_MODEL = 'Upload';
-const RECEIVING_AT = JOB_PHASES.indexOf('receiving');
-
-/** The job is queued, or running in a phase before `receiving` (mounting, scanning): its upload takes no chunk yet (R263). */
-function beforeReceiving(view: Pick<JobView, 'status' | 'phase'> | undefined): boolean {
-  if (view?.status === 'queued') return true;
-  return view?.status === 'running' && JOB_PHASES.indexOf(view.phase) < RECEIVING_AT;
-}
 
 const PreviewBodySchema = LayoutPreviewBodySchema.extend({ layout: FolderLayoutSchema });
 
