@@ -7,6 +7,7 @@ import { UploadProvider } from './UploadProvider.tsx';
 
 const KEEP_OPEN = 'Keep this page open and your phone awake until the upload finishes.';
 const RESUME = 'Pick the same photos again to resume; what already arrived is kept.';
+const UNREAD = "The device list could not be read; uploading as this browser's own device.";
 const KEY = 'aim.upload';
 const OWN = 'a'.repeat(32);
 const KITCHEN = 'b'.repeat(32);
@@ -34,18 +35,32 @@ interface Call {
   json?: { card: { id: string; name: string }; exporters?: string[] };
 }
 
+interface StubOptions {
+  check?: UploadCheck;
+  offsets?: Partial<UploadOffsets>;
+  chunk?: () => Promise<Response>;
+  offsetsOnce?: boolean;
+  /** The first check answers 503, as a worker that is restarting does. */
+  refuseCheckOnce?: boolean;
+}
+
 /**
- * AIM behind a stubbed fetch: the check answers `check`, the create job 7, the offsets `offsets`
- * (receiving by default); a chunk's answer never comes unless `chunk` says otherwise, so a started
- * upload stays receiving. `calls` records every request.
+ * AIM behind a stubbed fetch: the check answers `check` (a 503 first when `refuseCheckOnce`), the
+ * create job 7, the offsets `offsets` (receiving by default); a chunk's answer never comes unless
+ * `chunk` says otherwise, so a started upload stays receiving. `calls` records every request.
  */
-function stubAim(o: { check?: UploadCheck; offsets?: Partial<UploadOffsets>; chunk?: () => Promise<Response>; offsetsOnce?: boolean } = {}) {
+function stubAim(o: StubOptions = {}) {
   const calls: Call[] = [];
   let gets = 0;
+  let refusals = o.refuseCheckOnce === true ? 1 : 0;
   const fetch = (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
     const call: Call = { method: init.method ?? 'GET', path: String(input) };
     if (typeof init.body === 'string') call.json = JSON.parse(init.body) as Call['json'];
     calls.push(call);
+    if (call.path === '/api/uploads/check' && refusals > 0) {
+      refusals -= 1;
+      return reply(503, { error: 'Import service restarting' });
+    }
     if (call.path === '/api/uploads/check') return reply(200, o.check ?? CHECKED);
     if (call.path === '/api/uploads') return reply(202, { job_id: 7, send: (o.check ?? CHECKED).send });
     if (call.method === 'GET') {
@@ -73,10 +88,17 @@ class StalledFile extends File {
   }
 }
 
-function mountPanel(engine: UploadEngine, cards: Array<{ id: string; label: string }> = []): void {
+/** A file whose bytes cannot be read (moved or deleted after the pick): it is left out of the manifest. */
+class UnreadableFile extends File {
+  override slice(): Blob {
+    return { arrayBuffer: () => Promise.reject(new Error('NotReadableError')) } as unknown as Blob;
+  }
+}
+
+function mountPanel(engine: UploadEngine, cards: Array<{ id: string; label: string }> = [], cardsUnread?: boolean): void {
   cy.mount(
     <UploadProvider engine={engine}>
-      <UploadPanel cards={cards} exporters={exporters} />
+      <UploadPanel cards={cards} exporters={exporters} cardsUnread={cardsUnread} />
     </UploadProvider>,
   );
 }
@@ -107,6 +129,13 @@ describe('<UploadPanel>', () => {
     cy.contains(KEEP_OPEN).should('be.visible');
     cy.contains('button', 'Start upload').should('be.disabled');
     cy.contains('button', 'Cancel').should('not.exist');
+    cy.contains(UNREAD).should('not.exist');
+  });
+
+  it('says under "Upload as" when the device list could not be read', () => {
+    mountPanel(new UploadEngine({ fetch: stubAim().fetch }), [], true);
+    cy.contains('label', 'Upload as').next('p').should('have.text', UNREAD).and('have.class', 'text-xs');
+    cy.contains('label', 'Upload as').find('option').should('have.text', 'New device…');
   });
 
   it('counts the hashing up: Checking 118/218…', () => {
@@ -153,6 +182,33 @@ describe('<UploadPanel>', () => {
     });
   });
 
+  it('offers Try again in the refusal of a check, and checks the same files again (R296)', () => {
+    const aim = stubAim({ refuseCheckOnce: true });
+    mountPanel(new UploadEngine({ fetch: aim.fetch }));
+    pickFour();
+    cy.get('[role=alert]').should('contain.text', 'Import service restarting');
+    cy.contains('button', 'Start upload').should('be.disabled');
+    // In the middle of a sentence, it is told from its text by more than its colour (WCAG 1.4.1).
+    cy.get('[role=alert]').contains('button', 'Try again').should('have.css', 'text-decoration-line', 'underline');
+    cy.get('[role=alert]').contains('button', 'Try again').click();
+    cy.get('[role=alert]').should('not.exist');
+    cy.contains('2 new · 1 already imported · 1.7 GB to send').should('be.visible');
+    cy.contains('button', 'Start upload').should('be.enabled');
+    cy.wrap(aim.calls).should((calls) => {
+      expect(calls.map((c) => c.path)).to.deep.equal(['/api/uploads/check', '/api/uploads/check']);
+    });
+  });
+
+  it('offers no Try again when no picked file could be read, as there is nothing to check', () => {
+    const aim = stubAim();
+    const engine = new UploadEngine({ fetch: aim.fetch });
+    mountPanel(engine);
+    cy.then(() => engine.pick([new UnreadableFile(['x'], 'IMG_0001.JPG')]));
+    cy.get('[role=alert]').should('have.text', '1 file could not be read and will not be sent.');
+    cy.contains('button', 'Try again').should('not.exist');
+    cy.wrap(aim.calls).should('have.length', 0);
+  });
+
   it('says there is nothing new to upload when the check sends nothing', () => {
     mountPanel(new UploadEngine({ fetch: stubAim({ check: { send: [], skipped: [{ n: 0, job_id: 4 }], ignored: [], bytes_to_send: 0 } }).fetch }));
     pickFour();
@@ -193,7 +249,7 @@ describe('<UploadPanel>', () => {
     mountPanel(new UploadEngine({ fetch: aim.fetch }));
     pickFour();
     cy.contains('button', 'Start upload').click();
-    cy.contains('Reconnecting…').should('be.visible');
+    cy.contains('output', 'Reconnecting…').should('be.visible'); // a status line in amber, not an alert (R294)
     cy.contains('Uploading · paused').should('be.visible');
     cy.contains(KEEP_OPEN).should('be.visible');
   });

@@ -317,8 +317,61 @@ describe('UploadEngine: picking and the check', () => {
     aim.once.push({ when: () => true, answer: () => reply(503, { error: 'Import service restarting' }) });
     const engine = engineOf(aim);
     await engine.pick([photo('a.jpg', 10)]);
-    expect(engine.state).toMatchObject({ phase: 'idle', picked: 1, message: 'Import service restarting' });
+    expect(engine.state).toMatchObject({ phase: 'idle', picked: 1, message: 'Import service restarting', checkRefused: true });
     expect(engine.state.check).toBeUndefined();
+  });
+
+  it('checks the same files again on retryCheck after a refused check (R296)', async () => {
+    const aim = new FakeAim();
+    aim.once.push({ when: () => true, answer: () => reply(503, { error: 'Import service restarting' }) });
+    const engine = engineOf(aim);
+    await engine.pick([photo('a.jpg', 10)]);
+
+    await engine.retryCheck();
+
+    expect(aim.log()).toEqual(['POST /api/uploads/check', 'POST /api/uploads/check']);
+    expect(aim.calls[1]!.json).toEqual(aim.calls[0]!.json);
+    expect(engine.state).toMatchObject({ phase: 'checked', picked: 1, checkRefused: false, message: undefined });
+  });
+
+  it('keeps the refusal when the retried check is refused again', async () => {
+    const aim = new FakeAim();
+    const refused = { when: () => true, answer: () => reply(401, { error: 'Unauthorized' }) };
+    aim.once.push(refused, { ...refused });
+    const engine = engineOf(aim);
+    await engine.pick([photo('a.jpg', 10)]);
+
+    await engine.retryCheck();
+
+    expect(engine.state).toMatchObject({ phase: 'idle', picked: 1, message: SIGNED_OUT, checkRefused: true });
+  });
+
+  it('forgets a refused check on Cancel', async () => {
+    const aim = new FakeAim();
+    aim.once.push({ when: () => true, answer: () => reply(503, { error: 'Import service restarting' }) });
+    const engine = engineOf(aim);
+    await engine.pick([photo('a.jpg', 10)]);
+
+    await engine.cancel();
+
+    expect(engine.state).toMatchObject({ phase: 'idle', picked: 0, checkRefused: false });
+  });
+
+  it('asks nothing on retryCheck unless a check was refused', async () => {
+    const aim = new FakeAim();
+    const engine = engineOf(aim);
+    const unreadable = photo('gone.jpg', 10);
+    vi.spyOn(unreadable, 'slice').mockImplementation(
+      () => ({ arrayBuffer: () => Promise.reject(new Error('NotReadableError')) }) as unknown as Blob,
+    );
+    await engine.retryCheck(); // nothing picked
+    await engine.pick([unreadable]); // idle with a note: nothing could be read, so nothing to check
+    await engine.retryCheck();
+    await engine.pick([photo('a.jpg', 10)]);
+    await engine.retryCheck(); // checked already
+
+    expect(engine.state).toMatchObject({ phase: 'checked', checkRefused: false });
+    expect(aim.log()).toEqual(['POST /api/uploads/check']);
   });
 
   it('starts nothing before the check has answered files to send', async () => {
@@ -415,7 +468,7 @@ describe('UploadEngine: sending', () => {
 
     const started = engine.start();
     await until(() => engine.state.phase === 'paused');
-    expect(engine.state.message).toBe('Reconnecting…');
+    expect(engine.state).toMatchObject({ message: 'Reconnecting…', reconnecting: true });
     const before = aim.calls.length;
     await vi.advanceTimersByTimeAsync(RETRY_MS[0]! - 1);
     expect(aim.calls).toHaveLength(before);
@@ -426,6 +479,7 @@ describe('UploadEngine: sending', () => {
     expect(aim.appended.get(0)).toBe(9 * MiB);
     expect(engine.state.phase).toBe('done');
     expect(engine.state.message).toBeUndefined();
+    expect(engine.state.reconnecting).toBe(false);
   });
 
   it('waits longer each time the offsets cannot be read after a 5xx', async () => {
@@ -1191,8 +1245,10 @@ describe('UploadEngine: resuming after a reload (R250)', () => {
 });
 
 describe('UploadEngine: the screen wake lock', () => {
-  it('holds it while receiving, asks again when the page shows, and lets go at the end', async () => {
-    type Sentinel = { released: boolean; release: () => Promise<void> };
+  type Sentinel = { released: boolean; release: () => Promise<void> };
+
+  /** A visible page whose browser grants every screen wake lock asked for: `sentinels` in order. */
+  function grantWakeLocks() {
     const sentinels: Sentinel[] = [];
     const request = vi.fn((type: string): Promise<Sentinel> => {
       expect(type).toBe('screen');
@@ -1209,6 +1265,11 @@ describe('UploadEngine: the screen wake lock', () => {
     vi.stubGlobal('navigator', { userAgent: WINDOWS_CHROME, wakeLock: { request } });
     const page = Object.assign(new EventTarget(), { visibilityState: 'visible', querySelector: () => null });
     vi.stubGlobal('document', page);
+    return { sentinels, request, page };
+  }
+
+  it('holds it while receiving, asks again when the page shows, and lets go at the end', async () => {
+    const { sentinels, request, page } = grantWakeLocks();
     const aim = new FakeAim();
     let answerChunk: (() => void) | undefined;
     aim.once.push({
@@ -1235,5 +1296,47 @@ describe('UploadEngine: the screen wake lock', () => {
     expect(engine.state.phase).toBe('done');
     expect(request).toHaveBeenCalledTimes(2);
     expect(sentinels[1]!.release).toHaveBeenCalled();
+  });
+
+  it('keeps holding it while it reconnects, whatever the message line says meanwhile (R294)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { sentinels } = grantWakeLocks();
+    const aim = new FakeAim();
+    // File 1 twice fails its checksum; its second answer is held until file 0's lost answer has started the reconnect.
+    aim.mismatches.set(1, 2);
+    let loseChunk0: (() => void) | undefined;
+    let answerChunk1: (() => void) | undefined;
+    aim.once.push(
+      {
+        when: isPut(0),
+        answer: () =>
+          new Promise<Response>((_resolve, reject) => {
+            loseChunk0 = () => reject(new TypeError('fetch failed'));
+          }),
+      },
+      {
+        when: (c) => isPut(1)(c) && aim.calls.filter(isPut(1)).length === 2,
+        answer: (c) =>
+          new Promise<Response>((resolve) => {
+            answerChunk1 = () => resolve(aim.answer(c));
+          }),
+      },
+    );
+    const engine = engineOf(aim, memoryStorage(), { wakeLock: true });
+    await engine.pick([photo('a.jpg', 10), photo('b.jpg', 10)]);
+    const started = engine.start();
+    await until(() => loseChunk0 !== undefined && answerChunk1 !== undefined && sentinels.length === 1);
+
+    loseChunk0!();
+    await until(() => engine.state.phase === 'paused');
+    // The skip note replaces "Reconnecting…" while the shared reconnect still waits.
+    answerChunk1!();
+    await until(() => engine.state.message !== 'Reconnecting…');
+    expect(sentinels[0]!.release).not.toHaveBeenCalled();
+    expect(engine.state).toMatchObject({ phase: 'paused', reconnecting: true, message: '1 file could not be sent; the import goes on without it.' });
+
+    await vi.advanceTimersByTimeAsync(RETRY_MS[0]!);
+    await started;
+    expect(engine.state.phase).toBe('done');
   });
 });

@@ -23,8 +23,8 @@ const RATE_WINDOW_MS = 5000;
 const MAX_CONFLICTS = 5;
 
 const CAP = 'Pick at most 10,000 files at a time';
-/** The message while the engine waits to ask for the offsets again: the one message that is not a problem. */
-export const RECONNECTING = 'Reconnecting…';
+/** The message as the engine starts waiting to ask for the offsets again (`reconnecting`). */
+const RECONNECTING = 'Reconnecting…';
 const SIGNED_OUT = 'Signed out. Log in again to continue.';
 const RESTARTED = 'The import service restarted; start the upload again.';
 const NO_MATCH = 'None of these files are in the paused upload; pick the same photos again.';
@@ -62,8 +62,20 @@ export interface EngineState {
   bytesToSend: number;
   rateBps: number;
   message?: string;
+  /**
+   * Waiting to ask for the offsets again after a lost answer or a 5xx (phase paused): the wake lock
+   * is held and the message line is a status, not an alert, whatever `message` says meanwhile (R294).
+   */
+  reconnecting: boolean;
+  /** The server refused the check of the picked files (idle, `message` says why): a retry may pass (R296). */
+  checkRefused: boolean;
   card: UploadCard;
   exporters?: string[];
+}
+
+/** A job exists or is being made: picking and changing the card wait until it ends or is cancelled. */
+export function isBusy({ phase, jobId }: EngineState): boolean {
+  return phase === 'starting' || (jobId !== undefined && phase !== 'done' && phase !== 'failed');
 }
 
 export interface EngineDeps {
@@ -217,6 +229,8 @@ function idleState(card: UploadCard, exporters: string[] | undefined, message?: 
     bytesToSend: 0,
     rateBps: 0,
     message,
+    reconnecting: false,
+    checkRefused: false,
     card,
     exporters,
   };
@@ -342,6 +356,12 @@ export class UploadEngine {
     return this.rechoose({ exporters: ids });
   }
 
+  /** The panel's "Try again" after a refused check: the same files are checked again; nothing otherwise (R296). */
+  retryCheck(): Promise<void> {
+    const { phase, checkRefused } = this.current;
+    return phase === 'idle' && checkRefused ? this.recheck() : Promise.resolve();
+  }
+
   /**
    * A new card or exporter choice, then a re-check. Refused while a job runs. An upload that has ended
    * (done or failed) is let go first, its counts with it, so a re-check never yields a checked state
@@ -431,13 +451,14 @@ export class UploadEngine {
     return jobId !== undefined && phase !== 'done' && phase !== 'failed';
   }
 
-  /** A job exists or is being made: picking and changing the card wait until it ends or is cancelled. */
   private busy(): boolean {
-    return this.hasJob() || this.current.phase === 'starting';
+    return isBusy(this.current);
   }
 
   private patch(change: Partial<EngineState>): void {
-    this.current = { ...this.current, ...change };
+    // Only reconnect() sets the flag: any other change of phase leaves the reconnect (R294).
+    const reconnecting = change.reconnecting ?? (change.phase === undefined && this.current.reconnecting);
+    this.current = { ...this.current, ...change, reconnecting };
     this.syncWakeLock();
     for (const listener of this.listeners) listener(this.current);
   }
@@ -503,14 +524,14 @@ export class UploadEngine {
       const check = await this.call<UploadCheck>('/api/uploads/check', { method: 'POST', json: this.manifestBody() });
       if (run === this.run) this.patch({ phase: 'checked', check, bytesToSend: check.bytes_to_send, message: note });
     } catch (err) {
-      if (run === this.run) this.patch({ phase: 'idle', message: messageOf(err) });
+      if (run === this.run) this.patch({ phase: 'idle', message: messageOf(err), checkRefused: true });
     }
   }
 
   private async recheck(): Promise<void> {
     if (this.manifest.length === 0) return;
     const run = this.restart();
-    this.patch({ phase: 'hashing', hashed: this.current.picked, check: undefined, message: undefined });
+    this.patch({ phase: 'hashing', hashed: this.current.picked, check: undefined, message: undefined, checkRefused: false });
     await this.check(run);
   }
 
@@ -663,7 +684,7 @@ export class UploadEngine {
 
   /** Phase paused with 'Reconnecting…', then the offsets again after RETRY_MS[attempt]. */
   private async reconnect(s: Sending, attempt: number): Promise<UploadOffsets | undefined> {
-    this.patch({ phase: 'paused', message: RECONNECTING });
+    this.patch({ phase: 'paused', message: RECONNECTING, reconnecting: true });
     await sleep(RETRY_MS[Math.min(attempt, RETRY_MS.length - 1)]!);
     return this.live(s) ? this.receivingOffsets(s, attempt + 1) : undefined;
   }
@@ -937,8 +958,8 @@ export class UploadEngine {
 
   /** R237: the screen stays awake while the job runs (queued, receiving, reconnecting, finishing). */
   private syncWakeLock(): void {
-    const { phase, message } = this.current;
-    const running = phase === 'queued' || phase === 'receiving' || phase === 'finishing' || (phase === 'paused' && message === RECONNECTING);
+    const { phase, reconnecting } = this.current;
+    const running = reconnecting || phase === 'queued' || phase === 'receiving' || phase === 'finishing';
     const want = this.holdWakeLock && running;
     if (want === this.lockWanted) return;
     this.lockWanted = want;

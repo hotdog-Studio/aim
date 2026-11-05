@@ -216,6 +216,21 @@ describe('<Dashboard>', () => {
     cy.contains('option', 'Old laptop').should('not.exist');
   });
 
+  it('says in the panel when the device list cannot be read, until a later opening reads it', () => {
+    const unread = "The device list could not be read; uploading as this browser's own device.";
+    cy.intercept('GET', '/api/volumes', { statusCode: 503, body: { error: 'Import service restarting' } }).as('down');
+    mountDashboard();
+    cy.contains('button', 'Upload photos…').click();
+    cy.wait('@down');
+    cy.contains('section', 'Upload as').contains('p', unread).should('be.visible');
+    cy.intercept('GET', '/api/volumes', { body: VOLUMES }).as('volumes');
+    cy.contains('button', 'Close').click();
+    cy.contains('button', 'Upload photos…').click();
+    cy.wait('@volumes');
+    cy.contains('label', 'Upload as').find('option').first().should('have.text', 'Kitchen iPad');
+    cy.contains(unread).should('not.exist');
+  });
+
   it("hands the panel the Import ▾ exporters, and reads the cards again each time it opens", () => {
     const photos: ExporterRef = { id: 'photos', type: 'immich', name: 'Immich', enabled: true, order: 1 };
     mountDashboard({ exporters: [nas, photos] });

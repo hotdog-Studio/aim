@@ -6,26 +6,21 @@ import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import type { ChangeEvent, ReactElement } from 'react';
 import { formatBytes } from '../../lib/format.ts';
 import type { ExporterRef } from '../../lib/types.ts';
-import { RECONNECTING } from '../../lib/upload/engine.ts';
+import { isBusy } from '../../lib/upload/engine.ts';
 import type { EngineState, UploadCard, UploadEngine } from '../../lib/upload/engine.ts';
 import { deviceLabel } from '../../lib/upload/label.ts';
 import { Button } from '../ui/Button.tsx';
-import { Link } from '../ui/Link.ts';
+import { ExporterChecklist } from '../ui/ExporterChecklist.tsx';
 import { ERROR, HINT, LINK_BUTTON, MUTED, WARNING } from '../ui/text.ts';
 import { useUpload } from './UploadProvider.tsx';
 import { uploadProgress } from './UploadStatusLine.tsx';
 
 const KEEP_OPEN = 'Keep this page open and your phone awake until the upload finishes.';
 const RESUME_PROMPT = 'Pick the same photos again to resume; what already arrived is kept.';
+const CARDS_UNREAD = "The device list could not be read; uploading as this browser's own device.";
 const MONO = 'font-mono text-sm';
 /** The "Upload as" value of a new card; a browser id is 32 hex, so it never collides. */
 const NEW_DEVICE = 'new';
-/**
- * A job exists or is being made (the engine's own rule): the card and the picked files stay as they
- * are until it ends or is cancelled. A reloaded page hashing its re-pick for the paused job counts.
- */
-const hasJob = ({ phase, jobId }: EngineState): boolean =>
-  phase === 'starting' || (jobId !== undefined && phase !== 'done' && phase !== 'failed');
 /** The panel still shows an upload that has ended: done or failed, its job named until Clear or a new pick. */
 const hasEnded = ({ phase, jobId }: EngineState): boolean => jobId !== undefined && (phase === 'done' || phase === 'failed');
 /** React has no prop for it; the attribute alone turns the picker into a folder picker. */
@@ -52,6 +47,8 @@ export interface UploadPanelProps {
   /** The upload cards (GET /api/volumes, fstype 'upload'): the volume id and its name. */
   cards: Array<{ id: string; label: string }>;
   exporters: ExporterRef[];
+  /** The upload cards could not be read: a hint under "Upload as" says why none is listed. */
+  cardsUnread?: boolean;
 }
 
 interface CardOption {
@@ -183,27 +180,13 @@ function ExportersLine({
 }: Readonly<{ exporters: ExporterRef[]; chosen: string[] | undefined; onChoose(ids: string[] | undefined): void }>): ReactElement {
   const enabled = exporters.filter((e) => e.enabled);
   const [open, setOpen] = useState(false);
-  const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
   const names = enabled.filter((e) => chosen === undefined || chosen.includes(e.id)).map((e) => e.name);
   let text = names.join(', ');
   if (chosen === undefined) text = names.length > 0 ? `inherits card rules: ${text}` : 'inherits card rules';
 
-  function toggleOpen(): void {
-    if (!open) setChecked(new Set(chosen ?? enabled.map((e) => e.id))); // each opening starts from what is in play
-    setOpen(!open);
-  }
-
-  function toggle(id: string, on: boolean): void {
-    const next = new Set(checked);
-    if (on) next.add(id);
-    else next.delete(id);
-    setChecked(next);
-  }
-
-  function apply(): void {
-    const ids = enabled.filter((e) => checked.has(e.id)).map((e) => e.id);
+  function apply(ids: string[] | undefined): void {
     setOpen(false);
-    onChoose(ids.length === enabled.length ? undefined : ids);
+    onChoose(ids);
   }
 
   return (
@@ -211,39 +194,19 @@ function ExportersLine({
       <p className="flex flex-wrap items-baseline gap-x-2">
         <span className={MUTED}>Exporters</span>
         <span>{text}</span>
-        <button type="button" className={LINK_BUTTON} aria-expanded={open} aria-label="Change exporters" onClick={toggleOpen}>
+        <button type="button" className={LINK_BUTTON} aria-expanded={open} aria-label="Change exporters" onClick={() => setOpen(!open)}>
           change
         </button>
       </p>
-      {open && (
-        <div className="mt-1 flex flex-col items-start gap-1 rounded-sm border border-zinc-300 p-2 dark:border-zinc-700">
-          {enabled.length === 0 ? (
-            <p className={MUTED}>
-              No exporter is enabled. <Link href="/settings">Enable one in Settings</Link>
-            </p>
-          ) : (
-            <>
-              {enabled.map((e) => (
-                <label key={e.id} className="flex items-center gap-1.5">
-                  <input type="checkbox" checked={checked.has(e.id)} onChange={(ev) => toggle(e.id, ev.target.checked)} />
-                  <span>{e.name}</span>
-                  <span className="text-zinc-500 dark:text-zinc-400">{e.type}</span>
-                </label>
-              ))}
-              <Button size="sm" variant="primary" disabled={checked.size === 0} onClick={apply}>
-                Apply
-              </Button>
-            </>
-          )}
-        </div>
-      )}
+      {/* Each opening starts from what is in play. */}
+      {open && <ExporterChecklist exporters={exporters} initial={chosen} action="Apply" onConfirm={apply} className="mt-1" />}
     </div>
   );
 }
 
-/** Where a started upload is: queued, its progress, the resume prompt, done; and the engine's message. */
+/** Where a started upload is: queued, its progress, the resume prompt, done. */
 function JobLines({ state }: Readonly<{ state: EngineState }>): ReactElement {
-  const { phase, message } = state;
+  const { phase } = state;
   const repick = awaitsRepick(state);
   const sending = phase === 'receiving' || phase === 'finishing' || (phase === 'paused' && !repick);
   return (
@@ -252,21 +215,34 @@ function JobLines({ state }: Readonly<{ state: EngineState }>): ReactElement {
       {sending && <p className={MONO}>{uploadProgress(state)}</p>}
       {repick && <p className={WARNING}>{RESUME_PROMPT}</p>}
       {phase === 'done' && <p className={MUTED}>Upload sent. The import carries on like any other job.</p>}
-      {message !== undefined &&
-        (message === RECONNECTING ? (
-          <output className={`block ${WARNING}`}>{message}</output>
-        ) : (
-          <p role="alert" className={ERROR}>
-            {message}
-          </p>
-        ))}
     </>
+  );
+}
+
+/**
+ * The engine's message: an amber status line while it reconnects, whatever the message says (R294),
+ * else an alert, with "Try again" after a refused check, a signed-out one included (R296).
+ */
+function MessageLine({ state, engine }: Readonly<{ state: EngineState; engine: UploadEngine }>): ReactElement | null {
+  const { message, reconnecting, checkRefused } = state;
+  if (message === undefined) return null;
+  if (reconnecting) return <output className={`block ${WARNING}`}>{message}</output>;
+  return (
+    <p role="alert" className={ERROR}>
+      {message}
+      {checkRefused && (
+        // Underlined, as a link in a sentence is: red and blue alone do not tell it from the text.
+        <button type="button" className={`ml-2 underline ${LINK_BUTTON}`} onClick={() => void engine.retryCheck()}>
+          Try again
+        </button>
+      )}
+    </p>
   );
 }
 
 function Actions({ state, engine }: Readonly<{ state: EngineState; engine: UploadEngine }>): ReactElement {
   const { phase, check, picked } = state;
-  if (hasJob(state)) {
+  if (isBusy(state)) {
     return (
       <div>
         <Button variant="danger" onClick={() => void engine.cancel()}>
@@ -294,10 +270,12 @@ function Actions({ state, engine }: Readonly<{ state: EngineState; engine: Uploa
  * the check found, the exporters line, the job's progress or the resume prompt, the warning to keep
  * the page open (the wake lock's fallback), Start upload and Cancel. It reads the app shell's engine.
  */
-export function UploadPanel({ cards, exporters }: Readonly<UploadPanelProps>): ReactElement {
+export function UploadPanel({ cards, exporters, cardsUnread = false }: Readonly<UploadPanelProps>): ReactElement {
   const { state, engine, setOpen } = useUpload();
   const headingId = useId();
-  const running = hasJob(state);
+  // A job exists or is being made: the card and the picked files stay as they are until it ends or is
+  // cancelled. A reloaded page hashing its re-pick for the paused job counts.
+  const running = isBusy(state);
   const repick = awaitsRepick(state);
 
   function pick(files: File[]): void {
@@ -319,12 +297,14 @@ export function UploadPanel({ cards, exporters }: Readonly<UploadPanelProps>): R
         </Button>
       </div>
       <CardChooser cards={cards} engine={engine} card={state.card} disabled={running} ended={hasEnded(state)} />
+      {cardsUnread && <p className={HINT}>{CARDS_UNREAD}</p>}
       {(!running || repick) && <Pickers onPick={pick} />}
       <Summary state={state} />
       {state.phase === 'checked' && (
         <ExportersLine exporters={exporters} chosen={state.exporters} onChoose={(ids) => void engine.setExporters(ids)} />
       )}
       <JobLines state={state} />
+      <MessageLine state={state} engine={engine} />
       <p className={WARNING}>{KEEP_OPEN}</p>
       <Actions state={state} engine={engine} />
     </section>

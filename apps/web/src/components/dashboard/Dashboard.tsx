@@ -81,23 +81,29 @@ async function readUploadCards(): Promise<UploadPanelProps['cards']> {
     .map((v) => ({ id: v.id, label: v.nickname ?? v.label ?? v.id }));
 }
 
-/** The upload panel, reading the upload cards each time it opens, so a card renamed on Cards meanwhile shows its new name. */
+/**
+ * The upload panel, reading the upload cards each time it opens, so a card renamed on Cards meanwhile
+ * shows its new name. A read that fails says so in the panel until an opening whose read succeeds.
+ */
 function OpenUploadPanel({ exporters }: Readonly<{ exporters: ExporterRef[] }>): ReactElement {
   const [cards, setCards] = useState<UploadPanelProps['cards']>([]);
+  const [unread, setUnread] = useState(false);
   useEffect(() => {
     let live = true;
     readUploadCards().then(
       (read) => {
         if (live) setCards(read);
       },
-      // Unread, "Upload as" lists no cards; the engine still uploads as this browser's remembered card.
-      () => undefined,
+      // Unread, "Upload as" lists no cards; the engine still uploads as this browser's own card.
+      () => {
+        if (live) setUnread(true);
+      },
     );
     return () => {
       live = false;
     };
   }, []);
-  return <UploadPanel cards={cards} exporters={exporters} />;
+  return <UploadPanel cards={cards} exporters={exporters} cardsUnread={unread} />;
 }
 
 /** A reloaded page found its upload waiting for the same photos (R250): the panel's resume prompt is the way on. */
