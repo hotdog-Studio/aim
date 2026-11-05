@@ -4,7 +4,7 @@ Oct 23, 2026 · @Thomas
 
 ## Overview
 
-AIM is a single Docker container that imports photos and videos from any camera or card plugged in over USB, with no clicks needed. It works like A.R.M. (Automatic Ripping Machine), but for camera storage: plug in, it mounts read-only, finds new files, and either copies them to a folder, uploads them to Immich, or both.
+AIM is a single Docker container that imports photos and videos from any camera or card plugged in over USB, with no clicks needed. It works like A.R.M. (Automatic Ripping Machine), but for camera storage: plug in, it mounts read-only, finds new files, and either copies them to a folder, uploads them to Immich, or both. It also imports from a folder that other tools fill (Syncthing, an SMB share, a script) and from photos sent through the web UI by a phone or laptop away from home; both run through the same pipeline.
 
 **Goals**
 
@@ -12,6 +12,7 @@ AIM is a single Docker container that imports photos and videos from any camera 
 - Never import the same file twice, even across camera counter resets.
 - Never write to the card. Mounts are read-only.
 - A small web UI with login, live job status, a catalogue of past imports, and settings.
+- Two more ways in with the same guarantees: a drop folder that imports on its own once it stops changing, and a browser upload that is just another job.
 
 **Non-goals (v1)**
 
@@ -23,7 +24,7 @@ AIM is a single Docker container that imports photos and videos from any camera 
 
 AIM is one container running two Node processes from one TypeScript monorepo.
 
-- **Worker** (plain Node 24): owns the hardware and all long-running work, i.e. the poller, mounts, job queue, transforms, exporters and notifiers.
+- **Worker** (plain Node 24): owns the hardware and all long-running work, i.e. the poller, mounts, the drop-folder watcher, the receiving end of browser uploads, job queue, transforms, exporters and notifiers.
 - **Web** (Next.js, App Router): serves the UI and the public API, handles auth, and reads SQLite directly.
 
 Both share a `core` package and one SQLite file. Either process can restart without killing the other.
@@ -77,10 +78,16 @@ scripts/start.mjs            # container entrypoint: runs both, exits if either 
   | `GET /fs/dirs` | Directory picker |
   | `GET /rclone/remotes` | Remote list |
   | `POST /settings/reload` | Pick up saved settings |
+  | `POST /uploads/check` | Classify a manifest against a card's history without creating anything |
+  | `POST /uploads` | Create an upload job from a manifest; answers the files to send |
+  | `GET /uploads/:job` | Each file's received offset, for resume |
+  | `PUT /uploads/:job/files/:n` | One chunk, streamed through by the web app |
+  | `POST /uploads/:job/finish` | Go on with what has arrived |
 - **Database ownership:**
   - The worker is the only writer of `volumes`, `jobs`, `job_files`, `export_results`, `imported_files`, `imported_file_exporters`, `job_log` and `notification_log`.
   - The web app writes `users`, `sessions` and `settings`, then calls `/settings/reload`.
   - Both open the database in WAL mode with `busy_timeout = 5000`.
+- **File ownership:** only the worker writes files (destinations, the work dir, thumbnails). Browser uploads reach the disk through its API: the web app streams each chunk to `PUT /uploads/:job/files/:n` and writes nothing itself. Nothing writes into the drop folder; it is mounted read-only.
 - **Migrations:** the worker runs them at startup. Web's `/api/health` reports unhealthy until the schema version matches.
 - **Web runtime:** a normal Next app, with no `instrumentation.ts` background work. Route handlers use the nodejs runtime. `serverExternalPackages`: `better-sqlite3`, `@node-rs/argon2`. Set `transpilePackages: ['@aim/core']`.
 - **Hardware:** only the worker calls the system, always via `sys.ts` (`execFile`, never a shell string).
@@ -103,6 +110,7 @@ A poller runs `lsblk` every 3 s and diffs the result against the last snapshot. 
 **Volume identity**
 
 - Volume ID = filesystem UUID. If there is none, use `label + size`.
+- A camera is `ptp-<serial>`, a drop folder `drop-<folder name>`, an upload card `upload-<browser id>` (see Sources).
 - Volumes in the ignore list are shown in the UI but never auto-imported.
 
 **Mounting**
@@ -125,18 +133,21 @@ A poller runs `lsblk` every 3 s and diffs the result against the last snapshot. 
 | done | Last job finished; safe to remove |
 | error | Mount or job failed; message shown |
 
-**Sources (mass storage and PTP/MTP)**
+Drop folders and uploads reuse these states: a drop folder that is still changing is `detected` with the message "Settling…", `done` reads "Imported" for a drop folder (there is nothing to remove), and an upload's row exists only while its job runs. `not_camera` never applies to either.
 
-Devices come from pluggable sources behind one interface, so the importer never cares whether files sit on a mounted card or inside a camera.
+**Sources (mass storage, PTP/MTP, drop folder, browser upload)**
+
+Devices come from pluggable sources behind one interface, so the importer never cares whether files sit on a mounted card, inside a camera, in a folder on the server or in a browser on the other side of the internet.
 
 ```ts
 export interface Source {
-  kind: 'block' | 'ptp';
+  kind: 'block' | 'ptp' | 'drop' | 'upload';     // plus 'fake' in dev and tests
   poll(): Promise<DeviceInfo[]>;                 // every poll_interval_s
   open(dev: DeviceInfo): Promise<SourceSession>;
 }
 export interface SourceSession {
-  volumeId: string;                              // FS UUID, or camera serial
+  volumeId: string;                              // FS UUID, camera serial, drop-<folder>, upload-<browser id>
+  root?: string;                                 // set when files are read in place (block, drop); a download source has none
   list(): AsyncIterable<SourceFile>;             // relpath, size, mtime
   materialize(f: SourceFile, workDir: string): Promise<string>; // local path to read from
   close(): Promise<void>;                        // umount / release camera
@@ -155,14 +166,30 @@ export interface SourceSession {
   - **Busy cameras:** the host desktop (gvfs or a photo app) may grab the camera first; the same advice as automount applies. Some phones must be unlocked with "File transfer" selected. The device row shows "Camera busy or locked" when gphoto2 can't claim it.
 - **Tests:** captured `--auto-detect`, `--summary` and `--list-files` outputs serve as unit fixtures. A fake `gphoto2` script on `PATH` serves fixture files for integration and e2e tests.
 - **Docker:** the image adds `gphoto2`. `/dev` is already mounted, which covers `/dev/bus/usb`.
+- **Drop source** (`drop`): a folder other tools fill. `AIM_DROP_DIR` names it (the compose example mounts `/srv/photos/drop` read-only at `/drop`); unset turns the source off. This covers anything that can write to a folder: Syncthing from a phone, an SMB share, rsync, a script.
+  - **Cards:** each top-level subfolder is one card: volume ID `drop-<folder name>`, label the folder name, model "Drop folder", `fstype` `drop`, size the folder's bytes at the last walk. Per-card rules, nicknames and history work per folder. Renaming a folder makes a new card with empty history. Files placed directly in the drop folder belong to a card of their own, `drop-` (no folder name is empty, so it never collides), labelled with the drop directory's name; its fingerprint and scan cover only those top-level files, never the subfolders, which stay their own cards.
+  - **Settling:** a folder is offered for import only once its fingerprint (entry count, total bytes and newest mtime over everything in it, hidden entries included, so an in-flight `.syncthing.*.tmp` holds it back) has not changed for `drop_settle_s` (default 60 s). Until then its row shows `detected` with "Settling…". A folder that was imported is re-walked every `drop_rescan_s` (default 300 s); a change puts it back to settling and then into a new job, in which dedupe skips what was already imported. Folders not yet imported are walked on every poll. Walks are stats only and run on the source's own schedule: `poll()` answers from the last walk, so a slow walk of a large folder never delays card or camera detection. The fingerprint a job imported is stored on the volume (`volumes.source_state`, migration 0004), so after a restart or upgrade an unchanged folder shows "Imported" at once with no job, and only a folder whose fingerprint differs from the stored one settles and imports; "new or changed" below means exactly that. Import ▾ during "Settling…" imports at once.
+  - **In place:** there is nothing to mount; `root` is the folder itself and `materialize` returns the path, so nothing is read twice. `require_dcim` does not apply; the folder is scanned whole. `not_camera`, `unmount_when_done`, "Safe to remove" and `card.removable` do not apply, and `done` reads "Imported". `card.detected` fires when a new or changed folder has settled.
+  - **Rows:** a drop-folder job lists only the files it acted on (new, failed and ignored); the files already imported are counted as skipped, not listed, since the folder is permanent and a camera roll of 20,000 photos would otherwise be re-listed on every burst. Cards keep their full inventory.
+  - **Files stay where they are.** AIM never writes into the drop folder and mounts it read-only; deleting would travel back to the sender under a two-way sync tool. Dedupe makes leaving them safe, provided the writer keeps mtimes (Syncthing and `rsync -a` do; a tool that rewrites them causes re-imports, like a camera with a reset clock).
+  - **Edges:** deleting a folder during its import fails the job with "Device removed", like a pulled card; files landing during an import wait for the next rescan; a folder exporter root inside the drop folder, or the drop folder inside a root, is a settings validation error, otherwise exports would reappear as drop folders.
+- **Upload source** (`upload`): photos sent from a browser, on a phone or a desktop. The "device" is the sending browser, and the job is an ordinary job from the moment the upload starts, so the Dashboard row, the catalogue, notifications and per-card rules need nothing new.
+  - **Cards:** one card per sending browser. The browser keeps a random id in its own storage; the card is `upload-<id>`, its label defaults to what the browser can say about itself (OS and browser, e.g. "iPhone · Safari"; a browser cannot read the device's name), model "Upload", `fstype` `upload`. The nickname is editable on Cards, and the upload panel's "Upload as" chooser lists the existing upload cards (this browser's first) and "New device…", for a browser that has forgotten.
+  - **Manifest first:** the browser hashes every picked file (XXH128 with `hash-wasm`, the same digest and text form the worker stores in `job_files.checksum`) and builds the manifest: relpath, size, modified time and hash per file, plus the card and an optional exporter override. Before anything is created it posts the manifest to the check call, which classifies every entry against the card's history (hidden → `ignored/hidden`, extension not in the list → `ignored/file_type`, hash already imported by this card for the exporters in play → `skipped/already_imported` linking the earlier job, else wanted) and answers the counts the panel shows; changing the exporters re-runs it. Start posts the same manifest to the create call: the worker classifies it again, creates the job, records the card, writes the whole inventory as `job_files` rows and answers which files to send. Only wanted files send a byte, and no job exists before Start.
+  - **Receiving** is a job phase (`receiving`, like a camera's `downloading`): the browser sends each wanted file in chunks of up to 16 MiB, each a `PUT` with a byte range; the worker appends to `<work dir>/<n>.part`, and when the last chunk lands it hashes the file, compares it with the manifest, sets its mtime from the manifest and renames it into place. A mismatch discards the file and the browser sends it once more, then it is `failed` with "checksum mismatch". Received bytes drive the progress bar, rate and ETA. Cancel discards what arrived. The rest of the pipeline then runs as for a camera download, and the work dir is deleted after the job. There is no "Safe to remove": the row disappears when the job ends.
+  - **Resume and patience:** a browser that goes quiet (the phone slept, the tab closed) leaves the job in `receiving`; after 60 s without a chunk the badge turns amber, "Waiting for the browser". The same browser resumes from each file's offset: a backgrounded tab carries on by itself, a reloaded page asks for the same photos to be picked again and skips what already arrived by hash. The browser calls finish once it has sent everything it can, so a partial re-pick or an unreadable file ends the wait at once; the waiting row offers "Go on without the rest" to any browser; and after `upload_resume_window_s` without a chunk (default 30 min, counted only while the job is receiving, not while it is queued) the worker finishes by itself. Finishing goes on with the complete files and marks the rest `failed/not_received`; the next upload from that card sends them again. Retry is not offered on an upload job, since its source is the browser: the hint reads "Upload the files again".
+  - **Limits:** 10,000 files per upload; free space in the work dir is checked against the bytes to send before anything is sent; one receiving job per card; an upload counts as a job toward `max_concurrent_jobs` and queues like any other.
+  - **Safety:** every call is session and CSRF checked. Relpaths with `..`, absolute paths, drive letters or control characters are refused at the manifest. Extensions are checked before any bytes are accepted. The chunk route streams to the worker and sits outside the web's 1 MB JSON body cap.
+  - **Browsers and phones:** `<input type="file" multiple>` picks photos and videos everywhere; `webkitdirectory` adds "Choose a folder…" on desktop browsers (hidden where unsupported). The Photos app on iOS hands the browser a fresh copy of each shot, so its modified time is the pick time, and a HEIC may arrive as a JPEG unless the phone's Photos → Transfer to Mac or PC setting is "Keep Originals"; the hash check copes with both, and EXIF dates still apply. The page asks for a screen wake lock while uploading and tells you to keep the page open and the phone awake. The uploader lives in the app shell, so moving between pages does not interrupt it.
+  - **Reverse proxies:** chunks are 16 MiB, under Cloudflare's 100 MB request cap; nginx needs `client_max_body_size 20m;` for `/api/uploads/`.
 
 ## Import pipeline
 
-Each job runs scan, then diff, then dates, then export, then record, then unmount. A file is marked imported only after every enabled output has succeeded for it.
+Each job runs scan, then diff, then dates, then export, then record, then unmount. A file is marked imported only after every enabled output has succeeded for it. An upload job scans its manifest, then spends a `receiving` phase while the browser sends the new files, and the rest follows.
 
 **1. Scan**
 
-- Walk `DCIM/` (or the whole volume if `require_dcim` is off). Skip hidden files.
+- Walk `DCIM/` (or the whole volume if `require_dcim` is off). Skip hidden files. A drop folder is always walked whole; an upload is not walked at all, its manifest is the inventory.
 - Keep files whose extension (case-insensitive) is in the `extensions` setting.
 - Default extensions: `jpg jpeg heic heif png dng cr2 cr3 nef arw raf orf rw2 mp4 mov mts m2ts insv insp`. Leave out `lrv` and `thm` (GoPro proxies and thumbnails).
 
@@ -170,16 +197,18 @@ Each job runs scan, then diff, then dates, then export, then record, then unmoun
 
 - Key = `(volume_id, relpath, size, mtime)`. Cameras reset counters, so `DSC_0001.JPG` repeats; size and mtime separate those.
 - A known file runs only for the job's exporter instances that have no record of it in `imported_file_exporters`. With none missing it counts as skipped. A key in `imported_files` with no per-instance row (indexed before migration 0003) counts for every instance. Never re-import a file to an instance that has it; a new instance gets it on the next insert.
+- An upload card checks the hash first: a manifest entry whose XXH128 matches a file this card imported before resolves to that file's key, and the per-instance rule above applies to it, whatever name or modified time the browser reports. Phones hand the browser fresh copies with new modified times, so the key alone would not catch a repeat.
 
 **File states**
 
-Every file found on the volume gets a `job_files` row, including skipped and ignored ones. Each job's history is therefore a full inventory of the card at import time, not just what was copied.
+Every file found on the volume gets a `job_files` row, including skipped and ignored ones. Each job's history is therefore a full inventory of the card at import time, not just what was copied. A drop-folder job is the exception: it lists only the files it acted on (new, failed and ignored), and the already-imported files are counted as skipped without rows, because the folder is permanent and would be re-listed on every change.
 
 | State | Reason | Meaning |
 | --- | --- | --- |
 | imported |  | New file; every enabled exporter succeeded (or found it already there) |
 | partial |  | New file; at least one exporter failed. Retryable |
 | failed | `read_error` or exporter errors | Couldn't be read, or every exporter failed |
+| failed | `not_received` | Upload: the browser never sent it within `upload_resume_window_s`; the next upload from that card sends it |
 | skipped | `already_imported` | Dedupe key matched an earlier job; links to that job |
 | skipped | `at_destination` | An identical file was already at the destination or on the server |
 | ignored | `file_type` | Extension not in the import list (e.g. `.LRV`, `.THM`, `.XML`) |
@@ -467,8 +496,8 @@ Notifiers use the same plugin pattern as exporters: a `Notifier` base class with
 | --- | --- | --- |
 | `job.finished` | on | Status is `success` |
 | `job.problem` | on | Status is `partial` or `failed` |
-| `card.removable` | off | All exporters done and unmounted ("safe to remove") |
-| `card.detected` | off | A camera card is detected |
+| `card.removable` | off | All exporters done and unmounted ("safe to remove"); never for a drop folder or an upload |
+| `card.detected` | off | A camera card is detected, or a new or changed drop folder has settled |
 | `system.error` | on | Destination not mounted, disk nearly full, plugin failed to load |
 
 - Each notifier instance chooses which events it receives.
@@ -555,11 +584,12 @@ CREATE TABLE settings (
 );
 
 CREATE TABLE volumes (           -- every card ever seen
-  id TEXT PRIMARY KEY,           -- FS UUID
-  label TEXT, vendor TEXT, model TEXT, fstype TEXT, size INTEGER,
+  id TEXT PRIMARY KEY,           -- FS UUID; ptp-<serial>; drop-<folder>; upload-<browser id>
+  label TEXT, vendor TEXT, model TEXT, fstype TEXT, size INTEGER,  -- fstype is 'drop', 'upload' or 'fake' for the non-mount sources
   nickname TEXT,                 -- user-editable, e.g. "X-T4 card A"
   ignored INTEGER DEFAULT 0,
   rules TEXT,                    -- JSON per-card overrides (see Per-card rules)
+  source_state TEXT,             -- JSON for non-mount sources: a drop folder's last imported fingerprint (migration 0004)
   first_seen TEXT, last_seen TEXT
 );
 
@@ -569,7 +599,7 @@ CREATE TABLE jobs (
   trigger TEXT,                  -- auto | manual
   exporters TEXT,                -- JSON list of instance ids used
   status TEXT,                   -- queued | running | success | partial | failed | cancelled
-  phase TEXT,                    -- mounting | downloading | scanning | reading_dates | copying | uploading | finishing
+  phase TEXT,                    -- mounting | downloading | scanning | receiving | reading_dates | copying | uploading | finishing
   files_total INTEGER DEFAULT 0, files_done INTEGER DEFAULT 0,
   files_skipped INTEGER DEFAULT 0, files_failed INTEGER DEFAULT 0,
   files_ignored INTEGER DEFAULT 0, files_partial INTEGER DEFAULT 0,
@@ -588,7 +618,7 @@ CREATE TABLE job_files (
   thumb INTEGER DEFAULT 0,       -- 1 when /config/thumbs/<job>/<rowid>.webp exists
   checksum TEXT,                 -- xxh128 of source, if verified
   status TEXT,                   -- imported | partial | failed | skipped | ignored | cancelled
-  reason TEXT,                   -- already_imported | at_destination | file_type | hidden | read_error
+  reason TEXT,                   -- already_imported | at_destination | file_type | hidden | read_error | not_received
   previous_job_id INTEGER,       -- for already_imported: the job that imported it
   error TEXT
 );
@@ -661,6 +691,11 @@ The API is JSON under `/api`. All routes require a session unless marked public.
 | POST | `/api/notifiers/test` | Body `{type, config}`. Sends a test message |
 | POST | `/api/layout/preview` | Body `{layout}`. Rendered paths and a folder tree for sample files |
 | GET | `/api/fs/dirs` | `?path=`. Subfolders under the allowed roots, with free space |
+| POST | `/api/uploads/check` | Classify a manifest against a card's history without creating anything. Body `{card: {id, name}, exporters?, files: [{n, relpath, size, mtime, xxh128}]}`, at most 10,000 files; returns `{send: [n], skipped: [{n, job_id}], ignored: [{n, reason}], bytes_to_send}` |
+| POST | `/api/uploads` | Start an upload job from the same manifest; returns 202 `{job_id, send: [n]}` |
+| GET | `/api/uploads/{job}` | Received offset per file, for resume |
+| PUT | `/api/uploads/{job}/files/{n}` | One chunk: raw body up to 16 MiB with `Content-Range`, streamed to the worker; returns `{offset}` |
+| POST | `/api/uploads/{job}/finish` | Go on with what has arrived; the rest becomes `not_received`. Called by the browser once it has sent all it can, or by the waiting row's "Go on without the rest" |
 
 SSE payload shape (one event per change):
 
@@ -675,6 +710,7 @@ Throttle progress events to 2 per second per job.
 - Each endpoint is an App Router route handler (`apps/web/src/app/api/**/route.ts`) using the nodejs runtime. Bodies are validated with the zod schemas from `@aim/core`.
 - Query endpoints (jobs, files, logs, volumes, `GET` settings) read SQLite directly.
 - Command endpoints (import, unmount, cancel, retry, tests, previews, the directory picker, plugins) check session and CSRF, then forward to the worker through `worker-client.ts`. A worker that's down becomes a clear 503 "Import service restarting".
+- Upload routes are command routes with two differences: `POST /api/uploads/check` and `POST /api/uploads` read a manifest of up to 4 MB (its own cap, above the 1 MB JSON cap) and checks every relpath before forwarding; `PUT /api/uploads/{job}/files/{n}` pipes its raw body to the worker as it arrives, never buffering it, and refuses a body over 16 MiB or without a `Content-Range` with 413 or 400. Cancel is the job's cancel.
 - `/api/events` checks the session, then pipes the worker's `/events` stream through with `Content-Type: text/event-stream`, `Cache-Control: no-cache` and `X-Accel-Buffering: no`. It closes the upstream when `request.signal` aborts. The worker sends a `: ping` every 15 s.
 - On the client, a `useEvents()` hook wraps `EventSource` and resyncs from `/api/state` on every (re)connect, including after a worker restart.
 
@@ -720,8 +756,11 @@ Show everything inline by default. "See details…" is used only on really long 
   - While importing, the row gains a thin progress bar and one line: `copying · 118/340 · 84 MB/s · ETA 51 s` plus Cancel. Below that: the current file, and one progress line per exporter.
   - Idle, the row shows "N new files" once scanned. When done, the badge reads "Safe to remove" in green.
 - If no exporter is enabled, a banner reads "No exporters enabled. Imports are paused." with a link to Settings.
+- Upload: an "Upload photos…" button at the head of the device list opens an inline panel (never a modal): "Upload as" (this browser's card first, then the other upload cards, then "New device…"), "Choose photos…" and, where the browser can pick folders, "Choose a folder…". After picking, the panel shows `218 files · 1.9 GB`, then, once every file is hashed and checked against the card's history, `203 new · 15 already imported · 1.7 GB to send`, an exporters line ("inherits card rules: Immich, NAS" with a change link that opens the same checkbox menu as Import ▾ and re-runs the check), the warning "Keep this page open and your phone awake until the upload finishes.", Start upload and Cancel. The page holds a screen wake lock while it uploads. The uploader is mounted in the app shell, above the pages, so moving between Dashboard, Jobs and Cards never interrupts it; while this browser uploads, a one-line mono status under the top bar on every page reads `Uploading · 118/203 · 4.2 MB/s` and links to the Dashboard.
+- An upload in progress is an ordinary device row: the card's name, model "Upload", the bar, `receiving · 118/203 · 4.2 MB/s · ETA 6 min`, the current file, one line per exporter once exporting, and Cancel; no Unmount. A browser gone quiet turns the badge amber, "Waiting for the browser", with `receiving · paused · 118/203 · resumes when the page reopens · gives up in 28 min` and a "Go on without the rest" button beside Cancel. When the job ends the row disappears and the job sits in Recent jobs.
+- A drop folder is a row like a card's: "Settling…" while it changes (Import ▾ then imports at once), Import ▾ and Ignore but no Unmount, "Imported" when done. The row stays while the folder exists.
 - Recent jobs: the last 5, linking into the catalogue.
-- Empty state: "Plug in a camera or card reader."
+- Empty state: "Plug in a camera or card reader, or upload photos."
 
 **Jobs** (`/jobs`): catalogue
 
@@ -730,19 +769,19 @@ Show everything inline by default. "See details…" is used only on really long 
 - Job detail (`/jobs/:id`):
   - Summary tiles: files on card, imported, skipped, ignored, failed, bytes, photos/videos, duration, average speed. Below them, a strip of low-res thumbnails (96 px square tiles, lazy-loaded, the first 60 then "Show all"). Clicking one jumps to its row in the Files tab.
   - The settings used (from the snapshot), as a small key/value table.
-  - **Files tab**: every file found on the card in a compact table of path, size and state. Filter links with counts run across the top (`All 340 · Imported 118 · Skipped 210 · Ignored 12 · Failed 0`), and a toggle switches to a folder tree that mirrors the card. Each row's "See details…" expands inline: capture date, camera, checksum, reason, each exporter's result (destination path or Immich asset link, verified) and the full error. "Already imported" links to the job that imported it. Search by filename; download the current view as CSV.
+  - **Files tab**: every file found on the card in a compact table of path, size and state. Filter links with counts run across the top (`All 340 · Imported 118 · Skipped 210 · Ignored 12 · Failed 0`), and a toggle switches to a folder tree that mirrors the card. Each row's "See details…" expands inline: capture date, camera, checksum, reason, each exporter's result (destination path or Immich asset link, verified) and the full error. "Already imported" links to the job that imported it. Search by filename; download the current view as CSV. A drop-folder job lists only the files it acted on; its Skipped count comes from the job and has no rows behind it.
   - The full log, with a download link.
   - Actions: Retry failed, and Open destination folder (shows the path to copy).
 
 **Cards** (`/cards`)
 
-- Every card ever seen: nickname (inline edit), label, model, last seen, number of imports, total files.
+- Every card ever seen: nickname (inline edit), label, model, last seen, number of imports, total files. Upload cards (model "Upload") and drop folders (model "Drop folder") are listed with the rest and take the same rules; "Forget history" on an upload card makes the next upload send everything again.
 - Per card: the rules form (see Per-card rules), an ignore toggle, and "Forget history" (with a confirmation dialog explaining it will re-import everything).
 
 **Settings** (`/settings`)
 
 - Grouped into sections, saved per section, with validation errors shown under each field. Groups:
-  1. **Import behaviour**: auto-import, require DCIM, unmount when done, extensions.
+  1. **Import behaviour**: auto-import, require DCIM, unmount when done, extensions, the drop folder's settle and rescan times, how long an upload waits for a quiet browser.
   2. **Exporters**: an ordered list of instances (drag to reorder) with enable toggles and Add exporter (choose a type). Each instance shows its full form directly (enable toggle, name, fields, last test result), generated from its JSON Schema, with a Test button where supported. Plugin load errors show at the top. First run starts with no exporters enabled; until one is, auto-import never starts and the dashboard shows the paused banner.
   3. **Folder layout** (inside a folder instance): a root picker with free space, a preset dropdown, folder and filename template fields with a clickable token palette, split and date options, verify mode, and a live tree preview.
   4. **Notifications**: notifier instances, event checkboxes, title and body templates, and a Send test button.
@@ -761,12 +800,15 @@ All settings are editable in the UI. An env var of the same name in caps (e.g. `
 | `extensions` | string | see Import pipeline | Comma-separated, case-insensitive |
 | `poll_interval_s` | int | `3` | 1–30 |
 | `max_concurrent_jobs` | int | `2` | 1–4 |
+| `drop_settle_s` | int | `60` | 5–3600. A drop folder is offered once its fingerprint has held this long |
+| `drop_rescan_s` | int | `300` | 30–86400. How often an imported drop folder is re-walked for new files |
+| `upload_resume_window_s` | int | `1800` | 60–86400. How long a receiving upload waits for a quiet browser before going on without the rest |
 | `exporters` | list | none | Ordered instances `{id, type, name, enabled, order, config}` |
 | folder `config` | object | root `/import`, preset Year / Date, verify `stream` | `root, videos_root, folder_template, filename_template, split_kind, raw_subfolder, sidecars, lowercase_ext, date_source, unknown_date_folder, collision, verify, write_manifest` |
 | immich `config` | object | none | `url, api_key, album_template, concurrency, visibility` |
 | `notifiers` | list | empty | Instances `{id, type, name, enabled, events, title, body, config}` |
 
-Env-only settings: `AIM_USERNAME`, `AIM_PASSWORD`, `AIM_AUTH` (`on`/`off`), `AIM_CONFIG_DIR` (default `/config`), `AIM_FAKE_DEVICES` (dev mode: a directory whose subfolders are treated as volumes, skipping mount), AIM\_ALLOWED\_ROOTS (colon-separated, for the directory picker), AIM\_PUBLIC\_URL (for links in notifications), `TZ`.
+Env-only settings: `AIM_USERNAME`, `AIM_PASSWORD`, `AIM_AUTH` (`on`/`off`), `AIM_CONFIG_DIR` (default `/config`), `AIM_FAKE_DEVICES` (dev mode: a directory whose subfolders are treated as volumes, skipping mount), AIM\_ALLOWED\_ROOTS (colon-separated, for the directory picker), AIM\_PUBLIC\_URL (for links in notifications), `AIM_DROP_DIR` (the drop folder; unset turns that source off), `TZ`.
 
 ## Deployment
 
@@ -820,18 +862,21 @@ services:
       - TZ=Europe/London
       - AIM_USERNAME=tom
       - AIM_PASSWORD=change-me      # or omit and use /setup
+      - AIM_DROP_DIR=/drop          # optional: import from the drop folder below
     volumes:
       - ./config:/config            # db + settings
       - ~/.config/rclone:/config/rclone   # your existing rclone.conf
       - /srv/photos/inbox:/import   # copy destination
       - /dev:/dev                   # hot-plugged devices appear
       - /run/udev:/run/udev:ro      # lets lsblk read labels/UUIDs
+      - /srv/photos/drop:/drop:ro   # optional drop folder: Syncthing, SMB, rsync or scripts write here
 ```
 
 - The worker is bundled for production because Node won't strip types from files inside `node_modules`, which is where `pnpm deploy` puts `@aim/core`. In dev, workspace symlinks resolve outside `node_modules`, so `.ts` runs as-is.
 - Only port 8000 (web) is exposed. The worker's 8001 stays on loopback inside the container.
 - If Immich runs on the same host, put both on a shared Docker network and use `http://immich-server:2283` as the URL.
 - Put it behind your reverse proxy for HTTPS. The session cookie is marked `Secure` automatically. On nginx, turn off buffering for `/api/events`.
+- Behind nginx, allow 20 MB bodies on `/api/uploads/` (`client_max_body_size 20m;`), since each upload chunk is up to 16 MiB. Cloudflare's 100 MB request cap needs nothing.
 
 ## Testing
 
@@ -852,6 +897,7 @@ There are four layers. Vitest (one workspace config across core, worker and web)
 - Settings zod schemas: defaults, migration of older settings JSON, secret masking round-trip.
 - Immich mapping: `checkBulkUpload` / `uploadAsset` responses mapped to `FileResult`, plus version-mismatch detection.
 - Notifier templates: rendering and per-event filtering.
+- Upload manifests: classification (hidden, extension, a hash that resolves to an earlier key), relpath safety (`..`, absolute paths, drive letters, control characters), `Content-Range` parsing and the chunk cap, the user-agent label. Drop folders: the fingerprint and the settle decision against a fake clock.
 - Mock only at the edges: `sys.ts` (`execFile`), the clock and `fetch`. Pure modules need no mocks.
 
 **2. Integration / DB (Vitest)**
@@ -865,6 +911,8 @@ There are four layers. Vitest (one workspace config across core, worker and web)
 - Route handlers: call the exported `GET`/`POST` directly with a `Request` (no server needed). Check auth, CSRF, validation errors and pagination. Command routes run against a stub worker (a tiny HTTP server started in the test) to check forwarding, the 503 when the worker is down, and SSE pass-through.
 - Worker API: start the worker in-process on a random port with a temp config dir and fake devices, drive commands over HTTP, and read its events stream (frames, throttling, cleanup on abort). This is the contract the web app depends on.
 - Auth: login rate limit, session expiry and sliding, logout everywhere.
+- Drop source: a temp folder as `AIM_DROP_DIR` with a fake clock. A folder still growing is not offered; it settles after `drop_settle_s` and imports whole without DCIM; new files after the job re-admit it at the rescan and the second job imports only them, lists only them and counts the rest as skipped; files at the top level import as the root card and never appear in a subfolder's job; after a worker restart an unchanged folder is Imported with no job and a changed one imports (migration 0004 stores the fingerprint and has its own test); a folder deleted mid-import fails the job with "Device removed"; a folder exporter root inside the drop folder is refused by settings validation; a slow walk does not delay the other sources' poll.
+- Upload: the in-process worker driven over HTTP. Check classifies a manifest without creating a job or a card; create from the same manifest (ignored, skipped and wanted rows; the skipped rows link to the earlier job), chunked `PUT`s with resume from the reported offset, a hash mismatch resent once then `failed`, finish by the browser and by the waiting row's button, the files in the work dir with the manifest's mtimes, a second manifest of the same photos under new names and mtimes sends nothing; the patience timer (fake clock) marks `not_received` and the job goes on; the caps (files, free space, one per card); the web routes' auth, CSRF, 413 on an oversized chunk, and streaming without buffering (a stub worker records the bytes as they arrive).
 - **Linux-only suite** (`describe.runIf(process.platform === 'linux' && isRoot)`): exFAT, FAT32 and NTFS loop images through the real `lsblk` → `blkid` → `mount -o ro` path, with `AIM_ALLOW_LOOP=1`. Detach mid-copy to simulate a card being pulled.
 
 **3. Component (Cypress component testing)**
@@ -875,6 +923,8 @@ There are four layers. Vitest (one workspace config across core, worker and web)
 - `SchemaForm`: generated from exporter and notifier JSON Schema. Secret fields mask; validation errors land under the right field; the Test button shows the result.
 - `LayoutEditor`: preset to template sync, the token palette inserts at the cursor, the tree preview updates (with `cy.intercept` on `/api/layout/preview`).
 - `useEvents()`: a stubbed `EventSource` drives a live progress bar. A reconnect triggers the resync fetch.
+- `UploadPanel`: every state (empty, hashing, checked, queued, receiving, waiting for the browser) with stubbed `fetch` and `File`s; the "Upload as" chooser; the warning; the folder button hidden where unsupported.
+- `DeviceCard`: the drop-folder row ("Settling…", "Imported", no Unmount) and the upload row ("Waiting for the browser" with "Go on without the rest", no Unmount); the top-bar status line while this browser uploads.
 
 **4. E2E (Cypress)**
 
@@ -888,10 +938,12 @@ There are four layers. Vitest (one workspace config across core, worker and web)
   5. Add a second folder exporter, run an import, then check the per-exporter results in the job detail.
   6. A failed exporter goes red, then Retry failed succeeds after the fault is removed.
   7. Cancel mid-job keeps the completed files.
+  8. Upload: pick the `basic` card's files in the panel (`cy.selectFile`), watch `receiving`, then the job in the catalogue with the right counts and the files on disk via `cy.task`; pick them again: zero new.
+  9. Drop folder: a `cy.task` copies a fixture card into the stack's `/drop` bind; the row settles into a job without DCIM; one more file lands and a second job imports only it.
 - Nightly:
   - A real Immich stack (the official compose: server, Postgres, Redis). A `cy.task` bootstraps an admin and API key. Import, then assert the assets and album through the API.
   - A privileged runner with loop devices instead of fake devices.
-- Phone viewport (`cy.viewport('iphone-x')`) runs for the dashboard and job detail.
+- Phone viewport (`cy.viewport('iphone-x')`) runs for the dashboard, job detail and the upload panel. The accessibility suite covers the panel and the drop-folder and upload rows.
 
 **CI (GitHub Actions)**
 
@@ -910,7 +962,8 @@ There are four layers. Vitest (one workspace config across core, worker and web)
 - Camera clock wrong or unset (dates in 1970 or 2000): files still import. Flag the job with "N files have suspicious dates".
 - Paired RAW+JPEG files: imported as independent files, which keeps them in the same folder via the template. Immich stacks them on its own.
 - Host automounter (desktop udisks) mounts the card too: document that you should run AIM on a headless box or disable automount for removable drives.
-- Container restarts mid-job: on startup, mark any `running` jobs as `failed (interrupted)`. Re-detected cards import again, and dedupe skips what was already done.
+- Container restarts mid-job: on startup, mark any `running` jobs as `failed (interrupted)`. Re-detected cards import again, and dedupe skips what was already done. A drop folder whose stored fingerprint still matches shows Imported with no job, and a changed one settles and imports again; an upload interrupted this way is gone with its work dir, and the next upload from that card sends what never landed.
+- Browser gone mid-upload: the job waits `upload_resume_window_s`, then goes on with what arrived (see Sources). A drop folder deleted mid-import fails like a pulled card.
 
 **Risks**
 
@@ -918,39 +971,10 @@ There are four layers. Vitest (one workspace config across core, worker and web)
 - `@immich/sdk` tracks the server API. A server upgrade can break uploads until the SDK is bumped. `test()` and the start of each job compare major versions and fail clearly. The `immich-cli` exporter is the fallback.
 - Two processes share one SQLite file. Keep write transactions short on both sides. Since the worker owns all job tables, contention is limited to settings saves and logins.
 
-**Future ideas:** everything earlier on this list has moved into v1. Post-v1 work is the Candidate plugins table under Exporters, plus the drop folder and browser upload below.
+**Future ideas:** everything earlier on this list has moved into v1, and the drop folder and browser upload moved into the body in Sprint 10 (Sources, Import pipeline, API, UI, Settings reference, Deployment, Testing). Still open for later:
 
-**Drop folder and browser upload (after v1, not yet scoped)**
-
-Import from a plain folder as well as from cards, and let a logged-in user upload a folder from their own computer through the web UI. Both feed the existing pipeline through the `Source` interface, so scan, dedupe, dates, transforms, exporters and the catalogue work unchanged. The last task in the implementation plan scopes and specs this properly; what follows is the starting sketch.
-
-Build it in two layers, in this order. The first is useful on its own, and the second is then just a way to fill it.
-
-1. **Drop-folder source.** A new source kind `drop` watches a directory mounted at `/drop` (`AIM_DROP_DIR`; unset turns the source off).
-   - Each subfolder of `/drop` is one "card", with volume ID `drop-<folder name>`, so per-card rules, nicknames and history work per folder.
-   - It is `FakeSource` promoted to production: `DirSession` already reads a plain directory in place. Unlike `FakeSource`, it must not walk every file of every folder on each poll just to total the size.
-   - Settle rule: a folder is offered for import only after nothing in it has changed for `drop_settle_s` (default 60), so a half-copied folder never imports. Temp files are already ignored by scan: `.syncthing.*.tmp` is hidden, and `.part` is not an import extension.
-   - `require_dcim` does not apply; scan walks the whole folder. There is nothing to mount or unmount, so `not_camera` and "Safe to remove" don't apply either.
-   - Files stay in place after import by default. Dedupe makes that safe, and deleting would travel back to the sender under a two-way sync tool such as Syncthing.
-   - This covers anything that can write to a folder: Syncthing from a phone, an SMB share, rsync, a script.
-   - Compose: `- /srv/photos/drop:/drop`. Not `/srv/photos/inbox`, which the compose example already uses as the copy destination.
-
-2. **Browser upload.** The web UI uploads a folder from the user's computer into `/drop`.
-   - Picking: `<input type="file" webkitdirectory>` works in all current desktop browsers and gives each file's relative path, size and `lastModified`. Dragging a folder onto the page works through `DataTransferItem.webkitGetAsEntry()`. `showDirectoryPicker()` (Chromium only) can also keep the folder handle for a later re-sync.
-   - Check before sending: the dedupe key `(volume_id, relpath, size, mtime)` needs no file contents. The browser sends its file list first, the web app checks it against `imported_files` (it already reads SQLite), and only new files are uploaded.
-   - Chunked, resumable transfer, 8–16 MB per chunk. A single big request would not survive a typical reverse proxy: nginx's default body limit is 1 MB, and Cloudflare's free plan caps requests at 100 MB. Resume asks the server for each file's current offset. Either tus (`tus-js-client` with `@tus/server`) or a small hand-rolled `PUT` with `Content-Range`; scoping picks one.
-   - Staging: files land in `/drop/.uploading/<upload id>/`, which is hidden, so the drop source ignores it. Each file is written to `.part`, renamed when complete, and given the browser's `lastModified` with `fs.utimes`; without that, dedupe and the mtime date fallback both break. When the last file is in, the folder is renamed to `/drop/<name>` and the drop source picks it up like a plugged-in card. Abandoned staging is swept after 24 h.
-   - Ownership: the web app writes files under `/drop` and nothing else. It never writes job tables, so the database ownership rule holds and the worker needs no new command.
-   - Safety: every chunk is authenticated and CSRF-checked. Relpaths with `..`, absolute paths, drive letters or control characters are refused. Extensions are checked against `extensions` before any bytes are accepted. Free space and a per-upload size cap are checked when the upload is created. The chunk route streams to disk and sits outside the web's 1 MB JSON body cap.
-   - The tab has to stay open while it uploads; resume makes closing it recoverable. Phones are a poor fit, since folder picking on iOS is weak and may transcode HEIC. Point them at Syncthing into `/drop`, or the Immich app.
-
-**Open questions for scoping**
-
-- Settling: how does the source notice changes cheaply (`fs.watch`, or re-walking only folders whose mtime moved)? Should a browser upload, which arrives complete by rename, skip the wait through a marker file? Should scripts get the same marker?
-- After import: leave in place (the default above), move to `/drop/.done/`, or delete? Per folder or global?
-- Uploading under a folder name that already exists in `/drop`: merge into it (same volume ID, so dedupe spans uploads) or keep each upload separate?
-- Does the web app write uploads itself, or stream them to the worker? Writing in the web avoids a second hop; the worker owning every file write keeps the process split cleaner.
-- Two-phase (upload everything, then import) or import while files arrive, like PTP's `downloading` phase?
-- Upload progress: client-only, or relayed through `/api/events` so other tabs see it?
-- A rename fast path for the Folder exporter when `/drop` and the destination share a filesystem?
-- Upload API shape (create with a manifest, chunk `PUT`s, finish, abort), size caps, and how many uploads may run at once.
+- Dragging a folder onto the page (`DataTransferItem.webkitGetAsEntry()`), and `showDirectoryPicker()` on Chromium to keep a folder handle for a later re-sync.
+- Moving or deleting drop-folder files after import, per folder or globally, and a marker file that lets a script skip the settle wait.
+- A rename fast path for the Folder exporter when the drop folder and the destination share a filesystem.
+- Relaying an upload to Immich as it arrives, so the server never holds the bytes.
+- The Candidate plugins table under Exporters.
