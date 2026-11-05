@@ -25,7 +25,7 @@ import type { ImportDeps, JobState, MountedCard, PendingFile } from './importer/
 import type { CancelToken, QueuedJob } from './jobs.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
 import { planRetry, retryInstances, retryInventory } from './retry.ts';
-import { loadImportedKeys, scanVolume } from './scan.ts';
+import { loadImportedHashes, loadImportedKeys, scanVolume } from './scan.ts';
 import type { ScannedFile } from './scan.ts';
 import { runTransforms } from './transforms/stage.ts';
 
@@ -140,7 +140,10 @@ function scanSummary(scanned: ScannedFile[], pending: PendingFile[]): string {
   );
 }
 
-/** The full scan: every listed file gets a row; the new ones, and the known ones an instance lacks, are the job's work. */
+/**
+ * The full scan: every listed file gets a row; the new ones, and the known ones an instance lacks,
+ * are the job's work. A drop folder or an upload is scanned whole (`scanVolume`).
+ */
 async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]> {
   const { db } = st.deps;
   const scanned = await scanVolume(card.session, {
@@ -149,6 +152,8 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
     // Always inventoried as sidecars of their media file (R26); copying them is each exporter's choice.
     sidecars: true,
     imported: loadImportedKeys(db, st.job.volumeId),
+    // Only an upload's files carry a hash (their manifest's), so only an upload reads the card's hashes.
+    hashes: card.session.kind === 'upload' ? loadImportedHashes(db, st.job.volumeId) : undefined,
     instances: card.instances.map((i) => i.id),
   });
   const pending: PendingFile[] = [];

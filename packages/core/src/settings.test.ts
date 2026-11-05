@@ -15,6 +15,7 @@ test('defaults match the spec table', () => {
   expect(s.general).toEqual({
     auto_import: true, require_dcim: true, unmount_when_done: true, extensions: DEFAULT_EXTENSIONS,
     poll_interval_s: 3, max_concurrent_jobs: 2, ask_on_new_card: false, thumbnails: true, thumb_size: 160,
+    upload_resume_window_s: 1800,
   });
   expect(s.exporters).toEqual([]);
 });
@@ -74,6 +75,13 @@ describe('hardening', () => {
       ['AIM_THUMB_SIZE', 'big'],
     ]);
     for (const r of report.rejected) expect(r.message).not.toBe('');
+  });
+
+  it('upload_resume_window_s seeds from AIM_UPLOAD_RESUME_WINDOW_S within 60–86400 s', () => {
+    expect(settingsFromEnv({ AIM_UPLOAD_RESUME_WINDOW_S: '60' })).toEqual({ upload_resume_window_s: 60 });
+    const report = settingsFromEnvReport({ AIM_UPLOAD_RESUME_WINDOW_S: '59' });
+    expect(report.values).toEqual({});
+    expect(report.rejected.map((r) => [r.env, r.value])).toEqual([['AIM_UPLOAD_RESUME_WINDOW_S', '59']]);
   });
 
   it('parseSettings parses a JSON string and treats invalid JSON as defaults', () => {

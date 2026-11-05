@@ -1,17 +1,20 @@
-import { importedFileExporters, importedFiles, migrateDb, openDb } from '@aim/core/db';
+import { importedFileExporters, importedFiles, jobFiles, jobs, migrateDb, openDb, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { SourceFile, SourceSession } from '@aim/core/plugins';
 import { afterEach, describe, expect, it } from 'vitest';
-import { classifyFile, dedupeKey, loadImportedKeys, scanVolume } from './scan.ts';
+import { classifyFile, dedupeKey, loadImportedHashes, loadImportedKeys, scanVolume } from './scan.ts';
 import type { ImportedEntry } from './scan.ts';
 
 const extensions = new Set(['jpg', 'arw', 'mp4']);
 const f = (relpath: string, size = 10, mtime = 100, readError?: string): SourceFile =>
   readError === undefined ? { relpath, size, mtime } : { relpath, size, mtime, readError };
+const HASH = 'a'.repeat(32);
+const OTHER_HASH = 'b'.repeat(32);
 
-function stub(files: SourceFile[]): SourceSession {
+function stub(files: SourceFile[], kind?: SourceSession['kind']): SourceSession {
   return {
     volumeId: 'vol',
+    kind,
     hasDcim: () => Promise.resolve(true),
     list: async function* () {
       for (const file of files) yield file;
@@ -96,6 +99,32 @@ describe('classifyFile', () => {
       error: 'EACCES',
     });
   });
+
+  describe('with the card’s hashes (an upload, R251)', () => {
+    const hashes = new Map([[HASH, dedupeKey('vol', 'DCIM/100/A.JPG', 10, 100)]]);
+    /** A fresh copy of A.JPG as a phone hands it over: a new name and modified time, the same bytes. */
+    const copy: SourceFile = { relpath: 'IMG_0001.JPG', size: 10, mtime: 999, xxh128: HASH };
+    const two = { ...opts, hashes, instances: ['nas', 'immich'] };
+
+    it('skips a file whose hash maps to a key every instance has, with that key’s job, although its own key is new', () => {
+      const imported = indexed('DCIM/100/A.JPG', 7, new Set(['nas', 'immich']));
+      expect(classifyFile(copy, { ...two, imported })).toEqual({ status: 'skipped', reason: 'already_imported', previousJobId: 7 });
+    });
+
+    it('runs a file whose hash maps to a key one instance has only for the others (GC7)', () => {
+      const imported = indexed('DCIM/100/A.JPG', 7, new Set(['nas']));
+      expect(classifyFile(copy, { ...two, imported })).toEqual({ status: 'pending', only: ['immich'] });
+    });
+
+    it('classifies a file whose hash is unknown, or maps to a key the index lacks, by its own key', () => {
+      const own = { ...f('DCIM/100/B.JPG'), xxh128: OTHER_HASH };
+      const imported = indexed('DCIM/100/B.JPG', 4);
+      expect(classifyFile(own, { ...two, imported })).toEqual({ status: 'skipped', reason: 'already_imported', previousJobId: 4 });
+      const stale = new Map([[OTHER_HASH, dedupeKey('vol', 'FORGOTTEN.JPG', 1, 1)]]);
+      expect(classifyFile(own, { ...two, hashes: stale, imported })).toEqual({ status: 'skipped', reason: 'already_imported', previousJobId: 4 });
+      expect(classifyFile({ ...copy, xxh128: OTHER_HASH }, { ...two, imported })).toEqual({ status: 'pending' });
+    });
+  });
 });
 
 describe('scanVolume', () => {
@@ -113,6 +142,22 @@ describe('scanVolume', () => {
       requireDcim: false,
     });
     expect(out.map((x) => x.relpath)).toEqual(['DCIM/100/A.JPG', 'REC001.MP4']);
+  });
+
+  it('scans an upload or a drop folder whole although requireDcim is true', async () => {
+    const upload = await scanVolume(stub([f('IMG_1.JPG'), f('DCIM/100/A.JPG')], 'upload'), base);
+    expect(upload.map((x) => x.relpath)).toEqual(['DCIM/100/A.JPG', 'IMG_1.JPG']);
+    const drop = await scanVolume(stub([f('Holiday/IMG_2.JPG')], 'drop'), base);
+    expect(drop.map((x) => x.relpath)).toEqual(['Holiday/IMG_2.JPG']);
+  });
+
+  it('classifies with the card’s hashes when it is given them', async () => {
+    const out = await scanVolume(stub([{ relpath: 'IMG_1.JPG', size: 10, mtime: 5, xxh128: HASH }], 'upload'), {
+      ...base,
+      imported: indexed('DCIM/100/A.JPG', 3),
+      hashes: new Map([[HASH, dedupeKey('vol', 'DCIM/100/A.JPG', 10, 100)]]),
+    });
+    expect(out[0]?.classification).toEqual({ status: 'skipped', reason: 'already_imported', previousJobId: 3 });
   });
 
   it('marks videos', async () => {
@@ -280,5 +325,56 @@ describe('loadImportedKeys', () => {
     expect(keys.size).toBe(2);
     expect(keys.get(dedupeKey('v1', 'a', 1, 2))).toEqual({ jobId: 6, exporters: new Set(['nas', 'backup']) });
     expect(keys.get(dedupeKey('v1', 'legacy', 1, 2))).toEqual({ jobId: 1, exporters: 'all' });
+  });
+});
+
+describe('loadImportedHashes', () => {
+  let db: Db | undefined;
+  afterEach(() => {
+    db?.sqlite.close();
+    db = undefined;
+  });
+
+  /** A migrated in-memory DB with volumes v1 and v2 and a job per entry of `jobVolumes` (job id → volume). */
+  function withJobs(jobVolumes: Record<number, string>): Db {
+    db = openDb(':memory:');
+    migrateDb(db);
+    db.insert(volumes).values([{ id: 'v1' }, { id: 'v2' }]).run();
+    db.insert(jobs).values(Object.entries(jobVolumes).map(([id, volume_id]) => ({ id: Number(id), volume_id, status: 'success' }))).run();
+    return db;
+  }
+
+  it('maps a hash two jobs imported to the later job’s key', () => {
+    const d = withJobs({ 1: 'v1', 2: 'v1' });
+    // The later job's row goes in first: the job, not the row order, decides.
+    d.insert(jobFiles)
+      .values([
+        { job_id: 2, relpath: 'IMG_0001.JPG', size: 5, mtime: 30, checksum: HASH, status: 'imported' },
+        { job_id: 1, relpath: 'DCIM/100/A.JPG', size: 5, mtime: 20, checksum: HASH, status: 'imported' },
+      ])
+      .run();
+    expect(loadImportedHashes(d, 'v1')).toEqual(new Map([[HASH, dedupeKey('v1', 'IMG_0001.JPG', 5, 30)]]));
+  });
+
+  it('maps only the card’s imported and partial rows: a later skipped, ignored or failed row never hides the key (R251)', () => {
+    const d = withJobs({ 1: 'v1', 2: 'v1', 3: 'v2' });
+    const partialHash = 'c'.repeat(32);
+    d.insert(jobFiles)
+      .values([
+        { job_id: 1, relpath: 'A.JPG', size: 5, mtime: 20, checksum: HASH, status: 'imported' },
+        { job_id: 1, relpath: 'B.JPG', size: 6, mtime: 20, checksum: partialHash, status: 'partial' },
+        { job_id: 1, relpath: 'C.JPG', size: 7, mtime: 20, checksum: null, status: 'imported' },
+        { job_id: 2, relpath: 'A copy.JPG', size: 5, mtime: 40, checksum: HASH, status: 'skipped', reason: 'already_imported' },
+        { job_id: 2, relpath: 'B copy.JPG', size: 6, mtime: 40, checksum: partialHash, status: 'failed', reason: 'not_received' },
+        { job_id: 2, relpath: 'D.JPG', size: 8, mtime: 40, checksum: OTHER_HASH, status: 'ignored', reason: 'file_type' },
+        { job_id: 3, relpath: 'E.JPG', size: 9, mtime: 40, checksum: 'd'.repeat(32), status: 'imported' },
+      ])
+      .run();
+    expect(loadImportedHashes(d, 'v1')).toEqual(
+      new Map([
+        [HASH, dedupeKey('v1', 'A.JPG', 5, 20)],
+        [partialHash, dedupeKey('v1', 'B.JPG', 6, 20)],
+      ]),
+    );
   });
 });

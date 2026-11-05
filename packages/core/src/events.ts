@@ -2,18 +2,20 @@ import { z } from 'zod';
 
 export const JOB_STATUSES = ['queued', 'running', 'success', 'partial', 'failed', 'cancelled'] as const;
 export type JobStatus = (typeof JOB_STATUSES)[number];
-/** In the order the importer runs them (R146). */
-export const JOB_PHASES = ['mounting', 'scanning', 'downloading', 'reading_dates', 'transforming', 'copying', 'uploading', 'finishing'] as const;
+/** In the order the importer runs them (R146); an upload's `receiving` takes the place of a camera's `downloading`. */
+export const JOB_PHASES = ['mounting', 'scanning', 'receiving', 'downloading', 'reading_dates', 'transforming', 'copying', 'uploading', 'finishing'] as const;
 export type JobPhase = (typeof JOB_PHASES)[number];
 export const FILE_STATUSES = ['pending', 'imported', 'partial', 'failed', 'skipped', 'ignored', 'cancelled'] as const;
 export type FileStatus = (typeof FILE_STATUSES)[number];
-export const FILE_REASONS = ['already_imported', 'at_destination', 'file_type', 'hidden', 'sidecar', 'read_error'] as const;
+/** `not_received`: an upload's file the browser never sent (the job went on without it). */
+export const FILE_REASONS = ['already_imported', 'at_destination', 'file_type', 'hidden', 'sidecar', 'read_error', 'not_received'] as const;
 export type FileReason = (typeof FILE_REASONS)[number];
 
 export type DeviceState = 'detected' | 'not_camera' | 'ignored' | 'waiting' | 'importing' | 'done' | 'error';
-export interface DeviceView { id: string; state: DeviceState; message?: string; warning?: string; sourceKind: 'block' | 'ptp' | 'fake'; label?: string; nickname?: string; vendor?: string; model?: string; size?: number; fstype?: string; newFiles?: number; hasRules: boolean; jobId?: number; busy?: boolean }
+export interface DeviceView { id: string; state: DeviceState; message?: string; warning?: string; sourceKind: 'block' | 'ptp' | 'fake' | 'drop' | 'upload'; label?: string; nickname?: string; vendor?: string; model?: string; size?: number; fstype?: string; newFiles?: number; hasRules: boolean; jobId?: number; busy?: boolean }
 export interface ExporterProgress { id: string; name: string; status: 'pending' | 'running' | 'done' | 'failed' | 'skipped'; files_done: number; files_total: number; bytes_done: number }
-export interface JobView { id: number; volume_id: string; status: JobStatus; phase: JobPhase; files_done: number; files_total: number; bytes_done: number; bytes_total: number; rate_bps: number; eta_s: number | null; current_file?: string; exporters: ExporterProgress[] }
+/** `waiting`: set while a receiving upload has had no chunk for 60 s: the row shows "Waiting for the browser" and when the job gives up (ISO). */
+export interface JobView { id: number; volume_id: string; status: JobStatus; phase: JobPhase; files_done: number; files_total: number; bytes_done: number; bytes_total: number; rate_bps: number; eta_s: number | null; current_file?: string; exporters: ExporterProgress[]; waiting?: { reason: 'browser'; gives_up_at: string } }
 export interface HealthView { worker_version: string; schema: number; immich: Record<string, { ok: boolean; message: string; checked_at: string }>; roots: Record<string, { path: string; free_bytes: number; mounted: boolean }>; notifiers: Record<string, { ok: boolean; error?: string; at: string }> }
 export interface StateSnapshot { devices: DeviceView[]; jobs: JobView[]; queue: number[]; paused: boolean; health: HealthView }
 export type AimEvent =

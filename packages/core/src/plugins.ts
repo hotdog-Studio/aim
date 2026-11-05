@@ -57,17 +57,21 @@ export function isExporterType(x: unknown): x is ExporterType { return isPluginO
 export function isTransformerType(x: unknown): x is TransformerType { return isPluginOfKind(x, 'transformer'); }
 export function isNotifierType(x: unknown): x is NotifierType { return isPluginOfKind(x, 'notifier'); }
 
-export interface DeviceInfo { id: string; sourceKind: 'block' | 'ptp' | 'fake'; devPath?: string; port?: string; label?: string; vendor?: string; model?: string; fstype?: string; size?: number; uuid?: string; busy?: boolean }
-export interface SourceFile { relpath: string; size: number; mtime: number; readError?: string }
+export interface DeviceInfo { id: string; sourceKind: 'block' | 'ptp' | 'fake' | 'drop' | 'upload'; devPath?: string; port?: string; label?: string; vendor?: string; model?: string; fstype?: string; size?: number; uuid?: string; busy?: boolean }
+/** `xxh128`: 32 lower-case hex, an upload manifest's content hash (the dedupe resolves it to the key it was imported under). */
+export interface SourceFile { relpath: string; size: number; mtime: number; readError?: string; xxh128?: string }
 /** A file `materializeMany` was given (the same object), with its local path or why it could not be read. */
 export type Materialized = { file: SourceFile; path: string } | { file: SourceFile; error: string };
 /**
  * `materializeMany`, when a session has it, takes every file at once so a camera can download them
  * in batches; results may come in any order, and the next batch starts only when the consumer asks
  * for more, so one that stops iterating (a cancel) stops between batches.
+ *
+ * `kind`: set by the sources that are neither a mount nor a camera; the scan then walks the whole
+ * volume whatever `require_dcim` says, and the download phase is labelled `receiving` for an upload.
  */
-export interface SourceSession { volumeId: string; root?: string; hasDcim(): Promise<boolean>; list(): AsyncIterable<SourceFile>; materialize(f: SourceFile, workDir: string): Promise<string>; materializeMany?(files: SourceFile[], workDir: string): AsyncIterable<Materialized>; close(): Promise<void> }
-export interface Source { kind: 'block' | 'ptp' | 'fake'; poll(): Promise<DeviceInfo[]>; open(dev: DeviceInfo): Promise<SourceSession> }
+export interface SourceSession { volumeId: string; root?: string; kind?: 'drop' | 'upload'; hasDcim(): Promise<boolean>; list(): AsyncIterable<SourceFile>; materialize(f: SourceFile, workDir: string): Promise<string>; materializeMany?(files: SourceFile[], workDir: string): AsyncIterable<Materialized>; close(): Promise<void> }
+export interface Source { kind: 'block' | 'ptp' | 'fake' | 'drop' | 'upload'; poll(): Promise<DeviceInfo[]>; open(dev: DeviceInfo): Promise<SourceSession> }
 
 /** What a device shows when its camera cannot be claimed (spec: Sources). */
 export const CAMERA_BUSY_MESSAGE = 'Camera busy or locked';

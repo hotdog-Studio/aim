@@ -8,3 +8,4 @@ export * from './secrets.ts';
 export * from './layout/index.ts';
 export * from './media.ts';
 export * from './rules.ts';
+export * from './upload.ts';

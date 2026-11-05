@@ -1,5 +1,5 @@
-import { eq } from 'drizzle-orm';
-import { importedFileExporters, importedFiles } from '@aim/core/db';
+import { and, asc, eq, inArray, isNotNull } from 'drizzle-orm';
+import { importedFileExporters, importedFiles, jobFiles, jobs } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import { extOf, mediaKindOf } from '@aim/core/media';
 import type { SourceFile, SourceSession } from '@aim/core/plugins';
@@ -54,18 +54,50 @@ export function loadImportedKeys(db: Db, volumeId: string): Map<string, Imported
   return keys;
 }
 
-/** What classifying a file needs: the card, the extensions, the known files and the job's instances in order. */
+/**
+ * Every XXH128 a card's job rows carry, mapped to that row's dedupe key (the latest row wins): an
+ * upload's manifest entry with a known hash resolves to the key the per-instance rule then applies
+ * to. Only `imported` and `partial` rows count, whose keys can be in the index (R251): a later
+ * skipped or failed row of the same bytes must not hide the key they were imported under.
+ */
+export function loadImportedHashes(db: Db, volumeId: string): Map<string, string> {
+  const rows = db
+    .select({ relpath: jobFiles.relpath, size: jobFiles.size, mtime: jobFiles.mtime, checksum: jobFiles.checksum })
+    .from(jobFiles)
+    .innerJoin(jobs, eq(jobFiles.job_id, jobs.id))
+    .where(and(eq(jobs.volume_id, volumeId), inArray(jobFiles.status, ['imported', 'partial']), isNotNull(jobFiles.checksum)))
+    .orderBy(asc(jobFiles.job_id), asc(jobFiles.id))
+    .all();
+  const hashes = new Map<string, string>();
+  for (const r of rows) {
+    if (r.checksum !== null) hashes.set(r.checksum, dedupeKey(volumeId, r.relpath ?? '', r.size ?? 0, r.mtime ?? 0));
+  }
+  return hashes;
+}
+
+/**
+ * What classifying a file needs: the card, the extensions, the known files, the job's instances in
+ * order and, for an upload, the card's hashes (`loadImportedHashes`).
+ */
 interface ClassifyOptions {
   volumeId: string;
   extensions: Set<string>;
   imported: Map<string, ImportedEntry>;
   instances: readonly string[];
+  hashes?: Map<string, string>;
+}
+
+/** The index entry for a file: under the key its hash was imported with when that key is known, else under its own key. */
+function knownEntry(f: SourceFile, opts: ClassifyOptions): ImportedEntry | undefined {
+  const ownKey = dedupeKey(opts.volumeId, f.relpath, f.size, f.mtime);
+  const hashKey = f.xxh128 === undefined ? undefined : opts.hashes?.get(f.xxh128);
+  return opts.imported.get(hashKey ?? ownKey) ?? opts.imported.get(ownKey);
 }
 
 /**
  * Pure classification of one file; sidecar handling is layered on top by `scanVolume`. A known file
- * runs only for the job's instances without a record of it (`only`, in the job's order); with none
- * missing it is already imported.
+ * (by its hash first, then its key) runs only for the job's instances without a record of it
+ * (`only`, in the job's order); with none missing it is already imported.
  */
 export function classifyFile(f: SourceFile, opts: ClassifyOptions): Classification {
   if (isHiddenPath(f.relpath)) return { status: 'ignored', reason: 'hidden' };
@@ -73,7 +105,7 @@ export function classifyFile(f: SourceFile, opts: ClassifyOptions): Classificati
     return { status: 'failed', reason: 'read_error', error: f.readError };
   }
   if (!opts.extensions.has(extOf(f.relpath))) return { status: 'ignored', reason: 'file_type' };
-  const entry = opts.imported.get(dedupeKey(opts.volumeId, f.relpath, f.size, f.mtime));
+  const entry = knownEntry(f, opts);
   if (entry === undefined) return { status: 'pending' };
   const { exporters } = entry;
   const only = exporters === 'all' ? [] : opts.instances.filter((id) => !exporters.has(id));
@@ -142,8 +174,9 @@ function isRootFailure(f: SourceFile): boolean {
 }
 
 /**
- * Lists the volume (DCIM only when `requireDcim`), classifies every entry for the job's `instances`
- * and attaches sidecars to their pending parents, a file re-run for some instances included. Output
+ * Lists the volume (DCIM only when `requireDcim`, and never for a drop folder or an upload: a
+ * session with a `kind` is scanned whole), classifies every entry for the job's `instances` and
+ * attaches sidecars to their pending parents, a file re-run for some instances included. Output
  * is sorted by relpath. Throws when the card root cannot be read.
  */
 export async function scanVolume(
@@ -154,13 +187,15 @@ export async function scanVolume(
     sidecars: boolean;
     imported: Map<string, ImportedEntry>;
     instances: readonly string[];
+    hashes?: Map<string, string>;
   },
 ): Promise<ScannedFile[]> {
   const entryOpts = { ...opts, volumeId: session.volumeId };
+  const requireDcim = opts.requireDcim && session.kind === undefined;
   const files: ScannedFile[] = [];
   for await (const f of session.list()) {
     if (isRootFailure(f)) throw new Error(`Cannot read the card: ${f.readError}`);
-    if (opts.requireDcim && !inDcim(f.relpath)) continue;
+    if (requireDcim && !inDcim(f.relpath)) continue;
     files.push(scanEntry(f, entryOpts));
   }
   files.sort((a, b) => compareCodeUnits(a.relpath, b.relpath));

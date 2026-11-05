@@ -1,9 +1,15 @@
 import { describe, it, expect } from 'vitest';
-import { JOB_PHASES, JobsQuerySchema, JobFilesQuerySchema, PluginTestBodySchema, HttpError } from './events.ts';
+import { FILE_REASONS, JOB_PHASES, JobsQuerySchema, JobFilesQuerySchema, PluginTestBodySchema, HttpError } from './events.ts';
 
 describe('JOB_PHASES', () => {
-  it('lists the phases in the order the importer runs them, downloading after scanning (R146)', () => {
-    expect(JOB_PHASES).toEqual(['mounting', 'scanning', 'downloading', 'reading_dates', 'transforming', 'copying', 'uploading', 'finishing']);
+  it('lists the phases in the order the importer runs them, an upload receiving right after scanning (R146)', () => {
+    expect(JOB_PHASES).toEqual(['mounting', 'scanning', 'receiving', 'downloading', 'reading_dates', 'transforming', 'copying', 'uploading', 'finishing']);
+  });
+});
+
+describe('FILE_REASONS', () => {
+  it('has a reason for an upload file the browser never sent', () => {
+    expect(FILE_REASONS).toContain('not_received');
   });
 });
 
