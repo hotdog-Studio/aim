@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNotNull } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, or } from 'drizzle-orm';
 import { importedFileExporters, importedFiles, jobFiles, jobs } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import { extOf, mediaKindOf } from '@aim/core/media';
@@ -58,15 +58,19 @@ export function loadImportedKeys(db: Db, volumeId: string): Map<string, Imported
  * Every XXH128 a card's job rows carry, mapped to each dedupe key it was imported under, in job
  * order and once each (R253): a phone hands over the same bytes with a new modified time on every
  * pick, and each instance's record sits under the key of the upload that exported it. Only
- * `imported` and `partial` rows count, whose keys can be in the index (R251): a skipped or failed
- * row's key never is.
+ * imported, partial and at-destination rows count, whose keys the index holds (R251, R25): an
+ * already-imported skip or a failed row adds no key of its own.
  */
 export function loadImportedHashes(db: Db, volumeId: string): Map<string, string[]> {
+  const indexed = or(
+    inArray(jobFiles.status, ['imported', 'partial']),
+    and(eq(jobFiles.status, 'skipped'), eq(jobFiles.reason, 'at_destination')),
+  );
   const rows = db
     .select({ relpath: jobFiles.relpath, size: jobFiles.size, mtime: jobFiles.mtime, checksum: jobFiles.checksum })
     .from(jobFiles)
     .innerJoin(jobs, eq(jobFiles.job_id, jobs.id))
-    .where(and(eq(jobs.volume_id, volumeId), inArray(jobFiles.status, ['imported', 'partial']), isNotNull(jobFiles.checksum)))
+    .where(and(eq(jobs.volume_id, volumeId), indexed, isNotNull(jobFiles.checksum)))
     .orderBy(asc(jobFiles.job_id), asc(jobFiles.id))
     .all();
   const hashes = new Map<string, string[]>();

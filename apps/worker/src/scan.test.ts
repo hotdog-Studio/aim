@@ -408,7 +408,7 @@ describe('loadImportedHashes', () => {
     );
   });
 
-  it('maps only the card’s imported and partial rows: a later skipped, ignored or failed row never hides the key (R251)', () => {
+  it('maps only the card’s imported, partial and at-destination rows: a later skipped, ignored or failed row never hides the key (R251)', () => {
     const d = withJobs({ 1: 'v1', 2: 'v1', 3: 'v2' });
     const partialHash = 'c'.repeat(32);
     d.insert(jobFiles)
@@ -428,5 +428,21 @@ describe('loadImportedHashes', () => {
         [partialHash, [dedupeKey('v1', 'B.JPG', 6, 20)]],
       ]),
     );
+  });
+
+  it('maps a row skipped as already at the destination, so the next pick of the same bytes is skipped (R251)', () => {
+    const d = withJobs({ 1: 'v1' });
+    // The phone's Immich already held the photo: every instance skipped it, and its key was indexed (R25).
+    const key = { volume_id: 'v1', relpath: 'IMG_0001.JPG', size: 5, mtime: 1000 };
+    d.insert(jobFiles).values({ job_id: 1, relpath: key.relpath, size: 5, mtime: 1000, checksum: HASH, status: 'skipped', reason: 'at_destination' }).run();
+    d.insert(importedFiles).values({ ...key, job_id: 1 }).run();
+    d.insert(importedFileExporters).values({ ...key, exporter_id: 'immich', job_id: 1 }).run();
+
+    const hashes = loadImportedHashes(d, 'v1');
+    expect(hashes).toEqual(new Map([[HASH, [dedupeKey('v1', 'IMG_0001.JPG', 5, 1000)]]]));
+    // The next pick hands the same bytes over with a new modified time: nothing is sent again.
+    const again: SourceFile = { relpath: 'IMG_0001.JPG', size: 5, mtime: 2000, xxh128: HASH };
+    const opts = { volumeId: 'v1', extensions, imported: loadImportedKeys(d, 'v1'), instances: ['immich'], hashes };
+    expect(classifyFile(again, opts)).toEqual({ status: 'skipped', reason: 'already_imported', previousJobId: 1 });
   });
 });

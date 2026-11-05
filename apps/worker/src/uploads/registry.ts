@@ -142,9 +142,10 @@ interface PatienceEvents {
 
 /**
  * A receiving upload's patience (R242, R248): `WAITING_AFTER_MS` without a chunk calls `quiet` with
- * the time it gives up at; the resume window without one calls `giveUp`. A chunk (`touch`) starts
- * both counts again, calling `resumed` if it had gone quiet. The window is read at each check, so
- * a changed setting applies at once; a timer that fires early (a chunk came meanwhile) re-arms.
+ * the time it gives up at; the resume window without one calls `giveUp`. Bytes arriving (`touch`, as
+ * they come in, not only once a chunk completes: R264) start both counts again, calling `resumed` if
+ * it had gone quiet. The window is read at each check, so a changed setting applies at once; a timer
+ * that fires early (a chunk came meanwhile) re-arms.
  */
 class Patience {
   private readonly clock: () => number;
@@ -224,14 +225,17 @@ function checkRange(f: Incoming, range: ChunkRange): void {
 /**
  * Writes `body` at `offset` of `part`, all or nothing (review focus 1): a body longer than its
  * range is too large; one that errors (the request was aborted) or ends short leaves the part cut
- * back to `offset` and rejects, so the browser sends the same chunk again.
+ * back to `offset` and rejects, so the browser sends the same chunk again. `arriving` is called,
+ * synchronously, each time bytes come in, so a chunk that takes minutes over a slow uplink keeps its
+ * upload's patience (R264).
  */
-async function writeChunk(part: string, offset: number, range: ChunkRange, body: Readable): Promise<void> {
+async function writeChunk(part: string, offset: number, range: ChunkRange, body: Readable, arriving: () => void): Promise<void> {
   const expected = range.end - range.start + 1;
   let arrived = 0;
   const limit = new Transform({
     transform(chunk: Buffer, _encoding, callback) {
       arrived += chunk.length;
+      arriving();
       callback(arrived > expected ? new TooLargeError(`The chunk is longer than its range (${expected} bytes)`) : null, chunk);
     },
   });
@@ -338,7 +342,7 @@ class Upload {
   async append(n: number, range: ChunkRange, body: Readable): Promise<ChunkAnswer> {
     const f = this.claim(n, range);
     try {
-      await writeChunk(this.partOf(n), f.offset, range, body);
+      await writeChunk(this.partOf(n), f.offset, range, body, () => this.patience.touch());
       this.assertReceiving();
       f.offset = range.end + 1;
       this.patience.touch();
@@ -535,8 +539,8 @@ export class UploadRegistry {
    * receive ended; ChunkRangeError when `range.start !== offset` or `range.total !== size`;
    * TooLargeError past MAX_CHUNK_BYTES; a second chunk for the same `n` while one is in flight →
    * ConflictError. On the last byte the file is checked against the manifest: it lands, or a
-   * mismatch answers `{ offset: 0, done: false, mismatch: true }`. Every accepted chunk resets the
-   * patience timer and clears `waiting`.
+   * mismatch answers `{ offset: 0, done: false, mismatch: true }`. A chunk's bytes reset the patience
+   * timer and clear `waiting` as they arrive (R264), and again when the chunk is accepted.
    */
   appendChunk(jobId: number, n: number, range: ChunkRange, body: Readable): Promise<ChunkAnswer> {
     const upload = this.byJob.get(jobId);

@@ -68,12 +68,14 @@ export interface WorkerCommands {
    * Classifies an upload manifest against its card's history and creates nothing: no job, card,
    * device or registry entry (R248a). The instances are the manifest's `exporters` among the
    * enabled ones, else every enabled one, after the card's rules when the card exists.
+   * ConflictError when the card is ignored (R270).
    */
   checkUpload(body: unknown): Promise<UploadCheck>;
   /**
    * Starts an upload from the same manifest, classified again (R238): the card's row and device,
-   * then its job. ConflictError while the card has an upload running (review focus 3) or when the
-   * work dir cannot hold the bytes to send (R244).
+   * then its job. An existing card keeps its stored label (R265). ConflictError when the card is
+   * ignored (R270), while it has an upload running (review focus 3) or when the work dir cannot
+   * hold the bytes to send (R244).
    */
   createUpload(body: unknown): Promise<{ job_id: number; send: number[] }>;
   /** Each wanted file's received offset, for a resuming browser; NotFoundError once the job ended. */
@@ -127,6 +129,8 @@ const PREVIEW_SAMPLES = 40;
 const NO_TEST = 'No connection test for this type';
 /** One upload per card at a time (R244, review focus 3). */
 const UPLOAD_RUNNING = 'An upload from this device is already running';
+/** An ignored card takes no upload: the check says so, and so does the create (R270). */
+const UPLOAD_IGNORED = 'This device is ignored. Un-ignore it on Cards.';
 /** An upload card's model, and its device's message until its job starts (R238). */
 const UPLOAD_MODEL = 'Upload';
 const RECEIVING_AT = JOB_PHASES.indexOf('receiving');
@@ -267,16 +271,22 @@ async function runPluginTest(plugins: PluginRegistry, body: PluginTestBody): Pro
 
 /**
  * The manifest's card and its classification against that card's history; nothing is written
- * (R248a). The instances are picked as the job will pick them (`mountPhase`): the card's rules,
- * then the manifest's `exporters` among the enabled instances.
+ * (R248a). An ignored card is refused (R270). The instances are picked as the job will pick them
+ * (`mountPhase`): the card's rules, then the manifest's `exporters` among the enabled instances.
+ * `manifest` is the one given with the card named by its stored label when the card exists (R265):
+ * the manifest's `card.name` names only a new card, so the registry entry, the polled device, the
+ * attach and the row all carry one name.
  */
-function classifyUpload(db: Db, app: AppSettings, manifest: UploadManifest): { volumeId: string; check: UploadCheck } {
-  const volumeId = uploadVolumeId(manifest.card.id);
-  const resolved = resolveSettings(app, parseRules(volumeRow(db, volumeId)?.rules));
+function classifyUpload(db: Db, app: AppSettings, given: UploadManifest): { volumeId: string; manifest: UploadManifest; check: UploadCheck } {
+  const volumeId = uploadVolumeId(given.card.id);
+  const row = volumeRow(db, volumeId);
+  if (row?.ignored) throw new ConflictError(UPLOAD_IGNORED);
+  const manifest = { ...given, card: { ...given.card, name: row?.label ?? given.card.name } };
+  const resolved = resolveSettings(app, parseRules(row?.rules));
   const enabled = resolved.exporters.map((i) => i.id);
   const wanted = manifest.exporters;
   const instances = wanted === undefined ? enabled : enabled.filter((id) => wanted.includes(id));
-  return { volumeId, check: classifyManifest(db, volumeId, manifest.files, resolved.extensions, instances) };
+  return { volumeId, manifest, check: classifyManifest(db, volumeId, manifest.files, resolved.extensions, instances) };
 }
 
 /** ConflictError when the work dir's filesystem cannot hold the bytes to send (R244). */
@@ -399,8 +409,7 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
     checkUpload: (body) => promised(() => classifyUpload(db, settings.get(), UploadManifestSchema.parse(body)).check),
 
     async createUpload(body) {
-      const manifest = UploadManifestSchema.parse(body);
-      const { volumeId, check } = classifyUpload(db, settings.get(), manifest);
+      const { volumeId, manifest, check } = classifyUpload(db, settings.get(), UploadManifestSchema.parse(body));
       // Two tabs uploading as the same card (review focus 3).
       if (uploads.entries().some((e) => e.volumeId === volumeId) || queue.isBusy(volumeId)) {
         throw new ConflictError(UPLOAD_RUNNING);

@@ -820,6 +820,8 @@ describe('upload commands (R238, R244, R248a)', () => {
     first: 'e'.repeat(32),
     queued: '0'.repeat(32),
     scanning: '3'.repeat(32),
+    named: '4'.repeat(32),
+    ignored: '5'.repeat(32),
   };
   let scratch: string;
   let worker: TestWorker;
@@ -969,6 +971,44 @@ describe('upload commands (R238, R244, R248a)', () => {
     expect(send).toEqual([0, 1, 2, 3, 4]);
     expect(jobOf(worker, jobId)).toMatchObject({ volume_id: volumeId });
     await finishUpload(jobId);
+  });
+
+  it('names an existing card by its stored label; the manifest’s name names only a new card (R265)', async () => {
+    const volumeId = uploadVolumeId(BROWSERS.named);
+    const first = await createUpload(BROWSERS.named);
+    expect(volumeOf(volumeId)).toMatchObject({ label: nameOf(BROWSERS.named) });
+    await finishUpload(first);
+
+    // The same browser, now sending another name (a remembered card the Dashboard could not read).
+    const renamed = await worker.post('/uploads', { ...manifestOf(BROWSERS.named), card: { id: BROWSERS.named, name: 'Kitchen iPad' } });
+    expect(renamed.status, await renamed.clone().text()).toBe(202);
+    const { job_id: second } = await json<{ job_id: number }>(renamed);
+
+    expect(volumeOf(volumeId)).toMatchObject({ label: nameOf(BROWSERS.named) });
+    expect(deviceIn(await stateOf(worker), volumeId)).toMatchObject({ jobId: second, label: nameOf(BROWSERS.named) });
+    // What the device manager's next poll takes as the row's label.
+    const polled = await new UploadSource(worker.uploads).poll();
+    expect(polled.find((d) => d.id === volumeId)).toMatchObject({ label: nameOf(BROWSERS.named) });
+    expect(worker.uploads.entryOf(second)?.manifest.card).toEqual({ id: BROWSERS.named, name: nameOf(BROWSERS.named) });
+    await finishUpload(second);
+  });
+
+  it('refuses the check and the create for an ignored card, creating nothing (R270)', async () => {
+    const volumeId = uploadVolumeId(BROWSERS.ignored);
+    worker.db.insert(volumes).values({ id: volumeId, label: nameOf(BROWSERS.ignored), model: 'Upload', fstype: 'upload', ignored: 1 }).run();
+    const refusal = { error: 'This device is ignored. Un-ignore it on Cards.' };
+
+    const check = await worker.post('/uploads/check', manifestOf(BROWSERS.ignored));
+    expect(check.status).toBe(409);
+    expect(await check.json()).toEqual(refusal);
+    const create = await worker.post('/uploads', manifestOf(BROWSERS.ignored));
+    expect(create.status).toBe(409);
+    expect(await create.json()).toEqual(refusal);
+
+    expect(jobsOfVolume(worker, volumeId)).toEqual([]);
+    expect(deviceIn(await stateOf(worker), volumeId)).toBeUndefined();
+    expect(worker.uploads.entries()).toEqual([]);
+    expect(volumeOf(volumeId)).toMatchObject({ ignored: 1 });
   });
 
   it('takes the card and the registry entry back when the job cannot be queued', async () => {

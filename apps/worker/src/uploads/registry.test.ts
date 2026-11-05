@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -103,6 +104,26 @@ function rejectionOf(p: Promise<unknown>): Promise<unknown> {
 async function advance(ms: number): Promise<void> {
   clock += ms;
   await vi.advanceTimersByTimeAsync(ms);
+}
+
+/** A chunk body the test writes by hand, once the registry is reading it (its pipeline has started the flow). */
+async function sending(registry: UploadRegistry, n: number, at: ChunkRange) {
+  const stream = new PassThrough();
+  const flowing = once(stream, 'resume');
+  const answer = registry.appendChunk(JOB, n, at, stream);
+  await flowing;
+  return { stream, answer };
+}
+
+/** Writes `bytes` to `stream` one at a time, `everyMs` apart on the fake clock, then ends it (recursive, not a loop of awaits). */
+async function trickle(stream: PassThrough, bytes: string, everyMs: number): Promise<void> {
+  stream.write(bytes.slice(0, 1));
+  if (bytes.length === 1) {
+    stream.end();
+    return;
+  }
+  await advance(everyMs);
+  return trickle(stream, bytes.slice(1), everyMs);
 }
 
 describe('UploadRegistry', () => {
@@ -233,6 +254,33 @@ describe('UploadRegistry', () => {
       JOB,
       { waiting: { reason: 'browser', gives_up_at: new Date(started + 70_000 + WINDOW_MS).toISOString() } },
     ]);
+  });
+
+  it('never marks the view waiting while a slow chunk’s bytes keep arriving across the 60 s mark (R264)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    // Seven bytes, one every 20 s: one chunk in flight for two minutes, as over a slow uplink.
+    const bytes = 'abcdefg';
+    const { registry, results } = await receiving([{ relpath: 'IMG_0001.JPG', bytes }]);
+    const { stream, answer } = await sending(registry, 0, range(0, 6, 7));
+
+    await trickle(stream, bytes, 20_000);
+    expect(await answer).toEqual({ offset: 7, done: true });
+    expect(patches).toEqual([]);
+    expect(await results).toEqual([expect.objectContaining({ n: 0, path: expect.any(String) })]);
+  });
+
+  it('clears waiting with the first bytes of a chunk, before the chunk completes (R264)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { registry } = await receiving([{ relpath: 'IMG_0001.JPG', bytes: 'hello' }]);
+    await advance(WAITING_AFTER_MS);
+    expect(patches.map(([, patch]) => Object.keys(patch.waiting ?? {}))).toEqual([['reason', 'gives_up_at']]);
+    const { stream, answer } = await sending(registry, 0, range(0, 4, 5));
+
+    stream.write('h');
+    expect(patches.at(-1)).toEqual([JOB, { waiting: undefined }]);
+    stream.end('ello');
+    expect(await answer).toEqual({ offset: 5, done: true });
+    expect(patches).toHaveLength(2);
   });
 
   it('counts the window only while receiving, then goes on without the files not sent (R242)', async () => {
