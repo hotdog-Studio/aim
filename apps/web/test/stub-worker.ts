@@ -22,6 +22,8 @@ export interface StubRawBody {
   /** Both undefined for an empty body. */
   firstChunkAt?: number;
   lastChunkAt?: number;
+  /** Set when the sender went away before the end of the body. */
+  aborted?: true;
 }
 
 /**
@@ -57,12 +59,17 @@ export interface StubWorker {
 /** A non-JSON body's length and arrival times as it streams in, so a test can tell it was not buffered upstream. */
 async function readRaw(req: IncomingMessage): Promise<StubRawBody> {
   const raw: StubRawBody = { bytes: 0 };
-  for await (const chunk of req) {
-    const now = performance.now();
-    raw.firstChunkAt ??= now;
-    raw.lastChunkAt = now;
-    raw.bytes += (chunk as Buffer).byteLength;
+  try {
+    for await (const chunk of req) {
+      const now = performance.now();
+      raw.firstChunkAt ??= now;
+      raw.lastChunkAt = now;
+      raw.bytes += (chunk as Buffer).byteLength;
+    }
+  } catch {
+    // The sender went away mid-body; `complete` below records it.
   }
+  if (!req.complete) raw.aborted = true;
   return raw;
 }
 

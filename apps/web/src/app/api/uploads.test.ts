@@ -59,6 +59,8 @@ interface RequestOpts {
   session?: boolean;
   /** false sends no X-AIM-CSRF header. */
   csrf?: boolean;
+  /** Aborts as Next aborts `req.signal` when the browser goes away. */
+  signal?: AbortSignal;
 }
 
 /** A request as the browser sends it, with the session cookie and the CSRF header unless told otherwise. */
@@ -66,7 +68,7 @@ function requestOf(method: string, url: string, o: RequestOpts = {}): Request {
   const headers = new Headers(o.headers);
   if (o.session !== false) headers.set('cookie', cookie);
   if (o.csrf !== false) headers.set(CSRF_HEADER, csrf);
-  return new Request(`http://localhost${url}`, { method, headers, body: o.body, duplex: 'half' } as RequestInit);
+  return new Request(`http://localhost${url}`, { method, headers, body: o.body, signal: o.signal, duplex: 'half' } as RequestInit);
 }
 
 const run = (route: RouteHandler, req: Request, params: Record<string, string> = {}): Promise<Response> =>
@@ -79,11 +81,20 @@ function postJson(route: RouteHandler, url: string, body: unknown, o: RequestOpt
   return run(route, requestOf('POST', url, { ...o, headers, body: text }));
 }
 
-/** A chunk PUT for job 7, file 0 with the given headers; a null header is left out. */
-function chunkRequest(body: BodyInit | ReadableStream<Uint8Array>, headers: Record<string, string | null>): Request {
-  const sent: Record<string, string> = { 'content-type': 'application/octet-stream' };
-  for (const [name, value] of Object.entries(headers)) if (value !== null) sent[name] = value;
-  return requestOf('PUT', CHUNK_URL, { headers: sent, body });
+/**
+ * A chunk PUT for job 7, file 0: `application/octet-stream` plus the given headers; a null header is
+ * left out. A string body without a content type gets undici's `text/plain`, so a typeless chunk is a
+ * Uint8Array.
+ */
+function chunkRequest(
+  body: BodyInit | ReadableStream<Uint8Array>,
+  headers: Record<string, string | null>,
+  signal?: AbortSignal,
+): Request {
+  const all: Record<string, string | null> = { 'content-type': 'application/octet-stream', ...headers };
+  const sent: Record<string, string> = {};
+  for (const [name, value] of Object.entries(all)) if (value !== null) sent[name] = value;
+  return requestOf('PUT', CHUNK_URL, { headers: sent, body, signal });
 }
 
 const putChunk = (body: BodyInit | ReadableStream<Uint8Array>, headers: Record<string, string | null>): Promise<Response> =>
@@ -288,6 +299,65 @@ describe('PUT /api/uploads/{job}/files/{n}', () => {
     expect(await answers[2]!.json()).toEqual({ error: 'Chunk too large' });
     expect([missing, unreadable, tooLarge].map((r) => r.bodyUsed)).toEqual([false, false, false]);
     expect(s.calls).toEqual([]);
+  });
+
+  it.each(['text/plain', 'application/json', 'multipart/form-data; boundary=x'])(
+    'answers 415 for a %s chunk and never calls the worker (R256)',
+    async (type) => {
+      const s = await startStub({});
+      const res = await putChunk('abcdef', { 'content-type': type, 'content-range': RANGE, 'content-length': '6' });
+      expect(res.status).toBe(415);
+      expect(await res.json()).toEqual({ error: 'Chunks must be sent as application/octet-stream' });
+      expect(s.calls).toEqual([]);
+    },
+  );
+
+  it('forwards a chunk sent without a content type as application/octet-stream (R256)', async () => {
+    let type: string | undefined;
+    const s = await startStub({
+      'PUT /uploads/7/files/0': (req) => {
+        type = req.headers['content-type'];
+        return { status: 200, body: { offset: 6, done: true } };
+      },
+    });
+    const req = chunkRequest(new Uint8Array(6), { 'content-type': null, 'content-range': RANGE, 'content-length': '6' });
+    expect(req.headers.has('content-type')).toBe(false);
+    const res = await run(chunkRoute.PUT, req, { job: '7', n: '0' });
+    expect(res.status).toBe(200);
+    expect(type).toBe('application/octet-stream');
+    expect(s.calls).toMatchObject([{ method: 'PUT', body: { bytes: 6 } }]);
+  });
+
+  it('ends quietly with a 499 when the browser goes away mid-chunk, and the worker request ends too (R257)', async () => {
+    const total = 3 * MiB;
+    const s = await startStub({ 'PUT /uploads/7/files/0': () => ({ status: 200, body: { offset: total, done: true } }) });
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const browser = new AbortController();
+    const piece = new Uint8Array(MiB).fill(7);
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await delay(20);
+        if (sent < 2) {
+          controller.enqueue(piece.slice());
+          sent++;
+          return;
+        }
+        // The phone sleeps after two of three pieces: Next aborts req.signal and the body fails.
+        browser.abort();
+        controller.error(new Error('aborted'));
+      },
+    });
+    const range = `bytes 0-${total - 1}/${total}`;
+    const req = chunkRequest(body, { 'content-range': range, 'content-length': String(total) }, browser.signal);
+    const res = await run(chunkRoute.PUT, req, { job: '7', n: '0' });
+    expect(res.status).toBe(499);
+    expect(res.body).toBeNull();
+    expect(logged).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(s.calls).toHaveLength(1));
+    const raw = s.calls[0]!.body as StubRawBody;
+    expect(raw.aborted).toBe(true);
+    expect(raw.bytes).toBeLessThan(total);
   });
 
   it.each([
