@@ -100,9 +100,11 @@ describe('<FilesTab>', () => {
       });
   });
 
-  describe('on a drop-folder job, whose skipped files have no rows (R245, R292)', () => {
+  describe('on a drop-folder job, whose already imported files have no rows (R245, R292, R300)', () => {
     // All counts the listed rows only: the 210 skipped files are counted by the job, not listed.
-    const dropCounts = { ...counts, all: 130 };
+    const dropCounts = { ...counts, all: 130, skippedUnlisted: 210 };
+    // One skipped file is listed (a new file every exporter found at the destination), 209 are not.
+    const mixedCounts = { ...counts, all: 131, skippedUnlisted: 209 };
 
     it('reads Skipped N (not listed) in the counts line', () => {
       cy.intercept(FILES, { body: page([file()]) });
@@ -131,6 +133,39 @@ describe('<FilesTab>', () => {
       cy.wait('@files').its('request.url').should('include', 'status=imported');
       cy.get('@files.all').should('have.length', 2);
       cy.contains('button', 'All 130').should('have.attr', 'aria-pressed', 'false');
+    });
+
+    it('keeps the Skipped button for the listed ones, then the unlisted count in muted text', () => {
+      cy.intercept(FILES, { body: page([file()]) });
+      mountTab({ counts: mixedCounts, dropJob: true });
+      cy.contains('legend', 'Filter by state')
+        .parent('fieldset')
+        .should(($group) => {
+          expect(countsLine($group)).to.equal('All 131 · Imported 118 · Skipped 210 (209 not listed) · Ignored 12 · Failed 0');
+        });
+      cy.contains('button', /^Skipped 210$/).should('exist');
+      cy.contains('span', '(209 not listed)').should('have.class', 'text-zinc-600');
+    });
+
+    it('filters to the listed skipped rows from that button', () => {
+      cy.intercept(FILES, (req) => req.reply(page(req.query.status === 'skipped' ? [skipped] : [file()]))).as('files');
+      mountTab({ counts: mixedCounts, dropJob: true });
+      cy.wait('@files');
+      cy.contains('button', 'Skipped 210').click();
+      cy.wait('@files').its('request.url').should('include', 'status=skipped');
+      cy.contains('button', 'Skipped 210').should('have.attr', 'aria-pressed', 'true');
+      cy.get('#file-8').should('exist');
+    });
+
+    it('shows only the button when every skipped file is listed', () => {
+      cy.intercept(FILES, { body: page([file()]) });
+      mountTab({ counts: { ...counts, skippedUnlisted: 0 }, dropJob: true });
+      cy.contains('legend', 'Filter by state')
+        .parent('fieldset')
+        .should(($group) => {
+          expect(countsLine($group)).to.equal('All 340 · Imported 118 · Skipped 210 · Ignored 12 · Failed 0');
+        });
+      cy.contains('button', /^Skipped 210$/).should('exist');
     });
   });
 

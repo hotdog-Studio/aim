@@ -721,8 +721,11 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
 - Files that land while a job runs wait for the next rescan.
 - A drop-folder job lists only the files it acted on: the new ones, and those that failed or were
   ignored. The files it skipped as already imported have no rows, so a camera roll of 20,000 photos
-  is not listed again on every burst. The job page's Files tab reads `Skipped N (not listed)`, a
-  count with no filter behind it, and the Skipped tile shows the same number.
+  is not listed again on every burst.
+- Skipped counts the files already imported, which have no rows, and any new file every exporter
+  found already at the destination, which is listed. When none is listed, the job page's Files tab
+  reads `Skipped N (not listed)`, with no filter behind it; otherwise the Skipped filter lists the
+  rows there are and `(M not listed)` follows it. The Skipped tile shows N.
 - A card's job still lists every file found on it.
 
 ### Files stay where they are

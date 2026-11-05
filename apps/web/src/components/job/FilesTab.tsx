@@ -160,11 +160,55 @@ function FileList({ list, exporters }: Readonly<{ list: ListBody; exporters: Exp
   );
 }
 
+interface CountsLineProps {
+  counts: Record<string, number>;
+  /** The filter in force; undefined is All. */
+  status: string | undefined;
+  dropJob: boolean;
+  onFilter: (status: string | undefined) => void;
+}
+
+/**
+ * The filter links with the job's counts, `All 340 · Imported 118 · Skipped 210 · …`, the one in
+ * force pressed. A drop job's files already imported have no rows (`counts.skippedUnlisted`, R300):
+ * when none of its skipped files is listed, Skipped is plain text, `Skipped N (not listed)`, with
+ * nothing to filter to; otherwise the Skipped filter lists the rows there are and `(M not listed)`
+ * follows it in muted text.
+ */
+function CountsLine({ counts, status, dropJob, onFilter }: Readonly<CountsLineProps>): ReactElement {
+  const shown = FILTERS.filter((f) => f.key !== 'partial' || (counts.partial ?? 0) > 0);
+  const unlisted = dropJob ? (counts.skippedUnlisted ?? 0) : 0;
+  const allUnlisted = dropJob && unlisted === (counts.skipped ?? 0);
+  return (
+    <fieldset className="mb-1 min-w-0">
+      <legend className="sr-only">Filter by state</legend>
+      {shown.map((f, i) => (
+        <Fragment key={f.key}>
+          {i > 0 && ' · '}
+          {f.key === 'skipped' && allUnlisted ? (
+            <span>{`${f.label} ${counts[f.key] ?? 0} (not listed)`}</span>
+          ) : (
+            <button type="button" aria-pressed={status === f.status} className={PRESSABLE} onClick={() => onFilter(f.status)}>
+              {`${f.label} ${counts[f.key] ?? 0}`}
+            </button>
+          )}
+          {f.key === 'skipped' && !allUnlisted && unlisted > 0 && (
+            <>
+              {' '}
+              <span className={MUTED}>{`(${unlisted} not listed)`}</span>
+            </>
+          )}
+        </Fragment>
+      ))}
+    </fieldset>
+  );
+}
+
 interface FilesTabProps {
   jobId: number;
   counts: Record<string, number>;
   exporters: ExporterName[];
-  /** A drop-folder job: its skipped files are counted by the job and have no rows. */
+  /** A drop-folder job: its files already imported are counted by the job and have no rows. */
   dropJob?: boolean;
 }
 
@@ -174,9 +218,8 @@ interface FilesTabProps {
  * the folders of every matching file. Filters, search and paging stay in this component. A
  * thumbnail strip click (`aim:show-file`, or the URL's `#file-<rowid>` changing) switches to the
  * list with no filter and no search, opens the page that holds the file's row and scrolls it into
- * view (R122). A drop-folder job (`dropJob`) lists only the files it acted on: its Skipped count
- * is the job's own, with no rows to filter to, so it reads `Skipped N (not listed)` as plain text
- * (R245, R292).
+ * view (R122). A drop-folder job (`dropJob`) lists only the files it acted on: its Skipped entry
+ * tells the listed from the unlisted (`CountsLine`; R245, R292, R300).
  */
 export function FilesTab({ jobId, counts, exporters, dropJob = false }: Readonly<FilesTabProps>): ReactElement {
   const [status, setStatus] = useState<string>();
@@ -242,26 +285,11 @@ export function FilesTab({ jobId, counts, exporters, dropJob = false }: Readonly
     setPage(next);
     setAround(undefined);
   };
-  const shown = FILTERS.filter((f) => f.key !== 'partial' || (counts.partial ?? 0) > 0);
 
   return (
     <section className="mb-4">
       <h2 className="mb-1 font-semibold">Files</h2>
-      <fieldset className="mb-1 min-w-0">
-        <legend className="sr-only">Filter by state</legend>
-        {shown.map((f, i) => (
-          <Fragment key={f.key}>
-            {i > 0 && ' · '}
-            {dropJob && f.key === 'skipped' ? (
-              <span>{`${f.label} ${counts[f.key] ?? 0} (not listed)`}</span>
-            ) : (
-              <button type="button" aria-pressed={status === f.status} className={PRESSABLE} onClick={() => filter(f.status)}>
-                {`${f.label} ${counts[f.key] ?? 0}`}
-              </button>
-            )}
-          </Fragment>
-        ))}
-      </fieldset>
+      <CountsLine counts={counts} status={status} dropJob={dropJob} onFilter={filter} />
       <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1">
         <input
           type="search"

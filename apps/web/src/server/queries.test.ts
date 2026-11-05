@@ -458,12 +458,12 @@ describe('jobFileCounts', () => {
     expect(listJobFiles(db, 1, fq({ q: 'nothing like it' })).counts).toEqual(jobFileCounts(db, 1));
   });
 
-  it('counts a card job’s skipped rows, whatever its files_skipped column holds', () => {
+  it('counts a card job’s skipped rows, whatever its files_skipped column holds, with no unlisted count', () => {
     db.sqlite.prepare('UPDATE jobs SET files_skipped = 7 WHERE id = 1').run();
     expect(jobFileCounts(db, 1)).toEqual({ ...none, all: 2, imported: 1, skipped: 1 });
   });
 
-  describe('a drop-folder job, which lists only the files it acted on (R245, R292)', () => {
+  describe('a drop-folder job, which lists only the files it acted on (R245, R292, R300)', () => {
     beforeEach(() => {
       db.insert(volumes)
         .values([
@@ -475,26 +475,45 @@ describe('jobFileCounts', () => {
         .values([
           { id: 4, volume_id: 'drop-phone', status: 'success', files_done: 1, files_skipped: 3 },
           { id: 5, volume_id: 'drop-', status: 'success', files_done: 1, files_skipped: 2 },
+          { id: 6, volume_id: 'drop-phone', status: 'success', files_done: 1, files_skipped: 3 },
+          { id: 7, volume_id: 'drop-phone', status: 'success', files_skipped: 1 },
         ])
         .run();
       db.insert(jobFiles)
         .values([
           { id: 16, job_id: 4, relpath: 'IMG_0004.HEIC', size: 7, status: 'imported' },
           { id: 17, job_id: 5, relpath: 'IMG_0005.HEIC', size: 7, status: 'imported' },
+          { id: 18, job_id: 6, relpath: 'IMG_0006.HEIC', size: 7, status: 'imported' },
+          // A new file every exporter found already at the destination: listed, and counted as skipped.
+          { id: 19, job_id: 6, relpath: 'IMG_0007.HEIC', size: 7, status: 'skipped', reason: 'at_destination' },
+          { id: 20, job_id: 7, relpath: 'IMG_0008.HEIC', size: 7, status: 'skipped', reason: 'at_destination' },
         ])
         .run();
     });
 
-    it('takes Skipped from the job, with no rows behind it; All stays the listed rows', () => {
-      expect(jobFileCounts(db, 4)).toEqual({ ...none, all: 1, imported: 1, skipped: 3 });
+    it('takes Skipped from the job, every one of them unlisted; All stays the listed rows', () => {
+      expect(jobFileCounts(db, 4)).toEqual({ ...none, all: 1, imported: 1, skipped: 3, skippedUnlisted: 3 });
     });
 
     it('does the same for the root card, drop-', () => {
-      expect(jobFileCounts(db, 5)).toEqual({ ...none, all: 1, imported: 1, skipped: 2 });
+      expect(jobFileCounts(db, 5)).toEqual({ ...none, all: 1, imported: 1, skipped: 2, skippedUnlisted: 2 });
+    });
+
+    it('tells the listed skipped rows (at_destination) from the unlisted ones', () => {
+      expect(jobFileCounts(db, 6)).toEqual({ ...none, all: 2, imported: 1, skipped: 3, skippedUnlisted: 2 });
+    });
+
+    it('has none unlisted when every skipped file is listed', () => {
+      expect(jobFileCounts(db, 7)).toEqual({ ...none, all: 1, skipped: 1, skippedUnlisted: 0 });
+    });
+
+    it('never counts below zero unlisted, whatever files_skipped holds', () => {
+      db.sqlite.prepare('UPDATE jobs SET files_skipped = 0 WHERE id = 7').run();
+      expect(jobFileCounts(db, 7).skippedUnlisted).toBe(0);
     });
 
     it('is what the job’s files API reports beside its one listed row', () => {
-      expect(listJobFiles(db, 4, fq())).toMatchObject({ total: 1, counts: { all: 1, skipped: 3 } });
+      expect(listJobFiles(db, 4, fq())).toMatchObject({ total: 1, counts: { all: 1, skipped: 3, skippedUnlisted: 3 } });
     });
   });
 });
