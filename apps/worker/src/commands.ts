@@ -4,8 +4,8 @@ import type { Readable } from 'node:stream';
 import { and, desc, eq, ne } from 'drizzle-orm';
 import { importedFileExporters, importedFiles, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { Db, JobFileRow, VolumeRow } from '@aim/core/db';
-import { ImportCommandSchema, LayoutPreviewBodySchema, PluginTestBodySchema } from '@aim/core/events';
-import type { ImportCommand, PluginTestBody } from '@aim/core/events';
+import { ImportCommandSchema, JOB_PHASES, LayoutPreviewBodySchema, PluginTestBodySchema } from '@aim/core/events';
+import type { ImportCommand, JobView, PluginTestBody } from '@aim/core/events';
 import { FolderLayoutSchema, SAMPLE_FILES, previewLayout, wallClockFromEpoch, wallClockFromIso } from '@aim/core/layout';
 import type { TokenContext, TreeNode, WallClock } from '@aim/core/layout';
 import { mediaKindOf } from '@aim/core/media';
@@ -80,8 +80,8 @@ export interface WorkerCommands {
   uploadOffsets(jobId: number): Promise<UploadOffsets>;
   /**
    * Appends one chunk of file `n`: ChunkRangeError (416) when it does not continue the file,
-   * TooLargeError (413), ConflictError (409; an UploadQueuedError while the job is queued),
-   * NotFoundError (404) once the job ended.
+   * TooLargeError (413), ConflictError (409; an UploadQueuedError while the job has not reached
+   * `receiving`), NotFoundError (404) once the job ended.
    */
   uploadChunk(jobId: number, n: number, range: ChunkRange, body: Readable): Promise<ChunkAnswer>;
   /** Goes on with what has arrived: the files not received fail `not_received` (R248b). */
@@ -109,8 +109,9 @@ export interface CommandDeps {
 }
 
 /**
- * A chunk for an upload whose job is still queued: 409 'Upload is not receiving' with
- * `queued: true`, so the browser keeps polling instead of failing the upload.
+ * A chunk for an upload whose job has not reached `receiving` yet (queued, or running through
+ * mounting and scanning, R263): 409 'Upload is not receiving' with `queued: true`, so the browser
+ * keeps polling instead of resending.
  */
 export class UploadQueuedError extends ConflictError {
   readonly queued = true;
@@ -128,6 +129,13 @@ const NO_TEST = 'No connection test for this type';
 const UPLOAD_RUNNING = 'An upload from this device is already running';
 /** An upload card's model, and its device's message until its job starts (R238). */
 const UPLOAD_MODEL = 'Upload';
+const RECEIVING_AT = JOB_PHASES.indexOf('receiving');
+
+/** The job is queued, or running in a phase before `receiving` (mounting, scanning): its upload takes no chunk yet (R263). */
+function beforeReceiving(view: Pick<JobView, 'status' | 'phase'> | undefined): boolean {
+  if (view?.status === 'queued') return true;
+  return view?.status === 'running' && JOB_PHASES.indexOf(view.phase) < RECEIVING_AT;
+}
 
 const PreviewBodySchema = LayoutPreviewBodySchema.extend({ layout: FolderLayoutSchema });
 
@@ -411,8 +419,8 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
       try {
         return await uploads.appendChunk(jobId, n, range, body);
       } catch (e) {
-        // Not receiving yet because the job waits its turn: the browser keeps polling (409 `queued`).
-        const queued = e instanceof ConflictError && e.message === NOT_RECEIVING && queue.view(jobId)?.status === 'queued';
+        // Not receiving yet (queued, mounting or scanning): the browser keeps polling (409 `queued`, R263).
+        const queued = e instanceof ConflictError && e.message === NOT_RECEIVING && beforeReceiving(queue.view(jobId));
         throw queued ? new UploadQueuedError() : e;
       }
     },

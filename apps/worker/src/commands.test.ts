@@ -20,7 +20,7 @@ import { ConflictError, ForbiddenError } from './errors.ts';
 import { allowedRoots, listDirs } from './fsdirs.ts';
 import { hashFile } from './hash.ts';
 import { DirSession } from './sources/dir-session.ts';
-import { UploadSource } from './sources/upload.ts';
+import { UploadSession, UploadSource } from './sources/upload.ts';
 
 const DCIM = 'DCIM/100MSDCF';
 const NAMES = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.JPG', 'DSC00004.JPG', 'DSC00005.JPG'];
@@ -811,7 +811,16 @@ describe('settings reload and POST /test/reset', () => {
 
 describe('upload commands (R238, R244, R248a)', () => {
   /** One sending browser per test, so no test sees another's card, job or history. */
-  const BROWSERS = { check: 'f'.repeat(32), create: 'a'.repeat(32), twice: 'b'.repeat(32), space: 'c'.repeat(32), rollback: 'd'.repeat(32), first: 'e'.repeat(32), queued: '0'.repeat(32) };
+  const BROWSERS = {
+    check: 'f'.repeat(32),
+    create: 'a'.repeat(32),
+    twice: 'b'.repeat(32),
+    space: 'c'.repeat(32),
+    rollback: 'd'.repeat(32),
+    first: 'e'.repeat(32),
+    queued: '0'.repeat(32),
+    scanning: '3'.repeat(32),
+  };
   let scratch: string;
   let worker: TestWorker;
   /** The `five` card's photos as a browser hashes them, and their bytes. */
@@ -998,4 +1007,39 @@ describe('upload commands (R238, R244, R248a)', () => {
     // One photo arrived and was exported; the other four were never sent.
     expect(await finishUpload(queued)).toMatchObject({ status: 'partial', files_done: 1, files_failed: 4 });
   });
+
+  it('answers a chunk while the job is still scanning 409 with queued: true (R263)', async () => {
+    let release = (): void => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const list = UploadSession.prototype.list;
+    // The scan reads the listing only once the gate opens, so the job stays in `scanning`.
+    vi.spyOn(UploadSession.prototype, 'list').mockImplementation(function (this: UploadSession) {
+      return afterGate(gate, list.call(this));
+    });
+    const jobId = await createUpload(BROWSERS.scanning);
+    await vi.waitFor(async () => expect(await offsetsOf(jobId)).toMatchObject({ status: 'running', phase: 'scanning' }), {
+      timeout: 10_000,
+      interval: 50,
+    });
+
+    const range = { 'Content-Range': `bytes 0-${files[0]!.size - 1}/${files[0]!.size}` };
+    const early = await worker.put(`/uploads/${jobId}/files/0`, bytes[0]!, range);
+    expect(early.status).toBe(409);
+    expect(await early.json()).toEqual({ error: 'Upload is not receiving', queued: true });
+
+    release();
+    await vi.waitFor(async () => expect((await offsetsOf(jobId)).phase).toBe('receiving'), { timeout: 10_000, interval: 50 });
+    const chunk = await worker.put(`/uploads/${jobId}/files/0`, bytes[0]!, range);
+    expect(await chunk.json()).toEqual({ offset: files[0]!.size, done: true });
+    // The photo landed (imported, or already at the destination from an earlier test); four never came.
+    expect(await finishUpload(jobId)).toMatchObject({ status: 'partial', files_failed: 4 });
+  });
 });
+
+/** `items`, once `gate` has opened. */
+async function* afterGate<T>(gate: Promise<void>, items: AsyncIterable<T>): AsyncGenerator<T> {
+  await gate;
+  yield* items;
+}
