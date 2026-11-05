@@ -1,6 +1,7 @@
 import {
   AppSettingsSchema,
   DEFAULT_EXTENSIONS,
+  GeneralSettingsSchema,
   TransformInstanceSchema,
   defaultSettings,
   normaliseSettings,
@@ -15,7 +16,7 @@ test('defaults match the spec table', () => {
   expect(s.general).toEqual({
     auto_import: true, require_dcim: true, unmount_when_done: true, extensions: DEFAULT_EXTENSIONS,
     poll_interval_s: 3, max_concurrent_jobs: 2, ask_on_new_card: false, thumbnails: true, thumb_size: 160,
-    upload_resume_window_s: 1800,
+    drop_settle_s: 60, drop_rescan_s: 300, upload_resume_window_s: 1800,
   });
   expect(s.exporters).toEqual([]);
 });
@@ -82,6 +83,24 @@ describe('hardening', () => {
     const report = settingsFromEnvReport({ AIM_UPLOAD_RESUME_WINDOW_S: '59' });
     expect(report.values).toEqual({});
     expect(report.rejected.map((r) => [r.env, r.value])).toEqual([['AIM_UPLOAD_RESUME_WINDOW_S', '59']]);
+  });
+
+  it.each([
+    ['drop_settle_s', 5, 3600],
+    ['drop_rescan_s', 30, 86400],
+  ] as const)('%s takes whole seconds from %i to %i', (key, min, max) => {
+    const accepts = (n: number): boolean => GeneralSettingsSchema.safeParse({ [key]: n }).success;
+    expect([min - 1, min, min + 0.5, max, max + 1].map(accepts)).toEqual([false, true, false, true, false]);
+  });
+
+  it('drop_settle_s and drop_rescan_s seed from AIM_DROP_SETTLE_S and AIM_DROP_RESCAN_S within their ranges', () => {
+    expect(settingsFromEnv({ AIM_DROP_SETTLE_S: '5', AIM_DROP_RESCAN_S: '86400' })).toEqual({ drop_settle_s: 5, drop_rescan_s: 86400 });
+    const report = settingsFromEnvReport({ AIM_DROP_SETTLE_S: '3601', AIM_DROP_RESCAN_S: '29' });
+    expect(report.values).toEqual({});
+    expect(report.rejected.map((r) => [r.env, r.value])).toEqual([
+      ['AIM_DROP_SETTLE_S', '3601'],
+      ['AIM_DROP_RESCAN_S', '29'],
+    ]);
   });
 
   it('parseSettings parses a JSON string and treats invalid JSON as defaults', () => {

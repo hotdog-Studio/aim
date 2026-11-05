@@ -50,3 +50,34 @@ describe('<ImportBehaviour> upload patience', () => {
     cy.contains('label', PATIENCE).parent().should('contain.text', 'Too small: expected number to be >=60');
   });
 });
+
+describe('<ImportBehaviour> drop folder times (R282)', () => {
+  const DROP = [
+    { label: 'Drop folder settle (seconds)', key: 'drop_settle_s', stored: 120, min: '5', max: '3600' },
+    { label: 'Drop folder rescan (seconds)', key: 'drop_rescan_s', stored: 900, min: '30', max: '86400' },
+  ] as const;
+
+  for (const { label, key, stored, min, max } of DROP) {
+    it(`shows the stored ${key} in seconds, with the schema's range`, () => {
+      cy.mount(<Section general={{ ...defaultSettings().general, [key]: stored }} onSend={cy.stub()} />);
+      cy.contains('label', label)
+        .find('input')
+        .should('have.value', String(stored))
+        .and('have.attr', 'type', 'number')
+        .and('have.attr', 'min', min)
+        .and('have.attr', 'max', max);
+      cy.contains('label', label).parent().should('contain.text', `${min}–${max}`);
+    });
+  }
+
+  it('sends edited drop times back as numbers, and keeps the stored ones when untouched', () => {
+    const general = { ...defaultSettings().general, drop_settle_s: 120, drop_rescan_s: 900 };
+    cy.mount(<Section general={general} onSend={cy.stub().as('send')} />);
+    cy.contains('button', 'Send').click();
+    cy.get('@send').its('lastCall.args.0').should('deep.equal', general);
+    cy.contains('label', 'Drop folder settle (seconds)').find('input').clear().type('30');
+    cy.contains('label', 'Drop folder rescan (seconds)').find('input').clear().type('600');
+    cy.contains('button', 'Send').click();
+    cy.get('@send').its('lastCall.args.0').should('deep.equal', { ...general, drop_settle_s: 30, drop_rescan_s: 600 });
+  });
+});

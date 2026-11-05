@@ -17,30 +17,42 @@ export async function dirHasDcim(root: string): Promise<boolean> {
 }
 
 /**
- * A session over a plain directory: a mounted card or a fake one. It counts as closed from the
- * moment `close()` starts: a read racing the unmount would see the bare mount point, not the card,
- * so it is refused, and every `close()` resolves only once the one unmount has ended.
+ * `kind: 'drop'` makes the session a drop folder's (the scan walks it whole and DCIM never gates
+ * it); `maxDepth` limits the listing (`1` = the root's own files, for the drop folder's root card).
+ */
+export interface DirSessionOptions { kind?: 'drop'; maxDepth?: number }
+
+/**
+ * A session over a plain directory: a mounted card, a fake one or a drop folder. It counts as
+ * closed from the moment `close()` starts: a read racing the unmount would see the bare mount
+ * point, not the card, so it is refused, and every `close()` resolves only once the one unmount
+ * has ended.
  */
 export class DirSession implements SourceSession {
   volumeId: string;
   root: string;
+  readonly kind?: 'drop';
+  private readonly maxDepth: number | undefined;
   private readonly onClose: () => Promise<void>;
   private closing: Promise<void> | undefined;
 
-  constructor(volumeId: string, root: string, onClose: () => Promise<void>) {
+  constructor(volumeId: string, root: string, onClose: () => Promise<void>, options: DirSessionOptions = {}) {
     this.volumeId = volumeId;
     this.root = root;
     this.onClose = onClose;
+    this.kind = options.kind;
+    this.maxDepth = options.maxDepth;
   }
 
+  /** A drop folder is never gated: like an upload, it has no DCIM to look for. */
   hasDcim(): Promise<boolean> {
-    return dirHasDcim(this.root);
+    return this.kind === 'drop' ? Promise.resolve(true) : dirHasDcim(this.root);
   }
 
-  /** Lists everything, hidden files included; the scanner decides what to ignore. */
+  /** Lists everything (down to `maxDepth`), hidden files included; the scanner decides what to ignore. */
   async *list(): AsyncIterable<SourceFile> {
     this.assertOpen();
-    for await (const f of walkDir(this.root, { skipHidden: false })) {
+    for await (const f of walkDir(this.root, { skipHidden: false, maxDepth: this.maxDepth })) {
       // A walk the unmount overtook goes on in the bare mount point.
       this.assertOpen();
       yield f;

@@ -31,6 +31,33 @@ function slowUnmount() {
 
 const tick = (): Promise<void> => new Promise((r) => setImmediate(r));
 
+async function listed(session: DirSession): Promise<string[]> {
+  const relpaths: string[] = [];
+  for await (const f of session.list()) relpaths.push(f.relpath);
+  return relpaths;
+}
+
+describe('DirSession options', () => {
+  it('without options has no kind, looks for DCIM and lists the whole tree', async () => {
+    const session = new DirSession('card', root, async () => {});
+    expect([session.kind, await session.hasDcim(), await listed(session)]).toEqual([undefined, true, ['DCIM/100X/A.JPG', 'DCIM/100X/B.JPG']]);
+  });
+
+  it('a drop session carries kind drop and is never gated by DCIM', async () => {
+    const folder = path.join(root, 'phone');
+    await mkdir(folder);
+    const session = new DirSession('drop-phone', folder, async () => {}, { kind: 'drop' });
+    expect([session.kind, await session.hasDcim()]).toEqual(['drop', true]);
+  });
+
+  it('maxDepth 1 lists only the files at the root, never the folders under it', async () => {
+    await writeFile(path.join(root, 'TOP.JPG'), 't');
+    await writeFile(path.join(root, '.stignore'), 's');
+    const session = new DirSession('drop-', root, async () => {}, { kind: 'drop', maxDepth: 1 });
+    expect(await listed(session)).toEqual(['.stignore', 'TOP.JPG']);
+  });
+});
+
 describe('DirSession.close', () => {
   it('makes a second close() wait for the unmount the first one started, and unmounts once', async () => {
     const { session, state, end } = slowUnmount();

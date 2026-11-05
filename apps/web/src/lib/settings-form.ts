@@ -20,7 +20,7 @@ type InstanceLists = Pick<AppSettings, 'exporters' | 'transforms' | 'notifiers'>
 // ── Import behaviour ─────────────────────────────────────────────────────────
 
 const FLAGS = ['auto_import', 'require_dcim', 'unmount_when_done', 'ask_on_new_card', 'thumbnails'] as const;
-const NUMBERS = ['poll_interval_s', 'max_concurrent_jobs', 'thumb_size', 'upload_resume_window_s'] as const;
+const NUMBERS = ['poll_interval_s', 'max_concurrent_jobs', 'thumb_size', 'drop_settle_s', 'drop_rescan_s', 'upload_resume_window_s'] as const;
 export type GeneralFlag = (typeof FLAGS)[number];
 export type GeneralNumber = (typeof NUMBERS)[number];
 
@@ -38,6 +38,8 @@ export function generalFormOf(general: GeneralSettings): GeneralForm {
     poll_interval_s: String(general.poll_interval_s),
     max_concurrent_jobs: String(general.max_concurrent_jobs),
     thumb_size: String(general.thumb_size),
+    drop_settle_s: String(general.drop_settle_s),
+    drop_rescan_s: String(general.drop_rescan_s),
     upload_resume_window_s: String(general.upload_resume_window_s),
   };
 }

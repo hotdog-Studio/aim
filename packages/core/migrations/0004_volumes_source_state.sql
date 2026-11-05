@@ -1,0 +1,1 @@
+ALTER TABLE `volumes` ADD `source_state` text;

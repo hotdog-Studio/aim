@@ -13,6 +13,8 @@ export const GeneralSettingsSchema = z.object({
   ask_on_new_card: z.boolean().default(false),
   thumbnails: z.boolean().default(true),
   thumb_size: z.number().int().min(64).max(512).default(160),
+  drop_settle_s: z.number().int().min(5).max(3600).default(60),
+  drop_rescan_s: z.number().int().min(30).max(86400).default(300),
   upload_resume_window_s: z.number().int().min(60).max(86400).default(1800),
 });
 

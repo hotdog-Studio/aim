@@ -38,6 +38,7 @@ export const volumes = sqliteTable('volumes', {
   rules: text('rules'),
   first_seen: text('first_seen'),
   last_seen: text('last_seen'),
+  source_state: text('source_state'),
 });
 
 export const jobs = sqliteTable(

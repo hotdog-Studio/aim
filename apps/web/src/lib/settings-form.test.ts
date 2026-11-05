@@ -86,6 +86,20 @@ describe('the Import behaviour form', () => {
     expect(generalFrom({ ...form, upload_resume_window_s: '' })).not.toHaveProperty('upload_resume_window_s');
     expect(generalClaims()).toContainEqual({ path: 'general.upload_resume_window_s', nested: false });
   });
+
+  it('holds the drop folder settle and rescan times as text and keeps them on the way back (R282)', () => {
+    const general = { ...defaultSettings().general, drop_settle_s: 120, drop_rescan_s: 900 };
+    const form = generalFormOf(general);
+    expect([form.drop_settle_s, form.drop_rescan_s]).toEqual(['120', '900']);
+    expect(generalFrom(form)).toEqual(general);
+    expect(generalFrom({ ...form, drop_settle_s: '5', drop_rescan_s: '' })).toEqual({ ...general, drop_settle_s: 5, drop_rescan_s: undefined });
+    expect(generalClaims()).toEqual(
+      expect.arrayContaining([
+        { path: 'general.drop_settle_s', nested: false },
+        { path: 'general.drop_rescan_s', nested: false },
+      ]),
+    );
+  });
 });
 
 describe('pipeline order', () => {

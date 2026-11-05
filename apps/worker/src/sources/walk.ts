@@ -13,7 +13,8 @@ export function isHiddenPath(relpath: string): boolean {
   return segments.some((s) => s.startsWith('.'));
 }
 
-function errorText(e: unknown): string {
+/** A file-system error as a walk reports it: its code (`EACCES`), else its message. */
+export function errorText(e: unknown): string {
   const code = (e as NodeJS.ErrnoException | undefined)?.code;
   return code ?? (e instanceof Error ? e.message : String(e));
 }
@@ -29,17 +30,20 @@ export function compareCodeUnits(a: string, b: string): number {
   return 0;
 }
 
-/** One directory entry: a readable file, the subtree under a directory, or a read failure. */
-async function* visit(
-  abs: string,
-  rel: string,
-  skipHidden: boolean,
-): AsyncGenerator<SourceFile, void, undefined> {
+/**
+ * `under` restricts the walk to one top-level directory, matched case-insensitively. `maxDepth`
+ * caps the segments of a yielded relpath: a directory at that depth is not entered (`1` = the
+ * root's own files).
+ */
+export interface WalkOptions { skipHidden: boolean; under?: string; maxDepth?: number }
+
+/** One directory entry, `depth` segments below the root: a readable file, the subtree under a directory, or a read failure. */
+async function* visit(abs: string, rel: string, depth: number, opts: WalkOptions): AsyncGenerator<SourceFile, void, undefined> {
   try {
     const st = await lstat(abs);
     if (st.isSymbolicLink()) return;
     if (st.isDirectory()) {
-      yield* walk(abs, rel, skipHidden);
+      yield* walk(abs, rel, depth, opts);
     } else if (st.isFile()) {
       await access(abs, constants.R_OK);
       yield { relpath: rel, size: st.size, mtime: Math.round(st.mtimeMs) };
@@ -49,11 +53,9 @@ async function* visit(
   }
 }
 
-async function* walk(
-  abs: string,
-  rel: string,
-  skipHidden: boolean,
-): AsyncGenerator<SourceFile, void, undefined> {
+/** The entries of the directory `depth` segments below the root; none once `maxDepth` is reached. */
+async function* walk(abs: string, rel: string, depth: number, opts: WalkOptions): AsyncGenerator<SourceFile, void, undefined> {
+  if (opts.maxDepth !== undefined && depth >= opts.maxDepth) return;
   let names: string[];
   try {
     names = await readdir(abs);
@@ -64,21 +66,15 @@ async function* walk(
   names.sort(compareCodeUnits);
   for (const name of names) {
     const childRel = rel === '' ? name : `${rel}/${name}`;
-    if (skipHidden && isHiddenPath(childRel)) continue;
-    yield* visit(path.join(abs, name), childRel, skipHidden);
+    if (opts.skipHidden && isHiddenPath(childRel)) continue;
+    yield* visit(path.join(abs, name), childRel, depth + 1, opts);
   }
 }
 
-/**
- * Walks `root` with lstat only: symlinks are never followed or yielded. Relpaths are POSIX.
- * `under` restricts the walk to one top-level directory, matched case-insensitively.
- */
-export async function* walkDir(
-  root: string,
-  opts: { skipHidden: boolean; under?: string },
-): AsyncIterable<SourceFile> {
+/** Walks `root` with lstat only: symlinks are never followed or yielded. Relpaths are POSIX. */
+export async function* walkDir(root: string, opts: WalkOptions): AsyncIterable<SourceFile> {
   if (opts.under === undefined) {
-    yield* walk(root, '', opts.skipHidden);
+    yield* walk(root, '', 0, opts);
     return;
   }
   let names: string[];
@@ -100,6 +96,6 @@ export async function* walkDir(
       yield failed(name, e);
       continue;
     }
-    yield* walk(path.join(root, name), name, opts.skipHidden);
+    yield* walk(path.join(root, name), name, 1, opts);
   }
 }

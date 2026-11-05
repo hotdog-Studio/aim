@@ -101,6 +101,7 @@ describe('makeExportContext', () => {
       rules: null,
       first_seen: null,
       last_seen: null,
+      source_state: null,
     };
     const ctx = makeExportContext({
       jobId: 7,

@@ -15,7 +15,8 @@
     "./notifications": "./src/notifications.ts",
     "./layout": "./src/layout/index.ts",
     "./media": "./src/media.ts",
-    "./upload": "./src/upload.ts"
+    "./upload": "./src/upload.ts",
+    "./drop": "./src/drop.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"

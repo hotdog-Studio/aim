@@ -116,15 +116,20 @@ test('migrateDb indexes job_files by job, and by relpath then job', () => {
   expect(jobFilesIndexes(db)).toEqual({ ix_job_files_job: ['job_id'], ix_job_files_relpath_job: ['relpath', 'job_id'] });
 });
 
-/** A copy of the migrations folder without its newest entry: it migrates a database to the version before. */
-function previousMigrations(): string {
+/**
+ * A copy of the migrations folder that stops before the entry tagged `tag` (default: before the
+ * newest entry): it migrates a database to the version before that migration.
+ */
+function previousMigrations(tag?: string): string {
   const full = coreMigrationsFolder();
   const journal = JSON.parse(fs.readFileSync(path.join(full, 'meta', '_journal.json'), 'utf8')) as {
     entries: Array<{ tag: string }>;
   };
+  const end = tag === undefined ? journal.entries.length - 1 : journal.entries.findIndex((e) => e.tag === tag);
+  if (end < 0) throw new Error(`no migration tagged ${tag}`);
   const previous = path.join(tmp, 'previous');
   fs.mkdirSync(path.join(previous, 'meta'), { recursive: true });
-  const older = journal.entries.slice(0, -1);
+  const older = journal.entries.slice(0, end);
   for (const { tag } of older) fs.copyFileSync(path.join(full, `${tag}.sql`), path.join(previous, `${tag}.sql`));
   fs.writeFileSync(path.join(previous, 'meta', '_journal.json'), JSON.stringify({ ...journal, entries: older }));
   return previous;
@@ -152,7 +157,7 @@ test('the newest migration applies to a database at the version before it, keepi
 test('migration 0003 backfills per-instance rows from past results', () => {
   const db = openDb(path.join(tmp, 'aim.db'));
   try {
-    migrateDb(db, { migrationsFolder: previousMigrations() });
+    migrateDb(db, { migrationsFolder: previousMigrations('0003_imported_file_exporters') });
     const run = (sql: string) => db.sqlite.prepare(sql).run();
     run("insert into volumes (id) values ('v')");
     run("insert into jobs (id, volume_id, status) values (4, 'v', 'partial')");

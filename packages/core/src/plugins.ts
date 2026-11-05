@@ -57,7 +57,12 @@ export function isExporterType(x: unknown): x is ExporterType { return isPluginO
 export function isTransformerType(x: unknown): x is TransformerType { return isPluginOfKind(x, 'transformer'); }
 export function isNotifierType(x: unknown): x is NotifierType { return isPluginOfKind(x, 'notifier'); }
 
-export interface DeviceInfo { id: string; sourceKind: 'block' | 'ptp' | 'fake' | 'drop' | 'upload'; devPath?: string; port?: string; label?: string; vendor?: string; model?: string; fstype?: string; size?: number; uuid?: string; busy?: boolean }
+/**
+ * `settling`: a drop folder whose fingerprint has not held for `drop_settle_s` yet: shown
+ * `detected` with "Settling…", not gated. `revision`: a drop folder's fingerprint text
+ * (`revisionOf`); a change on a `done` device re-admits it.
+ */
+export interface DeviceInfo { id: string; sourceKind: 'block' | 'ptp' | 'fake' | 'drop' | 'upload'; devPath?: string; port?: string; label?: string; vendor?: string; model?: string; fstype?: string; size?: number; uuid?: string; busy?: boolean; settling?: true; revision?: string }
 /** `xxh128`: 32 lower-case hex, an upload manifest's content hash (the dedupe resolves it to the key it was imported under). */
 export interface SourceFile { relpath: string; size: number; mtime: number; readError?: string; xxh128?: string }
 /** A file `materializeMany` was given (the same object), with its local path or why it could not be read. */

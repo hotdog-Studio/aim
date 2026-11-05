@@ -80,6 +80,21 @@ describe('walkDir', () => {
     expect(await collect(walkDir(root, { skipHidden: false, under: 'NOPE' }))).toEqual([]);
   });
 
+  it('maxDepth 1 yields only the files at the root, hidden ones included, and never descends', async () => {
+    await writeFile(path.join(root, 'TOP.JPG'), 'abc');
+    await writeFile(path.join(root, '.stignore'), 'x');
+    expect(names(await collect(walkDir(root, { skipHidden: false, maxDepth: 1 })))).toEqual(['.stignore', 'TOP.JPG']);
+  });
+
+  it('maxDepth 2 descends one level: files two segments deep, nothing deeper', async () => {
+    expect(names(await collect(walkDir(root, { skipHidden: false, maxDepth: 2 })))).toEqual(['.Trashes/x', 'MISC/y.bin']);
+  });
+
+  it('maxDepth counts the under directory as the first level', async () => {
+    const atDepth = async (maxDepth: number) => names(await collect(walkDir(root, { skipHidden: false, under: 'DCIM', maxDepth })));
+    expect([await atDepth(2), await atDepth(3)]).toEqual([[], ['DCIM/100X/._A.JPG', 'DCIM/100X/A.JPG']]);
+  });
+
   it('skips symlinks to files and directories', async (ctx) => {
     await writeFile(path.join(outside, 'secret.txt'), 'secret');
     try {

@@ -79,6 +79,7 @@ const volume = (o: Partial<VolumeListItem> = {}): VolumeListItem => ({
   rules: null,
   first_seen: '2026-10-20T10:00:00.000Z',
   last_seen: '2026-11-04T10:00:00.000Z',
+  source_state: null,
   job_count: 3,
   file_count: 340,
   last_job_at: null,
