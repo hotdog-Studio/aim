@@ -457,6 +457,46 @@ describe('jobFileCounts', () => {
   it('is what a filtered page of files reports', () => {
     expect(listJobFiles(db, 1, fq({ q: 'nothing like it' })).counts).toEqual(jobFileCounts(db, 1));
   });
+
+  it('counts a card job’s skipped rows, whatever its files_skipped column holds', () => {
+    db.sqlite.prepare('UPDATE jobs SET files_skipped = 7 WHERE id = 1').run();
+    expect(jobFileCounts(db, 1)).toEqual({ ...none, all: 2, imported: 1, skipped: 1 });
+  });
+
+  describe('a drop-folder job, which lists only the files it acted on (R245, R292)', () => {
+    beforeEach(() => {
+      db.insert(volumes)
+        .values([
+          { id: 'drop-phone', label: 'phone', model: 'Drop folder', fstype: 'drop' },
+          { id: 'drop-', label: 'drop', model: 'Drop folder', fstype: 'drop' },
+        ])
+        .run();
+      db.insert(jobs)
+        .values([
+          { id: 4, volume_id: 'drop-phone', status: 'success', files_done: 1, files_skipped: 3 },
+          { id: 5, volume_id: 'drop-', status: 'success', files_done: 1, files_skipped: 2 },
+        ])
+        .run();
+      db.insert(jobFiles)
+        .values([
+          { id: 16, job_id: 4, relpath: 'IMG_0004.HEIC', size: 7, status: 'imported' },
+          { id: 17, job_id: 5, relpath: 'IMG_0005.HEIC', size: 7, status: 'imported' },
+        ])
+        .run();
+    });
+
+    it('takes Skipped from the job, with no rows behind it; All stays the listed rows', () => {
+      expect(jobFileCounts(db, 4)).toEqual({ ...none, all: 1, imported: 1, skipped: 3 });
+    });
+
+    it('does the same for the root card, drop-', () => {
+      expect(jobFileCounts(db, 5)).toEqual({ ...none, all: 1, imported: 1, skipped: 2 });
+    });
+
+    it('is what the job’s files API reports beside its one listed row', () => {
+      expect(listJobFiles(db, 4, fq())).toMatchObject({ total: 1, counts: { all: 1, skipped: 3 } });
+    });
+  });
 });
 
 describe('allJobFiles', () => {

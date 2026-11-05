@@ -14,12 +14,14 @@ services:
       # Optional: the login, created or refreshed on every start. Leave out to use /setup.
       - AIM_USERNAME=
       # - AIM_PASSWORD=change-me
+      # - AIM_DROP_DIR=/drop # optional: import from the drop folder below
     volumes:
       - ./config:/config # database, settings, worker token, plugins
       - ~/.config/rclone:/config/rclone # your existing rclone.conf
       - /srv/photos/inbox:/import # copy destination
       - /dev:/dev # hot-plugged devices appear
       - /run/udev:/run/udev:ro # lets lsblk read labels/UUIDs
+      # - /srv/photos/drop:/drop:ro # optional drop folder: Syncthing, SMB, rsync or scripts write here
     # Hardened alternative to `privileged: true` (test it per kernel; docs/deploy.md): drop the
     # privileged line and use these. AppArmor hosts also need the security_opt line, and PTP
     # cameras (USB, char major 189) need the second rule.

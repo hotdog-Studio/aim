@@ -1,6 +1,7 @@
 import { getTableColumns } from 'drizzle-orm';
 import { jobs } from '@aim/core/db';
 import type { Db, ExportResultRow, JobFileRow, JobLogRow, JobRow, VolumeRow } from '@aim/core/db';
+import { isDropVolume } from '@aim/core/drop';
 import { FILE_STATUSES } from '@aim/core/events';
 import type { JobFilesQuery, JobsQuery } from '@aim/core/events';
 import type { TreeNode } from '@aim/core/layout';
@@ -344,7 +345,11 @@ function filesWhere(jobId: number, q: JobFilesFilter): { where: string; params: 
   return { where: whereOf(clauses), params };
 }
 
-/** The job's files per state, and `all`: every state is a key, zero when the job has none. */
+/**
+ * The job's files per state, and `all`: every state is a key, zero when the job has none. A
+ * drop-folder job lists only the files it acted on, so its `skipped` is the job's own
+ * `files_skipped`, with no rows behind it, and `all` stays the rows it lists (R245, R292).
+ */
 export function jobFileCounts(db: Db, jobId: number): Record<string, number> {
   const counts: Record<string, number> = { all: 0 };
   for (const status of FILE_STATUSES) counts[status] = 0;
@@ -355,6 +360,10 @@ export function jobFileCounts(db: Db, jobId: number): Record<string, number> {
     counts.all = (counts.all ?? 0) + g.n;
     if (g.status !== null) counts[g.status] = g.n;
   }
+  const job = db.sqlite.prepare('SELECT volume_id, files_skipped FROM jobs WHERE id = ?').get(jobId) as
+    | { volume_id: string | null; files_skipped: number | null }
+    | undefined;
+  if (job !== undefined && isDropVolume(job.volume_id ?? '')) counts.skipped = job.files_skipped ?? 0;
   return counts;
 }
 

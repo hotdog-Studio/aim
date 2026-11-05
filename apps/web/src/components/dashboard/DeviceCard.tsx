@@ -119,9 +119,10 @@ function Progress({ job, name }: Readonly<{ job: JobView; name: string }>): Reac
  * One bordered row per connected volume: name, model, size and state badge on the left, the
  * actions on the right; progress while importing; new-file count, warning and notes below.
  * A drop folder or an upload has nothing to unmount or remove: no Unmount, and `done` reads
- * "Imported"; an upload's model reads "Upload", it offers no Import ▾ (it queues its own job), and
- * while its browser is quiet the row turns amber and offers "Go on without the rest" beside Cancel
- * (R243, R248c).
+ * "Imported". A drop folder still changing is `detected` with the worker's "Settling…" as its
+ * note, and Import ▾ imports it at once (R248). An upload's model reads "Upload", it offers no
+ * Import ▾ (it queues its own job), and while its browser is quiet the row turns amber and offers
+ * "Go on without the rest" beside Cancel (R243, R248c).
  * The cancel prompt takes the focus on No, the safe choice, and its buttons are described by its
  * question; once it closes, the focus goes back to Cancel (while the import still shows it).
  */
@@ -178,7 +179,8 @@ export function DeviceCard({
   const name = device.nickname ?? device.label ?? device.id;
   // An upload's "device" is the sending browser: the row names the source instead.
   const model = device.sourceKind === 'upload' ? 'Upload' : [device.vendor, device.model].filter(Boolean).join(' ');
-  // The worker's note ('Auto-import is off', 'Unmounted'); an error's is already the badge.
+  // The worker's note ('Auto-import is off', 'Unmounted', a drop folder's 'Settling…'); an error's
+  // is already the badge.
   const note = device.state !== 'error' && device.message !== device.warning ? device.message : undefined;
 
   return (

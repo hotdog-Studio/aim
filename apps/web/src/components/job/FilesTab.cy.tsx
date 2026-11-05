@@ -70,8 +70,8 @@ function countsLine($group: JQuery): string {
   return $group.text().replace(/^Filter by state/, '');
 }
 
-function mountTab(o: Partial<{ counts: Record<string, number> }> = {}): void {
-  cy.mount(<FilesTab jobId={1} counts={o.counts ?? counts} exporters={exporters} />);
+function mountTab(o: Partial<{ counts: Record<string, number>; dropJob: boolean }> = {}): void {
+  cy.mount(<FilesTab jobId={1} counts={o.counts ?? counts} exporters={exporters} dropJob={o.dropJob} />);
 }
 
 describe('<FilesTab>', () => {
@@ -98,6 +98,40 @@ describe('<FilesTab>', () => {
       .should(($group) => {
         expect(countsLine($group)).to.equal('All 340 · Imported 118 · Partial 3 · Skipped 210 · Ignored 12 · Failed 0');
       });
+  });
+
+  describe('on a drop-folder job, whose skipped files have no rows (R245, R292)', () => {
+    // All counts the listed rows only: the 210 skipped files are counted by the job, not listed.
+    const dropCounts = { ...counts, all: 130 };
+
+    it('reads Skipped N (not listed) in the counts line', () => {
+      cy.intercept(FILES, { body: page([file()]) });
+      mountTab({ counts: dropCounts, dropJob: true });
+      cy.contains('legend', 'Filter by state')
+        .parent('fieldset')
+        .should(($group) => {
+          expect(countsLine($group)).to.equal('All 130 · Imported 118 · Skipped 210 (not listed) · Ignored 12 · Failed 0');
+        });
+    });
+
+    it('shows Skipped as plain text, not a button: there is nothing to filter to', () => {
+      cy.intercept(FILES, { body: page([file()]) });
+      mountTab({ counts: dropCounts, dropJob: true });
+      cy.contains('Skipped 210 (not listed)').should('match', 'span').and('not.have.attr', 'tabindex');
+      cy.contains('button', /^Skipped/).should('not.exist');
+      cy.contains('legend', 'Filter by state').parent('fieldset').find('button').should('have.length', 4);
+    });
+
+    it('requests nothing when the Skipped text is clicked: the next request is the next filter’s', () => {
+      cy.intercept(FILES, { body: page([file()]) }).as('files');
+      mountTab({ counts: dropCounts, dropJob: true });
+      cy.wait('@files');
+      cy.contains('Skipped 210 (not listed)').click();
+      cy.contains('button', 'Imported 118').click();
+      cy.wait('@files').its('request.url').should('include', 'status=imported');
+      cy.get('@files.all').should('have.length', 2);
+      cy.contains('button', 'All 130').should('have.attr', 'aria-pressed', 'false');
+    });
   });
 
   it('lists the files one line each: path in mono, size, state badge and reason, anchored by rowid', () => {

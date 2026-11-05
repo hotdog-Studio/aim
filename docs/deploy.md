@@ -25,9 +25,16 @@ environment instead, uncomment `AIM_USERNAME` and `AIM_PASSWORD` (8 characters o
 | `/srv/photos/inbox` | `/import` | the folder exporter's default destination |
 | `/dev` | `/dev` | cards and cameras appear as they are plugged in |
 | `/run/udev` | `/run/udev` (read-only) | lets `lsblk` read labels and UUIDs |
+| `/srv/photos/drop` | `/drop` (read-only, optional) | the drop folder: other tools write here, AIM imports in place |
 
 Keep the `/run/udev` line. Without it `lsblk` cannot name a card's filesystem, and a card formatted
 without a partition table, with the filesystem on the whole device, is not seen at all.
+
+The drop folder's line and `AIM_DROP_DIR=/drop` ship commented out; uncomment both to use it. Keep
+the `:ro`: AIM never writes into the drop folder, and the read-only mount makes sure of it. Create
+the host folder before the first start, owned by whatever writes into it (Syncthing, the SMB share,
+an rsync user), since Docker creates a missing one empty and owned by root. How AIM reads it is in
+[operations.md](operations.md#drop-folder).
 
 Set `TZ` to your time zone: the UI shows times in it, and the Immich exporter reads camera clocks
 in it.

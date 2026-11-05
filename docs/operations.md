@@ -662,6 +662,95 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
 - Uploading the same photos again sends only what the card is missing: the files that failed or
   were not received, and those an exporter failed, for that exporter.
 
+## Drop folder
+
+- The drop folder is a folder other tools fill: Syncthing from a phone, an SMB share, rsync, a
+  script. AIM imports what lands there and reads it in place. `AIM_DROP_DIR` names it inside the
+  container (`/drop` in the compose file, mounted read-only from `/srv/photos/drop`); unset, the
+  drop source is off. Mounting it is in [deploy.md](deploy.md#first-run).
+- Browser uploads never go through the drop folder.
+
+### Cards
+
+- Each folder at the top of the drop folder is a card, `drop-<folder name>`, labelled with the
+  folder's name, model "Drop folder". Nicknames, per-card rules, Ignore and history work per folder,
+  as for any card.
+- Files placed directly in the drop folder are a card of their own, `drop-`, labelled with the drop
+  folder's name (`drop` for `/drop`). It covers only those files, never the folders beside them,
+  which stay their own cards, and it shows while at least one of those files is not hidden.
+- Hidden entries at the top, such as Syncthing's `.stfolder` and `.stversions`, are never cards.
+- Renaming a folder makes a new card with an empty history: its next job treats every file in it as
+  new.
+- The row has Import ▾ and Ignore but no Unmount, and reads "Imported" when done; there is nothing
+  to remove. It stays while the folder exists. `general.unmount_when_done`, "Safe to remove" and
+  `card.removable` do not apply.
+- A drop folder is scanned whole: `general.require_dcim` does not apply. Hidden files, and
+  extensions outside the import list, are ignored as on a card.
+
+### Settling
+
+- A folder is offered for import only once its fingerprint has held for `general.drop_settle_s`
+  (Drop folder settle in Settings, Import behaviour; 60 seconds by default, 5 to 3600). The
+  fingerprint is the number of entries, their total bytes and the newest modified time over
+  everything in the folder, hidden entries included.
+- Until then the folder is `detected` and its row reads "Settling…". Syncthing writes a file in
+  transit as a hidden `.syncthing.*.tmp`, which changes the fingerprint as it grows, so a folder
+  mid-sync keeps settling.
+- Import ▾ on a settling row imports at once, without waiting.
+- Once a new or changed folder has settled, it is handled as a card just plugged in: with
+  auto-import on its job starts, and `card.detected` goes out.
+- The walks read sizes and times only, on the drop folder's own schedule, so a slow walk of a large
+  folder never holds up the card readers or the cameras.
+- A symlink counts as an entry and is never followed. An entry that cannot be read counts as empty
+  and is named in the log. While the drop folder itself cannot be read, the log says so once and no
+  drop card shows.
+
+### The stored fingerprint
+
+- The fingerprint a job imported is stored on the card (`volumes.source_state`).
+- After a restart or an upgrade, a folder whose fingerprint still matches the stored one shows
+  "Imported" at once, with no job and no notification. Only a folder that changed while AIM was
+  down settles and imports.
+
+### Rescans and new files
+
+- An imported folder is walked again every `general.drop_rescan_s` (Drop folder rescan in Settings,
+  Import behaviour; 300 seconds by default, 30 to 86400). A change puts it back to "Settling…", and
+  once it settles a new job runs. Dedupe skips what earlier jobs imported, so the new job imports
+  only the new files.
+- Files that land while a job runs wait for the next rescan.
+- A drop-folder job lists only the files it acted on: the new ones, and those that failed or were
+  ignored. The files it skipped as already imported have no rows, so a camera roll of 20,000 photos
+  is not listed again on every burst. The job page's Files tab reads `Skipped N (not listed)`, a
+  count with no filter behind it, and the Skipped tile shows the same number.
+- A card's job still lists every file found on it.
+
+### Files stay where they are
+
+- AIM never moves, renames or deletes a file in the drop folder, and mounts it read-only. Under a
+  two-way sync tool a delete would travel back to the sender. Dedupe makes leaving the files there
+  safe.
+- Dedupe keys on each file's path, size and modified time, so whatever writes the folder must keep
+  modified times. Syncthing and `rsync -a` do. A tool that rewrites them makes AIM import the files
+  again, as a camera with a reset clock does.
+
+### Deleting a folder during its import
+
+- A folder deleted while its job runs fails the job with `Device removed`, as a pulled card does.
+  The files the job had finished stay recorded.
+- A folder re-created under the same name is the same card: it settles and imports again, and
+  dedupe skips the files the failed job had finished.
+
+### Export folders and the drop folder
+
+- A folder exporter whose root is inside the drop folder, or holds it, would bring its own copies
+  back as drop cards. Settings refuses to save one, with the error under the root field. One already
+  in the stored settings (saved before the drop folder was set up) is logged at start-up and raises
+  a `system.error`.
+- AIM compares the paths inside the container. Keep the host folders apart as well: an export
+  folder bound from a path under `/srv/photos/drop` on the host comes back as drop cards all the
+  same.
+
 ## Developing AIM
 
 - How to run each test suite, and what each preflight and CI lane proves, is in

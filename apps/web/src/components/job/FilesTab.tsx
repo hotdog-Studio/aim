@@ -160,19 +160,25 @@ function FileList({ list, exporters }: Readonly<{ list: ListBody; exporters: Exp
   );
 }
 
+interface FilesTabProps {
+  jobId: number;
+  counts: Record<string, number>;
+  exporters: ExporterName[];
+  /** A drop-folder job: its skipped files are counted by the job and have no rows. */
+  dropJob?: boolean;
+}
+
 /**
  * Every file found on the card: filter links with the job's counts, a filename search, a
  * list/tree toggle and the current view as CSV. The list pages 200 at a time; the tree shows
  * the folders of every matching file. Filters, search and paging stay in this component. A
  * thumbnail strip click (`aim:show-file`, or the URL's `#file-<rowid>` changing) switches to the
  * list with no filter and no search, opens the page that holds the file's row and scrolls it into
- * view (R122).
+ * view (R122). A drop-folder job (`dropJob`) lists only the files it acted on: its Skipped count
+ * is the job's own, with no rows to filter to, so it reads `Skipped N (not listed)` as plain text
+ * (R245, R292).
  */
-export function FilesTab({
-  jobId,
-  counts,
-  exporters,
-}: Readonly<{ jobId: number; counts: Record<string, number>; exporters: ExporterName[] }>): ReactElement {
+export function FilesTab({ jobId, counts, exporters, dropJob = false }: Readonly<FilesTabProps>): ReactElement {
   const [status, setStatus] = useState<string>();
   const [typed, setTyped] = useState('');
   const [q, setQ] = useState(''); // what was typed, once typing settles
@@ -246,9 +252,13 @@ export function FilesTab({
         {shown.map((f, i) => (
           <Fragment key={f.key}>
             {i > 0 && ' · '}
-            <button type="button" aria-pressed={status === f.status} className={PRESSABLE} onClick={() => filter(f.status)}>
-              {`${f.label} ${counts[f.key] ?? 0}`}
-            </button>
+            {dropJob && f.key === 'skipped' ? (
+              <span>{`${f.label} ${counts[f.key] ?? 0} (not listed)`}</span>
+            ) : (
+              <button type="button" aria-pressed={status === f.status} className={PRESSABLE} onClick={() => filter(f.status)}>
+                {`${f.label} ${counts[f.key] ?? 0}`}
+              </button>
+            )}
           </Fragment>
         ))}
       </fieldset>

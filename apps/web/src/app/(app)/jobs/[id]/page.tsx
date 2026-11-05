@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation.js';
 import { connection } from 'next/server.js';
+import { isDropVolume } from '@aim/core/drop';
 import { FilesTab } from '../../../../components/job/FilesTab.tsx';
 import { JobActions } from '../../../../components/job/JobActions.tsx';
 import { LogView } from '../../../../components/job/LogView.tsx';
@@ -82,7 +83,12 @@ export default async function JobPage({ params }: JobRoute) {
       <SummaryTiles job={job} />
       <ThumbStrip jobId={job.id} files={thumbStripFiles(db, job.id)} />
       <SettingsUsed snapshot={job.snapshot} />
-      <FilesTab jobId={job.id} counts={jobFileCounts(db, job.id)} exporters={exporters} />
+      <FilesTab
+        jobId={job.id}
+        counts={jobFileCounts(db, job.id)}
+        exporters={exporters}
+        dropJob={isDropVolume(job.volume_id ?? '')}
+      />
       <LogView jobId={job.id} live={live} tz={tz} />
     </>
   );

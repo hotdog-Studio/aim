@@ -24,6 +24,9 @@ Before the first start, edit `docker-compose.yml`:
 - `/srv/photos/inbox`: the host folder that receives the imports (`/import` in the container).
 - `~/.config/rclone`: the host folder that holds your `rclone.conf`. Delete the line if you do not use
   rclone.
+- `/srv/photos/drop`: optional, a folder that Syncthing, an SMB share, rsync or a script fills, which
+  AIM imports from. Uncomment its line and `AIM_DROP_DIR` together; see
+  [Drop folder](docs/operations.md#drop-folder).
 
 The file as it ships, without its header comment and the commented-out hardened variant:
 
@@ -42,12 +45,14 @@ services:
       # Optional: the login, created or refreshed on every start. Leave out to use /setup.
       # - AIM_USERNAME=tom
       # - AIM_PASSWORD=change-me
+      # - AIM_DROP_DIR=/drop # optional: import from the drop folder below
     volumes:
       - ./config:/config # database, settings, worker token, plugins
       - ~/.config/rclone:/config/rclone # your existing rclone.conf
       - /srv/photos/inbox:/import # copy destination
       - /dev:/dev # hot-plugged devices appear
       - /run/udev:/run/udev:ro # lets lsblk read labels/UUIDs
+      # - /srv/photos/drop:/drop:ro # optional drop folder: Syncthing, SMB, rsync or scripts write here
 ```
 
 Then build and start it:
@@ -225,6 +230,7 @@ These are read at every start, and nothing in the UI changes them.
 | `AIM_ALLOWED_ROOTS` | `/import` | The folders the Settings directory picker offers, separated by `:`. |
 | `AIM_PTP` | unset | `1` keeps cameras on even when `AIM_FAKE_DEVICES` is set. Otherwise cameras are on when `gphoto2` is installed, as in the image, and `AIM_FAKE_DEVICES` is unset. |
 | `AIM_ALLOW_LOOP` | unset | `1` treats loop devices as cards, for importing from a disk image attached with `losetup`. |
+| `AIM_DROP_DIR` | unset | The drop folder inside the container, such as `/drop`: each folder in it is a card, imported in place. Unset turns the drop source off. Mount it read-only. |
 | `AIM_FAKE_DEVICES` | unset | A folder whose subfolders stand in for plugged-in cards: no block devices, no mounting. For development and tests. |
 | `AIM_CONFIG_DIR` | `/config` | Where the database, settings, worker token, thumbnails, camera downloads and `plugins/` live. The image sets it. |
 | `AIM_WORKER_URL` | `http://127.0.0.1:8001` | Where the web finds the worker inside the container. The image sets it. |
@@ -253,6 +259,8 @@ which means the first start; after that Settings wins and they are ignored. Bool
 | `AIM_THUMBNAILS` | `true` | Keep small previews of imported photos for the job page |
 | `AIM_THUMB_SIZE` | `160` | Thumbnail size in pixels, 64 to 512 |
 | `AIM_UPLOAD_RESUME_WINDOW_S` | `1800` | Seconds a browser upload waits for a quiet browser before it goes on without the rest, 60 to 86400 |
+| `AIM_DROP_SETTLE_S` | `60` | Seconds a drop folder must stay unchanged before it is imported, 5 to 3600 |
+| `AIM_DROP_RESCAN_S` | `300` | Seconds between walks of an imported drop folder, looking for new files, 30 to 86400 |
 
 The variables only the test runners read (`AIM_E2E_*`, `AIM_LOOP_SKIP` and the like) are in
 [docs/testing.md](docs/testing.md#variables-the-test-runners-read). What each setting does at its
