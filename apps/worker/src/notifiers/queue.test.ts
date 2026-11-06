@@ -757,7 +757,7 @@ describe('NotifyQueue and the notifications page (Sprint 12)', () => {
     await q.drain();
     expect(frames().at(-1)).toMatchObject({
       update: true,
-      notification: { deliveries: [{ notifier_id: 'phone', name: 'phone', type: '', ok: true }] },
+      notification: { deliveries: [{ notifier_id: 'phone', name: 'phone', type: 'unknown', ok: true }] },
     });
   });
 
