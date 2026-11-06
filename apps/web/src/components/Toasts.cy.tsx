@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime.js';
 import type { AimEvent } from '@aim/core/events';
 import type { NotificationLevel, NotificationView } from '@aim/core/notifications';
@@ -15,6 +15,8 @@ import { Toasts } from './Toasts.tsx';
 const READ = { method: 'POST', pathname: '/api/notifications/read' };
 const REGION = '[data-toasts]';
 const TOAST = `${REGION} [data-toast]`;
+const POLITE = `${REGION} output[data-toasts-polite]`;
+const ALERTS = `${REGION} [data-toasts-alerts]`;
 
 const entry = (id: number, patch: Partial<NotificationView> = {}): NotificationView => ({
   id,
@@ -36,21 +38,24 @@ const frame = (notification: NotificationView, unread = 1, update = false): AimE
   update,
 });
 
-function Page(): ReactElement {
+function Page({ children }: Readonly<{ children?: ReactNode }>): ReactElement {
   return (
     <>
-      <button>Page control</button>
-      <output data-cy="unread">{useUnreadCount()}</output>
+      <main id="main">
+        <button>Page control</button>
+        <output data-cy="unread">{useUnreadCount()}</output>
+        {children}
+      </main>
     </>
   );
 }
 
-function mountToasts(initialUnread = 0, pathname: string | null = '/'): void {
+function mountToasts(initialUnread = 0, pathname: string | null = '/', page: ReactNode = null): void {
   cy.mount(
     <WithRouter router={stubRouter()}>
       <PathnameContext.Provider value={pathname}>
         <EventsProvider initialUnread={initialUnread}>
-          <Page />
+          <Page>{page}</Page>
           <Toasts />
         </EventsProvider>
       </PathnameContext.Provider>
@@ -65,6 +70,15 @@ const emit = (event: AimEvent) => cy.then(() => FakeEventSource.latest().emit(ev
 const holdNavigation = () =>
   cy.get(`${TOAST} a`).then(($links) => {
     $links[0]?.addEventListener('click', (e) => e.preventDefault());
+  });
+
+/**
+ * The pointer entering or leaving the toast, as the events React's onMouseEnter and onMouseLeave listen to.
+ * Dispatched by hand: `trigger()` waits on timers, which the frozen clock holds.
+ */
+const pointer = (type: 'mouseover' | 'mouseout') =>
+  cy.get(TOAST).then($toast => {
+    $toast[0]?.dispatchEvent(new MouseEvent(type, { bubbles: true, relatedTarget: null }));
   });
 
 describe('<Toasts>', () => {
@@ -87,7 +101,9 @@ describe('<Toasts>', () => {
   describe('which frames raise one', () => {
     it('keeps an empty region mounted from the start', () => {
       mountToasts();
-      cy.get(REGION).should('exist').and('be.empty');
+      cy.get(REGION).should('exist');
+      cy.get(POLITE).should('be.empty');
+      cy.get(ALERTS).should('be.empty');
       cy.get(REGION)
         .should('have.class', 'fixed')
         .and('have.class', 'bottom-4')
@@ -167,10 +183,12 @@ describe('<Toasts>', () => {
       emit(frame(entry(2, { level: 'warn' })));
       emit(frame(entry(3, { level: 'error' })));
       cy.get(TOAST).should('have.length', 3);
-      // <output> is the native role "status" (Sonar S6819 asks for it over role="status").
-      cy.contains(TOAST, 'Card 1 imported').should('match', 'output').and('not.have.attr', 'role');
-      cy.contains(TOAST, 'Card 2 imported').should('match', 'output');
-      cy.contains(TOAST, 'Card 3 imported').should('match', 'div').and('have.attr', 'role', 'alert');
+      // The polite live region is the stack's <output> (the native role "status"; Sonar S6819 asks for it
+      // over role="status"), always mounted; an error toast is a role=alert above it, not inside it.
+      cy.contains(POLITE + ' [data-toast]', 'Card 1 imported').should('not.have.attr', 'role');
+      cy.contains(POLITE + ' [data-toast]', 'Card 2 imported');
+      cy.contains(ALERTS + ' [data-toast]', 'Card 3 imported').should('have.attr', 'role', 'alert');
+      cy.get(POLITE).find('[role=alert]').should('not.exist');
       // The level is a word, as well as a colour.
       cy.contains(TOAST, 'Card 3 imported').find('[data-tone]').should('have.text', 'error');
       cy.contains(TOAST, 'Card 2 imported').find('[data-tone]').should('have.text', 'warn');
@@ -311,11 +329,10 @@ describe('<Toasts>', () => {
       mountToasts();
       openStream();
       emit(frame(entry(1)));
-      // Forced: Cypress's actionability checks wait on timers, which the clock holds.
-      cy.get(TOAST).trigger('mouseover', { force: true });
+      pointer('mouseover');
       cy.tick(30_000);
       cy.get(TOAST).should('have.length', 1);
-      cy.get(TOAST).trigger('mouseout', { force: true });
+      pointer('mouseout');
       cy.tick(7_900);
       cy.get(TOAST).should('have.length', 1);
       cy.tick(200);
@@ -370,6 +387,157 @@ describe('<Toasts>', () => {
       cy.get(TOAST).should('have.length', 1).and('contain.text', 'Card 2 imported');
       cy.tick(5_000);
       cy.get(TOAST).should('not.exist');
+    });
+  });
+
+  describe('the live region', () => {
+    it('is an <output> mounted from the start that the info and warn toasts arrive in, errors outside it', () => {
+      mountToasts();
+      openStream();
+      cy.get(POLITE).should('be.empty').and('have.attr', 'aria-atomic', 'false').as('polite');
+      emit(frame(entry(1, { level: 'info' })));
+      emit(frame(entry(2, { level: 'warn' })));
+      emit(frame(entry(3, { level: 'error' })));
+      cy.get(TOAST).should('have.length', 3);
+      // The same element that was there before the first toast, now holding the two polite ones.
+      cy.get('@polite').should(($polite) => {
+        expect($polite[0]?.isConnected, 'still mounted').to.equal(true);
+        expect($polite.find('[data-toast]'), 'its toasts').to.have.length(2);
+      });
+      cy.get(POLITE).should('match', 'output').and('not.have.attr', 'role');
+      cy.get(ALERTS).find('[data-toast]').should('have.length', 1).and('have.attr', 'role', 'alert');
+      cy.get(POLITE).find('[role=alert]').should('not.exist');
+      cy.get(ALERTS).closest('output').should('not.exist');
+    });
+
+    it('holds the "N more" line, so a growing count is announced too', () => {
+      mountToasts();
+      openStream();
+      [1, 2, 3, 4].forEach((id) => emit(frame(entry(id, { level: 'warn' }), id)));
+      cy.get(POLITE).find('[data-toast-more]').should('contain.text', '1 more');
+    });
+  });
+
+  describe('the keyboard’s place when a toast is closed (WCAG 2.4.3)', () => {
+    const closeOf = (title: string) => cy.contains(TOAST, title).contains('button', 'Close');
+
+    /** Three warn toasts that stay: Card 3 on top, then 2, then 1. */
+    function threeWarnings(): void {
+      mountToasts();
+      openStream();
+      [1, 2, 3].forEach((id) => emit(frame(entry(id, { level: 'warn' }), id)));
+      cy.get(TOAST).should('have.length', 3);
+    }
+
+    it("moves to the next toast's Close", () => {
+      threeWarnings();
+      closeOf('Card 2 imported').focus().click();
+      cy.get(TOAST).should('have.length', 2);
+      closeOf('Card 1 imported').should('have.focus');
+    });
+
+    it("moves to the last toast's Close when the last toast was closed", () => {
+      threeWarnings();
+      closeOf('Card 1 imported').focus().click();
+      cy.get(TOAST).should('have.length', 2);
+      closeOf('Card 2 imported').should('have.focus');
+    });
+
+    it('moves to the next toast when the top one is closed, across the error group above the polite one', () => {
+      mountToasts();
+      openStream();
+      emit(frame(entry(1, { level: 'warn' }), 1));
+      emit(frame(entry(2, { level: 'error' }), 2));
+      cy.get(TOAST).should('have.length', 2);
+      closeOf('Card 2 imported').focus().click();
+      cy.get(TOAST).should('have.length', 1);
+      closeOf('Card 1 imported').should('have.focus');
+    });
+
+    it('falls back to the page’s main when the last toast closes, and leaves main out of the Tab order after', () => {
+      mountToasts();
+      openStream();
+      emit(frame(entry(1, { level: 'error' })));
+      cy.get(TOAST).should('have.length', 1);
+      closeOf('Card 1 imported').focus().click();
+      cy.get(TOAST).should('not.exist');
+      cy.get('main#main').should('have.focus');
+      cy.contains('button', 'Page control').focus();
+      cy.get('main#main').should('not.have.attr', 'tabindex');
+    });
+
+    it('leaves the focus where it is when an info toast hides by its clock', () => {
+      cy.clock(Date.now(), ['setTimeout', 'clearTimeout']);
+      mountToasts();
+      openStream();
+      cy.contains('button', 'Page control').focus();
+      emit(frame(entry(1)));
+      cy.get(TOAST).should('have.length', 1);
+      cy.tick(8_100);
+      cy.get(TOAST).should('not.exist');
+      cy.contains('button', 'Page control').should('have.focus');
+    });
+  });
+
+  describe('room to scroll a focused control clear of the stack (WCAG 2.4.11)', () => {
+    const root = () => cy.get('html');
+
+    it('appears with the first toast, grows with the stack and goes with the last', () => {
+      mountToasts();
+      openStream();
+      root().should('not.have.attr', 'data-toasts-showing');
+      emit(frame(entry(1, { level: 'warn' })));
+      cy.get(TOAST).should('have.length', 1);
+      root().should('have.attr', 'data-toasts-showing');
+      root().should(($html) => {
+        const win = $html[0]?.ownerDocument.defaultView as Window;
+        const reserve = Number.parseFloat($html[0]?.style.getPropertyValue('--toasts-reserve') ?? '');
+        const region = $html[0]?.ownerDocument.querySelector('[data-toasts]') as HTMLElement;
+        // The stack's height, 16 px from the corner and a 16 px gap.
+        expect(reserve).to.be.at.least(region.getBoundingClientRect().height + 32);
+        expect(Number.parseFloat(win.getComputedStyle($html[0] as Element).scrollPaddingBottom)).to.equal(reserve);
+        expect(Number.parseFloat(win.getComputedStyle($html[0]?.ownerDocument.body as Element).paddingBottom)).to.equal(reserve);
+      });
+      let one = 0;
+      root().then(($html) => {
+        one = Number.parseFloat($html[0]?.style.getPropertyValue('--toasts-reserve') ?? '');
+      });
+      emit(frame(entry(2, { level: 'warn' }), 2));
+      cy.get(TOAST).should('have.length', 2);
+      root().should(($html) => {
+        expect(Number.parseFloat($html[0]?.style.getPropertyValue('--toasts-reserve') ?? '')).to.be.greaterThan(one);
+      });
+      cy.contains(TOAST, 'Card 2 imported').contains('button', 'Close').click();
+      cy.contains(TOAST, 'Card 1 imported').contains('button', 'Close').click();
+      cy.get(TOAST).should('not.exist');
+      root().should('not.have.attr', 'data-toasts-showing');
+      root().should(($html) => {
+        const win = $html[0]?.ownerDocument.defaultView as Window;
+        expect($html[0]?.style.getPropertyValue('--toasts-reserve')).to.equal('');
+        expect(Number.parseFloat(win.getComputedStyle($html[0]?.ownerDocument.body as Element).paddingBottom)).to.equal(0);
+      });
+    });
+
+    it('scrolls a focused last control of a long page to above the stack, not under it', () => {
+      mountToasts(
+        0,
+        '/',
+        <>
+          <div style={{ height: 3000 }} />
+          <button>Last control</button>
+        </>,
+      );
+      openStream();
+      emit(frame(entry(1, { level: 'error', body: 'A body long enough to take a line or two of the stack.' })));
+      emit(frame(entry(2, { level: 'warn' }), 2));
+      cy.get(TOAST).should('have.length', 2);
+      cy.contains('button', 'Last control').focus();
+      cy.contains('button', 'Last control').should(($button) => {
+        const stack = $button[0]?.ownerDocument.querySelector('[data-toasts]') as HTMLElement;
+        expect($button[0]?.getBoundingClientRect().bottom, 'the control ends above the stack').to.be.at.most(
+          stack.getBoundingClientRect().top,
+        );
+      });
     });
   });
 

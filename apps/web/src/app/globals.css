@@ -30,6 +30,16 @@ html[data-theme=dark] body {
   color-scheme: dark;
 }
 
+/* While toasts show (Toasts.tsx sets the attribute and --toasts-reserve, the stack's height and its
+   offset in px), the fixed stack must not hide the control that has the focus (WCAG 2.4.11): focus
+   scrolls to above the stack, and the page has that much room under its last control to scroll into. */
+html[data-toasts-showing] {
+  scroll-padding-bottom: var(--toasts-reserve);
+}
+html[data-toasts-showing] body {
+  padding-bottom: var(--toasts-reserve);
+}
+
 /* Element defaults; any utility on the element still wins over these. */
 @layer base {
   /* Links look like links, in the one blue accent. */
