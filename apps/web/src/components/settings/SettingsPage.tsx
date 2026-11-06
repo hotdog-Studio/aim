@@ -317,8 +317,9 @@ export function SettingsPage({
         onSave={() =>
           void save(
             'general',
-            // An emptied number is left out: the schema fills in its default.
-            (stored) => ({ ...stored, general: generalFrom(general) as GeneralSettings }),
+            // An emptied number is left out: the schema fills in its default. inbox_events is the
+            // Notifications section's (R338): the stored one goes through untouched (R370).
+            (stored) => ({ ...stored, general: { ...(generalFrom(general) as GeneralSettings), inbox_events: stored.general.inbox_events } }),
             generalClaims(),
             (saved) => setGeneral(afterSave(general, generalFormOf(saved.general))),
           )

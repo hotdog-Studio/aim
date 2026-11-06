@@ -108,6 +108,23 @@ describe('<SettingsPage>', () => {
     cy.get(section('Import behaviour')).contains('button', 'Save').should('be.enabled');
   });
 
+  it('keeps the stored inbox_events through an Import behaviour save, and nothing else of the stored general (R370)', () => {
+    // inbox_events is the Notifications section's (R338); the stored poll interval is not carried over an emptied field.
+    stored({ ...doc, general: { ...doc.general, poll_interval_s: 9, inbox_events: ['job.problem'] } });
+    cy.intercept(PUT, { body: { ok: true, reloaded: true } }).as('put');
+    mount();
+    cy.get(section('Import behaviour')).contains('label', 'Poll interval').find('input').clear();
+    cy.get(section('Import behaviour')).contains('label', 'Auto-import').find('input').uncheck();
+    cy.get(section('Import behaviour')).contains('button', 'Save').click();
+    cy.wait('@put')
+      .its('request.body')
+      .should((body: AppSettings) => {
+        expect(body.general.inbox_events).to.deep.equal(['job.problem']);
+        expect(body.general.poll_interval_s).to.equal(3);
+        expect(body.general.auto_import).to.equal(false);
+      });
+  });
+
   it("leaves another section's unsaved edits out of a save", () => {
     cy.intercept(PUT, { body: { ok: true, reloaded: true } }).as('put');
     mount();
