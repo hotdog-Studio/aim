@@ -2,14 +2,16 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { exportResults, jobFiles, jobLog, jobs, migrateDb, settings, volumes } from '@aim/core/db';
-import { defaultSettings } from '@aim/core/settings';
+import { exportResults, jobFiles, jobLog, jobs, migrateDb, notificationLog, notifications, settings, volumes } from '@aim/core/db';
+import { AppSettingsSchema, defaultSettings } from '@aim/core/settings';
 import { getDb, resetDbForTests } from '../../server/db.ts';
+import { unreadNotifications } from '../../server/queries.ts';
 import { GET as getFile, runtime as fileRuntime } from './jobs/[id]/files/[rowid]/route.ts';
 import { GET as getFiles, runtime as filesRuntime } from './jobs/[id]/files/route.ts';
 import { GET as getLog, runtime as logRuntime } from './jobs/[id]/log/route.ts';
 import { GET as getJob, runtime as jobRuntime } from './jobs/[id]/route.ts';
 import { GET as getJobs, runtime as jobsRuntime } from './jobs/route.ts';
+import { GET as getNotifications, runtime as notificationsRuntime } from './notifications/route.ts';
 import { GET as getVolumes, runtime as volumesRuntime } from './volumes/route.ts';
 
 let configDir: string;
@@ -51,7 +53,9 @@ afterEach(async () => {
 
 describe('query routes', () => {
   it('run on the nodejs runtime', () => {
-    expect([volumesRuntime, jobsRuntime, jobRuntime, filesRuntime, fileRuntime, logRuntime]).toEqual(Array(6).fill('nodejs'));
+    expect([volumesRuntime, jobsRuntime, jobRuntime, filesRuntime, fileRuntime, logRuntime, notificationsRuntime]).toEqual(
+      Array(7).fill('nodejs'),
+    );
   });
 
   it('answer 401 without a session', async () => {
@@ -62,8 +66,9 @@ describe('query routes', () => {
       call(getFiles, '/api/jobs/1/files', { id: '1' }),
       call(getFile, '/api/jobs/1/files/10', { id: '1', rowid: '10' }),
       call(getLog, '/api/jobs/1/log', { id: '1' }),
+      call(getNotifications, '/api/notifications'),
     ];
-    expect((await Promise.all(calls)).map((r) => r.status)).toEqual(Array(6).fill(401));
+    expect((await Promise.all(calls)).map((r) => r.status)).toEqual(Array(7).fill(401));
   });
 
   describe('with auth off', () => {
@@ -236,6 +241,153 @@ describe('query routes', () => {
       const text = await call(getLog, '/api/jobs/1/log?format=text', { id: '1' });
       expect(text.headers.get('content-type')).toBe('text/plain; charset=utf-8');
       expect(await text.text()).toBe('2026-10-01T10:00:01Z [info] first\n2026-10-01T10:00:02Z [warn] second');
+    });
+
+    describe('notifications', () => {
+      type Delivery = { notifier_id: string; name: string; type: string; ok: boolean | null; error?: string; ts?: string };
+      type Entry = {
+        id: number;
+        ts: string;
+        event: string;
+        level: string;
+        title: string;
+        body: string;
+        href?: string;
+        read: boolean;
+        deliveries: Delivery[];
+      };
+      type Page = { items: Entry[]; total: number; page: number; per_page: number };
+      const list = async (query = ''): Promise<Page> =>
+        (await (await call(getNotifications, `/api/notifications${query}`)).json()) as Page;
+      const ids = async (query = ''): Promise<number[]> => (await list(query)).items.map((n) => n.id);
+      const PHONE = { notifier_id: 'phone', name: 'Phone', type: 'ntfy' };
+
+      // Sixty entries: every third one is read, every fifth one is a job.problem.
+      beforeEach(() => {
+        const db = getDb();
+        const stored = AppSettingsSchema.parse({
+          notifiers: [
+            { id: 'phone', type: 'ntfy', name: 'Phone', config: {} },
+            { id: 'hook', type: 'webhook', name: 'Hook', config: {} },
+          ],
+        });
+        db.insert(settings).values({ key: 'app', value: JSON.stringify(stored) }).run();
+        db.insert(notifications)
+          .values(
+            Array.from({ length: 60 }, (_, i) => ({
+              id: i + 1,
+              ts: `2026-10-01T10:${String(i).padStart(2, '0')}:00Z`,
+              event: (i + 1) % 5 === 0 ? 'job.problem' : 'job.finished',
+              level: (i + 1) % 5 === 0 ? 'error' : 'info',
+              title: `Entry ${i + 1}`,
+              body: '',
+              read_at: (i + 1) % 3 === 0 ? '2026-10-02T00:00:00Z' : null,
+            })),
+          )
+          .run();
+      });
+
+      it('lists the unread entries newest first, with the total', async () => {
+        const first = await list();
+        expect(first).toMatchObject({ total: 40, page: 1, per_page: 50 });
+        expect(first.items).toHaveLength(40);
+        expect(first.items.slice(0, 3).map((n) => n.id)).toEqual([59, 58, 56]);
+        expect(first.items.every((n) => !n.read)).toBe(true);
+      });
+
+      it('pages through every entry with show=all, 50 to a page', async () => {
+        const page1 = await list('?show=all');
+        expect(page1).toMatchObject({ total: 60, page: 1, per_page: 50 });
+        expect(page1.items.map((n) => n.id)).toEqual(Array.from({ length: 50 }, (_, i) => 60 - i));
+        expect(await ids('?show=all&page=2')).toEqual(Array.from({ length: 10 }, (_, i) => 10 - i));
+        expect(await ids('?show=all&page=3')).toEqual([]);
+        const small = await list('?show=all&per_page=5&page=2');
+        expect(small).toMatchObject({ total: 60, page: 2, per_page: 5 });
+        expect(small.items.map((n) => n.id)).toEqual([55, 54, 53, 52, 51]);
+      });
+
+      it('marks an entry with a read_at as read', async () => {
+        const all = (await list('?show=all&per_page=3')).items;
+        expect(all.map((n) => [n.id, n.read])).toEqual([
+          [60, true],
+          [59, false],
+          [58, false],
+        ]);
+      });
+
+      it('filters by event, alone and with show=all', async () => {
+        expect(await list('?event=job.problem')).toMatchObject({ total: 8 });
+        expect(await ids('?show=all&event=job.problem')).toEqual([60, 55, 50, 45, 40, 35, 30, 25, 20, 15, 10, 5]);
+        expect(await list('?event=card.detected')).toMatchObject({ total: 0, items: [] });
+      });
+
+      it('answers 400 for a bad query', async () => {
+        for (const query of ['per_page=0', 'per_page=201', 'page=0', 'show=read', 'event=', 'event=job.nope']) {
+          expect((await call(getNotifications, `/api/notifications?${query}`)).status, query).toBe(400);
+        }
+      });
+
+      it('gives the entry as the live frame does: no job_id, volume_id or read_at, a link only where one exists', async () => {
+        const db = getDb();
+        db.insert(jobs).values({ id: 7, volume_id: 'v1', status: 'failed', started_at: '2026-10-03T00:00:00Z' }).run();
+        db.insert(notifications)
+          .values([
+            {
+              id: 101, ts: '2026-10-03T01:00:00Z', event: 'job.problem', level: 'error',
+              title: 'SONY import failed', body: 'Device removed.', job_id: 7, volume_id: 'v1',
+            },
+            { id: 102, ts: '2026-10-03T01:01:00Z', event: 'card.detected', level: 'info', title: 'SONY detected', body: '', volume_id: 'v1' },
+            {
+              id: 103, ts: '2026-10-03T01:02:00Z', event: 'system.error', level: 'error',
+              title: 'System error', body: 'Only 3.2 GB free', read_at: '2026-10-03T02:00:00Z',
+            },
+          ])
+          .run();
+        const [system, card, job] = (await list('?show=all&per_page=3')).items;
+        expect(job).toEqual({
+          id: 101, ts: '2026-10-03T01:00:00Z', event: 'job.problem', level: 'error', title: 'SONY import failed',
+          body: 'Device removed.', href: '/jobs/7', read: false, deliveries: [],
+        });
+        expect(card).toMatchObject({ id: 102, href: '/cards', read: false });
+        expect(system).toMatchObject({ id: 103, read: true });
+        expect(system).not.toHaveProperty('href');
+      });
+
+      it('joins each entry its deliveries: done, failed, still sending, and a deleted instance showing its id', async () => {
+        getDb()
+          .insert(notificationLog)
+          .values([
+            { notifier_id: 'hook', event: 'job.finished', ok: 0, error: 'HTTP 500', ts: '2026-10-01T11:00:09Z', notification_id: 59 },
+            { notifier_id: 'phone', event: 'job.finished', ok: 1, ts: '2026-10-01T11:00:03Z', notification_id: 59 },
+            { notifier_id: 'phone', event: 'job.finished', ok: null, ts: null, notification_id: 58 },
+            { notifier_id: 'gone', event: 'job.finished', ok: 1, ts: '2026-10-01T11:00:04Z', notification_id: 58 },
+            // Tied to no entry: from before migration 0005, or an event the page did not keep.
+            { notifier_id: 'phone', event: 'job.finished', ok: 1, ts: '2026-10-01T11:00:05Z', notification_id: null },
+            { notifier_id: 'phone', event: 'job.finished', ok: 1, ts: '2026-10-01T11:00:06Z', notification_id: 1 },
+          ])
+          .run();
+        const byId = new Map((await list('?per_page=3')).items.map((n) => [n.id, n]));
+        // In the order the instances were tried, whichever finished first.
+        expect(byId.get(59)!.deliveries).toEqual([
+          { notifier_id: 'hook', name: 'Hook', type: 'webhook', ok: false, error: 'HTTP 500', ts: '2026-10-01T11:00:09Z' },
+          { ...PHONE, ok: true, ts: '2026-10-01T11:00:03Z' },
+        ]);
+        expect(byId.get(58)!.deliveries).toEqual([
+          { ...PHONE, ok: null },
+          { notifier_id: 'gone', name: 'gone', type: 'unknown', ok: true, ts: '2026-10-01T11:00:04Z' },
+        ]);
+        expect(byId.get(56)!.deliveries).toEqual([]);
+        // An entry on a later page gets only its own.
+        const far = (await list('?show=all&per_page=1&page=60')).items[0]!;
+        expect(far.id).toBe(1);
+        expect(far.deliveries).toEqual([{ ...PHONE, ok: true, ts: '2026-10-01T11:00:06Z' }]);
+      });
+
+      it('counts only the unread entries', () => {
+        expect(unreadNotifications(getDb())).toBe(40);
+        getDb().delete(notifications).run();
+        expect(unreadNotifications(getDb())).toBe(0);
+      });
     });
   });
 });

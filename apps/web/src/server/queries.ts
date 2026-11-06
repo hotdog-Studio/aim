@@ -1,12 +1,14 @@
 import { getTableColumns } from 'drizzle-orm';
 import { jobs } from '@aim/core/db';
-import type { Db, ExportResultRow, JobFileRow, JobLogRow, JobRow, VolumeRow } from '@aim/core/db';
+import type { Db, ExportResultRow, JobFileRow, JobLogRow, JobRow, NotificationRow, VolumeRow } from '@aim/core/db';
 import { isDropVolume } from '@aim/core/drop';
 import { FILE_STATUSES } from '@aim/core/events';
-import type { JobFilesQuery, JobsQuery } from '@aim/core/events';
+import type { JobFilesQuery, JobsQuery, NotificationsQuery } from '@aim/core/events';
 import type { TreeNode } from '@aim/core/layout';
 import { mediaKindOf } from '@aim/core/media';
 import type { MediaKind } from '@aim/core/media';
+import { notificationHref } from '@aim/core/notifications';
+import type { NotificationDelivery, NotificationLevel, NotificationView, NotifyEventName } from '@aim/core/notifications';
 import { CardRulesSchema, validateRules } from '@aim/core/rules';
 import type { CardRules } from '@aim/core/rules';
 import { normaliseSettings } from '@aim/core/settings';
@@ -300,6 +302,92 @@ export function getJob(db: Db, id: number): JobDetail | null {
     files_retryable: countRetryableFiles(db, row.id),
     snapshot,
   };
+}
+
+// --- notifications --------------------------------------------------------
+
+/** A `notification_log` row as read for an entry's deliveries; `notifier_id` is never null for a row tied to an entry. */
+interface DeliveryRow {
+  notification_id: number;
+  notifier_id: string;
+  ok: number | null;
+  error: string | null;
+  ts: string | null;
+}
+
+/** The deliveries of these entries, per entry id, each in the order the instances were tried (insertion order). */
+function deliveriesOf(db: Db, entryIds: number[]): Map<number, NotificationDelivery[]> {
+  const byEntry = new Map<number, NotificationDelivery[]>();
+  if (entryIds.length === 0) return byEntry;
+  const rows = db.sqlite
+    .prepare(
+      `SELECT notification_id, notifier_id, ok, error, ts FROM notification_log
+        WHERE notification_id IN (${placeholders(entryIds)}) ORDER BY rowid`,
+    )
+    .all(...entryIds) as DeliveryRow[];
+  const instances = new Map(readStoredSettings(db).notifiers.map((n) => [n.id, n]));
+  for (const row of rows) {
+    const instance = instances.get(row.notifier_id);
+    const delivery: NotificationDelivery = {
+      notifier_id: row.notifier_id,
+      // A deleted instance shows its id; its type is no longer known.
+      name: instance?.name ?? row.notifier_id,
+      type: instance?.type ?? 'unknown',
+      // null is "sending…" (R329).
+      ok: row.ok === null ? null : row.ok === 1,
+      ...(row.error === null ? {} : { error: row.error }),
+      ...(row.ts === null ? {} : { ts: row.ts }),
+    };
+    const list = byEntry.get(row.notification_id) ?? [];
+    list.push(delivery);
+    byEntry.set(row.notification_id, list);
+  }
+  return byEntry;
+}
+
+/**
+ * A page of the Notifications page's entries, newest first, as the live `notification` frame gives
+ * them (`NotificationView`), each with its deliveries and its relative link (R331). `show=unread`
+ * lists the entries with no `read_at`.
+ */
+export function listNotifications(
+  db: Db,
+  q: NotificationsQuery,
+): { items: NotificationView[]; total: number; page: number; per_page: number } {
+  const clauses: string[] = [];
+  const params: Param[] = [];
+  if (q.show === 'unread') clauses.push('read_at IS NULL');
+  if (q.event !== undefined) {
+    clauses.push('event = ?');
+    params.push(q.event);
+  }
+  const where = whereOf(clauses);
+  const total = (db.sqlite.prepare(`SELECT COUNT(*) AS n FROM notifications ${where}`).get(...params) as { n: number }).n;
+  const page = pageClause(q.page, q.per_page);
+  const rows = db.sqlite
+    .prepare(`SELECT * FROM notifications ${where} ORDER BY id DESC ${page.sql}`)
+    .all(...params, ...page.params) as NotificationRow[];
+  const deliveries = deliveriesOf(db, rows.map((r) => r.id));
+  const items = rows.map((row): NotificationView => {
+    const href = notificationHref(row);
+    return {
+      id: row.id,
+      ts: row.ts,
+      event: row.event as NotifyEventName,
+      level: row.level as NotificationLevel,
+      title: row.title,
+      body: row.body,
+      ...(href === undefined ? {} : { href }),
+      read: row.read_at !== null,
+      deliveries: deliveries.get(row.id) ?? [],
+    };
+  });
+  return { items, total, page: q.page, per_page: q.per_page };
+}
+
+/** How many entries are unread: the bell's count at first paint (the worker's `countUnread` keeps it live). */
+export function unreadNotifications(db: Db): number {
+  return (db.sqlite.prepare('SELECT COUNT(*) AS n FROM notifications WHERE read_at IS NULL').get() as { n: number }).n;
 }
 
 // --- job files ------------------------------------------------------------

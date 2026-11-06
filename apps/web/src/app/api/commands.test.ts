@@ -18,6 +18,7 @@ import * as fsDirs from './fs/dirs/route.ts';
 import * as cancelRoute from './jobs/[id]/cancel/route.ts';
 import * as retryRoute from './jobs/[id]/retry/route.ts';
 import * as layoutPreview from './layout/preview/route.ts';
+import * as notificationsRead from './notifications/read/route.ts';
 import * as notifiersTest from './notifiers/test/route.ts';
 import * as plugins from './plugins/route.ts';
 import * as rcloneRemotes from './rclone/remotes/route.ts';
@@ -109,7 +110,7 @@ describe('command routes', () => {
   it('run on the nodejs runtime', () => {
     const routes = [
       importRoute, unmountRoute, exportersTest, fsDirs, cancelRoute, retryRoute, layoutPreview,
-      notifiersTest, plugins, rcloneRemotes, state, thumbsClear, volume, volumeHistory,
+      notifiersTest, notificationsRead, plugins, rcloneRemotes, state, thumbsClear, volume, volumeHistory,
       uploadCheck, uploadCreate, uploadOffsets, uploadChunk, uploadFinish,
     ];
     expect(routes.map((r) => r.runtime)).toEqual(Array(routes.length).fill('nodejs'));
@@ -141,6 +142,7 @@ describe('command routes', () => {
     { name: 'POST /api/exporters/test', route: exportersTest.POST, method: 'POST', body: { id: 'nas', type: 'folder', config: {} } },
     { name: 'POST /api/notifiers/test', route: notifiersTest.POST, method: 'POST', body: { id: 'phone', type: 'ntfy', config: {} } },
     { name: 'PUT /api/settings', route: settingsRoute.PUT, method: 'PUT', body: {} },
+    { name: 'POST /api/notifications/read', route: notificationsRead.POST, method: 'POST', body: { ids: [1] } },
     { name: 'POST /api/uploads/check', route: uploadCheck.POST, method: 'POST', body: UPLOAD_MANIFEST },
     { name: 'POST /api/uploads', route: uploadCreate.POST, method: 'POST', body: UPLOAD_MANIFEST },
     { name: 'PUT /api/uploads/{job}/files/{n}', route: uploadChunk.PUT, method: 'PUT' },
@@ -153,6 +155,17 @@ describe('command routes', () => {
       expect(await res.json()).toEqual({ error: 'CSRF token mismatch' });
     }
     expect(s.calls).toEqual([]);
+  });
+
+  it("under AIM_AUTH=off the mark-read route still answers 403 without X-AIM-CSRF, and forwards with 'off' (R65)", async () => {
+    vi.stubEnv('AIM_AUTH', 'off');
+    const s = await startStub({ 'POST /notifications/read': () => ({ status: 200, body: { unread: 0 } }) });
+    const markRead = (o: CallOpts) => call(notificationsRead.POST, 'POST', '/api/notifications/read', { body: { up_to: 5 }, session: false, ...o });
+    expect((await markRead({ csrf: false })).status).toBe(403);
+    expect((await markRead({ csrf: 'not-off' })).status).toBe(403);
+    expect(s.calls).toEqual([]);
+    expect((await markRead({ csrf: 'off' })).status).toBe(200);
+    expect(s.calls).toHaveLength(1);
   });
 
   it("under AIM_AUTH=off still answers 403 without X-AIM-CSRF, and forwards with 'off' (R65)", async () => {
@@ -231,6 +244,50 @@ describe('command routes', () => {
     const res = await importCard({ body: {} });
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ error: 'Import service restarting' });
+  });
+
+  it.each([
+    { name: 'neither ids nor up_to', body: {} },
+    { name: 'an empty ids list', body: { ids: [] } },
+    { name: 'a zero up_to', body: { up_to: 0 } },
+    { name: 'a fractional id', body: { ids: [1.5] } },
+    { name: 'a body that is not an object', body: null },
+  ])('answers 400 for a mark-read body with $name and never calls the worker', async ({ body }) => {
+    const s = await startStub({});
+    const res = await call(notificationsRead.POST, 'POST', '/api/notifications/read', { body });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: 'validation' });
+    expect(s.calls).toEqual([]);
+  });
+
+  it('answers 400 for a mark-read body that is not JSON, or missing, and never calls the worker', async () => {
+    const s = await startStub({});
+    for (const o of [{ raw: 'ids=1' }, {}]) {
+      const res = await call(notificationsRead.POST, 'POST', '/api/notifications/read', o);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'Invalid JSON body' });
+    }
+    expect(s.calls).toEqual([]);
+  });
+
+  it('answers 503 for mark-read when the worker is down', async () => {
+    const s = await startStub({});
+    await workerToken();
+    await s.close();
+    const res = await call(notificationsRead.POST, 'POST', '/api/notifications/read', { body: { ids: [1] } });
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'Import service restarting' });
+  });
+
+  it.each([
+    { name: 'ids', body: { ids: [1, 2] }, unread: 3 },
+    { name: 'up_to', body: { up_to: 9 }, unread: 0 },
+  ])("forwards a mark-read by $name and relays the worker's { unread }", async ({ body, unread }) => {
+    const s = await startStub({ 'POST /notifications/read': () => ({ status: 200, body: { unread } }) });
+    const res = await call(notificationsRead.POST, 'POST', '/api/notifications/read', { body: { ...body, stray: true } });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ unread });
+    expect(s.calls).toEqual([{ method: 'POST', path: '/notifications/read', body }]);
   });
 
   it("relays the worker's 409 and its error text verbatim", async () => {
