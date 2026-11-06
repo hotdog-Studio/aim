@@ -5,6 +5,7 @@ import { browserIdentity, rememberJob, rememberedJob } from './browser.ts';
 import { CHUNK_BYTES, PARALLEL_FILES, QUEUE_POLL_MS, RETRY_MS, UploadEngine } from './engine.ts';
 import type { EngineDeps, EngineState } from './engine.ts';
 import { hashFile } from './hash.ts';
+import { Transfer } from './transfer.ts';
 
 const MiB = 1024 * 1024;
 const JOB = 7;
@@ -222,8 +223,8 @@ async function quietFor(aim: FakeAim, ms: number): Promise<void> {
   expect(aim.calls.length).toBeGreaterThan(before);
 }
 
-/** The engine's private steps a test wraps to land a Cancel right after an answer (R266). */
-type Steps = Record<'receivingOffsets' | 'reconnect', (s: unknown, attempt: number) => Promise<unknown>>;
+/** A transfer's private steps a test wraps to land a Cancel right after an answer (R266). */
+type Steps = Record<'receivingOffsets' | 'reconnect', (this: Transfer, attempt: number) => Promise<unknown>>;
 
 afterEach(() => {
   for (const engine of engines.splice(0)) engine.dispose();
@@ -538,10 +539,10 @@ describe('UploadEngine: sending', () => {
     const aim = new FakeAim();
     const engine = engineOf(aim);
     await engine.pick([photo('a.jpg', 10)]);
-    const steps = engine as unknown as Steps;
-    const askOffsets = steps.receivingOffsets.bind(engine);
-    vi.spyOn(steps, 'receivingOffsets').mockImplementation(async (s, attempt) => {
-      const offsets = await askOffsets(s, attempt);
+    const steps = Transfer.prototype as unknown as Steps;
+    const askOffsets = steps.receivingOffsets;
+    vi.spyOn(steps, 'receivingOffsets').mockImplementation(async function (this: Transfer, attempt) {
+      const offsets = await askOffsets.call(this, attempt);
       await engine.cancel();
       return offsets;
     });
@@ -560,10 +561,10 @@ describe('UploadEngine: sending', () => {
     aim.once.push({ when: isPut(0), answer: () => new TypeError('fetch failed') });
     const engine = engineOf(aim);
     await engine.pick([photo('a.jpg', 10)]);
-    const steps = engine as unknown as Steps;
-    const reconnect = steps.reconnect.bind(engine);
-    vi.spyOn(steps, 'reconnect').mockImplementation(async (s, attempt) => {
-      const offsets = await reconnect(s, attempt);
+    const steps = Transfer.prototype as unknown as Steps;
+    const reconnect = steps.reconnect;
+    vi.spyOn(steps, 'reconnect').mockImplementation(async function (this: Transfer, attempt) {
+      const offsets = await reconnect.call(this, attempt);
       await engine.cancel();
       return offsets;
     });
