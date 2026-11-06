@@ -855,7 +855,7 @@ Show everything inline by default. "See details…" is used only on really long 
 
 **Toasts and the tab icon**
 
-- A new entry pops up a toast in every open AIM tab: a bordered box at the bottom right (no shadow, no animation, never a modal) with the level word, the title, the body, a link to the job (or the Cards page) and Close. Newest on top; at most three show, and the rest collapse into one "N more" line that links to the Notifications page.
+- A new entry pops up a toast in every open AIM tab: a bordered box at the bottom right (no shadow, no animation, never a modal) with the level word, the title, the body, a link to the job (or the Cards page) and Close. Error toasts stack above the info and warn ones; within each group the newest is on top, and the groups are also the Tab order, with the "N more" line last. At most three show, and the rest collapse into one "N more" line that links to the Notifications page.
 - Only a live entry raises one: entries already unread when a tab opens do not, a delivery's outcome for an entry does not, and the Notifications page shows none (it lists the entry itself). A toast never takes the keyboard focus.
 - An `info` toast hides after 8 seconds, and not while the pointer is over it or the focus is in it. A `warn` or `error` toast stays until it is closed. `info` and `warn` are announced politely (`status`), `error` at once (`alert`).
 - Close only hides the toast; the entry stays unread and the bell keeps counting it. Following the toast's link marks the entry read.
@@ -1016,7 +1016,7 @@ There are four layers. Vitest (one workspace config across core, worker and web)
   7. Cancel mid-job keeps the completed files.
   8. Upload: pick the `basic` card's files in the panel (`cy.selectFile`), watch `receiving`, then the job in the catalogue with the right counts and the files on disk via `cy.task`; pick them again: zero new.
   9. Drop folder: a `cy.task` copies a fixture card into the stack's `/drop` bind; the row settles into a job without DCIM; one more file lands and a second job imports only it.
-  10. Notifications: plug a card with no notifier configured; when the job ends a toast reads "<card> imported", the bell shows 1 and the tab's icon is the unread one, all without a reload; closing the toast leaves the count; the Notifications page lists the entry as "Shown here only"; "Mark all read" clears the count and restores the site icon, and a reload keeps both; the entry's link opens the job.
+  10. Notifications: plug a card with no notifier configured; when the job ends a toast reads `"<card> imported"`, the bell shows 1 and the tab's icon is the unread one, all without a reload; closing the toast leaves the count; the Notifications page lists the entry as "Shown here only"; "Mark all read" clears the count and restores the site icon, and a reload keeps both; the entry's link opens the job.
 - Nightly:
   - A real Immich stack (the official compose: server, Postgres, Redis). A `cy.task` bootstraps an admin and API key. Import, then assert the assets and album through the API.
   - A privileged runner with loop devices instead of fake devices.

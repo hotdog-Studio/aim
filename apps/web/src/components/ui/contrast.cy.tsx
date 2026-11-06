@@ -1,6 +1,7 @@
 // The palette's contrast (WCAG 2.1 1.4.3 and 1.4.11), measured from the colours the browser
-// computes for the components, in light and in dark: text at least 4.5:1 (all of it is 12 or
-// 14 px), the parts that identify a control or show its state or its focus at least 3:1.
+// computes for the components, in light and in dark: text at least 4.5:1 (all of it is 10, 12 or
+// 14 px; the 10 px is the bell's unread count), the parts that identify a control or show its
+// state or its focus at least 3:1.
 // docs/accessibility.md's ratio table lists these pairs. A sample renders the component itself;
 // where the browser cannot show the pair at rest (a hover, a focus ring, a progress bar's
 // pseudo-elements), it paints the classes the component writes, and a test below checks that the

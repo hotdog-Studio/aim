@@ -219,7 +219,8 @@ Set `TZ` to an IANA zone name such as `Europe/London`. When it is unset, AIM use
 - An instance whose settings fail its schema fails at once with `Invalid settings: …`, without
   holding the queue.
 - Every delivery's outcome is written to the notification log, and the Notifications page shows it
-  (below). A failed message about a job also adds `Notification "<name>" failed: <error>` to that job's log.
+  (below). A failed message about a job also adds `Notification "<name>" failed: <error>` to that
+  job's log.
 - An answer outside 2xx fails with its status line only, such as `503 Service Unavailable`. Its body
   is not read.
 - A connection failure reads `fetch failed (<code>)`, such as `fetch failed (ECONNREFUSED)`.

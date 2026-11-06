@@ -234,8 +234,9 @@ state, at 1280×800 and 375×812, light and dark, and walk each page with the Ta
 ordinary end-to-end specs, so the lane above runs them; `upload.cy.ts` covers the upload panel and
 an upload's row, `dashboard.cy.ts` a drop folder's row, and `notifications.cy.ts` the Notifications
 page empty, with an unread entry and with it read; the bell is a Tab stop in every page's top bar.
-`contrast.cy.tsx` among the component tests measures every colour pair the UI uses. With `CYPRESS_A11Y_SHOTS=1` and `--browser chrome` the
-same specs take the visual pass's screenshots and measurements into `apps/web/cypress/screenshots/`.
+`contrast.cy.tsx` among the component tests measures every colour pair the UI uses. With
+`CYPRESS_A11Y_SHOTS=1` and `--browser chrome` the same specs take the visual pass's screenshots and
+measurements into `apps/web/cypress/screenshots/`.
 [accessibility.md](accessibility.md) has what is checked, how to add a page, the visual pass's
 findings, the known exceptions and the measured ratios.
 
