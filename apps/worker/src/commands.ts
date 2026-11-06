@@ -57,7 +57,10 @@ export interface WorkerCommands {
    * `clock_offset` is stored inside the rules.
    */
   patchVolume(id: string, patch: VolumePatch): Promise<VolumeRow>;
-  /** Forgets the card's dedupe index; ConflictError while a job for it is queued or running. */
+  /**
+   * Forgets the card's dedupe index, and a drop folder's stored fingerprint, so its next job
+   * imports it in full (R304); ConflictError while a job for it is queued or running.
+   */
   forgetHistory(id: string): Promise<{ deleted: number }>;
   /** Samples: the last successful job's first files, else the built-in SAMPLE_FILES. */
   layoutPreview(body: { layout: unknown; root?: string }): Promise<{ paths: string[]; tree: TreeNode }>;
@@ -368,10 +371,13 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
         if (queue.isBusy(id)) throw new ConflictError('Import in progress');
         if (volumeRow(db, id) === undefined) throw new NotFoundError(`Unknown card ${id}`);
         // The per-instance rows go too, or the next import would still skip the files for those instances (GC7).
+        // So does a drop folder's stored fingerprint, or it would stay "Imported" (R304).
         const deleted = db.transaction((tx) => {
           tx.delete(importedFileExporters).where(eq(importedFileExporters.volume_id, id)).run();
+          tx.update(volumes).set({ source_state: null }).where(eq(volumes.id, id)).run();
           return tx.delete(importedFiles).where(eq(importedFiles.volume_id, id)).run().changes;
         });
+        devices.forgetDrop(id);
         return { deleted };
       }),
 

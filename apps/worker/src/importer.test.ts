@@ -1450,12 +1450,14 @@ describe('a camera that downloads in batches (R147, R159)', () => {
 describe('a drop folder job lists only the files it acted on (R245, R285)', () => {
   let worker: TestWorker;
   let folders: string;
+  /** `files_skipped` on the job's row as each file is exported by the `peek` exporter. */
+  const skippedWhileRunning: Array<number | null | undefined> = [];
 
   /** The drop source as the importer meets it: each folder is a settled card, read in place by a drop session. */
   const source: Source = {
     kind: 'drop',
     poll: async () =>
-      ['roll', 'mixed'].map((name) => ({ id: `drop-${name}`, sourceKind: 'drop' as const, label: name, model: 'Drop folder', fstype: 'drop', revision: '1:1:1' })),
+      ['roll', 'mixed', 'live'].map((name) => ({ id: `drop-${name}`, sourceKind: 'drop' as const, label: name, model: 'Drop folder', fstype: 'drop', revision: '1:1:1' })),
     open: async (dev) => new DirSession(dev.id, path.join(folders, dev.label!), async () => {}, { kind: 'drop' }),
   };
 
@@ -1466,8 +1468,15 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', () =
     await writeTinyJpeg(path.join(folders, 'roll', 'IMG_0001.JPG'), { DateTimeOriginal: '2026:10:23 14:30:01' });
     await mkdir(path.join(folders, 'mixed', 'Camera'), { recursive: true });
     await writeTinyJpeg(path.join(folders, 'mixed', 'Camera', 'PXL_0001.JPG'), { DateTimeOriginal: '2026:10:24 09:00:01' });
+    await mkdir(path.join(folders, 'live'));
+    await writeTinyJpeg(path.join(folders, 'live', 'DJI_0001.JPG'), { DateTimeOriginal: '2026:10:25 08:00:01' });
     worker = await startWorker({ sources: [source] });
-    await worker.waitFor((s) => ['drop-roll', 'drop-mixed'].every((id) => s.devices.some((d) => d.id === id && d.state === 'waiting')), 15_000);
+    worker.plugins.register(
+      tapped('peek', async (_r, ctx) => {
+        skippedWhileRunning.push(worker.db.select({ skipped: jobs.files_skipped }).from(jobs).where(eq(jobs.id, ctx.jobId)).get()?.skipped);
+      }),
+    );
+    await worker.waitFor((s) => ['drop-roll', 'drop-mixed', 'drop-live'].every((id) => s.devices.some((d) => d.id === id && d.state === 'waiting')), 15_000);
     await configure(worker, [folder('nas', path.join(worker.configDir, 'nas'))]);
   }, 60_000);
 
@@ -1501,6 +1510,17 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', () =
     const second = await importCard(worker, 'drop-mixed');
     expect(second).toMatchObject({ status: 'success', files_done: 1, files_skipped: 1, files_ignored: 2 });
     expect(statusOf(worker, second.id)).toEqual({ 'PXL_0002.JPG': 'imported', 'GOPR0001.LRV': 'ignored', '.stignore': 'ignored' });
+  });
+
+  it('shows the files skipped without rows on the job while it runs, and keeps the count at the finish (R307)', async () => {
+    await importCard(worker, 'drop-live');
+    await writeTinyJpeg(path.join(folders, 'live', 'DJI_0002.JPG'), { DateTimeOriginal: '2026:10:25 08:00:02' });
+    // The same instance, so the file it imported counts as imported; its type now reads the job's row as it exports.
+    await configure(worker, [folder('nas', path.join(worker.configDir, 'nas'), 0, 'peek')]);
+
+    const second = await importCard(worker, 'drop-live');
+    expect(skippedWhileRunning).toEqual([1]);
+    expect(second).toMatchObject({ status: 'success', files_done: 1, files_skipped: 1 });
   });
 });
 

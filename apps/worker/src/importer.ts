@@ -189,7 +189,8 @@ async function scanPhase(st: JobState, card: MountedCard): Promise<void> {
   const pending = card.retry === undefined ? await scanCard(st, card) : await retryInventory(st, card, card.retry);
   st.pending = pending;
   const bytes = pending.reduce((sum, p) => sum + p.scanned.size, 0);
-  updateJob(st, { files_total: pending.length, bytes_total: bytes });
+  // A drop folder's files already imported have no rows: their count shows while the job runs (R307).
+  updateJob(st, { files_total: pending.length, bytes_total: bytes, files_skipped: st.unlistedSkipped });
   st.progress.totals(pending.length, bytes);
   st.deps.devices.setNewFiles(st.job.volumeId, pending.length);
 }

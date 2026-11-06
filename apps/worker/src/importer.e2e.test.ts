@@ -216,6 +216,16 @@ describe('drop folder', () => {
     expect(rows.map((r) => [r.relpath, r.status])).toEqual([['REC002.MP4', 'imported']]);
   });
 
+  it('imports the unchanged folder again in full after Forget history, its stored fingerprint gone first (R304)', async () => {
+    const forget = await worker.send('DELETE', '/volumes/drop-phone/history');
+    expect(forget.status).toBe(200);
+    expect(worker.db.select().from(volumes).where(eq(volumes.id, 'drop-phone')).get()?.source_state).toBeNull();
+
+    await walk();
+    // Both files run again; the copies already at the destination are skipped there.
+    expect(await worker.finishedJob('drop-phone', 3)).toMatchObject({ status: 'success', files_total: 2 });
+  });
+
   it('fails the job "Device removed" when the folder is deleted during its import, and imports it again once re-created (review focus 3)', async () => {
     configure([{ id: 'hold', type: 'held', name: 'Hold', order: 0, enabled: true, config: {} }]);
     await copyCard(fixtureCard('nodcim'), path.join(dropDir, 'pulled'), { staged: true });
