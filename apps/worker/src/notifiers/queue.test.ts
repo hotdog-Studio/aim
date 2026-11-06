@@ -133,7 +133,7 @@ describe('NotifyQueue', () => {
       },
     });
     expect(logRows()).toEqual([
-      { ts: iso(0), notifier_id: 'phone', event: 'job.problem', job_id: problem.job?.id, ok: 1, error: null },
+      { ts: iso(0), notifier_id: 'phone', event: 'job.problem', job_id: problem.job?.id, ok: 1, error: null, notification_id: null },
     ]);
     expect(q.lastResults()).toEqual({ phone: { ok: true, at: iso(0) } });
   });
@@ -186,7 +186,7 @@ describe('NotifyQueue', () => {
 
     expect(sends.map((s) => s.at)).toEqual([0, 1_000, 6_000]);
     expect(logRows()).toEqual([
-      { ts: iso(6_000), notifier_id: 'phone', event: 'job.finished', job_id: ev.job?.id, ok: 1, error: null },
+      { ts: iso(6_000), notifier_id: 'phone', event: 'job.finished', job_id: ev.job?.id, ok: 1, error: null, notification_id: null },
     ]);
     expect(q.lastResults()).toEqual({ phone: { ok: true, at: iso(6_000) } });
     expect(jobLogLines()).toEqual([]);
@@ -211,6 +211,7 @@ describe('NotifyQueue', () => {
         job_id: ev.job?.id,
         ok: 0,
         error: 'ntfy answered 500',
+        notification_id: null,
       },
     ]);
     expect(q.lastResults()).toEqual({ phone: { ok: false, error: 'ntfy answered 500', at: iso(26_000) } });
@@ -232,7 +233,7 @@ describe('NotifyQueue', () => {
 
     expect(sends.map((s) => s.at)).toEqual([0]);
     expect(logRows()).toEqual([
-      { ts: iso(0), notifier_id: 'phone', event: 'job.problem', job_id: ev.job?.id, ok: 0, error: 'ntfy answered 500' },
+      { ts: iso(0), notifier_id: 'phone', event: 'job.problem', job_id: ev.job?.id, ok: 0, error: 'ntfy answered 500', notification_id: null },
     ]);
   });
 
@@ -324,7 +325,7 @@ describe('NotifyQueue', () => {
       ['AIM system.error', 'Plugin /config/plugins/x.mjs: boom', undefined, 'default'],
     ]);
     expect(logRows()).toEqual([
-      { ts: iso(0), notifier_id: 'phone', event: 'system.error', job_id: null, ok: 0, error: 'offline' },
+      { ts: iso(0), notifier_id: 'phone', event: 'system.error', job_id: null, ok: 0, error: 'offline', notification_id: null },
     ]);
     expect(jobLogLines()).toEqual([]);
     expect(busEvents.filter((e) => e.type === 'log')).toEqual([]);
