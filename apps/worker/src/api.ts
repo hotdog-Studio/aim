@@ -193,6 +193,8 @@ function commandRoutes(app: FastifyInstance, commands: WorkerCommands): void {
     commands.forgetHistory(request.params.id),
   );
 
+  app.post('/notifications/read', async (request) => commands.markNotificationsRead(request.body));
+
   app.post<{ Body: LayoutPreviewBody }>('/layout/preview', async (request) => commands.layoutPreview(request.body));
 
   app.post<{ Body: PluginTestBody }>('/plugins/test', async (request) => commands.pluginTest(request.body));

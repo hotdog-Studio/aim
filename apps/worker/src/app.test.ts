@@ -116,16 +116,19 @@ describe('createWorker start-up failure', () => {
 
 describe('createWorker migrations folder', () => {
   it('migrates from a provided folder instead of core’s', async () => {
-    // A copy holding only the first migration: the schema version says which folder ran.
+    // A copy with one more migration than core's: the schema version says which folder ran.
     const folder = path.join(configDir, 'migrations');
     await cp(coreMigrationsFolder(), folder, { recursive: true });
     const journalFile = path.join(folder, 'meta', '_journal.json');
-    const journal = JSON.parse(await readFile(journalFile, 'utf8')) as { entries: unknown[] };
-    await writeFile(journalFile, JSON.stringify({ ...journal, entries: journal.entries.slice(0, 1) }));
+    const journal = JSON.parse(await readFile(journalFile, 'utf8')) as { entries: Array<Record<string, unknown>> };
+    const tag = '9999_sentinel';
+    journal.entries.push({ idx: journal.entries.length, version: '6', when: Date.now(), tag, breakpoints: true });
+    await writeFile(journalFile, JSON.stringify(journal));
+    await writeFile(path.join(folder, `${tag}.sql`), 'CREATE TABLE `sentinel` (`id` integer);');
 
     const worker = await createWorker(options({ migrationsFolder: folder }));
     try {
-      expect(schemaVersion(worker.db)).toBe(1);
+      expect(schemaVersion(worker.db)).toBe(EXPECTED_SCHEMA_VERSION + 1);
     } finally {
       await worker.stop();
     }

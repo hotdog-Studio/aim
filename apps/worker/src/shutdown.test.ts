@@ -6,7 +6,7 @@ import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { exportResults, importedFiles, jobFiles, jobLog, jobs, notificationLog, openDb, settings, volumes } from '@aim/core/db';
+import { exportResults, importedFiles, jobFiles, jobLog, jobs, notificationLog, notifications, openDb, settings, volumes } from '@aim/core/db';
 import type { Db, JobRow } from '@aim/core/db';
 import type { JobView } from '@aim/core/events';
 import type { NotifyEvent } from '@aim/core/notifications';
@@ -325,7 +325,13 @@ describe('stop() and notifications still going out (R116)', () => {
 
     const db: Db = openDb(path.join(configDir, 'aim.db'));
     try {
-      expect(db.select().from(notificationLog).all()).toMatchObject([{ notifier_id: 'phone', event: 'system.error', ok: 1 }]);
+      expect(db.select().from(notificationLog).all()).toMatchObject([
+        { notifier_id: 'phone', event: 'system.error', ok: 1, notification_id: 1 },
+      ]);
+      // The kept entry was written with the log row, before the database closed.
+      expect(db.select().from(notifications).all()).toMatchObject([
+        { id: 1, event: 'system.error', level: 'error', title: 'System error', read_at: null },
+      ]);
     } finally {
       db.sqlite.close();
     }
@@ -342,6 +348,41 @@ describe('stop() and notifications still going out (R116)', () => {
     expect(took).toBeGreaterThanOrEqual(900);
     expect(took).toBeLessThan(4000);
     expect(lines).toContain('1 notification dropped at shutdown');
+  });
+
+  it('leaves a dropped delivery sending on its entry, and the next start-up settles it as interrupted (R329)', async () => {
+    const { worker, configDir } = await sending(notifierType('hang', () => new Promise<void>(() => {})), []);
+    await worker.stop(500);
+    readDb(configDir, (db) => {
+      expect(db.select().from(notifications).all()).toHaveLength(1);
+      expect(db.select().from(notificationLog).all()).toMatchObject([{ notifier_id: 'phone', ok: null, error: null, notification_id: 1 }]);
+    });
+
+    const lines: string[] = [];
+    const again = await createWorker({ configDir, port: 0, log: (line) => lines.push(line), env: { TZ: 'UTC' }, sources: [] });
+    workers.push(again);
+    expect(again.db.select().from(notificationLog).all()).toMatchObject([
+      { notifier_id: 'phone', ok: 0, error: 'Interrupted by a restart', notification_id: 1 },
+    ]);
+    expect(lines).toContain('1 unfinished notification deliveries marked failed');
+    expect(lines.filter((line) => line.includes('pruned'))).toEqual([]);
+  });
+
+  it('prunes entries past 90 days at start-up, with their log rows, and says how many', async () => {
+    const configDir = await tempDir();
+    const first = await startRaw(configDir, {}, []);
+    const entry = { event: 'job.finished', level: 'info', title: 'Card A imported', body: '' };
+    const old = new Date(Date.now() - 91 * 86_400_000).toISOString();
+    first.db.insert(notifications).values([{ ...entry, ts: old }, { ...entry, ts: new Date().toISOString() }]).run();
+    first.db.insert(notificationLog).values([{ notifier_id: 'phone', ok: 1, notification_id: 1 }, { notifier_id: 'phone', ok: 1, notification_id: 2 }]).run();
+    await first.stop(1000);
+
+    const lines: string[] = [];
+    const again = await createWorker({ configDir, port: 0, log: (line) => lines.push(line), env: { TZ: 'UTC' }, sources: [] });
+    workers.push(again);
+    expect(again.db.select().from(notifications).all().map((r) => r.id)).toEqual([2]);
+    expect(again.db.select().from(notificationLog).all().map((r) => r.notification_id)).toEqual([2]);
+    expect(lines).toContain('1 notifications older than 90 days or past the newest 1000 pruned');
   });
 });
 

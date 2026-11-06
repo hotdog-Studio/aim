@@ -1,4 +1,3 @@
-import { notificationLog } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { HealthView } from '@aim/core/events';
 import { DEFAULT_BODY, DEFAULT_TITLE, jobTokens, renderNotification } from '@aim/core/notifications';
@@ -8,7 +7,9 @@ import type { AppSettings, NotifierInstance } from '@aim/core/settings';
 import type { Bus } from '../bus.ts';
 import { jobLogger } from '../context.ts';
 import { invalidSettings, messageOf } from '../errors.ts';
+import { pruneNotifications } from '../lifecycle.ts';
 import type { PluginRegistry } from '../plugins/registry.ts';
+import { countUnread, insertNotification, insertPendingDelivery, notificationView, recordDelivery } from './inbox.ts';
 
 export interface NotifyQueueDeps {
   db: Db;
@@ -38,6 +39,8 @@ interface Delivery {
   readonly msg: NotifyMessage;
   /** Which `dispatch()` it came from: the later one's outcome is the instance's last result. */
   readonly seq: number;
+  /** The kept entry it belongs to; unset when the inbox did not keep the event (or could not write it). */
+  readonly notificationId?: number;
 }
 
 /** An instance's last result, and the `dispatch()` it answers. */
@@ -109,15 +112,23 @@ export class NotifyQueue {
     this.clearTimer = deps.clearTimer ?? clearTimeout;
   }
 
-  /** Queues `ev` for every enabled instance that picked it; returns at once and never throws. */
+  /**
+   * Keeps `ev` on the notifications page when `inbox_events` holds it, then queues it for every
+   * enabled instance that picked it; returns at once and never throws. The entry and the
+   * deliveries' pending rows are written here, not behind the queue, and the page hears of them
+   * once they all exist (R329). A failed write only costs the entry its id.
+   */
   dispatch(ev: NotifyEvent): void {
     const seq = ++this.dispatched;
     try {
-      for (const instance of this.deps.settings().notifiers) {
-        if (instance.enabled && instance.events.includes(ev.name)) this.enqueue(instance, ev, seq);
+      const app = this.deps.settings();
+      const notificationId = app.general.inbox_events.includes(ev.name) ? this.keep(ev) : undefined;
+      for (const instance of app.notifiers) {
+        if (instance.enabled && instance.events.includes(ev.name)) this.enqueue(instance, ev, seq, notificationId);
       }
+      if (notificationId !== undefined) this.announce(notificationId, app.notifiers, false);
     } catch {
-      // Unreadable settings send nothing; the caller (an import, a card) carries on regardless.
+      // Unreadable settings keep nothing and send nothing; the caller (an import, a card) carries on regardless.
     }
     this.pump();
   }
@@ -169,19 +180,51 @@ export class NotifyQueue {
     }
   }
 
-  /** An instance that cannot be built is a failed delivery of its own; the others are unaffected. */
-  private enqueue(instance: NotifierInstance, ev: NotifyEvent, seq: number): void {
+  /** Writes `ev`'s entry and applies the limits; its id, or undefined when the entry could not be written. */
+  private keep(ev: NotifyEvent): number | undefined {
+    let id: number | undefined;
+    try {
+      id = insertNotification(this.deps.db, ev);
+      pruneNotifications(this.deps.db, this.now());
+    } catch {
+      // A failed prune leaves the entry (and its id) in place; a failed insert leaves no id.
+    }
+    return id;
+  }
+
+  /** The `notification` frame for entry `id`: a new entry, or (`update`) a delivery's outcome. */
+  private announce(id: number, notifiers: readonly NotifierInstance[], update: boolean): void {
+    const notification = notificationView(this.deps.db, id, notifiers);
+    if (notification !== undefined) this.deps.bus.emit({ type: 'notification', notification, unread: countUnread(this.deps.db), update });
+  }
+
+  /** The instances now in the settings, for the names on a frame; none when they cannot be read. */
+  private instances(): NotifierInstance[] {
+    try {
+      return this.deps.settings().notifiers;
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * An instance that cannot be built is a failed delivery of its own, recorded now and left to the
+   * entry's first frame to announce; the others are unaffected.
+   */
+  private enqueue(instance: NotifierInstance, ev: NotifyEvent, seq: number, notificationId: number | undefined): void {
     const notifier = this.notifierFor(instance);
     if (typeof notifier === 'string') {
-      this.record(instance, ev, seq, notifier);
+      this.record(instance, ev, seq, notifier, notificationId, false);
       return;
     }
+    if (notificationId !== undefined) this.markPending(instance, ev, notificationId);
     const tokens = jobTokens(ev, this.deps.publicUrl);
     const { title, body } = templatesFor(instance, ev.name);
     this.waiting.push({
       instance,
       notifier,
       seq,
+      notificationId,
       msg: {
         event: ev,
         title: renderNotification(title, tokens),
@@ -190,6 +233,21 @@ export class NotifyQueue {
         priority: ev.name === 'job.problem' ? 'high' : 'default',
       },
     });
+  }
+
+  /** The delivery's row, `ok` null until it has an outcome; one that cannot be written is inserted with its outcome instead. */
+  private markPending(instance: NotifierInstance, ev: NotifyEvent, notificationId: number): void {
+    try {
+      insertPendingDelivery(this.deps.db, {
+        notificationId,
+        notifierId: instance.id,
+        event: ev.name,
+        jobId: ev.job?.id ?? null,
+        ts: this.now().toISOString(),
+      });
+    } catch {
+      // record() inserts the row when the outcome is known.
+    }
   }
 
   /** The instance's notifier, or why there is none. */
@@ -229,7 +287,7 @@ export class NotifyQueue {
 
   private async deliver(d: Delivery): Promise<void> {
     const error = await this.sendWithRetries(d, 0);
-    this.record(d.instance, d.msg.event, d.seq, error);
+    this.record(d.instance, d.msg.event, d.seq, error, d.notificationId);
   }
 
   /** Resolves to the last attempt's error, or undefined once one attempt succeeded. */
@@ -286,9 +344,18 @@ export class NotifyQueue {
 
   /**
    * The final outcome of message `seq` to one instance; it is the instance's last result unless a
-   * later message already has one. A database that cannot be written is ignored.
+   * later message already has one. It ends the delivery's row and, unless `announce` is off (the
+   * entry's first frame is still to come), tells the page. A database that cannot be written is
+   * ignored.
    */
-  private record(instance: NotifierInstance, ev: NotifyEvent, seq: number, error: string | undefined): void {
+  private record(
+    instance: NotifierInstance,
+    ev: NotifyEvent,
+    seq: number,
+    error: string | undefined,
+    notificationId: number | undefined,
+    announce = true,
+  ): void {
     const at = this.now().toISOString();
     if ((this.results.get(instance.id)?.seq ?? 0) < seq) {
       this.results.set(instance.id, { seq, result: error === undefined ? { ok: true, at } : { ok: false, error, at } });
@@ -296,20 +363,12 @@ export class NotifyQueue {
     const jobId = ev.job?.id ?? null;
     const { db, bus } = this.deps;
     try {
-      db.insert(notificationLog)
-        .values({
-          ts: at,
-          notifier_id: instance.id,
-          event: ev.name,
-          job_id: jobId,
-          ok: error === undefined ? 1 : 0,
-          error: error ?? null,
-        })
-        .run();
+      recordDelivery(db, { notificationId, notifierId: instance.id, event: ev.name, jobId, ts: at }, error);
       if (error !== undefined && jobId !== null) {
         const log = jobLogger(db, bus, jobId, this.now);
         log('warn', `Notification "${instance.name}" failed: ${error}`);
       }
+      if (announce && notificationId !== undefined) this.announce(notificationId, this.instances(), true);
     } catch {
       // The outcome stays in lastResults(); the queue keeps going.
     }

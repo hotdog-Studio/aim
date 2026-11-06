@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { jobLog, jobs, migrateDb, notificationLog, openDb, volumes } from '@aim/core/db';
+import { jobLog, jobs, migrateDb, notificationLog, notifications, openDb, volumes } from '@aim/core/db';
 import type { Db, JobRow, VolumeRow } from '@aim/core/db';
 import type { AimEvent } from '@aim/core/events';
 import type { NotifyEvent, NotifyEventName } from '@aim/core/notifications';
@@ -69,8 +69,8 @@ afterEach(() => {
   if (db.sqlite.open) db.sqlite.close();
 });
 
-function queueWith(notifiers: unknown[], extra: Partial<NotifyQueueDeps> = {}): NotifyQueue {
-  settings = AppSettingsSchema.parse({ notifiers });
+function queueWith(notifiers: unknown[], extra: Partial<NotifyQueueDeps> = {}, general: unknown = {}): NotifyQueue {
+  settings = AppSettingsSchema.parse({ notifiers, general });
   return new NotifyQueue({ db, bus, registry, settings: () => settings, publicUrl: 'https://aim.local/', ...extra });
 }
 
@@ -108,6 +108,9 @@ function jobEvent(name: NotifyEventName, status: string): NotifyEvent {
 }
 
 const logRows = () => db.select().from(notificationLog).all();
+const keptRows = () => db.select().from(notifications).all();
+/** The `notification` frames the bus carried, in order. */
+const frames = () => busEvents.filter((e): e is Extract<AimEvent, { type: 'notification' }> => e.type === 'notification');
 const jobLogLines = () => db.select().from(jobLog).all().map((r) => `${r.job_id} ${r.level}: ${r.line}`);
 
 describe('NotifyQueue', () => {
@@ -133,7 +136,7 @@ describe('NotifyQueue', () => {
       },
     });
     expect(logRows()).toEqual([
-      { ts: iso(0), notifier_id: 'phone', event: 'job.problem', job_id: problem.job?.id, ok: 1, error: null, notification_id: null },
+      { ts: iso(0), notifier_id: 'phone', event: 'job.problem', job_id: problem.job?.id, ok: 1, error: null, notification_id: 2 },
     ]);
     expect(q.lastResults()).toEqual({ phone: { ok: true, at: iso(0) } });
   });
@@ -186,7 +189,7 @@ describe('NotifyQueue', () => {
 
     expect(sends.map((s) => s.at)).toEqual([0, 1_000, 6_000]);
     expect(logRows()).toEqual([
-      { ts: iso(6_000), notifier_id: 'phone', event: 'job.finished', job_id: ev.job?.id, ok: 1, error: null, notification_id: null },
+      { ts: iso(6_000), notifier_id: 'phone', event: 'job.finished', job_id: ev.job?.id, ok: 1, error: null, notification_id: 1 },
     ]);
     expect(q.lastResults()).toEqual({ phone: { ok: true, at: iso(6_000) } });
     expect(jobLogLines()).toEqual([]);
@@ -211,7 +214,7 @@ describe('NotifyQueue', () => {
         job_id: ev.job?.id,
         ok: 0,
         error: 'ntfy answered 500',
-        notification_id: null,
+        notification_id: 1,
       },
     ]);
     expect(q.lastResults()).toEqual({ phone: { ok: false, error: 'ntfy answered 500', at: iso(26_000) } });
@@ -233,7 +236,7 @@ describe('NotifyQueue', () => {
 
     expect(sends.map((s) => s.at)).toEqual([0]);
     expect(logRows()).toEqual([
-      { ts: iso(0), notifier_id: 'phone', event: 'job.problem', job_id: ev.job?.id, ok: 0, error: 'ntfy answered 500', notification_id: null },
+      { ts: iso(0), notifier_id: 'phone', event: 'job.problem', job_id: ev.job?.id, ok: 0, error: 'ntfy answered 500', notification_id: 1 },
     ]);
   });
 
@@ -263,7 +266,7 @@ describe('NotifyQueue', () => {
     q.dispatch(jobEvent('job.finished', 'success'));
     await vi.advanceTimersByTimeAsync(9_999);
     expect(q.pending()).toBe(1);
-    expect(logRows()).toEqual([]);
+    expect(logRows()).toMatchObject([{ ok: null, error: null }]);
 
     await vi.advanceTimersByTimeAsync(1);
     expect(q.pending()).toBe(0);
@@ -325,7 +328,7 @@ describe('NotifyQueue', () => {
       ['AIM system.error', 'Plugin /config/plugins/x.mjs: boom', undefined, 'default'],
     ]);
     expect(logRows()).toEqual([
-      { ts: iso(0), notifier_id: 'phone', event: 'system.error', job_id: null, ok: 0, error: 'offline', notification_id: null },
+      { ts: iso(0), notifier_id: 'phone', event: 'system.error', job_id: null, ok: 0, error: 'offline', notification_id: 1 },
     ]);
     expect(jobLogLines()).toEqual([]);
     expect(busEvents.filter((e) => e.type === 'log')).toEqual([]);
@@ -434,7 +437,7 @@ describe('NotifyQueue', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     release();
     await q.drain();
-    expect(logRows().map((r) => [r.ok, r.ts])).toEqual([
+    expect(logRows().map((r) => [r.ok, r.ts]).toSorted()).toEqual([
       [0, iso(0)],
       [1, iso(1_000)],
     ]);
@@ -522,5 +525,305 @@ describe('NotifyQueue', () => {
     expect(() => q.dispatch({ name: 'system.error', at: iso(0) })).not.toThrow();
     await q.drain();
     expect(sends).toEqual([]);
+  });
+});
+
+describe('NotifyQueue and the notifications page (Sprint 12)', () => {
+  /** Every send waits; `release(n)` lets the nth send settle. */
+  function held(): (n: number) => void {
+    const releases: Array<() => void> = [];
+    sendImpl = () =>
+      new Promise<void>((resolve) => {
+        releases.push(resolve);
+      });
+    return (n) => releases[n]?.();
+  }
+
+  it('keeps a finished job with no notifier instance: one unread row with the in-app text', async () => {
+    const q = queueWith([]);
+    const ev = jobEvent('job.finished', 'success');
+    q.dispatch(ev);
+    await q.drain();
+
+    expect(keptRows()).toEqual([
+      {
+        id: 1,
+        ts: iso(0),
+        event: 'job.finished',
+        level: 'info',
+        title: 'Card A imported',
+        body: '12 files (6.4 GB) in 4 min 12 s.',
+        job_id: ev.job?.id,
+        volume_id: 'v1',
+        read_at: null,
+      },
+    ]);
+    expect(frames()).toEqual([
+      {
+        type: 'notification',
+        unread: 1,
+        update: false,
+        notification: {
+          id: 1,
+          ts: iso(0),
+          event: 'job.finished',
+          level: 'info',
+          title: 'Card A imported',
+          body: '12 files (6.4 GB) in 4 min 12 s.',
+          href: `/jobs/${ev.job?.id}`,
+          read: false,
+          deliveries: [],
+        },
+      },
+    ]);
+  });
+
+  it('keeps nothing for an event left out of inbox_events, and still sends it, its log row without an entry', async () => {
+    const q = queueWith([phone({ events: ['job.finished'] })], {}, { inbox_events: ['system.error'] });
+    q.dispatch(jobEvent('job.finished', 'success'));
+    await q.drain();
+
+    expect(keptRows()).toEqual([]);
+    expect(frames()).toEqual([]);
+    expect(sends).toHaveLength(1);
+    expect(logRows()).toMatchObject([{ notifier_id: 'phone', ok: 1, notification_id: null }]);
+  });
+
+  it('keeps nothing at all when the inbox keeps no event', async () => {
+    const q = queueWith([], {}, { inbox_events: [] });
+    q.dispatch(jobEvent('job.problem', 'failed'));
+    await q.drain();
+    expect(keptRows()).toEqual([]);
+  });
+
+  it('has the entry and every pending row in place when dispatch() returns, while the notifier is still sending', async () => {
+    const release = held();
+    const q = queueWith([phone(), { id: 'mail', type: 'rec', name: 'Mail' }]);
+    q.dispatch(jobEvent('job.finished', 'success'));
+
+    expect(keptRows()).toHaveLength(1);
+    expect(logRows()).toMatchObject([
+      { notifier_id: 'phone', ok: null, error: null, notification_id: 1, ts: iso(0) },
+      { notifier_id: 'mail', ok: null, error: null, notification_id: 1, ts: iso(0) },
+    ]);
+    // One frame so far, with both deliveries sending.
+    expect(frames()).toMatchObject([
+      {
+        update: false,
+        unread: 1,
+        notification: {
+          id: 1,
+          deliveries: [
+            { notifier_id: 'phone', name: 'Phone', type: 'rec', ok: null },
+            { notifier_id: 'mail', name: 'Mail', type: 'rec', ok: null },
+          ],
+        },
+      },
+    ]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sends.map((s) => s.instance)).toEqual(['phone']);
+
+    // Each outcome is announced, marked as an update, with the other delivery still sending.
+    vi.setSystemTime(T0 + 2_000);
+    release(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(frames().at(-1)).toMatchObject({
+      update: true,
+      notification: {
+        deliveries: [
+          { notifier_id: 'phone', ok: true, ts: iso(2_000) },
+          { notifier_id: 'mail', ok: null },
+        ],
+      },
+    });
+    release(1);
+    await q.drain();
+    expect(frames().map((f) => f.update)).toEqual([false, true, true]);
+    expect(frames().at(-1)).toMatchObject({ notification: { deliveries: [{ ok: true }, { ok: true }] } });
+    expect(logRows().map((r) => r.ok)).toEqual([1, 1]);
+  });
+
+  it('writes the entry of a later event while an earlier delivery holds the queue', async () => {
+    held();
+    const q = queueWith([phone({ events: ['job.finished', 'system.error'] })]);
+    q.dispatch(jobEvent('job.finished', 'success'));
+    await vi.advanceTimersByTimeAsync(0);
+    q.dispatch({ name: 'system.error', at: iso(0), message: 'Only 3.2 GB free on /import' });
+
+    expect(sends).toHaveLength(1);
+    expect(q.pending()).toBe(2);
+    expect(keptRows().map((r) => r.event)).toEqual(['job.finished', 'system.error']);
+    expect(frames().map((f) => f.unread)).toEqual([1, 2]);
+  });
+
+  it('turns a delivery that fails after its retries into an error on its row and an update frame', async () => {
+    sendImpl = async () => {
+      throw new Error('ntfy answered 500');
+    };
+    const q = queueWith([phone({ events: ['job.problem'] })]);
+    q.dispatch(jobEvent('job.problem', 'failed'));
+    await vi.runAllTimersAsync();
+    await q.drain();
+
+    expect(logRows()).toMatchObject([{ notification_id: 1, ok: 0, error: 'ntfy answered 500', ts: iso(26_000) }]);
+    expect(frames().map((f) => f.update)).toEqual([false, true]);
+    expect(frames().at(-1)).toMatchObject({
+      notification: { level: 'error', deliveries: [{ ok: false, error: 'ntfy answered 500', ts: iso(26_000) }] },
+    });
+  });
+
+  it('turns a send that times out into an error on its row', async () => {
+    sendImpl = () => new Promise<void>(() => {});
+    const q = queueWith([phone({ events: ['job.finished'] })], { retries: 0 });
+    q.dispatch(jobEvent('job.finished', 'success'));
+    await vi.advanceTimersByTimeAsync(10_000);
+    await q.drain();
+    expect(logRows()).toMatchObject([{ notification_id: 1, ok: 0, error: 'Timed out after 10 s' }]);
+    expect(frames().at(-1)).toMatchObject({ update: true, notification: { deliveries: [{ ok: false, error: 'Timed out after 10 s' }] } });
+  });
+
+  it('records an instance that cannot be built on its entry, in the entry’s one frame and with no update frame before it', () => {
+    const q = queueWith([
+      { id: 'ghost', type: 'nope', name: 'Ghost' },
+      { id: 'strict', type: 'rec', name: 'Strict', config: { topic: 5 } },
+      { id: 'broken', type: 'bad', name: 'Broken' },
+    ]);
+    q.dispatch(jobEvent('job.finished', 'success'));
+
+    expect(logRows()).toMatchObject([
+      { notifier_id: 'ghost', ok: 0, error: 'Unknown notifier type "nope"', notification_id: 1 },
+      { notifier_id: 'strict', ok: 0, error: expect.stringMatching(/^Invalid settings: topic: /), notification_id: 1 },
+      { notifier_id: 'broken', ok: 0, error: 'cannot build the client', notification_id: 1 },
+    ]);
+    expect(frames()).toHaveLength(1);
+    expect(frames()[0]).toMatchObject({
+      update: false,
+      notification: {
+        deliveries: [
+          { notifier_id: 'ghost', name: 'Ghost', type: 'nope', ok: false, error: 'Unknown notifier type "nope"' },
+          { notifier_id: 'strict', ok: false },
+          { notifier_id: 'broken', ok: false, error: 'cannot build the client' },
+        ],
+      },
+    });
+  });
+
+  it('still queues the deliveries, with no entry id, when the entry cannot be written', async () => {
+    db.sqlite.exec("create trigger no_entries before insert on notifications begin select raise(abort, 'disk full'); end");
+    const q = queueWith([phone()]);
+    expect(() => q.dispatch(jobEvent('job.finished', 'success'))).not.toThrow();
+    await q.drain();
+
+    expect(sends).toHaveLength(1);
+    expect(keptRows()).toEqual([]);
+    expect(frames()).toEqual([]);
+    expect(logRows()).toMatchObject([{ notifier_id: 'phone', ok: 1, notification_id: null }]);
+  });
+
+  it('inserts the outcome itself when its pending row could not be written', async () => {
+    db.sqlite.exec(
+      "create trigger no_pending before insert on notification_log when new.ok is null begin select raise(abort, 'locked'); end",
+    );
+    const q = queueWith([phone(), { id: 'ghost', type: 'nope', name: 'Ghost' }]);
+    q.dispatch(jobEvent('job.finished', 'success'));
+    await q.drain();
+
+    expect(sends).toHaveLength(1);
+    expect(logRows()).toMatchObject([
+      { notifier_id: 'ghost', ok: 0, notification_id: 1 },
+      { notifier_id: 'phone', ok: 1, notification_id: 1 },
+    ]);
+    expect(frames().at(-1)).toMatchObject({ update: true, notification: { deliveries: [{ ok: false }, { ok: true }] } });
+  });
+
+  it('sends and keeps the outcome without a database for a kept event; nothing escapes dispatch()', async () => {
+    const q = queueWith([phone()]);
+    db.sqlite.close();
+    expect(() => q.dispatch({ name: 'system.error', at: iso(0), message: 'boom' })).not.toThrow();
+    await q.drain();
+    expect(sends).toHaveLength(1);
+    expect(q.lastResults()).toEqual({ phone: { ok: true, at: iso(0) } });
+    expect(frames()).toEqual([]);
+  });
+
+  it('names a deleted instance by its id in the frame of its outcome', async () => {
+    const release = held();
+    const q = queueWith([phone()]);
+    q.dispatch(jobEvent('job.finished', 'success'));
+    await vi.advanceTimersByTimeAsync(0);
+
+    settings = AppSettingsSchema.parse({ notifiers: [] });
+    release(0);
+    await q.drain();
+    expect(frames().at(-1)).toMatchObject({
+      update: true,
+      notification: { deliveries: [{ notifier_id: 'phone', name: 'phone', type: '', ok: true }] },
+    });
+  });
+
+  it('announces an outcome with the ids alone when the settings can no longer be read', async () => {
+    const release = held();
+    let readable = true;
+    settings = AppSettingsSchema.parse({ notifiers: [phone()] });
+    const q = new NotifyQueue({
+      db,
+      bus,
+      registry,
+      settings: () => {
+        if (!readable) throw new Error('settings row unreadable');
+        return settings;
+      },
+    });
+    q.dispatch(jobEvent('job.finished', 'success'));
+    await vi.advanceTimersByTimeAsync(0);
+
+    readable = false;
+    release(0);
+    await q.drain();
+    expect(logRows()).toMatchObject([{ ok: 1, notification_id: 1 }]);
+    expect(frames().at(-1)).toMatchObject({ update: true, notification: { deliveries: [{ name: 'phone', ok: true }] } });
+  });
+
+  it('keeps no entry and sends nothing when the settings cannot be read', async () => {
+    const q = new NotifyQueue({
+      db,
+      bus,
+      registry,
+      settings: () => {
+        throw new Error('settings row unreadable');
+      },
+    });
+    q.dispatch({ name: 'system.error', at: iso(0) });
+    await q.drain();
+    expect(keptRows()).toEqual([]);
+    expect(logRows()).toEqual([]);
+  });
+
+  it('keeps the newest 1,000: the 1,001st entry removes the oldest, read or not, with its log rows', async () => {
+    const release = held();
+    const q = queueWith([phone({ events: ['job.finished'] })]);
+    q.dispatch(jobEvent('job.finished', 'success')); // entry 1, its delivery out
+    await vi.advanceTimersByTimeAsync(0);
+    const filler = { ts: iso(0), event: 'job.finished', level: 'info', title: 't', body: '' };
+    db.insert(notifications)
+      .values(Array.from({ length: 998 }, () => filler))
+      .run();
+    q.dispatch({ name: 'system.error', at: iso(0), message: 'entry 1000' });
+    expect(keptRows()).toHaveLength(1000);
+    expect(logRows()).toMatchObject([{ notification_id: 1, ok: null }]);
+
+    q.dispatch({ name: 'system.error', at: iso(0), message: 'entry 1001' });
+    const ids = keptRows().map((r) => r.id);
+    expect(ids).toHaveLength(1000);
+    expect(ids[0]).toBe(2);
+    expect(ids.at(-1)).toBe(1001);
+    expect(logRows()).toEqual([]);
+
+    // The pruned entry's delivery ends: its outcome is kept without an id, and no frame names it.
+    const before = frames().length;
+    release(0);
+    await q.drain();
+    expect(logRows()).toMatchObject([{ notifier_id: 'phone', ok: 1, notification_id: null }]);
+    expect(frames()).toHaveLength(before);
   });
 });

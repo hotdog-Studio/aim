@@ -4,7 +4,7 @@ import type { Readable } from 'node:stream';
 import { and, desc, eq, ne } from 'drizzle-orm';
 import { importedFileExporters, importedFiles, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { Db, JobFileRow, VolumeRow } from '@aim/core/db';
-import { ImportCommandSchema, LayoutPreviewBodySchema, PluginTestBodySchema } from '@aim/core/events';
+import { ImportCommandSchema, LayoutPreviewBodySchema, MarkReadBodySchema, PluginTestBodySchema } from '@aim/core/events';
 import type { ImportCommand, PluginTestBody } from '@aim/core/events';
 import { FolderLayoutSchema, SAMPLE_FILES, previewLayout, wallClockFromEpoch, wallClockFromIso } from '@aim/core/layout';
 import type { TokenContext, TreeNode, WallClock } from '@aim/core/layout';
@@ -17,6 +17,7 @@ import type { CardRules, VolumePatch } from '@aim/core/rules';
 import type { AppSettings } from '@aim/core/settings';
 import { UploadManifestSchema, uploadVolumeId } from '@aim/core/upload';
 import type { UploadCheck, UploadManifest, UploadOffsets } from '@aim/core/upload';
+import type { Bus } from './bus.ts';
 import { parseRules, showsSettling } from './devices.ts';
 import type { DeviceManager } from './devices.ts';
 import { ConflictError, NotFoundError, ValidationError, fieldErrors, messageOf } from './errors.ts';
@@ -27,6 +28,7 @@ import type { DirListing } from './fsdirs.ts';
 import { freeBytes } from './fsutil.ts';
 import { cardName } from './importer/state.ts';
 import type { JobQueue } from './jobs.ts';
+import { markRead } from './notifiers/inbox.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
 import type { RcClient } from './rclone/flags.ts';
 import { requestRetry } from './retry.ts';
@@ -62,6 +64,12 @@ export interface WorkerCommands {
    * imports it in full (R304); ConflictError while a job for it is queued or running.
    */
   forgetHistory(id: string): Promise<{ deleted: number }>;
+  /**
+   * Marks notifications read: the body's `ids`, or everything up to its `up_to` (R319); a
+   * ZodError (400) for anything else. Answers how many are unread now and puts
+   * `notifications_read` on the bus.
+   */
+  markNotificationsRead(body: unknown): Promise<{ unread: number }>;
   /** Samples: the last successful job's first files, else the built-in SAMPLE_FILES. */
   layoutPreview(body: { layout: unknown; root?: string }): Promise<{ paths: string[]; tree: TreeNode }>;
   pluginTest(body: PluginTestBody): Promise<TestResult>;
@@ -102,6 +110,8 @@ export interface CommandDeps {
   queue: JobQueue;
   settings: SettingsStore;
   plugins: PluginRegistry;
+  /** Where `notifications_read` goes. */
+  bus: Bus;
   configDir: string;
   env: NodeJS.ProcessEnv;
   /** Zone for the samples' mtime and import wall clocks (process zone when omitted). */
@@ -379,6 +389,13 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
         });
         devices.forgetDrop(id);
         return { deleted };
+      }),
+
+    markNotificationsRead: (body) =>
+      promised(() => {
+        const result = markRead(db, MarkReadBodySchema.parse(body), new Date());
+        deps.bus.emit({ type: 'notifications_read', unread: result.unread });
+        return result;
       }),
 
     layoutPreview: (body) =>

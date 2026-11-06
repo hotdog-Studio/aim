@@ -30,6 +30,8 @@ import {
   failUnfinished,
   markInterruptedJobs,
   pruneJobLog,
+  pruneNotifications,
+  settleInterruptedDeliveries,
   shutdown,
   sweepPartFiles,
   trueWithin,
@@ -70,7 +72,7 @@ export interface WorkerOptions {
    * AIM_DROP_DIR is set) and the upload source are always added after them.
    */
   sources?: Source[];
-  /** The drop walker's clock, for its settle and rescan times; default `Date.now`. Tests run it ahead. */
+  /** The drop walker's clock, for its settle and rescan times; default `performance.now()` (monotonic, R348). Tests run it ahead. */
   dropNow?: () => number;
   /** The rclone rc API's loopback `host:port`; default 127.0.0.1:5572 (tests pass a free port). */
   rcloneAddr?: string;
@@ -271,6 +273,11 @@ async function recover(
   await cleanWorkDirs(configDir);
   const pruned = pruneJobLog(db);
   if (pruned > 0) log(`${pruned} job log lines older than 90 days pruned`);
+  // Settled first: the notifications dispatched after this start with deliveries of their own.
+  const unfinished = settleInterruptedDeliveries(db);
+  if (unfinished > 0) log(`${unfinished} unfinished notification deliveries marked failed`);
+  const forgotten = pruneNotifications(db);
+  if (forgotten > 0) log(`${forgotten} notifications older than 90 days or past the newest 1000 pruned`);
   await Promise.all(sources.filter(cleansMounts).map((source) => source.cleanupMountRoot(log)));
   return interrupted;
 }
@@ -471,6 +478,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
         queue,
         settings,
         plugins,
+        bus,
         configDir,
         env,
         tz: env.TZ,

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { EXPECTED_SCHEMA_VERSION } from '@aim/core/db';
+import { EXPECTED_SCHEMA_VERSION, notifications } from '@aim/core/db';
 import type { AimEvent, StateSnapshot } from '@aim/core/events';
 import type { ExporterType } from '@aim/core/plugins';
 import { MAX_CHUNK_BYTES } from '@aim/core/upload';
@@ -41,7 +41,7 @@ describe('auth', () => {
       expect(res.status, route).toBe(401);
       expect(await res.json()).toEqual({ error: 'unauthorized' });
     }
-    for (const route of ['/settings/reload', '/settings/validate']) {
+    for (const route of ['/settings/reload', '/settings/validate', '/notifications/read']) {
       const res = await fetch(worker.url + route, { method: 'POST' });
       expect(res.status, route).toBe(401);
     }
@@ -162,6 +162,55 @@ describe('health and state', () => {
     await worker.queue.drain();
     expect(await (await worker.get('/state')).json()).toMatchObject({ jobs: [], queue: [] });
   }, 10_000);
+});
+
+describe('POST /notifications/read', () => {
+  const entry = { ts: '2026-11-06T10:00:00.000Z', event: 'job.finished', level: 'info', title: 'Card A imported', body: '' };
+  const keep = (w: TestWorker, n: number): void => {
+    w.db.insert(notifications).values(Array.from({ length: n }, () => entry)).run();
+  };
+  const unreadIn = async (w: TestWorker): Promise<number> => ((await (await w.get('/state')).json()) as StateSnapshot).unread_notifications;
+
+  it('marks the listed ids read and answers how many are left; the snapshot agrees', async () => {
+    worker = await startWorker();
+    keep(worker, 3);
+    expect(await unreadIn(worker)).toBe(3);
+
+    const res = await worker.post('/notifications/read', { ids: [1, 2] });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ unread: 1 });
+    expect(await unreadIn(worker)).toBe(1);
+  });
+
+  it('marks everything up to an id read and leaves a newer entry unread', async () => {
+    worker = await startWorker();
+    keep(worker, 3);
+    const res = await worker.post('/notifications/read', { up_to: 2 });
+    expect(await res.json()).toEqual({ unread: 1 });
+    expect(worker.db.select().from(notifications).all().map((r) => r.read_at !== null)).toEqual([true, true, false]);
+  });
+
+  it('puts notifications_read on the bus for the open streams', async () => {
+    worker = await startWorker();
+    keep(worker, 2);
+    const stream = worker.events()[Symbol.asyncIterator]();
+    expect((await stream.next()).value).toMatchObject({ type: 'state', state: { unread_notifications: 2 } });
+    await worker.post('/notifications/read', { up_to: 1 });
+    const frame = await stream.next();
+    await stream.return?.();
+    expect(frame.value).toEqual({ type: 'notifications_read', unread: 1 });
+  });
+
+  it('answers 400 with the field errors for a body that is neither ids nor up_to', async () => {
+    worker = await startWorker();
+    keep(worker, 1);
+    for (const body of [{}, { ids: [] }, { ids: [0] }, { up_to: 0 }, { up_to: 'all' }, undefined]) {
+      const res = await worker.post('/notifications/read', body);
+      expect(res.status, JSON.stringify(body)).toBe(400);
+      expect(await res.json()).toEqual({ errors: expect.any(Array) });
+    }
+    expect(await unreadIn(worker)).toBe(1);
+  });
 });
 
 describe('GET /events', () => {

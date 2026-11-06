@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { inspect } from 'node:util';
-import { and, eq, inArray } from 'drizzle-orm';
-import { exportResults, jobFiles, jobs } from '@aim/core/db';
+import { and, desc, eq, inArray, isNotNull, isNull, lt, notInArray, or } from 'drizzle-orm';
+import { exportResults, jobFiles, jobs, notificationLog, notifications } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
+import { NOTIFICATION_KEEP_DAYS, NOTIFICATION_KEEP_MAX } from '@aim/core/notifications';
 import { counterColumns, countsFromRows } from './counters.ts';
 import { messageOf } from './errors.ts';
 import { emptyDir } from './fsutil.ts';
@@ -112,6 +113,41 @@ export function pruneJobLog(db: Db, days = 90, now: Date = new Date()): number {
     )
     .run(cutoff);
   return res.changes;
+}
+
+/**
+ * Keeps the notifications page to `days` days and the newest `max` entries (R321): removes the
+ * rest, read or not, oldest first, with their `notification_log` rows (R330: no foreign key, so
+ * both are deleted here, in one transaction). Returns how many entries went.
+ */
+export function pruneNotifications(
+  db: Db,
+  now: Date = new Date(),
+  days = NOTIFICATION_KEEP_DAYS,
+  max = NOTIFICATION_KEEP_MAX,
+): number {
+  const cutoff = new Date(now.getTime() - days * DAY_MS).toISOString();
+  return db.transaction((tx) => {
+    const newest = tx.select({ id: notifications.id }).from(notifications).orderBy(desc(notifications.id)).limit(max);
+    const doomed = or(lt(notifications.ts, cutoff), notInArray(notifications.id, newest));
+    tx.delete(notificationLog)
+      .where(inArray(notificationLog.notification_id, tx.select({ id: notifications.id }).from(notifications).where(doomed)))
+      .run();
+    return tx.delete(notifications).where(doomed).run().changes;
+  });
+}
+
+/**
+ * Start-up: a delivery still sending when the last process stopped (R329) never got its outcome;
+ * it fails with "Interrupted by a restart". Returns how many. Only an entry's deliveries are
+ * pending rows, so nothing else is touched.
+ */
+export function settleInterruptedDeliveries(db: Db, now: Date = new Date()): number {
+  return db
+    .update(notificationLog)
+    .set({ ts: now.toISOString(), ok: 0, error: 'Interrupted by a restart' })
+    .where(and(isNull(notificationLog.ok), isNotNull(notificationLog.notification_id)))
+    .run().changes;
 }
 
 /** The most a shutdown waits for notifications still going out, and never more than the grace left (R116). */

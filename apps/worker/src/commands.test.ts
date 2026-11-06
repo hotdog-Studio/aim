@@ -4,7 +4,18 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { exportResults, importedFileExporters, importedFiles, jobFiles, jobLog, jobs, settings, volumes } from '@aim/core/db';
+import {
+  exportResults,
+  importedFileExporters,
+  importedFiles,
+  jobFiles,
+  jobLog,
+  jobs,
+  notificationLog,
+  notifications,
+  settings,
+  volumes,
+} from '@aim/core/db';
 import type { JobRow, VolumeRow } from '@aim/core/db';
 import type { DeviceView, StateSnapshot } from '@aim/core/events';
 import type { TreeNode } from '@aim/core/layout';
@@ -839,10 +850,12 @@ describe('settings reload and POST /test/reset', () => {
     }
 
     worker.db.insert(importedFileExporters).values({ volume_id: 'fake-two', relpath: 'DCIM/a.jpg', size: 1, mtime: 2, exporter_id: 'gate' }).run();
+    worker.db.insert(notifications).values({ ts: '2026-11-06T10:00:00.000Z', event: 'job.finished', level: 'info', title: 'Card A imported', body: '' }).run();
+    worker.db.insert(notificationLog).values({ ts: '2026-11-06T10:00:00.000Z', notifier_id: 'phone', event: 'job.finished', ok: 1, notification_id: 1 }).run();
 
     const res = await worker.post('/test/reset');
     expect(res.status).toBe(204);
-    for (const table of [jobs, jobFiles, exportResults, jobLog, importedFiles, importedFileExporters, volumes]) {
+    for (const table of [jobs, jobFiles, exportResults, jobLog, importedFiles, importedFileExporters, notifications, notificationLog, volumes]) {
       expect(worker.db.select().from(table).all()).toEqual([]);
     }
     expect(worker.settings.get()).toMatchObject({ general: { auto_import: false }, exporters: [] });
@@ -989,6 +1002,7 @@ describe('upload commands (R238, R244, R248a)', () => {
       queue: worker.queue,
       settings: worker.settings,
       plugins: worker.plugins,
+      bus: worker.bus,
       configDir: worker.configDir,
       env: {},
       rcd: () => {
