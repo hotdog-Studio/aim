@@ -697,10 +697,6 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
   (Drop folder settle in Settings, Import behaviour; 60 seconds by default, 5 to 3600). The
   fingerprint is the number of entries, their total bytes and the newest modified time over
   everything in the folder, hidden entries included.
-- The card folder's own modified time is not part of the fingerprint. Renaming a file directly
-  inside a card folder therefore changes nothing it measures, and goes unnoticed until something
-  else in the folder changes; the file is then imported again under its new name. A rename inside a
-  subfolder changes that subfolder's modified time, so it is noticed as any other change is.
 - Until then the folder is `detected` and its row reads "Settling…". Syncthing writes a file in
   transit as a hidden `.syncthing.*.tmp`, which changes the fingerprint as it grows, so a folder
   mid-sync keeps settling.
@@ -713,6 +709,10 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
   each walk that meets one writes a line to the worker log naming up to five of them and counting
   the rest. While the drop folder itself cannot be read, the worker log says so once, until it is
   readable again, and no drop card shows.
+- The card folder's own modified time is not part of the fingerprint. Renaming a file directly
+  inside a card folder therefore changes nothing it measures, and goes unnoticed until something
+  else in the folder changes; the file is then imported again under its new name. A rename inside a
+  subfolder changes that subfolder's modified time, so it is noticed as any other change is.
 
 ### The stored fingerprint
 
@@ -723,8 +723,9 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
   stores nothing, so the folder settles once more at the next restart and its job skips everything.
 - A cancelled or failed job leaves the row at "Cancelled" or the job's error, and the folder is not
   offered again until its fingerprint changes, you use Import ▾ or Retry failed on the job, or the
-  worker restarts. A card is plugged in again; a folder is not, so a folder whose import failed
-  while a destination was down waits for one of those.
+  worker restarts with the folder's fingerprint differing from the stored one. A card is plugged in
+  again; a folder is not, so a folder whose import failed while a destination was down waits for one
+  of those.
 - After a restart or an upgrade, a folder whose fingerprint matches the stored one shows "Imported"
   at once, with no job and no notification; any other settles and imports.
 
@@ -732,9 +733,10 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
 
 - A settled folder, imported or not, is walked again every `general.drop_rescan_s` (Drop folder
   rescan in Settings, Import behaviour; 300 seconds by default, 30 to 86400). A change puts it back
-  to "Settling…", and once it settles a new job runs. Dedupe skips what earlier jobs imported, so
-  the new job imports only the new files. With auto-import off, files added to a folder waiting for
-  Import ▾ are noticed up to a rescan late.
+  to "Settling…", and once it settles the folder is offered again (with auto-import on, a new job
+  runs; an ignored folder stays ignored). Dedupe skips what earlier jobs imported, so the new job
+  imports only the new files. With auto-import off, files added to a folder waiting for Import ▾ are
+  noticed up to a rescan late.
 - Files that land while a job runs wait for the next rescan.
 - A drop-folder job lists only the files it acted on: the new ones, and those that failed or were
   ignored. The files it skipped as already imported have no rows, so a camera roll of 20,000 photos
