@@ -174,7 +174,7 @@ describe('notificationView', () => {
         { notifier_id: 'phone', name: 'Phone', type: 'ntfy', ok: true, ts: LATER },
         { notifier_id: 'mail', name: 'Mail', type: 'smtp', ok: null, ts: AT },
         // An instance deleted since shows its id, and has no type to show.
-        { notifier_id: 'gone', name: 'gone', type: '', ok: false, error: 'down', ts: LATER },
+        { notifier_id: 'gone', name: 'gone', type: 'unknown', ok: false, error: 'down', ts: LATER },
       ],
     });
   });
@@ -187,7 +187,7 @@ describe('notificationView', () => {
   it('shows a log row without a notifier or a time as it is', () => {
     keep(1);
     db.insert(notificationLog).values({ ok: 0, notification_id: 1 }).run();
-    expect(notificationView(db, 1, notifiers)?.deliveries).toEqual([{ notifier_id: '', name: '', type: '', ok: false }]);
+    expect(notificationView(db, 1, notifiers)?.deliveries).toEqual([{ notifier_id: '', name: '', type: 'unknown', ok: false }]);
   });
 
   it('is undefined for an entry that is gone', () => {

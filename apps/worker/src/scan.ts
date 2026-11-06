@@ -164,8 +164,8 @@ function knownEntry(f: SourceFile, opts: ClassifyOptions): ImportedEntry | undef
  * Pure classification of one file; sidecar handling is layered on top by `scanVolume`. A known file
  * (by every key its hash was imported under and its own) runs only for the job's instances without
  * a record of it (`only`, in the job's order); with none missing it is already imported. A file
- * unknown by those keys with the size and mtime of an imported file (`bySizeMtime`) was renamed: it
- * is already imported too (R345).
+ * unknown by those keys with the size and mtime of an imported file (`bySizeMtime`) was renamed
+ * (R345): it is classified by that file's record, so it too runs for an instance added since.
  */
 export function classifyFile(f: SourceFile, opts: ClassifyOptions): Classification {
   if (isHiddenPath(f.relpath)) return { status: 'ignored', reason: 'hidden' };
@@ -173,15 +173,24 @@ export function classifyFile(f: SourceFile, opts: ClassifyOptions): Classificati
     return { status: 'failed', reason: 'read_error', error: f.readError };
   }
   if (!opts.extensions.has(extOf(f.relpath))) return { status: 'ignored', reason: 'file_type' };
-  const entry = knownEntry(f, opts);
-  if (entry === undefined) {
-    const renamed = opts.bySizeMtime?.get(sizeMtimeKey(f.size, f.mtime));
-    return renamed === undefined ? { status: 'pending' } : { status: 'skipped', reason: 'already_imported', previousJobId: renamed.jobId };
-  }
+  const entry = knownEntry(f, opts) ?? renamedEntry(f, opts);
+  if (entry === undefined) return { status: 'pending' };
   const { exporters } = entry;
   const only = exporters === 'all' ? [] : opts.instances.filter((id) => !exporters.has(id));
   if (only.length === 0) return { status: 'skipped', reason: 'already_imported', previousJobId: entry.jobId };
   return { status: 'pending', only };
+}
+
+/**
+ * The entry of the imported file a renamed one (unknown by its own key) was, found by size and
+ * mtime (R345): its per-instance record, so the file still runs for an instance added since its
+ * import; the file's job alone (every instance counted) when the index holds no record under that name.
+ */
+function renamedEntry(f: SourceFile, opts: ClassifyOptions): ImportedEntry | undefined {
+  const renamed = opts.bySizeMtime?.get(sizeMtimeKey(f.size, f.mtime));
+  if (renamed === undefined) return undefined;
+  const record = opts.imported.get(dedupeKey(opts.volumeId, renamed.relpath, f.size, f.mtime));
+  return { jobId: renamed.jobId, exporters: record?.exporters ?? 'all' };
 }
 
 /** Lower-cased directory + stem, used to pair sidecars with their media file. */

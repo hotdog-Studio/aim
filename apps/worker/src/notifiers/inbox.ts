@@ -95,7 +95,7 @@ export function notificationView(db: Db, id: number, notifiers: readonly Notifie
     return {
       notifier_id: notifierId,
       name: instance?.name ?? notifierId,
-      type: instance?.type ?? '',
+      type: instance?.type ?? 'unknown',
       ok: l.ok === null ? null : l.ok === 1,
       ...(l.error === null ? {} : { error: l.error }),
       ...(l.ts === null ? {} : { ts: l.ts }),

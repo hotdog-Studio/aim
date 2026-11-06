@@ -105,6 +105,20 @@ describe('classifyFile', () => {
       expect(classifyFile(f('B.JPG', 10, 101), { ...opts, bySizeMtime })).toEqual({ status: 'pending' });
     });
 
+    it('runs a renamed file for the instances that lack the imported file, an exporter added since its import', () => {
+      const two = { ...opts, bySizeMtime, instances: ['nas', 'backup'] };
+      const imported = indexed('Camera/A.JPG', 4, new Set(['nas']));
+      expect(classifyFile(f('A renamed.JPG'), { ...two, imported })).toEqual({ status: 'pending', only: ['backup'] });
+    });
+
+    it('skips a renamed file every instance has, with the old job id', () => {
+      const two = { ...opts, bySizeMtime, instances: ['nas', 'backup'] };
+      const skipped = { status: 'skipped', reason: 'already_imported', previousJobId: 4 };
+      const all = indexed('Camera/A.JPG', 4, new Set(['nas', 'backup']));
+      expect(classifyFile(f('A renamed.JPG'), { ...two, imported: all })).toEqual(skipped);
+      expect(classifyFile(f('A renamed.JPG'), { ...two, imported: indexed('Camera/A.JPG', 4, 'all') })).toEqual(skipped);
+    });
+
     it('classifies a file known by its own key by that key: re-run for the instances without a record of it', () => {
       const two = { ...opts, bySizeMtime, instances: ['nas', 'backup'] };
       expect(classifyFile(f('Camera/A.JPG'), { ...two, imported: indexed('Camera/A.JPG', 4, new Set(['nas'])) })).toEqual({ status: 'pending', only: ['backup'] });
@@ -232,6 +246,17 @@ describe('scanVolume', () => {
     const opts = { ...base, bySizeMtime };
     const [drop] = await scanVolume(stub([f('Holiday/IMG_1.JPG')], 'drop'), opts);
     expect(drop?.classification).toEqual({ status: 'skipped', reason: 'already_imported', previousJobId: 2 });
+    const [card] = await scanVolume(stub([f('DCIM/100/IMG_1 copy.JPG')]), opts);
+    expect(card?.classification).toEqual({ status: 'pending' });
+    const [upload] = await scanVolume(stub([f('IMG_1 copy.JPG')], 'upload'), opts);
+    expect(upload?.classification).toEqual({ status: 'pending' });
+  });
+
+  it('runs a renamed file of a drop folder for an exporter added since its import; a card or an upload is unchanged', async () => {
+    const bySizeMtime = new Map([[sizeMtimeKey(10, 100), { relpath: 'IMG_1.JPG', jobId: 2 }]]);
+    const opts = { ...base, bySizeMtime, imported: indexed('IMG_1.JPG', 2, new Set(['nas'])), instances: ['nas', 'backup'] };
+    const [drop] = await scanVolume(stub([f('Holiday/IMG_1.JPG')], 'drop'), opts);
+    expect(drop?.classification).toEqual({ status: 'pending', only: ['backup'] });
     const [card] = await scanVolume(stub([f('DCIM/100/IMG_1 copy.JPG')]), opts);
     expect(card?.classification).toEqual({ status: 'pending' });
     const [upload] = await scanVolume(stub([f('IMG_1 copy.JPG')], 'upload'), opts);
