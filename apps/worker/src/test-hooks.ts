@@ -23,13 +23,15 @@ import { ConflictError, NotFoundError } from './errors.ts';
 import { copyDirPreservingMtimes, emptyDir } from './fsutil.ts';
 import type { JobQueue } from './jobs.ts';
 import type { SettingsStore } from './settings-store.ts';
+import type { DropSource } from './sources/drop.ts';
 
 /**
  * Hooks for end-to-end tests (test builds only, `AIM_TEST_HOOKS=1`):
  *   POST /test/plug { name }    copies <AIM_TEST_CARDS>/<name> to <AIM_FAKE_DEVICES>/<name>
  *   POST /test/unplug { name }  removes <AIM_FAKE_DEVICES>/<name>
- *   POST /test/reset            fails running jobs, removes every card, deletes every row,
- *                               re-seeds settings from env and empties thumbs/ and work/
+ *   POST /test/reset            fails running jobs, removes every card (the drop folders' too,
+ *                               R305), deletes every row, re-seeds settings from env and
+ *                               empties thumbs/ and work/
  * Each answers 204 once the device poll has seen the change.
  */
 export interface TestHookDeps {
@@ -39,6 +41,8 @@ export interface TestHookDeps {
   settings: SettingsStore;
   configDir: string;
   env: NodeJS.ProcessEnv;
+  /** The drop folder's source while AIM_DROP_DIR is set: a reset walks it before its poll (R305). */
+  drop?: Pick<DropSource, 'walkNow'>;
 }
 
 /** The reason `/test/reset` fails the jobs it finds running with. */
@@ -115,6 +119,12 @@ async function resetWorker(deps: TestHookDeps): Promise<void> {
   await Promise.all(ids.map((id) => queue.cancel(id, RESET).catch(() => undefined)));
   await queue.drain();
   await emptyDir(fake);
+  // The drop folder is read-only here: the e2e runner empties it before the reset (R291). Its cards
+  // are forgotten with the revisions they acted on (their rows go below), then a walk that began
+  // after this call (one in flight may predate the emptying) feeds the poll (R305).
+  await devices.forgetDrops();
+  await deps.drop?.walkNow();
+  await deps.drop?.walkNow();
   await devices.pollNow();
   db.transaction((tx) => {
     for (const table of TABLES) tx.delete(table).run();

@@ -700,6 +700,15 @@ export class DeviceManager {
     }
   }
 
+  /**
+   * Takes every drop folder off the dashboard, with the revision it acted on, as if its folder had
+   * gone (the test reset, R305): the next poll treats what the drop folder holds as new.
+   */
+  async forgetDrops(): Promise<void> {
+    const drops = [...this.devices].filter(([, d]) => d.info.sourceKind === 'drop');
+    await Promise.all(drops.map(([key, device]) => this.handleRemoved(key, device)));
+  }
+
   private fail(device: Device, message: string): void {
     device.state = 'error';
     device.message = message;

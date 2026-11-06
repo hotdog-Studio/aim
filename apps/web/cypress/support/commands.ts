@@ -7,7 +7,7 @@
 // (cypress/tasks.ts, R207): the browser never waits a fixed time.
 import type { FolderLayout } from '@aim/core/layout';
 import type { AppSettings } from '@aim/core/settings';
-import type { JobItem, StackAnswer, StackSession } from '../tasks.ts';
+import type { DropCard, DropFile, JobItem, StackAnswer, StackSession } from '../tasks.ts';
 import { PASSWORD, USERNAME, taskTimeout } from './stack.ts';
 
 export type { JobItem } from '../tasks.ts';
@@ -35,8 +35,8 @@ declare global {
   namespace Cypress {
     interface Chainable {
       /**
-       * Back to a first start (no user, session, job, card or settings row; R178): log in, then
-       * reset, waiting up to 30 s for a worker that is still starting.
+       * Back to a first start (no user, session, job, card or settings row; R178): the drop folder
+       * emptied (R291), then log in and reset, waiting up to 30 s for a worker that is still starting.
        */
       resetAim(): Chainable<void>;
       /** `/api/auth/setup` (a 409 once a user exists is fine), then a login whose session the other commands use. */
@@ -49,6 +49,15 @@ declare global {
       plug(name: string): Chainable<void>;
       /** Removes the fake card `<name>`, as pulling it out would. */
       unplug(name: string): Chainable<void>;
+      /**
+       * Copies the fixture card `test/fixtures/cards/<name>` into the stack's drop folder as
+       * `<folder>` (`e2e/drop/<folder>`, its `/drop/<folder>`) in one rename, the mtimes kept.
+       */
+      dropCard(card: DropCard): Chainable<void>;
+      /** Copies one file of a fixture card into the drop folder's `folder` ('' is its top level). */
+      dropFile(file: DropFile): Chainable<void>;
+      /** Removes the drop folder's `folder`, as deleting it on the sending side would. */
+      dropRemove(target: { folder: string }): Chainable<void>;
       /** Any request with the session's CSRF token; a non-2xx fails it unless `failOnStatusCode: false`. */
       apiRequest<T = unknown>(
         method: HttpMethod,
@@ -143,6 +152,10 @@ Cypress.Commands.add('testHook', (hook, body) => {
 });
 
 Cypress.Commands.add('resetAim', () => {
+  // The stack's /drop is read-only: what a spec dropped would import again after every later reset
+  // (whose rows hold no fingerprint any more), so it goes first; the reset's walk then sees the
+  // folder empty (R291, R305).
+  cy.task('dropClear', undefined, { log: false });
   cy.setupAndLogin();
   // /api/health turns 200 once the worker has migrated the database, a moment before the worker
   // listens; a spec run straight after `up --wait` can get the web's 503 for the hook meanwhile,
@@ -168,6 +181,18 @@ Cypress.Commands.add('plug', (name) => {
 
 Cypress.Commands.add('unplug', (name) => {
   cy.testHook('unplug', { name });
+});
+
+Cypress.Commands.add('dropCard', (card) => {
+  cy.task('dropCard', card);
+});
+
+Cypress.Commands.add('dropFile', (file) => {
+  cy.task('dropFile', file);
+});
+
+Cypress.Commands.add('dropRemove', (target) => {
+  cy.task('dropRemove', target);
 });
 
 Cypress.Commands.add('apiRequest', (method, path, body, options = {}) =>

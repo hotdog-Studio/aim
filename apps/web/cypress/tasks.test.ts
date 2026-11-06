@@ -1,11 +1,12 @@
 // The e2e suite's node side outside Cypress (R182): every path a spec hands a `cy.task` resolves
 // against the repo root and must stay under e2e/. Vitest runs this file in the web project
 // (vitest.config.ts lifts the default exclude of cypress/ there); the Cypress specs are *.cy.ts.
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { e2eTasks } from './tasks.ts';
+import type { DropCard, DropFile, E2eTasks } from './tasks.ts';
 
 let repoRoot: string;
 
@@ -23,5 +24,98 @@ describe('cy.task paths (R182)', () => {
 
   it('answers for a path under e2e/', async () => {
     await expect(e2eTasks(repoRoot, '').exists('e2e/import/x')).resolves.toBe(false);
+  });
+});
+
+describe('the drop folder (flow 9, R291)', () => {
+  /** The fixture cards' mtime: whole seconds, so a copy that keeps it compares equal. */
+  const OCT_23 = new Date('2026-10-23T10:00:00Z');
+  const OCT_24 = new Date('2026-10-24T10:00:00Z');
+  let tasks: E2eTasks;
+  let drop: string;
+
+  /** A file of fixture card `card` at `relpath`, with `mtime`. */
+  async function cardFile(card: string, relpath: string, mtime: Date): Promise<void> {
+    const file = path.join(repoRoot, 'test', 'fixtures', 'cards', card, ...relpath.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, relpath);
+    await utimes(file, mtime, mtime);
+  }
+
+  const mtimeOf = async (...segments: string[]): Promise<number> => (await stat(path.join(drop, ...segments))).mtimeMs;
+
+  beforeEach(async () => {
+    await cardFile('nodcim', 'REC001.MP4', OCT_23);
+    await cardFile('second-camera', 'DCIM/100DJI/DJI_0001.JPG', OCT_24);
+    tasks = e2eTasks(repoRoot, '');
+    drop = path.join(repoRoot, 'e2e', 'drop');
+  });
+
+  it('copies a fixture card into e2e/drop/<folder> whole, leaving nothing staged beside it', async () => {
+    await expect(tasks.dropCard({ name: 'nodcim', folder: 'phone' })).resolves.toBeNull();
+    expect(await readdir(drop)).toEqual(['phone']);
+    expect(await tasks.readTree('e2e/drop')).toEqual(['phone/REC001.MP4']);
+  });
+
+  it("keeps the card's mtimes, the dedupe key", async () => {
+    await tasks.dropCard({ name: 'nodcim', folder: 'phone' });
+    expect(await mtimeOf('phone', 'REC001.MP4')).toBe(OCT_23.getTime());
+  });
+
+  it('refuses a folder that is there already', async () => {
+    await tasks.dropCard({ name: 'nodcim', folder: 'phone' });
+    await expect(tasks.dropCard({ name: 'nodcim', folder: 'phone' })).rejects.toThrow('e2e/drop/phone is there already');
+  });
+
+  it.each<DropCard>([
+    { name: '../nodcim', folder: 'phone' },
+    { name: '.hidden', folder: 'phone' },
+    { name: 'nodcim', folder: '../import' },
+    { name: 'nodcim', folder: 'a/b' },
+    { name: 'nodcim', folder: '' },
+  ])('refuses card $name into folder "$folder"', async (card) => {
+    await expect(tasks.dropCard(card)).rejects.toThrow('is letters, digits');
+  });
+
+  it('copies one file of a card into a folder under another name, its mtime kept', async () => {
+    await tasks.dropCard({ name: 'nodcim', folder: 'phone' });
+    await tasks.dropFile({ name: 'second-camera', relpath: 'DCIM/100DJI/DJI_0001.JPG', folder: 'phone', as: 'DJI_0001.JPG' });
+    expect(await tasks.readTree('e2e/drop')).toEqual(['phone/DJI_0001.JPG', 'phone/REC001.MP4']);
+    expect(await mtimeOf('phone', 'DJI_0001.JPG')).toBe(OCT_24.getTime());
+  });
+
+  it("copies a file to the drop folder's top level for folder '', under its relpath by default", async () => {
+    await tasks.dropFile({ name: 'nodcim', relpath: 'REC001.MP4', folder: '' });
+    expect(await readdir(drop)).toEqual(['REC001.MP4']);
+  });
+
+  it.each<DropFile>([
+    { name: 'nodcim', relpath: '../second-camera/DCIM/100DJI/DJI_0001.JPG', folder: 'phone' },
+    { name: 'nodcim', relpath: 'REC001.MP4', folder: 'phone', as: '../REC001.MP4' },
+    { name: 'nodcim', relpath: 'REC001.MP4', folder: '', as: '../import/REC001.MP4' },
+  ])('refuses a file that leaves its card or its folder: $relpath as $as', async (file) => {
+    await expect(tasks.dropFile(file)).rejects.toThrow('must name something inside');
+  });
+
+  it('removes one folder and leaves the rest', async () => {
+    await tasks.dropCard({ name: 'nodcim', folder: 'phone' });
+    await tasks.dropCard({ name: 'nodcim', folder: 'tablet' });
+    await expect(tasks.dropRemove({ folder: 'phone' })).resolves.toBeNull();
+    expect(await readdir(drop)).toEqual(['tablet']);
+  });
+
+  it('never removes the drop folder itself', async () => {
+    await expect(tasks.dropRemove({ folder: '' })).rejects.toThrow('is letters, digits');
+  });
+
+  it("empties the drop folder and keeps it: the stack's bind holds it", async () => {
+    await tasks.dropCard({ name: 'nodcim', folder: 'phone' });
+    await tasks.dropFile({ name: 'nodcim', relpath: 'REC001.MP4', folder: '' });
+    await expect(tasks.dropClear()).resolves.toBeNull();
+    expect(await readdir(drop)).toEqual([]);
+  });
+
+  it('has nothing to empty when there is no drop folder', async () => {
+    await expect(tasks.dropClear()).resolves.toBeNull();
   });
 });

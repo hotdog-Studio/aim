@@ -1,6 +1,7 @@
 // Accessibility of the dashboard (plan Task 64): no card (and no exporter: the paused banner), a
-// card importing (the slow drop-in, R185), a card safe to remove, and the Cancel prompt open; axe in
-// every look, then the keyboard: the skip link, every control by Tab, Enter and Space.
+// card importing (the slow drop-in, R185), a card safe to remove, the Cancel prompt open, and a drop
+// folder imported (flow 9); axe in every look, then the keyboard: the skip link, every control by
+// Tab, Enter and Space.
 import { checkEveryLook, tabThroughBothSizes } from '../../support/looks.ts';
 import { exportRoot } from '../../support/stack.ts';
 
@@ -98,5 +99,25 @@ describe('accessibility: dashboard', () => {
     cy.get('@menu').should('have.attr', 'aria-expanded', 'true');
     cy.get('@card').contains('label', 'nas').find('input[type=checkbox]').should('be.checked');
     checkEveryLook();
+  });
+
+  it('a drop folder imported: "Imported", Import ▾ and Ignore, nothing to unmount', () => {
+    const out = exportRoot('a11y-dashboard-drop');
+    // The shortest settle, not the default minute.
+    cy.readSettings().then((settings) => cy.saveSettings({ ...settings, general: { ...settings.general, drop_settle_s: 5 } }));
+    cy.addFolderExporter('nas', `${out.stack}/nas`);
+    cy.dropCard({ name: 'nodcim', folder: 'camera-roll' });
+    cy.waitForJob().its('status').should('eq', 'success');
+    cy.visit('/');
+    cy.contains('li span', /^camera-roll$/).closest('li').as('row');
+    cy.get('@row').contains('[data-tone="ok"]', 'Imported').should('be.visible');
+    cy.get('@row').contains('Drop folder').should('be.visible');
+    cy.get('@row')
+      .find('button')
+      .should(($buttons) => {
+        expect($buttons.toArray().map((b) => b.textContent?.trim())).to.deep.equal(['Import ▾', 'Ignore']);
+      });
+    checkEveryLook();
+    tabThroughBothSizes({ atLeast: 11 }).should('include.members', ['Import ▾', 'Ignore']).and('not.include', 'Unmount');
   });
 });

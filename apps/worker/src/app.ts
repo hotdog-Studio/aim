@@ -469,7 +469,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
         uploads,
         uploadSource,
       }),
-      testHooks: { db, devices, queue, settings, configDir, env },
+      testHooks: { db, devices, queue, settings, configDir, env, drop: drop.source },
       dropDir: drop.dir,
       log,
       pingMs: opts.pingMs ?? 15000,

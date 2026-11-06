@@ -1,13 +1,15 @@
 // The e2e suite's node side: the `cy.task` handlers cypress.config.ts registers (R182). A path a
 // spec passes is relative to the REPO root, where the e2e stack's binds live (`e2e/import/<root>`
 // is the container's `/import/<root>`), and must stay under `e2e/`. There is no rm or chmod: on
-// Jenkins what the stack wrote is root-owned, out of the agent user's reach. Waiting for the stack
-// happens here too (R207): a bounded poll sends the browser session's cookie to the stack's base URL
-// from Node, so no spec or command waits a fixed time in the browser. The nightly lanes' services
-// are driven from here as well (plan Task 60): Immich's first admin and API key, ntfy's cached
-// messages, and the loop helper that plugs a card image in as a loop device.
+// Jenkins what the stack wrote is root-owned, out of the agent user's reach. The one exception is
+// `e2e/drop`, the stack's read-only `/drop` (flow 9): only these tasks write there, as the runner's
+// user (the runner makes the folder before `up`, R290), so they may empty it too (R291). Waiting for
+// the stack happens here too (R207): a bounded poll sends the browser session's cookie to the
+// stack's base URL from Node, so no spec or command waits a fixed time in the browser. The nightly
+// lanes' services are driven from here as well (plan Task 60): Immich's first admin and API key,
+// ntfy's cached messages, and the loop helper that plugs a card image in as a loop device.
 import { execFile } from 'node:child_process';
-import { readdir, stat } from 'node:fs/promises';
+import { cp, mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -84,6 +86,23 @@ export interface LoopCard {
   uuid: string;
 }
 
+/** Fixture card `name` (`test/fixtures/cards/<name>`) dropped whole as the drop folder's `folder`. */
+export interface DropCard {
+  name: string;
+  folder: string;
+}
+
+/**
+ * The file `relpath` of fixture card `name`, dropped into the drop folder's `folder` as `as` (its
+ * relpath when left out); `folder` '' is the drop folder's top level, the root card's.
+ */
+export interface DropFile {
+  name: string;
+  relpath: string;
+  folder: string;
+  as?: string;
+}
+
 // A type, not an interface: Cypress's task map wants the index signature only a type literal has.
 export type E2eTasks = {
   /** Every file under `dir`, as sorted POSIX paths relative to it; none when `dir` does not exist. */
@@ -117,6 +136,18 @@ export type E2eTasks = {
   loopPlug(): Promise<LoopCard>;
   /** Pulls the card: the helper detaches loop device `dev`. */
   loopPull(dev: string): Promise<null>;
+  /**
+   * Copies a fixture card into the stack's drop folder as `e2e/drop/<folder>` (its `/drop/<folder>`),
+   * the files' mtimes kept (they are the dedupe key), staged under a hidden name and renamed into
+   * place, so the walker never sees half a card. A folder already there is an error.
+   */
+  dropCard(card: DropCard): Promise<null>;
+  /** One file of a fixture card into the drop folder, the same way (an existing file is replaced). */
+  dropFile(file: DropFile): Promise<null>;
+  /** Removes the drop folder's `folder`, as deleting it on the sending side would. */
+  dropRemove(target: { folder: string }): Promise<null>;
+  /** Empties `e2e/drop` but keeps it: the stack's bind holds the folder itself. None there is fine. */
+  dropClear(): Promise<null>;
 };
 
 const TERMINAL: ReadonlySet<JobStatus> = new Set(['success', 'partial', 'failed', 'cancelled']);
@@ -141,6 +172,43 @@ const IMMICH_START_MS = 120_000;
 const IMMICH_PING_MS = 1_000;
 /** Where the loop helper keeps the card's image (docker-compose.e2e.loop.yml). */
 const LOOP_CARD_IMAGE = '/loop/card.img';
+/**
+ * A fixture card's name, or a drop folder's: one path segment, never hidden (the worker's plug hook
+ * checks card names the same way, apps/worker/src/test-hooks.ts).
+ */
+const NAME = /^[\w-][\w.-]*$/;
+/** The drop tasks' staging folder, in the drop folder: hidden, so the walker never takes it for a card. */
+const STAGING = '.staging';
+
+/** Whether anything (file or directory) is at the absolute path `abs`. */
+async function existsAt(abs: string): Promise<boolean> {
+  try {
+    await stat(abs);
+    return true;
+  } catch (e) {
+    if (isNotFound(e)) return false;
+    throw e;
+  }
+}
+
+/** Whether `rel`, a `path.relative` answer, leaves the folder it is relative to. */
+const leaves = (rel: string): boolean => rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+
+/** `name` when it is one segment `NAME` allows; otherwise an error naming `what` it was. */
+function nameOf(name: string, what: string): string {
+  if (!NAME.test(name)) {
+    throw new Error(`A ${what} is letters, digits, ".", "_" and "-", and does not start with ".": "${name}"`);
+  }
+  return name;
+}
+
+/** `rel` resolved under `root`; an error when it is `root` itself or leaves it. */
+function inside(root: string, rel: string): string {
+  const abs = path.resolve(root, rel);
+  const back = path.relative(root, abs);
+  if (back === '' || leaves(back)) throw new Error(`${rel} must name something inside ${root}`);
+  return abs;
+}
 
 interface SendInit {
   method?: string;
@@ -227,12 +295,31 @@ export function e2eTasks(repoRoot: string, baseUrl: string): E2eTasks {
   const e2eDir = path.join(repoRoot, 'e2e');
   const resolve = (p: string): string => {
     const abs = path.resolve(repoRoot, p);
-    const rel = path.relative(e2eDir, abs);
-    if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    if (leaves(path.relative(e2eDir, abs))) {
       throw new Error(`cy.task paths stay under e2e/ (relative to the repo root): ${p}`);
     }
     return abs;
   };
+  const dropDir = resolve(path.join('e2e', 'drop'));
+  const staging = path.join(dropDir, STAGING);
+  /** Fixture card `name`'s folder: outside e2e/, read only, so the name is checked instead. */
+  const cardDir = (name: string): string => path.join(repoRoot, 'test', 'fixtures', 'cards', nameOf(name, 'fixture card'));
+  /** The drop folder's `folder`, one segment under `e2e/drop`. */
+  const dropFolder = (folder: string): string => resolve(path.join('e2e', 'drop', nameOf(folder, 'drop folder')));
+
+  /**
+   * `from` (a file or a folder) copied to `to` in the drop folder with its mtimes, through the
+   * staging folder and one rename, so the walker sees all of it or none.
+   */
+  async function dropCopy(from: string, to: string): Promise<void> {
+    const staged = path.join(staging, path.basename(to));
+    await rm(staging, { recursive: true, force: true });
+    await mkdir(staging, { recursive: true });
+    await cp(from, staged, { recursive: true, preserveTimestamps: true });
+    await mkdir(path.dirname(to), { recursive: true });
+    await rename(staged, to);
+    await rm(staging, { recursive: true, force: true });
+  }
 
   function ask(method: 'GET' | 'POST', route: string, { cookie, csrf }: StackSession): Promise<StackAnswer> {
     const headers: Record<string, string> = csrf === undefined ? { cookie } : { cookie, 'x-aim-csrf': csrf };
@@ -260,15 +347,7 @@ export function e2eTasks(repoRoot: string, baseUrl: string): E2eTasks {
         throw e;
       }
     },
-    async exists(p) {
-      try {
-        await stat(resolve(p));
-        return true;
-      } catch (e) {
-        if (isNotFound(e)) return false;
-        throw e;
-      }
-    },
+    exists: (p) => existsAt(resolve(p)),
     async stackSql({ sql, params = [] }) {
       const exec = ['compose', '-p', composeProject(), 'exec', '-T', 'aim'];
       const { stdout } = await execFileAsync('docker', [...exec, 'node', '-e', SQL_SCRIPT, sql, JSON.stringify(params)]);
@@ -347,6 +426,32 @@ export function e2eTasks(repoRoot: string, baseUrl: string): E2eTasks {
     },
     async loopPull(dev) {
       await inLoopHelper('losetup', '--detach', dev);
+      return null;
+    },
+    async dropCard({ name, folder }) {
+      const to = dropFolder(folder);
+      if (await existsAt(to)) throw new Error(`e2e/drop/${folder} is there already`);
+      await dropCopy(cardDir(name), to);
+      return null;
+    },
+    async dropFile({ name, relpath, folder, as = relpath }) {
+      const into = folder === '' ? dropDir : dropFolder(folder);
+      await dropCopy(inside(cardDir(name), relpath), inside(into, as));
+      return null;
+    },
+    async dropRemove({ folder }) {
+      await rm(dropFolder(folder), { recursive: true, force: true });
+      return null;
+    },
+    async dropClear() {
+      let names: string[];
+      try {
+        names = await readdir(dropDir);
+      } catch (e) {
+        if (isNotFound(e)) return null;
+        throw e;
+      }
+      await Promise.all(names.map((name) => rm(path.join(dropDir, name), { recursive: true, force: true })));
       return null;
     },
   };

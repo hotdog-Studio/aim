@@ -11,7 +11,9 @@
 #
 # ./e2e is gitignored and outlives `down -v` (bind mounts): /setup only works on an empty
 # ./e2e/config. The container runs as root, so on Linux what it writes there is root-owned; the
-# Jenkinsfile hands ./e2e back to the build user after the run.
+# Jenkinsfile hands ./e2e back to the build user after the run. ./e2e/drop is the exception: the
+# container only reads it, and the Cypress tasks write it as the runner's user, so every runner
+# makes it before `up` (R290); left to Docker, it would be created root-owned.
 #
 # AIM_E2E_ROOT is the checkout's path AS THE DOCKER DAEMON SEES IT. Locally it is unset (`.`). On
 # Jenkins the agent is a container, so `./e2e` would name a path the host does not have; the
@@ -30,10 +32,14 @@ services:
       - AIM_TEST_HOOKS=1
       - AIM_TEST_CARDS=/cards
       - AIM_ALLOWED_ROOTS=/import
+      - AIM_DROP_DIR=/drop
     volumes:
       - ${AIM_E2E_ROOT:-.}/e2e/config:/config
       - ${AIM_E2E_ROOT:-.}/e2e/fake:/fake
       - ${AIM_E2E_ROOT:-.}/e2e/import:/import
+      # The drop folder (flow 9), read-only as in production: the Cypress tasks drop fixture cards
+      # into it and cy.resetAim() empties it (R291).
+      - ${AIM_E2E_ROOT:-.}/e2e/drop:/drop:ro
       - ${AIM_E2E_ROOT:-.}/test/fixtures/cards:/cards:ro
       # A drop-in transform in /config/plugins, loaded at the worker's start, which the smoke
       # test enables (only the image can show a drop-in resolving `zod` through the app's modules).

@@ -13,6 +13,7 @@ Thumbs.db
 # docker-compose.yml's ./config:/config (database, worker token) when run from the checkout
 /config/
 e2e/config/
+e2e/drop/
 e2e/fake/
 e2e/import/
 test/fixtures/cards/*/
