@@ -101,4 +101,67 @@ describe('<TabIcon>', () => {
     cy.contains('button', 'Go to Jobs').click();
     cy.get('link[rel="icon"]').should('not.exist');
   });
+
+  describe('when Next writes the icon link again under it (a router.refresh() after a job ends)', () => {
+    const readAll = () => cy.then(() => FakeEventSource.latest().emit({ type: 'notifications_read', unread: 0 }));
+
+    it('puts the unread icon back when the link’s href is set to the original from outside', () => {
+      cy.mount(<Pages initialUnread={2} />);
+      cy.get('link[rel="icon"]').should('have.attr', 'href', UNREAD_ICON);
+      cy.document().then((doc) => icons(doc).forEach((link) => link.setAttribute('href', SITE_ICON)));
+      cy.get('link[rel="icon"]').should('have.attr', 'href', UNREAD_ICON);
+      // And again: the watch is not spent after the first time.
+      cy.document().then((doc) => icons(doc).forEach((link) => link.setAttribute('href', SITE_ICON)));
+      cy.get('link[rel="icon"]').should('have.attr', 'href', UNREAD_ICON);
+    });
+
+    it('swaps a fresh link element that replaced the old one, and remembers its original', () => {
+      cy.mount(<Pages initialUnread={2} />);
+      cy.get('link[rel="icon"]').should('have.attr', 'href', UNREAD_ICON);
+      cy.document().then((doc) => {
+        icons(doc).forEach((link) => link.remove());
+        const fresh = doc.createElement('link');
+        fresh.rel = 'icon';
+        fresh.setAttribute('href', '/icon.svg?def');
+        doc.head.append(fresh);
+      });
+      cy.get('link[rel="icon"]').should('have.length', 1).and('have.attr', 'href', UNREAD_ICON);
+      streamsOpened(1).then(() => FakeEventSource.latest().open());
+      readAll();
+      cy.get('link[rel="icon"]').should('have.attr', 'href', '/icon.svg?def');
+    });
+
+    it('restores the latest original at zero, not the one it first saw', () => {
+      cy.mount(<Pages initialUnread={2} />);
+      cy.get('link[rel="icon"]').should('have.attr', 'href', UNREAD_ICON);
+      // A new build's hash.
+      cy.document().then((doc) => icons(doc).forEach((link) => link.setAttribute('href', '/icon.svg?new')));
+      cy.get('link[rel="icon"]').should('have.attr', 'href', UNREAD_ICON);
+      streamsOpened(1).then(() => FakeEventSource.latest().open());
+      readAll();
+      cy.get('link[rel="icon"]').should('have.attr', 'href', '/icon.svg?new');
+    });
+
+    it('stops watching at zero: a link written then is left alone', () => {
+      cy.mount(<Pages initialUnread={1} />);
+      cy.get('link[rel="icon"]').should('have.attr', 'href', UNREAD_ICON);
+      streamsOpened(1).then(() => FakeEventSource.latest().open());
+      readAll();
+      cy.get('link[rel="icon"]').should('have.attr', 'href', SITE_ICON);
+      cy.document().then((doc) => icons(doc).forEach((link) => link.setAttribute('href', '/icon.svg?later')));
+      // Past a microtask and a frame, still what was written.
+      cy.document().then((doc) => new Promise((resolve) => requestAnimationFrame(resolve)).then(() => doc));
+      cy.get('link[rel="icon"]').should('have.attr', 'href', '/icon.svg?later');
+    });
+
+    it('stops watching when it unmounts', () => {
+      cy.mount(<Pages initialUnread={1} />);
+      cy.get('link[rel="icon"]').should('have.attr', 'href', UNREAD_ICON);
+      cy.mount(<p>gone</p>);
+      cy.get('link[rel="icon"]').should('have.attr', 'href', SITE_ICON);
+      cy.document().then((doc) => icons(doc).forEach((link) => link.setAttribute('href', '/icon.svg?after')));
+      cy.document().then((doc) => new Promise((resolve) => requestAnimationFrame(resolve)).then(() => doc));
+      cy.get('link[rel="icon"]').should('have.attr', 'href', '/icon.svg?after');
+    });
+  });
 });
