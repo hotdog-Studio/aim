@@ -385,9 +385,18 @@ export function listNotifications(
   return { items, total, page: q.page, per_page: q.per_page };
 }
 
-/** How many entries are unread: the bell's count at first paint (the worker's `countUnread` keeps it live). */
+/**
+ * How many entries are unread: the bell's count at first paint (the worker's `countUnread` keeps it
+ * live). 0 while the table does not exist yet: an existing install's shell renders between the
+ * container start and the worker's migration 0005, and the bell catches up through the stream.
+ */
 export function unreadNotifications(db: Db): number {
-  return (db.sqlite.prepare('SELECT COUNT(*) AS n FROM notifications WHERE read_at IS NULL').get() as { n: number }).n;
+  try {
+    return (db.sqlite.prepare('SELECT COUNT(*) AS n FROM notifications WHERE read_at IS NULL').get() as { n: number }).n;
+  } catch (error) {
+    if (error instanceof Error && /no such table: notifications/.test(error.message)) return 0;
+    throw error;
+  }
 }
 
 // --- job files ------------------------------------------------------------

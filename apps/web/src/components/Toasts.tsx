@@ -161,7 +161,8 @@ function useScrollRoom(region: HTMLElement | null, showing: boolean): void {
  * The toast stack (R323–R326): a new entry from the tab's stream pops up, newest on top, at most
  * three with the rest as "N more" linking to the page. Only live `notification` frames raise one:
  * the entries already unread when the tab opened do not, a delivery's update of an entry (`update`)
- * is not a new entry, and the Notifications page, which lists the entry itself, shows none.
+ * is not a new entry, and the Notifications page, which lists the entry itself, shows none (the
+ * ones on screen when the user gets there go, the "N more" line with them).
  *
  * The stack is mounted from the start and empty, so the server and the first client render agree,
  * and its polite live region (an `<output>`) is there before a toast is added to it: info and warn
@@ -180,6 +181,10 @@ export function Toasts(): ReactElement {
     const entry = e.notification;
     setToasts((shown) => (shown.some((t) => t.id === entry.id) ? shown : [entry, ...shown]));
   });
+  // Going to the Notifications page ends the toasts on screen too (the list shows their entries).
+  useEffect(() => {
+    if (pathname === NOTIFICATIONS) setToasts([]);
+  }, [pathname]);
   useScrollRoom(region, toasts.length > 0);
   const close = useCallback((id: number) => setToasts((shown) => shown.filter((t) => t.id !== id)), []);
   const dismiss = useCallback(

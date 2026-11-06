@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime.js';
 import type { AimEvent } from '@aim/core/events';
@@ -61,6 +62,26 @@ function mountToasts(initialUnread = 0, pathname: string | null = '/', page: Rea
       </PathnameContext.Provider>
     </WithRouter>,
   );
+}
+
+/** A page that can go to another path, as following a link does: its button sets the pathname the toasts read. */
+function mountNavigable(from: string, to: string): void {
+  function Navigable(): ReactElement {
+    const [pathname, setPathname] = useState(from);
+    return (
+      <WithRouter router={stubRouter()}>
+        <PathnameContext.Provider value={pathname}>
+          <EventsProvider initialUnread={0}>
+            <Page>
+              <button onClick={() => setPathname(to)}>Navigate</button>
+            </Page>
+            <Toasts />
+          </EventsProvider>
+        </PathnameContext.Provider>
+      </WithRouter>
+    );
+  }
+  cy.mount(<Navigable />);
 }
 
 const openStream = () => streamsOpened(1).then(() => FakeEventSource.latest().open());
@@ -163,6 +184,30 @@ describe('<Toasts>', () => {
       emit(frame(entry(1)));
       cy.get('[data-cy=unread]').should('have.text', '1');
       cy.get(TOAST).should('not.exist');
+    });
+
+    it('clears the toasts on screen, and the "N more" line, when the user goes to the Notifications page', () => {
+      mountNavigable('/', '/notifications');
+      openStream();
+      for (const id of [1, 2, 3, 4, 5]) emit(frame(entry(id), id));
+      cy.get(TOAST).should('have.length', 3);
+      cy.get('[data-toast-more]').should('contain.text', '2 more');
+      cy.contains('button', 'Navigate').click();
+      cy.get(TOAST).should('not.exist');
+      cy.get('[data-toast-more]').should('not.exist');
+      // Still on the page, a later entry raises none; the list shows it.
+      emit(frame(entry(6), 6));
+      cy.get('[data-cy=unread]').should('have.text', '6');
+      cy.get(TOAST).should('not.exist');
+    });
+
+    it('keeps the toasts on screen when the user goes to another page', () => {
+      mountNavigable('/', '/cards');
+      openStream();
+      emit(frame(entry(1)));
+      cy.get(TOAST).should('have.length', 1);
+      cy.contains('button', 'Navigate').click();
+      cy.get(TOAST).should('have.length', 1);
     });
 
     it('ignores a frame of another type', () => {

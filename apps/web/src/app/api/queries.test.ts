@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { exportResults, jobFiles, jobLog, jobs, migrateDb, notificationLog, notifications, settings, volumes } from '@aim/core/db';
 import { AppSettingsSchema, defaultSettings } from '@aim/core/settings';
+import { firstMigrations } from '../../../../../test/helpers/migrations.ts';
 import { getDb, resetDbForTests } from '../../server/db.ts';
 import { unreadNotifications } from '../../server/queries.ts';
 import { GET as getFile, runtime as fileRuntime } from './jobs/[id]/files/[rowid]/route.ts';
@@ -387,6 +388,34 @@ describe('query routes', () => {
         expect(unreadNotifications(getDb())).toBe(40);
         getDb().delete(notifications).run();
         expect(unreadNotifications(getDb())).toBe(0);
+      });
+
+      it('counts none, without throwing, until migration 0005 has made the table; then counts the unread', async () => {
+        // An existing install between the container start and the worker's migration.
+        resetDbForTests();
+        const old = await mkdtemp(path.join(tmpdir(), 'aim-web-before-0005-'));
+        try {
+          vi.stubEnv('AIM_CONFIG_DIR', old);
+          const db = getDb();
+          migrateDb(db, { migrationsFolder: firstMigrations(5, old) });
+          expect(() => unreadNotifications(db)).not.toThrow();
+          expect(unreadNotifications(db)).toBe(0);
+          migrateDb(db);
+          const entry = { ts: '2026-10-01T10:00:00Z', event: 'job.finished', level: 'info', title: 'T', body: '' };
+          db.insert(notifications)
+            .values([entry, entry, { ...entry, read_at: '2026-10-01T10:05:00Z' }])
+            .run();
+          expect(unreadNotifications(db)).toBe(2);
+        } finally {
+          resetDbForTests();
+          await rm(old, { recursive: true, force: true });
+        }
+      });
+
+      it('lets any other database error through', () => {
+        const db = getDb();
+        db.sqlite.exec('ALTER TABLE notifications RENAME COLUMN read_at TO seen_at');
+        expect(() => unreadNotifications(db)).toThrow(/no such column/);
       });
     });
   });
