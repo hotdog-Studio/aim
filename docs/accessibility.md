@@ -22,7 +22,7 @@ group. They run against the built image in the same lane as the other end-to-end
 | Spec | Page and states |
 | --- | --- |
 | `auth.cy.ts` | `/setup` empty and with "Passwords do not match"; `/login` empty, after a wrong password, and locked out ("Too many attempts") |
-| `dashboard.cy.ts` | no card and no exporter (the paused banner); a card importing; its Cancel prompt open; a card safe to remove with a recent job, and its Import menu open |
+| `dashboard.cy.ts` | no card and no exporter (the paused banner); a card importing; its Cancel prompt open; a card safe to remove with a recent job, and its Import menu open; a drop folder imported (Import ▾ and Ignore, no Unmount) |
 | `upload.cy.ts` | the Dashboard's upload panel opened by keyboard, nothing picked; the `basic` card's files checked, and the exporters menu opened by keyboard; an upload held, the row receiving and the panel queued, with the panel's Cancel and the status line under the top bar |
 | `jobs.cy.ts` | `/jobs` empty; with a partial job and the retry that succeeded |
 | `job-detail.cy.ts` | a finished job (header, tiles, thumbnails, Settings used, files, log) and its destination folder; the Files tab with Skipped pressed and a row's details open; the tree view; a running job's log with "Live only" lines; a partial job and its Retry failed |

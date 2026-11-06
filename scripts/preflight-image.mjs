@@ -7,7 +7,8 @@
 // stacks' logs (results/e2e-smoke-stack.log, results/e2e-stack.log) and a listing of ./e2e/import
 // (results/e2e-import.txt) are kept, the stack comes down and ./e2e is emptied. The stack
 // publishes an ephemeral port, read back after each `up`, so nothing else on 8000 gets in the way.
-// Exits with the failing step's code. Needs Docker.
+// ./e2e/drop, the stack's read-only drop folder, is made before every `up` (R290): the Cypress
+// tasks write it as this user. Exits with the failing step's code. Needs Docker.
 //
 //   corepack pnpm preflight:image
 import console from 'node:console';
@@ -36,8 +37,13 @@ const LIST_IMPORT = ['run', '--rm', '--entrypoint', 'ls', '-v', `${E2E}:/e2e:ro`
 // Commands run from the repo root with the stack's environment.
 const { run, exitCode } = runner(ROOT, STACK_ENV);
 
-/** `up --wait`, then the stack's URL on the port Docker picked. */
+/**
+ * The drop folder made, then `up --wait`, then the stack's URL on the port Docker picked. Docker
+ * would make a missing bind source itself, owned by root on Linux, where the Cypress tasks could
+ * not write to it (R290).
+ */
 async function up() {
+  mkdirSync(path.join(E2E, 'drop'), { recursive: true });
   const code = await exitCode('docker', [...COMPOSE, 'up', '-d', '--wait']);
   if (code !== 0) return { code };
   const { code: portCode, output } = await run('docker', [...COMPOSE, 'port', 'aim', '8000'], { capture: true });
@@ -72,7 +78,7 @@ async function report(failed) {
   if (failed) await exitCode('docker', [...LOGS, '--tail', '200']);
   await exitCode('docker', LIST_IMPORT, { toFile: path.join(RESULTS, 'e2e-import.txt') });
   await exitCode('docker', DOWN);
-  await exitCode('docker', clearE2e('config', 'fake', 'import'));
+  await exitCode('docker', clearE2e('config', 'fake', 'import', 'drop'));
 }
 
 async function preflight() {
@@ -81,7 +87,8 @@ async function preflight() {
   if (code === 0) code = await exitCode('docker', BUILD);
   if (code !== 0) return code;
   await exitCode('docker', DOWN); // a stack left over from an interrupted run; nothing to stop is fine
-  code = await exitCode('docker', clearE2e('config', 'fake', 'import'));
+  // A folder an interrupted run left in ./e2e/drop would import during the smoke; up() makes it again.
+  code = await exitCode('docker', clearE2e('config', 'fake', 'import', 'drop'));
   if (code !== 0) return code;
   code = await smoke();
   if (code === 0) code = await cypress();

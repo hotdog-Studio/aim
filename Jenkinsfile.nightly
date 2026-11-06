@@ -70,11 +70,14 @@ def passed(String cmd) {
 }
 
 // A lane's stack from an empty ./e2e: a leftover stack down, ./e2e emptied through the image (what
-// a container wrote there is root-owned), then `up --wait`, which waits for every healthcheck
-// (Immich's pings /api/server/ping). True when it is up.
+// a container wrote there is root-owned), the drop folder made as this user (the stack mounts it
+// read-only at /drop, and the specs' reset empties it from here; Docker would make it root-owned,
+// R290), then `up --wait`, which waits for every healthcheck (Immich's pings /api/server/ping).
+// True when it is up.
 def stackUp(String compose) {
     sh "${compose} down -v --remove-orphans || true"
     return passed('docker run --rm --pull never --entrypoint rm -v "$AIM_E2E_ROOT/e2e:/e2e" "$APP_IMAGE" -rf /e2e/config /e2e/fake /e2e/import') &&
+        passed('mkdir -p e2e/drop') &&
         passed("${compose} up -d --wait")
 }
 

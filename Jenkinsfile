@@ -217,6 +217,9 @@ node {
         // worker project's globalSetup (a no-op when they exist).
         sh 'node scripts/make-fixture-cards.mjs'
         sh "${e2eCompose} down -v --remove-orphans || true"
+        // The stack's read-only /drop (flow 9), which the Cypress tasks write as this user: made
+        // here, before `up`, since Docker would make a missing bind source owned by root (R290).
+        sh 'mkdir -p e2e/drop'
         runGated("${e2eCompose} up -d --wait")
         withEnv(["SMOKE_URL=${stackUrl}"]) {
             runGated('node scripts/smoke.mjs')
@@ -228,6 +231,7 @@ node {
         // through the image after `down`, as the Report stage does: the files are root-owned.
         sh "${e2eCompose} down -v --remove-orphans || true"
         runGated('docker run --rm --pull never --entrypoint rm -v "$AIM_E2E_ROOT/e2e:/e2e" "$APP_IMAGE" -rf /e2e/config /e2e/fake')
+        sh 'mkdir -p e2e/drop'
         runGated("${e2eCompose} up -d --wait")
         withEnv(["CYPRESS_BASE_URL=${stackUrl}"]) {
             runGated('pnpm --filter @aim/web cypress:e2e')

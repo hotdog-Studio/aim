@@ -127,7 +127,8 @@ The end-to-end tests run against the image itself, started by `docker-compose.e2
 - the fixture `rclone.conf` (`apps/worker/test/fixtures/rclone/`) at
   `/config/rclone/rclone.conf`, with two remotes for the Settings rclone form to list;
 - `./e2e/config`, `./e2e/fake` and `./e2e/import` bound to the container's `/config`, `/fake` and
-  `/import`;
+  `/import`, and `./e2e/drop` bound read-only to `/drop`, the drop folder (`AIM_DROP_DIR=/drop`),
+  which only the Cypress tasks write;
 - the web published on `127.0.0.1:8000`, or on the port `AIM_E2E_PORT` names.
 
 The test hooks are `POST /api/test/plug`, `/api/test/unplug` and `/api/test/reset`. They need a
@@ -153,6 +154,21 @@ with Start upload off. Five small files arrive within a frame of the job startin
 `cy.holdUpload()` holds the uploader's first request for the job's offsets, and nothing is sent,
 until the spec has seen the row `receiving` and calls `cy.releaseUpload()`.
 
+The drop folder flow, `15-drop.cy.ts`, sets `drop_settle_s` to 5 and `drop_rescan_s` to 30 (the
+minimums) and adds the slow drop-in beside a folder exporter, so the row is seen importing. It drops
+the `nodcim` card as the folder `phone` with `cy.dropCard()` and watches the row read "Settling…",
+then Importing, then "Imported"; the job imports the clip without a DCIM folder. It then adds one
+photo from `second-camera` to the folder with `cy.dropFile()`: after the next rescan a second job
+imports only that photo, counts the clip as skipped, and its Files tab lists the one file under
+`Skipped 1 (not listed)`. A photo dropped at the top level then imports as the card `drop-`, whose
+row is named after the drop folder, `drop`, and deleting `phone` with `cy.dropRemove()` takes its
+row off the dashboard. The tasks behind these commands (`dropCard`, `dropFile`, `dropRemove` in
+`apps/web/cypress/tasks.ts`) copy from `test/fixtures/cards` into `e2e/drop` with the files' mtimes,
+which are the dedupe key, through a hidden staging folder and one rename, so the worker never sees
+half a card. `cy.resetAim()` empties `e2e/drop` first (`dropClear`), and the reset hook drops the
+worker's drop cards and walks the folder before its poll, so nothing a spec dropped reaches the
+next one.
+
 ### Running them
 
 The whole lane, as Jenkins runs it:
@@ -172,6 +188,7 @@ By hand, to run one spec again and again against a stack you keep up:
 node scripts/make-fixture-cards.mjs                                  # the cards the stack mounts at /cards
 docker build -t aim --build-arg APP_VERSION=dev --build-arg NEXT_PUBLIC_APP_VERSION=dev .
 MSYS_NO_PATHCONV=1 docker run --rm --entrypoint rm -v "$PWD/e2e:/e2e" aim -rf /e2e/config /e2e/fake /e2e/import
+mkdir -p e2e/drop                                                    # the drop folder's bind source, yours
 docker compose -f docker-compose.e2e.yml -p aim-e2e up -d --wait
 corepack pnpm cypress:e2e                                            # every push spec
 corepack pnpm cypress:e2e --spec cypress/e2e/03-reinsert.cy.ts       # one spec, relative to apps/web
@@ -190,6 +207,9 @@ MSYS_NO_PATHCONV=1 docker run --rm --entrypoint rm -v "$PWD/e2e:/e2e" aim -rf /e
   again first.
 - `./e2e` outlives `down -v`, because it is bind-mounted, and the container runs as root, so on
   Linux it fills with root-owned files. That is why it is emptied through the image.
+- `./e2e/drop` is the exception: the container only reads it, and the Cypress tasks write it as
+  you. Make it before `up`, as the line above does and every runner does: Docker would create a
+  missing bind source owned by root, and on Linux the tasks could not write to it.
 - Specs read the exported files through `cy.task` (`apps/web/cypress/tasks.ts`), with paths under
   `e2e/` relative to the repository root.
 
@@ -198,7 +218,7 @@ MSYS_NO_PATHCONV=1 docker run --rm --entrypoint rm -v "$PWD/e2e:/e2e" aim -rf /e
 The specs in `apps/web/cypress/e2e/a11y/` run axe-core's WCAG 2.1 A and AA rules on every page and
 state, at 1280×800 and 375×812, light and dark, and walk each page with the Tab key; they are
 ordinary end-to-end specs, so the lane above runs them; `upload.cy.ts` covers the upload panel and
-an upload's row. `contrast.cy.tsx` among the component tests measures every colour pair the UI
+an upload's row, and `dashboard.cy.ts` a drop folder's row. `contrast.cy.tsx` among the component tests measures every colour pair the UI
 uses. With `CYPRESS_A11Y_SHOTS=1` and `--browser chrome` the same
 specs take the visual pass's screenshots and measurements into `apps/web/cypress/screenshots/`.
 [accessibility.md](accessibility.md) has what is checked, how to add a page, the visual pass's
