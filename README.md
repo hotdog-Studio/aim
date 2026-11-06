@@ -5,7 +5,9 @@ server. It copies every new file to the destinations you choose (a folder or NAS
 any rclone remote), sorted into dated folders, and remembers what each destination has, so a card
 plugged in again copies nothing twice and a destination you add later still gets the earlier files.
 It runs as one Docker container whose web UI shows each import live, keeps a catalogue of past
-imports and holds the settings.
+imports and holds the settings. A bell in the top bar counts what needs a look, and a Notifications
+page keeps a history of finished imports, problems and system errors, with or without a push
+notifier.
 
 ## Quick start
 
@@ -93,7 +95,9 @@ Nothing is imported until a destination is set up:
 By default a card is imported as soon as it is detected, only when it has a `DCIM` folder, and is
 unmounted when its import ends. Settings changes these under Import behaviour. A camera has nothing
 to unmount, so it reads `Safe to remove` after every import that did not fail. Notifications (ntfy,
-Gotify or a webhook) are added under Notifications.
+Gotify or a webhook) are added under Notifications. Without one, finished imports, problems and
+system errors still appear on the Notifications page, as a toast, on the bell's count and as a red
+dot on the browser tab's icon; the same section chooses which events the page keeps.
 
 ## Destinations
 
@@ -242,7 +246,7 @@ These are read at every start, and nothing in the UI changes them.
 
 ### Settings seeds
 
-These seed the Import behaviour settings. They are read only while the database holds no settings,
+These seed settings. They are read only while the database holds no settings,
 which means the first start; after that Settings wins and they are ignored. Booleans take `true` or
 `false`, `1` or `0`, `on` or `off`, `yes` or `no`. A value that fails its check is logged as
 `settings: ignoring AIM_<KEY>="<value>" (<reason>)` and left out.
@@ -261,6 +265,7 @@ which means the first start; after that Settings wins and they are ignored. Bool
 | `AIM_UPLOAD_RESUME_WINDOW_S` | `1800` | Seconds a browser upload waits for a quiet browser before it goes on without the rest, 60 to 86400 |
 | `AIM_DROP_SETTLE_S` | `60` | Seconds a drop folder must stay unchanged before it is offered, 5 to 3600 |
 | `AIM_DROP_RESCAN_S` | `300` | Seconds between walks of an imported drop folder, looking for new files, 30 to 86400 |
+| `AIM_INBOX_EVENTS` | `job.finished,job.problem,system.error` | The events the Notifications page keeps, comma-separated, from `job.finished`, `job.problem`, `card.detected`, `card.removable` and `system.error`. One unknown name rejects the whole value. An empty value keeps nothing, so do not interpolate an unset variable into it in a compose file |
 
 The variables only the test runners read (`AIM_E2E_*`, `AIM_LOOP_SKIP` and the like) are in
 [docs/testing.md](docs/testing.md#variables-the-test-runners-read). What each setting does at its

@@ -218,8 +218,8 @@ Set `TZ` to an IANA zone name such as `Europe/London`. When it is unset, AIM use
   instance waits behind it.
 - An instance whose settings fail its schema fails at once with `Invalid settings: …`, without
   holding the queue.
-- Every delivery's outcome is written to the notification log. A failed message about a job also
-  adds `Notification "<name>" failed: <error>` to that job's log.
+- Every delivery's outcome is written to the notification log, and the Notifications page shows it
+  (below). A failed message about a job also adds `Notification "<name>" failed: <error>` to that job's log.
 - An answer outside 2xx fails with its status line only, such as `503 Service Unavailable`. Its body
   is not read.
 - A connection failure reads `fetch failed (<code>)`, such as `fetch failed (ECONNREFUSED)`.
@@ -245,6 +245,47 @@ Set `TZ` to an IANA zone name such as `Europe/London`. When it is unset, AIM use
 - A custom `title` or `body` is used for every event.
 - Gotify gets the app token in the `X-Gotify-Key` header, not in the URL. A message for
   `job.problem` uses `priority_problem` (default 8), others `priority_default` (default 5).
+
+### The Notifications page
+
+- The bell in the top bar opens it. The red number on the bell is the unread count, and the browser
+  tab's icon carries a red dot while anything is unread.
+- Settings → Notifications → AIM picks what the page keeps. The default is `job.finished`,
+  `job.problem` and `system.error`. The page needs no notifier: with none configured, each entry
+  says `Shown here only`. A new entry also pops up as a toast in every open AIM tab; entries that
+  were already unread when a tab opened raise none, but the bell counts them.
+- An entry is unread until you press `Mark read`, press `Mark all read` (which marks the entries up
+  to the newest one shown) or follow its link, or the link of its toast. Read entries stay, greyed.
+  The state is shared by everyone who signs in.
+- `Unread` is the default list and `All` adds the read entries; the event select narrows either one.
+- The history keeps nothing older than 90 days and at most 1,000 entries, whichever removes more,
+  oldest first, read or not. An entry's delivery lines go with it. AIM checks this at start-up and
+  after each new entry, and the two limits are not settings.
+- Turning an event off in the AIM row stops new entries for it. The entries already kept age out as
+  above. An empty selection keeps nothing.
+
+**When a phone missed a push.** Open Notifications, find the entry (`All` if it is read), and open
+its `Deliveries`. Each notifier instance that took the event has one line:
+
+- `sent 14:02:11`: the instance accepted it. If the phone still missed it, the fault is past AIM
+  (the ntfy topic, the Gotify app, the phone's own settings).
+- `failed: <error>`: the message after its retries, as in the job log (`503 Service Unavailable`,
+  `fetch failed (ECONNREFUSED)`).
+- `sending…`: the message is queued or being retried. A dead instance can hold the queue for about
+  a minute per message, so a line may stay here that long.
+- `failed: Interrupted by a restart`: the worker stopped or crashed while the message was still
+  queued, and AIM does not send it again. This line is written when the worker next starts.
+- `Shown here only` instead of lines means no instance took that event: none is enabled, or none
+  has the event ticked in its Events.
+
+An instance you deleted since shows under its ID.
+
+**Tabs and a restart.** Each signed-in tab keeps one event-stream connection open, shared by the
+bell, the toasts and the page. AIM serves HTTP/1.1, and a browser allows six connections per host
+across all its tabs, so with more than five AIM tabs open in one browser the other requests wait
+behind the streams and pages load slowly or not at all. After a worker restart or a dropped
+connection the bell's count catches up by itself, but an open Notifications page does not fetch its
+list again: reload it to see entries that arrived meanwhile.
 
 ### Health checks and the status strip
 

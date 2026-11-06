@@ -169,6 +169,16 @@ half a card. `cy.resetAim()` empties `e2e/drop` first (`dropClear`), and the res
 worker's drop cards and walks the folder before its poll, so nothing a spec dropped reaches the
 next one.
 
+The notifications flow, `16-notifications.cy.ts`, adds a folder exporter and no notifier, opens the
+Dashboard and plugs in `basic`. With no reload it sees the toast `basic imported`, the bell named
+`Notifications, 1 unread` and the tab's `link[rel="icon"]` pointing at `icon-unread.svg`; closing
+the toast leaves both. The Notifications page then lists the entry as `Shown here only`, `Mark all
+read` brings the bell back to `Notifications` and the site icon back, and a reload keeps both. Under
+`All` the read entry's `View job` link opens the job. An `info` toast hides itself after 8 seconds,
+so the spec looks for the toast before it waits for the job. The accessibility specs visit after
+their jobs have ended, so an entry that is already unread raises no toast there (see
+[accessibility.md](accessibility.md)).
+
 ### Running them
 
 The whole lane, as Jenkins runs it:
@@ -222,8 +232,9 @@ MSYS_NO_PATHCONV=1 docker run --rm --entrypoint rm -v "$PWD/e2e:/e2e" aim -rf /e
 The specs in `apps/web/cypress/e2e/a11y/` run axe-core's WCAG 2.1 A and AA rules on every page and
 state, at 1280×800 and 375×812, light and dark, and walk each page with the Tab key; they are
 ordinary end-to-end specs, so the lane above runs them; `upload.cy.ts` covers the upload panel and
-an upload's row, and `dashboard.cy.ts` a drop folder's row. `contrast.cy.tsx` among the component
-tests measures every colour pair the UI uses. With `CYPRESS_A11Y_SHOTS=1` and `--browser chrome` the
+an upload's row, `dashboard.cy.ts` a drop folder's row, and `notifications.cy.ts` the Notifications
+page empty, with an unread entry and with it read; the bell is a Tab stop in every page's top bar.
+`contrast.cy.tsx` among the component tests measures every colour pair the UI uses. With `CYPRESS_A11Y_SHOTS=1` and `--browser chrome` the
 same specs take the visual pass's screenshots and measurements into `apps/web/cypress/screenshots/`.
 [accessibility.md](accessibility.md) has what is checked, how to add a page, the visual pass's
 findings, the known exceptions and the measured ratios.

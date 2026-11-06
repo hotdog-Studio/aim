@@ -66,8 +66,8 @@ scripts/start.mjs            # container entrypoint: runs both, exits if either 
 
   | Endpoint | Purpose |
   | --- | --- |
-  | `GET /state` | Devices, running jobs, queue |
-  | `GET /events` | SSE stream of `device`, `job` and `log` events |
+  | `GET /state` | Devices, running jobs, queue, the unread notification count |
+  | `GET /events` | SSE stream: `state` first, then `device`, `device_removed`, `job`, `log`, `notification` and `notifications_read` events |
   | `POST /devices/:id/import` | Start an import, with optional exporter override |
   | `POST /devices/:id/unmount` | Unmount now |
   | `POST /jobs/:id/cancel` | Cancel a job |
@@ -78,13 +78,14 @@ scripts/start.mjs            # container entrypoint: runs both, exits if either 
   | `GET /fs/dirs` | Directory picker |
   | `GET /rclone/remotes` | Remote list |
   | `POST /settings/reload` | Pick up saved settings |
+  | `POST /notifications/read` | Mark kept notifications read: `{ids}` or `{up_to}`; answers `{unread}` |
   | `POST /uploads/check` | Classify a manifest against a card's history without creating anything |
   | `POST /uploads` | Create an upload job from a manifest; answers the files to send |
   | `GET /uploads/:job` | Each file's received offset, for resume |
   | `PUT /uploads/:job/files/:n` | One chunk, streamed through by the web app |
   | `POST /uploads/:job/finish` | Go on with what has arrived |
 - **Database ownership:**
-  - The worker is the only writer of `volumes`, `jobs`, `job_files`, `export_results`, `imported_files`, `imported_file_exporters`, `job_log` and `notification_log`.
+  - The worker is the only writer of `volumes`, `jobs`, `job_files`, `export_results`, `imported_files`, `imported_file_exporters`, `job_log`, `notification_log` and `notifications`.
   - The web app writes `users`, `sessions` and `settings`, then calls `/settings/reload`.
   - Both open the database in WAL mode with `busy_timeout = 5000`.
 - **File ownership:** only the worker writes files (destinations, the work dir, thumbnails). Browser uploads reach the disk through its API: the web app streams each chunk to `PUT /uploads/:job/files/:n` and writes nothing itself. Nothing writes into the drop folder; it is mounted read-only.
@@ -535,6 +536,27 @@ Notifiers use the same plugin pattern as exporters: a `Notifier` base class with
 - Send asynchronously from a small queue. 3 retries with backoff, timeout 10 s.
 - Failures are logged to the job log and shown in Settings as "last delivery failed". They never fail the job.
 
+**The Notifications page**
+
+AIM also keeps its events itself, so they are visible with no notifier configured. The page is a destination of its own (see UI), not a notifier.
+
+- The worker writes a `notifications` row for each event named in `inbox_events` (a setting, default `job.finished`, `job.problem` and `system.error`; an empty list keeps nothing). It writes the row before it queues any instance's delivery, so a notifier that is down never costs an entry.
+- The entry's text is fixed, never an instance's templates and without the `AIM: ` prefix. `{card}` is the nickname, else the label, else the volume ID (`Card` when there is none).
+
+  | Event | Title | Body | Level |
+  | --- | --- | --- | --- |
+  | `job.finished` | `{card} imported` | The counts: `340 files (6.4 GB) in 4 min 12 s.` | `info` |
+  | `job.problem` | `{card} import partial` or `{card} import failed` | The reason as a sentence, then the counts and `2 failed.` when any | `warn` for `partial`, else `error` |
+  | `card.detected` | `{card} detected` | Empty | `info` |
+  | `card.removable` | `{card} safe to remove` | Empty | `info` |
+  | `system.error` | `System error` | The message | `error` |
+
+- The entry links to the job (`/jobs/<id>`) whenever the event carries one, including an exporter or transform `system.error`; a card event links to `/cards`; a low-disk or plugin-load error has no link.
+- Each instance that takes the event gets a `notification_log` row linked to the entry, written as pending when the delivery is queued and settled when it ends: sent, or failed with its error. At start-up a delivery left unfinished by a crash or restart is marked failed with "Interrupted by a restart".
+- An entry is unread until it is marked read (one entry, all up to the newest shown, or by following its link). Read state is global. Read entries stay.
+- The history keeps nothing older than 90 days and at most 1,000 entries, whichever removes more, oldest first, read or not. Both limits are constants, not settings. The entry's `notification_log` rows go with it. The prune runs at start-up and after each insert.
+- Every new entry, every delivery outcome and every mark-read is pushed on the event stream, so the Notifications page, the bell's count, the toasts and the tab icon follow it live.
+
 ## Authentication
 
 There is one admin account. Login uses a username and password, with a server-side session in a cookie. Every route except `/login`, `/setup` and `/api/health` requires a valid session.
@@ -651,7 +673,19 @@ CREATE TABLE export_results (    -- one row per file per exporter instance
 
 CREATE TABLE notification_log (
   ts TEXT, notifier_id TEXT, event TEXT, job_id INTEGER,
-  ok INTEGER, error TEXT
+  ok INTEGER,                    -- NULL while a kept entry's delivery is still being sent
+  error TEXT,
+  notification_id INTEGER        -- the kept entry (migration 0005); NULL when the page did not keep the event and for older rows; no foreign key
+);
+
+CREATE TABLE notifications (     -- what the Notifications page lists (migration 0005)
+  id INTEGER PRIMARY KEY,
+  ts TEXT NOT NULL,
+  event TEXT NOT NULL,           -- job.finished | job.problem | card.detected | card.removable | system.error
+  level TEXT NOT NULL,           -- info | warn | error
+  title TEXT NOT NULL, body TEXT NOT NULL,
+  job_id INTEGER, volume_id TEXT,
+  read_at TEXT                   -- NULL while unread
 );
 
 CREATE TABLE imported_files (    -- dedupe index
@@ -673,9 +707,11 @@ CREATE TABLE job_log (
 
 CREATE INDEX ix_jobs_started ON jobs(started_at DESC);
 CREATE INDEX ix_job_files_job ON job_files(job_id);
+CREATE INDEX ix_notifications_unread ON notifications(id) WHERE read_at IS NULL;
 ```
 
 - Prune `job_log` for jobs older than 90 days. Keep `jobs` and `job_files` forever; they're the catalogue.
+- Prune `notifications` older than 90 days or beyond the newest 1,000, with their `notification_log` rows (see Notifications).
 - "Forget this card" in the UI deletes its `imported_files` and `imported_file_exporters` rows, so the next import treats every file as new.
 
 ## API
@@ -689,8 +725,8 @@ The API is JSON under `/api`. All routes require a session unless marked public.
 | POST | `/api/auth/login` | Public. Body `{username, password, remember}`; sets cookie, returns CSRF token |
 | POST | `/api/auth/logout` | Ends this session; `?all=1` ends all sessions |
 | POST | `/api/auth/password` | Change password `{current, new}` |
-| GET | `/api/state` | Snapshot: devices, running jobs, queue |
-| GET | `/api/events` | SSE stream: `device`, `job`, `log` events |
+| GET | `/api/state` | Snapshot: devices, running jobs, queue, the unread notification count |
+| GET | `/api/events` | SSE stream: `state` first, then `device`, `device_removed`, `job`, `log`, `notification` and `notifications_read` events |
 | POST | `/api/devices/{id}/import` | Start a manual import; optional `{exporters: [ids]}` override |
 | POST | `/api/devices/{id}/unmount` | Unmount now |
 | GET | `/api/volumes` | Every card ever seen, with job counts |
@@ -702,6 +738,8 @@ The API is JSON under `/api`. All routes require a session unless marked public.
 | GET | `/api/jobs/{id}/log` | Log lines; `?after=<ts>` for incremental reads |
 | POST | `/api/jobs/{id}/cancel` | Cancel a running or queued job |
 | POST | `/api/jobs/{id}/retry` | New job: failed files, failed exporters only |
+| GET | `/api/notifications` | Kept notifications, newest first. Query: `show` (`unread`, the default, or `all`), `event`, `page`, `per_page` (50, at most 200). Returns `{items, total, page, per_page}`; an item is `{id, ts, event, level, title, body, href?, read, deliveries}` and a delivery `{notifier_id, name, type, ok, error?, ts?}`, with `ok` null while it is being sent and a deleted instance shown by its ID with type `unknown` |
+| POST | `/api/notifications/read` | Body `{ids: [n]}` or `{up_to: n}`. Marks those entries read; returns `{unread}` |
 | GET | `/api/settings` | General settings plus exporter and notifier instances, secrets masked |
 | PUT | `/api/settings` | Validate and save; returns errors per field |
 | GET | `/api/plugins` | Exporter and notifier types, with config JSON Schema for the UI forms and load errors |
@@ -726,11 +764,12 @@ SSE payload shape (one event per change):
 Throttle progress events to 2 per second per job.
 
 - Each endpoint is an App Router route handler (`apps/web/src/app/api/**/route.ts`) using the nodejs runtime. Bodies are validated with the zod schemas from `@aim/core`.
-- Query endpoints (jobs, files, logs, volumes, `GET` settings) read SQLite directly.
-- Command endpoints (import, unmount, cancel, retry, tests, previews, the directory picker, plugins) check session and CSRF, then forward to the worker through `worker-client.ts`. A worker that's down becomes a clear 503 "Import service restarting".
+- Query endpoints (jobs, files, logs, volumes, notifications, `GET` settings) read SQLite directly.
+- Command endpoints (import, unmount, cancel, retry, mark read, tests, previews, the directory picker, plugins) check session and CSRF, then forward to the worker through `worker-client.ts`. A worker that's down becomes a clear 503 "Import service restarting".
 - Upload routes are command routes with two differences: `POST /api/uploads/check` and `POST /api/uploads` read a manifest of up to 4 MB (its own cap, above the 1 MB JSON cap) and checks every relpath before forwarding; `PUT /api/uploads/{job}/files/{n}` pipes its raw body to the worker as it arrives, never buffering it, and refuses a body over 16 MiB or without a `Content-Range` with 413 or 400. Cancel is the job's cancel.
 - `/api/events` checks the session, then pipes the worker's `/events` stream through with `Content-Type: text/event-stream`, `Cache-Control: no-cache` and `X-Accel-Buffering: no`. It closes the upstream when `request.signal` aborts. The worker sends a `: ping` every 15 s.
-- On the client, a `useEvents()` hook wraps `EventSource` and resyncs from `/api/state` on every (re)connect, including after a worker restart.
+- On the client, an `EventsProvider` in the app layout opens one `EventSource` per browser tab, and a `useEvents()` hook reads it. The stream resyncs from `/api/state` on every (re)connect, including after a worker restart, which also corrects the bell's count. Outside the provider (a component spec) `useEvents()` opens a stream of its own.
+- A `notification` frame carries the whole entry and the unread count; `update: true` marks a delivery's outcome for an entry already sent, not a new one. A `notifications_read` frame carries the count after a mark-read.
 
 ## UI
 
@@ -841,6 +880,7 @@ All settings are editable in the UI. An env var of the same name in caps (e.g. `
 | folder `config` | object | root `/import`, preset Year / Date, verify `stream` | `root, videos_root, folder_template, filename_template, split_kind, raw_subfolder, sidecars, lowercase_ext, date_source, unknown_date_folder, collision, verify, write_manifest` |
 | immich `config` | object | none | `url, api_key, album_template, concurrency, visibility` |
 | `notifiers` | list | empty | Instances `{id, type, name, enabled, events, title, body, config}` |
+| `inbox_events` | list | `job.finished`, `job.problem`, `system.error` | The events the Notifications page keeps (see Notifications). An empty list keeps nothing. As `AIM_INBOX_EVENTS`: comma-separated; an unknown name rejects the whole value |
 
 Env-only settings: `AIM_USERNAME`, `AIM_PASSWORD`, `AIM_AUTH` (`on`/`off`), `AIM_CONFIG_DIR` (default `/config`), `AIM_FAKE_DEVICES` (dev mode: a directory whose subfolders are treated as volumes, skipping mount), AIM\_ALLOWED\_ROOTS (colon-separated, for the directory picker), AIM\_PUBLIC\_URL (for links in notifications), `AIM_DROP_DIR` (the drop folder; unset turns that source off), `TZ`.
 
@@ -930,7 +970,7 @@ There are four layers. Vitest (one workspace config across core, worker and web)
 - Dedupe: counter reset (same name, different size or mtime), and the same file seen twice.
 - Settings zod schemas: defaults, migration of older settings JSON, secret masking round-trip.
 - Immich mapping: `checkBulkUpload` / `uploadAsset` responses mapped to `FileResult`, plus version-mismatch detection.
-- Notifier templates: rendering and per-event filtering.
+- Notifier templates: rendering and per-event filtering. The Notifications page's fixed text: each event's title, body, level and link.
 - Upload manifests: classification (hidden, extension, a hash that resolves to an earlier key), relpath safety (`..`, absolute paths, drive letters, control characters), `Content-Range` parsing and the chunk cap, the user-agent label. Drop folders: the fingerprint and the settle decision against a fake clock.
 - Mock only at the edges: `sys.ts` (`execFile`), the clock and `fetch`. Pure modules need no mocks.
 
@@ -947,6 +987,7 @@ There are four layers. Vitest (one workspace config across core, worker and web)
 - Auth: login rate limit, session expiry and sliding, logout everywhere.
 - Drop source: a temp folder as `AIM_DROP_DIR` with a fake clock. A folder still growing is not offered; it settles after `drop_settle_s` and imports whole without DCIM; new files after the job re-admit it at the rescan and the second job imports only them, lists only them and counts the rest as skipped; files at the top level import as the root card and never appear in a subfolder's job; after a worker restart an unchanged folder is Imported with no job and a changed one imports (migration 0004 stores the fingerprint and has its own test); a folder deleted mid-import fails the job with "Device removed"; a folder exporter root inside the drop folder is refused by settings validation; a slow walk does not delay the other sources' poll.
 - Upload: the in-process worker driven over HTTP. Check classifies a manifest without creating a job or a card; create from the same manifest (ignored, skipped and wanted rows; the skipped rows link to the earlier job), chunked `PUT`s with resume from the reported offset, a hash mismatch resent once then `failed`, finish by the browser and by the waiting row's button, the files in the work dir with the manifest's mtimes, a second manifest of the same photos under new names and mtimes sends nothing; the patience timer (fake clock) marks `not_received` and the job goes on; the caps (files, free space, one per card); the web routes' auth, CSRF, 413 on an oversized chunk, and streaming without buffering (a stub worker records the bytes as they arrive).
+- Notifications: the worker keeps an entry for each event `inbox_events` names, before any delivery is queued; a delivery is pending, then sent or failed, and a restart marks unfinished ones failed; the 90-day and 1,000-entry prune takes the entry's log rows with it; mark-read by `ids` and by `up_to`; `GET /api/notifications` filters, paging and deliveries (a deleted instance, a delivery still sending); migration 0005 leaves older log rows with no entry.
 - **Linux-only suite** (`describe.runIf(process.platform === 'linux' && isRoot)`): exFAT, FAT32 and NTFS loop images through the real `lsblk` → `blkid` → `mount -o ro` path, with `AIM_ALLOW_LOOP=1`. Detach mid-copy to simulate a card being pulled.
 
 **3. Component (Cypress component testing)**
@@ -956,7 +997,8 @@ There are four layers. Vitest (one workspace config across core, worker and web)
 - `JobTable`: filters, status badges, the per-exporter icons (red on failure), empty and paginated states.
 - `SchemaForm`: generated from exporter and notifier JSON Schema. Secret fields mask; validation errors land under the right field; the Test button shows the result.
 - `LayoutEditor`: preset to template sync, the token palette inserts at the cursor, the tree preview updates (with `cy.intercept` on `/api/layout/preview`).
-- `useEvents()`: a stubbed `EventSource` drives a live progress bar. A reconnect triggers the resync fetch.
+- `useEvents()`: a stubbed `EventSource` drives a live progress bar. A reconnect triggers the resync fetch. `EventsProvider`: one stream per tab however many hooks read it, and a late `/api/state` answer never lowers a newer count.
+- Notifications: the list (filters, empty states, a live entry and a delivery's outcome, mark read), the bell (names, count, "99+"), the toast stack (three shown and "N more", `info` hides after 8 s unless hovered or focused, `warn` and `error` stay, `status` and `alert`) and the tab icon swap.
 - `UploadPanel`: every state (empty, hashing, checked, queued, receiving, waiting for the browser) with stubbed `fetch` and `File`s; the "Upload as" chooser; the warning; the folder button hidden where unsupported.
 - `DeviceCard`: the drop-folder row ("Settling…", "Imported", no Unmount) and the upload row ("Waiting for the browser" with "Go on without the rest", no Unmount); the top-bar status line while this browser uploads.
 
@@ -974,6 +1016,7 @@ There are four layers. Vitest (one workspace config across core, worker and web)
   7. Cancel mid-job keeps the completed files.
   8. Upload: pick the `basic` card's files in the panel (`cy.selectFile`), watch `receiving`, then the job in the catalogue with the right counts and the files on disk via `cy.task`; pick them again: zero new.
   9. Drop folder: a `cy.task` copies a fixture card into the stack's `/drop` bind; the row settles into a job without DCIM; one more file lands and a second job imports only it.
+  10. Notifications: plug a card with no notifier configured; when the job ends a toast reads "<card> imported", the bell shows 1 and the tab's icon is the unread one, all without a reload; closing the toast leaves the count; the Notifications page lists the entry as "Shown here only"; "Mark all read" clears the count and restores the site icon, and a reload keeps both; the entry's link opens the job.
 - Nightly:
   - A real Immich stack (the official compose: server, Postgres, Redis). A `cy.task` bootstraps an admin and API key. Import, then assert the assets and album through the API.
   - A privileged runner with loop devices instead of fake devices.

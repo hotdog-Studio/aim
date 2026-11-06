@@ -210,6 +210,8 @@ What was checked and found fine:
   text, with a `title`), so "Log out" is found by name and read by a screen reader; the glyph is
   `aria-hidden`. The bell is a link (navigation), named "Notifications" or "Notifications, 3 unread";
   its red count is `aria-hidden`, so the number is said once. Both are at least 24 × 24 px.
+- **Tab icon**: the red dot on the tab's icon is not text and sits outside the page, so no ratio applies
+  to it. What it signals is also in the bell as a number, so the dot is never the only signal.
 - **Toasts**: a toast never takes the focus; `info` and `warn` are `<output>` (the native `status`
   role, announced politely), `error` is `role="alert"`; the level is written in the badge, never
   colour alone. An `info` toast hides after 8 s, and not while hovered or focused (WCAG 2.2.1); `warn`
