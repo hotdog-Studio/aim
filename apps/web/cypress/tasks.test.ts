@@ -84,6 +84,25 @@ describe('the drop folder (flow 9, R291)', () => {
     expect(await mtimeOf('phone', 'DJI_0001.JPG')).toBe(OCT_24.getTime());
   });
 
+  it('brings a folder not there yet in whole with the file, its subfolders too', async () => {
+    await tasks.dropFile({ name: 'second-camera', relpath: 'DCIM/100DJI/DJI_0001.JPG', folder: 'tablet', as: 'sub/DJI_0001.JPG' });
+    expect(await readdir(drop)).toEqual(['tablet']);
+    expect(await tasks.readTree('e2e/drop')).toEqual(['tablet/sub/DJI_0001.JPG']);
+  });
+
+  it('adds a new subfolder to a folder already there', async () => {
+    await tasks.dropCard({ name: 'nodcim', folder: 'phone' });
+    await tasks.dropFile({ name: 'second-camera', relpath: 'DCIM/100DJI/DJI_0001.JPG', folder: 'phone', as: 'sub/DJI_0001.JPG' });
+    expect(await tasks.readTree('e2e/drop')).toEqual(['phone/REC001.MP4', 'phone/sub/DJI_0001.JPG']);
+  });
+
+  it('replaces a file already there, its mtime kept', async () => {
+    await tasks.dropFile({ name: 'nodcim', relpath: 'REC001.MP4', folder: '' });
+    await tasks.dropFile({ name: 'second-camera', relpath: 'DCIM/100DJI/DJI_0001.JPG', folder: '', as: 'REC001.MP4' });
+    expect(await readdir(drop)).toEqual(['REC001.MP4']);
+    expect(await mtimeOf('REC001.MP4')).toBe(OCT_24.getTime());
+  });
+
   it("copies a file to the drop folder's top level for folder '', under its relpath by default", async () => {
     await tasks.dropFile({ name: 'nodcim', relpath: 'REC001.MP4', folder: '' });
     expect(await readdir(drop)).toEqual(['REC001.MP4']);

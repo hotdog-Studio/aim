@@ -185,10 +185,10 @@ way. The stack logs and a listing of `./e2e/import` stay in `results/`.
 By hand, to run one spec again and again against a stack you keep up:
 
 ```sh
+mkdir -p e2e/drop                                                    # the drop folder's bind source, yours
 node scripts/make-fixture-cards.mjs                                  # the cards the stack mounts at /cards
 docker build -t aim --build-arg APP_VERSION=dev --build-arg NEXT_PUBLIC_APP_VERSION=dev .
 MSYS_NO_PATHCONV=1 docker run --rm --entrypoint rm -v "$PWD/e2e:/e2e" aim -rf /e2e/config /e2e/fake /e2e/import
-mkdir -p e2e/drop                                                    # the drop folder's bind source, yours
 docker compose -f docker-compose.e2e.yml -p aim-e2e up -d --wait
 corepack pnpm cypress:e2e                                            # every push spec
 corepack pnpm cypress:e2e --spec cypress/e2e/03-reinsert.cy.ts       # one spec, relative to apps/web
@@ -208,8 +208,9 @@ MSYS_NO_PATHCONV=1 docker run --rm --entrypoint rm -v "$PWD/e2e:/e2e" aim -rf /e
 - `./e2e` outlives `down -v`, because it is bind-mounted, and the container runs as root, so on
   Linux it fills with root-owned files. That is why it is emptied through the image.
 - `./e2e/drop` is the exception: the container only reads it, and the Cypress tasks write it as
-  you. Make it before `up`, as the line above does and every runner does: Docker would create a
-  missing bind source owned by root, and on Linux the tasks could not write to it.
+  you. Make it first, as the block's first line does and every runner does: Docker creates a
+  missing bind source owned by root, `./e2e` itself at the first `docker run -v "$PWD/e2e:/e2e"`,
+  and on Linux the tasks could not write there.
 - Specs read the exported files through `cy.task` (`apps/web/cypress/tasks.ts`), with paths under
   `e2e/` relative to the repository root.
 
@@ -218,9 +219,9 @@ MSYS_NO_PATHCONV=1 docker run --rm --entrypoint rm -v "$PWD/e2e:/e2e" aim -rf /e
 The specs in `apps/web/cypress/e2e/a11y/` run axe-core's WCAG 2.1 A and AA rules on every page and
 state, at 1280×800 and 375×812, light and dark, and walk each page with the Tab key; they are
 ordinary end-to-end specs, so the lane above runs them; `upload.cy.ts` covers the upload panel and
-an upload's row, and `dashboard.cy.ts` a drop folder's row. `contrast.cy.tsx` among the component tests measures every colour pair the UI
-uses. With `CYPRESS_A11Y_SHOTS=1` and `--browser chrome` the same
-specs take the visual pass's screenshots and measurements into `apps/web/cypress/screenshots/`.
+an upload's row, and `dashboard.cy.ts` a drop folder's row. `contrast.cy.tsx` among the component
+tests measures every colour pair the UI uses. With `CYPRESS_A11Y_SHOTS=1` and `--browser chrome` the
+same specs take the visual pass's screenshots and measurements into `apps/web/cypress/screenshots/`.
 [accessibility.md](accessibility.md) has what is checked, how to add a page, the visual pass's
 findings, the known exceptions and the measured ratios.
 

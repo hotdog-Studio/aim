@@ -94,7 +94,8 @@ export interface DropCard {
 
 /**
  * The file `relpath` of fixture card `name`, dropped into the drop folder's `folder` as `as` (its
- * relpath when left out); `folder` '' is the drop folder's top level, the root card's.
+ * relpath when left out); `folder` '' is the drop folder's top level, the root card's. A folder not
+ * there yet arrives whole with the file, in one rename.
  */
 export interface DropFile {
   name: string;
@@ -179,6 +180,11 @@ const LOOP_CARD_IMAGE = '/loop/card.img';
 const NAME = /^[\w-][\w.-]*$/;
 /** The drop tasks' staging folder, in the drop folder: hidden, so the walker never takes it for a card. */
 const STAGING = '.staging';
+/**
+ * How the drop tasks remove: whole folders, and a few retries, since a Docker Desktop bind can
+ * answer EBUSY or EPERM for a moment while the stack reads the folder.
+ */
+const RM = { recursive: true, force: true, maxRetries: 5 } as const;
 
 /** Whether anything (file or directory) is at the absolute path `abs`. */
 async function existsAt(abs: string): Promise<boolean> {
@@ -309,16 +315,23 @@ export function e2eTasks(repoRoot: string, baseUrl: string): E2eTasks {
 
   /**
    * `from` (a file or a folder) copied to `to` in the drop folder with its mtimes, through the
-   * staging folder and one rename, so the walker sees all of it or none.
+   * staging folder and one rename of the topmost entry on the way to `to` that is not there yet (a
+   * new folder with the folders under it, or `to` itself), so the walker sees all of it or none:
+   * never a new card still empty.
    */
   async function dropCopy(from: string, to: string): Promise<void> {
-    const staged = path.join(staging, path.basename(to));
-    await rm(staging, { recursive: true, force: true });
-    await mkdir(staging, { recursive: true });
+    const segments = path.relative(dropDir, to).split(path.sep);
+    const ways = segments.map((_, i) => path.join(dropDir, ...segments.slice(0, i + 1)));
+    const missing = (await Promise.all(ways.map(existsAt))).indexOf(false);
+    // Nothing missing (-1): `to` is a file already there, which the rename replaces.
+    const head = ways[missing] ?? to;
+    const stagedHead = path.join(staging, path.basename(head));
+    const staged = path.join(stagedHead, path.relative(head, to));
+    await rm(staging, RM);
+    await mkdir(path.dirname(staged), { recursive: true });
     await cp(from, staged, { recursive: true, preserveTimestamps: true });
-    await mkdir(path.dirname(to), { recursive: true });
-    await rename(staged, to);
-    await rm(staging, { recursive: true, force: true });
+    await rename(stagedHead, head);
+    await rm(staging, RM);
   }
 
   function ask(method: 'GET' | 'POST', route: string, { cookie, csrf }: StackSession): Promise<StackAnswer> {
@@ -440,7 +453,7 @@ export function e2eTasks(repoRoot: string, baseUrl: string): E2eTasks {
       return null;
     },
     async dropRemove({ folder }) {
-      await rm(dropFolder(folder), { recursive: true, force: true });
+      await rm(dropFolder(folder), RM);
       return null;
     },
     async dropClear() {
@@ -451,7 +464,7 @@ export function e2eTasks(repoRoot: string, baseUrl: string): E2eTasks {
         if (isNotFound(e)) return null;
         throw e;
       }
-      await Promise.all(names.map((name) => rm(path.join(dropDir, name), { recursive: true, force: true })));
+      await Promise.all(names.map((name) => rm(path.join(dropDir, name), RM)));
       return null;
     },
   };

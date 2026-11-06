@@ -32,11 +32,16 @@ const STACK_ENV = { ...process.env, AIM_E2E_PORT: '0', AIM_E2E_IMMICH_PORT: '0',
 const VERSION_ARGS = ['--build-arg', 'APP_VERSION=dev', '--build-arg', 'NEXT_PUBLIC_APP_VERSION=dev'];
 const BUILD = ['build', '-t', IMAGE, ...VERSION_ARGS, '.'];
 // ./e2e outlives `down -v` (bind mounts) and /setup needs an empty config. Cleared and listed
-// through the image because on Linux the container left it root-owned. ./e2e/drop, the stacks'
-// read-only drop folder, is made again before each `up` (R290).
+// through the image because on Linux the container left it root-owned.
 const E2E_DIRS = ['/e2e/config', '/e2e/fake', '/e2e/import', '/e2e/drop'];
 const CLEAR_E2E = ['run', '--rm', '--entrypoint', 'rm', '-v', `${E2E}:/e2e`, IMAGE, '-rf', ...E2E_DIRS];
 const LIST_IMPORT = ['run', '--rm', '--entrypoint', 'ls', '-v', `${E2E}:/e2e:ro`, IMAGE, '-lR', '/e2e/import'];
+
+/**
+ * ./e2e/drop, the stacks' read-only drop folder, made as this user (R290): before the first bind of
+ * ./e2e, which Docker would otherwise make root-owned when it is missing, and again after the clear.
+ */
+const makeDropDir = () => mkdirSync(path.join(E2E, 'drop'), { recursive: true });
 
 /**
  * Each lane: its compose files and project (also the stack's name for the specs' docker calls,
@@ -71,9 +76,9 @@ async function urlOf(compose, service, port) {
 /** `up --wait` from an empty ./e2e, then the spec against the stack; the first failing step's code. */
 async function flow(name, { project, spec, dials }, compose) {
   await exitCode('docker', [...compose, 'down', '-v', '--remove-orphans']); // a stack left over from an interrupted run
+  makeDropDir();
   let code = await exitCode('docker', CLEAR_E2E);
-  // The drop folder's bind source, this user's: Docker would make it root-owned (R290).
-  if (code === 0) mkdirSync(path.join(E2E, 'drop'), { recursive: true });
+  if (code === 0) makeDropDir();
   if (code === 0) code = await exitCode('docker', [...compose, 'up', '-d', '--wait']);
   if (code !== 0) return code;
   const urls = Object.entries({ CYPRESS_BASE_URL: ['aim', '8000'], ...dials }).map(async ([key, [service, port]]) => [

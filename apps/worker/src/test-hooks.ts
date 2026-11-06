@@ -29,9 +29,11 @@ import type { DropSource } from './sources/drop.ts';
  * Hooks for end-to-end tests (test builds only, `AIM_TEST_HOOKS=1`):
  *   POST /test/plug { name }    copies <AIM_TEST_CARDS>/<name> to <AIM_FAKE_DEVICES>/<name>
  *   POST /test/unplug { name }  removes <AIM_FAKE_DEVICES>/<name>
- *   POST /test/reset            fails running jobs, removes every card (the drop folders' too,
- *                               R305), deletes every row, re-seeds settings from env and
- *                               empties thumbs/ and work/
+ *   POST /test/reset            fails running jobs, empties the fake devices folder, deletes every
+ *                               row and re-seeds settings from env, then forgets the drop cards
+ *                               and walks the drop folder before its poll, so every card goes and
+ *                               a drop folder still present is admitted again as a new card
+ *                               (R305, R311); empties thumbs/ and work/
  * Each answers 204 once the device poll has seen the change.
  */
 export interface TestHookDeps {

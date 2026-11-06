@@ -38,12 +38,16 @@ const LIST_IMPORT = ['run', '--rm', '--entrypoint', 'ls', '-v', `${E2E}:/e2e:ro`
 const { run, exitCode } = runner(ROOT, STACK_ENV);
 
 /**
- * The drop folder made, then `up --wait`, then the stack's URL on the port Docker picked. Docker
- * would make a missing bind source itself, owned by root on Linux, where the Cypress tasks could
- * not write to it (R290).
+ * ./e2e/drop, the stack's read-only drop folder, made as this user (R290): Docker makes a missing
+ * bind source itself, owned by root on Linux, where the Cypress tasks could not write to it. So it
+ * comes before the first bind of ./e2e (a missing ./e2e would be made root-owned too) and before
+ * every `up`, after the clears that empty it.
  */
+const makeDropDir = () => mkdirSync(path.join(E2E, 'drop'), { recursive: true });
+
+/** The drop folder made, then `up --wait`, then the stack's URL on the port Docker picked. */
 async function up() {
-  mkdirSync(path.join(E2E, 'drop'), { recursive: true });
+  makeDropDir();
   const code = await exitCode('docker', [...COMPOSE, 'up', '-d', '--wait']);
   if (code !== 0) return { code };
   const { code: portCode, output } = await run('docker', [...COMPOSE, 'port', 'aim', '8000'], { capture: true });
@@ -83,6 +87,7 @@ async function report(failed) {
 
 async function preflight() {
   mkdirSync(RESULTS, { recursive: true });
+  makeDropDir();
   let code = await exitCode(process.execPath, ['scripts/make-fixture-cards.mjs']);
   if (code === 0) code = await exitCode('docker', BUILD);
   if (code !== 0) return code;
