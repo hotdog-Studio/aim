@@ -1,18 +1,18 @@
 import type { PathLike } from 'node:fs';
-import { appendFile, chmod, lstat, mkdir, mkdtemp, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, lstat, mkdir, mkdtemp, readdir, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { DROP_ROOT_VOLUME_ID, revisionOf } from '@aim/core/drop';
-import type { DropState } from '@aim/core/drop';
+import { DROP_ROOT_VOLUME_ID, DropStateSchema, revisionOf } from '@aim/core/drop';
+import type { DropFingerprint, DropState } from '@aim/core/drop';
 import type { DeviceInfo, SourceSession } from '@aim/core/plugins';
 import { DropSource, fingerprintDir } from './drop.ts';
 import type { DropSourceDeps } from './drop.ts';
 import { compareCodeUnits } from './walk.ts';
 
-// A pass-through spy, so a test can count the walk's lstat calls in flight.
+// Pass-through spies, so a test can count the walk's lstat calls in flight or fail one folder's listing.
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, lstat: vi.fn(actual.lstat) };
+  return { ...actual, lstat: vi.fn(actual.lstat), readdir: vi.fn(actual.readdir) };
 });
 
 const SETTLE_MS = 60_000;
@@ -21,10 +21,15 @@ const T0 = Date.parse('2026-11-05T10:00:00.000Z');
 /** How long before the clock `put` dates what it writes: the brief's "a folder written 10 s ago". */
 const WRITTEN_AGO = 10_000;
 
+let actualFs: typeof import('node:fs/promises');
 let dir: string;
 let clock: number;
 let stored: Map<string, DropState>;
 let logs: string[];
+
+beforeAll(async () => {
+  actualFs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+});
 
 beforeEach(async () => {
   dir = await mkdtemp(path.join(tmpdir(), 'aim-drop-'));
@@ -35,8 +40,22 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.useRealTimers();
+  readdirAgain();
   await rm(dir, { recursive: true, force: true });
 });
+
+/** Every listing of `folder` fails with the error `code` until `readdirAgain()` (or the test's end); other folders list as they are. */
+function failReaddir(folder: string, code: string): void {
+  vi.mocked(readdir).mockImplementation(((p: PathLike, opts?: never) =>
+    p === folder ? Promise.reject(Object.assign(new Error(`${code}: cannot list ${folder}`), { code })) : actualFs.readdir(p, opts)) as typeof readdir);
+}
+
+function readdirAgain(): void {
+  vi.mocked(readdir).mockImplementation(actualFs.readdir);
+}
+
+/** What `volumes.source_state` holds after a job imported `fingerprint`. */
+const stateOf = (fingerprint: DropFingerprint): DropState => DropStateSchema.parse({ fingerprint, imported_at: '2026-11-04T09:00:00.000Z' });
 
 function make(patch: Partial<DropSourceDeps> = {}): DropSource {
   return new DropSource({
@@ -88,7 +107,7 @@ async function only(src: DropSource): Promise<DeviceInfo> {
 
 function storeFingerprintOf(volumeId: string, folder: string): Promise<void> {
   return fingerprintDir(folder, {}).then((fingerprint) => {
-    stored.set(volumeId, { fingerprint, imported_at: '2026-11-04T09:00:00.000Z' });
+    stored.set(volumeId, stateOf(fingerprint));
   });
 }
 
@@ -102,7 +121,6 @@ function many(folders: readonly string[], count: number): Record<string, string>
  * the walk lets them, and answers the most that were in flight at once.
  */
 async function peakLstats(walk: () => Promise<unknown>): Promise<number> {
-  const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
   let inFlight = 0;
   let peak = 0;
   vi.mocked(lstat).mockImplementation((async (file: PathLike) => {
@@ -110,7 +128,7 @@ async function peakLstats(walk: () => Promise<unknown>): Promise<number> {
     peak = Math.max(peak, inFlight);
     try {
       await new Promise((resolve) => setImmediate(resolve));
-      return await actual.lstat(file);
+      return await actualFs.lstat(file);
     } finally {
       inFlight -= 1;
     }
@@ -118,18 +136,42 @@ async function peakLstats(walk: () => Promise<unknown>): Promise<number> {
   try {
     await walk();
   } finally {
-    vi.mocked(lstat).mockImplementation(actual.lstat);
+    vi.mocked(lstat).mockImplementation(actualFs.lstat);
   }
   return peak;
 }
 
 describe('fingerprintDir', () => {
-  it('counts every entry under the folder, hidden ones and folders included, sums the file bytes and takes the newest mtime', async () => {
+  it('counts every entry under the folder, hidden ones and folders included, sums the file bytes and takes the newest mtime of any entry but a folder (R345)', async () => {
     await put({ 'phone/DCIM/A.JPG': 'abc' }, 30_000);
     await put({ 'phone/.syncthing.B.JPG.tmp': 'xy' }, 20_000);
-    const newest = new Date(T0 - 5_000);
-    await utimes(path.join(dir, 'phone', 'DCIM'), newest, newest);
-    expect(await fingerprintDir(path.join(dir, 'phone'), {})).toEqual({ count: 3, bytes: 5, newest: T0 - 5_000 });
+    const newer = new Date(T0 - 5_000);
+    await utimes(path.join(dir, 'phone', 'DCIM'), newer, newer);
+    expect(await fingerprintDir(path.join(dir, 'phone'), {})).toEqual({ count: 3, bytes: 5, newest: T0 - 20_000 });
+  });
+
+  it('keeps the same fingerprint through a rename at the top of the folder and inside a subfolder, which move only folder mtimes (R345)', async () => {
+    await put({ 'phone/A.JPG': 'abc', 'phone/DCIM/B.JPG': 'de' });
+    // Dated before the files, so the rename's move of the subfolder's mtime would show.
+    const older = new Date(T0 - 60_000);
+    await utimes(path.join(dir, 'phone', 'DCIM'), older, older);
+    const before = await fingerprintDir(path.join(dir, 'phone'), {});
+    await rename(path.join(dir, 'phone', 'A.JPG'), path.join(dir, 'phone', 'IMG_0001.JPG'));
+    await rename(path.join(dir, 'phone', 'DCIM', 'B.JPG'), path.join(dir, 'phone', 'DCIM', 'IMG_0002.JPG'));
+    expect({ before, after: await fingerprintDir(path.join(dir, 'phone'), {}) }).toEqual({
+      before: { count: 3, bytes: 5, newest: T0 - WRITTEN_AGO },
+      after: { count: 3, bytes: 5, newest: T0 - WRITTEN_AGO },
+    });
+  });
+
+  it('changes the fingerprint for a new file inside a subfolder: its count, bytes and newest mtime', async () => {
+    await put({ 'phone/DCIM/A.JPG': 'abc' });
+    const before = await fingerprintDir(path.join(dir, 'phone'), {});
+    await put({ 'phone/DCIM/B.JPG': 'de' }, 1_000);
+    expect({ before, after: await fingerprintDir(path.join(dir, 'phone'), {}) }).toEqual({
+      before: { count: 2, bytes: 3, newest: T0 - WRITTEN_AGO },
+      after: { count: 3, bytes: 5, newest: T0 - 1_000 },
+    });
   });
 
   it('with maxDepth 1 counts only the entries at the top that are not folders', async () => {
@@ -139,10 +181,19 @@ describe('fingerprintDir', () => {
     expect(await fingerprintDir(dir, { maxDepth: 1 })).toEqual({ count: 2, bytes: 4, newest: T0 - 20_000 });
   });
 
-  it('fingerprints a folder deleted before its walk as empty and reports nothing: the next tick drops it', async () => {
+  it('rejects with ENOENT for a folder deleted before its walk, never fingerprinting it as empty, and reports nothing (R351)', async () => {
     const reported: string[] = [];
-    const fp = await fingerprintDir(path.join(dir, 'gone'), { onUnreadable: (relpath, error) => reported.push(`${relpath} ${error}`) });
-    expect({ fp, reported }).toEqual({ fp: { count: 0, bytes: 0, newest: 0 }, reported: [] });
+    const walk = fingerprintDir(path.join(dir, 'gone'), { onUnreadable: (relpath, error) => reported.push(`${relpath} ${error}`) });
+    await expect(walk).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(reported).toEqual([]);
+  });
+
+  it('counts a subfolder deleted before it was listed as an empty entry, and reports nothing: the next walk sees the change', async () => {
+    await put({ 'phone/A.JPG': 'abc', 'phone/DCIM/B.JPG': 'defg' });
+    failReaddir(path.join(dir, 'phone', 'DCIM'), 'ENOENT');
+    const reported: string[] = [];
+    const fp = await fingerprintDir(path.join(dir, 'phone'), { onUnreadable: (relpath, error) => reported.push(`${relpath} ${error}`) });
+    expect({ fp, reported }).toEqual({ fp: { count: 2, bytes: 3, newest: T0 - WRITTEN_AGO }, reported: [] });
   });
 
   it('reports a folder it cannot list, and fingerprints it as empty', async () => {
@@ -273,9 +324,19 @@ describe('DropSource poll', () => {
     expect('settling' in (await only(src))).toBe(false);
   });
 
+  it('times settling by a monotonic clock unless given one: a jump of the wall clock settles nothing (R348)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    await put({ 'phone/A.JPG': 'abc' });
+    const src = make({ now: undefined });
+    await src.walkNow();
+    vi.setSystemTime(Date.now() + SETTLE_MS);
+    await src.walkNow();
+    expect((await only(src)).settling).toBe(true);
+  });
+
   it('settles a folder whose stored fingerprint differs like a new one', async () => {
     await put({ 'phone/A.JPG': 'abc' });
-    stored.set('drop-phone', { fingerprint: { count: 1, bytes: 2, newest: 3 }, imported_at: '2026-11-04T09:00:00.000Z' });
+    stored.set('drop-phone', stateOf({ count: 1, bytes: 2, newest: 3 }));
     const src = make();
     await src.walkNow();
     expect((await only(src)).settling).toBe(true);
@@ -321,6 +382,91 @@ describe('DropSource poll', () => {
     await rm(path.join(dir, 'phone'), { recursive: true });
     await walkAfter(src, 2_000);
     expect({ before, after: await ids(src) }).toEqual({ before: ['drop-phone'], after: [] });
+  });
+
+  it('polls no card for a folder deleted between the listing and its first walk, with no "Settling…" at 0 B and no log (R351)', async () => {
+    await put({ 'phone/A.JPG': 'abc', 'pixel/B.JPG': 'abc' });
+    failReaddir(path.join(dir, 'phone'), 'ENOENT');
+    const src = make();
+    await src.walkNow();
+    expect({ ids: await ids(src), logs }).toEqual({ ids: ['drop-pixel'], logs: [] });
+  });
+
+  it('polls a walked card as its last walk left it when its folder is deleted between the listing and the walk (R351)', async () => {
+    await put({ 'phone/A.JPG': 'abc' });
+    const src = make();
+    await src.walkNow();
+    const before = await src.poll();
+    failReaddir(path.join(dir, 'phone'), 'ENOENT');
+    await walkAfter(src, 2_000);
+    expect({ after: await src.poll(), logs }).toEqual({ after: before, logs: [] });
+  });
+
+  it('keeps its cards, unwalked, through up to three failed listings of the drop folder in a row, logging each streak once (R349)', async () => {
+    await put({ 'phone/A.JPG': 'abc', 'pixel/B.JPG': 'abc' });
+    const walks: number[] = [];
+    const src = make({
+      fingerprint: (folder, opts) => {
+        walks.push(clock - T0);
+        return fingerprintDir(folder, opts);
+      },
+    });
+    await src.walkNow();
+    const before = await src.poll();
+    const polls: DeviceInfo[][] = [];
+    /** `ticks` ticks while the drop folder cannot be listed, then one once it can. */
+    const outage = async (ticks: number): Promise<void> => {
+      failReaddir(dir, 'EIO');
+      for (let n = 0; n < ticks; n++) {
+        await walkAfter(src, 2_000);
+        polls.push(await src.poll());
+      }
+      readdirAgain();
+      await walkAfter(src, 2_000);
+      polls.push(await src.poll());
+    };
+    await outage(2);
+    await outage(3);
+    const kept = `drop: cannot read the drop folder ${dir}: EIO; keeping its 2 cards for up to 3 ticks`;
+    expect({ polls, walks, logs }).toEqual({
+      polls: Array.from({ length: 7 }, () => before),
+      // Walked at the start and once the folder lists again, never during an outage.
+      walks: [0, 0, 6_000, 6_000, 14_000, 14_000],
+      logs: [kept, kept],
+    });
+  });
+
+  it('drops its cards at the fourth failed listing of the drop folder in a row, and says so once (R349)', async () => {
+    await put({ 'phone/A.JPG': 'abc' });
+    const src = make();
+    await src.walkNow();
+    failReaddir(dir, 'EIO');
+    const kept: string[][] = [];
+    for (let n = 0; n < 3; n++) {
+      await walkAfter(src, 2_000);
+      kept.push(await ids(src));
+    }
+    await walkAfter(src, 2_000);
+    const dropped = await ids(src);
+    await walkAfter(src, 2_000);
+    expect({ kept, dropped, logs }).toEqual({
+      kept: [['drop-phone'], ['drop-phone'], ['drop-phone']],
+      dropped: [],
+      logs: [
+        `drop: cannot read the drop folder ${dir}: EIO; keeping its 1 card for up to 3 ticks`,
+        `drop: still cannot read the drop folder ${dir}: EIO; dropping its 1 card until it can be read`,
+      ],
+    });
+  });
+
+  it('drops its cards at once when the drop folder itself is gone (ENOENT), as a deleted card folder goes', async () => {
+    const drop = path.join(dir, 'drop');
+    await put({ 'drop/phone/A.JPG': 'abc' });
+    const src = make({ dir: drop });
+    await src.walkNow();
+    await rm(drop, { recursive: true });
+    await walkAfter(src, 2_000);
+    expect({ ids: await ids(src), logs }).toEqual({ ids: [], logs: [`drop: cannot read the drop folder ${drop}: ENOENT`] });
   });
 
   it('polls [] for a missing drop folder and logs it once while it stays missing', async () => {
@@ -410,6 +556,18 @@ describe('DropSource walker', () => {
     expect({ settling, walks }).toEqual({ settling: true, walks: [0, RESCAN_MS, RESCAN_MS + 2_000] });
   });
 
+  it('reads rescanMs live on every decision', async () => {
+    let rescanMs = RESCAN_MS;
+    await put({ 'phone/A.JPG': 'abc' });
+    await storeFingerprintOf('drop-phone', path.join(dir, 'phone'));
+    const { src, walks } = counted({ rescanMs: () => rescanMs });
+    await src.walkNow();
+    await walkAfter(src, 30_000);
+    rescanMs = 30_000;
+    await walkAfter(src, 0);
+    expect(walks).toEqual([0, 30_000]);
+  });
+
   it('walks one card at a time, so a tick too stats at most 16 entries at once (L77)', async () => {
     await put(many(['phone', 'pixel'], 100));
     const src = make();
@@ -446,6 +604,31 @@ describe('DropSource walker', () => {
     ]);
   });
 
+  it("logs a card's unreadable entries again only when they change, and once when none is left", async () => {
+    await put({ 'phone/A.JPG': 'abc' });
+    let unreadable = ['DCIM/2.JPG', 'DCIM/1.JPG'];
+    const src = make({
+      fingerprint: (_folder, opts) => {
+        for (const relpath of unreadable) opts.onUnreadable?.(relpath, 'EIO');
+        return Promise.resolve({ count: 2, bytes: 0, newest: 0 });
+      },
+    });
+    await src.walkNow();
+    unreadable = ['DCIM/1.JPG', 'DCIM/2.JPG'];
+    await walkAfter(src, 2_000);
+    unreadable = ['DCIM/1.JPG', 'DCIM/3.JPG'];
+    await walkAfter(src, 2_000);
+    unreadable = [];
+    await walkAfter(src, 2_000);
+    await walkAfter(src, 2_000);
+    const phone = path.join(dir, 'phone');
+    expect(logs).toEqual([
+      `drop: ${phone}: unreadable, counted as empty: DCIM/1.JPG (EIO), DCIM/2.JPG (EIO)`,
+      `drop: ${phone}: unreadable, counted as empty: DCIM/1.JPG (EIO), DCIM/3.JPG (EIO)`,
+      `drop: ${phone}: every entry is readable again`,
+    ]);
+  });
+
   it('keeps what the last walk found when a walk fails, and logs it', async () => {
     await put({ 'phone/A.JPG': 'abc' });
     let fail = false;
@@ -458,7 +641,7 @@ describe('DropSource walker', () => {
   });
 
   it('start() walks at once, then every tickMs, until stop()', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     await put({ 'phone/A.JPG': 'abc' });
     const { src, walks } = counted({ tickMs: () => 1_000 });
     src.start();
@@ -467,8 +650,66 @@ describe('DropSource walker', () => {
     await src.walkNow();
     vi.advanceTimersByTime(1_000);
     await src.walkNow();
-    src.stop();
+    await src.stop();
     expect({ timers, walks: walks.length, after: vi.getTimerCount() }).toEqual({ timers: 1, walks: 2, after: 0 });
+  });
+
+  it('reads tickMs before each tick, so a new interval applies from the next tick on, without a restart (R354)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let tickMs = 1_000;
+    const src = make({ tickMs: () => tickMs });
+    const ticks = vi.spyOn(src, 'walkNow');
+    src.start();
+    vi.advanceTimersByTime(1_000);
+    tickMs = 5_000;
+    // The tick due at 2 s was set at the old interval; it sets the one after it at the new one.
+    vi.advanceTimersByTime(1_000);
+    vi.advanceTimersByTime(4_999);
+    const before = ticks.mock.calls.length;
+    vi.advanceTimersByTime(1);
+    const after = ticks.mock.calls.length;
+    await src.walkNow();
+    await src.stop();
+    expect({ before, after }).toEqual({ before: 3, after: 4 });
+  });
+
+  it("never lets the walker's timer keep the process alive", async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const set = vi.spyOn(globalThis, 'setTimeout');
+    const src = make({ tickMs: () => 1_000 });
+    src.start();
+    vi.advanceTimersByTime(2_000);
+    await src.walkNow();
+    await src.stop();
+    const refs = set.mock.results.map((r) => (r.value as NodeJS.Timeout).hasRef());
+    set.mockRestore();
+    expect(refs).toEqual([false, false, false]);
+  });
+
+  it('stop() waits at most 10 s for a walk that never ends, then resolves and logs it (R353)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await put({ 'phone/A.JPG': 'abc' });
+    let started = (): void => {};
+    const hung = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const src = make({
+      fingerprint: () => {
+        started();
+        return new Promise<never>(() => {});
+      },
+    });
+    void src.walkNow();
+    await hung;
+    let stopped = false;
+    const stopping = src.stop().then(() => {
+      stopped = true;
+    });
+    await vi.advanceTimersByTimeAsync(9_999);
+    const early = stopped;
+    await vi.advanceTimersByTimeAsync(1);
+    await stopping;
+    expect({ early, logs }).toEqual({ early: false, logs: ['drop: walk still running after 10 s, shutting down anyway'] });
   });
 
   it('stop() resolves only once the walk in flight has ended, so it never meets the closed database (L116)', async () => {

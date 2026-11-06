@@ -4,6 +4,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { importedFiles, jobFiles, jobs, volumes } from '@aim/core/db';
+import type { JobRow } from '@aim/core/db';
+import { dropVolumeId } from '@aim/core/drop';
 import type { DeviceView } from '@aim/core/events';
 import type { ExporterType } from '@aim/core/plugins';
 import { uploadVolumeId } from '@aim/core/upload';
@@ -149,15 +151,26 @@ describe('drop folder', () => {
       },
     }),
   };
-  /** How far the drop walker's clock runs ahead of the real one, so a test reaches a settle or a rescan at once. */
+  /** The basic card's video: `nodcim`'s REC001.MP4 has its size and mtime. */
+  const SECOND_VIDEO = path.join(fixtureCard('basic'), 'DCIM', '100MSDCF', 'MOV00004.MP4');
+  /** The second video's own mtime, later the same day. */
+  const SECOND_VIDEO_AT = new Date('2026-10-23T12:00:00.000Z');
+  /**
+   * How far the drop walker's clock runs ahead of the real one, so a test reaches a settle or a
+   * rescan at once. It only ever grows: a folder walked before a step back would never come due.
+   */
   let skew = 0;
   let worker: TestWorker;
   let dropDir: string;
+  let tests = 0;
+  /** This test's own export root: no test meets another's copies at the destination. */
+  let nas: string;
 
   const folderExporter = (id: string) => ({ id, type: 'folder', name: id, order: 0, enabled: true, config: { root: path.join(worker.configDir, id) } });
   const configure = (exporters: unknown[]): void => worker.writeSettings({ version: 1, general: GENERAL, exporters });
   const deviceOf = async (id: string): Promise<DeviceView | undefined> => (await worker.state()).devices.find((d) => d.id === id);
   const jobsOf = (volumeId: string) => worker.db.select().from(jobs).where(eq(jobs.volume_id, volumeId)).all();
+  const sourceStateOf = (volumeId: string) => worker.db.select().from(volumes).where(eq(volumes.id, volumeId)).get()?.source_state;
 
   /** A walk that began after this call (one in flight may have begun before the last change), then a poll of the cards. */
   async function walk(): Promise<void> {
@@ -173,13 +186,44 @@ describe('drop folder', () => {
     await walk();
   }
 
+  /**
+   * A new file `<folder>/REC002.MP4`: the second video with its own mtime. A copy keeping
+   * MOV00004.MP4's (as Windows' CopyFile does) would be REC001.MP4 renamed, which never imports (R345).
+   */
+  async function addSecondVideo(folder: string): Promise<void> {
+    const file = path.join(folder, 'REC002.MP4');
+    await copyFile(SECOND_VIDEO, file);
+    await utimes(file, SECOND_VIDEO_AT, SECOND_VIDEO_AT);
+  }
+
+  /** `nodcim`, altered by `alter`, dropped as <drop>/<name> and settled; its first job once it has ended. */
+  async function importedFolder(name: string, alter?: (dir: string) => Promise<void>): Promise<JobRow> {
+    const plug = await stageCard(fixtureCard('nodcim'), path.join(dropDir, name), alter);
+    await plug();
+    await settle();
+    return worker.finishedJob(dropVolumeId(name), 1);
+  }
+
   beforeAll(async () => {
     // Only the drop source (and the upload source the worker always has).
     worker = await startWorker({ dropDir: true, sources: [], dropNow: () => Date.now() + skew });
     dropDir = worker.dropDir!;
     worker.plugins.register(held);
-    configure([folderExporter('nas')]);
   }, 60_000);
+
+  // Each test starts from the plain exporter, whatever the test before it configured, with a root of its own.
+  beforeEach(() => {
+    tests += 1;
+    nas = path.join(worker.configDir, `nas-${tests}`);
+    configure([folderExporter(`nas-${tests}`)]);
+  });
+
+  // No folder of a test is left for the next: each test drops folders of its own names into an empty drop folder.
+  afterEach(async () => {
+    const names = await readdir(dropDir);
+    await Promise.all(names.map((name) => rm(path.join(dropDir, name), { recursive: true, force: true, maxRetries: 5 })));
+    await walk();
+  });
 
   afterAll(async () => {
     await worker?.stop();
@@ -195,35 +239,36 @@ describe('drop folder', () => {
     await walk();
     const job = await worker.finishedJob('drop-phone', 1);
     expect(job).toMatchObject({ status: 'success', files_done: 1, files_skipped: 0 });
-    expect(await tree(path.join(worker.configDir, 'nas'))).toEqual(['2026/2026-10-23/REC001.MP4']);
+    expect(await tree(nas)).toEqual(['2026/2026-10-23/REC001.MP4']);
     expect(await deviceOf('drop-phone')).toMatchObject({ state: 'done' });
-    const stored = worker.db.select().from(volumes).where(eq(volumes.id, 'drop-phone')).get()?.source_state;
-    expect(JSON.parse(stored ?? 'null')).toMatchObject({ fingerprint: { count: 1 } });
+    expect(JSON.parse(sourceStateOf('drop-phone') ?? 'null')).toMatchObject({ fingerprint: { count: 1 } });
   });
 
   it('imports a file added later in a second job after the rescan, listing only it (review focus 4)', async () => {
-    await copyFile(path.join(fixtureCard('basic'), 'DCIM', '100MSDCF', 'MOV00004.MP4'), path.join(dropDir, 'phone', 'REC002.MP4'));
+    expect(await importedFolder('roll')).toMatchObject({ status: 'success', files_done: 1 });
+    await addSecondVideo(path.join(dropDir, 'roll'));
     // Not walked before the rescan: the folder stays imported.
     await walk();
-    expect(await deviceOf('drop-phone')).toMatchObject({ state: 'done' });
-    expect(jobsOf('drop-phone')).toHaveLength(1);
+    expect(await deviceOf('drop-roll')).toMatchObject({ state: 'done' });
+    expect(jobsOf('drop-roll')).toHaveLength(1);
 
     skew += RESCAN_MS;
     await settle();
-    const job = await worker.finishedJob('drop-phone', 2);
+    const job = await worker.finishedJob('drop-roll', 2);
     expect(job).toMatchObject({ status: 'success', files_done: 1, files_skipped: 1 });
     const rows = worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, job.id)).all();
     expect(rows.map((r) => [r.relpath, r.status])).toEqual([['REC002.MP4', 'imported']]);
   });
 
   it('imports the unchanged folder again in full after Forget history, its stored fingerprint gone first (R304)', async () => {
-    const forget = await worker.send('DELETE', '/volumes/drop-phone/history');
+    expect(await importedFolder('camera', addSecondVideo)).toMatchObject({ status: 'success', files_done: 2 });
+    const forget = await worker.send('DELETE', '/volumes/drop-camera/history');
     expect(forget.status).toBe(200);
-    expect(worker.db.select().from(volumes).where(eq(volumes.id, 'drop-phone')).get()?.source_state).toBeNull();
+    expect(sourceStateOf('drop-camera')).toBeNull();
 
     await walk();
     // Both files run again; the copies already at the destination are skipped there.
-    expect(await worker.finishedJob('drop-phone', 3)).toMatchObject({ status: 'success', files_total: 2 });
+    expect(await worker.finishedJob('drop-camera', 2)).toMatchObject({ status: 'success', files_total: 2 });
   });
 
   it('fails the job "Device removed" when the folder is deleted during its import, and imports it again once re-created (review focus 3)', async () => {

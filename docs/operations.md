@@ -704,11 +704,19 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
 - Once a new or changed folder has settled, it is handled as a card just plugged in: with
   auto-import on its job starts, and `card.detected` goes out.
 - The walks read sizes and times only, on the drop folder's own schedule, so a slow walk of a large
-  folder never holds up the card readers or the cameras.
-- A symlink counts as an entry and is never followed. An entry that cannot be read counts as empty;
-  each walk that meets one writes a line to the worker log naming up to five of them and counting
-  the rest. While the drop folder itself cannot be read, the worker log says so once, until it is
-  readable again, and no drop card shows.
+  folder never holds up the card readers or the cameras. The folders due for a walk are walked one
+  after another, never two at once: a round of walks takes as long as its walks together, and the
+  number of entries read at once stays bounded however many folders there are.
+- A symlink counts as an entry and is never followed. An entry that cannot be read counts as empty.
+  The worker log names up to five of a folder's unreadable entries, counting the rest, whenever
+  they differ from the last walk's, and says once when none is left.
+- The drop folder itself is listed before every round. A listing that fails (a network share's
+  passing I/O error) leaves its folders as they were, unwalked, with their imports still running;
+  the worker log says so once. At the fourth failed listing in a row the folders go, as a pulled
+  card does (a running import fails `Device removed`), and the log says that too; they come back
+  once the drop folder can be read. A drop folder that no longer exists takes them at once.
+- At shutdown the worker waits at most 10 seconds for a walk in progress, such as one stuck on a
+  hung network share, then logs it and shuts down anyway.
 - The card folder's own modified time is not part of the fingerprint. Renaming a file directly
   inside a card folder therefore changes nothing it measures, and goes unnoticed until something
   else in the folder changes; the file is then imported again under its new name. A rename inside a
