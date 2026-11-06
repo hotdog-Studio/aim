@@ -7,6 +7,10 @@ import { ImportBehaviour } from './ImportBehaviour.tsx';
 
 const PATIENCE = 'Upload patience (seconds)';
 
+/** What a send holds: the general settings but inbox_events, which the Notifications section owns (R338). */
+const formKeysOf = (general: GeneralSettings): Partial<GeneralSettings> =>
+  Object.fromEntries(Object.entries(general).filter(([key]) => key !== 'inbox_events'));
+
 /** The section as the Settings page holds it: the form in state, and what a save would send. */
 function Section({ general, onSend }: Readonly<{ general: GeneralSettings; onSend(sent: Partial<GeneralSettings>): void }>): ReactElement {
   const [form, setForm] = useState(() => generalFormOf(general));
@@ -37,9 +41,10 @@ describe('<ImportBehaviour> upload patience', () => {
     cy.mount(<Section general={general} onSend={cy.stub().as('send')} />);
     cy.contains('button', 'Send').click();
     cy.get('@send').should('have.been.calledOnceWith', Cypress.sinon.match({ upload_resume_window_s: 1800 }));
+    cy.get('@send').its('lastCall.args.0').should('not.have.property', 'inbox_events');
     cy.contains('label', PATIENCE).find('input').clear().type('900');
     cy.contains('button', 'Send').click();
-    cy.get('@send').its('lastCall.args.0').should('deep.equal', { ...general, upload_resume_window_s: 900 });
+    cy.get('@send').its('lastCall.args.0').should('deep.equal', { ...formKeysOf(general), upload_resume_window_s: 900 });
   });
 
   it('shows an error at general.upload_resume_window_s under its field', () => {
@@ -74,10 +79,10 @@ describe('<ImportBehaviour> drop folder times (R282)', () => {
     const general = { ...defaultSettings().general, drop_settle_s: 120, drop_rescan_s: 900 };
     cy.mount(<Section general={general} onSend={cy.stub().as('send')} />);
     cy.contains('button', 'Send').click();
-    cy.get('@send').its('lastCall.args.0').should('deep.equal', general);
+    cy.get('@send').its('lastCall.args.0').should('deep.equal', formKeysOf(general));
     cy.contains('label', 'Drop folder settle (seconds)').find('input').clear().type('30');
     cy.contains('label', 'Drop folder rescan (seconds)').find('input').clear().type('600');
     cy.contains('button', 'Send').click();
-    cy.get('@send').its('lastCall.args.0').should('deep.equal', { ...general, drop_settle_s: 30, drop_rescan_s: 600 });
+    cy.get('@send').its('lastCall.args.0').should('deep.equal', { ...formKeysOf(general), drop_settle_s: 30, drop_rescan_s: 600 });
   });
 });
