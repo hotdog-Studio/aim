@@ -6,6 +6,7 @@ import type { ReactElement } from 'react';
 import { FakeEventSource, installFakeEventSource, streamsOpened } from '../../../cypress/support/fake-event-source.ts';
 import { WithRouter, stubRouter } from '../../../cypress/support/router.tsx';
 import { emptyState } from '../../hooks/applyEvent.ts';
+import { EventsProvider, useUnreadCount } from '../../hooks/EventsProvider.tsx';
 import type { ExporterRef } from '../../lib/types.ts';
 import { UploadEngine } from '../../lib/upload/engine.ts';
 import type { JobListItem, VolumeListItem } from '../../server/queries.ts';
@@ -510,5 +511,32 @@ describe('<Dashboard>', () => {
     cy.contains(EMPTY).should('not.exist');
     cy.then(() => FakeEventSource.latest().fail());
     cy.contains('Service').find('[data-tone]').should('have.text', 'down');
+  });
+
+  it('holds one stream per tab inside the events provider, and still follows it (R322)', () => {
+    function Bell(): ReactElement {
+      return <output data-cy="unread">{useUnreadCount()}</output>;
+    }
+    cy.intercept('GET', '/api/state', { body: state() }).as('state');
+    cy.mount(
+      <WithRouter router={stubRouter()}>
+        <EventsProvider initialUnread={0}>
+          <UploadProvider engine={stubEngine()}>
+            <Bell />
+            <Dashboard initial={state()} recent={[]} exporters={[nas]} autoImport serviceOk tz="UTC" />
+          </UploadProvider>
+        </EventsProvider>
+      </WithRouter>,
+    );
+    streamsOpened(1).then(() => FakeEventSource.latest().open());
+    cy.wait('@state');
+    cy.then(() => {
+      FakeEventSource.latest().emit({ type: 'device', device: { ...card, newFiles: 42 } });
+      FakeEventSource.latest().emit({ type: 'notifications_read', unread: 3 });
+    });
+    cy.contains('42 new files');
+    cy.get('[data-cy=unread]').should('have.text', '3');
+    cy.then(() => expect(FakeEventSource.instances).to.have.length(1));
+    cy.get('@state.all').should('have.length', 1);
   });
 });

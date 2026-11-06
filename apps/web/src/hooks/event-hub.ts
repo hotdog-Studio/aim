@@ -1,0 +1,177 @@
+import type { AimEvent, StateSnapshot } from '@aim/core/events';
+import { sessionExpired } from '../lib/api.ts';
+import { applyEvent, emptyState, parseFrame } from './applyEvent.ts';
+
+const BACKOFF_START_MS = 1000;
+const BACKOFF_MAX_MS = 10_000;
+
+/** What the hub tells a subscriber, in the order it happens. */
+export type StreamSignal =
+  | { type: 'open' }
+  | { type: 'closed' }
+  | { type: 'frame'; event: AimEvent }
+  /** An open's `/api/state` answer was dealt with: `applied` is false when it was not used (a `state` frame came first, or it failed). */
+  | { type: 'snapshot'; snapshot: StateSnapshot | undefined; applied: boolean };
+
+export interface SubscribeOptions {
+  /** Runs when the stream failed because the session is gone; true when it dealt with that. Default: the hub goes to /login. */
+  onUnauthorized?: () => boolean;
+}
+
+interface Subscriber extends SubscribeOptions {
+  listener: (signal: StreamSignal) => void;
+}
+
+const toLogin = (): void => window.location.assign('/login');
+
+/** `GET /api/state`; undefined when it fails or answers non-2xx. */
+async function fetchSnapshot(): Promise<StateSnapshot | undefined> {
+  try {
+    const r = await fetch('/api/state', { credentials: 'same-origin' });
+    return r.ok ? ((await r.json()) as StateSnapshot) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * One `EventSource('/api/events')` and what it carries: the connect, backoff and resync logic that
+ * `useEvents` once ran for itself (R322). The `EventsProvider` owns one for the tab; a `useEvents`
+ * outside a provider owns a private one. Each open also fetches `/api/state`; that snapshot is
+ * applied only if no `state` frame has arrived since the open (the worker's stream starts with
+ * one, which is fresher). A dropped stream is retried with a backoff of 1 s doubling to 10 s,
+ * unless `/api/state` then answers 401: the session is gone, so the subscribers' `onUnauthorized`
+ * run, or the hub goes to /login.
+ *
+ * The hub folds every frame into its own snapshot (`unread` included), so a consumer that mounts
+ * later (the page changed, the provider stayed) can start from the live state instead of its
+ * server render, and `unread` is right for a tab no consumer is mounted in.
+ */
+export class EventHub {
+  private snapshot: StateSnapshot;
+  /** Whether `snapshot` is the worker's: a `state` frame or an applied `/api/state` answer has arrived on this connection. */
+  private synced = false;
+  private connected = false;
+  private readonly subscribers = new Set<Subscriber>();
+
+  constructor(initialUnread = 0) {
+    this.snapshot = { ...emptyState, unread_notifications: initialUnread };
+  }
+
+  /** Unread notifications: the server's count until a frame says otherwise. */
+  get unread(): number {
+    return this.snapshot.unread_notifications;
+  }
+
+  /** The stream's flag and, once the worker's state has arrived on it, the live snapshot. */
+  peek(): { connected: boolean; snapshot: StateSnapshot | undefined } {
+    return { connected: this.connected, snapshot: this.synced ? this.snapshot : undefined };
+  }
+
+  /** Stable, so `useSyncExternalStore` can take it. Returns the unsubscribe. */
+  readonly subscribe = (
+    listener: (signal: StreamSignal) => void,
+    options: SubscribeOptions = {},
+  ): (() => void) => {
+    const subscriber: Subscriber = { ...options, listener };
+    this.subscribers.add(subscriber);
+    return () => {
+      this.subscribers.delete(subscriber);
+    };
+  };
+
+  private emit(signal: StreamSignal): void {
+    for (const { listener } of [...this.subscribers]) listener(signal);
+  }
+
+  private setConnected(connected: boolean): void {
+    this.connected = connected;
+    if (!connected) this.synced = false;
+    this.emit({ type: connected ? 'open' : 'closed' });
+  }
+
+  private sessionGone(): void {
+    let handled = false;
+    for (const { onUnauthorized } of [...this.subscribers])
+      handled = (onUnauthorized?.() ?? false) || handled;
+    if (!handled) toLogin();
+  }
+
+  /** Opens the stream; the returned function closes it (and may be followed by another `start`). */
+  start(): () => void {
+    let cancelled = false;
+    let es: EventSource | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let backoff = BACKOFF_START_MS;
+    // The current open, and whether a state frame has arrived since it.
+    let current: { stateFrame: boolean; countFrame: boolean } | undefined;
+
+    const onOpen = () => {
+      const open = { stateFrame: false, countFrame: false };
+      current = open;
+      backoff = BACKOFF_START_MS;
+      this.setConnected(true);
+      fetchSnapshot()
+        .then((snapshot) => {
+          if (cancelled) return;
+          const applied = snapshot !== undefined && current === open && !open.stateFrame;
+          if (!applied) return this.emit({ type: 'snapshot', snapshot, applied });
+          // A count frame since the open is newer than the answer's count.
+          const taken = open.countFrame
+            ? { ...snapshot, unread_notifications: this.unread }
+            : snapshot;
+          this.snapshot = taken;
+          this.synced = true;
+          this.emit({ type: 'snapshot', snapshot: taken, applied });
+        })
+        .catch(() => undefined);
+    };
+    const onMessage = (m: MessageEvent<string>) => {
+      const event = parseFrame(m.data);
+      if (!event) return;
+      if (event.type === 'state') {
+        if (current) current.stateFrame = true;
+        this.synced = true;
+      } else if (
+        current &&
+        (event.type === 'notification' || event.type === 'notifications_read')
+      ) {
+        current.countFrame = true;
+      }
+      this.snapshot = applyEvent(this.snapshot, event);
+      this.emit({ type: 'frame', event });
+    };
+    const reconnectLater = () => {
+      const delay = backoff;
+      backoff = Math.min(delay * 2, BACKOFF_MAX_MS);
+      timer = setTimeout(connect, delay);
+    };
+    const onError = () => {
+      es?.close();
+      this.setConnected(false);
+      // An EventSource cannot see the status code, so ask whether the session is what failed.
+      sessionExpired()
+        .then((expired) => {
+          if (cancelled) return;
+          if (expired) this.sessionGone();
+          else reconnectLater();
+        })
+        .catch(() => undefined);
+    };
+    function connect() {
+      es = new EventSource('/api/events');
+      es.onopen = onOpen;
+      es.onmessage = onMessage;
+      es.onerror = onError;
+    }
+
+    connect();
+    return () => {
+      cancelled = true;
+      es?.close();
+      clearTimeout(timer);
+      this.connected = false;
+      this.synced = false;
+    };
+  }
+}
