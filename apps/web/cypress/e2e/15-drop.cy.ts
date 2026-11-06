@@ -37,7 +37,8 @@ describe('drop folder', () => {
     cy.dropCard({ name: 'nodcim', folder: 'phone' });
     cy.contains('li span', /^phone$/).closest('li').as('row');
     cy.get('@row').contains('p', 'Settling…').should('be.visible');
-    cy.get('@row').contains('[data-tone]', 'Importing').should('be.visible');
+    // Importing shows up to ~12 s after the drop (the 5 s settle, 2 s walks, 3 s polls): past the default 10 s.
+    cy.get('@row').contains('[data-tone]', 'Importing', { timeout: 20_000 }).should('be.visible');
     cy.get('@row').contains('[data-tone="ok"]', 'Imported').should('be.visible');
     cy.get('@row').contains('button', 'Unmount').should('not.exist');
     cy.waitForJob()

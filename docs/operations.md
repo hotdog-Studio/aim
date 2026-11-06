@@ -380,8 +380,8 @@ Then it starts device polling and its API.
   and the files the interrupted job finished are skipped as already imported. A file it finished
   for only some exporters runs for the rest.
 - A drop folder shows "Imported" with no job when its stored fingerprint still matches, and settles
-  and imports again otherwise, an interrupted job's folder included; see
-  [The stored fingerprint](#the-stored-fingerprint).
+  and imports again when its fingerprint differs from the stored one. An interrupted job stored
+  nothing, so its folder usually does; see [The stored fingerprint](#the-stored-fingerprint).
 - The partial-copy sweep walks each root completely before the API listens. It has no time limit,
   so a root with many files on a NAS delays the start by that walk.
 - A root that is not mounted at that moment is not swept, and its partial copies stay.
@@ -682,6 +682,7 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
   folder's name (`drop` for `/drop`). It covers only those files, never the folders beside them,
   which stay their own cards, and it shows while at least one of those files is not hidden.
 - Hidden entries at the top, such as Syncthing's `.stfolder` and `.stversions`, are never cards.
+  Nor is a symlink at the top, even one to a folder, and one alone does not bring the `drop-` card.
 - Renaming a folder makes a new card with an empty history: its next job treats every file in it as
   new.
 - The row has Import ▾ and Ignore but no Unmount, and reads "Imported" when done; there is nothing
@@ -696,6 +697,10 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
   (Drop folder settle in Settings, Import behaviour; 60 seconds by default, 5 to 3600). The
   fingerprint is the number of entries, their total bytes and the newest modified time over
   everything in the folder, hidden entries included.
+- The card folder's own modified time is not part of the fingerprint. Renaming a file directly
+  inside a card folder therefore changes nothing it measures, and goes unnoticed until something
+  else in the folder changes; the file is then imported again under its new name. A rename inside a
+  subfolder changes that subfolder's modified time, so it is noticed as any other change is.
 - Until then the folder is `detected` and its row reads "Settling…". Syncthing writes a file in
   transit as a hidden `.syncthing.*.tmp`, which changes the fingerprint as it grows, so a folder
   mid-sync keeps settling.
@@ -706,22 +711,30 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
   folder never holds up the card readers or the cameras.
 - A symlink counts as an entry and is never followed. An entry that cannot be read counts as empty;
   each walk that meets one writes a line to the worker log naming up to five of them and counting
-  the rest. While the drop folder itself cannot be read, the worker log says so once and no drop
-  card shows.
+  the rest. While the drop folder itself cannot be read, the worker log says so once, until it is
+  readable again, and no drop card shows.
 
 ### The stored fingerprint
 
 - A job that ends `success` or `partial` stores the fingerprint it started from on the card
   (`volumes.source_state`); a cancelled, failed or interrupted one stores nothing.
+- A retry that ends `success` or `partial` stores the fingerprint of the job it retries, when that
+  job is the folder's latest and the worker has run since it finished; a retry after a restart
+  stores nothing, so the folder settles once more at the next restart and its job skips everything.
+- A cancelled or failed job leaves the row at "Cancelled" or the job's error, and the folder is not
+  offered again until its fingerprint changes, you use Import ▾ or Retry failed on the job, or the
+  worker restarts. A card is plugged in again; a folder is not, so a folder whose import failed
+  while a destination was down waits for one of those.
 - After a restart or an upgrade, a folder whose fingerprint matches the stored one shows "Imported"
   at once, with no job and no notification; any other settles and imports.
 
 ### Rescans and new files
 
-- An imported folder is walked again every `general.drop_rescan_s` (Drop folder rescan in Settings,
-  Import behaviour; 300 seconds by default, 30 to 86400). A change puts it back to "Settling…", and
-  once it settles a new job runs. Dedupe skips what earlier jobs imported, so the new job imports
-  only the new files.
+- A settled folder, imported or not, is walked again every `general.drop_rescan_s` (Drop folder
+  rescan in Settings, Import behaviour; 300 seconds by default, 30 to 86400). A change puts it back
+  to "Settling…", and once it settles a new job runs. Dedupe skips what earlier jobs imported, so
+  the new job imports only the new files. With auto-import off, files added to a folder waiting for
+  Import ▾ are noticed up to a rescan late.
 - Files that land while a job runs wait for the next rescan.
 - A drop-folder job lists only the files it acted on: the new ones, and those that failed or were
   ignored. The files it skipped as already imported have no rows, so a camera roll of 20,000 photos
