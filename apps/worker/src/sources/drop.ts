@@ -12,6 +12,11 @@ import { compareCodeUnits, errorText } from './walk.ts';
 const DEFAULT_TICK_MS = 2_000;
 /** A walk's log line names at most this many unreadable entries. */
 const UNREADABLE_NAMED = 5;
+/**
+ * A walk lists or stats at most this many entries at once, so a large folder settling leaves the
+ * threadpool to the importer's reads and copies.
+ */
+const WALK_LANES = 16;
 
 /**
  * `maxDepth` as `walkDir` takes it (`1` = the folder's own entries, its folders left out);
@@ -43,39 +48,70 @@ interface Card { id: string; label: string; folder: string; maxDepth?: number }
 /** What the walker last learnt of a card: its fingerprint, since when that has held and when it was taken. */
 interface Walked { card: Card; fp: DropFingerprint; heldSince: number; walkedAt: number }
 
+/** An entry a walk met: its path, its relpath under the walk's root ('' for the root) and its depth (the root's own entries are 1). */
+interface Entry { abs: string; rel: string; depth: number }
+
 const isMissing = (e: unknown): boolean => (e as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
 
-/** Counts the entries of the folder `depth` segments below the walk's root into `fp`. */
-async function addChildren(abs: string, rel: string, depth: number, fp: DropFingerprint, opts: FingerprintOptions): Promise<void> {
-  let names: string[];
-  try {
-    names = await readdir(abs);
-  } catch (e) {
-    // A folder deleted mid-walk is a change the next walk sees, not an error.
-    if (!isMissing(e)) opts.onUnreadable?.(rel === '' ? '.' : rel, errorText(e));
-    return;
-  }
-  await Promise.all(names.map((name) => addEntry(path.join(abs, name), rel === '' ? name : `${rel}/${name}`, depth + 1, fp, opts)));
+/** Runs `each` over `items` in at most `lanes` lanes, each a recursive `next()` that takes the next item once its last one has ended. */
+async function drain<T>(items: readonly T[], lanes: number, each: (item: T) => Promise<void>): Promise<void> {
+  let at = 0;
+  const next = async (): Promise<void> => {
+    if (at >= items.length) return;
+    const item = items[at];
+    at += 1;
+    await each(item);
+    return next();
+  };
+  await Promise.all(Array.from({ length: Math.min(lanes, items.length) }, () => next()));
 }
 
-/** Counts one entry (and what a folder holds) into `fp`; a folder at `maxDepth` is left out whole. */
-async function addEntry(abs: string, rel: string, depth: number, fp: DropFingerprint, opts: FingerprintOptions): Promise<void> {
+/** Lists a folder's entries into `found`, one level below it. */
+async function listInto(folder: Entry, found: Entry[], opts: FingerprintOptions): Promise<void> {
+  let names: string[];
+  try {
+    names = await readdir(folder.abs);
+  } catch (e) {
+    // A folder deleted mid-walk is a change the next walk sees, not an error.
+    if (!isMissing(e)) opts.onUnreadable?.(folder.rel === '' ? '.' : folder.rel, errorText(e));
+    return;
+  }
+  for (const name of names) {
+    found.push({ abs: path.join(folder.abs, name), rel: folder.rel === '' ? name : `${folder.rel}/${name}`, depth: folder.depth + 1 });
+  }
+}
+
+/** Counts one entry into `fp`; a folder joins `folders` to be walked next, or is left out whole at `maxDepth`. */
+async function addEntry(entry: Entry, fp: DropFingerprint, opts: FingerprintOptions, folders: Entry[]): Promise<void> {
   let st: Stats;
   try {
-    st = await lstat(abs);
+    st = await lstat(entry.abs);
   } catch (e) {
     // Gone since the folder was listed (a Syncthing tmp file renamed into place): nothing to count.
     if (isMissing(e)) return;
     fp.count += 1;
-    opts.onUnreadable?.(rel, errorText(e));
+    opts.onUnreadable?.(entry.rel, errorText(e));
     return;
   }
   const enter = st.isDirectory();
-  if (enter && opts.maxDepth !== undefined && depth >= opts.maxDepth) return;
+  if (enter && opts.maxDepth !== undefined && entry.depth >= opts.maxDepth) return;
   fp.count += 1;
   if (st.isFile()) fp.bytes += st.size;
   fp.newest = Math.max(fp.newest, Math.round(st.mtimeMs));
-  if (enter) await addChildren(abs, rel, depth, fp, opts);
+  if (enter) folders.push(entry);
+}
+
+/**
+ * Counts what `folders` hold into `fp`, a level at a time: lists them, stats the entries they
+ * hold, then walks the folders among those. Never more than `WALK_LANES` calls in flight.
+ */
+async function walkLevel(folders: readonly Entry[], fp: DropFingerprint, opts: FingerprintOptions): Promise<void> {
+  if (folders.length === 0) return;
+  const entries: Entry[] = [];
+  await drain(folders, WALK_LANES, (folder) => listInto(folder, entries, opts));
+  const deeper: Entry[] = [];
+  await drain(entries, WALK_LANES, (entry) => addEntry(entry, fp, opts, deeper));
+  return walkLevel(deeper, fp, opts);
 }
 
 /**
@@ -84,11 +120,12 @@ async function addEntry(abs: string, rel: string, depth: number, fp: DropFingerp
  * the bytes of its files; the newest mtime of any entry. A symlink is an empty entry, never
  * followed. An entry that cannot be read counts as empty and is reported to `onUnreadable`; an
  * entry gone since its folder was listed is not counted. With `maxDepth` 1 only the folder's own
- * entries count, its folders left out (the drop folder's root card).
+ * entries count, its folders left out (the drop folder's root card). At most `WALK_LANES` lstat
+ * (or readdir) calls are in flight at once, however large the folder.
  */
 export async function fingerprintDir(dir: string, opts: FingerprintOptions): Promise<DropFingerprint> {
   const fp = { count: 0, bytes: 0, newest: 0 };
-  await addChildren(dir, '', 0, fp, opts);
+  await walkLevel([{ abs: dir, rel: '', depth: 0 }], fp, opts);
   return fp;
 }
 
@@ -143,7 +180,7 @@ export class DropSource implements Source {
 
   /** Walks at once, then every `tickMs` (again, at a new interval); the timer never keeps the process alive. */
   start(): void {
-    this.stop();
+    clearInterval(this.timer);
     this.timer = setInterval(() => {
       this.walkNow().catch(() => undefined);
     }, this.deps.tickMs?.() ?? DEFAULT_TICK_MS);
@@ -151,10 +188,14 @@ export class DropSource implements Source {
     this.walkNow().catch(() => undefined);
   }
 
-  /** Stops the timer; a walk in flight finishes. */
-  stop(): void {
+  /**
+   * Stops the timer; resolves once a walk in flight has ended, so the shutdown closes the database
+   * only after the walk's last read of the stored fingerprints. Never rejects.
+   */
+  stop(): Promise<void> {
     clearInterval(this.timer);
     this.timer = undefined;
+    return this.walking ?? Promise.resolve();
   }
 
   /** One walker tick now, or the one in flight: ticks never overlap. Never rejects. */
@@ -169,7 +210,8 @@ export class DropSource implements Source {
     const cards = await this.listCards();
     const listed = new Set(cards.map((c) => c.id));
     for (const id of this.walked.keys()) if (!listed.has(id)) this.walked.delete(id);
-    await Promise.all(cards.map((card) => this.visit(card)));
+    // One card after another, so a tick keeps no more than one walk's calls in flight.
+    await drain(cards, 1, (card) => this.visit(card));
   }
 
   /** The cards the drop folder holds now; none while it cannot be read (logged once per streak). */

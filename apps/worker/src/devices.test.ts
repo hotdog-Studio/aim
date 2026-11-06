@@ -1306,6 +1306,7 @@ describe('a drop folder settles, is gated once per revision and remembers what i
   const A = '1:10:1000';
   const B = '2:30:2000';
   const FINGERPRINT_A = { count: 1, bytes: 10, newest: 1000 };
+  const FINGERPRINT_B = { count: 2, bytes: 30, newest: 2000 };
 
   /** What the drop source polls for the folder at `revision`: its bytes are the size, `settling` until it has held. */
   const folder = (revision: string, settling = false): DeviceInfo => ({
@@ -1610,10 +1611,14 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     expect({ fingerprint: sourceState(), opens: src.opens }).toEqual({ fingerprint: null, opens: 1 });
   });
 
-  /** Runs a retry of job `original` (rows for both) on the connected folder, to its end with `status`. */
+  /**
+   * Runs a retry of job `original` (rows for both; the retry's id is the next job id, as the queue
+   * gives it) on the connected folder, to its end with `status`.
+   */
   async function retryOf(dm: DeviceManager, original: number, status: 'success' | 'partial' | 'failed'): Promise<void> {
     db.insert(jobs).values({ id: original, volume_id: ID, status: 'partial' }).onConflictDoNothing().run();
-    const retry = db.insert(jobs).values({ volume_id: ID, status: 'running', retry_of: original }).returning({ id: jobs.id }).get().id;
+    const retry = nextJob++;
+    db.insert(jobs).values({ id: retry, volume_id: ID, status: 'running', retry_of: original }).run();
     dm.jobStarted(ID, retry);
     await dm.openSession(ID);
     await dm.jobFinished(ID, status);
@@ -1629,7 +1634,27 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     expect(storedFingerprint()).toEqual(FINGERPRINT_A);
     src.info = folder(B);
     await dm.tick();
-    expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 2 });
+    expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 3 });
+  });
+
+  it("a retry of an older job leaves the folder's latest job's fingerprint stored, never an older one (R308 as R312 narrows it)", async () => {
+    const { src, dm } = await importingAtA();
+    await dm.jobFinished(ID, 'partial');
+    src.info = folder(B);
+    await dm.tick();
+    await dm.openSession(ID);
+    await dm.jobFinished(ID, 'success');
+    await retryOf(dm, 1, 'success');
+    expect(storedFingerprint()).toEqual(FINGERPRINT_B);
+  });
+
+  it('a retry of the retry that finished last stores the revision that retry resolved to (R308)', async () => {
+    const { dm } = await importingAtA();
+    await dm.jobFinished(ID, 'failed', 'offline');
+    await retryOf(dm, 1, 'partial');
+    db.update(volumes).set({ source_state: null }).where(eq(volumes.id, ID)).run();
+    await retryOf(dm, 2, 'success');
+    expect(storedFingerprint()).toEqual(FINGERPRINT_A);
   });
 
   it('a folder whose only import that landed was a retry stores the revision its failed job opened at (R308)', async () => {

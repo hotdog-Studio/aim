@@ -191,6 +191,23 @@ describe('createWorker drop folder', () => {
     expect(stop).toHaveBeenCalledTimes(1);
   });
 
+  it("closes the database only once the walker's stop has resolved, a walk in flight ended (L116)", async () => {
+    const dropDir = path.join(configDir, 'drop');
+    await mkdir(dropDir, { recursive: true });
+    const worker = await createWorker(options({ env: { AIM_DROP_DIR: dropDir }, sources: [] }));
+    const drop = worker.drop!;
+    const stop = drop.stop.bind(drop);
+    let openWhenStopped: boolean | undefined;
+    vi.spyOn(drop, 'stop').mockImplementation(async () => {
+      await stop();
+      // A turn later: a shutdown that did not wait for this stop has closed the database by then.
+      await new Promise((resolve) => setImmediate(resolve));
+      openWhenStopped = worker.db.sqlite.open;
+    });
+    await worker.stop();
+    expect(openWhenStopped).toBe(true);
+  });
+
   it('has none while AIM_DROP_DIR is unset', async () => {
     const worker = await createWorker(options());
     await worker.stop();

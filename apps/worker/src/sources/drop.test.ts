@@ -1,4 +1,5 @@
-import { appendFile, chmod, mkdir, mkdtemp, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import type { PathLike } from 'node:fs';
+import { appendFile, chmod, lstat, mkdir, mkdtemp, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DROP_ROOT_VOLUME_ID, revisionOf } from '@aim/core/drop';
@@ -7,6 +8,12 @@ import type { DeviceInfo, SourceSession } from '@aim/core/plugins';
 import { DropSource, fingerprintDir } from './drop.ts';
 import type { DropSourceDeps } from './drop.ts';
 import { compareCodeUnits } from './walk.ts';
+
+// A pass-through spy, so a test can count the walk's lstat calls in flight.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, lstat: vi.fn(actual.lstat) };
+});
 
 const SETTLE_MS = 60_000;
 const RESCAN_MS = 300_000;
@@ -85,6 +92,37 @@ function storeFingerprintOf(volumeId: string, folder: string): Promise<void> {
   });
 }
 
+/** `count` one-byte files `<n>.JPG` in each of `folders` (POSIX relpaths under the drop folder), for `put`. */
+function many(folders: readonly string[], count: number): Record<string, string> {
+  return Object.fromEntries(folders.flatMap((folder) => Array.from({ length: count }, (_, n) => [`${folder}/${n}.JPG`, 'x'])));
+}
+
+/**
+ * Runs `walk` with every lstat held for a turn of the event loop, so the calls overlap as far as
+ * the walk lets them, and answers the most that were in flight at once.
+ */
+async function peakLstats(walk: () => Promise<unknown>): Promise<number> {
+  const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  let inFlight = 0;
+  let peak = 0;
+  vi.mocked(lstat).mockImplementation((async (file: PathLike) => {
+    inFlight += 1;
+    peak = Math.max(peak, inFlight);
+    try {
+      await new Promise((resolve) => setImmediate(resolve));
+      return await actual.lstat(file);
+    } finally {
+      inFlight -= 1;
+    }
+  }) as typeof lstat);
+  try {
+    await walk();
+  } finally {
+    vi.mocked(lstat).mockImplementation(actual.lstat);
+  }
+  return peak;
+}
+
 describe('fingerprintDir', () => {
   it('counts every entry under the folder, hidden ones and folders included, sums the file bytes and takes the newest mtime', async () => {
     await put({ 'phone/DCIM/A.JPG': 'abc' }, 30_000);
@@ -133,6 +171,15 @@ describe('fingerprintDir', () => {
     } finally {
       await rm(outside, { recursive: true, force: true });
     }
+  });
+
+  it('stats at most 16 entries at once, those of its subfolders included, and still counts them all (L77)', async () => {
+    await put(many(['phone/a', 'phone/b', 'phone/c'], 100));
+    let fp = { count: 0, bytes: 0 };
+    const peak = await peakLstats(async () => {
+      fp = await fingerprintDir(path.join(dir, 'phone'), {});
+    });
+    expect({ peak, count: fp.count, bytes: fp.bytes }).toEqual({ peak: 16, count: 303, bytes: 300 });
   });
 
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
@@ -363,6 +410,19 @@ describe('DropSource walker', () => {
     expect({ settling, walks }).toEqual({ settling: true, walks: [0, RESCAN_MS, RESCAN_MS + 2_000] });
   });
 
+  it('walks one card at a time, so a tick too stats at most 16 entries at once (L77)', async () => {
+    await put(many(['phone', 'pixel'], 100));
+    const src = make();
+    const peak = await peakLstats(() => src.walkNow());
+    expect({ peak, cards: (await src.poll()).map((d) => [d.id, d.size]) }).toEqual({
+      peak: 16,
+      cards: [
+        ['drop-phone', 100],
+        ['drop-pixel', 100],
+      ],
+    });
+  });
+
   it('joins a walk in flight instead of starting a second one', async () => {
     await put({ 'phone/A.JPG': 'abc' });
     const { src, walks } = counted();
@@ -409,6 +469,50 @@ describe('DropSource walker', () => {
     await src.walkNow();
     src.stop();
     expect({ timers, walks: walks.length, after: vi.getTimerCount() }).toEqual({ timers: 1, walks: 2, after: 0 });
+  });
+
+  it('stop() resolves only once the walk in flight has ended, so it never meets the closed database (L116)', async () => {
+    await put({ 'phone/A.JPG': 'abc', 'pixel/B.JPG': 'abc' });
+    /** The shutdown closes the database once the walker's stop has resolved. */
+    let closed = false;
+    let slow = false;
+    let started = (): void => {};
+    const slowWalkStarted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let release = (): void => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const src = make({
+      storedState: (volumeId) => {
+        if (closed) throw new Error('The database connection is not open');
+        return stored.get(volumeId);
+      },
+      fingerprint: async (folder, opts) => {
+        if (slow) {
+          started();
+          await released;
+        }
+        return fingerprintDir(folder, opts);
+      },
+    });
+    await src.walkNow();
+    slow = true;
+    clock += 2_000;
+    const order: string[] = [];
+    const walking = src.walkNow().then(() => {
+      order.push('walked');
+    });
+    await slowWalkStarted;
+    const stopping = (async () => {
+      await src.stop();
+      order.push('stopped');
+      closed = true;
+    })();
+    release();
+    await Promise.all([walking, stopping]);
+    expect({ order, logs }).toEqual({ order: ['walked', 'stopped'], logs: [] });
   });
 });
 

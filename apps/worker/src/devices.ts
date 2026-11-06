@@ -36,10 +36,11 @@ export interface Device {
   /** What a drop folder showed at `actedRevision` before it began to settle again. */
   beforeSettling?: { state: DeviceState; message?: string };
   /**
-   * The revision each of a drop folder's finished jobs (a cancelled one aside) stands for, while
-   * this process knows it: what a retry of that job stores when it succeeds (R308).
+   * A drop folder's latest finished job with a revision (a cancelled one aside), and the revision
+   * its files stand for, while this process knows it: what a retry of that job stores when it
+   * succeeds (R308, R312).
    */
-  jobRevisions?: Map<number, string>;
+  lastJob?: { id: number; revision: string };
 }
 
 export interface DeviceManagerDeps {
@@ -937,9 +938,10 @@ export class DeviceManager {
   /**
    * A drop folder's job ended (R284): `done` or `error` with the job's message, released (its
    * session holds nothing) and never "Safe to remove". A success or partial stores the revision its
-   * files stand for (`jobRevisionOf`). Whatever the end, the folder is not admitted again until its
-   * revision changes: a job that never opened it counts as acting on the revision polled. A retry
-   * walked nothing, so it leaves the revision acted on as it was.
+   * files stand for (`jobRevisionOf`); a retry of an older job stores none, so a later job's
+   * fingerprint is never moved back (R312). Whatever the end, the folder is not admitted again until
+   * its revision changes: a job that never opened it counts as acting on the revision polled. A
+   * retry walked nothing, so it leaves the revision acted on as it was.
    */
   private async finishDrop(device: Device, state: DeviceState, status: JobStatus, message?: string): Promise<void> {
     const { jobId } = device;
@@ -956,17 +958,20 @@ export class DeviceManager {
   }
 
   /**
-   * The revision a drop job's files stand for, kept for a later retry of it (a cancelled job's is
-   * not: its files were left and a retry runs none of them): the revision it opened the folder at
-   * (R278), or a retry's, the revision of the job it retries while this process knows it (R308).
+   * The revision a drop job's files stand for: the revision it opened the folder at (R278), or a
+   * retry's, that of the job it retries when that job is the folder's latest (`lastJob`) and this
+   * process finished it (R308, R312). The job becomes the latest unless it was cancelled: its files
+   * were left and a retry runs none of them.
    */
   private jobRevisionOf(device: Device, jobId: number | undefined, retried: number | undefined, status: JobStatus): string | undefined {
-    const revision = retried === undefined ? device.jobRevision : device.jobRevisions?.get(retried);
-    if (jobId !== undefined && revision !== undefined && status !== 'cancelled') {
-      device.jobRevisions ??= new Map();
-      device.jobRevisions.set(jobId, revision);
-    }
+    const revision = retried === undefined ? device.jobRevision : this.latestRevision(device, retried);
+    if (jobId !== undefined && revision !== undefined && status !== 'cancelled') device.lastJob = { id: jobId, revision };
     return revision;
+  }
+
+  /** The revision of job `id` when it is the drop folder's latest finished job; undefined otherwise. */
+  private latestRevision(device: Device, id: number): string | undefined {
+    return device.lastJob?.id === id ? device.lastJob.revision : undefined;
   }
 
   /** The job a retry job retries; undefined for any other job. */
@@ -985,7 +990,7 @@ export class DeviceManager {
     if (device?.info.sourceKind !== 'drop') return;
     device.actedRevision = undefined;
     device.beforeSettling = undefined;
-    device.jobRevisions = undefined;
+    device.lastJob = undefined;
     if (device.state !== 'importing') device.jobRevision = undefined;
   }
 

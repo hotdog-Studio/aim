@@ -144,10 +144,15 @@ function dropFolderOf(env: NodeJS.ProcessEnv, opts: WorkerOptions, db: Db, setti
   return { dir, source, sources: [source] };
 }
 
-/** Starts the drop folder's walker, if there is one; returns what stops it. */
-function startWalker(source: DropSource | undefined): () => void {
+/**
+ * Starts the drop folder's walker, if there is one; returns what stops it, which waits for a walk
+ * in flight so the database it reads is closed only after it.
+ */
+function startWalker(source: DropSource | undefined): () => Promise<void> {
   source?.start();
-  return () => source?.stop();
+  return async () => {
+    await source?.stop();
+  };
 }
 
 async function defaultSources(env: NodeJS.ProcessEnv, log: (line: string) => void): Promise<Source[]> {
