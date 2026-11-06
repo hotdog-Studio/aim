@@ -3,7 +3,7 @@
 import { DEFAULT_EXTENSIONS } from '@aim/core/settings';
 import { UPLOAD_VOLUME_PREFIX } from '@aim/core/upload';
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
-import type { ChangeEvent, ReactElement } from 'react';
+import type { ChangeEvent, ReactElement, RefObject } from 'react';
 import { formatBytes } from '../../lib/format.ts';
 import type { ExporterRef } from '../../lib/types.ts';
 import { isBusy } from '../../lib/upload/engine.ts';
@@ -42,6 +42,46 @@ const awaitsRepick = (state: EngineState): boolean => state.phase === 'paused' &
 const neverChanges = (): (() => void) => () => undefined;
 const canPickFolders = (): boolean => 'webkitdirectory' in HTMLInputElement.prototype;
 const cannotPickFolders = (): boolean => false;
+
+type ButtonRef = RefObject<HTMLButtonElement | null>;
+
+/** The focus is on nothing: on the page's body, where it falls when the focused control is removed. */
+const focusLost = (): boolean => document.activeElement === null || document.activeElement === document.body;
+
+/** Where the focus may go once a retried check answers, and the call that says Try again was pressed. */
+interface RetryFocus {
+  retried(): void;
+  tryAgain: ButtonRef;
+  start: ButtonRef;
+  change: ButtonRef;
+}
+
+/**
+ * "Try again" goes with its alert as the check starts again, and the focus with it. Once the check
+ * has answered, the focus goes to the new "Try again" of a second refusal, else to what the check
+ * enabled: Start upload, or the exporters' "change" when there is nothing new to send. Unless the
+ * user has put the focus somewhere meanwhile: then it stays there.
+ */
+function useFocusAfterRetry(state: EngineState): RetryFocus {
+  const retrying = useRef(false);
+  const tryAgain = useRef<HTMLButtonElement>(null);
+  const start = useRef<HTMLButtonElement>(null);
+  const change = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!retrying.current || state.phase === 'hashing') return;
+    retrying.current = false;
+    if (!focusLost()) return;
+    [tryAgain, start, change].find((ref) => ref.current !== null && !ref.current.disabled)?.current?.focus();
+  }, [state]);
+  return {
+    retried: () => {
+      retrying.current = true;
+    },
+    tryAgain,
+    start,
+    change,
+  };
+}
 
 export interface UploadPanelProps {
   /** The upload cards (GET /api/volumes, fstype 'upload'): the volume id and its name. */
@@ -177,7 +217,8 @@ function ExportersLine({
   exporters,
   chosen,
   onChoose,
-}: Readonly<{ exporters: ExporterRef[]; chosen: string[] | undefined; onChoose(ids: string[] | undefined): void }>): ReactElement {
+  changeRef,
+}: Readonly<{ exporters: ExporterRef[]; chosen: string[] | undefined; onChoose(ids: string[] | undefined): void; changeRef: ButtonRef }>): ReactElement {
   const enabled = exporters.filter((e) => e.enabled);
   const [open, setOpen] = useState(false);
   const names = enabled.filter((e) => chosen === undefined || chosen.includes(e.id)).map((e) => e.name);
@@ -194,7 +235,14 @@ function ExportersLine({
       <p className="flex flex-wrap items-baseline gap-x-2">
         <span className={MUTED}>Exporters</span>
         <span>{text}</span>
-        <button type="button" className={LINK_BUTTON} aria-expanded={open} aria-label="Change exporters" onClick={() => setOpen(!open)}>
+        <button
+          ref={changeRef}
+          type="button"
+          className={LINK_BUTTON}
+          aria-expanded={open}
+          aria-label="Change exporters"
+          onClick={() => setOpen(!open)}
+        >
           change
         </button>
       </p>
@@ -223,7 +271,11 @@ function JobLines({ state }: Readonly<{ state: EngineState }>): ReactElement {
  * The engine's message: an amber status line while it reconnects, whatever the message says (R294),
  * else an alert, with "Try again" after a refused check, a signed-out one included (R296).
  */
-function MessageLine({ state, engine }: Readonly<{ state: EngineState; engine: UploadEngine }>): ReactElement | null {
+function MessageLine({
+  state,
+  onRetry,
+  tryAgainRef,
+}: Readonly<{ state: EngineState; onRetry(): void; tryAgainRef: ButtonRef }>): ReactElement | null {
   const { message, reconnecting, checkRefused } = state;
   if (message === undefined) return null;
   if (reconnecting) return <output className={`block ${WARNING}`}>{message}</output>;
@@ -232,7 +284,7 @@ function MessageLine({ state, engine }: Readonly<{ state: EngineState; engine: U
       {message}
       {checkRefused && (
         // Underlined, as a link in a sentence is: red and blue alone do not tell it from the text.
-        <button type="button" className={`ml-2 underline ${LINK_BUTTON}`} onClick={() => void engine.retryCheck()}>
+        <button ref={tryAgainRef} type="button" className={`ml-2 underline ${LINK_BUTTON}`} onClick={onRetry}>
           Try again
         </button>
       )}
@@ -240,7 +292,7 @@ function MessageLine({ state, engine }: Readonly<{ state: EngineState; engine: U
   );
 }
 
-function Actions({ state, engine }: Readonly<{ state: EngineState; engine: UploadEngine }>): ReactElement {
+function Actions({ state, engine, startRef }: Readonly<{ state: EngineState; engine: UploadEngine; startRef: ButtonRef }>): ReactElement {
   const { phase, check, picked } = state;
   if (isBusy(state)) {
     return (
@@ -256,7 +308,7 @@ function Actions({ state, engine }: Readonly<{ state: EngineState; engine: Uploa
   const ended = phase === 'done' || phase === 'failed';
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <Button variant="primary" disabled={!ready} onClick={() => void engine.start()}>
+      <Button ref={startRef} variant="primary" disabled={!ready} onClick={() => void engine.start()}>
         Start upload
       </Button>
       {picked > 0 && <Button onClick={() => void engine.cancel()}>{ended ? 'Clear' : 'Cancel'}</Button>}
@@ -277,10 +329,16 @@ export function UploadPanel({ cards, exporters, cardsUnread = false }: Readonly<
   // cancelled. A reloaded page hashing its re-pick for the paused job counts.
   const running = isBusy(state);
   const repick = awaitsRepick(state);
+  const focus = useFocusAfterRetry(state);
 
   function pick(files: File[]): void {
     if (repick && state.jobId !== undefined) void engine.resume(state.jobId, files);
     else void engine.pick(files);
+  }
+
+  function retry(): void {
+    focus.retried();
+    void engine.retryCheck();
   }
 
   return (
@@ -301,12 +359,17 @@ export function UploadPanel({ cards, exporters, cardsUnread = false }: Readonly<
       {(!running || repick) && <Pickers onPick={pick} />}
       <Summary state={state} />
       {state.phase === 'checked' && (
-        <ExportersLine exporters={exporters} chosen={state.exporters} onChoose={(ids) => void engine.setExporters(ids)} />
+        <ExportersLine
+          exporters={exporters}
+          chosen={state.exporters}
+          onChoose={(ids) => void engine.setExporters(ids)}
+          changeRef={focus.change}
+        />
       )}
       <JobLines state={state} />
-      <MessageLine state={state} engine={engine} />
+      <MessageLine state={state} onRetry={retry} tryAgainRef={focus.tryAgain} />
       <p className={WARNING}>{KEEP_OPEN}</p>
-      <Actions state={state} engine={engine} />
+      <Actions state={state} engine={engine} startRef={focus.start} />
     </section>
   );
 }

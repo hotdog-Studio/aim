@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, ReactElement } from 'react';
 import { isMasked } from '@aim/core/secrets';
 import { useDraftText } from '../../hooks/useDraftText.ts';
@@ -173,13 +173,23 @@ function EnumSelect({ prop, value, label, help, error, onChange }: Readonly<Fiel
 
 /**
  * A select filled from `GET /api/<options>`; a stored value the list lacks stays offered. A
- * failed load says why, with Try again, which asks once more.
+ * failed load says why, with Try again, which asks once more. Try again goes with its alert, so it
+ * hands the focus to the select it loads; should that load fail too, the new Try again takes it,
+ * unless the user has moved it meanwhile.
  */
 function OptionsSelect({ value, label, help, error, onChange, source }: Readonly<FieldProps & { source: string }>): ReactElement {
   const [options, setOptions] = useState<string[]>();
   const [loadError, setLoadError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
+  const select = useRef<HTMLSelectElement>(null);
+  const tryAgain = useRef<HTMLButtonElement>(null);
+  const retried = useRef(false);
   const url = optionsUrl(source);
+  useEffect(() => {
+    if (!retried.current || options === undefined) return; // still loading
+    retried.current = false;
+    if (loadError !== undefined && document.activeElement === select.current) tryAgain.current?.focus();
+  }, [options, loadError]);
   useEffect(() => {
     if (url === undefined) {
       setOptions([]);
@@ -202,6 +212,8 @@ function OptionsSelect({ value, label, help, error, onChange, source }: Readonly
     };
   }, [source, url, attempt]);
   function retry(): void {
+    select.current?.focus();
+    retried.current = true;
     setOptions(undefined);
     setLoadError(undefined);
     setAttempt((n) => n + 1);
@@ -211,7 +223,12 @@ function OptionsSelect({ value, label, help, error, onChange, source }: Readonly
   return (
     <div>
       <Field label={label} help={help} error={error}>
-        <select className="w-full" value={current} onChange={(e) => onChange(e.target.value === '' ? undefined : e.target.value)}>
+        <select
+          ref={select}
+          className="w-full"
+          value={current}
+          onChange={(e) => onChange(e.target.value === '' ? undefined : e.target.value)}
+        >
           <option value="">{options === undefined ? 'Loading…' : 'Choose…'}</option>
           {current !== '' && !listed.includes(current) && <option value={current}>{current}</option>}
           {listed.map((o) => (
@@ -226,7 +243,7 @@ function OptionsSelect({ value, label, help, error, onChange, source }: Readonly
           {`Could not load the choices: ${loadError}`}
           {url !== undefined && (
             // Underlined, as a link in a sentence is: red and blue alone do not tell it from the text.
-            <button type="button" className={`ml-2 underline ${LINK_BUTTON}`} onClick={retry}>
+            <button ref={tryAgain} type="button" className={`ml-2 underline ${LINK_BUTTON}`} onClick={retry}>
               Try again
             </button>
           )}

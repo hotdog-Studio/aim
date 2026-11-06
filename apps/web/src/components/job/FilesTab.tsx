@@ -1,6 +1,6 @@
 'use client';
 
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { ChangeEvent, ReactElement } from 'react';
 import type { TreeNode } from '@aim/core/layout';
 import { ApiError, api } from '../../lib/api.ts';
@@ -30,7 +30,7 @@ interface TreeBody {
 /** The answer to one files request, kept with its URL: the view is loading until they match. */
 type Loaded = { url: string } & ({ list: ListBody } | { tree: TreeNode } | { error: string });
 
-/** The filter links, in order; Partial shows only when some files are partial. */
+/** The filter links, in order; Partial and Skipped show only when some files are (`HIDDEN_AT_ZERO`). */
 const FILTERS: ReadonlyArray<{ key: string; label: string; status?: string }> = [
   { key: 'all', label: 'All' },
   { key: 'imported', label: 'Imported', status: 'imported' },
@@ -39,6 +39,8 @@ const FILTERS: ReadonlyArray<{ key: string; label: string; status?: string }> = 
   { key: 'ignored', label: 'Ignored', status: 'ignored' },
   { key: 'failed', label: 'Failed', status: 'failed' },
 ];
+/** The filters a count of 0 leaves out: there is nothing to filter to (R301, amended by the owner's call 5). */
+const HIDDEN_AT_ZERO: ReadonlySet<string> = new Set(['partial', 'skipped']);
 
 const SEARCH_SETTLE_MS = 300;
 
@@ -170,17 +172,20 @@ interface CountsLineProps {
 
 /**
  * The filter links with the job's counts, `All 340 · Imported 118 · Skipped 210 · …`, the one in
- * force pressed. A drop job's files already imported have no rows (`counts.skippedUnlisted`, R300):
- * when it skipped some and none of them is listed, Skipped is plain text, `Skipped N (not listed)`,
- * with nothing to filter to; otherwise the Skipped filter lists the rows there are, and
- * `(M not listed)` follows it in muted text when some are not listed. Skipped 0 reads as a card's
- * (R301).
+ * force pressed; Partial and Skipped only when above 0, on every job (R301 amended by the owner's
+ * call 5). A drop job's files already imported have no rows (`counts.skippedUnlisted`, R300), so its
+ * All reads `Listed N` while some are unlisted: N is the rows, not every file. When none of its
+ * skipped files is listed, Skipped is plain text, `Skipped N (not listed)`, with nothing to filter to
+ * (R292); otherwise the Skipped filter lists the rows there are, and `(M not listed)` follows it in
+ * muted text, which also describes the button (`aria-describedby`).
  */
 function CountsLine({ counts, status, dropJob, onFilter }: Readonly<CountsLineProps>): ReactElement {
-  const shown = FILTERS.filter((f) => f.key !== 'partial' || (counts.partial ?? 0) > 0);
+  const unlistedId = useId();
+  const shown = FILTERS.filter((f) => !HIDDEN_AT_ZERO.has(f.key) || (counts[f.key] ?? 0) > 0);
   const unlisted = dropJob ? (counts.skippedUnlisted ?? 0) : 0;
-  // Skipped 0 reads like a card's: "(not listed)" only says something about a count above 0 (R301).
   const allUnlisted = unlisted > 0 && unlisted === (counts.skipped ?? 0);
+  const someUnlisted = unlisted > 0 && !allUnlisted;
+  const labelOf = (f: (typeof FILTERS)[number]): string => (f.key === 'all' && unlisted > 0 ? 'Listed' : f.label);
   return (
     <fieldset className="mb-1 min-w-0">
       <legend className="sr-only">Filter by state</legend>
@@ -190,14 +195,20 @@ function CountsLine({ counts, status, dropJob, onFilter }: Readonly<CountsLinePr
           {f.key === 'skipped' && allUnlisted ? (
             <span>{`${f.label} ${counts[f.key] ?? 0} (not listed)`}</span>
           ) : (
-            <button type="button" aria-pressed={status === f.status} className={PRESSABLE} onClick={() => onFilter(f.status)}>
-              {`${f.label} ${counts[f.key] ?? 0}`}
+            <button
+              type="button"
+              aria-pressed={status === f.status}
+              aria-describedby={f.key === 'skipped' && someUnlisted ? unlistedId : undefined}
+              className={PRESSABLE}
+              onClick={() => onFilter(f.status)}
+            >
+              {`${labelOf(f)} ${counts[f.key] ?? 0}`}
             </button>
           )}
-          {f.key === 'skipped' && !allUnlisted && unlisted > 0 && (
+          {f.key === 'skipped' && someUnlisted && (
             <>
               {' '}
-              <span className={MUTED}>{`(${unlisted} not listed)`}</span>
+              <span id={unlistedId} className={MUTED}>{`(${unlisted} not listed)`}</span>
             </>
           )}
         </Fragment>
@@ -220,8 +231,9 @@ interface FilesTabProps {
  * the folders of every matching file. Filters, search and paging stay in this component. A
  * thumbnail strip click (`aim:show-file`, or the URL's `#file-<rowid>` changing) switches to the
  * list with no filter and no search, opens the page that holds the file's row and scrolls it into
- * view (R122). A drop-folder job (`dropJob`) lists only the files it acted on: its Skipped entry
- * tells the listed from the unlisted (`CountsLine`; R245, R292, R300).
+ * view (R122). A drop-folder job (`dropJob`) lists only the files it acted on: while some are not
+ * listed its All link reads Listed, and its Skipped entry tells the listed from the unlisted
+ * (`CountsLine`; R245, R292, R300).
  */
 export function FilesTab({ jobId, counts, exporters, dropJob = false }: Readonly<FilesTabProps>): ReactElement {
   const [status, setStatus] = useState<string>();

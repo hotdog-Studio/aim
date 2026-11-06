@@ -232,6 +232,31 @@ describe('<SchemaForm>', () => {
     cy.get('@change').its('lastCall.args.0').should('deep.equal', { remote: 'b2' });
   });
 
+  it('keeps the focus on the select its Try again loads again, pressed by keyboard', () => {
+    cy.intercept('GET', '/api/rclone/remotes', { statusCode: 503, body: { error: 'Import service restarting' } }).as('down');
+    mount(rclone, {});
+    cy.wait('@down');
+    cy.intercept('GET', '/api/rclone/remotes', { delay: 300, body: { remotes: ['b2'] } }).as('remotes');
+    cy.get('[role=alert]').contains('button', 'Try again').focus();
+    cy.pressKey('Enter');
+    cy.get('[role=alert]').should('not.exist');
+    cy.contains('label', 'Remote').find('select').should('have.focus');
+    cy.wait('@remotes');
+    cy.contains('label', 'Remote').find('option').should('have.length', 2);
+    cy.focused().should('match', 'select').and('contain.text', 'b2');
+  });
+
+  it('gives the focus to the new Try again when the options fail to load again', () => {
+    cy.intercept('GET', '/api/rclone/remotes', { statusCode: 503, body: { error: 'Import service restarting' } }).as('down');
+    mount(rclone, {});
+    cy.wait('@down');
+    cy.get('[role=alert]').contains('button', 'Try again').focus();
+    cy.pressKey('Enter');
+    cy.wait('@down');
+    cy.get('[role=alert]').should('contain.text', 'Import service restarting');
+    cy.focused().should('have.text', 'Try again').closest('[role=alert]').should('exist');
+  });
+
   it('offers no Try again for a source AIM does not serve', () => {
     mount({ type: 'object', properties: { remote: { type: 'string', options: '../etc' } } }, {});
     cy.get('[role=alert]').should('contain.text', '"../etc" is not a list AIM serves');

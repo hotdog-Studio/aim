@@ -25,7 +25,9 @@ export interface ExporterChecklistProps {
 /**
  * The exporter checkboxes Import ▾ and the upload panel's "change" open inline (R295): one box per
  * enabled exporter, checked from `initial` each time the list is mounted, and the action button,
- * disabled while nothing is checked. With none enabled, it points to Settings instead.
+ * disabled while no box it shows is checked. An id of `initial` that is not enabled (any more: the
+ * upload engine keeps its choice across pages) is neither checked nor sent. With none enabled, it
+ * points to Settings instead.
  */
 export function ExporterChecklist({
   exporters,
@@ -36,7 +38,12 @@ export function ExporterChecklist({
   className,
 }: Readonly<ExporterChecklistProps>): ReactElement {
   const enabled = exporters.filter((e) => e.enabled);
-  const [checked, setChecked] = useState<ReadonlySet<string>>(() => new Set(initial ?? enabled.map((e) => e.id)));
+  const [checked, setChecked] = useState<ReadonlySet<string>>(() => {
+    const ids = enabled.map((e) => e.id);
+    return new Set(initial === undefined ? ids : initial.filter((id) => ids.includes(id)));
+  });
+  // The enabled ones only: an exporter disabled while the list is open leaves its box and the count.
+  const chosen = enabled.filter((e) => checked.has(e.id)).map((e) => e.id);
 
   function toggle(id: string, on: boolean): void {
     const next = new Set(checked);
@@ -45,13 +52,13 @@ export function ExporterChecklist({
     setChecked(next);
   }
 
-  function confirm(): void {
-    const ids = enabled.filter((e) => checked.has(e.id)).map((e) => e.id);
-    onConfirm(ids.length === enabled.length ? undefined : ids);
-  }
-
   const button = (
-    <Button size="sm" variant="primary" disabled={checked.size === 0} onClick={confirm}>
+    <Button
+      size="sm"
+      variant="primary"
+      disabled={chosen.length === 0}
+      onClick={() => onConfirm(chosen.length === enabled.length ? undefined : chosen)}
+    >
       {action}
     </Button>
   );

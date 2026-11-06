@@ -51,7 +51,6 @@ describe('accessibility: job page', () => {
       // The table scrolls on a phone and holds no control: its region takes the focus instead.
       'Settings used',
       'All 7',
-      'Skipped 0',
       'Download CSV',
       // Each row's summary names its file, so a list of the controls tells them apart.
       'See details… of DCIM/100MSDCF/DSC00001.JPG',

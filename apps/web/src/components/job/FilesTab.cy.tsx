@@ -100,19 +100,31 @@ describe('<FilesTab>', () => {
       });
   });
 
+  it('leaves Skipped out of the counts line when nothing was skipped: there is nothing to filter to', () => {
+    cy.intercept(FILES, { body: page([file()]) });
+    mountTab({ counts: { ...counts, skipped: 0 } });
+    cy.contains('legend', 'Filter by state')
+      .parent('fieldset')
+      .should(($group) => {
+        expect(countsLine($group)).to.equal('All 340 · Imported 118 · Ignored 12 · Failed 0');
+      });
+    cy.contains('button', /^Skipped/).should('not.exist');
+    cy.contains('legend', 'Filter by state').parent('fieldset').find('button').should('have.length', 4);
+  });
+
   describe('on a drop-folder job, whose already imported files have no rows (R245, R292, R300)', () => {
     // All counts the listed rows only: the 210 skipped files are counted by the job, not listed.
     const dropCounts = { ...counts, all: 130, skippedUnlisted: 210 };
     // One skipped file is listed (a new file every exporter found at the destination), 209 are not.
     const mixedCounts = { ...counts, all: 131, skippedUnlisted: 209 };
 
-    it('reads Skipped N (not listed) in the counts line', () => {
+    it('reads Listed N and Skipped N (not listed) in the counts line', () => {
       cy.intercept(FILES, { body: page([file()]) });
       mountTab({ counts: dropCounts, dropJob: true });
       cy.contains('legend', 'Filter by state')
         .parent('fieldset')
         .should(($group) => {
-          expect(countsLine($group)).to.equal('All 130 · Imported 118 · Skipped 210 (not listed) · Ignored 12 · Failed 0');
+          expect(countsLine($group)).to.equal('Listed 130 · Imported 118 · Skipped 210 (not listed) · Ignored 12 · Failed 0');
         });
     });
 
@@ -132,7 +144,7 @@ describe('<FilesTab>', () => {
       cy.contains('button', 'Imported 118').click();
       cy.wait('@files').its('request.url').should('include', 'status=imported');
       cy.get('@files.all').should('have.length', 2);
-      cy.contains('button', 'All 130').should('have.attr', 'aria-pressed', 'false');
+      cy.contains('button', 'Listed 130').should('have.attr', 'aria-pressed', 'false');
     });
 
     it('keeps the Skipped button for the listed ones, then the unlisted count in muted text', () => {
@@ -141,10 +153,35 @@ describe('<FilesTab>', () => {
       cy.contains('legend', 'Filter by state')
         .parent('fieldset')
         .should(($group) => {
-          expect(countsLine($group)).to.equal('All 131 · Imported 118 · Skipped 210 (209 not listed) · Ignored 12 · Failed 0');
+          expect(countsLine($group)).to.equal('Listed 131 · Imported 118 · Skipped 210 (209 not listed) · Ignored 12 · Failed 0');
         });
       cy.contains('button', /^Skipped 210$/).should('exist');
       cy.contains('span', '(209 not listed)').should('have.class', 'text-zinc-600');
+    });
+
+    it('describes the Skipped button by its unlisted count, so a screen reader hears both', () => {
+      cy.intercept(FILES, { body: page([file()]) });
+      mountTab({ counts: mixedCounts, dropJob: true });
+      cy.contains('span', '(209 not listed)')
+        .should('have.attr', 'id')
+        .then((id) => {
+          cy.contains('button', /^Skipped 210$/).should('have.attr', 'aria-describedby', id);
+        });
+    });
+
+    it('passes axe with the counts line in both its forms, light and dark (R343)', () => {
+      cy.intercept(FILES, { body: page([file(), skipped]) });
+      for (const scheme of ['light', 'dark'] as const) {
+        cy.emulateColorScheme(scheme);
+        mountTab({ counts: mixedCounts, dropJob: true });
+        cy.contains('span', '(209 not listed)').should('be.visible');
+        cy.get('#file-8').should('be.visible');
+        cy.checkA11y();
+        mountTab({ counts: dropCounts, dropJob: true });
+        cy.contains('span', 'Skipped 210 (not listed)').should('be.visible');
+        cy.get('#file-8').should('be.visible');
+        cy.checkA11y();
+      }
     });
 
     it('filters to the listed skipped rows from that button', () => {
@@ -157,7 +194,7 @@ describe('<FilesTab>', () => {
       cy.get('#file-8').should('exist');
     });
 
-    it('shows only the button when every skipped file is listed', () => {
+    it('shows only the button, and All, when every skipped file is listed', () => {
       cy.intercept(FILES, { body: page([file()]) });
       mountTab({ counts: { ...counts, skippedUnlisted: 0 }, dropJob: true });
       cy.contains('legend', 'Filter by state')
@@ -165,18 +202,18 @@ describe('<FilesTab>', () => {
         .should(($group) => {
           expect(countsLine($group)).to.equal('All 340 · Imported 118 · Skipped 210 · Ignored 12 · Failed 0');
         });
-      cy.contains('button', /^Skipped 210$/).should('exist');
+      cy.contains('button', /^Skipped 210$/).should('not.have.attr', 'aria-describedby');
     });
 
-    it('reads Skipped 0 like a card’s when nothing was skipped: a folder’s first import (R301)', () => {
+    it('leaves Skipped out, and reads All, when nothing was skipped: a folder’s first import (R301 amended)', () => {
       cy.intercept(FILES, { body: page([file()]) });
       mountTab({ counts: { ...counts, all: 130, skipped: 0, skippedUnlisted: 0 }, dropJob: true });
       cy.contains('legend', 'Filter by state')
         .parent('fieldset')
         .should(($group) => {
-          expect(countsLine($group)).to.equal('All 130 · Imported 118 · Skipped 0 · Ignored 12 · Failed 0');
+          expect(countsLine($group)).to.equal('All 130 · Imported 118 · Ignored 12 · Failed 0');
         });
-      cy.contains('button', /^Skipped 0$/).should('have.attr', 'aria-pressed', 'false');
+      cy.contains('button', /^Skipped/).should('not.exist');
     });
   });
 

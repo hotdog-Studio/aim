@@ -211,6 +211,9 @@ MSYS_NO_PATHCONV=1 docker run --rm --entrypoint rm -v "$PWD/e2e:/e2e" aim -rf /e
   you. Make it first, as the block's first line does and every runner does: Docker creates a
   missing bind source owned by root, `./e2e` itself at the first `docker run -v "$PWD/e2e:/e2e"`,
   and on Linux the tasks could not write there.
+- A Linux box that ran the lane before the drop folder came (Task 85) may still have that
+  root-owned `./e2e`, where `mkdir -p e2e/drop` fails: `sudo rm -rf e2e` once, and the runners make
+  it again as you.
 - Specs read the exported files through `cy.task` (`apps/web/cypress/tasks.ts`), with paths under
   `e2e/` relative to the repository root.
 

@@ -40,19 +40,22 @@ interface StubOptions {
   offsets?: Partial<UploadOffsets>;
   chunk?: () => Promise<Response>;
   offsetsOnce?: boolean;
-  /** The first check answers 503, as a worker that is restarting does. */
-  refuseCheckOnce?: boolean;
+  /** The first this many checks answer 503, as a worker that is restarting does. */
+  refuseChecks?: number;
+  /** The checks after those answer once this settles. */
+  checkHeld?: Promise<void>;
 }
 
 /**
- * AIM behind a stubbed fetch: the check answers `check` (a 503 first when `refuseCheckOnce`), the
- * create job 7, the offsets `offsets` (receiving by default); a chunk's answer never comes unless
- * `chunk` says otherwise, so a started upload stays receiving. `calls` records every request.
+ * AIM behind a stubbed fetch: the check answers `check` (a 503 for the first `refuseChecks`, the
+ * rest once `checkHeld` settles), the create job 7, the offsets `offsets` (receiving by default); a
+ * chunk's answer never comes unless `chunk` says otherwise, so a started upload stays receiving.
+ * `calls` records every request.
  */
 function stubAim(o: StubOptions = {}) {
   const calls: Call[] = [];
   let gets = 0;
-  let refusals = o.refuseCheckOnce === true ? 1 : 0;
+  let refusals = o.refuseChecks ?? 0;
   const fetch = (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
     const call: Call = { method: init.method ?? 'GET', path: String(input) };
     if (typeof init.body === 'string') call.json = JSON.parse(init.body) as Call['json'];
@@ -61,7 +64,7 @@ function stubAim(o: StubOptions = {}) {
       refusals -= 1;
       return reply(503, { error: 'Import service restarting' });
     }
-    if (call.path === '/api/uploads/check') return reply(200, o.check ?? CHECKED);
+    if (call.path === '/api/uploads/check') return (o.checkHeld ?? Promise.resolve()).then(() => reply(200, o.check ?? CHECKED));
     if (call.path === '/api/uploads') return reply(202, { job_id: 7, send: (o.check ?? CHECKED).send });
     if (call.method === 'GET') {
       gets += 1;
@@ -183,7 +186,7 @@ describe('<UploadPanel>', () => {
   });
 
   it('offers Try again in the refusal of a check, and checks the same files again (R296)', () => {
-    const aim = stubAim({ refuseCheckOnce: true });
+    const aim = stubAim({ refuseChecks: 1 });
     mountPanel(new UploadEngine({ fetch: aim.fetch }));
     pickFour();
     cy.get('[role=alert]').should('contain.text', 'Import service restarting');
@@ -194,9 +197,73 @@ describe('<UploadPanel>', () => {
     cy.get('[role=alert]').should('not.exist');
     cy.contains('2 new · 1 already imported · 1.7 GB to send').should('be.visible');
     cy.contains('button', 'Start upload').should('be.enabled');
+    cy.focused().should('have.text', 'Start upload');
     cy.wrap(aim.calls).should((calls) => {
       expect(calls.map((c) => c.path)).to.deep.equal(['/api/uploads/check', '/api/uploads/check']);
     });
+  });
+
+  describe('the focus after Try again, whose alert goes as the check starts again', () => {
+    it('lands on Start upload once the check passes, by keyboard', () => {
+      const aim = stubAim({ refuseChecks: 1 });
+      mountPanel(new UploadEngine({ fetch: aim.fetch }));
+      pickFour();
+      cy.get('[role=alert]').contains('button', 'Try again').focus();
+      cy.pressKey('Enter');
+      cy.contains('2 new · 1 already imported · 1.7 GB to send').should('be.visible');
+      cy.focused().should('have.text', 'Start upload').and('be.enabled');
+    });
+
+    it('lands on the exporters’ change link when the check finds nothing new to send', () => {
+      const aim = stubAim({ refuseChecks: 1, check: { send: [], skipped: [{ n: 0, job_id: 4 }], ignored: [], bytes_to_send: 0 } });
+      mountPanel(new UploadEngine({ fetch: aim.fetch }));
+      pickFour();
+      cy.get('[role=alert]').contains('button', 'Try again').focus();
+      cy.pressKey('Enter');
+      cy.contains('Nothing new to upload').should('be.visible');
+      cy.focused().should('have.attr', 'aria-label', 'Change exporters');
+    });
+
+    it('lands on the new Try again when the check is refused again', () => {
+      const aim = stubAim({ refuseChecks: 2 });
+      mountPanel(new UploadEngine({ fetch: aim.fetch }));
+      pickFour();
+      cy.get('[role=alert]').contains('button', 'Try again').focus();
+      cy.pressKey('Enter');
+      cy.wrap(aim.calls).should('have.length', 2);
+      cy.get('[role=alert]').should('contain.text', 'Import service restarting');
+      cy.focused().should('have.text', 'Try again').closest('[role=alert]').should('exist');
+    });
+
+    it('stays where the user put it while the check ran', () => {
+      let answer = (): void => undefined;
+      const checkHeld = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      const aim = stubAim({ refuseChecks: 1, checkHeld });
+      mountPanel(new UploadEngine({ fetch: aim.fetch }));
+      pickFour();
+      cy.get('[role=alert]').contains('button', 'Try again').focus();
+      cy.pressKey('Enter');
+      cy.contains('Checking 4/4…').should('be.visible');
+      cy.contains('button', 'Choose photos…').focus();
+      cy.then(() => answer());
+      cy.contains('button', 'Start upload').should('be.enabled');
+      cy.focused().should('have.text', 'Choose photos…');
+    });
+  });
+
+  it('checks no exporter disabled since it was chosen when the checklist opens (R295)', () => {
+    const aim = stubAim();
+    const engine = new UploadEngine({ fetch: aim.fetch });
+    mountPanel(engine);
+    // Old was chosen while it was enabled; it is disabled now, and stays in the engine's choice.
+    cy.then(() => engine.setExporters(['old']));
+    pickFour();
+    cy.contains('button', 'change').click();
+    cy.contains('label', 'Old').should('not.exist');
+    cy.get('input[type=checkbox]').should('have.length', 2).and('not.be.checked');
+    cy.contains('button', 'Apply').should('be.disabled');
   });
 
   it('offers no Try again when no picked file could be read, as there is nothing to check', () => {
