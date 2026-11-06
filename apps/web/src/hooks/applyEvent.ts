@@ -6,10 +6,19 @@ export const emptyState: StateSnapshot = Object.freeze({
   queue: [],
   paused: false,
   health: { worker_version: '', schema: 0, immich: {}, roots: {}, notifiers: {} },
+  unread_notifications: 0,
 });
 
 const FINISHED: ReadonlySet<JobView['status']> = new Set(['success', 'partial', 'failed', 'cancelled']);
-const EVENT_TYPES: ReadonlySet<string> = new Set<AimEvent['type']>(['device', 'device_removed', 'job', 'log', 'state']);
+const EVENT_TYPES: ReadonlySet<string> = new Set<AimEvent['type']>([
+  'device',
+  'device_removed',
+  'job',
+  'log',
+  'state',
+  'notification',
+  'notifications_read',
+]);
 
 /**
  * One SSE frame's data as an event. A frame that is not JSON, or not an event this UI knows
@@ -43,7 +52,8 @@ function upsert<T extends { id: string | number }>(list: T[], item: T): T[] {
 /**
  * Pure reducer for worker events; `log` is the hook's concern, not part of the snapshot.
  * `health` and `paused` (and `queue`, but for dropping a finished job's id) change only
- * through a `state` frame: the worker sends no event of their own.
+ * through a `state` frame: the worker sends no event of their own. A notification frame
+ * changes only the unread count here; its entry is the toasts' and the page's concern.
  */
 export function applyEvent(state: StateSnapshot, e: AimEvent): StateSnapshot {
   switch (e.type) {
@@ -62,6 +72,9 @@ export function applyEvent(state: StateSnapshot, e: AimEvent): StateSnapshot {
       return { ...state, jobs: upsert(state.jobs, e.job) };
     case 'state':
       return e.state;
+    case 'notification':
+    case 'notifications_read':
+      return { ...state, unread_notifications: e.unread };
     case 'log':
       return state;
   }

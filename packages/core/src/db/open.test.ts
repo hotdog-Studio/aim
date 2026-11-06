@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
+import { firstMigrations, migrationTags } from '../../../../test/helpers/migrations.ts';
 import { EXPECTED_SCHEMA_VERSION, coreMigrationsFolder, migrateDb, openDb, schemaVersion } from './open.ts';
 
 let tmp: string;
@@ -49,6 +50,7 @@ test('migrateDb creates every table and reports the version', () => {
       'imported_files',
       'imported_file_exporters',
       'job_log',
+      'notifications',
     ]),
   );
   expect(schemaVersion(db)).toBe(EXPECTED_SCHEMA_VERSION);
@@ -121,18 +123,10 @@ test('migrateDb indexes job_files by job, and by relpath then job', () => {
  * newest entry): it migrates a database to the version before that migration.
  */
 function previousMigrations(tag?: string): string {
-  const full = coreMigrationsFolder();
-  const journal = JSON.parse(fs.readFileSync(path.join(full, 'meta', '_journal.json'), 'utf8')) as {
-    entries: Array<{ tag: string }>;
-  };
-  const end = tag === undefined ? journal.entries.length - 1 : journal.entries.findIndex((e) => e.tag === tag);
+  const tags = migrationTags();
+  const end = tag === undefined ? tags.length - 1 : tags.indexOf(tag);
   if (end < 0) throw new Error(`no migration tagged ${tag}`);
-  const previous = path.join(tmp, 'previous');
-  fs.mkdirSync(path.join(previous, 'meta'), { recursive: true });
-  const older = journal.entries.slice(0, end);
-  for (const { tag } of older) fs.copyFileSync(path.join(full, `${tag}.sql`), path.join(previous, `${tag}.sql`));
-  fs.writeFileSync(path.join(previous, 'meta', '_journal.json'), JSON.stringify({ ...journal, entries: older }));
-  return previous;
+  return firstMigrations(end, tmp);
 }
 
 test('the newest migration applies to a database at the version before it, keeping its rows', () => {

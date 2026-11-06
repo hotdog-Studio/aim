@@ -1,5 +1,14 @@
 import { describe, it, expect } from 'vitest';
-import { FILE_REASONS, JOB_PHASES, JobsQuerySchema, JobFilesQuerySchema, PluginTestBodySchema, HttpError } from './events.ts';
+import {
+  FILE_REASONS,
+  JOB_PHASES,
+  JobsQuerySchema,
+  JobFilesQuerySchema,
+  MarkReadBodySchema,
+  NotificationsQuerySchema,
+  PluginTestBodySchema,
+  HttpError,
+} from './events.ts';
 
 describe('JOB_PHASES', () => {
   it('lists the phases in the order the importer runs them, an upload receiving right after scanning (R146)', () => {
@@ -33,6 +42,27 @@ describe('request schemas', () => {
   });
   it('PluginTestBodySchema validates kind', () => {
     expect(PluginTestBodySchema.safeParse({ kind: 'transformer', type: 'a', config: {} }).success).toBe(false);
+  });
+  it('NotificationsQuerySchema shows the unread entries, 50 a page, by default', () => {
+    expect(NotificationsQuerySchema.parse({})).toEqual({ show: 'unread', page: 1, per_page: 50 });
+  });
+  it('NotificationsQuerySchema reads a query string: all, one event, a page of up to 200', () => {
+    expect(NotificationsQuerySchema.parse({ show: 'all', event: 'job.problem', page: '3', per_page: '200' })).toEqual({
+      show: 'all',
+      event: 'job.problem',
+      page: 3,
+      per_page: 200,
+    });
+    for (const bad of [{ show: 'read' }, { event: 'job.exploded' }, { page: '0' }, { per_page: '201' }]) {
+      expect(NotificationsQuerySchema.safeParse(bad).success).toBe(false);
+    }
+  });
+  it('MarkReadBodySchema takes some ids or the newest id to mark up to, and nothing else', () => {
+    expect(MarkReadBodySchema.parse({ ids: [3, 5] })).toEqual({ ids: [3, 5] });
+    expect(MarkReadBodySchema.parse({ up_to: 57 })).toEqual({ up_to: 57 });
+    for (const bad of [{}, { ids: [] }, { ids: [0] }, { ids: [1.5] }, { ids: ['3'] }, { up_to: 0 }, { up_to: '57' }, null]) {
+      expect(MarkReadBodySchema.safeParse(bad).success).toBe(false);
+    }
   });
   it('HttpError carries status and body', () => {
     const e = new HttpError(404, 'nope', { a: 1 });

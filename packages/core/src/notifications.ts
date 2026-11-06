@@ -70,6 +70,102 @@ export function jobTokens(ev: NotifyEvent, publicUrl?: string): Record<string, s
   };
 }
 
+/** The notifications page keeps nothing older than this many days (owner decision 2, R321). */
+export const NOTIFICATION_KEEP_DAYS = 90;
+/** ...and at most this many entries; whichever limit removes more wins. */
+export const NOTIFICATION_KEEP_MAX = 1000;
+
+export type NotificationLevel = 'info' | 'warn' | 'error';
+
+/** One notifier instance's delivery of a kept entry. `ok` is null while it is still being sent (R329). */
+export interface NotificationDelivery { notifier_id: string; name: string; type: string; ok: boolean | null; error?: string; ts?: string }
+
+/** A kept entry as the page, the toasts and the `notification` frame show it. */
+export interface NotificationView {
+  id: number;
+  ts: string;
+  event: NotifyEventName;
+  level: NotificationLevel;
+  title: string;
+  body: string;
+  /** A relative link (R317, R331): the job's page, or the Cards page for a card event. */
+  href?: string;
+  read: boolean;
+  deliveries: NotificationDelivery[];
+}
+
+/**
+ * `job.problem` is a warning when the job ended partial and an error otherwise (failed,
+ * interrupted, refused; a row still `running` too); `system.error` is an error; the rest is info.
+ */
+export function notificationLevel(ev: NotifyEvent): NotificationLevel {
+  switch (ev.name) {
+    case 'job.problem':
+      return ev.job?.status === 'partial' ? 'warn' : 'error';
+    case 'system.error':
+      return 'error';
+    default:
+      return 'info';
+  }
+}
+
+/** The card's name as the app shows it: nickname, label or id, the first that is not empty. */
+function cardName(ev: NotifyEvent): string {
+  const names = [ev.volume?.nickname, ev.volume?.label, ev.volume?.id, ev.job?.volume_id];
+  return names.find((name) => typeof name === 'string' && name !== '') ?? 'Card';
+}
+
+/** `text` as a sentence: its first letter capitalised, a full stop added unless it ends in one. */
+function sentence(text: string): string {
+  const capitalised = text.charAt(0).toUpperCase() + text.slice(1);
+  return /[.!?]$/.test(capitalised) ? capitalised : `${capitalised}.`;
+}
+
+/** A job's counts: '340 files (6.4 GB) in 4 min 12 s.', the time left out when unknown, then 'N failed.' when any did. */
+function jobCounts(t: Record<string, string>): string {
+  const done = `${t.files_done} ${t.files_done === '1' ? 'file' : 'files'} (${t.size})`;
+  const counts = t.duration === '' ? `${done}.` : `${done} in ${t.duration}.`;
+  return t.files_failed === '0' ? counts : `${counts} ${t.files_failed} failed.`;
+}
+
+/**
+ * The entry's title and body, from fixed in-app templates (R317: never an instance's templates,
+ * no "AIM:" prefix):
+ * - `job.finished`: '{card} imported' / the job's counts
+ * - `job.problem`: '{card} import partial' or '{card} import failed' (by level) / the reason as a sentence, then the counts
+ * - `card.detected`: '{card} detected' / ''
+ * - `card.removable`: '{card} safe to remove' / ''
+ * - `system.error`: 'System error' / the message
+ */
+export function inAppText(ev: NotifyEvent): { title: string; body: string } {
+  const card = cardName(ev);
+  switch (ev.name) {
+    case 'job.finished':
+      return { title: `${card} imported`, body: ev.job ? jobCounts(jobTokens(ev)) : '' };
+    case 'job.problem': {
+      const outcome = notificationLevel(ev) === 'warn' ? 'partial' : 'failed';
+      const parts = [ev.message ? sentence(ev.message) : '', ev.job ? jobCounts(jobTokens(ev)) : ''];
+      return { title: `${card} import ${outcome}`, body: parts.filter((p) => p !== '').join(' ') };
+    }
+    case 'card.detected':
+      return { title: `${card} detected`, body: '' };
+    case 'card.removable':
+      return { title: `${card} safe to remove`, body: '' };
+    case 'system.error':
+      return { title: 'System error', body: ev.message ?? '' };
+  }
+}
+
+/**
+ * An entry's link from what its row stores (R331): the job's page when it names a job (job events,
+ * and an exporter's or a transform's `system.error`), the Cards page for a card event, else none.
+ */
+export function notificationHref(entry: { event: string; job_id?: number | null }): string | undefined {
+  if (entry.job_id !== undefined && entry.job_id !== null) return `/jobs/${entry.job_id}`;
+  if (entry.event === 'card.detected' || entry.event === 'card.removable') return '/cards';
+  return undefined;
+}
+
 // A notification has no file, so file tokens ({seq}, {kind}, ...) stay literal.
 const NOTIFY_OMIT: ReadonlySet<string> = new Set(TOKEN_GROUPS.file);
 

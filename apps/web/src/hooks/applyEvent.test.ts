@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { DeviceView, JobView, StateSnapshot } from '@aim/core/events';
+import type { NotificationView } from '@aim/core/notifications';
 import { applyEvent, departedJobs, emptyState, liveJobIds, parseFrame } from './applyEvent.ts';
 
 const device = (id: string, extra: Partial<DeviceView> = {}): DeviceView => ({ id, state: 'waiting', sourceKind: 'fake', hasRules: true, ...extra });
+const notification = (id: number): NotificationView => ({
+  id, ts: '2026-11-06T10:00:00.000Z', event: 'job.finished', level: 'info', title: 'Card A imported',
+  body: '340 files (6.4 GB) in 4 min 12 s.', href: `/jobs/${id}`, read: false,
+  deliveries: [{ notifier_id: 'phone', name: 'Phone', type: 'ntfy', ok: null }],
+});
 const job = (id: number, extra: Partial<JobView> = {}): JobView => ({
   id, volume_id: 'v', status: 'running', phase: 'copying', files_done: 0, files_total: 1,
   bytes_done: 0, bytes_total: 1, rate_bps: 0, eta_s: null, exporters: [], ...extra,
@@ -44,12 +50,28 @@ describe('applyEvent', () => {
     expect(applyEvent(s, { type: 'log', job_id: 1, ts: 't', level: 'info', line: 'x' })).toBe(s);
   });
 
+  it('starts with nothing unread', () => {
+    expect(emptyState.unread_notifications).toBe(0);
+  });
+
+  it.each([false, true])('takes the unread count from a notification frame (update: %s) and changes nothing else', (update) => {
+    const s = base({ devices: [device('a')], unread_notifications: 2 });
+    expect(applyEvent(s, { type: 'notification', notification: notification(7), unread: 3, update })).toEqual({ ...s, unread_notifications: 3 });
+  });
+
+  it('takes the unread count from a notifications_read frame', () => {
+    const s = base({ jobs: [job(1)], unread_notifications: 5 });
+    expect(applyEvent(s, { type: 'notifications_read', unread: 0 })).toEqual({ ...s, unread_notifications: 0 });
+  });
+
   it('never mutates its input', () => {
-    const s = base({ devices: [device('a')], jobs: [job(1)], queue: [1] });
+    const s = base({ devices: [device('a')], jobs: [job(1)], queue: [1], unread_notifications: 1 });
     const copy = structuredClone(s);
     applyEvent(s, { type: 'device', device: device('a', { state: 'done' }) });
     applyEvent(s, { type: 'device_removed', id: 'a' });
     applyEvent(s, { type: 'job', job: job(1, { status: 'success' }) });
+    applyEvent(s, { type: 'notification', notification: notification(2), unread: 2, update: false });
+    applyEvent(s, { type: 'notifications_read', unread: 0 });
     expect(s).toEqual(copy);
   });
 });
@@ -73,6 +95,12 @@ describe('parseFrame', () => {
     expect(parseFrame('{"type":"device_removed","id":"a"}')).toEqual({ type: 'device_removed', id: 'a' });
     const state = base({ paused: true });
     expect(parseFrame(JSON.stringify({ type: 'state', state }))).toEqual({ type: 'state', state });
+  });
+
+  it('reads the notification frames', () => {
+    const frame = { type: 'notification', notification: notification(7), unread: 1, update: false };
+    expect(parseFrame(JSON.stringify(frame))).toEqual(frame);
+    expect(parseFrame('{"type":"notifications_read","unread":0}')).toEqual({ type: 'notifications_read', unread: 0 });
   });
 
   it.each(['', 'not json', '{"type":', 'null', '42', '"state"', '[]', '{}', '{"type":"bogus"}', '{"type":7}'])(

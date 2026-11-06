@@ -1,7 +1,9 @@
+import { DEFAULT_EVENTS } from './notifications.ts';
 import {
   AppSettingsSchema,
   DEFAULT_EXTENSIONS,
   GeneralSettingsSchema,
+  NotifierInstanceSchema,
   TransformInstanceSchema,
   defaultSettings,
   normaliseSettings,
@@ -17,6 +19,7 @@ test('defaults match the spec table', () => {
     auto_import: true, require_dcim: true, unmount_when_done: true, extensions: DEFAULT_EXTENSIONS,
     poll_interval_s: 3, max_concurrent_jobs: 2, ask_on_new_card: false, thumbnails: true, thumb_size: 160,
     drop_settle_s: 60, drop_rescan_s: 300, upload_resume_window_s: 1800,
+    inbox_events: ['job.finished', 'job.problem', 'system.error'],
   });
   expect(s.exporters).toEqual([]);
 });
@@ -53,6 +56,45 @@ describe('hardening', () => {
     const c = TransformInstanceSchema.parse({ ...base, apply_to: {} });
     const d = TransformInstanceSchema.parse({ ...base, apply_to: {} });
     expect(c.apply_to.kinds).not.toBe(d.apply_to.kinds);
+  });
+
+  it('inbox_events and a notifier instance\'s events are fresh per parse, never DEFAULT_EVENTS itself', () => {
+    const a = GeneralSettingsSchema.parse({});
+    const b = GeneralSettingsSchema.parse({});
+    expect(a.inbox_events).not.toBe(b.inbox_events);
+    expect(a.inbox_events).not.toBe(DEFAULT_EVENTS);
+    a.inbox_events.pop();
+    expect(b.inbox_events).toEqual(['job.finished', 'job.problem', 'system.error']);
+    const phone = { id: 'phone', type: 'ntfy', name: 'Phone' };
+    const c = NotifierInstanceSchema.parse(phone);
+    const d = NotifierInstanceSchema.parse(phone);
+    expect(c.events).not.toBe(d.events);
+    expect(c.events).not.toBe(DEFAULT_EVENTS);
+    c.events.pop();
+    expect(DEFAULT_EVENTS).toEqual(['job.finished', 'job.problem', 'system.error']);
+    expect(d.events).toEqual(DEFAULT_EVENTS);
+  });
+
+  it('a stored document without inbox_events parses to the default three', () => {
+    const stored = { version: 1, general: { auto_import: false } };
+    expect(parseSettings(stored).general.inbox_events).toEqual(['job.finished', 'job.problem', 'system.error']);
+    expect(normaliseSettings(stored)).toMatchObject({ settings: { general: { inbox_events: ['job.finished', 'job.problem', 'system.error'] } }, replaced: [] });
+  });
+
+  it('inbox_events keeps a stored choice, none included, and falls back to the default for an unknown event', () => {
+    expect(parseSettings({ version: 1, general: { inbox_events: ['card.detected'] } }).general.inbox_events).toEqual(['card.detected']);
+    expect(parseSettings({ version: 1, general: { inbox_events: [] } }).general.inbox_events).toEqual([]);
+    const { settings, replaced } = normaliseSettings({ version: 1, general: { inbox_events: ['job.finished', 'job.exploded'], thumbnails: false } });
+    expect(settings.general).toMatchObject({ inbox_events: ['job.finished', 'job.problem', 'system.error'], thumbnails: false });
+    expect(replaced).toEqual([expect.stringMatching(/^replaced general\.inbox_events\.1 \(.+\) with default$/)]);
+  });
+
+  it('inbox_events seeds from AIM_INBOX_EVENTS, a comma-separated list of event names (R339)', () => {
+    expect(settingsFromEnv({ AIM_INBOX_EVENTS: ' job.problem , card.detected,' })).toEqual({ inbox_events: ['job.problem', 'card.detected'] });
+    expect(settingsFromEnv({ AIM_INBOX_EVENTS: '' })).toEqual({ inbox_events: [] });
+    const report = settingsFromEnvReport({ AIM_INBOX_EVENTS: 'job.finished,job.exploded', AIM_THUMBNAILS: 'off' });
+    expect(report.values).toEqual({ thumbnails: false });
+    expect(report.rejected).toEqual([{ env: 'AIM_INBOX_EVENTS', value: 'job.finished,job.exploded', message: expect.stringMatching(/.+/) }]);
   });
 
   it('instance ids must be unique across exporters, transforms and notifiers', () => {

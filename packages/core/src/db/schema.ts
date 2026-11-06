@@ -115,7 +115,30 @@ export const notificationLog = sqliteTable('notification_log', {
   job_id: integer('job_id'),
   ok: integer('ok'),
   error: text('error'),
+  // The kept entry this delivery belongs to; null when the inbox did not keep the event, and on
+  // every row from before migration 0005. No foreign key (R330): the prune deletes both.
+  notification_id: integer('notification_id'),
 });
+
+/**
+ * The notifications page's entries (Sprint 12): one row per event AIM raised that
+ * `general.inbox_events` keeps, written by the worker alone. `read_at` is null while unread.
+ */
+export const notifications = sqliteTable(
+  'notifications',
+  {
+    id: integer('id').primaryKey(),
+    ts: text('ts').notNull(),
+    event: text('event').notNull(),
+    level: text('level').notNull(),
+    title: text('title').notNull(),
+    body: text('body').notNull(),
+    job_id: integer('job_id'),
+    volume_id: text('volume_id'),
+    read_at: text('read_at'),
+  },
+  (t) => [index('ix_notifications_unread').on(t.id).where(sql`read_at is null`)],
+);
 
 export const importedFiles = sqliteTable(
   'imported_files',
@@ -176,3 +199,4 @@ export type ImportedFileRow = typeof importedFiles.$inferSelect;
 export type ImportedFileExporterRow = typeof importedFileExporters.$inferSelect;
 export type JobLogRow = typeof jobLog.$inferSelect;
 export type NotificationLogRow = typeof notificationLog.$inferSelect;
+export type NotificationRow = typeof notifications.$inferSelect;

@@ -2,10 +2,15 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { JobRow, VolumeRow } from './db/schema.ts';
 import {
   DEFAULT_BODY,
+  NOTIFICATION_KEEP_DAYS,
+  NOTIFICATION_KEEP_MAX,
   formatBytes,
   formatDuration,
   formatRate,
+  inAppText,
   jobTokens,
+  notificationHref,
+  notificationLevel,
   renderNotification,
   type NotifyEvent,
 } from './notifications.ts';
@@ -68,6 +73,118 @@ describe('renderNotification', () => {
   });
   it('applies filters to notification tokens', () => {
     expect(renderNotification('{card|upper} {missing|default:n/a}', { card: 'Card A' })).toBe('CARD A {missing|default:n/a}');
+  });
+});
+
+describe('in-app entries', () => {
+  const at = '2026-10-25T10:04:12.000Z';
+  const named = { id: 'vol-1', label: 'EOS_DIGITAL', nickname: 'Card A' } as unknown as VolumeRow;
+  const jobWith = (o: Partial<JobRow>) => ({ ...job, ...o }) as JobRow;
+  const entryOf = (e: NotifyEvent) => ({
+    level: notificationLevel(e),
+    ...inAppText(e),
+    href: notificationHref({ event: e.name, job_id: e.job?.id ?? null }),
+  });
+
+  it.each<[string, NotifyEvent, ReturnType<typeof entryOf>]>([
+    [
+      'a finished job',
+      { name: 'job.finished', at, job: jobWith({ status: 'success' }), volume },
+      { level: 'info', title: 'EOS_DIGITAL imported', body: '340 files (6.4 GB) in 4 min 12 s.', href: '/jobs/42' },
+    ],
+    [
+      'a finished job of one file',
+      { name: 'job.finished', at, job: jobWith({ status: 'success', files_done: 1, bytes_done: 512000, finished_at: '2026-10-25T10:00:51.000Z' }), volume },
+      { level: 'info', title: 'EOS_DIGITAL imported', body: '1 file (512 KB) in 51 s.', href: '/jobs/42' },
+    ],
+    [
+      'a partial job, with no reason',
+      { name: 'job.problem', at, job: jobWith({ status: 'partial', files_done: 338, files_failed: 2 }), volume: named },
+      { level: 'warn', title: 'Card A import partial', body: '338 files (6.4 GB) in 4 min 12 s. 2 failed.', href: '/jobs/42' },
+    ],
+    [
+      'a failed job: the reason, then the counts',
+      {
+        name: 'job.problem',
+        at,
+        job: jobWith({ status: 'failed', files_done: 12, files_failed: 3, bytes_done: 84e6, finished_at: '2026-10-25T10:00:51.000Z' }),
+        volume,
+        message: 'Device removed',
+      },
+      { level: 'error', title: 'EOS_DIGITAL import failed', body: 'Device removed. 12 files (84 MB) in 51 s. 3 failed.', href: '/jobs/42' },
+    ],
+    [
+      'an interrupted job with no volume and no end time',
+      { name: 'job.problem', at, job: jobWith({ status: 'failed', files_done: 5, bytes_done: 2.1e9, finished_at: null }), message: 'interrupted' },
+      { level: 'error', title: 'vol-1 import failed', body: 'Interrupted. 5 files (2.1 GB).', href: '/jobs/42' },
+    ],
+    [
+      'a problem whose row still says running',
+      { name: 'job.problem', at, job: jobWith({ status: 'running', files_done: 0, bytes_done: 0 }), volume, message: 'No space left on device.' },
+      { level: 'error', title: 'EOS_DIGITAL import failed', body: 'No space left on device. 0 files (0 B) in 4 min 12 s.', href: '/jobs/42' },
+    ],
+    [
+      'a finished job whose row is gone',
+      { name: 'job.finished', at, volume },
+      { level: 'info', title: 'EOS_DIGITAL imported', body: '', href: undefined },
+    ],
+    [
+      'a problem whose row is gone: the reason alone',
+      { name: 'job.problem', at, message: 'interrupted' },
+      { level: 'error', title: 'Card import failed', body: 'Interrupted.', href: undefined },
+    ],
+    [
+      'low disk',
+      { name: 'system.error', at, message: 'Only 3.2 GB free on /import' },
+      { level: 'error', title: 'System error', body: 'Only 3.2 GB free on /import', href: undefined },
+    ],
+    [
+      'a broken exporter, which names its job',
+      { name: 'system.error', at, job: jobWith({ status: 'running' }), volume, message: 'Exporter "NAS" (nas): /mnt/nas is not mounted' },
+      { level: 'error', title: 'System error', body: 'Exporter "NAS" (nas): /mnt/nas is not mounted', href: '/jobs/42' },
+    ],
+    [
+      'a system error with no message',
+      { name: 'system.error', at },
+      { level: 'error', title: 'System error', body: '', href: undefined },
+    ],
+    [
+      'a card with a nickname',
+      { name: 'card.detected', at, volume: named },
+      { level: 'info', title: 'Card A detected', body: '', href: '/cards' },
+    ],
+    [
+      'a card without a nickname',
+      { name: 'card.detected', at, volume },
+      { level: 'info', title: 'EOS_DIGITAL detected', body: '', href: '/cards' },
+    ],
+    [
+      'a card with neither nickname nor label',
+      { name: 'card.removable', at, volume: { id: 'drop-phone', label: null, nickname: '' } as unknown as VolumeRow },
+      { level: 'info', title: 'drop-phone safe to remove', body: '', href: '/cards' },
+    ],
+    [
+      'a card event with no volume at all',
+      { name: 'card.removable', at },
+      { level: 'info', title: 'Card safe to remove', body: '', href: '/cards' },
+    ],
+  ])('%s', (_, event, expected) => {
+    expect(entryOf(event)).toEqual(expected);
+  });
+
+  it('never prefixes the title with "AIM:" (R317)', () => {
+    expect(inAppText({ name: 'job.finished', at, job, volume }).title).not.toMatch(/^AIM/);
+  });
+
+  it('links an entry by its stored job id and event alone (R331)', () => {
+    expect(notificationHref({ event: 'job.problem', job_id: 7 })).toBe('/jobs/7');
+    expect(notificationHref({ event: 'card.removable', job_id: null })).toBe('/cards');
+    expect(notificationHref({ event: 'system.error', job_id: null })).toBeUndefined();
+    expect(notificationHref({ event: 'card.detected' })).toBe('/cards');
+  });
+
+  it('keeps 90 days and 1,000 entries', () => {
+    expect([NOTIFICATION_KEEP_DAYS, NOTIFICATION_KEEP_MAX]).toEqual([90, 1000]);
   });
 });
 

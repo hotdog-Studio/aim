@@ -35,6 +35,7 @@ import {
   trueWithin,
 } from './lifecycle.ts';
 import type { Stoppable } from './lifecycle.ts';
+import { countUnread } from './notifiers/inbox.ts';
 import { NotifyQueue } from './notifiers/queue.ts';
 import { builtinRegistry, linkPluginModules, loadDropIns, reportLoadErrors } from './plugins/load.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
@@ -445,6 +446,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       queue: queue.queued(),
       paused: isPaused(settings.get()),
       health: health.view(),
+      unread_notifications: countUnread(db),
     });
     health.start();
     undo.push(() => health.stop(), onPausedChange(settings, pushState));

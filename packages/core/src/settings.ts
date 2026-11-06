@@ -1,7 +1,10 @@
 import { z } from 'zod';
-import { DEFAULT_BODY, DEFAULT_EVENTS, DEFAULT_TITLE, NOTIFY_EVENTS } from './notifications.ts';
+import { DEFAULT_BODY, DEFAULT_EVENTS, DEFAULT_TITLE, NOTIFY_EVENTS, type NotifyEventName } from './notifications.ts';
 
 export const DEFAULT_EXTENSIONS = 'jpg,jpeg,heic,heif,png,dng,cr2,cr3,nef,arw,raf,orf,rw2,mp4,mov,mts,m2ts,insv,insp';
+
+// A function default, so no two parsed documents share an array (see TransformInstanceSchema).
+const defaultEvents = (): NotifyEventName[] => [...DEFAULT_EVENTS];
 
 export const GeneralSettingsSchema = z.object({
   auto_import: z.boolean().default(true),
@@ -16,6 +19,8 @@ export const GeneralSettingsSchema = z.object({
   drop_settle_s: z.number().int().min(5).max(3600).default(60),
   drop_rescan_s: z.number().int().min(30).max(86400).default(300),
   upload_resume_window_s: z.number().int().min(60).max(86400).default(1800),
+  /** The events the notifications page keeps (owner decision 1); a new notifier's default. */
+  inbox_events: z.array(z.enum(NOTIFY_EVENTS)).default(defaultEvents),
 });
 
 export const ExporterInstanceSchema = z.object({
@@ -44,7 +49,7 @@ export const NotifierInstanceSchema = z.object({
   type: z.string().min(1),
   name: z.string().min(1),
   enabled: z.boolean().default(true),
-  events: z.array(z.enum(NOTIFY_EVENTS)).default(DEFAULT_EVENTS),
+  events: z.array(z.enum(NOTIFY_EVENTS)).default(defaultEvents),
   title: z.string().default(DEFAULT_TITLE),
   body: z.string().default(DEFAULT_BODY),
   config: z.record(z.string(), z.unknown()).default({}),
@@ -216,7 +221,8 @@ export interface EnvRejection { env: string; value: string; message: string }
 
 /**
  * Like settingsFromEnv, plus every AIM_* value that was dropped and why, for
- * the worker to log. Each value is checked with its field's own schema.
+ * the worker to log. Each value is checked with its field's own schema; a list
+ * (`AIM_INBOX_EVENTS`) is comma-separated, and one bad item rejects the whole value.
  */
 export function settingsFromEnvReport(env: NodeJS.ProcessEnv): { values: Partial<GeneralSettings>; rejected: EnvRejection[] } {
   const values: Record<string, unknown> = {};
@@ -229,6 +235,7 @@ export function settingsFromEnvReport(env: NodeJS.ProcessEnv): { values: Partial
     let value: unknown = raw;
     if (inner instanceof z.ZodBoolean) value = parseEnvBool(raw);
     else if (inner instanceof z.ZodNumber) value = raw.trim() === '' ? Number.NaN : Number(raw);
+    else if (inner instanceof z.ZodArray) value = raw.split(',').map((item) => item.trim()).filter((item) => item !== '');
     if (value === undefined) {
       rejected.push({ env: name, value: raw, message: 'Expected true/false, 1/0, on/off or yes/no' });
       continue;

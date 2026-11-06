@@ -1,8 +1,9 @@
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { EXPECTED_SCHEMA_VERSION, coreMigrationsFolder, migrateDb, openDb } from '@aim/core/db';
+import { EXPECTED_SCHEMA_VERSION, migrateDb, openDb } from '@aim/core/db';
+import { firstMigrations } from '../../../../../../test/helpers/migrations.ts';
 import { getDb, resetDbForTests } from '../../../server/db.ts';
 import { GET, runtime } from './route.ts';
 
@@ -33,16 +34,6 @@ function migrateAsWorker(file = path.join(configDir, 'aim.db'), migrationsFolder
   }
 }
 
-/** A copy of core's migrations whose journal lists only its first `n` entries: the worker part-way through. */
-async function firstMigrations(n: number): Promise<string> {
-  const folder = path.join(configDir, 'migrations');
-  await cp(coreMigrationsFolder(), folder, { recursive: true });
-  const journalFile = path.join(folder, 'meta', '_journal.json');
-  const journal = JSON.parse(await readFile(journalFile, 'utf8')) as { entries: unknown[] };
-  await writeFile(journalFile, JSON.stringify({ ...journal, entries: journal.entries.slice(0, n) }));
-  return folder;
-}
-
 describe('GET /api/health', () => {
   it('runs on the nodejs runtime', () => {
     expect(runtime).toBe('nodejs');
@@ -60,7 +51,8 @@ describe('GET /api/health', () => {
 
   it('is 503 migrating while the schema is behind, until the worker has applied the rest', async () => {
     expect(EXPECTED_SCHEMA_VERSION).toBeGreaterThan(1); // so that a strict prefix applies something
-    migrateAsWorker(path.join(configDir, 'aim.db'), await firstMigrations(EXPECTED_SCHEMA_VERSION - 1));
+    // The worker part-way through: core's migrations but the newest.
+    migrateAsWorker(path.join(configDir, 'aim.db'), firstMigrations(EXPECTED_SCHEMA_VERSION - 1, configDir));
     const res = await health();
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { NOTIFY_EVENTS, type NotificationView } from './notifications.ts';
 
 export const JOB_STATUSES = ['queued', 'running', 'success', 'partial', 'failed', 'cancelled'] as const;
 export type JobStatus = (typeof JOB_STATUSES)[number];
@@ -17,13 +18,21 @@ export interface ExporterProgress { id: string; name: string; status: 'pending' 
 /** `waiting`: set while a receiving upload has had no chunk for 60 s: the row shows "Waiting for the browser" and when the job gives up (ISO). */
 export interface JobView { id: number; volume_id: string; status: JobStatus; phase: JobPhase; files_done: number; files_total: number; bytes_done: number; bytes_total: number; rate_bps: number; eta_s: number | null; current_file?: string; exporters: ExporterProgress[]; waiting?: { reason: 'browser'; gives_up_at: string } }
 export interface HealthView { worker_version: string; schema: number; immich: Record<string, { ok: boolean; message: string; checked_at: string }>; roots: Record<string, { path: string; free_bytes: number; mounted: boolean }>; notifiers: Record<string, { ok: boolean; error?: string; at: string }> }
-export interface StateSnapshot { devices: DeviceView[]; jobs: JobView[]; queue: number[]; paused: boolean; health: HealthView }
+/** `unread_notifications`: how many kept notifications are unread (the bell's count). */
+export interface StateSnapshot { devices: DeviceView[]; jobs: JobView[]; queue: number[]; paused: boolean; health: HealthView; unread_notifications: number }
+/**
+ * `notification`: a kept entry, new (`update: false`) or again with a delivery's outcome
+ * (`update: true`: not a new entry); `notifications_read`: entries were marked read. Both
+ * carry the unread count after the change.
+ */
 export type AimEvent =
   | { type: 'device'; device: DeviceView }
   | { type: 'device_removed'; id: string }
   | { type: 'job'; job: JobView }
   | { type: 'log'; job_id: number; ts: string; level: string; line: string }
-  | { type: 'state'; state: StateSnapshot };
+  | { type: 'state'; state: StateSnapshot }
+  | { type: 'notification'; notification: NotificationView; unread: number; update: boolean }
+  | { type: 'notifications_read'; unread: number };
 
 export const ImportCommandSchema = z.object({ exporters: z.array(z.string()).optional() });
 export type ImportCommand = z.infer<typeof ImportCommandSchema>;
@@ -51,6 +60,22 @@ export const JobFilesQuerySchema = z.object({
   view: z.enum(['list', 'tree']).default('list'),
 });
 export type JobFilesQuery = z.infer<typeof JobFilesQuerySchema>;
+
+/** `GET /api/notifications`: newest first, the unread entries unless `show=all`, optionally one event (R333). */
+export const NotificationsQuerySchema = z.object({
+  show: z.enum(['unread', 'all']).default('unread'),
+  event: z.enum(NOTIFY_EVENTS).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  per_page: z.coerce.number().int().min(1).max(200).default(50),
+});
+export type NotificationsQuery = z.infer<typeof NotificationsQuerySchema>;
+
+/** `POST /api/notifications/read` and the worker's `/notifications/read`: some entries, or every one up to an id (R319, R333). */
+export const MarkReadBodySchema = z.union([
+  z.object({ ids: z.array(z.number().int().positive()).min(1) }),
+  z.object({ up_to: z.number().int().positive() }),
+]);
+export type MarkReadBody = z.infer<typeof MarkReadBodySchema>;
 
 export const LayoutPreviewBodySchema = z.object({ layout: z.unknown(), root: z.string().optional() });
 export type LayoutPreviewBody = z.infer<typeof LayoutPreviewBodySchema>;
