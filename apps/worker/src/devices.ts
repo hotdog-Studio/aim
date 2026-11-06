@@ -1,8 +1,6 @@
 import { eq, inArray } from 'drizzle-orm';
 import { volumes } from '@aim/core/db';
 import type { Db, VolumeRow } from '@aim/core/db';
-import { parseRevision, revisionOf } from '@aim/core/drop';
-import type { DropState } from '@aim/core/drop';
 import type { DeviceState, DeviceView, JobStatus } from '@aim/core/events';
 import type { NotifyEvent } from '@aim/core/notifications';
 import { BusyError, CAMERA_BUSY_MESSAGE } from '@aim/core/plugins';
@@ -11,9 +9,9 @@ import { CardRulesSchema, resolveSettings } from '@aim/core/rules';
 import type { CardRules, ResolvedSettings } from '@aim/core/rules';
 import type { AppSettings } from '@aim/core/settings';
 import type { Bus, LogLevel } from './bus.ts';
-import { parseDropState } from './drop-state.ts';
+import { DropFolders, dropOf } from './devices-drop.ts';
+import type { DropMemory } from './devices-drop.ts';
 import { ConflictError, NotFoundError, messageOf } from './errors.ts';
-import { USER_CANCEL } from './jobs.ts';
 
 export interface Device {
   info: DeviceInfo;
@@ -28,21 +26,8 @@ export interface Device {
   seenAt: number;
   /** The volume was first seen with this plug-in, so `ask_on_new_card` holds it until it has rules. */
   isNew: boolean;
-  /**
-   * A drop folder's revision the manager last acted on: sent through the gate, found imported
-   * (R279), or finished a job at (R284). A settled poll at this revision never admits it again.
-   */
-  actedRevision?: string;
-  /** A drop folder's revision when its job opened it (R278): the fingerprint the job's finish stores. */
-  jobRevision?: string;
-  /** What a drop folder showed at `actedRevision` before it began to settle again. */
-  beforeSettling?: { state: DeviceState; message?: string };
-  /**
-   * A drop folder's latest finished job with a revision (a cancelled one aside), the revision its
-   * files stand for and the job it retried, if it was a retry, while this process knows it: what a
-   * retry of that job, or of the job it retried, stores when it succeeds (R308, R312, R350).
-   */
-  lastJob?: { id: number; revision: string; retryOf?: number };
+  /** A drop folder's revisions and latest job, as `devices-drop.ts` keeps them; no other card has one. */
+  drop?: DropMemory;
 }
 
 export interface DeviceManagerDeps {
@@ -62,6 +47,7 @@ export interface DeviceManagerDeps {
 }
 
 export { ConflictError } from './errors.ts';
+export { showsSettling } from './devices-drop.ts';
 
 const DUPLICATE_ID_WARNING = 'Another connected card has the same ID';
 
@@ -70,26 +56,6 @@ const UPLOAD_MESSAGE = 'Upload';
 
 /** Why a job fails when its card is pulled (R6), and why an open that ended after the pull fails. */
 export const DEVICE_REMOVED = 'Device removed';
-
-/** What a drop folder's row says while its fingerprint has not held for `drop_settle_s` (spec: Drop source). */
-export const SETTLING_MESSAGE = 'Settling…';
-
-/** A drop folder that shows "Settling…": Import ▾ imports it at once (spec: Drop source, Settling). */
-export function showsSettling(device: Device): boolean {
-  return device.info.sourceKind === 'drop' && device.state === 'detected' && device.message === SETTLING_MESSAGE;
-}
-
-/**
- * What a drop card's stored state holds (R279, R344): the revision its last job imported, or a
- * user cancelled its job at, and which of the two.
- */
-function storedDrop(row: VolumeRow): { revision: string; cancelled: boolean } | undefined {
-  const state = parseDropState(row.source_state);
-  return state === undefined ? undefined : { revision: revisionOf(state.fingerprint), cancelled: state.outcome === 'cancelled' };
-}
-
-/** What the dashboard shows of a drop folder that a poll can change. */
-const shownOf = (device: Device): string => `${device.state}\n${device.message ?? ''}\n${device.info.size ?? ''}`;
 
 /** A device seen in this poll, with the source that reported it. */
 interface PolledDevice {
@@ -150,6 +116,8 @@ export class DeviceManager {
   private readonly deps: DeviceManagerDeps;
   private readonly now: () => number;
   private readonly log: (level: LogLevel, line: string) => void;
+  /** The drop folders' part of the manager: how a folder settles, is gated and remembers its jobs. */
+  private readonly drops: DropFolders;
   private timer: ReturnType<typeof setInterval> | null = null;
   private inflight: Tick | null = null;
   /** Set by `stop()` for good: nothing is polled, mounted or enqueued after it. */
@@ -159,6 +127,25 @@ export class DeviceManager {
     this.deps = deps;
     this.now = deps.now ?? Date.now;
     this.log = deps.log ?? defaultLog;
+    this.drops = new DropFolders({
+      db: deps.db,
+      now: this.now,
+      inGate: (device) => this.gating.has(device) || this.queued.has(device),
+      put: (key, device, source) => {
+        this.devices.set(key, device);
+        this.sourceOf.set(device, source);
+      },
+      recordVolume: (device) => this.recordVolume(device),
+      admitLater: (key, device, source, row) => this.admitLater(key, device, source, row),
+      admit: (key, device, source, row) => this.admit(key, device, source, row),
+      startOrWait: (device, row) => {
+        const rules = parseRules(row.rules);
+        return this.startOrWait(device, resolveSettings(this.deps.settings(), rules), rules);
+      },
+      reevaluate: (key, device) => this.reevaluateOne(key, device),
+      emit: (device) => this.emitDevice(device),
+      release: (device) => this.release(device),
+    });
   }
 
   private iso(): string {
@@ -233,7 +220,7 @@ export class DeviceManager {
    * (R162) and it is queued for the add-time gate, which keeps `isNew` from the plug-in.
    */
   private refresh(key: string, device: Device, info: DeviceInfo, source: Source): Promise<void> | undefined {
-    if (info.sourceKind === 'drop') return this.refreshDrop(key, device, info, source);
+    if (info.sourceKind === 'drop') return this.drops.refresh(key, device, info, source);
     const busyChanged = (device.info.busy === true) !== (info.busy === true);
     device.info = info;
     device.seenAt = this.now();
@@ -244,153 +231,6 @@ export class DeviceManager {
     }
     if (busyChanged) this.emitDevice(device);
     return undefined;
-  }
-
-  /**
-   * Takes a connected drop folder's polled info. A change of what its row shows (state, message,
-   * size) is announced; a revision it was not acted on yet admits it again (`followDrop`).
-   */
-  private refreshDrop(key: string, device: Device, info: DeviceInfo, source: Source): Promise<void> | undefined {
-    const shown = shownOf(device);
-    device.info = info;
-    device.seenAt = this.now();
-    const admission = this.followDrop(key, device, source);
-    if (admission === undefined && shownOf(device) !== shown) this.emitDevice(device);
-    return admission;
-  }
-
-  /**
-   * What the polled info means for the folder (spec: Drop source, Settling). A job (which stores the
-   * revision it opened at, R278) and the gate leave it be; a settling folder shows "Settling…",
-   * except an ignored one; a settled revision the folder was not acted on yet is `done` at the
-   * stored fingerprint (R279) or admitted again; one it settled back at shows again what it showed
-   * then, and a waiting folder is then re-evaluated on the settings of the moment, as a settings
-   * change would have, with no second `card.detected` (R309).
-   */
-  private followDrop(key: string, device: Device, source: Source): Promise<void> | undefined {
-    if (device.state === 'importing' || this.gating.has(device) || this.queued.has(device)) return undefined;
-    if (device.info.settling === true) {
-      this.showSettling(device);
-      return undefined;
-    }
-    if (device.info.revision !== device.actedRevision) return this.admitDrop(key, device, source, this.recordVolume(device));
-    const before = device.beforeSettling;
-    if (before === undefined) return undefined;
-    device.state = before.state;
-    device.message = before.message;
-    device.beforeSettling = undefined;
-    if (before.state !== 'waiting') return undefined;
-    this.emitDevice(device);
-    return this.reevaluateOne(key, device).then(() => undefined);
-  }
-
-  /** "Settling…", keeping what the folder showed at the revision it was acted on. */
-  private showSettling(device: Device): void {
-    if (device.state === 'ignored') return;
-    if (device.state !== 'detected') device.beforeSettling = { state: device.state, message: device.message };
-    device.state = 'detected';
-    device.message = SETTLING_MESSAGE;
-  }
-
-  /**
-   * "Settling…" for a drop folder its gate found settling again (CAN WAIT 9): the revision it was
-   * gated at is not acted on, so the folder is admitted again once it has settled, even back there.
-   */
-  private resettle(device: Device): void {
-    device.actedRevision = undefined;
-    this.showSettling(device);
-    this.emitDevice(device);
-  }
-
-  /**
-   * A settled drop folder at a revision it was not acted on: `done` at once when that revision is
-   * its stored fingerprint (R279: no open, no job, no `card.detected`; its caller announces it),
-   * else queued for the add-time gate. An ignored folder goes to the gate, which sets it aside.
-   */
-  private admitDrop(key: string, device: Device, source: Source, row: VolumeRow): Promise<void> | undefined {
-    if (this.doneAtStored(device, row)) return undefined;
-    this.readyDrop(device);
-    return this.admitLater(key, device, source, row);
-  }
-
-  /**
-   * `done` when the folder's settled revision is its stored fingerprint and it is not ignored
-   * (R279): "Cancelled" when a user cancelled its job at that revision (R344). Its row's size and
-   * last_seen follow the live view, as at an admission. True when it is done.
-   */
-  private doneAtStored(device: Device, row: VolumeRow): boolean {
-    const { revision, size } = device.info;
-    const stored = storedDrop(row);
-    if (row.ignored || revision === undefined || revision !== stored?.revision) return false;
-    this.deps.db.update(volumes).set({ size, last_seen: this.iso() }).where(eq(volumes.id, device.info.id)).run();
-    device.actedRevision = revision;
-    device.beforeSettling = undefined;
-    device.session = undefined;
-    device.state = 'done';
-    device.message = stored.cancelled ? USER_CANCEL : undefined;
-    return true;
-  }
-
-  /**
-   * Readies a settled drop folder for the gate at its current revision: it is opened again (a drop
-   * session holds nothing, so a new open replaces the old one), `card.detected` follows (a new or
-   * changed folder has settled), then it is started or left waiting.
-   */
-  private readyDrop(device: Device): void {
-    device.actedRevision = device.info.revision;
-    device.beforeSettling = undefined;
-    device.session = undefined;
-    device.state = 'detected';
-    device.message = undefined;
-  }
-
-  /**
-   * The gate again for a drop folder (R33), by the drop rules: a settling one shows "Settling…" and
-   * is not opened (an un-ignored one has no state to go back to, so it is decided once it has
-   * settled); a waiting one at the revision it was gated at starts or waits afresh; any other (an
-   * un-ignored folder, one that settled at another revision while it waited) is `done` at its
-   * stored fingerprint (R279) or goes through the gate.
-   */
-  private async regateDrop(key: string, device: Device, source: Source, row: VolumeRow): Promise<void> {
-    if (device.info.settling === true) {
-      if (device.state === 'ignored') {
-        device.state = 'detected';
-        device.actedRevision = undefined;
-      }
-      this.showSettling(device);
-      this.emitDevice(device);
-      return;
-    }
-    if (device.state === 'waiting' && device.info.revision === device.actedRevision) {
-      const rules = parseRules(row.rules);
-      await this.startOrWait(device, resolveSettings(this.deps.settings(), rules), rules);
-      return;
-    }
-    if (this.doneAtStored(device, row)) {
-      this.emitDevice(device);
-      return;
-    }
-    this.readyDrop(device);
-    await this.admit(key, device, source, row);
-  }
-
-  /**
-   * A drop folder the poll found: "Settling…" while its fingerprint has not held (not gated), else
-   * `done` at its stored fingerprint or gated (`admitDrop`).
-   */
-  private addDrop(key: string, info: DeviceInfo, source: Source): Promise<void> | undefined {
-    const device: Device = { info, state: 'detected', seenAt: this.now(), isNew: false };
-    this.devices.set(key, device);
-    this.sourceOf.set(device, source);
-    const row = this.recordVolume(device);
-    if (info.settling === true) {
-      device.message = SETTLING_MESSAGE;
-      this.emitDevice(device);
-      return undefined;
-    }
-    const admission = this.admitDrop(key, device, source, row);
-    if (admission === undefined) this.emitDevice(device);
-    return admission;
   }
 
   /**
@@ -456,7 +296,7 @@ export class DeviceManager {
       this.addUngated(key, info, source, UPLOAD_MESSAGE);
       return undefined;
     }
-    if (info.sourceKind === 'drop') return this.addDrop(key, info, source);
+    if (info.sourceKind === 'drop') return this.drops.add(key, info, source);
     const device: Device = { info, state: 'detected', seenAt: this.now(), isNew: false };
     this.devices.set(key, device);
     this.sourceOf.set(device, source);
@@ -611,7 +451,7 @@ export class DeviceManager {
     // A drop folder that began to settle again while it was gated takes no job and sends nothing:
     // it is admitted once it has settled, at whatever revision that is.
     if (device.info.settling === true) {
-      this.resettle(device);
+      this.drops.resettle(device);
       return;
     }
     this.deps.notify?.({ name: 'card.detected', at: this.iso(), volume: current });
@@ -716,7 +556,7 @@ export class DeviceManager {
     if (row.ignored) {
       if (device.state !== 'ignored') await this.setIgnored(key, device, source);
     } else if (device.info.sourceKind === 'drop') {
-      await this.regateDrop(key, device, source, row);
+      await this.drops.regate(key, device, source, row);
     } else if (device.state === 'ignored') {
       // `admit` re-checks the card after each await, as on a plug-in.
       device.state = 'detected';
@@ -836,7 +676,7 @@ export class DeviceManager {
    */
   async openSession(id: string): Promise<SourceSession> {
     const device = this.require(id);
-    if (device.info.sourceKind === 'drop') device.jobRevision = device.info.revision;
+    if (device.info.sourceKind === 'drop') dropOf(device).jobRevision = device.info.revision;
     if (device.session) return device.session;
     const source = this.sourceOf.get(device);
     if (!source) throw new Error(`No source for device ${id}`);
@@ -918,7 +758,7 @@ export class DeviceManager {
     device.jobId = jobId;
     device.state = 'importing';
     device.message = undefined;
-    device.beforeSettling = undefined;
+    if (device.drop) device.drop.beforeSettling = undefined;
     device.isNew = false;
     this.emitDevice(device);
   }
@@ -949,7 +789,7 @@ export class DeviceManager {
       return;
     }
     if (device.info.sourceKind === 'drop') {
-      await this.finishDrop(device, { state, status, message, retried: opts.retryOf });
+      await this.drops.finish(device, { state, status, message, retried: opts.retryOf });
       return;
     }
     device.jobId = undefined;
@@ -969,71 +809,13 @@ export class DeviceManager {
   }
 
   /**
-   * A drop folder's job ended (R284): `done` or `error` with the job's message, released (its
-   * session holds nothing) and never "Safe to remove". A success or partial stores the revision its
-   * files stand for (`jobRevisionOf`); a retry of a job that is not the folder's latest stores none,
-   * so a later job's fingerprint is never moved back (R312). A user cancel stores the revision acted
-   * on as cancelled, so the folder stays "Cancelled" across a restart (R344); a failure stores
-   * nothing. Whatever the end, the folder is not admitted again until its revision changes: a job
-   * that never opened it counts as acting on the revision polled. A retry (`retried`, the job it
-   * retries) walked nothing, so it leaves the revision acted on, and a cancelled one the stored
-   * state, as they were.
-   */
-  private async finishDrop(
-    device: Device,
-    end: { state: DeviceState; status: JobStatus; message?: string; retried?: number },
-  ): Promise<void> {
-    const { status, retried } = end;
-    const revision = this.jobRevisionOf(device, device.jobId, retried, status);
-    if (retried === undefined) device.actedRevision = device.jobRevision ?? device.info.revision;
-    if (status === 'success' || status === 'partial') this.storeFingerprint(device.info.id, revision, 'imported');
-    else if (status === 'cancelled' && retried === undefined) this.storeFingerprint(device.info.id, device.actedRevision, 'cancelled');
-    device.jobRevision = undefined;
-    device.jobId = undefined;
-    device.state = end.state;
-    device.message = end.message;
-    await this.release(device);
-    this.emitDevice(device);
-  }
-
-  /**
-   * The revision a drop job's files stand for: the revision it opened the folder at (R278), or a
-   * retry's, that of the job it retries when that job, or the job that job retried, is the
-   * folder's latest (`lastJob`) and this process finished it (R308, R312, R350). The job becomes the
-   * latest unless it was cancelled: its files were left and a retry runs none of them.
-   */
-  private jobRevisionOf(device: Device, jobId: number | undefined, retried: number | undefined, status: JobStatus): string | undefined {
-    const revision = retried === undefined ? device.jobRevision : this.latestRevision(device, retried);
-    if (jobId !== undefined && revision !== undefined && status !== 'cancelled') device.lastJob = { id: jobId, revision, retryOf: retried };
-    return revision;
-  }
-
-  /** The revision job `id` stands for when it, or a retry of it, is the drop folder's latest finished job; undefined otherwise. */
-  private latestRevision(device: Device, id: number): string | undefined {
-    const { lastJob } = device;
-    return lastJob?.id === id || lastJob?.retryOf === id ? lastJob.revision : undefined;
-  }
-
-  /**
    * Forget history for a drop folder (R304): with its stored fingerprint gone, its revisions are
    * forgotten too, so the next poll admits it as new and its job imports it in full. A job running
    * keeps the revision it opened at.
    */
   forgetDrop(id: string): void {
     const device = this.get(id);
-    if (device?.info.sourceKind !== 'drop') return;
-    device.actedRevision = undefined;
-    device.beforeSettling = undefined;
-    device.lastJob = undefined;
-    if (device.state !== 'importing') device.jobRevision = undefined;
-  }
-
-  /** `volumes.source_state` = the fingerprint `revision` stands for, imported or cancelled now (R246, R344). */
-  private storeFingerprint(volumeId: string, revision: string | undefined, outcome: 'imported' | 'cancelled'): void {
-    const fingerprint = revision === undefined ? undefined : parseRevision(revision);
-    if (fingerprint === undefined) return;
-    const state: DropState = { fingerprint, imported_at: this.iso(), outcome };
-    this.deps.db.update(volumes).set({ source_state: JSON.stringify(state) }).where(eq(volumes.id, volumeId)).run();
+    if (device?.info.sourceKind === 'drop') this.drops.forget(device);
   }
 
   hasExportersEnabled(): boolean {
