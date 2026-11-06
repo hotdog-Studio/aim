@@ -690,13 +690,15 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
   `card.removable` do not apply.
 - A drop folder is scanned whole: `general.require_dcim` does not apply. Hidden files, and
   extensions outside the import list, are ignored as on a card.
+- With `general.ask_on_new_card` on, a new folder with no rules waits for you once. As soon as a
+  job of it has started, it is no longer new: later changes import as they would on a known card.
 
 ### Settling
 
 - A folder is offered for import only once its fingerprint has held for `general.drop_settle_s`
   (Drop folder settle in Settings, Import behaviour; 60 seconds by default, 5 to 3600). The
-  fingerprint is the number of entries, their total bytes and the newest modified time over
-  everything in the folder, hidden entries included.
+  fingerprint is the number of entries and their total bytes over everything in the folder, hidden
+  entries included, and the newest modified time of anything in it but a folder.
 - Until then the folder is `detected` and its row reads "Settling…". Syncthing writes a file in
   transit as a hidden `.syncthing.*.tmp`, which changes the fingerprint as it grows, so a folder
   mid-sync keeps settling.
@@ -717,25 +719,29 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
   once the drop folder can be read. A drop folder that no longer exists takes them at once.
 - At shutdown the worker waits at most 10 seconds for a walk in progress, such as one stuck on a
   hung network share, then logs it and shuts down anyway.
-- The card folder's own modified time is not part of the fingerprint. Renaming a file directly
-  inside a card folder therefore changes nothing it measures, and goes unnoticed until something
-  else in the folder changes; the file is then imported again under its new name. A rename inside a
-  subfolder changes that subfolder's modified time, so it is noticed as any other change is.
+- No folder's modified time is part of the fingerprint, the card folder's own included, so renaming
+  a file anywhere in a card folder changes nothing it measures and starts no job. Moving one into a
+  new subfolder adds an entry, so the folder settles and is offered again; that job, and any later
+  one, finds the file already imported (see "Files stay where they are").
 
 ### The stored fingerprint
 
 - A job that ends `success` or `partial` stores the fingerprint it started from on the card
-  (`volumes.source_state`); a cancelled, failed or interrupted one stores nothing.
+  (`volumes.source_state`) as imported. A job you cancel stores it as cancelled (one cancelled before
+  it opened the folder, the fingerprint the folder had then); a failed or interrupted one stores
+  nothing.
 - A retry that ends `success` or `partial` stores the fingerprint of the job it retries, when that
-  job is the folder's latest and the worker has run since it finished; a retry after a restart
-  stores nothing, so the folder settles once more at the next restart and its job skips everything.
+  job, or a retry of it, is the folder's latest and the worker has run since it finished; a retry
+  after a restart stores nothing, so the folder settles once more at the next restart and its job
+  skips everything. A retry you cancel leaves the stored fingerprint as it was.
 - A cancelled or failed job leaves the row at "Cancelled" or the job's error, and the folder is not
-  offered again until its fingerprint changes, you use Import ▾ or Retry failed on the job, or the
-  worker restarts with the folder's fingerprint differing from the stored one. A card is plugged in
-  again; a folder is not, so a folder whose import failed while a destination was down waits for one
-  of those.
-- After a restart or an upgrade, a folder whose fingerprint matches the stored one shows "Imported"
-  at once, with no job and no notification; any other settles and imports.
+  offered again until its fingerprint changes or you use Import ▾ or Retry failed on the job. A
+  cancel holds across a restart too; a failure does not: after a restart the folder settles and
+  imports again, its job skipping what landed. A card is plugged in again; a folder is not, so a
+  folder whose import failed while a destination was down waits for one of those.
+- After a restart or an upgrade, a folder whose fingerprint matches the stored one shows "Imported",
+  or "Cancelled" when you cancelled its job there, at once, with no job and no notification; any
+  other settles and imports.
 
 ### Rescans and new files
 
@@ -746,14 +752,15 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
   imports only the new files. With auto-import off, files added to a folder waiting for Import ▾ are
   noticed up to a rescan late.
 - Files that land while a job runs wait for the next rescan.
-- A drop-folder job lists only the files it acted on: the new ones, and those that failed or were
-  ignored. The files it skipped as already imported have no rows, so a camera roll of 20,000 photos
+- A drop-folder job lists only the files it acted on: the new ones, those that failed, and those it
+  ignored, each ignored file once per card. The files it skipped as already imported, and the
+  ignored files an earlier job of the card listed, have no rows, so a camera roll of 20,000 photos
   is not listed again on every burst.
-- Skipped counts the files already imported, which have no rows, and any new file every exporter
-  found already at the destination, which is listed. When some were skipped and none is listed, the
-  job page's Files tab reads `Skipped N (not listed)`, with no filter behind it; otherwise the
-  Skipped filter lists the rows there are and `(M not listed)` follows it when some are not listed.
-  The Skipped tile shows N.
+- Skipped counts the files already imported and the ignored files listed before, which have no
+  rows, and any new file every exporter found already at the destination, which is listed. When
+  some were skipped and none is listed, the job page's Files tab reads `Skipped N (not listed)`,
+  with no filter behind it; otherwise the Skipped filter lists the rows there are and
+  `(M not listed)` follows it when some are not listed. The Skipped tile shows N.
 - A card's job still lists every file found on it.
 
 ### Files stay where they are
@@ -764,6 +771,10 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
 - Dedupe keys on each file's path, size and modified time, so whatever writes the folder must keep
   modified times. Syncthing and `rsync -a` do. A tool that rewrites them makes AIM import the files
   again, as a camera with a reset clock does.
+- In a drop folder a file with the size and modified time of a file the card already imported under
+  another path counts as already imported, so a file renamed or moved within its card folder is
+  never imported again. A different file with the same size and the same modified time, to the
+  millisecond, would be taken for it; camera files practically never collide like that.
 
 ### Deleting a folder during its import
 

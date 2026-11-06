@@ -13,6 +13,7 @@ import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { parseContentRange } from './api.ts';
 import { ChunkRangeError } from './errors.ts';
+import { DirSession } from './sources/dir-session.ts';
 
 const BASIC = { basic: { 'DCIM/100X/A.JPG': 'x' } };
 
@@ -212,6 +213,40 @@ describe('GET /events', () => {
     const deadline = Date.now() + 1000;
     while (worker.bus.listenerCount() !== before && Date.now() < deadline) await delay(20);
     expect(worker.bus.listenerCount()).toBe(before);
+  });
+});
+
+describe('device and volume routes', () => {
+  it('round-trips a device id with URL-special characters, encoded once, through the import and volume routes', async () => {
+    // A space, `#` and `?` (no Windows folder name holds a `?`, so this source names the card), and
+    // a `%41` that a second decode would turn into `A`.
+    const id = 'fake-my card #1 ?x=%41&y';
+    let card = '';
+    worker = await startWorker({
+      // The card's folder sits in the worker's temp dir, beside the fake dir, so the stop removes it.
+      prepare: async (fakeDir) => {
+        card = path.join(path.dirname(fakeDir), 'card');
+        await mkdir(path.join(card, 'DCIM', '100X'), { recursive: true });
+        await writeFile(path.join(card, 'DCIM', '100X', 'A.JPG'), 'x');
+      },
+      sources: [
+        {
+          kind: 'fake',
+          poll: async () => [{ id, sourceKind: 'fake', label: 'my card' }],
+          open: async (dev) => new DirSession(dev.id, card, async () => {}),
+        },
+      ],
+    });
+    await worker.waitFor((s) => s.devices.some((d) => d.id === id && d.state === 'waiting'));
+
+    const imported = await worker.post(`/devices/${encodeURIComponent(id)}/import`, {});
+    expect(imported.status).toBe(202);
+    const { job_id: jobId } = (await imported.json()) as { job_id: number };
+    expect(await worker.finishedJob(id)).toMatchObject({ id: jobId, volume_id: id });
+
+    const patched = await worker.send('PATCH', `/volumes/${encodeURIComponent(id)}`, { nickname: 'Holiday' });
+    expect(patched.status).toBe(200);
+    expect(await patched.json()).toMatchObject({ id, nickname: 'Holiday' });
   });
 });
 

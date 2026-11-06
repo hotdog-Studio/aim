@@ -1340,6 +1340,13 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     const text = sourceState();
     return text === null ? null : (JSON.parse(text) as { fingerprint: unknown }).fingerprint;
   };
+  /** The stored state's fingerprint and outcome, without its time; null when nothing is stored. */
+  const storedAs = (): unknown => {
+    const text = sourceState();
+    if (text === null) return null;
+    const { fingerprint, outcome } = JSON.parse(text) as { fingerprint: unknown; outcome: unknown };
+    return { fingerprint, outcome };
+  };
   const storeA = (extra: Partial<typeof volumes.$inferInsert> = {}): void => {
     db.insert(volumes)
       .values({ id: ID, source_state: JSON.stringify({ fingerprint: FINGERPRINT_A, imported_at: '2025-12-31T00:00:00.000Z' }), ...extra })
@@ -1363,6 +1370,17 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     expect(events).toEqual([{ type: 'device', device: expect.objectContaining({ id: ID, state: 'detected', message: 'Settling…', size: 10 }) }]);
     expect(db.select().from(volumes).where(eq(volumes.id, ID)).get()).toMatchObject({ label: 'phone', model: 'Drop folder', fstype: 'drop', size: 10 });
     expect({ opens: src.opens, enqueued, notified }).toEqual({ opens: 0, enqueued: [], notified: [] });
+  });
+
+  it("refreshes the row's size and last_seen when it shows a folder done at its stored fingerprint, as the live view has them (CAN WAIT 10)", async () => {
+    storeA({ ignored: 1 });
+    const dm = make([drop(folder(A))]);
+    await dm.tick();
+    clock += 60_000;
+    db.update(volumes).set({ ignored: 0 }).where(eq(volumes.id, ID)).run();
+    await dm.reevaluate(ID);
+    expect(dm.get(ID)?.state).toBe('done');
+    expect(db.select().from(volumes).where(eq(volumes.id, ID)).get()).toMatchObject({ size: 10, last_seen: '2026-01-01T00:01:00.000Z' });
   });
 
   it('announces a settling folder again when its size changes', async () => {
@@ -1403,7 +1421,7 @@ describe('a drop folder settles, is gated once per revision and remembers what i
   it.each(['success', 'partial'] as const)('stores the fingerprint after a %s job and shows done, never removable (R284)', async (status) => {
     const { dm } = await importingAtA();
     await dm.jobFinished(ID, status);
-    expect(JSON.parse(sourceState() ?? 'null')).toEqual({ fingerprint: FINGERPRINT_A, imported_at: '2026-01-01T00:00:00.000Z' });
+    expect(JSON.parse(sourceState() ?? 'null')).toEqual({ fingerprint: FINGERPRINT_A, imported_at: '2026-01-01T00:00:00.000Z', outcome: 'imported' });
     expect(dm.get(ID)).toMatchObject({ state: 'done', message: undefined, jobId: undefined, session: undefined });
     expect(notified.map((n) => n.name)).toEqual(['card.detected']);
   });
@@ -1510,7 +1528,7 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     expect({ opens: src.opens, enqueued, notified }).toEqual({ opens: 0, enqueued: [], notified: [] });
   });
 
-  it('gates an un-ignored folder that settled at a new revision: card.detected, then the job', async () => {
+  it('gates a folder un-ignored at a revision that only went through the gate, never imported: card.detected, then the job (R310)', async () => {
     db.insert(volumes).values({ id: ID, ignored: 1 }).run();
     const src = drop(folder(A));
     const dm = make([src]);
@@ -1521,30 +1539,66 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     expect(notified.map((n) => n.name)).toEqual(['card.detected']);
   });
 
-  it('leaves a folder that began to settle during its gate settling on a settings change: no auto-import', async () => {
-    settingsDoc.general.auto_import = false;
+  /** A manager whose folder's first gate is held in its open: `finishOpen()` lets the gate go on. Later opens end at once. */
+  async function gateHeldOpen(src = drop(folder(A))): Promise<{ src: ReturnType<typeof drop>; dm: DeviceManager; admitting: Promise<void>; finishOpen: () => void }> {
     let opening = false;
     let finishOpen = (): void => {};
-    const src = drop(folder(A));
+    const session = { ...okSession(ID), kind: 'drop' as const };
     src.open = () =>
       new Promise((resolve) => {
+        src.opens++;
         opening = true;
-        finishOpen = () => resolve({ ...okSession(ID), kind: 'drop' as const });
+        if (src.opens > 1) resolve(session);
+        finishOpen = () => resolve(session);
       });
     const dm = make([src]);
     const admitting = dm.tick();
     await until(() => opening);
-    // Polled while its gate opens it: the gate keeps it.
+    return { src, dm, admitting, finishOpen };
+  }
+
+  it('takes no job for a folder that began to settle during its gate: Settling…, then gated once it has settled (CAN WAIT 9)', async () => {
+    const { src, dm, admitting, finishOpen } = await gateHeldOpen();
+    // Polled while its gate opens it: the gate keeps it, and sees the settle once the open ends.
     src.info = folder(B, true);
     await dm.tick();
     finishOpen();
     await admitting;
-    expect(dm.get(ID)).toMatchObject({ state: 'waiting', info: { settling: true } });
+    expect(dm.get(ID)).toMatchObject({ state: 'detected', message: 'Settling…' });
+    expect(events.at(-1)).toEqual({ type: 'device', device: expect.objectContaining({ state: 'detected', message: 'Settling…' }) });
+    expect({ enqueued, notified }).toEqual({ enqueued: [], notified: [] });
+
+    src.info = folder(B);
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 1 });
+    expect(notified.map((n) => n.name)).toEqual(['card.detected']);
+  });
+
+  it('gates a folder that began to settle during its gate and settled back at the revision gated: card.detected once, then the job', async () => {
+    const { src, dm, admitting, finishOpen } = await gateHeldOpen();
+    src.info = folder(B, true);
+    await dm.tick();
+    finishOpen();
+    await admitting;
+    src.info = folder(A);
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 1 });
+    expect({ opens: src.opens, notified: notified.map((n) => n.name) }).toEqual({ opens: 2, notified: ['card.detected'] });
+  });
+
+  it('leaves a folder that began to settle during its gate settling on a settings change: no auto-import', async () => {
+    settingsDoc.general.auto_import = false;
+    const { src, dm, admitting, finishOpen } = await gateHeldOpen();
+    src.info = folder(B, true);
+    await dm.tick();
+    finishOpen();
+    await admitting;
+    expect(dm.get(ID)).toMatchObject({ state: 'detected', message: 'Settling…' });
 
     settingsDoc.general.auto_import = true;
     await dm.reevaluate();
     expect(dm.get(ID)).toMatchObject({ state: 'detected', message: 'Settling…' });
-    expect(enqueued).toEqual([]);
+    expect({ enqueued, notified }).toEqual({ enqueued: [], notified: [] });
   });
 
   it('shows a folder whose fingerprint is the stored one as done at once: no open, no job, no card.detected (R279)', async () => {
@@ -1575,16 +1629,52 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     expect({ opens: src.opens, enqueued, notified }).toEqual({ opens: 0, enqueued: [], notified: [] });
   });
 
-  it('a cancelled job leaves the folder done with no fingerprint; it is admitted again only at a new revision (R284)', async () => {
+  it('a cancelled job stores the fingerprint it opened the folder at as cancelled; the folder is admitted again only at a new revision (R284 as R344 amends it)', async () => {
     const { src, dm } = await importingAtA();
     await dm.jobFinished(ID, 'cancelled', 'Cancelled');
     await dm.tick();
     expect(dm.get(ID)).toMatchObject({ state: 'done', message: 'Cancelled' });
-    expect(sourceState()).toBeNull();
+    expect(JSON.parse(sourceState() ?? 'null')).toEqual({ fingerprint: FINGERPRINT_A, imported_at: '2026-01-01T00:00:00.000Z', outcome: 'cancelled' });
     expect(enqueued).toHaveLength(1);
     src.info = folder(B);
     await dm.tick();
     expect(enqueued).toHaveLength(2);
+  });
+
+  /** A manager that cancelled the folder's job at A, then a fresh one over the same database: the worker restarted. */
+  async function restartedAfterCancelAtA(): Promise<{ src: ReturnType<typeof drop>; dm: DeviceManager }> {
+    const { src, dm } = await importingAtA();
+    await dm.jobFinished(ID, 'cancelled', 'Cancelled');
+    events = [];
+    return { src, dm: make([src]) };
+  }
+
+  it('shows a folder cancelled at its revision as Cancelled after a restart: no open, no job, no card.detected (R344)', async () => {
+    const { src, dm } = await restartedAfterCancelAtA();
+    await dm.tick();
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'done', message: 'Cancelled' });
+    expect(events).toEqual([{ type: 'device', device: expect.objectContaining({ id: ID, state: 'done', message: 'Cancelled' }) }]);
+    expect({ opens: src.opens, enqueued: enqueued.length, notified: notified.length }).toEqual({ opens: 1, enqueued: 1, notified: 1 });
+  });
+
+  it('imports a folder cancelled before a restart again at a new revision', async () => {
+    const { src, dm } = await restartedAfterCancelAtA();
+    src.info = folder(B);
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 2 });
+    expect(notified.map((n) => n.name)).toEqual(['card.detected', 'card.detected']);
+  });
+
+  it('imports a folder cancelled before a restart on Import ▾; its success stores the fingerprint as imported', async () => {
+    const { dm } = await restartedAfterCancelAtA();
+    await dm.tick();
+    // As the import command does: the job is enqueued and tracked, then opens the folder.
+    dm.jobStarted(ID, 2);
+    await dm.openSession(ID);
+    await dm.jobFinished(ID, 'success');
+    expect(storedAs()).toEqual({ fingerprint: FINGERPRINT_A, outcome: 'imported' });
+    expect(dm.get(ID)).toMatchObject({ state: 'done', message: undefined });
   });
 
   it('a failed job leaves the folder in error with no fingerprint; it is admitted again only at a new revision (R284)', async () => {
@@ -1599,7 +1689,7 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     expect(enqueued).toHaveLength(2);
   });
 
-  it('a job cancelled before it opened the folder leaves it done at the revision polled, with no fingerprint', async () => {
+  it('a job cancelled before it opened the folder leaves it done at the revision polled, stored as cancelled there', async () => {
     settingsDoc.general.auto_import = false;
     const src = drop(folder(A));
     const dm = make([src]);
@@ -1608,20 +1698,18 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     await dm.jobFinished(ID, 'cancelled', 'Cancelled');
     await dm.tick();
     expect(dm.get(ID)).toMatchObject({ state: 'done', message: 'Cancelled' });
-    expect({ fingerprint: sourceState(), opens: src.opens }).toEqual({ fingerprint: null, opens: 1 });
+    expect({ stored: storedAs(), opens: src.opens }).toEqual({ stored: { fingerprint: FINGERPRINT_A, outcome: 'cancelled' }, opens: 1 });
   });
 
   /**
-   * Runs a retry of job `original` (rows for both; the retry's id is the next job id, as the queue
-   * gives it) on the connected folder, to its end with `status`.
+   * Runs a retry of job `original` on the connected folder (the retry's id is the next job id, as
+   * the queue gives it, and the queue reports the job it retries), to its end with `status`.
    */
-  async function retryOf(dm: DeviceManager, original: number, status: 'success' | 'partial' | 'failed'): Promise<void> {
-    db.insert(jobs).values({ id: original, volume_id: ID, status: 'partial' }).onConflictDoNothing().run();
+  async function retryOf(dm: DeviceManager, original: number, status: 'success' | 'partial' | 'failed' | 'cancelled'): Promise<void> {
     const retry = nextJob++;
-    db.insert(jobs).values({ id: retry, volume_id: ID, status: 'running', retry_of: original }).run();
     dm.jobStarted(ID, retry);
     await dm.openSession(ID);
-    await dm.jobFinished(ID, status);
+    await dm.jobFinished(ID, status, undefined, { retryOf: original });
   }
 
   it('a retry stores the revision its job opened at, not its own, so a folder that changed meanwhile is still admitted (R308)', async () => {
@@ -1657,6 +1745,23 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     expect(storedFingerprint()).toEqual(FINGERPRINT_A);
   });
 
+  it('a second retry of a job after its first retry failed stores the revision the job opened at: the same chain (R350)', async () => {
+    const { dm } = await importingAtA();
+    await dm.jobFinished(ID, 'failed', 'offline');
+    await retryOf(dm, 1, 'failed');
+    expect(sourceState()).toBeNull();
+    await retryOf(dm, 1, 'success');
+    expect(storedAs()).toEqual({ fingerprint: FINGERPRINT_A, outcome: 'imported' });
+  });
+
+  it('a cancelled retry stores nothing: the folder keeps what its jobs stored before (R344)', async () => {
+    const { dm } = await importingAtA();
+    await dm.jobFinished(ID, 'failed', 'offline');
+    await retryOf(dm, 1, 'cancelled');
+    expect(sourceState()).toBeNull();
+    expect(dm.get(ID)?.state).toBe('done');
+  });
+
   it('a folder whose only import that landed was a retry stores the revision its failed job opened at (R308)', async () => {
     const { dm } = await importingAtA();
     await dm.jobFinished(ID, 'failed', 'offline');
@@ -1670,7 +1775,25 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     await dm.jobFinished(ID, 'cancelled', 'Cancelled');
     await retryOf(dm, 1, 'success');
     await retryOf(dm, 99, 'partial');
-    expect(sourceState()).toBeNull();
+    expect(storedAs()).toEqual({ fingerprint: FINGERPRINT_A, outcome: 'cancelled' });
+  });
+
+  it('asks once for a new rule-less folder: after its first job, a new revision imports at once (R346)', async () => {
+    settingsDoc.general.ask_on_new_card = true;
+    const src = drop(folder(A));
+    const dm = make([src]);
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'waiting', message: 'New card: set rules or import', isNew: true });
+    // Import ▾, as the import command does it (the job id is the queue's, not the fake enqueue's).
+    dm.jobStarted(ID, 7);
+    expect(dm.get(ID)?.isNew).toBe(false);
+    await dm.openSession(ID);
+    await dm.jobFinished(ID, 'success');
+
+    src.info = folder(B);
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 1 });
+    expect(enqueued).toEqual([[ID, 'auto']]);
   });
 
   it('Forget history forgets the revisions: an unchanged folder is admitted again at the next poll (R304)', async () => {

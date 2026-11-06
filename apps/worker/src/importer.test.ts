@@ -24,6 +24,7 @@ import { resolveSettings } from '@aim/core/rules';
 import { uploadVolumeId } from '@aim/core/upload';
 import type { ManifestFile, UploadCheck } from '@aim/core/upload';
 import { z } from 'zod';
+import { copyCard, fixtureCard } from '../../../test/helpers/cards.ts';
 import { writeTinyJpeg, writeTinyMp4 } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
@@ -1453,11 +1454,12 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', () =
   /** `files_skipped` on the job's row as each file is exported by the `peek` exporter. */
   const skippedWhileRunning: Array<number | null | undefined> = [];
 
+  const FOLDERS = ['roll', 'mixed', 'live', 'basic', 'moved'];
   /** The drop source as the importer meets it: each folder is a settled card, read in place by a drop session. */
   const source: Source = {
     kind: 'drop',
     poll: async () =>
-      ['roll', 'mixed', 'live'].map((name) => ({ id: `drop-${name}`, sourceKind: 'drop' as const, label: name, model: 'Drop folder', fstype: 'drop', revision: '1:1:1' })),
+      FOLDERS.map((name) => ({ id: `drop-${name}`, sourceKind: 'drop' as const, label: name, model: 'Drop folder', fstype: 'drop', revision: '1:1:1' })),
     open: async (dev) => new DirSession(dev.id, path.join(folders, dev.label!), async () => {}, { kind: 'drop' }),
   };
 
@@ -1470,13 +1472,16 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', () =
     await writeTinyJpeg(path.join(folders, 'mixed', 'Camera', 'PXL_0001.JPG'), { DateTimeOriginal: '2026:10:24 09:00:01' });
     await mkdir(path.join(folders, 'live'));
     await writeTinyJpeg(path.join(folders, 'live', 'DJI_0001.JPG'), { DateTimeOriginal: '2026:10:25 08:00:01' });
+    await copyCard(fixtureCard('basic'), path.join(folders, 'basic'));
+    await mkdir(path.join(folders, 'moved'));
+    await writeTinyJpeg(path.join(folders, 'moved', 'IMG_0001.JPG'), { DateTimeOriginal: '2026:10:26 10:00:01' });
     worker = await startWorker({ sources: [source] });
     worker.plugins.register(
       tapped('peek', async (_r, ctx) => {
         skippedWhileRunning.push(worker.db.select({ skipped: jobs.files_skipped }).from(jobs).where(eq(jobs.id, ctx.jobId)).get()?.skipped);
       }),
     );
-    await worker.waitFor((s) => ['drop-roll', 'drop-mixed', 'drop-live'].every((id) => s.devices.some((d) => d.id === id && d.state === 'waiting')), 15_000);
+    await worker.waitFor((s) => FOLDERS.every((name) => s.devices.some((d) => d.id === `drop-${name}` && d.state === 'waiting')), 15_000);
     await configure(worker, [folder('nas', path.join(worker.configDir, 'nas'))]);
   }, 60_000);
 
@@ -1521,6 +1526,31 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', () =
     const second = await importCard(worker, 'drop-live');
     expect(skippedWhileRunning).toEqual([1]);
     expect(second).toMatchObject({ status: 'success', files_done: 1, files_skipped: 1 });
+  });
+
+  it('lists an ignored file once per card: a later job counts it as skipped, with no row (R347)', async () => {
+    const first = await importCard(worker, 'drop-basic');
+    expect(first).toMatchObject({ status: 'success', files_done: 5, files_skipped: 0, files_ignored: 2 });
+    expect(statusOf(worker, first.id)).toMatchObject({ 'GOPR0005.LRV': 'ignored', '._DSC00001.JPG': 'ignored' });
+
+    const second = await importCard(worker, 'drop-basic');
+    expect(second).toMatchObject({ status: 'success', files_total: 0, files_done: 0, files_skipped: 7, files_ignored: 0 });
+    expect(statusOf(worker, second.id)).toEqual({});
+    // The log line still counts every file the job saw.
+    expect(logOf(worker, second.id)).toContain('info: Scanned 7 files: 0 new, 5 already imported, 2 ignored, 0 unreadable');
+  });
+
+  it('never imports a renamed file again, moved into a subfolder or not (R345)', async () => {
+    const nas = path.join(worker.configDir, 'nas');
+    await importCard(worker, 'drop-moved');
+    const copies = await tree(nas);
+    await mkdir(path.join(folders, 'moved', 'Trip'));
+    await rename(path.join(folders, 'moved', 'IMG_0001.JPG'), path.join(folders, 'moved', 'Trip', 'Day 1.JPG'));
+
+    const second = await importCard(worker, 'drop-moved');
+    expect(second).toMatchObject({ status: 'success', files_total: 0, files_done: 0, files_skipped: 1 });
+    expect(statusOf(worker, second.id)).toEqual({});
+    expect(await tree(nas)).toEqual(copies);
   });
 });
 

@@ -34,9 +34,18 @@ describe('drop volume ids', () => {
 });
 
 describe('DropStateSchema', () => {
-  it('parses what volumes.source_state holds for a drop card', () => {
-    const state = { fingerprint: FINGERPRINT, imported_at: '2026-11-05T10:00:00.000Z' };
+  it.each(['imported', 'cancelled'] as const)('parses what volumes.source_state holds for a drop card: outcome %s', (outcome) => {
+    const state = { fingerprint: FINGERPRINT, imported_at: '2026-11-05T10:00:00.000Z', outcome };
     expect(DropStateSchema.parse(JSON.parse(JSON.stringify(state)))).toEqual(state);
+  });
+
+  it('reads a state stored before the outcome existed as imported (R344)', () => {
+    const old = { fingerprint: FINGERPRINT, imported_at: '2026-11-05T10:00:00.000Z' };
+    expect(DropStateSchema.parse(old)).toEqual({ ...old, outcome: 'imported' });
+  });
+
+  it('refuses an outcome it does not know', () => {
+    expect(DropStateSchema.safeParse({ fingerprint: FINGERPRINT, imported_at: 'x', outcome: 'failed' }).success).toBe(false);
   });
 
   it.each([

@@ -2,7 +2,16 @@ import { importedFileExporters, importedFiles, jobFiles, jobs, migrateDb, openDb
 import type { Db } from '@aim/core/db';
 import type { SourceFile, SourceSession } from '@aim/core/plugins';
 import { afterEach, describe, expect, it } from 'vitest';
-import { classifyFile, dedupeKey, loadImportedHashes, loadImportedKeys, scanVolume } from './scan.ts';
+import {
+  classifyFile,
+  dedupeKey,
+  loadImportedHashes,
+  loadImportedIndex,
+  loadImportedKeys,
+  loadListedIgnored,
+  scanVolume,
+  sizeMtimeKey,
+} from './scan.ts';
 import type { ImportedEntry } from './scan.ts';
 
 const extensions = new Set(['jpg', 'arw', 'mp4']);
@@ -81,6 +90,24 @@ describe('classifyFile', () => {
     expect(classifyFile(f('DCIM/100/A.JPG'), { ...opts, imported, instances: ['nas', 'cloud', 'backup'] })).toEqual({
       status: 'pending',
       only: ['nas', 'backup'],
+    });
+  });
+
+  describe('with the imported files by size and mtime (a drop folder, R345)', () => {
+    const bySizeMtime = new Map([[sizeMtimeKey(10, 100), { relpath: 'Camera/A.JPG', jobId: 4 }]]);
+
+    it('skips a file new by its key whose size and mtime an imported file has: a rename, already imported', () => {
+      expect(classifyFile(f('A renamed.JPG'), { ...opts, bySizeMtime })).toEqual({ status: 'skipped', reason: 'already_imported', previousJobId: 4 });
+    });
+
+    it('keeps a file with another size or mtime pending', () => {
+      expect(classifyFile(f('B.JPG', 11), { ...opts, bySizeMtime })).toEqual({ status: 'pending' });
+      expect(classifyFile(f('B.JPG', 10, 101), { ...opts, bySizeMtime })).toEqual({ status: 'pending' });
+    });
+
+    it('classifies a file known by its own key by that key: re-run for the instances without a record of it', () => {
+      const two = { ...opts, bySizeMtime, instances: ['nas', 'backup'] };
+      expect(classifyFile(f('Camera/A.JPG'), { ...two, imported: indexed('Camera/A.JPG', 4, new Set(['nas'])) })).toEqual({ status: 'pending', only: ['backup'] });
     });
   });
 
@@ -198,6 +225,17 @@ describe('scanVolume', () => {
     expect(upload.map((x) => x.relpath)).toEqual(['DCIM/100/A.JPG', 'IMG_1.JPG']);
     const drop = await scanVolume(stub([f('Holiday/IMG_2.JPG')], 'drop'), base);
     expect(drop.map((x) => x.relpath)).toEqual(['Holiday/IMG_2.JPG']);
+  });
+
+  it('skips a renamed file of a drop folder by its size and mtime; a card or an upload keeps it pending (R345)', async () => {
+    const bySizeMtime = new Map([[sizeMtimeKey(10, 100), { relpath: 'IMG_1.JPG', jobId: 2 }]]);
+    const opts = { ...base, bySizeMtime };
+    const [drop] = await scanVolume(stub([f('Holiday/IMG_1.JPG')], 'drop'), opts);
+    expect(drop?.classification).toEqual({ status: 'skipped', reason: 'already_imported', previousJobId: 2 });
+    const [card] = await scanVolume(stub([f('DCIM/100/IMG_1 copy.JPG')]), opts);
+    expect(card?.classification).toEqual({ status: 'pending' });
+    const [upload] = await scanVolume(stub([f('IMG_1 copy.JPG')], 'upload'), opts);
+    expect(upload?.classification).toEqual({ status: 'pending' });
   });
 
   it('classifies with the card’s hashes when it is given them', async () => {
@@ -374,6 +412,74 @@ describe('loadImportedKeys', () => {
     expect(keys.size).toBe(2);
     expect(keys.get(dedupeKey('v1', 'a', 1, 2))).toEqual({ jobId: 6, exporters: new Set(['nas', 'backup']) });
     expect(keys.get(dedupeKey('v1', 'legacy', 1, 2))).toEqual({ jobId: 1, exporters: 'all' });
+  });
+});
+
+describe('loadImportedIndex', () => {
+  let db: Db | undefined;
+  afterEach(() => {
+    db?.sqlite.close();
+    db = undefined;
+  });
+
+  it('lists the keys as loadImportedKeys does, and the imported files by size and mtime: the first of two that share them (R345)', () => {
+    db = openDb(':memory:');
+    migrateDb(db);
+    db.insert(importedFileExporters)
+      .values([
+        { volume_id: 'v1', relpath: 'a', size: 1, mtime: 2, exporter_id: 'nas', job_id: 3 },
+        // Only some instances have it: not an imported file yet.
+        { volume_id: 'v1', relpath: 'part', size: 7, mtime: 8, exporter_id: 'nas', job_id: 3 },
+      ])
+      .run();
+    db.insert(importedFiles)
+      .values([
+        { volume_id: 'v1', relpath: 'a', size: 1, mtime: 2, job_id: 3 },
+        { volume_id: 'v1', relpath: 'b', size: 1, mtime: 2, job_id: 5 },
+        { volume_id: 'v1', relpath: 'c', size: 4, mtime: 5, job_id: null },
+        { volume_id: 'v2', relpath: 'd', size: 9, mtime: 9, job_id: 9 },
+      ])
+      .run();
+    const index = loadImportedIndex(db, 'v1');
+    expect(index.keys).toEqual(loadImportedKeys(db, 'v1'));
+    expect(index.bySizeMtime).toEqual(
+      new Map([
+        [sizeMtimeKey(1, 2), { relpath: 'a', jobId: 3 }],
+        [sizeMtimeKey(4, 5), { relpath: 'c', jobId: 0 }],
+      ]),
+    );
+  });
+});
+
+describe('loadListedIgnored', () => {
+  let db: Db | undefined;
+  afterEach(() => {
+    db?.sqlite.close();
+    db = undefined;
+  });
+
+  it("keys the files the volume's earlier jobs listed as ignored, whatever the reason (R347)", () => {
+    db = openDb(':memory:');
+    migrateDb(db);
+    db.insert(volumes).values([{ id: 'v1' }, { id: 'v2' }]).run();
+    db.insert(jobs)
+      .values([
+        { id: 1, volume_id: 'v1', status: 'cancelled' },
+        { id: 2, volume_id: 'v2', status: 'success' },
+        { id: 3, volume_id: 'v1', status: 'running' },
+      ])
+      .run();
+    db.insert(jobFiles)
+      .values([
+        { job_id: 1, relpath: 'GOPR0005.LRV', size: 5, mtime: 20, status: 'ignored', reason: 'file_type' },
+        { job_id: 1, relpath: '._A.JPG', size: 6, mtime: 20, status: 'ignored', reason: 'hidden' },
+        { job_id: 1, relpath: 'A.JPG', size: 7, mtime: 20, status: 'imported' },
+        { job_id: 2, relpath: 'other.LRV', size: 8, mtime: 20, status: 'ignored', reason: 'file_type' },
+        // The job asking: its own rows never count.
+        { job_id: 3, relpath: 'new.LRV', size: 9, mtime: 20, status: 'ignored', reason: 'file_type' },
+      ])
+      .run();
+    expect(loadListedIgnored(db, 'v1', 3)).toEqual(new Set([dedupeKey('v1', 'GOPR0005.LRV', 5, 20), dedupeKey('v1', '._A.JPG', 6, 20)]));
   });
 });
 

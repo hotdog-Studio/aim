@@ -487,20 +487,25 @@ describe('a drop folder across a restart (review focus 2)', () => {
   const detectedSent = (worker: WorkerHandle): number =>
     worker.db.select().from(notificationLog).where(eq(notificationLog.event, 'card.detected')).all().length;
 
+  /** Settings for a 5 s settle, one exporter instance of `type` and a notifier of card.detected. */
+  function configure(worker: WorkerHandle, configDir: string, type: string): void {
+    const doc = {
+      version: 1,
+      general: { drop_settle_s: 5 },
+      exporters: [{ id: 'nas', type, name: 'NAS', enabled: true, order: 0, config: { root: path.join(configDir, 'nas') } }],
+      notifiers: [{ id: 'phone', type: 'recorder', name: 'Phone', events: ['card.detected'] }],
+    };
+    worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
+    worker.settings.reload();
+  }
+
   /** A worker that imported `<drop>/phone` once and stopped; the config and drop dirs. */
   async function importedOnce(): Promise<{ configDir: string; dropDir: string }> {
     const configDir = await tempDir();
     const dropDir = await tempDir();
     await copyCard(fixtureCard('nodcim'), path.join(dropDir, 'phone'));
     const first = await startDrop(configDir, dropDir);
-    const doc = {
-      version: 1,
-      general: { drop_settle_s: 5 },
-      exporters: [{ id: 'nas', type: 'folder', name: 'NAS', enabled: true, order: 0, config: { root: path.join(configDir, 'nas') } }],
-      notifiers: [{ id: 'phone', type: 'recorder', name: 'Phone', events: ['card.detected'] }],
-    };
-    first.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
-    first.settings.reload();
+    configure(first, configDir, 'folder');
     await walk(first);
     skew += 5000;
     await walk(first);
@@ -533,6 +538,48 @@ describe('a drop folder across a restart (review focus 2)', () => {
     await walk(second);
     expect(jobsOf(second).at(-1)).toMatchObject({ status: 'success', files_done: 1, files_skipped: 1 });
     expect(detectedSent(second)).toBe(2);
+  });
+
+  /** An exporter that exports nothing until its job is cancelled. */
+  const heldUntilCancelled: ExporterType = {
+    pluginKind: 'exporter',
+    typeId: 'held',
+    displayName: 'Held',
+    config: z.object({}),
+    create: () => ({
+      validate: async () => [],
+      export: async function* (_files, ctx) {
+        while (!ctx.cancelled()) await delay(20);
+        yield* []; // cancelled: it reports no file, so each one ends `cancelled`
+      },
+    }),
+  };
+
+  it('shows a folder whose job a user cancelled as Cancelled after a restart: no job, no card.detected (R344)', async () => {
+    const configDir = await tempDir();
+    const dropDir = await tempDir();
+    await copyCard(fixtureCard('nodcim'), path.join(dropDir, 'phone'));
+    const first = await startDrop(configDir, dropDir);
+    first.plugins.register(heldUntilCancelled);
+    configure(first, configDir, 'held');
+    await walk(first);
+    skew += 5000;
+    await first.drop!.walkNow();
+    await first.devices.pollNow();
+    await until(first, () => first.queue.running().length === 1);
+    await first.queue.cancel(first.queue.running()[0]!.id);
+    await first.queue.drain();
+    await first.notify.drain();
+    expect(jobsOf(first)).toMatchObject([{ volume_id: 'drop-phone', status: 'cancelled' }]);
+    await first.stop(1000);
+
+    const second = await startDrop(configDir, dropDir);
+    await walk(second);
+    await walk(second);
+    const device = second.devices.get('drop-phone');
+    expect([device?.state, device?.message]).toEqual(['done', 'Cancelled']);
+    expect(jobsOf(second)).toHaveLength(1);
+    expect(detectedSent(second)).toBe(1);
   });
 });
 

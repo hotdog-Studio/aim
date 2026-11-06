@@ -7,14 +7,24 @@ export const DROP_ROOT_VOLUME_ID = 'drop-';
 
 /**
  * What the walker watches for change: the entries under a drop folder (files and folders, hidden
- * ones included), the bytes of its files and the newest mtime (epoch ms) of any entry.
+ * ones included), the bytes of its files and the newest mtime (epoch ms) of any entry but a folder,
+ * so a rename, which moves only its folder's mtime, changes nothing (R345).
  */
 export const DropFingerprintSchema = z.object({ count: z.number().int(), bytes: z.number().int(), newest: z.number().int() });
-/** `volumes.source_state` of a drop card: the fingerprint its last job imported, and when. */
-export const DropStateSchema = z.object({ fingerprint: DropFingerprintSchema, imported_at: z.string() });
+/**
+ * `volumes.source_state` of a drop card: the fingerprint its last job imported, or the one a user
+ * cancelled its job at (`outcome`, R344), and when. A state stored before `outcome` existed reads
+ * as imported.
+ */
+export const DropStateSchema = z.object({
+  fingerprint: DropFingerprintSchema,
+  imported_at: z.string(),
+  outcome: z.enum(['imported', 'cancelled']).default('imported'),
+});
 
 export type DropFingerprint = z.infer<typeof DropFingerprintSchema>;
-export type DropState = z.infer<typeof DropStateSchema>;
+/** A drop card's stored state; `outcome` may be left out, as rows stored before it were (imported). */
+export type DropState = z.input<typeof DropStateSchema>;
 
 /** The card of a top-level folder of the drop folder; the root card is `DROP_ROOT_VOLUME_ID`. */
 export const dropVolumeId = (folder: string): string => DROP_VOLUME_PREFIX + folder;

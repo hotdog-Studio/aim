@@ -25,7 +25,7 @@ import type { ImportDeps, JobState, MountedCard, PendingFile } from './importer/
 import type { CancelToken, QueuedJob } from './jobs.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
 import { planRetry, retryInstances, retryInventory } from './retry.ts';
-import { loadImportedHashes, loadImportedKeys, scanVolume } from './scan.ts';
+import { dedupeKey, loadImportedHashes, loadImportedIndex, loadListedIgnored, scanVolume } from './scan.ts';
 import type { ScannedFile } from './scan.ts';
 import { UploadSession } from './sources/upload.ts';
 import { runTransforms } from './transforms/stage.ts';
@@ -144,29 +144,37 @@ function scanSummary(scanned: ScannedFile[], pending: PendingFile[]): string {
 
 /**
  * The files that get a row: every one listed, except in a drop folder, whose job lists only the
- * files it acts on (R245): there the ones already imported are counted as skipped instead (R285).
+ * files it acts on (R245), and an ignored file once (R347): there the ones already imported, and
+ * the ignored ones an earlier job of the card listed, are counted as skipped instead (R285).
  */
 function rowsToList(st: JobState, card: MountedCard, scanned: ScannedFile[]): ScannedFile[] {
   if (card.session.kind !== 'drop') return scanned;
-  const listed = scanned.filter((s) => s.classification.status !== 'skipped');
+  const { volumeId, id } = st.job;
+  const ignoredBefore = loadListedIgnored(st.deps.db, volumeId, id);
+  const listedBefore = (s: ScannedFile): boolean =>
+    s.classification.status === 'ignored' && ignoredBefore.has(dedupeKey(volumeId, s.relpath, s.size, s.mtime));
+  const listed = scanned.filter((s) => s.classification.status !== 'skipped' && !listedBefore(s));
   st.unlistedSkipped = scanned.length - listed.length;
   return listed;
 }
 
 /**
- * The full scan: every listed file gets a row (a drop folder's already imported ones aside); the
- * new ones, and the known ones an instance lacks, are the job's work. A drop folder or an upload
- * is scanned whole (`scanVolume`).
+ * The full scan: every listed file gets a row (a drop folder's already imported and once-ignored
+ * ones aside); the new ones, and the known ones an instance lacks, are the job's work. A drop
+ * folder or an upload is scanned whole (`scanVolume`), and a drop folder's renamed files are
+ * already imported (R345).
  */
 async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]> {
   const { db } = st.deps;
+  const index = loadImportedIndex(db, st.job.volumeId);
   const scanned = await scanVolume(card.session, {
     requireDcim: card.resolved.general.require_dcim,
     extensions: card.resolved.extensions,
     // Inventoried as sidecars of their media file (R26); copying them is each exporter's choice. An
     // upload sends no sidecars, so its `.xmp` and `.wav` entries are file types it ignores (R254).
     sidecars: card.session.kind !== 'upload',
-    imported: loadImportedKeys(db, st.job.volumeId),
+    imported: index.keys,
+    bySizeMtime: index.bySizeMtime,
     // Only an upload's files carry a hash (their manifest's), so only an upload reads the card's hashes.
     hashes: card.session.kind === 'upload' ? loadImportedHashes(db, st.job.volumeId) : undefined,
     instances: card.instances.map((i) => i.id),

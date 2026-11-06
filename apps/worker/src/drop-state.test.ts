@@ -2,11 +2,13 @@ import { migrateDb, openDb, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import { parseDropState, storedDropStates } from './drop-state.ts';
 
-const STATE = { fingerprint: { count: 3, bytes: 4096, newest: 1_761_213_600_000 }, imported_at: '2026-11-05T12:00:00.000Z' };
+const STATE = { fingerprint: { count: 3, bytes: 4096, newest: 1_761_213_600_000 }, imported_at: '2026-11-05T12:00:00.000Z', outcome: 'imported' };
 
 describe('parseDropState', () => {
-  it('reads a stored drop state', () => {
+  it('reads a stored drop state, one stored before the outcome existed as imported', () => {
     expect(parseDropState(JSON.stringify(STATE))).toEqual(STATE);
+    expect(parseDropState(JSON.stringify({ ...STATE, outcome: undefined }))).toEqual(STATE);
+    expect(parseDropState(JSON.stringify({ ...STATE, outcome: 'cancelled' }))).toEqual({ ...STATE, outcome: 'cancelled' });
   });
 
   it.each([

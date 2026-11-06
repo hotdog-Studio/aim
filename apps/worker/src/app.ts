@@ -129,7 +129,8 @@ interface DropFolder {
 
 /**
  * The drop folder from AIM_DROP_DIR, whatever the other sources: its source reads the settle and
- * rescan times live from the settings, and the stored fingerprints from `volumes` (R279).
+ * rescan times and its tick (the poll interval, R354) from the settings, and the stored
+ * fingerprints from `volumes` (R279).
  */
 function dropFolderOf(env: NodeJS.ProcessEnv, opts: WorkerOptions, db: Db, settings: SettingsStore, log: (line: string) => void): DropFolder {
   const dir = env.AIM_DROP_DIR || undefined;
@@ -138,6 +139,7 @@ function dropFolderOf(env: NodeJS.ProcessEnv, opts: WorkerOptions, db: Db, setti
     dir,
     settleMs: () => settings.get().general.drop_settle_s * 1000,
     rescanMs: () => settings.get().general.drop_rescan_s * 1000,
+    tickMs: () => settings.get().general.poll_interval_s * 1000,
     now: opts.dropNow,
     storedState: storedDropStates(db, log),
     log,
@@ -168,13 +170,13 @@ async function defaultSources(env: NodeJS.ProcessEnv, log: (line: string) => voi
 }
 
 /**
- * Reports a finished job to its card, unless the card has moved on: a late callback after a
- * re-plug must not mark the new card done.
+ * Reports a finished job to its card, with the job it retries (R350), unless the card has moved
+ * on: a late callback after a re-plug must not mark the new card done.
  */
 async function reportToDevice(db: Db, devices: DeviceManager, job: QueuedJob, status: JobStatus): Promise<void> {
   if (devices.get(job.volumeId)?.jobId !== job.id) return;
   const row = db.select({ message: jobs.message }).from(jobs).where(eq(jobs.id, job.id)).get();
-  await devices.jobFinished(job.volumeId, status, row?.message ?? undefined);
+  await devices.jobFinished(job.volumeId, status, row?.message ?? undefined, { retryOf: job.retryOf });
 }
 
 /**

@@ -1,7 +1,8 @@
 import { eq, inArray } from 'drizzle-orm';
-import { jobs, volumes } from '@aim/core/db';
+import { volumes } from '@aim/core/db';
 import type { Db, VolumeRow } from '@aim/core/db';
 import { parseRevision, revisionOf } from '@aim/core/drop';
+import type { DropState } from '@aim/core/drop';
 import type { DeviceState, DeviceView, JobStatus } from '@aim/core/events';
 import type { NotifyEvent } from '@aim/core/notifications';
 import { BusyError, CAMERA_BUSY_MESSAGE } from '@aim/core/plugins';
@@ -12,6 +13,7 @@ import type { AppSettings } from '@aim/core/settings';
 import type { Bus, LogLevel } from './bus.ts';
 import { parseDropState } from './drop-state.ts';
 import { ConflictError, NotFoundError, messageOf } from './errors.ts';
+import { USER_CANCEL } from './jobs.ts';
 
 export interface Device {
   info: DeviceInfo;
@@ -36,11 +38,11 @@ export interface Device {
   /** What a drop folder showed at `actedRevision` before it began to settle again. */
   beforeSettling?: { state: DeviceState; message?: string };
   /**
-   * A drop folder's latest finished job with a revision (a cancelled one aside), and the revision
-   * its files stand for, while this process knows it: what a retry of that job stores when it
-   * succeeds (R308, R312).
+   * A drop folder's latest finished job with a revision (a cancelled one aside), the revision its
+   * files stand for and the job it retried, if it was a retry, while this process knows it: what a
+   * retry of that job, or of the job it retried, stores when it succeeds (R308, R312, R350).
    */
-  lastJob?: { id: number; revision: string };
+  lastJob?: { id: number; revision: string; retryOf?: number };
 }
 
 export interface DeviceManagerDeps {
@@ -77,10 +79,13 @@ export function showsSettling(device: Device): boolean {
   return device.info.sourceKind === 'drop' && device.state === 'detected' && device.message === SETTLING_MESSAGE;
 }
 
-/** The revision a drop card's stored state holds (R279): the fingerprint its last job imported. */
-function storedRevision(row: VolumeRow): string | undefined {
+/**
+ * What a drop card's stored state holds (R279, R344): the revision its last job imported, or a
+ * user cancelled its job at, and which of the two.
+ */
+function storedDrop(row: VolumeRow): { revision: string; cancelled: boolean } | undefined {
   const state = parseDropState(row.source_state);
-  return state === undefined ? undefined : revisionOf(state.fingerprint);
+  return state === undefined ? undefined : { revision: revisionOf(state.fingerprint), cancelled: state.outcome === 'cancelled' };
 }
 
 /** What the dashboard shows of a drop folder that a poll can change. */
@@ -288,6 +293,16 @@ export class DeviceManager {
   }
 
   /**
+   * "Settling…" for a drop folder its gate found settling again (CAN WAIT 9): the revision it was
+   * gated at is not acted on, so the folder is admitted again once it has settled, even back there.
+   */
+  private resettle(device: Device): void {
+    device.actedRevision = undefined;
+    this.showSettling(device);
+    this.emitDevice(device);
+  }
+
+  /**
    * A settled drop folder at a revision it was not acted on: `done` at once when that revision is
    * its stored fingerprint (R279: no open, no job, no `card.detected`; its caller announces it),
    * else queued for the add-time gate. An ignored folder goes to the gate, which sets it aside.
@@ -298,15 +313,21 @@ export class DeviceManager {
     return this.admitLater(key, device, source, row);
   }
 
-  /** `done` when the folder's settled revision is its stored fingerprint and it is not ignored (R279); true when it is. */
+  /**
+   * `done` when the folder's settled revision is its stored fingerprint and it is not ignored
+   * (R279): "Cancelled" when a user cancelled its job at that revision (R344). Its row's size and
+   * last_seen follow the live view, as at an admission. True when it is done.
+   */
   private doneAtStored(device: Device, row: VolumeRow): boolean {
-    const { revision } = device.info;
-    if (row.ignored || revision === undefined || revision !== storedRevision(row)) return false;
+    const { revision, size } = device.info;
+    const stored = storedDrop(row);
+    if (row.ignored || revision === undefined || revision !== stored?.revision) return false;
+    this.deps.db.update(volumes).set({ size, last_seen: this.iso() }).where(eq(volumes.id, device.info.id)).run();
     device.actedRevision = revision;
     device.beforeSettling = undefined;
     device.session = undefined;
     device.state = 'done';
-    device.message = undefined;
+    device.message = stored.cancelled ? USER_CANCEL : undefined;
     return true;
   }
 
@@ -525,10 +546,10 @@ export class DeviceManager {
 
   /**
    * The add-time gate: an ignored card is left alone, a card sharing a connected card's id is
-   * held, any other is opened, checked for DCIM, then started or left waiting. After each await
-   * the gate stops if something else took the card over, and acts on the card's row as it is
-   * then, so a PATCH that lands meanwhile wins; `row` (read just before the call) stands in for a
-   * row that has gone.
+   * held, any other is opened, checked for DCIM, then started or left waiting (a drop folder
+   * polled settling meanwhile shows "Settling…" instead). After each await the gate stops if
+   * something else took the card over, and acts on the card's row as it is then, so a PATCH that
+   * lands meanwhile wins; `row` (read just before the call) stands in for a row that has gone.
    */
   private async admit(key: string, device: Device, source: Source, row: VolumeRow): Promise<void> {
     // Queued behind other cards, or reached after an unmount: the card may have moved on, or a stop begun.
@@ -585,6 +606,12 @@ export class DeviceManager {
       device.state = 'not_camera';
       this.emitDevice(device);
       await this.release(device);
+      return;
+    }
+    // A drop folder that began to settle again while it was gated takes no job and sends nothing:
+    // it is admitted once it has settled, at whatever revision that is.
+    if (device.info.settling === true) {
+      this.resettle(device);
       return;
     }
     this.deps.notify?.({ name: 'card.detected', at: this.iso(), volume: current });
@@ -881,6 +908,10 @@ export class DeviceManager {
     this.emitDevice(device);
   }
 
+  /**
+   * A job of the card has started (an auto import as it runs, a manual one as it is enqueued): the
+   * card is no longer new, so `ask_on_new_card` has asked once (R346).
+   */
   jobStarted(volumeId: string, jobId: number): void {
     const device = this.get(volumeId); // the card may have been pulled while the job was queued
     if (!device) return;
@@ -888,6 +919,7 @@ export class DeviceManager {
     device.state = 'importing';
     device.message = undefined;
     device.beforeSettling = undefined;
+    device.isNew = false;
     this.emitDevice(device);
   }
 
@@ -902,7 +934,8 @@ export class DeviceManager {
     device.releasedBy = jobId;
   }
 
-  async jobFinished(volumeId: string, status: JobStatus, message?: string): Promise<void> {
+  /** `retryOf`: the job a retry job retries, as the queue holds it (R350); absent for any other job. */
+  async jobFinished(volumeId: string, status: JobStatus, message?: string, opts: { retryOf?: number } = {}): Promise<void> {
     const device = this.get(volumeId); // the runner reports 'Device removed' after the entry is gone
     if (!device) return;
     let state: DeviceState;
@@ -916,7 +949,7 @@ export class DeviceManager {
       return;
     }
     if (device.info.sourceKind === 'drop') {
-      await this.finishDrop(device, state, status, message);
+      await this.finishDrop(device, { state, status, message, retried: opts.retryOf });
       return;
     }
     device.jobId = undefined;
@@ -938,46 +971,47 @@ export class DeviceManager {
   /**
    * A drop folder's job ended (R284): `done` or `error` with the job's message, released (its
    * session holds nothing) and never "Safe to remove". A success or partial stores the revision its
-   * files stand for (`jobRevisionOf`); a retry of an older job stores none, so a later job's
-   * fingerprint is never moved back (R312). Whatever the end, the folder is not admitted again until
-   * its revision changes: a job that never opened it counts as acting on the revision polled. A
-   * retry walked nothing, so it leaves the revision acted on as it was.
+   * files stand for (`jobRevisionOf`); a retry of a job that is not the folder's latest stores none,
+   * so a later job's fingerprint is never moved back (R312). A user cancel stores the revision acted
+   * on as cancelled, so the folder stays "Cancelled" across a restart (R344); a failure stores
+   * nothing. Whatever the end, the folder is not admitted again until its revision changes: a job
+   * that never opened it counts as acting on the revision polled. A retry (`retried`, the job it
+   * retries) walked nothing, so it leaves the revision acted on, and a cancelled one the stored
+   * state, as they were.
    */
-  private async finishDrop(device: Device, state: DeviceState, status: JobStatus, message?: string): Promise<void> {
-    const { jobId } = device;
-    const retried = jobId === undefined ? undefined : this.retriedJob(jobId);
-    const revision = this.jobRevisionOf(device, jobId, retried, status);
+  private async finishDrop(
+    device: Device,
+    end: { state: DeviceState; status: JobStatus; message?: string; retried?: number },
+  ): Promise<void> {
+    const { status, retried } = end;
+    const revision = this.jobRevisionOf(device, device.jobId, retried, status);
     if (retried === undefined) device.actedRevision = device.jobRevision ?? device.info.revision;
-    if (status === 'success' || status === 'partial') this.storeFingerprint(device.info.id, revision);
+    if (status === 'success' || status === 'partial') this.storeFingerprint(device.info.id, revision, 'imported');
+    else if (status === 'cancelled' && retried === undefined) this.storeFingerprint(device.info.id, device.actedRevision, 'cancelled');
     device.jobRevision = undefined;
     device.jobId = undefined;
-    device.state = state;
-    device.message = message;
+    device.state = end.state;
+    device.message = end.message;
     await this.release(device);
     this.emitDevice(device);
   }
 
   /**
    * The revision a drop job's files stand for: the revision it opened the folder at (R278), or a
-   * retry's, that of the job it retries when that job is the folder's latest (`lastJob`) and this
-   * process finished it (R308, R312). The job becomes the latest unless it was cancelled: its files
-   * were left and a retry runs none of them.
+   * retry's, that of the job it retries when that job, or the job that job retried, is the
+   * folder's latest (`lastJob`) and this process finished it (R308, R312, R350). The job becomes the
+   * latest unless it was cancelled: its files were left and a retry runs none of them.
    */
   private jobRevisionOf(device: Device, jobId: number | undefined, retried: number | undefined, status: JobStatus): string | undefined {
     const revision = retried === undefined ? device.jobRevision : this.latestRevision(device, retried);
-    if (jobId !== undefined && revision !== undefined && status !== 'cancelled') device.lastJob = { id: jobId, revision };
+    if (jobId !== undefined && revision !== undefined && status !== 'cancelled') device.lastJob = { id: jobId, revision, retryOf: retried };
     return revision;
   }
 
-  /** The revision of job `id` when it is the drop folder's latest finished job; undefined otherwise. */
+  /** The revision job `id` stands for when it, or a retry of it, is the drop folder's latest finished job; undefined otherwise. */
   private latestRevision(device: Device, id: number): string | undefined {
-    return device.lastJob?.id === id ? device.lastJob.revision : undefined;
-  }
-
-  /** The job a retry job retries; undefined for any other job. */
-  private retriedJob(jobId: number): number | undefined {
-    const row = this.deps.db.select({ retryOf: jobs.retry_of }).from(jobs).where(eq(jobs.id, jobId)).get();
-    return row?.retryOf ?? undefined;
+    const { lastJob } = device;
+    return lastJob?.id === id || lastJob?.retryOf === id ? lastJob.revision : undefined;
   }
 
   /**
@@ -994,11 +1028,11 @@ export class DeviceManager {
     if (device.state !== 'importing') device.jobRevision = undefined;
   }
 
-  /** `volumes.source_state` = the fingerprint `revision` stands for, imported now (R246). */
-  private storeFingerprint(volumeId: string, revision: string | undefined): void {
+  /** `volumes.source_state` = the fingerprint `revision` stands for, imported or cancelled now (R246, R344). */
+  private storeFingerprint(volumeId: string, revision: string | undefined, outcome: 'imported' | 'cancelled'): void {
     const fingerprint = revision === undefined ? undefined : parseRevision(revision);
     if (fingerprint === undefined) return;
-    const state = { fingerprint, imported_at: this.iso() };
+    const state: DropState = { fingerprint, imported_at: this.iso(), outcome };
     this.deps.db.update(volumes).set({ source_state: JSON.stringify(state) }).where(eq(volumes.id, volumeId)).run();
   }
 

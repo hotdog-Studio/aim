@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNotNull, or } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, lt, or } from 'drizzle-orm';
 import { importedFileExporters, importedFiles, jobFiles, jobs } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import { extOf, mediaKindOf } from '@aim/core/media';
@@ -33,11 +33,28 @@ export interface ImportedEntry {
   exporters: ReadonlySet<string> | 'all';
 }
 
+/** An imported file of a volume as a drop folder's rename finds it (R345): where it was, and its job. */
+export interface ImportedFile {
+  relpath: string;
+  jobId: number;
+}
+
+/** A volume's known files: by dedupe key, and its imported ones by size and mtime (`sizeMtimeKey`). */
+export interface ImportedIndex {
+  keys: Map<string, ImportedEntry>;
+  /** Of two imported files with the same size and mtime, the first `imported_files` lists. */
+  bySizeMtime: Map<string, ImportedFile>;
+}
+
+/** The key of `ImportedIndex.bySizeMtime`. */
+export const sizeMtimeKey = (size: number, mtime: number): string => `${size}:${mtime}`;
+
 /**
  * Every known file of a volume by dedupe key: the instances its per-instance rows name, with the
- * latest of their jobs; a key only in `imported_files` counts for every instance. A missing job is 0.
+ * latest of their jobs; a key only in `imported_files` counts for every instance. A missing job is
+ * 0. The same read of `imported_files` gives its files by size and mtime.
  */
-export function loadImportedKeys(db: Db, volumeId: string): Map<string, ImportedEntry> {
+export function loadImportedIndex(db: Db, volumeId: string): ImportedIndex {
   const recorded = new Map<string, { jobId: number; exporters: Set<string> }>();
   for (const r of db.select().from(importedFileExporters).where(eq(importedFileExporters.volume_id, volumeId)).all()) {
     const key = dedupeKey(r.volume_id, r.relpath, r.size, r.mtime);
@@ -47,11 +64,33 @@ export function loadImportedKeys(db: Db, volumeId: string): Map<string, Imported
     recorded.set(key, entry);
   }
   const keys = new Map<string, ImportedEntry>(recorded);
+  const bySizeMtime = new Map<string, ImportedFile>();
   for (const r of db.select().from(importedFiles).where(eq(importedFiles.volume_id, volumeId)).all()) {
     const key = dedupeKey(r.volume_id, r.relpath, r.size, r.mtime);
     if (!keys.has(key)) keys.set(key, { jobId: r.job_id ?? 0, exporters: 'all' });
+    const content = sizeMtimeKey(r.size, r.mtime);
+    if (!bySizeMtime.has(content)) bySizeMtime.set(content, { relpath: r.relpath, jobId: r.job_id ?? 0 });
   }
-  return keys;
+  return { keys, bySizeMtime };
+}
+
+/** The volume's known files by dedupe key (`loadImportedIndex`). */
+export function loadImportedKeys(db: Db, volumeId: string): Map<string, ImportedEntry> {
+  return loadImportedIndex(db, volumeId).keys;
+}
+
+/**
+ * The dedupe keys of the files the volume's jobs before `jobId` listed as ignored, whatever the
+ * reason: a drop folder's job lists each such file once (R347).
+ */
+export function loadListedIgnored(db: Db, volumeId: string, jobId: number): Set<string> {
+  const rows = db
+    .select({ relpath: jobFiles.relpath, size: jobFiles.size, mtime: jobFiles.mtime })
+    .from(jobFiles)
+    .innerJoin(jobs, eq(jobFiles.job_id, jobs.id))
+    .where(and(eq(jobs.volume_id, volumeId), eq(jobFiles.status, 'ignored'), lt(jobFiles.job_id, jobId)))
+    .all();
+  return new Set(rows.map((r) => dedupeKey(volumeId, r.relpath ?? '', r.size ?? 0, r.mtime ?? 0)));
 }
 
 /**
@@ -86,7 +125,8 @@ export function loadImportedHashes(db: Db, volumeId: string): Map<string, string
 
 /**
  * What classifying a file needs: the card, the extensions, the known files, the job's instances in
- * order and, for an upload, the card's hashes (`loadImportedHashes`).
+ * order, for an upload the card's hashes (`loadImportedHashes`) and for a drop folder its imported
+ * files by size and mtime (`loadImportedIndex`).
  */
 interface ClassifyOptions {
   volumeId: string;
@@ -94,6 +134,7 @@ interface ClassifyOptions {
   imported: Map<string, ImportedEntry>;
   instances: readonly string[];
   hashes?: Map<string, string[]>;
+  bySizeMtime?: Map<string, ImportedFile>;
 }
 
 /** One entry for several keys of the same bytes: the instances any of them names (`'all'` if one counts for every instance), the latest job. */
@@ -122,7 +163,9 @@ function knownEntry(f: SourceFile, opts: ClassifyOptions): ImportedEntry | undef
 /**
  * Pure classification of one file; sidecar handling is layered on top by `scanVolume`. A known file
  * (by every key its hash was imported under and its own) runs only for the job's instances without
- * a record of it (`only`, in the job's order); with none missing it is already imported.
+ * a record of it (`only`, in the job's order); with none missing it is already imported. A file
+ * unknown by those keys with the size and mtime of an imported file (`bySizeMtime`) was renamed: it
+ * is already imported too (R345).
  */
 export function classifyFile(f: SourceFile, opts: ClassifyOptions): Classification {
   if (isHiddenPath(f.relpath)) return { status: 'ignored', reason: 'hidden' };
@@ -131,7 +174,10 @@ export function classifyFile(f: SourceFile, opts: ClassifyOptions): Classificati
   }
   if (!opts.extensions.has(extOf(f.relpath))) return { status: 'ignored', reason: 'file_type' };
   const entry = knownEntry(f, opts);
-  if (entry === undefined) return { status: 'pending' };
+  if (entry === undefined) {
+    const renamed = opts.bySizeMtime?.get(sizeMtimeKey(f.size, f.mtime));
+    return renamed === undefined ? { status: 'pending' } : { status: 'skipped', reason: 'already_imported', previousJobId: renamed.jobId };
+  }
   const { exporters } = entry;
   const only = exporters === 'all' ? [] : opts.instances.filter((id) => !exporters.has(id));
   if (only.length === 0) return { status: 'skipped', reason: 'already_imported', previousJobId: entry.jobId };
@@ -201,8 +247,9 @@ function isRootFailure(f: SourceFile): boolean {
 /**
  * Lists the volume (DCIM only when `requireDcim`, and never for a drop folder or an upload: a
  * session with a `kind` is scanned whole), classifies every entry for the job's `instances` and
- * attaches sidecars to their pending parents, a file re-run for some instances included. Output
- * is sorted by relpath. Throws when the card root cannot be read.
+ * attaches sidecars to their pending parents, a file re-run for some instances included. Only a
+ * drop folder's scan finds a renamed file by `bySizeMtime` (R345). Output is sorted by relpath.
+ * Throws when the card root cannot be read.
  */
 export async function scanVolume(
   session: SourceSession,
@@ -213,9 +260,11 @@ export async function scanVolume(
     imported: Map<string, ImportedEntry>;
     instances: readonly string[];
     hashes?: Map<string, string[]>;
+    bySizeMtime?: Map<string, ImportedFile>;
   },
 ): Promise<ScannedFile[]> {
-  const entryOpts = { ...opts, volumeId: session.volumeId };
+  const bySizeMtime = session.kind === 'drop' ? opts.bySizeMtime : undefined;
+  const entryOpts = { ...opts, volumeId: session.volumeId, bySizeMtime };
   const requireDcim = opts.requireDcim && session.kind === undefined;
   const files: ScannedFile[] = [];
   for await (const f of session.list()) {
