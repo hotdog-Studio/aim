@@ -119,17 +119,20 @@ async function resetWorker(deps: TestHookDeps): Promise<void> {
   await Promise.all(ids.map((id) => queue.cancel(id, RESET).catch(() => undefined)));
   await queue.drain();
   await emptyDir(fake);
-  // The drop folder is read-only here: the e2e runner empties it before the reset (R291). Its cards
-  // are forgotten with the revisions they acted on (their rows go below), then a walk that began
-  // after this call (one in flight may predate the emptying) feeds the poll (R305).
-  await devices.forgetDrops();
-  await deps.drop?.walkNow();
-  await deps.drop?.walkNow();
-  await devices.pollNow();
+  // The rows and the settings go before the poll (R311): the drop folder is read-only here, so a
+  // folder still in it comes back as a first start sees it, a new card with a row under the seeded
+  // settings, never as "Imported" from a fingerprint about to be deleted.
   db.transaction((tx) => {
     for (const table of TABLES) tx.delete(table).run();
   });
   deps.settings.reset();
+  // Its cards are forgotten with the revisions they acted on (R305). Then a walk that began after
+  // the reset: `walkNow()` may hand back a walk already in flight, begun before the e2e runner
+  // emptied the folder (R291), so the second call waits for one that began after the first ended.
+  await devices.forgetDrops();
+  await deps.drop?.walkNow();
+  await deps.drop?.walkNow();
+  await devices.pollNow();
   await Promise.all([emptyDir(path.join(deps.configDir, 'thumbs')), emptyDir(path.join(deps.configDir, 'work'))]);
 }
 

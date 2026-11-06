@@ -1,28 +1,33 @@
-// POST /test/reset with a drop folder (R305). The e2e runner empties the read-only drop folder before
-// the hook (R291); the reset deletes every row, so a drop card it left in memory, with the revision
-// it acted on, would never import the same folder dropped again. The other hooks are tested beside
-// the commands (commands.test.ts).
+// POST /test/reset with a drop folder (R305, R311). The drop folder is read-only to the worker, so a
+// reset cannot empty it: it deletes every row first, then forgets the drop cards with the revisions
+// they acted on and walks the folder before its poll, so whatever the folder holds then comes back as
+// a new card with a row, and nothing "Imported" survives without one. The e2e runner also empties the
+// folder before the hook (R291). The other hooks are tested beside the commands (commands.test.ts).
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
+import { eq } from 'drizzle-orm';
+import { volumes } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
+import type { DeviceView } from '@aim/core/events';
 import { copyCard, fixtureCard } from '../../../test/helpers/cards.ts';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 
-describe('POST /test/reset with a drop folder (R305)', () => {
+describe('POST /test/reset with a drop folder (R305, R311)', () => {
   const SETTLE_MS = 5000;
   /** How far the drop walker's clock runs ahead of the real one, so a folder settles at once. */
   let skew = 0;
   let worker: TestWorker;
   let phone: string;
 
-  beforeAll(async () => {
+  beforeEach(async () => {
+    skew = 0;
     // The drop source alone (and the upload source every worker has).
     worker = await startWorker({ dropDir: true, sources: [], dropNow: () => Date.now() + skew, env: { AIM_TEST_HOOKS: '1' } });
     phone = path.join(worker.dropDir!, 'phone');
   }, 60_000);
 
-  afterAll(async () => {
+  afterEach(async () => {
     await worker?.stop();
   });
 
@@ -50,6 +55,9 @@ describe('POST /test/reset with a drop folder (R305)', () => {
     return worker.finishedJob('drop-phone');
   }
 
+  const deviceOf = async (id: string): Promise<DeviceView | undefined> => (await worker.state()).devices.find((d) => d.id === id);
+  const rowOf = (id: string) => worker.db.select().from(volumes).where(eq(volumes.id, id)).get();
+
   it('leaves no drop card once the folder is emptied, and imports the same folder dropped again', async () => {
     expect(await dropAndImport('before')).toMatchObject({ status: 'success', files_done: 1 });
 
@@ -60,5 +68,14 @@ describe('POST /test/reset with a drop folder (R305)', () => {
 
     // The same files with the same mtimes, so the same fingerprint: a new card all the same.
     expect(await dropAndImport('after')).toMatchObject({ status: 'success', volume_id: 'drop-phone', files_done: 1, files_skipped: 0 });
+  });
+
+  it('brings a folder still there back as a new card with a row: settling at the default settle, never "Imported" without a row', async () => {
+    expect(await dropAndImport('before')).toMatchObject({ status: 'success', files_done: 1 });
+    expect(await deviceOf('drop-phone')).toMatchObject({ state: 'done' });
+
+    expect((await worker.post('/test/reset')).status).toBe(204);
+    expect(await deviceOf('drop-phone')).toMatchObject({ state: 'detected', message: 'Settling…' });
+    expect(rowOf('drop-phone')).toMatchObject({ id: 'drop-phone', source_state: null });
   });
 });
