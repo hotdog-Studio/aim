@@ -81,7 +81,7 @@ export class EventHub {
   };
 
   private emit(signal: StreamSignal): void {
-    for (const { listener } of [...this.subscribers]) listener(signal);
+    for (const { listener } of this.subscribers) listener(signal);
   }
 
   private setConnected(connected: boolean): void {
@@ -92,7 +92,7 @@ export class EventHub {
 
   private sessionGone(): void {
     let handled = false;
-    for (const { onUnauthorized } of [...this.subscribers])
+    for (const { onUnauthorized } of this.subscribers)
       handled = (onUnauthorized?.() ?? false) || handled;
     if (!handled) toLogin();
   }
