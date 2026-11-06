@@ -26,6 +26,7 @@ group. They run against the built image in the same lane as the other end-to-end
 | `upload.cy.ts` | the Dashboard's upload panel opened by keyboard, nothing picked; the `basic` card's files checked, and the exporters menu opened by keyboard; an upload held, the row receiving and the panel queued, with the panel's Cancel and the status line under the top bar |
 | `jobs.cy.ts` | `/jobs` empty; with a partial job and the retry that succeeded |
 | `job-detail.cy.ts` | a finished job (header, tiles, thumbnails, Settings used, files, log) and its destination folder; the Files tab with Skipped pressed and a row's details open; the tree view; a running job's log with "Live only" lines; a partial job and its Retry failed |
+| `notifications.cy.ts` | `/notifications` empty; with an unread entry, and with it read (greyed) |
 | `cards.cy.ts` | no card yet; a card with its history and its rules form open |
 | `settings.cy.ts` | every section with an exporter and a webhook, the layout editor's preview and the root browser open; a field error; a notifier's Test result |
 | `not-found.cy.ts` | an address no page answers; a job id that is no job |

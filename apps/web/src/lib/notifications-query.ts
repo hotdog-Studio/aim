@@ -1,0 +1,97 @@
+import { NotificationsQuerySchema } from '@aim/core/events';
+import type { AimEvent, NotificationsQuery } from '@aim/core/events';
+import type { NotificationView } from '@aim/core/notifications';
+import type { SearchParams } from './jobs-query.ts';
+
+/** The page always shows this many entries; the JSON API keeps its own `per_page`. */
+export const NOTIFICATIONS_PER_PAGE = 50;
+
+/**
+ * The `/notifications` page's query from its search params, as `catalogueQuery` does for jobs: a
+ * repeated key counts once (its first value), empty values are dropped (the event filter form sends
+ * '' for "Any"), and input the schema rejects shows the default first page, not an error.
+ */
+export function notificationsQuery(params: SearchParams): NotificationsQuery {
+  const flat: Record<string, string> = {};
+  for (const [key, value] of Object.entries(params)) {
+    const first = Array.isArray(value) ? value[0] : value;
+    if (key !== 'per_page' && first) flat[key] = first;
+  }
+  const parsed = NotificationsQuerySchema.safeParse(flat);
+  return {
+    ...(parsed.success ? parsed.data : NotificationsQuerySchema.parse({})),
+    per_page: NOTIFICATIONS_PER_PAGE,
+  };
+}
+
+/** The page's URL under `query`'s event filter, with `show` and `page` changed as given. */
+export function notificationsHref(
+  query: NotificationsQuery,
+  change: { show?: NotificationsQuery['show']; page?: number } = {},
+): string {
+  const params = new URLSearchParams({ show: change.show ?? query.show });
+  if (query.event !== undefined) params.set('event', query.event);
+  const page = change.page ?? (change.show === undefined ? query.page : 1);
+  if (page > 1) params.set('page', String(page));
+  return `/notifications?${params.toString()}`;
+}
+
+/** What an empty list says: the filter in force, else whether anything is kept at all. */
+export function emptyNotificationsText(query: NotificationsQuery): string {
+  if (query.event !== undefined) return 'No matching notifications';
+  return query.show === 'unread' ? 'No unread notifications' : 'No notifications yet';
+}
+
+/** Whether the page links: more than one page, or a page past the first (a stale link past the end then has a way back). */
+export function showsNotificationPages(
+  { page, per_page }: NotificationsQuery,
+  total: number,
+): boolean {
+  return total > per_page || page > 1;
+}
+
+type NotificationFrame = Extract<AimEvent, { type: 'notification' }>;
+
+/**
+ * `items` after a `notification` frame (the page's live view). A new entry (`update: false`) goes
+ * to the top of page 1 when it fits the filters in force: the event filter, and on "Unread" only an
+ * unread entry; one already listed is not added twice. A delivery's outcome (`update: true`) swaps
+ * that entry's deliveries and nothing else, so an entry marked read here stays read. An entry the
+ * list does not hold is left alone.
+ */
+export function withNotification(
+  items: readonly NotificationView[],
+  frame: NotificationFrame,
+  query: NotificationsQuery,
+): NotificationView[] {
+  const { notification } = frame;
+  if (frame.update) {
+    return items.map((n) =>
+      n.id === notification.id ? { ...n, deliveries: notification.deliveries } : n,
+    );
+  }
+  const fits =
+    query.page === 1 &&
+    (query.event === undefined || query.event === notification.event) &&
+    (query.show === 'all' || !notification.read);
+  if (!fits || items.some((n) => n.id === notification.id)) return [...items];
+  return [notification, ...items];
+}
+
+/** `items` with the entries `ids` (or, with `upTo`, every entry up to that id) marked read. */
+export function markedRead(
+  items: readonly NotificationView[],
+  which: { ids: readonly number[] } | { upTo: number },
+): NotificationView[] {
+  const hit = (id: number): boolean =>
+    'upTo' in which ? id <= which.upTo : which.ids.includes(id);
+  return items.map((n) => (hit(n.id) && !n.read ? { ...n, read: true } : n));
+}
+
+/** The newest (highest) id among `items`; undefined for none. */
+export function newestId(items: readonly NotificationView[]): number | undefined {
+  return items.reduce<number | undefined>(
+    (max, n) => (max === undefined || n.id > max ? n.id : max),
+    undefined,
+  );
+}

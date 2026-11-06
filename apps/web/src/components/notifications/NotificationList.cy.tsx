@@ -1,0 +1,377 @@
+import type { AimEvent, NotificationsQuery, StateSnapshot } from '@aim/core/events';
+import type { NotificationDelivery, NotificationView } from '@aim/core/notifications';
+import {
+  FakeEventSource,
+  installFakeEventSource,
+  streamsOpened,
+} from '../../../cypress/support/fake-event-source.ts';
+import { WithRouter, stubRouter } from '../../../cypress/support/router.tsx';
+import { emptyState } from '../../hooks/applyEvent.ts';
+import { EventsProvider } from '../../hooks/EventsProvider.tsx';
+import { NotificationList } from './NotificationList.tsx';
+
+const READ = { method: 'POST', pathname: '/api/notifications/read' };
+
+const delivery = (patch: Partial<NotificationDelivery> = {}): NotificationDelivery => ({
+  notifier_id: 'phone',
+  name: 'Phone',
+  type: 'ntfy',
+  ok: true,
+  ts: '2026-11-06T14:02:11.000Z',
+  ...patch,
+});
+
+const entry = (id: number, patch: Partial<NotificationView> = {}): NotificationView => ({
+  id,
+  ts: '2026-11-06T14:02:00.000Z',
+  event: 'job.finished',
+  level: 'info',
+  title: `Card ${id} imported`,
+  body: `${id} files (1.2 GB) in 2 min.`,
+  href: `/jobs/${id}`,
+  read: false,
+  deliveries: [],
+  ...patch,
+});
+
+const query = (patch: Partial<NotificationsQuery> = {}): NotificationsQuery => ({
+  show: 'all',
+  page: 1,
+  per_page: 50,
+  ...patch,
+});
+
+const frame = (notification: NotificationView, update = false): AimEvent => ({
+  type: 'notification',
+  notification,
+  unread: 1,
+  update,
+});
+
+function mountList(items: NotificationView[], q: NotificationsQuery = query(), tz = 'UTC'): void {
+  cy.mount(
+    <WithRouter router={stubRouter()}>
+      <EventsProvider initialUnread={items.filter((n) => !n.read).length}>
+        <NotificationList items={items} query={q} tz={tz} />
+      </EventsProvider>
+    </WithRouter>,
+  );
+}
+
+const emit = (event: AimEvent) => cy.then(() => FakeEventSource.latest().emit(event));
+const openStream = () => streamsOpened(1).then(() => FakeEventSource.latest().open());
+
+/** The list items, by the entry's title. */
+const row = (title: string): string => `li:has(span.font-semibold:contains("${title}"))`;
+
+/** Keeps a clicked link from leaving the component spec's page (the stub router has no pages to go to). */
+const holdNavigation = () =>
+  cy.get('a').then(($links) => {
+    $links[0]?.addEventListener('click', (e) => e.preventDefault());
+  });
+
+describe('<NotificationList>', () => {
+  installFakeEventSource();
+
+  beforeEach(() => {
+    cy.intercept('GET', '/api/state', { body: emptyState satisfies StateSnapshot });
+    cy.document().then((doc) => {
+      const meta = doc.createElement('meta');
+      meta.name = 'aim-csrf';
+      meta.content = 'csrf-token';
+      doc.head.append(meta);
+    });
+  });
+
+  afterEach(() => {
+    cy.document().then((doc) => doc.head.querySelector('meta[name="aim-csrf"]')?.remove());
+  });
+
+  describe('an entry', () => {
+    it('shows each level as a badge with its word, then title, body and the exact time', () => {
+      mountList([
+        entry(3, { level: 'error', title: 'Card C import failed', body: 'Device removed.' }),
+        entry(2, { level: 'warn', title: 'Card B import partial' }),
+        entry(1),
+      ]);
+      cy.get(`${row('Card C import failed')} [data-tone]`)
+        .should('have.text', 'error')
+        .and('have.attr', 'data-tone', 'fail');
+      cy.get(`${row('Card B import partial')} [data-tone]`)
+        .should('have.text', 'warn')
+        .and('have.attr', 'data-tone', 'warn');
+      cy.get(`${row('Card 1 imported')} [data-tone]`)
+        .should('have.text', 'info')
+        .and('have.attr', 'data-tone', 'info');
+      cy.get(row('Card C import failed')).should('contain.text', 'Device removed.');
+      cy.get(`${row('Card 1 imported')} time`)
+        .first()
+        .should('have.attr', 'datetime', '2026-11-06T14:02:00.000Z')
+        .and('have.text', '2026-11-06 14:02')
+        .and('have.class', 'font-mono');
+      cy.get('ul.space-y-1 > li').should('have.length', 3);
+    });
+
+    it('shows the time in the zone it was given', () => {
+      mountList([entry(1)], query(), 'Europe/Berlin');
+      cy.get('time')
+        .first()
+        .should('have.text', '2026-11-06 15:02')
+        .and('have.attr', 'datetime', '2026-11-06T14:02:00.000Z');
+    });
+
+    it('says how long ago it was once mounted', () => {
+      cy.clock(Date.parse('2026-11-06T14:07:00.000Z'), ['Date']);
+      mountList([entry(1)]);
+      cy.get(row('Card 1 imported')).should('contain.text', '(5 min ago)');
+    });
+
+    it('links to the job or the cards, and has no link when it has no href', () => {
+      mountList([
+        entry(3, { title: 'Card detected', event: 'card.detected', href: '/cards' }),
+        entry(2, { title: 'Low disk', event: 'system.error', level: 'error', href: undefined }),
+        entry(1),
+      ]);
+      cy.get(`${row('Card 1 imported')} a`)
+        .should('have.attr', 'href', '/jobs/1')
+        .and('contain.text', 'View job');
+      cy.get(`${row('Card detected')} a`)
+        .should('have.attr', 'href', '/cards')
+        .and('contain.text', 'View cards');
+      cy.get(`${row('Low disk')} a`).should('not.exist');
+    });
+
+    it('greys a read entry and offers Mark read only on an unread one', () => {
+      mountList([entry(2, { read: true }), entry(1)]);
+      cy.get(`${row('Card 2 imported')} span.font-semibold`).should('have.class', 'text-zinc-600');
+      cy.get(`${row('Card 2 imported')} p`).should('have.class', 'text-zinc-600');
+      cy.get(row('Card 2 imported')).contains('button', 'Mark read').should('not.exist');
+      cy.get(`${row('Card 1 imported')} span.font-semibold`).should(
+        'not.have.class',
+        'text-zinc-600',
+      );
+      cy.get(row('Card 1 imported')).contains('button', 'Mark read').should('be.visible');
+    });
+  });
+
+  describe('deliveries', () => {
+    it('lists one line per instance behind "Deliveries", closed at first: sent, failed and sending', () => {
+      mountList([
+        entry(1, {
+          deliveries: [
+            delivery(),
+            delivery({
+              notifier_id: 'desk',
+              name: 'Desk',
+              type: 'webhook',
+              ok: false,
+              error: 'Timed out after 10 s',
+              ts: '2026-11-06T14:02:21.000Z',
+            }),
+            delivery({
+              notifier_id: 'gotify',
+              name: 'Gotify',
+              type: 'gotify',
+              ok: null,
+              ts: undefined,
+            }),
+          ],
+        }),
+      ]);
+      cy.get('details').should('not.have.attr', 'open');
+      cy.contains('summary', 'Deliveries').click();
+      cy.get('details').should('have.attr', 'open');
+      cy.get('details li').should('have.length', 3);
+      cy.get('details li')
+        .eq(0)
+        .should('contain.text', 'Phone')
+        .and('contain.text', 'ntfy')
+        .and('contain.text', 'sent 14:02:11');
+      cy.get('details li')
+        .eq(0)
+        .find('time')
+        .should('have.attr', 'datetime', '2026-11-06T14:02:11.000Z')
+        .and('have.class', 'font-mono');
+      cy.get('details li')
+        .eq(1)
+        .should('contain.text', 'Desk')
+        .and('contain.text', 'failed: Timed out after 10 s');
+      cy.get('details li').eq(2).should('contain.text', 'Gotify').and('contain.text', 'sending…');
+    });
+
+    it('gives the date when a delivery happened on another day than the entry', () => {
+      mountList([entry(1, { deliveries: [delivery({ ts: '2026-11-07T00:00:05.000Z' })] })]);
+      cy.contains('summary', 'Deliveries').click();
+      cy.get('details li').should('contain.text', 'sent 2026-11-07 00:00:05');
+    });
+
+    it('says "Shown here only" for an entry no instance took, with nothing to open', () => {
+      mountList([entry(1)]);
+      cy.contains('Shown here only').should('be.visible');
+      cy.get('details').should('not.exist');
+    });
+  });
+
+  describe('empty', () => {
+    it('says "No unread notifications" on the Unread list', () => {
+      mountList([], query({ show: 'unread' }));
+      cy.contains('p', 'No unread notifications').should('be.visible');
+      cy.contains('button', 'Mark all read').should('not.exist');
+    });
+
+    it('says "No notifications yet" on All', () => {
+      mountList([], query({ show: 'all' }));
+      cy.contains('p', 'No notifications yet').should('be.visible');
+    });
+
+    it('says "No matching notifications" when the event filter found none', () => {
+      mountList([], query({ event: 'system.error' }));
+      cy.contains('p', 'No matching notifications').should('be.visible');
+    });
+  });
+
+  describe('marking read', () => {
+    it('"Mark read" posts the entry id with the CSRF header, then greys the entry and drops the button', () => {
+      cy.intercept(READ, { body: { unread: 1 } }).as('read');
+      mountList([entry(2), entry(1)]);
+      cy.get(row('Card 1 imported')).contains('button', 'Mark read').click();
+      cy.wait('@read').then(({ request }) => {
+        expect(request.headers['x-aim-csrf']).to.equal('csrf-token');
+        expect(request.body).to.deep.equal({ ids: [1] });
+      });
+      cy.get(`${row('Card 1 imported')} span.font-semibold`).should('have.class', 'text-zinc-600');
+      cy.get(row('Card 1 imported')).contains('button', 'Mark read').should('not.exist');
+      cy.get(row('Card 2 imported')).contains('button', 'Mark read').should('exist');
+    });
+
+    it('shows a refusal and keeps the entry unread', () => {
+      cy.intercept(READ, { statusCode: 503, body: { error: 'Import service restarting' } }).as(
+        'read',
+      );
+      mountList([entry(1)]);
+      cy.contains('button', 'Mark read').click();
+      cy.wait('@read');
+      cy.get('[role=alert]').should('contain.text', 'Import service restarting');
+      cy.contains('button', 'Mark read').should('be.enabled');
+    });
+
+    it('"Mark all read" posts the newest id shown and greys every entry up to it', () => {
+      cy.intercept(READ, { body: { unread: 0 } }).as('read');
+      mountList([entry(7), entry(5, { read: true }), entry(3)]);
+      cy.contains('button', 'Mark all read').click();
+      cy.wait('@read').then(({ request }) => {
+        expect(request.headers['x-aim-csrf']).to.equal('csrf-token');
+        expect(request.body).to.deep.equal({ up_to: 7 });
+      });
+      cy.get('span.font-semibold').should('have.length', 3).and('have.class', 'text-zinc-600');
+      cy.contains('button', 'Mark all read').should('not.exist');
+      cy.contains('button', 'Mark read').should('not.exist');
+    });
+
+    it('"Mark all read" is not offered when everything shown is read', () => {
+      mountList([entry(2, { read: true }), entry(1, { read: true })]);
+      cy.contains('li', 'Card 2 imported').should('be.visible');
+      cy.contains('button', 'Mark all read').should('not.exist');
+    });
+
+    it("following an entry's link marks it read", () => {
+      cy.intercept(READ, { body: { unread: 0 } }).as('read');
+      mountList([entry(4)]);
+      holdNavigation();
+      cy.contains('a', 'View job').click();
+      cy.wait('@read')
+        .its('request.body')
+        .should('deep.equal', { ids: [4] });
+      cy.get(`${row('Card 4 imported')} span.font-semibold`).should('have.class', 'text-zinc-600');
+    });
+
+    it('does not mark a read entry again when its link is followed', () => {
+      cy.intercept(READ, { body: { unread: 0 } }).as('read');
+      mountList([entry(4, { read: true })]);
+      holdNavigation();
+      cy.contains('a', 'View job').click();
+      cy.get('@read.all').should('have.length', 0);
+    });
+  });
+
+  describe('live', () => {
+    it('puts a new entry on top of page 1 of All, without a reload', () => {
+      mountList([entry(1)], query({ show: 'all' }));
+      openStream();
+      emit(frame(entry(2)));
+      cy.get('ul.space-y-1 > li').should('have.length', 2);
+      cy.get('ul.space-y-1 > li').first().should('contain.text', 'Card 2 imported');
+    });
+
+    it('puts an unread entry on top of page 1 of Unread, and clears the empty text', () => {
+      mountList([], query({ show: 'unread' }));
+      openStream();
+      cy.contains('No unread notifications').should('be.visible');
+      emit(frame(entry(2)));
+      cy.contains('li', 'Card 2 imported').should('be.visible');
+      cy.contains('No unread notifications').should('not.exist');
+    });
+
+    it('sends the newest id shown for "Mark all read", an entry that arrived live included', () => {
+      cy.intercept(READ, { body: { unread: 0 } }).as('read');
+      mountList([entry(1)], query({ show: 'all' }));
+      openStream();
+      emit(frame(entry(9)));
+      cy.contains('li', 'Card 9 imported').should('be.visible');
+      cy.contains('button', 'Mark all read').click();
+      cy.wait('@read').its('request.body').should('deep.equal', { up_to: 9 });
+    });
+
+    it('does not add an entry to page 2', () => {
+      mountList([entry(1)], query({ page: 2 }));
+      openStream();
+      emit(frame(entry(2)));
+      cy.get('ul.space-y-1 > li').should('have.length', 1);
+      cy.contains('li', 'Card 2 imported').should('not.exist');
+    });
+
+    it('does not add an entry the event filter excludes, and adds one it matches', () => {
+      mountList([entry(1)], query({ event: 'job.finished' }));
+      openStream();
+      emit(frame(entry(2, { event: 'system.error', level: 'error', title: 'System error' })));
+      emit(frame(entry(3)));
+      cy.contains('li', 'Card 3 imported').should('be.visible');
+      cy.contains('li', 'System error').should('not.exist');
+    });
+
+    it('shows a delivery going from sending to sent when its outcome arrives', () => {
+      const sending = entry(2, { deliveries: [delivery({ ok: null, ts: undefined })] });
+      mountList([sending], query());
+      openStream();
+      cy.contains('summary', 'Deliveries').click();
+      cy.get('details li').should('contain.text', 'sending…');
+      emit(
+        frame(
+          { ...sending, deliveries: [delivery({ ok: true, ts: '2026-11-06T14:02:11.000Z' })] },
+          true,
+        ),
+      );
+      cy.get('details li')
+        .should('contain.text', 'sent 14:02:11')
+        .and('not.contain.text', 'sending…');
+      cy.get('ul.space-y-1 > li').should('have.length', 1);
+    });
+
+    it("shows a new entry's pending deliveries at once", () => {
+      mountList([], query());
+      openStream();
+      emit(frame(entry(2, { deliveries: [delivery({ ok: null, ts: undefined })] })));
+      cy.contains('summary', 'Deliveries').click();
+      cy.get('details li').should('contain.text', 'sending…');
+    });
+
+    it('leaves the list as it is on a notifications_read frame (the bell counts it, the list greys by its own actions)', () => {
+      mountList([entry(2), entry(1)]);
+      openStream();
+      emit({ type: 'notifications_read', unread: 0 });
+      emit(frame(entry(3)));
+      cy.contains('li', 'Card 3 imported').should('be.visible');
+      cy.get('button').filter(':contains("Mark read")').should('have.length', 3);
+    });
+  });
+});

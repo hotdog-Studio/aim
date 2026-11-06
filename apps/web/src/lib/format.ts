@@ -53,3 +53,18 @@ export function formatTimestamp(iso: string | null | undefined, tz: string, opti
   const minute = `${part.year}-${part.month}-${part.day} ${part.hour}:${part.minute}`;
   return options.seconds ? `${minute}:${part.second}` : minute;
 }
+
+/**
+ * How long before `now` (epoch ms) the instant `iso` was, in one rough unit: 'just now' under a
+ * minute (and for an instant ahead of `now`), '3 min ago', '2 h ago', '4 d ago'. '' when `iso` is
+ * unreadable. It depends on the clock, so a component shows it only once mounted (R352).
+ */
+export function formatAgo(iso: string, now: number): string {
+  const at = new Date(iso).getTime();
+  if (Number.isNaN(at)) return '';
+  const minutes = Math.floor((now - at) / 60_000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `${hours} h ago` : `${Math.floor(hours / 24)} d ago`;
+}

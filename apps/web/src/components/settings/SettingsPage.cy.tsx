@@ -334,6 +334,100 @@ describe('<SettingsPage>', () => {
     cy.get(section('Notifications')).find('output').should('have.text', 'Saved');
   });
 
+  describe('the AIM row (R338)', () => {
+    /** The row above the notifier instances: the events the Notifications page keeps. */
+    const aim = (): string => `${section('Notifications')} fieldset:has(> legend:contains("AIM"))`;
+
+    it('stands above the instances with the stored events, and says what it is for', () => {
+      const settings = AppSettingsSchema.parse({
+        ...doc,
+        general: { ...doc.general, inbox_events: ['job.problem', 'card.detected'] },
+        notifiers: [{ id: 'phone', type: 'ntfy', name: 'Phone', config: { topic: 'aim' } }],
+      });
+      cy.mount(<SettingsPage initial={{ ...initial, settings }} username="admin" envUser={false} tz="UTC" />);
+      cy.get(section('Notifications')).find('fieldset').first().children('legend').should('have.text', 'AIM');
+      cy.get(aim()).should('contain.text', 'Kept on the Notifications page');
+      cy.get(aim()).find('input[type=checkbox]').should('have.length', 5);
+      for (const [label, checked] of [
+        ['Job finished', false],
+        ['Job problem', true],
+        ['Card removable', false],
+        ['Card detected', true],
+        ['System error', false],
+      ] as const) {
+        cy.get(aim()).contains('label', label).find('input').should(checked ? 'be.checked' : 'not.be.checked');
+      }
+      // The instance below keeps its own events, unaffected by the row.
+      cy.get(section('Notifications')).find('li[aria-label="Phone"]').contains('label', 'Job finished').find('input').should('be.checked');
+    });
+
+    it('saves its change with the Notifications section, in event order, and leaves the rest of general alone', () => {
+      cy.intercept(PUT, { body: { ok: true, reloaded: true } }).as('put');
+      mount();
+      cy.get(section('Notifications')).contains('button', 'Save').should('be.disabled');
+      cy.get(aim()).contains('label', 'System error').find('input').should('be.checked').uncheck();
+      cy.get(aim()).contains('label', 'Card detected').find('input').check();
+      cy.get(aim()).contains('label', 'Job finished').find('input').uncheck();
+      cy.get(section('Notifications')).contains('button', 'Save').should('be.enabled').click();
+      cy.wait('@put')
+        .its('request.body')
+        .should('deep.equal', { ...doc, general: { ...doc.general, inbox_events: ['job.problem', 'card.detected'] } });
+      cy.get(section('Notifications')).find('output').should('have.text', 'Saved');
+      cy.get(section('Notifications')).contains('button', 'Save').should('be.disabled');
+      cy.get(aim()).contains('label', 'Job problem').find('input').should('be.checked');
+    });
+
+    it('saves an empty selection: the page then keeps nothing', () => {
+      cy.intercept(PUT, { body: { ok: true, reloaded: true } }).as('put');
+      mount();
+      for (const label of ['Job finished', 'Job problem', 'System error']) {
+        cy.get(aim()).contains('label', label).find('input').uncheck();
+      }
+      cy.get(section('Notifications')).contains('button', 'Save').click();
+      cy.wait('@put').its('request.body.general.inbox_events').should('deep.equal', []);
+    });
+
+    it("stays out of the other sections' saves, and survives them", () => {
+      cy.intercept(PUT, { body: { ok: true, reloaded: true } }).as('put');
+      mount();
+      cy.get(aim()).contains('label', 'Card removable').find('input').check();
+      cy.get(section('Import behaviour')).contains('label', 'Auto-import').find('input').uncheck();
+      cy.get(section('Import behaviour')).contains('button', 'Save').click();
+      cy.wait('@put').its('request.body.general').should('deep.equal', { ...doc.general, auto_import: false });
+      cy.get(section('Import behaviour')).find('output').should('have.text', 'Saved');
+      // The unsaved tick is still there, and its section still has something to save.
+      cy.get(aim()).contains('label', 'Card removable').find('input').should('be.checked');
+      cy.get(section('Notifications')).contains('button', 'Save').should('be.enabled');
+    });
+
+    it('takes the stored events when a newer document arrives and the row holds no edit (R88)', () => {
+      stored({ ...doc, general: { ...doc.general, inbox_events: ['card.detected'] } });
+      cy.intercept(PUT, { body: { ok: true, reloaded: true } }).as('put');
+      mount();
+      cy.get(aim()).contains('label', 'Job finished').find('input').should('be.checked');
+      cy.get(section('Pipeline')).find('li[aria-label="NAS"]').contains('label', 'Name').find('input').type(' 2');
+      cy.get(section('Pipeline')).contains('button', 'Save').click();
+      cy.wait('@put');
+      cy.get(aim()).contains('label', 'Card detected').find('input').should('be.checked');
+      cy.get(aim()).contains('label', 'Job finished').find('input').should('not.be.checked');
+      cy.get(section('Notifications')).contains('button', 'Save').should('be.disabled');
+    });
+
+    it('shows a refused value under the row, not repeated in the summary', () => {
+      cy.intercept(PUT, {
+        statusCode: 400,
+        body: { error: 'validation', errors: [{ path: 'general.inbox_events.1', message: 'Invalid option' }] },
+      }).as('put');
+      mount();
+      cy.get(aim()).contains('label', 'Card detected').find('input').check();
+      cy.get(section('Notifications')).contains('button', 'Save').click();
+      cy.wait('@put');
+      cy.get(aim()).should('contain.text', 'Invalid option');
+      cy.get(section('Notifications')).find('[role=alert]').should('contain.text', 'Not saved.').and('not.contain.text', 'Invalid option');
+      cy.get(section('Notifications')).contains('button', 'Save').should('be.enabled');
+    });
+  });
+
   it("flags each notifier whose last delivery failed, from the worker's health (R117)", () => {
     const notifier = (id: string, name: string) => ({ id, type: 'ntfy', name, config: { topic: id } });
     const settings = AppSettingsSchema.parse({ ...doc, notifiers: [notifier('phone', 'Phone'), notifier('desk', 'Desk')] });

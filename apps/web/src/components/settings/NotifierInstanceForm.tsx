@@ -1,17 +1,17 @@
 import type { ReactElement } from 'react';
 import type { HealthView } from '@aim/core/events';
-import { DEFAULT_BODY, DEFAULT_TITLE, NOTIFY_EVENTS } from '@aim/core/notifications';
+import { DEFAULT_BODY, DEFAULT_TITLE } from '@aim/core/notifications';
 import type { PluginDescription, TestResult } from '@aim/core/plugins';
 import type { NotifierInstance } from '@aim/core/settings';
 import { api } from '../../lib/api.ts';
 import type { FieldError } from '../../lib/api.ts';
 import { formatTimestamp } from '../../lib/format.ts';
-import { humanise, messagesAt } from '../../lib/schema-form.ts';
+import { messagesAt } from '../../lib/schema-form.ts';
 import { TEMPLATE_TOKENS } from '../../lib/settings-form.ts';
 import { Badge } from '../ui/Badge.tsx';
-import { Checkbox } from '../ui/Checkbox.tsx';
 import { Field } from '../ui/Field.tsx';
-import { FIELD_ERROR, HINT, MUTED } from '../ui/text.ts';
+import { HINT, MUTED } from '../ui/text.ts';
+import { EventChecklist } from './EventChecklist.tsx';
 import { InstanceHeader } from './InstanceHeader.tsx';
 import { SchemaForm } from './SchemaForm.tsx';
 import type { Widgets } from './SchemaForm.tsx';
@@ -58,8 +58,6 @@ export function NotifierInstanceForm({
   const failedDelivery = lastDelivery?.ok === false ? lastDelivery : undefined;
   const prefix = `notifiers.${index}`;
   const eventsError = messagesAt(errors, `${prefix}.events`);
-  const setEvent = (event: (typeof NOTIFY_EVENTS)[number], on: boolean): void =>
-    onChange({ ...instance, events: NOTIFY_EVENTS.filter((e) => (e === event ? on : instance.events.includes(e))) });
   const test = (): Promise<TestResult> =>
     api<TestResult>('/api/notifiers/test', {
       method: 'POST',
@@ -89,15 +87,7 @@ export function NotifierInstanceForm({
           {failedDelivery.error && ` · ${failedDelivery.error}`}
         </p>
       )}
-      <fieldset className="rounded-sm border border-zinc-300 p-2 dark:border-zinc-700">
-        <legend className="px-1 font-semibold">Events</legend>
-        <div className="flex flex-wrap gap-x-3 gap-y-1">
-          {NOTIFY_EVENTS.map((event) => (
-            <Checkbox key={event} label={humanise(event)} checked={instance.events.includes(event)} onChange={(on) => setEvent(event, on)} />
-          ))}
-        </div>
-        {eventsError && <p className={FIELD_ERROR}>{eventsError}</p>}
-      </fieldset>
+      <EventChecklist legend="Events" events={instance.events} error={eventsError} onChange={(events) => onChange({ ...instance, events })} />
       <div className="grid gap-2 sm:grid-cols-2">
         <Field label="Title" error={messagesAt(errors, `${prefix}.title`, false)}>
           <input

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  formatAgo,
   formatAverageRate,
   formatBytes,
   formatCaptureRange,
@@ -53,6 +54,26 @@ describe('formatTimestamp', () => {
     expect(formatTimestamp('2026-07-01T22:05:03Z', 'Europe/Berlin', { seconds: true })).toBe('2026-07-02 00:05:03');
     expect(formatTimestamp('2026-10-27T18:42:10Z', 'UTC', { seconds: false })).toBe('2026-10-27 18:42');
     expect(formatTimestamp('not a date', 'UTC', { seconds: true })).toBe('—');
+  });
+});
+
+describe('formatAgo', () => {
+  const now = Date.parse('2026-11-06T12:00:00Z');
+  const ago = (ms: number): string => new Date(now - ms).toISOString();
+
+  it('rounds down to one unit', () => {
+    expect(formatAgo(ago(30_000), now)).toBe('just now');
+    expect(formatAgo(ago(60_000), now)).toBe('1 min ago');
+    expect(formatAgo(ago(59 * 60_000 + 59_000), now)).toBe('59 min ago');
+    expect(formatAgo(ago(60 * 60_000), now)).toBe('1 h ago');
+    expect(formatAgo(ago(23.9 * 3_600_000), now)).toBe('23 h ago');
+    expect(formatAgo(ago(24 * 3_600_000), now)).toBe('1 d ago');
+    expect(formatAgo(ago(40 * 24 * 3_600_000), now)).toBe('40 d ago');
+  });
+
+  it('treats an instant ahead of now as just now, and an unreadable one as empty', () => {
+    expect(formatAgo(ago(-5 * 60_000), now)).toBe('just now');
+    expect(formatAgo('not a date', now)).toBe('');
   });
 });
 

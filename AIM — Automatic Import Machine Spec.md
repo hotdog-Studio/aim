@@ -734,7 +734,7 @@ Throttle progress events to 2 per second per job.
 
 ## UI
 
-The UI is the Next.js App Router frontend, styled with plain Tailwind and no component library. Server components render the catalogue, cards and settings pages straight from SQLite. Client components handle anything live (device rows, progress, log tail) through `useEvents()`. There are four screens behind a simple top menu: Dashboard, Jobs, Cards, Settings.
+The UI is the Next.js App Router frontend, styled with plain Tailwind and no component library. Server components render the catalogue, cards and settings pages straight from SQLite. Client components handle anything live (device rows, progress, log tail) through `useEvents()`. There are five screens behind a simple top menu: Dashboard, Jobs, Cards, Settings and Notifications (opened from the bell).
 
 **Look and feel**
 
@@ -756,7 +756,7 @@ Old-school dev-tool style: dense, plain, fast. Think a tidy Jenkins or router ad
 
 **See details… (progressive disclosure)**
 
-Show everything inline by default. "See details…" is used only on really long lists, where full rows would bury the page: the job Files tab, the job log, and Cards history.
+Show everything inline by default. "See details…" is used only on really long lists, where full rows would bury the page: the job Files tab, the job log, Cards history, and the Notifications page's Deliveries.
 
 - In those lists, each row is one line, and "See details…" expands inline under it (a styled `<details>`, with the detail fetched from the API on open). Never a modal.
 - Everywhere else, device rows, settings, exporter forms, job summaries and errors show in full.
@@ -802,9 +802,17 @@ Show everything inline by default. "See details…" is used only on really long 
   1. **Import behaviour**: auto-import, require DCIM, unmount when done, extensions, the drop folder's settle and rescan times, how long an upload waits for a quiet browser.
   2. **Exporters**: an ordered list of instances (drag to reorder) with enable toggles and Add exporter (choose a type). Each instance shows its full form directly (enable toggle, name, fields, last test result), generated from its JSON Schema, with a Test button where supported. Plugin load errors show at the top. First run starts with no exporters enabled; until one is, auto-import never starts and the dashboard shows the paused banner.
   3. **Folder layout** (inside a folder instance): a root picker with free space, a preset dropdown, folder and filename template fields with a clickable token palette, split and date options, verify mode, and a live tree preview.
-  4. **Notifications**: notifier instances, event checkboxes, title and body templates, and a Send test button.
+  4. **Notifications**: an "AIM" row above the instances with the five event checkboxes for what the Notifications page keeps (`inbox_events`, "Kept on the Notifications page"), then the notifier instances, their event checkboxes, title and body templates, and a Send test button.
   5. **Account**: change password, log out everywhere.
 - Changes apply to the next job, not to a running one.
+
+**Notifications** (`/notifications`)
+
+- Everything AIM kept for the events the Settings "AIM" row selects, newest first, 50 to a page. "Unread" and "All" switch the list (Unread first and the default; "No unread notifications" and "No notifications yet" are the empty states), and an event select narrows either one.
+- An entry shows a level mark (blue info, amber warn, red error, the level written in the mark, never colour alone), the title, the body, the time (exact, with how long ago beside it), a link to the job (or the Cards page for a card event) and "Mark read" while it is unread. Read entries stay in the list, greyed. Following an entry's link marks it read.
+- "Deliveries" opens a `<details>` with one line per notifier instance that took the event: its name and type, then "sent 14:02:11", "failed: Timed out after 10 s" or "sending…". An entry no instance took says "Shown here only".
+- "Mark all read" marks the entries up to the newest one shown. Read state is global, not per user.
+- The list follows the tab's one event stream: on page 1 of either list a new entry appears at the top without a reload, and a delivery's outcome updates its line.
 
 ## Settings reference
 

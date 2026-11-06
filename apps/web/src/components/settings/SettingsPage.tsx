@@ -3,11 +3,13 @@
 import { useId, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import type { HealthView } from '@aim/core/events';
+import type { NotifyEventName } from '@aim/core/notifications';
 import { AppSettingsSchema } from '@aim/core/settings';
 import type { AppSettings, GeneralSettings, NotifierInstance } from '@aim/core/settings';
 import { ApiError, api, errorMessages } from '../../lib/api.ts';
 import type { FieldError } from '../../lib/api.ts';
 import { sameJson } from '../../lib/json.ts';
+import { messagesAt } from '../../lib/schema-form.ts';
 import type { Claim } from '../../lib/schema-form.ts';
 import {
   errorLine,
@@ -30,6 +32,7 @@ import { Button } from '../ui/Button.tsx';
 import { ERROR, HINT, MUTED, WARNING } from '../ui/text.ts';
 import { AccountSection } from './AccountSection.tsx';
 import { AddInstance } from './AddInstance.tsx';
+import { EventChecklist } from './EventChecklist.tsx';
 import { ImportBehaviour } from './ImportBehaviour.tsx';
 import { NotifierInstanceForm } from './NotifierInstanceForm.tsx';
 import { PipelineList } from './PipelineList.tsx';
@@ -203,6 +206,8 @@ export function SettingsPage({
   const [general, setGeneral] = useState(() => generalFormOf(doc.general));
   const [pipeline, setPipeline] = useState(() => pipelineOf(doc));
   const [notifiers, setNotifiers] = useState(() => doc.notifiers);
+  /** The events the Notifications page keeps (`general.inbox_events`, the "AIM" row): the Notifications section's, R338. */
+  const [inbox, setInbox] = useState(() => doc.general.inbox_events);
   const [outcomes, setOutcomes] = useState<Partial<Record<SectionName, Outcome>>>({});
   const [saving, setSaving] = useState<SectionName>();
   /** Each section's count of structure edits (a move, an add, a remove): a refusal's indexes hold only while it is unchanged. */
@@ -228,7 +233,10 @@ export function SettingsPage({
   function follow(saved: SectionName, before: AppSettings, stored: AppSettings): void {
     if (saved !== 'general') setGeneral(afterSave(generalFormOf(before.general), generalFormOf(stored.general)));
     if (saved !== 'pipeline') setPipeline(afterSave(pipelineOf(before), pipelineOf(stored)));
-    if (saved !== 'notifiers') setNotifiers(afterSave(before.notifiers, stored.notifiers));
+    if (saved !== 'notifiers') {
+      setNotifiers(afterSave(before.notifiers, stored.notifiers));
+      setInbox(afterSave(before.general.inbox_events, stored.general.inbox_events));
+    }
   }
 
   /**
@@ -300,6 +308,10 @@ export function SettingsPage({
     edited('pipeline', structureOf(next) !== structureOf(pipeline));
     setPipeline(next);
   };
+  const changeInbox = (next: NotifyEventName[]): void => {
+    setInbox(next);
+    edited('notifiers', false);
+  };
   const changeNotifiers = (next: NotifierInstance[]): void => {
     edited('notifiers', structureOf({ notifiers: next }) !== structureOf({ notifiers }));
     setNotifiers(next);
@@ -348,13 +360,27 @@ export function SettingsPage({
       </SettingsSection>
       <SettingsSection
         title="Notifications"
-        {...sectionProps('notifiers', !sameJson(notifiers, doc.notifiers))}
+        {...sectionProps('notifiers', !sameJson(notifiers, doc.notifiers) || !sameJson(inbox, doc.general.inbox_events))}
         onSave={() =>
-          void save('notifiers', (stored) => ({ ...stored, notifiers }), notifierClaims(notifiers, plugins, REGISTERED), (saved) =>
-            setNotifiers(afterSave(notifiers, saved.notifiers)),
+          void save(
+            'notifiers',
+            // inbox_events is `general`'s only key this section owns: the rest of the stored general stays.
+            (stored) => ({ ...stored, general: { ...stored.general, inbox_events: inbox }, notifiers }),
+            notifierClaims(notifiers, plugins, REGISTERED),
+            (saved) => {
+              setNotifiers(afterSave(notifiers, saved.notifiers));
+              setInbox(afterSave(inbox, saved.general.inbox_events));
+            },
           )
         }
       >
+        <EventChecklist
+          legend="AIM"
+          events={inbox}
+          hint="Kept on the Notifications page"
+          error={messagesAt(errorsOf('notifiers'), 'general.inbox_events')}
+          onChange={changeInbox}
+        />
         {notifiers.length === 0 ? (
           <p className={HINT}>No notifiers yet.</p>
         ) : (
