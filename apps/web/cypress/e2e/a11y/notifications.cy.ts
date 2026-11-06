@@ -4,13 +4,17 @@
 import { checkEveryLook, tabThroughBothSizes } from '../../support/looks.ts';
 import { exportRoot } from '../../support/stack.ts';
 
-/** The first stops of every signed-in page: the skip link, the top bar's links and Log out, the theme toggle. */
-const TOP_BAR = [
+/**
+ * The first stops of every signed-in page: the skip link, the top bar's links, the bell and Log out, the
+ * theme toggle. The bell is named "Notifications" with nothing unread, "Notifications, N unread" otherwise.
+ */
+const topBar = (bell = 'Notifications'): string[] => [
   'Skip to content',
   'Dashboard',
   'Jobs',
   'Cards',
   'Settings',
+  bell,
   'Log out',
   'System',
   'Light',
@@ -41,7 +45,7 @@ describe('accessibility: notifications', () => {
     cy.get('h1').should('have.length', 1);
     cy.contains('nav[aria-label=Show] a', 'Unread').should('have.attr', 'aria-current', 'page');
     checkEveryLook();
-    tabThroughBothSizes({ atLeast: 13 }).should('deep.equal', [...TOP_BAR, ...FILTERS]);
+    tabThroughBothSizes({ atLeast: 14 }).should('deep.equal', [...topBar(), ...FILTERS]);
   });
 
   it('/notifications with an unread entry, then with it read', () => {
@@ -51,12 +55,15 @@ describe('accessibility: notifications', () => {
     cy.get('ul.space-y-1 > li [data-tone]').should('have.text', 'info');
     cy.contains('Shown here only').should('be.visible');
     cy.get('ul.space-y-1 > li time').first().should('have.attr', 'datetime');
+    // The entry was there when the page loaded, so no toast shows for it; the bell counts it, on the page it opens.
+    cy.get('[data-toast]').should('not.exist');
+    cy.get('header a[href="/notifications"]').should('have.attr', 'title', 'Notifications, 1 unread').and('have.attr', 'aria-current', 'page');
     checkEveryLook();
     cy.get('ul.space-y-1 > li span.font-semibold')
       .invoke('text')
       .then((title) => {
-        tabThroughBothSizes({ atLeast: 16 }).should('deep.equal', [
-          ...TOP_BAR,
+        tabThroughBothSizes({ atLeast: 17 }).should('deep.equal', [
+          ...topBar('Notifications, 1 unread'),
           ...FILTERS,
           'Mark all read',
           `View job for ${title}`,
@@ -69,12 +76,14 @@ describe('accessibility: notifications', () => {
     cy.contains('button', 'Mark all read').should('not.exist');
     cy.contains('button', 'Mark read').should('not.exist');
     cy.get('ul.space-y-1 > li span.font-semibold').should('have.class', 'text-zinc-600');
+    // The count follows through the stream: nothing unread, so the plain name.
+    cy.get('header a[href="/notifications"]').should('have.attr', 'title', 'Notifications');
     checkEveryLook();
     cy.get('ul.space-y-1 > li span.font-semibold')
       .invoke('text')
       .then((title) => {
-        tabThroughBothSizes({ atLeast: 14 }).should('deep.equal', [
-          ...TOP_BAR,
+        tabThroughBothSizes({ atLeast: 15 }).should('deep.equal', [
+          ...topBar(),
           ...FILTERS,
           `View job for ${title}`,
         ]);

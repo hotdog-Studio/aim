@@ -206,6 +206,18 @@ What was checked and found fine:
   nothing scrolls smoothly.
 - **Monospace**: paths, sizes and log lines are 12 or 14 px and read clearly in both schemes.
 - **Links**: links are underlined; the top bar's are not, in a nav of their own.
+- **Icon buttons**: the bell and Log out are icon-only to the eye but named in text (visually hidden
+  text, with a `title`), so "Log out" is found by name and read by a screen reader; the glyph is
+  `aria-hidden`. The bell is a link (navigation), named "Notifications" or "Notifications, 3 unread";
+  its red count is `aria-hidden`, so the number is said once. Both are at least 24 × 24 px.
+- **Toasts**: a toast never takes the focus; `info` and `warn` are `<output>` (the native `status`
+  role, announced politely), `error` is `role="alert"`; the level is written in the badge, never
+  colour alone. An `info` toast hides after 8 s, and not while hovered or focused (WCAG 2.2.1); `warn`
+  and `error` stay until closed. The stack is fixed at the bottom right and fits a 320 px screen. The
+  suite walks no page with a toast showing: a toast is raised only by an entry that arrives while the
+  page is open, and the specs that finish a job do so before they visit. `Toasts.cy.tsx` covers the
+  timing, the roles, the focus and the 320 px fit; `job-detail.cy.ts`'s running-job test may have a
+  `job.finished` toast on screen during `checkEveryLook` (axe in every look).
 
 ### Findings
 
@@ -277,6 +289,10 @@ measured on their components' classes, which a test holds the components to (see
 | Placeholder | | #71717b on #ffffff, 4.83 | #9f9fa9 on #18181b, 6.75 | 4.5 |
 | Top bar's current section, on its fill | the top bar; the theme toggle's pressed button | #1447e6 on #f4f4f5, 6.22 | #51a2ff on #27272a, 5.65 | 4.5 |
 | Top bar's other sections | the top bar; the theme toggle's other buttons | #3f3f47 on #ffffff, 10.43 | #d4d4d8 on #09090b, 13.46 | 4.5 |
+| Unread count pill | the bell's red count | #ffffff on #e7000b, 4.77 | #ffffff on #e7000b, 4.77 | 4.5 |
+| Toast text | toasts: the title, the body | #18181b on #ffffff, 17.72 | #f4f4f5 on #18181b, 16.12 | 4.5 |
+| Toast link | toasts: "View job", "View cards", "N more" | #1447e6 on #ffffff, 6.83 | #51a2ff on #18181b, 6.72 | 4.5 |
+| Toast level badge (error) | toasts: the level word, on the toast | #c10007 on #ffffff, 6.42 | #ff6467 on #18181b, 6.13 | 4.5 |
 | Field border, against the page | inputs, selects, text areas | #71717b on #ffffff, 4.83 | #71717b on #09090b, 4.12 | 3 |
 | Focus ring, against the page | buttons, thumbnail tiles, token chips | #155dfc on #ffffff, 5.25 | #155dfc on #09090b, 3.79 | 3 |
 | Progress bar fill, against its track | the dashboard's import bar | #155dfc on #e4e4e7, 4.13 | #2b7fff on #27272a, 3.96 | 3 |

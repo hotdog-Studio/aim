@@ -1,6 +1,8 @@
 import { connection } from 'next/server.js';
 import type { ReactNode } from 'react';
+import { TabIcon } from '../../components/TabIcon.tsx';
 import { ThemeToggle } from '../../components/ThemeToggle.tsx';
+import { Toasts } from '../../components/Toasts.tsx';
 import { TopBar } from '../../components/TopBar.tsx';
 import { UploadProvider } from '../../components/upload/UploadProvider.tsx';
 import { UploadStatusLine } from '../../components/upload/UploadStatusLine.tsx';
@@ -17,7 +19,8 @@ import { requireSessionRSC } from '../../server/session-rsc.ts';
  * not stop its children rendering. The uploader lives here, around the top bar and the pages, so
  * moving between pages never interrupts an upload (R237); its status line sits under the top bar.
  * The tab's one event stream lives here too (R322): the provider gets the unread count read now, so
- * the first render has it, and every page and the bell read the same stream.
+ * the first render has it, and every page and the bell read the same stream. The toasts and the tab
+ * icon's red dot read it too; the toast region is fixed-positioned, so it comes last.
  */
 export default async function AppLayout({ children }: Readonly<{ children: ReactNode }>) {
   await connection(); // never prerendered: sessions live in SQLite
@@ -37,6 +40,8 @@ export default async function AppLayout({ children }: Readonly<{ children: React
             {children}
           </main>
         </UploadProvider>
+        <Toasts />
+        <TabIcon />
       </EventsProvider>
     </div>
   );

@@ -1,9 +1,17 @@
+import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime.js';
+import {
+  FakeEventSource,
+  installFakeEventSource,
+  streamsOpened,
+} from '../../cypress/support/fake-event-source.ts';
+import { emptyState } from '../hooks/applyEvent.ts';
+import { EventsProvider } from '../hooks/EventsProvider.tsx';
 import { ThemeToggle } from './ThemeToggle.tsx';
 import { TopBar, sectionOf } from './TopBar.tsx';
 
 describe('sectionOf', () => {
   it('maps a path to its top-bar section', () => {
-    const paths = ['/', '/jobs', '/jobs/12', '/cards', '/settings', '/jobsx', '/login', null];
+    const paths = ['/', '/jobs', '/jobs/12', '/cards', '/settings', '/jobsx', '/login', '/notifications', '/notifications/x', '/notificationsx', null];
     expect(paths.map((p) => sectionOf(p))).to.deep.equal([
       'dashboard',
       'jobs',
@@ -11,6 +19,9 @@ describe('sectionOf', () => {
       'cards',
       'settings',
       undefined,
+      undefined,
+      'notifications',
+      'notifications',
       undefined,
       undefined,
     ]);
@@ -94,5 +105,151 @@ describe('<TopBar>', () => {
     cy.wait('@logout').its('request.headers').should('have.property', 'x-aim-csrf', 'csrf-123');
     cy.get('[role=alert]').should('have.text', 'CSRF token mismatch');
     cy.contains('button', 'Log out').should('be.enabled');
+  });
+
+  it('is an icon button named "Log out" by text, with a title and the logout glyph', () => {
+    cy.mount(<TopBar username="admin" active="jobs" />);
+    cy.contains('button', 'Log out').should('have.attr', 'title', 'Log out').and('not.have.attr', 'aria-label');
+    cy.contains('button', 'Log out').find('.sr-only').should('have.text', 'Log out');
+    cy.contains('button', 'Log out').find('svg[aria-hidden="true"]').should('have.attr', 'viewBox', '0 -960 960 960');
+    cy.contains('button', 'Log out').invoke('text').should('equal', 'Log out');
+  });
+
+  it('is disabled and busy while the request is out, and enabled again after a failure', () => {
+    cy.intercept('POST', '/api/auth/logout', {
+      statusCode: 403,
+      body: { error: 'CSRF token mismatch' },
+      delay: 300,
+    }).as('logout');
+    cy.mount(<TopBar username="admin" active="dashboard" />);
+    cy.contains('button', 'Log out').click();
+    cy.contains('button', 'Log out').should('be.disabled').and('have.attr', 'aria-busy', 'true');
+    cy.wait('@logout');
+    cy.get('[role=alert]').should('have.text', 'CSRF token mismatch');
+    cy.contains('button', 'Log out').should('be.enabled').and('not.have.attr', 'aria-busy');
+  });
+});
+
+const BELL = 'header a[href="/notifications"]';
+
+/** The top bar inside the tab's provider, as the app layout has it, on `pathname`. */
+function mountInProvider(unread: number, pathname = '/jobs'): void {
+  cy.mount(
+    <PathnameContext.Provider value={pathname}>
+      <EventsProvider initialUnread={unread}>
+        <TopBar username="admin" />
+      </EventsProvider>
+    </PathnameContext.Provider>,
+  );
+}
+
+const pill = () => cy.get(BELL).find('span[aria-hidden="true"]');
+
+describe('<TopBar> bell', () => {
+  installFakeEventSource();
+
+  beforeEach(() => {
+    cy.intercept('GET', '/api/state', { statusCode: 200, body: emptyState }).as('state');
+  });
+
+  it('is a link to the Notifications page, outside the four pills, with no count when mounted bare (R336)', () => {
+    cy.mount(<TopBar username="admin" active="jobs" />);
+    cy.get(BELL).should('have.length', 1).and('have.attr', 'href', '/notifications');
+    cy.get(BELL).should('have.attr', 'title', 'Notifications').and('not.have.attr', 'aria-current');
+    cy.get(BELL).find('.sr-only').should('have.text', 'Notifications');
+    cy.get(BELL).find('svg[aria-hidden="true"]').should('have.attr', 'viewBox', '0 -960 960 960');
+    pill().should('not.exist');
+    cy.get('header nav').find('a[href="/notifications"]').should('not.exist');
+  });
+
+  it('shows the count in a red pill and names it "Notifications, 3 unread"', () => {
+    mountInProvider(3);
+    cy.get(BELL).find('.sr-only').should('have.text', 'Notifications, 3 unread');
+    cy.get(BELL).should('have.attr', 'title', 'Notifications, 3 unread');
+    pill().should('have.text', '3').and('have.class', 'bg-red-600').and('have.class', 'text-white');
+    pill().should('have.class', 'rounded-full');
+  });
+
+  it('caps the pill at "99+" above 99 and keeps the full count in the name', () => {
+    mountInProvider(99);
+    pill().should('have.text', '99');
+    mountInProvider(120);
+    pill().should('have.text', '99+');
+    cy.get(BELL).find('.sr-only').should('have.text', 'Notifications, 120 unread');
+  });
+
+  it('has no pill at zero', () => {
+    mountInProvider(0);
+    pill().should('not.exist');
+    cy.get(BELL).find('.sr-only').should('have.text', 'Notifications');
+  });
+
+  it('follows the stream: a new entry raises the count, a read lowers it', () => {
+    mountInProvider(0);
+    streamsOpened(1).then(() => FakeEventSource.latest().open());
+    cy.then(() =>
+      FakeEventSource.latest().emit({
+        type: 'notification',
+        notification: {
+          id: 1,
+          ts: '2026-11-06T10:00:00.000Z',
+          event: 'job.finished',
+          level: 'info',
+          title: 'Card imported',
+          body: '',
+          read: false,
+          deliveries: [],
+        },
+        unread: 4,
+        update: false,
+      }),
+    );
+    cy.get(BELL).find('.sr-only').should('have.text', 'Notifications, 4 unread');
+    cy.then(() => FakeEventSource.latest().emit({ type: 'notifications_read', unread: 0 }));
+    pill().should('not.exist');
+  });
+
+  it('is the current page on /notifications, filled and bold like a current section', () => {
+    mountInProvider(2, '/notifications');
+    cy.get(BELL).should('have.attr', 'aria-current', 'page').and('have.class', 'bg-zinc-100').and('have.class', 'font-bold');
+    // None of the four pills is current there.
+    cy.get('header nav a[aria-current]').should('not.exist');
+  });
+
+  it('is not current on other pages', () => {
+    mountInProvider(2, '/jobs');
+    cy.get(BELL).should('not.have.attr', 'aria-current');
+    cy.contains('header nav a', 'Jobs').should('have.attr', 'aria-current', 'page');
+  });
+
+  it('stays when login is disabled (nothing to log out of, still notifications)', () => {
+    cy.mount(<TopBar username="anonymous" active="jobs" loginDisabled />);
+    cy.get(BELL).should('be.visible');
+    cy.contains('button', 'Log out').should('not.exist');
+  });
+
+  it('puts the username, then the bell, then Log out, on the right', () => {
+    cy.mount(<TopBar username="admin" active="jobs" />);
+    cy.get('header > div')
+      .first()
+      .children()
+      .last()
+      .children()
+      .should(($items) => {
+        expect($items.toArray().map((el) => el.textContent)).to.deep.equal(['admin', 'Notifications', 'Log out']);
+      });
+  });
+
+  it('is at least 24 by 24 pixels, as Log out is', () => {
+    mountInProvider(120);
+    for (const selector of [BELL, 'header button']) {
+      cy.get(selector)
+        .first()
+        .should(($el) => {
+          const box = $el[0]?.getBoundingClientRect();
+          expect(box?.width, `${selector} width`).to.be.at.least(24);
+          expect(box?.height, `${selector} height`).to.be.at.least(24);
+        });
+    }
   });
 });

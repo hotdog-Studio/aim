@@ -26,6 +26,14 @@ const SIZES: Record<Size, string> = {
   md: 'px-2.5 py-0.5',
 };
 
+/** A square of 24 px (WCAG 2.5.8), the glyph centred in it. */
+const ICON_SIZE = 'size-6 justify-center p-0.5';
+
+/** The classes of a Button, for what wears its look without being one (IconButton). */
+export function buttonClasses(variant: Variant, size: Size | 'icon', className?: string): string {
+  return [BASE, VARIANTS[variant], size === 'icon' ? ICON_SIZE : SIZES[size], className].filter(Boolean).join(' ');
+}
+
 /** Small and bordered; `type` defaults to "button" so only an explicit submit submits a form. */
 export function Button({
   variant = 'default',
@@ -37,9 +45,14 @@ export function Button({
   children,
   ...rest
 }: Readonly<ButtonProps>): ReactElement {
-  const classes = [BASE, VARIANTS[variant], SIZES[size], className].filter(Boolean).join(' ');
   return (
-    <button {...rest} type={type} disabled={disabled || loading} aria-busy={loading || undefined} className={classes}>
+    <button
+      {...rest}
+      type={type}
+      disabled={disabled || loading}
+      aria-busy={loading || undefined}
+      className={buttonClasses(variant, size, className)}
+    >
       {children}
       {loading && <span aria-hidden="true">…</span>}
     </button>

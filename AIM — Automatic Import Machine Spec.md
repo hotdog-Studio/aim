@@ -741,9 +741,9 @@ The UI is the Next.js App Router frontend, styled with plain Tailwind and no com
 Old-school dev-tool style: dense, plain, fast. Think a tidy Jenkins or router admin page, not a SaaS dashboard.
 
 - Tailwind CSS only. A handful of hand-written primitives live in `components/ui/`: Button, Badge, Table, Details, Field, ProgressBar.
-- Top bar, one line: "AIM" on the left, text links `Dashboard · Jobs · Cards · Settings` (active one bold), and username plus Log out on the right. No sidebar, no icon-only nav, no hamburger; on narrow screens the links wrap to a second line.
+- Top bar, one line: "AIM" on the left, text links `Dashboard · Jobs · Cards · Settings` (active one bold), and on the right the username, a bell with its unread count and a Log out icon button, each with a text name and a tooltip ("Notifications, 3 unread", "Log out"). The bell is a link to the Notifications page, with a red count that is hidden at zero and reads "99+" above 99. The four sections stay text links: no sidebar, no icon-only nav, no hamburger; on narrow screens the links wrap to a second line.
 - Type: the system UI font at 14px for text, and `font-mono` for paths, filenames, sizes, hashes, IDs and log lines.
-- Colour: neutral `zinc` greys, 1px borders, `rounded-sm` corners. No shadows, gradients or decorative animation; the progress bar is the only motion. One accent (blue) for links and primary buttons.
+- Colour: neutral `zinc` greys, 1px borders, `rounded-sm` corners. No shadows, gradients or decorative animation; the progress bar is the only motion. One accent (blue) for links and primary buttons; red marks only the unread count, the red dot on the tab icon and the error level of a toast, a notification and a failed badge, and never alone (the count is a number, the level a word).
 - Status colour only on badges: green ok or safe to remove, amber partial or skipped, red failed, grey ignored.
 - Tables are the main layout primitive: compact rows (`py-1`), hairline dividers, sticky header, text left-aligned, numbers right-aligned.
 - Links look like links. Buttons are small and bordered. Destructive actions use red text and a plain confirm step.
@@ -813,6 +813,14 @@ Show everything inline by default. "See details…" is used only on really long 
 - "Deliveries" opens a `<details>` with one line per notifier instance that took the event: its name and type, then "sent 14:02:11", "failed: Timed out after 10 s" or "sending…". An entry no instance took says "Shown here only".
 - "Mark all read" marks the entries up to the newest one shown. Read state is global, not per user.
 - The list follows the tab's one event stream: on page 1 of either list a new entry appears at the top without a reload, and a delivery's outcome updates its line.
+
+**Toasts and the tab icon**
+
+- A new entry pops up a toast in every open AIM tab: a bordered box at the bottom right (no shadow, no animation, never a modal) with the level word, the title, the body, a link to the job (or the Cards page) and Close. Newest on top; at most three show, and the rest collapse into one "N more" line that links to the Notifications page.
+- Only a live entry raises one: entries already unread when a tab opens do not, a delivery's outcome for an entry does not, and the Notifications page shows none (it lists the entry itself). A toast never takes the keyboard focus.
+- An `info` toast hides after 8 seconds, and not while the pointer is over it or the focus is in it. A `warn` or `error` toast stays until it is closed. `info` and `warn` are announced politely (`status`), `error` at once (`alert`).
+- Close only hides the toast; the entry stays unread and the bell keeps counting it. Following the toast's link marks the entry read.
+- While anything is unread the tab's icon carries a red dot (`public/icon-unread.svg`: the site icon with a red-600 dot, ringed in the page background so it reads at 16 px in both colour schemes); at zero it is the site icon again. The browser's Badging API is not used.
 
 ## Settings reference
 

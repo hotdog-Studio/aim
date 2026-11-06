@@ -36,12 +36,13 @@ describe('accessibility: dashboard', () => {
     cy.get('h1').should('have.length', 1).and('have.text', 'Dashboard').and('have.class', 'sr-only');
     checkEveryLook();
 
-    tabThroughBothSizes({ atLeast: 13 }).should('deep.equal', [
+    tabThroughBothSizes({ atLeast: 14 }).should('deep.equal', [
       'Skip to content',
       'Dashboard',
       'Jobs',
       'Cards',
       'Settings',
+      'Notifications',
       'Log out',
       'System',
       'Light',

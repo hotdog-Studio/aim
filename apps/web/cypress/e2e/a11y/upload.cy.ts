@@ -5,8 +5,19 @@
 import { checkEveryLook, tabThroughBothSizes } from '../../support/looks.ts';
 import { BASIC_PICK, exportRoot } from '../../support/stack.ts';
 
-/** The top bar's stops, the skip link first. */
-const TOP_BAR = ['Skip to content', 'Dashboard', 'Jobs', 'Cards', 'Settings', 'Log out', 'System', 'Light', 'Dark'];
+/** The top bar's stops, the skip link first; the bell is named "Notifications" with nothing unread, as here. */
+const TOP_BAR = [
+  'Skip to content',
+  'Dashboard',
+  'Jobs',
+  'Cards',
+  'Settings',
+  'Notifications',
+  'Log out',
+  'System',
+  'Light',
+  'Dark',
+];
 
 /** A folder exporter, so the panel's exporters line names one and no paused banner shows. */
 function openPanel(spec: string): void {
@@ -33,7 +44,7 @@ describe('accessibility: upload panel', () => {
     cy.get('[role=dialog], dialog, [aria-modal]').should('not.exist');
     checkEveryLook();
 
-    tabThroughBothSizes({ atLeast: 16 }).should('deep.equal', [
+    tabThroughBothSizes({ atLeast: 17 }).should('deep.equal', [
       ...TOP_BAR,
       'Auto-import',
       'Upload photos…',
@@ -51,7 +62,7 @@ describe('accessibility: upload panel', () => {
     cy.get('@panel').contains('p', /^5 new · 0 already imported · /).should('be.visible');
     cy.get('@panel').contains('2 ignored: hidden files, or types the import list leaves out').should('be.visible');
     checkEveryLook();
-    tabThroughBothSizes({ atLeast: 19 }).should('deep.equal', [
+    tabThroughBothSizes({ atLeast: 20 }).should('deep.equal', [
       ...TOP_BAR,
       'Auto-import',
       'Upload photos…',

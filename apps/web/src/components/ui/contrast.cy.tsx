@@ -9,7 +9,8 @@
 import type { ReactElement } from 'react';
 import { PAGE, contrastOf } from '../../../cypress/support/contrast.ts';
 import type { Paint } from '../../../cypress/support/contrast.ts';
-import { TopBar } from '../TopBar.tsx';
+import { TOAST } from '../Toasts.tsx';
+import { TopBar, UNREAD_PILL } from '../TopBar.tsx';
 import { FileTree } from '../job/FileTree.tsx';
 import { ThumbStrip } from '../job/ThumbStrip.tsx';
 import { ExporterChips } from '../jobs/ExporterChips.tsx';
@@ -146,6 +147,40 @@ const SAMPLES: readonly Sample[] = [
     paint: 'text',
     pick: 'nav a:not([aria-current])',
     node: <TopBar username="tom" active="jobs" />,
+  },
+  {
+    name: 'Unread count pill (TopBar)',
+    min: 4.5,
+    paint: 'text',
+    node: <span className={UNREAD_PILL}>99+</span>,
+  },
+  {
+    name: 'Toast text (Toasts)',
+    min: 4.5,
+    paint: 'text',
+    node: <div className={TOAST}>Card imported</div>,
+  },
+  {
+    name: 'Toast link (Toasts)',
+    min: 4.5,
+    paint: 'text',
+    pick: 'a',
+    node: (
+      <div className={TOAST}>
+        <a href="#here">View job</a>
+      </div>
+    ),
+  },
+  {
+    name: 'Toast level badges (Toasts)',
+    min: 4.5,
+    paint: 'text',
+    pick: '[data-tone="fail"]',
+    node: (
+      <div className={TOAST}>
+        <Badge tone="fail">error</Badge> <Badge tone="warn">warn</Badge> <Badge tone="info">info</Badge>
+      </div>
+    ),
   },
   { name: 'Text field border', min: 3, paint: 'border', node: <input aria-label="Root" /> },
   {

@@ -4,8 +4,24 @@ import type { JobItem } from '../../support/commands.ts';
 import { checkEveryLook, tabThroughBothSizes } from '../../support/looks.ts';
 import { exportRoot } from '../../support/stack.ts';
 
-/** The first stops of every signed-in page: the skip link, the top bar's links and Log out, the theme toggle. */
-const TOP_BAR = ['Skip to content', 'Dashboard', 'Jobs', 'Cards', 'Settings', 'Log out', 'System', 'Light', 'Dark'];
+/**
+ * The first stops of every signed-in page: the skip link, the top bar's links, the bell and Log out, the
+ * theme toggle. The bell is named "Notifications" with nothing unread, "Notifications, N unread" otherwise.
+ */
+const topBar = (bell = 'Notifications'): string[] => [
+  'Skip to content',
+  'Dashboard',
+  'Jobs',
+  'Cards',
+  'Settings',
+  bell,
+  'Log out',
+  'System',
+  'Light',
+  'Dark',
+];
+/** The bell with some entries unread: the count is the notifications' business, not this page's. */
+const UNREAD_BELL = /^Notifications, \d+ unread$/;
 /** The filter form's controls. axe names the empty Filename field after its label and its placeholder. */
 const FILTERS = ['Status', 'Card', 'Exporter', 'From', 'To', 'Filename Filename contains…', 'Apply', 'Reset'];
 
@@ -22,7 +38,7 @@ describe('accessibility: jobs', () => {
     cy.title().should('equal', 'Jobs · AIM');
     cy.get('h1').should('have.length', 1);
     checkEveryLook();
-    tabThroughBothSizes({ atLeast: 17 }).should('deep.equal', [...TOP_BAR, ...FILTERS]);
+    tabThroughBothSizes({ atLeast: 18 }).should('deep.equal', [...topBar(), ...FILTERS]);
   });
 
   it('/jobs with a partial job and the retry that succeeded', () => {
@@ -50,10 +66,15 @@ describe('accessibility: jobs', () => {
     checkEveryLook();
     // After the filters: each row's date, linking to its job, and the retry's note to the job it retried.
     cy.get<JobItem>('@first').then((first) => {
-      tabThroughBothSizes({ atLeast: 20 }).should((stops) => {
-        expect(stops.slice(0, 17)).to.deep.equal([...TOP_BAR, ...FILTERS]);
-        expect(stops.slice(17)).to.have.length(3);
-        expect(stops[18]).to.equal(`#${first.id}`);
+      // Both jobs ended before the visit, so their entries are unread: the bell says so, and no toast shows.
+      tabThroughBothSizes({ atLeast: 21 }).should((stops) => {
+        expect(stops[5], 'the bell').to.match(UNREAD_BELL);
+        expect(stops.map((s) => (UNREAD_BELL.test(s) ? 'Notifications, N unread' : s)).slice(0, 18)).to.deep.equal([
+          ...topBar('Notifications, N unread'),
+          ...FILTERS,
+        ]);
+        expect(stops.slice(18)).to.have.length(3);
+        expect(stops[19]).to.equal(`#${first.id}`);
       });
     });
   });

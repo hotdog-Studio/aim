@@ -4,12 +4,19 @@ import { usePathname } from 'next/navigation.js';
 import { useEffect, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { ApiError, api, sessionExpired } from '../lib/api.ts';
-import { Button } from './ui/Button.tsx';
+import { useUnreadCount } from '../hooks/EventsProvider.tsx';
+import { BellIcon, LogoutIcon } from './icons.tsx';
+import { IconButton } from './ui/IconButton.tsx';
 import { Link } from './ui/Link.ts';
 
-export type Section = 'dashboard' | 'jobs' | 'cards' | 'settings';
+type PillSection = 'dashboard' | 'jobs' | 'cards' | 'settings';
 
-const SECTIONS: ReadonlyArray<{ id: Section; href: string; label: string }> = [
+/** The top bar's places: the four pills, and the bell (which is not a pill, R328). */
+export type Section = PillSection | 'notifications';
+
+const NOTIFICATIONS = '/notifications';
+
+const SECTIONS: ReadonlyArray<{ id: PillSection; href: string; label: string }> = [
   { id: 'dashboard', href: '/', label: 'Dashboard' },
   { id: 'jobs', href: '/jobs', label: 'Jobs' },
   { id: 'cards', href: '/cards', label: 'Cards' },
@@ -27,10 +34,44 @@ export function pillClass(current: boolean): string {
     : `${base} text-zinc-700 dark:text-zinc-300`;
 }
 
-/** The section a path belongs to: `/` is the dashboard, `/jobs/12` is under jobs. */
+/**
+ * The unread count's pill (R328): white on red-600 (4.77:1), the only red in the bar. It is for
+ * the eye (hidden from assistive technology): the link's name carries the count as text.
+ */
+export const UNREAD_PILL =
+  'min-w-4 rounded-full bg-red-600 px-1 text-center font-mono text-[10px] leading-4 text-white';
+
+/**
+ * The bell: a link to the Notifications page, which is navigation, so a link and not a button. It
+ * is named "Notifications, 3 unread" in text (the visible pill is hidden from assistive technology)
+ * and carries the same words as its title. Outside a provider the count is 0 (R336).
+ */
+function Bell({ current }: Readonly<{ current: boolean }>): ReactElement {
+  const unread = useUnreadCount();
+  const name = unread > 0 ? `Notifications, ${unread} unread` : 'Notifications';
+  return (
+    <Link
+      href={NOTIFICATIONS}
+      title={name}
+      aria-current={current ? 'page' : undefined}
+      className={`${pillClass(current)} inline-flex min-h-6 items-center gap-1`}
+    >
+      <BellIcon />
+      <span className="sr-only">{name}</span>
+      {unread > 0 && (
+        <span aria-hidden="true" className={UNREAD_PILL}>
+          {unread > 99 ? '99+' : unread}
+        </span>
+      )}
+    </Link>
+  );
+}
+
+/** The section a path belongs to: `/` is the dashboard, `/jobs/12` is under jobs, `/notifications` is the bell's. */
 export function sectionOf(pathname: string | null): Section | undefined {
   if (pathname === null) return undefined;
   if (pathname === '/') return 'dashboard';
+  if (pathname === NOTIFICATIONS || pathname.startsWith(`${NOTIFICATIONS}/`)) return 'notifications';
   return SECTIONS.find((s) => s.href !== '/' && (pathname === s.href || pathname.startsWith(`${s.href}/`)))?.id;
 }
 
@@ -44,8 +85,8 @@ async function touchSession(): Promise<void> {
 }
 
 /**
- * "AIM", the Dashboard, Jobs, Cards and Settings pills, the username and Log out, on one slim line
- * that wraps on narrow screens. `active` defaults to the section of the current URL. `children`
+ * "AIM", the Dashboard, Jobs, Cards and Settings pills, the username, the bell and the Log out icon
+ * button, on one slim line that wraps on narrow screens. `active` defaults to the section of the current URL. `children`
  * (the theme toggle) form a second row under the line, on the right, inside the same <header>
  * landmark and after Log out in the Tab order.
  */
@@ -110,19 +151,20 @@ export function TopBar({
             </Link>
           ))}
         </nav>
-        {!loginDisabled && (
-          <div className="ml-auto flex items-baseline gap-2">
-            <span className="text-zinc-600 dark:text-zinc-400">{username}</span>
-            {error && (
-              <span role="alert" className="text-red-700 dark:text-red-400">
-                {error}
-              </span>
-            )}
-            <Button size="sm" loading={busy} onClick={() => void logOut()}>
-              Log out
-            </Button>
-          </div>
-        )}
+        <div className="ml-auto flex items-center gap-2">
+          {!loginDisabled && <span className="text-zinc-600 dark:text-zinc-400">{username}</span>}
+          {!loginDisabled && error && (
+            <span role="alert" className="text-red-700 dark:text-red-400">
+              {error}
+            </span>
+          )}
+          <Bell current={current === 'notifications'} />
+          {!loginDisabled && (
+            <IconButton label="Log out" loading={busy} onClick={() => void logOut()}>
+              <LogoutIcon />
+            </IconButton>
+          )}
+        </div>
       </div>
       {children !== undefined && <div className="flex justify-end py-1">{children}</div>}
     </header>
