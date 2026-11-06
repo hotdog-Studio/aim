@@ -175,9 +175,13 @@ export function passwordProblems(form: PasswordForm): Partial<Record<keyof Passw
 
 // ── Errors ───────────────────────────────────────────────────────────────────
 
-/** The section that owns a dotted error path, by its first segment. */
+/** The general key the Notifications section shows (its "AIM" row), not Import behaviour (R338). */
+const INBOX_EVENTS = 'general.inbox_events';
+
+/** The section that owns a dotted error path: by its first segment, but `general.inbox_events` is the Notifications section's. */
 export function sectionOf(path: string): SectionName | undefined {
   const head = path.split('.')[0];
+  if (path === INBOX_EVENTS || path.startsWith(`${INBOX_EVENTS}.`)) return 'notifiers';
   if (head === 'general') return 'general';
   if (head === 'exporters' || head === 'transforms') return 'pipeline';
   if (head === 'notifiers') return 'notifiers';
@@ -189,7 +193,7 @@ export function issuesOf(error: { issues: ReadonlyArray<{ path: readonly Propert
   return error.issues.map((i) => ({ path: i.path.map(String).join('.'), message: i.message }));
 }
 
-/** The fields Import behaviour shows. */
+/** The fields Import behaviour shows: every general key but `inbox_events`, which is the Notifications section's. */
 export function generalClaims(): Claim[] {
   return [...FLAGS, 'extensions', ...NUMBERS].map((key) => ({ path: `general.${key}`, nested: false }));
 }
@@ -217,18 +221,19 @@ export function pipelineClaims(lists: PipelineLists, plugins: readonly PluginDes
   return [...transforms, ...exporters];
 }
 
-/** The fields the notifier forms show. */
+/** The fields the Notifications section shows: the events the page keeps (its "AIM" row, R338), then each notifier's form. */
 export function notifierClaims(
   notifiers: readonly NotifierInstance[],
   plugins: readonly PluginDescription[],
   registered: readonly string[] = [],
 ): Claim[] {
-  return notifiers.flatMap((n, i) => [
+  const instances = notifiers.flatMap((n, i) => [
     ...instanceClaims(`notifiers.${i}`, pluginFor(plugins, KIND_OF.notifiers, n.type), registered),
     { path: `notifiers.${i}.events`, nested: true },
     { path: `notifiers.${i}.title`, nested: false },
     { path: `notifiers.${i}.body`, nested: false },
   ]);
+  return [{ path: INBOX_EVENTS, nested: true }, ...instances];
 }
 
 /** The errors `section` cannot show at a field: another section's, or a path none of its fields claims. */

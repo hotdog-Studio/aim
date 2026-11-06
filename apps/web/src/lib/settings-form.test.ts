@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { DEFAULT_BODY, DEFAULT_EVENTS, DEFAULT_TITLE } from '@aim/core/notifications';
 import type { PluginDescription } from '@aim/core/plugins';
-import { AppSettingsSchema, defaultSettings } from '@aim/core/settings';
-import type { AppSettings, ExporterInstance } from '@aim/core/settings';
+import { AppSettingsSchema, GeneralSettingsSchema, defaultSettings } from '@aim/core/settings';
+import type { AppSettings, ExporterInstance, GeneralSettings } from '@aim/core/settings';
+import { claimed } from './schema-form.ts';
 import {
   TEMPLATE_TOKENS,
   errorLine,
@@ -59,13 +60,22 @@ const doc = (): AppSettings =>
     notifiers: [{ id: 'phone', type: 'ntfy', name: 'Phone' }],
   });
 
+// The general settings the Import behaviour form holds: all but inbox_events, the Notifications section's (R338).
+const importBehaviourOf = (general: GeneralSettings): Partial<GeneralSettings> => ({ ...general, inbox_events: undefined });
+
 describe('the Import behaviour form', () => {
   it('holds the general settings with numbers as text, and reads them back', () => {
     const general = defaultSettings().general;
     const form = generalFormOf(general);
     expect(form.poll_interval_s).toBe('3');
     expect(form.thumb_size).toBe('160');
-    expect(generalFrom(form)).toEqual(general);
+    expect(generalFrom(form)).toEqual(importBehaviourOf(general));
+  });
+
+  it('leaves inbox_events out: the Notifications section holds it (R338)', () => {
+    const form = generalFormOf({ ...defaultSettings().general, inbox_events: ['card.detected'] });
+    expect(form).not.toHaveProperty('inbox_events');
+    expect(generalFrom(form)).not.toHaveProperty('inbox_events');
   });
 
   it('leaves an emptied number out so its default applies, trims the extensions and keeps bad numbers bad', () => {
@@ -81,7 +91,7 @@ describe('the Import behaviour form', () => {
     const general = { ...defaultSettings().general, upload_resume_window_s: 3600 };
     const form = generalFormOf(general);
     expect(form.upload_resume_window_s).toBe('3600');
-    expect(generalFrom(form)).toEqual(general);
+    expect(generalFrom(form)).toEqual(importBehaviourOf(general));
     expect(generalFrom({ ...form, upload_resume_window_s: '900' }).upload_resume_window_s).toBe(900);
     expect(generalFrom({ ...form, upload_resume_window_s: '' })).not.toHaveProperty('upload_resume_window_s');
     expect(generalClaims()).toContainEqual({ path: 'general.upload_resume_window_s', nested: false });
@@ -91,8 +101,12 @@ describe('the Import behaviour form', () => {
     const general = { ...defaultSettings().general, drop_settle_s: 120, drop_rescan_s: 900 };
     const form = generalFormOf(general);
     expect([form.drop_settle_s, form.drop_rescan_s]).toEqual(['120', '900']);
-    expect(generalFrom(form)).toEqual(general);
-    expect(generalFrom({ ...form, drop_settle_s: '5', drop_rescan_s: '' })).toEqual({ ...general, drop_settle_s: 5, drop_rescan_s: undefined });
+    expect(generalFrom(form)).toEqual(importBehaviourOf(general));
+    expect(generalFrom({ ...form, drop_settle_s: '5', drop_rescan_s: '' })).toEqual({
+      ...importBehaviourOf(general),
+      drop_settle_s: 5,
+      drop_rescan_s: undefined,
+    });
     expect(generalClaims()).toEqual(
       expect.arrayContaining([
         { path: 'general.drop_settle_s', nested: false },
@@ -222,6 +236,9 @@ describe('errors', () => {
     expect(sectionOf('exporters.0.config.root')).toBe('pipeline');
     expect(sectionOf('transforms.1.name')).toBe('pipeline');
     expect(sectionOf('notifiers.0.events.1')).toBe('notifiers');
+    expect(sectionOf('general.inbox_events')).toBe('notifiers');
+    expect(sectionOf('general.inbox_events.1')).toBe('notifiers');
+    expect(sectionOf('general.inbox_eventsx')).toBe('general');
     expect(sectionOf('version')).toBeUndefined();
     expect(sectionOf('')).toBeUndefined();
   });
@@ -259,6 +276,30 @@ describe('errors', () => {
         { path: 'notifiers.0.config.topic', nested: true },
       ]),
     );
+  });
+
+  it('claims every general key in exactly one section, the section its errors belong to; inbox_events is the Notifications section\'s (R338)', () => {
+    const settings = doc();
+    const sections = {
+      general: generalClaims(),
+      pipeline: pipelineClaims(settings, plugins),
+      notifiers: notifierClaims(settings.notifiers, plugins),
+    };
+    for (const key of Object.keys(GeneralSettingsSchema.shape)) {
+      const path = `general.${key}`;
+      const owners = Object.entries(sections).filter(([, claims]) => claimed(claims, path)).map(([name]) => name);
+      expect({ path, owners }).toEqual({ path, owners: [sectionOf(path)] });
+    }
+    // The "AIM" row stands above the instances, so it is claimed with no notifier at all; an unknown event in it too.
+    expect(notifierClaims([], plugins)).toEqual([{ path: 'general.inbox_events', nested: true }]);
+    expect(claimed(notifierClaims([], plugins), 'general.inbox_events.1')).toBe(true);
+    expect(claimed(generalClaims(), 'general.inbox_events')).toBe(false);
+  });
+
+  it('leaves an inbox_events error to the Notifications section, not Import behaviour', () => {
+    const errors = [{ path: 'general.inbox_events.1', message: 'Invalid option' }];
+    expect(unclaimed(errors, 'notifiers', notifierClaims([], plugins))).toEqual([]);
+    expect(unclaimed(errors, 'general', generalClaims())).toEqual(errors);
   });
 
   it("leaves for the summary what the saving section does not show at a field", () => {
