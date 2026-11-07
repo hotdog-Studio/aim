@@ -535,7 +535,7 @@ Each folder exporter has a root directory plus a layout, which is a folder templ
 
 **Validation and preview**
 
-- The full path must end in a filename token. Each segment is sanitised (`/`, `\`, `:`, control characters removed, trimmed, max 200 characters), and the resolved path must stay under the root.
+- The full path must end in a filename token. Each segment is sanitised (`/`, `\`, `:`, control characters removed, trimmed, cut at 240 UTF-8 bytes on a code-point boundary), and the resolved path must stay under the root.
 - Live preview in Settings (`POST /api/layout/preview`) renders the layout against files from the last job, or built-in samples. It shows a small folder tree, not just one path.
 
 ## Checksum verification
