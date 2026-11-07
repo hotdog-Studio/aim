@@ -148,7 +148,7 @@ function hashElement(e: AscMhlEntry): string {
 
 function folderName(root: string): string {
   const name = [...path.basename(path.resolve(root))]
-    .map((ch) => ((ch.codePointAt(0) ?? 0) < 32 || '\\/:*?"<>|'.includes(ch) ? '_' : ch))
+    .map((ch) => ((ch.codePointAt(0) ?? 0) < 32 || String.raw`\/:*?"<>|`.includes(ch) ? '_' : ch))
     .join('');
   return name === '' ? 'root' : name;
 }
@@ -256,6 +256,18 @@ async function currentChain(dir: string): Promise<ChainEntry[]> {
   return chain.sort((a, b) => a.sequence - b.sequence || a.file.localeCompare(b.file));
 }
 
+/** Removes the `*.tmp` files an interrupted run left in the folder (the only files it ever gives that suffix). */
+async function clearTemporaryFiles(dir: string): Promise<void> {
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch (error) {
+    if (isMissing(error)) return;
+    throw error;
+  }
+  await Promise.all(names.filter((n) => n.endsWith('.tmp')).map((n) => rm(path.join(dir, n), { force: true })));
+}
+
 async function writeAtomically(file: string, content: string): Promise<void> {
   const temporary = `${file}.tmp`;
   try {
@@ -290,6 +302,7 @@ export async function appendGeneration(
   const xml = generationXml(sorted, creator, now, opts.ignore ?? []);
 
   const dir = path.join(root, ASCMHL_DIR);
+  await clearTemporaryFiles(dir);
   const chain = await currentChain(dir);
   const number = (chain.at(-1)?.sequence ?? 0) + 1;
   const file = `${String(number).padStart(4, '0')}_${folderName(root)}_${stamp(now)}.mhl`;

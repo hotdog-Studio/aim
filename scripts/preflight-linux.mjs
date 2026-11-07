@@ -44,6 +44,8 @@ const inContainer = [
   `/opt/ascmhl/bin/pip install -q --disable-pip-version-check ascmhl==${ASCMHL_VERSION}`,
   'ln -s /opt/ascmhl/bin/ascmhl /opt/ascmhl/bin/ascmhl-debug /usr/local/bin/',
   'ascmhl --version',
+  // The writer's reference cases skip without `ascmhl-debug`: fail the lane loudly instead of skipping them.
+  'ascmhl-debug verify --help >/dev/null',
   'corepack enable && corepack prepare --activate',
   'CYPRESS_INSTALL_BINARY=0 pnpm install --frozen-lockfile',
   'pnpm lint',

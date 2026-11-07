@@ -415,6 +415,39 @@ describe('appendGeneration: an ascmhl folder it did not just make', () => {
     await appendGeneration(root, [entry('a.txt')], CREATOR, { now: () => T1 });
     expect((await readdir(mhlDir())).filter((f) => f.includes('.tmp'))).toEqual([]);
   });
+
+  it('clears the temporary files a crashed run left in the ascmhl folder', async () => {
+    await mkdir(mhlDir());
+    await writeFile(path.join(mhlDir(), '0009_Old_2020-01-01_000000Z.mhl.tmp'), 'half');
+    await writeFile(path.join(mhlDir(), 'ascmhl_chain.xml.tmp'), 'half');
+    await appendGeneration(root, [entry('a.txt')], CREATOR, { now: () => T1 });
+    expect(await readdir(mhlDir())).toEqual(['0001_Trip_2026-11-07_115536Z.mhl', 'ascmhl_chain.xml']);
+  });
+
+  it('leaves a file that is not a temporary file alone', async () => {
+    await mkdir(mhlDir());
+    await writeFile(path.join(mhlDir(), 'notes.txt'), 'keep');
+    await appendGeneration(root, [entry('a.txt')], CREATOR, { now: () => T1 });
+    expect(await readdir(mhlDir())).toContain('notes.txt');
+  });
+
+  it('continues a chain another tool wrote: the upstream example', async () => {
+    await mkdir(mhlDir());
+    for (const name of ['0001_TEST01_2019-10-11_155603.mhl', 'ascmhl_chain.xml']) {
+      await writeFile(path.join(mhlDir(), name), await readFile(path.join(FIXTURES, name)));
+    }
+    const made = await appendGeneration(root, [entry('a.txt')], CREATOR, { now: () => T1 });
+    expect(pathsIn(await text(chainFile()))).toEqual(['0001_TEST01_2019-10-11_155603.mhl', path.basename(made.file)]);
+  });
+
+  it('numbers the generation after the upstream example chain as the second', async () => {
+    await mkdir(mhlDir());
+    for (const name of ['0001_TEST01_2019-10-11_155603.mhl', 'ascmhl_chain.xml']) {
+      await writeFile(path.join(mhlDir(), name), await readFile(path.join(FIXTURES, name)));
+    }
+    const made = await appendGeneration(root, [entry('a.txt')], CREATOR, { now: () => T1 });
+    expect(made.number).toBe(2);
+  });
 });
 
 describe('c4Of', () => {
@@ -519,6 +552,29 @@ describe.skipIf(process.platform === 'win32' || !referenceTool)('the reference a
     await put('b.txt', 'bravo\n', MTIME);
     const created = await run('ascmhl', ['create', '-h', 'xxh128', root], { allowNonZero: true, timeoutMs: 60_000 });
     expect(created.code).toBe(0);
+  });
+
+  it('verifies a file whose last-modified time has milliseconds, as stat.mtimeMs gives', async () => {
+    const file = path.join(root, 'ms.txt');
+    await writeFile(file, 'millis\n');
+    await utimes(file, (MTIME + 250) / 1000, (MTIME + 250) / 1000);
+    const { xxh128 } = await hashFile(file);
+    const info = await stat(file);
+    const made = await appendGeneration(
+      root,
+      [{ relpath: 'ms.txt', size: info.size, mtime: info.mtimeMs, xxh128 }],
+      CREATOR,
+      { now: () => T1 },
+    );
+    const written = await text(path.join(root, made.file));
+    expect([/lastmodificationdate="[^"]*:\d\d\.\d{3}\+00:00"/.test(written), (await verify()).code]).toEqual([true, 0]);
+  });
+
+  it('verifies a generation appended after one the reference tool created', async () => {
+    await put('a.txt', 'alpha\n', MTIME);
+    const created = await run('ascmhl', ['create', '-h', 'xxh128', root], { allowNonZero: true, timeoutMs: 60_000 });
+    const second = await appendGeneration(root, [await put('b.txt', 'bravo\n', MTIME)], CREATOR, { now: () => T2 });
+    expect([created.code, second.number, (await verify()).code]).toEqual([0, 2, 0]);
   });
 
   it('validates every generation against the XSD with the reference tool too', async () => {
