@@ -177,7 +177,7 @@ export function validateLayout(layout: FolderLayout): string[] {
  * For `superRefine` on an exporter config that holds a layout: each template problem is an issue
  * on its template's key, so saving Settings and a card's override (R136, which reports only the
  * keys it sets) refuse a template that cannot render. Not on FolderLayoutSchema itself: zod
- * refuses `.omit()` on a refined object, and the rclone config omits `sidecars`.
+ * refuses `.omit()` on a refined object, and the configs that hold a layout extend it with keys of their own.
  */
 export function refineLayout(layout: Pick<FolderLayout, TemplateKey>, ctx: z.RefinementCtx): void {
   for (const { key, message } of layoutIssues(layout)) ctx.addIssue({ code: 'custom', path: [key], message });

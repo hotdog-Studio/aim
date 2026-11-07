@@ -1,0 +1,88 @@
+import { stat } from 'node:fs/promises';
+import path from 'node:path';
+
+/**
+ * Where a clip's sidecars (the pairing table, `scan-pairing.ts`) are read and where they land, shared by the exporters
+ * that copy them. A sidecar is named by its relpath under the card, which may be in another folder than its clip (P2
+ * keeps its XML in CLIP and its proxy in PROXY, Sony its proxy in SUB).
+ */
+
+const stemOf = (name: string): string => name.slice(0, name.length - path.posix.extname(name).length);
+
+/** The last segment of a path in either separator. */
+const nameOf = (p: string): string => p.slice(Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\')) + 1);
+
+/** Whether the sidecar shares its clip's stem (`DSC.xmp` of `DSC.ARW`, `0001AB.XML` of `0001AB.MXF`), whatever the case. */
+function followsStem(mediaRelpath: string, sidecarRelpath: string): boolean {
+  return stemOf(path.posix.basename(sidecarRelpath)).toLowerCase() === stemOf(path.posix.basename(mediaRelpath)).toLowerCase();
+}
+
+/**
+ * What the clip's copy got after its rendered name: `_n` when the name was taken (`withSuffix`), else nothing. Both
+ * arguments are paths or names, in either separator.
+ */
+export function collisionSuffix(rendered: string, final: string): string {
+  const base = stemOf(nameOf(rendered));
+  const got = stemOf(nameOf(final));
+  return got.startsWith(base) ? got.slice(base.length) : '';
+}
+
+/**
+ * The name a sidecar gets beside its clip's copy `destName`. One that shares the clip's stem follows the clip, so a
+ * layout that renames the clip renames it too (and a `_n` the clip got is in its stem). One with a stem of its own
+ * (`C0001M01.XML`, `GL010001.LRV`, a P2 audio channel) keeps its name, plus the clip's `suffix`, so the pair stays
+ * together and a second card's `C0001S03.MP4` never replaces the first's.
+ */
+export function sidecarName(mediaRelpath: string, sidecarRelpath: string, destName: string, suffix: string): string {
+  const ext = path.posix.extname(sidecarRelpath);
+  if (followsStem(mediaRelpath, sidecarRelpath)) return stemOf(nameOf(destName)) + ext;
+  return stemOf(path.posix.basename(sidecarRelpath)) + suffix + ext;
+}
+
+/** The part of a clip that locates its sidecars: its relpath and where it is read from. */
+export interface ClipPaths {
+  relpath: string;
+  /** The clip's copy as it stands (a copy an earlier exporter placed, else the card's file). */
+  path: string;
+  /** Where the clip was read from before an exporter moved `path` (`MediaFile.sourcePath`). */
+  sourcePath?: string;
+}
+
+/**
+ * The places to look for a sidecar, in order. Beside the clip's current copy, under the name an exporter gave it there
+ * (a sidecar in the clip's folder, or any when `path` was moved: an earlier exporter put every sidecar beside the
+ * copy); then in the sidecar's own folder at the source, found by its relpath from the clip's: the card, or the camera
+ * download in the work dir, which keep the card's folders.
+ */
+export function sidecarSources(clip: ClipPaths, sidecarRelpath: string): string[] {
+  const source = clip.sourcePath ?? clip.path;
+  const sameFolder = path.posix.dirname(sidecarRelpath).toLowerCase() === path.posix.dirname(clip.relpath).toLowerCase();
+  const found: string[] = [];
+  if (sameFolder || clip.path !== source) {
+    found.push(path.join(path.dirname(clip.path), sidecarName(clip.relpath, sidecarRelpath, path.basename(clip.path), '')));
+  }
+  const from = path.posix.relative(path.posix.dirname(clip.relpath), sidecarRelpath);
+  found.push(path.resolve(path.dirname(source), ...from.split('/')));
+  return [...new Set(found)];
+}
+
+/** The first of `places` that is a file, or undefined when none is (for a copier that cannot try a place and move on). */
+export async function existingSource(places: readonly string[]): Promise<string | undefined> {
+  const found = await Promise.all(places.map((place) => stat(place).then((s) => s.isFile(), () => false)));
+  return places.find((_, i) => found[i]);
+}
+
+/**
+ * Runs `attempt` on each place in turn while the file is not there (ENOENT); any other error ends it, and so does
+ * the last place missing.
+ */
+export async function firstPresent(places: readonly string[], attempt: (from: string) => Promise<void>): Promise<void> {
+  const [from, ...rest] = places;
+  if (from === undefined) throw new Error('No place to look for the sidecar');
+  try {
+    await attempt(from);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT' || rest.length === 0) throw err;
+    await firstPresent(rest, attempt);
+  }
+}

@@ -80,6 +80,8 @@ class FakeRc implements RcClient {
   /** The `error` every job ends with; '' lets them succeed. */
   jobError = '';
   polls: (dstRemote: string) => number = () => 0;
+  /** The `<fs>|<remote>` copies that end unsuccessfully, whatever `jobError` says. */
+  readonly failing = new Set<string>();
   readonly objects = new Map<string, number>();
   readonly modTimes = new Map<string, string>();
   readonly jobs = new Map<number, FakeJob>();
@@ -112,6 +114,7 @@ class FakeRc implements RcClient {
       return { finished: false, success: false, error: '' };
     }
     if (this.jobError !== '') return { finished: true, success: false, error: this.jobError };
+    if (this.failing.has(job.dst)) return { finished: true, success: false, error: 'object not found' };
     job.bytes = job.size;
     this.objects.set(job.dst, job.size);
     return { finished: true, success: true, error: '' };
@@ -224,7 +227,7 @@ describe('the rclone config', () => {
     expect(['--sftp-host-key-algorithms=x', '--s3-sse-kms-key-id=x', '--drive-chunk-size=key'].filter((f) => isAllowedFlag(f))).toHaveLength(3);
   });
 
-  it('defaults transfers, checksum, bwlimit, path and flags, offers the remotes as options, and has no sidecars switch', () => {
+  it('defaults transfers, checksum, bwlimit, path and flags, sidecars off, and offers the remotes as options', () => {
     const parsed = RcloneConfigSchema.parse({ remote: 'b2' });
     expect(parsed).toMatchObject({
       remote: 'b2',
@@ -234,13 +237,13 @@ describe('the rclone config', () => {
       bwlimit: '',
       extra_flags: [],
       folder_template: '{YYYY}/{YYYY}-{MM}-{DD}',
+      sidecars: false,
     });
-    expect('sidecars' in parsed).toBe(false);
     const schema = z.toJSONSchema(RcloneConfigSchema, { io: 'input' }) as {
       properties: Record<string, { options?: string; description?: string }>;
     };
     expect(schema.properties.remote!.options).toBe('rclone/remotes');
-    expect(Object.keys(schema.properties)).not.toContain('sidecars');
+    expect(Object.keys(schema.properties)).toContain('sidecars');
     expect(schema.properties.bwlimit!.description).toBe(
       'Bandwidth limit shared by every rclone instance, e.g. 20M or a timetable 08:00,5M 23:00,off',
     );
@@ -646,6 +649,128 @@ describe('export through a stand-in rcd', () => {
   });
 });
 
+describe('sidecars through a stand-in rcd (R477)', () => {
+  let cardDir: string;
+
+  beforeEach(async () => {
+    cardDir = await mkdtemp(path.join(tmpdir(), 'aim-rclone-sidecars-'));
+  });
+
+  afterEach(async () => {
+    await rm(cardDir, { recursive: true, force: true });
+  });
+
+  /** A file of `size` bytes under `relpath` on the temp card, as a MediaFile. */
+  async function onCard(relpath: string, extra: Partial<MediaFile> = {}, size = 100): Promise<MediaFile> {
+    const file = path.join(cardDir, ...relpath.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, Buffer.alloc(size));
+    return { path: file, relpath, size, mtime: MTIME, taken: TAKEN, kind: 'video', fileRowId: nextRowId++, ...extra };
+  }
+
+  const SONY = ['PRIVATE/M4ROOT/CLIP/C0001M01.XML', 'PRIVATE/M4ROOT/SUB/C0001S03.MP4'];
+
+  async function sonyClip(extra: Partial<MediaFile> = {}): Promise<MediaFile> {
+    await Promise.all(SONY.map((s) => onCard(s)));
+    return onCard('PRIVATE/M4ROOT/CLIP/C0001.MP4', { sidecars: SONY, ...extra }, 1000);
+  }
+
+  /** Each copy job after the first: the folder under the card it reads, its name, and where it lands. */
+  const sidecarJobs = (fake: FakeRc): string[][] =>
+    fake.copyFile.mock.calls.slice(1).map((c) => [path.relative(cardDir, c[0]).split(path.sep).join('/'), c[1], c[3]]);
+
+  it('copies each sidecar from its own folder to beside the clip, under its own name, when the option is on', async () => {
+    const clip = await sonyClip();
+    const fake = installed().serve(clip);
+    await runExport({ sidecars: true }, [clip]);
+    expect(sidecarJobs(fake)).toEqual([
+      ['PRIVATE/M4ROOT/CLIP', 'C0001M01.XML', `${DATED}/C0001M01.XML`],
+      ['PRIVATE/M4ROOT/SUB', 'C0001S03.MP4', `${DATED}/C0001S03.MP4`],
+    ]);
+  });
+
+  it('copies none when the option is off (the default)', async () => {
+    const clip = await sonyClip();
+    const fake = installed().serve(clip);
+    await runExport({}, [clip]);
+    expect(fake.copyFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets a same-stem sidecar follow the clip’s rendered name, as the folder exporter does', async () => {
+    await onCard('CONTENTS/CLIP/0001AB.XML');
+    const clip = await onCard('CONTENTS/VIDEO/0001AB.MXF', { sidecars: ['CONTENTS/CLIP/0001AB.XML'] }, 1000);
+    const fake = installed().serve(clip);
+    await runExport({ sidecars: true, filename_template: '{YYYY}{MM}{DD}_{stem}.{ext}' }, [clip]);
+    expect(sidecarJobs(fake)).toEqual([['CONTENTS/CLIP', '0001AB.XML', `${DATED}/20261023_0001AB.XML`]]);
+  });
+
+  it('gives a differently-named sidecar the _n its clip got', async () => {
+    const clip = await sonyClip();
+    const fake = installed().serve(clip);
+    fake.objects.set(at(DST_FS, `${DATED}/C0001.MP4`), 5);
+    await runExport({ sidecars: true }, [clip]);
+    expect(sidecarJobs(fake).map((j) => j[2])).toEqual([`${DATED}/C0001M01_1.XML`, `${DATED}/C0001S03_1.MP4`]);
+  });
+
+  it('copies sidecars only after the clip is done: a failed clip leaves them where they are', async () => {
+    const clip = await sonyClip();
+    const fake = installed().serve(clip);
+    fake.jobError = 'boom';
+    const [result] = await runExport({ sidecars: true }, [clip]);
+    expect([result?.status, fake.copyFile.mock.calls.length]).toEqual(['failed', 1]);
+  });
+
+  it('copies none for a clip already at the destination', async () => {
+    const clip = await sonyClip();
+    const fake = installed().serve(clip);
+    fake.objects.set(at(DST_FS, `${DATED}/C0001.MP4`), 1000);
+    const [result] = await runExport({ sidecars: true }, [clip]);
+    expect([result?.status, fake.copyFile.mock.calls.length]).toEqual(['skipped', 0]);
+  });
+
+  it('warns about a sidecar whose copy fails and still reports the clip done', async () => {
+    const clip = await sonyClip();
+    const fake = installed().serve(clip);
+    fake.failing.add(at(DST_FS, `${DATED}/C0001S03.MP4`));
+    const ctx = context();
+    const [result] = await runExport({ sidecars: true }, [clip], ctx);
+    expect([result?.status, ctx.logs.filter((l) => l.startsWith('warn: Sidecar'))]).toEqual([
+      'done',
+      ['warn: Sidecar PRIVATE/M4ROOT/SUB/C0001S03.MP4 not copied: object not found'],
+    ]);
+  });
+
+  it('warns about a sidecar missing at the card without asking rclone to copy it', async () => {
+    const clip = await sonyClip({ sidecars: [...SONY, 'PRIVATE/M4ROOT/SUB/C0001S09.MP4'] });
+    const fake = installed().serve(clip);
+    const ctx = context();
+    const [result] = await runExport({ sidecars: true }, [clip], ctx);
+    expect([result?.status, fake.copyFile.mock.calls.length, ctx.logs.filter((l) => l.includes('C0001S09')).length]).toEqual(['done', 3, 1]);
+  });
+
+  it('does not overwrite a different file already under a sidecar’s name', async () => {
+    const clip = await sonyClip();
+    const fake = installed().serve(clip);
+    fake.objects.set(at(DST_FS, `${DATED}/C0001M01.XML`), 7);
+    const ctx = context();
+    await runExport({ sidecars: true }, [clip], ctx);
+    expect([sidecarJobs(fake).map((j) => j[2]), ctx.logs.filter((l) => l.includes('C0001M01.XML')).length]).toEqual([[`${DATED}/C0001S03.MP4`], 1]);
+  });
+
+  it('reads a sidecar beside the copy an earlier exporter moved, before the card', async () => {
+    const clip = await sonyClip();
+    const moved = path.join(cardDir, 'moved');
+    await mkdir(moved, { recursive: true });
+    await writeFile(path.join(moved, 'EARLIER.MP4'), Buffer.alloc(1000));
+    await writeFile(path.join(moved, 'C0001M01.XML'), Buffer.alloc(100));
+    await writeFile(path.join(moved, 'C0001S03.MP4'), Buffer.alloc(100));
+    const file = { ...clip, path: path.join(moved, 'EARLIER.MP4'), sourcePath: clip.path };
+    const fake = installed().serve(file);
+    await runExport({ sidecars: true }, [file]);
+    expect(sidecarJobs(fake).map((j) => j[0])).toEqual(['moved', 'moved']);
+  });
+});
+
 describe('validate through a stand-in rcd', () => {
   it('says so when rclone is not installed', async () => {
     setCommandExists(async () => false);
@@ -819,6 +944,29 @@ describe.skipIf(!(await commandExists('rclone')))('the rclone exporter against a
       expect(third).toMatchObject({ status: 'done', location: `local:${root}/${DATED}/DSC04512_1.ARW` });
       expect((await stat(path.join(root, '2026', '2026-10-23', 'DSC04512_1.ARW'))).size).toBe(1000);
       expect((await readFile(landed)).equals(bytes)).toBe(true);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'copies a clip’s sidecars from their own folders to beside it, under the Folder exporter’s names (R477)',
+    async () => {
+      const root = path.join(dir, 'sidecars');
+      const xml = randomBytes(300);
+      const proxy = randomBytes(2000);
+      await cardFile('PRIVATE/M4ROOT/CLIP/C0001M01.XML', xml);
+      await cardFile('PRIVATE/M4ROOT/SUB/C0001S03.MP4', proxy);
+      const clip = { ...(await cardFile('PRIVATE/M4ROOT/CLIP/C0001.MP4', randomBytes(5000))), kind: 'video' as const };
+      clip.sidecars = ['PRIVATE/M4ROOT/CLIP/C0001M01.XML', 'PRIVATE/M4ROOT/SUB/C0001S03.MP4'];
+      const ctx = context();
+      const [result] = await runExport({ remote: 'local', path: root, sidecars: true }, [clip], ctx);
+      const landed = path.join(root, '2026', '2026-10-23');
+      expect(result?.status).toBe('done');
+      expect([(await readFile(path.join(landed, 'C0001M01.XML'))).equals(xml), (await readFile(path.join(landed, 'C0001S03.MP4'))).equals(proxy), ctx.logs]).toEqual([
+        true,
+        true,
+        [],
+      ]);
     },
     TIMEOUT,
   );

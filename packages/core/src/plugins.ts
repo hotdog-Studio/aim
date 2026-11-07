@@ -6,10 +6,13 @@ import type { AppSettings } from './settings.ts';
 
 /**
  * `sourcePath`: where the file was read from before any exporter moved `path` (the card path, or
- * the camera download in the work dir). Sidecars are looked for beside `path`, then beside
- * `sourcePath`. Derived files have none.
+ * the camera download in the work dir). `sidecars` are relpaths under the card, in the clip's folder or
+ * another (P2 keeps its XML in CLIP, Sony its proxy in SUB); each is looked for beside `path` under
+ * the name an earlier exporter gave it, then at its own relpath beside `sourcePath`, and lands beside
+ * the copy. `cameraProxy`: the one of `sidecars` the camera made as a low-resolution copy of this
+ * clip, so a proxy transform can use it instead of encoding one. Derived files have none of these.
  */
-export interface MediaFile { path: string; sourcePath?: string; relpath: string; size: number; mtime: number; taken_at?: string; taken?: WallClock; camera?: string; make?: string; kind: MediaKind; checksum?: string; sha1?: string; fileRowId: number; sidecars?: string[]; derivedFrom?: string; variant?: string }
+export interface MediaFile { path: string; sourcePath?: string; relpath: string; size: number; mtime: number; taken_at?: string; taken?: WallClock; camera?: string; make?: string; kind: MediaKind; checksum?: string; sha1?: string; fileRowId: number; sidecars?: string[]; cameraProxy?: string; derivedFrom?: string; variant?: string }
 export interface FileResult { file: MediaFile; status: 'done' | 'skipped' | 'failed'; location?: string; verified?: boolean; error?: string }
 /**
  * A `failed` result whose `error` starts with this was caused by reading the source (the card),

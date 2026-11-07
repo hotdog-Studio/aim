@@ -4,6 +4,8 @@ import type { Db } from '@aim/core/db';
 import { extOf, isCameraPath, mediaKindOf } from '@aim/core/media';
 import type { MediaKind } from '@aim/core/media';
 import type { SourceFile, SourceSession } from '@aim/core/plugins';
+import { RULES_BY_EXT, pairedExtensions, stemKey } from './scan-pairing.ts';
+import type { PairingRule } from './scan-pairing.ts';
 import { compareCodeUnits, isHiddenPath } from './sources/walk.ts';
 
 export type Classification =
@@ -19,19 +21,11 @@ export interface ScannedFile extends SourceFile {
   classification: Classification;
   ext: string;
   kind: MediaKind;
+  /** The files that travel with this one (the pairing table, `scan-pairing.ts`), in code-unit order; they may live in other folders. */
   sidecars: string[];
+  /** Which of `sidecars` the camera made as a low-resolution copy of this clip; a proxy transform can use it instead of encoding one. */
+  cameraProxy?: string;
 }
-
-/**
- * The sidecar pairing table: a sidecar type's extension, and whether it can also be a media file of its own (an audio
- * extension the job imports). One that can is a sidecar only beside a photo or video with its stem, else it is audio.
- */
-const SIDECAR_TYPES: ReadonlyMap<string, { alsoMedia: boolean }> = new Map([
-  ['xmp', { alsoMedia: false }],
-  ['wav', { alsoMedia: true }],
-]);
-
-export const SIDECAR_EXTENSIONS: ReadonlySet<string> = new Set(SIDECAR_TYPES.keys());
 
 /** Dedupe key for `imported_files` and `imported_file_exporters`: the four key fields joined with NUL. */
 export function dedupeKey(volumeId: string, relpath: string, size: number, mtime: number): string {
@@ -207,13 +201,6 @@ function renamedEntry(f: SourceFile, opts: ClassifyOptions): ImportedEntry | und
   return { jobId: renamed.jobId, exporters: record?.exporters ?? 'all' };
 }
 
-/** Lower-cased directory + stem, used to pair sidecars with their media file. */
-function stemKey(relpath: string): string {
-  const dot = relpath.lastIndexOf('.');
-  const slash = relpath.lastIndexOf('/');
-  return (dot > slash ? relpath.slice(0, dot) : relpath).toLowerCase();
-}
-
 /**
  * True for an entry the camera-folders rule keeps: a file under a camera root (`isCameraPath`), or an
  * unreadable directory that is one, which is inventoried as failed rather than dropped unseen.
@@ -254,31 +241,57 @@ function sidecarParents(files: ScannedFile[], extensions: Set<string>): Map<stri
 }
 
 /**
- * Whether `f` is looked up for a parent (see SIDECAR_TYPES): an ignored file of a sidecar type when sidecars are on, or
- * a pending file of one that is also media (a `.wav` the extensions list) whether they are on or not: a voice memo beside
- * its photo is never imported as audio of its own.
+ * Whether `f` can pair at all: an ignored file of a paired extension when the `sidecars` option is on, or a pending
+ * one (an importable extension) whatever the option says, whose rule says it is still a sidecar (`alsoMedia`): a voice
+ * memo beside its photo, a camera proxy beside its clip, is never imported as a file of its own.
  */
-function isSidecarCandidate(f: ScannedFile, attach: boolean): boolean {
-  const type = SIDECAR_TYPES.get(f.ext);
-  if (type === undefined) return false;
+function rulesFor(f: ScannedFile, attach: boolean): readonly PairingRule[] {
   const c = f.classification;
-  if (c.status === 'ignored' && c.reason === 'file_type') return attach;
-  return type.alsoMedia && c.status === 'pending';
+  const ignoredType = c.status === 'ignored' && c.reason === 'file_type';
+  if (!ignoredType && c.status !== 'pending') return [];
+  return (RULES_BY_EXT.get(f.ext) ?? []).filter((rule) => (ignoredType ? attach : rule.alsoMedia));
+}
+
+/** The first clip of the first rule that finds one for `f`, with the rule. */
+function pairOf(f: ScannedFile, rules: readonly PairingRule[], parents: ReadonlyMap<string, ScannedFile>): { rule: PairingRule; parent: ScannedFile } | undefined {
+  const lower = f.relpath.toLowerCase();
+  for (const rule of rules) {
+    const parent = rule.parents(lower).map((key) => parents.get(key)).find((p) => p !== undefined && p !== f);
+    if (parent !== undefined) return { rule, parent };
+  }
+  return undefined;
 }
 
 /**
- * Marks sidecar-type files that share a media file's stem as sidecars; a pending parent lists them when `attach`
- * (the sidecars setting) is on. A file of a type that is also media with no parent is left as it is: audio.
+ * Marks the files the pairing table puts with a clip as sidecars; a pending clip lists them when `attach` (the
+ * sidecars setting) is on, and names the first proxy as its camera proxy. A file of a type that is also media with no
+ * clip is left as it is: media. `outside` are entries beyond the camera roots that may still pair with a clip inside
+ * them (a Blackmagic card keeps its `.sidecar` at the top level); the ones that did are returned.
  */
-function attachSidecars(files: ScannedFile[], extensions: Set<string>, attach: boolean): void {
+function attachSidecars(files: ScannedFile[], extensions: Set<string>, attach: boolean, outside: ScannedFile[] = []): ScannedFile[] {
   const parents = sidecarParents(files, extensions);
-  for (const f of files) {
-    if (!isSidecarCandidate(f, attach)) continue;
-    const parent = parents.get(stemKey(f.relpath));
-    if (parent === undefined) continue;
+  const paired: ScannedFile[] = [];
+  const strays = new Set(outside);
+  const candidates = outside.length === 0 ? files : [...files, ...outside].sort((a, b) => compareCodeUnits(a.relpath, b.relpath));
+  for (const f of candidates) {
+    const found = pairOf(f, rulesFor(f, attach), parents);
+    if (found === undefined) continue;
     f.classification = { status: 'ignored', reason: 'sidecar' };
-    if (attach && parent.classification.status === 'pending') parent.sidecars.push(f.relpath);
+    if (strays.has(f)) paired.push(f);
+    if (attach && found.parent.classification.status === 'pending') {
+      found.parent.sidecars.push(f.relpath);
+      if (found.rule.role === 'proxy') found.parent.cameraProxy ??= f.relpath;
+    }
   }
+  return paired;
+}
+
+/**
+ * A top-level file outside the camera roots whose extension some pairing rule matches: it is kept aside, and joins the
+ * scan only if it turns out to belong to a clip inside them (a Blackmagic card's `.sidecar`, whose name no root holds).
+ */
+function couldPairInside(f: SourceFile): boolean {
+  return f.readError === undefined && !f.relpath.includes('/') && pairedExtensions.has(extOf(f.relpath));
 }
 
 /** The listing reports the card root itself (`.`) as unreadable: nothing on the card can be trusted. */
@@ -308,12 +321,13 @@ export async function scanVolume(
   const bySizeMtime = session.kind === 'drop' ? opts.bySizeMtime : undefined;
   const entryOpts = { ...opts, volumeId: session.volumeId, bySizeMtime };
   const files: ScannedFile[] = [];
+  const outside: ScannedFile[] = [];
   for await (const f of session.list()) {
     if (isRootFailure(f)) throw new Error(`Cannot read the card: ${f.readError}`);
-    if (opts.requireDcim && !inCameraRoots(f)) continue;
-    files.push(scanEntry(f, entryOpts));
+    if (!opts.requireDcim || inCameraRoots(f)) files.push(scanEntry(f, entryOpts));
+    else if (couldPairInside(f)) outside.push(scanEntry(f, entryOpts));
   }
   files.sort((a, b) => compareCodeUnits(a.relpath, b.relpath));
-  attachSidecars(files, opts.extensions, opts.sidecars);
-  return files;
+  const joined = attachSidecars(files, opts.extensions, opts.sidecars, outside);
+  return joined.length === 0 ? files : [...files, ...joined].sort((a, b) => compareCodeUnits(a.relpath, b.relpath));
 }

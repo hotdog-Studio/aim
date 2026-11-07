@@ -55,6 +55,7 @@ export function buildMediaFile(s: ScannedFile, d: FileDates, localPath: string, 
   if (d.camera !== undefined) file.camera = d.camera;
   if (d.make !== undefined) file.make = d.make;
   if (s.sidecars.length > 0) file.sidecars = [...s.sidecars];
+  if (s.cameraProxy !== undefined) file.cameraProxy = s.cameraProxy;
   return file;
 }
 
@@ -181,7 +182,8 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
     requireDcim: card.cameraFolders && card.resolved.general.require_dcim,
     extensions: card.resolved.extensions,
     // Inventoried as sidecars of their media file (R26); copying them is each exporter's choice. An
-    // upload sends no sidecars, so its `.xmp` and `.wav` entries are file types it ignores (R254).
+    // upload sends no sidecars, so its `.xmp` entries are file types it ignores (R254); what the pairing
+    // table keeps out of the media whatever this says (a `.wav` beside a photo, a camera proxy) is still paired.
     sidecars: card.session.kind !== 'upload',
     imported: index.keys,
     bySizeMtime: index.bySizeMtime,

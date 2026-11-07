@@ -179,6 +179,19 @@ export const CARDS: Record<string, CardSpec> = {
       { path: 'FOLDER02/ZOOM0002.WAV', mtime: OCT_23, wav: {} },
     ],
   },
+  'action-cams': {
+    purpose: 'A GoPro, a DJI and an iPhone under DCIM: each clip with its THM, SRT or AAE sidecar and its LRV or LRF proxy.',
+    files: [
+      { path: 'DCIM/100GOPRO/GX010001.MP4', mtime: OCT_23, bytes: 'gopro' },
+      { path: 'DCIM/100GOPRO/GX010001.THM', mtime: OCT_23, bytes: 'thm' },
+      { path: 'DCIM/100GOPRO/GL010001.LRV', mtime: OCT_23, bytes: 'lrv' },
+      { path: 'DCIM/100MEDIA/DJI_0001.MP4', mtime: OCT_23, mp4: true },
+      { path: 'DCIM/100MEDIA/DJI_0001.SRT', mtime: OCT_23, bytes: 'gps' },
+      { path: 'DCIM/100MEDIA/DJI_0001.LRF', mtime: OCT_23, bytes: 'lrf' },
+      { path: 'DCIM/100APPLE/IMG_0001.HEIC', mtime: OCT_23, bytes: 'heic' },
+      { path: 'DCIM/100APPLE/IMG_0001.AAE', mtime: OCT_23, bytes: '<plist/>' },
+    ],
+  },
   'usb-stick': {
     purpose: 'A USB stick with photos and a clip under Backup/ and no camera folder: it stays not_camera.',
     files: [

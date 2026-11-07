@@ -501,6 +501,100 @@ describe('export', () => {
       expect(ctx.logs).toEqual([]);
     });
 
+    describe('pro sidecars, in other folders and under names of their own (Task 95)', () => {
+      const P2 = 'CONTENTS/VIDEO/0001AB.MXF';
+      const P2_SIDECARS = [
+        'CONTENTS/AUDIO/0001AB00.MXF',
+        'CONTENTS/CLIP/0001AB.XML',
+        'CONTENTS/ICON/0001AB.BMP',
+        'CONTENTS/PROXY/0001AB.MP4',
+      ];
+      const p2Card = async (extra: Partial<MediaFile> = {}): Promise<MediaFile> => {
+        await Promise.all(P2_SIDECARS.map((s) => cardFile(s, `bytes of ${s}`)));
+        return cardFile(P2, 'video', { kind: 'video', sidecars: P2_SIDECARS, cameraProxy: 'CONTENTS/PROXY/0001AB.MP4', ...extra });
+      };
+
+      it('copies the sidecars of a P2 clip from their own folders to beside the clip', async () => {
+        await runExport({ sidecars: true }, [await p2Card()]);
+        expect(await readdir(dated())).toEqual(['0001AB.MXF', '0001AB.MP4', '0001AB.XML', '0001AB.BMP', '0001AB00.MXF'].sort((a, b) => a.localeCompare(b)));
+      });
+
+      it('copies each sidecar’s own bytes under the same time it had', async () => {
+        await runExport({ sidecars: true }, [await p2Card()]);
+        expect([await text(dated('0001AB.XML')), Math.round((await stat(dated('0001AB.XML'))).mtimeMs)]).toEqual([
+          'bytes of CONTENTS/CLIP/0001AB.XML',
+          MTIME,
+        ]);
+      });
+
+      it('lets a layout that renames the clip rename its same-stem sidecars and keep the others’ names', async () => {
+        await runExport({ sidecars: true, filename_template: '{YYYY}{MM}{DD}_{stem}.{ext}' }, [await p2Card()]);
+        expect(await readdir(dated())).toEqual(
+          ['20261023_0001AB.MXF', '20261023_0001AB.XML', '20261023_0001AB.BMP', '20261023_0001AB.MP4', '0001AB00.MXF'].sort((a, b) => a.localeCompare(b)),
+        );
+      });
+
+      it('copies a Sony clip’s metadata and SUB proxy beside it under their own names', async () => {
+        const sony = ['PRIVATE/M4ROOT/CLIP/C0001M01.XML', 'PRIVATE/M4ROOT/SUB/C0001S03.MP4'];
+        await Promise.all(sony.map((s) => cardFile(s, s)));
+        const clip = await cardFile('PRIVATE/M4ROOT/CLIP/C0001.MP4', 'clip', { kind: 'video', sidecars: sony });
+        await runExport({ sidecars: true, filename_template: '{YYYY}{MM}{DD}_{stem}.{ext}' }, [clip]);
+        expect(await readdir(dated())).toEqual(['20261023_C0001.MP4', 'C0001M01.XML', 'C0001S03.MP4']);
+      });
+
+      it('gives both the same _n when the clip’s name was taken (the pair stays together)', async () => {
+        const sony = ['PRIVATE/M4ROOT/CLIP/C0001M01.XML', 'PRIVATE/M4ROOT/SUB/C0001S03.MP4'];
+        const other = await cardFile('PRIVATE/M4ROOT/CLIP/C0001.MP4', 'first clip', { kind: 'video' }, path.join(dir, 'card-a'));
+        await Promise.all(sony.map((s) => cardFile(s, `a ${s}`, {}, path.join(dir, 'card-a'))));
+        await runExport({ sidecars: true }, [{ ...other, sidecars: sony }]);
+        // A second card's clip C0001 with other bytes and the same name.
+        await Promise.all(sony.map((s) => cardFile(s, `b ${s}`, {}, path.join(dir, 'card-b'))));
+        const second = await cardFile('PRIVATE/M4ROOT/CLIP/C0001.MP4', 'second clip', { kind: 'video', sidecars: sony }, path.join(dir, 'card-b'));
+        await runExport({ sidecars: true }, [second]);
+        expect((await readdir(dated())).sort((a, b) => a.localeCompare(b))).toEqual([
+          'C0001_1.MP4',
+          'C0001.MP4',
+          'C0001M01_1.XML',
+          'C0001M01.XML',
+          'C0001S03_1.MP4',
+          'C0001S03.MP4',
+        ]);
+      });
+
+      it('finds the sidecar of a clip an earlier exporter moved, at the card, when the copy has none (DO5)', async () => {
+        const onCard = await p2Card();
+        const prev = path.join(dir, 'prev');
+        await mkdir(prev, { recursive: true });
+        await writeFile(path.join(prev, 'EARLIER.MXF'), 'video');
+        const file: MediaFile = { ...onCard, path: path.join(prev, 'EARLIER.MXF'), sourcePath: onCard.path };
+        const ctx = context();
+        await runExport({ sidecars: true }, [file], ctx);
+        expect([await text(dated('0001AB.XML')), ctx.logs]).toEqual(['bytes of CONTENTS/CLIP/0001AB.XML', []]);
+      });
+
+      it('copies the sidecar from beside a moved copy that has it, under the name an earlier exporter gave it', async () => {
+        const onCard = await p2Card();
+        const prev = path.join(dir, 'prev');
+        await mkdir(prev, { recursive: true });
+        await writeFile(path.join(prev, 'EARLIER.MXF'), 'video');
+        await writeFile(path.join(prev, 'EARLIER.XML'), 'the earlier copy');
+        await runExport({ sidecars: true }, [{ ...onCard, path: path.join(prev, 'EARLIER.MXF'), sourcePath: onCard.path }]);
+        expect(await text(dated('0001AB.XML'))).toBe('the earlier copy');
+      });
+
+      it('logs a missing sidecar by its relpath, copies the others and still imports the clip', async () => {
+        const clip = await p2Card({ sidecars: [...P2_SIDECARS, 'CONTENTS/VOICE/0001AB.WAV'] });
+        const ctx = context();
+        const [result] = await runExport({ sidecars: true }, [clip], ctx);
+        expect([result?.status, ctx.logs.filter((l) => l.includes('0001AB.WAV')).length, (await readdir(dated())).length]).toEqual(['done', 1, 5]);
+      });
+
+      it('copies none when the layout turns sidecars off', async () => {
+        await runExport({ sidecars: false }, [await p2Card()]);
+        expect(await readdir(dated())).toEqual(['0001AB.MXF']);
+      });
+    });
+
     it('leaves sidecars behind when the layout turns them off', async () => {
       const xmp = await cardFile('DCIM/100MSDCF/DSC04512.xmp', '<xmp/>');
       await runExport({ ...renamed, sidecars: false }, [await cardFile(ARW, 'raw', { sidecars: [xmp.relpath] })]);

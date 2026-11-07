@@ -195,7 +195,11 @@ Set `TZ` to an IANA zone name such as `Europe/London`. When it is unset, AIM use
   setting.
 - With `--sftp-set-modtime=false`, uploaded files keep the server's time. Every re-run then lands
   new `_n` copies.
-- rclone copies no sidecars.
+- With the layout's `sidecars` on, each of a clip's sidecars (see [Pro cameras](#pro-cameras-sidecars-and-proxies))
+  is copied after the clip lands, to beside it under the same naming as the Folder exporter's. A sidecar whose name
+  holds a different file is not overwritten; one that cannot be read or copied is a warning in the job log
+  (`Sidecar <relpath> not copied: <reason>`) and never fails the clip. Sidecars add no bytes to the progress. It is
+  off by default.
 - A cancelled copy may leave a partial file at the destination (seen with rclone 1.60).
 - When rcd will not stop a cancelled copy, AIM does not wait for it. The job log says
   `rclone job N was not stopped: …`, and the file may still appear at the destination.
@@ -591,6 +595,49 @@ These apply to the folder exporter. rclone's rules are under [rclone](#copies).
   and turn `create_root` off. The exporter then fails with `Root does not exist: <root>` instead of
   writing into the empty host directory.
 
+## Pro cameras: sidecars and proxies
+
+A pro camera writes more than the clip: a metadata file, a thumbnail, a GPS track, sometimes a low-resolution
+proxy, often in a folder of their own. AIM pairs each such file with its clip by the table below, case-insensitively
+(a card is FAT or exFAT), and the pair travels together. A file that pairs is not a media file of its own: its row is
+`ignored` with the reason `sidecar` (even when its type is one the job imports, a proxy `.MP4` or a P2 audio `.MXF`),
+it is not counted as an imported file, and it is not in the dedupe index. A file that pairs with nothing is as it
+was: an importable one (a lone proxy) is imported, any other is `ignored` as a `file_type`.
+
+| Device | Clip | Pairs with |
+| --- | --- | --- |
+| Any | `<stem>.<ext>` | `<stem>.xmp`, `<stem>.wav` in the same folder |
+| Sony XAVC S | `PRIVATE/M4ROOT/CLIP/C0001.MP4` | `CLIP/C0001M01.XML`; proxy `SUB/C0001S03.MP4` (`S01` to `S99`) |
+| Sony XDCAM | `XDROOT/Clip/C0001.MXF` | `Clip/C0001M01.XML`; proxy `Sub/C0001S01.MP4` |
+| Canon Cinema EOS | `<clip>.MXF` | `<clip>.XML` in the same folder |
+| Panasonic P2 | `CONTENTS/VIDEO/0001AB.MXF` | `CLIP/0001AB.XML`, `AUDIO/0001AB<nn>.MXF`, `ICON/0001AB.BMP`; proxy `PROXY/0001AB.MP4` |
+| GoPro | `GX010001.MP4` (or `GH`) | `GX010001.THM`; proxy `GL010001.LRV` (an older model: `<stem>.LRV`) |
+| DJI | `DJI_0001.MP4` | `DJI_0001.SRT`; proxy `DJI_0001.LRF` |
+| Blackmagic | `<clip>.braw` | `<clip>.sidecar` |
+| iPhone | `IMG_0001.HEIC` | `IMG_0001.AAE` |
+| RED | `A001_C001_0101XX_001.R3D` | `A001_C001_0101XX.RMD`, beside the segments or in the `.RDM` folder; the clip's other segments are plain files |
+
+- The Sony and P2 rows match wherever the camera's folders sit, so a card copied into a drop folder under other folders
+  pairs too.
+- The clip is the photo or video the job imports; a sidecar is never the clip of another. A clip already imported
+  keeps its sidecars as `ignored` (`sidecar`) rows and lists none.
+- A clip lists its sidecars on every card, camera and drop folder; an upload lists none (the browser sends one file at
+  a time), and there a proxy or an audio channel that pairs is still kept out of the media and goes nowhere. Whether
+  they are copied is each exporter's `sidecars` option. The camera's proxy is marked on its clip (`cameraProxy`), so
+  the planned proxy transform can use it instead of encoding one.
+- On a Blackmagic card the `.sidecar` is at the top level, outside every camera folder; it is kept with its `.braw`.
+  A top-level file that pairs with nothing is still not listed.
+- Copying: the Folder and rclone exporters copy them when their `sidecars` option is on. Each lands beside the
+  clip's copy. A sidecar with the clip's own name (`.xmp`, `.XML`, `.THM`, `.SRT`, `.AAE`, `.sidecar`, a P2
+  `CLIP/0001AB.XML`) is renamed with the clip, so a layout that renames the clip renames it; one with a name of its
+  own (Sony's `C0001M01.XML` and `C0001S03.MP4`, GoPro's `GL010001.LRV`, a P2 audio channel) keeps it. When the
+  clip's name was taken and it became `<name>_1`, such a sidecar becomes `<name>_1` too, so the pair stays together.
+  The card's own folder structure is not kept: a P2 card needs the card mirror to be read as P2 again.
+- A camera job downloads a clip's sidecars from their folders along with it (see
+  [Importing from a camera](#importing-from-a-camera)).
+- Browser uploads: the picker does not pair files, so the check call may say "send" for a file the scan then keeps as
+  a sidecar; the bytes arrive and go unused.
+
 ## Audio recorders
 
 A field recorder is a card like any other: AIM reads it read-only and imports what it has not imported before.
@@ -693,8 +740,9 @@ need no entry. An address another camera instance already lists is refused when 
   it. After that, the camera is listed again.
 - Only the files AIM has not imported before are downloaded, during a `downloading` phase, into
   `/config/work/<job id>`. The directory is deleted when the job ends.
-- A downloaded file's sidecars (`.xmp`, `.wav`) are downloaded with it on every camera job, in a
-  retry too, so a folder exporter with `sidecars` on can copy them. A job without one (Immich
+- A downloaded file's sidecars (`.xmp`, `.wav`, and a pro camera's: see
+  [Pro cameras](#pro-cameras-sidecars-and-proxies), which may be in another folder) are downloaded with it on every
+  camera job, in a retry too, so a folder exporter with `sidecars` on can copy them. A job without one (Immich
   alone, say) downloads them as well and needs the room. One that fails to download is logged,
   `Sidecar <relpath> not downloaded: <error>`, and its file imports as usual.
 - Every new file and its sidecars are downloaded before the export starts, so `/config` needs room

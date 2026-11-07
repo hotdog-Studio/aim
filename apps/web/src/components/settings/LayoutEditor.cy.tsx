@@ -73,7 +73,7 @@ const folderNoRoots = {
   properties: Object.fromEntries(Object.entries(folderSchema.properties).filter(([key]) => key !== 'root' && key !== 'videos_root' && key !== 'audio_root')),
 };
 
-/** The rclone exporter's config schema as the worker emits it (`RcloneConfigSchema`: the layout without sidecars, no roots, no collision or verify). */
+/** The rclone exporter's config schema as the worker emits it (`RcloneConfigSchema`: the whole layout, sidecars included (R477), no roots, no collision or verify). */
 const rcloneSchema = {
   type: 'object',
   properties: {
@@ -82,6 +82,7 @@ const rcloneSchema = {
     filename_template: folderSchema.properties.filename_template,
     split_kind: folderSchema.properties.split_kind,
     raw_subfolder: folderSchema.properties.raw_subfolder,
+    sidecars: folderSchema.properties.sidecars,
     lowercase_ext: folderSchema.properties.lowercase_ext,
     date_source: folderSchema.properties.date_source,
     unknown_date_folder: folderSchema.properties.unknown_date_folder,
@@ -95,13 +96,13 @@ const rcloneSchema = {
   required: ['remote'],
 };
 
-/** The labels of the layout keys every folder-like type has (core's FolderLayoutSchema but sidecars). */
+/** The labels of the layout keys every folder-like type has (core's FolderLayoutSchema). */
 const LAYOUT_LABELS = [
-  'Preset', 'Folder template', 'Filename template', 'Videos in a separate tree', 'RAW subfolder', 'Lowercase extensions',
+  'Preset', 'Folder template', 'Filename template', 'Videos in a separate tree', 'RAW subfolder', 'Copy sidecar files', 'Lowercase extensions',
   'Date source', 'Unknown date folder',
 ];
 /** The labels of the folder exporter's own keys, which an rclone instance has none of. */
-const FOLDER_ONLY_LABELS = ['Root', 'Videos root', 'Audio root', 'Collision', 'Verify', 'Copy sidecar files', 'Write manifest'];
+const FOLDER_ONLY_LABELS = ['Root', 'Videos root', 'Audio root', 'Collision', 'Verify', 'Write manifest'];
 
 /** LayoutEditor is controlled: this holds the config, as the instance form does, and reports each change. */
 function Harness({
@@ -149,7 +150,7 @@ describe('<LayoutEditor>', () => {
     cy.contains('label', 'Unknown date folder').find('input').should('have.value', 'Unsorted');
     cy.contains('label', 'Collision').find('select').should('have.value', 'skip');
     cy.contains('label', 'Verify').find('select').should('have.value', 'stream');
-    for (const label of ['Videos in a separate tree', 'Copy sidecar files (.xmp, .wav)', 'Lowercase extensions', 'Write manifest']) {
+    for (const label of ['Videos in a separate tree', 'Copy sidecar files', 'Lowercase extensions', 'Write manifest']) {
       cy.contains('label', label).find('input[type=checkbox]').should('not.be.checked');
     }
     cy.contains('label', 'Root').should('not.exist'); // showRoot is off
@@ -368,7 +369,7 @@ describe('<LayoutEditor>', () => {
     mount();
     cy.contains('label', 'Videos in a separate tree').find('input').check();
     cy.contains('label', 'RAW subfolder').find('input').type('RAW');
-    cy.contains('label', 'Copy sidecar files (.xmp, .wav)').find('input').check();
+    cy.contains('label', 'Copy sidecar files').find('input').check();
     cy.contains('label', 'Lowercase extensions').find('input').check();
     cy.contains('label', 'Date source').find('select').select('mtime');
     cy.contains('label', 'Unknown date folder').find('input').clear().type('No date');
@@ -444,7 +445,7 @@ describe('<LayoutEditor>', () => {
 
   it('shows only the layout keys an rclone schema declares, and emits none of the others', () => {
     // A config that somehow holds folder-only keys: they go with the next edit.
-    mount({ remote: 'b2', collision: 'skip', sidecars: true, write_manifest: true }, { schema: rcloneSchema });
+    mount({ remote: 'b2', collision: 'skip', write_manifest: true }, { schema: rcloneSchema });
     for (const label of LAYOUT_LABELS) cy.get(field(label)).should('have.length', 1);
     for (const label of FOLDER_ONLY_LABELS) cy.get(field(label)).should('not.exist');
     cy.contains('button', 'Browse').should('not.exist');
@@ -506,7 +507,7 @@ describe('<LayoutEditor>', () => {
     cy.contains('label', 'Filename template').find('input').should('have.value', '{stem}_{seq}');
     cy.contains('label', 'RAW subfolder').find('input').should('have.value', 'RAW');
     cy.contains('label', 'Unknown date folder').find('input').should('have.value', 'No date');
-    for (const label of ['Videos in a separate tree', 'Copy sidecar files (.xmp, .wav)', 'Lowercase extensions', 'Write manifest']) {
+    for (const label of ['Videos in a separate tree', 'Copy sidecar files', 'Lowercase extensions', 'Write manifest']) {
       cy.contains('label', label).find('input[type=checkbox]').should('be.checked');
     }
     cy.get('ul[id]').should('not.exist'); // the declared templates are checked, and they are fine

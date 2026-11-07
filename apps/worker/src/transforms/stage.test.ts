@@ -250,7 +250,7 @@ describe('runTransforms', () => {
     for (const type of ['still', 'spread-still']) {
       // The clip carries the hashes its original job recorded, as in a retry, and where it was read from (DO5).
       const files = cardFiles();
-      Object.assign(files[2]!, { checksum: 'c'.repeat(32), sha1: 's'.repeat(40), sourcePath: files[2]!.path });
+      Object.assign(files[2]!, { checksum: 'c'.repeat(32), sha1: 's'.repeat(40), sourcePath: files[2]!.path, cameraProxy: `${DCIM}/C.LRV` });
       const out = await runTransforms(
         [transform({ id: 'still', type, apply_to: { kinds: ['video'] } })],
         registry,
@@ -262,6 +262,7 @@ describe('runTransforms', () => {
       // The clip is 10 bytes with a sidecar and hashes; the still is 3 bytes with none of them.
       expect(derived).toMatchObject({ mtime: 1_761_229_801_000, size: 3, kind: 'photo' });
       expect(derived.sidecars).toBeUndefined();
+      expect(derived.cameraProxy).toBeUndefined();
       expect(derived.sourcePath).toBeUndefined();
       expect(derived.checksum).toBeUndefined();
       expect(derived.sha1).toBeUndefined();

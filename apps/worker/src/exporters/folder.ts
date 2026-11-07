@@ -13,6 +13,7 @@ import { freeBytes, isMountpoint } from '../fsutil.ts';
 import { hashFile, hashingCopy, isDestinationTaken, isSourceError, markSourceError, partPathFor } from '../hash.ts';
 import type { CopyHashes, CopyOptions } from '../hash.ts';
 import { DestinationClaims } from './claims.ts';
+import { collisionSuffix, firstPresent, sidecarName, sidecarSources } from './sidecar-paths.ts';
 
 // The templates' syntax is checked here, so Settings and a card's override refuse one that cannot render.
 export const FolderConfigSchema = FolderLayoutSchema.extend({
@@ -196,11 +197,8 @@ async function addManifestLine(dest: string, xxh128: string, replacing: boolean)
   await replaceFile(manifest, kept.map((l) => `${l}\n`).join('') + line);
 }
 
-const stemOf = (name: string): string => name.slice(0, name.length - path.extname(name).length);
-
-/** Copies the `ext` sidecar beside `media`, under `media`'s stem, to `to` with its own time. */
-async function copySidecarBeside(media: string, ext: string, to: string, place: CopyOptions['place']): Promise<void> {
-  const from = path.join(path.dirname(media), stemOf(path.basename(media)) + ext);
+/** Copies the sidecar at `from` to `to` with its own time. */
+async function copySidecarFrom(from: string, to: string, place: CopyOptions['place']): Promise<void> {
   const st = await fs.promises.stat(from);
   await hashingCopy(from, to, { mtime: st.mtimeMs, place });
 }
@@ -231,11 +229,12 @@ interface CopyHow {
 }
 
 interface SidecarCopy {
+  readonly file: MediaFile;
+  /** Where the clip was read from for this copy: `file.path` before the copy moved it. */
   readonly src: string;
-  /** Where the file was read from before an earlier exporter moved it (`MediaFile.sourcePath`). */
-  readonly source: string | undefined;
   readonly dest: string;
-  readonly stem: string;
+  /** The `_n` the clip's name got, if any. */
+  readonly suffix: string;
   readonly place: CopyHow['place'];
 }
 
@@ -309,7 +308,7 @@ class FolderExport {
    */
   private async copyOrMove(file: MediaFile, dest: string, target: CopyTarget, attempt: number): Promise<FileResult> {
     try {
-      return await this.copy(file, target.dest, target.replacing, attempt === 1);
+      return await this.copy(file, target.dest, target.replacing, attempt === 1, collisionSuffix(dest, target.dest));
     } catch (err) {
       if (!isDestinationTaken(err) || attempt >= PLACE_ATTEMPTS) throw err;
       this.ctx.log('warn', `${file.relpath}: ${target.dest} appeared during the copy; trying the next free name`);
@@ -387,15 +386,18 @@ class FolderExport {
     return hashes.xxh128;
   }
 
-  /** `report`: this copy's bytes count as job progress (false once an earlier copy of the file sent them). */
-  private async copy(file: MediaFile, dest: string, replacing: boolean, report: boolean): Promise<FileResult> {
+  /**
+   * `report`: this copy's bytes count as job progress (false once an earlier copy of the file sent them). `suffix`: the
+   * `_n` the name got because it was taken, which the clip's differently-named sidecars get too.
+   */
+  private async copy(file: MediaFile, dest: string, replacing: boolean, report: boolean, suffix: string): Promise<FileResult> {
     const src = file.path;
     const place = replacing ? 'replace' : 'exclusive';
     await fs.promises.mkdir(path.dirname(dest), { recursive: true });
     const hashes = await this.copyVerified(file, src, dest, { place, report });
     fillHashes(file, hashes);
     file.path = dest;
-    await this.copySidecars(file, src, dest, place);
+    await this.copySidecars({ file, src, dest, suffix, place });
     if (this.cfg.write_manifest) await this.writeManifest(dest, hashes.xxh128, replacing);
     return { file, status: 'done', location: dest, verified: this.cfg.verify !== 'off' };
   }
@@ -452,28 +454,23 @@ class FolderExport {
    * Sidecars are auxiliary: a failed copy is logged and never fails the file. They are placed
    * like their media file, so only an overwrite replaces a sidecar already there.
    */
-  private async copySidecars(file: MediaFile, src: string, dest: string, place: CopyHow['place']): Promise<void> {
+  private async copySidecars(at: SidecarCopy): Promise<void> {
     if (!this.cfg.sidecars) return;
-    const stem = stemOf(path.basename(dest));
-    const source = file.sourcePath;
-    await Promise.all((file.sidecars ?? []).map((relpath) => this.copySidecar(relpath, { src, source, dest, stem, place })));
+    await Promise.all((at.file.sidecars ?? []).map((relpath) => this.copySidecar(relpath, at)));
   }
 
   /**
-   * A sidecar shares its media file's stem, so it is found beside `src` under `src`'s stem
-   * (on the card, or after an earlier exporter renamed the copy) with the sidecar's own
-   * extension, and lands beside `dest` under `dest`'s stem. When an earlier exporter left `src`
-   * without it (its `sidecars` off, or a skip at a destination that has none), it is copied from
-   * beside `source`: the card, or the camera download (DO5).
+   * A sidecar lands beside the clip's copy: under the clip's new stem when it shares the clip's stem, else under its
+   * own name plus the clip's `_n` (`sidecarName`). It is read from beside the copy an earlier exporter moved, else
+   * from its own relpath at the card or the camera download (DO5); it may be in another folder than the clip
+   * (`sidecarSources`).
    */
   private async copySidecar(relpath: string, at: SidecarCopy): Promise<void> {
-    const ext = path.posix.extname(relpath);
-    const to = path.join(path.dirname(at.dest), at.stem + ext);
+    const to = path.join(path.dirname(at.dest), sidecarName(at.file.relpath, relpath, path.basename(at.dest), at.suffix));
+    // `file.path` is `dest` by now: the places are those of the clip as it was read.
+    const clip = { relpath: at.file.relpath, path: at.src, sourcePath: at.file.sourcePath };
     try {
-      await copySidecarBeside(at.src, ext, to, at.place).catch((err: unknown) => {
-        if (!isNotFound(err) || at.source === undefined || at.source === at.src) throw err;
-        return copySidecarBeside(at.source, ext, to, at.place);
-      });
+      await firstPresent(sidecarSources(clip, relpath), (from) => copySidecarFrom(from, to, at.place));
     } catch (err) {
       this.ctx.log('warn', `Sidecar ${relpath} not copied: ${messageOf(err)}`);
     }

@@ -685,7 +685,7 @@ describe('scanVolume over the fixture cards', () => {
       .map((x) => x.relpath);
 
   const CLIPS: Array<[string, string[]]> = [
-    ['sony-xavc', ['DCIM/100MSDCF/DSC00001.JPG', 'PRIVATE/M4ROOT/CLIP/C0001.MP4', 'PRIVATE/M4ROOT/SUB/C0001S03.MP4']],
+    ['sony-xavc', ['DCIM/100MSDCF/DSC00001.JPG', 'PRIVATE/M4ROOT/CLIP/C0001.MP4']], // the SUB proxy is its sidecar (Task 95)
     ['avchd', ['PRIVATE/AVCHD/BDMV/STREAM/00000.MTS', 'PRIVATE/AVCHD/BDMV/STREAM/00001.MTS']],
     [
       'canon-cinema',
@@ -694,8 +694,8 @@ describe('scanVolume over the fixture cards', () => {
         'CONTENTS/CLIPS001/A001C002_261023AB_CANON/A001C002_261023AB_CANON.MXF',
       ],
     ],
-    ['p2', ['CONTENTS/AUDIO/0001AB00.MXF', 'CONTENTS/AUDIO/0001AB01.MXF', 'CONTENTS/PROXY/0001AB.MP4', 'CONTENTS/VIDEO/0001AB.MXF']],
-    ['xdroot', ['XDROOT/Clip/C0001.MXF', 'XDROOT/Sub/C0001S01.MP4']],
+    ['p2', ['CONTENTS/VIDEO/0001AB.MXF']], // its audio channels and proxy are sidecars
+    ['xdroot', ['XDROOT/Clip/C0001.MXF']],
     ['zoom-recorder', ['FOLDER01/ZOOM0001.WAV', 'FOLDER02/ZOOM0002.WAV']],
     ['braw', ['Pocket4K_2026-10-23_1042_C0001.braw', 'Pocket4K_2026-10-23_1043_C0002.braw']],
     [

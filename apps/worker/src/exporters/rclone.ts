@@ -1,9 +1,9 @@
+import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import pLimit from 'p-limit';
 import type { LimitFunction } from 'p-limit';
 import { z } from 'zod';
 import { FolderLayoutSchema, refineLayout, resolvePath, validateLayout } from '@aim/core/layout';
-import type { FolderLayout } from '@aim/core/layout';
 import type { ExportContext, ExporterType, FileResult, MediaFile, TestResult } from '@aim/core/plugins';
 import { Arrivals } from '../arrivals.ts';
 import { messageOf } from '../errors.ts';
@@ -13,6 +13,7 @@ import { RcloneError } from '../rclone/rcd.ts';
 import type { JobStatus, StatItem } from '../rclone/rcd.ts';
 import { commandExists, SysError } from '../sys.ts';
 import { DestinationClaims } from './claims.ts';
+import { collisionSuffix, existingSource, sidecarName, sidecarSources } from './sidecar-paths.ts';
 import { withSuffix } from './folder.ts';
 
 /**
@@ -45,9 +46,9 @@ function isBwlimit(text: string): boolean {
   return text === '' || isBandwidth(text) || text.split(' ').every(isTimetableEntry);
 }
 
-// No sidecars: rclone copies none in v1, so the form offers no such switch (R107). The templates'
-// syntax is checked here, so Settings and a card's override refuse one that cannot render.
-export const RcloneConfigSchema = FolderLayoutSchema.omit({ sidecars: true }).extend({
+// The templates' syntax is checked here, so Settings and a card's override refuse one that cannot render.
+// `sidecars` is the layout's option: after a clip lands, each sidecar of its pairing follows it (R477).
+export const RcloneConfigSchema = FolderLayoutSchema.extend({
   remote: z.string().regex(REMOTE_NAME, 'Not a remote name').meta({ options: 'rclone/remotes' }),
   path: z.string().default(''),
   transfers: z.number().int().min(1).max(32).default(4),
@@ -69,9 +70,6 @@ export const RcloneConfigSchema = FolderLayoutSchema.omit({ sidecars: true }).ex
     .default([]),
 }).superRefine(refineLayout);
 export type RcloneConfig = z.infer<typeof RcloneConfigSchema>;
-
-/** The config as the folder layout functions take it. */
-const layoutOf = (config: RcloneConfig): FolderLayout => ({ ...config, sidecars: false });
 
 const RCLONE = 'rclone';
 export const NOT_INSTALLED = 'rclone is not installed';
@@ -132,7 +130,7 @@ export function destFor(
   file: MediaFile,
   ctx: ExportContext,
 ): { dstFs: string; dstRemote: string } {
-  const rendered = resolvePath('/', layoutOf(config), ctx.tokenContext(file), path.posix.extname(file.relpath));
+  const rendered = resolvePath('/', config, ctx.tokenContext(file), path.posix.extname(file.relpath));
   return { dstFs: fsOf(config), dstRemote: rendered.slice(1) };
 }
 
@@ -169,7 +167,7 @@ async function remoteProblems(remote: string): Promise<string[]> {
 }
 
 async function validateRclone(cfg: RcloneConfig): Promise<string[]> {
-  return [...validateLayout(layoutOf(cfg)), ...flagProblems(cfg.extra_flags), ...(await remoteProblems(cfg.remote))];
+  return [...validateLayout(cfg), ...flagProblems(cfg.extra_flags), ...(await remoteProblems(cfg.remote))];
 }
 
 /** Lists the destination root one level deep: it exists, or it is made by the first copy. */
@@ -200,6 +198,9 @@ async function testRclone(cfg: RcloneConfig): Promise<TestResult> {
 }
 
 const failure = (file: MediaFile, error: string): FileResult => ({ file, status: 'failed', error });
+
+/** Why a sidecar was not copied, in words that need no rc wrapper. */
+class SidecarProblem extends Error {}
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -333,7 +334,46 @@ class RcloneExport {
     if (target.present) return { file, status: 'skipped', location, verified: false };
     // A cancel that landed during the stat starts no copy.
     if (this.isStopped()) return failure(file, CANCELLED);
-    return this.copy(file, target.remote, location);
+    const result = await this.copy(file, target.remote, location);
+    if (result.status === 'done' && this.cfg.sidecars) {
+      await this.copySidecars(file, target.remote, collisionSuffix(remote, target.remote));
+    }
+    return result;
+  }
+
+  /** Sidecars are auxiliary: one that cannot be copied is a warning and never fails the file (R477). */
+  private async copySidecars(file: MediaFile, remote: string, suffix: string): Promise<void> {
+    await Promise.all(
+      (file.sidecars ?? []).map((relpath) =>
+        this.copySidecar(file, relpath, remote, suffix).catch((err: unknown) => {
+          this.ctx.log('warn', `Sidecar ${relpath} not copied: ${err instanceof SidecarProblem ? err.message : rcError(err)}`);
+        }),
+      ),
+    );
+  }
+
+  /**
+   * One sidecar to beside the clip's remote, named as the folder exporter names it (`sidecarName`), from where it is
+   * read (`sidecarSources`: the card's own folder for it, or beside a copy an earlier exporter moved). A different file
+   * under that name is never overwritten; the same one is left as it is.
+   */
+  private async copySidecar(file: MediaFile, relpath: string, remote: string, suffix: string): Promise<void> {
+    if (this.isStopped()) return;
+    const from = await existingSource(sidecarSources(file, relpath));
+    if (from === undefined) throw new SidecarProblem('not found on the card');
+    const dstRemote = path.posix.join(path.posix.dirname(remote), sidecarName(file.relpath, relpath, path.posix.basename(remote), suffix));
+    const found = await this.rcd.stat(this.dstFs, dstRemote);
+    if (found !== null) {
+      if (found.IsDir || found.Size !== (await stat(from)).size) throw new SidecarProblem(`${dstRemote} already holds a different file`);
+      return;
+    }
+    const id = await this.rcd.copyFile(path.dirname(from), path.basename(from), this.dstFs, dstRemote, {
+      CheckSum: this.cfg.checksum,
+      IgnoreChecksum: !this.cfg.checksum,
+      Transfers: this.cfg.transfers,
+    });
+    const status = await this.waitJob(id, 0);
+    if (!status.success) throw new SidecarProblem(status.error || COPY_FAILED);
   }
 
   /**

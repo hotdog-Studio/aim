@@ -24,7 +24,7 @@ export const LAYOUT_DEFAULTS: Readonly<Record<string, string | boolean>> = {
 /**
  * The editor's keys a type's config schema declares, each with its property schema: what the
  * layout editor shows and emits. The folder exporter declares them all; rclone has no roots,
- * `collision`, `verify`, `sidecars` or `write_manifest`.
+ * `collision`, `verify` or `write_manifest`.
  */
 export type LayoutFields = Readonly<Record<string, JsonSchema>>;
 

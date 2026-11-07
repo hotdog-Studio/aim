@@ -198,7 +198,7 @@ function LayoutOptions({ value, fields, errorAt, set }: Readonly<PartProps>): Re
           />
         </Field>
       )}
-      {flag('sidecars', 'Copy sidecar files (.xmp, .wav)', 'Those sharing a stem with an imported file go beside it.')}
+      {flag('sidecars', 'Copy sidecar files', 'The files that belong to a clip (its .xmp, a voice memo, a camera’s metadata, thumbnail or proxy) go beside it.')}
       {flag('lowercase_ext', 'Lowercase extensions', 'Writes .arw instead of .ARW.')}
       {choice(
         'date_source',
