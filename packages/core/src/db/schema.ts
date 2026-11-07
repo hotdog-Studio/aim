@@ -39,6 +39,10 @@ export const volumes = sqliteTable('volumes', {
   first_seen: text('first_seen'),
   last_seen: text('last_seen'),
   source_state: text('source_state'),
+  // The id of the volume's newest job when "Forget history" last ran (null: never): the
+  // ignored-once rule looks only at jobs above it, so the next import lists the ignored files
+  // again, as a first import does (R347, R304).
+  history_floor: integer('history_floor'),
 });
 
 export const jobs = sqliteTable(
@@ -108,17 +112,21 @@ export const exportResults = sqliteTable(
   (t) => [index('ix_export_results_job_file').on(t.job_id, t.file_rowid)],
 );
 
-export const notificationLog = sqliteTable('notification_log', {
-  ts: text('ts'),
-  notifier_id: text('notifier_id'),
-  event: text('event'),
-  job_id: integer('job_id'),
-  ok: integer('ok'),
-  error: text('error'),
-  // The kept entry this delivery belongs to; null when the inbox did not keep the event, and on
-  // every row from before migration 0005. No foreign key (R330): the prune deletes both.
-  notification_id: integer('notification_id'),
-});
+export const notificationLog = sqliteTable(
+  'notification_log',
+  {
+    ts: text('ts'),
+    notifier_id: text('notifier_id'),
+    event: text('event'),
+    job_id: integer('job_id'),
+    ok: integer('ok'),
+    error: text('error'),
+    // The kept entry this delivery belongs to; null when the inbox did not keep the event, and on
+    // every row from before migration 0005. No foreign key (R330): the prune deletes both.
+    notification_id: integer('notification_id'),
+  },
+  (t) => [index('ix_notification_log_notification').on(t.notification_id)],
+);
 
 /**
  * The notifications page's entries (Sprint 12): one row per event AIM raised that

@@ -5,7 +5,7 @@ import { DROP_ROOT_VOLUME_ID, DROP_VOLUME_PREFIX, dropVolumeId, revisionOf } fro
 import type { DropFingerprint, DropState } from '@aim/core/drop';
 import type { DeviceInfo, Source } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
-import { trueWithin } from '../lifecycle.ts';
+import { trueWithin } from '../timing.ts';
 import { DirSession } from './dir-session.ts';
 import { compareCodeUnits, errorText } from './walk.ts';
 
@@ -55,6 +55,12 @@ export interface DropSourceDeps {
 
 /** A card the drop folder holds: a top-level folder, or the root card (the files at the top, `maxDepth` 1). */
 interface Card { id: string; label: string; folder: string; maxDepth?: number }
+
+/**
+ * What listing the drop folder came to: its `cards`; `keep`, it could not be listed and the cards
+ * stay as their last walks left them (R349); or `none`, it could not be listed and every card goes.
+ */
+type Listing = { kind: 'cards'; cards: Card[] } | { kind: 'keep' } | { kind: 'none' };
 
 /**
  * What the walker last learnt of a card: its fingerprint, since when that has held, when it was
@@ -249,9 +255,10 @@ export class DropSource implements Source {
   }
 
   private async tick(): Promise<void> {
-    const cards = await this.listCards();
+    const listing = await this.listCards();
     // The drop folder could not be listed: its cards stay as their last walks left them (R349).
-    if (cards === undefined) return;
+    if (listing.kind === 'keep') return;
+    const cards = listing.kind === 'cards' ? listing.cards : [];
     const listed = new Set(cards.map((c) => c.id));
     for (const id of this.walked.keys()) if (!listed.has(id)) this.walked.delete(id);
     // One card after another, so a tick keeps no more than one walk's calls in flight.
@@ -259,7 +266,7 @@ export class DropSource implements Source {
   }
 
   /** The cards the drop folder holds now; while it cannot be listed, what `unlisted` decides. */
-  private async listCards(): Promise<Card[] | undefined> {
+  private async listCards(): Promise<Listing> {
     let entries: Dirent[];
     try {
       entries = await readdir(this.deps.dir, { withFileTypes: true });
@@ -274,16 +281,16 @@ export class DropSource implements Source {
     if (visible.some((e) => e.isFile())) {
       cards.push({ id: DROP_ROOT_VOLUME_ID, label: path.basename(this.deps.dir), folder: this.deps.dir, maxDepth: 1 });
     }
-    return cards;
+    return { kind: 'cards', cards };
   }
 
   /**
-   * After a failed listing of the drop folder: undefined (keep the cards) for up to
-   * `FAILED_LISTINGS_KEPT` ticks in a row, then none; none at once when the drop folder is missing,
-   * as a deleted card folder goes at once (R286). The first failure of a streak is logged, and so
-   * are cards dropped after being kept.
+   * After a failed listing of the drop folder: `keep` its cards for up to `FAILED_LISTINGS_KEPT`
+   * ticks in a row, then `none`; `none` at once when the drop folder is missing, as a deleted card
+   * folder goes at once (R286). The first failure of a streak is logged, and so are cards dropped
+   * after being kept.
    */
-  private unlisted(e: unknown): Card[] | undefined {
+  private unlisted(e: unknown): Listing {
     this.failedListings += 1;
     const cards = this.walked.size;
     const keep = cards > 0 && !isMissing(e) && this.failedListings <= FAILED_LISTINGS_KEPT;
@@ -294,7 +301,7 @@ export class DropSource implements Source {
     } else if (!keep && cards > 0) {
       this.deps.log(`drop: still cannot read ${where}; dropping its ${cardsText(cards)} until it can be read`);
     }
-    return keep ? undefined : [];
+    return { kind: keep ? 'keep' : 'none' };
   }
 
   /**

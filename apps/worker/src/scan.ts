@@ -1,5 +1,5 @@
-import { and, asc, eq, inArray, isNotNull, lt, or } from 'drizzle-orm';
-import { importedFileExporters, importedFiles, jobFiles, jobs } from '@aim/core/db';
+import { and, asc, eq, gt, inArray, isNotNull, lt, or } from 'drizzle-orm';
+import { importedFileExporters, importedFiles, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import { extOf, mediaKindOf } from '@aim/core/media';
 import type { SourceFile, SourceSession } from '@aim/core/plugins';
@@ -81,14 +81,16 @@ export function loadImportedKeys(db: Db, volumeId: string): Map<string, Imported
 
 /**
  * The dedupe keys of the files the volume's jobs before `jobId` listed as ignored, whatever the
- * reason: a drop folder's job lists each such file once (R347).
+ * reason: a drop folder's job lists each such file once (R347). Jobs at or below the volume's
+ * `history_floor` (set by Forget history) are not counted, so the next import lists them again.
  */
 export function loadListedIgnored(db: Db, volumeId: string, jobId: number): Set<string> {
+  const floor = db.select({ floor: volumes.history_floor }).from(volumes).where(eq(volumes.id, volumeId)).get()?.floor ?? 0;
   const rows = db
     .select({ relpath: jobFiles.relpath, size: jobFiles.size, mtime: jobFiles.mtime })
     .from(jobFiles)
     .innerJoin(jobs, eq(jobFiles.job_id, jobs.id))
-    .where(and(eq(jobs.volume_id, volumeId), eq(jobFiles.status, 'ignored'), lt(jobFiles.job_id, jobId)))
+    .where(and(eq(jobs.volume_id, volumeId), eq(jobFiles.status, 'ignored'), gt(jobFiles.job_id, floor), lt(jobFiles.job_id, jobId)))
     .all();
   return new Set(rows.map((r) => dedupeKey(volumeId, r.relpath ?? '', r.size ?? 0, r.mtime ?? 0)));
 }

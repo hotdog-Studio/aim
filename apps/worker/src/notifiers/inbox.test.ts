@@ -96,7 +96,7 @@ describe('insertNotification', () => {
 });
 
 describe('a delivery’s rows', () => {
-  const pending = { notificationId: 1, notifierId: 'phone', event: 'job.finished' as const, jobId: 7, ts: AT };
+  const pending = { notificationId: 1, entryTs: AT, notifierId: 'phone', event: 'job.finished' as const, jobId: 7, ts: AT };
 
   it('starts pending (ok null) and is updated in place by its outcome, once', () => {
     insertPendingDelivery(db, pending);
@@ -133,6 +133,19 @@ describe('a delivery’s rows', () => {
     ]);
   });
 
+  it('does not attach the late outcome of a pruned entry to a new entry that reused its id', () => {
+    // Entry 1 was pruned (a rowid is reused once the newest entry goes); entry 1 is now another event.
+    db.insert(notifications).values({ ...entry, ts: LATER }).run();
+    insertPendingDelivery(db, { notificationId: 1, notifierId: 'phone', event: 'job.finished', jobId: 8, ts: LATER });
+
+    recordDelivery(db, pending, 'late failure');
+
+    expect(logRows()).toEqual([
+      { ts: LATER, notifier_id: 'phone', event: 'job.finished', job_id: 8, ok: null, error: null, notification_id: 1 },
+      { ts: AT, notifier_id: 'phone', event: 'job.finished', job_id: 7, ok: 0, error: 'late failure', notification_id: null },
+    ]);
+  });
+
   it('inserts a delivery of an event the inbox did not keep with no id', () => {
     recordDelivery(db, { notifierId: 'phone', event: 'card.detected', jobId: null, ts: AT }, undefined);
     expect(logRows()).toEqual([
@@ -158,8 +171,8 @@ describe('notificationView', () => {
     for (const notifierId of ['phone', 'mail', 'gone']) {
       insertPendingDelivery(db, { notificationId: id, notifierId, event: 'job.finished' as const, jobId: 7, ts: AT });
     }
-    recordDelivery(db, { notificationId: id, notifierId: 'phone', event: 'job.finished' as const, jobId: 7, ts: LATER }, undefined);
-    recordDelivery(db, { notificationId: id, notifierId: 'gone', event: 'job.finished' as const, jobId: 7, ts: LATER }, 'down');
+    recordDelivery(db, { notificationId: id, entryTs: AT, notifierId: 'phone', event: 'job.finished' as const, jobId: 7, ts: LATER }, undefined);
+    recordDelivery(db, { notificationId: id, entryTs: AT, notifierId: 'gone', event: 'job.finished' as const, jobId: 7, ts: LATER }, 'down');
 
     expect(notificationView(db, id, notifiers)).toEqual({
       id,

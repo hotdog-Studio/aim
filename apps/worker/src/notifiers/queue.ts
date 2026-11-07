@@ -7,15 +7,17 @@ import type { AppSettings, NotifierInstance } from '@aim/core/settings';
 import type { Bus } from '../bus.ts';
 import { jobLogger } from '../context.ts';
 import { invalidSettings, messageOf } from '../errors.ts';
-import { pruneNotifications } from '../lifecycle.ts';
 import type { PluginRegistry } from '../plugins/registry.ts';
 import { countUnread, insertNotification, insertPendingDelivery, notificationView, recordDelivery } from './inbox.ts';
+import { pruneNotifications } from './retention.ts';
 
 export interface NotifyQueueDeps {
   db: Db;
   bus: Bus;
   registry: PluginRegistry;
   settings: () => AppSettings;
+  /** Worker log lines: what the queue could not keep, record or prune (it never fails a caller over them). */
+  log: (line: string) => void;
   /** `AIM_PUBLIC_URL`, for `{job_url}`. */
   publicUrl?: string;
   /** Retries after the first attempt. Default 3. */
@@ -127,8 +129,9 @@ export class NotifyQueue {
         if (instance.enabled && instance.events.includes(ev.name)) this.enqueue(instance, ev, seq, notificationId);
       }
       if (notificationId !== undefined) this.announce(notificationId, app.notifiers, false);
-    } catch {
+    } catch (e) {
       // Unreadable settings keep nothing and send nothing; the caller (an import, a card) carries on regardless.
+      this.deps.log(`notifications: ${ev.name} was not kept or sent: ${messageOf(e)}`);
     }
     this.pump();
   }
@@ -182,12 +185,18 @@ export class NotifyQueue {
 
   /** Writes `ev`'s entry and applies the limits; its id, or undefined when the entry could not be written. */
   private keep(ev: NotifyEvent): number | undefined {
-    let id: number | undefined;
+    let id: number;
     try {
       id = insertNotification(this.deps.db, ev);
+    } catch (e) {
+      this.deps.log(`notifications: could not keep ${ev.name} on the notifications page: ${messageOf(e)}`);
+      return undefined;
+    }
+    try {
       pruneNotifications(this.deps.db, this.now());
-    } catch {
-      // A failed prune leaves the entry (and its id) in place; a failed insert leaves no id.
+    } catch (e) {
+      // A failed prune leaves the entry (and its id) in place.
+      this.deps.log(`notifications: could not prune old notifications: ${messageOf(e)}`);
     }
     return id;
   }
@@ -245,8 +254,9 @@ export class NotifyQueue {
         jobId: ev.job?.id ?? null,
         ts: this.now().toISOString(),
       });
-    } catch {
+    } catch (e) {
       // record() inserts the row when the outcome is known.
+      this.deps.log(`notifications: could not write the pending delivery to "${instance.name}": ${messageOf(e)}`);
     }
   }
 
@@ -346,7 +356,7 @@ export class NotifyQueue {
    * The final outcome of message `seq` to one instance; it is the instance's last result unless a
    * later message already has one. It ends the delivery's row and, unless `announce` is off (the
    * entry's first frame is still to come), tells the page. A database that cannot be written is
-   * ignored.
+   * logged and otherwise ignored.
    */
   private record(
     instance: NotifierInstance,
@@ -362,15 +372,17 @@ export class NotifyQueue {
     }
     const jobId = ev.job?.id ?? null;
     const { db, bus } = this.deps;
+    const entry = notificationId === undefined ? {} : { notificationId, entryTs: ev.at };
     try {
-      recordDelivery(db, { notificationId, notifierId: instance.id, event: ev.name, jobId, ts: at }, error);
+      recordDelivery(db, { ...entry, notifierId: instance.id, event: ev.name, jobId, ts: at }, error);
       if (error !== undefined && jobId !== null) {
         const log = jobLogger(db, bus, jobId, this.now);
         log('warn', `Notification "${instance.name}" failed: ${error}`);
       }
       if (announce && notificationId !== undefined) this.announce(notificationId, this.instances(), true);
-    } catch {
+    } catch (e) {
       // The outcome stays in lastResults(); the queue keeps going.
+      this.deps.log(`notifications: could not record the delivery to "${instance.name}": ${messageOf(e)}`);
     }
   }
 }

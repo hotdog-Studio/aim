@@ -24,6 +24,8 @@ let settings: AppSettings;
 /** Every `send` the recording notifier got, with the fake clock's offset from T0. */
 let sends: Array<{ instance: string; msg: NotifyMessage; at: number }>;
 let sendImpl: (msg: NotifyMessage) => Promise<void>;
+/** The worker log lines the queue wrote. */
+let lines: string[];
 
 const recordingType: NotifierType = {
   pluginKind: 'notifier',
@@ -62,6 +64,7 @@ beforeEach(() => {
   registry.register(throwingType);
   sends = [];
   sendImpl = async () => {};
+  lines = [];
 });
 
 afterEach(() => {
@@ -69,9 +72,13 @@ afterEach(() => {
   if (db.sqlite.open) db.sqlite.close();
 });
 
+const log = (line: string): void => {
+  lines.push(line);
+};
+
 function queueWith(notifiers: unknown[], extra: Partial<NotifyQueueDeps> = {}, general: unknown = {}): NotifyQueue {
   settings = AppSettingsSchema.parse({ notifiers, general });
-  return new NotifyQueue({ db, bus, registry, settings: () => settings, publicUrl: 'https://aim.local/', ...extra });
+  return new NotifyQueue({ db, bus, registry, settings: () => settings, log, publicUrl: 'https://aim.local/', ...extra });
 }
 
 const phone = (extra: Record<string, unknown> = {}) => ({ id: 'phone', type: 'rec', name: 'Phone', ...extra });
@@ -473,6 +480,7 @@ describe('NotifyQueue', () => {
       db,
       bus,
       registry,
+      log,
       settings: () => {
         if (!readable) throw new Error('settings row unreadable');
         return settings;
@@ -518,6 +526,7 @@ describe('NotifyQueue', () => {
       db,
       bus,
       registry,
+      log,
       settings: () => {
         throw new Error('settings row unreadable');
       },
@@ -525,6 +534,7 @@ describe('NotifyQueue', () => {
     expect(() => q.dispatch({ name: 'system.error', at: iso(0) })).not.toThrow();
     await q.drain();
     expect(sends).toEqual([]);
+    expect(lines).toEqual(['notifications: system.error was not kept or sent: settings row unreadable']);
   });
 });
 
@@ -718,6 +728,21 @@ describe('NotifyQueue and the notifications page (Sprint 12)', () => {
     expect(keptRows()).toEqual([]);
     expect(frames()).toEqual([]);
     expect(logRows()).toMatchObject([{ notifier_id: 'phone', ok: 1, notification_id: null }]);
+    expect(lines).toEqual(['notifications: could not keep job.finished on the notifications page: disk full']);
+  });
+
+  it('keeps the entry and logs it when the prune fails', async () => {
+    db.insert(notifications)
+      .values({ ts: iso(-91 * 86_400_000), event: 'job.finished', level: 'info', title: 'old', body: '' })
+      .run();
+    db.sqlite.exec("create trigger no_delete before delete on notifications begin select raise(abort, 'locked'); end");
+    const q = queueWith([phone()]);
+    q.dispatch(jobEvent('job.finished', 'success'));
+    await q.drain();
+
+    expect(keptRows().map((r) => r.id)).toEqual([1, 2]);
+    expect(lines).toEqual(['notifications: could not prune old notifications: locked']);
+    expect(sends).toHaveLength(1);
   });
 
   it('inserts the outcome itself when its pending row could not be written', async () => {
@@ -734,6 +759,7 @@ describe('NotifyQueue and the notifications page (Sprint 12)', () => {
       { notifier_id: 'phone', ok: 1, notification_id: 1 },
     ]);
     expect(frames().at(-1)).toMatchObject({ update: true, notification: { deliveries: [{ ok: false }, { ok: true }] } });
+    expect(lines).toEqual(['notifications: could not write the pending delivery to "Phone": locked']);
   });
 
   it('sends and keeps the outcome without a database for a kept event; nothing escapes dispatch()', async () => {
@@ -744,6 +770,10 @@ describe('NotifyQueue and the notifications page (Sprint 12)', () => {
     expect(sends).toHaveLength(1);
     expect(q.lastResults()).toEqual({ phone: { ok: true, at: iso(0) } });
     expect(frames()).toEqual([]);
+    expect(lines).toEqual([
+      'notifications: could not keep system.error on the notifications page: The database connection is not open',
+      'notifications: could not record the delivery to "Phone": The database connection is not open',
+    ]);
   });
 
   it('names a deleted instance by its id in the frame of its outcome', async () => {
@@ -769,6 +799,7 @@ describe('NotifyQueue and the notifications page (Sprint 12)', () => {
       db,
       bus,
       registry,
+      log,
       settings: () => {
         if (!readable) throw new Error('settings row unreadable');
         return settings;
@@ -789,6 +820,7 @@ describe('NotifyQueue and the notifications page (Sprint 12)', () => {
       db,
       bus,
       registry,
+      log,
       settings: () => {
         throw new Error('settings row unreadable');
       },
@@ -797,6 +829,7 @@ describe('NotifyQueue and the notifications page (Sprint 12)', () => {
     await q.drain();
     expect(keptRows()).toEqual([]);
     expect(logRows()).toEqual([]);
+    expect(lines).toEqual(['notifications: system.error was not kept or sent: settings row unreadable']);
   });
 
   it('keeps the newest 1,000: the 1,001st entry removes the oldest, read or not, with its log rows', async () => {

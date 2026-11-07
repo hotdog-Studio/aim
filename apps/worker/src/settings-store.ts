@@ -82,6 +82,7 @@ export class SettingsStore {
     for (const r of report.rejected) {
       this.log(`settings: ignoring ${r.env}=${JSON.stringify(r.value)} (${r.message})`);
     }
+    for (const a of report.accepted) this.log(`settings: ${a.env}=${JSON.stringify(a.value)} ${a.message}`);
     const doc = parseSettings({ general: report.values });
     this.db
       .insert(settings)

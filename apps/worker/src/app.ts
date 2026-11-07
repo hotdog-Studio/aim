@@ -30,15 +30,14 @@ import {
   failUnfinished,
   markInterruptedJobs,
   pruneJobLog,
-  pruneNotifications,
   settleInterruptedDeliveries,
   shutdown,
   sweepPartFiles,
-  trueWithin,
 } from './lifecycle.ts';
 import type { Stoppable } from './lifecycle.ts';
 import { countUnread } from './notifiers/inbox.ts';
 import { NotifyQueue } from './notifiers/queue.ts';
+import { pruneNotifications } from './notifiers/retention.ts';
 import { builtinRegistry, linkPluginModules, loadDropIns, reportLoadErrors } from './plugins/load.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
 import { SharedRcd, rcloneFlags } from './rclone/shared.ts';
@@ -50,6 +49,7 @@ import { PtpSource } from './sources/ptp.ts';
 import { UploadSource } from './sources/upload.ts';
 import { commandExists, run } from './sys.ts';
 import { thumbsForJob } from './thumbs.ts';
+import { trueWithin } from './timing.ts';
 import { ensureWorkerToken } from './token.ts';
 import { UploadRegistry } from './uploads/registry.ts';
 
@@ -367,6 +367,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       registry: plugins,
       settings: () => settings.get(),
       publicUrl: env.AIM_PUBLIC_URL,
+      log,
     });
     reportLoadErrors(plugins, (ev) => notify.dispatch(ev));
     reportInterrupted(db, interrupted, notify);

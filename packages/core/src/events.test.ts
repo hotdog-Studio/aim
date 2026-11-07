@@ -64,6 +64,12 @@ describe('request schemas', () => {
       expect(MarkReadBodySchema.safeParse(bad).success).toBe(false);
     }
   });
+  it('MarkReadBodySchema is the non-strict union: ids win over up_to, and extra keys are stripped, not refused (R406)', () => {
+    expect(MarkReadBodySchema.parse({ ids: [3, 5], up_to: 57 })).toEqual({ ids: [3, 5] });
+    expect(MarkReadBodySchema.parse({ up_to: 57, ids: [] })).toEqual({ up_to: 57 });
+    expect(MarkReadBodySchema.parse({ ids: [3], stray: true })).toEqual({ ids: [3] });
+    expect(MarkReadBodySchema.parse({ up_to: 57, stray: true })).toEqual({ up_to: 57 });
+  });
   it('HttpError carries status and body', () => {
     const e = new HttpError(404, 'nope', { a: 1 });
     expect([e.status, e.message, e.body]).toEqual([404, 'nope', { a: 1 }]);

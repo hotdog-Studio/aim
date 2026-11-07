@@ -78,6 +78,19 @@ describe('SettingsStore', () => {
     expect(lines[0]).toContain('AIM_POLL_INTERVAL_S');
   });
 
+  it('logs an empty AIM_INBOX_EVENTS as accepted: it seeds an empty list, which keeps nothing (decision 2)', () => {
+    const store = new SettingsStore(db, { AIM_INBOX_EVENTS: '' }, { log });
+    expect(store.load().general.inbox_events).toEqual([]);
+    expect(JSON.parse(rowText()!).general.inbox_events).toEqual([]);
+    expect(lines).toEqual(['settings: AIM_INBOX_EVENTS="" accepted as an empty list (off)']);
+  });
+
+  it('logs a non-empty AIM_INBOX_EVENTS nowhere', () => {
+    const store = new SettingsStore(db, { AIM_INBOX_EVENTS: 'job.problem' }, { log });
+    expect(store.load().general.inbox_events).toEqual(['job.problem']);
+    expect(lines).toEqual([]);
+  });
+
   it('replaces an invalid stored field with its default, logs it, and leaves the row untouched', () => {
     const text = JSON.stringify({ version: 1, general: { poll_interval_s: 99, auto_import: false } });
     writeRow(text);

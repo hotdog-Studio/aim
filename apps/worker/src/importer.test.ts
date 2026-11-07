@@ -1454,7 +1454,7 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', () =
   /** `files_skipped` on the job's row as each file is exported by the `peek` exporter. */
   const skippedWhileRunning: Array<number | null | undefined> = [];
 
-  const FOLDERS = ['roll', 'mixed', 'live', 'basic', 'moved'];
+  const FOLDERS = ['roll', 'mixed', 'live', 'basic', 'floor', 'moved'];
   /** The drop source as the importer meets it: each folder is a settled card, read in place by a drop session. */
   const source: Source = {
     kind: 'drop',
@@ -1473,6 +1473,7 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', () =
     await mkdir(path.join(folders, 'live'));
     await writeTinyJpeg(path.join(folders, 'live', 'DJI_0001.JPG'), { DateTimeOriginal: '2026:10:25 08:00:01' });
     await copyCard(fixtureCard('basic'), path.join(folders, 'basic'));
+    await copyCard(fixtureCard('basic'), path.join(folders, 'floor'));
     await mkdir(path.join(folders, 'moved'));
     await writeTinyJpeg(path.join(folders, 'moved', 'IMG_0001.JPG'), { DateTimeOriginal: '2026:10:26 10:00:01' });
     worker = await startWorker({ sources: [source] });
@@ -1538,6 +1539,20 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', () =
     expect(statusOf(worker, second.id)).toEqual({});
     // The log line still counts every file the job saw.
     expect(logOf(worker, second.id)).toContain('info: Scanned 7 files: 0 new, 5 already imported, 2 ignored, 0 unreadable');
+  });
+
+  it("lists the ignored files again after Forget history: the card's jobs below the floor no longer count (decision 4)", async () => {
+    const first = await importCard(worker, 'drop-floor');
+    expect(first).toMatchObject({ files_ignored: 2 });
+    expect((await worker.send('DELETE', '/volumes/drop-floor/history')).status).toBe(200);
+
+    const again = await importCard(worker, 'drop-floor');
+    expect(again).toMatchObject({ status: 'success', files_ignored: 2 });
+    expect(statusOf(worker, again.id)).toMatchObject({ 'GOPR0005.LRV': 'ignored', '._DSC00001.JPG': 'ignored' });
+
+    // The third job is above the new floor too: once listed, they are not listed a second time.
+    const third = await importCard(worker, 'drop-floor');
+    expect(third).toMatchObject({ files_ignored: 0 });
   });
 
   it('never imports a renamed file again, moved into a subfolder or not (R345)', async () => {

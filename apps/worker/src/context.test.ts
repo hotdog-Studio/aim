@@ -102,6 +102,7 @@ describe('makeExportContext', () => {
       first_seen: null,
       last_seen: null,
       source_state: null,
+      history_floor: null,
     };
     const ctx = makeExportContext({
       jobId: 7,

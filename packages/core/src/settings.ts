@@ -219,32 +219,46 @@ export function parseEnvBool(v: string | undefined): boolean | undefined {
 
 export interface EnvRejection { env: string; value: string; message: string }
 
+/** An env value as its field's schema takes it: a boolean, a number, a list, else the text; undefined for a boolean it cannot read. */
+function envValue(inner: unknown, raw: string): unknown {
+  if (inner instanceof z.ZodBoolean) return parseEnvBool(raw);
+  if (inner instanceof z.ZodNumber) return raw.trim() === '' ? Number.NaN : Number(raw);
+  if (inner instanceof z.ZodArray) return raw.split(',').map((item) => item.trim()).filter((item) => item !== '');
+  return raw;
+}
+
 /**
- * Like settingsFromEnv, plus every AIM_* value that was dropped and why, for
- * the worker to log. Each value is checked with its field's own schema; a list
- * (`AIM_INBOX_EVENTS`) is comma-separated, and one bad item rejects the whole value.
+ * Like settingsFromEnv, plus every AIM_* value that was dropped and why (`rejected`), and every
+ * one that was taken in a way worth saying (`accepted`: a list left empty seeds an empty list, which
+ * turns its setting off), for the worker to log. Each value is checked with its field's own schema;
+ * a list (`AIM_INBOX_EVENTS`) is comma-separated, and one bad item rejects the whole value.
  */
-export function settingsFromEnvReport(env: NodeJS.ProcessEnv): { values: Partial<GeneralSettings>; rejected: EnvRejection[] } {
+export function settingsFromEnvReport(env: NodeJS.ProcessEnv): {
+  values: Partial<GeneralSettings>;
+  rejected: EnvRejection[];
+  accepted: EnvRejection[];
+} {
   const values: Record<string, unknown> = {};
   const rejected: EnvRejection[] = [];
+  const accepted: EnvRejection[] = [];
   for (const [key, field] of Object.entries(GeneralSettingsSchema.shape)) {
     const name = `AIM_${key.toUpperCase()}`;
     const raw = env[name];
     if (raw === undefined) continue;
-    const inner = field.def.innerType;
-    let value: unknown = raw;
-    if (inner instanceof z.ZodBoolean) value = parseEnvBool(raw);
-    else if (inner instanceof z.ZodNumber) value = raw.trim() === '' ? Number.NaN : Number(raw);
-    else if (inner instanceof z.ZodArray) value = raw.split(',').map((item) => item.trim()).filter((item) => item !== '');
+    const value = envValue(field.def.innerType, raw);
     if (value === undefined) {
       rejected.push({ env: name, value: raw, message: 'Expected true/false, 1/0, on/off or yes/no' });
       continue;
     }
     const result = field.safeParse(value);
-    if (result.success) values[key] = result.data;
-    else rejected.push({ env: name, value: raw, message: result.error.issues[0]?.message ?? 'Invalid value' });
+    if (!result.success) {
+      rejected.push({ env: name, value: raw, message: result.error.issues[0]?.message ?? 'Invalid value' });
+      continue;
+    }
+    values[key] = result.data;
+    if (Array.isArray(value) && value.length === 0) accepted.push({ env: name, value: raw, message: 'accepted as an empty list (off)' });
   }
-  return { values: values as Partial<GeneralSettings>, rejected };
+  return { values: values as Partial<GeneralSettings>, rejected, accepted };
 }
 
 /** AIM_<KEY_UPPER> seed values; anything its field schema rejects is dropped. */

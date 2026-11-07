@@ -48,12 +48,21 @@ export function insertPendingDelivery(db: Db, d: DeliveryKey & { notificationId:
 }
 
 /**
+ * A delivery's outcome: with an entry, the entry's id and its `ts` (the event's `at`, which
+ * `insertNotification` stores), so an outcome that comes after its entry was pruned cannot be
+ * taken for the entry that reused its id.
+ */
+export type DeliveryOutcome = Omit<DeliveryKey, 'notificationId'> &
+  ({ notificationId: number; entryTs: string } | { notificationId?: undefined; entryTs?: undefined });
+
+/**
  * The outcome of a delivery: it ends the pending row when there is one, else (an instance that
  * could not be built, a pending row that could not be written, or an event the inbox did not keep)
- * it is a row of its own. The id is stored only while its entry still exists, so a delivery that
- * outlives the prune leaves no orphan (R330: there is no foreign key to refuse one).
+ * it is a row of its own. The id is stored only while its entry (the same id and `ts`) still
+ * exists, so a delivery that outlives the prune leaves no orphan (R330: there is no foreign key
+ * to refuse one) and never lands on a later entry that took the id (rowids are reused).
  */
-export function recordDelivery(db: Db, d: DeliveryKey, error: string | undefined): void {
+export function recordDelivery(db: Db, d: DeliveryOutcome, error: string | undefined): void {
   const ok = error === undefined ? 1 : 0;
   if (d.notificationId !== undefined) {
     const ended = db
@@ -64,13 +73,16 @@ export function recordDelivery(db: Db, d: DeliveryKey, error: string | undefined
           eq(notificationLog.notification_id, d.notificationId),
           eq(notificationLog.notifier_id, d.notifierId),
           isNull(notificationLog.ok),
+          sql`exists (select 1 from notifications where id = ${d.notificationId} and ts = ${d.entryTs})`,
         ),
       )
       .run();
     if (ended.changes > 0) return;
   }
   const entry =
-    d.notificationId === undefined ? null : sql<number | null>`(select id from notifications where id = ${d.notificationId})`;
+    d.notificationId === undefined
+      ? null
+      : sql<number | null>`(select id from notifications where id = ${d.notificationId} and ts = ${d.entryTs})`;
   db.insert(notificationLog)
     .values({ ts: d.ts, notifier_id: d.notifierId, event: d.event, job_id: d.jobId, ok, error: error ?? null, notification_id: entry })
     .run();

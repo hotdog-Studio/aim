@@ -179,7 +179,7 @@ async function held(worker: TestWorker, id: number): Promise<void> {
 }
 
 describe('worker commands', () => {
-  const CARDS = ['import', 'busy', 'holder', 'queued', 'pulled', 'failing', 'retry', 'patch', 'rules', 'ignore', 'skipped', 'reignore', 'history', 'forget', 'preview', 'unmount', 'plugme'];
+  const CARDS = ['import', 'busy', 'holder', 'queued', 'pulled', 'failing', 'retry', 'patch', 'rules', 'ignore', 'skipped', 'reignore', 'history', 'floor', 'forget', 'preview', 'unmount', 'plugme'];
   let scratch: string;
   let cards: string;
   let roots: string;
@@ -398,6 +398,21 @@ describe('worker commands', () => {
       expect(await res.json()).toEqual({ deleted: 5 });
       expect(dedupeOf(worker, 'fake-history')).toEqual([]);
       expect((await send(worker, 'DELETE', '/volumes/fake-nope/history')).status).toBe(404);
+    });
+
+    it("records the card's newest job as the history floor, with the history it forgets (decision 4)", async () => {
+      await plug(worker, 'floor');
+      const floorOf = () => worker.db.select({ floor: volumes.history_floor }).from(volumes).where(eq(volumes.id, 'fake-floor')).get()?.floor;
+      expect(floorOf()).toBeNull();
+      await send(worker, 'DELETE', '/volumes/fake-floor/history');
+      // No job yet: nothing to put a floor under.
+      expect(floorOf()).toBeNull();
+
+      const first = await jobEnds(worker, await startImport(worker, 'floor', ['nas']), 'success');
+      const second = await jobEnds(worker, await startImport(worker, 'floor', ['nas']), 'success');
+      expect(second.id).toBeGreaterThan(first.id);
+      await send(worker, 'DELETE', '/volumes/fake-floor/history');
+      expect(floorOf()).toBe(second.id);
     });
 
     it('clears the per-instance rows too, so the next import runs every exporter again (GC7)', async () => {

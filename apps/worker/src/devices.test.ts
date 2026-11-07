@@ -1374,13 +1374,20 @@ describe('a drop folder settles, is gated once per revision and remembers what i
 
   it("refreshes the row's size and last_seen when it shows a folder done at its stored fingerprint, as the live view has them (CAN WAIT 10)", async () => {
     storeA({ ignored: 1 });
-    const dm = make([drop(folder(A))]);
+    const src = drop(folder(A));
+    const dm = make([src]);
+    await dm.tick();
+    const row = () => db.select().from(volumes).where(eq(volumes.id, ID)).get();
+    // The first write, at the admission, has the size the poll reported.
+    expect(row()).toMatchObject({ size: 10 });
+    // The folder shows another size at the same revision (a file rewritten in place) while it is ignored.
+    src.info = { ...folder(A), size: 25 };
     await dm.tick();
     clock += 60_000;
     db.update(volumes).set({ ignored: 0 }).where(eq(volumes.id, ID)).run();
     await dm.reevaluate(ID);
     expect(dm.get(ID)?.state).toBe('done');
-    expect(db.select().from(volumes).where(eq(volumes.id, ID)).get()).toMatchObject({ size: 10, last_seen: '2026-01-01T00:01:00.000Z' });
+    expect(row()).toMatchObject({ size: 25, last_seen: '2026-01-01T00:01:00.000Z' });
   });
 
   it('announces a settling folder again when its size changes', async () => {

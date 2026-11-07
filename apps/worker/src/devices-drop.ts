@@ -2,12 +2,13 @@ import { eq } from 'drizzle-orm';
 import { volumes } from '@aim/core/db';
 import type { Db, VolumeRow } from '@aim/core/db';
 import { parseRevision, revisionOf } from '@aim/core/drop';
-import type { DropState } from '@aim/core/drop';
+import type { DropStateInput } from '@aim/core/drop';
 import type { DeviceState, JobStatus } from '@aim/core/events';
 import type { DeviceInfo, Source } from '@aim/core/plugins';
 import type { Device } from './devices.ts';
 import { parseDropState } from './drop-state.ts';
 import { USER_CANCEL } from './jobs.ts';
+import { isoAt } from './timing.ts';
 
 /** What a drop folder's row says while its fingerprint has not held for `drop_settle_s` (spec: Drop source). */
 export const SETTLING_MESSAGE = 'Settling…';
@@ -36,12 +37,6 @@ export interface DropMemory {
   lastJob?: { id: number; revision: string; retryOf?: number };
 }
 
-/** A drop folder's memory, made on first use. */
-export function dropOf(device: Device): DropMemory {
-  device.drop ??= {};
-  return device.drop;
-}
-
 /** How a drop folder's job ended: the device's new state and the job's message; `retried`, the job a retry retries. */
 export interface DropJobEnd {
   state: DeviceState;
@@ -50,22 +45,27 @@ export interface DropJobEnd {
   retried?: number;
 }
 
-/** What the drop folders need of the device manager. */
-export interface DropHost {
-  db: Db;
-  now(): number;
+/** What the drop folders use of the add-time gate (`AdmissionGate`). */
+export interface DropGate {
   /** In its gate, or queued for one: a poll leaves the folder to it. */
-  inGate(device: Device): boolean;
-  /** Puts a new device on the dashboard at `key`, as `source` reported it. */
-  put(key: string, device: Device, source: Source): void;
-  recordVolume(device: Device): VolumeRow;
+  holds(device: Device): boolean;
   admitLater(key: string, device: Device, source: Source, row: VolumeRow): Promise<void>;
   admit(key: string, device: Device, source: Source, row: VolumeRow): Promise<void>;
   /** The gate's last step, by `row`'s rules and the settings of the moment. */
   startOrWait(device: Device, row: VolumeRow): Promise<void>;
-  reevaluate(key: string, device: Device): Promise<boolean>;
-  emit(device: Device): void;
+  reevaluateOne(key: string, device: Device): Promise<boolean>;
   release(device: Device): Promise<boolean>;
+}
+
+/** What the drop folders need of the device manager besides its gate. */
+export interface DropHost {
+  db: Db;
+  now(): number;
+  /** Puts a new device on the dashboard at `key`, as `source` reported it. */
+  put(key: string, device: Device, source: Source): void;
+  recordVolume(device: Device): VolumeRow;
+  emit(device: Device): void;
+  gate: DropGate;
 }
 
 /**
@@ -92,8 +92,20 @@ export class DropFolders {
     this.host = host;
   }
 
-  private iso(): string {
-    return new Date(this.host.now()).toISOString();
+  /** The memory every drop folder's device is made with (`add`); any other device has none. */
+  private memoryOf(device: Device): DropMemory {
+    if (device.drop === undefined) throw new Error(`${device.info.id} is not a drop folder`);
+    return device.drop;
+  }
+
+  /** A job opens the folder (R278): the revision it opens at is the fingerprint its finish stores. */
+  opened(device: Device): void {
+    this.memoryOf(device).jobRevision = device.info.revision;
+  }
+
+  /** A job of the folder has started: what it showed before it began to settle again is no longer to be restored. */
+  jobStarted(device: Device): void {
+    this.memoryOf(device).beforeSettling = undefined;
   }
 
   /**
@@ -136,12 +148,12 @@ export class DropFolders {
    * change would have, with no second `card.detected` (R309).
    */
   private follow(key: string, device: Device, source: Source): Promise<void> | undefined {
-    if (device.state === 'importing' || this.host.inGate(device)) return undefined;
+    if (device.state === 'importing' || this.host.gate.holds(device)) return undefined;
     if (device.info.settling === true) {
       this.showSettling(device);
       return undefined;
     }
-    const memory = dropOf(device);
+    const memory = this.memoryOf(device);
     if (device.info.revision !== memory.actedRevision) return this.admitSettled(key, device, source, this.host.recordVolume(device));
     const before = memory.beforeSettling;
     if (before === undefined) return undefined;
@@ -150,13 +162,13 @@ export class DropFolders {
     memory.beforeSettling = undefined;
     if (before.state !== 'waiting') return undefined;
     this.host.emit(device);
-    return this.host.reevaluate(key, device).then(() => undefined);
+    return this.host.gate.reevaluateOne(key, device).then(() => undefined);
   }
 
   /** "Settling…", keeping what the folder showed at the revision it was acted on. */
   private showSettling(device: Device): void {
     if (device.state === 'ignored') return;
-    if (device.state !== 'detected') dropOf(device).beforeSettling = { state: device.state, message: device.message };
+    if (device.state !== 'detected') this.memoryOf(device).beforeSettling = { state: device.state, message: device.message };
     device.state = 'detected';
     device.message = SETTLING_MESSAGE;
   }
@@ -166,7 +178,7 @@ export class DropFolders {
    * gated at is not acted on, so the folder is admitted again once it has settled, even back there.
    */
   resettle(device: Device): void {
-    dropOf(device).actedRevision = undefined;
+    this.memoryOf(device).actedRevision = undefined;
     this.showSettling(device);
     this.host.emit(device);
   }
@@ -179,7 +191,7 @@ export class DropFolders {
   private admitSettled(key: string, device: Device, source: Source, row: VolumeRow): Promise<void> | undefined {
     if (this.doneAtStored(device, row)) return undefined;
     this.ready(device);
-    return this.host.admitLater(key, device, source, row);
+    return this.host.gate.admitLater(key, device, source, row);
   }
 
   /**
@@ -191,8 +203,8 @@ export class DropFolders {
     const { revision, size } = device.info;
     const stored = storedDrop(row);
     if (row.ignored || revision === undefined || revision !== stored?.revision) return false;
-    this.host.db.update(volumes).set({ size, last_seen: this.iso() }).where(eq(volumes.id, device.info.id)).run();
-    const memory = dropOf(device);
+    this.host.db.update(volumes).set({ size, last_seen: isoAt(this.host.now()) }).where(eq(volumes.id, device.info.id)).run();
+    const memory = this.memoryOf(device);
     memory.actedRevision = revision;
     memory.beforeSettling = undefined;
     device.session = undefined;
@@ -207,7 +219,7 @@ export class DropFolders {
    * changed folder has settled), then it is started or left waiting.
    */
   private ready(device: Device): void {
-    const memory = dropOf(device);
+    const memory = this.memoryOf(device);
     memory.actedRevision = device.info.revision;
     memory.beforeSettling = undefined;
     device.session = undefined;
@@ -223,7 +235,7 @@ export class DropFolders {
    * stored fingerprint (R279) or goes through the gate.
    */
   async regate(key: string, device: Device, source: Source, row: VolumeRow): Promise<void> {
-    const memory = dropOf(device);
+    const memory = this.memoryOf(device);
     if (device.info.settling === true) {
       if (device.state === 'ignored') {
         device.state = 'detected';
@@ -234,7 +246,7 @@ export class DropFolders {
       return;
     }
     if (device.state === 'waiting' && device.info.revision === memory.actedRevision) {
-      await this.host.startOrWait(device, row);
+      await this.host.gate.startOrWait(device, row);
       return;
     }
     if (this.doneAtStored(device, row)) {
@@ -242,7 +254,7 @@ export class DropFolders {
       return;
     }
     this.ready(device);
-    await this.host.admit(key, device, source, row);
+    await this.host.gate.admit(key, device, source, row);
   }
 
   /**
@@ -258,7 +270,7 @@ export class DropFolders {
    */
   async finish(device: Device, end: DropJobEnd): Promise<void> {
     const { status, retried } = end;
-    const memory = dropOf(device);
+    const memory = this.memoryOf(device);
     const revision = this.jobRevisionOf(device, retried, status);
     if (retried === undefined) memory.actedRevision = memory.jobRevision ?? device.info.revision;
     if (status === 'success' || status === 'partial') this.storeFingerprint(device.info.id, revision, 'imported');
@@ -267,7 +279,7 @@ export class DropFolders {
     device.jobId = undefined;
     device.state = end.state;
     device.message = end.message;
-    await this.host.release(device);
+    await this.host.gate.release(device);
     this.host.emit(device);
   }
 
@@ -278,7 +290,7 @@ export class DropFolders {
    * latest unless it was cancelled: its files were left and a retry runs none of them.
    */
   private jobRevisionOf(device: Device, retried: number | undefined, status: JobStatus): string | undefined {
-    const memory = dropOf(device);
+    const memory = this.memoryOf(device);
     const { jobId } = device;
     const revision = retried === undefined ? memory.jobRevision : this.latestRevision(memory, retried);
     if (jobId !== undefined && revision !== undefined && status !== 'cancelled') memory.lastJob = { id: jobId, revision, retryOf: retried };
@@ -297,7 +309,7 @@ export class DropFolders {
    * keeps the revision it opened at.
    */
   forget(device: Device): void {
-    const memory = dropOf(device);
+    const memory = this.memoryOf(device);
     memory.actedRevision = undefined;
     memory.beforeSettling = undefined;
     memory.lastJob = undefined;
@@ -308,7 +320,7 @@ export class DropFolders {
   private storeFingerprint(volumeId: string, revision: string | undefined, outcome: 'imported' | 'cancelled'): void {
     const fingerprint = revision === undefined ? undefined : parseRevision(revision);
     if (fingerprint === undefined) return;
-    const state: DropState = { fingerprint, imported_at: this.iso(), outcome };
+    const state: DropStateInput = { fingerprint, imported_at: isoAt(this.host.now()), outcome };
     this.host.db.update(volumes).set({ source_state: JSON.stringify(state) }).where(eq(volumes.id, volumeId)).run();
   }
 }

@@ -95,6 +95,17 @@ describe('hardening', () => {
     const report = settingsFromEnvReport({ AIM_INBOX_EVENTS: 'job.finished,job.exploded', AIM_THUMBNAILS: 'off' });
     expect(report.values).toEqual({ thumbnails: false });
     expect(report.rejected).toEqual([{ env: 'AIM_INBOX_EVENTS', value: 'job.finished,job.exploded', message: expect.stringMatching(/.+/) }]);
+    expect(report.accepted).toEqual([]);
+  });
+
+  it('the report notes a list value that is empty or only commas as accepted: it seeds an empty list (decision 2, R398)', () => {
+    for (const value of ['', ' , ,']) {
+      const report = settingsFromEnvReport({ AIM_INBOX_EVENTS: value });
+      expect(report.values).toEqual({ inbox_events: [] });
+      expect(report.rejected).toEqual([]);
+      expect(report.accepted).toEqual([{ env: 'AIM_INBOX_EVENTS', value, message: expect.stringMatching(/empty list/) }]);
+    }
+    expect(settingsFromEnvReport({ AIM_INBOX_EVENTS: 'job.problem', AIM_THUMBNAILS: 'off' }).accepted).toEqual([]);
   });
 
   it('instance ids must be unique across exporters, transforms and notifiers', () => {

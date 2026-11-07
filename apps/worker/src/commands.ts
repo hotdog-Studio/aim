@@ -381,10 +381,15 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
         if (queue.isBusy(id)) throw new ConflictError('Import in progress');
         if (volumeRow(db, id) === undefined) throw new NotFoundError(`Unknown card ${id}`);
         // The per-instance rows go too, or the next import would still skip the files for those instances (GC7).
-        // So does a drop folder's stored fingerprint, or it would stay "Imported" (R304).
+        // So does a drop folder's stored fingerprint, or it would stay "Imported" (R304). The card's
+        // newest job becomes the history floor, so the ignored files its jobs listed are listed again.
         const deleted = db.transaction((tx) => {
           tx.delete(importedFileExporters).where(eq(importedFileExporters.volume_id, id)).run();
-          tx.update(volumes).set({ source_state: null }).where(eq(volumes.id, id)).run();
+          const newest = tx.select({ id: jobs.id }).from(jobs).where(eq(jobs.volume_id, id)).orderBy(desc(jobs.id)).limit(1).get();
+          tx.update(volumes)
+            .set({ source_state: null, ...(newest === undefined ? {} : { history_floor: newest.id }) })
+            .where(eq(volumes.id, id))
+            .run();
           return tx.delete(importedFiles).where(eq(importedFiles.volume_id, id)).run().changes;
         });
         devices.forgetDrop(id);

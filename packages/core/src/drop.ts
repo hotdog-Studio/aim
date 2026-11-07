@@ -23,8 +23,10 @@ export const DropStateSchema = z.object({
 });
 
 export type DropFingerprint = z.infer<typeof DropFingerprintSchema>;
-/** A drop card's stored state; `outcome` may be left out, as rows stored before it were (imported). */
-export type DropState = z.input<typeof DropStateSchema>;
+/** A drop card's state as read back: `outcome` is always there, a row stored before it reads as imported. */
+export type DropState = z.infer<typeof DropStateSchema>;
+/** A drop card's state as written: `outcome` may be left out (imported). */
+export type DropStateInput = z.input<typeof DropStateSchema>;
 
 /** The card of a top-level folder of the drop folder; the root card is `DROP_ROOT_VOLUME_ID`. */
 export const dropVolumeId = (folder: string): string => DROP_VOLUME_PREFIX + folder;

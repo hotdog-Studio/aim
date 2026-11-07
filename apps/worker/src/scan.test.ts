@@ -506,6 +506,34 @@ describe('loadListedIgnored', () => {
       .run();
     expect(loadListedIgnored(db, 'v1', 3)).toEqual(new Set([dedupeKey('v1', 'GOPR0005.LRV', 5, 20), dedupeKey('v1', '._A.JPG', 6, 20)]));
   });
+
+  it("looks only at jobs above the card's history floor, which Forget history sets (decision 4)", () => {
+    db = openDb(':memory:');
+    migrateDb(db);
+    db.insert(volumes).values([{ id: 'v1', history_floor: 2 }, { id: 'v2' }]).run();
+    db.insert(jobs)
+      .values([
+        { id: 1, volume_id: 'v1', status: 'success' },
+        { id: 2, volume_id: 'v1', status: 'success' },
+        { id: 3, volume_id: 'v1', status: 'success' },
+        { id: 4, volume_id: 'v1', status: 'running' },
+        { id: 5, volume_id: 'v2', status: 'success' },
+        { id: 6, volume_id: 'v2', status: 'running' },
+      ])
+      .run();
+    db.insert(jobFiles)
+      .values([
+        // At or below the floor: forgotten with the rest of the history.
+        { job_id: 1, relpath: 'old.LRV', size: 1, mtime: 20, status: 'ignored', reason: 'file_type' },
+        { job_id: 2, relpath: 'floor.LRV', size: 2, mtime: 20, status: 'ignored', reason: 'file_type' },
+        { job_id: 3, relpath: 'after.LRV', size: 3, mtime: 20, status: 'ignored', reason: 'file_type' },
+        // A card that was never forgotten keeps every earlier job.
+        { job_id: 5, relpath: 'other.LRV', size: 4, mtime: 20, status: 'ignored', reason: 'file_type' },
+      ])
+      .run();
+    expect(loadListedIgnored(db, 'v1', 4)).toEqual(new Set([dedupeKey('v1', 'after.LRV', 3, 20)]));
+    expect(loadListedIgnored(db, 'v2', 6)).toEqual(new Set([dedupeKey('v2', 'other.LRV', 4, 20)]));
+  });
 });
 
 describe('loadImportedHashes', () => {
