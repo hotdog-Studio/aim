@@ -169,20 +169,27 @@ describe('<FilesTab>', () => {
         });
     });
 
-    it('passes axe with the counts line in both its forms, light and dark (R343)', () => {
-      cy.intercept(FILES, { body: page([file(), skipped]) });
-      for (const scheme of ['light', 'dark'] as const) {
+    // One mount per `it` (Task 127b, item 14): the scheme is emulated before the mount, and each form
+    // of the counts line is checked on its own.
+    for (const scheme of ['light', 'dark'] as const) {
+      it(`passes axe with the counts line of a job that also lists skipped files, ${scheme} (R343)`, () => {
+        cy.intercept(FILES, { body: page([file(), skipped]) });
         cy.emulateColorScheme(scheme);
         mountTab({ counts: mixedCounts, dropJob: true });
         cy.contains('span', '(209 not listed)').should('be.visible');
         cy.get('#file-8').should('be.visible');
         cy.checkA11y();
+      });
+
+      it(`passes axe with the counts line of a job that lists no skipped files, ${scheme} (R343)`, () => {
+        cy.intercept(FILES, { body: page([file(), skipped]) });
+        cy.emulateColorScheme(scheme);
         mountTab({ counts: dropCounts, dropJob: true });
         cy.contains('span', 'Skipped 210 (not listed)').should('be.visible');
         cy.get('#file-8').should('be.visible');
         cy.checkA11y();
-      }
-    });
+      });
+    }
 
     it('filters to the listed skipped rows from that button', () => {
       cy.intercept(FILES, (req) => req.reply(page(req.query.status === 'skipped' ? [skipped] : [file()]))).as('files');

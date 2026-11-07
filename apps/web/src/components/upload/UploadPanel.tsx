@@ -61,6 +61,13 @@ interface RetryFocus {
  * has answered, the focus goes to the new "Try again" of a second refusal, else to what the check
  * enabled: Start upload, or the exporters' "change" when there is nothing new to send. Unless the
  * user has put the focus somewhere meanwhile: then it stays there.
+ *
+ * The invariant it leans on: `retried()` is always followed by a phase change through `hashing`.
+ * "Try again" renders only when `phase === 'idle' && checkRefused`, and `engine.retryCheck()` is a
+ * no-op in any other state, so a click that reaches it always starts `recheck()`, which patches
+ * `phase: 'hashing'`. The effect therefore waits out `hashing` (the check running) and acts on the
+ * state that follows it; were `retried()` ever called without that change, the flag would stay set
+ * and the next state change would steal the focus.
  */
 function useFocusAfterRetry(state: EngineState): RetryFocus {
   const retrying = useRef(false);

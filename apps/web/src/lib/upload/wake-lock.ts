@@ -1,4 +1,4 @@
-const ignore = (): undefined => undefined;
+import { ignore } from './util.ts';
 
 /**
  * The screen wake lock an upload holds while its job runs (R237): asked for as soon as it is wanted,
@@ -14,6 +14,11 @@ export class WakeLockHolder {
   constructor(enabled: boolean) {
     this.enabled = enabled;
     if (enabled && typeof document !== 'undefined') document.addEventListener('visibilitychange', this.onVisibility);
+  }
+
+  /** The holder's owner is going away: stop listening for the page showing. A lock already held is left to the browser. */
+  dispose(): void {
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.onVisibility);
   }
 
   /** Holds the lock while `want` (and the holder is enabled), else lets it go. */

@@ -5,6 +5,7 @@ import { forgetJob } from './browser.ts';
 import type { EngineState } from './state.ts';
 import { SIGNED_OUT, conflictOf, isQueued, isTransient, messageOf, refusedOffset, signedOut, waiting } from './transport.ts';
 import type { ChunkAnswer, UploadTransport } from './transport.ts';
+import { filesWord, sleep, sumOf } from './util.ts';
 
 /** One `PUT` carries at most this much of a file (the server accepts up to 16 MiB). */
 export const CHUNK_BYTES = 8 * 1024 * 1024;
@@ -29,14 +30,7 @@ const ENDED: Partial<Record<JobStatus, string>> = {
   failed: 'The upload failed; start it again.',
 };
 
-const filesWord = (k: number): string => (k === 1 ? '1 file' : `${k} files`);
 const skippedNote = (k: number): string => `${filesWord(k)} could not be sent; the import goes on without ${k === 1 ? 'it' : 'them'}.`;
-const sumOf = (values: Iterable<number>): number => [...values].reduce((sum, v) => sum + v, 0);
-
-export const sleep = (ms: number): Promise<void> =>
-  new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
 
 /** What a transfer needs of the engine that started it. */
 export interface TransferHost {

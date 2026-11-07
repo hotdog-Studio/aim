@@ -1299,6 +1299,32 @@ describe('UploadEngine: the screen wake lock', () => {
     expect(sentinels[1]!.release).toHaveBeenCalled();
   });
 
+  it('stops listening for the page showing once the engine is disposed (Task 127b, item 12)', async () => {
+    const { sentinels, request, page } = grantWakeLocks();
+    const aim = new FakeAim();
+    let answerChunk: (() => void) | undefined;
+    aim.once.push({
+      when: isPut(0),
+      answer: (c) =>
+        new Promise<Response>((resolve) => {
+          answerChunk = () => resolve(aim.answer(c));
+        }),
+    });
+    const engine = engineOf(aim, memoryStorage(), { wakeLock: true });
+    await engine.pick([photo('a.jpg', 10)]);
+    const started = engine.start();
+    await until(() => answerChunk !== undefined && sentinels.length === 1);
+
+    engine.dispose();
+    sentinels[0]!.released = true; // the browser let go while the page was hidden
+    page.dispatchEvent(new Event('visibilitychange'));
+    await Promise.resolve();
+    expect(request).toHaveBeenCalledTimes(1);
+
+    answerChunk!();
+    await started;
+  });
+
   it('keeps holding it while it reconnects, whatever the message line says meanwhile (R294)', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const { sentinels } = grantWakeLocks();

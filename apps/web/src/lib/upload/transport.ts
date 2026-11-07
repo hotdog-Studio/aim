@@ -1,6 +1,7 @@
 import type { ManifestFile, UploadCheck, UploadOffsets } from '@aim/core/upload';
 import { ApiError, csrfToken, errorMessages } from '../api.ts';
 import type { FieldError } from '../api.ts';
+import { ignore } from './util.ts';
 
 // How an upload talks to AIM: the calls over the engine's own fetch, and what their answers and
 // refusals mean to the engine and its transfer.
@@ -40,7 +41,6 @@ interface Request {
   signal?: AbortSignal;
 }
 
-const ignore = (): undefined => undefined;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 

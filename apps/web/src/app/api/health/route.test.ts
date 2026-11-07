@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EXPECTED_SCHEMA_VERSION, migrateDb, openDb } from '@aim/core/db';
-import { firstMigrations } from '../../../../../../test/helpers/migrations.ts';
+import { firstMigrations } from '@test/helpers/migrations.ts';
 import { getDb, resetDbForTests } from '../../../server/db.ts';
 import { GET, runtime } from './route.ts';
 

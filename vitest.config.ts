@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { configDefaults, defineConfig } from 'vitest/config';
 
 const project = (dir: string, globalSetup: string[] = [], exclude: string[] = configDefaults.exclude) => ({
@@ -10,6 +11,8 @@ const project = (dir: string, globalSetup: string[] = [], exclude: string[] = co
 const WEB_EXCLUDE = configDefaults.exclude.filter((p) => p !== '**/cypress/**');
 
 export default defineConfig({
+  // `@test/*` is the repo root's `test/*` (the shared helpers); tsconfig.base.json has the same alias for the type check.
+  resolve: { alias: { '@test': fileURLToPath(new URL('./test', import.meta.url)) } },
   test: {
     globals: true,
     environment: 'node',

@@ -6,10 +6,11 @@ import type { BrowserIdentity, RememberedJob } from './browser.ts';
 import { hashFile } from './hash.ts';
 import { deviceLabel } from './label.ts';
 import type { EngineState, UploadCard } from './state.ts';
-import { QUEUE_POLL_MS, Transfer, sleep } from './transfer.ts';
+import { QUEUE_POLL_MS, Transfer } from './transfer.ts';
 import type { TransferHost } from './transfer.ts';
 import { SIGNED_OUT, UploadTransport, messageOf, receiving, signedOut, waiting } from './transport.ts';
 import type { CreatedUpload, ManifestBody } from './transport.ts';
+import { filesWord, ignore, sleep, sumOf } from './util.ts';
 import { WakeLockHolder } from './wake-lock.ts';
 
 export type { EnginePhase, EngineState, UploadCard } from './state.ts';
@@ -20,7 +21,6 @@ const NO_MATCH = 'None of these files are in the paused upload; pick the same ph
 /** What letting an ended upload go clears: its job, its message and its counts. */
 const LET_GO = { jobId: undefined, message: undefined, filesDone: 0, bytesSent: 0, rateBps: 0 } satisfies Partial<EngineState>;
 
-const filesWord = (k: number): string => (k === 1 ? '1 file' : `${k} files`);
 const unreadableNote = (k: number): string => `${filesWord(k)} could not be read and will not be sent.`;
 
 /** A job exists and has not ended (done or failed): the job Cancel cancels. */
@@ -41,9 +41,7 @@ export interface EngineDeps {
   storage?: Storage;
 }
 
-const ignore = (): undefined => undefined;
 const totalSize = (files: readonly File[]): number => files.reduce((sum, f) => sum + f.size, 0);
-const sumOf = (values: Iterable<number>): number => [...values].reduce((sum, v) => sum + v, 0);
 
 /** A folder pick's path below the folder, else the file's name. */
 const relpathOf = (file: File): string => file.webkitRelativePath || file.name;
@@ -158,9 +156,13 @@ export class UploadEngine {
     });
   }
 
-  /** The engine's owner is going away: the watch of R269 stops. An upload under way is left alone. */
+  /**
+   * The engine's owner is going away: the watch of R269 stops and the wake lock holder stops
+   * listening for the page showing. An upload under way is left alone.
+   */
   dispose(): void {
     this.watch += 1;
+    this.wakeLock.dispose();
   }
 
   get state(): EngineState {
