@@ -819,6 +819,75 @@ describe('a drop folder through the commands', () => {
   });
 });
 
+describe('POST /devices/:id/unmount follows the source\'s capabilities (R490)', () => {
+  let scratch: string;
+  let worker: TestWorker | undefined;
+
+  beforeEach(async () => {
+    scratch = await mkdtemp(path.join(tmpdir(), 'aim-unmount-'));
+    await mkdir(path.join(scratch, 'card'), { recursive: true });
+  });
+  afterEach(async () => {
+    await worker?.stop();
+    worker = undefined;
+    await rm(scratch, { recursive: true, force: true });
+  });
+
+  const NONE = { mounts: false, camera: false, cameraFolders: false, removable: false };
+
+  /** A worker whose only source reports one card `ID`, declared as `capabilities` say; auto-import off, so the card waits. */
+  async function withSource(kind: string, capabilities: typeof NONE): Promise<void> {
+    const source: Source = {
+      kind,
+      poll: async () => [{ id: 'x-1', sourceKind: kind, sourceInstance: kind, label: 'one' }],
+      open: async (dev) => new DirSession(dev.id, path.join(scratch, 'card'), async () => {}),
+    };
+    worker = await startWorker({ sources: [declared(source, { capabilities })], env: { AIM_AUTO_IMPORT: '0' } });
+    await worker.waitFor((s) => deviceIn(s, 'x-1')?.state === 'waiting');
+  }
+
+  it('refuses a card whose source is not removable, whatever its kind', async () => {
+    await withSource('fake', NONE);
+    const res = await worker!.post('/devices/x-1/unmount');
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'Nothing to unmount' });
+    expect(deviceIn(await stateOf(worker!), 'x-1')?.message).not.toBe('Unmounted');
+  });
+
+  it('refuses a drop-in\'s card with removable false', async () => {
+    await withSource('weird', { ...NONE, mounts: true });
+    expect((await worker!.post('/devices/x-1/unmount')).status).toBe(409);
+  });
+
+  it('allows a drop-in\'s card with removable true', async () => {
+    await withSource('weird', { ...NONE, removable: true });
+    expect((await worker!.post('/devices/x-1/unmount')).status).toBe(204);
+  });
+
+  it('allows a card reader', async () => {
+    await withSource('block', { mounts: true, camera: false, cameraFolders: false, removable: true });
+    expect((await worker!.post('/devices/x-1/unmount')).status).toBe(204);
+  });
+
+  it('allows a camera', async () => {
+    await withSource('ptp', { mounts: false, camera: true, cameraFolders: false, removable: true });
+    expect((await worker!.post('/devices/x-1/unmount')).status).toBe(204);
+    expect(deviceIn(await stateOf(worker!), 'x-1')).toMatchObject({ state: 'done', message: 'Unmounted' });
+  });
+
+  it('refuses a waiting upload card (an upload has no Unmount)', async () => {
+    worker = await startWorker({ sources: [], env: { AIM_AUTO_IMPORT: '0' } });
+    const id = uploadVolumeId('e'.repeat(32));
+    const upload = worker.sources.entries().at(-1)!;
+    worker.devices.attach({ id, sourceKind: 'upload', sourceInstance: 'upload', label: 'iPhone', model: 'Upload', fstype: 'upload' }, upload, 'Upload');
+    expect(deviceIn(await stateOf(worker), id)?.state).toBe('waiting');
+    const res = await worker.post(`/devices/${encodeURIComponent(id)}/unmount`);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'Nothing to unmount' });
+    expect(deviceIn(await stateOf(worker), id)).toMatchObject({ state: 'waiting', message: 'Upload' });
+  });
+});
+
 describe('settings reload and POST /test/reset', () => {
   let scratch: string;
   let worker: TestWorker;

@@ -204,6 +204,7 @@ async function recover(
   sources: SourceEntry[],
   app: AppSettings,
   log: (line: string) => void,
+  report: (message: string) => void,
 ): Promise<number[]> {
   const interrupted = markInterruptedJobs(db);
   if (interrupted.length > 0) {
@@ -220,8 +221,20 @@ async function recover(
   const forgotten = pruneNotifications(db);
   if (forgotten > 0) log(`${forgotten} notifications older than 90 days or past the newest 1000 pruned`);
   // What a source that mounts left mounted by a process that died.
-  await Promise.all(sources.filter((e) => e.capabilities.mounts).map((e) => e.source.cleanup?.(log)));
+  // A plugin's cleanup that fails is one system.error; it never stops the worker or the other sources.
+  await Promise.all(sources.filter((e) => e.capabilities.mounts).map((e) => cleanUp(e, log, report)));
   return interrupted;
+}
+
+/** Runs a source's start-up `cleanup`; a throw or rejection is logged and reported, never rethrown. */
+async function cleanUp(entry: SourceEntry, log: (line: string) => void, report: (message: string) => void): Promise<void> {
+  try {
+    await entry.source.cleanup?.(log);
+  } catch (e) {
+    const problem = `Source "${entry.name}" (${entry.source.kind}): cleanup failed: ${messageOf(e)}`;
+    log(problem);
+    report(problem);
+  }
 }
 
 /** One `job.problem` for each job start-up recovery marked interrupted. */
@@ -306,7 +319,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       fixed: opts.sources,
       after: [entryOf(uploadSource, { name: 'Upload' })],
     });
-    const interrupted = await recover(db, opts.configDir, sourceSet.entries(), settings.get(), log);
+    const interrupted = await recover(db, opts.configDir, sourceSet.entries(), settings.get(), log, (message) => reportSourceProblem(message));
     const token = await ensureWorkerToken(opts.configDir, { log: opts.log });
     // One rcd for every rclone instance, started on first use; the shutdown stops it, so no
     // orphan is left holding the rc port.

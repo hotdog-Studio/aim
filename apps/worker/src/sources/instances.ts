@@ -81,8 +81,9 @@ export class SourceSet {
 
   /** Starts the sources that have a life of their own (a drop folder's walker), now and as they are added. */
   start(): void {
+    this.entries();
     this.started = true;
-    for (const entry of this.entries()) entry.start?.();
+    for (const [id, { signature, entry }] of this.built) this.startEntry({ id, name: entry.name, type: entry.source.kind }, signature, entry);
   }
 
   /** Stops them all, and waits for the ones removed meanwhile. Never rejects. */
@@ -143,7 +144,7 @@ export class SourceSet {
     if (made === undefined) return undefined;
     this.built.set(instance.id, made);
     this.reported.delete(instance.id);
-    if (this.started) made.entry.start?.();
+    if (this.started) this.startEntry(instance, signature, made.entry);
     return made;
   }
 
@@ -169,8 +170,13 @@ export class SourceSet {
     try {
       const source = type.create(instance.id, parsed.data, deps);
       const entry = entryOf(source, { instance: instance.id, name: instance.name, capabilities: type.capabilities });
-      // Only the worker's own types get a flow: the machinery it asks for is not a plugin's to claim.
-      if (!registry.isBuiltin(type)) delete entry.flow;
+      // Only the worker's own types get a flow, a start or a stop: the machinery they ask for is not a plugin's to claim,
+      // and a drop-in's object may carry a `start` or `stop` of its own that means something else.
+      if (!registry.isBuiltin(type)) {
+        delete entry.flow;
+        delete entry.start;
+        delete entry.stop;
+      }
       return { signature, entry };
     } catch (e) {
       this.fail(instance, signature, messageOf(e));
@@ -179,7 +185,16 @@ export class SourceSet {
   }
 
   /** One `system.error` for this instance with these settings and this problem, however often the settings are read. */
-  private fail(instance: SourceInstance, signature: string, problem: string): boolean {
+  /** Starts a source with a life of its own; a `start()` that throws is reported once, and the source stays polled without it. */
+  private startEntry(instance: Pick<SourceInstance, 'id' | 'name' | 'type'>, signature: string, entry: SourceEntry): void {
+    try {
+      entry.start?.();
+    } catch (e) {
+      this.fail(instance, signature, `start failed: ${messageOf(e)}`);
+    }
+  }
+
+  private fail(instance: Pick<SourceInstance, 'id' | 'name' | 'type'>, signature: string, problem: string): boolean {
     const key = `${signature}\0${problem}`;
     if (this.reported.get(instance.id) === key) return false;
     this.reported.set(instance.id, key);

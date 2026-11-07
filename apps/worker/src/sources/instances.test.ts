@@ -34,10 +34,11 @@ function recordingType(typeId: string, made: Made[], over: Partial<SourceType> =
   };
 }
 
-function setup(extra: Array<(made: Made[]) => SourceType> = [], env: NodeJS.ProcessEnv = {}) {
+/** `builtin`: the types are registered as the worker's own (a drop-in's start, stop and flow are not honoured). */
+function setup(extra: Array<(made: Made[]) => SourceType> = [], env: NodeJS.ProcessEnv = {}, builtin = true) {
   const made: Made[] = [];
   const registry: PluginRegistry = builtinRegistry();
-  for (const type of extra) registry.register(type(made));
+  for (const type of extra) registry.register(type(made), builtin);
   let doc: AppSettings = defaultSettings();
   const reports: string[] = [];
   const logs: string[] = [];
@@ -253,6 +254,67 @@ describe('SourceSet', () => {
     expect(reports).toHaveLength(1);
   });
 
+  it('reports a built-in source whose start() throws once, and keeps polling it and the others', () => {
+    const { set, save, reports, registry } = setup([(m) => recordingType('nas', m)]);
+    const starts: string[] = [];
+    registry.register(
+      recordingType('walker', [], {
+        create: (instanceId, config) =>
+          ({
+            kind: 'walker',
+            instance: instanceId,
+            config,
+            poll: async () => [],
+            open: async () => Promise.reject(new Error('unused')),
+            start: () => {
+              starts.push(instanceId);
+              throw new Error('cannot watch');
+            },
+          }) as Made,
+      }),
+      true,
+    );
+    save([{ id: 'w', type: 'walker', name: 'Walker' }, { id: 'n', type: 'nas', name: 'Fine' }]);
+    expect(() => set.start()).not.toThrow();
+    expect(set.entries().map((e) => e.instance)).toEqual(['w', 'n']);
+    expect(reports).toEqual(['Source "Walker" (walker): start failed: cannot watch']);
+    save([{ id: 'w', type: 'walker', name: 'Walker' }, { id: 'n', type: 'nas', name: 'Fine' }, { id: 'n2', type: 'nas', name: 'More' }]);
+    expect(() => set.entries()).not.toThrow();
+    expect(starts).toEqual(['w']);
+    expect(reports).toHaveLength(1);
+  });
+
+  it('never calls a start() or stop() a drop-in\'s object happens to have', async () => {
+    const calls: string[] = [];
+    const { set, save } = setup([
+      (m) =>
+        recordingType('plugin', m, {
+          create: (instanceId, config) =>
+            ({
+              kind: 'plugin',
+              instance: instanceId,
+              config,
+              poll: async () => [],
+              open: async () => Promise.reject(new Error('unused')),
+              start: () => {
+                calls.push('start');
+                throw new Error('not the worker\'s to call');
+              },
+              stop: async () => {
+                calls.push('stop');
+              },
+            }) as Made,
+        }),
+    ], {}, false);
+    save([{ id: 'p', type: 'plugin', name: 'Plugin' }]);
+    set.start();
+    expect(set.entries().map((e) => e.instance)).toEqual(['p']);
+    save([]);
+    set.entries();
+    await set.stop();
+    expect(calls).toEqual([]);
+  });
+
   it('gives a drop-in source no flow, even when its source claims one', () => {
     const claims = (m: Made[]): SourceType =>
       recordingType('claims', m, {
@@ -261,7 +323,7 @@ describe('SourceSet', () => {
           return source as Made;
         },
       });
-    const { set, save } = setup([claims]);
+    const { set, save } = setup([claims], {}, false);
     save([{ id: 'a', type: 'claims', name: 'A' }]);
     expect(set.entries()[0]?.flow).toBeUndefined();
   });

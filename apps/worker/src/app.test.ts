@@ -27,6 +27,7 @@ import { Bus } from './bus.ts';
 import type { SharedRcd, SharedRcdOptions } from './rclone/shared.ts';
 import { SettingsStore } from './settings-store.ts';
 import { setRunner } from './sys.ts';
+import { declared } from '../test/helpers/entries.ts';
 
 const WORKER_MODULES = path.join(import.meta.dirname, '..', 'node_modules');
 
@@ -319,6 +320,42 @@ describe('createWorker sources', () => {
     const worker = await createWorker(options({ env: { AIM_DROP_DIR: dropDir }, sources: [given] }));
     try {
       expect(kinds(worker)).toEqual(['weird', 'drop', 'upload']);
+    } finally {
+      await worker.stop();
+    }
+  });
+
+  it('starts when a plugin source\'s cleanup throws or rejects, reports each once, and polls the other sources', async () => {
+    const cleaned: string[] = [];
+    const mounting = (name: string, cleanup: () => Promise<void>) => ({
+      kind: name,
+      poll: async () => [{ id: `${name}-card`, sourceKind: name, sourceInstance: name, label: name }],
+      open: async () => Promise.reject(new Error('unused')),
+      cleanup: async (log: (line: string) => void) => {
+        cleaned.push(name);
+        log(`${name} cleaning`);
+        await cleanup();
+      },
+    });
+    const caps = { mounts: true, camera: false, cameraFolders: false, removable: false };
+    const sources = [
+      declared(mounting('rejecting', () => Promise.reject(new Error('stale mount'))), { capabilities: caps }),
+      declared({ ...mounting('throwing', async () => undefined), cleanup: () => { throw new Error('sync boom'); } }, { capabilities: caps }),
+      declared(mounting('fine', async () => undefined), { capabilities: caps }),
+    ];
+    const lines: string[] = [];
+    const worker = await createWorker(options({ env: {}, sources, log: (line) => lines.push(line) }));
+    try {
+      await worker.devices.pollNow();
+      await worker.notify.drain();
+      expect(worker.devices.list().map((d) => d.id).toSorted()).toEqual(['fine-card', 'rejecting-card', 'throwing-card']);
+      expect(cleaned.toSorted()).toEqual(['fine', 'rejecting']);
+      const errors = worker.db.select().from(notificationsTable).all().filter((e) => e.event === 'system.error');
+      expect(errors.map((e) => e.body).toSorted()).toEqual([
+        'Source "rejecting" (rejecting): cleanup failed: stale mount',
+        'Source "throwing" (throwing): cleanup failed: sync boom',
+      ]);
+      expect(lines).toContain('Source "rejecting" (rejecting): cleanup failed: stale mount');
     } finally {
       await worker.stop();
     }

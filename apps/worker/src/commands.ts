@@ -49,7 +49,7 @@ import { NOT_RECEIVING } from './uploads/upload.ts';
  */
 export interface WorkerCommands {
   import(deviceId: string, body: ImportCommand): Promise<{ job_id: number }>;
-  /** ConflictError for a drop folder, which has nothing to unmount (R288), and while importing. */
+  /** ConflictError for a card whose source is not `removable` (a drop folder or an upload has nothing to unmount, R288) and while importing. */
   unmount(deviceId: string): Promise<void>;
   cancel(jobId: number): Promise<void>;
   retry(jobId: number): Promise<{ job_id: number }>;
