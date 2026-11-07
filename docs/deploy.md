@@ -135,7 +135,7 @@ destination folder setting (Nikon, Sony and Fujifilm below), and the folder has 
 Plain FTP sends the password and the pictures unencrypted. On a trusted home network that may do;
 everywhere else use FTPS, and never expose port 21 to the internet either way. To turn it on,
 uncomment the four lines under "FTPS" and the `./ftp-tls:/etc/ssl/private` volume. `--tls=1`
-allows FTPS and plain FTP side by side, `--tls=2` refuses plain FTP. With `TLS_CN`, `TLS_ORG` and
+allows FTPS and plain FTP side by side, `--tls=2` refuses plain FTP (not tried here). With `TLS_CN`, `TLS_ORG` and
 `TLS_C` all set, the image makes a self-signed certificate the first time it starts and keeps it in
 the volume; delete `pure-ftpd.pem` there to make a new one. In the local run above, with
 `--tls=1`, `TLS_CN: aim.lan`, `TLS_ORG: AIM` and `TLS_C: GB`, the certificate was made at the

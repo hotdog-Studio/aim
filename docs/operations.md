@@ -610,12 +610,14 @@ what it copied, the proof of copy that post-production and insurers ask for. It 
   history sits in the root.
 - A generation lists the files this job put in the destination and verified: each clip, each
   support file and every sidecar the instance copied, with its path relative to `<root>`, its size,
-  its modified time and its `xxh128`, as the file is on disk. A file the instance found already in
+  its modified time and its `xxh128`, as the file is on disk. An optional sidecar is copied without
+  verification, so its `xxh128` is the destination's own hash, taken when the generation is written. A file the instance found already in
   place (a retry) is listed too. The creator info names AIM, its version, the host name and the job
   (`AIM job 42`).
 - A file that failed is left out, and the job log says so: `ASC MHL: DCIM/A.ARW is left out of the
   generation: checksum mismatch`. So is a file whose name XML cannot hold (a control character,
-  U+FFFE, U+FFFF): the rest is still recorded. When every file failed, no generation is written and
+  U+FFFE, U+FFFF) and a file whose modified time lies outside the years 0000 to 9999: the rest is
+  still recorded. When every file failed, no generation is written and
   the log warns. A cancelled job writes none. A generation that cannot be written is a warning in
   the job log and never fails the job.
 - To check a destination with the reference tool (`pip install ascmhl`), run
@@ -802,13 +804,18 @@ need no entry. An address another camera instance already lists is refused when 
   asked again after 30 seconds, then 60, 120 and 300 while it stays silent, and the log has one line
   when the silence begins and one when it ends. It raises no error notification. When it answers, it
   is imported as if just plugged in.
-- AIM has no USB port to watch for a network camera, so an idle one (waiting or done, no job running,
-  not busy or unreachable) is asked again every 300 seconds after its last answer. One that answers
-  as before changes nothing. One that is silent is held as `Camera not reachable` and asked again on
-  the back-off above; when it answers, it is checked and imported as if just plugged in. A camera
-  that is switched off and on again with new photos is therefore imported within about five minutes
-  of waking, and one that never sleeps is asked once every five minutes (about as often as a silent
-  one is tried). Nothing is asked while a job runs or while the camera is held busy.
+- AIM has no USB port to watch for a network camera, so an idle one (no session open, so no job
+  running; not busy or unreachable) is asked again every 300 seconds after its last answer. That is a
+  camera whose import is `Done`, one that turned out not to be a camera, or one that failed. A camera
+  shown as `Waiting` (auto-import off, no destinations, or a new card held for its rules) keeps the
+  session its check opened, so it is not asked again until it is released. One that answers as before
+  changes nothing. One that is silent is held as `Camera not reachable` and asked again on the
+  back-off above; when it answers, it is checked and imported as if just plugged in. A camera that is
+  asleep when a probe comes is therefore imported within about five minutes of waking, and one that
+  never sleeps is asked once every five minutes (about as often as a silent one is tried). A camera
+  that sleeps and wakes again between two probes is never seen silent: it answers as before, so
+  nothing new is noticed until you import by hand. Nothing is asked while a job runs or while the
+  camera is held busy.
 - Some makers refuse a PTP/IP client until the camera has been paired with the computer once. AIM
   cannot pair. What the makers' own documentation says:
   - Canon (EOS Utility, "Connect to EOS Utility" in the camera's wireless menu): on the computer,
@@ -902,14 +909,19 @@ on; the sections it links to hold the detail: [Pro cameras](#pro-cameras-sidecar
 
 ### Hardware checks
 
-The pro-media features above have not been checked against the devices themselves yet. The owner's three checks, and
-the result each one gives, are below; a result cell reads "pending (owner)" until the owner has run the check.
+The pro-media features above have not been checked against the devices themselves yet. There are three checks, for the
+owner to run. The results are written in one place only, the table under "Hardware-check results" in Task 101 of the
+implementation plan (`docs/superpowers/plans/2026-10-25-aim-implementation-plan.md`); this section says how to run each
+check and what the device row should read.
 
-| Check | How to run it | What it settles | Result |
-| --- | --- | --- | --- |
-| A Thunderbolt or PCIe CFexpress reader | Plug in the reader with a card. On the host run `lsblk -o NAME,TRAN,HOTPLUG,RM`, then look at the dashboard | Whether the reader's disk reports `usb` as its transport, or hotplug or removable. If it reports none, AIM does not see the card, and the owner decides how such a reader is admitted. An open question | pending (owner) |
-| A Mac-formatted drive from a Blackmagic camera or an Atomos recorder | Plug in a drive formatted HFS+, then one formatted APFS | HFS+ mounts read-only as `hfsplus`. The APFS drive's row reads "APFS is not supported", not a mount error | pending (owner) |
-| A dual-slot body in backup mode | Import the camera over USB (PTP) with a card in each slot, and look in the Folder destination | Both cards import, and the Folder destination keeps both copies, the second as `_1`. The owner decides whether identical content across one body's two cards is skipped. An open question | pending (owner) |
+- **A Thunderbolt or PCIe CFexpress reader.** Plug in the reader with a card. On the host run
+  `lsblk -o NAME,TRAN,HOTPLUG,RM`, then look at the dashboard. The card should appear, which it does when the reader's
+  disk reports `usb` as its transport, or hotplug or removable. If it reports none, AIM does not see the card.
+- **A Mac-formatted drive from a Blackmagic camera or an Atomos recorder.** Plug in a drive formatted HFS+, then one
+  formatted APFS. The HFS+ drive mounts read-only as `hfsplus`. The APFS drive's row reads "APFS is not supported",
+  not a mount error.
+- **A dual-slot body in backup mode.** Import the camera over USB (PTP) with a card in each slot, and look in the
+  Folder destination. Both cards import, and the second copy of each photo takes `_1`.
 
 The dual-slot check has two parts. A camera over USB lists each photo twice in one job, and the second copy always
 takes `_n` (see [Cameras with two card slots](#cameras-with-two-card-slots)). Two cards plugged into readers are two
