@@ -52,7 +52,7 @@ const BUSY_LISTING_BACKOFF_MS = [30_000, 60_000, 120_000, 300_000];
  * it has no USB port to leave, so a camera switched off and on again is only noticed by being asked. The
  * ladder's cap, so a camera that sleeps is woken no oftener than a silent one is tried.
  */
-const NETWORK_REPROBE_MS = BUSY_LISTING_BACKOFF_MS[BUSY_LISTING_BACKOFF_MS.length - 1];
+const NETWORK_REPROBE_MS = BUSY_LISTING_BACKOFF_MS.at(-1) ?? Number.POSITIVE_INFINITY;
 
 /** The wait after the `attempts`-th failure in a row (1-based): the ladder's entry, the last one repeating. */
 const backoffMs = (attempts: number): number => BUSY_LISTING_BACKOFF_MS[Math.min(attempts - 1, BUSY_LISTING_BACKOFF_MS.length - 1)];

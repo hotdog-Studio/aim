@@ -159,7 +159,8 @@ async function testFolder(cfg: FolderConfig): Promise<TestResult> {
     free.push(outcome.free);
   }
   const named = roots.flatMap(({ label }, i) => (label === undefined ? [] : [`${label}: ${free[i]} free`]));
-  return { ok: true, message: `Writable, ${free[0]} free${named.length > 0 ? ` (${named.join(', ')})` : ''}` };
+  const rest = named.length > 0 ? ` (${named.join(', ')})` : '';
+  return { ok: true, message: `Writable, ${free[0]} free${rest}` };
 }
 
 /**

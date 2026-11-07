@@ -88,7 +88,7 @@ describe('<ThumbStrip>', () => {
 
   it('shows a plain tile reading "audio" for a recording, which never has a thumbnail', () => {
     cy.mount(<ThumbStrip jobId={7} files={[{ rowid: 8, relpath: 'FOLDER01/ZOOM0001.WAV', kind: 'audio', thumb: false }]} />);
-    tile(8).should('have.text', 'audio FOLDER01/ZOOM0001.WAV').and(isSquareTile);
+    cy.get('a[href="#file-8"]').should('have.text', 'audio FOLDER01/ZOOM0001.WAV').and(isSquareTile);
   });
 
   it('shows a plain tile reading "video" or "photo" for a file without a thumbnail', () => {

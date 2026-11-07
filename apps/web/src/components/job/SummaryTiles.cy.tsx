@@ -49,7 +49,7 @@ function readTiles(): Cypress.Chainable<string[][]> {
 describe('<SummaryTiles>', () => {
   it('counts audio apart from photos and videos', () => {
     cy.mount(<SummaryTiles job={job({ photos: 4, videos: 2, audio: 7 })} />);
-    readTiles().should('deep.include', ['Photos / videos / audio', '4 / 2 / 7']);
+    cy.contains('dt', 'Photos / videos / audio').next('dd').should('have.text', '4 / 2 / 7');
   });
 
   it('shows the counts, verified files (not copies), bytes, photos/videos, duration and average speed', () => {
