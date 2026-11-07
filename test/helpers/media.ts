@@ -46,6 +46,56 @@ export async function writeTinyMp4(path: string): Promise<void> {
   await writeFile(path, Buffer.concat([box('ftyp', ftyp), box('moov', box('mvhd', mvhd))]));
 }
 
+/** The Broadcast Wave `bext` chunk's date and time (EBU Tech 3285): `YYYY-MM-DD`, `HH:MM:SS`. */
+export interface BextTags {
+  date: string;
+  time: string;
+  /** Free text; default `AIM test take`. */
+  description?: string;
+}
+
+/** The `bext` chunk (version 1, 602 bytes before the coding history): fixed-width ASCII fields, zero padded. */
+function bextChunk({ date, time, description }: BextTags): Buffer {
+  const body = Buffer.alloc(602);
+  body.write(description ?? 'AIM test take', 0, 256, 'latin1'); // Description
+  body.write('AIM', 256, 32, 'latin1'); // Originator
+  body.write(date, 320, 10, 'latin1'); // OriginationDate
+  body.write(time, 330, 8, 'latin1'); // OriginationTime
+  body.writeUInt16LE(1, 346); // Version
+  const head = Buffer.alloc(8);
+  head.write('bext', 0, 'latin1');
+  head.writeUInt32LE(body.length, 4);
+  return Buffer.concat([head, body]);
+}
+
+function riffChunk(id: string, body: Buffer): Buffer {
+  const head = Buffer.alloc(8);
+  head.write(id, 0, 'latin1');
+  head.writeUInt32LE(body.length, 4);
+  return Buffer.concat([head, body, Buffer.alloc(body.length % 2)]);
+}
+
+/**
+ * Writes a structurally valid RIFF WAVE: a `fmt ` chunk (mono, 8 kHz, 16 bit PCM), an optional Broadcast Wave `bext`
+ * chunk (the recorder's origination date and time) and a 4-sample `data` chunk. With no `bext` it is a plain WAV
+ * that carries no date, so its date comes from the mtime.
+ */
+export async function writeTinyWav(path: string, opts: { bext?: BextTags } = {}): Promise<void> {
+  const fmt = Buffer.alloc(16);
+  fmt.writeUInt16LE(1, 0); // PCM
+  fmt.writeUInt16LE(1, 2); // channels
+  fmt.writeUInt32LE(8000, 4); // sample rate
+  fmt.writeUInt32LE(16000, 8); // byte rate
+  fmt.writeUInt16LE(2, 12); // block align
+  fmt.writeUInt16LE(16, 14); // bits per sample
+  const chunks = [riffChunk('fmt ', fmt), ...(opts.bext === undefined ? [] : [bextChunk(opts.bext)]), riffChunk('data', Buffer.alloc(8))];
+  const form = Buffer.concat([Buffer.from('WAVE', 'latin1'), ...chunks]);
+  const head = Buffer.alloc(8);
+  head.write('RIFF', 0, 'latin1');
+  head.writeUInt32LE(form.length, 4);
+  await writeFile(path, Buffer.concat([head, form]));
+}
+
 /**
  * A playable MP4: 2 s of 16x16 MPEG-4 video at 1 fps, no metadata (878 bytes, made once with
  * `ffmpeg -f lavfi -i color=c=blue:s=16x16:d=2:r=1 -c:v mpeg4 -pix_fmt yuv420p -map_metadata -1

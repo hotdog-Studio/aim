@@ -28,3 +28,4 @@ or one card: `node scripts/make-fixture-cards.mjs --force dupes`. Definitions li
 | `braw` | Blackmagic: two `.braw` clips and a `.sidecar` at the card root (stub bytes). |
 | `red` | RED: `A001_C001_0101XX.RDM/A001_C001_0101XX.RDC/` with two `.R3D` segments and an `.RMD` (stub bytes). |
 | `usb-stick` | A USB stick: two JPEGs and a clip under `Backup/` and no camera folder. It stays `not_camera`. |
+| `zoom-recorder` | A Zoom field recorder: `FOLDER01/ZOOM0001.WAV` is a Broadcast Wave with a `bext` date (2026-10-23 10:00:01, its mtime a day later), `FOLDER02/ZOOM0002.WAV` a plain WAV dated by its mtime, and `ZOOM0001.hprj` an ignored project file. |

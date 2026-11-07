@@ -1,7 +1,8 @@
 import { appendFile, mkdir, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { CARDS_ROOT } from '../helpers/cards.ts';
-import { TINY_CLIP, writeTinyJpeg } from '../helpers/media.ts';
+import { TINY_CLIP, writeTinyJpeg, writeTinyWav } from '../helpers/media.ts';
+import type { BextTags } from '../helpers/media.ts';
 
 const KIB = 1024;
 const MIB = 1024 * KIB;
@@ -18,6 +19,8 @@ export interface FileSpec {
   jpeg?: { tags?: Tags; size?: number };
   /** A playable 2 s clip, so a real ffmpeg can thumbnail it (the image smoke test does). */
   mp4?: true;
+  /** A tiny RIFF WAVE; `bext` adds a Broadcast Wave chunk with the recorder's origination date and time. */
+  wav?: { bext?: BextTags };
   /** Opaque contents for files the importer ignores or only carries along. */
   bytes?: string;
 }
@@ -168,6 +171,14 @@ export const CARDS: Record<string, CardSpec> = {
       { path: 'A001_C001_0101XX.RDM/A001_C001_0101XX.RDC/A001_C001_0101XX.RMD', mtime: OCT_23, bytes: 'rmd' },
     ],
   },
+  'zoom-recorder': {
+    purpose: 'A Zoom field recorder: a Broadcast Wave with a bext date and a plain WAV, under FOLDER01 and FOLDER02, and a project file.',
+    files: [
+      { path: 'FOLDER01/ZOOM0001.WAV', mtime: OCT_24, wav: { bext: { date: '2026-10-23', time: '10:00:01' } } },
+      { path: 'FOLDER01/ZOOM0001.hprj', mtime: OCT_24, bytes: '<project/>' },
+      { path: 'FOLDER02/ZOOM0002.WAV', mtime: OCT_23, wav: {} },
+    ],
+  },
   'usb-stick': {
     purpose: 'A USB stick with photos and a clip under Backup/ and no camera folder: it stays not_camera.',
     files: [
@@ -196,6 +207,7 @@ async function writeFileSpec(root: string, spec: FileSpec): Promise<void> {
   await mkdir(path.dirname(file), { recursive: true });
   if (spec.jpeg) await writeJpeg(file, spec.jpeg);
   else if (spec.mp4) await writeFile(file, TINY_CLIP);
+  else if (spec.wav) await writeTinyWav(file, spec.wav);
   else await writeFile(file, spec.bytes ?? '');
   // Last, because writing tags resets the mtime; the mtime is part of the dedupe key.
   await utimes(file, spec.mtime, spec.mtime);
