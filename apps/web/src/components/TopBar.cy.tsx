@@ -1,4 +1,5 @@
 import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime.js';
+import type { ReactElement } from 'react';
 import {
   FakeEventSource,
   installFakeEventSource,
@@ -265,6 +266,8 @@ function tabTo(count: number, label: string): void {
 }
 const tabToSettings = (): void => tabTo(4, 'Settings');
 const rectOf = (selector: string) => cy.get(selector).first().then(($el) => $el[0]!.getBoundingClientRect());
+/** The bar in the app's own column (`app/(app)/layout.tsx`: `mx-auto max-w-5xl px-4`, 32 px of gutter), as every phone case mounts it. */
+const inColumn = (bar: ReactElement): ReactElement => <div className="mx-auto max-w-5xl px-4">{bar}</div>;
 
 /** The phone widths of the owner's Android, each with login on and off (off has no username and no Log out). */
 const PHONES: ReadonlyArray<readonly [number, number]> = [
@@ -282,7 +285,7 @@ describe('<TopBar> on a phone', () => {
       describe(`${width} px wide, login ${loginDisabled ? 'disabled' : 'enabled'}`, () => {
         beforeEach(() => {
           cy.viewport(width, height);
-          cy.mount(<TopBar username="admin" active="jobs" loginDisabled={loginDisabled} />);
+          cy.mount(inColumn(<TopBar username="admin" active="jobs" loginDisabled={loginDisabled} />));
         });
 
         it("keeps the bell on the nav pills' row", () => {
@@ -358,7 +361,7 @@ describe('<TopBar> on a phone', () => {
     describe(`at ${width} px with login enabled`, () => {
       beforeEach(() => {
         cy.viewport(width, 740);
-        cy.mount(<TopBar username="admin" active="dashboard" />);
+        cy.mount(inColumn(<TopBar username="admin" active="dashboard" />));
       });
 
       if (width < 300) {
@@ -412,7 +415,7 @@ describe('<TopBar> on a phone', () => {
     describe(`the end pills' focus rings at ${width} px`, () => {
       beforeEach(() => {
         cy.viewport(width, 740);
-        cy.mount(<TopBar username="admin" active="jobs" />);
+        cy.mount(inColumn(<TopBar username="admin" active="jobs" />));
       });
 
       it('leave the focused first pill 2 px inside the nav on its left', () => {
@@ -436,7 +439,7 @@ describe('<TopBar> on a phone', () => {
   describe('the brand', () => {
     it('is the icon alone below sm, named "AIM" in text', () => {
       cy.viewport(375, 812);
-      cy.mount(<TopBar username="admin" active="jobs" />);
+      cy.mount(inColumn(<TopBar username="admin" active="jobs" />));
       cy.get('header > div > span').first().should(($brand) => {
         expect($brand[0]!.getBoundingClientRect().width, 'width').to.be.at.most(24);
         expect($brand.text(), 'text').to.equal('AIM');
@@ -454,7 +457,7 @@ describe('<TopBar> on a phone', () => {
     beforeEach(() => {
       cy.intercept('POST', '/api/auth/logout', { statusCode: 403, body: { error: `CSRF token mismatch ${'x'.repeat(300)}` } });
       cy.viewport(360, 740);
-      cy.mount(<TopBar username="admin" active="jobs" />);
+      cy.mount(inColumn(<TopBar username="admin" active="jobs" />));
       cy.contains('button', 'Log out').click();
       cy.get('[role=alert]').should('be.visible');
     });
@@ -486,66 +489,100 @@ describe('<TopBar> on a phone', () => {
 const FONT_STACKS: ReadonlyArray<readonly [string, string]> = [
   ['the local fonts', ''],
   ['letter-spacing 0.1em', 'header nav a, header span { letter-spacing: 0.1em; }'],
-  ['text 115% larger', 'header nav a { font-size: 115% !important; }'],
+  ['pills 115% larger', 'header nav a { zoom: 1.15; }'],
 ];
 
-describe('<TopBar> on a 375 px phone with an unread count (the e2e 08-mobile guarantee)', () => {
+/** What the row leaves the nav, from the mounted layout: the row less the brand, the right group and the gaps, plus the nav's negative margins. */
+function roomForNav(nav: HTMLElement): number {
+  const row = nav.parentElement!;
+  const gap = Number.parseFloat(getComputedStyle(row).columnGap);
+  const margins = Number.parseFloat(getComputedStyle(nav).marginLeft) + Number.parseFloat(getComputedStyle(nav).marginRight);
+  const brand = row.children[0] as HTMLElement;
+  const right = row.children[2] as HTMLElement;
+  return row.clientWidth - brand.offsetWidth - right.offsetWidth - 2 * gap - margins;
+}
+
+/**
+ * The worst case the e2e 08-mobile lane meets: an iPhone X's 375 px less a classic 15 px page
+ * scrollbar is a 360 px viewport, and the app's column takes 32 px of gutter, so the bar is 328 px.
+ */
+const WORST_VIEWPORT = 360;
+
+describe('<TopBar> in the worst case of the e2e 08-mobile lane: a 328 px bar, one unread', () => {
   installFakeEventSource();
 
   beforeEach(() => {
     cy.intercept('GET', '/api/state', { statusCode: 200, body: emptyState });
-    cy.viewport(375, 812);
+    cy.viewport(WORST_VIEWPORT, 812);
   });
 
-  for (const [name, css] of FONT_STACKS) {
-    describe(`with ${name}`, () => {
-      beforeEach(() => {
-        // The dashboard, so the widest pill is the bold one; one unread, so the bell wears its pill.
-        cy.mount(
-          <PathnameContext.Provider value="/">
-            <style>{css}</style>
-            <EventsProvider initialUnread={1}>
-              <TopBar username="admin" />
-            </EventsProvider>
-          </PathnameContext.Provider>,
-        );
-      });
-
-      it('has every nav pill fully on screen', () => {
-        cy.get(PILL).should(($links) => {
-          const width = $links[0]!.ownerDocument.defaultView!.innerWidth;
-          const edges = $links.toArray().map((a) => a.getBoundingClientRect());
-          expect(edges.map((box) => box.left).filter((left) => left < 0)).to.deep.equal([]);
-          expect(edges.map((box) => box.right).filter((right) => right > width)).to.deep.equal([]);
+  for (const loginDisabled of [false, true]) {
+    for (const [name, css] of FONT_STACKS) {
+      describe(`login ${loginDisabled ? 'disabled' : 'enabled'}, with ${name}`, () => {
+        beforeEach(() => {
+          // The dashboard, so the widest pill is the bold one; one unread, so the bell wears its pill.
+          cy.mount(
+            <PathnameContext.Provider value="/">
+              <style>{css}</style>
+              <EventsProvider initialUnread={1}>
+                {inColumn(<TopBar username="admin" loginDisabled={loginDisabled} />)}
+              </EventsProvider>
+            </PathnameContext.Provider>,
+          );
         });
-      });
 
-      if (css === '') {
-        it("uses at most 85 % of the room the row leaves the nav, so a 15 % wider font still fits", () => {
+        it('is a 328 px bar', () => {
           cy.get(NAV).should(($nav) => {
-            const row = $nav[0]!.parentElement!;
-            const brand = row.children[0]!.getBoundingClientRect();
-            const right = row.children[2]!.getBoundingClientRect();
-            // The nav's -mx-1 takes 4 px back from the gap on each side.
-            const room = right.left - brand.right - 8;
-            expect($nav[0]!.scrollWidth).to.be.at.most(room * 0.85);
+            expect($nav[0]!.parentElement!.clientWidth).to.equal(328);
           });
         });
-      }
 
-      it('has every nav pill inside the nav, which needs no scrolling', () => {
-        cy.get(NAV).should(($nav) => {
-          expect($nav[0]!.scrollWidth).to.be.at.most($nav[0]!.clientWidth);
+        it('has every nav pill fully on screen', () => {
+          cy.get(PILL).should(($links) => {
+            const width = $links[0]!.ownerDocument.defaultView!.innerWidth;
+            const edges = $links.toArray().map((a) => a.getBoundingClientRect());
+            expect(edges.map((box) => box.left).filter((left) => left < 0)).to.deep.equal([]);
+            expect(edges.map((box) => box.right).filter((right) => right > width)).to.deep.equal([]);
+          });
         });
-      });
 
-      it('keeps the bell on the pills\' row', () => {
-        rectOf(PILL).then((pillBox) => {
-          rectOf(BELL).should((bellBox) => {
-            expect(Math.abs(centreOf(bellBox) - centreOf(pillBox))).to.be.at.most(1);
+        it('does not make the page scroll sideways', () => {
+          cy.document().should((doc) => {
+            expect(doc.documentElement.scrollWidth).to.be.at.most(doc.documentElement.clientWidth);
+          });
+        });
+
+        it('keeps every pill at least 24 px wide and tall', () => {
+          cy.get(PILL).should(($links) => {
+            const boxes = $links.toArray().map((a) => a.getBoundingClientRect());
+            expect(Math.min(...boxes.map((box) => box.width)), 'narrowest').to.be.at.least(24);
+            expect(Math.min(...boxes.map((box) => box.height)), 'shortest').to.be.at.least(24);
+          });
+        });
+
+        if (css === '') {
+          it('needs at most 85 % of the room the row leaves it, so a 15 % wider font still fits', () => {
+            cy.get(NAV).should(($nav) => {
+              expect($nav[0]!.scrollWidth).to.be.at.most(roomForNav($nav[0]!) * 0.85);
+            });
+          });
+        }
+
+        it('has every nav pill inside the nav, which needs no scrolling', () => {
+          cy.get(NAV).should(($nav) => {
+            expect($nav[0]!.scrollWidth).to.be.at.most($nav[0]!.clientWidth);
+          });
+        });
+
+        it("keeps the bell on the pills' row", () => {
+          rectOf(PILL).then((pillBox) => {
+            rectOf(BELL).should((bellBox) => {
+              expect(Math.abs(centreOf(bellBox) - centreOf(pillBox))).to.be.at.most(1);
+            });
           });
         });
       });
-    });
+    }
   }
 });
+
