@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { FolderLayoutSchema, refineLayout, resolvePath, validateLayout } from '@aim/core/layout';
+import { FolderLayoutSchema, cardRootFor, keepsCardTree, refineLayout, resolvePath, resolveSupportPath, validateLayout } from '@aim/core/layout';
 import type { MediaKind } from '@aim/core/media';
 import { formatBytes } from '@aim/core/notifications';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
@@ -27,6 +27,8 @@ export const FolderConfigSchema = FolderLayoutSchema.extend({
   collision: z.enum(['suffix', 'skip', 'overwrite']).default('suffix'),
   verify: z.enum(['off', 'stream', 'reread']).default('stream'),
   write_manifest: z.boolean().default(false),
+  // Every file under the camera folders, not only the media and their sidecars: the card's support files too (R482). Implies `sidecars`.
+  copy_all_files: z.boolean().default(false),
 }).superRefine(refineLayout);
 export type FolderConfig = z.infer<typeof FolderConfigSchema>;
 
@@ -61,8 +63,15 @@ async function statOrUndefined(p: string): Promise<fs.Stats | undefined> {
 
 const optionalRoot = (value: string | undefined): string | undefined => (value === undefined || value.trim() === '' ? undefined : value);
 
-/** Where a kind of file goes: its own root when one is set, else `root`. */
+/** The Card mirror preset copies a card's tree whole under one root: the kind roots do not apply. */
+const isCardMirror = (cfg: Pick<FolderConfig, 'preset'>): boolean => cfg.preset === 'card_mirror';
+
+/** Whether sidecars are copied beside every clip: the `sidecars` option, or `copy_all_files`, which copies the whole tree. */
+const copiesSidecars = (cfg: Pick<FolderConfig, 'sidecars' | 'copy_all_files'>): boolean => cfg.sidecars || cfg.copy_all_files;
+
+/** Where a kind of file goes: its own root when one is set (the Card mirror preset has none), else `root`. */
 function rootFor(cfg: FolderConfig, kind: MediaKind): string {
+  if (isCardMirror(cfg)) return cfg.root;
   if (kind === 'video') return optionalRoot(cfg.videos_root) ?? cfg.root;
   if (kind === 'audio') return optionalRoot(cfg.audio_root) ?? cfg.root;
   return cfg.root;
@@ -92,6 +101,16 @@ export function folderRoots(instances: ExporterInstance[]): string[] {
       return parsed.success ? rootsOf(parsed.data) : [];
     });
   return [...new Set(roots)];
+}
+
+/**
+ * The folder one card's files of a job start from for this instance: `<root>/<import_date> <card>` under the Card mirror
+ * preset (any layout whose folder template holds `{card_path}`, the folders above that level), else the root the file's
+ * kind goes to. The ASC MHL history of a mirrored card sits here (Task 97b). Every file of a card gives the same folder;
+ * `file` is any of them (it only supplies the card and the job's import date).
+ */
+export function cardRootOf(cfg: FolderConfig, ctx: Pick<ExportContext, 'tokenContext'>, file: MediaFile): string {
+  return path.resolve(rootFor(cfg, file.kind), cardRootFor('/', cfg, ctx.tokenContext(file)).slice(1));
 }
 
 /** Why `root` cannot take files, or undefined. A missing root is created when `create_root` is on. */
@@ -334,9 +353,23 @@ class FolderExport {
 
   /** Native destination path: the layout is rendered under '/' and joined onto the configured root. */
   private destination(file: MediaFile): { root: string; dest: string } {
-    const root = rootFor(this.cfg, file.kind);
-    const rel = resolvePath('/', this.cfg, this.ctx.tokenContext(file), path.posix.extname(file.relpath));
+    // A support file goes to `root`: it is no video or audio, whatever its extension looks like.
+    const root = file.support === true ? this.cfg.root : rootFor(this.cfg, file.kind);
+    const tokens = this.ctx.tokenContext(file);
+    // A support file keeps the card's own name, in the folder a media file of its date would get, then its folders on the card.
+    const rel = file.support === true
+      ? resolveSupportPath('/', this.cfg, tokens)
+      : resolvePath('/', this.cfg, tokens, path.posix.extname(file.relpath));
     return { root, dest: path.resolve(root, rel.slice(1)) };
+  }
+
+  /**
+   * The folder a clip's sidecar lands in. Beside the clip, normally. A layout that keeps the card's tree (`{card_path}`)
+   * puts it at its own folder on the card, so the maker's structure survives (P2 keeps its XML in CLIP, its proxy in PROXY).
+   */
+  private sidecarFolder(at: SidecarCopy, relpath: string): string {
+    if (!keepsCardTree(this.cfg)) return path.dirname(at.dest);
+    return path.dirname(this.destination({ ...at.file, relpath }).dest);
   }
 
   private checkRoot(root: string): Promise<string | undefined> {
@@ -476,7 +509,7 @@ class FolderExport {
    * (a retry), so only its essential files are wanted, and one already there as it should be is left alone.
    */
   private async copySidecars(at: SidecarCopy, again = false): Promise<string | undefined> {
-    const wanted = (at.file.sidecars ?? []).filter((relpath) => isEssentialSidecar(relpath) || (this.cfg.sidecars && !again));
+    const wanted = (at.file.sidecars ?? []).filter((relpath) => isEssentialSidecar(relpath) || (copiesSidecars(this.cfg) && !again));
     const lost = await Promise.all(wanted.map((relpath) => this.copySidecar(relpath, at, again)));
     return lost.find((message) => message !== undefined);
   }
@@ -488,12 +521,14 @@ class FolderExport {
    * (`sidecarSources`).
    */
   private async copySidecar(relpath: string, at: SidecarCopy, again: boolean): Promise<string | undefined> {
-    const to = path.join(path.dirname(at.dest), sidecarName(at.file.relpath, relpath, path.basename(at.dest), at.suffix));
+    const to = path.join(this.sidecarFolder(at, relpath), sidecarName(at.file.relpath, relpath, path.basename(at.dest), at.suffix));
     // `file.path` is `dest` by now: the places are those of the clip as it was read.
     const clip = { relpath: at.file.relpath, path: at.src, sourcePath: at.file.sourcePath };
     const essential = isEssentialSidecar(relpath);
     try {
       const verify = this.cfg.verify !== 'off' && essential;
+      // The sidecar's own folder on the card (a layout that keeps the card's tree) may not be there yet.
+      await fs.promises.mkdir(path.dirname(to), { recursive: true });
       await firstPresent(sidecarSources(clip, relpath), (from) => copySidecarFrom(from, to, at.place, verify, again));
       return undefined;
     } catch (err) {

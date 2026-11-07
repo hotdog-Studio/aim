@@ -158,6 +158,23 @@ export function failureText(results: ExportResultRow[]): string | null {
   return parts.length > 0 ? parts.join('; ') : null;
 }
 
+/** A support file (R482): it rides the pipeline like a media file, but is no photo, video or audio of the job. */
+export const isSupport = (p: PendingFile): boolean => p.scanned.support !== undefined;
+
+/** The files the job counts as its own (`files_total`): the support files are copied along and counted in the bytes only. */
+export const countedFiles = (pending: readonly PendingFile[]): PendingFile[] => pending.filter((p) => !isSupport(p));
+
+/**
+ * The status and reason a settled file's row is written with. A support file that landed (or was found at the
+ * destination) stays `ignored` / `support` on the Files tab, as the scan listed it: it is no imported photo. A failure
+ * of its copy shows as for any file (the job is `partial`, a retry copies it), but keeps the reason `support`, so the
+ * tallies never take it for a photo.
+ */
+function rowStatus(p: PendingFile, status: FinalFileStatus): { status: string; reason: string | null } {
+  if (isSupport(p)) return { status: status === 'imported' || status === 'skipped' ? 'ignored' : status, reason: 'support' };
+  return { status, reason: status === 'skipped' ? 'at_destination' : null };
+}
+
 /**
  * Writes a file's final status (its error: the instances' failures, else `fallback`). A file every
  * instance that ran for it did or skipped enters the dedupe index at once (R23); one they all
@@ -168,8 +185,7 @@ export function settleFile(st: JobState, p: PendingFile, status: FinalFileStatus
   st.deps.db
     .update(jobFiles)
     .set({
-      status,
-      reason: status === 'skipped' ? 'at_destination' : null,
+      ...rowStatus(p, status),
       checksum: p.media?.checksum ?? null,
       error: failureText(p.results) ?? fallback ?? null,
     })
@@ -188,7 +204,7 @@ export function settleFile(st: JobState, p: PendingFile, status: FinalFileStatus
     })
     .onConflictDoNothing()
     .run();
-  if (status === 'imported') st.progress.fileImported();
+  if (status === 'imported' && !isSupport(p)) st.progress.fileImported();
 }
 
 /**
@@ -251,6 +267,12 @@ export function landed(p: PendingFile, instanceId?: string): boolean {
   return (p.retry?.landed.length ?? 0) > 0;
 }
 
+/** A support file keeps its reason, so it stays retryable and out of the media tallies; any other file is `read_error`, unless it landed elsewhere. */
+function readErrorReason(p: PendingFile): string | null {
+  if (isSupport(p)) return 'support';
+  return landed(p) ? null : 'read_error';
+}
+
 /**
  * The card could not be read for this file: `failed` / `read_error`, never partial (R22). A file
  * that landed elsewhere ends plain `failed` with the error instead, so a retry offers it again.
@@ -259,7 +281,7 @@ export function markReadError(st: JobState, p: PendingFile, error: string): void
   p.final = 'failed';
   st.deps.db
     .update(jobFiles)
-    .set({ status: 'failed', reason: landed(p) ? null : 'read_error', error })
+    .set({ status: 'failed', reason: readErrorReason(p), error })
     .where(eq(jobFiles.id, p.rowId))
     .run();
   st.log('warn', `Cannot read ${p.scanned.relpath}: ${error}`);

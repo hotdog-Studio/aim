@@ -8,7 +8,7 @@ import type { JsonSchema } from './schema-form.ts';
 const FOLDER_LAYOUT_KEYS: readonly string[] = FolderLayoutSchema.keyof().options;
 
 /** Every key the layout editor shows besides the roots, in its order: the folder layout, then how files land. */
-export const LAYOUT_KEYS: readonly string[] = [...FOLDER_LAYOUT_KEYS, 'collision', 'verify', 'write_manifest'];
+export const LAYOUT_KEYS: readonly string[] = [...FOLDER_LAYOUT_KEYS, 'copy_all_files', 'collision', 'verify', 'write_manifest'];
 
 /** The root pickers the editor shows for a type whose schema declares `root`. */
 const ROOT_KEYS: readonly string[] = ['root', 'videos_root', 'audio_root'];
@@ -16,6 +16,7 @@ const ROOT_KEYS: readonly string[] = ['root', 'videos_root', 'audio_root'];
 /** What the folder exporter applies while a key is unset, for a key whose property declares no default. */
 export const LAYOUT_DEFAULTS: Readonly<Record<string, string | boolean>> = {
   ...FolderLayoutSchema.parse({}),
+  copy_all_files: false,
   collision: 'suffix',
   verify: 'stream',
   write_manifest: false,
@@ -67,9 +68,23 @@ export function presetOf(preset: unknown, folderTemplate: string, prop?: JsonSch
   return LAYOUT_PRESETS[id].folderTemplate === folderTemplate ? id : 'custom';
 }
 
-/** The config with a preset chosen: a preset brings its folder template; Custom keeps the one there is. */
-export function withPreset(value: Config, id: PresetId): Record<string, unknown> {
-  return id === 'custom' ? { ...value, preset: id } : { ...value, preset: id, folder_template: LAYOUT_PRESETS[id].folderTemplate };
+/**
+ * The keys the Card mirror preset leaves unused, because it copies the card's tree whole under one root: the roots by kind,
+ * the kind folders and the RAW subfolder. The editor hides them while the preset is shown.
+ */
+export const MIRRORED_KEYS: readonly string[] = ['videos_root', 'audio_root', 'split_kind', 'raw_subfolder'];
+
+/** Whether the shown preset is the Card mirror. */
+export const isMirror = (preset: PresetId): boolean => preset === 'card_mirror';
+
+/**
+ * The config with a preset chosen: a preset brings its folder template; Custom keeps the one there is. The Card mirror
+ * also turns `copy_all_files` on when the type has the option (`fields`): a mirror that left the card's other files behind
+ * would not be one. The option stays independent afterwards.
+ */
+export function withPreset(value: Config, id: PresetId, fields: LayoutFields = {}): Record<string, unknown> {
+  const chosen = id === 'custom' ? { ...value, preset: id } : { ...value, preset: id, folder_template: LAYOUT_PRESETS[id].folderTemplate };
+  return isMirror(id) && Object.hasOwn(fields, 'copy_all_files') ? { ...chosen, copy_all_files: true } : chosen;
 }
 
 /**

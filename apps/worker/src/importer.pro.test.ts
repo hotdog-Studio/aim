@@ -143,6 +143,7 @@ describe('pro cards through the worker', () => {
         'DCIM/100MSDCF/DSC00001.JPG': 'imported',
         'PRIVATE/M4ROOT/CLIP/C0001.MP4': 'imported',
         'PRIVATE/M4ROOT/CLIP/C0001M01.XML': 'ignored/sidecar',
+        'PRIVATE/M4ROOT/MEDIAPRO.XML': 'ignored/support',
         'PRIVATE/M4ROOT/SUB/C0001S03.MP4': 'ignored/sidecar',
       });
     });

@@ -84,6 +84,17 @@ describe('countsFromRows', () => {
     expect(countsFromRows(rows, [])).toMatchObject({ photos: 1, videos: 0, audio: 2 });
   });
 
+  it('leaves a support file out of the photo, video and audio tallies, whatever became of its copy, and counts it as ignored when it landed', () => {
+    const rows = [
+      row('DCIM/100/A.JPG', 'imported'),
+      row('XDROOT/MEDIAPRO.XML', 'ignored', { reason: 'support' }),
+      row('XDROOT/DISCMETA.XML', 'failed', { reason: 'support' }),
+      row('XDROOT/INDEX.BIN', 'partial', { reason: 'support' }),
+    ];
+    const counts = countsFromRows(rows, []);
+    expect([counts.photos, counts.videos, counts.audio, counts.ignored, counts.failed, counts.imported]).toEqual([1, 0, 0, 1, 1, 1]);
+  });
+
   it('is all zeros for an empty job', () => {
     expect(countsFromRows([], [])).toEqual(zero);
   });

@@ -9,7 +9,7 @@ import type { TestContextOptions, TestExportContext } from '../../test/helpers/c
 import { freeBytes, isMountpoint } from '../fsutil.ts';
 import { hashFile } from '../hash.ts';
 import { claimedCount } from './claims.ts';
-import { FolderConfigSchema, SKIP_COLLISION_ERROR, folderExporter, folderRoots, withSuffix } from './folder.ts';
+import { FolderConfigSchema, SKIP_COLLISION_ERROR, cardRootOf, folderExporter, folderRoots, withSuffix } from './folder.ts';
 
 const MTIME = Date.UTC(2026, 9, 23, 14, 30, 12);
 const TAKEN = { year: 2026, month: 10, day: 23, hour: 14, minute: 30, second: 12 };
@@ -771,6 +771,182 @@ describe('export', () => {
     const results = await runExport({ create_root: false }, [await cardFile(ARW, 'raw')]);
     expect(results).toMatchObject([{ status: 'failed', error: `Root does not exist: ${root}` }]);
     expect(existsSync(root)).toBe(false);
+  });
+});
+
+describe('card mirror and copy_all_files (Task 96)', () => {
+  const MIRROR = { preset: 'card_mirror', folder_template: '{import_date} {card}/{card_path}' };
+  const P2 = 'CONTENTS/VIDEO/0001AB.MXF';
+  const P2_SIDECARS = ['CONTENTS/AUDIO/0001AB00.MXF', 'CONTENTS/CLIP/0001AB.XML', 'CONTENTS/ICON/0001AB.BMP', 'CONTENTS/PROXY/0001AB.MP4'];
+  const support = (relpath: string, content = relpath): Promise<MediaFile> => cardFile(relpath, content, { support: true });
+  /** `<root>/<import date> TEST`: where the mirror puts this job's card. */
+  const mirrored = (ctx: TestExportContext, file: MediaFile, ...rest: string[]): string =>
+    path.join(root, `${ctx.render('{import_date}', file)} TEST`, ...rest);
+  const p2Clip = async (): Promise<MediaFile> => {
+    await Promise.all(P2_SIDECARS.map((s) => cardFile(s, `bytes of ${s}`)));
+    return cardFile(P2, 'video', { kind: 'video', sidecars: P2_SIDECARS });
+  };
+
+  it('has the option off by default, and the preset is a valid one', () => {
+    expect(FolderConfigSchema.parse({})).toMatchObject({ copy_all_files: false });
+    expect(FolderConfigSchema.safeParse({ root, ...MIRROR, copy_all_files: true }).success).toBe(true);
+  });
+
+  describe('the Card mirror preset', () => {
+    it('puts a clip at its own folder on the card, under the import date and the card', async () => {
+      const ctx = context();
+      const clip = await p2Clip();
+      const [result] = await runExport(MIRROR, [clip], ctx);
+      expect([result?.status, result?.location]).toEqual(['done', mirrored(ctx, clip, 'CONTENTS', 'VIDEO', '0001AB.MXF')]);
+    });
+
+    it('lays a clip, its sidecars and a support file out exactly as the card has them', async () => {
+      const ctx = context();
+      const clip = await p2Clip();
+      const lastclip = await support('CONTENTS/LASTCLIP.TXT', '0001AB');
+      await runExport({ ...MIRROR, copy_all_files: true }, [clip, lastclip], ctx);
+      const files = (await readdir(mirrored(ctx, clip), { recursive: true, withFileTypes: true }))
+        .filter((e) => e.isFile())
+        .map((e) => path.relative(mirrored(ctx, clip), path.join(e.parentPath, e.name)).split(path.sep).join('/'))
+        .sort((a, b) => a.localeCompare(b));
+      expect(files).toEqual([...P2_SIDECARS, P2, 'CONTENTS/LASTCLIP.TXT'].sort((a, b) => a.localeCompare(b)));
+    });
+
+    it('copies each file’s own bytes and time', async () => {
+      const ctx = context();
+      const clip = await p2Clip();
+      await runExport({ ...MIRROR, copy_all_files: true }, [clip], ctx);
+      const xml = mirrored(ctx, clip, ...'CONTENTS/CLIP/0001AB.XML'.split('/'));
+      expect([await text(xml), Math.round((await stat(xml)).mtimeMs)]).toEqual(['bytes of CONTENTS/CLIP/0001AB.XML', MTIME]);
+    });
+
+    it('copies the sidecars without the sidecars option, as copy_all_files copies the whole tree', async () => {
+      const ctx = context();
+      const clip = await p2Clip();
+      await runExport({ ...MIRROR, copy_all_files: true, sidecars: false }, [clip], ctx);
+      expect(existsSync(mirrored(ctx, clip, 'CONTENTS', 'ICON', '0001AB.BMP'))).toBe(true);
+    });
+
+    it('with the option off still keeps the tree, and copies the clip’s essential audio but no other sidecar', async () => {
+      const ctx = context();
+      const clip = await p2Clip();
+      await runExport({ ...MIRROR, copy_all_files: false, sidecars: false }, [clip], ctx);
+      expect([existsSync(mirrored(ctx, clip, 'CONTENTS', 'VIDEO', '0001AB.MXF')), existsSync(mirrored(ctx, clip, 'CONTENTS', 'AUDIO', '0001AB00.MXF')), existsSync(mirrored(ctx, clip, 'CONTENTS', 'ICON', '0001AB.BMP'))]).toEqual([true, true, false]);
+    });
+
+    it('ignores videos_root, audio_root, split_kind and raw_subfolder: the tree is copied whole', async () => {
+      const ctx = context();
+      const videos = path.join(dir, 'videos');
+      const clip = await p2Clip();
+      const raw = await cardFile('DCIM/100A/DSC1.ARW', 'raw');
+      const [video, still] = await runExport(
+        { ...MIRROR, videos_root: videos, audio_root: path.join(dir, 'audio'), split_kind: true, raw_subfolder: 'RAW' },
+        [clip, raw],
+        ctx,
+      );
+      expect([video?.location, still?.location, existsSync(videos)]).toEqual([
+        mirrored(ctx, clip, 'CONTENTS', 'VIDEO', '0001AB.MXF'),
+        mirrored(ctx, clip, 'DCIM', '100A', 'DSC1.ARW'),
+        false,
+      ]);
+    });
+
+    it('is not split by roots in validate and in the roots it lists', () => {
+      const instance = { id: 'nas', type: 'folder', name: 'NAS', enabled: true, order: 0, config: { root: '/a', ...MIRROR, videos_root: '/b', audio_root: '/c' } };
+      expect(folderRoots([instance])).toEqual(['/a']);
+    });
+
+    it('gives a second card with the same clip names its own _n, its sidecars the same _n (the rule is unchanged)', async () => {
+      const ctx = context();
+      const sony = ['PRIVATE/M4ROOT/CLIP/C0001M01.XML', 'PRIVATE/M4ROOT/SUB/C0001S03.MP4'];
+      const first = await (async () => {
+        await Promise.all(sony.map((s) => cardFile(s, `A ${s}`)));
+        return cardFile('PRIVATE/M4ROOT/CLIP/C0001.MP4', 'clip A', { kind: 'video', sidecars: sony });
+      })();
+      const cardB = path.join(dir, 'card-b');
+      await Promise.all(sony.map((s) => cardFile(s, `B ${s}`, {}, cardB)));
+      const second = await cardFile('PRIVATE/M4ROOT/CLIP/C0001.MP4', 'clip B!', { kind: 'video', sidecars: sony }, cardB);
+      await runExport({ ...MIRROR, copy_all_files: true }, [first, second], ctx);
+      const at = (...p: string[]) => mirrored(ctx, first, 'PRIVATE', 'M4ROOT', ...p);
+      const sorted = (names: string[]): string[] => [...names].sort((a, b) => a.localeCompare(b));
+      expect([sorted(await readdir(at('CLIP'))), sorted(await readdir(at('SUB')))]).toEqual([
+        sorted(['C0001.MP4', 'C0001M01.XML', 'C0001M01_1.XML', 'C0001_1.MP4']),
+        sorted(['C0001S03.MP4', 'C0001S03_1.MP4']),
+      ]);
+    });
+  });
+
+  describe('support files', () => {
+    it('are copied only with copy_all_files, at their folder on the card', async () => {
+      const ctx = context();
+      const file = await support('XDROOT/MEDIAPRO.XML', '<MediaProfile/>');
+      const [result] = await runExport({ ...MIRROR, copy_all_files: true }, [file], ctx);
+      expect([result?.status, result?.location, await text(mirrored(ctx, file, 'XDROOT', 'MEDIAPRO.XML'))]).toEqual([
+        'done',
+        mirrored(ctx, file, 'XDROOT', 'MEDIAPRO.XML'),
+        '<MediaProfile/>',
+      ]);
+    });
+
+    it('under a date layout land in the folder a media file of their date would get, then at their card path, under the card’s name (R521)', async () => {
+      const file = await support('CONTENTS/LASTCLIP.TXT', '0001AB');
+      const [result] = await runExport({ copy_all_files: true, filename_template: '{date}_{filename}', lowercase_ext: true }, [file]);
+      expect(result?.location).toBe(dated('CONTENTS', 'LASTCLIP.TXT'));
+    });
+
+    it('under a layout that holds {card_path} follow the template alone', async () => {
+      const file = await support('CONTENTS/LASTCLIP.TXT');
+      const [result] = await runExport({ copy_all_files: true, folder_template: 'x/{card_path}' }, [file]);
+      expect(result?.location).toBe(path.join(root, 'x', 'CONTENTS', 'LASTCLIP.TXT'));
+    });
+
+    it('are verified like media: a copy that is not the source never reaches its name', async () => {
+      const ctx = context();
+      const file = await support('XDROOT/MEDIAPRO.XML', 'x'.repeat(2000));
+      const spy = flipFirstWrittenByte();
+      const [result] = await runExport({ ...MIRROR, copy_all_files: true, verify: 'reread' }, [file], ctx);
+      spy.mockRestore();
+      expect([result?.status, existsSync(mirrored(ctx, file, 'XDROOT', 'MEDIAPRO.XML'))]).toEqual(['failed', false]);
+    });
+
+    it('are verified when copied, and listed in the manifest of their folder', async () => {
+      const ctx = context();
+      const file = await support('XDROOT/MEDIAPRO.XML', '<MediaProfile/>');
+      const [result] = await runExport({ ...MIRROR, copy_all_files: true, verify: 'reread', write_manifest: true }, [file], ctx);
+      const manifest = await text(mirrored(ctx, file, 'XDROOT', '.aim-manifest.xxh128'));
+      expect([result?.verified, manifest]).toEqual([true, `${file.checksum}  MEDIAPRO.XML\n`]);
+    });
+
+    it('skip a second copy already there, as media do', async () => {
+      const ctx = context();
+      const file = await support('XDROOT/MEDIAPRO.XML');
+      await runExport({ ...MIRROR, copy_all_files: true }, [file], ctx);
+      const [again] = await runExport({ ...MIRROR, copy_all_files: true }, [await support('XDROOT/MEDIAPRO.XML')], ctx);
+      expect(again?.status).toBe('skipped');
+    });
+  });
+
+  describe('cardRootOf', () => {
+    it('is <root>/<import date> <card> for the mirror, whatever the file', async () => {
+      const ctx = context();
+      const a = await cardFile('DCIM/100A/A.JPG', 'a');
+      const b = await support('PRIVATE/M4ROOT/MEDIAPRO.XML');
+      const cfg = FolderConfigSchema.parse({ root, ...MIRROR });
+      expect([cardRootOf(cfg, ctx, a), cardRootOf(cfg, ctx, b)]).toEqual([mirrored(ctx, a), mirrored(ctx, a)]);
+    });
+
+    it('is the root for every other layout', async () => {
+      const ctx = context();
+      const a = await cardFile('DCIM/100A/A.JPG', 'a');
+      expect(cardRootOf(FolderConfigSchema.parse({ root }), ctx, a)).toBe(root);
+    });
+
+    it('is where a mirrored file lands', async () => {
+      const ctx = context();
+      const a = await cardFile('DCIM/100A/A.JPG', 'a');
+      const [result] = await runExport(MIRROR, [a], ctx);
+      expect(result?.location?.startsWith(cardRootOf(FolderConfigSchema.parse({ root, ...MIRROR }), ctx, a) + path.sep)).toBe(true);
+    });
   });
 });
 

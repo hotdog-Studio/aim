@@ -3,12 +3,14 @@ import { ApiError } from './api.ts';
 import {
   LAYOUT_DEFAULTS,
   LAYOUT_KEYS,
+  MIRRORED_KEYS,
   choicesOf,
   flagSetting,
   insertAt,
   layoutPart,
   layoutProblems,
   layoutSchemaSplit,
+  isMirror,
   presetOf,
   previewProblem,
   previewRequest,
@@ -22,7 +24,7 @@ describe('the layout keys and their defaults', () => {
   it('lists every key the editor shows, the folder layout first', () => {
     expect(LAYOUT_KEYS).toEqual([
       'preset', 'folder_template', 'filename_template', 'split_kind', 'raw_subfolder', 'sidecars', 'lowercase_ext',
-      'date_source', 'unknown_date_folder', 'collision', 'verify', 'write_manifest',
+      'date_source', 'unknown_date_folder', 'copy_all_files', 'collision', 'verify', 'write_manifest',
     ]);
   });
 
@@ -37,6 +39,7 @@ describe('the layout keys and their defaults', () => {
       lowercase_ext: false,
       date_source: 'capture',
       unknown_date_folder: 'Unsorted',
+      copy_all_files: false,
       collision: 'suffix',
       verify: 'stream',
       write_manifest: false,
@@ -110,6 +113,22 @@ describe('presets', () => {
     expect(withPreset(value, 'flat')).toEqual({ root: '/import', preset: 'flat', folder_template: '' });
     expect(withPreset(value, 'custom')).toEqual({ root: '/import', preset: 'custom', folder_template: 'mine' });
     expect(value).toEqual({ root: '/import', folder_template: 'mine' });
+  });
+
+  it('brings the Card mirror’s folder template and turns copy_all_files on when the type has it, leaving the option free afterwards', () => {
+    const fields = { copy_all_files: { type: 'boolean' } };
+    const mirror = withPreset({ root: '/import', folder_template: 'mine' }, 'card_mirror', fields);
+    expect(mirror).toEqual({ root: '/import', preset: 'card_mirror', folder_template: '{import_date} {card}/{card_path}', copy_all_files: true });
+    // The user may turn it off again; choosing another preset does not touch it.
+    expect(withPreset({ ...mirror, copy_all_files: false }, 'card_mirror', fields)).toMatchObject({ copy_all_files: true });
+    expect(withPreset(mirror, 'year_month', fields)).toEqual({ root: '/import', preset: 'year_month', folder_template: '{YYYY}/{MM}', copy_all_files: true });
+  });
+
+  it('leaves copy_all_files out for a type without the option (rclone), and shows the mirror from its own template', () => {
+    expect(withPreset({}, 'card_mirror', { folder_template: { type: 'string' } })).toEqual({ preset: 'card_mirror', folder_template: '{import_date} {card}/{card_path}' });
+    expect(presetOf('card_mirror', '{import_date} {card}/{card_path}')).toBe('card_mirror');
+    expect(presetOf('card_mirror', '{import_date} {card}')).toBe('custom');
+    expect([isMirror('card_mirror'), isMirror('custom'), MIRRORED_KEYS]).toEqual([true, false, ['videos_root', 'audio_root', 'split_kind', 'raw_subfolder']]);
   });
 
   it('turns a typed folder template Custom, unless it is the shown preset’s own', () => {

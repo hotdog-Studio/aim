@@ -339,3 +339,88 @@ describe('a Blackmagic card at its top level', () => {
     expect(out.map((x) => x.relpath)).toEqual(['CLIP_0001.braw', 'CLIP_0001.sidecar']);
   });
 });
+
+describe('support files (R482)', () => {
+  const marking = { ...defaults, supportInstances: ['mirror'] };
+  const supportOf = (files: ScannedFile[]): string[] => files.filter((x) => x.support !== undefined).map((x) => x.relpath);
+
+  it.each([
+    ['p2', ['CONTENTS/LASTCLIP.TXT']],
+    ['sony-xavc', ['PRIVATE/M4ROOT/MEDIAPRO.XML']],
+    ['xdroot', ['XDROOT/DISCMETA.XML', 'XDROOT/MEDIAPRO.XML']],
+    ['canon-cinema', ['CONTENTS/CLIPS001/A001C001_261023AB_CANON/A001C001_261023AB_CANON.CIF']],
+    ['avchd', [
+      'PRIVATE/AVCHD/BDMV/CLIPINF/00000.CPI',
+      'PRIVATE/AVCHD/BDMV/INDEX.BDM',
+      'PRIVATE/AVCHD/BDMV/MOVIEOBJ.BDM',
+      'PRIVATE/AVCHD/BDMV/PLAYLIST/00000.MPL',
+    ]],
+  ])('marks what the %s card holds besides media and sidecars as support, ignored with the reason support', async (card, expected) => {
+    const out = await scanCard(card, marking);
+    expect(supportOf(out)).toEqual(expected);
+    expect(out.filter((x) => x.support !== undefined).map((x) => x.classification)).toEqual(expected.map(() => ({ status: 'ignored', reason: 'support' })));
+  });
+
+  it('never makes a sidecar, a pending clip or a hidden file one', async () => {
+    const out = await scanStub(
+      ['PRIVATE/M4ROOT/CLIP/C0001.MP4', 'PRIVATE/M4ROOT/CLIP/C0001M01.XML', 'PRIVATE/M4ROOT/SUB/C0001S03.MP4', 'PRIVATE/M4ROOT/._MEDIAPRO.XML', 'PRIVATE/M4ROOT/.hidden/INDEX.BIN', 'PRIVATE/M4ROOT/MEDIAPRO.XML'],
+      marking,
+    );
+    expect(out.map((x) => [x.relpath, 'reason' in x.classification ? [x.classification.status, x.classification.reason].join('/') : x.classification.status])).toEqual([
+      ['PRIVATE/M4ROOT/._MEDIAPRO.XML', 'ignored/hidden'],
+      ['PRIVATE/M4ROOT/.hidden/INDEX.BIN', 'ignored/hidden'],
+      ['PRIVATE/M4ROOT/CLIP/C0001.MP4', 'pending'],
+      ['PRIVATE/M4ROOT/CLIP/C0001M01.XML', 'ignored/sidecar'],
+      ['PRIVATE/M4ROOT/MEDIAPRO.XML', 'ignored/support'],
+      ['PRIVATE/M4ROOT/SUB/C0001S03.MP4', 'ignored/sidecar'],
+    ]);
+  });
+
+  it('is an orphan sidecar once its clip is gone: a THM or XML with nothing to belong to', async () => {
+    const out = await scanStub(['PRIVATE/M4ROOT/CLIP/C0002M01.XML', 'DCIM/100GOPRO/GX010001.THM'], marking);
+    expect(supportOf(out)).toEqual(['DCIM/100GOPRO/GX010001.THM', 'PRIVATE/M4ROOT/CLIP/C0002M01.XML']);
+  });
+
+  it('leaves a file outside the camera roots alone, and the top-level files of a card without roots', async () => {
+    const out = await scanStub(['Backup/notes.txt', 'DCIM/100A/notes.txt'], { ...marking, requireDcim: false });
+    expect(supportOf(out)).toEqual(['DCIM/100A/notes.txt']);
+  });
+
+  it('marks nothing without the option: an upload sends no camera folders, so a file there stays file_type', async () => {
+    const out = await scanCard('sony-xavc', defaults);
+    expect([supportOf(out), byPath(out, 'PRIVATE/M4ROOT/MEDIAPRO.XML').classification]).toEqual([[], { status: 'ignored', reason: 'file_type' }]);
+  });
+
+  describe('which instances are due the file', () => {
+    const known = (...exporters: string[]): Map<string, ImportedEntry> =>
+      new Map([[dedupeKey('vol', 'XDROOT/MEDIAPRO.XML', 10, 100), { jobId: 4, exporters: new Set(exporters) }]]);
+    const dueOf = async (opts: Partial<typeof marking>): Promise<readonly string[] | undefined> =>
+      byPath(await scanStub(['XDROOT/MEDIAPRO.XML'], { ...marking, ...opts }), 'XDROOT/MEDIAPRO.XML').support?.due;
+
+    it('is every instance that copies all files for a file nobody has', async () => {
+      expect(await dueOf({ supportInstances: ['a', 'b'] })).toEqual(['a', 'b']);
+    });
+
+    it('is none when no instance copies all files: the file is still listed as support', async () => {
+      expect(await dueOf({ supportInstances: [] })).toEqual([]);
+    });
+
+    it('is the instances with no record of the file', async () => {
+      expect(await dueOf({ supportInstances: ['a', 'b'], imported: known('a') })).toEqual(['b']);
+    });
+
+    it('is none when every such instance has the file, so a second import copies nothing', async () => {
+      expect(await dueOf({ supportInstances: ['a', 'b'], imported: known('a', 'b') })).toEqual([]);
+    });
+
+    it('is none for a file indexed before per-instance records existed', async () => {
+      const all = new Map<string, ImportedEntry>([[dedupeKey('vol', 'XDROOT/MEDIAPRO.XML', 10, 100), { jobId: 4, exporters: 'all' }]]);
+      expect(await dueOf({ supportInstances: ['a'], imported: all })).toEqual([]);
+    });
+
+    it('is every instance for a file whose size or time changed since', async () => {
+      const stale = new Map<string, ImportedEntry>([[dedupeKey('vol', 'XDROOT/MEDIAPRO.XML', 11, 100), { jobId: 4, exporters: new Set(['a']) }]]);
+      expect(await dueOf({ supportInstances: ['a'], imported: stale })).toEqual(['a']);
+    });
+  });
+});

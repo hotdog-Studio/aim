@@ -689,6 +689,17 @@ describe('sidecars through a stand-in rcd (R477)', () => {
     ]);
   });
 
+  it('puts each sidecar at its own folder on the card when the layout keeps the card’s tree (the Card mirror preset)', async () => {
+    const clip = await sonyClip();
+    const fake = installed().serve(clip);
+    const mirror = { preset: 'card_mirror', folder_template: '{import_date} {card}/{card_path}', sidecars: true };
+    await runExport(mirror, [clip]);
+    const landed = sidecarJobs(fake).map((j) => j[2]);
+    expect(landed.map((l) => l.split('/').slice(-4).join('/'))).toEqual(['PRIVATE/M4ROOT/CLIP/C0001M01.XML', 'PRIVATE/M4ROOT/SUB/C0001S03.MP4']);
+    // Both under the one folder of this card and import, whose name the clip's own copy shares.
+    expect(new Set(landed.map((l) => l.split('/')[0])).size).toBe(1);
+  });
+
   it('copies none when the option is off (the default)', async () => {
     const clip = await sonyClip();
     const fake = installed().serve(clip);

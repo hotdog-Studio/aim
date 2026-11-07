@@ -11,7 +11,7 @@ import { compareCodeUnits, isHiddenPath } from './sources/walk.ts';
 export type Classification =
   // `only`: a known file, re-run for the job's instances that have no record of it (GC7).
   | { status: 'pending'; only?: string[] }
-  | { status: 'ignored'; reason: 'file_type' | 'hidden' | 'sidecar' }
+  | { status: 'ignored'; reason: 'file_type' | 'hidden' | 'sidecar' | 'support' }
   | { status: 'skipped'; reason: 'already_imported'; previousJobId: number }
   // No exporter instance of the job takes the file's kind (R474); set by the importer, never by the scan.
   | { status: 'skipped'; reason: 'not_taken' }
@@ -25,6 +25,12 @@ export interface ScannedFile extends SourceFile {
   sidecars: string[];
   /** Which of `sidecars` the camera made as a low-resolution copy of this clip; a proxy transform can use it instead of encoding one. */
   cameraProxy?: string;
+  /**
+   * Set on a support file: one under a camera folder that is neither media nor a sidecar (Sony's MEDIAPRO.XML, P2's
+   * LASTCLIP.TXT, an AVCHD playlist). It stays `ignored` / `support` on the Files tab whatever happens to it. `due`: the
+   * instances with `copy_all_files` that have no record of it yet, the ones that will copy it (none: nothing copies it).
+   */
+  support?: { due: readonly string[] };
 }
 
 /** Dedupe key for `imported_files` and `imported_file_exporters`: the four key fields joined with NUL. */
@@ -290,6 +296,30 @@ function attachSidecars(files: ScannedFile[], extensions: Set<string>, attach: b
 }
 
 /**
+ * The instances in `copying` (those with `copy_all_files`) that have no record of `f`: all of them for a file nobody
+ * imported, the rest for a known one (a second import of the card finds none, a new instance finds itself).
+ */
+function dueInstances(f: SourceFile, copying: readonly string[], opts: ClassifyOptions): string[] {
+  const exporters = knownEntry(f, opts)?.exporters;
+  if (exporters === 'all') return [];
+  return copying.filter((id) => exporters?.has(id) !== true);
+}
+
+/**
+ * Marks the files under a camera root that nothing else claimed (still `ignored` / `file_type` after the sidecars were
+ * attached: not media, not a sidecar, not hidden) as support (R482). They stay `ignored`; `support.due` says which of the
+ * instances that copy every file (`copying`) still lack them.
+ */
+function markSupport(files: ScannedFile[], copying: readonly string[], opts: ClassifyOptions): void {
+  for (const f of files) {
+    const c = f.classification;
+    if (c.status !== 'ignored' || c.reason !== 'file_type' || !isCameraPath(f.relpath)) continue;
+    f.classification = { status: 'ignored', reason: 'support' };
+    f.support = { due: dueInstances(f, copying, opts) };
+  }
+}
+
+/**
  * A top-level file outside the camera roots whose extension some pairing rule matches: it is kept aside, and joins the
  * scan only if it turns out to belong to a clip inside them (a Blackmagic card's `.sidecar`, whose name no root holds).
  */
@@ -319,6 +349,11 @@ export async function scanVolume(
     instances: readonly string[];
     hashes?: Map<string, string[]>;
     bySizeMtime?: Map<string, ImportedFile>;
+    /**
+     * Set to mark the support files (R482): the job's instances with `copy_all_files`, possibly none. Unset (an upload
+     * sends one file at a time and has no camera folders), a file under a camera root that nothing claimed stays `file_type`.
+     */
+    supportInstances?: readonly string[];
   },
 ): Promise<ScannedFile[]> {
   const bySizeMtime = session.kind === 'drop' ? opts.bySizeMtime : undefined;
@@ -332,5 +367,6 @@ export async function scanVolume(
   }
   files.sort((a, b) => compareCodeUnits(a.relpath, b.relpath));
   const joined = attachSidecars(files, opts.extensions, opts.sidecars, outside);
+  if (opts.supportInstances !== undefined) markSupport(files, opts.supportInstances, entryOpts);
   return joined.length === 0 ? files : [...files, ...joined].sort((a, b) => compareCodeUnits(a.relpath, b.relpath));
 }

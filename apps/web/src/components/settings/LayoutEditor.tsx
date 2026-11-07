@@ -8,7 +8,9 @@ import type { FieldError } from '../../lib/api.ts';
 import {
   choicesOf,
   flagSetting,
+  MIRRORED_KEYS,
   insertAt,
+  isMirror,
   layoutProblems,
   presetOf,
   previewProblem,
@@ -22,7 +24,7 @@ import type { LayoutFields } from '../../lib/layout-editor.ts';
 import { messagesAt, withValue } from '../../lib/schema-form.ts';
 import { Checkbox } from '../ui/Checkbox.tsx';
 import { Field } from '../ui/Field.tsx';
-import { FIELD_ERROR } from '../ui/text.ts';
+import { FIELD_ERROR, HINT } from '../ui/text.ts';
 import { RootPicker } from './RootPicker.tsx';
 import type { WidgetProps } from './SchemaForm.tsx';
 import { TokenPalette } from './TokenPalette.tsx';
@@ -62,6 +64,8 @@ interface Preview {
 interface PartProps {
   value: Readonly<Record<string, unknown>>;
   fields: LayoutFields;
+  /** The Card mirror preset is shown: it copies the card's tree whole, so the options that sort files by kind do not apply. */
+  mirrored: boolean;
   errorAt(key: string): string | undefined;
   set(key: string, next: unknown): void;
 }
@@ -145,7 +149,7 @@ function FolderName({
 }
 
 /** The root pickers, when the type declares `root`; each with its default from the schema. */
-function RootPickers({ value, fields, errorAt, set, pathPrefix }: Readonly<PartProps & { pathPrefix: string }>): ReactElement | null {
+function RootPickers({ value, fields, mirrored, errorAt, set, pathPrefix }: Readonly<PartProps & { pathPrefix: string }>): ReactElement | null {
   if (!Object.hasOwn(fields, 'root')) return null;
   const props = ({ key, label, schema }: (typeof ROOTS)[number]): WidgetProps => {
     const merged = { ...schema, ...fields[key] };
@@ -160,7 +164,7 @@ function RootPickers({ value, fields, errorAt, set, pathPrefix }: Readonly<PartP
   };
   return (
     <div className="space-y-2">
-      {ROOTS.filter((root) => Object.hasOwn(fields, root.key)).map((root) => (
+      {ROOTS.filter((root) => Object.hasOwn(fields, root.key) && !(mirrored && MIRRORED_KEYS.includes(root.key))).map((root) => (
         <RootPicker key={root.key} {...props(root)} />
       ))}
     </div>
@@ -168,7 +172,7 @@ function RootPickers({ value, fields, errorAt, set, pathPrefix }: Readonly<PartP
 }
 
 /** The split, date and copy options the type declares; each one's default (and a choice's options) come from its schema. */
-function LayoutOptions({ value, fields, errorAt, set }: Readonly<PartProps>): ReactElement {
+function LayoutOptions({ value, fields, mirrored, errorAt, set }: Readonly<PartProps>): ReactElement {
   const has = (key: string): boolean => Object.hasOwn(fields, key);
   const flag = (key: string, label: string, help: string) =>
     has(key) && (
@@ -187,8 +191,8 @@ function LayoutOptions({ value, fields, errorAt, set }: Readonly<PartProps>): Re
     );
   return (
     <div className="grid gap-x-3 gap-y-2 sm:grid-cols-2">
-      {flag('split_kind', 'Videos in a separate tree', 'Adds Photos/, Videos/ or Audio/ after the folder template.')}
-      {has('raw_subfolder') && (
+      {!mirrored && flag('split_kind', 'Videos in a separate tree', 'Adds Photos/, Videos/ or Audio/ after the folder template.')}
+      {has('raw_subfolder') && !mirrored && (
         <Field label="RAW subfolder" help="RAW files go into this subfolder; empty keeps them beside the JPEGs" error={errorAt('raw_subfolder')}>
           <input
             className="w-full"
@@ -199,6 +203,11 @@ function LayoutOptions({ value, fields, errorAt, set }: Readonly<PartProps>): Re
         </Field>
       )}
       {flag('sidecars', 'Copy sidecar files', 'The files that belong to a clip (its .xmp, a voice memo, a camera’s metadata, thumbnail or proxy) go beside it.')}
+      {flag(
+        'copy_all_files',
+        'Copy every file of the card',
+        'Also copies the files that are not photos, videos or audio (an index, a playlist, LASTCLIP.TXT) and every sidecar, each to its folder on the card. The Card mirror preset turns it on.',
+      )}
       {flag('lowercase_ext', 'Lowercase extensions', 'Writes .arw instead of .ARW.')}
       {choice(
         'date_source',
@@ -284,7 +293,8 @@ export function LayoutEditor({ value, onChange, errors, pathPrefix, fields }: Re
       target.current = which;
     },
   });
-  const parts: PartProps = { value, fields, errorAt, set };
+  const parts: PartProps = { value, fields, mirrored: isMirror(preset), errorAt, set };
+  const { mirrored } = parts;
 
   return (
     <div className="space-y-3">
@@ -294,7 +304,7 @@ export function LayoutEditor({ value, onChange, errors, pathPrefix, fields }: Re
         <legend className="px-1 font-semibold">Folder layout</legend>
         {Object.hasOwn(fields, 'preset') && (
           <Field label="Preset" error={errorAt('preset')}>
-            <select className="w-full" value={preset} onChange={(e) => emit(withPreset(value, e.target.value as PresetId))}>
+            <select className="w-full" value={preset} onChange={(e) => emit(withPreset(value, e.target.value as PresetId, fields))}>
               {PRESET_IDS.map((id) => (
                 <option key={id} value={id}>
                   {LAYOUT_PRESETS[id].name}
@@ -302,6 +312,11 @@ export function LayoutEditor({ value, onChange, errors, pathPrefix, fields }: Re
               ))}
             </select>
           </Field>
+        )}
+        {mirrored && (
+          <p className={HINT}>
+            The card’s folders are copied whole under one folder per import, so the roots for videos and audio, “Videos in a separate tree” and the RAW subfolder do not apply.
+          </p>
         )}
         <Field label="Folder template" error={errorAt('folder_template')}>
           <input {...templateInput('folder', 'folder_template')} onChange={(e) => setTemplate('folder', e.target.value)} />

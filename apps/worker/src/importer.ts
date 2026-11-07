@@ -20,8 +20,8 @@ import { freeBytes } from './fsutil.ts';
 import { bytesOf, exportPhase, jobContext, sidecarCounter } from './importer/export.ts';
 import { finishPhase } from './importer/finish.ts';
 import { JobProgress } from './importer/progress.ts';
-import { keepSidecarSources, listsSidecars, markReadError, notifyJob, setPhase, updateJob } from './importer/state.ts';
-import { instancesTaking, skipUntaken } from './importer/takes.ts';
+import { countedFiles, isSupport, keepSidecarSources, listsSidecars, markReadError, notifyJob, setPhase, updateJob } from './importer/state.ts';
+import { instancesCopyingAll, instancesTaking, skipUntaken } from './importer/takes.ts';
 import type { ImportDeps, JobState, MountedCard, PendingFile } from './importer/state.ts';
 import type { CancelToken, QueuedJob } from './jobs.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
@@ -56,6 +56,7 @@ export function buildMediaFile(s: ScannedFile, d: FileDates, localPath: string, 
   if (d.make !== undefined) file.make = d.make;
   if (s.sidecars.length > 0) file.sidecars = [...s.sidecars];
   if (s.cameraProxy !== undefined) file.cameraProxy = s.cameraProxy;
+  if (s.support !== undefined) file.support = true;
   return file;
 }
 
@@ -145,11 +146,14 @@ function scanSummary(scanned: ScannedFile[], pending: PendingFile[]): string {
   const count = (status: string) => scanned.filter((s) => s.classification.status === status).length;
   const untaken = scanned.filter((s) => s.classification.status === 'skipped' && s.classification.reason === 'not_taken').length;
   const notTaken = untaken > 0 ? `, ${untaken} not taken by any exporter` : '';
-  const known = pending.filter((p) => p.only !== undefined).length;
+  const files = countedFiles(pending);
+  const known = files.filter((p) => p.only !== undefined).length;
   const forNew = known > 0 ? `, ${known} for new exporters` : '';
+  const support = pending.length - files.length;
+  const supportNote = support > 0 ? `, ${support} support files to copy` : '';
   return (
-    `Scanned ${scanned.length} files: ${pending.length - known} new${forNew}, ${count('skipped') - untaken} already imported${notTaken}, ` +
-    `${count('ignored')} ignored, ${count('failed')} unreadable`
+    `Scanned ${scanned.length} files: ${files.length - known} new${forNew}, ${count('skipped') - untaken} already imported${notTaken}, ` +
+    `${count('ignored')} ignored${supportNote}, ${count('failed')} unreadable`
   );
 }
 
@@ -162,8 +166,11 @@ function rowsToList(st: JobState, card: MountedCard, scanned: ScannedFile[]): Sc
   if (card.session.kind !== 'drop') return scanned;
   const { volumeId, id } = st.job;
   const ignoredBefore = loadListedIgnored(st.deps.db, volumeId, id);
+  // A support file an instance still has to copy is listed again, whatever an earlier job did with it.
   const listedBefore = (s: ScannedFile): boolean =>
-    s.classification.status === 'ignored' && ignoredBefore.has(dedupeKey(volumeId, s.relpath, s.size, s.mtime));
+    s.classification.status === 'ignored' &&
+    (s.support?.due.length ?? 0) === 0 &&
+    ignoredBefore.has(dedupeKey(volumeId, s.relpath, s.size, s.mtime));
   const listed = scanned.filter((s) => s.classification.status !== 'skipped' && !listedBefore(s));
   st.unlistedSkipped = scanned.length - listed.length;
   return listed;
@@ -185,6 +192,9 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
     // upload sends no sidecars, so its `.xmp` entries are file types it ignores (R254); what the pairing
     // table keeps out of the media whatever this says (a `.wav` beside a photo, a camera proxy) is still paired.
     sidecars: listsSidecars(card.session),
+    // The files under the camera folders that are neither media nor sidecars are support files; the instances that copy
+    // every file are the only ones that take them (R482). An upload has no camera folders and sends one file at a time.
+    supportInstances: listsSidecars(card.session) ? instancesCopyingAll(card.instances, st.deps.plugins) : undefined,
     imported: index.keys,
     bySizeMtime: index.bySizeMtime,
     // Only an upload's files carry a hash (their manifest's), so only an upload reads the card's hashes.
@@ -193,6 +203,7 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
   });
   const scanned = skipUntaken(listed, card.instances, st.deps.plugins);
   const pending: PendingFile[] = [];
+  let media = 0;
   for (const { s, rowId } of insertInventory(db, st.job.id, rowsToList(st, card, scanned))) {
     if (s.classification.status === 'pending') {
       const { only } = s.classification;
@@ -200,12 +211,15 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
       pending.push({
         scanned: s,
         rowId,
-        seq: pending.length + 1,
+        seq: ++media,
         localPath: '',
         results: [],
         only,
         takers: takers.length === card.instances.length ? undefined : takers,
       });
+    } else if (s.support !== undefined && s.support.due.length > 0) {
+      // A support file for the instances that copy every file: it takes no `{seq}` of the job's media, and only they run for it.
+      pending.push({ scanned: s, rowId, seq: 0, localPath: '', results: [], takers: s.support.due });
     }
   }
   keepSidecarSources(st, scanned);
@@ -222,9 +236,11 @@ async function scanPhase(st: JobState, card: MountedCard): Promise<void> {
   const extra = sidecarCounter(st, card);
   const bytes = pending.reduce((sum, p) => sum + p.scanned.size + extra(p), 0);
   // A drop folder's files already imported have no rows: their count shows while the job runs (R307).
-  updateJob(st, { files_total: pending.length, bytes_total: bytes, files_skipped: st.unlistedSkipped });
-  st.progress.totals(pending.length, bytes);
-  st.deps.devices.setNewFiles(st.job.volumeId, pending.length);
+  // The support files are in the bytes (and their room), not in the files: the job counts its media.
+  const files = countedFiles(pending).length;
+  updateJob(st, { files_total: files, bytes_total: bytes, files_skipped: st.unlistedSkipped });
+  st.progress.totals(files, bytes);
+  st.deps.devices.setNewFiles(st.job.volumeId, files);
 }
 
 /** The file's local path from `materialize`, or why it could not be read. */
@@ -370,7 +386,7 @@ async function downloadPhase(st: JobState, card: MountedCard): Promise<void> {
   if (downloads) {
     // The live total now counts the copies' real sizes, as the exporters will (R159).
     const extra = sidecarCounter(st, card);
-    st.progress.totals(st.pending.length, st.pending.reduce((sum, p) => sum + (p.local?.size ?? p.scanned.size) + extra(p), 0));
+    st.progress.totals(countedFiles(st.pending).length, st.pending.reduce((sum, p) => sum + (p.local?.size ?? p.scanned.size) + extra(p), 0));
     // Everything after this reads the work dir: unplugging the camera now lets the job finish (R6).
     st.deps.devices.cardReleased(st.job.volumeId, st.job.id);
   }
@@ -404,9 +420,13 @@ function saveDates(st: JobState, batch: PendingFile[], dates: FileDates[]): void
 }
 
 async function datesPhase(st: JobState, card: MountedCard): Promise<void> {
-  const readable = st.pending.filter((p) => p.final === undefined);
-  if (readable.length === 0) return;
+  const unsettled = st.pending.filter((p) => p.final === undefined);
+  // A support file has no capture date to read: it is dated by its modified time when a layout asks (the layout falls back to it), and adds no date to the job.
+  const support = unsettled.filter(isSupport);
+  const readable = unsettled.filter((p) => !isSupport(p));
+  if (unsettled.length === 0) return;
   setPhase(st, 'reading_dates');
+  saveDates(st, support, support.map((): FileDates => ({ source: 'mtime', suspicious: false })));
   let suspicious = 0;
   for (let i = 0; i < readable.length; i += DATE_BATCH) {
     if (st.token.cancelled) return;
@@ -429,7 +449,7 @@ async function datesPhase(st: JobState, card: MountedCard): Promise<void> {
 async function transformPhase(st: JobState, card: MountedCard): Promise<void> {
   const { transforms } = card.resolved;
   const dated = st.pending.filter(
-    (p): p is PendingFile & { media: MediaFile } => p.media !== undefined && p.final === undefined,
+    (p): p is PendingFile & { media: MediaFile } => p.media !== undefined && p.final === undefined && !isSupport(p),
   );
   if (transforms.length === 0 || dated.length === 0) return;
   setPhase(st, 'transforming');
@@ -444,7 +464,7 @@ async function transformPhase(st: JobState, card: MountedCard): Promise<void> {
     // The live byte total now counts what the exporters get, derived files included.
     const extra = sidecarCounter(st, card);
     const bytes = st.pending.reduce((sum, p) => sum + (p.outputs === undefined ? p.scanned.size : bytesOf(p.outputs)) + extra(p), 0);
-    st.progress.totals(st.pending.length, bytes);
+    st.progress.totals(countedFiles(st.pending).length, bytes);
   }
   const nameOf = (id: string): string => transforms.find((t) => t.id === id)?.name ?? id;
   for (const f of outcome.failures) {

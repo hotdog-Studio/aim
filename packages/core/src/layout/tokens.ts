@@ -1,13 +1,13 @@
 import type { MediaKind } from '../media.ts';
 
 export interface WallClock { year: number; month: number; day: number; hour: number; minute: number; second: number }
-export interface TokenContext { taken?: WallClock; mtime: WallClock; imported: WallClock; camera?: string; make?: string; card: string; label?: string; job: number; filename: string; kind: MediaKind; seq: number; variant?: string; extra?: Record<string, string | number | undefined> }
+export interface TokenContext { taken?: WallClock; mtime: WallClock; imported: WallClock; camera?: string; make?: string; card: string; label?: string; job: number; filename: string; /** The file's folder on the card, `/`-joined, empty at the card's root (`{card_path}`). */ cardPath?: string; kind: MediaKind; seq: number; variant?: string; extra?: Record<string, string | number | undefined> }
 
 export const TOKEN_GROUPS = {
   date: ['YYYY', 'YY', 'MM', 'M', 'MMM', 'MMMM', 'DD', 'D', 'ddd', 'dddd', 'HH', 'mm', 'ss', 'date', 'week', 'quarter'],
   import: ['import_date', 'import_YYYY', 'import_MM', 'import_DD'],
   source: ['camera', 'make', 'card', 'label', 'job'],
-  file: ['filename', 'stem', 'ext', 'EXT', 'kind', 'seq', 'variant'],
+  file: ['filename', 'stem', 'ext', 'EXT', 'kind', 'seq', 'variant', 'card_path'],
 } as const;
 
 /** What `{kind}` renders for each media kind. */
@@ -29,6 +29,20 @@ const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'S
 const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const DAYS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const DAYS_LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/** The folder part of a card relpath: `DCIM/100MSDCF` for `DCIM/100MSDCF/DSC1.JPG`, empty for a file at the root. */
+export function cardDirOf(relpath: string): string {
+  const i = relpath.lastIndexOf('/');
+  return i < 0 ? '' : relpath.slice(0, i);
+}
+
+/**
+ * The folders of a card path, in order. Either separator splits; empty and `.` segments are dropped, so an absolute
+ * path loses its leading slash. A `..` stays, for the caller to neutralise (`sanitizeSegment` turns it into `_`).
+ */
+export function cardPathSegments(cardPath: string | undefined): string[] {
+  return (cardPath ?? '').split(/[\\/]/).filter((segment) => segment !== '' && segment !== '.');
+}
 
 const pad = (n: number, width = 2): string => String(n).padStart(width, '0');
 
@@ -151,6 +165,8 @@ const RESOLVERS = new Map<string, Resolver>([
   ['kind', (c) => KIND_WORDS[c.kind]],
   ['seq', (c) => pad(c.seq, 4)],
   ['variant', (c) => c.variant ?? ''],
+  // A plain render never lets `..` through; `resolvePath` renders it segment by segment instead (`CARD_PATH_SEPARATOR`).
+  ['card_path', (c) => cardPathSegments(c.cardPath).map((segment) => (segment === '..' ? '_' : segment)).join('/')],
 ]);
 
 const slug = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');

@@ -164,6 +164,8 @@ interface MediaFile {
   sidecars?: string[];   // relpaths of the files that belong to it: .xmp, .wav, a camera's XML, THM, SRT or
                          // proxy; they may be in another folder of the card (P2 CLIP, Sony SUB)
   cameraProxy?: string;  // the one of `sidecars` the camera made as a low-resolution copy of this clip
+  support?: true;        // a file of the card that is neither media nor a sidecar (MEDIAPRO.XML, LASTCLIP.TXT):
+                         // only an exporter whose config has `copy_all_files: true` is ever given one
   derivedFrom?: string;  // a derived file's source relpath
   variant?: string;      // a derived file's variant, such as 'proxy'
 }

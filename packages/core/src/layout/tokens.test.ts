@@ -1,5 +1,8 @@
 import {
   LayoutError,
+  TOKEN_GROUPS,
+  cardDirOf,
+  cardPathSegments,
   isoWeek,
   listTokens,
   malformedTokens,
@@ -138,5 +141,31 @@ describe('wallClockFromIso', () => {
     for (const s of ['', 'garbage', '2026-10-23T14:30', '2026-13-01', '2026-02-30', '2026-10-23T24:00:00', '2026-10-23T12:60:00', '2026-10-23 14:30:12']) {
       expect(wallClockFromIso(s)).toBeUndefined();
     }
+  });
+});
+
+describe('{card_path}', () => {
+  it('is the file’s folder on the card, "/"-joined, and empty at the card’s root or when unknown', () => {
+    expect(renderTemplate('{card_path}', { ...ctx, cardPath: 'DCIM/100MSDCF' })).toBe('DCIM/100MSDCF');
+    expect(renderTemplate('[{card_path}]', { ...ctx, cardPath: '' })).toBe('[]');
+    expect(renderTemplate('[{card_path}]', ctx)).toBe('[]');
+    expect(renderTemplate('{card_path|default:root}', ctx)).toBe('root');
+  });
+
+  it('is a file token, so a notification (which has no file) leaves it written', () => {
+    expect(TOKEN_GROUPS.file).toContain('card_path');
+    expect(listTokens('{card}/{card_path}')).toEqual(['card', 'card_path']);
+  });
+
+  it('never renders a ".." or an absolute or Windows-style path as written', () => {
+    expect(renderTemplate('{card_path}', { ...ctx, cardPath: '../../etc' })).toBe('_/_/etc');
+    expect(renderTemplate('{card_path}', { ...ctx, cardPath: '/etc//./passwd' })).toBe('etc/passwd');
+    expect(renderTemplate('{card_path}', { ...ctx, cardPath: 'a\\b' })).toBe('a/b');
+  });
+
+  it('cardDirOf is the folder of a relpath, empty at the root', () => {
+    expect(cardDirOf('PRIVATE/M4ROOT/CLIP/C0001.MP4')).toBe('PRIVATE/M4ROOT/CLIP');
+    expect(cardDirOf('LASTCLIP.TXT')).toBe('');
+    expect(cardPathSegments('/a//b/./c')).toEqual(['a', 'b', 'c']);
   });
 });

@@ -198,7 +198,7 @@ describe('an exporter type that does not take audio', () => {
   it('skips a file no instance takes as not_taken, listed and counted, with the job a success', async () => {
     configure([custom('photos', 'photos-only')]);
     const job = await importCard('fake-zoom-only');
-    expect(statusByName(job.id)).toEqual({ 'ZOOM0001.WAV': 'skipped/not_taken', 'ZOOM0002.WAV': 'skipped/not_taken', 'ZOOM0001.hprj': 'ignored/file_type' });
+    expect(statusByName(job.id)).toEqual({ 'ZOOM0001.WAV': 'skipped/not_taken', 'ZOOM0002.WAV': 'skipped/not_taken', 'ZOOM0001.hprj': 'ignored/support' });
   });
 
   it('counts the not_taken files as skipped, never failed or partial', () => {

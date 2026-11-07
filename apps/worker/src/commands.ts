@@ -6,7 +6,7 @@ import { importedFileExporters, importedFiles, jobFiles, jobs, volumes } from '@
 import type { Db, JobFileRow, VolumeRow } from '@aim/core/db';
 import { ImportCommandSchema, LayoutPreviewBodySchema, MarkReadBodySchema, PluginTestBodySchema } from '@aim/core/events';
 import type { ImportCommand, PluginTestBody } from '@aim/core/events';
-import { FolderLayoutSchema, SAMPLE_FILES, previewLayout, wallClockFromEpoch, wallClockFromIso } from '@aim/core/layout';
+import { FolderLayoutSchema, SAMPLE_FILES, cardDirOf, previewLayout, wallClockFromEpoch, wallClockFromIso } from '@aim/core/layout';
 import type { TokenContext, TreeNode, WallClock } from '@aim/core/layout';
 import { mediaKindOf } from '@aim/core/media';
 import { formatBytes } from '@aim/core/notifications';
@@ -216,6 +216,7 @@ function sampleOf(row: JobFileRow, base: SampleBase, seq: number): TokenContext 
     label: base.label,
     job: base.job,
     filename: path.posix.basename(relpath),
+    cardPath: cardDirOf(relpath),
     kind: mediaKindOf(relpath),
     seq,
   };

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { MediaKind } from '../media.ts';
 import { PRESET_IDS } from './presets.ts';
 import { SAMPLE_FILES } from './samples.ts';
-import { LayoutError, TOKEN_GROUPS, listTokens, malformedTokens, renderTemplate, splitTemplate } from './tokens.ts';
+import { LayoutError, TOKEN_GROUPS, cardPathSegments, listTokens, malformedTokens, renderTemplate, splitTemplate } from './tokens.ts';
 import type { TokenContext, WallClock } from './tokens.ts';
 
 export const FolderLayoutSchema = z.object({
@@ -102,6 +102,35 @@ function joinUnder(base: string, parts: string[]): string {
 const DATE_TOKENS = new Set<string>(TOKEN_GROUPS.date);
 
 /**
+ * Stands between the folders of `{card_path}` while a piece of the folder template is rendered, so they stay separate
+ * folders: `sanitizeSegment` would drop a `/` (a control character never survives it, so it cannot clash with a name).
+ */
+const CARD_PATH_SEPARATOR = '\u0001';
+
+/** The layout that copies a card's tree whole: its kind and RAW folders are not applied. */
+const isCardMirror = (layout: FolderLayout): boolean => layout.preset === 'card_mirror';
+
+/** The folders of a file's place on the card, each made safe as a segment (`..` becomes `_`); none at the card's root. */
+export function cardPathFolders(cardPath: string | undefined): string[] {
+  return cardPathSegments(cardPath).map(sanitizeSegment);
+}
+
+/**
+ * The folders the folder template puts a file in: a file with no usable date goes to `unknown_date_folder` only when the
+ * template needs a date. `{card_path}` is one folder per folder of the file's place on the card, empty at the card's root.
+ */
+function folderOf(layout: FolderLayout, ctx: TokenContext, date: WallClock | undefined): string[] {
+  const needsDate = listTokens(layout.folder_template).some((t) => DATE_TOKENS.has(t));
+  if (date === undefined && needsDate) return [sanitizeSegment(layout.unknown_date_folder)];
+  const card_path = cardPathSegments(ctx.cardPath).join(CARD_PATH_SEPARATOR);
+  const withDate = { ...ctx, taken: date, extra: { ...ctx.extra, card_path } };
+  return splitTemplate(layout.folder_template)
+    .flatMap((piece) => renderTemplate(piece, withDate).split(CARD_PATH_SEPARATOR))
+    .filter((rendered) => rendered.trim() !== '')
+    .map(sanitizeSegment);
+}
+
+/**
  * Absolute destination path (POSIX) for one file; throws if it would leave `root`.
  * `ext` may carry a leading dot. A file with no usable date goes to
  * `unknown_date_folder` only when the folder template needs a date.
@@ -109,23 +138,47 @@ const DATE_TOKENS = new Set<string>(TOKEN_GROUPS.date);
 export function resolvePath(root: string, layout: FolderLayout, ctx: TokenContext, ext: string): string {
   const base = normaliseRoot(root);
   const date = pickDate(layout, ctx);
-  const needsDate = listTokens(layout.folder_template).some((t) => DATE_TOKENS.has(t));
-  const folder = date === undefined && needsDate
-    ? [sanitizeSegment(layout.unknown_date_folder)]
-    : splitTemplate(layout.folder_template)
-      .map((piece) => renderTemplate(piece, { ...ctx, taken: date }))
-      .filter((rendered) => rendered.trim() !== '')
-      .map(sanitizeSegment);
+  const folder = folderOf(layout, ctx, date);
   const rendered = sanitizeSegment(renderTemplate(layout.filename_template, { ...ctx, taken: date ?? ctx.mtime }));
   const filename = layout.lowercase_ext ? lowerExtension(rendered) : rendered;
   const bareExt = ext.startsWith('.') ? ext.slice(1) : ext;
 
   const parts = [...folder];
-  if (layout.split_kind) parts.push(KIND_FOLDERS[ctx.kind]);
-  if (layout.raw_subfolder !== '' && RAW_EXTENSIONS.has(bareExt.toLowerCase())) parts.push(sanitizeSegment(layout.raw_subfolder));
+  if (layout.split_kind && !isCardMirror(layout)) parts.push(KIND_FOLDERS[ctx.kind]);
+  if (layout.raw_subfolder !== '' && !isCardMirror(layout) && RAW_EXTENSIONS.has(bareExt.toLowerCase())) parts.push(sanitizeSegment(layout.raw_subfolder));
   parts.push(filename);
 
   return joinUnder(base, parts);
+}
+
+/** Whether the folder template places a file by its folder on the card (`{card_path}`): the card's own tree is kept. */
+export const keepsCardTree = (layout: Pick<FolderLayout, 'folder_template'>): boolean => listTokens(layout.folder_template).includes('card_path');
+
+/**
+ * Absolute destination path (POSIX) of a support file (a file under the camera folders that is neither media nor a sidecar,
+ * Task 96): the folder the folder template gives a media file of its date (its modified time, there is no EXIF), then its
+ * folders on the card unless the template already holds `{card_path}`, which then decides alone; the file keeps the card's own
+ * name (`LASTCLIP.TXT` must stay `LASTCLIP.TXT`), so the filename template, `lowercase_ext`, `split_kind` and `raw_subfolder` do not apply.
+ */
+export function resolveSupportPath(root: string, layout: FolderLayout, ctx: TokenContext): string {
+  const base = normaliseRoot(root);
+  const folder = folderOf(layout, ctx, pickDate(layout, ctx));
+  const tree = keepsCardTree(layout) ? [] : cardPathFolders(ctx.cardPath);
+  return joinUnder(base, [...folder, ...tree, sanitizeSegment(ctx.filename)]);
+}
+
+/**
+ * Where one card's tree starts under `root` (POSIX): the folders of the folder template before the level that holds
+ * `{card_path}`, so `<root>/<import_date> <card>` for the Card mirror preset. Every layout that does not keep the card's
+ * tree has no root of its own for a card: this is `root`. The same card in the same job always gives the same answer.
+ */
+export function cardRootFor(root: string, layout: FolderLayout, ctx: TokenContext): string {
+  const base = normaliseRoot(root);
+  const pieces = splitTemplate(layout.folder_template);
+  const at = pieces.findIndex((piece) => listTokens(piece).includes('card_path'));
+  if (at < 0) return base;
+  const above = folderOf({ ...layout, folder_template: pieces.slice(0, at).join('/') }, ctx, pickDate(layout, ctx));
+  return above.length === 0 ? base : joinUnder(base, above);
 }
 
 const KNOWN_TOKENS = new Set<string>(Object.values(TOKEN_GROUPS).flat());

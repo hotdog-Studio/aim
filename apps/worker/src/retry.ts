@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { exportResults, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { Db, ExportResultRow, JobFileRow } from '@aim/core/db';
 import { extOf, mediaKindOf } from '@aim/core/media';
@@ -22,12 +22,18 @@ type PlannedFile = RetryPlan['files'][number];
 /** A planned file the card no longer holds as the same file. */
 const MISSING_FROM_CARD = 'missing from card';
 
-/** Retryable rows: `partial`, and `failed` with no reason (a `read_error` is not retryable). */
+/** Retryable rows: `partial`, and `failed` with no reason (a `read_error` is not retryable); a support file keeps its reason `support`. */
 function retryableRows(db: Db, jobId: number): JobFileRow[] {
   return db
     .select()
     .from(jobFiles)
-    .where(and(eq(jobFiles.job_id, jobId), inArray(jobFiles.status, ['partial', 'failed']), isNull(jobFiles.reason)))
+    .where(
+      and(
+        eq(jobFiles.job_id, jobId),
+        inArray(jobFiles.status, ['partial', 'failed']),
+        or(isNull(jobFiles.reason), eq(jobFiles.reason, 'support')),
+      ),
+    )
     .orderBy(jobFiles.id)
     .all();
 }
@@ -252,6 +258,8 @@ export async function retryInventory(st: JobState, card: MountedCard, plan: Retr
     extensions: card.resolved.extensions,
     // As the original job's scan: an upload lists none, so its essential files stay media.
     sidecars: listsSidecars(card.session),
+    // A support file a retry re-runs is still one: it stays `ignored` / `support` once it lands. No instance is due it here; the plan names them.
+    supportInstances: listsSidecars(card.session) ? [] : undefined,
     imported: loadImportedKeys(db, st.job.volumeId),
     instances: card.instances.map((i) => i.id),
   });

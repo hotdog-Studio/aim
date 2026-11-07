@@ -268,7 +268,8 @@ describe('runImport through the worker', () => {
         '._DSC00001.JPG': 'ignored',
       });
       const byName = new Map(rows.map((r) => [path.posix.basename(r.relpath!), r]));
-      expect(byName.get('GOPR0005.LRV')?.reason).toBe('file_type');
+      // A file under a camera folder that is neither media nor a sidecar is a support file (R482).
+      expect(byName.get('GOPR0005.LRV')?.reason).toBe('support');
       expect(byName.get('._DSC00001.JPG')?.reason).toBe('hidden');
       expect(byName.get('DSC00001.JPG')).toMatchObject({ taken_at: '2026-10-23T14:30:01', camera: 'ILCE-7M4' });
       expect(byName.get('DSC00001.JPG')?.checksum).toMatch(/^[0-9a-f]{32}$/);
@@ -1455,7 +1456,7 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', () =
   /** `files_skipped` on the job's row as each file is exported by the `peek` exporter. */
   const skippedWhileRunning: Array<number | null | undefined> = [];
 
-  const FOLDERS = ['roll', 'mixed', 'live', 'basic', 'floor', 'moved'];
+  const FOLDERS = ['roll', 'mixed', 'live', 'basic', 'floor', 'moved', 'support'];
   /** The drop source as the importer meets it: each folder is a settled card, read in place by a drop session. */
   const source: Source = {
     kind: 'drop',
@@ -1475,6 +1476,7 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', () =
     await writeTinyJpeg(path.join(folders, 'live', 'DJI_0001.JPG'), { DateTimeOriginal: '2026:10:25 08:00:01' });
     await copyCard(fixtureCard('basic'), path.join(folders, 'basic'));
     await copyCard(fixtureCard('basic'), path.join(folders, 'floor'));
+    await copyCard(fixtureCard('basic'), path.join(folders, 'support'));
     await mkdir(path.join(folders, 'moved'));
     await writeTinyJpeg(path.join(folders, 'moved', 'IMG_0001.JPG'), { DateTimeOriginal: '2026:10:26 10:00:01' });
     worker = await startWorker({ sources: [source].map((s) => declared(s)) });
@@ -1554,6 +1556,17 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', () =
     // The third job is above the new floor too: once listed, they are not listed a second time.
     const third = await importCard(worker, 'drop-floor');
     expect(third).toMatchObject({ files_ignored: 0 });
+  });
+
+  it('lists a support file again for an instance that copies every file, though an earlier job listed it as ignored (Task 96)', async () => {
+    const first = await importCard(worker, 'drop-support');
+    expect(statusOf(worker, first.id)).toMatchObject({ 'GOPR0005.LRV': 'ignored' });
+    const everything = path.join(worker.configDir, 'nas-everything');
+    await configure(worker, [folder('nas', path.join(worker.configDir, 'nas')), { ...folder('all', everything, 1), config: { root: everything, copy_all_files: true } }]);
+
+    const second = await importCard(worker, 'drop-support');
+    expect(logOf(worker, second.id)).toContain('info: Scanned 7 files: 0 new, 5 for new exporters, 0 already imported, 2 ignored, 1 support files to copy, 0 unreadable');
+    expect([statusOf(worker, second.id)['GOPR0005.LRV'], (await tree(everything)).includes('2026/2026-10-23/DCIM/100MSDCF/GOPR0005.LRV')]).toEqual(['ignored', true]);
   });
 
   it('never imports a renamed file again, moved into a subfolder or not (R345)', async () => {

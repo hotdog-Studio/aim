@@ -2,7 +2,7 @@ import path from 'node:path';
 import pLimit from 'p-limit';
 import type { LimitFunction } from 'p-limit';
 import { z } from 'zod';
-import { FolderLayoutSchema, refineLayout, resolvePath, validateLayout } from '@aim/core/layout';
+import { FolderLayoutSchema, keepsCardTree, refineLayout, resolvePath, validateLayout } from '@aim/core/layout';
 import type { ExportContext, ExporterType, FileResult, MediaFile, TestResult } from '@aim/core/plugins';
 import { Arrivals } from '../arrivals.ts';
 import { messageOf } from '../errors.ts';
@@ -378,7 +378,9 @@ class RcloneExport {
     if (this.isStopped()) return;
     const from = await existingSource(sidecarSources(file, relpath));
     if (from === undefined) throw new SidecarProblem('not found on the card');
-    const dstRemote = path.posix.join(path.posix.dirname(remote), sidecarName(file.relpath, relpath, path.posix.basename(remote), suffix));
+    // Beside the clip, unless the layout keeps the card's tree (`{card_path}`): then the sidecar lands at its own folder on the card.
+    const folder = keepsCardTree(this.cfg) ? path.posix.dirname(destFor(this.cfg, { ...file, relpath }, this.ctx).dstRemote) : path.posix.dirname(remote);
+    const dstRemote = path.posix.join(folder, sidecarName(file.relpath, relpath, path.posix.basename(remote), suffix));
     const found = await this.rcd.stat(this.dstFs, dstRemote);
     if (found !== null) {
       if (found.IsDir || found.Size !== from.size) throw new SidecarProblem(`${dstRemote} already holds a different file`);

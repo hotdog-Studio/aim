@@ -111,6 +111,7 @@ export const CARDS: Record<string, CardSpec> = {
       { path: 'PRIVATE/M4ROOT/CLIP/C0001.MP4', mtime: OCT_23, mp4: true },
       { path: 'PRIVATE/M4ROOT/CLIP/C0001M01.XML', mtime: OCT_23, bytes: '<NonRealTimeMeta/>' },
       { path: 'PRIVATE/M4ROOT/SUB/C0001S03.MP4', mtime: OCT_23, bytes: 'proxy' },
+      { path: 'PRIVATE/M4ROOT/MEDIAPRO.XML', mtime: OCT_23, bytes: '<MediaProfile/>' },
     ],
   },
   avchd: {
@@ -134,7 +135,7 @@ export const CARDS: Record<string, CardSpec> = {
     ],
   },
   p2: {
-    purpose: 'A Panasonic P2 card: CONTENTS/VIDEO, AUDIO, CLIP, PROXY and ICON, LASTCLIP.TXT at the root.',
+    purpose: 'A Panasonic P2 card: CONTENTS/VIDEO, AUDIO, CLIP, PROXY and ICON, and CONTENTS/LASTCLIP.TXT.',
     files: [
       { path: 'CONTENTS/VIDEO/0001AB.MXF', mtime: OCT_23, bytes: 'video' },
       { path: 'CONTENTS/AUDIO/0001AB00.MXF', mtime: OCT_23, bytes: 'audio0' },
@@ -142,7 +143,7 @@ export const CARDS: Record<string, CardSpec> = {
       { path: 'CONTENTS/CLIP/0001AB.XML', mtime: OCT_23, bytes: '<P2Main/>' },
       { path: 'CONTENTS/PROXY/0001AB.MP4', mtime: OCT_23, bytes: 'proxy' },
       { path: 'CONTENTS/ICON/0001AB.BMP', mtime: OCT_23, bytes: 'icon' },
-      { path: 'LASTCLIP.TXT', mtime: OCT_23, bytes: '0001AB' },
+      { path: 'CONTENTS/LASTCLIP.TXT', mtime: OCT_23, bytes: '0001AB' },
     ],
   },
   xdroot: {

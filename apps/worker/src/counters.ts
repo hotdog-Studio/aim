@@ -53,8 +53,9 @@ function tally(c: Counts, row: JobFileRow): void {
   const key = STATUS_COUNTS.get(row.status ?? '');
   if (key !== undefined) c[key]++;
   if (row.reason === 'at_destination') c.atDestination++;
-  // Every media file on the card counts, skipped ones included; ignored files are not media.
-  if (row.status !== 'ignored') {
+  // Every media file on the card counts, skipped ones included; ignored files are not media, nor is a support file
+  // (it keeps its reason `support` whatever became of its copy).
+  if (row.status !== 'ignored' && row.reason !== 'support') {
     c[COUNT_OF_KIND[mediaKindOf(row.relpath ?? '')]]++;
   }
   if (!landed(row)) return;

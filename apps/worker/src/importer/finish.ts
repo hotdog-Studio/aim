@@ -8,7 +8,7 @@ import { counterColumns, countsFromRows, fileStatusFrom, finalStatus } from '../
 import type { Counts } from '../counters.ts';
 import { messageOf } from '../errors.ts';
 import { cancelOutcome } from '../jobs.ts';
-import { instanceIdsFor, notifyJob, resultsOwed, setPhase, settleFile, updateJob } from './state.ts';
+import { countedFiles, instanceIdsFor, notifyJob, resultsOwed, setPhase, settleFile, updateJob } from './state.ts';
 import type { JobState } from './state.ts';
 
 interface Outcome {
@@ -30,7 +30,8 @@ async function runAfterExport(st: JobState): Promise<void> {
   const { afterExport } = st.deps;
   // R134: a job that ends cancelled (a user cancel, a pulled card, a shutdown) skips the step.
   if (afterExport === undefined || st.token.cancelled) return;
-  const files = st.pending
+  // A support file has no thumbnail and no place in the catalogue.
+  const files = countedFiles(st.pending)
     .filter((p) => p.final === 'imported' || p.final === 'partial')
     .flatMap((p): MediaFile[] => (p.media === undefined ? [] : [p.media]));
   if (files.length === 0) return;

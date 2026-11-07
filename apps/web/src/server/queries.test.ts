@@ -393,6 +393,16 @@ describe('countRetryableFiles (R141)', () => {
     expect(countRetryableFiles(db, 2)).toBe(1); // row 12 partial; imported and ignored rows are not retried
     expect(getJob(db, 1)!.files_retryable).toBe(0);
   });
+
+  it('counts a support file whose copy failed, which keeps its reason, but not one that landed (Task 96)', () => {
+    db.insert(jobFiles)
+      .values([
+        { id: 16, job_id: 3, relpath: 'XDROOT/MEDIAPRO.XML', size: 9, status: 'failed', reason: 'support', error: 'nas: checksum mismatch' },
+        { id: 17, job_id: 3, relpath: 'XDROOT/DISCMETA.XML', size: 9, status: 'ignored', reason: 'support' },
+      ])
+      .run();
+    expect(countRetryableFiles(db, 3)).toBe(2);
+  });
 });
 
 describe('listJobFiles', () => {

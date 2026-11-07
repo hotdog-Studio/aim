@@ -33,10 +33,16 @@ describe('tokenContextFor', () => {
       label: 'CARD_A',
       job: 7,
       filename: 'DSC04512.ARW',
+      cardPath: 'DCIM/100MSDCF',
       kind: 'photo',
       seq: 3,
       variant: 'web',
     });
+  });
+
+  it('gives the folder of the file on the card as {card_path}, empty at the card’s root', () => {
+    const atRoot = tokenContextFor({ ...file, relpath: 'LASTCLIP.TXT' }, base);
+    expect([atRoot.cardPath, tokenContextFor(file, base).cardPath]).toEqual(['', 'DCIM/100MSDCF']);
   });
 
   it('reads the wall clock of taken_at as written when taken is absent', () => {

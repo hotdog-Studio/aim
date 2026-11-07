@@ -643,11 +643,44 @@ was: an importable one (a lone proxy) is imported, any other is `ignored` as a `
   The sidecar is read from its own place on the card (or the camera download) first; only when that is gone is it
   taken from beside the copy an earlier exporter wrote, under the name that exporter gave it (`_1` included), never
   under the bare name another card's file may have taken. One found nowhere is a warning in the job log.
-  The card's own folder structure is not kept: a P2 card needs the card mirror to be read as P2 again.
+  The card's own folder structure is not kept by a date layout: a P2 card needs the
+  [card mirror](#the-card-mirror-a-cards-whole-tree) to be read as P2 again.
 - A camera job downloads a clip's sidecars from their folders along with it (see
   [Importing from a camera](#importing-from-a-camera)).
 - Browser uploads: the picker does not pair files, so the check call may say "send" for a file the scan then keeps as
   a sidecar; the bytes arrive and go unused.
+
+## The card mirror: a card's whole tree
+
+A date layout files each photo and clip by its date. A pro workflow often wants the opposite: the card exactly as the
+camera wrote it, so the editing software, a P2 or XDCAM browser or an archive can read it. Choose the **Card mirror**
+preset in Settings for a Folder instance.
+
+- Layout: `<root>/<import date> <card>/<the card's own folders>/<file>`, for example
+  `/import/2026-10-23 Card A/PRIVATE/M4ROOT/CLIP/C0001.MP4`. The import date is the date the job started, so a card
+  imported on another day lands in a new folder, and a card that gained files since an earlier import (the same day)
+  copies only the new ones into the same folder. The folder template is `{import_date} {card}/{card_path}`;
+  `{card_path}` is the file's folder on the card and is a token you can use in any template.
+- Everything the card has under its camera folders comes along: the clips, every sidecar and proxy, each at its own
+  folder (a P2 card's `CLIP`, `AUDIO`, `ICON` and `PROXY`; Sony's `SUB`), and the **support files** (Sony's
+  `MEDIAPRO.XML`, P2's `LASTCLIP.TXT`, an AVCHD card's playlists and index, a Canon `.CIF`), which the other layouts
+  leave out. A spanned clip (P2, XF-AVC, AVCHD, GoPro chapters, RED segments) stays together. A file in a hidden
+  folder, or outside the camera folders, is not copied.
+- The **Copy every file of the card** option (`copy_all_files`) is what copies the sidecars and the support files.
+  Choosing the preset turns it on; you can turn it off (the preset then keeps the tree for the clips and their
+  essential audio files only) or turn it on under another preset. A support file under a date layout lands in the
+  folder a photo of its modified date would, then at its folders on the card (`2026/2026-10-23/CONTENTS/LASTCLIP.TXT`),
+  under the card's own name.
+- The preset ignores `videos_root`, `audio_root`, `split_kind` and the RAW subfolder, and Settings hides them while it
+  is chosen: the tree is copied whole under `root`.
+- A second import of the same card copies nothing, support files included. Another Folder instance of the same job
+  with a date layout (and `copy_all_files` off) receives no support file.
+- A support file is verified (`verify`), counts in the manifest (`write_manifest`) and in the job's bytes and the
+  destination's free-space check like a clip. The job's Files tab lists it as `ignored` with the reason `support`, and
+  it is never a photo, video or audio, a thumbnail or a catalogue entry. If its copy fails, the job is `partial` and
+  Retry copies it.
+- rclone also takes the preset: a clip and its sidecars land in the card's tree, but rclone has no
+  `copy_all_files`, so it copies no support file.
 
 ## Audio recorders
 

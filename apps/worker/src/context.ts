@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { jobLog } from '@aim/core/db';
 import type { Db, VolumeRow } from '@aim/core/db';
-import { renderTemplate, wallClockFromEpoch, wallClockFromIso } from '@aim/core/layout';
+import { cardDirOf, renderTemplate, wallClockFromEpoch, wallClockFromIso } from '@aim/core/layout';
 import type { TokenContext, WallClock } from '@aim/core/layout';
 import type { ExportContext, MediaFile } from '@aim/core/plugins';
 import type { Bus, LogLevel } from './bus.ts';
@@ -39,6 +39,7 @@ export function tokenContextFor(file: MediaFile, base: TokenBase): TokenContext 
     label: base.label,
     job: base.job,
     filename: path.posix.basename(file.relpath),
+    cardPath: cardDirOf(file.relpath),
     kind: file.kind,
     seq: base.seq,
     variant: file.variant,

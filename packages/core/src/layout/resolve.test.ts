@@ -7,6 +7,8 @@ import {
   previewLayout,
   refineLayout,
   resolvePath,
+  cardRootFor,
+  resolveSupportPath,
   sanitizeSegment,
   validateLayout,
   pickDate,
@@ -247,4 +249,138 @@ test('previewLayout under a nested root builds the tree relative to that root', 
   expect(paths[0]).toBe('/import/2026/2026-10-23/DSC04512.ARW');
   expect(tree.name).toBe('/import/');
   expect(tree.children!.map((c) => c.name)).toEqual(['2025', '2026', 'Unsorted']);
+});
+
+describe('card_mirror', () => {
+  const mirror = (over: Partial<FolderLayout> = {}): FolderLayout =>
+    layout({ preset: 'card_mirror', folder_template: LAYOUT_PRESETS.card_mirror.folderTemplate, ...over });
+  const onCard = (relpath: string): TokenContext => ({
+    ...ctx,
+    filename: relpath.slice(relpath.lastIndexOf('/') + 1),
+    cardPath: relpath.includes('/') ? relpath.slice(0, relpath.lastIndexOf('/')) : '',
+  });
+
+  it('keeps the card under the import date and its tree beneath, the file under its own name', () => {
+    expect(LAYOUT_PRESETS.card_mirror).toEqual({ name: 'Card mirror', folderTemplate: '{import_date} {card}/{card_path}' });
+    expect(resolvePath('/import', mirror(), onCard('PRIVATE/M4ROOT/CLIP/C0001.MP4'), 'MP4')).toBe(
+      '/import/2026-10-25 Card A/PRIVATE/M4ROOT/CLIP/C0001.MP4',
+    );
+  });
+
+  it('puts a file at the card root straight under the card folder', () => {
+    expect(resolvePath('/import', mirror(), onCard('LASTCLIP.TXT'), 'TXT')).toBe('/import/2026-10-25 Card A/LASTCLIP.TXT');
+  });
+
+  it('keeps odd folder names as folders, each made safe like any other token', () => {
+    const odd = onCard('CONTENTS/My Clips: A*/<x>/CLIP.XML');
+    expect(resolvePath('/import', mirror(), odd, 'XML')).toBe('/import/2026-10-25 Card A/CONTENTS/My Clips A/x/CLIP.XML');
+  });
+
+  it('can never leave the root: ".." and absolute or Windows-style segments are neutralised', () => {
+    for (const cardPath of ['../../etc', '/etc/passwd', '..\\..\\etc', 'DCIM/../../..', 'a/./b//c', 'C:\\Windows\\..']) {
+      const out = resolvePath('/import', mirror(), { ...ctx, cardPath }, 'ARW');
+      expect(out.startsWith('/import/2026-10-25 Card A/')).toBe(true);
+      expect(out.split('/')).not.toContain('..');
+    }
+    expect(resolvePath('/import', mirror(), { ...ctx, cardPath: '../../etc' }, 'ARW')).toBe('/import/2026-10-25 Card A/_/_/etc/DSC04512.ARW');
+    expect(resolvePath('/import', mirror(), { ...ctx, cardPath: '/etc/passwd' }, 'ARW')).toBe('/import/2026-10-25 Card A/etc/passwd/DSC04512.ARW');
+  });
+
+  it('ignores split_kind and raw_subfolder: the tree is copied whole', () => {
+    const l = mirror({ split_kind: true, raw_subfolder: 'RAW' });
+    expect(resolvePath('/import', l, onCard('DCIM/100MSDCF/DSC1.ARW'), 'ARW')).toBe('/import/2026-10-25 Card A/DCIM/100MSDCF/DSC1.ARW');
+    // Another preset with the same options still splits.
+    expect(resolvePath('/import', layout({ split_kind: true }), ctx, 'ARW')).toBe('/import/2026/2026-10-23/Photos/DSC04512.ARW');
+  });
+
+  it('is the job-level import date, so a later import of the same card lands in a new folder', () => {
+    const later = { ...onCard('DCIM/A.JPG'), imported: { ...ctx.imported, day: 26 } };
+    expect(resolvePath('/import', mirror(), later, 'JPG')).toBe('/import/2026-10-26 Card A/DCIM/A.JPG');
+  });
+
+  it('a file with no capture date is not sent to the unknown date folder: the template has no date token', () => {
+    const undated = { ...onCard('DCIM/A.JPG'), taken: undefined, mtime: { ...ctx.mtime, year: 1970 } };
+    expect(resolvePath('/import', mirror(), undated, 'JPG')).toBe('/import/2026-10-25 Card A/DCIM/A.JPG');
+  });
+
+  it('validates, and the preview shows the sample files in their folders on the card', () => {
+    expect(validateLayout(mirror())).toEqual([]);
+    const { paths } = previewLayout(mirror(), SAMPLE_FILES, '/import');
+    expect(paths[0]).toBe('/import/2026-10-25 Card A/DCIM/100MSDCF/DSC04512.ARW');
+    expect(paths[3]).toBe('/import/2026-10-25 Card A/DCIM/100DJI/DJI_0007.MP4');
+  });
+});
+
+describe('{card_path} in another template', () => {
+  it('is one folder level per folder of the card path, and nothing at the root', () => {
+    const l = layout({ folder_template: '{YYYY}/{card_path}' });
+    expect(resolvePath('/import', l, { ...ctx, cardPath: 'DCIM/100A' }, 'ARW')).toBe('/import/2026/DCIM/100A/DSC04512.ARW');
+    expect(resolvePath('/import', l, { ...ctx, cardPath: '' }, 'ARW')).toBe('/import/2026/DSC04512.ARW');
+    expect(resolvePath('/import', l, ctx, 'ARW')).toBe('/import/2026/DSC04512.ARW');
+  });
+
+  it('takes a filter on the whole path and text around it', () => {
+    const l = layout({ folder_template: 'in-{card_path|lower}' });
+    expect(resolvePath('/import', l, { ...ctx, cardPath: 'DCIM/100A' }, 'ARW')).toBe('/import/in-dcim/100a/DSC04512.ARW');
+  });
+});
+
+describe('cardRootFor', () => {
+  const mirror = layout({ preset: 'card_mirror', folder_template: LAYOUT_PRESETS.card_mirror.folderTemplate });
+
+  it('is the folder of the import date and card, with no tree beneath it, for the Card mirror preset', () => {
+    expect(cardRootFor('/import', mirror, { ...ctx, cardPath: 'PRIVATE/M4ROOT/CLIP' })).toBe('/import/2026-10-25 Card A');
+    expect(cardRootFor('/import/', mirror, ctx)).toBe('/import/2026-10-25 Card A');
+  });
+
+  it('is the root for a layout that does not keep the card tree', () => {
+    expect(cardRootFor('/import', layout(), ctx)).toBe('/import');
+    expect(cardRootFor('/import', layout({ preset: 'import_batch', folder_template: '{import_date} {card}' }), ctx)).toBe('/import');
+  });
+
+  it('is the root when the card path is the whole template', () => {
+    expect(cardRootFor('/import', layout({ folder_template: '{card_path}' }), { ...ctx, cardPath: 'DCIM' })).toBe('/import');
+  });
+
+  it('is where resolvePath puts every file of the card', () => {
+    const root = cardRootFor('/import', mirror, ctx);
+    for (const cardPath of ['', 'DCIM/100A', 'a/b/c']) {
+      expect(resolvePath('/import', mirror, { ...ctx, cardPath }, 'ARW').startsWith(`${root}/`)).toBe(true);
+    }
+  });
+});
+
+describe('resolveSupportPath', () => {
+  const support = (relpath: string, over: Partial<TokenContext> = {}): TokenContext => ({
+    ...ctx,
+    taken: undefined,
+    filename: relpath.slice(relpath.lastIndexOf('/') + 1),
+    cardPath: relpath.includes('/') ? relpath.slice(0, relpath.lastIndexOf('/')) : '',
+    ...over,
+  });
+  const mirror = layout({ preset: 'card_mirror', folder_template: LAYOUT_PRESETS.card_mirror.folderTemplate });
+
+  it('is where the mirror puts any file of the card', () => {
+    expect(resolveSupportPath('/import', mirror, support('XDROOT/MEDIAPRO.XML'))).toBe('/import/2026-10-25 Card A/XDROOT/MEDIAPRO.XML');
+  });
+
+  it('under a date layout is the media file’s folder of its modified time, then its folders on the card, under its own name', () => {
+    const l = layout({ filename_template: '{date}_{filename}', lowercase_ext: true, split_kind: true, raw_subfolder: 'RAW' });
+    expect(resolveSupportPath('/import', l, support('CONTENTS/LASTCLIP.TXT'))).toBe('/import/2026/2026-10-23/CONTENTS/LASTCLIP.TXT');
+    expect(resolveSupportPath('/import', l, support('LASTCLIP.TXT'))).toBe('/import/2026/2026-10-23/LASTCLIP.TXT');
+  });
+
+  it('goes to the unknown date folder when its modified time is not a date, and still keeps its folders', () => {
+    const odd = support('XDROOT/DISCMETA.XML', { mtime: { ...ctx.mtime, year: 1970 } });
+    expect(resolveSupportPath('/import', layout(), odd)).toBe('/import/Unsorted/XDROOT/DISCMETA.XML');
+  });
+
+  it('lets a template with {card_path} decide alone', () => {
+    const l = layout({ folder_template: '{card}/{card_path}' });
+    expect(resolveSupportPath('/import', l, support('XDROOT/DISCMETA.XML'))).toBe('/import/Card A/XDROOT/DISCMETA.XML');
+  });
+
+  it('can never leave the root', () => {
+    expect(resolveSupportPath('/import', layout(), support('x', { cardPath: '../../etc', filename: '..' }))).toBe('/import/2026/2026-10-23/_/_/etc/_');
+  });
 });

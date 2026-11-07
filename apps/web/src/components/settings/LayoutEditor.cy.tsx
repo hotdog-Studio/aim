@@ -22,7 +22,7 @@ const folderSchema = {
     preset: {
       default: 'year_date',
       type: 'string',
-      enum: ['flat', 'year_month', 'year_month_name', 'month_year', 'year_date', 'year_month_day', 'camera_year_month', 'card_date', 'import_batch', 'custom'],
+      enum: ['flat', 'year_month', 'year_month_name', 'month_year', 'year_date', 'year_month_day', 'camera_year_month', 'card_date', 'import_batch', 'card_mirror', 'custom'],
     },
     folder_template: { default: '{YYYY}/{YYYY}-{MM}-{DD}', type: 'string' },
     filename_template: { default: '{filename}', type: 'string' },
@@ -32,6 +32,7 @@ const folderSchema = {
     lowercase_ext: { default: false, type: 'boolean' },
     date_source: { default: 'capture', type: 'string', enum: ['capture', 'mtime', 'import'] },
     unknown_date_folder: { default: 'Unsorted', type: 'string' },
+    copy_all_files: { default: false, type: 'boolean' },
     root: { default: '/import', widget: 'dir', type: 'string' },
     videos_root: { widget: 'dir', type: 'string' },
     audio_root: { widget: 'dir', type: 'string' },
@@ -102,7 +103,7 @@ const LAYOUT_LABELS = [
   'Date source', 'Unknown date folder',
 ];
 /** The labels of the folder exporter's own keys, which an rclone instance has none of. */
-const FOLDER_ONLY_LABELS = ['Root', 'Videos root', 'Audio root', 'Collision', 'Verify', 'Write manifest'];
+const FOLDER_ONLY_LABELS = ['Root', 'Videos root', 'Audio root', 'Copy every file of the card', 'Collision', 'Verify', 'Write manifest'];
 
 /** LayoutEditor is controlled: this holds the config, as the instance form does, and reports each change. */
 function Harness({
@@ -171,7 +172,7 @@ describe('<LayoutEditor>', () => {
       .then((options) => [...options].map((o) => o.textContent))
       .should('deep.equal', [
         'Flat', 'Year / Month', 'Year / Month name', 'Month-Year', 'Year / Date', 'Year / Month / Day',
-        'Camera / Year / Month', 'Card / Date', 'Import batch', 'Custom',
+        'Camera / Year / Month', 'Card / Date', 'Import batch', 'Card mirror', 'Custom',
       ]);
   });
 
@@ -236,7 +237,11 @@ describe('<LayoutEditor>', () => {
       .find('button')
       .then((chips) => [...chips].map((c) => c.textContent))
       .should('deep.equal', ['{camera}', '{make}', '{card}', '{label}', '{job}']);
-    cy.contains('legend', 'File').parent('fieldset').find('button').should('have.length', 7);
+    cy.contains('legend', 'File')
+      .parent('fieldset')
+      .find('button')
+      .then((chips) => [...chips].map((c) => c.textContent))
+      .should('deep.equal', ['{filename}', '{stem}', '{ext}', '{EXT}', '{kind}', '{seq}', '{variant}', '{card_path}']);
     // The legend heads its row, left of the first chip, not on a border above it.
     cy.contains('legend', 'File').should(($legend) => {
       const chip = $legend.next('button')[0]?.getBoundingClientRect();
@@ -252,7 +257,7 @@ describe('<LayoutEditor>', () => {
     cy.contains('p', 'Click a token to insert it at the cursor.')
       .parent()
       .find('fieldset button')
-      .should('have.length', 32)
+      .should('have.length', 33)
       .and(($chips) => {
         const short = [...$chips].filter((c) => c.getBoundingClientRect().height < 24).map((c) => c.textContent);
         expect(short, 'chips under 24 px tall').to.deep.equal([]);
@@ -441,6 +446,58 @@ describe('<LayoutEditor>', () => {
     cy.contains('label', 'Audio root').parent().contains('button', 'Browse').click();
     cy.contains('button', '/takes').click();
     cy.get('@change').its('lastCall.args.0').should('deep.equal', { audio_root: '/takes' });
+  });
+
+  it('turns copy_all_files on with the Card mirror preset and hides what the mirror does not use, the option staying free afterwards', () => {
+    mount({ preset: 'year_month', folder_template: '{YYYY}/{MM}', videos_root: '/mnt/videos', split_kind: true, raw_subfolder: 'RAW' }, { showRoot: true });
+    for (const label of ['Videos root', 'Audio root', 'Videos in a separate tree', 'RAW subfolder']) cy.get(field(label)).should('have.length', 1);
+    cy.contains('label', 'Copy every file of the card').find('input').should('not.be.checked');
+    cy.contains('label', 'Preset').find('select').select('Card mirror');
+    cy.contains('label', 'Folder template').find('input').should('have.value', '{import_date} {card}/{card_path}');
+    cy.contains('label', 'Copy every file of the card').find('input').should('be.checked');
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', {
+      preset: 'card_mirror',
+      folder_template: '{import_date} {card}/{card_path}',
+      copy_all_files: true,
+      videos_root: '/mnt/videos',
+      split_kind: true,
+      raw_subfolder: 'RAW',
+    });
+    for (const label of ['Videos root', 'Audio root', 'Videos in a separate tree', 'RAW subfolder']) cy.get(field(label)).should('not.exist');
+    cy.contains('The card’s folders are copied whole under one folder per import').should('be.visible');
+    cy.get(field('Root')).should('have.length', 1); // the root itself stays
+    // The option is the user's from here on: off stays off, under the mirror and under the next preset.
+    cy.contains('label', 'Copy every file of the card').find('input').uncheck();
+    cy.contains('label', 'Preset').find('select').select('Year / Month');
+    cy.contains('label', 'Copy every file of the card').find('input').should('not.be.checked');
+    for (const label of ['Videos root', 'Audio root', 'Videos in a separate tree', 'RAW subfolder']) cy.get(field(label)).should('have.length', 1);
+    cy.contains('The card’s folders are copied whole').should('not.exist');
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', {
+      preset: 'year_month',
+      folder_template: '{YYYY}/{MM}',
+      copy_all_files: false,
+      videos_root: '/mnt/videos',
+      split_kind: true,
+      raw_subfolder: 'RAW',
+    });
+  });
+
+  it('shows the Card mirror for a stored mirror, previews its tree, and offers {card_path} in the palette', () => {
+    cy.intercept('POST', PREVIEW, { body: answer({ name: '/import', children: [{ name: '2026-10-25 Card A', count: 1, children: [{ name: 'DCIM', count: 1, children: [{ name: 'DSC00001.JPG' }] }] }] }, ['/import/2026-10-25 Card A/DCIM/DSC00001.JPG']) }).as('mirrorPreview');
+    mount({ preset: 'card_mirror', folder_template: '{import_date} {card}/{card_path}', copy_all_files: true }, { showRoot: true });
+    cy.contains('label', 'Preset').find('option:selected').should('have.text', 'Card mirror');
+    cy.wait('@mirrorPreview').its('request.body.layout').should('deep.equal', { preset: 'card_mirror', folder_template: '{import_date} {card}/{card_path}' });
+    cy.contains('2026-10-25 Card A').should('be.visible');
+    cy.get(field('Videos root')).should('not.exist');
+    cy.contains('button', '{card_path}').click();
+    cy.contains('label', 'Folder template').find('input').should('have.value', '{import_date} {card}/{card_path}{card_path}');
+  });
+
+  it('gives an rclone schema the Card mirror preset without the copy_all_files option it does not declare', () => {
+    mount({ remote: 'b2' }, { schema: { ...rcloneSchema, properties: { ...rcloneSchema.properties, preset: folderSchema.properties.preset } } });
+    cy.contains('label', 'Preset').find('select').select('Card mirror');
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { remote: 'b2', preset: 'card_mirror', folder_template: '{import_date} {card}/{card_path}' });
+    cy.get(field('Copy every file of the card')).should('not.exist');
   });
 
   it('shows only the layout keys an rclone schema declares, and emits none of the others', () => {

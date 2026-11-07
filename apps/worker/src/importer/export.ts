@@ -19,6 +19,7 @@ import {
   setPhase,
   settleIfComplete,
 } from './state.ts';
+import { exporterFlag } from './takes.ts';
 import type { JobState, MountedCard, PendingFile } from './state.ts';
 
 type Exportable = PendingFile & { media: MediaFile };
@@ -60,12 +61,12 @@ export const bytesOf = (files: MediaFile[]): number => files.reduce((sum, f) => 
 
 /**
  * What an instance does about sidecars: undefined when its exporter has no such option (Immich copies none), else
- * whether the option is on. With it off the clip's essential files (R517) are still copied.
+ * whether it copies them: its `sidecars` option, or `copy_all_files`, which copies the whole tree. With both off the clip's
+ * essential files (R517) are still copied.
  */
 function sidecarOption(st: JobState, instance: ExporterInstance): boolean | undefined {
-  const parsed = st.deps.plugins.exporters.get(instance.type)?.config.safeParse(instance.config);
-  const flag = parsed?.success === true ? (parsed.data as { sidecars?: unknown }).sidecars : undefined;
-  return typeof flag === 'boolean' ? flag : undefined;
+  const flag = exporterFlag(instance, st.deps.plugins, 'sidecars');
+  return flag === undefined ? undefined : flag || exporterFlag(instance, st.deps.plugins, 'copy_all_files') === true;
 }
 
 /** The listed sizes of the sidecars an exporter with this `option` copies: all with it on, the essential ones with it off, none without one. */
