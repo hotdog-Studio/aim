@@ -23,6 +23,8 @@ const RETRY_MS = 30_000;
  */
 const CALL_TIMEOUT_MS = 30_000;
 const LIST_TIMEOUT_MS = 60_000;
+/** Everything one relisting asks, together: a hung rcd costs at most this per failing poll, not the sum of the call bounds. */
+const FETCH_TIMEOUT_MS = 60_000;
 /** Files copied at once; the next batch starts only when the consumer asks for more. */
 const DEFAULT_BATCH = 4;
 /** `job/status` is polled after 50 ms, then 100, 200, 400, then every 500 ms. */
@@ -67,8 +69,8 @@ export interface RcloneSourceDeps {
   sleep?: (ms: number) => Promise<void>;
   /** Files copied at once. */
   batch?: number;
-  /** Bounds on one rc call: `call` for every call, `list` for the recursive listing. */
-  timeouts?: { call?: number; list?: number };
+  /** Bounds on one rc call: `call` for every call, `list` for the recursive listing; `total` for a whole relisting. */
+  timeouts?: { call?: number; list?: number; total?: number };
   /** How often the remote is listed, and how long a failed listing's error stands. */
   relistMs?: number;
   retryMs?: number;
@@ -179,6 +181,8 @@ export class RcloneSource implements Source {
   open(dev: DeviceInfo): Promise<SourceSession> {
     const card = this.cards.get(dev.id);
     if (card === undefined) return Promise.reject(new Error(`${dev.label ?? dev.id} is no longer on the remote`));
+    // A relist since the manager's poll may have found it changing again: a snapshot of an unsettled folder is not taken.
+    if (!this.offered(card)) return Promise.reject(new Error(`${dev.label ?? dev.id} changed on the remote and has not settled`));
     this.held.set(card.id, (this.held.get(card.id) ?? 0) + 1);
     return Promise.resolve(
       new RcloneSession({
@@ -237,7 +241,8 @@ export class RcloneSource implements Source {
 
   private async relist(): Promise<void> {
     try {
-      const items = await this.fetch();
+      // One deadline over the whole fetch (R494): the per-call bounds add up, one hang must not cost them all, every poll.
+      const items = await bounded(this.fetch(), this.deps.timeouts?.total ?? FETCH_TIMEOUT_MS, 'the remote');
       const at = this.now();
       this.failure = undefined;
       this.listedAt = at;
@@ -275,7 +280,8 @@ export class RcloneSource implements Source {
       const earlier = this.cards.get(group.id);
       next.set(group.id, {
         ...group,
-        bytes: group.files.reduce((sum, f) => sum + f.size, 0),
+        // A backend that does not know a size (Drive docs) reports -1.
+        bytes: group.files.reduce((sum, f) => sum + Math.max(0, f.size), 0),
         newest: group.files.reduce((max, f) => Math.max(max, f.mtime), 0),
         print,
         since: earlier?.print === print ? earlier.since : at,
@@ -351,7 +357,8 @@ interface RcloneSessionDeps {
 /** True when `target` lies under `root`. */
 function within(root: string, target: string): boolean {
   const relative = path.relative(root, target);
-  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+  // A name that merely starts with two dots (`..backup`) is inside; only the parent segment is out.
+  return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
 /**

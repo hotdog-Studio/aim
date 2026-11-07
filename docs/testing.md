@@ -73,7 +73,10 @@ and hooks out of SonarQube's coverage.
 
 - POSIX-only tests (file modes, symlinks, mountpoints, the supervisor's signal handling, the fake
   `gphoto2`) skip on Windows.
-- The rclone integration suites skip when `rclone` is not on `PATH`.
+- The rclone integration suites skip when `rclone` is not on `PATH`: the exporter's, and the rclone source's real-remote
+  cases (a `local` and an in-process `rclone serve sftp` remote). Both build their remotes with
+  `apps/worker/test/helpers/rclone.ts` (`serveSftp`, `writeRcloneConf`, `startRcloneFixture`), and both run for real in
+  `preflight:linux`.
 - The loop-device suite skips everywhere except inside its own container (see
   [Loop devices](#loop-devices-preflightloop)).
 

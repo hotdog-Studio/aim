@@ -138,7 +138,7 @@ Drop folders and uploads reuse these states: a drop folder that is still changin
 
 **Sources (mass storage, PTP/MTP, drop folder, browser upload)**
 
-Devices come from pluggable sources behind one interface, so the importer never cares whether files sit on a mounted card, inside a camera, in a folder on the server or in a browser on the other side of the internet. Sources are a plugin kind like exporters, transforms and notifiers (`pluginKind: 'source'`): the built-in types are `block` (card readers), `ptp` (cameras) and `drop` (a watched folder), and a drop-in `.mjs` file in `/config/plugins/` can add more. What a source type does with its cards is declared once, as capabilities; the device manager reads those and never a source's name.
+Devices come from pluggable sources behind one interface, so the importer never cares whether files sit on a mounted card, inside a camera, in a folder on the server or in a browser on the other side of the internet. Sources are a plugin kind like exporters, transforms and notifiers (`pluginKind: 'source'`): the built-in types are `block` (card readers), `ptp` (cameras), `drop` (a watched folder) and `rclone` (a remote), and a drop-in `.mjs` file in `/config/plugins/` can add more. What a source type does with its cards is declared once, as capabilities; the device manager reads those and never a source's name.
 
 ```ts
 export interface SourceType<C extends z.ZodType = z.ZodType> {

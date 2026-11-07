@@ -265,6 +265,11 @@ describe('cards', () => {
     expect(fake.ensure.mock.invocationCallOrder[0]).toBeLessThan(fake.listRemotes.mock.invocationCallOrder[0]!);
   });
 
+  it('counts an unknown size (-1, as Drive docs report) as 0 bytes', async () => {
+    fake.listing = [item('Trip/a.jpg', -1)];
+    expect(await settled(make())).toMatchObject([{ size: 0, revision: `1:0:${MOD_MS}` }]);
+  });
+
   it('never opens a card that left the remote', async () => {
     const src = make();
     const cards = await settled(src);
@@ -383,6 +388,14 @@ describe('settling', () => {
     await second.close();
   });
 
+  it('refuses to open a card that changed in a relist since it was offered', async () => {
+    const src = make();
+    const cards = await settled(src);
+    fake.listing = [item('Trip/a.jpg', 99), item('Wedding/c.jpg')];
+    await pollAt(src, 2 * SETTLE_MS);
+    await expect(opened(src, cards, 'rclone-sftp-Trip')).rejects.toThrow('Trip changed on the remote and has not settled');
+  });
+
   it('refuses to list a card once it is closed', async () => {
     const src = make();
     const session = await opened(src, await settled(src), 'rclone-sftp-Trip');
@@ -478,6 +491,17 @@ describe('a call that hangs (R494)', () => {
 
   it('fails the poll when the PATH lookup never answers', async () => {
     await expect(make({}, { installed: never, timeouts: { call: 20 } }).poll()).rejects.toThrow('rclone did not answer the rclone lookup within 0.02 s');
+  });
+
+  it('cuts a relisting short at one overall deadline, although each call is within its own bound', async () => {
+    const slowly = async <T>(value: T): Promise<T> => {
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      return value;
+    };
+    fake.ensure.mockImplementation(() => slowly(undefined));
+    fake.listRemotes.mockImplementation(() => slowly(fake.remotes));
+    fake.list.mockImplementation(() => slowly(fake.listing));
+    await expect(make({}, { timeouts: { call: 50, list: 50, total: 30 } }).poll()).rejects.toThrow('rclone did not answer the remote within 0.03 s');
   });
 
   it('lets the listing take longer than another call', async () => {
@@ -622,6 +646,12 @@ describe('downloads', () => {
     const session = await trip();
     const [result] = await downloaded(session, [{ relpath, size: 1, mtime: 0 }]);
     expect(result).toEqual({ file: { relpath, size: 1, mtime: 0 }, error: 'unsafe path' });
+  });
+
+  it('downloads a file whose name merely starts with two dots', async () => {
+    const session = await trip();
+    const [result] = await downloaded(session, [{ relpath: '..backup/x.jpg', size: 1, mtime: 0 }]);
+    expect(result).toMatchObject({ path: path.join(work, '..backup', 'x.jpg') });
   });
 
   it('copies nothing for a refused relpath', async () => {
