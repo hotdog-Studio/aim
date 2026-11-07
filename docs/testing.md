@@ -269,8 +269,7 @@ A preflight is a local run of what Jenkins will run, from the same commands.
 
 - `preflight:linux` tests the committed tree (`git archive HEAD`), not uncommitted changes. Jenkins
   has no rclone, so this is the only gate for the rclone suites. It has no `ascmhl` either; the lane installs it
-  (`python3`, `python3-venv`, `pip install ascmhl==<ASCMHL_VERSION>` into `/opt/ascmhl`, about 50 MB and under half a
-  minute) beside rclone.
+  (`python3`, `python3-venv`, `pip install ascmhl==<ASCMHL_VERSION>` into `/opt/ascmhl`, about 50 MB) beside rclone.
 - The scan needs `.env.sonar` at the repository root (it is gitignored), holding `SONAR_HOST_URL` and
   `SONAR_TOKEN`. `corepack pnpm sonar` alone scans the reports already on disk, so run
   `corepack pnpm test:ci` and `corepack pnpm lint:report` first: it reads `coverage/lcov.info` and
