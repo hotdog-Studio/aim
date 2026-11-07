@@ -1,10 +1,11 @@
 # Writing plugins
 
-AIM has three kinds of plugin. An exporter copies the files of an import to a destination. A
+AIM has four kinds of plugin. An exporter copies the files of an import to a destination. A
 transform runs before the exporters and makes other files from them, such as a video proxy. A
-notifier sends messages about jobs and cards. The built-ins are plugins too: the `folder`, `immich`,
-`immich-cli` and `rclone` exporters, and the `ntfy`, `gotify` and `webhook` notifiers. AIM ships no
-built-in transform.
+notifier sends messages about jobs and cards. A source finds the cards to import: a card reader, a
+camera, a folder, a remote. The built-ins are plugins too: the `folder`, `immich`, `immich-cli` and
+`rclone` exporters, the `ntfy`, `gotify` and `webhook` notifiers, and the `block` (card reader),
+`ptp` (camera) and `drop` (watched folder) sources. AIM ships no built-in transform.
 
 A drop-in is one ES module file, `.mjs`, whose default export is a plugin type. This guide covers
 where drop-ins go, the shapes AIM expects, how AIM runs each kind, and how to test an exporter with
@@ -46,7 +47,8 @@ so a drop-in can `import { z } from 'zod'` as the built-ins do. The worker's oth
 
 - The default export must have `pluginKind`, a string `typeId` and `displayName`, a zod `config` and
   a `create` function. Anything else fails with
-  `Default export is not a valid exporter, transformer or notifier type`.
+  `Default export is not a valid exporter, transformer, notifier or source type`. A source type also
+  needs its four `capabilities`, each a boolean.
 - A type whose `typeId` is already taken for its kind, by a built-in or by a file loaded earlier, is
   refused with `Duplicate plugin type id "<id>"`.
 - A drop-in that fails to load raises a `system.error`, `Plugin <file>: <error>`, and Settings shows
@@ -101,6 +103,45 @@ interface Notifier {
   validate(): Promise<string[]>;
   test(): Promise<TestResult>;
   send(msg: NotifyMessage): Promise<void>;
+}
+
+interface SourceType<C extends z.ZodType = z.ZodType> {
+  pluginKind: 'source';
+  typeId: string;
+  displayName: string;
+  config: C;
+  capabilities: SourceCapabilities;
+  create(instanceId: string, config: z.infer<C>, deps: SourceDeps): Source;
+  validate?(config: z.infer<C>, settings: AppSettings): Array<{ path: string; message: string }>;
+}
+interface SourceCapabilities {
+  mounts: boolean;        // AIM mounts and unmounts its cards
+  camera: boolean;        // one job at a time; the camera is released after every job
+  cameraFolders: boolean; // the card has to hold a known camera folder while Only camera folders is on
+  removable: boolean;     // a finished card reads "Safe to remove", with Unmount
+}
+interface SourceDeps { run: SourceRunner; log(line: string): void }   // run: execFile, never a shell
+interface Source {
+  kind: string;          // the type id
+  poll(): Promise<DeviceInfo[]>;
+  open(dev: DeviceInfo): Promise<SourceSession>;
+  cleanup?(log: (line: string) => void): Promise<void>;   // start-up, with `mounts`
+  forceUnmount?(id: string): Promise<void>;               // a card left mid-job, with `mounts`
+}
+interface DeviceInfo {
+  id: string;            // the volume id: unique among every connected card
+  sourceKind: string;    // your type id
+  sourceInstance: string; // the instance id `create()` was given
+  label?: string; vendor?: string; model?: string; fstype?: string; size?: number;
+  // …and, for the built-ins, devPath, port, uuid, busy, settling, revision
+}
+interface SourceSession {
+  volumeId: string;
+  root?: string;         // set when files are read in place
+  hasCameraFolders(): Promise<boolean>;  // asked only when `capabilities.cameraFolders`
+  list(): AsyncIterable<SourceFile>;     // { relpath, size, mtime }, '/'-separated, relative to the card
+  materialize(f: SourceFile, workDir: string): Promise<string>;  // a local path to read it from
+  close(): Promise<void>;
 }
 
 interface MediaFile {
@@ -165,7 +206,8 @@ interface NotifyMessage {
   calls.
 - An instance in the settings document is `{ id, type, name, enabled, order, config }`. A transform
   instance adds `apply_to` and `keep_original`; a notifier instance adds `events`, `title` and `body`
-  in place of `order`.
+  in place of `order`; a source instance is `{ id, type, name, enabled, config }`, with no `order`
+  (sources are not a pipeline). Instance ids are unique across all four lists.
 
 ### Settings forms
 
@@ -279,9 +321,137 @@ an earlier one derived.
 - `validate()` is part of the shape, but AIM does not call it yet. Check settings in the `config`
   schema.
 
+### Sources
+
+A source type finds the cards AIM imports from. Settings has a Sources section: one instance per
+card reader, camera, folder or remote, each with its own name ("Card reader", "Studio NAS"), an
+enable toggle and the form of its type's `config`. A new install has a `block` and a `ptp` instance,
+both on.
+
+What AIM does with a source's cards is declared once, as four capabilities. AIM reads these and
+never the source's name:
+
+- `mounts`: AIM mounts and unmounts the source's cards, read-only. Its `cleanup()` runs at start-up,
+  to undo what a dead process left, and its `forceUnmount(id)` when a card leaves in the middle of a
+  job. Both are best effort and never throw.
+- `camera`: only one process can talk to a camera, so a job runs on its card alone and the card is
+  released after it. A camera another program holds reads "Camera busy or locked".
+- `cameraFolders`: while Only camera folders is on, the card has to hold a known camera folder
+  (`DCIM`, `PRIVATE/M4ROOT`, …) or it reads "No camera folders", and only those folders are
+  scanned. `hasCameraFolders()` is asked only of a source with this capability. Without it the
+  whole card is scanned.
+- `removable`: a finished card reads "Safe to remove", offers Unmount and sends `card.removable`.
+  Without it a finished card reads "Imported", and Unmount is refused.
+
+The rules:
+
+- `poll()` runs every `poll_interval_s` and returns every card the instance can see now. Cards that
+  stop appearing are treated as pulled. Keep it quick: it shares the poll with the other sources.
+  A throw from `poll()` raises one `system.error` per failing streak, `Source "<name>" (<type>)
+  failed to poll: <error>`, keeps the cards it reported before and stops no other source.
+- `create()` runs once per instance and again only when the instance's type or settings change; a
+  rename keeps the source. An instance whose type is unknown, whose config fails the schema, or
+  whose `create()` throws raises one `system.error`, `Source "<name>" (<type>): <problem>`, and is
+  left out; the others run.
+- `DeviceInfo.id` is the volume id, and it has to be unique among every connected card, across
+  instances. A card whose id another connected card already has is held, with a warning naming the
+  other card. Build ids from something stable, and from the instance id when two instances of your
+  type can see folders of the same name.
+- Files are read in place when the session has a `root`, or through `materialize`, which returns a
+  local path (copy the file into `workDir` first when it is not local). AIM never writes to a card,
+  and a source must not either.
+- A source that has something to plug in (`mounts`, `camera` or `removable`) names the hardware in
+  `vendor` and `model`, and Dashboard shows those. For any other source the Dashboard row shows the
+  instance's name ("Studio NAS"), so `vendor` and `model` can stay empty.
+- `validate(config, settings)` is optional. It runs when Settings are saved, after the config has
+  passed its schema, and returns problems as `{ path, message }` with `path` relative to the config
+  (`dir`, or `''` for the whole config); Settings shows them under the field. The built-in `drop`
+  type uses it to refuse a folder that overlaps a folder exporter's root. A throw is reported as
+  `Could not be checked: <error>`.
+- A source cannot start background work of its own: a drop-in's `start()` and `stop()` are never
+  called. Do your work in `poll()` and the session.
+- `AIM_FAKE_DEVICES` (fake cards under a directory, for development and tests) and `AIM_PTP=1`
+  replace the stored source instances, and `AIM_DROP_DIR` adds a drop folder beside them. A drop-in
+  source is replaced like the rest when `AIM_FAKE_DEVICES` is set.
+- Saving Settings applies from the next poll. A source switched off or removed while a job reads
+  its card fails that job with "Device removed", as a pulled card does.
+
 ## Examples
 
 These load as drop-ins as they are. Each depends only on Node and `zod`.
+
+A source that treats each folder inside a directory as a card, reading the files where they are. A
+drop-in cannot import `@aim/core`, so it writes the `SourceSession` itself:
+
+```js
+// /config/plugins/folder-cards.mjs
+import { lstat, readdir } from 'node:fs/promises';
+import path from 'node:path';
+import { z } from 'zod';
+
+async function* walk(root, rel = '') {
+  for (const name of (await readdir(path.join(root, rel))).sort()) {
+    const relpath = rel === '' ? name : `${rel}/${name}`;
+    const info = await lstat(path.join(root, relpath));
+    if (info.isDirectory()) yield* walk(root, relpath);
+    else if (info.isFile()) yield { relpath, size: info.size, mtime: Math.round(info.mtimeMs) };
+  }
+}
+
+async function bytesIn(folder) {
+  let total = 0;
+  for await (const file of walk(folder)) total += file.size;
+  return total;
+}
+
+export default {
+  pluginKind: 'source',
+  typeId: 'folder-cards',
+  displayName: 'Folder of cards',
+  config: z.object({
+    dir: z.string().min(1).meta({ widget: 'dir', title: 'Folder', description: 'Each folder inside it is one card.' }),
+  }),
+  // A watched folder: nothing to mount, not a camera, scanned whole, nothing to remove.
+  capabilities: { mounts: false, camera: false, cameraFolders: false, removable: false },
+  create: (instanceId, config, deps) => ({
+    kind: 'folder-cards',
+    async poll() {
+      let entries;
+      try {
+        entries = await readdir(config.dir, { withFileTypes: true });
+      } catch (e) {
+        if (e.code === 'ENOENT') return []; // not created yet
+        throw e; // one system.error for the streak
+      }
+      const cards = [];
+      for (const entry of entries) {
+        if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+        cards.push({
+          id: `${instanceId}-${entry.name}`,
+          sourceKind: 'folder-cards',
+          sourceInstance: instanceId,
+          label: entry.name,
+          fstype: 'dir',
+          size: await bytesIn(path.join(config.dir, entry.name)),
+        });
+      }
+      return cards;
+    },
+    async open(dev) {
+      const root = path.join(config.dir, dev.label);
+      deps.log(`folder-cards: opening ${root}`);
+      return {
+        volumeId: dev.id,
+        root,
+        hasCameraFolders: async () => true, // never asked: `cameraFolders` is false
+        list: () => walk(root),
+        materialize: async (file) => path.join(root, ...file.relpath.split('/')),
+        close: async () => {},
+      };
+    },
+  }),
+};
+```
 
 An exporter that copies each file to `<root>/<relpath>`, skipping a file already there at the same
 size:

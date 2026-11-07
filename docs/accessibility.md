@@ -28,7 +28,7 @@ group. They run against the built image in the same lane as the other end-to-end
 | `job-detail.cy.ts` | a finished job (header, tiles, thumbnails, Settings used, files, log) and its destination folder; the Files tab with Skipped pressed and a row's details open; the tree view; a running job's log with "Live only" lines; a partial job and its Retry failed |
 | `notifications.cy.ts` | `/notifications` empty; with an unread entry, and with it read (greyed) |
 | `cards.cy.ts` | no card yet; a card with its history and its rules form open |
-| `settings.cy.ts` | every section with an exporter and a webhook, the layout editor's preview and the root browser open; a field error; a notifier's Test result |
+| `settings.cy.ts` | every section (Import behaviour, Sources, Pipeline, Notifications, Account) with an exporter and a webhook, the layout editor's preview and the root browser open; a field error; a notifier's Test result |
 | `not-found.cy.ts` | an address no page answers; a job id that is no job |
 | `commands.cy.ts` | the commands themselves: each fails a page given a known fault, so none can pass by doing nothing |
 

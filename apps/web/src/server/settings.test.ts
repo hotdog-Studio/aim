@@ -54,6 +54,8 @@ const plugins = [
   described('exporter', 'cloud', z.object({ api_key: z.string().meta({ secret: true }) })),
   described('transformer', 'convert', z.object({ profile: z.string(), quality: z.number() })),
   described('notifier', 'ntfy', z.object({ topic: z.string(), token: z.string().meta({ secret: true }) })),
+  described('source', 'remote', z.object({ host: z.string(), password: z.string().meta({ secret: true }) })),
+  described('source', 'block', z.object({})),
 ];
 const loadError: PluginLoadError = { file: '/config/plugins/broken.mjs', error: 'Unexpected token' };
 
@@ -86,6 +88,11 @@ const withTransformAndNotifier = (): AppSettings => ({
   ...storedDoc(),
   transforms: [{ ...TransformInstanceSchema.parse({ id: 'jpg', type: 'convert', name: 'JPG' }), config: { profile: 'srgb-small', quality: 90 } }],
   notifiers: [{ ...NotifierInstanceSchema.parse({ id: 'phone', type: 'ntfy', name: 'Phone' }), config: { topic: 'aim-alerts', token: 'tok-wxyz' } }],
+});
+
+const withSource = (): AppSettings => ({
+  ...storedDoc(),
+  sources: [{ id: 'studio', type: 'remote', name: 'Studio NAS', enabled: true, config: { host: 'nas.lan', password: 'pw-secret-1234' } }],
 });
 
 /** The validate stub rejects a document whose first exporter config carries `reject: true`. */
@@ -201,6 +208,19 @@ describe('readSettingsMasked', () => {
     expect(read.settings.notifiers[0]?.config).toEqual({ topic: 'aim-alerts', token: '••••wxyz' });
   });
 
+  it('masks source instances by the schema of their own kind', async () => {
+    await startStub();
+    writeRow(withSource());
+    const read = await readSettingsMasked(getDb());
+    expect(read.settings.sources[0]?.config).toEqual({ host: 'nas.lan', password: '••••1234' });
+  });
+
+  it('never sends a source secret to the browser', async () => {
+    await startStub();
+    writeRow(withSource());
+    expect(JSON.stringify(await readSettingsMasked(getDb()))).not.toContain('pw-secret');
+  });
+
   it('reads the defaults before the worker has seeded the row', async () => {
     await startStub();
     expect((await readSettingsMasked(getDb())).settings).toEqual(defaultSettings());
@@ -295,6 +315,24 @@ describe('saveSettings', () => {
     const { settings: masked } = await readSettingsMasked(getDb());
     expect(await saveSettings(getDb(), masked)).toEqual({ ok: true, reloaded: true });
     expect(row()).toEqual(withTransformAndNotifier());
+  });
+
+  it('restores a source secret from the stored instance', async () => {
+    await startStub();
+    writeRow(withSource());
+    const { settings: masked } = await readSettingsMasked(getDb());
+    expect(await saveSettings(getDb(), masked)).toEqual({ ok: true, reloaded: true });
+    expect((row() as AppSettings).sources[0]?.config).toEqual({ host: 'nas.lan', password: 'pw-secret-1234' });
+  });
+
+  it('has the worker validate the sources it saves, and answers its field errors without writing', async () => {
+    const dirError = { path: 'sources.0.config.dir', message: 'Inside the drop folder' };
+    const s = await startStub({ 'POST /settings/validate': () => ({ status: 200, body: { errors: [dirError] } }) });
+    writeRow(storedDoc());
+    const incoming = { ...storedDoc(), sources: [{ id: 'inbox', type: 'drop', name: 'Inbox', enabled: true, config: { dir: '/import/in' } }] };
+    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: false, errors: [dirError] });
+    expect(s.calls[1]?.body).toEqual(incoming);
+    expect(row()).toEqual(storedDoc());
   });
 
   it('stores a new key typed over the mask, and the other fields as sent', async () => {

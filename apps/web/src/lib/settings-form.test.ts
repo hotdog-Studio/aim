@@ -17,6 +17,7 @@ import {
   moved,
   newExporter,
   newNotifier,
+  newSource,
   newTransform,
   notifierClaims,
   passwordProblems,
@@ -25,6 +26,7 @@ import {
   removedAt,
   savedForm,
   sectionOf,
+  sourceClaims,
   structureOf,
   unclaimed,
 } from './settings-form.ts';
@@ -42,7 +44,8 @@ const folder = plugin('exporter', 'folder', 'Folder', z.object({ root: z.string(
 const immich = plugin('exporter', 'immich', 'Immich', z.object({ url: z.string() }));
 const heic = plugin('transformer', 'heic', 'HEIC to JPEG', z.object({ quality: z.number() }));
 const ntfy = plugin('notifier', 'ntfy', 'ntfy', z.object({ topic: z.string() }));
-const plugins = [folder, immich, heic, ntfy];
+const dropSource = plugin('source', 'drop', 'Drop folder', z.object({ dir: z.string().meta({ widget: 'dir' }) }));
+const plugins = [folder, immich, heic, ntfy, dropSource];
 
 const exporter = (id: string, order: number, type = 'folder'): ExporterInstance => ({
   id,
@@ -189,6 +192,12 @@ describe('new instances', () => {
     expect(AppSettingsSchema.safeParse({ notifiers: [notifier], transforms: [newTransform(heic, [])] }).success).toBe(true);
   });
 
+  it('adds a source enabled, named after its type, with an empty config and no order', () => {
+    const source = newSource(dropSource);
+    expect(source).toEqual({ id: expect.stringMatching(/^drop-[0-9a-f]{6}$/), type: 'drop', name: 'Drop folder', enabled: true, config: {} });
+    expect(AppSettingsSchema.safeParse({ sources: [source] }).success).toBe(true);
+  });
+
   it('finds the plugin of a type by kind', () => {
     expect(pluginFor(plugins, 'exporter', 'immich')).toBe(immich);
     expect(pluginFor(plugins, 'notifier', 'immich')).toBeUndefined();
@@ -223,6 +232,14 @@ describe('savedForm', () => {
     expect({ ...saved, exporters: [], transforms: [], notifiers: [] }).toEqual({ ...sent(), exporters: [], transforms: [], notifiers: [] });
   });
 
+  it('masks a source secret by its type schema too', () => {
+    const remote = plugin('source', 'remote', 'Remote', z.object({ host: z.string(), password: secret }));
+    const withSource = AppSettingsSchema.parse({
+      sources: [{ id: 'nas', type: 'remote', name: 'Studio NAS', config: { host: 'nas.lan', password: 'pw-secret-1234' } }],
+    });
+    expect(savedForm(withSource, [remote]).sources[0]!.config).toEqual({ host: 'nas.lan', password: '••••1234' });
+  });
+
   it('leaves the sent document alone', () => {
     const doc = sent();
     savedForm(doc, [photos, gotify, raw]);
@@ -236,6 +253,8 @@ describe('errors', () => {
     expect(sectionOf('exporters.0.config.root')).toBe('pipeline');
     expect(sectionOf('transforms.1.name')).toBe('pipeline');
     expect(sectionOf('notifiers.0.events.1')).toBe('notifiers');
+    expect(sectionOf('sources.0.config.dir')).toBe('sources');
+    expect(sectionOf('sources.1.name')).toBe('sources');
     expect(sectionOf('general.inbox_events')).toBe('notifiers');
     expect(sectionOf('general.inbox_events.1')).toBe('notifiers');
     expect(sectionOf('general.inbox_eventsx')).toBe('general');
@@ -276,6 +295,23 @@ describe('errors', () => {
         { path: 'notifiers.0.config.topic', nested: true },
       ]),
     );
+  });
+
+  it('claims a source name, type and the fields of its type config; an unknown type config is read-only', () => {
+    const sources = [
+      { id: 'inbox', type: 'drop', name: 'Inbox', enabled: true, config: {} },
+      { id: 'gone', type: 'gone', name: 'Gone', enabled: true, config: {} },
+    ];
+    const claims = sourceClaims(sources, plugins);
+    expect(claims).toEqual(
+      expect.arrayContaining([
+        { path: 'sources.0.name', nested: false },
+        { path: 'sources.0.type', nested: false },
+        { path: 'sources.0.config.dir', nested: true },
+        { path: 'sources.1.type', nested: false },
+      ]),
+    );
+    expect(claims.some((c) => c.path.startsWith('sources.1.config'))).toBe(false);
   });
 
   it('claims every general key in exactly one section, the section its errors belong to; inbox_events is the Notifications section\'s (R338)', () => {
@@ -321,6 +357,9 @@ describe('errors', () => {
     );
     expect(errorLine({ path: 'exporters.0.config.reject', message: 'rejected' }, settings)).toBe('NAS · reject: rejected');
     expect(errorLine({ path: 'notifiers.0', message: 'Invalid' }, settings)).toBe('Phone: Invalid');
+    expect(errorLine({ path: 'sources.0.config.dir', message: 'Required' }, { ...settings, sources: [{ id: 's', type: 'drop', name: 'Studio NAS', enabled: true, config: {} }] })).toBe(
+      'Studio NAS · dir: Required',
+    );
     expect(errorLine({ path: 'exporters.7.name', message: 'Empty' }, settings)).toBe('exporters.7.name: Empty');
     expect(errorLine({ path: 'general.poll_interval_s', message: 'Too big' }, settings)).toBe('general.poll_interval_s: Too big');
     expect(errorLine({ path: '', message: 'Invalid document' }, settings)).toBe('Invalid document');

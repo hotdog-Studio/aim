@@ -168,7 +168,7 @@ point there.
 
 ## Drop-in plugins
 
-Drop-in exporters, transforms and notifiers go in `./config/plugins` (`/config/plugins` in the
+Drop-in exporters, transforms, notifiers and sources go in `./config/plugins` (`/config/plugins` in the
 container) as `.mjs` files, loaded at start. At start the worker also creates
 `/config/plugins/node_modules` as a link to its own `node_modules`, so a drop-in can
 `import { z } from 'zod'` like the built-in plugins do. An existing `node_modules` there is left

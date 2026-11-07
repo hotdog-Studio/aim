@@ -42,7 +42,7 @@ describe('accessibility: settings', () => {
     cy.waitForJob().its('status').should('eq', 'success');
     addWebhook();
     cy.visit('/settings');
-    for (const title of ['Import behaviour', 'Pipeline', 'Notifications', 'Account']) {
+    for (const title of ['Import behaviour', 'Sources', 'Pipeline', 'Notifications', 'Account']) {
       cy.contains('h2', title).should('be.visible');
     }
     cy.get('li[aria-label="nas"]').as('nas').contains('p', 'Preview of 5 sample files').should('be.visible');
@@ -50,6 +50,7 @@ describe('accessibility: settings', () => {
     cy.get('h1').should('have.length', 1);
     checkEveryLook();
     tabThroughBothSizes({ atLeast: 40 }).should('include.members', [
+      'Add source',
       'Preset',
       'Folder template',
       'Browse',

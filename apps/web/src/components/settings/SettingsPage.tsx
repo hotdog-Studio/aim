@@ -5,7 +5,7 @@ import type { ReactElement, ReactNode } from 'react';
 import type { HealthView } from '@aim/core/events';
 import type { NotifyEventName } from '@aim/core/notifications';
 import { AppSettingsSchema } from '@aim/core/settings';
-import type { AppSettings, GeneralSettings, NotifierInstance } from '@aim/core/settings';
+import type { AppSettings, GeneralSettings, NotifierInstance, SourceInstance } from '@aim/core/settings';
 import { ApiError, api, errorMessages } from '../../lib/api.ts';
 import type { FieldError } from '../../lib/api.ts';
 import { sameJson } from '../../lib/json.ts';
@@ -23,6 +23,7 @@ import {
   pipelineClaims,
   pluginFor,
   savedForm,
+  sourceClaims,
   structureOf,
   unclaimed,
 } from '../../lib/settings-form.ts';
@@ -38,6 +39,7 @@ import { NotifierInstanceForm } from './NotifierInstanceForm.tsx';
 import { PipelineList } from './PipelineList.tsx';
 import { RootPicker } from './RootPicker.tsx';
 import type { Widgets } from './SchemaForm.tsx';
+import { SourceList } from './SourceList.tsx';
 
 /** Custom SchemaForm widgets by their `widget` meta name: `dir` is the directory picker. */
 const WIDGETS: Widgets = { dir: RootPicker };
@@ -186,7 +188,7 @@ export interface SettingsPageProps {
 const NO_DELIVERIES: HealthView['notifiers'] = {};
 
 /**
- * Settings (`/settings`): Import behaviour, the pipeline, notifications, each saved on its own,
+ * Settings (`/settings`): Import behaviour, the sources, the pipeline, notifications, each saved on its own,
  * and the account. A section's Save PUTs the whole document: the stored one, read just before,
  * with that section's edits, so another section's unsaved edits never go with it. The document is checked
  * against the schema first; a refusal's errors show under the section's fields and the rest,
@@ -206,12 +208,13 @@ export function SettingsPage({
   const [general, setGeneral] = useState(() => generalFormOf(doc.general));
   const [pipeline, setPipeline] = useState(() => pipelineOf(doc));
   const [notifiers, setNotifiers] = useState(() => doc.notifiers);
+  const [sources, setSources] = useState(() => doc.sources);
   /** The events the Notifications page keeps (`general.inbox_events`, the "AIM" row): the Notifications section's, R338. */
   const [inbox, setInbox] = useState(() => doc.general.inbox_events);
   const [outcomes, setOutcomes] = useState<Partial<Record<SectionName, Outcome>>>({});
   const [saving, setSaving] = useState<SectionName>();
   /** Each section's count of structure edits (a move, an add, a remove): a refusal's indexes hold only while it is unchanged. */
-  const moves = useRef<Record<SectionName, number>>({ general: 0, pipeline: 0, notifiers: 0 });
+  const moves = useRef<Record<SectionName, number>>({ general: 0, sources: 0, pipeline: 0, notifiers: 0 });
 
   const setOutcome = (section: SectionName, outcome: Outcome | undefined): void =>
     setOutcomes((all) => ({ ...all, [section]: outcome }));
@@ -232,6 +235,7 @@ export function SettingsPage({
   /** Every section but `saved` that holds no edits (its draft is `before`'s) takes its values from `stored`. */
   function follow(saved: SectionName, before: AppSettings, stored: AppSettings): void {
     if (saved !== 'general') setGeneral(afterSave(generalFormOf(before.general), generalFormOf(stored.general)));
+    if (saved !== 'sources') setSources(afterSave(before.sources, stored.sources));
     if (saved !== 'pipeline') setPipeline(afterSave(pipelineOf(before), pipelineOf(stored)));
     if (saved !== 'notifiers') {
       setNotifiers(afterSave(before.notifiers, stored.notifiers));
@@ -304,6 +308,10 @@ export function SettingsPage({
     setGeneral(next);
     edited('general', false);
   };
+  const changeSources = (next: SourceInstance[]): void => {
+    edited('sources', structureOf({ sources: next }) !== structureOf({ sources }));
+    setSources(next);
+  };
   const changePipeline = (next: PipelineLists): void => {
     edited('pipeline', structureOf(next) !== structureOf(pipeline));
     setPipeline(next);
@@ -340,6 +348,20 @@ export function SettingsPage({
         <ImportBehaviour form={general} errors={errorsOf('general')} onChange={changeGeneral} />
       </SettingsSection>
       <SettingsSection
+        title="Sources"
+        {...sectionProps('sources', !sameJson(sources, doc.sources))}
+        onSave={() =>
+          void save(
+            'sources',
+            (stored) => ({ ...stored, sources }),
+            sourceClaims(sources, plugins, REGISTERED),
+            (saved) => setSources(afterSave(sources, saved.sources)),
+          )
+        }
+      >
+        <SourceList sources={sources} plugins={plugins} pluginErrors={plugin_errors} errors={errorsOf('sources')} widgets={WIDGETS} onChange={changeSources} />
+      </SettingsSection>
+      <SettingsSection
         title="Pipeline"
         {...sectionProps('pipeline', !sameJson(pipeline, pipelineOf(doc)))}
         onSave={() =>
@@ -352,7 +374,6 @@ export function SettingsPage({
           transforms={pipeline.transforms}
           exporters={pipeline.exporters}
           plugins={plugins}
-          pluginErrors={plugin_errors}
           errors={errorsOf('pipeline')}
           widgets={WIDGETS}
           onChange={changePipeline}

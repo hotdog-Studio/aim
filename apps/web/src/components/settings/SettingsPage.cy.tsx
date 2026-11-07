@@ -14,9 +14,17 @@ const described = (kind: PluginDescription['kind'], typeId: string, properties: 
   supportsTest: kind === 'notifier',
   builtin: true,
 });
+const sourceType = (typeId: string, displayName: string, properties: Record<string, unknown>): PluginDescription => ({
+  ...described('source', typeId, properties),
+  displayName,
+  capabilities: { mounts: typeId === 'block', camera: typeId === 'ptp', cameraFolders: typeId !== 'drop', removable: typeId !== 'drop' },
+});
 const plugins = [
   described('exporter', 'folder', { root: { default: '/import', type: 'string' } }),
   described('notifier', 'ntfy', { topic: { type: 'string' } }),
+  sourceType('block', 'Card reader', {}),
+  sourceType('ptp', 'Camera (PTP/MTP)', {}),
+  sourceType('drop', 'Drop folder', { dir: { type: 'string', title: 'Folder' } }),
 ];
 
 /** The masked document as GET /api/settings answers it: a folder exporter, and one whose plugin is gone. */
@@ -60,6 +68,8 @@ describe('<SettingsPage>', () => {
     });
     mount();
     cy.get(section('Import behaviour')).contains('label', 'Poll interval').find('input').clear().type('7');
+    cy.get(section('Sources')).contains('button', 'Add source').click();
+    cy.get(section('Sources')).find('li[aria-label="Card reader"]').contains('label', 'Enabled').find('input').uncheck();
     cy.get(section('Pipeline')).find('li[aria-label="NAS"]').contains('label', 'Root').find('input').type('/x');
     cy.get(section('Pipeline')).find('button[title="Move down"]').first().click();
     cy.get(section('Notifications')).contains('button', 'Add notifier').click();
@@ -75,14 +85,14 @@ describe('<SettingsPage>', () => {
       });
   });
 
-  it('shows the four sections in order, says when changes apply, and starts with nothing to save', () => {
+  it('shows the five sections in order, says when changes apply, and starts with nothing to save', () => {
     mount();
     cy.contains('h1', 'Settings');
     cy.contains('Changes apply to the next job.').should('be.visible');
     cy.get('h2')
       .then((h) => [...h].map((e) => e.textContent))
-      .should('deep.equal', ['Import behaviour', 'Pipeline', 'Notifications', 'Account and storage']);
-    for (const title of ['Import behaviour', 'Pipeline', 'Notifications']) {
+      .should('deep.equal', ['Import behaviour', 'Sources', 'Pipeline', 'Notifications', 'Account and storage']);
+    for (const title of ['Import behaviour', 'Sources', 'Pipeline', 'Notifications']) {
       cy.get(section(title)).contains('button', 'Save').should('be.disabled');
     }
     cy.get(section('Notifications')).should('contain.text', 'No notifiers yet.');
@@ -332,6 +342,80 @@ describe('<SettingsPage>', () => {
       .its('request.body.notifiers.0')
       .should('deep.include', { type: 'ntfy', enabled: true, events: DEFAULT_EVENTS, title: DEFAULT_TITLE, body: DEFAULT_BODY, config: { topic: 'aim' } });
     cy.get(section('Notifications')).find('output').should('have.text', 'Saved');
+  });
+
+  describe('the Sources section', () => {
+    const drop = (id: string, dir: string) => ({ id, type: 'drop', name: id, enabled: true, config: { dir } });
+
+    it('stands after Import behaviour and lists the stored source instances by name, with their types', () => {
+      mount();
+      cy.get(section('Sources')).find('li[aria-label]').then((rows) => [...rows].map((r) => r.getAttribute('aria-label'))).should('deep.equal', ['Card reader', 'Camera']);
+      cy.get(section('Sources')).find('li[aria-label="Camera"]').should('contain.text', 'Camera (PTP/MTP)');
+      cy.get(section('Sources')).find('select[aria-label="Source type"] option').then((o) => [...o].map((e) => e.textContent)).should('deep.equal', ['Card reader', 'Camera (PTP/MTP)', 'Drop folder']);
+    });
+
+    it('adds a drop folder and saves it as part of the whole document, with the other sections untouched', () => {
+      cy.intercept(PUT, { body: { ok: true, reloaded: true } }).as('put');
+      mount();
+      cy.get(section('Pipeline')).find('li[aria-label="NAS"]').contains('label', 'Name').find('input').type(' 2');
+      cy.get(section('Sources')).find('select[aria-label="Source type"]').select('Drop folder');
+      cy.get(section('Sources')).contains('button', 'Add source').click();
+      cy.get(section('Sources')).find('li[aria-label="Drop folder"]').contains('label', 'Folder').find('input').type('/drop/studio');
+      cy.get(section('Sources')).contains('button', 'Save').click();
+      cy.wait('@put')
+        .its('request.body')
+        .should((body: AppSettings) => {
+          expect(body.sources.map((x) => x.type)).to.deep.equal(['block', 'ptp', 'drop']);
+          expect(body.sources[2]).to.deep.include({ name: 'Drop folder', enabled: true, config: { dir: '/drop/studio' } });
+          expect(body.exporters).to.deep.equal(doc.exporters);
+        });
+      cy.get(section('Sources')).find('output').should('have.text', 'Saved');
+      cy.get(section('Pipeline')).contains('button', 'Save').should('be.enabled');
+    });
+
+    it('puts a refusal at the field of the instance, as sources.<i>.config.<field>', () => {
+      const withInbox = { ...doc, sources: [...doc.sources, drop('Inbox', '/mnt/nas/in')] };
+      cy.intercept(PUT, {
+        statusCode: 400,
+        body: { error: 'validation', errors: [{ path: 'sources.2.config.dir', message: 'exporter NAS root /mnt/nas overlaps the drop folder /mnt/nas/in2' }] },
+      }).as('put');
+      stored(withInbox);
+      cy.mount(<SettingsPage initial={{ ...initial, settings: withInbox }} username="admin" envUser={false} tz="UTC" />);
+      cy.get(section('Sources')).find('li[aria-label="Inbox"]').contains('label', 'Folder').find('input').clear().type('/mnt/nas/in2');
+      cy.get(section('Sources')).contains('button', 'Save').click();
+      cy.wait('@put');
+      cy.get(section('Sources')).find('li[aria-label="Inbox"]').should('contain.text', 'overlaps the drop folder');
+      cy.get(section('Sources')).find('[role=alert]').should('have.text', 'Not saved.');
+    });
+
+    it('warns while no source is enabled, and saves a list with every source off', () => {
+      cy.intercept(PUT, { body: { ok: true, reloaded: true } }).as('put');
+      mount();
+      cy.get(section('Sources')).contains('No source is enabled').should('not.exist');
+      cy.get(section('Sources')).find('li[aria-label="Card reader"]').contains('label', 'Enabled').find('input').uncheck();
+      cy.get(section('Sources')).find('li[aria-label="Camera"]').contains('label', 'Enabled').find('input').uncheck();
+      cy.get(section('Sources')).contains('No source is enabled: AIM will detect nothing.').should('be.visible');
+      cy.get(section('Sources')).contains('button', 'Save').click();
+      cy.wait('@put').its('request.body.sources').should('deep.equal', doc.sources.map((x) => ({ ...x, enabled: false })));
+    });
+
+    it('keeps the sources stored elsewhere through a save of another section (R88)', () => {
+      const only = doc.sources.slice(0, 1);
+      stored({ ...doc, sources: only });
+      cy.intercept(PUT, { body: { ok: true, reloaded: true } }).as('put');
+      mount();
+      cy.get(section('Import behaviour')).contains('label', 'Poll interval').find('input').clear().type('5');
+      cy.get(section('Import behaviour')).contains('button', 'Save').click();
+      cy.wait('@put').its('request.body.sources').should('deep.equal', only);
+      cy.get(section('Sources')).find('li[aria-label]').should('have.length', 1);
+    });
+
+    it('lists the plugin files that failed to load at the top of Sources, and only there', () => {
+      const broken = { file: '/config/plugins/broken.mjs', error: 'Unexpected token' };
+      cy.mount(<SettingsPage initial={{ ...initial, plugin_errors: [broken] }} username="admin" envUser={false} tz="UTC" />);
+      cy.get(section('Sources')).should('contain.text', broken.file);
+      cy.get(section('Pipeline')).should('not.contain.text', broken.file);
+    });
   });
 
   describe('the AIM row (R338)', () => {

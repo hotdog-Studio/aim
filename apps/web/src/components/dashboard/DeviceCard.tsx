@@ -45,8 +45,8 @@ const WAITING_FOR_BROWSER: BadgeLook = { text: 'Waiting for the browser', tone: 
 
 const IMPORTABLE: ReadonlySet<DeviceState> = new Set(['waiting', 'done', 'detected', 'error']);
 
-/** The sources with something to unplug: only they offer Unmount, and their `done` reads "Safe to remove" (R243). */
-const REMOVABLE: ReadonlySet<DeviceView['sourceKind']> = new Set(['block', 'fake', 'ptp']);
+/** The one source kind the web still names: the browser upload, whose row is the sending browser (R470). */
+const UPLOAD_KIND = 'upload';
 
 /** How often a waiting upload's countdown reads the clock again; no event arrives while the browser is quiet. */
 const COUNTDOWN_TICK_MS = 15_000;
@@ -54,8 +54,22 @@ const COUNTDOWN_TICK_MS = 15_000;
 function badgeOf(device: DeviceView, waitingForBrowser: boolean): BadgeLook {
   if (device.state === 'error') return { text: device.message || 'Error', tone: 'fail' };
   if (waitingForBrowser) return WAITING_FOR_BROWSER;
-  if (device.state === 'done' && !REMOVABLE.has(device.sourceKind)) return IMPORTED;
+  if (device.state === 'done' && !device.capabilities.removable) return IMPORTED;
   return BADGES[device.state];
+}
+
+/**
+ * What the row says the card is, after its name. A source with something to plug in (it mounts,
+ * drives a camera, or has a card to remove) reports hardware: its make and model, else the
+ * instance's name. Any other source (a drop folder, a network source, a drop-in) has no hardware
+ * to name, so the row shows the instance's name ("Studio NAS"), not its type. An upload's
+ * "device" is the sending browser: the row says "Upload".
+ */
+function modelOf(device: DeviceView): string {
+  if (device.sourceKind === UPLOAD_KIND) return 'Upload';
+  const { mounts, camera, removable } = device.capabilities;
+  const hardware = mounts || camera || removable ? [device.vendor, device.model].filter(Boolean).join(' ') : '';
+  return hardware || device.sourceName;
 }
 
 /** Whole minutes from `now` until the instant `iso`, rounded up and never below 0. */
@@ -170,15 +184,15 @@ export function DeviceCard({
   }
 
   const importing = device.state === 'importing';
-  const removable = REMOVABLE.has(device.sourceKind);
+  // The source says whether there is anything to unplug (its capabilities), not its kind's name (R470).
+  const removable = device.capabilities.removable;
   // An upload queues its own job: Import ▾ on its row (waiting between the attach and the job's start,
   // or done) would race that, and its rules are set on Cards like any card's.
-  const upload = device.sourceKind === 'upload';
+  const upload = device.sourceKind === UPLOAD_KIND;
   const waitingForBrowser = importing && job?.waiting !== undefined;
   const badge = badgeOf(device, waitingForBrowser);
   const name = device.nickname ?? device.label ?? device.id;
-  // An upload's "device" is the sending browser: the row names the source instead.
-  const model = device.sourceKind === 'upload' ? 'Upload' : [device.vendor, device.model].filter(Boolean).join(' ');
+  const model = modelOf(device);
   // The worker's note ('Auto-import is off', 'Unmounted', a drop folder's 'Settling…'); an error's
   // is already the badge.
   const note = device.state !== 'error' && device.message !== device.warning ? device.message : undefined;

@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import type { DragEvent, ReactElement } from 'react';
-import type { PluginDescription, PluginKind, PluginLoadError } from '@aim/core/plugins';
+import type { PluginDescription, PluginKind } from '@aim/core/plugins';
 import type { ExporterInstance, TransformInstance } from '@aim/core/settings';
 import type { FieldError } from '../../lib/api.ts';
 import { moved, newExporter, newTransform, pluginFor, removedAt } from '../../lib/settings-form.ts';
 import type { PipelineLists } from '../../lib/settings-form.ts';
 import { Button } from '../ui/Button.tsx';
-import { ERROR, HINT, WARNING } from '../ui/text.ts';
+import { HINT, WARNING } from '../ui/text.ts';
 import { AddInstance } from './AddInstance.tsx';
 import { ExporterInstanceForm } from './ExporterInstanceForm.tsx';
 import type { PipelineListName } from './ExporterInstanceForm.tsx';
@@ -18,8 +18,6 @@ export interface PipelineListProps {
   transforms: TransformInstance[];
   exporters: ExporterInstance[];
   plugins: readonly PluginDescription[];
-  /** Plugin files that failed to load, shown at the top. */
-  pluginErrors?: readonly PluginLoadError[];
   /** The last refusal's field errors, dotted paths into these lists as given (`exporters.0.config.root`). */
   errors: readonly FieldError[];
   widgets?: Widgets;
@@ -200,7 +198,6 @@ export function PipelineList({
   transforms,
   exporters,
   plugins,
-  pluginErrors = [],
   errors,
   widgets,
   onChange,
@@ -211,18 +208,6 @@ export function PipelineList({
   const shared = { plugins, errors, widgets, dragging, setDragging };
   return (
     <div className="space-y-3">
-      {pluginErrors.length > 0 && (
-        <div className="space-y-1 rounded-sm border border-red-700/40 p-2 dark:border-red-400/40">
-          <p className={ERROR}>Plugins that failed to load</p>
-          <ul className="text-xs">
-            {pluginErrors.map((e) => (
-              <li key={`${e.file}\n${e.error}`}>
-                <span className="font-mono">{e.file}</span>: {e.error}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
       <div className="space-y-2">
         <h3 className="font-semibold">Transforms</h3>
         <InstanceList list="transforms" items={transforms} onChange={setTransforms} {...shared} />

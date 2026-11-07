@@ -256,38 +256,86 @@ describe('<DeviceCard> actions', () => {
   });
 });
 
+/** A source with nothing to unplug: what a drop folder, an upload or a network source declares. */
+const NOTHING_TO_REMOVE = { mounts: false, camera: false, cameraFolders: false, removable: false };
+const REMOVABLE_CARD = { mounts: true, camera: false, cameraFolders: true, removable: true };
+
 describe('<DeviceCard> by source', () => {
   it('keeps Unmount and "Safe to remove" for a card reader and a camera', () => {
     for (const sourceKind of ['block', 'ptp'] as const) {
-      mountCard({ device: device({ sourceKind, state: 'done' }) });
+      mountCard({ device: device({ sourceKind, state: 'done', capabilities: REMOVABLE_CARD }) });
       badgeShouldBe('Safe to remove', 'ok');
       buttonsShouldBe(['Import ▾', 'Unmount', 'Ignore']);
       cy.contains('[data-tone]', 'Imported').should('not.exist');
     }
   });
 
+  it('reads Safe to remove and offers Unmount from the capabilities, whatever the source is called', () => {
+    mountCard({ device: device({ sourceKind: 'usb-recorder', sourceName: 'Recorder', state: 'done', capabilities: REMOVABLE_CARD }) });
+    badgeShouldBe('Safe to remove', 'ok');
+    buttonsShouldBe(['Import ▾', 'Unmount', 'Ignore']);
+  });
+
+  it('reads Imported with no Unmount for a card reader whose source declares nothing to remove', () => {
+    mountCard({ device: device({ sourceKind: 'block', state: 'done', capabilities: NOTHING_TO_REMOVE }) });
+    badgeShouldBe('Imported', 'ok');
+    buttonsShouldBe(['Import ▾', 'Ignore']);
+  });
+
   it('reads Imported for a drop folder when done, with Import ▾ and Ignore but no Unmount', () => {
-    mountCard({ device: device({ sourceKind: 'drop', state: 'done', label: 'phone', vendor: undefined, model: 'Drop folder' }) });
+    mountCard({
+      device: device({ sourceKind: 'drop', sourceName: 'Studio NAS', capabilities: NOTHING_TO_REMOVE, state: 'done', label: 'phone', vendor: undefined, model: 'Drop folder' }),
+    });
     badgeShouldBe('Imported', 'ok');
     cy.contains('[data-tone]', 'Safe to remove').should('not.exist');
     buttonsShouldBe(['Import ▾', 'Ignore']);
   });
 
+  it("shows the instance's name where the drop folder's kind used to be", () => {
+    mountCard({
+      device: device({ sourceKind: 'drop', sourceName: 'Studio NAS', capabilities: NOTHING_TO_REMOVE, label: 'phone', vendor: undefined, model: 'Drop folder' }),
+    });
+    cy.contains('span', /^Studio NAS$/).should('be.visible');
+    cy.get('li').should('not.contain.text', 'Drop folder');
+  });
+
+  it("shows a drop-in source's instance name, not its kind", () => {
+    mountCard({
+      device: device({ sourceKind: 'dir-source', sourceName: 'Cards on the NAS', capabilities: NOTHING_TO_REMOVE, vendor: undefined, model: undefined }),
+    });
+    cy.get('li').should('contain.text', 'Cards on the NAS').and('not.contain.text', 'dir-source');
+  });
+
+  it('keeps the camera model of a card reader or a camera, which is the hardware', () => {
+    mountCard({ device: device({ sourceKind: 'ptp', sourceName: 'Camera', capabilities: { ...REMOVABLE_CARD, mounts: false, camera: true } }) });
+    cy.contains('span', /^Sony ILCE-7M3$/).should('be.visible');
+    cy.get('li').should('not.contain.text', 'Camera');
+  });
+
+  it("falls back to the instance's name when a reader reports no model", () => {
+    mountCard({ device: device({ sourceKind: 'block', sourceName: 'Studio reader', capabilities: REMOVABLE_CARD, vendor: undefined, model: undefined }) });
+    cy.contains('span', /^Studio reader$/).should('be.visible');
+  });
+
   it('offers a settling drop folder Import ▾ and Ignore but no Unmount', () => {
-    mountCard({ device: device({ sourceKind: 'drop', state: 'detected', message: 'Settling…', vendor: undefined, model: 'Drop folder' }) });
+    mountCard({
+      device: device({ sourceKind: 'drop', capabilities: NOTHING_TO_REMOVE, state: 'detected', message: 'Settling…', vendor: undefined, model: 'Drop folder' }),
+    });
     cy.contains('Settling…').should('be.visible');
     buttonsShouldBe(['Import ▾', 'Ignore']);
   });
 
   it('reads Imported for an upload when done, with Ignore but no Import ▾ and no Unmount', () => {
-    mountCard({ device: device({ sourceKind: 'upload', state: 'done' }) });
+    mountCard({ device: device({ sourceKind: 'upload', sourceName: 'Upload', capabilities: NOTHING_TO_REMOVE, state: 'done' }) });
     badgeShouldBe('Imported', 'ok');
     buttonsShouldBe(['Ignore']);
     cy.contains('button', 'Unmount').should('not.exist');
   });
 
   it('offers an upload waiting for its job neither Import ▾ nor "Set rules first": the upload queues its own', () => {
-    mountCard({ device: device({ sourceKind: 'upload', state: 'waiting', vendor: undefined, model: undefined, size: undefined }) });
+    mountCard({
+      device: device({ sourceKind: 'upload', sourceName: 'Upload', capabilities: NOTHING_TO_REMOVE, state: 'waiting', vendor: undefined, model: undefined, size: undefined }),
+    });
     badgeShouldBe('Waiting', 'info');
     buttonsShouldBe(['Ignore']);
     cy.contains('a', 'Set rules first').should('not.exist');
@@ -299,6 +347,8 @@ describe('<DeviceCard> an upload', () => {
   const upload = device({
     id: 'upload-0f1e2d3c4b5a69788796a5b4c3d2e1f0',
     sourceKind: 'upload',
+    sourceName: 'Upload',
+    capabilities: NOTHING_TO_REMOVE,
     state: 'importing',
     jobId: 21,
     label: 'iPhone · Safari',

@@ -6,6 +6,7 @@ import type {
   ExporterInstance,
   GeneralSettings,
   NotifierInstance,
+  SourceInstance,
   TransformInstance,
 } from '@aim/core/settings';
 import type { FieldError } from './api.ts';
@@ -13,9 +14,9 @@ import { claimed, numberFromText, schemaClaims } from './schema-form.ts';
 import type { Claim } from './schema-form.ts';
 
 /** The Settings sections that save the document; each owns the paths under its lists. */
-export type SectionName = 'general' | 'pipeline' | 'notifiers';
+export type SectionName = 'general' | 'sources' | 'pipeline' | 'notifiers';
 export type PipelineLists = Pick<AppSettings, 'transforms' | 'exporters'>;
-type InstanceLists = Pick<AppSettings, 'exporters' | 'transforms' | 'notifiers'>;
+type InstanceLists = Pick<AppSettings, 'exporters' | 'transforms' | 'notifiers' | 'sources'>;
 
 // ── Import behaviour ─────────────────────────────────────────────────────────
 
@@ -62,7 +63,7 @@ export function generalFrom(form: GeneralForm): Partial<GeneralSettings> {
 
 // ── Pipeline and instances ───────────────────────────────────────────────────
 
-const KIND_OF = { exporters: 'exporter', transforms: 'transformer', notifiers: 'notifier' } as const;
+const KIND_OF = { exporters: 'exporter', transforms: 'transformer', notifiers: 'notifier', sources: 'source' } as const;
 
 /** The plugin that describes `type` for `kind`, if one does. */
 export function pluginFor(plugins: readonly PluginDescription[], kind: PluginKind, type: string): PluginDescription | undefined {
@@ -83,6 +84,7 @@ export function savedForm(sent: AppSettings, plugins: readonly PluginDescription
     exporters: masked(sent.exporters, KIND_OF.exporters),
     transforms: masked(sent.transforms, KIND_OF.transforms),
     notifiers: masked(sent.notifiers, KIND_OF.notifiers),
+    sources: masked(sent.sources, KIND_OF.sources),
   };
 }
 
@@ -151,6 +153,11 @@ export function newNotifier(plugin: PluginDescription): NotifierInstance {
   };
 }
 
+/** A new enabled source instance of `plugin`'s type, named after it, with an empty config (a source has no order, R472). */
+export function newSource(plugin: PluginDescription): SourceInstance {
+  return { id: instanceId(plugin.typeId), type: plugin.typeId, name: plugin.displayName, enabled: true, config: {} };
+}
+
 /** The tokens a notification title or body may use: those of `jobTokens`, braced. */
 export const TEMPLATE_TOKENS: readonly string[] = Object.keys(jobTokens({ name: 'job.finished', at: '' })).map(
   (key) => `{${key}}`,
@@ -185,6 +192,7 @@ export function sectionOf(path: string): SectionName | undefined {
   if (head === 'general') return 'general';
   if (head === 'exporters' || head === 'transforms') return 'pipeline';
   if (head === 'notifiers') return 'notifiers';
+  if (head === 'sources') return 'sources';
   return undefined;
 }
 
@@ -221,6 +229,11 @@ export function pipelineClaims(lists: PipelineLists, plugins: readonly PluginDes
   return [...transforms, ...exporters];
 }
 
+/** The fields the Sources section shows: each instance's name and type, and its type's config fields. */
+export function sourceClaims(sources: readonly SourceInstance[], plugins: readonly PluginDescription[], registered: readonly string[] = []): Claim[] {
+  return sources.flatMap((s, i) => instanceClaims(`sources.${i}`, pluginFor(plugins, KIND_OF.sources, s.type), registered));
+}
+
 /** The fields the Notifications section shows: the events the page keeps (its "AIM" row, R338), then each notifier's form. */
 export function notifierClaims(
   notifiers: readonly NotifierInstance[],
@@ -241,7 +254,7 @@ export function unclaimed(errors: readonly FieldError[], section: SectionName, c
   return errors.filter((e) => sectionOf(e.path) !== section || !claimed(claims, e.path));
 }
 
-const INSTANCE_PATH = /^(exporters|transforms|notifiers)\.(\d+)(?:\.(.+))?$/;
+const INSTANCE_PATH = /^(exporters|transforms|notifiers|sources)\.(\d+)(?:\.(.+))?$/;
 
 /**
  * A summary line for an error: an instance's by its name (`NAS · reject: rejected`, `config.`

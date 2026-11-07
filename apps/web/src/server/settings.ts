@@ -28,6 +28,7 @@ const INSTANCE_LISTS = [
   { list: 'exporters', kind: 'exporter' },
   { list: 'transforms', kind: 'transformer' },
   { list: 'notifiers', kind: 'notifier' },
+  { list: 'sources', kind: 'source' },
 ] as const;
 
 /**

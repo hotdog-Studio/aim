@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { PAGE, contrastOf } from '../../../cypress/support/contrast.ts';
-import type { PluginDescription, PluginLoadError } from '@aim/core/plugins';
+import type { PluginDescription } from '@aim/core/plugins';
 import type { ExporterInstance, TransformInstance } from '@aim/core/settings';
 import type { FieldError } from '../../lib/api.ts';
 import type { PipelineLists } from '../../lib/settings-form.ts';
@@ -60,16 +60,14 @@ const jpg: TransformInstance = {
 function Harness({
   initial,
   errors = [],
-  pluginErrors = [],
   onChange,
-}: Readonly<{ initial: PipelineLists; errors?: FieldError[]; pluginErrors?: PluginLoadError[]; onChange(v: PipelineLists): void }>) {
+}: Readonly<{ initial: PipelineLists; errors?: FieldError[]; onChange(v: PipelineLists): void }>) {
   const [lists, setLists] = useState(initial);
   return (
     <PipelineList
       transforms={lists.transforms}
       exporters={lists.exporters}
       plugins={plugins}
-      pluginErrors={pluginErrors}
       errors={errors}
       onChange={(next) => {
         setLists(next);
@@ -79,7 +77,7 @@ function Harness({
   );
 }
 
-function mount(initial: Partial<PipelineLists> = {}, more: { errors?: FieldError[]; pluginErrors?: PluginLoadError[] } = {}): void {
+function mount(initial: Partial<PipelineLists> = {}, more: { errors?: FieldError[] } = {}): void {
   const lists = { transforms: [], exporters: [nas, photos], ...initial };
   cy.mount(<Harness initial={lists} onChange={cy.stub().as('change')} {...more} />);
 }
@@ -91,10 +89,9 @@ const last = (path: string): string => `lastCall.args.0.${path}`;
 const row = (name: string): string => `li[aria-label="${name}"]`;
 
 describe('<PipelineList>', () => {
-  it('lists the transforms above the exporters, with the plugin load errors at the top', () => {
-    mount({ transforms: [jpg] }, { pluginErrors: [{ file: '/config/plugins/broken.mjs', error: 'Unexpected token' }] });
+  it('lists the transforms above the exporters', () => {
+    mount({ transforms: [jpg] });
     cy.get('h3').then((h) => [...h].map((e) => e.textContent)).should('deep.equal', ['Transforms', 'Exporters']);
-    cy.contains('/config/plugins/broken.mjs').should('have.class', 'font-mono').parent().should('contain.text', 'Unexpected token');
     cy.get('li[aria-label]').then((rows) => [...rows].map((r) => r.getAttribute('aria-label'))).should('deep.equal', ['JPG copies', 'NAS', 'Photos']);
     cy.get(row('NAS')).should('contain.text', 'Folder');
     cy.get(row('Photos')).should('contain.text', 'Immich');
