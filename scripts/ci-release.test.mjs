@@ -35,11 +35,13 @@ const planOf = (c) => plan({ ...c, sha: SHA, headCommit: HEAD });
 const imagesOf = (p) => p.steps.filter((s) => s.do === 'image').map((s) => s.tag);
 
 // A recorded runner: answers the state queries, records every call as one string.
-function fakeRunner({ tagCommit = null, base = '(none)' } = {}) {
+function fakeRunner({ tagCommit = null, base = '(none)', noTags = false } = {}) {
   const calls = [];
-  const run = (cmd, args) => {
+  const quiet = [];
+  const run = (cmd, args, opts = {}) => {
     const line = [cmd, ...args].join(' ');
     calls.push(line);
+    if (opts.quiet) quiet.push(line);
     if (line === 'git rev-parse -q --verify refs/tags/v1.13.0') {
       if (tagCommit === null) throw new Error('no such tag');
       return tagCommit;
@@ -47,11 +49,15 @@ function fakeRunner({ tagCommit = null, base = '(none)' } = {}) {
     if (line === 'git rev-parse v1.13.0^{commit}') return tagCommit;
     if (line === 'git rev-parse HEAD') return HEAD;
     if (line === 'bash scripts/ci-version.sh --base') return base;
-    if (line.startsWith('git describe')) return 'v1.12.3';
+    if (line.startsWith('git describe')) {
+      if (noTags) throw new Error('fatal: No names found');
+      return 'v1.12.3';
+    }
+    if (line.startsWith('git rev-list --max-parents=0')) return 'r00t\nr001';
     if (line.startsWith('git log')) return '- feat: a\n- fix: b';
     return '';
   };
-  return { calls, run };
+  return { calls, quiet, run };
 }
 
 const envOf = (branch) => ({
@@ -196,6 +202,13 @@ describe('release (the runner, through a recorded fake)', () => {
     const { calls, run } = fakeRunner({ base: '(none)' });
     release({ env: envOf('sprint-13/pro-devices'), run, log: () => {} });
     assert.ok(calls.includes('git log --no-merges --format=- %s v1.12.3..HEAD'), calls.join('\n'));
+  });
+
+  it('asks git describe quietly, and with no tag at all counts from the root commit', () => {
+    const { calls, quiet, run } = fakeRunner({ base: '(none)', noTags: true });
+    release({ env: envOf('sprint-13/pro-devices'), run, log: () => {} });
+    assert.deepEqual(quiet, ['git describe --tags --match v[0-9]* --abbrev=0']);
+    assert.ok(calls.includes('git log --no-merges --format=- %s r001..HEAD'), calls.join('\n'));
   });
 
   it('a sprint branch pushes the tag, :<sha8> and :<version> and never :latest', () => {

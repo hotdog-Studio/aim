@@ -6,7 +6,9 @@
 #   MINOR  is the sprint number, read from the root package.json "version" (1.<sprint>.0). The first
 #          commit of each sprint bumps it (docs/versioning.md).
 #   PATCH  comes from git tags: the newest reachable v1.<sprint>.<p> tag + 1, or 0 when the sprint has
-#          no tag yet. Tags are the source of truth for the patch; Jenkins pushes one per green main build.
+#          no tag yet. Tags are the source of truth for the patch; Jenkins pushes one per green release build:
+#          `main`, or `sprint-<N>/<name>` when <N> is the package.json minor (scripts/ci-release.mjs). Only main
+#          also moves the image tag :latest.
 #
 # HEAD sitting exactly on the newest v1.<sprint>.* tag -> that tag's version (a rebuild of a release is the
 # same release). Commit prefixes (feat/fix/...) do not affect the number. Output: `1.0.4` (no `v`).

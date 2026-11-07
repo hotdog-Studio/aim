@@ -30,9 +30,9 @@
 // STAGES, in order: Checkout → Version → Install → Lint → Typecheck → Unit & Integration (+ report)
 // → Loop (only with AIM_ALLOW_LOOP=1) → Build image → Component (+ report) → E2E, the smoke and
 // then Cypress against the image (+ report) → SonarQube analysis → quality gate → Release (main
-// and the current sprint's branch only) → Cleanup. Every stage's inputs are in the repo, so none is skipped for a missing file:
-// the only conditions left are Checkout's recovery from an aborted E2E stage, the AIM_ALLOW_LOOP
-// switch and Release's. Local mirrors and the nightly job (Jenkinsfile.nightly): docs/testing.md.
+// and the current sprint's branch only) → Cleanup. Every stage's inputs are in the repo, so none
+// is skipped for a missing file: the only conditions left are Checkout's recovery from an aborted
+// E2E stage, the AIM_ALLOW_LOOP switch and Release's. Local mirrors and the nightly job (Jenkinsfile.nightly): docs/testing.md.
 
 // Push the build outcome to ntfy (topic `ci`). Missing credential → a log line,
 // never a failed build. Only failures/aborts and the first green after a

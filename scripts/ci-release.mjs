@@ -82,7 +82,8 @@ function baseOf(run) {
   const base = run('bash', ['scripts/ci-version.sh', '--base']);
   if (base !== '(none)') return base;
   try {
-    return run('git', ['describe', '--tags', '--match', 'v[0-9]*', '--abbrev=0']);
+    // no tag at all is the expected failure here: its "fatal: No names found" is not worth logging
+    return run('git', ['describe', '--tags', '--match', 'v[0-9]*', '--abbrev=0'], { quiet: true });
   } catch {
     return run('git', ['rev-list', '--max-parents=0', 'HEAD']).split('\n').at(-1);
   }
@@ -146,9 +147,11 @@ export function release({ env, run, log }) {
 }
 
 // The real runner: an argument array, no shell, no cwd. `show` forwards the command's stdout (docker's
-// progress, git's push summary) to the build log; the queries stay quiet.
-function realRun(cmd, args, { show = false } = {}) {
-  const out = execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+// progress, git's push summary) to the build log; the queries stay quiet. `quiet` drops stderr too,
+// for a query whose failure is expected (git describe in a repository with no tag).
+function realRun(cmd, args, { show = false, quiet = false } = {}) {
+  const stdio = ['ignore', 'pipe', quiet ? 'ignore' : 'inherit'];
+  const out = execFileSync(cmd, args, { encoding: 'utf8', stdio });
   if (show) process.stdout.write(out);
   return out.trim();
 }
