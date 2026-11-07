@@ -113,7 +113,7 @@ export class PluginRegistry {
     }
     if (t.pluginKind !== 'source' || t.validate === undefined || settings === undefined) return [];
     try {
-      return t.validate(result.data, settings);
+      return problemsOf(t.validate(result.data, settings));
     } catch (err) {
       return [{ path: '', message: `Could not be checked: ${messageOf(err)}` }];
     }
@@ -125,6 +125,14 @@ export class PluginRegistry {
     if (kind === 'source') return this.sources.get(typeId);
     return this.notifiers.get(typeId);
   }
+}
+
+/** What a source's `validate` answered, as problems with string fields; anything else is one problem of the whole config. */
+function problemsOf(answer: unknown): Array<{ path: string; message: string }> {
+  const wellFormed = (p: unknown): p is { path: string; message: string } =>
+    typeof p === 'object' && p !== null && typeof (p as { path?: unknown }).path === 'string' && typeof (p as { message?: unknown }).message === 'string';
+  if (Array.isArray(answer) && answer.every(wellFormed)) return answer.map(({ path, message }) => ({ path, message }));
+  return [{ path: '', message: 'Could not be checked: validate answered badly' }];
 }
 
 function addOnce<T extends PluginType>(map: Map<string, T>, t: T): boolean {

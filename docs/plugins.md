@@ -364,10 +364,11 @@ The rules:
   `vendor` and `model`, and Dashboard shows those. For any other source the Dashboard row shows the
   instance's name ("Studio NAS"), so `vendor` and `model` can stay empty.
 - `validate(config, settings)` is optional. It runs when Settings are saved, after the config has
-  passed its schema, and returns problems as `{ path, message }` with `path` relative to the config
+  passed its schema. `settings` is the whole settings document being saved (`exporters`, `sources`,
+  …), so a type can check its config against the rest. It returns problems as `{ path, message }` with `path` relative to the config
   (`dir`, or `''` for the whole config); Settings shows them under the field. The built-in `drop`
-  type uses it to refuse a folder that overlaps a folder exporter's root. A throw is reported as
-  `Could not be checked: <error>`.
+  type uses it to refuse a folder that overlaps a folder exporter's root. A throw, or an answer that
+  is not a list of such problems, is reported as `Could not be checked: <reason>`.
 - A source cannot start background work of its own: a drop-in's `start()` and `stop()` are never
   called. Do your work in `poll()` and the session.
 - `AIM_FAKE_DEVICES` (fake cards under a directory, for development and tests) and `AIM_PTP=1`

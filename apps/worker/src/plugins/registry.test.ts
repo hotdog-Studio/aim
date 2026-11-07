@@ -204,6 +204,16 @@ describe('PluginRegistry', () => {
     expect(reg.validateInstanceConfig('source', 'sample', { dir: '/a' }, AppSettingsSchema.parse({}))).toEqual([{ path: '', message: 'Could not be checked: boom' }]);
   });
 
+  it('reports a source type whose validate answers badly as a config problem, never a malformed list', () => {
+    const answers: unknown[] = ['no problems', { path: 'dir', message: 'x' }, [{ message: 1 }], [{ path: 'dir' }], [null], [{ path: 'dir', message: 'ok' }, 'text']];
+    const bad = [{ path: '', message: 'Could not be checked: validate answered badly' }];
+    for (const answer of answers) {
+      const reg = new PluginRegistry();
+      reg.register({ ...sampleSource, validate: (() => answer) as never });
+      expect(reg.validateInstanceConfig('source', 'sample', { dir: '/a' }, AppSettingsSchema.parse({}))).toEqual(bad);
+    }
+  });
+
   it('exposes a type by kind and id through get', () => {
     const reg = new PluginRegistry();
     reg.register(sampleExporter);

@@ -189,8 +189,8 @@ function InstanceList<T extends ExporterInstance>(props: Readonly<ListProps<T>>)
 }
 
 /**
- * The pipeline (spec "Settings", group 2): plugin load errors at the top, then the transforms and
- * the exporters, each an ordered list (move up/down, or drag a row by its handle within its list)
+ * The pipeline (spec "Settings", group 3): the transforms, then the exporters (the plugin load
+ * errors show in the Sources section), each an ordered list (move up/down, or drag a row by its handle within its list)
  * with each instance's full form inline, and an Add picker under each. Controlled: every edit
  * calls `onChange` with both lists; nothing is saved here.
  */
