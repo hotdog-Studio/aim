@@ -109,7 +109,7 @@ describe('<TopBar>', () => {
 
   it('is an icon button named "Log out" by text, with a title and the logout glyph', () => {
     cy.mount(<TopBar username="admin" active="jobs" />);
-    cy.contains('button', 'Log out').should('have.attr', 'title', 'Log out').and('not.have.attr', 'aria-label');
+    cy.contains('button', 'Log out').should('have.attr', 'title', 'Log out admin').and('not.have.attr', 'aria-label');
     cy.contains('button', 'Log out').find('.sr-only').should('have.text', 'Log out');
     cy.contains('button', 'Log out').find('svg[aria-hidden="true"]').should('have.attr', 'viewBox', '0 -960 960 960');
     cy.contains('button', 'Log out').invoke('text').should('equal', 'Log out');
@@ -251,5 +251,157 @@ describe('<TopBar> bell', () => {
           expect(box?.height, `${selector} height`).to.be.at.least(24);
         });
     }
+  });
+});
+
+const NAV = 'header nav';
+const PILL = 'header nav a';
+/** The row a box is on: its vertical centre (the bell is shorter than a pill, centred in the line). */
+const centreOf = (box: DOMRect): number => box.top + box.height / 2;
+/** Tab to the fourth pill with the real key, as a keyboard user does (Cypress's `.focus()` is only simulated). */
+function tabToSettings(): void {
+  for (let i = 0; i < 4; i++) cy.press(Cypress.Keyboard.Keys.TAB);
+  cy.focused().should('have.text', 'Settings');
+}
+const rectOf = (selector: string) => cy.get(selector).first().then(($el) => $el[0]!.getBoundingClientRect());
+
+/** The phone widths of the owner's Android, each with login on and off (off has no username and no Log out). */
+const PHONES: ReadonlyArray<readonly [number, number]> = [
+  [360, 740],
+  [412, 915],
+];
+
+describe('<TopBar> on a phone', () => {
+  beforeEach(() => {
+    cy.intercept('GET', '/api/state', { statusCode: 200, body: {} });
+  });
+
+  for (const [width, height] of PHONES) {
+    for (const loginDisabled of [false, true]) {
+      describe(`${width} px wide, login ${loginDisabled ? 'disabled' : 'enabled'}`, () => {
+        beforeEach(() => {
+          cy.viewport(width, height);
+          cy.mount(<TopBar username="admin" active="jobs" loginDisabled={loginDisabled} />);
+        });
+
+        it("keeps the bell on the nav pills' row", () => {
+          rectOf(PILL).then((pillBox) => {
+            rectOf(BELL).should((bellBox) => {
+              expect(Math.abs(centreOf(bellBox) - centreOf(pillBox))).to.be.at.most(1);
+            });
+          });
+        });
+
+        it('keeps the bell to the right of the nav', () => {
+          rectOf(NAV).then((navBox) => {
+            rectOf(BELL).should((bellBox) => {
+              expect(bellBox.left).to.be.at.least(navBox.right);
+            });
+          });
+        });
+
+        it('keeps the four pills on one row', () => {
+          cy.get(PILL).should(($links) => {
+            const tops = $links.toArray().map((a) => Math.round(a.getBoundingClientRect().top));
+            expect(new Set(tops).size).to.equal(1);
+          });
+        });
+
+        it('keeps the bell on screen, never past the right edge', () => {
+          rectOf(BELL).should((bellBox) => {
+            expect(bellBox.right).to.be.at.most(width);
+          });
+        });
+
+        it('does not make the page scroll sideways', () => {
+          cy.document().should((doc) => {
+            expect(doc.documentElement.scrollWidth).to.be.at.most(doc.documentElement.clientWidth);
+          });
+        });
+
+        if (loginDisabled) return;
+
+        it("keeps Log out on the pills' row", () => {
+          rectOf(PILL).then((pillBox) => {
+            rectOf('header button').should((buttonBox) => {
+              expect(Math.abs(centreOf(buttonBox) - centreOf(pillBox))).to.be.at.most(1);
+            });
+          });
+        });
+
+        it('keeps Log out to the right of the bell', () => {
+          rectOf(BELL).then((bellBox) => {
+            rectOf('header button').should((buttonBox) => {
+              expect(buttonBox.left).to.be.at.least(bellBox.right);
+            });
+          });
+        });
+
+        it('hides the username below sm', () => {
+          cy.contains('header span', 'admin').should('not.be.visible');
+        });
+
+        it("carries the username in Log out's title", () => {
+          cy.get('header button').should('have.attr', 'title', 'Log out admin');
+        });
+
+        it('keeps Log out named "Log out" by its text', () => {
+          cy.get('header button').invoke('text').should('equal', 'Log out');
+        });
+      });
+    }
+  }
+
+  // 360 px just fits with login on; at 300 the last pill is clipped to a sliver and at 250 hidden, so the nav must scroll.
+  for (const width of [360, 300, 250]) {
+    describe(`at ${width} px with login enabled`, () => {
+      beforeEach(() => {
+        cy.viewport(width, 740);
+        cy.mount(<TopBar username="admin" active="dashboard" />);
+      });
+
+      if (width < 360) {
+        it('scrolls the nav sideways inside its box', () => {
+          cy.get(NAV).should(($nav) => {
+            expect($nav[0]!.scrollWidth).to.be.greaterThan($nav[0]!.clientWidth);
+          });
+        });
+      }
+
+      it("scrolls a focused pill into the nav's box", () => {
+        tabToSettings();
+        cy.contains(PILL, 'Settings').should(($link) => {
+          const box = $link[0]!.getBoundingClientRect();
+          const navBox = $link.closest('nav')[0]!.getBoundingClientRect();
+          expect(box.left, 'left').to.be.at.least(navBox.left - 1);
+          expect(box.right, 'right').to.be.at.most(navBox.right + 1);
+        });
+      });
+
+      it("keeps the bell on the pills' row once the nav has scrolled", () => {
+        tabToSettings();
+        rectOf(PILL).then((pillBox) => {
+          rectOf(BELL).should((bellBox) => {
+            expect(Math.abs(centreOf(bellBox) - centreOf(pillBox))).to.be.at.most(1);
+          });
+        });
+      });
+
+      it('keeps the bell to the right of the nav', () => {
+        rectOf(NAV).then((navBox) => {
+          rectOf(BELL).should((bellBox) => {
+            expect(bellBox.left).to.be.at.least(navBox.right);
+          });
+        });
+      });
+    });
+  }
+
+  describe('at 1280 px', () => {
+    it('shows the username beside the bell, as before', () => {
+      cy.viewport(1280, 800);
+      cy.mount(<TopBar username="admin" active="jobs" />);
+      cy.contains('header span', 'admin').should('be.visible');
+    });
   });
 });

@@ -27,7 +27,7 @@ const SECTIONS: ReadonlyArray<{ id: PillSection; href: string; label: string }> 
  * theme toggle's buttons wear the same, the pressed one as the current section.
  */
 export function pillClass(current: boolean): string {
-  const base = 'rounded-sm px-2.5 py-1 no-underline hover:bg-zinc-100 dark:hover:bg-zinc-800';
+  const base = 'rounded-sm px-1.5 py-1 no-underline sm:px-2.5 hover:bg-zinc-100 dark:hover:bg-zinc-800';
   return current
     ? `${base} bg-zinc-100 font-bold text-blue-700 dark:bg-zinc-800 dark:text-blue-400`
     : `${base} text-zinc-700 dark:text-zinc-300`;
@@ -85,7 +85,9 @@ async function touchSession(): Promise<void> {
 
 /**
  * "AIM", the Dashboard, Jobs, Cards and Settings pills, the username, the bell and the Log out icon
- * button, on one slim line that wraps on narrow screens. `active` defaults to the section of the current URL. `children`
+ * button, on one slim line that never wraps: on a phone the username hides (Log out's title names
+ * it), the pills tighten, and where they still do not fit the nav scrolls sideways inside the line,
+ * so the bell and Log out stay beside it. `active` defaults to the section of the current URL. `children`
  * (the theme toggle) form a second row under the line, on the right, inside the same <header>
  * landmark and after Log out in the Tab order.
  */
@@ -125,8 +127,8 @@ export function TopBar({
 
   return (
     <header>
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-zinc-200 py-2.5 dark:border-zinc-800">
-        <span className="inline-flex items-center gap-1.5 font-bold">
+      <div className="flex items-center gap-x-2 border-b border-zinc-200 py-1.5 sm:gap-x-4 dark:border-zinc-800">
+        <span className="inline-flex shrink-0 items-center gap-1.5 font-bold">
           <svg
             aria-hidden="true"
             focusable="false"
@@ -138,20 +140,22 @@ export function TopBar({
           </svg>
           AIM
         </span>
-        <nav className="flex flex-wrap items-center gap-1">
+        <nav className="flex min-w-0 items-center gap-0.5 overflow-x-auto py-1 [scrollbar-width:none] sm:gap-1">
           {SECTIONS.map((s) => (
             <Link
               key={s.id}
               href={s.href}
               aria-current={s.id === current ? 'page' : undefined}
-              className={pillClass(s.id === current)}
+              // The browser scrolls a hidden pill into view but leaves a sliver of one as it is.
+              onFocus={(e) => e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' })}
+              className={`${pillClass(s.id === current)} shrink-0`}
             >
               {s.label}
             </Link>
           ))}
         </nav>
-        <div className="ml-auto flex items-center gap-2">
-          {!loginDisabled && <span className="text-zinc-600 dark:text-zinc-400">{username}</span>}
+        <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
+          {!loginDisabled && <span className="hidden text-zinc-600 sm:inline dark:text-zinc-400">{username}</span>}
           {!loginDisabled && error && (
             <span role="alert" className="text-red-700 dark:text-red-400">
               {error}
@@ -159,7 +163,7 @@ export function TopBar({
           )}
           <Bell current={current === 'notifications'} />
           {!loginDisabled && (
-            <IconButton label="Log out" loading={busy} onClick={() => void logOut()}>
+            <IconButton label="Log out" title={`Log out ${username}`} loading={busy} onClick={() => void logOut()}>
               <LogoutIcon />
             </IconButton>
           )}

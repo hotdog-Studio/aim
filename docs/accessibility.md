@@ -161,7 +161,7 @@ a graphic and text too short to judge. The checklist:
 3. A visible focus indicator on every control, in both schemes (2.4.7).
 4. Status never shown by colour alone (1.4.1).
 5. Targets at least 24 × 24 CSS px, or spaced as if they were (2.5.8), at the phone size.
-6. No sideways scroll at 320 px outside a table's own scrolling box, the nav wrapping; nothing lost
+6. No sideways scroll at 320 px outside a table's own scrolling box, the top bar's nav scrolling in its own row; nothing lost
    at 200 % zoom (1.4.10, 1.4.4).
 7. `prefers-reduced-motion` honoured by the progress bar and any transition (2.3.3).
 8. Monospace text legible, at every size.
@@ -197,7 +197,7 @@ What was checked and found fine:
   and the List/Tree switch are bold as well as dark; the current section in the top bar is bold; the
   log's streamed lines say "Live only"; errors are sentences.
 - **Reflow**: at 320 px nothing reaches past the window outside a table's scrolling box, and the top
-  bar wraps; at 640×400 every page shows whole. The jobs, recent jobs, files and Settings used
+  bar's nav scrolls in its own row (the bell and Log out stay beside it); at 640×400 every page shows whole. The jobs, recent jobs, files and Settings used
   tables scroll sideways in their own boxes.
 - **Motion**: the only motion is the progress bar's fill (`transition-property: width`, 300 ms),
   and its `motion-reduce` rule sets `transition-property: none` under
@@ -207,7 +207,8 @@ What was checked and found fine:
 - **Monospace**: paths, sizes and log lines are 12 or 14 px and read clearly in both schemes.
 - **Links**: links are underlined; the top bar's are not, in a nav of their own.
 - **Icon buttons**: the bell and Log out are icon-only to the eye but named in text (visually hidden
-  text, with a `title`), so "Log out" is found by name and read by a screen reader; the glyph is
+  text, with a `title`), so "Log out" is found by name and read by a screen reader; its title and
+  description also name the user (the username text hides below `sm`); the glyph is
   `aria-hidden`. The bell is a link (navigation), named "Notifications" or "Notifications, 3
   unread"; its red count is `aria-hidden`, so the number is said once. Both are at least 24 × 24 px.
 - **Tab icon**: the red dot on the tab's icon is not text and sits outside the page, so no ratio
