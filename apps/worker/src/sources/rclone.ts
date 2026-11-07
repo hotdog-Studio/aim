@@ -78,8 +78,11 @@ export interface RcloneSourceDeps {
   retryMs?: number;
 }
 
-/** Runs `fn` after `ms`; the returned function cancels it. A test injects its own to decide exactly when a bound fires. */
-export type Timer = (fn: () => void, ms: number) => () => void;
+/**
+ * Runs `fn` after `ms`; the returned function cancels it. `what` names the call the bound is on (`the
+ * status of a.jpg`): the real timer ignores it; a test injects its own timer and fires a bound by it.
+ */
+export type Timer = (fn: () => void, ms: number, what: string) => () => void;
 
 const realTimer: Timer = (fn, ms) => {
   const handle = setTimeout(fn, ms);
@@ -90,7 +93,7 @@ const realTimer: Timer = (fn, ms) => {
 function bounded<T>(work: Promise<T>, ms: number, what: string, timer: Timer): Promise<T> {
   let cancel: (() => void) | undefined;
   const late = new Promise<never>((_, reject) => {
-    cancel = timer(() => reject(new Error(`rclone did not answer ${what} within ${ms / 1000} s`)), ms);
+    cancel = timer(() => reject(new Error(`rclone did not answer ${what} within ${ms / 1000} s`)), ms, what);
   });
   return Promise.race([work, late]).finally(() => cancel?.());
 }
