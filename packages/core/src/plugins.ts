@@ -34,16 +34,18 @@ export interface ExportContext {
 export interface Exporter { validate(ctx?: Pick<ExportContext, 'bytesTotal'>): Promise<string[]>; test?(): Promise<TestResult>; export(files: MediaFile[], ctx: ExportContext): AsyncIterable<FileResult> }
 /** The media kinds an exporter type with no `takes` receives (R474): photos and videos, as before audio existed. */
 export const DEFAULT_TAKES: readonly MediaKind[] = ['photo', 'video'];
-/**
- * `takes`: the media kinds the type's instances receive; absent means `DEFAULT_TAKES`. The importer never hands an instance a
- * kind it does not take and owes no result for it; a file no instance of the job takes is skipped as `not_taken`.
- */
 /** The kinds `type` receives: its `takes`, else `DEFAULT_TAKES` (an unknown type, or one whose `takes` is no list, takes the default). */
 export function takesOf(type: object | undefined): readonly MediaKind[] {
   const takes = (type as { takes?: unknown } | undefined)?.takes;
   return Array.isArray(takes) ? (takes as MediaKind[]) : DEFAULT_TAKES;
 }
-export interface ExporterType<C extends z.ZodType = z.ZodType> { pluginKind: 'exporter'; typeId: string; displayName: string; config: C; producesLocalCopy?: boolean; takes?: readonly MediaKind[]; supportsTest?: boolean; create(instanceId: string, config: z.infer<C>): Exporter }
+export interface ExporterType<C extends z.ZodType = z.ZodType> { pluginKind: 'exporter'; typeId: string; displayName: string; config: C; producesLocalCopy?: boolean;
+  /**
+   * The media kinds the type's instances receive; absent means `DEFAULT_TAKES`. The importer never hands an instance a
+   * kind it does not take and owes no result for it; a file no instance of the job takes is skipped as `not_taken`.
+   */
+  takes?: readonly MediaKind[];
+  supportsTest?: boolean; create(instanceId: string, config: z.infer<C>): Exporter }
 export interface Transformer { transform(files: MediaFile[], ctx: ExportContext): AsyncIterable<MediaFile> }
 export interface TransformerType<C extends z.ZodType = z.ZodType> { pluginKind: 'transformer'; typeId: string; displayName: string; config: C; create(instanceId: string, config: z.infer<C>): Transformer }
 export interface NotifyMessage { event: NotifyEvent; title: string; body: string; url?: string; priority: 'default' | 'high' }

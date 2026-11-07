@@ -60,18 +60,22 @@ export const bytesOf = (files: MediaFile[]): number => files.reduce((sum, f) => 
 const itemBytes = (items: Item[]): number => bytesOf(items.map((i) => i.file));
 
 /**
- * Every instance is prepared, its `validate()` (the free-space check against the job's bytes
+ * Every instance that owes a file in this job is prepared, its `validate()` (the free-space check against the job's bytes
  * included) before the first copy, then run in order; a broken one is recorded per file and the
  * others still run. When none can run, the job fails at once with their problems and no file gets
  * a result, so each stays retryable as it was. An instance that runs after another is checked
- * again at its turn: the earlier one may have filled a disk they share.
+ * again at its turn: the earlier one may have filled a disk they share. An instance with no file to export (its
+ * type takes none of the job's kinds, R474, or a known file is not its to run) is shown `skipped` and left alone: it
+ * is neither validated nor reported, so an unreachable one cannot fail a job that owes it nothing.
  */
 export async function exportPhase(st: JobState, card: MountedCard): Promise<void> {
   const first = exportable(st);
   if (first.length === 0) return;
   st.progress.instances(card.instances, itemsOf(first).length);
+  const owing = card.instances.filter((instance) => exportable(st, instance.id).length > 0);
+  for (const instance of card.instances) if (!owing.includes(instance)) st.progress.status(instance.id, 'skipped');
   const prepared = await Promise.all(
-    card.instances.map(async (instance): Promise<Prepared> => ({
+    owing.map(async (instance): Promise<Prepared> => ({
       instance,
       // Computed after the transforms, so the free-space check counts the derived files (R127).
       ready: await prepare(st, card, instance, itemBytes(itemsOf(exportable(st, instance.id)))),

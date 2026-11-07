@@ -597,11 +597,15 @@ A field recorder is a card like any other: AIM reads it read-only and imports wh
 
 - The folders it walks, besides the camera ones: `FOLDER01` to `FOLDER10` (Zoom H1n, H2n, H5, H6 and the
   F-series write each project in the folder you chose), `STEREO`, `4CH` and `MULTI` (Zoom H4n and H5 mode
-  folders, which hold `FOLDER01` and so on), `MUSIC` (Tascam DR-05, DR-40) and `SOUND`. A card with none of them
-  and none of the camera folders is not a camera card while "Only camera folders" is on. `MUSIC` and `SOUND` are
-  the least certain of these; turn the setting off for a recorder that writes elsewhere.
+  folders, which hold `FOLDER01` and so on). A card with none of them and none of the camera folders is not a
+  camera card while "Only camera folders" is on.
+- A Tascam DR card (DR-05, DR-40) keeps its takes in `MUSIC`, which is not a known camera folder: every phone, USB
+  stick and MP3 player has one, and its music library would import under the defaults (`mp3` and `m4a` are default
+  types). Turn "Only camera folders" off for that card, in its rules on the Cards page, and the whole card is read;
+  the same goes for any recorder that writes elsewhere.
 - `wav`, `bwf`, `flac`, `mp3` and `m4a` import by default. A Broadcast Wave is dated from its `bext`
-  origination date and time; any other audio file takes its modified time.
+  origination date and time; any other audio file takes its modified time. An m4a carries a zoneless QuickTime date,
+  which is UTC: it is shown in the worker's time zone, as a video's is.
 - A `.wav` beside a photo or video with the same name (a camera's voice memo, `DSC00001.JPG` with
   `DSC00001.WAV`) stays that file's sidecar, copied with it when the folder exporter's `sidecars` is on, and is
   never imported as audio of its own, whether or not sidecars are copied. A `.wav` with no such partner is audio.

@@ -170,6 +170,28 @@ describe('readDates for audio', () => {
     expect(r?.taken).toEqual({ year: 2026, month: 10, day: 24, hour: 0, minute: 30, second: 12 });
   });
 
+  it('renders the zoneless QuickTime date of an m4a (stored as UTC) in the worker zone, like a video', async () => {
+    const p = join(dir, 'REC0001.m4a');
+    await writeTinyMp4(p);
+    await getExiftool().write(p, { CreateDate: '2026:10:23 12:30:00' }, { writeArgs: ['-overwrite_original'] });
+    const [nz] = await readDates([{ path: p, mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'Pacific/Auckland' });
+    expect(nz?.taken).toEqual({ year: 2026, month: 10, day: 24, hour: 1, minute: 30, second: 0 });
+  });
+
+  it.each(['audio/mp4', 'audio/x-m4a', 'video/mp4'])('converts a zone inferred for a %s file, and only that', async (mime) => {
+    const inferred = { year: 2026, month: 10, day: 23, hour: 12, minute: 30, second: 0, inferredZone: true, toMillis: () => Date.UTC(2026, 9, 23, 12, 30, 0) };
+    const read = async (): Promise<Tags> => ({ CreateDate: inferred, MIMEType: mime }) as unknown as Tags;
+    const [r] = await readDates([{ path: 'x', mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'Pacific/Auckland', read });
+    expect(r?.taken).toMatchObject({ day: 24, hour: 1, minute: 30 });
+  });
+
+  it('keeps an inferred zone of an audio/x-wav file as written: only QuickTime audio is converted', async () => {
+    const inferred = { year: 2026, month: 10, day: 23, hour: 12, minute: 30, second: 0, inferredZone: true, toMillis: () => Date.UTC(2026, 9, 23, 12, 30, 0) };
+    const read = async (): Promise<Tags> => ({ DateTimeOriginal: inferred, MIMEType: 'audio/x-wav' }) as unknown as Tags;
+    const [r] = await readDates([{ path: 'x', mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'Pacific/Auckland', read });
+    expect(r?.taken).toMatchObject({ day: 23, hour: 12, minute: 30 });
+  });
+
   it('falls back to the mtime for a WAV with no bext chunk', async () => {
     const p = join(dir, 'ZOOM0003.WAV');
     await writeTinyWav(p);

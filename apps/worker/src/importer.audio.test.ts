@@ -1,7 +1,8 @@
 import { cp, mkdir, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { exportResults, importedFiles, jobFiles, jobs, settings } from '@aim/core/db';
+import { exportResults, importedFiles, jobFiles, jobLog, jobs, notifications, settings } from '@aim/core/db';
+import type { AimEvent, ExporterProgress } from '@aim/core/events';
 import type { JobRow } from '@aim/core/db';
 import type { ExporterType, MediaFile } from '@aim/core/plugins';
 import { z } from 'zod';
@@ -26,7 +27,7 @@ interface Instance {
   config: Record<string, unknown>;
 }
 
-const CARDS = ['zoom-recorder', 'zoom-only', 'zoom-default', 'mixed', 'mixed-sidecar', 'mixed-audio-only'];
+const CARDS = ['zoom-recorder', 'zoom-only', 'zoom-default', 'mixed', 'mixed-sidecar', 'mixed-audio-only', 'offline-audio', 'offline-mixed'];
 const VOICE_MEMO = 'DCIM/100MSDCF/DSC00001.WAV';
 
 let worker: TestWorker;
@@ -104,12 +105,15 @@ beforeAll(async () => {
       await writeMixedCard(path.join(fakeDir, 'mixed'));
       await writeMixedCard(path.join(fakeDir, 'mixed-sidecar'));
       await writeMixedCard(path.join(fakeDir, 'mixed-audio-only'), false);
+      await cp(path.join(fakeDir, 'zoom-recorder'), path.join(fakeDir, 'offline-audio'), { recursive: true, preserveTimestamps: true });
+      await writeMixedCard(path.join(fakeDir, 'offline-mixed'));
       await writeFile(path.join(fakeDir, 'mixed-audio-only', 'FOLDER01', 'NOTES.txt'), 'notes');
     },
   });
   worker.plugins.register(recorder('photos-only', ['photo', 'video']));
   worker.plugins.register(recorder('undeclared'));
   worker.plugins.register(recorder('audio-only', ['audio']));
+  worker.plugins.register({ ...recorder('unreachable', ['photo', 'video']), create: () => ({ validate: async () => ['Connection refused'], export: async function* () {} }) });
   await worker.waitFor((s) => CARDS.every((n) => s.devices.some((d) => d.id === `fake-${n}` && d.state === 'waiting')), 15_000);
 }, 60_000);
 
@@ -220,6 +224,48 @@ describe('an exporter type that takes only audio', () => {
     received.clear();
     const job = await importCard('fake-mixed-audio-only');
     expect([received.get('audio-only'), job.status]).toEqual([['FOLDER01/ZOOM0001.WAV'], 'success']);
+  });
+});
+
+describe('an exporter that owes no file in this job', () => {
+  /** What the exporters of the job on `volumeId` last showed, as the job events carried them. */
+  async function importWatching(volumeId: string): Promise<{ job: JobRow; shown: ExporterProgress[] }> {
+    let shown: ExporterProgress[] = [];
+    const stop = worker.bus.on((e: AimEvent) => {
+      if (e.type === 'job') shown = e.job.exporters;
+    });
+    try {
+      return { job: await importCard(volumeId), shown };
+    } finally {
+      stop();
+    }
+  }
+  const errorLines = (jobId: number) => worker.db.select().from(jobLog).where(eq(jobLog.job_id, jobId)).all().filter((r) => r.level === 'error');
+  const systemErrors = () => worker.db.select().from(notifications).all().filter((n) => n.event === 'system.error');
+
+  describe('on a card of recordings only', () => {
+    let audioOnly: { job: JobRow; shown: ExporterProgress[]; errors: string[]; newSystemErrors: number };
+
+    beforeAll(async () => {
+      configure([folder('nas', path.join(worker.configDir, 'nas-offline')), custom('cloud', 'unreachable')]);
+      const before = systemErrors().length;
+      const { job, shown } = await importWatching('fake-offline-audio');
+      audioOnly = { job, shown, errors: errorLines(job.id).map((r) => r.line!), newSystemErrors: systemErrors().length - before };
+    });
+
+    it('does not validate it: no error line and no system.error, and the job is a success', () => {
+      expect([audioOnly.job.status, audioOnly.errors, audioOnly.newSystemErrors]).toEqual(['success', [], 0]);
+    });
+
+    it('shows it skipped while the folder instance is done', () => {
+      expect(audioOnly.shown.map((x) => [x.id, x.status])).toEqual([['nas', 'done'], ['cloud', 'skipped']]);
+    });
+  });
+
+  it('still runs for a card with a photo on it: an unreachable photo exporter fails as before', async () => {
+    configure([folder('nas', path.join(worker.configDir, 'nas-offline3')), custom('cloud', 'unreachable')]);
+    const { job } = await importWatching('fake-offline-mixed');
+    expect([job.status, errorLines(job.id).map((r) => r.line)]).toEqual(['partial', [expect.stringContaining('Connection refused')]]);
   });
 });
 

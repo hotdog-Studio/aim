@@ -114,12 +114,16 @@ describe('audio files', () => {
 });
 
 describe('recorder camera roots', () => {
-  it.each(['FOLDER01/ZOOM0001.WAV', 'FOLDER10/ZOOM0002.WAV', 'STEREO/FOLDER01/ZOOM0001.WAV', '4CH/FOLDER01/ZOOM0001.WAV', 'MULTI/FOLDER01/ZOOM0001/ZOOM0001_Tr1.WAV', 'MUSIC/DR_0001.wav', 'SOUND/DR_0001.wav'])(
+  it.each(['FOLDER01/ZOOM0001.WAV', 'FOLDER10/ZOOM0002.WAV', 'STEREO/FOLDER01/ZOOM0001.WAV', '4CH/FOLDER01/ZOOM0001.WAV', 'MULTI/FOLDER01/ZOOM0001/ZOOM0001_Tr1.WAV'])(
     'accepts %s',
     (relpath) => {
       expect(isCameraPath(relpath)).toBe(true);
     },
   );
+
+  it.each(['MUSIC/DR_0001.wav', 'Music/Artist/Song.mp3', 'SOUND/DR_0001.wav'])('refuses %s: a music player or a stick with a Music folder is no recorder (R512)', (relpath) => {
+    expect(isCameraPath(relpath)).toBe(false);
+  });
 
   it('refuses FOLDER11: Zoom numbers its folders 01 to 10', () => {
     expect(isCameraPath('FOLDER11/ZOOM0001.WAV')).toBe(false);

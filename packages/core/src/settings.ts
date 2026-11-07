@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { MediaKind } from './media.ts';
 import { DEFAULT_BODY, DEFAULT_EVENTS, DEFAULT_TITLE, NOTIFY_EVENTS, type NotifyEventName } from './notifications.ts';
 
 /**
@@ -41,13 +42,15 @@ export const ExporterInstanceSchema = z.object({
 });
 
 // A transform's default kinds stay photos and videos: a converter or proxy maker has nothing to do with audio.
-const bothKinds = (): Array<'photo' | 'video'> => ['photo', 'video'];
+const bothKinds = (): MediaKind[] => ['photo', 'video'];
+// The kinds a transform can be limited to: every MediaKind (a typo or a kind dropped from MediaKind fails to compile).
+const KINDS = ['photo', 'video', 'audio'] as const satisfies readonly MediaKind[];
 
 export const TransformInstanceSchema = ExporterInstanceSchema.extend({
   // Function defaults: zod clones a value default only shallowly, so a literal
   // here would share one `kinds` array between every parsed instance.
   apply_to: z.object({
-    kinds: z.array(z.enum(['photo', 'video', 'audio'])).default(bothKinds),
+    kinds: z.array(z.enum(KINDS)).default(bothKinds),
     extensions: z.array(z.string()).optional(),
   }).default(() => ({ kinds: bothKinds() })),
   keep_original: z.boolean().default(true),

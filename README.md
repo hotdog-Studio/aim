@@ -125,7 +125,7 @@ Nothing is imported until a destination is set up:
 3. `/jobs` lists every import with its counts and per-destination results. `/cards` lists every card
    AIM has seen, with its nickname and any rules of its own.
 
-By default a card is imported as soon as it is detected, only when it has a known camera folder (`DCIM`, `PRIVATE/M4ROOT`, `PRIVATE/AVCHD`, `XDROOT`, `CONTENTS`, a Zoom or Tascam recorder's `FOLDER01` to `FOLDER10`, `STEREO`, `4CH`, `MULTI`, `MUSIC` or `SOUND`, a RED `.RDM` folder or a Blackmagic `.braw` file), and is
+By default a card is imported as soon as it is detected, only when it has a known camera folder (`DCIM`, `PRIVATE/M4ROOT`, `PRIVATE/AVCHD`, `XDROOT`, `CONTENTS`, a Zoom recorder's `FOLDER01` to `FOLDER10`, `STEREO`, `4CH` or `MULTI`, a RED `.RDM` folder or a Blackmagic `.braw` file), and is
 unmounted when its import ends. Settings changes these under Import behaviour. A camera has nothing
 to unmount, so it reads `Safe to remove` after every import that did not fail. Notifications (ntfy,
 Gotify or a webhook) are added under Notifications. Without one, finished imports, problems and

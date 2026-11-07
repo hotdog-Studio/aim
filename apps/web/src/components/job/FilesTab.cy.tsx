@@ -493,7 +493,7 @@ describe('<FilesTab>', () => {
     mountTab();
     cy.get('#file-9').contains('See details…').click();
     cy.wait('@detail');
-    cy.get('#file-9').should('contain.text', 'No exporter of this job takes this kind of file');
+    cy.get('#file-9').should('contain.text', 'No exporter of this job takes this kind of file.').and('not.contain.text', 'Immich');
   });
 
   it('shows a failed detail fetch inline', () => {

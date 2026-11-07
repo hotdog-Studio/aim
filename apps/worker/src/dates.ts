@@ -65,7 +65,7 @@ const defaultRead = (path: string): Promise<Tags> => getExiftool().read(path, { 
 // A Broadcast Wave's `bext` OriginationDate and OriginationTime come back from ExifTool as one DateTimeOriginal (the
 // recorder's wall clock, no zone), so an audio file needs no tag of its own; a plain WAV, MP3 or FLAC has none and
 // takes its mtime.
-const DATE_TAGS =['DateTimeOriginal', 'CreateDate', 'MediaCreateDate'] as const;
+const DATE_TAGS = ['DateTimeOriginal', 'CreateDate', 'MediaCreateDate'] as const;
 
 /** A parsed date and time; a date-only value or an unparsed string is not one. */
 function isDateTime(v: unknown): v is ExifDateTime {
@@ -83,14 +83,17 @@ function exifDate(tags: Tags): ExifDateTime | undefined {
   return undefined;
 }
 
+/** Video, and the audio kept in the same QuickTime container (an m4a): their zoneless dates are UTC. */
+const isQuickTimeMime = (mime: unknown): boolean =>
+  typeof mime === 'string' && (mime.startsWith('video/') || mime === 'audio/mp4' || mime === 'audio/x-m4a');
+
 /**
  * The capture wall clock. Photos keep the time as written, whatever zone the tag carries.
- * QuickTime stores zoneless UTC; when exiftool-vendored inferred the zone for a video
+ * QuickTime stores zoneless UTC; when exiftool-vendored inferred the zone for a video or an m4a
  * (its `defaultVideosToUTC` path), the instant is rendered in `tz` instead.
  */
 function takenWallClock(dt: ExifDateTime, tags: Tags, tz?: string): WallClock {
-  const video = typeof tags.MIMEType === 'string' && tags.MIMEType.startsWith('video/');
-  if (video && dt.inferredZone === true) return wallClockFromEpoch(dt.toMillis(), tz);
+  if (isQuickTimeMime(tags.MIMEType) && dt.inferredZone === true) return wallClockFromEpoch(dt.toMillis(), tz);
   return wallClockFromExif(dt);
 }
 
