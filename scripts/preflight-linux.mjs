@@ -16,23 +16,34 @@ import process from 'node:process';
 
 const image = process.env.PREFLIGHT_IMAGE ?? 'node:24-bookworm-slim';
 
+// The reference ASC MHL tool (PyPI `ascmhl`), pinned to the release whose schemas are vendored under
+// apps/worker/test/fixtures/ascmhl/ (see its README). Installed in the container only.
+const ASCMHL_VERSION = '1.2';
+
 // perl: exiftool-vendored runs the Perl exiftool on Linux and slim ships perl-base only.
 // rclone: the rcd and rclone exporter integration tests skip without it, so they run against
 // the release the image ships (R166): the version comes from the archived Dockerfile's
 // `ARG RCLONE_VERSION=` line, the binary from rclone's official download for this architecture.
+// python3 + a venv at /opt/ascmhl: the ASC MHL writer's tests run the reference tool's `ascmhl-debug verify`
+// (the PyPI package has no `ascmhl verify`; the command is on its debug entry point) and skip without it.
+// Debian's python3 is externally managed, so the package goes into a venv and its entry points are linked into PATH.
 // CYPRESS_INSTALL_BINARY=0: no component tests run here, so skip the binary download
 // (typecheck only needs the npm package's types).
 const inContainer = [
   'set -eu',
   'mkdir -p /w && cd /w && tar -xf -',
   'apt-get update -qq >/dev/null',
-  'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends perl ca-certificates curl unzip git >/dev/null',
+  'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends perl ca-certificates curl unzip git python3 python3-venv >/dev/null',
   'RCLONE_VERSION=$(sed -n "s/^ARG RCLONE_VERSION=//p" Dockerfile)',
   'test -n "$RCLONE_VERSION"',
   'curl -fsSL -o /tmp/rclone.zip "https://downloads.rclone.org/v$RCLONE_VERSION/rclone-v$RCLONE_VERSION-linux-$(dpkg --print-architecture).zip"',
   'unzip -q -j -o /tmp/rclone.zip "*/rclone" -d /usr/local/bin',
   'chmod 755 /usr/local/bin/rclone',
   'rclone version | head -n 1',
+  'python3 -m venv /opt/ascmhl',
+  `/opt/ascmhl/bin/pip install -q --disable-pip-version-check ascmhl==${ASCMHL_VERSION}`,
+  'ln -s /opt/ascmhl/bin/ascmhl /opt/ascmhl/bin/ascmhl-debug /usr/local/bin/',
+  'ascmhl --version',
   'corepack enable && corepack prepare --activate',
   'CYPRESS_INSTALL_BINARY=0 pnpm install --frozen-lockfile',
   'pnpm lint',

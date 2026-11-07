@@ -77,6 +77,14 @@ and hooks out of SonarQube's coverage.
   cases (a `local` and an in-process `rclone serve sftp` remote). Both build their remotes with
   `apps/worker/test/helpers/rclone.ts` (`serveSftp`, `writeRcloneConf`, `startRcloneFixture`), and both run for real in
   `preflight:linux`.
+- The ASC MHL writer's reference-tool cases (`ascmhl.test.ts`, "the reference ascmhl tool") skip on Windows and
+  wherever `ascmhl-debug` is not on `PATH`. They run the PyPI package `ascmhl` (the reference implementation, pinned in
+  `scripts/preflight-linux.mjs`) over the writer's output after one, two and three generations: `ascmhl-debug verify`
+  must pass, a changed or an unlisted file must fail it, and `ascmhl create` must be able to continue the chain. The
+  package has no `ascmhl verify` command; `verify` and `xsd-schema-check` are on the `ascmhl-debug` entry point. Every
+  other case in that file, including the validation against the vendored XSD (libxml2 through `xmllint-wasm`), runs on
+  Windows too. To run the reference cases on a Linux box: `python3 -m venv /opt/ascmhl`, `/opt/ascmhl/bin/pip install
+  ascmhl==1.2` and put `/opt/ascmhl/bin` on `PATH`. Jenkins has no `ascmhl`, so `preflight:linux` is their only gate.
 - The loop-device suite skips everywhere except inside its own container (see
   [Loop devices](#loop-devices-preflightloop)).
 
@@ -255,12 +263,14 @@ A preflight is a local run of what Jenkins will run, from the same commands.
 | --- | --- | --- |
 | `corepack pnpm preflight` | The whole push pipeline passes here: lint, typecheck, `test:scripts`, `test:ci` with the coverage gate, the component suite, `preflight:image`, the ESLint report and the SonarQube scan with its quality gate. About 20 minutes. | Docker, and `.env.sonar` (below) |
 | `corepack pnpm preflight:image` | The image builds, the smoke test passes on it, and every push end-to-end spec passes against it. | Docker |
-| `corepack pnpm preflight:linux` | The committed tree passes lint, typecheck, `test:scripts` and `test:ci` on Linux as an unprivileged user, so the POSIX-only tests run, and so do the rclone suites, against the rclone release the `Dockerfile` pins. | Docker |
+| `corepack pnpm preflight:linux` | The committed tree passes lint, typecheck, `test:scripts` and `test:ci` on Linux as an unprivileged user, so the POSIX-only tests run, and so do the rclone suites, against the rclone release the `Dockerfile` pins, and the ASC MHL writer's cases against the reference `ascmhl` tool (a pinned PyPI release in a venv). | Docker |
 | `corepack pnpm preflight:loop` | The worker's real card path (`lsblk`, `blkid`, `mount -o ro`) works on exFAT, FAT32 and NTFS images attached as loop devices, including a card pulled mid-copy. | Docker that allows `--privileged` |
 | `corepack pnpm preflight:nightly` | The nightly job's two lanes pass: an import into a real Immich server, and a card plugged in as a loop device. | Docker that allows `--privileged` for the loop lane |
 
 - `preflight:linux` tests the committed tree (`git archive HEAD`), not uncommitted changes. Jenkins
-  has no rclone, so this is the only gate for the rclone suites.
+  has no rclone, so this is the only gate for the rclone suites. It has no `ascmhl` either; the lane installs it
+  (`python3`, `python3-venv`, `pip install ascmhl==<ASCMHL_VERSION>` into `/opt/ascmhl`, about 50 MB and under half a
+  minute) beside rclone.
 - The scan needs `.env.sonar` at the repository root (it is gitignored), holding `SONAR_HOST_URL` and
   `SONAR_TOKEN`. `corepack pnpm sonar` alone scans the reports already on disk, so run
   `corepack pnpm test:ci` and `corepack pnpm lint:report` first: it reads `coverage/lcov.info` and
