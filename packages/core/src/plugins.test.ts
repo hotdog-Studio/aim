@@ -54,6 +54,10 @@ describe('isSourceType', () => {
     expect(isSourceType({ ...source, capabilities: { mounts: true, camera: false } })).toBe(false);
     expect(isSourceType({ ...source, capabilities: null })).toBe(false);
   });
+  it('accepts a source type with a validate hook, and refuses one whose validate is not a function', () => {
+    expect(isSourceType({ ...source, validate: () => [] })).toBe(true);
+    expect(isSourceType({ ...source, validate: 'yes' })).toBe(false);
+  });
   it('refuses a source type without create, and is not any other kind', () => {
     const rest: Record<string, unknown> = { ...source };
     delete rest.create;

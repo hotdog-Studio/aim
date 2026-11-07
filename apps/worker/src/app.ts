@@ -451,8 +451,8 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       settings,
       plugins: () => plugins.describe(),
       pluginErrors: () => plugins.errors,
-      validateInstanceConfig: (kind, typeId, config) =>
-        plugins.validateInstanceConfig(kind, typeId, config),
+      validateInstanceConfig: (kind, typeId, config, settings) =>
+        plugins.validateInstanceConfig(kind, typeId, config, settings),
       commands: makeCommands({
         db,
         devices,

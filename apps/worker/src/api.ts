@@ -99,7 +99,9 @@ function authorized(header: string | undefined, expected: Buffer): boolean {
  * An instance whose type no plugin provides (a drop-in that failed to load or was removed) passes
  * unchecked while the stored document has it in the same list with that id and type, so it never
  * blocks the save of anything else; a new instance of such a type, or one switched to it, is refused.
- * Then a folder exporter root inside the drop folder, or holding it, is refused at its field
+ * A source type may check its config against the whole document too (`SourceType.validate`: the
+ * drop folder's `dir` against the exporter roots, at `sources.<i>.config.dir`, R491). Then a
+ * folder exporter root inside the drop folder, or holding it, is refused at its field
  * (spec: Drop source, Edges).
  */
 function validateSettings(body: unknown, deps: ApiDeps): FieldError[] {
@@ -109,7 +111,7 @@ function validateSettings(body: unknown, deps: ApiDeps): FieldError[] {
   const errors: FieldError[] = [];
   for (const { list, kind } of INSTANCE_LISTS) {
     parsed.data[list].forEach((instance, i) => {
-      const result = deps.validateInstanceConfig(kind, instance.type, instance.config);
+      const result = deps.validateInstanceConfig(kind, instance.type, instance.config, parsed.data);
       if (result === 'unknown_type') {
         if (stored[list].some((s) => s.id === instance.id && s.type === instance.type)) return;
         errors.push({

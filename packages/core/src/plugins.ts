@@ -1,6 +1,7 @@
 import type { z } from 'zod';
 import type { WallClock, TokenContext } from './layout/tokens.ts';
 import type { NotifyEvent } from './notifications.ts';
+import type { AppSettings } from './settings.ts';
 
 /**
  * `sourcePath`: where the file was read from before any exporter moved `path` (the card path, or
@@ -58,7 +59,22 @@ export type SourceRunner = (
 ) => Promise<{ stdout: string; stderr: string; code: number }>;
 /** What `SourceType.create` is given besides the instance's config. */
 export interface SourceDeps { run: SourceRunner; log(line: string): void }
-export interface SourceType<C extends z.ZodType = z.ZodType> { pluginKind: 'source'; typeId: string; displayName: string; config: C; capabilities: SourceCapabilities; create(instanceId: string, config: z.infer<C>, deps: SourceDeps): Source }
+/** A problem with a source instance's config found beyond its schema: `path` is relative to the config object (`dir`), '' for the config as a whole. */
+export interface SourceConfigProblem { path: string; message: string }
+export interface SourceType<C extends z.ZodType = z.ZodType> {
+  pluginKind: 'source';
+  typeId: string;
+  displayName: string;
+  config: C;
+  capabilities: SourceCapabilities;
+  create(instanceId: string, config: z.infer<C>, deps: SourceDeps): Source;
+  /**
+   * Optional: problems with a config that passed its schema, judged against the settings being
+   * saved (the drop folder checks its `dir` against the exporter roots). Called by
+   * `POST /settings/validate` for every instance of the type; empty when all is well.
+   */
+  validate?(config: z.infer<C>, settings: AppSettings): SourceConfigProblem[];
+}
 export type PluginType = ExporterType | TransformerType | NotifierType | SourceType;
 export type PluginKind = 'exporter' | 'transformer' | 'notifier' | 'source';
 /** A plugin file that failed to load, or a type whose config schema cannot be described. */
@@ -85,6 +101,8 @@ export function isSourceType(x: unknown): x is SourceType {
   if (!isPluginOfKind(x, 'source')) return false;
   const capabilities = (x as { capabilities?: unknown }).capabilities;
   if (typeof capabilities !== 'object' || capabilities === null) return false;
+  const validate = (x as { validate?: unknown }).validate;
+  if (validate !== undefined && typeof validate !== 'function') return false;
   return CAPABILITY_KEYS.every((key) => typeof (capabilities as Record<string, unknown>)[key] === 'boolean');
 }
 

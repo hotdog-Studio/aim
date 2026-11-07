@@ -9,6 +9,7 @@ import type {
   SourceType,
   TransformerType,
 } from '@aim/core/plugins';
+import type { AppSettings } from '@aim/core/settings';
 import { messageOf } from '../errors.ts';
 
 export type { PluginDescription, PluginLoadError, PluginKind } from '@aim/core/plugins';
@@ -90,20 +91,32 @@ export class PluginRegistry {
     }
   }
 
-  /** Issues from the type's config schema, paths relative to the config object. */
+  /**
+   * Issues from the type's config schema, paths relative to the config object. A source type's own
+   * `validate` hook is asked too, once the config passed its schema and when the settings being
+   * saved are given (R491); one that throws is a problem of the config as a whole, never an error.
+   */
   validateInstanceConfig(
     kind: PluginKind,
     typeId: string,
     config: Record<string, unknown>,
+    settings?: AppSettings,
   ): Array<{ path: string; message: string }> | 'unknown_type' {
     const t = this.get(kind, typeId);
     if (!t) return 'unknown_type';
     const result = t.config.safeParse(config);
-    if (result.success) return [];
-    return result.error.issues.map((i) => ({
-      path: i.path.map(String).join('.'),
-      message: i.message,
-    }));
+    if (!result.success) {
+      return result.error.issues.map((i) => ({
+        path: i.path.map(String).join('.'),
+        message: i.message,
+      }));
+    }
+    if (t.pluginKind !== 'source' || t.validate === undefined || settings === undefined) return [];
+    try {
+      return t.validate(result.data, settings);
+    } catch (err) {
+      return [{ path: '', message: `Could not be checked: ${messageOf(err)}` }];
+    }
   }
 
   get(kind: PluginKind, typeId: string): PluginType | undefined {

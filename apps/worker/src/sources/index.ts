@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { DropState } from '@aim/core/drop';
 import type { SourceType } from '@aim/core/plugins';
+import { dropRootMessage, dropRootProblems } from '../drop-roots.ts';
 import { commandExists } from '../sys.ts';
 import { BLOCK_CAPABILITIES, BlockSource } from './block.ts';
 import { DROP_CAPABILITIES, DropSource } from './drop.ts';
@@ -80,6 +81,8 @@ const dropType = (ctx: BuiltinSourceContext): SourceType<typeof DropConfigSchema
   displayName: 'Drop folder',
   config: DropConfigSchema,
   capabilities: DROP_CAPABILITIES,
+  validate: (config, settings) =>
+    dropRootProblems(settings, config.dir).map((problem) => ({ path: 'dir', message: dropRootMessage(problem, config.dir) })),
   create: (instanceId, config, deps) => {
     const general = (): { drop_settle_s: number; drop_rescan_s: number; poll_interval_s: number } =>
       ctx.drop?.settings().general ?? { drop_settle_s: 60, drop_rescan_s: 300, poll_interval_s: 2 };

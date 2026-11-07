@@ -425,6 +425,21 @@ describe('settings routes', () => {
     });
   });
 
+  it("POST /settings/validate refuses a stored drop folder instance whose dir overlaps a folder exporter's root, at its dir field (R491)", async () => {
+    worker = await startWorker();
+    const root = path.join(worker.configDir, 'nas');
+    const inside = path.join(root, 'in');
+    const clear = path.join(worker.configDir, 'elsewhere');
+    const drop = (id: string, dir: string) => ({ id, type: 'drop', name: id, config: { dir } });
+    const res = await worker.post('/settings/validate', {
+      exporters: [{ id: 'nas', type: 'folder', name: 'NAS', config: { root } }],
+      sources: [drop('inbox', inside), drop('clear', clear)],
+    });
+    expect(await res.json()).toEqual({
+      errors: [{ path: 'sources.0.config.dir', message: `exporter NAS root ${root} overlaps the drop folder ${inside}` }],
+    });
+  });
+
   it('POST /settings/validate checks no root against a drop folder while none is set', async () => {
     worker = await startWorker();
     const res = await worker.post('/settings/validate', {

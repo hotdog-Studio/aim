@@ -1,7 +1,8 @@
 import { z } from 'zod';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { NotifyEvent } from '@aim/core/notifications';
 import type { ExporterType, NotifierType, SourceType } from '@aim/core/plugins';
+import { AppSettingsSchema } from '@aim/core/settings';
 import { fileURLToPath } from 'node:url';
 import { PluginRegistry } from './registry.ts';
 import { builtinRegistry, loadDropIns, reportLoadErrors } from './load.ts';
@@ -177,6 +178,30 @@ describe('PluginRegistry', () => {
     expect(reg.validateInstanceConfig('source', 'sample', { dir: '/a' })).toEqual([]);
     expect(reg.validateInstanceConfig('source', 'sample', { dir: '' })).toEqual([expect.objectContaining({ path: 'dir' })]);
     expect(reg.validateInstanceConfig('source', 'gone', {})).toBe('unknown_type');
+  });
+
+  it('asks a source type to validate a config that passed its schema, with the settings being saved (R491)', () => {
+    const reg = new PluginRegistry();
+    const validate = vi.fn((config: { dir: string }) => [{ path: 'dir', message: `no ${config.dir}` }]);
+    reg.register({ ...sampleSource, validate });
+    const settings = AppSettingsSchema.parse({});
+    expect(reg.validateInstanceConfig('source', 'sample', { dir: '/a' }, settings)).toEqual([{ path: 'dir', message: 'no /a' }]);
+    expect(validate).toHaveBeenCalledWith({ dir: '/a' }, settings);
+  });
+
+  it('does not ask a source type to validate a config its schema refused, or without settings', () => {
+    const reg = new PluginRegistry();
+    const validate = vi.fn(() => [{ path: 'dir', message: 'never' }]);
+    reg.register({ ...sampleSource, validate });
+    expect(reg.validateInstanceConfig('source', 'sample', { dir: '' }, AppSettingsSchema.parse({}))).toEqual([expect.objectContaining({ path: 'dir', message: expect.not.stringMatching(/never/) })]);
+    expect(reg.validateInstanceConfig('source', 'sample', { dir: '/a' })).toEqual([]);
+    expect(validate).not.toHaveBeenCalled();
+  });
+
+  it('reports a source type whose validate throws as a config problem instead of throwing', () => {
+    const reg = new PluginRegistry();
+    reg.register({ ...sampleSource, validate: () => { throw new Error('boom'); } });
+    expect(reg.validateInstanceConfig('source', 'sample', { dir: '/a' }, AppSettingsSchema.parse({}))).toEqual([{ path: '', message: 'Could not be checked: boom' }]);
   });
 
   it('exposes a type by kind and id through get', () => {
