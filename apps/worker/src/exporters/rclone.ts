@@ -331,27 +331,42 @@ class RcloneExport {
   private async place(file: MediaFile, remote: string): Promise<FileResult> {
     const target = await this.target(file, remote, 0);
     const location = locationOf(this.dstFs, target.remote);
-    if (target.present) return { file, status: 'skipped', location, verified: false };
+    if (target.present) {
+      // A retry finds the clip already there: its essential files that did not land the first time follow it now (R520).
+      const lost = await this.copySidecars(file, target.remote, collisionSuffix(remote, target.remote), true);
+      if (lost !== undefined) return { file, status: 'failed', location, error: lost };
+      return { file, status: 'skipped', location, verified: false };
+    }
     // A cancel that landed during the stat starts no copy.
     if (this.isStopped()) return failure(file, CANCELLED);
     const result = await this.copy(file, target.remote, location);
-    if (result.status === 'done') await this.copySidecars(file, target.remote, collisionSuffix(remote, target.remote));
-    return result;
+    if (result.status !== 'done') return result;
+    // The clip landed but is incomplete without its essential files: failed for this instance, and a retry copies them (R520).
+    const lost = await this.copySidecars(file, target.remote, collisionSuffix(remote, target.remote), false);
+    return lost === undefined ? result : { file, status: 'failed', location, error: lost };
   }
 
   /**
    * Sidecars are auxiliary: one that cannot be copied is a warning and never fails the file (R477). With `sidecars` off
-   * the clip's essential files (a P2 clip's audio channels, R517) are still copied.
+   * the clip's essential files (a P2 clip's audio channels, R517) are still copied, and one that cannot be copied
+   * fails the clip (R520): the first such failure comes back as the message. `again`: the clip was already there (a
+   * retry), so only its essential files are wanted.
    */
-  private async copySidecars(file: MediaFile, remote: string, suffix: string): Promise<void> {
-    const wanted = (file.sidecars ?? []).filter((relpath) => this.cfg.sidecars || isEssentialSidecar(relpath));
-    await Promise.all(
+  private async copySidecars(file: MediaFile, remote: string, suffix: string, again: boolean): Promise<string | undefined> {
+    const wanted = (file.sidecars ?? []).filter((relpath) => isEssentialSidecar(relpath) || (this.cfg.sidecars && !again));
+    const lost = await Promise.all(
       wanted.map((relpath) =>
-        this.copySidecar(file, relpath, remote, suffix).catch((err: unknown) => {
-          this.ctx.log('warn', `Sidecar ${relpath} not copied: ${err instanceof SidecarProblem ? err.message : rcError(err)}`);
-        }),
+        this.copySidecar(file, relpath, remote, suffix).then(
+          () => undefined,
+          (err: unknown) => {
+            const message = `Sidecar ${relpath} not copied: ${err instanceof SidecarProblem ? err.message : rcError(err)}`;
+            this.ctx.log('warn', message);
+            return isEssentialSidecar(relpath) ? message : undefined;
+          },
+        ),
       ),
     );
+    return lost.find((message) => message !== undefined);
   }
 
   /**

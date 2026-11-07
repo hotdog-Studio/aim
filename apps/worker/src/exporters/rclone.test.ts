@@ -768,7 +768,7 @@ describe('sidecars through a stand-in rcd (R477)', () => {
     const file = { ...clip, path: path.join(moved, 'EARLIER.MP4'), sourcePath: clip.path };
     const fake = installed().serve(file);
     await runExport({ sidecars: true }, [file]);
-    expect(sidecarJobs(fake).map((j) => j[0])).toEqual(['PRIVATE/M4ROOT/CLIP', 'moved']);
+    expect(sidecarJobs(fake).map((j) => j[0]).sort((a, b) => (a < b ? -1 : 1))).toEqual(['PRIVATE/M4ROOT/CLIP', 'moved']);
   });
 
   it('never reads another card’s bare-named file beside a copy that took _1', async () => {
@@ -785,6 +785,20 @@ describe('sidecars through a stand-in rcd (R477)', () => {
     expect([sidecarJobs(fake), ctx.logs.filter((l) => l.includes('C0001S03.MP4')).length]).toEqual([[], 1]);
   });
 
+  it('reads the _1 copy’s own suffixed sidecar when the card has none: the source the rcd received', async () => {
+    const clip = await sonyClip({ sidecars: ['PRIVATE/M4ROOT/SUB/C0001S03.MP4'] });
+    await rm(path.join(cardDir, 'PRIVATE', 'M4ROOT', 'SUB', 'C0001S03.MP4'));
+    const moved = path.join(cardDir, 'moved');
+    await mkdir(moved, { recursive: true });
+    await writeFile(path.join(moved, 'C0001_1.MP4'), Buffer.alloc(1000));
+    await writeFile(path.join(moved, 'C0001S03_1.MP4'), Buffer.alloc(100));
+    await writeFile(path.join(moved, 'C0001S03.MP4'), Buffer.alloc(100));
+    const file = { ...clip, path: path.join(moved, 'C0001_1.MP4'), sourcePath: clip.path };
+    const fake = installed().serve(file);
+    await runExport({ sidecars: true }, [file]);
+    expect(fake.copyFile.mock.calls.slice(1).map((c) => [c[0], c[1]])).toEqual([[moved, 'C0001S03_1.MP4']]);
+  });
+
   describe('a Panasonic P2 clip with sidecars off (R517)', () => {
     const P2 = ['CONTENTS/AUDIO/0001AB00.MXF', 'CONTENTS/AUDIO/0001AB01.MXF', 'CONTENTS/CLIP/0001AB.XML', 'CONTENTS/PROXY/0001AB.MP4'];
     async function p2Clip(): Promise<MediaFile> {
@@ -797,6 +811,22 @@ describe('sidecars through a stand-in rcd (R477)', () => {
       const fake = installed().serve(clip);
       await runExport({}, [clip]);
       expect(sidecarJobs(fake).map((j) => j[2])).toEqual([`${DATED}/0001AB00.MXF`, `${DATED}/0001AB01.MXF`]);
+    });
+
+    it('fails the clip for this instance when a channel cannot be copied, and a retry copies it (R520)', async () => {
+      const clip = await p2Clip();
+      const fake = installed().serve(clip);
+      fake.failing.add(at(DST_FS, `${DATED}/0001AB01.MXF`));
+      const ctx = context();
+      const [result] = await runExport({}, [clip], ctx);
+      expect([result?.status, result?.error]).toEqual(['failed', 'Sidecar CONTENTS/AUDIO/0001AB01.MXF not copied: object not found']);
+      // The retry: the clip and the first channel are there, only the lost channel is copied.
+      fake.failing.clear();
+      fake.objects.set(at(DST_FS, `${DATED}/0001AB.MXF`), clip.size);
+      fake.objects.set(at(DST_FS, `${DATED}/0001AB00.MXF`), 100);
+      fake.copyFile.mockClear();
+      const [again] = await runExport({}, [clip]);
+      expect([again?.status, fake.copiedTo()]).toEqual(['skipped', [`${DATED}/0001AB01.MXF`]]);
     });
 
     it('copies the channels and the optional sidecars with sidecars on', async () => {

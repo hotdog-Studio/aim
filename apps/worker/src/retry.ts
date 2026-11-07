@@ -8,7 +8,7 @@ import { isUploadVolume } from '@aim/core/upload';
 import { parseRules } from './devices.ts';
 import type { DeviceManager } from './devices.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
-import { keepSidecarSources } from './importer/state.ts';
+import { keepSidecarSources, listsSidecars } from './importer/state.ts';
 import type { JobState, MountedCard, PendingFile, RetryPlan } from './importer/state.ts';
 import type { JobQueue } from './jobs.ts';
 import { loadImportedKeys, scanVolume } from './scan.ts';
@@ -250,7 +250,8 @@ export async function retryInventory(st: JobState, card: MountedCard, plan: Retr
   const listed = await scanVolume(card.session, {
     requireDcim: false,
     extensions: card.resolved.extensions,
-    sidecars: true,
+    // As the original job's scan: an upload lists none, so its essential files stay media.
+    sidecars: listsSidecars(card.session),
     imported: loadImportedKeys(db, st.job.volumeId),
     instances: card.instances.map((i) => i.id),
   });

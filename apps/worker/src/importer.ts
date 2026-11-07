@@ -17,10 +17,10 @@ import type { FileDates } from './dates.ts';
 import { parseRules } from './devices.ts';
 import { messageOf } from './errors.ts';
 import { freeBytes } from './fsutil.ts';
-import { bytesOf, exportPhase, jobContext } from './importer/export.ts';
+import { bytesOf, exportPhase, jobContext, sidecarCounter } from './importer/export.ts';
 import { finishPhase } from './importer/finish.ts';
 import { JobProgress } from './importer/progress.ts';
-import { keepSidecarSources, markReadError, notifyJob, setPhase, updateJob } from './importer/state.ts';
+import { keepSidecarSources, listsSidecars, markReadError, notifyJob, setPhase, updateJob } from './importer/state.ts';
 import { instancesTaking, skipUntaken } from './importer/takes.ts';
 import type { ImportDeps, JobState, MountedCard, PendingFile } from './importer/state.ts';
 import type { CancelToken, QueuedJob } from './jobs.ts';
@@ -184,7 +184,7 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
     // Inventoried as sidecars of their media file (R26); copying them is each exporter's choice. An
     // upload sends no sidecars, so its `.xmp` entries are file types it ignores (R254); what the pairing
     // table keeps out of the media whatever this says (a `.wav` beside a photo, a camera proxy) is still paired.
-    sidecars: card.session.kind !== 'upload',
+    sidecars: listsSidecars(card.session),
     imported: index.keys,
     bySizeMtime: index.bySizeMtime,
     // Only an upload's files carry a hash (their manifest's), so only an upload reads the card's hashes.
@@ -218,7 +218,9 @@ async function scanPhase(st: JobState, card: MountedCard): Promise<void> {
   // A retry inventories only the files it re-runs.
   const pending = card.retry === undefined ? await scanCard(st, card) : await retryInventory(st, card, card.retry);
   st.pending = pending;
-  const bytes = pending.reduce((sum, p) => sum + p.scanned.size, 0);
+  // The sidecars the exporters will copy count too: their room is checked against this total (R517).
+  const extra = sidecarCounter(st, card);
+  const bytes = pending.reduce((sum, p) => sum + p.scanned.size + extra(p), 0);
   // A drop folder's files already imported have no rows: their count shows while the job runs (R307).
   updateJob(st, { files_total: pending.length, bytes_total: bytes, files_skipped: st.unlistedSkipped });
   st.progress.totals(pending.length, bytes);
@@ -367,7 +369,8 @@ async function downloadPhase(st: JobState, card: MountedCard): Promise<void> {
   }
   if (downloads) {
     // The live total now counts the copies' real sizes, as the exporters will (R159).
-    st.progress.totals(st.pending.length, st.pending.reduce((sum, p) => sum + (p.local?.size ?? p.scanned.size), 0));
+    const extra = sidecarCounter(st, card);
+    st.progress.totals(st.pending.length, st.pending.reduce((sum, p) => sum + (p.local?.size ?? p.scanned.size) + extra(p), 0));
     // Everything after this reads the work dir: unplugging the camera now lets the job finish (R6).
     st.deps.devices.cardReleased(st.job.volumeId, st.job.id);
   }
@@ -439,7 +442,8 @@ async function transformPhase(st: JobState, card: MountedCard): Promise<void> {
     const byRow = Map.groupBy(outcome.files, (f) => f.fileRowId);
     for (const p of dated) p.outputs = byRow.get(p.rowId) ?? [];
     // The live byte total now counts what the exporters get, derived files included.
-    const bytes = st.pending.reduce((sum, p) => sum + (p.outputs === undefined ? p.scanned.size : bytesOf(p.outputs)), 0);
+    const extra = sidecarCounter(st, card);
+    const bytes = st.pending.reduce((sum, p) => sum + (p.outputs === undefined ? p.scanned.size : bytesOf(p.outputs)) + extra(p), 0);
     st.progress.totals(st.pending.length, bytes);
   }
   const nameOf = (id: string): string => transforms.find((t) => t.id === id)?.name ?? id;

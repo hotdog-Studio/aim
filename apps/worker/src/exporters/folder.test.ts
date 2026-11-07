@@ -645,9 +645,9 @@ describe('export', () => {
         expect(await readdir(dated())).toEqual(['C0001.MP4']);
       });
 
-      it('reads an essential copy back under verify: a copy that does not match never takes its name', async () => {
+      it('reads an essential copy back under verify: a copy that does not match never takes its name, and the clip fails for this instance (R520)', async () => {
         const create = fs.createWriteStream;
-        vi.spyOn(fs, 'createWriteStream').mockImplementation((file, options) => {
+        const spy = vi.spyOn(fs, 'createWriteStream').mockImplementation((file, options) => {
           const stream = create(file, options);
           if (!String(file).includes('0001AB00')) return stream;
           const write = stream.write.bind(stream) as (chunk: unknown, ...rest: unknown[]) => boolean;
@@ -656,12 +656,31 @@ describe('export', () => {
           return stream;
         });
         const ctx = context();
-        const [result] = await runExport({ sidecars: false }, [await p2Card()], ctx);
-        expect([result?.status, await readdir(dated()), ctx.logs.some((l) => l.includes('0001AB00.MXF') && l.includes('checksum mismatch'))]).toEqual([
-          'done',
-          ['0001AB.MXF'],
-          true,
+        const clip = await p2Card();
+        const [result] = await runExport({ sidecars: false }, [clip], ctx);
+        expect([result?.status, result?.error, (await readdir(dated())).includes('0001AB00.MXF')]).toEqual([
+          'failed',
+          'Sidecar CONTENTS/AUDIO/0001AB00.MXF not copied: checksum mismatch',
+          false,
         ]);
+        // The retry: the clip is already there, so only the channels that are not are copied.
+        spy.mockRestore();
+        const [again] = await runExport({ sidecars: false }, [{ ...clip, path: path.join(card, 'CONTENTS', 'VIDEO', '0001AB.MXF') }], context());
+        expect([again?.status, (await readdir(dated())).sort((a, b) => a.localeCompare(b))]).toEqual(['skipped', ['0001AB.MXF', '0001AB00.MXF']]);
+      });
+
+      it('leaves the clip done when an optional sidecar cannot be copied', async () => {
+        const clip = await p2Card({ sidecars: [...P2_SIDECARS, 'CONTENTS/VOICE/0001AB.WAV'] });
+        const [result] = await runExport({ sidecars: true }, [clip], context());
+        expect(result?.status).toBe('done');
+      });
+
+      it('fails the clip when an essential file is missing from the card', async () => {
+        const clip = await p2Card();
+        await rm(path.join(card, 'CONTENTS', 'AUDIO', '0001AB00.MXF'));
+        const ctx = context();
+        const [result] = await runExport({ sidecars: false }, [clip], ctx);
+        expect([result?.status, result?.error?.startsWith('Sidecar CONTENTS/AUDIO/0001AB00.MXF not copied')]).toEqual(['failed', true]);
       });
     });
 

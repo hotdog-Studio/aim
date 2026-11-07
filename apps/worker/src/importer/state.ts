@@ -138,6 +138,12 @@ export function setPhase(st: JobState, phase: JobPhase): void {
   st.progress.phase(phase);
 }
 
+/**
+ * Whether a scan of this session lists sidecars on their clips: every source but an upload, whose browser sends one
+ * file at a time. The scan and a retry's scan both ask, so they classify alike.
+ */
+export const listsSidecars = (session: { kind?: string }): boolean => session.kind !== 'upload';
+
 /** Keeps the scan's sidecar entries, so a camera downloads a file's sidecars with it (DO5). */
 export function keepSidecarSources(st: JobState, scanned: readonly ScannedFile[]): void {
   for (const s of scanned) {

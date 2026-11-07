@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { cp, mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -6,11 +7,19 @@ import { importedFiles, jobFiles, jobs, settings } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import type { ExporterType, MediaFile, Source, SourceFile, SourceSession } from '@aim/core/plugins';
 import { z } from 'zod';
-import { writeTinyMp4 } from '../../../test/helpers/media.ts';
+import { writeTinyJpeg, writeTinyMp4 } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { declared } from '../test/helpers/entries.ts';
+import { requestRetry } from './retry.ts';
 import { walkDir } from './sources/walk.ts';
+
+// What `freeBytes` says while a test sets `space.free`: the destination's room, for the preflight check.
+const space = vi.hoisted(() => ({ free: undefined as number | undefined }));
+vi.mock('./fsutil.ts', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./fsutil.ts')>();
+  return { ...real, freeBytes: (dir: string) => (space.free === undefined ? real.freeBytes(dir) : Promise.resolve(space.free)) };
+});
 
 /**
  * Pro camera sidecars and camera-made proxies travel with their clips (Task 95): a card's pairing table decides what
@@ -82,7 +91,7 @@ async function tree(root: string): Promise<string[]> {
     .sort((a, b) => a.localeCompare(b));
 }
 
-const CARDS = ['sony-xavc', 'sony-xavc-off', 'p2', 'p2-default', 'braw', 'action-cams'];
+const CARDS = ['sony-xavc', 'sony-xavc-off', 'p2', 'p2-default', 'p2-space', 'p2-lost', 'braw', 'action-cams'];
 
 describe('pro cards through the worker', () => {
   let worker: TestWorker;
@@ -92,7 +101,12 @@ describe('pro cards through the worker', () => {
       fixtureCards: ['sony-xavc', 'p2', 'braw', 'action-cams'],
       prepare: async (fakeDir) => {
         await cp(path.join(fakeDir, 'sony-xavc'), path.join(fakeDir, 'sony-xavc-off'), { recursive: true, preserveTimestamps: true });
-        await cp(path.join(fakeDir, 'p2'), path.join(fakeDir, 'p2-default'), { recursive: true, preserveTimestamps: true });
+        await Promise.all(
+          ['p2-default', 'p2-space', 'p2-lost'].map((name) => cp(path.join(fakeDir, 'p2'), path.join(fakeDir, name), { recursive: true, preserveTimestamps: true })),
+        );
+        // A still beside the clip, so a job whose clip fails is partial.
+        await mkdir(path.join(fakeDir, 'p2-lost', 'DCIM', '100MSDCF'), { recursive: true });
+        await writeTinyJpeg(path.join(fakeDir, 'p2-lost', 'DCIM', '100MSDCF', 'DSC00001.JPG'), { DateTimeOriginal: '2026:10:23 14:30:01' });
       },
     });
     worker.plugins.register(recorder);
@@ -186,6 +200,49 @@ describe('pro cards through the worker', () => {
       1,
       'ignored/sidecar',
       ['0001AB.MXF', '0001AB00.MXF', '0001AB01.MXF'].map((n) => `2026/2026-10-23/${n}`),
+    ]);
+  });
+
+  it('refuses the job at the preflight when the destination has room for the clip but not its audio channels (R517)', async () => {
+    const nas = path.join(worker.configDir, 'nas-p2-space');
+    configure(worker, [folder('nas', nas)]);
+    space.free = 8;
+    try {
+      const job = await importCard(worker, 'fake-p2-space');
+      expect([job.status, job.message, job.bytes_total, await tree(nas)]).toEqual(['failed', 'Not enough free space: need 17 B, 8 B free', 17, []]);
+    } finally {
+      space.free = undefined;
+    }
+  });
+
+  it('fails the clip for that destination when a channel is lost, and the retry copies it (R520)', async () => {
+    const nas = path.join(worker.configDir, 'nas-p2-lost');
+    configure(worker, [folder('nas', nas)]);
+    const create = fs.createWriteStream;
+    const spy = vi.spyOn(fs, 'createWriteStream').mockImplementation((file, options) => {
+      const stream = create(file, options);
+      if (!String(file).includes('0001AB01')) return stream;
+      const write = stream.write.bind(stream) as (chunk: unknown, ...rest: unknown[]) => boolean;
+      stream.write = ((chunk: unknown, ...rest: unknown[]) => write(Buffer.isBuffer(chunk) ? Buffer.alloc(chunk.length, 0xff) : chunk, ...rest)) as typeof stream.write;
+      return stream;
+    });
+    let first: JobRow;
+    try {
+      first = await importCard(worker, 'fake-p2-lost');
+    } finally {
+      spy.mockRestore();
+    }
+    const before = [first.status, statusByPath(worker, first.id)['CONTENTS/VIDEO/0001AB.MXF'], statusByPath(worker, first.id)['DCIM/100MSDCF/DSC00001.JPG']];
+    const indexed = worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, 'fake-p2-lost')).all().map((r) => r.relpath);
+    const id = await requestRetry({ db: worker.db, devices: worker.devices, queue: worker.queue }, first.id);
+    await worker.queue.drain();
+    const retry = worker.db.select().from(jobs).where(eq(jobs.id, id)).get()!;
+    expect([before, indexed, retry.status, statusByPath(worker, id)['CONTENTS/VIDEO/0001AB.MXF'], (await tree(nas)).filter((n) => n.includes('0001AB0'))]).toEqual([
+      ['partial', 'failed', 'imported'],
+      ['DCIM/100MSDCF/DSC00001.JPG'],
+      'success',
+      'skipped/at_destination',
+      ['2026/2026-10-23/0001AB00.MXF', '2026/2026-10-23/0001AB01.MXF'],
     ]);
   });
 

@@ -202,8 +202,10 @@ async function addManifestLine(dest: string, xxh128: string, replacing: boolean)
  * Copies the sidecar at `from` to `to` with its own time. `verify` (an essential file under a verifying exporter): the
  * copy is read back before it takes its name and must hash as the stream did, else it never reaches `to`.
  */
-async function copySidecarFrom(from: string, to: string, place: CopyOptions['place'], verify: boolean): Promise<void> {
+async function copySidecarFrom(from: string, to: string, place: CopyOptions['place'], verify: boolean, again: boolean): Promise<void> {
   const st = await fs.promises.stat(from);
+  // A retry leaves a copy that landed the first time as it is.
+  if (again && (await statOrUndefined(to))?.size === st.size) return;
   const check: CopyOptions['verify'] = verify
     ? async (part, hashes) => {
         if ((await hashFile(part)).xxh128 !== hashes.xxh128) throw new ChecksumMismatchError();
@@ -300,11 +302,16 @@ class FolderExport {
       case 'occupied':
         this.ctx.log('warn', `${file.relpath}: ${target.dest} already holds a different file; not copied (collision: skip)`);
         return { file, status: 'failed', error: SKIP_COLLISION_ERROR };
-      case 'present':
+      case 'present': {
+        // A retry finds the clip already there: its essential files that did not land the first time follow it now (R520).
+        const src = file.path;
         // A hash match is this very file, so later instances read it there. A size-only match
         // (`verify: off`) may be another photo of that size: they keep reading the card's (R39).
         if (target.verified) file.path = target.dest;
+        const lost = await this.copySidecars({ file, src, dest: target.dest, suffix: collisionSuffix(dest, target.dest), place: 'exclusive' }, true);
+        if (lost !== undefined) return { file, status: 'failed', location: target.dest, error: lost };
         return { file, status: 'skipped', location: target.dest, verified: target.verified };
+      }
       case 'copy':
         return this.copyOrMove(file, dest, target, attempt);
     }
@@ -406,8 +413,10 @@ class FolderExport {
     const hashes = await this.copyVerified(file, src, dest, { place, report });
     fillHashes(file, hashes);
     file.path = dest;
-    await this.copySidecars({ file, src, dest, suffix, place });
+    const lost = await this.copySidecars({ file, src, dest, suffix, place });
     if (this.cfg.write_manifest) await this.writeManifest(dest, hashes.xxh128, replacing);
+    // The clip is on disk but incomplete without its essential files: failed for this instance, and a retry copies them (R520).
+    if (lost !== undefined) return { file, status: 'failed', location: dest, error: lost };
     return { file, status: 'done', location: dest, verified: this.cfg.verify !== 'off' };
   }
 
@@ -462,11 +471,14 @@ class FolderExport {
   /**
    * Sidecars are auxiliary: a failed copy is logged and never fails the file. They are placed
    * like their media file, so only an overwrite replaces a sidecar already there. With `sidecars` off the
-   * clip's essential files (a P2 clip's audio channels, R517) are still copied.
+   * clip's essential files (a P2 clip's audio channels, R517) are still copied, and one that cannot be copied
+   * fails the clip (R520): the first such failure comes back as the message. `again`: the clip was already there
+   * (a retry), so only its essential files are wanted, and one already there as it should be is left alone.
    */
-  private async copySidecars(at: SidecarCopy): Promise<void> {
-    const wanted = (at.file.sidecars ?? []).filter((relpath) => this.cfg.sidecars || isEssentialSidecar(relpath));
-    await Promise.all(wanted.map((relpath) => this.copySidecar(relpath, at)));
+  private async copySidecars(at: SidecarCopy, again = false): Promise<string | undefined> {
+    const wanted = (at.file.sidecars ?? []).filter((relpath) => isEssentialSidecar(relpath) || (this.cfg.sidecars && !again));
+    const lost = await Promise.all(wanted.map((relpath) => this.copySidecar(relpath, at, again)));
+    return lost.find((message) => message !== undefined);
   }
 
   /**
@@ -475,15 +487,19 @@ class FolderExport {
    * from its own relpath at the card or the camera download (DO5); it may be in another folder than the clip
    * (`sidecarSources`).
    */
-  private async copySidecar(relpath: string, at: SidecarCopy): Promise<void> {
+  private async copySidecar(relpath: string, at: SidecarCopy, again: boolean): Promise<string | undefined> {
     const to = path.join(path.dirname(at.dest), sidecarName(at.file.relpath, relpath, path.basename(at.dest), at.suffix));
     // `file.path` is `dest` by now: the places are those of the clip as it was read.
     const clip = { relpath: at.file.relpath, path: at.src, sourcePath: at.file.sourcePath };
+    const essential = isEssentialSidecar(relpath);
     try {
-      const verify = this.cfg.verify !== 'off' && isEssentialSidecar(relpath);
-      await firstPresent(sidecarSources(clip, relpath), (from) => copySidecarFrom(from, to, at.place, verify));
+      const verify = this.cfg.verify !== 'off' && essential;
+      await firstPresent(sidecarSources(clip, relpath), (from) => copySidecarFrom(from, to, at.place, verify, again));
+      return undefined;
     } catch (err) {
-      this.ctx.log('warn', `Sidecar ${relpath} not copied: ${messageOf(err)}`);
+      const message = `Sidecar ${relpath} not copied: ${messageOf(err)}`;
+      this.ctx.log('warn', message);
+      return essential ? message : undefined;
     }
   }
 

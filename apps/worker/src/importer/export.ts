@@ -6,6 +6,7 @@ import type { ExportContext, Exporter, FileResult, MediaFile } from '@aim/core/p
 import type { ExporterInstance } from '@aim/core/settings';
 import { makeExportContext } from '../context.ts';
 import { invalidSettings, messageOf } from '../errors.ts';
+import { isEssentialSidecar } from '../scan-pairing.ts';
 import {
   cardName,
   landed,
@@ -57,7 +58,38 @@ const itemsOf = (files: Exportable[]): Item[] => files.flatMap((p) => outputsOf(
 /** The size of the files the exporters get, derived ones included. */
 export const bytesOf = (files: MediaFile[]): number => files.reduce((sum, f) => sum + f.size, 0);
 
-const itemBytes = (items: Item[]): number => bytesOf(items.map((i) => i.file));
+/**
+ * What an instance does about sidecars: undefined when its exporter has no such option (Immich copies none), else
+ * whether the option is on. With it off the clip's essential files (R517) are still copied.
+ */
+function sidecarOption(st: JobState, instance: ExporterInstance): boolean | undefined {
+  const parsed = st.deps.plugins.exporters.get(instance.type)?.config.safeParse(instance.config);
+  const flag = parsed?.success === true ? (parsed.data as { sidecars?: unknown }).sidecars : undefined;
+  return typeof flag === 'boolean' ? flag : undefined;
+}
+
+/** The listed sizes of the sidecars an exporter with this `option` copies: all with it on, the essential ones with it off, none without one. */
+function sidecarBytes(st: JobState, sidecars: readonly string[] | undefined, option: boolean | undefined): number {
+  if (option === undefined) return 0;
+  return (sidecars ?? []).reduce((sum, relpath) => sum + (option || isEssentialSidecar(relpath) ? (st.sidecarSources.get(relpath)?.size ?? 0) : 0), 0);
+}
+
+/** A file's size with its sidecars' as an instance with this option copies them (the sidecars are on the original only). */
+const fileBytes = (st: JobState, file: MediaFile, option: boolean | undefined): number => file.size + sidecarBytes(st, file.sidecars, option);
+
+const itemBytes = (st: JobState, items: Item[], option: boolean | undefined): number =>
+  items.reduce((sum, i) => sum + fileBytes(st, i.file, option), 0);
+
+/**
+ * The bytes of `p`'s sidecars the job moves, for its totals (`bytes_total`, the live total): the optional ones count
+ * when any instance copies them (its `sidecars` on), the essential ones when any instance can. Built once per phase.
+ */
+export function sidecarCounter(st: JobState, card: MountedCard): (p: PendingFile) => number {
+  const options = card.instances.map((instance) => sidecarOption(st, instance));
+  const copies = options.some((o) => o !== undefined);
+  const option = copies ? options.includes(true) : undefined;
+  return (p) => sidecarBytes(st, p.scanned.sidecars, option);
+}
 
 /**
  * Every instance that owes a file in this job is prepared, its `validate()` (the free-space check against the job's bytes
@@ -81,7 +113,7 @@ export async function exportPhase(st: JobState, card: MountedCard): Promise<void
     owing.map(async (instance): Promise<Prepared> => ({
       instance,
       // Computed after the transforms, so the free-space check counts the derived files (R127).
-      ready: await prepare(st, card, instance, itemBytes(itemsOf(exportable(st, instance.id)))),
+      ready: await prepare(st, card, instance, itemBytes(st, itemsOf(exportable(st, instance.id)), sidecarOption(st, instance))),
     })),
   );
   if (!st.token.cancelled) failIfNoneCanRun(st, prepared);
@@ -168,7 +200,7 @@ async function runInstance(st: JobState, card: MountedCard, { instance, ready }:
   if (thrown !== undefined) st.log('error', `Exporter "${instance.name}" (${instance.id}) stopped: ${thrown}`);
   const unreported = items.filter((i) => !reported.has(i.file));
   recordFailures(st, card, instance, unreported, thrown ?? 'No result from exporter');
-  st.progress.writeOff(instance.id, itemBytes(unreported));
+  st.progress.writeOff(instance.id, itemBytes(st, unreported, sidecarOption(st, instance)));
   const failed = items.some(({ p }) => p.results.some((r) => r.exporter_id === instance.id && r.status === 'failed'));
   st.progress.status(instance.id, failed ? 'failed' : 'done');
 }
@@ -302,7 +334,7 @@ function recordResult(
     file.path = r.file.path;
     file.checksum ??= r.file.checksum;
   }
-  st.progress.reported(instance.id, file.size, r.status !== 'failed');
+  st.progress.reported(instance.id, fileBytes(st, file, sidecarOption(st, instance)), r.status !== 'failed');
   if (isCardReadError(item, instance.id, r)) markReadError(st, p, r.error ?? READ_ERROR_PREFIX);
   else settleIfComplete(st, card, p);
 }
@@ -350,7 +382,7 @@ function recordFailures(
 function reportUnusable(st: JobState, instance: ExporterInstance, items: Item[], error: string): void {
   st.log('error', `Exporter "${instance.name}" (${instance.id}) skipped: ${error}`);
   notifyJob(st, 'system.error', `Exporter "${instance.name}" (${instance.id}): ${error}`);
-  st.progress.writeOff(instance.id, itemBytes(items));
+  st.progress.writeOff(instance.id, itemBytes(st, items, sidecarOption(st, instance)));
   st.progress.status(instance.id, 'failed');
 }
 

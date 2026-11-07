@@ -630,7 +630,11 @@ was: an importable one (a lone proxy) is imported, any other is `ignored` as a `
 - Essential files: a P2 clip's `AUDIO/*.MXF` channels are the clip's own audio, not an extra, so the Folder and rclone
   exporters copy them with the clip even when their `sidecars` option is off (the default), read each Folder copy back
   under any `verify` but `off`, and the scan still keeps them out of the media (`ignored`, `sidecar`). The P2 `CLIP`
-  XML, `ICON` and `PROXY` stay optional. Nothing else in the table is essential.
+  XML, `ICON` and `PROXY` stay optional. Nothing else in the table is essential. Their sizes count in the job's
+  bytes and in the free-space check of every destination that copies them. An essential file that cannot be copied
+  (no room, a failed read-back, gone from the card) makes the clip `failed` for that destination, with the reason as
+  the error, so the job is `partial` and Retry copies the file; a failed optional sidecar is a warning only. In a
+  browser upload, which lists no sidecars, an essential file stays a file of its own and imports as a video.
 - Copying: the Folder and rclone exporters copy the others when their `sidecars` option is on. Each lands beside the
   clip's copy. A sidecar with the clip's own name (`.xmp`, `.XML`, `.THM`, `.SRT`, `.AAE`, `.sidecar`, a P2
   `CLIP/0001AB.XML`) is renamed with the clip, so a layout that renames the clip renames it; one with a name of its
