@@ -101,6 +101,81 @@ export const CARDS: Record<string, CardSpec> = {
       { path: 'DCIM/100MSDCF/DSC.xmp', mtime: OCT_23, bytes: '<x:xmpmeta xmlns:x="adobe:ns:meta/"/>' },
     ],
   },
+  'sony-xavc': {
+    purpose: 'A Sony XAVC S card: DCIM stills and PRIVATE/M4ROOT video with its XML and SUB proxy.',
+    files: [
+      { path: 'DCIM/100MSDCF/DSC00001.JPG', mtime: OCT_23, jpeg: { tags: sonyTags(1) } },
+      { path: 'PRIVATE/M4ROOT/CLIP/C0001.MP4', mtime: OCT_23, mp4: true },
+      { path: 'PRIVATE/M4ROOT/CLIP/C0001M01.XML', mtime: OCT_23, bytes: '<NonRealTimeMeta/>' },
+      { path: 'PRIVATE/M4ROOT/SUB/C0001S03.MP4', mtime: OCT_23, bytes: 'proxy' },
+    ],
+  },
+  avchd: {
+    purpose: 'An AVCHD camcorder card: PRIVATE/AVCHD/BDMV with two streams, their clip info, playlist and index.',
+    files: [
+      { path: 'PRIVATE/AVCHD/BDMV/STREAM/00000.MTS', mtime: OCT_23, bytes: 'mts0' },
+      { path: 'PRIVATE/AVCHD/BDMV/STREAM/00001.MTS', mtime: OCT_23, bytes: 'mts1' },
+      { path: 'PRIVATE/AVCHD/BDMV/CLIPINF/00000.CPI', mtime: OCT_23, bytes: 'cpi' },
+      { path: 'PRIVATE/AVCHD/BDMV/PLAYLIST/00000.MPL', mtime: OCT_23, bytes: 'mpl' },
+      { path: 'PRIVATE/AVCHD/BDMV/INDEX.BDM', mtime: OCT_23, bytes: 'index' },
+      { path: 'PRIVATE/AVCHD/BDMV/MOVIEOBJ.BDM', mtime: OCT_23, bytes: 'movieobj' },
+    ],
+  },
+  'canon-cinema': {
+    purpose: 'A Canon Cinema EOS XF-AVC card: CONTENTS/CLIPS001 with a folder per clip holding the MXF, its XML and CIF.',
+    files: [
+      { path: 'CONTENTS/CLIPS001/A001C001_261023AB_CANON/A001C001_261023AB_CANON.MXF', mtime: OCT_23, bytes: 'mxf' },
+      { path: 'CONTENTS/CLIPS001/A001C001_261023AB_CANON/A001C001_261023AB_CANON.XML', mtime: OCT_23, bytes: '<xml/>' },
+      { path: 'CONTENTS/CLIPS001/A001C001_261023AB_CANON/A001C001_261023AB_CANON.CIF', mtime: OCT_23, bytes: 'cif' },
+      { path: 'CONTENTS/CLIPS001/A001C002_261023AB_CANON/A001C002_261023AB_CANON.MXF', mtime: OCT_23, bytes: 'mxf2' },
+    ],
+  },
+  p2: {
+    purpose: 'A Panasonic P2 card: CONTENTS/VIDEO, AUDIO, CLIP, PROXY and ICON, LASTCLIP.TXT at the root.',
+    files: [
+      { path: 'CONTENTS/VIDEO/0001AB.MXF', mtime: OCT_23, bytes: 'video' },
+      { path: 'CONTENTS/AUDIO/0001AB00.MXF', mtime: OCT_23, bytes: 'audio0' },
+      { path: 'CONTENTS/AUDIO/0001AB01.MXF', mtime: OCT_23, bytes: 'audio1' },
+      { path: 'CONTENTS/CLIP/0001AB.XML', mtime: OCT_23, bytes: '<P2Main/>' },
+      { path: 'CONTENTS/PROXY/0001AB.MP4', mtime: OCT_23, bytes: 'proxy' },
+      { path: 'CONTENTS/ICON/0001AB.BMP', mtime: OCT_23, bytes: 'icon' },
+      { path: 'LASTCLIP.TXT', mtime: OCT_23, bytes: '0001AB' },
+    ],
+  },
+  xdroot: {
+    purpose: 'A Sony XDCAM / XAVC card: XDROOT/Clip with MXF and XML, XDROOT/Sub proxies, MEDIAPRO.XML and DISCMETA.XML.',
+    files: [
+      { path: 'XDROOT/Clip/C0001.MXF', mtime: OCT_23, bytes: 'mxf' },
+      { path: 'XDROOT/Clip/C0001M01.XML', mtime: OCT_23, bytes: '<NonRealTimeMeta/>' },
+      { path: 'XDROOT/Sub/C0001S01.MP4', mtime: OCT_23, bytes: 'proxy' },
+      { path: 'XDROOT/MEDIAPRO.XML', mtime: OCT_23, bytes: '<MediaProfile/>' },
+      { path: 'XDROOT/DISCMETA.XML', mtime: OCT_23, bytes: '<DiscMeta/>' },
+    ],
+  },
+  braw: {
+    purpose: 'A Blackmagic card: .braw clips at the top level, each with a .sidecar.',
+    files: [
+      { path: 'Pocket4K_2026-10-23_1042_C0001.braw', mtime: OCT_23, bytes: 'braw1' },
+      { path: 'Pocket4K_2026-10-23_1042_C0001.sidecar', mtime: OCT_23, bytes: '{}' },
+      { path: 'Pocket4K_2026-10-23_1043_C0002.braw', mtime: OCT_23, bytes: 'braw2' },
+    ],
+  },
+  red: {
+    purpose: 'A RED card: A001_C001_0101XX.RDM / .RDC with two R3D segments and an RMD sidecar.',
+    files: [
+      { path: 'A001_C001_0101XX.RDM/A001_C001_0101XX.RDC/A001_C001_0101XX_001.R3D', mtime: OCT_23, bytes: 'r3d1' },
+      { path: 'A001_C001_0101XX.RDM/A001_C001_0101XX.RDC/A001_C001_0101XX_002.R3D', mtime: OCT_23, bytes: 'r3d2' },
+      { path: 'A001_C001_0101XX.RDM/A001_C001_0101XX.RDC/A001_C001_0101XX.RMD', mtime: OCT_23, bytes: 'rmd' },
+    ],
+  },
+  'usb-stick': {
+    purpose: 'A USB stick with photos and a clip under Backup/ and no camera folder: it stays not_camera.',
+    files: [
+      { path: 'Backup/2026/IMG_0001.JPG', mtime: OCT_23, jpeg: {} },
+      { path: 'Backup/2026/IMG_0002.JPG', mtime: OCT_23, jpeg: {} },
+      { path: 'Backup/2026/HOLIDAY.MP4', mtime: OCT_23, mp4: true },
+    ],
+  },
 };
 
 async function writeJpeg(file: string, spec: NonNullable<FileSpec['jpeg']>): Promise<void> {
