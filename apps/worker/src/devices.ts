@@ -174,7 +174,8 @@ export class DeviceManager {
   /** Polls the sources and reconciles the map; returns the admissions it queued. */
   private async poll(): Promise<Array<Promise<void>>> {
     const present = new Map<string, PolledDevice>();
-    for (const entry of this.entries()) await this.pollSource(entry, present);
+    // In turn by design (R494), so S9382 (await in a loop) is waived: block and PTP both touch USB, and `present` fills in order.
+    for (const entry of this.entries()) await this.pollSource(entry, present); // NOSONAR
 
     // Removals go first, so an added card is never compared with one that has already left.
     // A different card on a known key (a reader slot swapped within one poll) is a removal

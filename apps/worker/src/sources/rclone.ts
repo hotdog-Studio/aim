@@ -382,17 +382,28 @@ class RcloneSession implements SourceSession {
     return Promise.resolve(false);
   }
 
-  async *list(): AsyncIterable<SourceFile> {
-    this.assertOpen();
-    yield* this.deps.files;
+  /** The card's files, with nothing to wait for; a closed card refuses when the listing starts. */
+  list(): AsyncIterable<SourceFile> {
+    return {
+      [Symbol.asyncIterator]: () => {
+        this.assertOpen();
+        const files = this.deps.files[Symbol.iterator]();
+        return { next: () => Promise.resolve(files.next()) };
+      },
+    };
   }
 
   async materialize(f: SourceFile, workDir: string): Promise<string> {
-    for await (const result of this.materializeMany([f], workDir)) {
+    const stream = this.materializeMany([f], workDir);
+    try {
+      const { value: result } = await stream.next();
+      if (result === undefined) throw new Error('No download result');
       if ('error' in result) throw new Error(result.error);
       return result.path;
+    } finally {
+      // As leaving a loop would: the stream's cleanup stops any job still running.
+      await stream.return(undefined);
     }
-    throw new Error('No download result');
   }
 
   /**
@@ -467,9 +478,11 @@ class RcloneSession implements SourceSession {
 
   /** Polls `job/status`, sooner at first, and yields each file once its job ended; `running` holds the jobs not ended. */
   private async *untilEnded(rcd: RcClient, running: Map<number, Wanted>): AsyncGenerator<Materialized> {
-    for (let round = 0; running.size > 0; round++) {
+    let round = 0;
+    while (running.size > 0) {
       // In turn by design, so S9382 (await in a loop) is waived: a job is polled again only after its last answer and a pause.
       yield* await this.pollRound(rcd, running, round); // NOSONAR
+      round++;
     }
   }
 
