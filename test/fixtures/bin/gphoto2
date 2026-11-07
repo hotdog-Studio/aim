@@ -7,7 +7,9 @@
 #                        the camera; --auto-detect still lists it
 #   GPHOTO2_BUSY_LIST=1  only --list-files fails so: the camera answers --summary but cannot be listed
 #   GPHOTO2_MODEL        default "Nikon Z 6_2"
-#   GPHOTO2_PORT         default "usb:001,004"; another --port finds no camera
+#   GPHOTO2_PORT         default "usb:001,004"; another --port finds no camera. A "ptpip:<address>" port
+#                        makes the fake a network camera, reachable at that address only
+#   GPHOTO2_AUTODETECT=0 --auto-detect lists no row, as the real one never lists a PTP/IP camera
 #   GPHOTO2_SERIAL       default 6012345; GPHOTO2_NO_SERIAL=1 prints no serial number
 #
 # Options are applied in argument order, as gphoto2 does: --auto-detect, --port P, --summary,
@@ -68,7 +70,7 @@ done
 auto_detect() {
   printf '%-31s%-16s\n' 'Model' 'Port'
   echo '----------------------------------------------------------'
-  printf '%-31s%-16s\n' "$MODEL" "$PORT"
+  if [ "${GPHOTO2_AUTODETECT:-}" != 0 ]; then printf '%-31s%-16s\n' "$MODEL" "$PORT"; fi
 }
 
 summary() {

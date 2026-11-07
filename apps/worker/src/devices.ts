@@ -1,7 +1,7 @@
 import type { Db, VolumeRow } from '@aim/core/db';
 import type { DeviceState, DeviceView, JobStatus } from '@aim/core/events';
 import type { NotifyEvent } from '@aim/core/notifications';
-import { CAMERA_BUSY_MESSAGE } from '@aim/core/plugins';
+import { CAMERA_BUSY_MESSAGE, CAMERA_UNREACHABLE_MESSAGE } from '@aim/core/plugins';
 import type { DeviceInfo, Source, SourceSession } from '@aim/core/plugins';
 import { resolveSettings } from '@aim/core/rules';
 import type { AppSettings } from '@aim/core/settings';
@@ -9,7 +9,7 @@ import type { Bus, LogLevel } from './bus.ts';
 import { deviceViews } from './device-views.ts';
 import { DropFolders } from './devices-drop.ts';
 import type { DropMemory } from './devices-drop.ts';
-import { AdmissionGate, duplicateWarning, openFailure } from './devices-gate.ts';
+import { AdmissionGate, duplicateWarning, openFailure, polledHold } from './devices-gate.ts';
 import { SessionOpener, keyOf } from './devices-session.ts';
 import { ConflictError, NotFoundError, messageOf } from './errors.ts';
 import { entryOf, isEntry } from './sources/entries.ts';
@@ -75,9 +75,23 @@ interface Tick {
   done: Promise<void>;
 }
 
-/** Set aside because its camera was busy (R149), and no job holds it: a poll that finds it free admits it again. */
-function heldBusy(device: Device): boolean {
-  return device.state === 'error' && device.message === CAMERA_BUSY_MESSAGE && device.jobId === undefined;
+/**
+ * Set aside because its camera was busy (R149) or, for a network camera, did not answer, and no job
+ * holds it: a poll that finds it free and answering admits it again.
+ */
+function heldAside(device: Device): boolean {
+  const held = device.message === CAMERA_BUSY_MESSAGE || device.message === CAMERA_UNREACHABLE_MESSAGE;
+  return device.state === 'error' && held && device.jobId === undefined;
+}
+
+/**
+ * The message a poll's flags put on an idle device: a network camera that does not answer always reads
+ * "not reachable"; one that turns busy replaces that message (a free card that turns busy keeps its
+ * state and shows the flag, R149).
+ */
+function flaggedMessage(device: Device, info: DeviceInfo): string | undefined {
+  if (info.unreachable === true) return CAMERA_UNREACHABLE_MESSAGE;
+  return info.busy === true && device.message === CAMERA_UNREACHABLE_MESSAGE ? CAMERA_BUSY_MESSAGE : undefined;
 }
 
 function defaultLog(level: LogLevel, line: string): void {
@@ -204,16 +218,27 @@ export class DeviceManager {
     const { source } = entry;
     device.entry = entry;
     if (entry.flow === 'drop') return this.drops.refresh(key, device, info, source);
-    const busyChanged = (device.info.busy === true) !== (info.busy === true);
+    const flagChanged = (device.info.busy === true) !== (info.busy === true) || (device.info.unreachable === true) !== (info.unreachable === true);
     device.info = info;
     device.seenAt = this.now();
-    if (info.busy !== true && heldBusy(device) && !this.gate.isGating(device)) {
+    const flagged = info.busy === true || info.unreachable === true;
+    if (!flagged && heldAside(device) && !this.gate.isGating(device)) {
       device.state = 'detected';
       device.message = undefined;
       return this.gate.admitLater(key, device, source, this.recordVolume(device));
     }
-    if (busyChanged) this.emitDevice(device);
+    const message = flaggedMessage(device, info);
+    if (message !== undefined && device.message !== message && this.idle(device)) {
+      this.fail(device, message);
+      return undefined;
+    }
+    if (flagChanged) this.emitDevice(device);
     return undefined;
+  }
+
+  /** Not importing, not holding a job, and not in or queued for its add-time gate: nothing else is deciding the card's state. */
+  private idle(device: Device): boolean {
+    return device.state !== 'importing' && device.jobId === undefined && !this.gate.holds(device);
   }
 
   /** The sources to poll now, each as an entry (a bare source gets the same one every time). */
@@ -287,8 +312,9 @@ export class DeviceManager {
     this.devices.set(key, device);
     // A busy camera's ID may stand in for a serial number it has not given yet, so it gets no row
     // until it is admitted free (R162); it is not opened meanwhile (R149).
-    if (info.busy === true) {
-      this.fail(device, CAMERA_BUSY_MESSAGE);
+    const hold = polledHold(info);
+    if (hold !== undefined) {
+      this.fail(device, hold);
       return undefined;
     }
     return this.gate.admitLater(key, device, source, this.recordVolume(device));

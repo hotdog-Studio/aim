@@ -5,6 +5,7 @@ import {
   isBusyError,
   parseAutoDetect,
   parseListFiles,
+  parseSummaryModel,
   parseSummarySerial,
   stripStore,
 } from './gphoto2-parse.ts';
@@ -56,6 +57,24 @@ describe('parseSummarySerial', () => {
 
   it('returns undefined for an empty serial number', () => {
     expect(parseSummarySerial('Model: Z 6_2\n  Serial Number: \n')).toBeUndefined();
+  });
+});
+
+describe('parseSummaryModel', () => {
+  it("puts the maker's first word before a model that does not start with it", () => {
+    expect(parseSummaryModel(fixture('summary'))).toBe('Nikon Z 6_2');
+  });
+
+  it('leaves a model that already starts with the maker alone', () => {
+    expect(parseSummaryModel('Manufacturer: Canon Inc.\nModel: Canon EOS R5\n')).toBe('Canon EOS R5');
+  });
+
+  it('reads the model alone when the summary names no maker', () => {
+    expect(parseSummaryModel('Model: ILCE-7M4\n')).toBe('ILCE-7M4');
+  });
+
+  it('returns undefined when the summary prints no model', () => {
+    expect(parseSummaryModel('Camera summary:\nManufacturer: Sony Corporation\n')).toBeUndefined();
   });
 });
 

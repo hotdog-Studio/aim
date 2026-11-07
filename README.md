@@ -174,6 +174,10 @@ includes. Nothing has to be turned on.
   one that stays busy while it is listed is asked again less often, up to every 5 minutes.
 - Run AIM on a headless host, or turn the desktop's automounter off. A desktop session's `udisks2`
   mounts cards, and `gvfs-gphoto2-volume-monitor` claims cameras, before AIM can.
+- A camera on Wi-Fi or Ethernet (PTP/IP) is added by address in Settings → Sources → Camera →
+  Network cameras. One that does not answer shows `Camera not reachable` and is asked again less
+  and less often. Some makers need a one-time pairing first; see
+  [operations.md](docs/operations.md#network-cameras-ptpip).
 - A camera's new files are downloaded into `/config/work/<job id>` before they are exported, so
   `/config` needs room for them. Expect roughly 10 to 40 MB/s; a card reader is faster for large
   video dumps.

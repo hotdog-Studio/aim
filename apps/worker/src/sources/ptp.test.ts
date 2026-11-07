@@ -4,11 +4,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eq } from 'drizzle-orm';
-import { importedFiles, jobs, settings } from '@aim/core/db';
+import { importedFiles, jobs, migrateDb, notifications, openDb, settings, volumes } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import type { DeviceView } from '@aim/core/events';
 import { BusyError } from '@aim/core/plugins';
 import type { DeviceInfo, Materialized, SourceFile } from '@aim/core/plugins';
+import { defaultSettings, parseSettings } from '@aim/core/settings';
+import type { AppSettings } from '@aim/core/settings';
 import { z } from 'zod';
 import { copyCard, fixtureCard } from '../../../../test/helpers/cards.ts';
 import { writeTinyJpeg } from '../../../../test/helpers/media.ts';
@@ -17,9 +19,12 @@ import type { TestWorker } from '../../test/harness.ts';
 import { scanVolume } from '../scan.ts';
 import { SysError, run, setRunner } from '../sys.ts';
 import type { RunOptions, RunResult, Runner } from '../sys.ts';
-import { FORBIDDEN_GPHOTO2_ARGS, parseListFiles } from './gphoto2-parse.ts';
+import { FORBIDDEN_GPHOTO2_ARGS, parseAutoDetect, parseListFiles } from './gphoto2-parse.ts';
 import type { PtpFile } from './gphoto2-parse.ts';
-import { PtpSession, PtpSource } from './ptp.ts';
+import { builtinRegistry } from '../plugins/load.ts';
+import { builtinSourceTypes } from './index.ts';
+import { SourceSet } from './instances.ts';
+import { PtpSession, PtpSource, parseNetworkCameras } from './ptp.ts';
 
 const PORT = 'usb:001,004';
 const MODEL = 'Nikon Z 6_2';
@@ -223,6 +228,307 @@ describe('PtpSource.poll', () => {
 
     expect(await new PtpSource({ run: runner }).poll()).toEqual([]);
     expect(argsOf(calls)).toEqual([['--auto-detect']]);
+  });
+});
+
+const ADDRESS = '192.168.1.5';
+const NET_PORT = `ptpip:${ADDRESS}`;
+/** A network camera that has never answered is known by its address alone. */
+const NET_UNKNOWN_ID = `ptp-${NET_PORT}`;
+const NET_CAMERA: DeviceInfo = { ...CAMERA, port: NET_PORT };
+const NET_UNREACHABLE: DeviceInfo = {
+  id: NET_UNKNOWN_ID,
+  sourceKind: 'ptp',
+  sourceInstance: 'ptp',
+  port: NET_PORT,
+  label: ADDRESS,
+  unreachable: true,
+};
+/** What gphoto2 prints when nothing answers on the address (libgphoto2's "no such device" text). */
+const NOT_ANSWERING: RunResult = { stdout: '', stderr: '\n*** Error: Could not find the requested device ***\n\n', code: 1 };
+const NOT_ANSWERING_LOG = 'Error: Could not find the requested device';
+
+/**
+ * gphoto2 with a network camera only: `--auto-detect` lists nothing (it never finds a PTP/IP camera),
+ * and `--summary` on any port answers `summary()`.
+ */
+function networkCamera(summary: () => Answer = () => fixture('summary')) {
+  return (args: string[]): Answer => {
+    if (args[0] === '--auto-detect') return fixture('auto-detect-empty');
+    if (args.includes('--summary')) return summary();
+    if (args.includes('--list-files')) return fixture('list-files');
+    throw new Error(`unexpected gphoto2 ${args.join(' ')}`);
+  };
+}
+
+/** A source's log, when a test does not read it. */
+const quiet = (): void => {};
+
+const summariesOf = (calls: Call[]): string[][] => calls.filter((c) => c.args.includes('--summary')).map((c) => c.args);
+
+describe('PtpSource network cameras (Task 99)', () => {
+  it('probes a configured address with --summary on its ptpip: port and offers the camera under its serial', async () => {
+    const { runner } = recorder(networkCamera());
+    expect(await new PtpSource({ run: runner, log: quiet, networkCameras: [ADDRESS] }).poll()).toEqual([NET_CAMERA]);
+  });
+
+  it('asks for the summary once per address, as for a USB port', async () => {
+    const { calls, runner } = recorder(networkCamera());
+    const source = new PtpSource({ run: runner, log: quiet, networkCameras: [ADDRESS] });
+
+    await source.poll();
+    await source.poll();
+    expect(argsOf(calls)).toEqual([['--auto-detect'], ['--port', NET_PORT, '--summary'], ['--auto-detect']]);
+  });
+
+  it('names the camera by the model its summary gives: the maker\'s first word, then the model', async () => {
+    const { runner } = recorder(networkCamera(() => fixture('summary-no-serial')));
+    const [device] = await new PtpSource({ run: runner, log: quiet, networkCameras: [ADDRESS] }).poll();
+    expect(device).toEqual({ ...NET_CAMERA, id: `ptp-${MODEL}-${NET_PORT}` });
+  });
+
+  it('polls nothing on the network when no address is configured', async () => {
+    const { calls, runner } = recorder(networkCamera());
+    await new PtpSource({ run: runner }).poll();
+    expect(argsOf(calls)).toEqual([['--auto-detect']]);
+  });
+
+  it('probes every configured address, each once, and a repeated address once', async () => {
+    const { calls, runner } = recorder(networkCamera());
+    const source = new PtpSource({ run: runner, log: quiet, networkCameras: [ADDRESS, '192.168.1.6:15740', ADDRESS] });
+
+    await source.poll();
+    expect(summariesOf(calls)).toEqual([
+      ['--port', NET_PORT, '--summary'],
+      ['--port', 'ptpip:192.168.1.6:15740', '--summary'],
+    ]);
+  });
+
+  it('lists a camera found by --auto-detect on a configured address once', async () => {
+    const detected = [fixture('auto-detect').trimEnd(), `${'Canon EOS R5'.padEnd(31)}${NET_PORT}`].join('\n');
+    const { runner } = recorder((args) => (args[0] === '--auto-detect' ? detected : fixture('summary')));
+
+    const devices = await new PtpSource({ run: runner, log: quiet, networkCameras: [ADDRESS] }).poll();
+    expect(devices.map((d) => d.port)).toEqual([PORT, NET_PORT]);
+  });
+
+  it('gives a network probe a shorter timeout than a USB one, so a camera that sleeps stalls no poll for long', async () => {
+    const { calls, runner } = recorder(networkCamera());
+    await new PtpSource({ run: runner, log: quiet, networkCameras: [ADDRESS] }).poll();
+    expect(calls.find((c) => c.args.includes('--summary'))?.opts?.timeoutMs).toBe(10_000);
+  });
+
+  it('lists an address that does not answer as unreachable, under its address, and the poll does not fail', async () => {
+    const { runner } = recorder(networkCamera(() => NOT_ANSWERING));
+    expect(await new PtpSource({ run: runner, log: quiet, networkCameras: [ADDRESS] }).poll()).toEqual([NET_UNREACHABLE]);
+  });
+
+  it('backs an unreachable address off as a busy camera: 30 s, 60 s, 120 s, then 300 s between probes', async () => {
+    const clock = { now: 0 };
+    const probedAt: number[] = [];
+    const { runner } = recorder(
+      networkCamera(() => {
+        probedAt.push(clock.now);
+        return NOT_ANSWERING;
+      }),
+    );
+    const source = new PtpSource({ run: runner, log: quiet, networkCameras: [ADDRESS], now: () => clock.now });
+
+    for (const at of [0, 29_999, 30_000, 89_999, 90_000, 209_999, 210_000, 509_999, 510_000, 809_999, 810_000]) {
+      clock.now = at;
+      await source.poll();
+    }
+    expect(probedAt).toEqual([0, 30_000, 90_000, 210_000, 510_000, 810_000]);
+  });
+
+  it('keeps listing an unreachable address while it backs off, without asking it', async () => {
+    const clock = { now: 0 };
+    const { calls, runner } = recorder(networkCamera(() => NOT_ANSWERING));
+    const source = new PtpSource({ run: runner, log: quiet, networkCameras: [ADDRESS], now: () => clock.now });
+    await source.poll();
+
+    clock.now = 29_999;
+    expect(await source.poll()).toEqual([NET_UNREACHABLE]);
+    expect(summariesOf(calls)).toHaveLength(1);
+  });
+
+  it('offers the camera when it answers after the wait, and starts the back-off over for a later failure', async () => {
+    const clock = { now: 0 };
+    let summary: Answer = NOT_ANSWERING;
+    const { calls, runner } = recorder(networkCamera(() => summary));
+    const source = new PtpSource({ run: runner, log: quiet, networkCameras: [ADDRESS], now: () => clock.now });
+    await source.poll();
+    clock.now = 30_000;
+    await source.poll();
+
+    clock.now = 90_000;
+    summary = fixture('summary');
+    expect(await source.poll()).toEqual([NET_CAMERA]);
+    expect(summariesOf(calls)).toHaveLength(3);
+  });
+
+  it('logs one line when a streak of failures begins and one when the camera answers again, never one per poll', async () => {
+    const clock = { now: 0 };
+    let summary: Answer = NOT_ANSWERING;
+    const lines: string[] = [];
+    const { runner } = recorder(networkCamera(() => summary));
+    const source = new PtpSource({ run: runner, networkCameras: [ADDRESS], now: () => clock.now, log: (line) => lines.push(line) });
+
+    for (const at of [0, 3_000, 30_000, 33_000]) {
+      clock.now = at;
+      await source.poll();
+    }
+    summary = fixture('summary');
+    clock.now = 90_000;
+    await source.poll();
+    await source.poll();
+
+    expect(lines).toEqual([
+      `ptp: network camera ${ADDRESS} is not reachable: ${NOT_ANSWERING_LOG}`,
+      `ptp: network camera ${ADDRESS} answers again`,
+    ]);
+  });
+
+  it('lists a network camera another program holds as busy, not as unreachable', async () => {
+    const { runner } = recorder(networkCamera(() => BUSY));
+    const [device] = await new PtpSource({ run: runner, log: quiet, networkCameras: [ADDRESS], now: () => 0 }).poll();
+    expect(device).toEqual({ id: NET_UNKNOWN_ID, sourceKind: 'ptp', sourceInstance: 'ptp', port: NET_PORT, label: ADDRESS, busy: true });
+  });
+
+  it('opens a session on its ptpip: port that lists and downloads there', async () => {
+    const { calls, runner } = recorder(networkCamera());
+    const session = await new PtpSource({ run: runner, log: quiet, networkCameras: [ADDRESS] }).open(NET_CAMERA);
+    const listed = await collect(session.list());
+    expect(listed).toHaveLength(LISTED.length);
+    expect(calls.map((c) => c.args.slice(0, 2))).toEqual([
+      ['--port', NET_PORT],
+      ['--port', NET_PORT],
+    ]);
+  });
+
+  it('answers "Camera not reachable" when a known network camera no longer answers an open, and keeps listing it by its serial', async () => {
+    let summary: Answer = fixture('summary');
+    const { runner } = recorder(networkCamera(() => summary));
+    const source = new PtpSource({ run: runner, log: quiet, networkCameras: [ADDRESS], now: () => 0 });
+    await source.poll();
+
+    summary = NOT_ANSWERING;
+    await expect(source.open(NET_CAMERA)).rejects.toThrow('Camera not reachable');
+    expect(await source.poll()).toEqual([{ ...NET_CAMERA, label: ADDRESS, unreachable: true }]);
+  });
+
+  it('asks a network camera whose open failed again once the wait has passed, and offers it when it answers', async () => {
+    const clock = { now: 0 };
+    let summary: Answer = fixture('summary');
+    const { calls, runner } = recorder(networkCamera(() => summary));
+    const source = new PtpSource({ run: runner, log: quiet, networkCameras: [ADDRESS], now: () => clock.now });
+    await source.poll();
+    summary = NOT_ANSWERING;
+    await source.open(NET_CAMERA).catch(() => undefined);
+
+    summary = fixture('summary');
+    clock.now = 30_000;
+    expect(await source.poll()).toEqual([NET_CAMERA]);
+    expect(summariesOf(calls)).toHaveLength(3);
+  });
+
+  it('keeps naming gphoto2\'s error for a USB camera that cannot be opened', async () => {
+    const { runner } = recorder(camera(() => NO_CAMERA));
+    await expect(new PtpSource({ run: runner, log: quiet, networkCameras: [ADDRESS] }).open(CAMERA)).rejects.toThrow(
+      'Cannot open the camera: Error: No camera found.',
+    );
+  });
+
+  it('passes a ptpip: port through the argument guard', async () => {
+    const { calls, runner } = recorder(networkCamera());
+    await new PtpSource({ run: runner, log: quiet, networkCameras: ['[fe80::1]:15740'] }).poll();
+    expect(summariesOf(calls)).toEqual([['--port', 'ptpip:[fe80::1]:15740', '--summary']]);
+  });
+});
+
+describe('the camera source type\'s network_cameras (Task 99)', () => {
+  const type = builtinSourceTypes().find((t) => t.typeId === 'ptp')!;
+  const accepts = (value: string): boolean => type.config.safeParse({ network_cameras: value }).success;
+
+  it('defaults to no network camera, so a stored {} stays valid', () => {
+    expect(type.config.parse({})).toEqual({ network_cameras: '' });
+  });
+
+  it.each([
+    ['nothing', ''],
+    ['an IPv4 address', '192.168.1.5'],
+    ['an address and a port', '192.168.1.5:15740'],
+    ['a host name', 'eos-r5.local'],
+    ['a bracketed IPv6 address with a port', '[fe80::1]:15740'],
+    ['several separated by commas and spaces', '192.168.1.5, 192.168.1.6'],
+    ['several on separate lines, with a blank one and a trailing comma', '192.168.1.5\n\n eos.local ,'],
+  ])('accepts %s', (_what, value) => {
+    expect(accepts(value)).toBe(true);
+  });
+
+  it.each([
+    ['two addresses with only a space between', '192.168.1.5 192.168.1.6'],
+    ['a URL', 'http://192.168.1.5'],
+    ['the gphoto2 port itself', 'ptpip:192.168.1.5'],
+    ['a flag', '-D'],
+    ['a port above 65535', '192.168.1.5:70000'],
+    ['port 0', '192.168.1.5:0'],
+    ['a bare IPv6 address', 'fe80::1'],
+    ['a host with a slash', '192.168.1.5/x'],
+  ])('refuses %s', (_what, value) => {
+    expect(accepts(value)).toBe(false);
+  });
+
+  it('says which entry is wrong', () => {
+    const result = type.config.safeParse({ network_cameras: '192.168.1.5, nope!' });
+    expect(result.error?.issues[0]?.message).toBe('"nope!" is not an address: use host or host:port, one per line or separated by commas');
+  });
+
+  it('describes the field in the JSON schema the Settings form is drawn from', () => {
+    const schema = z.toJSONSchema(type.config, { io: 'input' }) as { properties: Record<string, { title?: string; description?: string }> };
+    expect(schema.properties.network_cameras?.title).toBe('Network cameras');
+  });
+
+  it('parses the stored text into addresses: trimmed, blanks dropped, a repeat (any case) kept once', () => {
+    expect(parseNetworkCameras('192.168.1.5, EOS.local\n\n 192.168.1.5 ,eos.LOCAL')).toEqual(['192.168.1.5', 'EOS.local']);
+  });
+
+  it('hands a created source the parsed addresses', async () => {
+    const { calls, runner } = recorder(networkCamera());
+    const config = type.config.parse({ network_cameras: `${ADDRESS}\n192.168.1.6` });
+    const source = type.create('ptp', config, { run: runner, log: () => {} });
+
+    await source.poll();
+    expect(summariesOf(calls).map((a) => a[1])).toEqual([NET_PORT, 'ptpip:192.168.1.6']);
+  });
+
+  it('polls the addresses a saved instance names, and a changed list at the next poll: a removed address is gone', async () => {
+    const { calls, runner } = recorder(networkCamera());
+    const saved = (network_cameras: string): AppSettings =>
+      parseSettings({ ...defaultSettings(), sources: [{ id: 'ptp', type: 'ptp', name: 'Camera', config: { network_cameras } }] });
+    let doc = saved(ADDRESS);
+    const set = new SourceSet({ registry: builtinRegistry(), settings: () => doc, env: {}, run: runner, log: quiet, report: quiet });
+    await set.entries()[0].source.poll();
+
+    doc = saved('192.168.1.6');
+    const devices = await set.entries()[0].source.poll();
+    expect([summariesOf(calls).map((a) => a[1]), devices.map((d) => d.port)]).toEqual([[NET_PORT, 'ptpip:192.168.1.6'], ['ptpip:192.168.1.6']]);
+  });
+
+  function settingsWith(...addresses: string[]): AppSettings {
+    return parseSettings({
+      ...defaultSettings(),
+      sources: addresses.map((network_cameras, i) => ({ id: `cam${i}`, type: 'ptp', name: `Camera ${i}`, config: { network_cameras } })),
+    });
+  }
+
+  it('refuses at save time an address another camera instance also polls', () => {
+    const problems = type.validate?.({ network_cameras: `${ADDRESS}, 192.168.1.6` }, settingsWith(ADDRESS, `${ADDRESS}`));
+    expect(problems).toEqual([{ path: 'network_cameras', message: `${ADDRESS} is also configured on another camera instance` }]);
+  });
+
+  it('finds no problem in addresses that are each configured once', () => {
+    expect(type.validate?.({ network_cameras: ADDRESS }, settingsWith(ADDRESS, '192.168.1.6'))).toEqual([]);
   });
 });
 
@@ -523,7 +829,6 @@ describe('PtpSession', () => {
     expect(scanned.map((f) => f.relpath)).toEqual(['PRIVATE/M4ROOT/CLIP/C0001.MP4']);
   });
 
-
   it("downloads each folder's files in calls of at most batchSize, in argument order (R147, R148)", async () => {
     const { calls, runner } = recorder(downloader(LISTED));
     const results = await collect(session(runner, 2).materializeMany(LISTED, work));
@@ -740,15 +1045,34 @@ function recordRealRuns(calls: string[][], onCall: (args: string[]) => void = ()
 }
 
 /** A folder exporter at `root`; auto-import off, so jobs here are started by hand. */
-function configure(worker: TestWorker, root: string): void {
+function configure(worker: TestWorker, root: string, sources?: unknown[]): void {
   const doc = {
     version: 1,
     general: { auto_import: false },
     exporters: [{ id: 'nas', type: 'folder', name: 'NAS', enabled: true, order: 0, config: { root } }],
     notifiers: [],
+    ...(sources === undefined ? {} : { sources }),
   };
   worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
   worker.settings.reload();
+}
+
+/** The stored sources of a worker with one camera instance that polls `ADDRESS`. */
+const NETWORK_SOURCES = [{ id: 'ptp', type: 'ptp', name: 'Camera', config: { network_cameras: ADDRESS } }];
+
+/** A worker whose stored settings hold `NETWORK_SOURCES` and no fake cards; auto-import off, the camera polled whatever is on PATH. */
+async function startWithAddress(): Promise<TestWorker> {
+  return startWorker({
+    env: { AIM_FAKE_DEVICES: undefined, AIM_PTP: '1' },
+    prepare: (fakeDir) => {
+      const seed = openDb(path.join(path.dirname(fakeDir), 'aim.db'));
+      migrateDb(seed);
+      const doc = { version: 1, general: { auto_import: false }, sources: NETWORK_SOURCES };
+      seed.insert(settings).values({ key: 'app', value: JSON.stringify(doc) }).run();
+      seed.sqlite.close();
+      return Promise.resolve();
+    },
+  });
 }
 
 async function importCard(worker: TestWorker, volumeId: string): Promise<JobRow> {
@@ -977,6 +1301,60 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX)'
       restore();
     }
   }, 60_000);
+
+  describe('as a network camera at GPHOTO2_PORT=ptpip:<address> (Task 99)', () => {
+    let restoreNetwork: () => void;
+
+    beforeAll(() => {
+      restoreNetwork = setEnv({ GPHOTO2_PORT: NET_PORT, GPHOTO2_AUTODETECT: '0', GPHOTO2_BUSY: undefined, GPHOTO2_BUSY_LIST: undefined });
+    });
+
+    afterAll(() => {
+      restoreNetwork();
+    });
+
+    it('lists no row for it in --auto-detect, as the real one never finds a PTP/IP camera', async () => {
+      const { stdout } = await run('gphoto2', ['--auto-detect']);
+      expect(parseAutoDetect(stdout)).toEqual([]);
+    });
+
+    it('answers --summary on its address only', async () => {
+      const answered = await new PtpSource({ run, log: quiet, networkCameras: [ADDRESS, '192.168.1.6'] }).poll();
+      expect(answered.map((d) => [d.port, d.unreachable])).toEqual([
+        [NET_PORT, undefined],
+        ['ptpip:192.168.1.6', true],
+      ]);
+    });
+
+    it("imports the network camera's files through the worker, found by its stored address", async () => {
+      const dest = path.join(tmp, 'network-dest');
+      const w = await startWithAddress();
+      try {
+        await w.waitFor((s) => s.devices.some((d) => d.id === SERIAL_ID && d.state === 'waiting'), 15_000);
+        configure(w, dest, NETWORK_SOURCES);
+        const job = await importCard(w, SERIAL_ID);
+        expect([job.status, job.files_done, [...(await filesByName(dest)).keys()].sort((a, b) => a.localeCompare(b))]).toEqual([
+          'success',
+          2,
+          ['DSC_0001.JPG', 'DSC_0002.JPG'],
+        ]);
+      } finally {
+        await w.stop();
+      }
+    }, 60_000);
+
+    it('shows an address nothing answers on as error / Camera not reachable', async () => {
+      process.env.GPHOTO2_PORT = 'ptpip:192.168.1.99';
+      const w = await startWithAddress();
+      try {
+        const held = await w.waitFor((s) => s.devices.some((d) => d.state === 'error'), 15_000);
+        expect(held.devices).toEqual([expect.objectContaining({ state: 'error', message: 'Camera not reachable', label: ADDRESS })]);
+      } finally {
+        await w.stop();
+        process.env.GPHOTO2_PORT = NET_PORT;
+      }
+    }, 60_000);
+  });
 });
 
 /**
@@ -993,10 +1371,12 @@ describe('the importer and a PTP camera (R149, R151)', () => {
     setRunner(null);
   });
 
-  function inProcessCamera() {
-    const cam = { busy: false, listBusy: false, downloads: [] as string[][], onDownload: (): void => {} };
+  /** `answer` is gphoto2 apart from downloads, busy and listing-busy; default a USB camera, `networkCamera()` a PTP/IP one. */
+  function inProcessCamera(answer: (args: string[]) => Answer = camera()) {
+    const cam = { busy: false, listBusy: false, summaries: 0, downloads: [] as string[][], onDownload: (): void => {} };
     const download = downloader(LISTED);
     const { runner } = recorder(async (args) => {
+      if (args.includes('--summary')) cam.summaries++;
       if (args.includes('--get-file')) {
         cam.downloads.push(args);
         cam.onDownload();
@@ -1004,7 +1384,7 @@ describe('the importer and a PTP camera (R149, R151)', () => {
       }
       if (cam.busy && (args.includes('--summary') || args.includes('--list-files'))) return BUSY;
       if (cam.listBusy && args.includes('--list-files')) return BUSY;
-      return camera()(args);
+      return answer(args);
     });
     setRunner(runner);
     return cam;
@@ -1108,5 +1488,75 @@ describe('the importer and a PTP camera (R149, R151)', () => {
     ]);
     expect(sent.filter((name) => name === 'card.detected')).toHaveLength(1);
     expect(sent.filter((name) => name === 'job.problem')).toHaveLength(1);
+  }, 60_000);
+});
+
+/** The worker's importer with a PTP/IP camera answering in-process, by the address its stored settings name. */
+describe('the importer and a network camera (Task 99)', () => {
+  let worker: TestWorker | undefined;
+  afterEach(async () => {
+    await worker?.stop();
+    worker = undefined;
+    setRunner(null);
+  });
+
+  /** A camera on the network that answers `--summary` while `reachable`, and the calls it got. */
+  function networkCameraInProcess() {
+    const cam = { reachable: true, summaries: 0, downloads: [] as string[][] };
+    const download = downloader(LISTED);
+    const { runner } = recorder(async (args) => {
+      if (args.includes('--get-file')) {
+        cam.downloads.push(args);
+        return download(args);
+      }
+      if (args.includes('--summary')) cam.summaries++;
+      return networkCamera(() => (cam.reachable ? fixture('summary') : NOT_ANSWERING))(args);
+    });
+    setRunner(runner);
+    return cam;
+  }
+
+  async function start(): Promise<TestWorker> {
+    worker = await startWithAddress();
+    return worker;
+  }
+
+  it("imports the network camera's files, every download on its ptpip: port", async () => {
+    const cam = networkCameraInProcess();
+    const w = await start();
+    await w.waitFor((s) => s.devices.some((d) => d.id === SERIAL_ID && d.state === 'waiting'), 15_000);
+    configure(w, path.join(w.configDir, 'nas'), NETWORK_SOURCES);
+
+    const job = await importCard(w, SERIAL_ID);
+
+    expect(job).toMatchObject({ status: 'success', files_done: LISTED.length });
+    expect(cam.downloads.map((args) => args[args.indexOf('--port') + 1])).toEqual(cam.downloads.map(() => NET_PORT));
+  }, 60_000);
+
+  it('shows an address that does not answer as error / Camera not reachable, named by the address', async () => {
+    networkCameraInProcess().reachable = false;
+    const w = await start();
+    const held = await w.waitFor((s) => s.devices.some((d) => d.state === 'error'), 15_000);
+    expect(held.devices).toEqual([
+      expect.objectContaining({ id: NET_UNKNOWN_ID, state: 'error', message: 'Camera not reachable', label: ADDRESS }),
+    ]);
+  }, 60_000);
+
+  it('probes it once over three polls, and writes no volume row, job or notification for it', async () => {
+    const cam = networkCameraInProcess();
+    cam.reachable = false;
+    const w = await start();
+    await w.waitFor((s) => s.devices.some((d) => d.state === 'error'), 15_000);
+    await w.devices.pollNow();
+    await w.devices.pollNow();
+    await w.devices.pollNow();
+    await w.notify.drain();
+
+    expect([cam.summaries, w.db.select().from(volumes).all(), w.db.select().from(jobs).all(), w.db.select().from(notifications).all()]).toEqual([
+      1,
+      [],
+      [],
+      [],
+    ]);
   }, 60_000);
 });

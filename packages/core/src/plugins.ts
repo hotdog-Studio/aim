@@ -116,7 +116,7 @@ export function isSourceType(x: unknown): x is SourceType {
  * `detected` with "Settling…", not gated. `revision`: a drop folder's fingerprint text
  * (`revisionOf`); a change on a `done` device re-admits it.
  */
-export interface DeviceInfo { id: string; sourceKind: string; sourceInstance: string; devPath?: string; port?: string; label?: string; vendor?: string; model?: string; fstype?: string; size?: number; uuid?: string; busy?: boolean; settling?: true; revision?: string }
+export interface DeviceInfo { id: string; sourceKind: string; sourceInstance: string; devPath?: string; port?: string; label?: string; vendor?: string; model?: string; fstype?: string; size?: number; uuid?: string; busy?: boolean; unreachable?: true; settling?: true; revision?: string }
 /** `xxh128`: 32 lower-case hex, an upload manifest's content hash (the dedupe resolves it to the key it was imported under). */
 export interface SourceFile { relpath: string; size: number; mtime: number; readError?: string; xxh128?: string }
 /** A file `materializeMany` was given (the same object), with its local path or why it could not be read. */
@@ -149,3 +149,6 @@ export class BusyError extends Error {
     this.name = 'BusyError';
   }
 }
+/** What a device shows when a network camera does not answer on its address (spec: Sources). */
+export const CAMERA_UNREACHABLE_MESSAGE = 'Camera not reachable';
+

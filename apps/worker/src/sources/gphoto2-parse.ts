@@ -41,6 +41,27 @@ export function parseSummarySerial(out: string): string | undefined {
   return serial === '' ? undefined : serial;
 }
 
+/** The text after `label` on the summary's line that starts with it, or undefined. */
+function summaryField(out: string, label: string): string | undefined {
+  const line = out
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l.startsWith(label));
+  const value = line?.slice(label.length).trim();
+  return value === '' ? undefined : value;
+}
+
+/**
+ * The camera's model from `gphoto2 --summary`, as `--auto-detect` would name it: the maker's first word
+ * (`Nikon Corporation` → `Nikon`) before a model that does not start with it. Undefined when it prints none.
+ */
+export function parseSummaryModel(out: string): string | undefined {
+  const model = summaryField(out, 'Model:');
+  if (model === undefined) return undefined;
+  const maker = summaryField(out, 'Manufacturer:')?.split(/\s+/)[0];
+  return maker === undefined || model.toLowerCase().startsWith(maker.toLowerCase()) ? model : `${maker} ${model}`;
+}
+
 /** A camera folder without its leading `/store_<hex>` segment and slash. */
 export function stripStore(folder: string): string {
   return folder.replace(/^\/store_[\da-f]+(?=\/|$)/i, '').replace(/^\//, '');

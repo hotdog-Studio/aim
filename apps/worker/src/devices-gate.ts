@@ -1,7 +1,7 @@
 import type { Db, VolumeRow } from '@aim/core/db';
 import type { NotifyEvent } from '@aim/core/notifications';
-import { BusyError, CAMERA_BUSY_MESSAGE } from '@aim/core/plugins';
-import type { Source, SourceSession } from '@aim/core/plugins';
+import { BusyError, CAMERA_BUSY_MESSAGE, CAMERA_UNREACHABLE_MESSAGE } from '@aim/core/plugins';
+import type { DeviceInfo, Source, SourceSession } from '@aim/core/plugins';
 import { resolveSettings } from '@aim/core/rules';
 import type { AppSettings } from '@aim/core/settings';
 import type { LogLevel } from './bus.ts';
@@ -22,6 +22,12 @@ export const DUPLICATE_ID_WARNING = 'Another connected card has the same ID';
 export function duplicateWarning(device: Device, other: Device | undefined): string {
   const owner = other?.entry;
   return owner !== undefined && owner.instance !== device.entry.instance ? `${DUPLICATE_ID_WARNING} (${owner.name})` : DUPLICATE_ID_WARNING;
+}
+
+/** What a camera a poll lists as busy (R149) or, over the network, unreachable shows; undefined for one free and answering. */
+export function polledHold(info: DeviceInfo): string | undefined {
+  if (info.unreachable === true) return CAMERA_UNREACHABLE_MESSAGE;
+  return info.busy === true ? CAMERA_BUSY_MESSAGE : undefined;
 }
 
 /** Why a card could not be opened; a camera another program holds shows the spec's message. */
@@ -168,8 +174,9 @@ export class AdmissionGate {
       return;
     }
     // Another program holds the camera: it is not opened until a poll finds it free (R149).
-    if (device.info.busy === true) {
-      this.host.fail(device, CAMERA_BUSY_MESSAGE);
+    const hold = polledHold(device.info);
+    if (hold !== undefined) {
+      this.host.fail(device, hold);
       return;
     }
     this.host.emit(device);

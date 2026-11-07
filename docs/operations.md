@@ -613,6 +613,42 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
 - A camera that is busy when first seen is listed under `ptp-<model>-<port>`, without its card
   settings. Once it answers, it is listed under `ptp-<serial>`.
 
+### Network cameras (PTP/IP)
+
+A camera on Wi-Fi or Ethernet is added by address: Settings → Sources → the camera instance →
+**Network cameras**. Enter `host` or `host:port`, one per line or separated by commas; IPv6 as
+`[address]:port`. AIM polls each with `gphoto2 --port ptpip:<address> --summary`, and from there the
+camera is a camera like any other: the same folders check, downloads, one job at a time. USB cameras
+need no entry. An address another camera instance already lists is refused when you save.
+
+- Find the camera's address in its network menu, or in the router's client list. Give it a fixed
+  address (a DHCP reservation), or use its host name, because a changed address is a different,
+  silent camera.
+- The camera must be awake and on the same network as AIM. In a container that means a network the
+  camera can be reached from; `network_mode: host` is not needed, but the container has to route to
+  the camera's subnet.
+- A camera that does not answer shows `Camera not reachable`, with its address as the name. It is
+  asked again after 30 seconds, then 60, 120 and 300 while it stays silent, and the log has one line
+  when the silence begins and one when it ends. It raises no error notification. When it answers, it
+  is imported as if just plugged in.
+- AIM asks a camera that has answered again only after an open fails. A camera that went to sleep
+  after a job is therefore noticed when you press Import or at the next failed open, then re-checked
+  on the back-off above; it is not woken or polled in between.
+- Some makers refuse a PTP/IP client until the camera has been paired with the computer once. AIM
+  cannot pair. What the makers' own documentation says:
+  - Canon (EOS Utility, "Connect to EOS Utility" in the camera's wireless menu): on the computer,
+    EOS Utility's "Pairing over Wi-Fi/LAN" step selects the camera and pairs it
+    ([Canon: Connecting to EOS Utility](https://cam.start.canon/en/C026/manual/html/UG-07_Network_0050.html)).
+  - Nikon Z (Network menu → Connect to computer): the camera must first be paired with a computer
+    using Nikon's Wireless Transmitter Utility, which asks for the authentication code the camera
+    shows ([Nikon Z 30 manual](https://onlinemanual.nikonimglib.com/z30/en/10-02.html)).
+  - Sony and everyone else: not verified.
+  - Not verified for any maker: whether a camera paired for the maker's software lets `gphoto2`
+    (a different client) in, and how long a pairing lasts. The 1.13 hardware check covers at least
+    one camera over Wi-Fi and settles it; a camera that stays `Camera not reachable` with the right
+    address and the right network is the sign that it refuses the client.
+- IPv6 and non-default ports are passed to `gphoto2` as written and have not been tried on a camera.
+
 ### Importing from a camera
 
 - A camera runs one job at a time, as every card does. A second import answers

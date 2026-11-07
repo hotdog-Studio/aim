@@ -10,7 +10,7 @@ import { FolderLayoutSchema, SAMPLE_FILES, previewLayout, wallClockFromEpoch, wa
 import type { TokenContext, TreeNode, WallClock } from '@aim/core/layout';
 import { mediaKindOf } from '@aim/core/media';
 import { formatBytes } from '@aim/core/notifications';
-import { CAMERA_BUSY_MESSAGE } from '@aim/core/plugins';
+import { CAMERA_BUSY_MESSAGE, CAMERA_UNREACHABLE_MESSAGE } from '@aim/core/plugins';
 import type { TestResult } from '@aim/core/plugins';
 import { VolumePatchSchema, resolveSettings, validateRules } from '@aim/core/rules';
 import type { CardRules, VolumePatch } from '@aim/core/rules';
@@ -330,6 +330,7 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
       const device = devices.require(deviceId);
       // A camera another program holds may have no row yet, and a job needs one (R162).
       if (device.info.busy === true) throw new ConflictError(CAMERA_BUSY_MESSAGE);
+      if (device.info.unreachable === true) throw new ConflictError(CAMERA_UNREACHABLE_MESSAGE);
       // The add-time gate is still opening and checking the card; it decides first. A drop folder
       // still settling is no gate's: Import ▾ then imports it at once (spec: Drop source).
       if (device.state === 'detected' && !showsSettling(device)) throw new ConflictError('Card is still being detected');

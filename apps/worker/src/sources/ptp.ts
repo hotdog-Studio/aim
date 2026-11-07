@@ -1,8 +1,18 @@
 import { mkdir, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { z } from 'zod';
 import { isCameraPath } from '@aim/core/media';
-import { BusyError } from '@aim/core/plugins';
-import type { DeviceInfo, Materialized, Source, SourceCapabilities, SourceFile, SourceSession } from '@aim/core/plugins';
+import { BusyError, CAMERA_UNREACHABLE_MESSAGE } from '@aim/core/plugins';
+import type {
+  DeviceInfo,
+  Materialized,
+  Source,
+  SourceCapabilities,
+  SourceConfigProblem,
+  SourceFile,
+  SourceSession,
+} from '@aim/core/plugins';
+import type { AppSettings } from '@aim/core/settings';
 import { messageOf } from '../errors.ts';
 import { SysError } from '../sys.ts';
 import type { RunOptions, RunResult, Runner } from '../sys.ts';
@@ -11,12 +21,18 @@ import {
   isBusyError,
   parseAutoDetect,
   parseListFiles,
+  parseSummaryModel,
   parseSummarySerial,
 } from './gphoto2-parse.ts';
 import type { PtpFile } from './gphoto2-parse.ts';
 
 /** `--auto-detect` and `--summary`: a camera that does not answer must not stall the device poll. */
 const PROBE_TIMEOUT_MS = 30_000;
+/**
+ * A network camera that is off or asleep does not refuse, it stays silent: its `--summary` gets this
+ * long, not the USB probe's 30 s, because every source's cards wait for the poll it runs in.
+ */
+const NETWORK_PROBE_TIMEOUT_MS = 10_000;
 /**
  * A camera whose `--summary` failed (not busy) is asked again only after this: each try can take
  * the whole probe timeout, and every source's cards wait for the poll it runs in.
@@ -26,9 +42,13 @@ const FAILED_PROBE_RETRY_MS = 30_000;
  * A camera whose listing was busy is listed busy, and not asked again, until this has passed since
  * that listing (R149): one whose `--summary` answers while its listing stays busy would otherwise be
  * admitted on every poll. Each further busy listing waits the next entry, the last repeating; a
- * listing that works, or the port left, starts it over.
+ * listing that works, or the port left, starts it over. A network camera that does not answer waits
+ * the same way between its probes.
  */
 const BUSY_LISTING_BACKOFF_MS = [30_000, 60_000, 120_000, 300_000];
+
+/** The wait after the `attempts`-th failure in a row (1-based): the ladder's entry, the last one repeating. */
+const backoffMs = (attempts: number): number => BUSY_LISTING_BACKOFF_MS[Math.min(attempts - 1, BUSY_LISTING_BACKOFF_MS.length - 1)];
 /** `--list-files` walks every folder of every store, and a phone can hold tens of thousands of files. */
 const LIST_TIMEOUT_MS = 5 * 60_000;
 /**
@@ -51,6 +71,88 @@ const BATCH_BYTES = 256 * 1024 * 1024;
  */
 const CAMERA_PORT = /^(usb|ptpip):/;
 
+/** gphoto2's port for a camera reached by address: `ptpip:<host>[:<port>]`. */
+const NETWORK_PORT_PREFIX = 'ptpip:';
+/** What a network camera is called when its summary prints no model. */
+const NETWORK_MODEL = 'Network camera';
+
+const ADDRESS_SEPARATOR = /[,\r\n]+/;
+const HOST_NAME = /^[A-Za-z\d][\w.-]*$/;
+const IPV6_HOST = /^\[[\dA-Fa-f:.]+\]$/;
+const PORT_SUFFIX = /^:(\d{1,5})$/;
+
+/**
+ * The addresses in the `network_cameras` text: separated by commas or line breaks, trimmed, blanks
+ * dropped, an address given twice (in any case) kept once.
+ */
+export function parseNetworkCameras(text: string): string[] {
+  const seen = new Set<string>();
+  const addresses: string[] = [];
+  for (const entry of text.split(ADDRESS_SEPARATOR)) {
+    const address = entry.trim();
+    if (address === '' || seen.has(address.toLowerCase())) continue;
+    seen.add(address.toLowerCase());
+    addresses.push(address);
+  }
+  return addresses;
+}
+
+/** `host[:port]` or `[ipv6]:port` into the host and the `:port` rest (empty without one). */
+function splitHostPort(entry: string): [string, string] {
+  const cut = entry.startsWith('[') ? entry.indexOf(']') + 1 : entry.lastIndexOf(':');
+  return cut <= 0 ? [entry, ''] : [entry.slice(0, cut), entry.slice(cut)];
+}
+
+/** A host name or IPv4 address, or a bracketed IPv6 address, with an optional port of 1–65535. */
+function isNetworkAddress(entry: string): boolean {
+  const [host, rest] = splitHostPort(entry);
+  if (!HOST_NAME.test(host) && !IPV6_HOST.test(host)) return false;
+  if (rest === '') return true;
+  const port = Number(PORT_SUFFIX.exec(rest)?.[1] ?? 0);
+  return port >= 1 && port <= 65_535;
+}
+
+/**
+ * The camera source's config. `network_cameras` is text, not a list: the Settings form has no list
+ * control (R480), so the addresses are separated by commas or line breaks and parsed by the source.
+ */
+export const PtpConfigSchema = z.object({
+  network_cameras: z
+    .string()
+    .check((ctx) => {
+      const wrong = parseNetworkCameras(ctx.value).find((address) => !isNetworkAddress(address));
+      if (wrong !== undefined) {
+        ctx.issues.push({
+          code: 'custom',
+          input: ctx.value,
+          message: `"${wrong}" is not an address: use host or host:port, one per line or separated by commas`,
+        });
+      }
+    })
+    .default('')
+    .meta({
+      title: 'Network cameras',
+      description:
+        'Cameras reached over Wi-Fi or Ethernet (PTP/IP), by address: host or host:port, one per line or separated by commas. USB cameras need no entry.',
+    }),
+});
+
+/**
+ * An address two camera instances both poll would be two devices fighting over one camera, so
+ * the save is refused (the hook of Task 91). Disabled instances poll nothing and do not count.
+ */
+export function networkCameraProblems(config: { network_cameras: string }, settings: AppSettings): SourceConfigProblem[] {
+  const polled = settings.sources
+    .filter((instance) => instance.type === 'ptp' && instance.enabled)
+    .map((instance) => {
+      const text = (instance.config as { network_cameras?: unknown }).network_cameras;
+      return new Set(typeof text === 'string' ? parseNetworkCameras(text).map((a) => a.toLowerCase()) : []);
+    });
+  return parseNetworkCameras(config.network_cameras)
+    .filter((address) => polled.filter((addresses) => addresses.has(address.toLowerCase())).length > 1)
+    .map((address) => ({ path: 'network_cameras', message: `${address} is also configured on another camera instance` }));
+}
+
 const NOT_LISTED = "Not in the camera's file list";
 const UNSAFE_PATH = 'unsafe path';
 const NOT_DOWNLOADED = 'gphoto2 did not download this file';
@@ -71,14 +173,23 @@ function gphoto2Error(e: unknown): string {
   return line === undefined ? messageOf(e) : line.replace(/^\*{3} ?/, '').replace(/ ?\*{3}$/, '');
 }
 
-/** `ptp-<serial>`, or `ptp-<model>-<port>` for a camera that reports no serial number. */
+/**
+ * `ptp-<serial>`, or `ptp-<model>-<port>` for a camera that reports no serial number; `ptp-<port>` for a
+ * network camera that has not answered yet, whose model is not known (`''`).
+ */
 function ptpVolumeId(model: string, port: string, serial: string | null): string {
-  return serial === null ? `ptp-${model}-${port}` : `ptp-${serial}`;
+  if (serial !== null) return `ptp-${serial}`;
+  return model === '' ? `ptp-${port}` : `ptp-${model}-${port}`;
 }
 
 function ptpDevice(model: string, port: string, serial: string | null, instance: string): DeviceInfo {
-  return { id: ptpVolumeId(model, port, serial), sourceKind: 'ptp', sourceInstance: instance, port, model };
+  const device: DeviceInfo = { id: ptpVolumeId(model, port, serial), sourceKind: 'ptp', sourceInstance: instance, port };
+  return model === '' ? device : { ...device, model };
 }
+
+const isNetworkPort = (port: string): boolean => port.startsWith(NETWORK_PORT_PREFIX);
+/** The address behind a `ptpip:` port. */
+const addressOf = (port: string): string => port.slice(NETWORK_PORT_PREFIX.length);
 
 /** One job at a time, released after every job, gated by its camera folders (the store prefix stripped); "Safe to remove" and Unmount once done, though there is nothing to mount. */
 export const PTP_CAPABILITIES: SourceCapabilities = { mounts: false, camera: true, cameraFolders: true, removable: true };
@@ -92,7 +203,7 @@ interface Probe {
   stale: boolean;
 }
 
-type Summary = { busy: true } | { busy: false; serial: string | null };
+type Summary = { busy: true } | { busy: false; serial: string | null; model: string | undefined };
 
 /** Cameras in PTP/MTP mode, through the gphoto2 CLI; their files are downloaded into the job's work dir. */
 export class PtpSource implements Source {
@@ -108,28 +219,45 @@ export class PtpSource implements Source {
   private readonly now: () => number;
   /** By port. `--summary` claims the camera, so it runs once per plug-in, not on every poll. */
   private readonly probes = new Map<string, Probe>();
-  /** By port: the model whose `--summary` last failed (not busy), and when that try ended. */
-  private readonly failedProbes = new Map<string, { model: string; at: number }>();
+  /** By port: the model whose `--summary` last failed (not busy), when that try ended, and how many failed in a row. */
+  private readonly failedProbes = new Map<string, { model: string; at: number; attempts: number }>();
   /** By port: the model whose listing was last busy, when that listing ended, and how many in a row (R149). */
   private readonly busyListings = new Map<string, { model: string; at: number; attempts: number }>();
+  /** The `ptpip:` port of every configured network camera. */
+  private readonly networkPorts: string[];
+  /** The network cameras whose streak of failures was logged, so the next failure says nothing until one answers. */
+  private readonly unreachable = new Set<string>();
 
   /**
    * `available`: whether gphoto2 is installed; without it no camera is polled and nothing fails (the
    * default camera instance of an install that has no gphoto2). Absent: always polled.
+   * `networkCameras`: addresses (`host` or `host:port`) of PTP/IP cameras, each polled on its `ptpip:` port.
    */
-  constructor(deps: { run: Runner; batchSize?: number; now?: () => number; instance?: string; available?: () => Promise<boolean>; log?: (line: string) => void }) {
+  constructor(deps: {
+    run: Runner;
+    batchSize?: number;
+    now?: () => number;
+    instance?: string;
+    available?: () => Promise<boolean>;
+    log?: (line: string) => void;
+    networkCameras?: readonly string[];
+  }) {
     this.instance = deps.instance ?? this.kind;
     this.available = deps.available;
     this.log = deps.log ?? ((line) => console.warn(line));
     this.run = deps.run;
     this.batchSize = deps.batchSize ?? DEFAULT_BATCH_SIZE;
     this.now = deps.now ?? Date.now;
+    this.networkPorts = parseNetworkCameras((deps.networkCameras ?? []).join('\n')).map((a) => NETWORK_PORT_PREFIX + a);
   }
 
   async poll(): Promise<DeviceInfo[]> {
     if (!(await this.installed())) return [];
     const { stdout } = await gphoto2(this.run, ['--auto-detect'], { timeoutMs: PROBE_TIMEOUT_MS });
-    const cameras = parseAutoDetect(stdout).filter((c) => CAMERA_PORT.test(c.port));
+    // A configured address is asked on its own; a row `--auto-detect` printed for it would be a second camera.
+    const detected = parseAutoDetect(stdout).filter((c) => CAMERA_PORT.test(c.port) && !this.networkPorts.includes(c.port));
+    const configured = this.networkPorts.map((port) => ({ model: this.probes.get(port)?.model ?? '', port }));
+    const cameras = [...detected, ...configured];
     // A port that was left forgets its camera: whatever is plugged in there next is asked afresh.
     const ports = new Set(cameras.map((c) => c.port));
     for (const byPort of [this.probes, this.failedProbes, this.busyListings]) {
@@ -142,28 +270,55 @@ export class PtpSource implements Source {
   /**
    * The camera on `port`, by the serial number its summary gave. A busy camera is still listed,
    * as busy, under the ID it was last known by; after a busy listing it is listed so without being
-   * asked until its back-off has passed (R149). One that does not answer is left out, and asked
-   * again once `FAILED_PROBE_RETRY_MS` has passed.
+   * asked until its back-off has passed (R149). A USB camera that does not answer is left out, and
+   * asked again once `FAILED_PROBE_RETRY_MS` has passed. A network camera (`ptpip:`) has no port that
+   * goes away, so one that does not answer is listed, as unreachable, and asked again after the
+   * back-off ladder's next wait; its model is `''` until it has answered once, and the listing
+   * names it by its address (`label`) while it is busy or unreachable.
    */
   private async deviceOf(model: string, port: string): Promise<DeviceInfo | undefined> {
+    const network = isNetworkPort(port);
     const known = this.probes.get(port);
     const probe = known?.model === model ? known : undefined;
     if (probe !== undefined && !probe.stale) return ptpDevice(model, port, probe.serial, this.instance);
-    const busy: DeviceInfo = { ...ptpDevice(model, port, probe?.serial ?? null, this.instance), busy: true };
-    if (this.listedBusyRecently(model, port)) return busy;
-    if (this.failedRecently(model, port)) return undefined;
+    const held = (state: { busy: true } | { unreachable: true }): DeviceInfo => ({
+      ...ptpDevice(model, port, probe?.serial ?? null, this.instance),
+      ...(network ? { label: addressOf(port) } : {}),
+      ...state,
+    });
+    if (this.listedBusyRecently(model, port)) return held({ busy: true });
+    if (this.failedRecently(model, port)) return network ? held({ unreachable: true }) : undefined;
     let answer: Summary;
     try {
       answer = await this.summary(port);
-    } catch {
-      // Unplugged meanwhile, or a camera fault.
-      this.failedProbes.set(port, { model, at: this.now() });
-      return undefined;
+    } catch (e) {
+      // Unplugged meanwhile, or a camera fault; a network camera that is off or asleep.
+      this.probeFailed(model, port, e);
+      return network ? held({ unreachable: true }) : undefined;
     }
     this.failedProbes.delete(port);
-    if (answer.busy) return busy;
-    this.probes.set(port, { model, serial: answer.serial, stale: false });
-    return ptpDevice(model, port, answer.serial, this.instance);
+    this.answered(port);
+    if (answer.busy) return held({ busy: true });
+    // A network camera is known by what its summary says; a USB one by what `--auto-detect` printed.
+    const learned = network ? (answer.model ?? NETWORK_MODEL) : model;
+    this.probes.set(port, { model: learned, serial: answer.serial, stale: false });
+    return ptpDevice(learned, port, answer.serial, this.instance);
+  }
+
+  /** A `--summary` that failed (not busy): the next try waits (`failedRecently`); a network camera's streak is logged once. */
+  private probeFailed(model: string, port: string, error: unknown): void {
+    const last = this.failedProbes.get(port);
+    const attempts = last?.model === model ? last.attempts : 0;
+    this.failedProbes.set(port, { model, at: this.now(), attempts: attempts + 1 });
+    if (isNetworkPort(port) && !this.unreachable.has(port)) {
+      this.unreachable.add(port);
+      this.log(`ptp: network camera ${addressOf(port)} is not reachable: ${gphoto2Error(error)}`);
+    }
+  }
+
+  /** The camera on `port` answered (busy or not): a logged streak of failures ends. */
+  private answered(port: string): void {
+    if (this.unreachable.delete(port)) this.log(`ptp: network camera ${addressOf(port)} answers again`);
   }
 
   /** Whether gphoto2 can be run; a change is logged once. */
@@ -177,18 +332,21 @@ export class PtpSource implements Source {
     return now;
   }
 
-  /** Whether this model's `--summary` on `port` failed less than `FAILED_PROBE_RETRY_MS` ago. */
+  /**
+   * Whether this model's `--summary` on `port` failed too recently to ask again: less than
+   * `FAILED_PROBE_RETRY_MS` ago, or for a network camera less than the ladder's wait for its streak.
+   */
   private failedRecently(model: string, port: string): boolean {
     const failed = this.failedProbes.get(port);
-    return failed?.model === model && this.now() - failed.at < FAILED_PROBE_RETRY_MS;
+    if (failed?.model !== model) return false;
+    return this.now() - failed.at < (isNetworkPort(port) ? backoffMs(failed.attempts) : FAILED_PROBE_RETRY_MS);
   }
 
   /** Whether this model's last listing on `port` was busy and its back-off has not passed yet (R149). */
   private listedBusyRecently(model: string, port: string): boolean {
     const last = this.busyListings.get(port);
     if (last?.model !== model) return false;
-    const wait = BUSY_LISTING_BACKOFF_MS[Math.min(last.attempts - 1, BUSY_LISTING_BACKOFF_MS.length - 1)];
-    return this.now() - last.at < wait;
+    return this.now() - last.at < backoffMs(last.attempts);
   }
 
   /** A session's listing found the camera busy: the next poll that asks claims it afresh, after the next wait (R149). */
@@ -208,15 +366,20 @@ export class PtpSource implements Source {
   /** `--summary` claims the camera: its serial number, or busy. Any other failure throws. */
   private async summary(port: string): Promise<Summary> {
     try {
-      const { stdout } = await gphoto2(this.run, ['--port', port, '--summary'], { timeoutMs: PROBE_TIMEOUT_MS });
-      return { busy: false, serial: parseSummarySerial(stdout) ?? null };
+      const timeoutMs = isNetworkPort(port) ? NETWORK_PROBE_TIMEOUT_MS : PROBE_TIMEOUT_MS;
+      const { stdout } = await gphoto2(this.run, ['--port', port, '--summary'], { timeoutMs });
+      return { busy: false, serial: parseSummarySerial(stdout) ?? null, model: parseSummaryModel(stdout) };
     } catch (e) {
       if (e instanceof SysError && isBusyError(e.stderr)) return { busy: true };
       throw e;
     }
   }
 
-  /** Claims the camera with `--summary`; one another program holds rejects with BusyError. */
+  /**
+   * Claims the camera with `--summary`; one another program holds rejects with BusyError. A network
+   * camera that does not answer rejects with "Camera not reachable" and is asked again, after the
+   * back-off, by the poll.
+   */
   async open(dev: DeviceInfo): Promise<PtpSession> {
     const { port, model = '' } = dev;
     if (port === undefined) throw new Error(`device ${dev.id} has no port`);
@@ -224,8 +387,13 @@ export class PtpSource implements Source {
     try {
       answer = await this.summary(port);
     } catch (e) {
-      throw new Error(`Cannot open the camera: ${gphoto2Error(e)}`, { cause: e });
+      if (!isNetworkPort(port)) throw new Error(`Cannot open the camera: ${gphoto2Error(e)}`, { cause: e });
+      this.markStale(port);
+      this.probeFailed(model, port, e);
+      throw new Error(CAMERA_UNREACHABLE_MESSAGE, { cause: e });
     }
+    this.failedProbes.delete(port);
+    this.answered(port);
     if (answer.busy) {
       this.markStale(port);
       throw new BusyError();

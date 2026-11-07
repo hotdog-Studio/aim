@@ -1194,6 +1194,142 @@ describe('busy cameras (R149)', () => {
 });
 
 describe('a camera is safe to remove after every finished job (R111)', () => {
+describe('network cameras that do not answer (Task 99)', () => {
+  const ID = 'ptp-6012345';
+  const ADDRESS = '192.168.1.5';
+  const UNKNOWN_ID = `ptp-ptpip:${ADDRESS}`;
+  const PORT = `ptpip:${ADDRESS}`;
+
+  const volumeIds = (): string[] => db.select({ id: volumes.id }).from(volumes).all().map((r) => r.id);
+
+  /**
+   * A camera on a ptpip: port. `answering` false lists it unreachable: under its address while unknown,
+   * under its serial once it has answered (`known`). `openFails` is what open() throws.
+   */
+  function networkCamera() {
+    const src = {
+      answering: false,
+      known: false,
+      openFails: undefined as Error | undefined,
+      opens: 0,
+      kind: 'ptp' as const,
+      poll: async (): Promise<DeviceInfo[]> => {
+        const base = { sourceKind: 'ptp', sourceInstance: 'ptp', port: PORT };
+        if (src.answering) return [{ ...base, id: ID, model: 'Nikon Z 6_2' }];
+        return [src.known ? { ...base, id: ID, model: 'Nikon Z 6_2', label: ADDRESS, unreachable: true } : { ...base, id: UNKNOWN_ID, label: ADDRESS, unreachable: true }];
+      },
+      open: async (): Promise<SourceSession> => {
+        src.opens++;
+        if (src.openFails) throw src.openFails;
+        return okSession(ID);
+      },
+    };
+    return src;
+  }
+
+  it('shows a camera polled unreachable as error / Camera not reachable, named by its address, without opening it', async () => {
+    const src = networkCamera();
+    const dm = make([src]);
+    await dm.tick();
+    expect(dm.list()).toEqual([expect.objectContaining({ id: UNKNOWN_ID, state: 'error', message: 'Camera not reachable', label: ADDRESS })]);
+  });
+
+  it('opens nothing and writes no row for it', async () => {
+    const src = networkCamera();
+    const dm = make([src]);
+    await dm.tick();
+    await dm.tick();
+    expect([src.opens, volumeIds(), enqueued]).toEqual([0, [], []]);
+  });
+
+  it('raises no notification for it, poll after poll', async () => {
+    const dm = make([networkCamera()]);
+    await dm.tick();
+    await dm.tick();
+    expect(notified).toEqual([]);
+  });
+
+  it('announces the camera once, not on every poll', async () => {
+    const dm = make([networkCamera()]);
+    await dm.tick();
+    await dm.tick();
+    await dm.tick();
+    expect(events.filter((e) => e.type === 'device')).toHaveLength(1);
+  });
+
+  it('admits the camera as if just plugged in once a poll finds it answering, writing its row then', async () => {
+    const src = networkCamera();
+    const dm = make([src]);
+    await dm.tick();
+    src.answering = true;
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 1 });
+    expect([volumeIds(), enqueued]).toEqual([[ID], [[ID, 'auto']]]);
+  });
+
+  it('maps a "Camera not reachable" open failure to the same state, and opens again once a poll finds the camera answering', async () => {
+    const src = networkCamera();
+    src.answering = true;
+    src.openFails = new Error('Camera not reachable');
+    const dm = make([src]);
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'error', message: 'Camera not reachable' });
+
+    src.openFails = undefined;
+    await dm.tick();
+    expect(dm.get(ID)?.state).toBe('importing');
+  });
+
+  it('turns a camera that was waiting into error / Camera not reachable when a poll finds it unreachable, and back once it answers', async () => {
+    settingsDoc.general.auto_import = false;
+    const src = networkCamera();
+    src.answering = true;
+    const dm = make([src]);
+    await dm.tick();
+    expect(dm.get(ID)?.state).toBe('waiting');
+
+    src.answering = false;
+    src.known = true;
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'error', message: 'Camera not reachable' });
+    src.answering = true;
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'waiting' });
+  });
+
+  it('keeps a camera that is importing as it is when a poll lists it unreachable', async () => {
+    const src = networkCamera();
+    src.answering = true;
+    const dm = make([src]);
+    await dm.tick();
+
+    src.answering = false;
+    src.known = true;
+    await dm.tick();
+    expect(dm.get(ID)?.state).toBe('importing');
+  });
+
+  it('shows a camera that turns busy after being unreachable as busy', async () => {
+    const src = networkCamera();
+    const dm = make([src]);
+    await dm.tick();
+    src.poll = async () => [{ id: UNKNOWN_ID, sourceKind: 'ptp', sourceInstance: 'ptp', port: PORT, label: ADDRESS, busy: true }];
+    await dm.tick();
+    expect(dm.get(UNKNOWN_ID)).toMatchObject({ state: 'error', message: 'Camera busy or locked' });
+  });
+
+  it('refuses a manual import of a camera polled unreachable, and writes no row or job for it', async () => {
+    const worker = await startWorker({ sources: [networkCamera()] });
+    try {
+      await worker.waitFor((s) => s.devices.some((d) => d.id === UNKNOWN_ID && d.state === 'error'), 15_000);
+      const res = await worker.post(`/devices/${encodeURIComponent(UNKNOWN_ID)}/import`, {});
+      expect([res.status, await res.json()]).toEqual([409, { error: 'Camera not reachable' }]);
+    } finally {
+      await worker.stop();
+    }
+  });
+});
+
   const ID = 'ptp-6012345';
 
   /** A camera that answers on one port; a PTP session has nothing to unmount. */

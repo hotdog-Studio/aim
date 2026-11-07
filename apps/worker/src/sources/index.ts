@@ -5,7 +5,7 @@ import { dropRootMessage, dropRootProblems } from '../drop-roots.ts';
 import { commandExists } from '../sys.ts';
 import { BLOCK_CAPABILITIES, BlockSource } from './block.ts';
 import { DROP_CAPABILITIES, DropSource } from './drop.ts';
-import { PTP_CAPABILITIES, PtpSource } from './ptp.ts';
+import { PTP_CAPABILITIES, PtpConfigSchema, PtpSource, networkCameraProblems, parseNetworkCameras } from './ptp.ts';
 import { rcloneSourceType } from './rclone.ts';
 
 /** Where block cards are mounted (`<root>/<volume id>`). */
@@ -63,13 +63,21 @@ const blockType = (ctx: BuiltinSourceContext): SourceType<z.ZodObject> => ({
     new BlockSource({ run: deps.run, mountRoot: ctx.mountRoot ?? MOUNT_ROOT, allowLoop: ctx.allowLoop === true, log: deps.log, instance: instanceId }),
 });
 
-const ptpType = (ctx: BuiltinSourceContext): SourceType<z.ZodObject> => ({
+const ptpType = (ctx: BuiltinSourceContext): SourceType<typeof PtpConfigSchema> => ({
   pluginKind: 'source',
   typeId: 'ptp',
   displayName: 'Camera (PTP/MTP)',
-  config: z.object({}),
+  config: PtpConfigSchema,
   capabilities: PTP_CAPABILITIES,
-  create: (instanceId, _config, deps) => new PtpSource({ run: deps.run, instance: instanceId, available: ctx.ptpAvailable, log: deps.log }),
+  validate: networkCameraProblems,
+  create: (instanceId, config, deps) =>
+    new PtpSource({
+      run: deps.run,
+      instance: instanceId,
+      available: ctx.ptpAvailable,
+      log: deps.log,
+      networkCameras: parseNetworkCameras(config.network_cameras),
+    }),
 });
 
 const DropConfigSchema = z.object({
