@@ -1,0 +1,64 @@
+{
+  "blockdevices": [
+    {
+      "name": "nvme0n1",
+      "path": "/dev/nvme0n1",
+      "type": "disk",
+      "fstype": null,
+      "label": null,
+      "uuid": null,
+      "size": 512110190592,
+      "rm": false,
+      "hotplug": false,
+      "tran": "nvme",
+      "vendor": null,
+      "model": "Samsung SSD 980 PRO 512GB",
+      "children": [
+        {
+          "name": "nvme0n1p1",
+          "path": "/dev/nvme0n1p1",
+          "type": "part",
+          "fstype": "ext4",
+          "label": null,
+          "uuid": "5f0c7b9e-2a41-4b0e-9d52-3c1f8a6e7d10",
+          "size": 512000000000,
+          "rm": false,
+          "hotplug": false,
+          "tran": null,
+          "vendor": null,
+          "model": null
+        }
+      ]
+    },
+    {
+      "name": "sdc",
+      "path": "/dev/sdc",
+      "type": "disk",
+      "fstype": null,
+      "label": null,
+      "uuid": null,
+      "size": 1000204886016,
+      "rm": false,
+      "hotplug": true,
+      "tran": "usb",
+      "vendor": "Samsung ",
+      "model": "Portable SSD T7 ",
+      "children": [
+        {
+          "name": "sdc1",
+          "path": "/dev/sdc1",
+          "type": "part",
+          "fstype": "apfs",
+          "label": "A001",
+          "uuid": "0D5C3F4A-8B6E-4C7D-9E21-5A7B1C3D9F02",
+          "size": 1000203091968,
+          "rm": false,
+          "hotplug": true,
+          "tran": null,
+          "vendor": null,
+          "model": null
+        }
+      ]
+    }
+  ]
+}

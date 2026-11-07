@@ -117,7 +117,7 @@ A poller runs `lsblk` every 3 s and diffs the result against the last snapshot. 
 **Mounting**
 
 - Mount with `mount -o ro -t <fs> <dev> /media/aim/<volume-id>`.
-- Map `ntfs` to `ntfs3`. `vfat` and `exfat` use the kernel drivers.
+- Map `ntfs` to `ntfs3`. `vfat` and `exfat` use the kernel drivers. `hfsplus` (a Mac-formatted recorder drive) mounts read-only where the host kernel has the `hfsplus` module. An `apfs` volume is not mounted at all (Linux has no APFS driver): `open` fails before any mount call and the device reads `error` with the message "APFS is not supported".
 - If `require_dcim` is on and the root holds none of the known camera folders (`DCIM`, `PRIVATE/M4ROOT`, `PRIVATE/AVCHD`, `XDROOT`, `CONTENTS`, the audio recorders' `FOLDER01` to `FOLDER10`, `STEREO`, `4CH` and `MULTI`, matched in any letter case; a top level with `.RDM` folders or `.braw` files counts too), unmount and mark the device "No camera folders (DCIM, PRIVATE/M4ROOT, …)". No job is created.
 - When a device disappears, run `umount -l` on its mountpoint and fail any running job with "Device removed".
 - Unmount after a job when `unmount_when_done` is on. Never power off the device.

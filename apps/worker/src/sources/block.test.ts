@@ -2,7 +2,11 @@ import { readFileSync } from 'node:fs';
 import { access, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { migrateDb, openDb } from '@aim/core/db';
 import type { DeviceInfo } from '@aim/core/plugins';
+import { defaultSettings } from '@aim/core/settings';
+import { Bus } from '../bus.ts';
+import { DeviceManager } from '../devices.ts';
 import { LSBLK_ARGS } from '../lsblk.ts';
 import type { Runner } from '../sys.ts';
 import { BlockSource, mountFsType } from './block.ts';
@@ -222,6 +226,24 @@ describe('BlockSource.open', () => {
     expect(calls[0]!.args.slice(0, 4)).toEqual(['-o', 'ro', '-t', 'ntfs3']);
   });
 
+  it('mounts an HFS+ volume read-only as hfsplus (a Mac-formatted recorder drive)', async () => {
+    const { calls, runner } = recorder('{}');
+    const src = new BlockSource({ run: runner, mountRoot });
+    const mp = path.join(mountRoot, 'ABCD-1234');
+    await src.open(dev({ fstype: 'hfsplus' }));
+    expect(calls).toEqual([
+      { cmd: 'mount', args: ['-o', 'ro', '-t', 'hfsplus', '/dev/sdb1', mp], allowNonZero: undefined },
+    ]);
+  });
+
+  it('refuses an APFS volume before any mount call or mount directory', async () => {
+    const { calls, runner } = recorder('{}');
+    const src = new BlockSource({ run: runner, mountRoot });
+    await expect(src.open(dev({ fstype: 'apfs' }))).rejects.toThrow('APFS is not supported');
+    expect(calls).toEqual([]);
+    expect(await exists(path.join(mountRoot, 'ABCD-1234'))).toBe(false);
+  });
+
   it('sanitises the id into a safe directory name', async () => {
     const { calls, runner } = recorder('{}');
     const src = new BlockSource({ run: runner, mountRoot });
@@ -331,5 +353,31 @@ describe('BlockSource.forceUnmount', () => {
     expect(calls).toEqual([
       { cmd: 'umount', args: ['-l', path.join(mountRoot, 'ABCD-1234')], allowNonZero: true },
     ]);
+  });
+});
+
+describe('an APFS volume in the device manager', () => {
+  it('reads "APFS is not supported" as the device row, with no mount attempted', async () => {
+    const db = openDb(':memory:');
+    migrateDb(db);
+    try {
+      const { calls, runner } = recorder(fixtureText('apfs-drive'));
+      const dm = new DeviceManager({
+        sources: [new BlockSource({ run: runner, mountRoot })],
+        db,
+        bus: new Bus(),
+        settings: () => defaultSettings(),
+        enqueue: async () => 1,
+        onDeviceRemoved: () => {},
+        now: () => Date.parse('2026-01-01T00:00:00Z'),
+        log: () => {},
+      });
+      await dm.tick();
+      const device = dm.get('0D5C3F4A-8B6E-4C7D-9E21-5A7B1C3D9F02');
+      expect(device).toMatchObject({ state: 'error', message: 'APFS is not supported' });
+      expect(calls.map((c) => c.cmd)).toEqual(['lsblk']);
+    } finally {
+      db.sqlite.close();
+    }
   });
 });

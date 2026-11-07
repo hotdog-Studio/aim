@@ -16,6 +16,11 @@ const MOUNT_TIMEOUT_MS = 30_000;
 /** `umount -l` detaches at once; a hang here is a wedged kernel or reader, not a busy card. */
 const UMOUNT_TIMEOUT_MS = 30_000;
 
+/** What `lsblk` and `blkid` (util-linux 2.38: `TYPE=apfs`) call an APFS volume. */
+const APFS_FSTYPE = 'apfs';
+/** The drive's message: a Mac-formatted APFS drive, which Linux has no driver for. */
+const APFS_MESSAGE = 'APFS is not supported';
+
 /** The kernel driver name for `mount -t`; the in-kernel NTFS driver is ntfs3. */
 export function mountFsType(fstype: string): string {
   return fstype === 'ntfs' ? 'ntfs3' : fstype;
@@ -120,6 +125,9 @@ export class BlockSource implements Source {
     if (dev.fstype === undefined || dev.devPath === undefined) {
       throw new Error(`device ${dev.id} has no filesystem type or device path to mount`);
     }
+    // Linux has no APFS driver: say so, rather than let `mount` print its own error. The device
+    // manager shows an open failure as the card's error message.
+    if (dev.fstype === APFS_FSTYPE) throw new Error(APFS_MESSAGE);
     const mp = this.mountPoint(dev.id);
     await mkdir(mp, { recursive: true });
     await this.run('mount', ['-o', 'ro', '-t', mountFsType(dev.fstype), dev.devPath, mp], { timeoutMs: MOUNT_TIMEOUT_MS });
