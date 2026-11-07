@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Tags } from 'exiftool-vendored';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { writeTinyJpeg, writeTinyMp4, writeTinyWav } from '../../../test/helpers/media.ts';
+import { writeTinyJpeg, writeTinyM4a, writeTinyMp4, writeTinyWav } from '../../../test/helpers/media.ts';
 import { applyOffset, endExiftool, getExiftool, isSuspiciousDate, readDates, wallClockFromExif } from './dates.ts';
 
 let dir: string;
@@ -170,8 +170,33 @@ describe('readDates for audio', () => {
     expect(r?.taken).toEqual({ year: 2026, month: 10, day: 24, hour: 0, minute: 30, second: 12 });
   });
 
-  it('renders the zoneless QuickTime date of an m4a (stored as UTC) in the worker zone, like a video', async () => {
-    const p = join(dir, 'REC0001.m4a');
+  describe('a real m4a (ftyp brand M4A, MIME audio/mp4)', () => {
+    const CREATED = Date.UTC(2026, 9, 23, 12, 30, 0);
+
+    it('reads its zoneless QuickTime creation time as UTC and shows it in the worker zone, like a video', async () => {
+      const p = join(dir, 'REC0001.m4a');
+      await writeTinyM4a(p, CREATED);
+      const [nz] = await readDates([{ path: p, mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'Pacific/Auckland' });
+      expect(nz).toMatchObject({ source: 'exif', taken: { year: 2026, month: 10, day: 24, hour: 1, minute: 30, second: 0 } });
+    });
+
+    it('is the UTC clock itself in a UTC worker', async () => {
+      const p = join(dir, 'REC0002.m4a');
+      await writeTinyM4a(p, CREATED);
+      const [utc] = await readDates([{ path: p, mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'UTC' });
+      expect(utc?.taken).toEqual({ year: 2026, month: 10, day: 23, hour: 12, minute: 30, second: 0 });
+    });
+
+    it('has the MIME type ExifTool gives an audio file, which exiftool-vendored does not treat as video', async () => {
+      const p = join(dir, 'REC0003.m4a');
+      await writeTinyM4a(p, CREATED);
+      const tags = await getExiftool().read(p, { readArgs: ['-fast'] });
+      expect([tags.MIMEType, (tags.CreateDate as { inferredZone?: boolean } | undefined)?.inferredZone]).toEqual(['audio/mp4', false]);
+    });
+  });
+
+  it('regression pin: an isom MP4 renamed .m4a is a video to ExifTool and keeps converting', async () => {
+    const p = join(dir, 'REC0004.m4a');
     await writeTinyMp4(p);
     await getExiftool().write(p, { CreateDate: '2026:10:23 12:30:00' }, { writeArgs: ['-overwrite_original'] });
     const [nz] = await readDates([{ path: p, mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'Pacific/Auckland' });
@@ -183,6 +208,15 @@ describe('readDates for audio', () => {
     const read = async (): Promise<Tags> => ({ CreateDate: inferred, MIMEType: mime }) as unknown as Tags;
     const [r] = await readDates([{ path: 'x', mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'Pacific/Auckland', read });
     expect(r?.taken).toMatchObject({ day: 24, hour: 1, minute: 30 });
+  });
+
+  it('reads the zoneless date of an audio/x-m4a file as UTC too, and a date with an explicit zone as written', async () => {
+    const zoneless = { year: 2026, month: 10, day: 23, hour: 12, minute: 30, second: 0, inferredZone: false };
+    const zoned = { ...zoneless, zone: 'UTC+2' };
+    const at = (date: unknown) => readDates([{ path: 'x', mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'Pacific/Auckland', read: async () => ({ CreateDate: date, MIMEType: 'audio/x-m4a' }) as unknown as Tags });
+    const [a] = await at(zoneless);
+    const [b] = await at(zoned);
+    expect([a?.taken?.day, a?.taken?.hour, b?.taken?.day, b?.taken?.hour]).toEqual([24, 1, 23, 12]);
   });
 
   it('keeps an inferred zone of an audio/x-wav file as written: only QuickTime audio is converted', async () => {

@@ -126,7 +126,9 @@ Nothing is imported until a destination is set up:
    AIM has seen, with its nickname and any rules of its own.
 
 By default a card is imported as soon as it is detected, only when it has a known camera folder (`DCIM`, `PRIVATE/M4ROOT`, `PRIVATE/AVCHD`, `XDROOT`, `CONTENTS`, a Zoom recorder's `FOLDER01` to `FOLDER10`, `STEREO`, `4CH` or `MULTI`, a RED `.RDM` folder or a Blackmagic `.braw` file), and is
-unmounted when its import ends. Settings changes these under Import behaviour. A camera has nothing
+unmounted when its import ends. Settings changes these under Import behaviour. A Tascam DR recorder keeps its
+takes in a `MUSIC` folder, which every phone, stick and MP3 player has too, so it is not a known camera folder: turn
+"Only camera folders" off for that card (its rules on the Cards page). A camera has nothing
 to unmount, so it reads `Safe to remove` after every import that did not fail. Notifications (ntfy,
 Gotify or a webhook) are added under Notifications. Without one, finished imports, problems and
 system errors still appear on the Notifications page, as a toast, on the bell's count and as a red

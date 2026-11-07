@@ -257,8 +257,13 @@ describe('an exporter that owes no file in this job', () => {
       expect([audioOnly.job.status, audioOnly.errors, audioOnly.newSystemErrors]).toEqual(['success', [], 0]);
     });
 
+    it('says in the job log that it was skipped, as an info line', () => {
+      const lines = worker.db.select().from(jobLog).where(eq(jobLog.job_id, audioOnly.job.id)).all();
+      expect(lines.filter((r) => r.line?.startsWith('cloud: skipped')).map((r) => [r.level, r.line])).toEqual([['info', 'cloud: skipped — no file of this job is its to take']]);
+    });
+
     it('shows it skipped while the folder instance is done', () => {
-      expect(audioOnly.shown.map((x) => [x.id, x.status])).toEqual([['nas', 'done'], ['cloud', 'skipped']]);
+      expect(audioOnly.shown.map((x) => [x.id, x.status, x.files_total])).toEqual([['nas', 'done', 2], ['cloud', 'skipped', 0]]);
     });
   });
 

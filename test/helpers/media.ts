@@ -28,14 +28,10 @@ function box(type: string, payload: Buffer): Buffer {
   return Buffer.concat([head, payload]);
 }
 
-/** Writes a structurally valid (not playable) MP4: ftyp(isom) + moov(mvhd). */
-export async function writeTinyMp4(path: string): Promise<void> {
-  const ftyp = Buffer.alloc(16);
-  ftyp.write('isom', 0, 'latin1'); // major brand
-  ftyp.writeUInt32BE(512, 4); // minor version
-  ftyp.write('isom', 8, 'latin1');
-  ftyp.write('mp41', 12, 'latin1');
-  const mvhd = Buffer.alloc(100); // version 0 + flags, then 96 bytes of fields
+/** The QuickTime movie header: version 0 + flags, then 96 bytes of fields; `createdAt` (epoch ms, UTC) fills creation_time. */
+function mvhdBox(createdAt?: number): Buffer {
+  const mvhd = Buffer.alloc(100);
+  if (createdAt !== undefined) mvhd.writeUInt32BE(Math.round((createdAt - Date.UTC(1904, 0, 1)) / 1000), 4); // creation_time: seconds since 1904
   mvhd.writeUInt32BE(1000, 12); // timescale
   mvhd.writeUInt32BE(0x00010000, 20); // rate 1.0
   mvhd.writeUInt16BE(0x0100, 24); // volume 1.0
@@ -43,7 +39,29 @@ export async function writeTinyMp4(path: string): Promise<void> {
   mvhd.writeUInt32BE(0x00010000, 52);
   mvhd.writeUInt32BE(0x40000000, 68);
   mvhd.writeUInt32BE(2, 96); // next track id
-  await writeFile(path, Buffer.concat([box('ftyp', ftyp), box('moov', box('mvhd', mvhd))]));
+  return box('mvhd', mvhd);
+}
+
+/** Writes a structurally valid (not playable) MP4: ftyp(isom) + moov(mvhd). */
+export async function writeTinyMp4(path: string): Promise<void> {
+  const ftyp = Buffer.alloc(16);
+  ftyp.write('isom', 0, 'latin1'); // major brand
+  ftyp.writeUInt32BE(512, 4); // minor version
+  ftyp.write('isom', 8, 'latin1');
+  ftyp.write('mp41', 12, 'latin1');
+  await writeFile(path, Buffer.concat([box('ftyp', ftyp), box('moov', mvhdBox())]));
+}
+
+/**
+ * Writes a structurally valid (not playable) M4A: ftyp with the `M4A ` brand, which ExifTool reports as `audio/mp4`,
+ * and a movie header whose creation_time is `createdAt` (epoch ms): the QuickTime CreateDate, stored as UTC.
+ */
+export async function writeTinyM4a(path: string, createdAt: number): Promise<void> {
+  const ftyp = Buffer.alloc(16);
+  ftyp.write('M4A ', 0, 'latin1'); // major brand
+  ftyp.write('M4A ', 8, 'latin1');
+  ftyp.write('mp42', 12, 'latin1');
+  await writeFile(path, Buffer.concat([box('ftyp', ftyp), box('moov', mvhdBox(createdAt))]));
 }
 
 /** The Broadcast Wave `bext` chunk's date and time (EBU Tech 3285): `YYYY-MM-DD`, `HH:MM:SS`. */

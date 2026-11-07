@@ -73,7 +73,10 @@ export async function exportPhase(st: JobState, card: MountedCard): Promise<void
   if (first.length === 0) return;
   st.progress.instances(card.instances, itemsOf(first).length);
   const owing = card.instances.filter((instance) => exportable(st, instance.id).length > 0);
-  for (const instance of card.instances) if (!owing.includes(instance)) st.progress.status(instance.id, 'skipped');
+  for (const instance of card.instances.filter((i) => !owing.includes(i))) {
+    st.progress.skip(instance.id);
+    st.log('info', `${instance.name}: skipped — no file of this job is its to take`);
+  }
   const prepared = await Promise.all(
     owing.map(async (instance): Promise<Prepared> => ({
       instance,

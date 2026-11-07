@@ -605,13 +605,16 @@ A field recorder is a card like any other: AIM reads it read-only and imports wh
   the same goes for any recorder that writes elsewhere.
 - `wav`, `bwf`, `flac`, `mp3` and `m4a` import by default. A Broadcast Wave is dated from its `bext`
   origination date and time; any other audio file takes its modified time. An m4a carries a zoneless QuickTime date,
-  which is UTC: it is shown in the worker's time zone, as a video's is.
+  which is UTC: AIM reads it as UTC and shows it in the worker's time zone, as a video's is (ExifTool gives the date no
+  zone for audio, so AIM supplies the UTC).
 - A `.wav` beside a photo or video with the same name (a camera's voice memo, `DSC00001.JPG` with
   `DSC00001.WAV`) stays that file's sidecar, copied with it when the folder exporter's `sidecars` is on, and is
   never imported as audio of its own, whether or not sidecars are copied. A `.wav` with no such partner is audio.
 - Audio goes to the folder exporter's `audio_root` (see [Destinations](#destinations)). Immich takes no audio: an
   Immich instance is never handed a recording, and a job whose files only Immich could take ends `success`,
-  with those files `skipped` for the reason `not_taken`. Add a Folder or rclone instance to keep them.
+  with those files `skipped` for the reason `not_taken`. Add a Folder or rclone instance to keep them. An instance that
+  has no file to take in a job is not validated; it shows `skipped` on the dashboard and the job log says
+  `<name>: skipped — no file of this job is its to take`.
 - The Summary tiles read "Photos / videos / audio". Settings > Transforms offers an Audio box beside Photos and
   Videos; a new transform leaves it off.
 

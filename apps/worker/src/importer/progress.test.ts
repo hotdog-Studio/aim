@@ -25,6 +25,13 @@ describe('JobProgress', () => {
     expect(view).toMatchObject({ phase: 'scanning', files_total: 5, bytes_total: 1000 });
   });
 
+  it('shows an instance with nothing to export as skipped with no files, others unchanged', () => {
+    const { progress, view } = setup();
+    progress.instances([{ id: 'nas', name: 'NAS' }, { id: 'cloud', name: 'Cloud' }], 4);
+    progress.skip('cloud');
+    expect(view.exporters?.map((x) => [x.id, x.status, x.files_total])).toEqual([['nas', 'pending', 4], ['cloud', 'skipped', 0]]);
+  });
+
   it('counts chunk deltas as they move and a reported file once, with rate and ETA', () => {
     const { progress, view, tick } = setup();
     progress.totals(2, 1000);

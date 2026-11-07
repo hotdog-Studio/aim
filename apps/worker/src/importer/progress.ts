@@ -85,6 +85,15 @@ export class JobProgress {
     this.emit();
   }
 
+  /** The instance has no file to export in this job: shown skipped, with none of the job's files counted for it. */
+  skip(id: string): void {
+    const tally = this.tallies.get(id);
+    if (tally === undefined) return;
+    tally.entry.status = 'skipped';
+    tally.entry.files_total = 0;
+    this.emit();
+  }
+
   status(id: string, status: ExporterProgress['status']): void {
     const tally = this.tallies.get(id);
     if (tally === undefined) return;

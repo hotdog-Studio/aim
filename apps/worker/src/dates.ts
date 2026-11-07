@@ -83,17 +83,22 @@ function exifDate(tags: Tags): ExifDateTime | undefined {
   return undefined;
 }
 
-/** Video, and the audio kept in the same QuickTime container (an m4a): their zoneless dates are UTC. */
-const isQuickTimeMime = (mime: unknown): boolean =>
-  typeof mime === 'string' && (mime.startsWith('video/') || mime === 'audio/mp4' || mime === 'audio/x-m4a');
+/** QuickTime audio (an m4a): the same container as a video, with the same zoneless UTC `creation_time`. */
+const isQuickTimeAudio = (mime: unknown): boolean => mime === 'audio/mp4' || mime === 'audio/x-m4a';
 
 /**
  * The capture wall clock. Photos keep the time as written, whatever zone the tag carries.
- * QuickTime stores zoneless UTC; when exiftool-vendored inferred the zone for a video or an m4a
- * (its `defaultVideosToUTC` path), the instant is rendered in `tz` instead.
+ * QuickTime stores zoneless UTC. exiftool-vendored infers that zone only for a `video/` MIME type
+ * (`defaultVideosToUTC`), and the instant is then rendered in `tz`. An m4a (`audio/mp4`) has the same
+ * UTC date but comes back with no zone and nothing inferred, so its date is read as UTC here and rendered the same way.
  */
 function takenWallClock(dt: ExifDateTime, tags: Tags, tz?: string): WallClock {
-  if (isQuickTimeMime(tags.MIMEType) && dt.inferredZone === true) return wallClockFromEpoch(dt.toMillis(), tz);
+  const { MIMEType: mime } = tags;
+  const video = typeof mime === 'string' && mime.startsWith('video/');
+  if ((video || isQuickTimeAudio(mime)) && dt.inferredZone === true) return wallClockFromEpoch(dt.toMillis(), tz);
+  if (isQuickTimeAudio(mime) && dt.zone === undefined) {
+    return wallClockFromEpoch(Date.UTC(dt.year, dt.month - 1, dt.day, dt.hour, dt.minute, dt.second ?? 0), tz);
+  }
   return wallClockFromExif(dt);
 }
 
