@@ -610,7 +610,7 @@ describe('DeviceManager', () => {
   it('still reaches not_camera when closing the session throws', async () => {
     const session: SourceSession = {
       ...okSession('x'),
-      hasDcim: async () => false,
+      hasCameraFolders: async () => false,
       close: async () => {
         throw new Error('umount busy');
       },
@@ -781,7 +781,7 @@ describe('the add-time gate after its open resolves', () => {
     });
     const session: SourceSession = {
       ...okSession(id),
-      hasDcim: () => {
+      hasCameraFolders: () => {
         started = true;
         return result;
       },
@@ -826,7 +826,7 @@ describe('the add-time gate after its open resolves', () => {
     const ticking = dm.tick();
     await opened();
     db.update(volumes).set({ rules: JSON.stringify({ require_dcim: false }) }).where(eq(volumes.id, 'slow')).run();
-    pending[0]?.resolve({ ...okSession('slow'), hasDcim: async () => false });
+    pending[0]?.resolve({ ...okSession('slow'), hasCameraFolders: async () => false });
     await ticking;
     expect(enqueued).toEqual([['slow', 'auto']]);
     expect(dm.get('slow')).toMatchObject({ state: 'importing', jobId: 1 });
@@ -1143,7 +1143,7 @@ describe('busy cameras (R149)', () => {
       poll: async () => [{ id: ID, sourceKind: 'ptp', sourceInstance: 'ptp', port: 'usb:001,004' }],
       open: async () => ({
         ...okSession(ID),
-        hasDcim: async () => {
+        hasCameraFolders: async () => {
           if (listBusy) throw new BusyError();
           return true;
         },
@@ -1177,7 +1177,7 @@ describe('busy cameras (R149)', () => {
       poll: async () => [{ id: ID, sourceKind: 'ptp', sourceInstance: 'ptp', port: 'usb:001,004' }],
       open: async () => ({
         ...okSession(ID),
-        hasDcim: async () => {
+        hasCameraFolders: async () => {
           throw new Error("Cannot list the camera: Error (-7: 'PTP I/O Error')");
         },
         close: async () => {
@@ -2092,7 +2092,7 @@ describe('what a source declares decides what the manager does (capabilities)', 
   });
 
   it('asks for camera folders only when the source has them', async () => {
-    const noDcim: SourceSession = { ...okSession('w1'), hasDcim: async () => false };
+    const noDcim: SourceSession = { ...okSession('w1'), hasCameraFolders: async () => false };
     settingsDoc.general.auto_import = false;
     const plain = make([dropIn('w1', { session: noDcim })]);
     await plain.tick();
@@ -2216,7 +2216,8 @@ describe('a drop-in source (dir-source.mjs) through a real worker', () => {
       prepare: async (fakeDir) => {
         const configDir = path.dirname(fakeDir);
         dest = path.join(configDir, 'dest');
-        const shoot = path.join(configDir, 'studio', 'shoot1', 'DCIM', '100X');
+        // No camera folder: the drop-in has no cameraFolders, so nothing gates it or narrows its scan.
+        const shoot = path.join(configDir, 'studio', 'shoot1', 'Backup', '2026');
         await mkdir(shoot, { recursive: true });
         await writeFile(path.join(shoot, 'A.JPG'), TINY_JPEG);
         await mkdir(path.join(configDir, 'plugins'), { recursive: true });
@@ -2281,7 +2282,7 @@ describe('a drop-in source (dir-source.mjs) through a real worker', () => {
 function okSession(volumeId: string): SourceSession {
   return {
     volumeId,
-    hasDcim: async () => true,
+    hasCameraFolders: async () => true,
     list: async function* () {},
     materialize: async () => '',
     close: async () => {},

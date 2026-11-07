@@ -118,7 +118,7 @@ A poller runs `lsblk` every 3 s and diffs the result against the last snapshot. 
 
 - Mount with `mount -o ro -t <fs> <dev> /media/aim/<volume-id>`.
 - Map `ntfs` to `ntfs3`. `vfat` and `exfat` use the kernel drivers.
-- If `require_dcim` is on and there's no `DCIM/` at the root, unmount and mark the device "Not a camera card". No job is created.
+- If `require_dcim` is on and the root holds none of the known camera folders (`DCIM`, `PRIVATE/M4ROOT`, `PRIVATE/AVCHD`, `XDROOT`, `CONTENTS`, matched in any letter case; a top level with `.RDM` folders or `.braw` files counts too), unmount and mark the device "No camera folders (DCIM, PRIVATE/M4ROOT, …)". No job is created.
 - When a device disappears, run `umount -l` on its mountpoint and fail any running job with "Device removed".
 - Unmount after a job when `unmount_when_done` is on. Never power off the device.
 
@@ -127,7 +127,7 @@ A poller runs `lsblk` every 3 s and diffs the result against the last snapshot. 
 | State | Meaning |
 | --- | --- |
 | detected | Seen, not yet mounted |
-| not\_camera | No DCIM folder and `require_dcim` is on |
+| not\_camera | No known camera folder and `require_dcim` is on |
 | ignored | UUID is in the ignore list |
 | waiting | Auto-import is off; waiting for a manual import |
 | importing | A job is running |
@@ -149,7 +149,7 @@ export interface SourceType<C extends z.ZodType = z.ZodType> {
 export interface SourceCapabilities {
   mounts: boolean;         // AIM mounts and unmounts its cards: cleanup() runs at start, forceUnmount() when a card leaves mid-job
   camera: boolean;         // one job at a time, released after every job; "Camera busy or locked"
-  cameraFolders: boolean;  // the card must hold DCIM while require_dcim is on, else "Not a camera card"
+  cameraFolders: boolean;  // the card must hold a known camera folder while require_dcim is on, else "No camera folders"
   removable: boolean;      // "Safe to remove", Unmount and card.removable apply
 }
 export interface Source {
@@ -162,8 +162,8 @@ export interface Source {
 export interface SourceSession {
   volumeId: string;                              // FS UUID, camera serial, drop-<folder>, upload-<browser id>
   root?: string;                                 // set when files are read in place (block, drop); a download source has none
-  kind?: 'drop' | 'upload';                      // the scan walks the whole volume, whatever require_dcim says
-  hasDcim(): Promise<boolean>;                   // asked only of a source whose type has `cameraFolders`
+  kind?: 'drop' | 'upload';                      // set by the sources that are neither a mount nor a camera
+  hasCameraFolders(): Promise<boolean>;          // asked only of a source whose type has `cameraFolders`; the scan keeps only those folders' files for such a source
   list(): AsyncIterable<SourceFile>;             // relpath, size, mtime
   materialize(f: SourceFile, workDir: string): Promise<string>; // local path to read from
   materializeMany?(files: SourceFile[], workDir: string): AsyncIterable<Materialized>; // a camera's batches
@@ -179,7 +179,7 @@ export interface SourceSession {
 - **PTP/MTP source** (cameras in PTP mode; phones and action cams in MTP / file-transfer mode), using the `gphoto2` CLI through `sys.ts`:
   - **Detect:** run `gphoto2 --auto-detect` on each poll alongside `lsblk`. It lists the model and USB port.
   - **Identity:** the serial number from `gphoto2 --port <port> --summary`, so the volume ID stays stable across ports. It falls back to model plus port.
-  - **List:** `--list-files` gives folder, name, size and time. The existing dedupe key works unchanged. `require_dcim` matches `/store_*/DCIM`.
+  - **List:** `--list-files` gives folder, name, size and time. The existing dedupe key works unchanged. `require_dcim` matches a known camera folder under the store (`/store_*/DCIM`, `/store_*/PRIVATE/M4ROOT`, …).
   - **Read:** download only the new files (`--get-file` in batches) into the per-job work dir, then run the normal pipeline from there. Work-dir files are deleted after the job.
   - **Read-only:** never pass `--delete-*`, `--set-config` or capture commands.
   - **Speed:** about 10–40 MB/s, shown as a `downloading` phase. A card reader is still faster for big video dumps.
@@ -210,7 +210,7 @@ Each job runs scan, then diff, then dates, then export, then record, then unmoun
 
 **1. Scan**
 
-- Walk `DCIM/` (or the whole volume if `require_dcim` is off). Skip hidden files. A drop folder is always walked whole; an upload is not walked at all, its manifest is the inventory.
+- Walk the known camera folders (`DCIM`, `PRIVATE/M4ROOT`, `PRIVATE/AVCHD`, `XDROOT`, `CONTENTS`, a RED `.RDM` folder, a Blackmagic `.braw` file at the top level), or the whole volume if `require_dcim` is off or the source has no `cameraFolders`; files outside them get no row. Skip hidden files. A drop folder is always walked whole; an upload is not walked at all, its manifest is the inventory.
 - Keep files whose extension (case-insensitive) is in the `extensions` setting.
 - Default extensions: `jpg jpeg heic heif png dng cr2 cr3 nef arw raf orf rw2 mp4 mov mts m2ts insv insp mxf braw r3d crm nev avi mkv 3gp 360 hif mpo gpr iiq 3fr fff pef nrw srw rwl x3f`. Leave out `lrv` and `thm` (GoPro proxies and thumbnails) and `ari` (ARRI media needs Codex's own software to read). Video among them: `mp4 mov mts m2ts insv avi mkv 3gp mxf braw r3d crm nev 360`; every other type is a photo. The pro and RAW types came in Sprint 13: `mxf` (Panasonic P2, Sony XDCAM), `braw` (Blackmagic), `r3d` (RED), `crm` (Canon Cinema EOS), `nev` (Nikon), `360` (GoPro Max), `hif` (HEIF), `mpo` (3DS) and the RAW formats `gpr iiq 3fr fff pef nrw srw rwl x3f` (a `raw_subfolder` layout puts them with the other RAW files).
 - A stored `extensions` that equals the previous default (`jpg jpeg heic heif png dng cr2 cr3 nef arw raf orf rw2 mp4 mov mts m2ts insv insp`) is the default saved long ago, not a choice: it reads as the current default, and the next save of Settings stores it. Any other stored list is left alone; Settings then says "Your list leaves out types AIM now imports by default: …" and offers a button that adds them to the field (unsaved until Save). A per-card `extensions` override is a different setting and is never migrated.
@@ -441,7 +441,7 @@ Any card can override the global pipeline. A camera card can go to Immich plus t
 | Per-exporter Immich album template | `{date} DJI` |
 | Per-exporter rclone destination path | `b2:photos/drone` |
 | Auto-import | Off: always wait for a manual import |
-| Require DCIM | Off, for recorders that write to the card root |
+| Only camera folders | Off, for recorders that write to the card root |
 | Extensions | Add `.wav` for an audio recorder |
 | Clock offset | `+1h` for a camera stuck on GMT |
 
@@ -861,7 +861,7 @@ Show everything inline by default. "See details…" is used only on really long 
 **Settings** (`/settings`)
 
 - Grouped into sections, saved per section, with validation errors shown under each field. Groups:
-  1. **Import behaviour**: auto-import, require DCIM, unmount when done, extensions, the drop folder's settle and rescan times, how long an upload waits for a quiet browser.
+  1. **Import behaviour**: auto-import, only camera folders, unmount when done, extensions, the drop folder's settle and rescan times, how long an upload waits for a quiet browser.
   2. **Exporters**: an ordered list of instances (drag to reorder) with enable toggles and Add exporter (choose a type). Each instance shows its full form directly (enable toggle, name, fields, last test result), generated from its JSON Schema, with a Test button where supported. Plugin load errors show at the top. First run starts with no exporters enabled; until one is, auto-import never starts and the dashboard shows the paused banner.
   3. **Folder layout** (inside a folder instance): a root picker with free space, a preset dropdown, folder and filename template fields with a clickable token palette, split and date options, verify mode, and a live tree preview.
   4. **Notifications**: an "AIM" row above the instances with the five event checkboxes for what the Notifications page keeps (`inbox_events`, "Kept on the Notifications page"), then the notifier instances, their event checkboxes, title and body templates, and a Send test button.
@@ -891,7 +891,7 @@ All settings are editable in the UI. An env var of the same name in caps (e.g. `
 | Key | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `auto_import` | bool | `true` | Start a job as soon as a card is detected. No job starts while no exporter is enabled |
-| `require_dcim` | bool | `true` | Only treat volumes with `DCIM/` as camera cards |
+| `require_dcim` | bool | `true` | Settings label "Only camera folders" (the stored key is unchanged). Only treat volumes with a known camera folder as camera cards (`DCIM`, `PRIVATE/M4ROOT`, `PRIVATE/AVCHD`, `XDROOT`, `CONTENTS`, a RED `.RDM` folder or a Blackmagic `.braw` file), and import only the files under them. A drop folder and an upload are never held to it |
 | `unmount_when_done` | bool | `true` | Unmount after all exporters finish |
 | `extensions` | string | see Import pipeline | Comma-separated, case-insensitive. A stored copy of the previous default reads as the current one; Settings offers to add the default types a customised list leaves out |
 | `poll_interval_s` | int | `3` | 1–30 |

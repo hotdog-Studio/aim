@@ -1,7 +1,7 @@
 import { and, asc, eq, gt, inArray, isNotNull, lt, or } from 'drizzle-orm';
 import { importedFileExporters, importedFiles, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
-import { extOf, mediaKindOf } from '@aim/core/media';
+import { extOf, isCameraPath, mediaKindOf } from '@aim/core/media';
 import type { SourceFile, SourceSession } from '@aim/core/plugins';
 import { compareCodeUnits, isHiddenPath } from './sources/walk.ts';
 
@@ -202,9 +202,12 @@ function stemKey(relpath: string): string {
   return (dot > slash ? relpath.slice(0, dot) : relpath).toLowerCase();
 }
 
-/** True when the top-level directory is DCIM, in any letter case. */
-function inDcim(relpath: string): boolean {
-  return relpath.split('/')[0]?.toUpperCase() === 'DCIM';
+/**
+ * True for an entry the camera-folders rule keeps: a file under a camera root (`isCameraPath`), or an
+ * unreadable directory that is one, which is inventoried as failed rather than dropped unseen.
+ */
+function inCameraRoots(f: SourceFile): boolean {
+  return isCameraPath(f.relpath) || (f.readError !== undefined && isCameraPath(`${f.relpath}/x`));
 }
 
 /** One listed entry with its classification, extension and media kind; no sidecars yet. */
@@ -256,8 +259,8 @@ function isRootFailure(f: SourceFile): boolean {
 }
 
 /**
- * Lists the volume (DCIM only when `requireDcim`, and never for a drop folder or an upload: a
- * session with a `kind` is scanned whole), classifies every entry for the job's `instances` and
+ * Lists the volume (only the camera roots when `requireDcim`, which the caller sets only for a
+ * source that has camera folders: a drop folder or an upload is scanned whole), classifies every entry for the job's `instances` and
  * attaches sidecars to their pending parents, a file re-run for some instances included. Only a
  * drop folder's scan finds a renamed file by `bySizeMtime` (R345). Output is sorted by relpath.
  * Throws when the card root cannot be read.
@@ -276,11 +279,10 @@ export async function scanVolume(
 ): Promise<ScannedFile[]> {
   const bySizeMtime = session.kind === 'drop' ? opts.bySizeMtime : undefined;
   const entryOpts = { ...opts, volumeId: session.volumeId, bySizeMtime };
-  const requireDcim = opts.requireDcim && session.kind === undefined;
   const files: ScannedFile[] = [];
   for await (const f of session.list()) {
     if (isRootFailure(f)) throw new Error(`Cannot read the card: ${f.readError}`);
-    if (requireDcim && !inDcim(f.relpath)) continue;
+    if (opts.requireDcim && !inCameraRoots(f)) continue;
     files.push(scanEntry(f, entryOpts));
   }
   files.sort((a, b) => compareCodeUnits(a.relpath, b.relpath));

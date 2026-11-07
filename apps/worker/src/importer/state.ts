@@ -93,6 +93,8 @@ export interface MountedCard {
   readonly volume: VolumeRow;
   readonly resolved: ResolvedSettings;
   readonly session: SourceSession;
+  /** The card's source has camera folders, so "Only camera folders" applies to its scan. */
+  readonly cameraFolders: boolean;
   /** Enabled instances in `order`, narrowed to the job's own list when it names one. */
   readonly instances: ExporterInstance[];
   /** An uploader follows, so local copies compute SHA-1 on their read pass. */

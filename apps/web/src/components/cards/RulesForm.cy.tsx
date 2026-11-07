@@ -52,7 +52,7 @@ describe('<RulesForm>', () => {
     cy.contains('label', 'B2 · Path').find('input').should('have.attr', 'placeholder', 'inherits: b2:photos');
     cy.contains('S3 ·').should('not.exist'); // a type with no override offers no field
     cy.contains('label', 'Auto-import').find('select').should('have.value', 'inherit').find('option:selected').should('have.text', 'inherits: on');
-    cy.contains('label', 'Require DCIM').find('select').should('have.value', 'inherit').find('option:selected').should('have.text', 'inherits: off');
+    cy.contains('label', 'Only camera folders').find('select').should('have.value', 'inherit').find('option:selected').should('have.text', 'inherits: off');
     cy.contains('label', 'Extensions').find('input').should('have.attr', 'placeholder', 'inherits: jpg,arw,mp4');
     cy.contains('label', 'Clock offset').find('input').should('have.attr', 'placeholder', '+1h');
     cy.contains('e.g. +1h, -30m, +90s').should('be.visible');
@@ -154,7 +154,7 @@ describe('<RulesForm>', () => {
     cy.contains('label', 'NAS · Folder template').find('input').type('  Drone/{{}YYYY}  ');
     cy.contains('label', 'Immich · Album template').find('input').type('   ');
     cy.contains('label', 'B2 · Path').find('input').type('b2:drone');
-    cy.contains('label', 'Require DCIM').find('select').select('on');
+    cy.contains('label', 'Only camera folders').find('select').select('on');
     cy.contains('label', 'Extensions').find('input').type(' jpg,wav ');
     cy.contains('label', 'Clock offset').find('input').type(' -30m ');
     cy.contains('button', 'Save').click();
@@ -187,7 +187,7 @@ describe('<RulesForm>', () => {
     cy.contains('label', 'NAS').find('input[type=checkbox]').should('not.be.checked');
     cy.contains('label', 'Immich · Album template').find('input').should('have.value', '{date} DJI');
     cy.contains('label', 'Auto-import').find('select').should('have.value', 'off');
-    cy.contains('label', 'Require DCIM').find('select').should('have.value', 'on');
+    cy.contains('label', 'Only camera folders').find('select').should('have.value', 'on');
     cy.contains('label', 'Extensions').find('input').should('have.value', 'wav');
     cy.contains('label', 'Clock offset').find('input').should('have.value', '+1h');
     cy.contains('button', 'Save').click();

@@ -983,7 +983,7 @@ class DownloadSource implements Source {
     const { dir, downloads } = this;
     return {
       volumeId: 'cam-ptp',
-      hasDcim: async () => true,
+      hasCameraFolders: async () => true,
       list: () => walkDir(dir, { skipHidden: false }),
       materialize: async (f, workDir) => {
         downloads.push({ relpath: f.relpath, workDir, phase: this.phase() });
@@ -1123,7 +1123,7 @@ class BatchSource implements Source {
       file.relpath.endsWith('IMG_0002.JPG') || (this.fail !== undefined && file.relpath.endsWith(this.fail));
     return {
       volumeId: 'cam-batch',
-      hasDcim: async () => true,
+      hasCameraFolders: async () => true,
       list: async function* () {
         for await (const f of walkDir(dir, { skipHidden: false })) yield { ...f, size: LISTED_SIZE, mtime: 0 };
       },

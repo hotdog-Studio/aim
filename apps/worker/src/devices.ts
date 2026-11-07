@@ -305,7 +305,7 @@ export class DeviceManager {
   }
 
   /**
-   * An upload's card: never gated (no open, no DCIM check, no auto-import); its job is started by
+   * An upload's card: never gated (no open, no camera-folders check, no auto-import); its job is started by
    * the upload itself. Its row is written now, keeping an existing nickname.
    */
   private addUngated(key: string, info: DeviceInfo, entry: SourceEntry, message: string): VolumeRow {

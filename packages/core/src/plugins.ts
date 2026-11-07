@@ -46,7 +46,10 @@ export interface SourceCapabilities {
   mounts: boolean;
   /** One job at a time, the camera released after every job; a camera another program holds reads "Camera busy or locked". */
   camera: boolean;
-  /** The card has to hold DCIM (or a known camera folder) while `require_dcim` is on, else it reads "Not a camera card". */
+  /**
+   * The card has to hold a known camera folder (DCIM, PRIVATE/M4ROOT, … `CAMERA_ROOTS`) while `require_dcim` is on, else it reads
+   * "No camera folders"; only then is `hasCameraFolders()` asked, and only then does the scan keep just the files under those folders.
+   */
   cameraFolders: boolean;
   /** Its `done` card reads "Safe to remove", offers Unmount, and sends `card.removable`. */
   removable: boolean;
@@ -123,10 +126,12 @@ export type Materialized = { file: SourceFile; path: string } | { file: SourceFi
  * in batches; results may come in any order, and the next batch starts only when the consumer asks
  * for more, so one that stops iterating (a cancel) stops between batches.
  *
- * `kind`: set by the sources that are neither a mount nor a camera; the scan then walks the whole
- * volume whatever `require_dcim` says, and the download phase is labelled `receiving` for an upload.
+ * `hasCameraFolders`: true when the card holds a known camera folder (a RED `.RDM` folder or a Blackmagic `.braw`
+ * file at the top level too); asked only of a source whose type has `cameraFolders`.
+ * `kind`: set by the sources that are neither a mount nor a camera (they have no `cameraFolders`, so the scan
+ * walks their whole volume), and the download phase is labelled `receiving` for an upload.
  */
-export interface SourceSession { volumeId: string; root?: string; kind?: 'drop' | 'upload'; hasDcim(): Promise<boolean>; list(): AsyncIterable<SourceFile>; materialize(f: SourceFile, workDir: string): Promise<string>; materializeMany?(files: SourceFile[], workDir: string): AsyncIterable<Materialized>; close(): Promise<void> }
+export interface SourceSession { volumeId: string; root?: string; kind?: 'drop' | 'upload'; hasCameraFolders(): Promise<boolean>; list(): AsyncIterable<SourceFile>; materialize(f: SourceFile, workDir: string): Promise<string>; materializeMany?(files: SourceFile[], workDir: string): AsyncIterable<Materialized>; close(): Promise<void> }
 /**
  * `kind`: the source's type id. `cleanup`: called at start-up, for a type with `mounts`, to undo what a dead
  * process left (stale mounts); it never throws, failures go to `log`. `forceUnmount`: for a type with `mounts`,

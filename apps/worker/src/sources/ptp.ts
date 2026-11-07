@@ -1,5 +1,6 @@
 import { mkdir, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { isCameraPath } from '@aim/core/media';
 import { BusyError } from '@aim/core/plugins';
 import type { DeviceInfo, Materialized, Source, SourceCapabilities, SourceFile, SourceSession } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
@@ -31,7 +32,7 @@ const BUSY_LISTING_BACKOFF_MS = [30_000, 60_000, 120_000, 300_000];
 /** `--list-files` walks every folder of every store, and a phone can hold tens of thousands of files. */
 const LIST_TIMEOUT_MS = 5 * 60_000;
 /**
- * The DCIM check's listing stands in for the next scan's within this: an auto-import scans right
+ * The camera-folders check's listing stands in for the next scan's within this: an auto-import scans right
  * after the check, while a manual import much later lists the camera afresh.
  */
 const LISTING_REUSE_MS = 60_000;
@@ -79,7 +80,7 @@ function ptpDevice(model: string, port: string, serial: string | null, instance:
   return { id: ptpVolumeId(model, port, serial), sourceKind: 'ptp', sourceInstance: instance, port, model };
 }
 
-/** One job at a time, released after every job, DCIM-gated (the store prefix stripped); "Safe to remove" and Unmount once done, though there is nothing to mount. */
+/** One job at a time, released after every job, gated by its camera folders (the store prefix stripped); "Safe to remove" and Unmount once done, though there is nothing to mount. */
 export const PTP_CAPABILITIES: SourceCapabilities = { mounts: false, camera: true, cameraFolders: true, removable: true };
 
 /** What `--summary` said about the camera on a port. */
@@ -332,7 +333,7 @@ export class PtpSession implements SourceSession {
   private readonly now: () => number;
   /** The last listing by relpath, for a file handed back without its folder and index. */
   private listed = new Map<string, PtpFile>();
-  /** The DCIM check's listing, until the next `list()` takes it. */
+  /** The camera-folders check's listing, until the next `list()` takes it. */
   private checked: { files: PtpFile[]; at: number } | undefined;
   private readonly onBusyListing: (() => void) | undefined;
   private readonly onListed: (() => void) | undefined;
@@ -357,14 +358,14 @@ export class PtpSession implements SourceSession {
     this.onListed = deps.onListed;
   }
 
-  /** Any file under a top-level DCIM folder, in any letter case (the store prefix is stripped). */
-  async hasDcim(): Promise<boolean> {
+  /** Any file under a known camera folder (`isCameraPath`; the store prefix is stripped before matching). */
+  async hasCameraFolders(): Promise<boolean> {
     const files = await this.listFiles();
     this.checked = { files, at: this.now() };
-    return files.some((f) => /^dcim\//i.test(f.relpath));
+    return files.some((f) => isCameraPath(f.relpath));
   }
 
-  /** The camera's files; a scan right after the DCIM check takes that check's listing (once). */
+  /** The camera's files; a scan right after the camera-folders check takes that check's listing (once). */
   async *list(): AsyncIterable<PtpFile> {
     const checked = this.checked;
     this.checked = undefined;

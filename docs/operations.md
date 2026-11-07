@@ -514,7 +514,7 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
 - A camera whose file listing was busy is not asked again for 30 seconds. While its listing stays
   busy, the wait grows to 60, 120 and then 300 seconds, and stays at 300. A listing that works, or
   a re-plug, starts it over at 30 seconds.
-- Opening a newly found card and checking it for `DCIM` run outside the poll, one card at a time per
+- Opening a newly found card and checking it for camera folders run outside the poll, one card at a time per
   source.
 - A camera's open (`--summary`, up to 30 seconds) and its file listing (`--list-files`, up to
   5 minutes) hold up neither the card readers nor later polls.
@@ -609,7 +609,7 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
 
 - A camera runs one job at a time, as every card does. A second import answers
   `A job for this card is already queued or running`.
-- An auto-import reuses the file list from the `DCIM` check if its scan starts within 60 seconds of
+- An auto-import reuses the file list from the camera-folders check if its scan starts within 60 seconds of
   it. After that, the camera is listed again.
 - Only the files AIM has not imported before are downloaded, during a `downloading` phase, into
   `/config/work/<job id>`. The directory is deleted when the job ends.

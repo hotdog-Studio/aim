@@ -4,8 +4,8 @@ import { z } from 'zod';
 
 /**
  * A drop-in source for the tests: each subfolder of the configured directory is a card (`dir-<folder>`),
- * its files read in place. Declares no capabilities, so it is never gated by DCIM, never "Safe to
- * remove" and has nothing to mount. A drop-in cannot import `@aim/core`, so it writes the
+ * its files read in place. Declares no capabilities, so it is never gated by camera folders (a card
+ * with none is imported whole), never "Safe to remove" and has nothing to mount. A drop-in cannot import `@aim/core`, so it writes the
  * `SourceSession` itself.
  */
 async function* files(root, rel = '') {
@@ -58,7 +58,7 @@ export default {
       return {
         volumeId: dev.id,
         root,
-        hasDcim: async () => true,
+        hasCameraFolders: async () => true,
         list: () => files(root),
         materialize: async (f) => path.join(root, f.relpath),
         close: async () => {},

@@ -92,7 +92,7 @@ Nothing is imported until a destination is set up:
 3. `/jobs` lists every import with its counts and per-destination results. `/cards` lists every card
    AIM has seen, with its nickname and any rules of its own.
 
-By default a card is imported as soon as it is detected, only when it has a `DCIM` folder, and is
+By default a card is imported as soon as it is detected, only when it has a known camera folder (`DCIM`, `PRIVATE/M4ROOT`, `PRIVATE/AVCHD`, `XDROOT`, `CONTENTS`, a RED `.RDM` folder or a Blackmagic `.braw` file), and is
 unmounted when its import ends. Settings changes these under Import behaviour. A camera has nothing
 to unmount, so it reads `Safe to remove` after every import that did not fail. Notifications (ntfy,
 Gotify or a webhook) are added under Notifications. Without one, finished imports, problems and
@@ -254,7 +254,7 @@ which means the first start; after that Settings wins and they are ignored. Bool
 | Variable | Default | Setting |
 | --- | --- | --- |
 | `AIM_AUTO_IMPORT` | `true` | Start a job as soon as a card is detected |
-| `AIM_REQUIRE_DCIM` | `true` | Only treat volumes with a `DCIM` folder as camera cards |
+| `AIM_REQUIRE_DCIM` | `true` | Only treat volumes with a known camera folder (`DCIM`, `PRIVATE/M4ROOT`, …) as camera cards; Settings calls it "Only camera folders" |
 | `AIM_UNMOUNT_WHEN_DONE` | `true` | Unmount the card once every exporter has finished |
 | `AIM_ASK_ON_NEW_CARD` | `false` | Hold a card AIM has never seen until you import it or set its rules |
 | `AIM_EXTENSIONS` | `jpg,jpeg,heic,heif,png,dng,cr2,cr3,nef,arw,raf,orf,rw2,mp4,mov,mts,m2ts,insv,insp,mxf,braw,r3d,crm,nev,avi,mkv,3gp,360,hif,mpo,gpr,iiq,3fr,fff,pef,nrw,srw,rwl,x3f` | The extensions imported, comma-separated, case-insensitive |

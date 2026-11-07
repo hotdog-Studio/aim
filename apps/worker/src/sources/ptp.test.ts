@@ -273,7 +273,7 @@ describe('PtpSource.open', () => {
       },
       /** Opens the camera and has its DCIM check's listing come back busy. */
       listBusy: async (): Promise<void> => {
-        await expect((await source.open(CAMERA)).hasDcim()).rejects.toBeInstanceOf(BusyError);
+        await expect((await source.open(CAMERA)).hasCameraFolders()).rejects.toBeInstanceOf(BusyError);
       },
     };
   }
@@ -310,7 +310,7 @@ describe('PtpSource.open', () => {
     // An open within the second wait (60 s) finds the camera free, and its listing works.
     clock.now = 40_000;
     listing = fixture('list-files');
-    expect(await (await source.open(CAMERA)).hasDcim()).toBe(true);
+    expect(await (await source.open(CAMERA)).hasCameraFolders()).toBe(true);
     expect(await source.poll()).toEqual([CAMERA]);
 
     // The next busy listing waits 30 s again, not 120 s.
@@ -423,7 +423,7 @@ describe('PtpSession', () => {
 
     const files = await collect(s.list());
     expect(files.map((f) => [f.relpath, f.size, f.mtime])).toEqual(LISTED.map((f) => [f.relpath, f.size, 0]));
-    expect(await s.hasDcim()).toBe(true);
+    expect(await s.hasCameraFolders()).toBe(true);
     expect(argsOf(calls)).toEqual([
       ['--port', PORT, '--list-files'],
       ['--port', PORT, '--list-files'],
@@ -435,13 +435,13 @@ describe('PtpSession', () => {
     const { calls, runner } = recorder(camera());
     const s = new PtpSession({ volumeId: SERIAL_ID, port: PORT, run: runner, now: () => clock });
 
-    expect(await s.hasDcim()).toBe(true);
+    expect(await s.hasCameraFolders()).toBe(true);
     clock += 30_000;
     expect((await collect(s.list())).map((f) => f.relpath)).toEqual(LISTED.map((f) => f.relpath));
     expect(calls).toHaveLength(1);
     // A second scan lists afresh, and so does one that comes too late.
     await collect(s.list());
-    await s.hasDcim();
+    await s.hasCameraFolders();
     clock += 60_001;
     await collect(s.list());
     expect(argsOf(calls)).toEqual(Array.from({ length: 4 }, () => ['--port', PORT, '--list-files']));
@@ -450,7 +450,7 @@ describe('PtpSession', () => {
   it('rejects with BusyError when another program holds the camera as it lists; another failure names gphoto2\'s error', async () => {
     const { runner } = recorder(() => BUSY);
     await expect(collect(session(runner).list())).rejects.toBeInstanceOf(BusyError);
-    await expect(session(runner).hasDcim()).rejects.toBeInstanceOf(BusyError);
+    await expect(session(runner).hasCameraFolders()).rejects.toBeInstanceOf(BusyError);
 
     const { runner: failing } = recorder(() => NO_CAMERA);
     await expect(collect(session(failing).list())).rejects.toThrow('Cannot list the camera: Error: No camera found.');
@@ -504,11 +504,25 @@ describe('PtpSession', () => {
     expect(existsSync(path.join(work, '..', 'outside'))).toBe(false);
   });
 
-  it('finds no DCIM on a camera whose files sit elsewhere', async () => {
-    const listing = "There is 1 file in folder '/store_00010001/MISC'.\n#1     NOTES.TXT                  rd     1 KB\n";
-    const { runner } = recorder(() => listing);
-    expect(await session(runner).hasDcim()).toBe(false);
+  const oneFileIn = (folder: string, name = 'C0001.MP4'): string =>
+    `There is 1 file in folder '${folder}'.\n#1     ${name.padEnd(27)}rd     1 KB\n`;
+
+  it.each([
+    ['/store_00010001/PRIVATE/M4ROOT/CLIP', true],
+    ['/store_00010001/PRIVATE/AVCHD/BDMV/STREAM', true],
+    ['/store_00010001/PRIVATE/OTHER', false],
+    ['/store_00010001/MISC', false],
+  ])('asks for camera folders of a camera whose only media is in %s: %s', async (folder, expected) => {
+    const { runner } = recorder(() => oneFileIn(folder));
+    expect(await session(runner).hasCameraFolders()).toBe(expected);
   });
+
+  it('scans the media under /store_00010001/PRIVATE/M4ROOT/CLIP by its relpath without the store', async () => {
+    const listing = oneFileIn('/store_00010001/PRIVATE/M4ROOT/CLIP');
+    const scanned = await scanVolume(session(recorder(() => listing).runner), { requireDcim: true, extensions: new Set(['mp4']), sidecars: true, imported: new Map(), instances: ['nas'] });
+    expect(scanned.map((f) => f.relpath)).toEqual(['PRIVATE/M4ROOT/CLIP/C0001.MP4']);
+  });
+
 
   it("downloads each folder's files in calls of at most batchSize, in argument order (R147, R148)", async () => {
     const { calls, runner } = recorder(downloader(LISTED));

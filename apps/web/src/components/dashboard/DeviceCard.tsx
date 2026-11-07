@@ -32,7 +32,7 @@ type BadgeLook = Readonly<{ text: string; tone: Tone }>;
 
 const BADGES: Record<Exclude<DeviceState, 'error'>, BadgeLook> = {
   detected: { text: 'Detected', tone: 'muted' },
-  not_camera: { text: 'Not a camera card', tone: 'muted' },
+  not_camera: { text: 'No camera folders (DCIM, PRIVATE/M4ROOT, …)', tone: 'muted' },
   ignored: { text: 'Ignored', tone: 'muted' },
   waiting: { text: 'Waiting', tone: 'info' },
   importing: { text: 'Importing', tone: 'info' },

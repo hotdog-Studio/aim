@@ -1,7 +1,10 @@
 import { importedFileExporters, importedFiles, jobFiles, jobs, migrateDb, openDb, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { SourceFile, SourceSession } from '@aim/core/plugins';
+import { DEFAULT_EXTENSIONS, parseExtensions } from '@aim/core/settings';
 import { afterEach, describe, expect, it } from 'vitest';
+import { fixtureCard } from '../../../test/helpers/cards.ts';
+import { DirSession } from './sources/dir-session.ts';
 import {
   classifyFile,
   dedupeKey,
@@ -24,7 +27,7 @@ function stub(files: SourceFile[], kind?: SourceSession['kind']): SourceSession 
   return {
     volumeId: 'vol',
     kind,
-    hasDcim: () => Promise.resolve(true),
+    hasCameraFolders: () => Promise.resolve(true),
     list: async function* () {
       for (const file of files) yield file;
     },
@@ -226,6 +229,37 @@ describe('scanVolume', () => {
     expect(out.map((x) => x.relpath)).toEqual(['DCIM/100/A.JPG', 'dcim/100/B.JPG']);
   });
 
+  it('requireDcim true scans every known camera root, a RED .RDM folder and a top-level .braw file', async () => {
+    const relpaths = [
+      'PRIVATE/M4ROOT/CLIP/C0001.MP4',
+      'private/avchd/BDMV/STREAM/00000.MTS',
+      'XDROOT/Clip/C0001.MXF',
+      'CONTENTS/VIDEO/0001AB.MXF',
+      'A001_C001.RDM/A001_C001.RDC/A001_C001_001.R3D',
+      'POCKET_C0001.braw',
+    ];
+    const out = await scanVolume(stub(relpaths.map((r) => f(r))), { ...base, extensions: new Set(['mp4', 'mts', 'mxf', 'r3d', 'braw']) });
+    expect(out.map((x) => x.relpath).sort((a, b) => a.localeCompare(b))).toEqual([...relpaths].sort((a, b) => a.localeCompare(b)));
+  });
+
+  it('requireDcim true leaves out media outside the camera roots', async () => {
+    const out = await scanVolume(stub([f('Backup/IMG_1.JPG'), f('PRIVATE/OTHER/A.MP4'), f('REC001.MP4')]), base);
+    expect(out).toEqual([]);
+  });
+
+  it('requireDcim true inventories an unreadable camera root as failed', async () => {
+    const out = await scanVolume(stub([f('PRIVATE/M4ROOT', 0, 0, 'EACCES'), f('DCIM', 0, 0, 'EACCES')]), base);
+    expect(out.map((x) => [x.relpath, x.classification.status])).toEqual([
+      ['DCIM', 'failed'],
+      ['PRIVATE/M4ROOT', 'failed'],
+    ]);
+  });
+
+  it('trusts the flag: a session with a kind is scanned whole when requireDcim is false', async () => {
+    const out = await scanVolume(stub([f('IMG_1.JPG')], 'drop'), { ...base, requireDcim: false });
+    expect(out.map((x) => x.relpath)).toEqual(['IMG_1.JPG']);
+  });
+
   it('requireDcim false scans everything', async () => {
     const out = await scanVolume(stub([f('REC001.MP4'), f('DCIM/100/A.JPG')]), {
       ...base,
@@ -234,16 +268,9 @@ describe('scanVolume', () => {
     expect(out.map((x) => x.relpath)).toEqual(['DCIM/100/A.JPG', 'REC001.MP4']);
   });
 
-  it('scans an upload or a drop folder whole although requireDcim is true', async () => {
-    const upload = await scanVolume(stub([f('IMG_1.JPG'), f('DCIM/100/A.JPG')], 'upload'), base);
-    expect(upload.map((x) => x.relpath)).toEqual(['DCIM/100/A.JPG', 'IMG_1.JPG']);
-    const drop = await scanVolume(stub([f('Holiday/IMG_2.JPG')], 'drop'), base);
-    expect(drop.map((x) => x.relpath)).toEqual(['Holiday/IMG_2.JPG']);
-  });
-
   it('skips a renamed file of a drop folder by its size and mtime; a card or an upload keeps it pending (R345)', async () => {
     const bySizeMtime = new Map([[sizeMtimeKey(10, 100), { relpath: 'IMG_1.JPG', jobId: 2 }]]);
-    const opts = { ...base, bySizeMtime };
+    const opts = { ...base, requireDcim: false, bySizeMtime };
     const [drop] = await scanVolume(stub([f('Holiday/IMG_1.JPG')], 'drop'), opts);
     expect(drop?.classification).toEqual({ status: 'skipped', reason: 'already_imported', previousJobId: 2 });
     const [card] = await scanVolume(stub([f('DCIM/100/IMG_1 copy.JPG')]), opts);
@@ -254,7 +281,7 @@ describe('scanVolume', () => {
 
   it('runs a renamed file of a drop folder for an exporter added since its import; a card or an upload is unchanged', async () => {
     const bySizeMtime = new Map([[sizeMtimeKey(10, 100), { relpath: 'IMG_1.JPG', jobId: 2 }]]);
-    const opts = { ...base, bySizeMtime, imported: indexed('IMG_1.JPG', 2, new Set(['nas'])), instances: ['nas', 'backup'] };
+    const opts = { ...base, requireDcim: false, bySizeMtime, imported: indexed('IMG_1.JPG', 2, new Set(['nas'])), instances: ['nas', 'backup'] };
     const [drop] = await scanVolume(stub([f('Holiday/IMG_1.JPG')], 'drop'), opts);
     expect(drop?.classification).toEqual({ status: 'pending', only: ['backup'] });
     const [card] = await scanVolume(stub([f('DCIM/100/IMG_1 copy.JPG')]), opts);
@@ -266,6 +293,7 @@ describe('scanVolume', () => {
   it('classifies with the card’s hashes when it is given them', async () => {
     const out = await scanVolume(stub([{ relpath: 'IMG_1.JPG', size: 10, mtime: 5, xxh128: HASH }], 'upload'), {
       ...base,
+      requireDcim: false,
       imported: indexed('DCIM/100/A.JPG', 3),
       hashes: new Map([[HASH, [dedupeKey('vol', 'DCIM/100/A.JPG', 10, 100)]]]),
     });
@@ -603,5 +631,51 @@ describe('loadImportedHashes', () => {
     const again: SourceFile = { relpath: 'IMG_0001.JPG', size: 5, mtime: 2000, xxh128: HASH };
     const opts = { volumeId: 'v1', extensions, imported: loadImportedKeys(d, 'v1'), instances: ['immich'], hashes };
     expect(classifyFile(again, opts)).toEqual({ status: 'skipped', reason: 'already_imported', previousJobId: 1 });
+  });
+});
+
+describe('scanVolume over the fixture cards', () => {
+  const defaults = { ...base, extensions: parseExtensions(DEFAULT_EXTENSIONS) };
+  const pendingOf = async (card: string, opts = defaults): Promise<string[]> =>
+    (await scanVolume(new DirSession(card, fixtureCard(card), () => Promise.resolve()), opts))
+      .filter((x) => x.classification.status === 'pending')
+      .map((x) => x.relpath);
+
+  const CLIPS: Array<[string, string[]]> = [
+    ['sony-xavc', ['DCIM/100MSDCF/DSC00001.JPG', 'PRIVATE/M4ROOT/CLIP/C0001.MP4', 'PRIVATE/M4ROOT/SUB/C0001S03.MP4']],
+    ['avchd', ['PRIVATE/AVCHD/BDMV/STREAM/00000.MTS', 'PRIVATE/AVCHD/BDMV/STREAM/00001.MTS']],
+    [
+      'canon-cinema',
+      [
+        'CONTENTS/CLIPS001/A001C001_261023AB_CANON/A001C001_261023AB_CANON.MXF',
+        'CONTENTS/CLIPS001/A001C002_261023AB_CANON/A001C002_261023AB_CANON.MXF',
+      ],
+    ],
+    ['p2', ['CONTENTS/AUDIO/0001AB00.MXF', 'CONTENTS/AUDIO/0001AB01.MXF', 'CONTENTS/PROXY/0001AB.MP4', 'CONTENTS/VIDEO/0001AB.MXF']],
+    ['xdroot', ['XDROOT/Clip/C0001.MXF', 'XDROOT/Sub/C0001S01.MP4']],
+    ['braw', ['Pocket4K_2026-10-23_1042_C0001.braw', 'Pocket4K_2026-10-23_1043_C0002.braw']],
+    [
+      'red',
+      [
+        'A001_C001_0101XX.RDM/A001_C001_0101XX.RDC/A001_C001_0101XX_001.R3D',
+        'A001_C001_0101XX.RDM/A001_C001_0101XX.RDC/A001_C001_0101XX_002.R3D',
+      ],
+    ],
+  ];
+
+  it.each(CLIPS)('has every clip of the %s card pending with the default settings', async (card, expected) => {
+    expect(await pendingOf(card)).toEqual(expected);
+  });
+
+  it('lists nothing of the usb-stick card: its media is under Backup/', async () => {
+    expect(await pendingOf('usb-stick')).toEqual([]);
+  });
+
+  it('has the Backup/ media of the usb-stick card pending when the rule is off', async () => {
+    expect(await pendingOf('usb-stick', { ...defaults, requireDcim: false })).toEqual([
+      'Backup/2026/HOLIDAY.MP4',
+      'Backup/2026/IMG_0001.JPG',
+      'Backup/2026/IMG_0002.JPG',
+    ]);
   });
 });

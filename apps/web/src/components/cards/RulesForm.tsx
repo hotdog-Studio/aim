@@ -179,7 +179,7 @@ export interface RulesFormProps {
 
 /**
  * A card's rules (spec "Per-card rules"): exporters and transforms to run, one override per
- * exporter that offers one, auto-import and Require DCIM, extensions and the clock offset.
+ * exporter that offers one, auto-import and Only camera folders, extensions and the clock offset.
  * Anything left blank or on "inherits" is not part of the rules, and a form with nothing set
  * saves `rules: null`. The offset is checked here first; the worker checks the rest.
  * Disabled instances are offered too, so a rule that names one survives an unrelated save; ids
@@ -291,7 +291,7 @@ export function RulesForm({ volumeId, rules, context, onSaved }: Readonly<RulesF
           onChange={(value) => set('auto_import', value)}
         />
         <TriSelect
-          label="Require DCIM"
+          label="Only camera folders"
           value={form.require_dcim}
           inherited={context.general.require_dcim}
           onChange={(value) => set('require_dcim', value)}

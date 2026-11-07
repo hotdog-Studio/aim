@@ -75,7 +75,7 @@ describe('<DeviceCard> states', () => {
   const full = ['Import ▾', 'Unmount', 'Ignore'];
   const cases: Array<{ state: DeviceState; text: string; tone: Tone; buttons: string[]; extra?: Partial<DeviceView> }> = [
     { state: 'detected', text: 'Detected', tone: 'muted', buttons: full },
-    { state: 'not_camera', text: 'Not a camera card', tone: 'muted', buttons: ['Unmount', 'Ignore'] },
+    { state: 'not_camera', text: 'No camera folders (DCIM, PRIVATE/M4ROOT, …)', tone: 'muted', buttons: ['Unmount', 'Ignore'] },
     { state: 'ignored', text: 'Ignored', tone: 'muted', buttons: ['Unmount', 'Ignore'] },
     { state: 'waiting', text: 'Waiting', tone: 'info', buttons: full },
     { state: 'importing', text: 'Importing', tone: 'info', buttons: ['Cancel'], extra: { jobId: 12 } },

@@ -40,7 +40,7 @@ async function* materialized(
   }
 }
 
-/** An upload's card is never mounted, gated by DCIM or removed: its job ends it. */
+/** An upload's card is never mounted, gated by camera folders or removed: its job ends it. */
 export const UPLOAD_CAPABILITIES: SourceCapabilities = { mounts: false, camera: false, cameraFolders: false, removable: false };
 
 /**
@@ -98,8 +98,8 @@ export class UploadSession implements SourceSession {
       .toSorted((a, b) => a.n - b.n);
   }
 
-  /** An upload is never gated: there is no DCIM to look for. */
-  hasDcim(): Promise<boolean> {
+  /** An upload is never gated: there are no camera folders to look for. */
+  hasCameraFolders(): Promise<boolean> {
     return Promise.resolve(true);
   }
 

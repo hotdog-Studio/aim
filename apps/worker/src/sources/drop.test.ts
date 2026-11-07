@@ -763,7 +763,7 @@ describe('DropSource open', () => {
     const src = make();
     await src.walkNow();
     const session = await src.open(await only(src));
-    expect({ kind: session.kind, root: session.root, dcim: await session.hasDcim(), files: await listed(session) }).toEqual({
+    expect({ kind: session.kind, root: session.root, dcim: await session.hasCameraFolders(), files: await listed(session) }).toEqual({
       kind: 'drop',
       root: path.join(dir, 'phone'),
       dcim: true,

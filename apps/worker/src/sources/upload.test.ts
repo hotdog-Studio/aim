@@ -79,7 +79,7 @@ describe('UploadSession', () => {
   it('is an upload with nothing to mount, and lists the manifest in file-number order with its hashes', async () => {
     const { session, files } = await open([0, 1, 2]);
     expect(session).toMatchObject({ volumeId: PHONE, kind: 'upload', root: undefined });
-    expect(await session.hasDcim()).toBe(true);
+    expect(await session.hasCameraFolders()).toBe(true);
     expect(files).toEqual([
       { n: 0, relpath: 'DCIM/IMG_0001.JPG', size: 5, mtime: 1000, xxh128: HELLO },
       { n: 1, relpath: 'IMG_0002.JPG', size: 5, mtime: 2000, xxh128: HELLO },

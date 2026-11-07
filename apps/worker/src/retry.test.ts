@@ -427,7 +427,7 @@ class TwoSlotCamera implements Source {
     const { dir } = this;
     return {
       volumeId: 'cam-slots',
-      hasDcim: async () => true,
+      hasCameraFolders: async () => true,
       list: async function* () {
         for (const slot of SLOTS) yield { relpath: SLOT_RELPATH, size: 2048, mtime: 0, slot } as SlotFile;
       },

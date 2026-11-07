@@ -178,13 +178,13 @@ describe('<SettingsPage>', () => {
     cy.intercept(GET, { statusCode: 503, body: { error: 'Import service restarting' } });
     mount();
     spyFetch();
-    cy.get(section('Import behaviour')).contains('label', 'Require DCIM').find('input').uncheck();
+    cy.get(section('Import behaviour')).contains('label', 'Only camera folders').find('input').uncheck();
     cy.get(section('Import behaviour')).contains('button', 'Save').click();
     cy.get(section('Import behaviour'))
       .find('[role=alert]')
       .should('have.text', 'Not saved: could not read the current settings. Try again.');
     cy.get('@fetch').should('not.have.been.calledWithMatch', '/api/settings', { method: 'PUT' });
-    cy.get(section('Import behaviour')).contains('label', 'Require DCIM').find('input').should('not.be.checked');
+    cy.get(section('Import behaviour')).contains('label', 'Only camera folders').find('input').should('not.be.checked');
     cy.get(section('Import behaviour')).contains('button', 'Save').should('be.enabled');
   });
 
@@ -244,7 +244,7 @@ describe('<SettingsPage>', () => {
   it('says when the change is saved but the worker did not reload it (R85)', () => {
     cy.intercept(PUT, { body: { ok: true, reloaded: false } });
     mount();
-    cy.get(section('Import behaviour')).contains('label', 'Require DCIM').find('input').uncheck();
+    cy.get(section('Import behaviour')).contains('label', 'Only camera folders').find('input').uncheck();
     cy.get(section('Import behaviour')).contains('button', 'Save').click();
     cy.get(section('Import behaviour'))
       .contains('output', 'Saved, but the worker did not reload; it picks the change up at its next start.')
@@ -256,11 +256,11 @@ describe('<SettingsPage>', () => {
   it('reads a 503 as not saved: the edits stay and the section stays dirty (R85)', () => {
     cy.intercept(PUT, { statusCode: 503, body: { error: 'Import service restarting' } });
     mount();
-    cy.get(section('Import behaviour')).contains('label', 'Require DCIM').find('input').uncheck();
+    cy.get(section('Import behaviour')).contains('label', 'Only camera folders').find('input').uncheck();
     cy.get(section('Import behaviour')).contains('button', 'Save').click();
     cy.get(section('Import behaviour')).find('[role=alert]').should('have.text', 'Not saved: the worker is unreachable. Try again.');
     cy.get(section('Import behaviour')).contains('did not reload').should('not.exist');
-    cy.get(section('Import behaviour')).contains('label', 'Require DCIM').find('input').should('not.be.checked');
+    cy.get(section('Import behaviour')).contains('label', 'Only camera folders').find('input').should('not.be.checked');
     cy.get(section('Import behaviour')).contains('button', 'Save').should('be.enabled');
   });
 

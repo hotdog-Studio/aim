@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fixtureCard } from '../../../../test/helpers/cards.ts';
 import { DirSession } from './dir-session.ts';
 
 let root: string;
@@ -38,16 +39,48 @@ async function listed(session: DirSession): Promise<string[]> {
 }
 
 describe('DirSession options', () => {
-  it('without options has no kind, looks for DCIM and lists the whole tree', async () => {
+  it('without options has no kind, looks for camera folders and lists the whole tree', async () => {
     const session = new DirSession('card', root, async () => {});
-    expect([session.kind, await session.hasDcim(), await listed(session)]).toEqual([undefined, true, ['DCIM/100X/A.JPG', 'DCIM/100X/B.JPG']]);
+    expect([session.kind, await session.hasCameraFolders(), await listed(session)]).toEqual([undefined, true, ['DCIM/100X/A.JPG', 'DCIM/100X/B.JPG']]);
   });
 
   it('a drop session carries kind drop and is never gated by DCIM', async () => {
     const folder = path.join(root, 'phone');
     await mkdir(folder);
     const session = new DirSession('drop-phone', folder, async () => {}, { kind: 'drop' });
-    expect([session.kind, await session.hasDcim()]).toEqual(['drop', true]);
+    expect([session.kind, await session.hasCameraFolders()]).toEqual(['drop', true]);
+  });
+
+  it.each([
+    ['basic', true],
+    ['sony-xavc', true],
+    ['avchd', true],
+    ['canon-cinema', true],
+    ['p2', true],
+    ['xdroot', true],
+    ['braw', true],
+    ['red', true],
+    ['nodcim', false],
+    ['usb-stick', false],
+  ])('finds camera folders on the %s fixture card: %s', async (card, expected) => {
+    const session = new DirSession(card, fixtureCard(card), async () => {});
+    expect(await session.hasCameraFolders()).toBe(expected);
+  });
+
+  it('finds camera folders whatever the letter case of the folder names', async () => {
+    const lower = path.join(root, 'lower');
+    await mkdir(path.join(lower, 'private', 'avchd'), { recursive: true });
+    expect(await new DirSession('card', lower, async () => {}).hasCameraFolders()).toBe(true);
+  });
+
+  it('finds no camera folders when PRIVATE holds none of the known ones', async () => {
+    const other = path.join(root, 'other');
+    await mkdir(path.join(other, 'PRIVATE', 'SOMETHING'), { recursive: true });
+    expect(await new DirSession('card', other, async () => {}).hasCameraFolders()).toBe(false);
+  });
+
+  it('finds no camera folders in an unreadable or missing root', async () => {
+    expect(await new DirSession('card', path.join(root, 'missing'), async () => {}).hasCameraFolders()).toBe(false);
   });
 
   it('maxDepth 1 lists only the files at the root, never the folders under it', async () => {

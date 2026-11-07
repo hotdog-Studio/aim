@@ -57,7 +57,7 @@ describe('FakeSource', () => {
     const s = await src.open(basic);
     expect(s.volumeId).toBe('fake-basic');
     expect(s.root).toBe(path.join(dir, 'basic'));
-    expect(await s.hasDcim()).toBe(true);
+    expect(await s.hasCameraFolders()).toBe(true);
     const listed: string[] = [];
     for await (const f of s.list()) listed.push(f.relpath);
     expect(listed.sort()).toEqual(['DCIM/100X/A.JPG', 'DCIM/100X/B.JPG']);
@@ -66,7 +66,7 @@ describe('FakeSource', () => {
     );
     await s.close();
     const s2 = await src.open(dupes);
-    expect(await s2.hasDcim()).toBe(false);
+    expect(await s2.hasCameraFolders()).toBe(false);
     await s2.close();
   });
 

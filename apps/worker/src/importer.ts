@@ -102,7 +102,9 @@ async function mountPhase(st: JobState): Promise<MountedCard> {
   if (instances.length === 0) throw new Error('No exporters enabled');
   const session = await deps.devices.openSession(job.volumeId);
   const wantSha1 = instances.some((i) => deps.plugins.exporters.get(i.type)?.producesLocalCopy !== true);
-  return { volume, resolved, session, instances, wantSha1, retry };
+  // Only a source that has camera folders is held to them: a drop folder, an upload or a drop-in source that says otherwise is scanned whole.
+  const cameraFolders = deps.devices.get(job.volumeId)?.entry.capabilities.cameraFolders === true;
+  return { volume, resolved, session, cameraFolders, instances, wantSha1, retry };
 }
 
 /** One `job_files` row per listed file: the job's full inventory of the card. */
@@ -168,7 +170,7 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
   const { db } = st.deps;
   const index = loadImportedIndex(db, st.job.volumeId);
   const scanned = await scanVolume(card.session, {
-    requireDcim: card.resolved.general.require_dcim,
+    requireDcim: card.cameraFolders && card.resolved.general.require_dcim,
     extensions: card.resolved.extensions,
     // Inventoried as sidecars of their media file (R26); copying them is each exporter's choice. An
     // upload sends no sidecars, so its `.xmp` and `.wav` entries are file types it ignores (R254).

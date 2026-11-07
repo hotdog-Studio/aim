@@ -52,7 +52,7 @@ export interface GateHost {
 
 /**
  * The add-time gate of the device manager (spec: Cards, the add-time gate): a card found by a poll
- * is queued behind its source's earlier admissions, opened, checked for DCIM and then started or
+ * is queued behind its source's earlier admissions, opened, checked for camera folders and then started or
  * left waiting; a settings reload or a card's PATCH runs it again for the cards that wait or are
  * ignored (`reevaluate`). The manager owns the device map; the gate owns who is in a gate.
  */
@@ -100,7 +100,7 @@ export class AdmissionGate {
 
   /**
    * Queues the card's add-time gate behind its source's earlier admissions, off the poll: opening a
-   * camera and listing it for DCIM can take minutes, which must hold up neither polling nor the
+   * camera and listing it for camera folders can take minutes, which must hold up neither polling nor the
    * other sources' cards. A card pulled, taken over by a job, or met by `stop()` while it waited is
    * left alone; the gate starts from the card's row as it is then.
    */
@@ -143,7 +143,7 @@ export class AdmissionGate {
 
   /**
    * The add-time gate: an ignored card is left alone, a card sharing a connected card's id is
-   * held, any other is opened, checked for DCIM, then started or left waiting (a drop folder
+   * held, any other is opened, checked for camera folders, then started or left waiting (a drop folder
    * polled settling meanwhile shows "Settling…" instead). After each await the gate stops if
    * something else took the card over, and acts on the card's row as it is then, so a PATCH that
    * lands meanwhile wins; `row` (read just before the call) stands in for a row that has gone.
@@ -187,7 +187,7 @@ export class AdmissionGate {
     let camera: boolean;
     try {
       // Only a source that has camera folders is asked for them (a drop folder or an upload never is).
-      camera = !requireDcim || !device.entry.capabilities.cameraFolders || (await session.hasDcim());
+      camera = !requireDcim || !device.entry.capabilities.cameraFolders || (await session.hasCameraFolders());
     } catch (e) {
       // A camera lists its files to answer; one that cannot is released, not left half-admitted.
       if (!this.stillGating(key, device)) return;
@@ -198,7 +198,7 @@ export class AdmissionGate {
     if (!this.stillGating(key, device)) return;
 
     // `reevaluate` leaves a card in the gate to this call, so a settings reload or a PATCH during
-    // the open or the DCIM check is only seen here.
+    // the open or the camera-folders check is only seen here.
     const current = rowNow();
     if (current.ignored) {
       await this.setIgnored(key, device, source);

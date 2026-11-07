@@ -1,23 +1,49 @@
 import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
+import { isCameraPath } from '@aim/core/media';
 import type { SourceFile, SourceSession } from '@aim/core/plugins';
 import { walkDir } from './walk.ts';
 
-/** True when the root holds a directory named DCIM, in any letter case. */
-export async function dirHasDcim(root: string): Promise<boolean> {
+async function isDirectory(abs: string): Promise<boolean> {
   try {
-    for (const name of await readdir(root)) {
-      if (name.toUpperCase() !== 'DCIM') continue;
-      if ((await lstat(path.join(root, name))).isDirectory()) return true;
-    }
+    return (await lstat(abs)).isDirectory();
   } catch {
-    // unreadable or missing root: no DCIM
+    return false;
+  }
+}
+
+/** True when the directory `rel` below `root` holds a folder that completes a two-segment camera root (PRIVATE/M4ROOT). */
+async function holdsCameraSubfolder(root: string, rel: string): Promise<boolean> {
+  try {
+    const children = (await readdir(path.join(root, rel))).filter((child) => isCameraPath(`${rel}/${child}/x`));
+    return (await Promise.all(children.map((child) => isDirectory(path.join(root, rel, child))))).some(Boolean);
+  } catch {
+    // unreadable folder: not a camera root
+  }
+  return false;
+}
+
+/** True when the entry `name` of the root is a camera folder, or holds one (a file counts for a Blackmagic `.braw`). */
+async function isCameraEntry(root: string, name: string): Promise<boolean> {
+  if (!(await isDirectory(path.join(root, name)))) return isCameraPath(name);
+  return isCameraPath(`${name}/x`) || (await holdsCameraSubfolder(root, name));
+}
+
+/**
+ * True when the root holds a camera folder (`CAMERA_ROOTS`, in any letter case), a RED `.RDM` folder
+ * or a Blackmagic `.braw` file.
+ */
+export async function dirHasCameraFolders(root: string): Promise<boolean> {
+  try {
+    return (await Promise.all((await readdir(root)).map((name) => isCameraEntry(root, name)))).some(Boolean);
+  } catch {
+    // unreadable or missing root: no camera folders
   }
   return false;
 }
 
 /**
- * `kind: 'drop'` makes the session a drop folder's (the scan walks it whole and DCIM never gates
+ * `kind: 'drop'` makes the session a drop folder's (the scan walks it whole and camera folders never gate
  * it); `maxDepth` limits the listing (`1` = the root's own files, for the drop folder's root card).
  */
 export interface DirSessionOptions { kind?: 'drop'; maxDepth?: number }
@@ -44,9 +70,9 @@ export class DirSession implements SourceSession {
     this.maxDepth = options.maxDepth;
   }
 
-  /** A drop folder is never gated: like an upload, it has no DCIM to look for. */
-  hasDcim(): Promise<boolean> {
-    return this.kind === 'drop' ? Promise.resolve(true) : dirHasDcim(this.root);
+  /** A drop folder is never gated: like an upload, it has no camera folders to look for. */
+  hasCameraFolders(): Promise<boolean> {
+    return this.kind === 'drop' ? Promise.resolve(true) : dirHasCameraFolders(this.root);
   }
 
   /** Lists everything (down to `maxDepth`), hidden files included; the scanner decides what to ignore. */
