@@ -5,7 +5,8 @@ another-project and npr (`(private notes)`); the number itself follows AIM's spr
 
 ## The number
 
-Every green build of `main` has a `1.<sprint>.<patch>` number, derived by `scripts/ci-version.sh`:
+Every green build of `main`, and of the current sprint's branch, has a `1.<sprint>.<patch>` number, derived by
+`scripts/ci-version.sh`:
 
 | part | where it comes from |
 |---|---|
@@ -21,6 +22,16 @@ so a failure after it leaves a gap, never a duplicate. Never push a `v*` tag by 
 `bash scripts/ci-version.sh` prints what the next build will be called and `--base` the tag it counts from
 (`(none)` before a sprint's first release).
 
+### Which builds release
+
+The decision is `scripts/ci-release.mjs`, tested under `corepack pnpm test:scripts`. A green build releases when
+its branch is `main`, or `sprint-<N>/<name>` with `<N>` equal to the root `package.json` minor (so
+`sprint-13/pro-devices` releases while the minor is 13). Any other branch (`feature/x`, `release-1.9.1`), and a
+sprint branch of another sprint, skips the Release stage, and the build log says why. One sprint branch
+releases at a time. `main`, still on the previous minor until the sprint's end, mints its own numbers; when it
+fast-forwards to the sprint branch, its build lands on the branch's last tag and rebuilds that release under
+the same number, now pushing `:latest`.
+
 History: the repo was seeded with `v0.1.0` on the first pipeline commit under an earlier scheme. That tag
 is ignored by the sprint scheme (wrong prefix) and stays as a record.
 
@@ -29,7 +40,8 @@ is ignored by the sprint scheme (wrong prefix) and stays as a record.
 The first commit of sprint N sets `"version": "1.N.0"` in `package.json`, `packages/core/package.json`,
 `apps/worker/package.json` and `apps/web/package.json`, and `sonar.projectVersion=1.N` in
 `sonar-project.properties` (the hand-run fallback; Jenkins overrides it). That is the whole ceremony: the
-first green `main` build of the sprint becomes `v1.N.0`.
+first green build of the sprint's branch `sprint-N/<name>` becomes `v1.N.0` (on `main` itself, if the sprint
+runs there).
 
 ## Where it goes
 
@@ -41,8 +53,9 @@ first green `main` build of the sprint becomes `v1.N.0`.
   bundle: the footer shows `vX.Y.Z`, `/api/health` returns `"version"`); OCI labels
   `org.opencontainers.image.{revision,version,source}`. `VERSION` from `@aim/core` is the package.json
   value (`1.<sprint>.0`), the sprint baseline; `APP_VERSION` is the exact build.
-- The tailnet registry: `registry.example.com/hotdogstudio/aim:<sha8>`, `:<version>` and
-  `:latest` (pushed over loopback on the controller, pulled over the tailnet).
+- The tailnet registry: `registry.example.com/hotdogstudio/aim:<sha8>` and `:<version>`
+  for every release, and `:latest` for `main` only; a sprint branch never moves it (pushed over loopback on the
+  controller, pulled over the tailnet).
 - The git tag `v1.<sprint>.<patch>`, annotated with the commits it carries since the previous tag.
 
 ## Deploying a version
@@ -50,4 +63,5 @@ first green `main` build of the sprint becomes `v1.N.0`.
 The box with the card reader pins a version in its compose file —
 `image: registry.example.com/hotdogstudio/aim:1.0.4` — and `docker compose pull && up -d`.
 Rolling back is the same with the previous number. `:latest` is the newest green `main` build, for
-trying things, not for pinning.
+trying things, not for pinning. A sprint branch's releases (`:1.13.0`, `:1.13.1`, …) are there to pin and try
+before the merge; they never become `:latest`.

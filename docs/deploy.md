@@ -41,7 +41,9 @@ in it.
 
 To run a release build instead of building from the checkout, replace `build: .` with
 `image: <registry>/hotdogstudio/aim:<version>` (see `docs/versioning.md`) and run
-`docker compose pull && docker compose up -d`.
+`docker compose pull && docker compose up -d`. A green build of `main` or of the current sprint's
+branch (`sprint-<N>/<name>`) publishes a `:<version>`; pin one of those. `:latest` is only ever the
+newest build of `main`, so a sprint branch's release is never `:latest`.
 
 ## Stopping
 

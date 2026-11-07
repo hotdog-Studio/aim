@@ -7,7 +7,7 @@
 // so nothing leaks between apps. Recognised globals, all optional:
 //   AIM_APP_IMAGE          docker image name for the build (default: aim)
 //   AIM_SONAR_PROJECT_KEY  overrides sonar.projectKey from sonar-project.properties
-//   AIM_REGISTRY           where green main builds are published (default 127.0.0.1:5000 —
+//   AIM_REGISTRY           where green release builds are published (default 127.0.0.1:5000 —
 //                          the tailnet registry runs on this controller; a host cannot hairpin
 //                          into its own tailnet service VIP, so the push goes over loopback)
 //   AIM_GIT_CREDENTIALS_ID fallback for the checkout credential when scm.userRemoteConfigs
@@ -18,17 +18,19 @@
 //
 // VERSIONING + RELEASE (docs/versioning.md). scripts/ci-version.sh derives 1.<sprint>.<patch>:
 // MAJOR is pinned to 1, MINOR is the sprint number from the root package.json version, PATCH is
-// the newest reachable v1.<sprint>.* tag + 1 (one step per green main build; commit prefixes do
-// not move the number). Tags are the source of truth for the patch — nothing is written back by
-// CI. A green build of `main` is a release: the Release stage pushes the git tag FIRST (a number
-// is consumed only once its tag exists), then the image as <registry>/hotdogstudio/aim:<sha8>,
-// :<version> and :latest. The card-reader box pulls a :<version> from the registry; that is the
-// deploy.
+// the newest reachable v1.<sprint>.* tag + 1 (one step per green release build; commit prefixes
+// do not move the number). Tags are the source of truth for the patch — nothing is written back by
+// CI. A green build of `main`, or of `sprint-<N>/<name>` when <N> is the root package.json minor,
+// is a release (scripts/ci-release.mjs decides; any other branch skips with the reason): the
+// Release stage pushes the git tag FIRST (a number is consumed only once its tag exists), then the
+// image as <registry>/hotdogstudio/aim:<sha8> and :<version>. ONLY `main` also pushes :latest; a
+// sprint branch never moves it. The card-reader box pulls a :<version> from the registry; that is
+// the deploy.
 //
 // STAGES, in order: Checkout → Version → Install → Lint → Typecheck → Unit & Integration (+ report)
 // → Loop (only with AIM_ALLOW_LOOP=1) → Build image → Component (+ report) → E2E, the smoke and
 // then Cypress against the image (+ report) → SonarQube analysis → quality gate → Release (main
-// only) → Cleanup. Every stage's inputs are in the repo, so none is skipped for a missing file:
+// and the current sprint's branch only) → Cleanup. Every stage's inputs are in the repo, so none is skipped for a missing file:
 // the only conditions left are Checkout's recovery from an aborted E2E stage, the AIM_ALLOW_LOOP
 // switch and Release's. Local mirrors and the nightly job (Jenkinsfile.nightly): docs/testing.md.
 
@@ -278,14 +280,24 @@ node {
     }
 
     // No deploy stage: AIM needs real USB devices (/dev, privileged), so it is not
-    // deployed from this controller. A green build of `main` IS the release: the git
-    // tag first, then the image into the tailnet registry; the box with the card reader
-    // pulls registry.example.com/hotdogstudio/aim:<version> (docs/deploy.md).
+    // deployed from this controller. A green build of `main` or of the current sprint's
+    // `sprint-<N>/<name>` branch IS the release: the git tag first, then the image into the
+    // tailnet registry; the box with the card reader pulls
+    // registry.example.com/hotdogstudio/aim:<version> (docs/deploy.md).
     stage('Release') {
+        // Which branches release, and what they push, is scripts/ci-release.mjs's decision (tested under
+        // test:scripts): --check exits 0 for main and the current sprint's sprint-<N>/<name>, 3 for any
+        // other branch (its output says why). `version` was validated as digits in the Version stage.
+        def verdict = 0
+        if (currentBuild.result == null || currentBuild.result == 'SUCCESS') {
+            verdict = sh(returnStatus: true, script: "VERSION='${version}' node scripts/ci-release.mjs --check")
+        }
         if (currentBuild.result != null && currentBuild.result != 'SUCCESS') {
             echo "Skipping release — build result is ${currentBuild.result}"
-        } else if (env.BRANCH_NAME != 'main') {
-            echo "Skipping release — '${env.BRANCH_NAME}' is not main (only main releases)"
+        } else if (verdict == 3) {
+            echo "no release for branch '${env.BRANCH_NAME}' (reason above)"
+        } else if (verdict != 0) {
+            error "scripts/ci-release.mjs --check failed (exit ${verdict})"
         } else if (!scmVars?.GIT_COMMIT) {
             error 'checkout scm reported no GIT_COMMIT — cannot release'
         } else if (!gitCred) {
@@ -295,28 +307,9 @@ node {
             withCredentials([sshUserPrivateKey(credentialsId: gitCred, keyFileVariable: 'TAG_KEY')]) {
                 withEnv(['GIT_SSH_COMMAND=ssh -i "$TAG_KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new',
                          "TARGET=${target}", "SHA=${scmVars.GIT_COMMIT.substring(0, 8)}", "VERSION=${version}"]) {
-                    sh '''
-                        set -e
-                        # 1. the git tag FIRST — a number is consumed only once its tag exists; a rebuild of
-                        #    the tagged commit finds it on HEAD and carries on; a tag on another commit is an error
-                        if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
-                          [ "$(git rev-parse "v$VERSION^{commit}")" = "$(git rev-parse HEAD)" ] || { echo "tag v$VERSION already exists on another commit"; exit 4; }
-                          echo "tag v$VERSION already on HEAD — a rebuild of the release"
-                        else
-                          base=$(bash scripts/ci-version.sh --base)
-                          # a sprint's first release has no v1.<sprint>.* tag yet: describe the commits since the newest tag of any sprint (or the root commit)
-                          [ "$base" != "(none)" ] || base=$(git describe --tags --match 'v[0-9]*' --abbrev=0 2>/dev/null || git rev-list --max-parents=0 HEAD | tail -1)
-                          { echo "aim v$VERSION"; echo; git log --no-merges --format='- %s' "$base..HEAD"; } > "$WORKSPACE/.tagmsg"
-                          git -c user.name=Jenkins -c user.email=jenkins@the-ci-host tag -a "v$VERSION" -F "$WORKSPACE/.tagmsg"
-                          rm -f "$WORKSPACE/.tagmsg"
-                          git push origin "refs/tags/v$VERSION"
-                        fi
-                        # 2. the image: sha, version, latest last
-                        docker tag "$APP_IMAGE" "$TARGET:$SHA"     && docker push "$TARGET:$SHA"
-                        docker tag "$APP_IMAGE" "$TARGET:$VERSION" && docker push "$TARGET:$VERSION"
-                        docker tag "$APP_IMAGE" "$TARGET:latest"   && docker push "$TARGET:latest"
-                        echo "released v$VERSION ($SHA): git tag v$VERSION, registry :$VERSION + :latest"
-                    '''
+                    // the git tag FIRST, then the images: :<sha8> and :<version> for every release, :latest
+                    // only for main; a tag already on HEAD is a rebuild, one on another commit exits 4
+                    sh 'node scripts/ci-release.mjs'
                 }
             }
         }
