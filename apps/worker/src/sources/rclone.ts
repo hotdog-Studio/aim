@@ -67,6 +67,8 @@ export interface RcloneSourceDeps {
   /** Milliseconds on a clock that only goes forward. */
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+  /** Schedules the bound on an rc call; `setTimeout` when omitted. */
+  timer?: Timer;
   /** Files copied at once. */
   batch?: number;
   /** Bounds on one rc call: `call` for every call, `list` for the recursive listing; `total` for a whole relisting. */
@@ -76,13 +78,21 @@ export interface RcloneSourceDeps {
   retryMs?: number;
 }
 
+/** Runs `fn` after `ms`; the returned function cancels it. A test injects its own to decide exactly when a bound fires. */
+export type Timer = (fn: () => void, ms: number) => () => void;
+
+const realTimer: Timer = (fn, ms) => {
+  const handle = setTimeout(fn, ms);
+  return () => clearTimeout(handle);
+};
+
 /** `work`, or a rejection saying what rclone did not answer within `ms`; `work` going on in the background is left to rcd's own bound. */
-function bounded<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
+function bounded<T>(work: Promise<T>, ms: number, what: string, timer: Timer): Promise<T> {
+  let cancel: (() => void) | undefined;
   const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`rclone did not answer ${what} within ${ms / 1000} s`)), ms);
+    cancel = timer(() => reject(new Error(`rclone did not answer ${what} within ${ms / 1000} s`)), ms);
   });
-  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+  return Promise.race([work, late]).finally(() => cancel?.());
 }
 
 const sleepFor = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -149,6 +159,7 @@ export class RcloneSource implements Source {
   readonly instance: string;
   private readonly deps: RcloneSourceDeps;
   private readonly now: () => number;
+  private readonly timer: Timer;
   private readonly fs: string;
   private cards = new Map<string, Card>();
   private listedAt: number | undefined;
@@ -161,6 +172,7 @@ export class RcloneSource implements Source {
     this.deps = deps;
     this.instance = deps.instance ?? this.kind;
     this.now = deps.now ?? (() => performance.now());
+    this.timer = deps.timer ?? realTimer;
     this.fs = `${deps.config.remote}:${trimSlashes(deps.config.path)}`;
   }
 
@@ -194,6 +206,7 @@ export class RcloneSource implements Source {
         call: this.deps.timeouts?.call ?? CALL_TIMEOUT_MS,
         batch: this.deps.batch ?? DEFAULT_BATCH,
         sleep: this.deps.sleep ?? sleepFor,
+        timer: this.timer,
         log: this.deps.log,
         release: () => this.release(card.id),
       }),
@@ -242,7 +255,7 @@ export class RcloneSource implements Source {
   private async relist(): Promise<void> {
     try {
       // One deadline over the whole fetch (R494): the per-call bounds add up, one hang must not cost them all, every poll.
-      const items = await bounded(this.fetch(), this.deps.timeouts?.total ?? FETCH_TIMEOUT_MS, 'the remote');
+      const items = await bounded(this.fetch(), this.deps.timeouts?.total ?? FETCH_TIMEOUT_MS, 'the remote', this.timer);
       const at = this.now();
       this.failure = undefined;
       this.listedAt = at;
@@ -257,15 +270,15 @@ export class RcloneSource implements Source {
   /** The remote's files, once rclone, rcd and the remote's name are known good. */
   private async fetch(): Promise<ListItem[]> {
     const call = this.deps.timeouts?.call ?? CALL_TIMEOUT_MS;
-    if (!(await bounded((this.deps.installed ?? rcloneInstalled)(), call, 'the rclone lookup'))) throw new Error(NOT_INSTALLED);
+    if (!(await bounded((this.deps.installed ?? rcloneInstalled)(), call, 'the rclone lookup', this.timer))) throw new Error(NOT_INSTALLED);
     const rcd = (this.deps.rcd ?? installedRcd)();
     if (rcd === undefined) throw new Error(NO_RCD);
-    await bounded(rcd.ensure(), call, 'rcd start');
+    await bounded(rcd.ensure(), call, 'rcd start', this.timer);
     // A name rclone.conf lacks never reaches a listing, which would build a backend from it (R105).
-    const remotes = await bounded(rcd.listRemotes(), call, 'the remote list');
+    const remotes = await bounded(rcd.listRemotes(), call, 'the remote list', this.timer);
     if (!remotes.includes(this.deps.config.remote)) throw new Error(`Unknown rclone remote "${this.deps.config.remote}"`);
     try {
-      return await bounded(rcd.list(this.fs, '', 1, { recurse: true, filesOnly: true }), this.deps.timeouts?.list ?? LIST_TIMEOUT_MS, 'the listing');
+      return await bounded(rcd.list(this.fs, '', 1, { recurse: true, filesOnly: true }), this.deps.timeouts?.list ?? LIST_TIMEOUT_MS, 'the listing', this.timer);
     } catch (e) {
       throw new Error(`Cannot list "${this.fs}": ${messageOf(e)}`, { cause: e });
     }
@@ -350,6 +363,7 @@ interface RcloneSessionDeps {
   call: number;
   batch: number;
   sleep: (ms: number) => Promise<void>;
+  timer: Timer;
   log(line: string): void;
   release(): void;
 }
@@ -470,7 +484,7 @@ class RcloneSession implements SourceSession {
       await mkdir(wanted.dir, { recursive: true });
       // IgnoreChecksum per copy, so an `--ignore-checksum` another instance gave rcd never turns the post-transfer check off (R104).
       const copy = rcd.copyFile(this.deps.fs, wanted.src, wanted.dir, wanted.name, { IgnoreChecksum: false });
-      return { wanted, id: await bounded(copy, this.deps.call, `the copy of ${wanted.file.relpath}`) };
+      return { wanted, id: await bounded(copy, this.deps.call, `the copy of ${wanted.file.relpath}`, this.deps.timer) };
     } catch (e) {
       return { wanted, error: messageOf(e) };
     }
@@ -499,7 +513,7 @@ class RcloneSession implements SourceSession {
   /** `job/status` of the file's copy; a status rcd does not give in time ends the file, and the job is stopped. */
   private async status(rcd: RcClient, id: number, wanted: Wanted): Promise<Ended> {
     try {
-      const status = await bounded(rcd.jobStatus(id), this.deps.call, `the status of ${wanted.file.relpath}`);
+      const status = await bounded(rcd.jobStatus(id), this.deps.call, `the status of ${wanted.file.relpath}`, this.deps.timer);
       if (!status.finished) return 'running';
       return status.success ? {} : { error: status.error || COPY_FAILED };
     } catch (e) {
@@ -521,7 +535,7 @@ class RcloneSession implements SourceSession {
   /** `job/stop`, best effort: a job that will not stop ends on its own. */
   private async stop(rcd: RcClient, id: number): Promise<void> {
     try {
-      await bounded(rcd.stopJob(id), this.deps.call, `the stop of job ${id}`);
+      await bounded(rcd.stopJob(id), this.deps.call, `the stop of job ${id}`, this.deps.timer);
     } catch (e) {
       this.deps.log(`rclone: job ${id} was not stopped: ${messageOf(e)}`);
     }

@@ -10,7 +10,7 @@ import type { RcClient } from '../rclone/flags.ts';
 import type { ListItem } from '../rclone/rcd.ts';
 import { commandExists } from '../sys.ts';
 import { RCLONE_CAPABILITIES, RcloneSource, RcloneSourceConfigSchema, rcloneSourceType } from './rclone.ts';
-import type { RcloneSourceConfig, RcloneSourceDeps } from './rclone.ts';
+import type { RcloneSourceConfig, RcloneSourceDeps, Timer } from './rclone.ts';
 
 const MOD = '2026-10-23T14:30:12.000000000Z';
 const MOD_MS = Date.UTC(2026, 9, 23, 14, 30, 12);
@@ -22,12 +22,14 @@ const TIMEOUT = 30_000;
 
 let clock: number;
 let fake: FakeRc;
+let timers: ManualTimers;
 let work: string;
 let logs: string[];
 
 beforeEach(async () => {
   clock = 0;
   fake = new FakeRc();
+  timers = new ManualTimers();
   logs = [];
   work = await mkdtemp(path.join(tmpdir(), 'aim-rclone-src-'));
 });
@@ -86,6 +88,50 @@ class FakeRc implements RcClient {
   });
 }
 
+/**
+ * The bounds on rc calls, scheduled by hand: a test says exactly which bound fires and when, so no
+ * outcome depends on real I/O finishing inside a real timer.
+ */
+class ManualTimers {
+  private readonly pending = new Set<{ ms: number; fn: () => void }>();
+
+  readonly schedule: Timer = (fn, ms) => {
+    const timer = { ms, fn };
+    this.pending.add(timer);
+    return () => {
+      this.pending.delete(timer);
+    };
+  };
+
+  has(ms: number): boolean {
+    return [...this.pending].some((t) => t.ms === ms);
+  }
+
+  /** Fires (and forgets) every pending bound of `ms`. */
+  fire(ms: number): void {
+    for (const timer of [...this.pending].filter((t) => t.ms === ms)) {
+      this.pending.delete(timer);
+      timer.fn();
+    }
+  }
+
+  /**
+   * Lets the code under test run, turn after turn (not time), until a bound of `ms` is pending and
+   * `ready()` holds: the call whose bound is meant has been made, so no earlier call's is taken for it.
+   */
+  async armed(ms: number, ready: () => boolean = () => true): Promise<void> {
+    for (let turn = 0; turn < 1000 && !(this.has(ms) && ready()); turn++) {
+      await new Promise((resolve) => setImmediate(resolve)); // NOSONAR turns of the event loop, counted, not timed
+    }
+  }
+
+  /** Waits until a bound of `ms` is pending, then fires it. */
+  async expire(ms: number, ready?: () => boolean): Promise<void> {
+    await this.armed(ms, ready);
+    this.fire(ms);
+  }
+}
+
 function make(config: Partial<RcloneSourceConfig> = {}, deps: Partial<RcloneSourceDeps> = {}): RcloneSource {
   return new RcloneSource({
     config: RcloneSourceConfigSchema.parse({ remote: 'sftp', ...config }),
@@ -95,6 +141,7 @@ function make(config: Partial<RcloneSourceConfig> = {}, deps: Partial<RcloneSour
     installed: () => Promise.resolve(true),
     now: () => clock,
     sleep: () => Promise.resolve(),
+    timer: timers.schedule,
     ...deps,
   });
 }
@@ -474,49 +521,68 @@ describe('a call that hangs (R494)', () => {
     fake.listing = [item('Trip/a.jpg')];
   });
 
+  const called = (mock: { mock: { calls: unknown[] } }) => (): boolean => mock.mock.calls.length > 0;
+
+  /** The first file of the card, downloaded while the bound `ms` is made to expire once its call is made, for each `ready`. */
+  async function downloadExpiring(session: SourceSession, ms: number, ...ready: Array<() => boolean>): Promise<Materialized[]> {
+    const done = downloaded(session, (await listed(session)).slice(0, 1));
+    for (const isReady of ready) await timers.expire(ms, isReady); // NOSONAR each expiry waits for the next call to arm its bound
+    return done;
+  }
+
   it('fails the poll when the listing never answers', async () => {
     fake.list.mockImplementation(never);
-    await expect(make({}, { timeouts: { list: 20 } }).poll()).rejects.toThrow('Cannot list "sftp:": rclone did not answer the listing within 0.02 s');
+    const poll = make({}, { timeouts: { list: 20 } }).poll();
+    await timers.expire(20);
+    await expect(poll).rejects.toThrow('Cannot list "sftp:": rclone did not answer the listing within 0.02 s');
   });
 
   it('fails the poll when rcd never starts', async () => {
     fake.ensure.mockImplementation(never);
-    await expect(make({}, { timeouts: { call: 20 } }).poll()).rejects.toThrow('rclone did not answer rcd start within 0.02 s');
+    const poll = make({}, { timeouts: { call: 20 } }).poll();
+    await timers.expire(20, called(fake.ensure));
+    await expect(poll).rejects.toThrow('rclone did not answer rcd start within 0.02 s');
   });
 
   it('fails the poll when the remote list never answers', async () => {
     fake.listRemotes.mockImplementation(never);
-    await expect(make({}, { timeouts: { call: 20 } }).poll()).rejects.toThrow('rclone did not answer the remote list within 0.02 s');
+    const poll = make({}, { timeouts: { call: 20 } }).poll();
+    await timers.expire(20, called(fake.listRemotes));
+    await expect(poll).rejects.toThrow('rclone did not answer the remote list within 0.02 s');
   });
 
   it('fails the poll when the PATH lookup never answers', async () => {
-    await expect(make({}, { installed: never, timeouts: { call: 20 } }).poll()).rejects.toThrow('rclone did not answer the rclone lookup within 0.02 s');
+    const poll = make({}, { installed: never, timeouts: { call: 20 } }).poll();
+    await timers.expire(20);
+    await expect(poll).rejects.toThrow('rclone did not answer the rclone lookup within 0.02 s');
   });
 
-  it('cuts a relisting short at one overall deadline, although each call is within its own bound', async () => {
-    const slowly = async <T>(value: T): Promise<T> => {
-      await new Promise((resolve) => setTimeout(resolve, 15));
-      return value;
-    };
-    fake.ensure.mockImplementation(() => slowly(undefined));
-    fake.listRemotes.mockImplementation(() => slowly(fake.remotes));
-    fake.list.mockImplementation(() => slowly(fake.listing));
-    await expect(make({}, { timeouts: { call: 50, list: 50, total: 30 } }).poll()).rejects.toThrow('rclone did not answer the remote within 0.03 s');
+  it('cuts a relisting short at one overall deadline, although no call has outlived its own bound', async () => {
+    fake.list.mockImplementation(never);
+    const poll = make({}, { timeouts: { call: 50, list: 50, total: 30 } }).poll();
+    await timers.armed(50);
+    timers.fire(30);
+    await expect(poll).rejects.toThrow('rclone did not answer the remote within 0.03 s');
   });
 
   it('lets the listing take longer than another call', async () => {
-    fake.list.mockImplementation(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 30));
-      return fake.listing;
-    });
-    expect(await make({}, { timeouts: { call: 5, list: 500 } }).poll()).toEqual([]);
+    const answer = Promise.withResolvers<ListItem[]>();
+    fake.list.mockImplementation(() => answer.promise);
+    const poll = make({}, { timeouts: { call: 5, list: 500 } }).poll();
+    await timers.armed(500);
+    timers.fire(5);
+    answer.resolve(fake.listing);
+    expect(await poll).toEqual([]);
   });
 
   it('turns a late answer after the bound into nothing worse than the one error', async () => {
-    fake.list.mockImplementation(() => new Promise<ListItem[]>((_, reject) => setTimeout(() => reject(new Error('late')), 20)));
-    const src = make({}, { timeouts: { list: 5 } });
-    await expect(src.poll()).rejects.toThrow('did not answer');
-    await new Promise((resolve) => setTimeout(resolve, 35));
+    const answer = Promise.withResolvers<ListItem[]>();
+    fake.list.mockImplementation(() => answer.promise);
+    const poll = make({}, { timeouts: { list: 5 } }).poll();
+    await timers.expire(5);
+    await expect(poll).rejects.toThrow('did not answer');
+    answer.reject(new Error('late'));
+    await new Promise((resolve) => setImmediate(resolve));
     expect(fake.list).toHaveBeenCalledTimes(1);
   });
 
@@ -524,15 +590,15 @@ describe('a call that hangs (R494)', () => {
     const src = make({}, { timeouts: { call: 20 } });
     const session = await opened(src, await settled(src), 'rclone-sftp-Trip');
     fake.copyFile.mockImplementation(never);
-    const [result] = await downloaded(session, await listed(session));
+    const [result] = await downloadExpiring(session, 20, called(fake.copyFile));
     expect(result).toMatchObject({ error: 'rclone did not answer the copy of a.jpg within 0.02 s' });
   });
 
-  it('gives a download whose job status never answers an error, and stops the job', async () => {
+  it('gives a download whose job status never answers an error, with the copy answered at once', async () => {
     const src = make({}, { timeouts: { call: 20 } });
     const session = await opened(src, await settled(src), 'rclone-sftp-Trip');
     fake.jobStatus.mockImplementation(never);
-    const [result] = await downloaded(session, await listed(session));
+    const [result] = await downloadExpiring(session, 20, called(fake.jobStatus));
     expect(result).toMatchObject({ error: 'rclone did not answer the status of a.jpg within 0.02 s' });
   });
 
@@ -540,8 +606,17 @@ describe('a call that hangs (R494)', () => {
     const src = make({}, { timeouts: { call: 20 } });
     const session = await opened(src, await settled(src), 'rclone-sftp-Trip');
     fake.jobStatus.mockImplementation(never);
-    await downloaded(session, await listed(session));
+    await downloadExpiring(session, 20, called(fake.jobStatus));
     expect(fake.stopJob).toHaveBeenCalledWith(1);
+  });
+
+  it('logs a stop that never answers and goes on', async () => {
+    const src = make({}, { timeouts: { call: 20 } });
+    const session = await opened(src, await settled(src), 'rclone-sftp-Trip');
+    fake.jobStatus.mockImplementation(never);
+    fake.stopJob.mockImplementation(never);
+    await downloadExpiring(session, 20, called(fake.jobStatus), called(fake.stopJob));
+    expect(logs).toContain('rclone: job 1 was not stopped: rclone did not answer the stop of job 1 within 0.02 s');
   });
 });
 
