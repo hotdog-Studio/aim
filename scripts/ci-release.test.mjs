@@ -302,11 +302,26 @@ describe('the CLI', () => {
       encoding: 'utf8',
       env: { ...process.env, SHA, TARGET, APP_IMAGE: 'aim', ...env },
     });
+  // `-C dir`, not a cwd option (Sonar S4036), and every identity setting spelled out so the case needs
+  // no ~/.gitconfig (the Linux lane runs it as the unprivileged `node` user).
   const git = (...args) =>
-    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
-      cwd: dir,
-      encoding: 'utf8',
-    }).trim();
+    execFileSync(
+      'git',
+      [
+        '-C',
+        dir,
+        '-c',
+        'user.name=test',
+        '-c',
+        'user.email=test@example.invalid',
+        '-c',
+        'commit.gpgsign=false',
+        '-c',
+        'tag.gpgsign=false',
+        ...args,
+      ],
+      { encoding: 'utf8' },
+    ).trim();
 
   it('--check exits 0 for a releasing branch and 3 with the reason for any other', () => {
     const yes = cli(['--check'], { BRANCH_NAME: 'sprint-13/pro-devices', VERSION: '1.13.0' });

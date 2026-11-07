@@ -300,7 +300,7 @@ Jenkins runs the `Jenkinsfile` on every push to every branch, in this order:
 | Component | `pnpm --filter @aim/web cypress:component` | `corepack pnpm cypress:component` |
 | E2E | The fixture cards, the e2e stack, `scripts/smoke.mjs`, then the Cypress suite on a fresh stack | `corepack pnpm preflight:image` |
 | SonarQube analysis, quality gate | The scan, then a wait for the gate | `corepack pnpm sonar` |
-| Release | On a green `main` only: the git tag, then the image pushed to the registry | none |
+| Release | On a green `main`, or the current sprint's `sprint-<N>/<name>`: the git tag, then the image pushed to the registry (`:latest` only from `main`) | none |
 | Cleanup | Local image tags, `docker system prune -f`, the workspace | none |
 
 Each test stage publishes its JUnit report (`results/vitest/`, `results/vitest-loop/`,
