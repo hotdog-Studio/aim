@@ -1,4 +1,4 @@
-import type { DeviceInfo, Materialized, Source, SourceFile, SourceSession } from '@aim/core/plugins';
+import type { DeviceInfo, Materialized, Source, SourceCapabilities, SourceFile, SourceSession } from '@aim/core/plugins';
 import { NotFoundError } from '../errors.ts';
 import type { UploadRegistry } from '../uploads/registry.ts';
 import type { Received, UploadEntry } from '../uploads/types.ts';
@@ -40,12 +40,19 @@ async function* materialized(
   }
 }
 
+/** An upload's card is never mounted, gated by DCIM or removed: its job ends it. */
+export const UPLOAD_CAPABILITIES: SourceCapabilities = { mounts: false, camera: false, cameraFolders: false, removable: false };
+
 /**
  * One card per sending browser while its upload runs (spec: Upload source): the registry's
  * entries. Nothing to mount, nothing to gate.
  */
 export class UploadSource implements Source {
-  readonly kind = 'upload' as const;
+  readonly kind = 'upload';
+  /** The device manager never gates an upload's card; its job is started by the upload itself. */
+  readonly flow = 'upload' as const;
+  readonly capabilities = UPLOAD_CAPABILITIES;
+  readonly instance = 'upload';
   private readonly registry: UploadRegistry;
 
   constructor(registry: UploadRegistry) {
@@ -56,7 +63,8 @@ export class UploadSource implements Source {
     return Promise.resolve(
       this.registry.entries().map((e) => ({
         id: e.volumeId,
-        sourceKind: 'upload' as const,
+        sourceKind: this.kind,
+        sourceInstance: this.instance,
         label: e.manifest.card.name,
         model: 'Upload',
         fstype: 'upload',

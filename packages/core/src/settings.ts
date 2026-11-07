@@ -55,17 +55,37 @@ export const NotifierInstanceSchema = z.object({
   config: z.record(z.string(), z.unknown()).default({}),
 });
 
+/** A source instance: the notifier's shape without its message fields, and no `order` (a card is polled, not ranked). */
+export const SourceInstanceSchema = z.object({
+  id: z.string().min(1),
+  type: z.string().min(1),
+  name: z.string().min(1),
+  enabled: z.boolean().default(true),
+  config: z.record(z.string(), z.unknown()).default({}),
+});
+
+/**
+ * The instances of a document with no `sources`: the card reader and the camera, so an install that
+ * predates sources as a plugin kind polls what it always did. The camera is on, but the worker polls
+ * it only when gphoto2 is installed (or `AIM_PTP=1`). A function, so no two documents share the array.
+ */
+const defaultSourceInstances = (): Array<z.infer<typeof SourceInstanceSchema>> => [
+  { id: 'block', type: 'block', name: 'Card reader', enabled: true, config: {} },
+  { id: 'ptp', type: 'ptp', name: 'Camera', enabled: true, config: {} },
+];
+
 export const AppSettingsSchema = z.object({
   version: z.literal(1).default(1),
   general: GeneralSettingsSchema.default(() => GeneralSettingsSchema.parse({})),
   exporters: z.array(ExporterInstanceSchema).default([]),
   transforms: z.array(TransformInstanceSchema).default([]),
   notifiers: z.array(NotifierInstanceSchema).default([]),
+  sources: z.array(SourceInstanceSchema).default(defaultSourceInstances),
 }).superRefine((doc, ctx) => {
   // One id namespace across all instance lists: rules, export_results and
   // notification_log refer to an instance by id alone.
   const seen = new Set<string>();
-  for (const list of ['exporters', 'transforms', 'notifiers'] as const) {
+  for (const list of ['exporters', 'transforms', 'notifiers', 'sources'] as const) {
     doc[list].forEach((instance, i) => {
       if (seen.has(instance.id)) {
         ctx.addIssue({ code: 'custom', message: `Duplicate instance id "${instance.id}"`, path: [list, i, 'id'] });
@@ -80,13 +100,14 @@ export type GeneralSettings = z.infer<typeof GeneralSettingsSchema>;
 export type ExporterInstance = z.infer<typeof ExporterInstanceSchema>;
 export type TransformInstance = z.infer<typeof TransformInstanceSchema>;
 export type NotifierInstance = z.infer<typeof NotifierInstanceSchema>;
+export type SourceInstance = z.infer<typeof SourceInstanceSchema>;
 
 export function defaultSettings(): AppSettings {
   return AppSettingsSchema.parse({});
 }
 
 const GENERAL_KEYS = new Set(Object.keys(GeneralSettingsSchema.shape));
-const INSTANCE_LISTS = new Set(['exporters', 'transforms', 'notifiers']);
+const INSTANCE_LISTS = new Set(['exporters', 'transforms', 'notifiers', 'sources']);
 const MAX_REPAIR_ROUNDS = 10;
 
 type Json = Record<string, unknown>;

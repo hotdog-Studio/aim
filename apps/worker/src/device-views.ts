@@ -25,6 +25,8 @@ export function deviceViews(db: Db, devices: Device[]): DeviceView[] {
       message: d.message,
       warning: d.warning,
       sourceKind: d.info.sourceKind,
+      sourceName: d.entry.name,
+      capabilities: d.entry.capabilities,
       label: d.info.label,
       nickname: row?.nickname ?? undefined,
       vendor: d.info.vendor,

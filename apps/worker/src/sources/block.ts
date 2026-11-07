@@ -1,6 +1,6 @@
 import { mkdir, readdir, rmdir } from 'node:fs/promises';
 import path from 'node:path';
-import type { DeviceInfo, Source } from '@aim/core/plugins';
+import type { DeviceInfo, Source, SourceCapabilities } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 import { LSBLK_ARGS, parseBlkidExport, parseLsblk, volumeIdFor } from '../lsblk.ts';
 import type { BlockCandidate } from '../lsblk.ts';
@@ -34,10 +34,14 @@ async function removeMountDir(mp: string): Promise<void> {
   }
 }
 
-function deviceOf(c: BlockCandidate & { fstype: string }): DeviceInfo {
+/** Mounted and unmounted by AIM, DCIM-gated, "Safe to remove" once done. */
+export const BLOCK_CAPABILITIES: SourceCapabilities = { mounts: true, camera: false, cameraFolders: true, removable: true };
+
+function deviceOf(c: BlockCandidate & { fstype: string }, instance: string): DeviceInfo {
   return {
     id: volumeIdFor(c),
     sourceKind: 'block',
+    sourceInstance: instance,
     devPath: c.devPath,
     label: c.label,
     vendor: c.vendor,
@@ -50,7 +54,9 @@ function deviceOf(c: BlockCandidate & { fstype: string }): DeviceInfo {
 
 /** Removable block devices, mounted read-only under `mountRoot/<id>`. */
 export class BlockSource implements Source {
-  kind = 'block' as const;
+  readonly kind = 'block';
+  readonly instance: string;
+  readonly capabilities = BLOCK_CAPABILITIES;
   private readonly run: Runner;
   private readonly mountRoot: string;
   private readonly allowLoop: boolean;
@@ -60,7 +66,8 @@ export class BlockSource implements Source {
   /** Device paths whose blkid failed on the last poll, so a failing streak is logged once. */
   private probeFailing = new Set<string>();
 
-  constructor(deps: { run: Runner; mountRoot: string; allowLoop?: boolean; log?: (line: string) => void }) {
+  constructor(deps: { run: Runner; mountRoot: string; allowLoop?: boolean; log?: (line: string) => void; instance?: string }) {
+    this.instance = deps.instance ?? this.kind;
     this.run = deps.run;
     this.mountRoot = deps.mountRoot;
     this.allowLoop = deps.allowLoop === true;
@@ -106,7 +113,7 @@ export class BlockSource implements Source {
       }
     }
     const { fstype } = c;
-    return fstype === undefined ? undefined : deviceOf({ ...c, fstype });
+    return fstype === undefined ? undefined : deviceOf({ ...c, fstype }, this.instance);
   }
 
   async open(dev: DeviceInfo): Promise<DirSession> {
@@ -142,7 +149,7 @@ export class BlockSource implements Source {
    * under the mount root; anything else there is left alone. A missing root is fine; failures go
    * to `log`, never out.
    */
-  async cleanupMountRoot(log: (line: string) => void = () => {}): Promise<void> {
+  async cleanup(log: (line: string) => void = () => {}): Promise<void> {
     let names: string[];
     try {
       const entries = await readdir(this.mountRoot, { withFileTypes: true });

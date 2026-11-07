@@ -11,6 +11,7 @@ import type { ExporterType, FileResult, MediaFile, Source, SourceFile, SourceSes
 import { uploadVolumeId } from '@aim/core/upload';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
+import { declared } from '../test/helpers/entries.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
 import { folderExporter } from './exporters/folder.ts';
@@ -419,7 +420,7 @@ class TwoSlotCamera implements Source {
   }
 
   async poll() {
-    return [{ id: 'cam-slots', sourceKind: 'fake' as const, label: 'slots' }];
+    return [{ id: 'cam-slots', sourceKind: 'fake' as const, sourceInstance: 'fake', label: 'slots' }];
   }
 
   async open(): Promise<SourceSession> {
@@ -481,7 +482,7 @@ describe('retry on a camera whose two slots hold one relpath (R163)', () => {
       // Same date, another camera body: other bytes under one relpath.
       await writeTinyJpeg(file, { DateTimeOriginal: '2026:10:23 14:30:01', Model: `Body ${i + 1}` });
     }
-    worker = await startWorker({ sources: [new TwoSlotCamera(cards)] });
+    worker = await startWorker({ sources: [new TwoSlotCamera(cards)].map((s) => declared(s)) });
     worker.plugins.register(reader);
     await worker.waitFor((s) => s.devices.some((d) => d.id === 'cam-slots' && d.state === 'waiting'), 15_000);
     worker.writeSettings({

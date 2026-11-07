@@ -25,7 +25,7 @@ const PORT = 'usb:001,004';
 const MODEL = 'Nikon Z 6_2';
 const SERIAL_ID = 'ptp-6012345';
 const FALLBACK_ID = `ptp-${MODEL}-${PORT}`;
-const CAMERA: DeviceInfo = { id: SERIAL_ID, sourceKind: 'ptp', port: PORT, model: MODEL };
+const CAMERA: DeviceInfo = { id: SERIAL_ID, sourceKind: 'ptp', sourceInstance: 'ptp', port: PORT, model: MODEL };
 
 function fixture(name: string): string {
   const url = new URL(`../../../../test/fixtures/gphoto2/${name}.txt`, import.meta.url);
@@ -81,6 +81,37 @@ async function collect<T>(items: AsyncIterable<T>): Promise<T[]> {
 }
 
 const isForbidden = (arg: string): boolean => FORBIDDEN_GPHOTO2_ARGS.some((f) => arg.startsWith(f));
+
+describe('PtpSource.poll without gphoto2', () => {
+  it('lists nothing and runs nothing while gphoto2 is not installed, and says so once', async () => {
+    const { calls, runner } = recorder(camera());
+    const lines: string[] = [];
+    let installed = false;
+    const source = new PtpSource({ run: runner, available: async () => installed, log: (line) => lines.push(line) });
+
+    // Starts as available, so an absent gphoto2 is said at the first poll that finds it so.
+    expect(await source.poll()).toEqual([]);
+    expect(await source.poll()).toEqual([]);
+    expect(calls).toEqual([]);
+    expect(lines).toEqual(['ptp: gphoto2 is not installed, cameras are not polled']);
+
+    installed = true;
+    expect(await source.poll()).toEqual([CAMERA]);
+    expect(lines).toEqual(['ptp: gphoto2 is not installed, cameras are not polled', 'ptp: gphoto2 found, polling cameras']);
+  });
+
+  it('polls as before when it is not told whether gphoto2 is installed', async () => {
+    const { runner } = recorder(camera());
+    expect(await new PtpSource({ run: runner }).poll()).toEqual([CAMERA]);
+  });
+
+  it('carries the instance it was made for on its cards, and says what it declares', async () => {
+    const { runner } = recorder(camera());
+    const source = new PtpSource({ run: runner, instance: 'garage' });
+    expect(await source.poll()).toEqual([{ ...CAMERA, sourceInstance: 'garage' }]);
+    expect(source.capabilities).toEqual({ mounts: false, camera: true, cameraFolders: true, removable: true });
+  });
+});
 
 describe('PtpSource.poll', () => {
   it('lists the camera as ptp-<serial> and asks for the summary once per port', async () => {

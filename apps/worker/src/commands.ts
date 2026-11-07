@@ -254,7 +254,7 @@ function previewSamples(db: Db, tz: string | undefined): TokenContext[] {
 async function runPluginTest(plugins: PluginRegistry, body: PluginTestBody): Promise<TestResult> {
   const { kind, type, config } = PluginTestBodySchema.parse(body);
   const t = plugins.get(kind, type);
-  if (t === undefined || t.pluginKind === 'transformer') throw new NotFoundError(`Unknown ${kind} type "${type}"`);
+  if (t === undefined || t.pluginKind === 'transformer' || t.pluginKind === 'source') throw new NotFoundError(`Unknown ${kind} type "${type}"`);
   const parsed = t.config.safeParse(config);
   if (!parsed.success) throw new ValidationError(fieldErrors(parsed.error.issues, 'config'));
   try {
@@ -305,7 +305,8 @@ async function startUpload(deps: CommandDeps, volumeId: string, manifest: Upload
   const { devices, uploads } = deps;
   uploads.register(volumeId, manifest, send);
   try {
-    const info = { id: volumeId, sourceKind: 'upload' as const, label: manifest.card.name, model: UPLOAD_MODEL, fstype: 'upload' };
+    const { kind: sourceKind, instance: sourceInstance } = deps.uploadSource;
+    const info = { id: volumeId, sourceKind, sourceInstance, label: manifest.card.name, model: UPLOAD_MODEL, fstype: 'upload' };
     devices.attach(info, deps.uploadSource, UPLOAD_MODEL);
   } catch (e) {
     uploads.unregister(volumeId);
@@ -346,7 +347,7 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
 
     async unmount(deviceId) {
       // A drop folder is read in place, never mounted: an unmount would only mark it "Unmounted" (R288).
-      if (devices.require(deviceId).info.sourceKind === 'drop') throw new ConflictError(NOTHING_TO_UNMOUNT);
+      if (!devices.require(deviceId).entry.capabilities.removable) throw new ConflictError(NOTHING_TO_UNMOUNT);
       await devices.unmount(deviceId);
     },
 

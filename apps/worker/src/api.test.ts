@@ -99,6 +99,8 @@ describe('health and state', () => {
         state: 'waiting',
         message: 'No exporters enabled',
         sourceKind: 'fake',
+        sourceName: 'Fake cards',
+        capabilities: { mounts: false, camera: false, cameraFolders: true, removable: true },
         label: 'basic',
       }),
     ]);
@@ -281,7 +283,7 @@ describe('device and volume routes', () => {
       sources: [
         {
           kind: 'fake',
-          poll: async () => [{ id, sourceKind: 'fake', label: 'my card' }],
+          poll: async () => [{ id, sourceKind: 'fake', sourceInstance: 'fake', label: 'my card' }],
           open: async (dev) => new DirSession(dev.id, card, async () => {}),
         },
       ],
@@ -450,7 +452,7 @@ describe('settings routes', () => {
 });
 
 describe('GET /plugins', () => {
-  it('lists the built-in exporters and notifiers and no load errors', async () => {
+  it('lists the built-in exporters, notifiers and sources and no load errors', async () => {
     worker = await startWorker();
     const res = await worker.get('/plugins');
     expect(res.status).toBe(200);
@@ -463,6 +465,9 @@ describe('GET /plugins', () => {
       ['ntfy', true],
       ['gotify', true],
       ['webhook', true],
+      ['block', true],
+      ['ptp', true],
+      ['drop', true],
     ]);
     expect(body.errors).toEqual([]);
   });
@@ -486,6 +491,9 @@ describe('GET /plugins', () => {
       'ntfy',
       'gotify',
       'webhook',
+      'block',
+      'ptp',
+      'drop',
     ]);
   });
 });

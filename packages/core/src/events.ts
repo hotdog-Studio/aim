@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { NOTIFY_EVENTS, type NotificationView } from './notifications.ts';
+import type { SourceCapabilities } from './plugins.ts';
 
 export const JOB_STATUSES = ['queued', 'running', 'success', 'partial', 'failed', 'cancelled'] as const;
 export type JobStatus = (typeof JOB_STATUSES)[number];
@@ -13,7 +14,11 @@ export const FILE_REASONS = ['already_imported', 'at_destination', 'file_type', 
 export type FileReason = (typeof FILE_REASONS)[number];
 
 export type DeviceState = 'detected' | 'not_camera' | 'ignored' | 'waiting' | 'importing' | 'done' | 'error';
-export interface DeviceView { id: string; state: DeviceState; message?: string; warning?: string; sourceKind: 'block' | 'ptp' | 'fake' | 'drop' | 'upload'; label?: string; nickname?: string; vendor?: string; model?: string; size?: number; fstype?: string; newFiles?: number; hasRules: boolean; jobId?: number; busy?: boolean }
+/**
+ * `sourceKind`: the type id of the source; `sourceName`: the instance's display name ("Studio NAS", "Card reader",
+ * "Camera"); `capabilities`: what its type declares, from which the web words the card (never by `sourceKind`).
+ */
+export interface DeviceView { id: string; state: DeviceState; message?: string; warning?: string; sourceKind: string; sourceName: string; capabilities: SourceCapabilities; label?: string; nickname?: string; vendor?: string; model?: string; size?: number; fstype?: string; newFiles?: number; hasRules: boolean; jobId?: number; busy?: boolean }
 export interface ExporterProgress { id: string; name: string; status: 'pending' | 'running' | 'done' | 'failed' | 'skipped'; files_done: number; files_total: number; bytes_done: number }
 /** `waiting`: set while a receiving upload has had no chunk for 60 s: the row shows "Waiting for the browser" and when the job gives up (ISO). */
 export interface JobView { id: number; volume_id: string; status: JobStatus; phase: JobPhase; files_done: number; files_total: number; bytes_done: number; bytes_total: number; rate_bps: number; eta_s: number | null; current_file?: string; exporters: ExporterProgress[]; waiting?: { reason: 'browser'; gives_up_at: string } }

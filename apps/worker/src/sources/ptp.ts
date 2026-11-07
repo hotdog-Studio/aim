@@ -1,7 +1,7 @@
 import { mkdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { BusyError } from '@aim/core/plugins';
-import type { DeviceInfo, Materialized, Source, SourceFile, SourceSession } from '@aim/core/plugins';
+import type { DeviceInfo, Materialized, Source, SourceCapabilities, SourceFile, SourceSession } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 import { SysError } from '../sys.ts';
 import type { RunOptions, RunResult, Runner } from '../sys.ts';
@@ -75,9 +75,12 @@ function ptpVolumeId(model: string, port: string, serial: string | null): string
   return serial === null ? `ptp-${model}-${port}` : `ptp-${serial}`;
 }
 
-function ptpDevice(model: string, port: string, serial: string | null): DeviceInfo {
-  return { id: ptpVolumeId(model, port, serial), sourceKind: 'ptp', port, model };
+function ptpDevice(model: string, port: string, serial: string | null, instance: string): DeviceInfo {
+  return { id: ptpVolumeId(model, port, serial), sourceKind: 'ptp', sourceInstance: instance, port, model };
 }
+
+/** One job at a time, released after every job, DCIM-gated (the store prefix stripped); "Safe to remove" and Unmount once done, though there is nothing to mount. */
+export const PTP_CAPABILITIES: SourceCapabilities = { mounts: false, camera: true, cameraFolders: true, removable: true };
 
 /** What `--summary` said about the camera on a port. */
 interface Probe {
@@ -92,8 +95,14 @@ type Summary = { busy: true } | { busy: false; serial: string | null };
 
 /** Cameras in PTP/MTP mode, through the gphoto2 CLI; their files are downloaded into the job's work dir. */
 export class PtpSource implements Source {
-  kind = 'ptp' as const;
+  readonly kind = 'ptp';
+  readonly instance: string;
+  readonly capabilities = PTP_CAPABILITIES;
   private readonly run: Runner;
+  private readonly available: (() => Promise<boolean>) | undefined;
+  private readonly log: (line: string) => void;
+  /** The last `available()` answer, so an absent gphoto2 is said once, not on every poll. */
+  private wasAvailable = true;
   private readonly batchSize: number;
   private readonly now: () => number;
   /** By port. `--summary` claims the camera, so it runs once per plug-in, not on every poll. */
@@ -103,13 +112,21 @@ export class PtpSource implements Source {
   /** By port: the model whose listing was last busy, when that listing ended, and how many in a row (R149). */
   private readonly busyListings = new Map<string, { model: string; at: number; attempts: number }>();
 
-  constructor(deps: { run: Runner; batchSize?: number; now?: () => number }) {
+  /**
+   * `available`: whether gphoto2 is installed; without it no camera is polled and nothing fails (the
+   * default camera instance of an install that has no gphoto2). Absent: always polled.
+   */
+  constructor(deps: { run: Runner; batchSize?: number; now?: () => number; instance?: string; available?: () => Promise<boolean>; log?: (line: string) => void }) {
+    this.instance = deps.instance ?? this.kind;
+    this.available = deps.available;
+    this.log = deps.log ?? ((line) => console.warn(line));
     this.run = deps.run;
     this.batchSize = deps.batchSize ?? DEFAULT_BATCH_SIZE;
     this.now = deps.now ?? Date.now;
   }
 
   async poll(): Promise<DeviceInfo[]> {
+    if (!(await this.installed())) return [];
     const { stdout } = await gphoto2(this.run, ['--auto-detect'], { timeoutMs: PROBE_TIMEOUT_MS });
     const cameras = parseAutoDetect(stdout).filter((c) => CAMERA_PORT.test(c.port));
     // A port that was left forgets its camera: whatever is plugged in there next is asked afresh.
@@ -130,8 +147,8 @@ export class PtpSource implements Source {
   private async deviceOf(model: string, port: string): Promise<DeviceInfo | undefined> {
     const known = this.probes.get(port);
     const probe = known?.model === model ? known : undefined;
-    if (probe !== undefined && !probe.stale) return ptpDevice(model, port, probe.serial);
-    const busy: DeviceInfo = { ...ptpDevice(model, port, probe?.serial ?? null), busy: true };
+    if (probe !== undefined && !probe.stale) return ptpDevice(model, port, probe.serial, this.instance);
+    const busy: DeviceInfo = { ...ptpDevice(model, port, probe?.serial ?? null, this.instance), busy: true };
     if (this.listedBusyRecently(model, port)) return busy;
     if (this.failedRecently(model, port)) return undefined;
     let answer: Summary;
@@ -145,7 +162,18 @@ export class PtpSource implements Source {
     this.failedProbes.delete(port);
     if (answer.busy) return busy;
     this.probes.set(port, { model, serial: answer.serial, stale: false });
-    return ptpDevice(model, port, answer.serial);
+    return ptpDevice(model, port, answer.serial, this.instance);
+  }
+
+  /** Whether gphoto2 can be run; a change is logged once. */
+  private async installed(): Promise<boolean> {
+    if (this.available === undefined) return true;
+    const now = await this.available();
+    if (now !== this.wasAvailable) {
+      this.log(now ? 'ptp: gphoto2 found, polling cameras' : 'ptp: gphoto2 is not installed, cameras are not polled');
+      this.wasAvailable = now;
+    }
+    return now;
   }
 
   /** Whether this model's `--summary` on `port` failed less than `FAILED_PROBE_RETRY_MS` ago. */

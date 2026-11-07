@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { describe, expect, it } from 'vitest';
 import type { NotifyEvent } from '@aim/core/notifications';
-import type { ExporterType, NotifierType } from '@aim/core/plugins';
+import type { ExporterType, NotifierType, SourceType } from '@aim/core/plugins';
 import { fileURLToPath } from 'node:url';
 import { PluginRegistry } from './registry.ts';
 import { builtinRegistry, loadDropIns, reportLoadErrors } from './load.ts';
@@ -28,6 +28,15 @@ const sampleNotifier: NotifierType = {
     test: async () => ({ ok: true, message: 'ok' }),
     send: async () => {},
   }),
+};
+
+const sampleSource: SourceType = {
+  pluginKind: 'source',
+  typeId: 'sample',
+  displayName: 'Sample source',
+  config: z.object({ dir: z.string().min(1) }),
+  capabilities: { mounts: false, camera: true, cameraFolders: false, removable: true },
+  create: () => ({ kind: 'sample', poll: async () => [], open: async () => Promise.reject(new Error('unused')) }),
 };
 
 describe('PluginRegistry', () => {
@@ -129,6 +138,47 @@ describe('PluginRegistry', () => {
     expect(reg.errors).toHaveLength(1);
   });
 
+  it('keeps source types in their own list, apart from a notifier with the same id', () => {
+    const reg = new PluginRegistry();
+    reg.register(sampleNotifier);
+    reg.register(sampleSource);
+    expect(reg.sources.get('sample')).toBe(sampleSource);
+    expect(reg.notifiers.get('sample')).toBe(sampleNotifier);
+    expect(reg.get('source', 'sample')).toBe(sampleSource);
+    expect(reg.get('notifier', 'sample')).toBe(sampleNotifier);
+    expect(reg.errors).toEqual([]);
+  });
+
+  it('describes sources after the notifiers, with their capabilities', () => {
+    const reg = new PluginRegistry();
+    reg.register(sampleSource);
+    reg.register(sampleNotifier);
+    reg.register(sampleExporter);
+    expect(reg.describe().map((d) => d.kind)).toEqual(['exporter', 'notifier', 'source']);
+    const described = reg.describe().find((d) => d.kind === 'source');
+    expect(described).toMatchObject({
+      typeId: 'sample',
+      displayName: 'Sample source',
+      builtin: false,
+      producesLocalCopy: false,
+      supportsTest: false,
+      capabilities: { mounts: false, camera: true, cameraFolders: false, removable: true },
+    });
+    expect(described?.schema.properties).toMatchObject({ dir: { type: 'string' } });
+    expect(reg.describe().find((d) => d.kind === 'exporter')).not.toHaveProperty('capabilities');
+  });
+
+  it('refuses a second source type with the same id and validates a source config', () => {
+    const reg = new PluginRegistry();
+    reg.register(sampleSource, true);
+    reg.register(sampleSource, false, 'second.mjs');
+    expect(reg.errors).toEqual([{ file: 'second.mjs', error: 'Duplicate plugin type id "sample"' }]);
+    expect(reg.isBuiltin(sampleSource)).toBe(true);
+    expect(reg.validateInstanceConfig('source', 'sample', { dir: '/a' })).toEqual([]);
+    expect(reg.validateInstanceConfig('source', 'sample', { dir: '' })).toEqual([expect.objectContaining({ path: 'dir' })]);
+    expect(reg.validateInstanceConfig('source', 'gone', {})).toBe('unknown_type');
+  });
+
   it('exposes a type by kind and id through get', () => {
     const reg = new PluginRegistry();
     reg.register(sampleExporter);
@@ -146,6 +196,8 @@ describe('loadDropIns', () => {
     expect(reg.exporters.get('good-drop-in')?.displayName).toBe('Good drop-in');
     expect(reg.describe().find((d) => d.typeId === 'good-drop-in')?.builtin).toBe(false);
     expect([...reg.transformers.keys()]).toEqual(['flaky-transform', 'proxy-transform']);
+    expect([...reg.sources.keys()]).toEqual(['dir-source']);
+    expect(reg.sources.get('dir-source')?.capabilities).toEqual({ mounts: false, camera: false, cameraFolders: false, removable: false });
     expect(reg.errors).toHaveLength(2);
     const byFile = (name: string) => reg.errors.filter((e) => e.file.endsWith(name));
     expect(byFile('missing-create.mjs')).toHaveLength(1);
@@ -182,6 +234,20 @@ describe('loadDropIns', () => {
 });
 
 describe('builtinRegistry', () => {
+  it('registers the card reader, the camera and the drop folder as built-in sources with their capabilities', () => {
+    const reg = builtinRegistry();
+    const sources = reg.describe().filter((d) => d.kind === 'source');
+    expect(sources.map((d) => [d.typeId, d.builtin, d.capabilities])).toEqual([
+      ['block', true, { mounts: true, camera: false, cameraFolders: true, removable: true }],
+      ['ptp', true, { mounts: false, camera: true, cameraFolders: true, removable: true }],
+      ['drop', true, { mounts: false, camera: false, cameraFolders: false, removable: false }],
+    ]);
+    expect(sources.find((d) => d.typeId === 'drop')?.schema.properties).toMatchObject({ dir: { type: 'string', widget: 'dir' } });
+    expect(reg.sources.has('fake')).toBe(false);
+    expect(reg.sources.has('upload')).toBe(false);
+    expect(reg.errors).toEqual([]);
+  });
+
   it('registers the folder exporter as a built-in and describes it without errors', () => {
     const reg = builtinRegistry();
     const folder = reg.describe().find((d) => d.kind === 'exporter' && d.typeId === 'folder');

@@ -50,7 +50,7 @@ const manifest = (name: string): UploadManifest => ({
 async function open(send: number[]): Promise<{ session: UploadSession; files: SourceFile[] }> {
   registry.register(PHONE, manifest('iPhone · Safari'), send);
   registry.bind(PHONE, JOB);
-  const session = await new UploadSource(registry).open({ id: PHONE, sourceKind: 'upload' });
+  const session = await new UploadSource(registry).open({ id: PHONE, sourceKind: 'upload', sourceInstance: 'upload' });
   const files: SourceFile[] = [];
   for await (const f of session.list()) files.push(f);
   return { session, files };
@@ -65,13 +65,13 @@ describe('UploadSource', () => {
     registry.register(PHONE, manifest('iPhone · Safari'), [0]);
     registry.register(LAPTOP, manifest('Windows · Firefox'), [0]);
     expect(await source.poll()).toEqual([
-      { id: PHONE, sourceKind: 'upload', label: 'iPhone · Safari', model: 'Upload', fstype: 'upload' },
-      { id: LAPTOP, sourceKind: 'upload', label: 'Windows · Firefox', model: 'Upload', fstype: 'upload' },
+      { id: PHONE, sourceKind: 'upload', sourceInstance: 'upload', label: 'iPhone · Safari', model: 'Upload', fstype: 'upload' },
+      { id: LAPTOP, sourceKind: 'upload', sourceInstance: 'upload', label: 'Windows · Firefox', model: 'Upload', fstype: 'upload' },
     ]);
   });
 
   it('opens nothing for a volume with no upload', async () => {
-    await expect(new UploadSource(registry).open({ id: PHONE, sourceKind: 'upload' })).rejects.toBeInstanceOf(NotFoundError);
+    await expect(new UploadSource(registry).open({ id: PHONE, sourceKind: 'upload', sourceInstance: 'upload' })).rejects.toBeInstanceOf(NotFoundError);
   });
 });
 

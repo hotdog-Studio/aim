@@ -1,16 +1,22 @@
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
-import type { DeviceInfo, Source } from '@aim/core/plugins';
+import type { DeviceInfo, Source, SourceCapabilities } from '@aim/core/plugins';
 import { DirSession } from './dir-session.ts';
 import { walkDir } from './walk.ts';
 
+/** Like a card reader that mounts nothing: DCIM-gated, "Safe to remove" once done. */
+export const FAKE_CAPABILITIES: SourceCapabilities = { mounts: false, camera: false, cameraFolders: true, removable: true };
+
 /** Subfolders of `dir` act as cards, for development and tests. */
 export class FakeSource implements Source {
-  kind = 'fake' as const;
+  readonly kind = 'fake';
+  readonly instance: string;
+  readonly capabilities = FAKE_CAPABILITIES;
   private readonly dir: string;
 
-  constructor(dir: string) {
+  constructor(dir: string, instance = 'fake') {
     this.dir = dir;
+    this.instance = instance;
   }
 
   async poll(): Promise<DeviceInfo[]> {
@@ -30,6 +36,7 @@ export class FakeSource implements Source {
       devices.push({
         id: `fake-${entry.name}`,
         sourceKind: 'fake',
+        sourceInstance: this.instance,
         label: entry.name,
         model: 'Fake card',
         fstype: 'fake',

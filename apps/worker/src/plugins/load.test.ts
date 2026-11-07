@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { linkPluginModules } from './load.ts';
+import { PluginRegistry } from './registry.ts';
+import { linkPluginModules, loadDropIns } from './load.ts';
 
 let root: string;
 let plugins: string;
@@ -74,4 +75,31 @@ describe('linkPluginModules', () => {
       expect(warn).toHaveBeenCalledWith(expect.stringContaining(path.join(plugins, 'node_modules')));
     },
   );
+});
+
+const WORKER_MODULES = path.join(import.meta.dirname, '..', '..', 'node_modules');
+
+describe('loadDropIns, sources', () => {
+  const source = (extra: string): string => `import { z } from 'zod';
+export default { pluginKind: 'source', typeId: 'bare', displayName: 'Bare', config: z.object({}), ${extra} create: () => ({ kind: 'bare', poll: async () => [], open: async () => { throw new Error('unused'); } }) };\n`;
+
+  it('loads a source that declares its capabilities', async () => {
+    await mkdir(plugins);
+    await linkPluginModules(plugins, WORKER_MODULES, () => undefined);
+    await writeFile(path.join(plugins, 'good.mjs'), source('capabilities: { mounts: false, camera: true, cameraFolders: false, removable: false },'));
+    const reg = new PluginRegistry();
+    await loadDropIns(plugins, reg);
+    expect(reg.errors).toEqual([]);
+    expect(reg.sources.get('bare')?.capabilities.camera).toBe(true);
+  });
+
+  it('refuses a source without capabilities, naming the four kinds', async () => {
+    await mkdir(plugins);
+    await linkPluginModules(plugins, WORKER_MODULES, () => undefined);
+    await writeFile(path.join(plugins, 'bare.mjs'), source(''));
+    const reg = new PluginRegistry();
+    await loadDropIns(plugins, reg);
+    expect(reg.sources.size).toBe(0);
+    expect(reg.errors).toEqual([{ file: path.join(plugins, 'bare.mjs'), error: 'Default export is not a valid exporter, transformer, notifier or source type' }]);
+  });
 });

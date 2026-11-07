@@ -472,7 +472,7 @@ describe('start-up recovery', () => {
     const volumeId = uploadVolumeId(browser);
     const files = [{ n: 0, relpath: 'IMG_0001.JPG', size: 10, mtime: 0, xxh128: '2'.repeat(32) }];
     first.uploads.register(volumeId, { card: { id: browser, name: 'Pixel · Chrome' }, files }, [0]);
-    const info = { id: volumeId, sourceKind: 'upload' as const, label: 'Pixel · Chrome', model: 'Upload', fstype: 'upload' };
+    const info = { id: volumeId, sourceKind: 'upload' as const, sourceInstance: 'upload', label: 'Pixel · Chrome', model: 'Upload', fstype: 'upload' };
     first.devices.attach(info, new UploadSource(first.uploads), 'Upload');
     const jobId = await first.queue.enqueue(volumeId, 'manual');
     first.devices.jobStarted(volumeId, jobId);

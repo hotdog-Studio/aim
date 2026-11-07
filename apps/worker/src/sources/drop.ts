@@ -3,7 +3,7 @@ import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { DROP_ROOT_VOLUME_ID, DROP_VOLUME_PREFIX, dropVolumeId, revisionOf } from '@aim/core/drop';
 import type { DropFingerprint, DropState } from '@aim/core/drop';
-import type { DeviceInfo, Source } from '@aim/core/plugins';
+import type { DeviceInfo, Source, SourceCapabilities } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 import { trueWithin } from '../timing.ts';
 import { DirSession } from './dir-session.ts';
@@ -33,8 +33,10 @@ const WALK_STOP_CAP_MS = 10_000;
 export interface FingerprintOptions { maxDepth?: number; onUnreadable?(relpath: string, error: string): void }
 
 export interface DropSourceDeps {
-  /** The drop folder (`AIM_DROP_DIR`). */
+  /** The drop folder (`AIM_DROP_DIR`, or the instance's `dir`). */
   dir: string;
+  /** The source instance's id; default `drop`. */
+  instance?: string;
   /** `drop_settle_s` in ms, read on every decision. */
   settleMs(): number;
   /** `drop_rescan_s` in ms, read on every decision. */
@@ -170,6 +172,9 @@ function named(unreadable: readonly string[]): string {
   return more > 0 ? `${shown} and ${more} more` : shown;
 }
 
+/** Read in place and never gated by DCIM: nothing to mount, nothing to remove, "Imported" once done. */
+export const DROP_CAPABILITIES: SourceCapabilities = { mounts: false, camera: false, cameraFolders: false, removable: false };
+
 /**
  * The drop folder (spec: Sources, Drop source): each non-hidden top-level folder is a card
  * `drop-<folder>`, and the files at the top are the card `drop-` while one of them is not hidden
@@ -180,7 +185,11 @@ function named(unreadable: readonly string[]): string {
  * waiting for a walk.
  */
 export class DropSource implements Source {
-  readonly kind = 'drop' as const;
+  readonly kind = 'drop';
+  /** The device manager gives a drop folder's cards the folder treatment (settling, fingerprints, `devices-drop.ts`). */
+  readonly flow = 'drop' as const;
+  readonly capabilities = DROP_CAPABILITIES;
+  readonly instance: string;
   private readonly deps: DropSourceDeps;
   private readonly now: () => number;
   private readonly fingerprint: (dir: string, opts: FingerprintOptions) => Promise<DropFingerprint>;
@@ -195,6 +204,7 @@ export class DropSource implements Source {
     this.deps = deps;
     this.now = deps.now ?? (() => performance.now());
     this.fingerprint = deps.fingerprint ?? fingerprintDir;
+    this.instance = deps.instance ?? this.kind;
   }
 
   /**
@@ -363,6 +373,7 @@ export class DropSource implements Source {
     const info: DeviceInfo = {
       id: w.card.id,
       sourceKind: 'drop',
+      sourceInstance: this.instance,
       label: w.card.label,
       model: 'Drop folder',
       fstype: 'drop',

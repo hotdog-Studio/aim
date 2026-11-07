@@ -232,7 +232,7 @@ These are read at every start, and nothing in the UI changes them.
 | `AIM_AUTH` | on | `off` turns login off: every request runs as an anonymous user. |
 | `AIM_PUBLIC_URL` | unset | The address AIM is reached at, such as `https://aim.example.com`. Notifications link to the job there (the `{job_url}` token). |
 | `AIM_ALLOWED_ROOTS` | `/import` | The folders the Settings directory picker offers, separated by `:`. |
-| `AIM_PTP` | unset | `1` keeps cameras on even when `AIM_FAKE_DEVICES` is set. Otherwise cameras are on when `gphoto2` is installed, as in the image, and `AIM_FAKE_DEVICES` is unset. |
+| `AIM_PTP` | unset | `1` keeps cameras on even when `AIM_FAKE_DEVICES` is set. Otherwise cameras are polled when `gphoto2` is installed, as in the image, and `AIM_FAKE_DEVICES` is unset (and the `ptp` source instance is enabled, as it is by default). |
 | `AIM_ALLOW_LOOP` | unset | `1` treats loop devices as cards, for importing from a disk image attached with `losetup`. |
 | `AIM_DROP_DIR` | unset | The drop folder inside the container, such as `/drop`: each folder in it is a card, imported in place. Unset turns the drop source off. Mount it read-only. |
 | `AIM_FAKE_DEVICES` | unset | A folder whose subfolders stand in for plugged-in cards: no block devices, no mounting. For development and tests. |

@@ -3,7 +3,8 @@ import type { DeviceView, JobView, StateSnapshot } from '@aim/core/events';
 import type { NotificationView } from '@aim/core/notifications';
 import { applyEvent, departedJobs, emptyState, liveJobIds, parseFrame } from './applyEvent.ts';
 
-const device = (id: string, extra: Partial<DeviceView> = {}): DeviceView => ({ id, state: 'waiting', sourceKind: 'fake', hasRules: true, ...extra });
+const CAPABILITIES = { mounts: false, camera: false, cameraFolders: true, removable: true };
+const device = (id: string, extra: Partial<DeviceView> = {}): DeviceView => ({ id, state: 'waiting', sourceKind: 'fake', sourceName: 'Fake cards', capabilities: CAPABILITIES, hasRules: true, ...extra });
 const notification = (id: number): NotificationView => ({
   id, ts: '2026-11-06T10:00:00.000Z', event: 'job.finished', level: 'info', title: 'Card A imported',
   body: '340 files (6.4 GB) in 4 min 12 s.', href: `/jobs/${id}`, read: false,

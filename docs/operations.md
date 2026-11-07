@@ -491,6 +491,18 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
 ### Polling
 
 - Devices are polled every `general.poll_interval_s` seconds (1 to 30, default 3).
+- The sources are the instances in the settings' `sources` list: by default one `block` (Card
+  reader) and one `ptp` (Camera), both on. A settings change is applied from the next poll; an
+  instance whose type and settings did not change keeps its source, so a card on it is not pulled.
+  `AIM_FAKE_DEVICES` and `AIM_PTP` replace the list, as they always did. `AIM_DROP_DIR` adds a drop
+  folder beside it.
+- An instance whose type is unknown (a drop-in that failed to load), whose settings fail its type's
+  schema, or that cannot be started is left out and raises one `system.error` ("Source <name>
+  (<type>): <problem>"). One whose poll fails raises one `system.error` for the streak, keeps the
+  cards it showed, and never stops the other sources.
+- A volume id belongs to one connected card. A card whose id another one already has, from the same
+  or from another instance, is held and its row says so; across instances the row names the other
+  instance.
 - A poll asks the card readers (`lsblk`) and then the cameras (`gphoto2`), and handles what it
   found only once both have answered.
 - Card readers are therefore held up by the camera calls a poll makes: `gphoto2 --auto-detect` on
@@ -569,8 +581,9 @@ These apply to the folder exporter. rclone's rules are under [rclone](#copies).
 ## Cameras (PTP/MTP)
 
 - Cameras, and phones in file-transfer mode, are read with `gphoto2` over USB or PTP/IP.
-- The camera source runs when `gphoto2` is on `PATH` and `AIM_FAKE_DEVICES` is unset. `AIM_PTP=1`
-  turns it on in any case.
+- The camera source (the `ptp` instance, on by default) polls while `gphoto2` is on `PATH` and
+  `AIM_FAKE_DEVICES` is unset. `AIM_PTP=1` polls it in any case. Without `gphoto2` it lists nothing
+  and the log says so once.
 - A camera's id is `ptp-<serial>`. A camera that reports no serial number is `ptp-<model>-<port>`,
   which changes when it is plugged into another port.
 - AIM runs `gphoto2` with `LC_ALL=C`, so its messages in the log are in English.

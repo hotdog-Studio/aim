@@ -4,7 +4,7 @@ import type { PluginDescription, PluginKind } from '@aim/core/plugins';
 import { Button } from '../ui/Button.tsx';
 import { HINT } from '../ui/text.ts';
 
-const NOUN: Record<PluginKind, string> = { exporter: 'exporter', transformer: 'transform', notifier: 'notifier' };
+const NOUN: Record<PluginKind, string> = { exporter: 'exporter', transformer: 'transform', notifier: 'notifier', source: 'source' };
 
 /**
  * "Add exporter" (or transform, notifier): a select of the plugin types of `kind` by display

@@ -25,6 +25,7 @@ import { uploadVolumeId } from '@aim/core/upload';
 import type { ManifestFile, UploadOffsets } from '@aim/core/upload';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
+import { declared } from '../test/helpers/entries.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { makeCommands } from './commands.ts';
 import { ConflictError, ForbiddenError } from './errors.ts';
@@ -660,14 +661,14 @@ describe('a manual import while the card is still being opened', () => {
     // The first open, the add-time one, waits until the test lets it finish.
     const source: Source = {
       kind: 'fake',
-      poll: async () => [{ id: ID, sourceKind: 'fake', label: 'stub' }],
+      poll: async () => [{ id: ID, sourceKind: 'fake', sourceInstance: 'fake', label: 'stub' }],
       open: async (dev) => {
         opens++;
         if (opens === 1) await opened;
         return new DirSession(dev.id, card, async () => {});
       },
     };
-    worker = await startWorker({ sources: [source], env: { AIM_AUTO_IMPORT: '0' } });
+    worker = await startWorker({ sources: [source].map((s) => declared(s)), env: { AIM_AUTO_IMPORT: '0' } });
     worker.bus.on((e) => {
       if (e.type === 'device' && e.device.id === ID) states.push(e.device.state);
     });
@@ -722,7 +723,7 @@ describe('a manual import while an un-ignored card is still being unmounted', ()
     await writeFiveCard(card);
     const source: Source = {
       kind: 'fake',
-      poll: async () => [{ id: ID, sourceKind: 'fake', label: 'stub' }],
+      poll: async () => [{ id: ID, sourceKind: 'fake', sourceInstance: 'fake', label: 'stub' }],
       open: async (dev) =>
         new DirSession(dev.id, card, async () => {
           if (!holdClose) return;
@@ -732,7 +733,7 @@ describe('a manual import while an un-ignored card is still being unmounted', ()
           });
         }),
     };
-    worker = await startWorker({ sources: [source], env: { AIM_AUTO_IMPORT: '0' } });
+    worker = await startWorker({ sources: [source].map((s) => declared(s)), env: { AIM_AUTO_IMPORT: '0' } });
     configure(worker, {
       general: { auto_import: false },
       exporters: [{ id: 'nas', type: 'folder', name: 'NAS', config: { root: path.join(scratch, 'nas') } }],
@@ -785,11 +786,11 @@ describe('a drop folder through the commands', () => {
     const source: Source = {
       kind: 'drop',
       poll: async () => [
-        { id: ID, sourceKind: 'drop', label: 'phone', model: 'Drop folder', fstype: 'drop', size: 1, revision: '1:1:1', settling: true },
+        { id: ID, sourceKind: 'drop', sourceInstance: 'drop', label: 'phone', model: 'Drop folder', fstype: 'drop', size: 1, revision: '1:1:1', settling: true },
       ],
       open: async (dev) => new DirSession(dev.id, folder, async () => {}, { kind: 'drop' }),
     };
-    worker = await startWorker({ sources: [source], env: { AIM_AUTO_IMPORT: '0' } });
+    worker = await startWorker({ sources: [source].map((s) => declared(s)), env: { AIM_AUTO_IMPORT: '0' } });
     configure(worker, {
       general: { auto_import: false },
       exporters: [{ id: 'nas', type: 'folder', name: 'NAS', config: { root: path.join(scratch, 'nas') } }],
@@ -981,6 +982,7 @@ describe('upload commands (R238, R244, R248a)', () => {
       state: 'importing',
       jobId,
       sourceKind: 'upload',
+      sourceName: 'Upload',
       label: nameOf(BROWSERS.create),
       model: 'Upload',
     });

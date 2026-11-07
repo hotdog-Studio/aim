@@ -14,6 +14,8 @@ import {
   migrateDb,
   openDb,
   schemaVersion,
+  notifications as notificationsTable,
+  settings as settingsTable,
   volumes,
 } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
@@ -24,6 +26,7 @@ import type { WorkerOptions } from './app.ts';
 import { Bus } from './bus.ts';
 import type { SharedRcd, SharedRcdOptions } from './rclone/shared.ts';
 import { SettingsStore } from './settings-store.ts';
+import { setRunner } from './sys.ts';
 
 const WORKER_MODULES = path.join(import.meta.dirname, '..', 'node_modules');
 
@@ -250,5 +253,88 @@ describe('thumbnailStep', () => {
 
     await step(jobId, [file], new AbortController().signal);
     expect(thumbOf()).toBe(1);
+  });
+});
+
+describe('createWorker sources', () => {
+  beforeEach(() => {
+    // No real lsblk or gphoto2: a block source finds no devices, a camera none.
+    setRunner(async (cmd) => ({ stdout: cmd === 'lsblk' ? '{"blockdevices":[]}' : '', stderr: '', code: 0 }));
+  });
+  afterEach(() => {
+    setRunner(null);
+  });
+
+  const kinds = (worker: Awaited<ReturnType<typeof createWorker>>): string[] => worker.sources.entries().map((e) => e.source.kind);
+  const store = (worker: Awaited<ReturnType<typeof createWorker>>, doc: unknown): void => {
+    worker.db.update(settingsTable).set({ value: JSON.stringify(doc) }).where(eq(settingsTable.key, 'app')).run();
+    worker.settings.reload();
+  };
+
+  it('builds the card reader and the camera from a settings document without sources, then the upload source', async () => {
+    const worker = await createWorker(options({ env: {} }));
+    try {
+      expect(kinds(worker)).toEqual(['block', 'ptp', 'upload']);
+      expect(worker.sources.entries().map((e) => e.name)).toEqual(['Card reader', 'Camera', 'Upload']);
+    } finally {
+      await worker.stop();
+    }
+  });
+
+  it('builds what the stored document lists, and builds again when it is saved', async () => {
+    const worker = await createWorker(options({ env: {} }));
+    try {
+      store(worker, { version: 1, sources: [{ id: 'cards', type: 'block', name: 'USB readers' }] });
+      expect(worker.sources.entries().map((e) => [e.instance, e.name])).toEqual([['cards', 'USB readers'], ['upload', 'Upload']]);
+      await worker.devices.pollNow();
+      store(worker, { version: 1, sources: [] });
+      expect(kinds(worker)).toEqual(['upload']);
+      store(worker, { version: 1, sources: [{ id: 'off', type: 'block', name: 'Off', enabled: false }, { id: 'drop-1', type: 'drop', name: 'Phone sync', config: { dir: configDir } }] });
+      expect(worker.sources.entries().map((e) => e.instance)).toEqual(['drop-1', 'upload']);
+    } finally {
+      await worker.stop();
+    }
+  });
+
+  it('lets AIM_FAKE_DEVICES replace the stored instances, and AIM_PTP=1 add the camera beside the fake cards (R156)', async () => {
+    const fake = await createWorker(options());
+    try {
+      store(fake, { version: 1, sources: [{ id: 'cards', type: 'block', name: 'USB readers' }] });
+      expect(kinds(fake)).toEqual(['fake', 'upload']);
+    } finally {
+      await fake.stop();
+    }
+    const both = await createWorker(options({ env: { AIM_FAKE_DEVICES: path.join(configDir, 'fake'), AIM_PTP: '1' } }));
+    try {
+      expect(kinds(both)).toEqual(['fake', 'ptp', 'upload']);
+    } finally {
+      await both.stop();
+    }
+  });
+
+  it('puts the sources given in the options in place of all of them, with the drop folder and the upload source after', async () => {
+    const given = { kind: 'weird', poll: async () => [], open: async () => Promise.reject(new Error('unused')) };
+    const dropDir = path.join(configDir, 'drop');
+    await mkdir(dropDir, { recursive: true });
+    const worker = await createWorker(options({ env: { AIM_DROP_DIR: dropDir }, sources: [given] }));
+    try {
+      expect(kinds(worker)).toEqual(['weird', 'drop', 'upload']);
+    } finally {
+      await worker.stop();
+    }
+  });
+
+  it('reports an instance it cannot build as one system.error, and polls the others', async () => {
+    const worker = await createWorker(options({ env: {} }));
+    try {
+      store(worker, { version: 1, sources: [{ id: 'a', type: 'gone', name: 'Old plugin' }, { id: 'b', type: 'block', name: 'Readers' }] });
+      expect(kinds(worker)).toEqual(['block', 'upload']);
+      store(worker, { version: 1, sources: [{ id: 'a', type: 'gone', name: 'Old plugin' }, { id: 'b', type: 'block', name: 'Readers' }] });
+      await worker.notify.drain();
+      const errors = worker.db.select().from(notificationsTable).all().filter((e) => e.event === 'system.error');
+      expect(errors.map((e) => e.body)).toEqual(['Source "Old plugin" (gone): unknown source type "gone"']);
+    } finally {
+      await worker.stop();
+    }
   });
 });

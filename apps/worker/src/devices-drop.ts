@@ -6,6 +6,7 @@ import type { DropStateInput } from '@aim/core/drop';
 import type { DeviceState, JobStatus } from '@aim/core/events';
 import type { DeviceInfo, Source } from '@aim/core/plugins';
 import type { Device } from './devices.ts';
+import type { SourceEntry } from './sources/entries.ts';
 import { parseDropState } from './drop-state.ts';
 import { USER_CANCEL } from './jobs.ts';
 import { isoAt } from './timing.ts';
@@ -15,7 +16,7 @@ export const SETTLING_MESSAGE = 'Settling…';
 
 /** A drop folder that shows "Settling…": Import ▾ imports it at once (spec: Drop source, Settling). */
 export function showsSettling(device: Device): boolean {
-  return device.info.sourceKind === 'drop' && device.state === 'detected' && device.message === SETTLING_MESSAGE;
+  return device.entry.flow === 'drop' && device.state === 'detected' && device.message === SETTLING_MESSAGE;
 }
 
 /** What the device manager remembers of a drop folder (`Device.drop`). */
@@ -61,8 +62,8 @@ export interface DropGate {
 export interface DropHost {
   db: Db;
   now(): number;
-  /** Puts a new device on the dashboard at `key`, as `source` reported it. */
-  put(key: string, device: Device, source: Source): void;
+  /** Puts a new device on the dashboard at `key`. */
+  put(key: string, device: Device): void;
   recordVolume(device: Device): VolumeRow;
   emit(device: Device): void;
   gate: DropGate;
@@ -112,16 +113,16 @@ export class DropFolders {
    * A drop folder the poll found: "Settling…" while its fingerprint has not held (not gated), else
    * `done` at its stored fingerprint or gated (`admitSettled`).
    */
-  add(key: string, info: DeviceInfo, source: Source): Promise<void> | undefined {
-    const device: Device = { info, state: 'detected', seenAt: this.host.now(), isNew: false, drop: {} };
-    this.host.put(key, device, source);
+  add(key: string, info: DeviceInfo, entry: SourceEntry): Promise<void> | undefined {
+    const device: Device = { info, entry, state: 'detected', seenAt: this.host.now(), isNew: false, drop: {} };
+    this.host.put(key, device);
     const row = this.host.recordVolume(device);
     if (info.settling === true) {
       device.message = SETTLING_MESSAGE;
       this.host.emit(device);
       return undefined;
     }
-    const admission = this.admitSettled(key, device, source, row);
+    const admission = this.admitSettled(key, device, entry.source, row);
     if (admission === undefined) this.host.emit(device);
     return admission;
   }

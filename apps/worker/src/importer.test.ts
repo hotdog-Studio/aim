@@ -27,6 +27,7 @@ import { z } from 'zod';
 import { copyCard, fixtureCard } from '../../../test/helpers/cards.ts';
 import { writeTinyJpeg, writeTinyMp4 } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
+import { declared } from '../test/helpers/entries.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { getExiftool } from './dates.ts';
 import { NotFoundError } from './errors.ts';
@@ -946,7 +947,7 @@ class StubSource implements Source {
   }
 
   async poll() {
-    return Object.keys(this.dirs).map((name) => ({ id: `stub-${name}`, sourceKind: 'fake' as const, label: name }));
+    return Object.keys(this.dirs).map((name) => ({ id: `stub-${name}`, sourceKind: 'fake' as const, sourceInstance: 'fake', label: name }));
   }
 
   async open(dev: { id: string; label?: string }) {
@@ -975,7 +976,7 @@ class DownloadSource implements Source {
   }
 
   async poll() {
-    return [{ id: 'cam-ptp', sourceKind: 'fake' as const, label: 'ptp' }];
+    return [{ id: 'cam-ptp', sourceKind: 'fake' as const, sourceInstance: 'fake', label: 'ptp' }];
   }
 
   async open(): Promise<SourceSession> {
@@ -1026,7 +1027,7 @@ describe('source read errors', () => {
     await writeTinyJpeg(path.join(camera, 'IMG_0001.JPG'), { DateTimeOriginal: '2026:10:23 14:30:01' });
     await writeTinyJpeg(path.join(camera, 'IMG_0002.JPG'), { DateTimeOriginal: '2026:10:23 14:30:02' });
     ptp = new DownloadSource(path.join(cards, 'ptp'));
-    worker = await startWorker({ sources: [source, ptp] });
+    worker = await startWorker({ sources: [source, ptp].map((s) => declared(s)) });
     ptp.phase = () => worker.db.select({ phase: jobs.phase }).from(jobs).where(eq(jobs.volume_id, 'cam-ptp')).get()?.phase;
     await worker.waitFor((s) => s.devices.length === 3 && s.devices.every((d) => d.state === 'waiting'), 15_000);
     await configure(worker, [
@@ -1111,7 +1112,7 @@ class BatchSource implements Source {
   }
 
   async poll() {
-    return [{ id: 'cam-batch', sourceKind: 'fake' as const, label: 'batch' }];
+    return [{ id: 'cam-batch', sourceKind: 'fake' as const, sourceInstance: 'fake', label: 'batch' }];
   }
 
   async open(): Promise<SourceSession> {
@@ -1166,7 +1167,7 @@ describe('a camera that downloads in batches (R147, R159)', () => {
     // No EXIF date: the copy's own time dates it, not the listing's mtime 0.
     await writeTinyJpeg(path.join(dir, 'IMG_0003.JPG'), undefined, OCT_25);
     cam = new BatchSource(path.join(cards, 'cam'));
-    worker = await startWorker({ sources: [cam] });
+    worker = await startWorker({ sources: [cam].map((s) => declared(s)) });
     worker.plugins.register(
       tapped('tap-batch', async (r) => {
         exported.push(r.file);
@@ -1459,7 +1460,7 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', () =
   const source: Source = {
     kind: 'drop',
     poll: async () =>
-      FOLDERS.map((name) => ({ id: `drop-${name}`, sourceKind: 'drop' as const, label: name, model: 'Drop folder', fstype: 'drop', revision: '1:1:1' })),
+      FOLDERS.map((name) => ({ id: `drop-${name}`, sourceKind: 'drop' as const, sourceInstance: 'drop', label: name, model: 'Drop folder', fstype: 'drop', revision: '1:1:1' })),
     open: async (dev) => new DirSession(dev.id, path.join(folders, dev.label!), async () => {}, { kind: 'drop' }),
   };
 
@@ -1476,7 +1477,7 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', () =
     await copyCard(fixtureCard('basic'), path.join(folders, 'floor'));
     await mkdir(path.join(folders, 'moved'));
     await writeTinyJpeg(path.join(folders, 'moved', 'IMG_0001.JPG'), { DateTimeOriginal: '2026:10:26 10:00:01' });
-    worker = await startWorker({ sources: [source] });
+    worker = await startWorker({ sources: [source].map((s) => declared(s)) });
     worker.plugins.register(
       tapped('peek', async (_r, ctx) => {
         skippedWhileRunning.push(worker.db.select({ skipped: jobs.files_skipped }).from(jobs).where(eq(jobs.id, ctx.jobId)).get()?.skipped);
@@ -1606,7 +1607,7 @@ describe('an upload (R238–R255)', () => {
     const { extensions, exporters } = resolveSettings(worker.settings.get(), null);
     const check = classifyManifest(worker.db, VOLUME, files, extensions, exporters.map((i) => i.id));
     worker.uploads.register(VOLUME, { card: { id: BROWSER, name: 'iPhone · Safari' }, files }, check.send);
-    const info = { id: VOLUME, sourceKind: 'upload' as const, label: 'iPhone · Safari', model: 'Upload', fstype: 'upload' };
+    const info = { id: VOLUME, sourceKind: 'upload' as const, sourceInstance: 'upload', label: 'iPhone · Safari', model: 'Upload', fstype: 'upload' };
     worker.devices.attach(info, new UploadSource(worker.uploads), 'Upload');
     const jobId = await worker.queue.enqueue(VOLUME, 'manual');
     worker.devices.jobStarted(VOLUME, jobId);

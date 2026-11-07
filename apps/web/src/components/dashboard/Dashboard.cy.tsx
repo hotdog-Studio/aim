@@ -15,7 +15,7 @@ import { Dashboard } from './Dashboard.tsx';
 import type { DashboardProps } from './Dashboard.tsx';
 
 const nas: ExporterRef = { id: 'nas', type: 'folder', name: 'NAS', enabled: true, order: 0 };
-const card: DeviceView = { id: 'SONY-1', state: 'waiting', sourceKind: 'fake', label: 'SONY_A7', hasRules: false };
+const card: DeviceView = { id: 'SONY-1', state: 'waiting', sourceKind: 'fake', sourceName: 'Fake cards', capabilities: { mounts: false, camera: false, cameraFolders: true, removable: true }, label: 'SONY_A7', hasRules: false };
 const running: JobView = {
   id: 12,
   volume_id: 'SONY-1',
@@ -287,6 +287,8 @@ describe('<Dashboard>', () => {
       id: `upload-${KITCHEN}`,
       state: 'importing',
       sourceKind: 'upload',
+      sourceName: 'Upload',
+      capabilities: { mounts: false, camera: false, cameraFolders: false, removable: false },
       label: 'iPad · Safari',
       nickname: 'Kitchen iPad',
       model: 'Upload',

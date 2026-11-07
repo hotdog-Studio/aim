@@ -10,6 +10,8 @@ const device = (o: Partial<DeviceView> = {}): DeviceView => ({
   id: 'SONY-1',
   state: 'waiting',
   sourceKind: 'fake',
+  sourceName: 'Fake cards',
+  capabilities: { mounts: false, camera: false, cameraFolders: true, removable: true },
   label: 'SONY_A7',
   vendor: 'Sony',
   model: 'ILCE-7M3',

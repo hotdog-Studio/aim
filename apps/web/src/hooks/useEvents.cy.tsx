@@ -170,7 +170,7 @@ describe('useEvents', () => {
       streamsOpened(1).then(() => {
         const es = FakeEventSource.latest();
         es.open();
-        es.emit({ type: 'device', device: { id: 'SONY-1', state: 'importing', sourceKind: 'fake', hasRules: false, jobId: 7 } });
+        es.emit({ type: 'device', device: { id: 'SONY-1', state: 'importing', sourceKind: 'fake', sourceName: 'Fake cards', capabilities: { mounts: false, camera: false, cameraFolders: true, removable: true }, hasRules: false, jobId: 7 } });
       });
       cy.get('[data-cy=devices]').should('have.text', '1');
       cy.get('@refresh').should('not.have.been.called');

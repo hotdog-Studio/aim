@@ -192,7 +192,7 @@ describe('BlockSource.poll', () => {
 describe('BlockSource.open', () => {
   const dev = (over: Partial<DeviceInfo> = {}): DeviceInfo => ({
     id: 'ABCD-1234',
-    sourceKind: 'block',
+    sourceKind: 'block', sourceInstance: 'block',
     devPath: '/dev/sdb1',
     fstype: 'exfat',
     ...over,
@@ -247,7 +247,7 @@ describe('BlockSource.open', () => {
     await s.close();
     await src.forceUnmount('ABCD-1234');
     await mkdir(path.join(mountRoot, 'left-behind'));
-    await src.cleanupMountRoot();
+    await src.cleanup();
     expect(calls.map((c) => c.cmd)).toEqual(['mount', 'umount', 'umount', 'umount']);
     for (const c of calls) {
       expect(c.timeoutMs).toBeGreaterThanOrEqual(10_000);
@@ -256,7 +256,7 @@ describe('BlockSource.open', () => {
   });
 });
 
-describe('BlockSource.cleanupMountRoot', () => {
+describe('BlockSource.cleanup', () => {
   it('unmounts lazily and removes each leftover directory', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'aim-mnt-'));
     try {
@@ -267,7 +267,7 @@ describe('BlockSource.cleanupMountRoot', () => {
         calls.push({ cmd, args, allowNonZero: opts?.allowNonZero });
         return { stdout: '', stderr: '', code: 0 };
       };
-      await new BlockSource({ run: runner, mountRoot: root }).cleanupMountRoot();
+      await new BlockSource({ run: runner, mountRoot: root }).cleanup();
       expect(calls.map((c) => c.args).sort((a, b) => String(a[1]).localeCompare(String(b[1])))).toEqual([
         ['-l', path.join(root, 'A')],
         ['-l', path.join(root, 'B')],
@@ -289,7 +289,7 @@ describe('BlockSource.cleanupMountRoot', () => {
         calls.push({ cmd, args, allowNonZero: opts?.allowNonZero });
         return { stdout: '', stderr: '', code: 0 };
       };
-      await new BlockSource({ run: runner, mountRoot: root }).cleanupMountRoot();
+      await new BlockSource({ run: runner, mountRoot: root }).cleanup();
       expect(calls.map((c) => c.args)).toEqual([['-l', path.join(root, 'A')]]);
       expect(await readdir(root)).toEqual(['notes.txt']);
     } finally {
@@ -308,10 +308,10 @@ describe('BlockSource.cleanupMountRoot', () => {
       };
       const lines: string[] = [];
       const src = new BlockSource({ run: runner, mountRoot: root });
-      await src.cleanupMountRoot((l) => lines.push(l));
+      await src.cleanup((l) => lines.push(l));
       expect(lines).toHaveLength(1);
       expect(await readdir(root)).toEqual(['A']);
-      await new BlockSource({ run: runner, mountRoot: path.join(root, 'nope') }).cleanupMountRoot((l) => lines.push(l));
+      await new BlockSource({ run: runner, mountRoot: path.join(root, 'nope') }).cleanup((l) => lines.push(l));
       expect(lines).toHaveLength(1);
     } finally {
       await rm(root, { recursive: true, force: true });

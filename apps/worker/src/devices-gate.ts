@@ -14,6 +14,16 @@ import { parseRules, volumeRow } from './volume-rows.ts';
 /** What the add-time gate shows on a card that shares a connected card's id. */
 export const DUPLICATE_ID_WARNING = 'Another connected card has the same ID';
 
+/**
+ * What the gate shows on a card that shares a connected card's id. A card the same instance reports
+ * twice reads the plain text; one another instance reports too names that instance, so its row says
+ * who has the id.
+ */
+export function duplicateWarning(device: Device, other: Device | undefined): string {
+  const owner = other?.entry;
+  return owner !== undefined && owner.instance !== device.entry.instance ? `${DUPLICATE_ID_WARNING} (${owner.name})` : DUPLICATE_ID_WARNING;
+}
+
 /** Why a card could not be opened; a camera another program holds shows the spec's message. */
 export function openFailure(e: unknown): string {
   return e instanceof BusyError ? CAMERA_BUSY_MESSAGE : messageOf(e);
@@ -79,9 +89,13 @@ export class AdmissionGate {
    * for admission does not count yet, so of two found in one poll the first admitted is opened.
    */
   sharesId(key: string, id: string): boolean {
-    for (const [k, d] of this.host.devices)
-      if (k !== key && d.info.id === id && !this.queued.has(d)) return true;
-    return false;
+    return this.ownerOf(key, id) !== undefined;
+  }
+
+  /** The connected device other than the one at `key` that has volume id `id` and is past its queue, if any. */
+  private ownerOf(key: string, id: string): Device | undefined {
+    for (const [k, d] of this.host.devices) if (k !== key && d.info.id === id && !this.queued.has(d)) return d;
+    return undefined;
   }
 
   /**
@@ -146,9 +160,11 @@ export class AdmissionGate {
     }
     // Mount points and imports are keyed by volume id, so a second card with a connected
     // card's id is never opened. It waits until it is plugged in again.
-    if (this.sharesId(key, device.info.id)) {
-      device.warning = DUPLICATE_ID_WARNING;
-      this.wait(device, DUPLICATE_ID_WARNING);
+    const owner = this.ownerOf(key, device.info.id);
+    if (owner !== undefined) {
+      const warning = duplicateWarning(device, owner);
+      device.warning = warning;
+      this.wait(device, warning);
       return;
     }
     // Another program holds the camera: it is not opened until a poll finds it free (R149).
@@ -170,7 +186,8 @@ export class AdmissionGate {
       .require_dcim;
     let camera: boolean;
     try {
-      camera = !requireDcim || (await session.hasDcim());
+      // Only a source that has camera folders is asked for them (a drop folder or an upload never is).
+      camera = !requireDcim || !device.entry.capabilities.cameraFolders || (await session.hasDcim());
     } catch (e) {
       // A camera lists its files to answer; one that cannot is released, not left half-admitted.
       if (!this.stillGating(key, device)) return;
@@ -286,7 +303,7 @@ export class AdmissionGate {
   async reevaluateOne(key: string, device: Device): Promise<boolean> {
     // A card mid-gate (an overlapping call) is left to that call, so one card never starts twice;
     // after `stop()` no card is opened or started again. An upload is never gated: its job is its own.
-    if (this.host.isStopped() || this.gating.has(device) || device.info.sourceKind === 'upload')
+    if (this.host.isStopped() || this.gating.has(device) || device.entry.flow === 'upload')
       return false;
     if (device.state !== 'waiting' && device.state !== 'ignored') return false;
     const row = volumeRow(this.host.db, device.info.id);
@@ -301,7 +318,7 @@ export class AdmissionGate {
   private async regate(key: string, device: Device, source: Source, row: VolumeRow): Promise<void> {
     if (row.ignored) {
       if (device.state !== 'ignored') await this.setIgnored(key, device, source);
-    } else if (device.info.sourceKind === 'drop') {
+    } else if (device.entry.flow === 'drop') {
       await this.host.drops().regate(key, device, source, row);
     } else if (device.state === 'ignored') {
       // `admit` re-checks the card after each await, as on a plug-in.

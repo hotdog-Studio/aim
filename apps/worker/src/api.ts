@@ -59,6 +59,7 @@ const INSTANCE_LISTS = [
   { list: 'exporters', kind: 'exporter' },
   { list: 'transforms', kind: 'transformer' },
   { list: 'notifiers', kind: 'notifier' },
+  { list: 'sources', kind: 'source' },
 ] as const;
 
 const wholeNumber = (what: string) => z.string().regex(/^\d+$/, `${what} must be a whole number`).transform(Number);

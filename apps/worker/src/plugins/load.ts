@@ -2,15 +2,17 @@ import { readdir, stat, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { NotifyEvent } from '@aim/core/notifications';
-import { isExporterType, isNotifierType, isTransformerType } from '@aim/core/plugins';
+import { isExporterType, isNotifierType, isSourceType, isTransformerType } from '@aim/core/plugins';
 import type { PluginType } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 import { BUILTIN_EXPORTERS } from '../exporters/index.ts';
 import { BUILTIN_NOTIFIERS } from '../notifiers/index.ts';
+import { builtinSourceTypes } from '../sources/index.ts';
+import type { BuiltinSourceContext } from '../sources/index.ts';
 import { PluginRegistry } from './registry.ts';
 
 function isPluginType(x: unknown): x is PluginType {
-  return isExporterType(x) || isTransformerType(x) || isNotifierType(x);
+  return isExporterType(x) || isTransformerType(x) || isNotifierType(x) || isSourceType(x);
 }
 
 async function dropInFiles(dir: string): Promise<string[]> {
@@ -32,7 +34,7 @@ async function importDropIn(file: string): Promise<Loaded> {
   try {
     const mod = (await import(pathToFileURL(file).href)) as { default?: unknown };
     if (isPluginType(mod.default)) return { file, plugin: mod.default };
-    return { file, error: 'Default export is not a valid exporter, transformer or notifier type' };
+    return { file, error: 'Default export is not a valid exporter, transformer, notifier or source type' };
   } catch (err) {
     return { file, error: messageOf(err) };
   }
@@ -75,9 +77,11 @@ export function reportLoadErrors(reg: PluginRegistry, notify: (ev: NotifyEvent) 
   for (const e of reg.errors) notify({ name: 'system.error', at, message: `Plugin ${e.file}: ${e.error}` });
 }
 
-export function builtinRegistry(): PluginRegistry {
+/** The built-in types; `sources` tells the source types about the worker (mount root, gphoto2, the drop folder's settings). */
+export function builtinRegistry(sources: BuiltinSourceContext = {}): PluginRegistry {
   const reg = new PluginRegistry();
   for (const t of BUILTIN_EXPORTERS) reg.register(t, true);
   for (const t of BUILTIN_NOTIFIERS) reg.register(t, true);
+  for (const t of builtinSourceTypes(sources)) reg.register(t, true);
   return reg;
 }

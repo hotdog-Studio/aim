@@ -1,8 +1,9 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { eq } from 'drizzle-orm';
-import { jobs, migrateDb, openDb, volumes } from '@aim/core/db';
+import { jobs, migrateDb, notifications as notificationsTable, openDb, settings as settingsTable, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { AimEvent } from '@aim/core/events';
 import type { NotifyEvent } from '@aim/core/notifications';
@@ -11,10 +12,15 @@ import type { DeviceInfo, Source, SourceSession } from '@aim/core/plugins';
 import { defaultSettings } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
 import { uploadVolumeId } from '@aim/core/upload';
+import { TINY_JPEG } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
+import type { TestWorker } from '../test/harness.ts';
+import { declared } from '../test/helpers/entries.ts';
 import { Bus } from './bus.ts';
 import { ConflictError, DeviceManager } from './devices.ts';
 import { NotFoundError } from './errors.ts';
+import { isEntry } from './sources/entries.ts';
+import type { SourceEntry } from './sources/entries.ts';
 import { FakeSource } from './sources/fake.ts';
 
 const FOLDER = { id: 'f1', type: 'folder', name: 'Folder', enabled: true, order: 0, config: {} };
@@ -37,11 +43,11 @@ async function card(name: string, dcim = true): Promise<void> {
   await writeFile(path.join(dir, dcim ? 'A.JPG' : 'a.txt'), 'x');
 }
 
-function make(sources?: Source[]): DeviceManager {
+function make(sources?: Array<Source | SourceEntry>): DeviceManager {
   const bus = new Bus();
   bus.on((e) => events.push(e));
   return new DeviceManager({
-    sources: sources ?? [new FakeSource(path.join(root, 'cards'))],
+    sources: (sources ?? [new FakeSource(path.join(root, 'cards'))]).map((s) => (isEntry(s) ? s : declared(s))),
     db,
     bus,
     settings: () => settingsDoc,
@@ -245,7 +251,7 @@ describe('DeviceManager', () => {
   it('sends no card.removable when the unmount after the job fails', async () => {
     const src: Source = {
       kind: 'block',
-      poll: async () => [{ id: 'A', sourceKind: 'block', devPath: '/dev/sdb1', label: 'A' }],
+      poll: async () => [{ id: 'A', sourceKind: 'block', sourceInstance: 'block', devPath: '/dev/sdb1', label: 'A' }],
       open: async (dev) => ({
         ...okSession(dev.id),
         close: async () => {
@@ -302,7 +308,7 @@ describe('DeviceManager', () => {
   });
 
   it('openSession during the first mount joins it instead of opening the card twice', async () => {
-    const info: DeviceInfo = { id: 'slow', sourceKind: 'fake', label: 'Slow' };
+    const info: DeviceInfo = { id: 'slow', sourceKind: 'fake', sourceInstance: 'fake', label: 'Slow' };
     let opens = 0;
     let finishOpen = (): void => {};
     const session = okSession('slow');
@@ -331,7 +337,7 @@ describe('DeviceManager', () => {
   });
 
   it('openSession failure sets error and rethrows', async () => {
-    const info: DeviceInfo = { id: 'bad', sourceKind: 'fake', label: 'Bad' };
+    const info: DeviceInfo = { id: 'bad', sourceKind: 'fake', sourceInstance: 'fake', label: 'Bad' };
     let opens = 0;
     const src: Source = {
       kind: 'fake',
@@ -354,7 +360,7 @@ describe('DeviceManager', () => {
   it('shows an error state when the initial mount fails', async () => {
     const src: Source = {
       kind: 'fake',
-      poll: async () => [{ id: 'bad', sourceKind: 'fake' }],
+      poll: async () => [{ id: 'bad', sourceKind: 'fake', sourceInstance: 'fake' }],
       open: async () => {
         throw new Error('no filesystem');
       },
@@ -377,7 +383,7 @@ describe('DeviceManager', () => {
   });
 
   it('warns both devices that share an id and clears it when one leaves', async () => {
-    const mk = (devPath: string): DeviceInfo => ({ id: 'dup', sourceKind: 'fake', devPath, label: 'X' });
+    const mk = (devPath: string): DeviceInfo => ({ id: 'dup', sourceKind: 'fake', sourceInstance: 'fake', devPath, label: 'X' });
     let present = [mk('/dev/a'), mk('/dev/b')];
     const stub: Source = { kind: 'fake', poll: async () => present, open: async () => okSession('dup') };
     settingsDoc.general.auto_import = false;
@@ -395,7 +401,7 @@ describe('DeviceManager', () => {
   it('treats a different card on the same devPath as a removal and a fresh add', async () => {
     const closed: string[] = [];
     let opens = 0;
-    let current: DeviceInfo = { id: 'A', sourceKind: 'block', devPath: '/dev/sdb1', label: 'A' };
+    let current: DeviceInfo = { id: 'A', sourceKind: 'block', sourceInstance: 'block', devPath: '/dev/sdb1', label: 'A' };
     const src: Source = {
       kind: 'block',
       poll: async () => [current],
@@ -415,7 +421,7 @@ describe('DeviceManager', () => {
     await dm.jobFinished('A', 'success'); // A now reads "safe to remove", its mount still open
     expect(dm.list()).toMatchObject([{ id: 'A', state: 'done' }]);
 
-    current = { id: 'B', sourceKind: 'block', devPath: '/dev/sdb1', label: 'B' };
+    current = { id: 'B', sourceKind: 'block', sourceInstance: 'block', devPath: '/dev/sdb1', label: 'B' };
     await dm.tick();
     expect(events).toContainEqual({ type: 'device_removed', id: 'A' });
     expect(closed).toEqual(['A']);
@@ -433,7 +439,7 @@ describe('DeviceManager', () => {
   it('holds a second card with the same id: one session, one import, both warned', async () => {
     const dup = 'Another connected card has the same ID';
     let opens = 0;
-    const mk = (devPath: string): DeviceInfo => ({ id: 'X', sourceKind: 'block', devPath });
+    const mk = (devPath: string): DeviceInfo => ({ id: 'X', sourceKind: 'block', sourceInstance: 'block', devPath });
     const src: Source = {
       kind: 'block',
       poll: async () => [mk('/dev/sdb1'), mk('/dev/sdc1')],
@@ -457,7 +463,7 @@ describe('DeviceManager', () => {
 
   it('removing a held duplicate leaves the mount of the other card alone', async () => {
     const calls: string[] = [];
-    const mk = (devPath: string): DeviceInfo => ({ id: 'X', sourceKind: 'block', devPath });
+    const mk = (devPath: string): DeviceInfo => ({ id: 'X', sourceKind: 'block', sourceInstance: 'block', devPath });
     let present = [mk('/dev/sdb1'), mk('/dev/sdc1')];
     const src = {
       kind: 'block' as const,
@@ -485,7 +491,7 @@ describe('DeviceManager', () => {
   it('removing the card that owns the mount force-unmounts it while a duplicate is held', async () => {
     const dup = 'Another connected card has the same ID';
     const calls: string[] = [];
-    const mk = (devPath: string): DeviceInfo => ({ id: 'X', sourceKind: 'block', devPath });
+    const mk = (devPath: string): DeviceInfo => ({ id: 'X', sourceKind: 'block', sourceInstance: 'block', devPath });
     let present = [mk('/dev/sdb1'), mk('/dev/sdc1')];
     const src = {
       kind: 'block' as const,
@@ -515,7 +521,7 @@ describe('DeviceManager', () => {
     let opens = 0;
     const src: Source = {
       kind: 'block',
-      poll: async () => [{ id: 'X', sourceKind: 'block', devPath }],
+      poll: async () => [{ id: 'X', sourceKind: 'block', sourceInstance: 'block', devPath }],
       open: async () => {
         opens++;
         return okSession('X');
@@ -609,7 +615,7 @@ describe('DeviceManager', () => {
         throw new Error('umount busy');
       },
     };
-    const src: Source = { kind: 'fake', poll: async () => [{ id: 'x', sourceKind: 'fake' }], open: async () => session };
+    const src: Source = { kind: 'fake', poll: async () => [{ id: 'x', sourceKind: 'fake', sourceInstance: 'fake' }], open: async () => session };
     const dm = make([src]);
     await dm.tick();
     expect(dm.get('x')?.state).toBe('not_camera');
@@ -626,8 +632,8 @@ describe('DeviceManager', () => {
     };
     let present = true;
     const src = {
-      kind: 'fake' as const,
-      poll: async () => (present ? [{ id: 'x', sourceKind: 'fake' as const }] : []),
+      kind: 'block' as const,
+      poll: async () => (present ? [{ id: 'x', sourceKind: 'block' as const, sourceInstance: 'block' }] : []),
       open: async () => session,
       forceUnmount: async (id: string) => {
         calls.push(`force:${id}`);
@@ -742,7 +748,7 @@ describe('the add-time gate after its open resolves', () => {
   }
 
   it('leaves a card a job took over during the open alone: no auto enqueue, still importing', async () => {
-    const { src, pending, opened } = slowSource({ id: 'slow', sourceKind: 'fake' });
+    const { src, pending, opened } = slowSource({ id: 'slow', sourceKind: 'fake', sourceInstance: 'fake' });
     const dm = make([src]);
     const ticking = dm.tick();
     await opened();
@@ -756,7 +762,7 @@ describe('the add-time gate after its open resolves', () => {
   });
 
   it('does not mark a card a job took over as error when the open fails', async () => {
-    const { src, pending, opened } = slowSource({ id: 'slow', sourceKind: 'fake' });
+    const { src, pending, opened } = slowSource({ id: 'slow', sourceKind: 'fake', sourceInstance: 'fake' });
     const dm = make([src]);
     const ticking = dm.tick();
     await opened();
@@ -780,7 +786,7 @@ describe('the add-time gate after its open resolves', () => {
         return result;
       },
     };
-    const src: Source = { kind: 'fake', poll: async () => [{ id, sourceKind: 'fake' }], open: async () => session };
+    const src: Source = { kind: 'fake', poll: async () => [{ id, sourceKind: 'fake', sourceInstance: 'fake' }], open: async () => session };
     const checking = async (): Promise<void> => {
       while (!started) await new Promise((r) => setImmediate(r));
     };
@@ -815,7 +821,7 @@ describe('the add-time gate after its open resolves', () => {
   });
 
   it('checks DCIM with the card rules of the moment the open ends', async () => {
-    const { src, pending, opened } = slowSource({ id: 'slow', sourceKind: 'fake' });
+    const { src, pending, opened } = slowSource({ id: 'slow', sourceKind: 'fake', sourceInstance: 'fake' });
     const dm = make([src]);
     const ticking = dm.tick();
     await opened();
@@ -842,7 +848,7 @@ describe('the add-time gate after its open resolves', () => {
   });
 
   it('does not gate a card that was pulled while it was being opened again (R33)', async () => {
-    const { src, pending, opened } = slowSource({ id: 'slow', sourceKind: 'fake' });
+    const { src, pending, opened } = slowSource({ id: 'slow', sourceKind: 'fake', sourceInstance: 'fake' });
     db.insert(volumes).values({ id: 'slow', ignored: 1 }).run();
     const dm = make([src]);
     await dm.tick();
@@ -939,7 +945,7 @@ describe('DeviceManager.reevaluate (R33)', () => {
   it('keeps a held duplicate held while the card it shares an id with starts', async () => {
     const dup = 'Another connected card has the same ID';
     let opens = 0;
-    const mk = (devPath: string): DeviceInfo => ({ id: 'X', sourceKind: 'block', devPath });
+    const mk = (devPath: string): DeviceInfo => ({ id: 'X', sourceKind: 'block', sourceInstance: 'block', devPath });
     const src: Source = {
       kind: 'block',
       poll: async () => [mk('/dev/sdb1'), mk('/dev/sdc1')],
@@ -976,7 +982,7 @@ describe('DeviceManager.reevaluate (R33)', () => {
     let opens = 0;
     const src: Source = {
       kind: 'fake',
-      poll: async () => [{ id: 'X', sourceKind: 'fake' }],
+      poll: async () => [{ id: 'X', sourceKind: 'fake', sourceInstance: 'fake' }],
       open: async () => (++opens === 1 ? first : okSession('X')),
     };
     settingsDoc.general.auto_import = false;
@@ -1022,8 +1028,8 @@ describe('busy cameras (R149)', () => {
       kind: 'ptp' as const,
       poll: async (): Promise<DeviceInfo[]> => [
         src.busy
-          ? { id: FALLBACK_ID, sourceKind: 'ptp', port: 'usb:001,004', model: 'Nikon Z 6_2', busy: true }
-          : { id: ID, sourceKind: 'ptp', port: 'usb:001,004', model: 'Nikon Z 6_2' },
+          ? { id: FALLBACK_ID, sourceKind: 'ptp', sourceInstance: 'ptp', port: 'usb:001,004', model: 'Nikon Z 6_2', busy: true }
+          : { id: ID, sourceKind: 'ptp', sourceInstance: 'ptp', port: 'usb:001,004', model: 'Nikon Z 6_2' },
       ],
       open: async (): Promise<SourceSession> => okSession(ID),
     };
@@ -1066,7 +1072,7 @@ describe('busy cameras (R149)', () => {
       opens: 0,
       kind: 'ptp' as const,
       poll: async (): Promise<DeviceInfo[]> => [
-        { id: ID, sourceKind: 'ptp', port: 'usb:001,004', model: 'Nikon Z 6_2', ...(src.busy ? { busy: true } : {}) },
+        { id: ID, sourceKind: 'ptp', sourceInstance: 'ptp', port: 'usb:001,004', model: 'Nikon Z 6_2', ...(src.busy ? { busy: true } : {}) },
       ],
       open: async (): Promise<SourceSession> => {
         src.opens++;
@@ -1134,7 +1140,7 @@ describe('busy cameras (R149)', () => {
     let listBusy = true;
     const src: Source = {
       kind: 'ptp',
-      poll: async () => [{ id: ID, sourceKind: 'ptp', port: 'usb:001,004' }],
+      poll: async () => [{ id: ID, sourceKind: 'ptp', sourceInstance: 'ptp', port: 'usb:001,004' }],
       open: async () => ({
         ...okSession(ID),
         hasDcim: async () => {
@@ -1168,7 +1174,7 @@ describe('busy cameras (R149)', () => {
     const closed: string[] = [];
     const src: Source = {
       kind: 'ptp',
-      poll: async () => [{ id: ID, sourceKind: 'ptp', port: 'usb:001,004' }],
+      poll: async () => [{ id: ID, sourceKind: 'ptp', sourceInstance: 'ptp', port: 'usb:001,004' }],
       open: async () => ({
         ...okSession(ID),
         hasDcim: async () => {
@@ -1193,7 +1199,7 @@ describe('a camera is safe to remove after every finished job (R111)', () => {
   /** A camera that answers on one port; a PTP session has nothing to unmount. */
   const camera = (): Source => ({
     kind: 'ptp',
-    poll: async () => [{ id: ID, sourceKind: 'ptp', port: 'usb:001,004', model: 'Nikon Z 6_2' }],
+    poll: async () => [{ id: ID, sourceKind: 'ptp', sourceInstance: 'ptp', port: 'usb:001,004', model: 'Nikon Z 6_2' }],
     open: async () => okSession(ID),
   });
 
@@ -1227,7 +1233,7 @@ describe('a camera is safe to remove after every finished job (R111)', () => {
 
 describe('an upload is never gated, and leaves when its job ends (R243)', () => {
   const ID = uploadVolumeId('d'.repeat(32));
-  const INFO: DeviceInfo = { id: ID, sourceKind: 'upload', label: 'iPhone · Safari', model: 'Upload', fstype: 'upload' };
+  const INFO: DeviceInfo = { id: ID, sourceKind: 'upload', sourceInstance: 'upload', label: 'iPhone · Safari', model: 'Upload', fstype: 'upload' };
 
   /** The upload source while the registry holds the upload: it lists the card and opens a session that records its close. */
   function uploads() {
@@ -1311,7 +1317,7 @@ describe('a drop folder settles, is gated once per revision and remembers what i
   /** What the drop source polls for the folder at `revision`: its bytes are the size, `settling` until it has held. */
   const folder = (revision: string, settling = false): DeviceInfo => ({
     id: ID,
-    sourceKind: 'drop',
+    sourceKind: 'drop', sourceInstance: 'drop',
     label: 'phone',
     model: 'Drop folder',
     fstype: 'drop',
@@ -1832,7 +1838,7 @@ describe('DeviceManager.stop', () => {
         kind: 'fake',
         poll: async () => {
           polls++;
-          return [{ id: 'A', sourceKind: 'fake' }];
+          return [{ id: 'A', sourceKind: 'fake', sourceInstance: 'fake' }];
         },
         open: async () => {
           opens++;
@@ -1866,7 +1872,7 @@ describe('DeviceManager.stop', () => {
       kind: 'fake',
       poll: async () => {
         await gate;
-        return [{ id: 'A', sourceKind: 'fake' }];
+        return [{ id: 'A', sourceKind: 'fake', sourceInstance: 'fake' }];
       },
       open: async () => {
         opens++;
@@ -1888,7 +1894,7 @@ describe('DeviceManager.stop', () => {
     let opening = false;
     const src: Source = {
       kind: 'fake',
-      poll: async () => [{ id: 'A', sourceKind: 'fake' }],
+      poll: async () => [{ id: 'A', sourceKind: 'fake', sourceInstance: 'fake' }],
       open: () => {
         opening = true;
         return new Promise<SourceSession>((resolve) => {
@@ -1921,7 +1927,7 @@ describe('a card pulled while it is being opened', () => {
       present: true,
       kind: 'block' as const,
       poll: async (): Promise<DeviceInfo[]> =>
-        src.present ? [{ id: 'slow', sourceKind: 'block', devPath: '/dev/sdb1' }] : [],
+        src.present ? [{ id: 'slow', sourceKind: 'block', sourceInstance: 'block', devPath: '/dev/sdb1' }] : [],
       open: () => new Promise<SourceSession>((resolve) => pending.push(resolve)),
     };
     /** A session that records its close. */
@@ -1981,7 +1987,7 @@ describe('admission off the poll path', () => {
       kind: 'ptp',
       poll: async () => {
         cameraPolls++;
-        return [{ id: 'cam', sourceKind: 'ptp', port: 'usb:001,004' }];
+        return [{ id: 'cam', sourceKind: 'ptp', sourceInstance: 'ptp', port: 'usb:001,004' }];
       },
       open: () => {
         cameraOpens++;
@@ -1995,7 +2001,7 @@ describe('admission off the poll path', () => {
     const dm = make([camera, block]);
     const first = dm.tick();
     await until(() => cameraOpens === 1);
-    cards = [{ id: 'card', sourceKind: 'block', devPath: '/dev/sdb1' }];
+    cards = [{ id: 'card', sourceKind: 'block', sourceInstance: 'block', devPath: '/dev/sdb1' }];
     await dm.tick();
     expect(cameraPolls).toBe(2);
     expect(cameraOpens).toBe(1);
@@ -2016,8 +2022,8 @@ describe('admission off the poll path', () => {
     const src: Source = {
       kind: 'block',
       poll: async () => [
-        { id: 'A', sourceKind: 'block', devPath: '/dev/sdb1' },
-        { id: 'B', sourceKind: 'block', devPath: '/dev/sdc1' },
+        { id: 'A', sourceKind: 'block', sourceInstance: 'block', devPath: '/dev/sdb1' },
+        { id: 'B', sourceKind: 'block', sourceInstance: 'block', devPath: '/dev/sdc1' },
       ],
       open: (d) => {
         opening.push(d.id);
@@ -2038,6 +2044,237 @@ describe('admission off the poll path', () => {
       ['A', 'auto'],
       ['B', 'auto'],
     ]);
+  });
+});
+
+describe('what a source declares decides what the manager does (capabilities)', () => {
+  const CAMERA = { mounts: false, camera: true, cameraFolders: false, removable: true };
+  const NOTHING = { mounts: false, camera: false, cameraFolders: false, removable: false };
+
+  /** A drop-in's source: a kind of its own, one card, the instance and name it was configured with. */
+  function dropIn(id: string, over: Partial<SourceEntry> & { session?: SourceSession; calls?: string[] } = {}): SourceEntry {
+    const { session, calls, ...entry } = over;
+    const source: Source = {
+      kind: 'weird',
+      poll: async () => [{ id, sourceKind: 'weird', sourceInstance: 'ignored', label: 'W' }],
+      open: async () => session ?? okSession(id),
+      forceUnmount: async (card) => {
+        calls?.push(`force:${card}`);
+      },
+    };
+    return { source, instance: 'studio', name: 'Studio NAS', capabilities: NOTHING, ...entry };
+  }
+
+  it('releases a camera after every job and sends card.removable although its kind is not ptp', async () => {
+    settingsDoc.general.unmount_when_done = false;
+    const dm = make([dropIn('w1', { capabilities: CAMERA })]);
+    await dm.tick();
+    await dm.jobFinished('w1', 'success');
+    expect(dm.get('w1')).toMatchObject({ state: 'done', session: undefined });
+    expect(notified.map((n) => n.name)).toEqual(['card.detected', 'card.removable']);
+  });
+
+  it('keeps the session of a source that is not a camera while unmount_when_done is off, and says nothing about removing it', async () => {
+    settingsDoc.general.unmount_when_done = false;
+    const dm = make([dropIn('w1', { capabilities: { ...NOTHING, removable: true } })]);
+    await dm.tick();
+    await dm.jobFinished('w1', 'success');
+    expect(dm.get('w1')?.session).toBeDefined();
+    expect(notified.map((n) => n.name)).toEqual(['card.detected']);
+  });
+
+  it('sends no card.removable for a source that is not removable, even for a camera', async () => {
+    const dm = make([dropIn('w1', { capabilities: { ...CAMERA, removable: false } })]);
+    await dm.tick();
+    await dm.jobFinished('w1', 'success');
+    expect(dm.get('w1')?.session).toBeUndefined();
+    expect(notified.map((n) => n.name)).toEqual(['card.detected']);
+  });
+
+  it('asks for camera folders only when the source has them', async () => {
+    const noDcim: SourceSession = { ...okSession('w1'), hasDcim: async () => false };
+    settingsDoc.general.auto_import = false;
+    const plain = make([dropIn('w1', { session: noDcim })]);
+    await plain.tick();
+    expect(plain.get('w1')?.state).toBe('waiting');
+
+    const gated = make([dropIn('w1', { session: noDcim, capabilities: { ...NOTHING, cameraFolders: true } })]);
+    await gated.tick();
+    expect(gated.get('w1')?.state).toBe('not_camera');
+  });
+
+  it('force-unmounts a card that leaves only when the source mounts', async () => {
+    const calls: string[] = [];
+    settingsDoc.general.auto_import = false;
+    for (const mounts of [true, false]) {
+      calls.length = 0;
+      let present = true;
+      const entry = dropIn('w1', { calls, capabilities: { ...NOTHING, mounts } });
+      const poll = entry.source.poll.bind(entry.source);
+      entry.source.poll = async () => (present ? poll() : []);
+      const dm = make([entry]);
+      await dm.tick();
+      present = false;
+      await dm.tick();
+      expect(calls).toEqual(mounts ? ['force:w1'] : []);
+    }
+  });
+
+  it('shows the instance name and the declared capabilities on the card, and the polled instance owns it', async () => {
+    settingsDoc.general.auto_import = false;
+    const dm = make([dropIn('w1', { capabilities: CAMERA })]);
+    await dm.tick();
+    expect(dm.list()[0]).toMatchObject({ id: 'w1', sourceKind: 'weird', sourceName: 'Studio NAS', capabilities: CAMERA });
+    expect(dm.get('w1')?.info.sourceInstance).toBe('studio');
+  });
+
+  it('reads the sources again at every poll when it is given a function, so an instance saved in Settings is polled', async () => {
+    settingsDoc.general.auto_import = false;
+    let entries: SourceEntry[] = [];
+    const dm = new DeviceManager({
+      sources: () => entries,
+      db,
+      bus: new Bus(),
+      settings: () => settingsDoc,
+      enqueue: async () => 1,
+      onDeviceRemoved: () => undefined,
+      now: () => clock,
+      log: () => undefined,
+    });
+    await dm.tick();
+    expect(dm.list()).toEqual([]);
+    entries = [dropIn('w1')];
+    await dm.tick();
+    expect(dm.list().map((v) => v.id)).toEqual(['w1']);
+    entries = [];
+    await dm.tick();
+    expect(dm.list()).toEqual([]);
+  });
+
+  it('raises one system.error for a source whose poll throws, keeps polling the others, and again after it recovered and failed anew', async () => {
+    await card('basic');
+    settingsDoc.general.auto_import = false;
+    let failing = true;
+    const broken = dropIn('b1', { instance: 'nas', name: 'Studio NAS' });
+    broken.source.poll = async () => {
+      if (failing) throw new Error('no route to host');
+      return [];
+    };
+    const dm = make([broken, new FakeSource(path.join(root, 'cards'))]);
+    await dm.tick();
+    await dm.tick();
+    await dm.tick();
+    expect(dm.list().map((v) => v.id)).toEqual(['fake-basic']);
+    const errors = () => notified.filter((n) => n.name === 'system.error');
+    expect(errors()).toHaveLength(1);
+    expect(errors()[0]?.message).toBe('Source "Studio NAS" (weird) failed to poll: no route to host');
+    expect(logs.filter((l) => l.startsWith('device poll failed (weird)'))).toHaveLength(1);
+
+    failing = false;
+    await dm.tick();
+    failing = true;
+    await dm.tick();
+    expect(errors()).toHaveLength(2);
+  });
+
+  it('keeps the cards of a source whose poll throws', async () => {
+    settingsDoc.general.auto_import = false;
+    const entry = dropIn('w1');
+    const poll = entry.source.poll.bind(entry.source);
+    let failing = false;
+    entry.source.poll = async () => {
+      if (failing) throw new Error('boom');
+      return poll();
+    };
+    const dm = make([entry]);
+    await dm.tick();
+    failing = true;
+    await dm.tick();
+    expect(dm.list().map((v) => v.id)).toEqual(['w1']);
+  });
+
+  it('holds a card whose id another instance already reports, and each row names the other instance', async () => {
+    settingsDoc.general.auto_import = false;
+    const dm = make([dropIn('same', { instance: 'one', name: 'Card reader' }), dropIn('same', { instance: 'two', name: 'Studio NAS' })]);
+    await dm.tick();
+    const [first, second] = [...dm.list()];
+    expect(dm.list()).toHaveLength(2);
+    expect(first).toMatchObject({ sourceName: 'Card reader', state: 'waiting', message: 'Auto-import is off', warning: 'Another connected card has the same ID (Studio NAS)' });
+    expect(second).toMatchObject({ sourceName: 'Studio NAS', state: 'waiting', message: 'Another connected card has the same ID (Card reader)', warning: 'Another connected card has the same ID (Card reader)' });
+    expect(dm.get('same')?.info.sourceInstance).toBe('one');
+  });
+});
+
+describe('a drop-in source (dir-source.mjs) through a real worker', () => {
+  const FIXTURE = fileURLToPath(new URL('../test/fixtures/plugins/dir-source.mjs', import.meta.url));
+
+  /** Starts a worker whose stored settings hold one `dir-source` instance over `<tmp>/studio`, no fake cards. */
+  async function startStudio(extraSources: unknown[] = []): Promise<{ worker: TestWorker; dest: string }> {
+    let dest = '';
+    const worker = await startWorker({
+      env: { AIM_FAKE_DEVICES: undefined },
+      prepare: async (fakeDir) => {
+        const configDir = path.dirname(fakeDir);
+        dest = path.join(configDir, 'dest');
+        const shoot = path.join(configDir, 'studio', 'shoot1', 'DCIM', '100X');
+        await mkdir(shoot, { recursive: true });
+        await writeFile(path.join(shoot, 'A.JPG'), TINY_JPEG);
+        await mkdir(path.join(configDir, 'plugins'), { recursive: true });
+        await copyFile(FIXTURE, path.join(configDir, 'plugins', 'dir-source.mjs'));
+        const seed = openDb(path.join(configDir, 'aim.db'));
+        migrateDb(seed);
+        const doc = {
+          version: 1,
+          exporters: [{ id: 'f1', type: 'folder', name: 'Folder', enabled: true, order: 0, config: { root: dest } }],
+          sources: [{ id: 'studio', type: 'dir-source', name: 'Studio NAS', config: { dir: path.join(configDir, 'studio') } }, ...extraSources],
+        };
+        seed.insert(settingsTable).values({ key: 'app', value: JSON.stringify(doc) }).run();
+        seed.sqlite.close();
+      },
+    });
+    return { worker, dest };
+  }
+
+  it('imports a card of the drop-in end to end, and the card says whose it is', async () => {
+    const { worker, dest } = await startStudio();
+    try {
+      const job = await worker.finishedJob('dir-shoot1');
+      expect(job.status).toBe('success');
+      const copied = (await readdir(dest, { recursive: true, withFileTypes: true })).filter((e) => e.isFile()).map((e) => e.name);
+      expect(copied).toEqual(['A.JPG']);
+      const view = (await worker.state()).devices.find((d) => d.id === 'dir-shoot1');
+      expect(view).toMatchObject({
+        state: 'done',
+        sourceKind: 'dir-source',
+        sourceName: 'Studio NAS',
+        capabilities: { mounts: false, camera: false, cameraFolders: false, removable: false },
+      });
+      expect(worker.plugins.sources.get('dir-source')?.displayName).toBe('Directory source');
+    } finally {
+      await worker.stop();
+    }
+  });
+
+  it('polls only the instances the settings name: the card reader and the camera are not built', async () => {
+    const { worker } = await startStudio();
+    try {
+      await worker.waitFor((s) => s.devices.some((d) => d.id === 'dir-shoot1'));
+      expect(worker.devices.list().map((d) => d.sourceKind)).toEqual(['dir-source']);
+    } finally {
+      await worker.stop();
+    }
+  });
+
+  it('raises one system.error for an instance of a type nobody provides, and still polls the others', async () => {
+    const { worker } = await startStudio([{ id: 'gone', type: 'no-such-source', name: 'Old plugin' }]);
+    try {
+      await worker.waitFor((s) => s.devices.some((d) => d.id === 'dir-shoot1'));
+      await worker.devices.pollNow();
+      const entries = worker.db.select().from(notificationsTable).all();
+      expect(entries.filter((e) => e.event === 'system.error').map((e) => e.body)).toEqual([expect.stringContaining('Source "Old plugin" (no-such-source): unknown source type "no-such-source"')]);
+    } finally {
+      await worker.stop();
+    }
   });
 });
 

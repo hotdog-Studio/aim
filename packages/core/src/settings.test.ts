@@ -4,6 +4,7 @@ import {
   DEFAULT_EXTENSIONS,
   GeneralSettingsSchema,
   NotifierInstanceSchema,
+  SourceInstanceSchema,
   TransformInstanceSchema,
   defaultSettings,
   normaliseSettings,
@@ -250,5 +251,54 @@ describe('normaliseSettings', () => {
 
   it('answers the defaults with nothing reported when there is no document', () => {
     expect(normaliseSettings(undefined)).toEqual({ settings: defaultSettings(), replaced: [] });
+  });
+});
+
+describe('source instances', () => {
+  it('a document without sources parses to the two defaults, block and ptp, both on', () => {
+    const { sources } = parseSettings({ version: 1 });
+    expect(sources.map((s) => [s.id, s.type, s.name, s.enabled, s.config])).toEqual([
+      ['block', 'block', 'Card reader', true, {}],
+      ['ptp', 'ptp', 'Camera', true, {}],
+    ]);
+    expect(defaultSettings().sources).toEqual(sources);
+    expect(normaliseSettings(undefined).settings.sources).toEqual(sources);
+  });
+  it('a legacy flat document gets them too, and each parse gets its own array', () => {
+    const a = parseSettings({ auto_import: false });
+    const b = parseSettings({ auto_import: false });
+    expect(a.sources).toHaveLength(2);
+    expect(a.sources).not.toBe(b.sources);
+    a.sources.pop();
+    expect(b.sources).toHaveLength(2);
+  });
+  it('a stored list is kept as it is, even when empty', () => {
+    expect(parseSettings({ sources: [] }).sources).toEqual([]);
+    const s = parseSettings({ sources: [{ id: 'nas', type: 'rclone', name: 'Studio NAS' }] });
+    expect(s.sources).toEqual([{ id: 'nas', type: 'rclone', name: 'Studio NAS', enabled: true, config: {} }]);
+  });
+  it('an instance has no order, and keeps a type nobody provides', () => {
+    const s = SourceInstanceSchema.parse({ id: 'x', type: 'gone', name: 'Old', order: 3, config: { a: 1 } });
+    expect(s).toEqual({ id: 'x', type: 'gone', name: 'Old', enabled: true, config: { a: 1 } });
+  });
+  it('an instance needs an id, a type and a name', () => {
+    for (const bad of [{ type: 't', name: 'n' }, { id: 'i', name: 'n' }, { id: 'i', type: 't' }, { id: '', type: 't', name: 'n' }]) {
+      expect(SourceInstanceSchema.safeParse(bad).success).toBe(false);
+    }
+  });
+  it('ids are unique across all four lists', () => {
+    const doc = {
+      exporters: [{ id: 'a', type: 'folder', name: 'A' }],
+      sources: [{ id: 'a', type: 'block', name: 'B' }],
+    };
+    const result = AppSettingsSchema.safeParse(doc);
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0]?.path).toEqual(['sources', 0, 'id']);
+    expect(AppSettingsSchema.safeParse({ sources: [{ id: 'block', type: 'block', name: 'A' }, { id: 'block', type: 'ptp', name: 'B' }] }).success).toBe(false);
+  });
+  it('normaliseSettings drops an invalid source entry, keeping the others', () => {
+    const { settings, replaced } = normaliseSettings({ sources: [{ id: 'ok', type: 'block', name: 'Ok' }, { id: 'bad', type: '', name: 'Bad' }] });
+    expect(settings.sources.map((s) => s.id)).toEqual(['ok']);
+    expect(replaced.join(' ')).toContain('sources.1');
   });
 });

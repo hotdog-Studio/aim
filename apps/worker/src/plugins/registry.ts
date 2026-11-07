@@ -6,17 +6,19 @@ import type {
   PluginKind,
   PluginLoadError,
   PluginType,
+  SourceType,
   TransformerType,
 } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 
 export type { PluginDescription, PluginLoadError, PluginKind } from '@aim/core/plugins';
 
-/** The exporter, transformer and notifier types the worker knows, by kind and type id. */
+/** The exporter, transformer, notifier and source types the worker knows, by kind and type id. */
 export class PluginRegistry {
   exporters = new Map<string, ExporterType>();
   transformers = new Map<string, TransformerType>();
   notifiers = new Map<string, NotifierType>();
+  sources = new Map<string, SourceType>();
   errors: PluginLoadError[] = [];
   private readonly builtins = new Set<PluginType>();
   private readonly files = new Map<PluginType, string>();
@@ -29,6 +31,7 @@ export class PluginRegistry {
     let added: boolean;
     if (t.pluginKind === 'exporter') added = addOnce(this.exporters, t);
     else if (t.pluginKind === 'transformer') added = addOnce(this.transformers, t);
+    else if (t.pluginKind === 'source') added = addOnce(this.sources, t);
     else added = addOnce(this.notifiers, t);
     if (!added) {
       this.errors.push({ file, error: `Duplicate plugin type id "${t.typeId}"` });
@@ -38,12 +41,18 @@ export class PluginRegistry {
     if (builtin) this.builtins.add(t);
   }
 
+  /** Whether the worker ships the type itself (a drop-in is not built in). */
+  isBuiltin(t: PluginType): boolean {
+    return this.builtins.has(t);
+  }
+
   /** Types whose config schema cannot be rendered are left out and recorded in `errors` once. */
   describe(): PluginDescription[] {
     const all: PluginType[] = [
       ...this.exporters.values(),
       ...this.transformers.values(),
       ...this.notifiers.values(),
+      ...this.sources.values(),
     ];
     const described: PluginDescription[] = [];
     for (const t of all) {
@@ -64,6 +73,7 @@ export class PluginRegistry {
         supportsTest:
           t.pluginKind === 'notifier' || (t.pluginKind === 'exporter' && t.supportsTest === true),
         builtin: this.builtins.has(t),
+        ...(t.pluginKind === 'source' ? { capabilities: t.capabilities } : {}),
       });
     }
     return described;
@@ -99,6 +109,7 @@ export class PluginRegistry {
   get(kind: PluginKind, typeId: string): PluginType | undefined {
     if (kind === 'exporter') return this.exporters.get(typeId);
     if (kind === 'transformer') return this.transformers.get(typeId);
+    if (kind === 'source') return this.sources.get(typeId);
     return this.notifiers.get(typeId);
   }
 }

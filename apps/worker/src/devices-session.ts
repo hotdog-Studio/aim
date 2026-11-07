@@ -6,9 +6,12 @@ import { messageOf } from './errors.ts';
 /** Why a job fails when its card is pulled (R6), and why an open that ended after the pull fails. */
 export const DEVICE_REMOVED = 'Device removed';
 
-/** The key a device is held under: its device path, else its port, else its volume id. */
+/**
+ * The key a device is held under: its device path, else its port, else its volume id under its
+ * instance, so two instances that report one id are two devices (the second is held, R-sources).
+ */
 export function keyOf(info: DeviceInfo): string {
-  return info.devPath ?? info.port ?? info.id;
+  return info.devPath ?? info.port ?? `${info.sourceInstance}\u0000${info.id}`;
 }
 
 /** What the opener needs of the device manager. */

@@ -36,12 +36,35 @@ export interface TransformerType<C extends z.ZodType = z.ZodType> { pluginKind: 
 export interface NotifyMessage { event: NotifyEvent; title: string; body: string; url?: string; priority: 'default' | 'high' }
 export interface Notifier { validate(): Promise<string[]>; test(): Promise<TestResult>; send(msg: NotifyMessage): Promise<void> }
 export interface NotifierType<C extends z.ZodType = z.ZodType> { pluginKind: 'notifier'; typeId: string; displayName: string; config: C; create(instanceId: string, config: z.infer<C>): Notifier }
-export type PluginType = ExporterType | TransformerType | NotifierType;
-export type PluginKind = 'exporter' | 'transformer' | 'notifier';
+/**
+ * What AIM does with the cards a source finds, declared once by its type; the device manager reads these
+ * and never a source's name. A source with none of them (a watched folder) is read in place and finishes `done`.
+ */
+export interface SourceCapabilities {
+  /** AIM mounts and unmounts its cards (`-o ro`); the source's `cleanup()` runs at start and its `forceUnmount()` when a card leaves mid-job. */
+  mounts: boolean;
+  /** One job at a time, the camera released after every job; a camera another program holds reads "Camera busy or locked". */
+  camera: boolean;
+  /** The card has to hold DCIM (or a known camera folder) while `require_dcim` is on, else it reads "Not a camera card". */
+  cameraFolders: boolean;
+  /** Its `done` card reads "Safe to remove", offers Unmount, and sends `card.removable`. */
+  removable: boolean;
+}
+/** The system-command runner a source gets (the worker's `sys.ts`; tests pass a recorder). Resolves with the output, rejects on a non-zero exit unless `allowNonZero`. */
+export type SourceRunner = (
+  cmd: string,
+  args: string[],
+  opts?: { timeoutMs?: number; cwd?: string; env?: Record<string, string | undefined>; allowNonZero?: boolean; maxBuffer?: number; encoding?: 'utf8' | 'latin1' },
+) => Promise<{ stdout: string; stderr: string; code: number }>;
+/** What `SourceType.create` is given besides the instance's config. */
+export interface SourceDeps { run: SourceRunner; log(line: string): void }
+export interface SourceType<C extends z.ZodType = z.ZodType> { pluginKind: 'source'; typeId: string; displayName: string; config: C; capabilities: SourceCapabilities; create(instanceId: string, config: z.infer<C>, deps: SourceDeps): Source }
+export type PluginType = ExporterType | TransformerType | NotifierType | SourceType;
+export type PluginKind = 'exporter' | 'transformer' | 'notifier' | 'source';
 /** A plugin file that failed to load, or a type whose config schema cannot be described. */
 export interface PluginLoadError { file: string; error: string }
-/** A plugin type as the worker's `GET /plugins` describes it; `schema` is its config's input JSON Schema, secret fields marked `secret: true`. */
-export interface PluginDescription { kind: PluginKind; typeId: string; displayName: string; schema: Record<string, unknown>; producesLocalCopy: boolean; supportsTest: boolean; builtin: boolean }
+/** A plugin type as the worker's `GET /plugins` describes it; `schema` is its config's input JSON Schema, secret fields marked `secret: true`; `capabilities` is a source type's (absent for the other kinds). */
+export interface PluginDescription { kind: PluginKind; typeId: string; displayName: string; schema: Record<string, unknown>; producesLocalCopy: boolean; supportsTest: boolean; builtin: boolean; capabilities?: SourceCapabilities }
 
 function isPluginOfKind(x: unknown, kind: string): boolean {
   if (typeof x !== 'object' || x === null || Array.isArray(x)) return false;
@@ -56,13 +79,23 @@ function isPluginOfKind(x: unknown, kind: string): boolean {
 export function isExporterType(x: unknown): x is ExporterType { return isPluginOfKind(x, 'exporter'); }
 export function isTransformerType(x: unknown): x is TransformerType { return isPluginOfKind(x, 'transformer'); }
 export function isNotifierType(x: unknown): x is NotifierType { return isPluginOfKind(x, 'notifier'); }
+const CAPABILITY_KEYS = ['mounts', 'camera', 'cameraFolders', 'removable'] as const;
+/** A source type also declares its four capabilities, each a boolean. */
+export function isSourceType(x: unknown): x is SourceType {
+  if (!isPluginOfKind(x, 'source')) return false;
+  const capabilities = (x as { capabilities?: unknown }).capabilities;
+  if (typeof capabilities !== 'object' || capabilities === null) return false;
+  return CAPABILITY_KEYS.every((key) => typeof (capabilities as Record<string, unknown>)[key] === 'boolean');
+}
 
 /**
+ * `sourceKind`: the type id of the source that found the card; `sourceInstance`: the id of the
+ * instance (the device manager sets it from the instance that was polled, whatever a source says).
  * `settling`: a drop folder whose fingerprint has not held for `drop_settle_s` yet: shown
  * `detected` with "Settling…", not gated. `revision`: a drop folder's fingerprint text
  * (`revisionOf`); a change on a `done` device re-admits it.
  */
-export interface DeviceInfo { id: string; sourceKind: 'block' | 'ptp' | 'fake' | 'drop' | 'upload'; devPath?: string; port?: string; label?: string; vendor?: string; model?: string; fstype?: string; size?: number; uuid?: string; busy?: boolean; settling?: true; revision?: string }
+export interface DeviceInfo { id: string; sourceKind: string; sourceInstance: string; devPath?: string; port?: string; label?: string; vendor?: string; model?: string; fstype?: string; size?: number; uuid?: string; busy?: boolean; settling?: true; revision?: string }
 /** `xxh128`: 32 lower-case hex, an upload manifest's content hash (the dedupe resolves it to the key it was imported under). */
 export interface SourceFile { relpath: string; size: number; mtime: number; readError?: string; xxh128?: string }
 /** A file `materializeMany` was given (the same object), with its local path or why it could not be read. */
@@ -76,7 +109,12 @@ export type Materialized = { file: SourceFile; path: string } | { file: SourceFi
  * volume whatever `require_dcim` says, and the download phase is labelled `receiving` for an upload.
  */
 export interface SourceSession { volumeId: string; root?: string; kind?: 'drop' | 'upload'; hasDcim(): Promise<boolean>; list(): AsyncIterable<SourceFile>; materialize(f: SourceFile, workDir: string): Promise<string>; materializeMany?(files: SourceFile[], workDir: string): AsyncIterable<Materialized>; close(): Promise<void> }
-export interface Source { kind: 'block' | 'ptp' | 'fake' | 'drop' | 'upload'; poll(): Promise<DeviceInfo[]>; open(dev: DeviceInfo): Promise<SourceSession> }
+/**
+ * `kind`: the source's type id. `cleanup`: called at start-up, for a type with `mounts`, to undo what a dead
+ * process left (stale mounts); it never throws, failures go to `log`. `forceUnmount`: for a type with `mounts`,
+ * called when a card leaves mid-job; best effort.
+ */
+export interface Source { kind: string; poll(): Promise<DeviceInfo[]>; open(dev: DeviceInfo): Promise<SourceSession>; cleanup?(log: (line: string) => void): Promise<void>; forceUnmount?(id: string): Promise<void> }
 
 /** What a device shows when its camera cannot be claimed (spec: Sources). */
 export const CAMERA_BUSY_MESSAGE = 'Camera busy or locked';

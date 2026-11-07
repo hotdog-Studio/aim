@@ -263,7 +263,7 @@ describe('DropSource poll', () => {
     expect(await src.poll()).toEqual([
       {
         id: 'drop-phone',
-        sourceKind: 'drop',
+        sourceKind: 'drop', sourceInstance: 'drop',
         label: 'phone',
         model: 'Drop folder',
         fstype: 'drop',

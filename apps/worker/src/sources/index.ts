@@ -1,0 +1,102 @@
+import { z } from 'zod';
+import type { DropState } from '@aim/core/drop';
+import type { SourceType } from '@aim/core/plugins';
+import { commandExists } from '../sys.ts';
+import { BLOCK_CAPABILITIES, BlockSource } from './block.ts';
+import { DROP_CAPABILITIES, DropSource } from './drop.ts';
+import { PTP_CAPABILITIES, PtpSource } from './ptp.ts';
+
+/** Where block cards are mounted (`<root>/<volume id>`). */
+export const MOUNT_ROOT = '/media/aim';
+
+/** How long a "is gphoto2 installed?" answer is reused, so the check is not a PATH walk on every poll. */
+const GPHOTO2_CHECK_MS = 30_000;
+
+/** What the drop folder type reads of the worker; without it a drop folder settles by the settings' defaults and remembers nothing. */
+export interface DropContext {
+  /** `drop_settle_s`, `drop_rescan_s` and `poll_interval_s`, read on every decision. */
+  settings(): { general: { drop_settle_s: number; drop_rescan_s: number; poll_interval_s: number } };
+  /** What `volumes.source_state` holds for a card (R279). */
+  storedState(volumeId: string): DropState | undefined;
+  /** The walker's clock; default monotonic. */
+  now?: () => number;
+}
+
+/** What the worker tells the built-in source types about itself; every part is optional, for tests. */
+export interface BuiltinSourceContext {
+  /** Default `MOUNT_ROOT`. */
+  mountRoot?: string;
+  /** Mount loop devices too (`AIM_ALLOW_LOOP=1`). */
+  allowLoop?: boolean;
+  /**
+   * Whether gphoto2 can be run; the camera type polls nothing while it cannot. Default: it can
+   * (`AIM_PTP=1` forces cameras on); the worker passes a check for gphoto2 on PATH.
+   */
+  ptpAvailable?: () => Promise<boolean>;
+  drop?: DropContext;
+}
+
+/** A check that answers from its last call for `ms`. */
+function cached(check: () => Promise<boolean>, ms: number, now: () => number = Date.now): () => Promise<boolean> {
+  let last: { at: number; answer: boolean } | undefined;
+  return async () => {
+    const t = now();
+    if (last === undefined || t - last.at >= ms) last = { at: t, answer: await check() };
+    return last.answer;
+  };
+}
+
+/** The check the worker gives the camera type: gphoto2 on PATH, asked at most every 30 s. */
+export function gphoto2Installed(): () => Promise<boolean> {
+  return cached(() => commandExists('gphoto2'), GPHOTO2_CHECK_MS);
+}
+
+const blockType = (ctx: BuiltinSourceContext): SourceType<z.ZodObject> => ({
+  pluginKind: 'source',
+  typeId: 'block',
+  displayName: 'Card reader',
+  config: z.object({}),
+  capabilities: BLOCK_CAPABILITIES,
+  create: (instanceId, _config, deps) =>
+    new BlockSource({ run: deps.run, mountRoot: ctx.mountRoot ?? MOUNT_ROOT, allowLoop: ctx.allowLoop === true, log: deps.log, instance: instanceId }),
+});
+
+const ptpType = (ctx: BuiltinSourceContext): SourceType<z.ZodObject> => ({
+  pluginKind: 'source',
+  typeId: 'ptp',
+  displayName: 'Camera (PTP/MTP)',
+  config: z.object({}),
+  capabilities: PTP_CAPABILITIES,
+  create: (instanceId, _config, deps) => new PtpSource({ run: deps.run, instance: instanceId, available: ctx.ptpAvailable, log: deps.log }),
+});
+
+const DropConfigSchema = z.object({
+  dir: z.string().min(1).meta({ widget: 'dir' }),
+});
+
+const dropType = (ctx: BuiltinSourceContext): SourceType<typeof DropConfigSchema> => ({
+  pluginKind: 'source',
+  typeId: 'drop',
+  displayName: 'Drop folder',
+  config: DropConfigSchema,
+  capabilities: DROP_CAPABILITIES,
+  create: (instanceId, config, deps) => {
+    const general = (): { drop_settle_s: number; drop_rescan_s: number; poll_interval_s: number } =>
+      ctx.drop?.settings().general ?? { drop_settle_s: 60, drop_rescan_s: 300, poll_interval_s: 2 };
+    return new DropSource({
+      dir: config.dir,
+      instance: instanceId,
+      settleMs: () => general().drop_settle_s * 1000,
+      rescanMs: () => general().drop_rescan_s * 1000,
+      tickMs: () => general().poll_interval_s * 1000,
+      now: ctx.drop?.now,
+      storedState: (volumeId) => ctx.drop?.storedState(volumeId),
+      log: deps.log,
+    });
+  },
+});
+
+/** The source types AIM ships: the card reader, the camera and the drop folder. `fake` and `upload` are internal sources, not types. */
+export function builtinSourceTypes(ctx: BuiltinSourceContext = {}): SourceType[] {
+  return [blockType(ctx), ptpType(ctx), dropType(ctx)] as SourceType[];
+}

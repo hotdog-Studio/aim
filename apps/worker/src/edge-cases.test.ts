@@ -9,6 +9,7 @@ import type { DeviceInfo, ExportContext, ExporterType, Source, TransformerType }
 import { z } from 'zod';
 import { copyCard, fixtureCard } from '../../../test/helpers/cards.ts';
 import { startWorker } from '../test/harness.ts';
+import { declared } from '../test/helpers/entries.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { folderExporter } from './exporters/folder.ts';
 import type { FolderConfigSchema } from './exporters/folder.ts';
@@ -312,7 +313,7 @@ describe('two connected cards with the same volume id', () => {
     await writeFile(path.join(card, 'DCIM', '100X', 'A.JPG'), 'x');
     const twins: DeviceInfo[] = ['/dev/sda1', '/dev/sdb1'].map((devPath) => ({
       id: 'X',
-      sourceKind: 'block',
+      sourceKind: 'block', sourceInstance: 'block',
       devPath,
       label: 'TWIN',
     }));
@@ -322,7 +323,7 @@ describe('two connected cards with the same volume id', () => {
       open: async (dev) => new DirSession(dev.id, card, async () => {}),
     };
 
-    worker = await startWorker({ sources: [source] });
+    worker = await startWorker({ sources: [source].map((s) => declared(s)) });
 
     const state = await worker.waitFor((s) => s.devices.length === 2 && s.devices.every((d) => d.warning !== undefined));
     expect(state.devices.map((d) => ({ id: d.id, warning: d.warning }))).toEqual([

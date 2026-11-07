@@ -9,14 +9,18 @@ import type { Bus, LogLevel } from './bus.ts';
 import { deviceViews } from './device-views.ts';
 import { DropFolders } from './devices-drop.ts';
 import type { DropMemory } from './devices-drop.ts';
-import { AdmissionGate, DUPLICATE_ID_WARNING, openFailure } from './devices-gate.ts';
+import { AdmissionGate, duplicateWarning, openFailure } from './devices-gate.ts';
 import { SessionOpener, keyOf } from './devices-session.ts';
 import { ConflictError, NotFoundError, messageOf } from './errors.ts';
+import { entryOf, isEntry } from './sources/entries.ts';
+import type { SourceEntry, SourceList } from './sources/entries.ts';
 import { isoAt } from './timing.ts';
 import { parseRules, volumeRow, writeVolume } from './volume-rows.ts';
 
 export interface Device {
   info: DeviceInfo;
+  /** The source the card came from, with its instance, name and capabilities (the latest poll's). */
+  entry: SourceEntry;
   state: DeviceState;
   message?: string;
   warning?: string;
@@ -33,7 +37,8 @@ export interface Device {
 }
 
 export interface DeviceManagerDeps {
-  sources: Source[];
+  /** Bare sources (named for their kind, with the capabilities they declare, else none) or entries; a function is asked at every poll, so instances can come and go. */
+  sources: SourceList | (() => SourceList);
   db: Db;
   bus: Bus;
   settings: () => AppSettings;
@@ -59,7 +64,7 @@ const UPLOAD_MESSAGE = 'Upload';
 /** A device seen in this poll, with the source that reported it. */
 interface PolledDevice {
   info: DeviceInfo;
-  source: Source;
+  entry: SourceEntry;
 }
 
 /** A poll in progress. */
@@ -83,7 +88,8 @@ function defaultLog(level: LogLevel, line: string): void {
 /** In-memory model of the plugged-in cards, driven by polling the sources. */
 export class DeviceManager {
   private readonly devices = new Map<string, Device>();
-  private readonly sourceOf = new WeakMap<Device, Source>();
+  /** The entry made for each bare source, so one source is one entry for the life of the manager. */
+  private readonly bare = new WeakMap<Source, SourceEntry>();
   private readonly failingSources = new Set<Source>();
   private readonly deps: DeviceManagerDeps;
   private readonly now: () => number;
@@ -111,7 +117,7 @@ export class DeviceManager {
       notify: (ev) => deps.notify?.(ev),
       enqueue: (volumeId, trigger) => deps.enqueue(volumeId, trigger),
       devices: this.devices,
-      sourceOf: (device) => this.sourceOf.get(device),
+      sourceOf: (device) => device.entry.source,
       isStopped: () => this.stopped,
       emit: (device) => this.emitDevice(device),
       fail: (device, message) => this.fail(device, message),
@@ -122,9 +128,8 @@ export class DeviceManager {
     this.drops = new DropFolders({
       db: deps.db,
       now: this.now,
-      put: (key, device, source) => {
+      put: (key, device) => {
         this.devices.set(key, device);
-        this.sourceOf.set(device, source);
       },
       recordVolume: (device) => this.recordVolume(device),
       emit: (device) => this.emitDevice(device),
@@ -169,7 +174,7 @@ export class DeviceManager {
   /** Polls the sources and reconciles the map; returns the admissions it queued. */
   private async poll(): Promise<Array<Promise<void>>> {
     const present = new Map<string, PolledDevice>();
-    for (const source of this.deps.sources) await this.pollSource(source, present);
+    for (const entry of this.entries()) await this.pollSource(entry, present);
 
     // Removals go first, so an added card is never compared with one that has already left.
     // A different card on a known key (a reader slot swapped within one poll) is a removal
@@ -181,9 +186,9 @@ export class DeviceManager {
       if (current?.info.id !== d.info.id) await this.handleRemoved(key, d);
     }
     const admitted: Array<Promise<void>> = [];
-    for (const [key, { info, source }] of present) {
+    for (const [key, { info, entry }] of present) {
       const known = this.devices.get(key);
-      const admission = known ? this.refresh(key, known, info, source) : this.handleAdded(key, info, source);
+      const admission = known ? this.refresh(key, known, info, entry) : this.handleAdded(key, info, entry);
       if (admission !== undefined) admitted.push(admission);
     }
     return admitted;
@@ -194,8 +199,10 @@ export class DeviceManager {
    * that the poll finds free is detected again as if just plugged in (R149): its row is written now
    * (R162) and it is queued for the add-time gate, which keeps `isNew` from the plug-in.
    */
-  private refresh(key: string, device: Device, info: DeviceInfo, source: Source): Promise<void> | undefined {
-    if (info.sourceKind === 'drop') return this.drops.refresh(key, device, info, source);
+  private refresh(key: string, device: Device, info: DeviceInfo, entry: SourceEntry): Promise<void> | undefined {
+    const { source } = entry;
+    device.entry = entry;
+    if (entry.flow === 'drop') return this.drops.refresh(key, device, info, source);
     const busyChanged = (device.info.busy === true) !== (info.busy === true);
     device.info = info;
     device.seenAt = this.now();
@@ -208,8 +215,28 @@ export class DeviceManager {
     return undefined;
   }
 
-  /** Records what `source` reports in `present`. */
-  private async pollSource(source: Source, present: Map<string, PolledDevice>): Promise<void> {
+  /** The sources to poll now, each as an entry (a bare source gets the same one every time). */
+  private entries(): SourceEntry[] {
+    const list = typeof this.deps.sources === 'function' ? this.deps.sources() : this.deps.sources;
+    return list.map((item) => this.entryFor(item));
+  }
+
+  private entryFor(item: Source | SourceEntry): SourceEntry {
+    if (isEntry(item)) return item;
+    let entry = this.bare.get(item);
+    if (entry === undefined) {
+      entry = entryOf(item);
+      this.bare.set(item, entry);
+    }
+    return entry;
+  }
+
+  /**
+   * Records what the entry's source reports in `present`. A source that fails is logged and raises one
+   * `system.error` for the streak, and never stops the others; its cards are kept.
+   */
+  private async pollSource(entry: SourceEntry, present: Map<string, PolledDevice>): Promise<void> {
+    const { source } = entry;
     let infos: DeviceInfo[];
     try {
       infos = await source.poll();
@@ -217,22 +244,30 @@ export class DeviceManager {
       if (!this.failingSources.has(source)) {
         this.failingSources.add(source);
         this.log('error', `device poll failed (${source.kind}): ${messageOf(e)}`);
+        this.deps.notify?.({ name: 'system.error', at: isoAt(this.now()), message: `Source "${entry.name}" (${source.kind}) failed to poll: ${messageOf(e)}` });
       }
       // Keep what this source reported before; a failed poll is not a removal.
       for (const [key, d] of this.devices) {
-        if (this.sourceOf.get(d) === source) present.set(key, { info: d.info, source });
+        if (d.entry.source === source) present.set(key, { info: d.info, entry });
       }
       return;
     }
     this.failingSources.delete(source);
-    for (const info of infos) present.set(keyOf(info), { info, source });
+    for (const found of infos) {
+      // The instance that was polled owns the card, whatever the source wrote.
+      const info = found.sourceInstance === entry.instance ? found : { ...found, sourceInstance: entry.instance };
+      present.set(keyOf(info), { info, entry });
+    }
   }
 
   private updateWarnings(): void {
-    const counts = new Map<string, number>();
-    for (const d of this.devices.values()) counts.set(d.info.id, (counts.get(d.info.id) ?? 0) + 1);
+    const byId = new Map<string, Device[]>();
+    for (const d of this.devices.values()) byId.set(d.info.id, [...(byId.get(d.info.id) ?? []), d]);
     for (const d of this.devices.values()) {
-      const warning = (counts.get(d.info.id) ?? 0) > 1 ? DUPLICATE_ID_WARNING : undefined;
+      const sharing = (byId.get(d.info.id) ?? []).filter((other) => other !== d);
+      // Names the instance that has the id when it is not this card's own.
+      const other = sharing.find((x) => x.entry.instance !== d.entry.instance) ?? sharing[0];
+      const warning = other === undefined ? undefined : duplicateWarning(d, other);
       if (d.warning === warning) continue;
       d.warning = warning;
       this.emitDevice(d);
@@ -240,15 +275,15 @@ export class DeviceManager {
   }
 
   /** Takes a card the poll found at `key`; returns its queued admission, if it gets one now. */
-  private handleAdded(key: string, info: DeviceInfo, source: Source): Promise<void> | undefined {
-    if (info.sourceKind === 'upload') {
-      this.addUngated(key, info, source, UPLOAD_MESSAGE);
+  private handleAdded(key: string, info: DeviceInfo, entry: SourceEntry): Promise<void> | undefined {
+    if (entry.flow === 'upload') {
+      this.addUngated(key, info, entry, UPLOAD_MESSAGE);
       return undefined;
     }
-    if (info.sourceKind === 'drop') return this.drops.add(key, info, source);
-    const device: Device = { info, state: 'detected', seenAt: this.now(), isNew: false };
+    if (entry.flow === 'drop') return this.drops.add(key, info, entry);
+    const { source } = entry;
+    const device: Device = { info, entry, state: 'detected', seenAt: this.now(), isNew: false };
     this.devices.set(key, device);
-    this.sourceOf.set(device, source);
     // A busy camera's ID may stand in for a serial number it has not given yet, so it gets no row
     // until it is admitted free (R162); it is not opened meanwhile (R149).
     if (info.busy === true) {
@@ -263,19 +298,19 @@ export class DeviceManager {
    * recorded (a row, `last_seen`), synchronously, so a poll in the same tick refreshes rather than
    * admits it. ConflictError when the id is connected.
    */
-  attach(info: DeviceInfo, source: Source, message: string): VolumeRow {
+  attach(info: DeviceInfo, source: Source | SourceEntry, message: string): VolumeRow {
     if (this.get(info.id) !== undefined) throw new ConflictError(`${info.id} is already connected`);
-    return this.addUngated(keyOf(info), info, source, message);
+    const entry = this.entries().find((e) => e.source === (isEntry(source) ? source.source : source)) ?? this.entryFor(source);
+    return this.addUngated(keyOf(info), { ...info, sourceInstance: entry.instance }, entry, message);
   }
 
   /**
    * An upload's card: never gated (no open, no DCIM check, no auto-import); its job is started by
    * the upload itself. Its row is written now, keeping an existing nickname.
    */
-  private addUngated(key: string, info: DeviceInfo, source: Source, message: string): VolumeRow {
-    const device: Device = { info, state: 'waiting', message, seenAt: this.now(), isNew: false };
+  private addUngated(key: string, info: DeviceInfo, entry: SourceEntry, message: string): VolumeRow {
+    const device: Device = { info, entry, state: 'waiting', message, seenAt: this.now(), isNew: false };
     this.devices.set(key, device);
-    this.sourceOf.set(device, source);
     const row = this.recordVolume(device);
     this.emitDevice(device);
     return row;
@@ -302,7 +337,7 @@ export class DeviceManager {
    * gone (the test reset, R305): the next poll treats what the drop folder holds as new.
    */
   async forgetDrops(): Promise<void> {
-    const drops = [...this.devices].filter(([, d]) => d.info.sourceKind === 'drop');
+    const drops = [...this.devices].filter(([, d]) => d.entry.flow === 'drop');
     await Promise.all(drops.map(([key, device]) => this.handleRemoved(key, device)));
   }
 
@@ -317,7 +352,7 @@ export class DeviceManager {
     if (device.state === 'importing' && device.jobId !== undefined && device.releasedBy !== device.jobId) {
       this.deps.onDeviceRemoved(device.jobId);
     }
-    const source = this.sourceOf.get(device);
+    const { source } = device.entry;
     // The mount point is keyed by volume id. A card that never had a session while another
     // card with its id is connected (a held duplicate) does not own it, so it is left alone.
     const hadSession = device.session !== undefined;
@@ -330,14 +365,7 @@ export class DeviceManager {
       // ignored
     }
     try {
-      if (
-        !skipForce &&
-        source &&
-        'forceUnmount' in source &&
-        typeof source.forceUnmount === 'function'
-      ) {
-        await (source.forceUnmount as (id: string) => Promise<void>)(device.info.id);
-      }
+      if (!skipForce && device.entry.capabilities.mounts) await source.forceUnmount?.(device.info.id);
     } catch {
       // ignored
     }
@@ -405,12 +433,10 @@ export class DeviceManager {
    */
   async openSession(id: string): Promise<SourceSession> {
     const device = this.require(id);
-    if (device.info.sourceKind === 'drop') this.drops.opened(device);
+    if (device.entry.flow === 'drop') this.drops.opened(device);
     if (device.session) return device.session;
-    const source = this.sourceOf.get(device);
-    if (!source) throw new Error(`No source for device ${id}`);
     try {
-      return await this.sessions.openOnce(device, source);
+      return await this.sessions.openOnce(device, device.entry.source);
     } catch (e) {
       // A card pulled meanwhile is gone from the dashboard; it is not brought back as an error.
       if (this.sessions.isConnected(device)) this.fail(device, openFailure(e));
@@ -453,7 +479,7 @@ export class DeviceManager {
     device.jobId = jobId;
     device.state = 'importing';
     device.message = undefined;
-    if (device.info.sourceKind === 'drop') this.drops.jobStarted(device);
+    if (device.entry.flow === 'drop') this.drops.jobStarted(device);
     device.isNew = false;
     this.emitDevice(device);
   }
@@ -479,11 +505,11 @@ export class DeviceManager {
     else return;
     // R243: an upload's row exists only while its job runs; it has nothing to release and is never
     // "Safe to remove".
-    if (device.info.sourceKind === 'upload') {
+    if (device.entry.flow === 'upload') {
       this.forget(keyOf(device.info), device);
       return;
     }
-    if (device.info.sourceKind === 'drop') {
+    if (device.entry.flow === 'drop') {
       await this.drops.finish(device, { state, status, message, retried: opts.retryOf });
       return;
     }
@@ -494,10 +520,10 @@ export class DeviceManager {
     const row = volumeRow(this.deps.db, volumeId);
     const resolved = resolveSettings(this.deps.settings(), parseRules(row?.rules));
     // "Safe to remove" (R111) once the device is released: a card only once this finish actually
-    // unmounted it; a camera after every finished job, as a PTP session has nothing to unmount.
-    const camera = device.info.sourceKind === 'ptp';
+    // unmounted it; a camera after every finished job, as its session has nothing to unmount.
+    const { camera, removable } = device.entry.capabilities;
     const released = (camera || resolved.general.unmount_when_done) && (await this.gate.release(device));
-    if ((camera || released) && device.state === 'done' && row) {
+    if (removable && (camera || released) && device.state === 'done' && row) {
       this.deps.notify?.({ name: 'card.removable', at: isoAt(this.now()), volume: row });
     }
     this.emitDevice(device);
@@ -510,7 +536,7 @@ export class DeviceManager {
    */
   forgetDrop(id: string): void {
     const device = this.get(id);
-    if (device?.info.sourceKind === 'drop') this.drops.forget(device);
+    if (device?.entry.flow === 'drop') this.drops.forget(device);
   }
 
   hasExportersEnabled(): boolean {

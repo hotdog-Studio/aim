@@ -138,23 +138,43 @@ Drop folders and uploads reuse these states: a drop folder that is still changin
 
 **Sources (mass storage, PTP/MTP, drop folder, browser upload)**
 
-Devices come from pluggable sources behind one interface, so the importer never cares whether files sit on a mounted card, inside a camera, in a folder on the server or in a browser on the other side of the internet.
+Devices come from pluggable sources behind one interface, so the importer never cares whether files sit on a mounted card, inside a camera, in a folder on the server or in a browser on the other side of the internet. Sources are a plugin kind like exporters, transforms and notifiers (`pluginKind: 'source'`): the built-in types are `block` (card readers), `ptp` (cameras) and `drop` (a watched folder), and a drop-in `.mjs` file in `/config/plugins/` can add more. What a source type does with its cards is declared once, as capabilities; the device manager reads those and never a source's name.
 
 ```ts
+export interface SourceType<C extends z.ZodType = z.ZodType> {
+  pluginKind: 'source'; typeId: string; displayName: string; config: C;
+  capabilities: SourceCapabilities;
+  create(instanceId: string, config: z.infer<C>, deps: SourceDeps): Source;   // deps: { run (sys.ts), log }
+}
+export interface SourceCapabilities {
+  mounts: boolean;         // AIM mounts and unmounts its cards: cleanup() runs at start, forceUnmount() when a card leaves mid-job
+  camera: boolean;         // one job at a time, released after every job; "Camera busy or locked"
+  cameraFolders: boolean;  // the card must hold DCIM while require_dcim is on, else "Not a camera card"
+  removable: boolean;      // "Safe to remove", Unmount and card.removable apply
+}
 export interface Source {
-  kind: 'block' | 'ptp' | 'drop' | 'upload';     // plus 'fake' in dev and tests
-  poll(): Promise<DeviceInfo[]>;                 // every poll_interval_s
+  kind: string;                                  // the type id
+  poll(): Promise<DeviceInfo[]>;                 // every poll_interval_s; each DeviceInfo has sourceKind and sourceInstance
   open(dev: DeviceInfo): Promise<SourceSession>;
+  cleanup?(log: (line: string) => void): Promise<void>;   // start-up, for types with `mounts`
+  forceUnmount?(id: string): Promise<void>;              // card gone mid-job, for types with `mounts`
 }
 export interface SourceSession {
   volumeId: string;                              // FS UUID, camera serial, drop-<folder>, upload-<browser id>
   root?: string;                                 // set when files are read in place (block, drop); a download source has none
+  kind?: 'drop' | 'upload';                      // the scan walks the whole volume, whatever require_dcim says
+  hasDcim(): Promise<boolean>;                   // asked only of a source whose type has `cameraFolders`
   list(): AsyncIterable<SourceFile>;             // relpath, size, mtime
   materialize(f: SourceFile, workDir: string): Promise<string>; // local path to read from
+  materializeMany?(files: SourceFile[], workDir: string): AsyncIterable<Materialized>; // a camera's batches
   close(): Promise<void>;                        // umount / release camera
 }
 ```
 
+- **Instances:** the settings hold `sources: [{ id, type, name, enabled, config }]`, an instance of a source type with its own name ("Card reader", "Studio NAS"), validated against the type's config schema like any plugin instance; instance ids are unique across all four lists. A settings document with no `sources` gets the card reader (`block`) and the camera (`ptp`), both on, so an install that predates sources polls what it always did; the camera is polled only while `gphoto2` is installed (or `AIM_PTP=1`). `AIM_DROP_DIR` adds a drop folder beside the instances, and the upload source is always there. `AIM_FAKE_DEVICES` (fake cards under a directory, for development and tests) and `AIM_PTP=1` replace the stored instances, as they always did. Saving Settings applies from the next poll: an instance whose type and settings did not change keeps its source, so a card on it is not pulled.
+- **Failures:** an instance whose type is unknown, whose config fails its schema, or whose `create()` throws raises one `system.error` and is left out; one whose `poll()` throws raises one for the failing streak, keeps the cards it reported before, and never stops the other sources.
+- **Duplicate ids:** volume ids stay unique across instances. A device whose id another connected device already has is held (`waiting`, no session, no job) and says so; when the other device belongs to another instance, both rows name it ("Another connected card has the same ID (Studio NAS)").
+- **What the capabilities decide:** `mounts`: the source's `cleanup()` runs at start-up and its `forceUnmount()` when a card leaves. `camera`: a job's card is released after every job and the row cannot be opened twice (a camera another program holds reads "Camera busy or locked"). `cameraFolders`: only then is `require_dcim` checked and `not_camera` possible. `removable`: only then does a finished card read "Safe to remove" with Unmount and send `card.removable`. The Dashboard words a card from the capabilities the worker sends with it (`sourceName`, `capabilities`), never from `sourceKind`. Block: `mounts`, `cameraFolders`, `removable`. PTP: `camera`, `cameraFolders`, `removable`. Drop and upload: none of them.
 - **Block source** (mass storage, card readers): everything above. `materialize` returns the path on the read-only mount, so nothing is read twice.
 - **PTP/MTP source** (cameras in PTP mode; phones and action cams in MTP / file-transfer mode), using the `gphoto2` CLI through `sys.ts`:
   - **Detect:** run `gphoto2 --auto-detect` on each poll alongside `lsblk`. It lists the model and USB port.
@@ -287,7 +307,7 @@ export interface Exporter {
 **Registry and discovery**
 
 - Built-ins live in `apps/worker/src/exporters/` and are listed in a static registry array. Plugins load only in the worker; the web app fetches their config JSON Schema from the worker to build the settings forms.
-- Third-party exporters: drop-in ESM files (`.mjs`, default export an `ExporterType`) in `/config/plugins/`, loaded at startup with `import(pathToFileURL(f))`. They are validated against the interface before registering.
+- Third-party plugins: drop-in ESM files (`.mjs`, default export an `ExporterType`, `TransformerType`, `NotifierType` or `SourceType`) in `/config/plugins/`, loaded at startup with `import(pathToFileURL(f))`. They are validated against the interface before registering; a source type must also declare its four capabilities.
 - Load errors are logged and shown on the Settings page; a broken plugin never stops the app.
 
 **Instances**

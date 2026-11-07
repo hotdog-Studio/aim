@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
-import { isExporterType, isTransformerType, isNotifierType, BusyError, CAMERA_BUSY_MESSAGE } from './plugins.ts';
+import { isExporterType, isTransformerType, isNotifierType, isSourceType, BusyError, CAMERA_BUSY_MESSAGE } from './plugins.ts';
 
 const exporter = { pluginKind: 'exporter', typeId: 'x', displayName: 'X', config: z.object({}), create() { return {}; } };
 
@@ -34,5 +34,34 @@ describe('plugin type guards', () => {
   it('BusyError says what the dashboard shows for a busy camera by default', () => {
     expect(new BusyError().message).toBe(CAMERA_BUSY_MESSAGE);
     expect(CAMERA_BUSY_MESSAGE).toBe('Camera busy or locked');
+  });
+});
+
+describe('isSourceType', () => {
+  const capabilities = { mounts: false, camera: false, cameraFolders: false, removable: false };
+  const source = { pluginKind: 'source', typeId: 'x', displayName: 'X', config: z.object({}), capabilities, create() { return {}; } };
+
+  it('accepts a valid source type', () => {
+    expect(isSourceType(source)).toBe(true);
+  });
+  it('refuses a source type without capabilities', () => {
+    const rest: Record<string, unknown> = { ...source };
+    delete rest.capabilities;
+    expect(isSourceType(rest)).toBe(false);
+  });
+  it('refuses capabilities that are not four booleans', () => {
+    expect(isSourceType({ ...source, capabilities: { ...capabilities, camera: 'yes' } })).toBe(false);
+    expect(isSourceType({ ...source, capabilities: { mounts: true, camera: false } })).toBe(false);
+    expect(isSourceType({ ...source, capabilities: null })).toBe(false);
+  });
+  it('refuses a source type without create, and is not any other kind', () => {
+    const rest: Record<string, unknown> = { ...source };
+    delete rest.create;
+    expect(isSourceType(rest)).toBe(false);
+    expect(isExporterType(source)).toBe(false);
+    expect(isSourceType(exporter)).toBe(false);
+  });
+  it('does not throw on null, primitives or arrays', () => {
+    for (const v of [null, undefined, 1, 'a', true, [], [source]]) expect(isSourceType(v)).toBe(false);
   });
 });

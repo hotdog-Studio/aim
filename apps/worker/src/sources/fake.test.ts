@@ -28,7 +28,7 @@ describe('FakeSource', () => {
     expect(devs).toEqual([
       {
         id: 'fake-basic',
-        sourceKind: 'fake',
+        sourceKind: 'fake', sourceInstance: 'fake',
         label: 'basic',
         model: 'Fake card',
         fstype: 'fake',
@@ -36,7 +36,7 @@ describe('FakeSource', () => {
       },
       {
         id: 'fake-dupes',
-        sourceKind: 'fake',
+        sourceKind: 'fake', sourceInstance: 'fake',
         label: 'dupes',
         model: 'Fake card',
         fstype: 'fake',
@@ -72,7 +72,7 @@ describe('FakeSource', () => {
 
   it('falls back to the id when the label is missing', async () => {
     const src = new FakeSource(dir);
-    const s = await src.open({ id: 'fake-basic', sourceKind: 'fake' });
+    const s = await src.open({ id: 'fake-basic', sourceKind: 'fake', sourceInstance: 'fake' });
     expect(s.root).toBe(path.join(dir, 'basic'));
   });
 });
