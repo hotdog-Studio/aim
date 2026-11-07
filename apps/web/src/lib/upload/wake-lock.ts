@@ -13,7 +13,12 @@ export class WakeLockHolder {
 
   constructor(enabled: boolean) {
     this.enabled = enabled;
-    if (enabled && typeof document !== 'undefined') document.addEventListener('visibilitychange', this.onVisibility);
+    this.resume();
+  }
+
+  /** Listens for the page showing (again, after a dispose); adding the same listener twice is a no-op. */
+  resume(): void {
+    if (this.enabled && typeof document !== 'undefined') document.addEventListener('visibilitychange', this.onVisibility);
   }
 
   /** The holder's owner is going away: stop listening for the page showing. A lock already held is left to the browser. */

@@ -1325,6 +1325,34 @@ describe('UploadEngine: the screen wake lock', () => {
     await started;
   });
 
+  it('listens again once the engine is restored after a dispose (a double-run provider effect)', async () => {
+    const { sentinels, request, page } = grantWakeLocks();
+    const aim = new FakeAim();
+    let answerChunk: (() => void) | undefined;
+    aim.once.push({
+      when: isPut(0),
+      answer: (c) =>
+        new Promise<Response>((resolve) => {
+          answerChunk = () => resolve(aim.answer(c));
+        }),
+    });
+    const engine = engineOf(aim, memoryStorage(), { wakeLock: true });
+    // Mount, cleanup, mount again: the provider's effect disposes the engine and restores it at once.
+    engine.dispose();
+    await engine.restore();
+    await engine.pick([photo('a.jpg', 10)]);
+    const started = engine.start();
+    await until(() => answerChunk !== undefined && sentinels.length === 1);
+
+    sentinels[0]!.released = true; // the browser let go while the page was hidden
+    page.dispatchEvent(new Event('visibilitychange'));
+    await until(() => sentinels.length === 2);
+    expect(request).toHaveBeenCalledTimes(2);
+
+    answerChunk!();
+    await started;
+  });
+
   it('keeps holding it while it reconnects, whatever the message line says meanwhile (R294)', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const { sentinels } = grantWakeLocks();

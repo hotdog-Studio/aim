@@ -52,8 +52,10 @@ export function NotificationList({
   // Frames sent while the stream was down are lost: fetch the page again (R372). The answer replaces
   // the list; a failed fetch leaves it as it was, and the next reconnect or a reload tries again.
   useStreamReconnect(() => {
+    // The ids held now: an entry the list gains before the answer comes is a live one, and stays.
+    const askedWith = new Set(items.map((n) => n.id));
     api<{ items: NotificationView[] }>(notificationsApiHref(query))
-      .then((page) => setItems((current) => resynced(current, page.items, query)))
+      .then((page) => setItems((current) => resynced(current, page.items, query, askedWith)))
       .catch(() => undefined);
   });
 

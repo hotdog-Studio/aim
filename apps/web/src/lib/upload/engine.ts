@@ -149,6 +149,7 @@ export class UploadEngine {
    * same lookup and watches again if a teardown stopped the watch.
    */
   restore(): Promise<void> {
+    this.wakeLock.resume(); // a dispose before it (a double-run effect) stopped the listener
     const watch = this.watch;
     this.restoring ??= this.lookUpRemembered();
     return this.restoring.then(() => {

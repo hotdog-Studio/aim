@@ -219,26 +219,36 @@ describe('notificationsApiHref', () => {
 });
 
 describe('resynced', () => {
+  const held = (...ids: number[]): ReadonlySet<number> => new Set(ids);
+
   it('replaces the list with the fetched page', () => {
     const fetched = [entry(5), entry(4, { read: true })];
-    expect(resynced([entry(3), entry(2)], fetched, query({ show: 'all' }))).toEqual(fetched);
+    expect(resynced([entry(3), entry(2)], fetched, query({ show: 'all' }), held(3, 2))).toEqual(fetched);
   });
 
-  it('keeps an entry newer than the fetched page: a frame that outran the answer', () => {
+  it('keeps an entry that arrived while the request was in flight: a frame that outran the answer', () => {
     const live = entry(6);
-    expect(resynced([live, entry(3)], [entry(5), entry(4)], query({ show: 'all' })).map((n) => n.id)).toEqual([6, 5, 4]);
+    expect(resynced([live, entry(3)], [entry(5), entry(4)], query({ show: 'all' }), held(3)).map((n) => n.id)).toEqual([6, 5, 4]);
   });
 
-  it('keeps every entry when the fetched page is empty and none is on it', () => {
-    expect(resynced([entry(2)], [], query()).map((n) => n.id)).toEqual([2]);
+  it('does not list an arrived entry twice when the answer holds it too', () => {
+    expect(resynced([entry(5), entry(3)], [entry(5), entry(4)], query({ show: 'all' }), held(3)).map((n) => n.id)).toEqual([5, 4]);
+  });
+
+  it('empties the list when the fetched page is empty and nothing arrived (Unread after another tab read everything)', () => {
+    expect(resynced([entry(2)], [], query(), held(2))).toEqual([]);
+  });
+
+  it('drops a held entry newer than the fetched page: another tab read it during the gap', () => {
+    expect(resynced([entry(9), entry(3)], [entry(3)], query(), held(9, 3)).map((n) => n.id)).toEqual([3]);
   });
 
   it('is the fetched page alone beyond page 1, where nothing is added live', () => {
-    expect(resynced([entry(9)], [entry(2)], query({ page: 2 })).map((n) => n.id)).toEqual([2]);
+    expect(resynced([entry(9)], [entry(2)], query({ page: 2 }), held()).map((n) => n.id)).toEqual([2]);
   });
 
   it('stops at the page size', () => {
     const fetched = [entry(5), entry(4), entry(3)];
-    expect(resynced([entry(6)], fetched, query({ show: 'all', per_page: 3 })).map((n) => n.id)).toEqual([6, 5, 4]);
+    expect(resynced([entry(6)], fetched, query({ show: 'all', per_page: 3 }), held()).map((n) => n.id)).toEqual([6, 5, 4]);
   });
 });

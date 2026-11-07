@@ -92,17 +92,20 @@ export function notificationsApiHref({ show, event, page, per_page }: Notificati
 
 /**
  * The list after a reconnect (R372): `fetched`, the page the server holds now, replaces it. On page 1
- * the entries `items` holds that are newer than the fetched page stay on top (a live frame can
- * outrun the answer, which was read a moment before it), and the result stops at the page size.
+ * the entries that arrived live while the request was in flight (`items` holds them, `askedWith`, the
+ * ids held when it was sent, does not, and the answer lacks them: a frame can outrun the answer)
+ * stay on top. Everything else `items` held is replaced, so an empty answer empties the list. The
+ * result stops at the page size.
  */
 export function resynced(
   items: readonly NotificationView[],
   fetched: readonly NotificationView[],
   query: NotificationsQuery,
+  askedWith: ReadonlySet<number>,
 ): NotificationView[] {
-  const newest = newestId(fetched) ?? 0;
-  const outran = query.page === 1 ? items.filter((n) => n.id > newest) : [];
-  return [...outran, ...fetched].slice(0, query.per_page);
+  const answered = new Set(fetched.map((n) => n.id));
+  const arrived = query.page === 1 ? items.filter((n) => !askedWith.has(n.id) && !answered.has(n.id)) : [];
+  return [...arrived, ...fetched].slice(0, query.per_page);
 }
 
 /** `items` with the entries `ids` (or, with `upTo`, every entry up to that id) marked read. */

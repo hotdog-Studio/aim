@@ -457,6 +457,17 @@ describe('<NotificationList>', () => {
         cy.get(`${row('Card 4 imported')} span.font-semibold`).should('have.class', 'text-zinc-600');
       });
 
+      it('empties an Unread list that the server now holds nothing for (another tab read it all)', () => {
+        cy.intercept(LIST, { body: { items: [], total: 0, page: 1, per_page: 50 } }).as('list');
+        mountList([entry(2), entry(1)], query({ show: 'unread' }));
+        openStream();
+        cy.contains('li', 'Card 2 imported').should('be.visible');
+        reconnect();
+        cy.wait('@list');
+        cy.contains('p', 'No unread notifications').should('be.visible');
+        cy.get('li').should('not.exist');
+      });
+
       it('keeps what it shows when the fetch fails', () => {
         cy.intercept(LIST, { statusCode: 503, body: { error: 'down' } }).as('list');
         mountList([entry(1)], query({ show: 'all' }));
