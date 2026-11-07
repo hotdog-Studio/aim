@@ -2,6 +2,7 @@ import type { ReactElement } from 'react';
 import type { NotificationsQuery } from '@aim/core/events';
 import { NOTIFY_EVENTS } from '@aim/core/notifications';
 import { notificationsHref } from '../../lib/notifications-query.ts';
+import { NOTIFICATIONS } from '../../lib/notifications-ui.ts';
 import { humanise } from '../../lib/schema-form.ts';
 import { Button } from '../ui/Button.tsx';
 import { Field } from '../ui/Field.tsx';
@@ -37,7 +38,7 @@ export function NotificationFilters({
           ))}
         </ul>
       </nav>
-      <form method="get" action="/notifications" className="flex flex-wrap items-end gap-2">
+      <form method="get" action={NOTIFICATIONS} className="flex flex-wrap items-end gap-2">
         <input type="hidden" name="show" value={query.show} />
         <Field label="Event">
           <select name="event" defaultValue={query.event ?? ''}>

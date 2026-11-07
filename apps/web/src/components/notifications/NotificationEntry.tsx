@@ -1,44 +1,24 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import type { ReactElement } from 'react';
-import type {
-  NotificationDelivery,
-  NotificationLevel,
-  NotificationView,
-} from '@aim/core/notifications';
+import type { MouseEvent, ReactElement } from 'react';
+import type { NotificationDelivery, NotificationView } from '@aim/core/notifications';
 import { formatAgo, formatTimestamp } from '../../lib/format.ts';
+import { useMinuteClock } from '../../lib/minute-clock.ts';
+import { TONES, linkLabel } from '../../lib/notifications-ui.ts';
 import { Badge } from '../ui/Badge.tsx';
-import type { Tone } from '../ui/Badge.tsx';
 import { Button } from '../ui/Button.tsx';
 import { Details } from '../ui/Details.tsx';
 import { Link } from '../ui/Link.ts';
 import { HINT, MUTED } from '../ui/text.ts';
 
-/** A level's badge: its word is the text, so the colour never carries it alone. */
-const TONES: Record<NotificationLevel, Tone> = { info: 'info', warn: 'warn', error: 'fail' };
-
-const AGO_REFRESH_MS = 60_000;
-
-/** The link's words: where it goes. */
-function linkLabel(href: string): string {
-  if (href.startsWith('/jobs/')) return 'View job';
-  if (href === '/cards') return 'View cards';
-  return 'Open';
-}
-
 /**
- * "3 min ago", beside the exact time. It reads the clock, so it is empty on the server and in the
- * browser's first render (the same markup, no hydration mismatch, R352) and fills in once mounted.
+ * "3 min ago", beside the exact time. It reads the shared minute clock (one timer for every entry),
+ * which is 0 on the server and in the browser's first render: it is empty there (the same markup, no
+ * hydration mismatch, R352) and fills in once mounted.
  */
 function Ago({ ts }: Readonly<{ ts: string }>): ReactElement | null {
-  const [ago, setAgo] = useState('');
-  useEffect(() => {
-    const refresh = () => setAgo(formatAgo(ts, Date.now()));
-    refresh();
-    const timer = setInterval(refresh, AGO_REFRESH_MS);
-    return () => clearInterval(timer);
-  }, [ts]);
+  const now = useMinuteClock();
+  const ago = now === 0 ? '' : formatAgo(ts, now);
   return ago ? <span className={MUTED}> ({ago})</span> : null;
 }
 
@@ -111,10 +91,17 @@ export function NotificationEntry({
   tz: string;
   busy: boolean;
   onMarkRead(id: number): void;
-  /** The entry's link was followed: the entry counts as read. */
+  /** The entry's link was followed (a click or a middle-click): the entry counts as read. */
   onFollow(id: number): void;
 }>): ReactElement {
   const grey = entry.read ? MUTED : '';
+  // A middle-click opens a new tab without a `click`; it reads the entry the same way, and the browser is left to open the tab.
+  const follow = entry.read ? undefined : () => onFollow(entry.id);
+  const followAux = entry.read
+    ? undefined
+    : (e: MouseEvent) => {
+        if (e.button === 1) onFollow(entry.id);
+      };
   return (
     <li
       className="rounded-sm border border-zinc-200 px-2 py-1 dark:border-zinc-800"
@@ -133,7 +120,7 @@ export function NotificationEntry({
       {entry.body && <p className={grey}>{entry.body}</p>}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         {entry.href && (
-          <Link href={entry.href} onClick={entry.read ? undefined : () => onFollow(entry.id)}>
+          <Link href={entry.href} onClick={follow} onAuxClick={followAux}>
             {linkLabel(entry.href)}
             <span className="sr-only"> for {entry.title}</span>
           </Link>

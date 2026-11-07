@@ -848,17 +848,17 @@ Show everything inline by default. "See details…" is used only on really long 
 **Notifications** (`/notifications`)
 
 - Everything AIM kept for the events the Settings "AIM" row selects, newest first, 50 to a page. "Unread" and "All" switch the list (Unread first and the default; "No unread notifications" and "No notifications yet" are the empty states), and an event select narrows either one.
-- An entry shows a level mark (blue info, amber warn, red error, the level written in the mark, never colour alone), the title, the body, the time (exact, with how long ago beside it), a link to the job (or the Cards page for a card event) and "Mark read" while it is unread. Read entries stay in the list, greyed. Following an entry's link marks it read.
+- An entry shows a level mark (blue info, amber warn, red error, the level written in the mark, never colour alone), the title, the body, the time (exact, with how long ago beside it), a link to the job (or the Cards page for a card event) and "Mark read" while it is unread. Read entries stay in the list, greyed. Following an entry's link, by click or middle-click, marks it read.
 - "Deliveries" opens a `<details>` with one line per notifier instance that took the event: its name and type, then "sent 14:02:11", "failed: Timed out after 10 s" or "sending…". An entry no instance took says "Shown here only".
 - "Mark all read" marks the entries up to the newest one shown. Read state is global, not per user.
-- The list follows the tab's one event stream: on page 1 of either list a new entry appears at the top without a reload, and a delivery's outcome updates its line.
+- The list follows the tab's one event stream: on page 1 of either list a new entry appears at the top without a reload, and a delivery's outcome updates its line. The live list is capped at the page size: as an entry is added at the top the oldest beyond 50 drops off the bottom, while the count line and the page links stay as the server rendered them until a reload. When the stream reconnects after a drop, an open page fetches its current query again and replaces its list, so the entries of the gap appear without a reload (the count line and page links are still the loaded page's).
 
 **Toasts and the tab icon**
 
 - A new entry pops up a toast in every open AIM tab: a bordered box at the bottom right (no shadow, no animation, never a modal) with the level word, the title, the body, a link to the job (or the Cards page) and Close. Error toasts stack above the info and warn ones; within each group the newest is on top, and the groups are also the Tab order, with the "N more" line last. At most three show, and the rest collapse into one "N more" line that links to the Notifications page.
 - Only a live entry raises one: entries already unread when a tab opens do not, a delivery's outcome for an entry does not, and the Notifications page shows none (it lists the entry itself). A toast never takes the keyboard focus.
-- An `info` toast hides after 8 seconds, and not while the pointer is over it or the focus is in it. A `warn` or `error` toast stays until it is closed. `info` and `warn` are announced politely (`status`), `error` at once (`alert`).
-- Close only hides the toast; the entry stays unread and the bell keeps counting it. Following the toast's link marks the entry read.
+- An `info` toast hides after 8 seconds counted from its arrival (a toast collapsed into "N more" is timed too, and one whose time runs out never shows), and not while the pointer is over it or the focus is in it; after a pause the 8 seconds start again. A `warn` or `error` toast stays until it is closed. `info` and `warn` are announced politely (`status`), `error` at once (`alert`).
+- Close only hides the toast; the entry stays unread and the bell keeps counting it. Following the toast's link, by click or middle-click, marks the entry read.
 - While anything is unread the tab's icon carries a red dot (`public/icon-unread.svg`: the site icon with a red-600 dot, ringed in the page background so it reads at 16 px in both colour schemes); at zero it is the site icon again. The browser's Badging API is not used.
 
 ## Settings reference
@@ -1016,7 +1016,7 @@ There are four layers. Vitest (one workspace config across core, worker and web)
   7. Cancel mid-job keeps the completed files.
   8. Upload: pick the `basic` card's files in the panel (`cy.selectFile`), watch `receiving`, then the job in the catalogue with the right counts and the files on disk via `cy.task`; pick them again: zero new.
   9. Drop folder: a `cy.task` copies a fixture card into the stack's `/drop` bind; the row settles into a job without DCIM; one more file lands and a second job imports only it.
-  10. Notifications: plug a card with no notifier configured; when the job ends a toast reads `"<card> imported"`, the bell shows 1 and the tab's icon is the unread one, all without a reload; closing the toast leaves the count; the Notifications page lists the entry as "Shown here only"; "Mark all read" clears the count and restores the site icon, and a reload keeps both; the entry's link opens the job.
+  10. Notifications: plug a card with no notifier configured; when the job ends a toast reads `"{card} imported"`, the bell shows 1 and the tab's icon is the unread one, all without a reload; closing the toast leaves the count; the Notifications page lists the entry as "Shown here only"; "Mark all read" clears the count and restores the site icon, and a reload keeps both; the entry's link opens the job.
 - Nightly:
   - A real Immich stack (the official compose: server, Postgres, Redis). A `cy.task` bootstraps an admin and API key. Import, then assert the assets and album through the API.
   - A privileged runner with loop devices instead of fake devices.

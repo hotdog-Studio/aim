@@ -208,19 +208,21 @@ What was checked and found fine:
 - **Links**: links are underlined; the top bar's are not, in a nav of their own.
 - **Icon buttons**: the bell and Log out are icon-only to the eye but named in text (visually hidden
   text, with a `title`), so "Log out" is found by name and read by a screen reader; the glyph is
-  `aria-hidden`. The bell is a link (navigation), named "Notifications" or "Notifications, 3 unread";
-  its red count is `aria-hidden`, so the number is said once. Both are at least 24 × 24 px.
-- **Tab icon**: the red dot on the tab's icon is not text and sits outside the page, so no ratio applies
-  to it. What it signals is also in the bell as a number, so the dot is never the only signal.
+  `aria-hidden`. The bell is a link (navigation), named "Notifications" or "Notifications, 3
+  unread"; its red count is `aria-hidden`, so the number is said once. Both are at least 24 × 24 px.
+- **Tab icon**: the red dot on the tab's icon is not text and sits outside the page, so no ratio
+  applies to it. What it signals is also in the bell as a number, so the dot is never the only
+  signal.
 - **Toasts**: a toast never takes the focus. The stack's container is mounted from the start and is
   an `<output>` (the native `status` role, a polite live region with `aria-atomic="false"`, so only
   what is added is read): the `info` and `warn` toasts and the "N more" line go in it. `error`
   toasts sit in a separate group above it, each `role="alert"`, announced at once. The Tab order is
   that order: the error group, then the rest, newest first within each group, "N more" last. The
-  level is written in the badge, never colour alone. An `info` toast hides after 8 s, and not while hovered or focused (WCAG 2.2.1); `warn`
-  and `error` stay until closed. The stack is fixed at the bottom right and fits a 320 px screen. The
-  suite walks no page with a toast showing: a toast is raised only by an entry that arrives while the
-  page is open, and the specs that finish a job do so before they visit. `Toasts.cy.tsx` covers the
+  level is written in the badge, never colour alone. An `info` toast hides after 8 s from its
+  arrival, and not while hovered or focused (WCAG 2.2.1); `warn` and `error` stay until closed. The
+  stack is fixed at the bottom right and fits a 320 px screen. The suite walks no page with a toast
+  showing: a toast is raised only by an entry that arrives while the page is open, and the specs
+  that finish a job do so before they visit. `Toasts.cy.tsx` covers the
   timing, the roles, the focus and the 320 px fit; `job-detail.cy.ts`'s running-job test may have a
   `job.finished` toast on screen during `checkEveryLook` (axe in every look).
 

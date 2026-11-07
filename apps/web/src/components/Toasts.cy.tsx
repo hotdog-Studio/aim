@@ -332,6 +332,34 @@ describe('<Toasts>', () => {
       cy.get(TOAST).should('not.exist');
     });
 
+    it("marks the entry read when its link is middle-clicked, and leaves the browser to open the tab (item 25)", () => {
+      cy.intercept(READ, { body: { unread: 0 } }).as('read');
+      mountToasts();
+      openStream();
+      emit(frame(entry(4)));
+      let prevented: boolean | undefined;
+      cy.document().then((doc) => {
+        // Bubbling: this runs after the link's own handler.
+        doc.addEventListener('auxclick', (e) => {
+          prevented = e.defaultPrevented;
+        });
+      });
+      cy.contains(`${TOAST} a`, 'View job').trigger('auxclick', { button: 1 });
+      cy.wait('@read').its('request.body').should('deep.equal', { ids: [4] });
+      cy.get(TOAST).should('not.exist');
+      cy.then(() => expect(prevented).to.equal(false));
+    });
+
+    it('does not mark the entry read on a right-button auxclick', () => {
+      cy.intercept(READ, { body: { unread: 0 } }).as('read');
+      mountToasts();
+      openStream();
+      emit(frame(entry(4)));
+      cy.contains(`${TOAST} a`, 'View job').trigger('auxclick', { button: 2 });
+      cy.get(TOAST).should('have.length', 1);
+      cy.get('@read.all').should('have.length', 0);
+    });
+
     it('still drops the toast when marking the entry read fails', () => {
       cy.intercept(READ, { statusCode: 500, body: { error: 'down' } }).as('read');
       mountToasts();
@@ -418,6 +446,41 @@ describe('<Toasts>', () => {
       cy.get(TOAST).should('have.length', 2);
       cy.contains(TOAST, 'Card 2 imported').contains('button', 'Close').click();
       cy.get(TOAST).should('have.length', 1);
+    });
+
+    // A toast collapsed into "N more" counts its 8 s from its arrival (item 27, R449 amended): a
+    // warn toast on top keeps the stack full, and the oldest toast is the one that is collapsed.
+    it('lets a collapsed info toast whose time is spent go without ever showing it', () => {
+      mountToasts();
+      openStream();
+      emit(frame(entry(1), 1)); // info: the oldest, collapsed once three newer toasts arrive
+      [2, 3, 4].forEach((id) => emit(frame(entry(id, { level: 'warn' }), id)));
+      cy.get(TOAST).should('have.length', 3);
+      cy.get('[data-toast-more]').should('contain.text', '1 more');
+      cy.tick(8_100);
+      // Its time is up: it leaves the "N more" count too.
+      cy.get('[data-toast-more]').should('not.exist');
+      cy.contains(TOAST, 'Card 4 imported').contains('button', 'Close').click();
+      // Card 1's 8 s ran out while it was collapsed: it does not take the freed place.
+      cy.get(TOAST).should('have.length', 2);
+      cy.contains(TOAST, 'Card 1 imported').should('not.exist');
+      cy.get('[data-toast-more]').should('not.exist');
+    });
+
+    it('shows a collapsed info toast for what is left of its 8 s, counted from its arrival', () => {
+      mountToasts();
+      openStream();
+      emit(frame(entry(1), 1));
+      cy.get(TOAST).should('have.length', 1); // rendered, so its clock is running
+      cy.tick(5_000);
+      [2, 3, 4].forEach((id) => emit(frame(entry(id, { level: 'warn' }), id)));
+      cy.get('[data-toast-more]').should('contain.text', '1 more');
+      cy.contains(TOAST, 'Card 4 imported').contains('button', 'Close').click();
+      cy.contains(TOAST, 'Card 1 imported').should('be.visible');
+      cy.tick(2_800);
+      cy.contains(TOAST, 'Card 1 imported').should('be.visible');
+      cy.tick(300);
+      cy.contains(TOAST, 'Card 1 imported').should('not.exist');
     });
 
     it('times each info toast from its own arrival', () => {

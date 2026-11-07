@@ -5,8 +5,10 @@ import {
   emptyNotificationsText,
   markedRead,
   newestId,
+  notificationsApiHref,
   notificationsHref,
   notificationsQuery,
+  resynced,
   showsNotificationPages,
   withNotification,
 } from './notifications-query.ts';
@@ -135,6 +137,15 @@ describe('withNotification', () => {
     ]);
   });
 
+  it('drops the oldest entries beyond the page size as it adds one (decision 3)', () => {
+    const full = [entry(3), entry(2), entry(1)];
+    expect(withNotification(full, frame(entry(4)), query({ per_page: 3 })).map((n) => n.id)).toEqual([4, 3, 2]);
+    // Under the page size nothing goes.
+    expect(withNotification(full, frame(entry(4)), query({ per_page: 4 })).map((n) => n.id)).toEqual([4, 3, 2, 1]);
+    // An entry the list does not take leaves the full list as it was.
+    expect(withNotification(full, frame(entry(4, { read: true })), query({ per_page: 3 })).map((n) => n.id)).toEqual([3, 2, 1]);
+  });
+
   it('does not list an entry twice', () => {
     expect(withNotification([entry(3)], frame(entry(3)), query()).map((n) => n.id)).toEqual([3]);
   });
@@ -195,5 +206,39 @@ describe('newestId', () => {
   it('is the highest id, wherever it sits, and nothing for an empty list', () => {
     expect(newestId([entry(4), entry(9), entry(7)])).toBe(9);
     expect(newestId([])).toBeUndefined();
+  });
+});
+
+describe('notificationsApiHref', () => {
+  it('asks for the page being shown: show, the event if any, page and per_page', () => {
+    expect(notificationsApiHref(query({ show: 'all', page: 2 }))).toBe('/api/notifications?show=all&page=2&per_page=50');
+    expect(notificationsApiHref(query({ event: 'system.error' }))).toBe(
+      '/api/notifications?show=unread&event=system.error&page=1&per_page=50',
+    );
+  });
+});
+
+describe('resynced', () => {
+  it('replaces the list with the fetched page', () => {
+    const fetched = [entry(5), entry(4, { read: true })];
+    expect(resynced([entry(3), entry(2)], fetched, query({ show: 'all' }))).toEqual(fetched);
+  });
+
+  it('keeps an entry newer than the fetched page: a frame that outran the answer', () => {
+    const live = entry(6);
+    expect(resynced([live, entry(3)], [entry(5), entry(4)], query({ show: 'all' })).map((n) => n.id)).toEqual([6, 5, 4]);
+  });
+
+  it('keeps every entry when the fetched page is empty and none is on it', () => {
+    expect(resynced([entry(2)], [], query()).map((n) => n.id)).toEqual([2]);
+  });
+
+  it('is the fetched page alone beyond page 1, where nothing is added live', () => {
+    expect(resynced([entry(9)], [entry(2)], query({ page: 2 })).map((n) => n.id)).toEqual([2]);
+  });
+
+  it('stops at the page size', () => {
+    const fetched = [entry(5), entry(4), entry(3)];
+    expect(resynced([entry(6)], fetched, query({ show: 'all', per_page: 3 })).map((n) => n.id)).toEqual([6, 5, 4]);
   });
 });

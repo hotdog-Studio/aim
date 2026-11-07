@@ -7,7 +7,8 @@ const BACKOFF_MAX_MS = 10_000;
 
 /** What the hub tells a subscriber, in the order it happens. */
 export type StreamSignal =
-  | { type: 'open' }
+  /** The stream opened; `reconnect` is false for the hub's first open and true for every later one (a drop came before it). */
+  | { type: 'open'; reconnect: boolean }
   | { type: 'closed' }
   | { type: 'frame'; event: AimEvent }
   /** An open's `/api/state` answer was dealt with: `applied` is false when it was not used (a `state` frame came first, or it failed). */
@@ -22,7 +23,8 @@ interface Subscriber extends SubscribeOptions {
   listener: (signal: StreamSignal) => void;
 }
 
-const toLogin = (): void => window.location.assign('/login');
+/** Where the hub sends the tab when the session is gone; an object so a spec can observe the navigation without leaving the page. */
+export const navigation = { toLogin: (): void => window.location.assign('/login') };
 
 /** `GET /api/state`; undefined when it fails or answers non-2xx. */
 async function fetchSnapshot(): Promise<StateSnapshot | undefined> {
@@ -52,6 +54,8 @@ export class EventHub {
   /** Whether `snapshot` is the worker's: a `state` frame or an applied `/api/state` answer has arrived on this connection. */
   private synced = false;
   private connected = false;
+  /** Whether the stream has opened at least once: the next open is then a reconnect. */
+  private opened = false;
   private readonly subscribers = new Set<Subscriber>();
 
   constructor(initialUnread = 0) {
@@ -87,14 +91,19 @@ export class EventHub {
   private setConnected(connected: boolean): void {
     this.connected = connected;
     if (!connected) this.synced = false;
-    this.emit({ type: connected ? 'open' : 'closed' });
+    if (connected) {
+      this.emit({ type: 'open', reconnect: this.opened });
+      this.opened = true;
+    } else {
+      this.emit({ type: 'closed' });
+    }
   }
 
   private sessionGone(): void {
     let handled = false;
     for (const { onUnauthorized } of this.subscribers)
       handled = (onUnauthorized?.() ?? false) || handled;
-    if (!handled) toLogin();
+    if (!handled) navigation.toLogin();
   }
 
   /** Opens the stream; the returned function closes it (and may be followed by another `start`). */

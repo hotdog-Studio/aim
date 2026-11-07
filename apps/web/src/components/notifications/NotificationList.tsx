@@ -4,12 +4,14 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { NotificationsQuery } from '@aim/core/events';
 import type { NotificationView } from '@aim/core/notifications';
-import { useEventFrames } from '../../hooks/EventsProvider.tsx';
+import { useEventFrames, useStreamReconnect } from '../../hooks/EventsProvider.tsx';
 import { api, errorMessages } from '../../lib/api.ts';
 import {
   emptyNotificationsText,
   markedRead,
   newestId,
+  notificationsApiHref,
+  resynced,
   withNotification,
 } from '../../lib/notifications-query.ts';
 import { Button } from '../ui/Button.tsx';
@@ -24,11 +26,13 @@ const sendRead = (body: MarkBody): Promise<{ unread: number }> =>
 
 /**
  * The page's entries (server-rendered, newest first), kept live: a new entry from the tab's stream
- * goes on top of page 1 when it fits the filters, and a delivery's outcome updates the entry's
- * deliveries. "Mark read" and "Mark all read" grey entries here through their own answers; another
- * tab's marking changes the bell's count but not this list until it reloads. "Mark all read" sends
- * the newest id shown (R319). The page keys this component by its query, so a filter or page change
- * starts from the new server list.
+ * goes on top of page 1 when it fits the filters (the oldest beyond the page size drops off the
+ * bottom; the count line and pagination stay the server render's until a reload), and a delivery's
+ * outcome updates the entry's deliveries. After the stream reconnects the list is fetched again,
+ * since the frames of the gap are lost. "Mark read" and "Mark all read" grey entries here through
+ * their own answers; another tab's marking changes the bell's count but not this list until the next
+ * reconnect or reload. "Mark all read" sends the newest id shown (R319). The page keys this
+ * component by its query, so a filter or page change starts from the new server list.
  */
 export function NotificationList({
   items: initial,
@@ -36,12 +40,21 @@ export function NotificationList({
   tz,
 }: Readonly<{ items: NotificationView[]; query: NotificationsQuery; tz: string }>): ReactElement {
   const [items, setItems] = useState(initial);
-  const [working, setWorking] = useState<number | 'all'>();
+  /** What is being marked, by entry id or 'all': a set, so one answer ending never clears another's busy state. */
+  const [working, setWorking] = useState<ReadonlySet<number | 'all'>>(new Set());
   const [error, setError] = useState<string>();
 
   useEventFrames((event) => {
     if (event.type === 'notification')
       setItems((current) => withNotification(current, event, query));
+  });
+
+  // Frames sent while the stream was down are lost: fetch the page again (R372). The answer replaces
+  // the list; a failed fetch leaves it as it was, and the next reconnect or a reload tries again.
+  useStreamReconnect(() => {
+    api<{ items: NotificationView[] }>(notificationsApiHref(query))
+      .then((page) => setItems((current) => resynced(current, page.items, query)))
+      .catch(() => undefined);
   });
 
   /** Sends `body`; on success `apply` greys the entries. `key` is what shows busy meanwhile. */
@@ -50,7 +63,7 @@ export function NotificationList({
     body: MarkBody,
     apply: (list: NotificationView[]) => NotificationView[],
   ): Promise<void> {
-    setWorking(key);
+    setWorking((busy) => new Set(busy).add(key));
     setError(undefined);
     try {
       await sendRead(body);
@@ -58,7 +71,11 @@ export function NotificationList({
     } catch (err) {
       setError(errorMessages(err)[0]);
     } finally {
-      setWorking(undefined);
+      setWorking((busy) => {
+        const rest = new Set(busy);
+        rest.delete(key);
+        return rest;
+      });
     }
   }
 
@@ -75,7 +92,7 @@ export function NotificationList({
         <div className="mb-2">
           <Button
             size="sm"
-            loading={working === 'all'}
+            loading={working.has('all')}
             onClick={() =>
               void mark('all', { up_to: newest }, (list) => markedRead(list, { upTo: newest }))
             }
@@ -93,7 +110,7 @@ export function NotificationList({
               key={entry.id}
               entry={entry}
               tz={tz}
-              busy={working === entry.id}
+              busy={working.has(entry.id)}
               onMarkRead={(id) =>
                 void mark(id, { ids: [id] }, (list) => markedRead(list, { ids: [id] }))
               }

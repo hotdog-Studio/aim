@@ -2,6 +2,7 @@ import { NotificationsQuerySchema } from '@aim/core/events';
 import type { AimEvent, NotificationsQuery } from '@aim/core/events';
 import type { NotificationView } from '@aim/core/notifications';
 import type { SearchParams } from './jobs-query.ts';
+import { NOTIFICATIONS } from './notifications-ui.ts';
 
 /** The page always shows this many entries; the JSON API keeps its own `per_page`. */
 export const NOTIFICATIONS_PER_PAGE = 50;
@@ -33,7 +34,7 @@ export function notificationsHref(
   if (query.event !== undefined) params.set('event', query.event);
   const page = change.page ?? (change.show === undefined ? query.page : 1);
   if (page > 1) params.set('page', String(page));
-  return `/notifications?${params.toString()}`;
+  return `${NOTIFICATIONS}?${params.toString()}`;
 }
 
 /** What an empty list says: the filter in force, else whether anything is kept at all. */
@@ -57,7 +58,9 @@ type NotificationFrame = Extract<AimEvent, { type: 'notification' }>;
  * to the top of page 1 when it fits the filters in force: the event filter, and on "Unread" only an
  * unread entry; one already listed is not added twice. A delivery's outcome (`update: true`) swaps
  * that entry's deliveries and nothing else, so an entry marked read here stays read. An entry the
- * list does not hold is left alone.
+ * list does not hold is left alone. The list stays at the page size: an added entry pushes the
+ * oldest off the bottom, while the page's count line and pagination stay the server's until a
+ * reload (R431 amended).
  */
 export function withNotification(
   items: readonly NotificationView[],
@@ -75,7 +78,31 @@ export function withNotification(
     (query.event === undefined || query.event === notification.event) &&
     (query.show === 'all' || !notification.read);
   if (!fits || items.some((n) => n.id === notification.id)) return [...items];
-  return [notification, ...items];
+  return [notification, ...items].slice(0, query.per_page);
+}
+
+/** `GET /api/notifications` for the page `query` shows: what an open page fetches to resync its list. */
+export function notificationsApiHref({ show, event, page, per_page }: NotificationsQuery): string {
+  const params = new URLSearchParams({ show });
+  if (event !== undefined) params.set('event', event);
+  params.set('page', String(page));
+  params.set('per_page', String(per_page));
+  return `/api/notifications?${params.toString()}`;
+}
+
+/**
+ * The list after a reconnect (R372): `fetched`, the page the server holds now, replaces it. On page 1
+ * the entries `items` holds that are newer than the fetched page stay on top (a live frame can
+ * outrun the answer, which was read a moment before it), and the result stops at the page size.
+ */
+export function resynced(
+  items: readonly NotificationView[],
+  fetched: readonly NotificationView[],
+  query: NotificationsQuery,
+): NotificationView[] {
+  const newest = newestId(fetched) ?? 0;
+  const outran = query.page === 1 ? items.filter((n) => n.id > newest) : [];
+  return [...outran, ...fetched].slice(0, query.per_page);
 }
 
 /** `items` with the entries `ids` (or, with `upTo`, every entry up to that id) marked read. */

@@ -126,6 +126,26 @@ describe('<NotificationList>', () => {
       cy.get(row('Card 1 imported')).should('contain.text', '(5 min ago)');
     });
 
+    it("starts one timer for every entry's age, not one per entry (item 26)", () => {
+      cy.window().then((win) => {
+        cy.spy(win, 'setInterval').as('interval');
+      });
+      mountList([entry(3), entry(2), entry(1)]);
+      cy.get('li').should('have.length', 3).and('contain.text', ' ago)');
+      cy.get('@interval').then((spy) => {
+        const minutely = (spy as unknown as sinon.SinonSpy).getCalls().filter((call) => call.args[1] === 60_000);
+        expect(minutely).to.have.length(1);
+      });
+    });
+
+    it("moves every entry's age on with the minute clock", () => {
+      cy.clock(Date.parse('2026-11-06T14:07:00.000Z'), ['Date', 'setInterval', 'clearInterval']);
+      mountList([entry(3), entry(2), entry(1)]);
+      cy.get('li').should('have.length', 3).and('contain.text', '(5 min ago)');
+      cy.tick(60_000);
+      cy.get('li').should('have.length', 3).and('contain.text', '(6 min ago)').and('not.contain.text', '(5 min ago)');
+    });
+
     it('links to the job or the cards, and has no link when it has no href', () => {
       mountList([
         entry(3, { title: 'Card detected', event: 'card.detected', href: '/cards' }),
@@ -285,6 +305,45 @@ describe('<NotificationList>', () => {
       cy.get(`${row('Card 4 imported')} span.font-semibold`).should('have.class', 'text-zinc-600');
     });
 
+    it("a middle-click on an entry's link marks it read and leaves the browser to open the tab (item 25)", () => {
+      cy.intercept(READ, { body: { unread: 0 } }).as('read');
+      mountList([entry(4)]);
+      let prevented: boolean | undefined;
+      cy.document().then((doc) => {
+        // Bubbling: this runs after the link's own handler.
+        doc.addEventListener('auxclick', (e) => {
+          prevented = e.defaultPrevented;
+        });
+      });
+      cy.contains('a', 'View job').trigger('auxclick', { button: 1 });
+      cy.wait('@read').its('request.body').should('deep.equal', { ids: [4] });
+      cy.get(`${row('Card 4 imported')} span.font-semibold`).should('have.class', 'text-zinc-600');
+      cy.then(() => expect(prevented).to.equal(false));
+    });
+
+    it('a second mark started while one is in flight keeps its own busy state when the first ends (item 24)', () => {
+      const held = new Map<number, PromiseWithResolvers<void>>([
+        [1, Promise.withResolvers<void>()],
+        [2, Promise.withResolvers<void>()],
+      ]);
+      cy.intercept(READ, (req) => {
+        const [id] = (req.body as { ids: number[] }).ids;
+        return held.get(id!)!.promise.then(() => req.reply({ body: { unread: 1 } }));
+      }).as('read');
+      mountList([entry(2), entry(1)]);
+      cy.get(row('Card 1 imported')).contains('button', 'Mark read').click();
+      cy.get(row('Card 2 imported')).contains('button', 'Mark read').click();
+      cy.get(row('Card 1 imported')).find('button[aria-busy=true]').should('exist');
+      cy.get(row('Card 2 imported')).find('button[aria-busy=true]').should('exist');
+      cy.then(() => held.get(1)!.resolve());
+      cy.get(`${row('Card 1 imported')} span.font-semibold`).should('have.class', 'text-zinc-600');
+      // The first answer must not clear the second's busy state.
+      cy.get(row('Card 2 imported')).find('button[aria-busy=true]').should('exist');
+      cy.then(() => held.get(2)!.resolve());
+      cy.get(`${row('Card 2 imported')} span.font-semibold`).should('have.class', 'text-zinc-600');
+      cy.get('button[aria-busy=true]').should('not.exist');
+    });
+
     it('does not mark a read entry again when its link is followed', () => {
       cy.intercept(READ, { body: { unread: 0 } }).as('read');
       mountList([entry(4, { read: true })]);
@@ -301,6 +360,15 @@ describe('<NotificationList>', () => {
       emit(frame(entry(2)));
       cy.get('ul.space-y-1 > li').should('have.length', 2);
       cy.get('ul.space-y-1 > li').first().should('contain.text', 'Card 2 imported');
+    });
+
+    it('keeps the list at the page size, dropping the oldest as a new entry arrives (decision 3)', () => {
+      mountList([entry(3), entry(2), entry(1)], query({ show: 'all', per_page: 3 }));
+      openStream();
+      emit(frame(entry(4)));
+      cy.get('ul.space-y-1 > li').should('have.length', 3);
+      cy.get('ul.space-y-1 > li').first().should('contain.text', 'Card 4 imported');
+      cy.contains('li', 'Card 1 imported').should('not.exist');
     });
 
     it('puts an unread entry on top of page 1 of Unread, and clears the empty text', () => {
@@ -363,6 +431,41 @@ describe('<NotificationList>', () => {
       emit(frame(entry(2, { deliveries: [delivery({ ok: null, ts: undefined })] })));
       cy.contains('summary', 'Deliveries').click();
       cy.get('details li').should('contain.text', 'sending…');
+    });
+
+    describe('after the stream reconnects (R372)', () => {
+      const LIST = { method: 'GET', pathname: '/api/notifications' };
+      const reconnect = () => {
+        cy.then(() => FakeEventSource.latest().fail());
+        streamsOpened(2).then(() => FakeEventSource.latest().open());
+      };
+
+      it('fetches its current query again and shows the answer, but not on the first open', () => {
+        cy.intercept(LIST, {
+          body: { items: [entry(5), entry(4, { read: true })], total: 2, page: 1, per_page: 50 },
+        }).as('list');
+        mountList([entry(1)], query({ show: 'all', event: 'job.finished' }));
+        openStream();
+        cy.contains('li', 'Card 1 imported').should('be.visible');
+        cy.get('@list.all').should('have.length', 0);
+        reconnect();
+        cy.wait('@list')
+          .its('request.url')
+          .should('match', /\/api\/notifications\?show=all&event=job\.finished&page=1&per_page=50$/);
+        cy.get('ul.space-y-1 > li').should('have.length', 2);
+        cy.contains('li', 'Card 1 imported').should('not.exist');
+        cy.get(`${row('Card 4 imported')} span.font-semibold`).should('have.class', 'text-zinc-600');
+      });
+
+      it('keeps what it shows when the fetch fails', () => {
+        cy.intercept(LIST, { statusCode: 503, body: { error: 'down' } }).as('list');
+        mountList([entry(1)], query({ show: 'all' }));
+        openStream();
+        reconnect();
+        cy.wait('@list');
+        cy.contains('li', 'Card 1 imported').should('be.visible');
+        cy.get('[role=alert]').should('not.exist');
+      });
     });
 
     it('leaves the list as it is on a notifications_read frame (the bell counts it, the list greys by its own actions)', () => {

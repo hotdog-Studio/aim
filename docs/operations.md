@@ -46,6 +46,8 @@ Set `TZ` to an IANA zone name such as `Europe/London`. When it is unset, AIM use
 - A session lasts 12 hours, or 30 days with "Remember me". The UI's requests extend it, at most
   once every 5 minutes.
 - Each login, and the first-run setup, deletes every expired session of every user.
+- When a session has ended, every app page, Settings and Cards included, returns to the login page:
+  the page's event stream finds the session gone and sends the tab there.
 - When `AIM_USERNAME` and `AIM_PASSWORD` are both set, the web creates that user, or resets its
   password to `AIM_PASSWORD`, once per start, before it answers the first login or page.
 - An `AIM_PASSWORD` shorter than 8 characters creates and changes nothing. The web logs
@@ -256,9 +258,13 @@ Set `TZ` to an IANA zone name such as `Europe/London`. When it is unset, AIM use
   says `Shown here only`. A new entry also pops up as a toast in every open AIM tab; entries that
   were already unread when a tab opened raise none, but the bell counts them.
 - An entry is unread until you press `Mark read`, press `Mark all read` (which marks the entries up
-  to the newest one shown) or follow its link, or the link of its toast. Read entries stay, greyed.
+  to the newest one shown) or follow its link, or the link of its toast, with a click or a
+  middle-click. Read entries stay, greyed.
   The state is shared by everyone who signs in.
 - `Unread` is the default list and `All` adds the read entries; the event select narrows either one.
+- Page 1 follows new entries live: one that fits the list appears at the top without a reload, and
+  the page keeps its 50, so the oldest entry drops off the bottom as a new one arrives. The count
+  above the list and the page links stay as the page was loaded until you reload it.
 - The history keeps nothing older than 90 days and at most 1,000 entries, whichever removes more,
   oldest first, read or not. An entry's delivery lines go with it. AIM checks this at start-up and
   after each new entry, and the two limits are not settings.
@@ -285,8 +291,9 @@ An instance you deleted since shows under its ID.
 bell, the toasts and the page. AIM serves HTTP/1.1, and a browser allows six connections per host
 across all its tabs, so with more than five AIM tabs open in one browser the other requests wait
 behind the streams and pages load slowly or not at all. After a worker restart or a dropped
-connection the bell's count catches up by itself, but an open Notifications page does not fetch its
-list again: reload it to see entries that arrived meanwhile.
+connection the bell's count catches up by itself, and an open Notifications page fetches its list
+again, so entries that arrived meanwhile appear without a reload. The count line and the page links
+above and below it keep the loaded page's numbers until you reload.
 
 ### Health checks and the status strip
 

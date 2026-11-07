@@ -3,11 +3,11 @@
 import { usePathname } from 'next/navigation.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { NotificationLevel, NotificationView } from '@aim/core/notifications';
+import type { NotificationView } from '@aim/core/notifications';
 import { useEventFrames } from '../hooks/EventsProvider.tsx';
 import { api } from '../lib/api.ts';
+import { NOTIFICATIONS, TONES, linkLabel } from '../lib/notifications-ui.ts';
 import { Badge } from './ui/Badge.tsx';
-import type { Tone } from './ui/Badge.tsx';
 import { Button } from './ui/Button.tsx';
 import { Link } from './ui/Link.ts';
 
@@ -16,17 +16,12 @@ export const MAX_SHOWN = 3;
 /** How long an info toast stays (R325); a warn or error toast stays until it is closed. */
 export const INFO_HIDE_MS = 8_000;
 
-const NOTIFICATIONS = '/notifications';
-
 /** The root attribute set while any toast shows; `globals.css` makes room below the page for the stack. */
 const SHOWING = 'toastsShowing';
 /** The root property holding that room, in px: the stack's height plus its offset from the corner and a gap. */
 const RESERVE = '--toasts-reserve';
 /** `bottom-4` (16 px) plus a 16 px gap above the last control. */
 const RESERVE_EXTRA_PX = 32;
-
-/** A level's badge: its word is the text, so the colour never carries it alone. */
-const TONES: Record<NotificationLevel, Tone> = { info: 'info', warn: 'warn', error: 'fail' };
 
 /** The stack's corner: fixed bottom right, no wider than a 320 px screen less its gutter. */
 export const REGION = 'fixed bottom-4 right-4 z-10 max-w-[20rem]';
@@ -36,13 +31,6 @@ export const TOAST =
   'dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100';
 /** A toast's place in its stack: the gap above it (no `gap` on the stack, so an empty group adds none). */
 const STACKED = 'mt-2';
-
-/** The link's words: where it goes (the Notifications page says the same). */
-function linkLabel(href: string): string {
-  if (href.startsWith('/jobs/')) return 'View job';
-  if (href === '/cards') return 'View cards';
-  return 'Open';
-}
 
 /**
  * Following a toast's link marks its entry read (R326). Fire and forget: the page it goes to does
@@ -63,32 +51,40 @@ function focusForNow(el: HTMLElement): void {
   el.focus({ preventScroll: true });
 }
 
+/** Marks the entry read when its link is followed, and hides the toast: a click, or a middle-click (a new tab, which sends no `click`). */
+function followedLink(id: number, onClose: (id: number) => void): void {
+  markRead(id);
+  onClose(id);
+}
+
 /**
- * One toast. An `info` toast hides itself after 8 s, the clock stopped while the pointer is over it
- * or the focus is inside it (WCAG 2.2.1) and started again from the full 8 s after. It never takes
- * the focus. An `error` is announced at once (`role="alert"`); the others sit in the stack's polite
- * live region, which announces them as they arrive.
+ * One toast. It tells the stack while the pointer is over it or the focus is inside it (`onHold`),
+ * and the stack stops an `info` toast's clock meanwhile (WCAG 2.2.1). It never takes the focus. An
+ * `error` is announced at once (`role="alert"`); the others sit in the stack's polite live region,
+ * which announces them as they arrive.
  */
 function Toast({
   toast,
   onClose,
   onDismiss,
+  onHold,
 }: Readonly<{
   toast: NotificationView;
-  /** Hide it: the clock ran out, or its link was followed. */
+  /** Hide it: its link was followed. */
   onClose: (id: number) => void;
   /** Its Close button was pressed: hide it and keep the keyboard's place. */
   onDismiss: (id: number, from: HTMLElement) => void;
+  /** Whether the pointer or the focus is on it now. */
+  onHold: (id: number, held: boolean) => void;
 }>): ReactElement {
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const { id, level } = toast;
-  const timed = level === 'info' && !hovered && !focused;
+  const held = hovered || focused;
   useEffect(() => {
-    if (!timed) return undefined;
-    const timer = setTimeout(() => onClose(id), INFO_HIDE_MS);
-    return () => clearTimeout(timer);
-  }, [timed, id, onClose]);
+    onHold(id, held);
+    return () => onHold(id, false);
+  }, [held, id, onHold]);
   return (
     <div
       data-toast=""
@@ -119,9 +115,9 @@ function Toast({
         <p>
           <Link
             href={toast.href}
-            onClick={() => {
-              markRead(id);
-              onClose(id);
+            onClick={() => followedLink(id, onClose)}
+            onAuxClick={(e) => {
+              if (e.button === 1) followedLink(id, onClose);
             }}
           >
             {linkLabel(toast.href)}
@@ -164,6 +160,11 @@ function useScrollRoom(region: HTMLElement | null, showing: boolean): void {
  * is not a new entry, and the Notifications page, which lists the entry itself, shows none (the
  * ones on screen when the user gets there go, the "N more" line with them).
  *
+ * An `info` toast hides after 8 s counted from its arrival, shown or collapsed into "N more" (a
+ * collapsed one whose time runs out never shows, and leaves the count). The clock of a toast stops
+ * while the pointer is over it or the focus is inside it and starts again from the full 8 s after
+ * (WCAG 2.2.1, R449).
+ *
  * The stack is mounted from the start and empty, so the server and the first client render agree,
  * and its polite live region (an `<output>`) is there before a toast is added to it: info and warn
  * toasts and the "N more" line live in it, error toasts sit above it as `role="alert"`. Closing a
@@ -174,6 +175,10 @@ export function Toasts(): ReactElement {
   const pathname = usePathname();
   const [toasts, setToasts] = useState<NotificationView[]>([]);
   const [region, setRegion] = useState<HTMLDivElement | null>(null);
+  /** The toasts the pointer is over or the focus is in: their clocks stand still. */
+  const [held, setHeld] = useState<ReadonlySet<number>>(new Set());
+  /** The running 8 s clock of each info toast, by id, from its arrival (or from the end of a pause). */
+  const clocks = useRef(new Map<number, ReturnType<typeof setTimeout>>());
   /** Where the focus goes once the closed toast is gone: the closed toast's place in the stack. */
   const refocusAt = useRef<number>(undefined);
   useEventFrames((e) => {
@@ -187,6 +192,35 @@ export function Toasts(): ReactElement {
   }, [pathname]);
   useScrollRoom(region, toasts.length > 0);
   const close = useCallback((id: number) => setToasts((shown) => shown.filter((t) => t.id !== id)), []);
+  const hold = useCallback((id: number, on: boolean) => {
+    setHeld((was) => {
+      if (was.has(id) === on) return was;
+      const next = new Set(was);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+  // One clock per running info toast, started when it arrives, so a toast collapsed into "N more"
+  // is timed too. A clock stops when its toast is held or gone and starts anew, from 8 s, after.
+  useEffect(() => {
+    const running = new Set(toasts.filter((t) => t.level === 'info' && !held.has(t.id)).map((t) => t.id));
+    for (const [id, clock] of clocks.current) {
+      if (running.has(id)) continue;
+      clearTimeout(clock);
+      clocks.current.delete(id);
+    }
+    for (const id of running) {
+      if (!clocks.current.has(id)) clocks.current.set(id, setTimeout(() => close(id), INFO_HIDE_MS));
+    }
+  }, [toasts, held, close]);
+  useEffect(() => {
+    const running = clocks.current;
+    return () => {
+      for (const clock of running.values()) clearTimeout(clock);
+      running.clear();
+    };
+  }, []);
   const dismiss = useCallback(
     (id: number, from: HTMLElement) => {
       const all = [...(from.closest('[data-toasts]')?.querySelectorAll('[data-toast]') ?? [])];
@@ -208,7 +242,7 @@ export function Toasts(): ReactElement {
   const shown = toasts.slice(0, MAX_SHOWN);
   const hidden = toasts.length - MAX_SHOWN;
   const toast = (t: NotificationView): ReactElement => (
-    <Toast key={t.id} toast={t} onClose={close} onDismiss={dismiss} />
+    <Toast key={t.id} toast={t} onClose={close} onDismiss={dismiss} onHold={hold} />
   );
   return (
     <div data-toasts="" ref={setRegion} className={REGION}>

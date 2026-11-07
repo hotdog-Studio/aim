@@ -9,7 +9,8 @@ import {
 } from '../../cypress/support/fake-event-source.ts';
 import { WithRouter, stubRouter } from '../../cypress/support/router.tsx';
 import { emptyState } from './applyEvent.ts';
-import { EventsProvider, useEventFrames, useUnreadCount } from './EventsProvider.tsx';
+import { navigation } from './event-hub.ts';
+import { EventsProvider, useEventFrames, useStreamReconnect, useUnreadCount } from './EventsProvider.tsx';
 import { useEvents } from './useEvents.ts';
 
 const job = (id: number, files_done = 0): JobView => ({
@@ -70,13 +71,23 @@ function Frames(): ReactElement {
   return <output data-cy="frames">{heard.join(',')}</output>;
 }
 
+/** How many times the stream came back after a drop: what `useStreamReconnect` hears. */
+function Reconnects(): ReactElement {
+  const [count, setCount] = useState(0);
+  useStreamReconnect(() => setCount((n) => n + 1));
+  return <output data-cy="reconnects">{count}</output>;
+}
+
 /** Mounts a second consumer on demand: a page the user moved to under the same provider. */
-function LateConsumer(): ReactElement {
+function LateConsumer({
+  initial,
+  jobId,
+}: Readonly<{ initial?: StateSnapshot; jobId?: number }>): ReactElement {
   const [shown, setShown] = useState(false);
   return (
     <>
       <button onClick={() => setShown(true)}>Move to the dashboard</button>
-      {shown && <Consumer name="late" />}
+      {shown && <Consumer name="late" initial={initial} jobId={jobId} />}
     </>
   );
 }
@@ -191,6 +202,59 @@ describe('EventsProvider', () => {
     streamsOpened(1);
   });
 
+  describe('a hook that mounts later (R423, R478c)', () => {
+    const move = () => cy.contains('button', 'Move to the dashboard').click();
+
+    it('refreshes once for a job page whose job ended before it mounted', () => {
+      cy.intercept('GET', '/api/state', { body: { ...emptyState, jobs: [job(7, 10)] } }).as('state');
+      mountWith(0, <LateConsumer key="l" jobId={7} />);
+      open();
+      cy.wait('@state');
+      emit({ type: 'job', job: { ...job(7, 10), status: 'success' } });
+      move();
+      cy.get('[data-cy=late-jobs]').should('have.text', '');
+      cy.get('@refresh').should('have.been.calledOnce');
+    });
+
+    it('does not refresh a job page whose job is still live', () => {
+      cy.intercept('GET', '/api/state', { body: { ...emptyState, jobs: [job(7, 10)] } }).as('state');
+      mountWith(0, <LateConsumer key="l" jobId={7} />);
+      open();
+      cy.wait('@state');
+      emit({ type: 'job', job: job(7, 55) });
+      move();
+      cy.get('[data-cy=late-jobs]').should('have.text', '55');
+      cy.get('@refresh').should('not.have.been.called');
+    });
+
+    it('starts from its defaults while the stream is down, and follows the snapshot when it comes', () => {
+      cy.intercept('GET', '/api/state', { body: { ...emptyState, jobs: [job(7, 10)] } }).as('state');
+      mountWith(0, <LateConsumer key="l" initial={{ ...emptyState, jobs: [job(7, 1)] }} />);
+      move(); // the stream has not opened: the hub holds no state and is not connected
+      cy.get('[data-cy=late-connected]').should('have.text', 'disconnected');
+      cy.get('[data-cy=late-jobs]').should('have.text', '1');
+      open();
+      cy.wait('@state');
+      cy.get('[data-cy=late-connected]').should('have.text', 'connected');
+      cy.get('[data-cy=late-jobs]').should('have.text', '10');
+    });
+
+    it('starts from its defaults while the stream is open but the snapshot has not come, then follows it', () => {
+      const held = Promise.withResolvers<void>();
+      cy.intercept('GET', '/api/state', (req) =>
+        held.promise.then(() => req.reply({ body: { ...emptyState, jobs: [job(7, 10)] } })),
+      ).as('state');
+      mountWith(0, <LateConsumer key="l" initial={{ ...emptyState, jobs: [job(7, 1)] }} />);
+      open();
+      move(); // connected, but neither a state frame nor the /api/state answer has arrived
+      cy.get('[data-cy=late-connected]').should('have.text', 'connected');
+      cy.get('[data-cy=late-jobs]').should('have.text', '1');
+      cy.then(() => held.resolve());
+      cy.wait('@state');
+      cy.get('[data-cy=late-jobs]').should('have.text', '10');
+    });
+  });
+
   it('keeps the stream open while a hook comes and goes', () => {
     cy.intercept('GET', '/api/state', { body: emptyState });
     function Toggle(): ReactElement {
@@ -254,6 +318,31 @@ describe('EventsProvider', () => {
     cy.get('@unauthorized').should('have.been.calledOnce');
     cy.tick(30_000);
     streamsOpened(1);
+  });
+
+  it('tells a reconnect subscriber when the stream comes back after a drop, not on the first open (R372)', () => {
+    cy.intercept('GET', '/api/state', { body: emptyState }).as('state');
+    mountWith(0, <Reconnects />);
+    open();
+    cy.wait('@state');
+    cy.get('[data-cy=reconnects]').should('have.text', '0');
+    cy.then(() => FakeEventSource.latest().fail());
+    streamsOpened(2).then(() => FakeEventSource.latest().open());
+    cy.get('[data-cy=reconnects]').should('have.text', '1');
+    cy.then(() => FakeEventSource.latest().fail());
+    streamsOpened(3).then(() => FakeEventSource.latest().open());
+    cy.get('[data-cy=reconnects]').should('have.text', '2');
+  });
+
+  it('goes to /login when the session is gone and no hook handles it (item 21)', () => {
+    cy.intercept('GET', '/api/state', { statusCode: 401, body: { error: 'Not signed in' } }).as('state');
+    cy.stub(navigation, 'toLogin').as('toLogin');
+    mountWith(0, <Count />, <Consumer key="a" name="a" />);
+    open();
+    cy.wait('@state');
+    cy.then(() => FakeEventSource.latest().fail());
+    cy.wait('@state');
+    cy.get('@toLogin').should('have.been.calledOnce');
   });
 
   it('is zero and silent outside a provider; a hook there opens its own stream (R336, R337)', () => {

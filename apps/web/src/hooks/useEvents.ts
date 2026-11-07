@@ -85,8 +85,8 @@ export function useEvents(initial: StateSnapshot = emptyState, options: EventsOp
   const [jobId] = useState(options.jobId);
   const [live, setLive] = useState<LiveState>(() => ({ ...withJobLive(initial, jobId), connected: false, lastLog: [], jobsEnded: 0 }));
   const shared = useEventHub();
-  const [own] = useState(() => new EventHub()); // never started under a provider
-  const hub = shared ?? own;
+  // Under a provider the tab's hub is read and none is made; a bare hook (a component spec) makes its own, once.
+  const [hub] = useState(() => shared ?? new EventHub());
   const sessionGone = useEffectEvent(() => {
     options.onUnauthorized?.();
     return options.onUnauthorized !== undefined;
@@ -125,7 +125,7 @@ export function useEvents(initial: StateSnapshot = emptyState, options: EventsOp
     );
   }, [hub, jobId]); // set once: the subscription lasts as long as the hook
 
-  useEffect(() => (shared ? undefined : own.start()), [shared, own]);
+  useEffect(() => (shared ? undefined : hub.start()), [shared, hub]);
 
   return live;
 }

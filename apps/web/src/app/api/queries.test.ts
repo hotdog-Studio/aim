@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { exportResults, jobFiles, jobLog, jobs, migrateDb, notificationLog, notifications, settings, volumes } from '@aim/core/db';
 import { AppSettingsSchema, defaultSettings } from '@aim/core/settings';
-import { firstMigrations } from '../../../../../test/helpers/migrations.ts';
+import { firstMigrations } from '@test/helpers/migrations.ts';
 import { getDb, resetDbForTests } from '../../server/db.ts';
 import { unreadNotifications } from '../../server/queries.ts';
 import { GET as getFile, runtime as fileRuntime } from './jobs/[id]/files/[rowid]/route.ts';
@@ -382,6 +382,36 @@ describe('query routes', () => {
         const far = (await list('?show=all&per_page=1&page=60')).items[0]!;
         expect(far.id).toBe(1);
         expect(far.deliveries).toEqual([{ ...PHONE, ok: true, ts: '2026-10-01T11:00:06Z' }]);
+      });
+
+      it('reads the stored settings only for a page that has deliveries (R411)', async () => {
+        // Without the settings table the read throws: an empty page, or one with no log rows, must not make it.
+        const db = getDb();
+        db.sqlite.exec('DROP TABLE settings');
+        expect((await call(getNotifications, '/api/notifications?show=all&per_page=3')).status).toBe(200);
+        expect(await list('?show=all&event=card.detected')).toMatchObject({ total: 0, items: [] });
+        db.insert(notificationLog)
+          .values({ notifier_id: 'phone', event: 'job.finished', ok: 1, ts: '2026-10-01T11:00:03Z', notification_id: 59 })
+          .run();
+        expect((await call(getNotifications, '/api/notifications?show=all&per_page=3')).status).toBe(500);
+      });
+
+      it('lists nothing, with a total of 0, on show=unread when every entry is read (R478e)', async () => {
+        getDb().update(notifications).set({ read_at: '2026-10-02T00:00:00Z' }).run();
+        expect(await list()).toEqual({ items: [], total: 0, page: 1, per_page: 50 });
+        // The same entries are all there on show=all.
+        expect(await list('?show=all')).toMatchObject({ total: 60 });
+      });
+
+      it('links an entry to /jobs/<id> from its stored job_id even when no jobs row has that id (R478e)', async () => {
+        // The link is built from the entry alone (notificationHref), without a look at `jobs`; in
+        // production jobs rows are never deleted, so this is the behaviour for a dangling id.
+        getDb()
+          .insert(notifications)
+          .values({ id: 101, ts: '2026-10-03T01:00:00Z', event: 'job.problem', level: 'error', title: 'Gone job', body: '', job_id: 9999 })
+          .run();
+        const [entry] = (await list('?show=all&per_page=1')).items;
+        expect(entry).toMatchObject({ id: 101, href: '/jobs/9999' });
       });
 
       it('counts only the unread entries', () => {

@@ -325,6 +325,7 @@ function deliveriesOf(db: Db, entryIds: number[]): Map<number, NotificationDeliv
         WHERE notification_id IN (${placeholders(entryIds)}) ORDER BY rowid`,
     )
     .all(...entryIds) as DeliveryRow[];
+  if (rows.length === 0) return byEntry; // no deliveries: the settings are not read (R411)
   const instances = new Map(readStoredSettings(db).notifiers.map((n) => [n.id, n]));
   for (const row of rows) {
     const instance = instances.get(row.notifier_id);

@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { ApiError, api, sessionExpired } from '../lib/api.ts';
 import { useUnreadCount } from '../hooks/EventsProvider.tsx';
+import { NOTIFICATIONS } from '../lib/notifications-ui.ts';
 import { BellIcon, LogoutIcon } from './icons.tsx';
 import { IconButton } from './ui/IconButton.tsx';
 import { Link } from './ui/Link.ts';
@@ -13,8 +14,6 @@ type PillSection = 'dashboard' | 'jobs' | 'cards' | 'settings';
 
 /** The top bar's places: the four pills, and the bell (which is not a pill, R328). */
 export type Section = PillSection | 'notifications';
-
-const NOTIFICATIONS = '/notifications';
 
 const SECTIONS: ReadonlyArray<{ id: PillSection; href: string; label: string }> = [
   { id: 'dashboard', href: '/', label: 'Dashboard' },

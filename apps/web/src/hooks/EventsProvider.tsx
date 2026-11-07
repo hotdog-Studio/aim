@@ -24,15 +24,13 @@ export function useEventHub(): EventHub | undefined {
  * the single `EventSource('/api/events')`, and keeps the unread count. `useEvents` inside it reads
  * this stream instead of opening its own (R337). `initialUnread` is the server's count at render:
  * the hub's first value, so the first client render prints what the server printed (no hydration
- * mismatch); the stream is opened in an effect, never during render. A component spec may pass its
- * own `hub`.
+ * mismatch); the stream is opened in an effect, never during render.
  */
 export function EventsProvider({
   initialUnread = 0,
-  hub: given,
   children,
-}: Readonly<{ initialUnread?: number; hub?: EventHub; children: ReactNode }>): ReactElement {
-  const [hub] = useState(() => given ?? new EventHub(initialUnread));
+}: Readonly<{ initialUnread?: number; children: ReactNode }>): ReactElement {
+  const [hub] = useState(() => new EventHub(initialUnread));
   useEffect(() => hub.start(), [hub]);
   return <EventsContext.Provider value={hub}>{children}</EventsContext.Provider>;
 }
@@ -61,6 +59,24 @@ export function useEventFrames(listener: (event: AimEvent) => void): void {
     () =>
       hub?.subscribe((signal) => {
         if (signal.type === 'frame') heard(signal.event);
+      }),
+    [hub],
+  );
+}
+
+/**
+ * `listener` each time the tab's stream comes back after a drop (not on its first open): frames
+ * sent while it was down are lost, so a component that keeps a list from them fetches it again
+ * (R372). Never called outside a provider. The listener may change between renders without
+ * resubscribing.
+ */
+export function useStreamReconnect(listener: () => void): void {
+  const hub = useEventHub();
+  const heard = useEffectEvent(listener);
+  useEffect(
+    () =>
+      hub?.subscribe((signal) => {
+        if (signal.type === 'open' && signal.reconnect) heard();
       }),
     [hub],
   );
