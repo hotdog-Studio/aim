@@ -4,10 +4,12 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from '
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { FileResult, MediaFile } from '@aim/core/plugins';
+import { xsdErrors } from '../../test/helpers/ascmhl-xsd.ts';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestContextOptions, TestExportContext } from '../../test/helpers/context.ts';
 import { freeBytes, isMountpoint } from '../fsutil.ts';
 import { hashFile } from '../hash.ts';
+import { commandExists, run } from '../sys.ts';
 import { claimedCount } from './claims.ts';
 import { FolderConfigSchema, SKIP_COLLISION_ERROR, cardRootOf, folderExporter, folderRoots, withSuffix } from './folder.ts';
 
@@ -15,6 +17,7 @@ const MTIME = Date.UTC(2026, 9, 23, 14, 30, 12);
 const TAKEN = { year: 2026, month: 10, day: 23, hour: 14, minute: 30, second: 12 };
 const ARW = 'DCIM/100MSDCF/DSC04512.ARW';
 const posix = process.platform !== 'win32';
+const referenceTool = await commandExists('ascmhl-debug');
 
 let dir: string;
 let card: string;
@@ -78,12 +81,14 @@ async function runExport(
 
 /**
  * The spec's byte-flipping write stub: every write stream created from here on flips the
- * first byte it is given. `hashingCopy` reaches `fs.createWriteStream` through the default export.
+ * first byte it is given (only the files whose path holds `only`, when given). `hashingCopy` reaches
+ * `fs.createWriteStream` through the default export.
  */
-function flipFirstWrittenByte() {
+function flipFirstWrittenByte(only?: string) {
   const create = fs.createWriteStream;
   return vi.spyOn(fs, 'createWriteStream').mockImplementation((file, options) => {
     const stream = create(file, options);
+    if (only !== undefined && !String(file).includes(only)) return stream;
     const write = stream.write.bind(stream) as (chunk: unknown, ...rest: unknown[]) => boolean;
     let flipped = false;
     const flipping = (chunk: unknown, ...rest: unknown[]): boolean => {
@@ -1098,5 +1103,303 @@ describe('freeBytes and isMountpoint', () => {
   it.runIf(posix)('tells a mountpoint from a plain directory', async () => {
     expect(await isMountpoint('/')).toBe(true);
     expect(await isMountpoint(dir)).toBe(false);
+  });
+});
+
+describe('asc_mhl: one ASC MHL generation per job (Task 97b)', () => {
+  const MIRROR = { preset: 'card_mirror', folder_template: '{import_date} {card}/{card_path}' };
+  const P2 = 'CONTENTS/VIDEO/0001AB.MXF';
+  const P2_SIDECARS = ['CONTENTS/AUDIO/0001AB00.MXF', 'CONTENTS/CLIP/0001AB.XML', 'CONTENTS/ICON/0001AB.BMP', 'CONTENTS/PROXY/0001AB.MP4'];
+  const byName = (a: string, b: string): number => a.localeCompare(b);
+  /** U+FFFF: legal in a POSIX file name, and a character XML 1.0 cannot carry. */
+  const NOT_XML = String.fromCodePoint(0xffff);
+
+  /** The exporter's results for `files`, as the importer collects them before it calls the end-of-job hook. */
+  async function resultsOf(exporter: ReturnType<typeof exporterFor>, files: MediaFile[], ctx: TestExportContext): Promise<FileResult[]> {
+    const results: FileResult[] = [];
+    for await (const r of exporter.export(files, ctx)) results.push(r);
+    return results;
+  }
+
+  /** One job of the exporter: its results, then the end-of-job hook, as the importer calls them. */
+  async function runJob(config: Record<string, unknown>, files: MediaFile[], ctx: TestExportContext = context()): Promise<FileResult[]> {
+    const exporter = exporterFor(config);
+    const results = await resultsOf(exporter, files, ctx);
+    await exporter.afterJob?.(ctx, results);
+    return results;
+  }
+
+  const mhlFolder = (at: string): string => path.join(at, 'ascmhl');
+  const generationNames = async (at: string): Promise<string[]> =>
+    (await readdir(mhlFolder(at)).catch(() => [] as string[])).filter((f) => f.endsWith('.mhl')).sort(byName);
+  const chainOf = (at: string): string => path.join(mhlFolder(at), 'ascmhl_chain.xml');
+
+  interface Recorded {
+    relpath: string;
+    size: number;
+    mtime: number;
+    xxh128: string;
+  }
+
+  /** The entries of the `n`th generation (1-based) in `at`, as written. */
+  async function generation(at: string, n: number): Promise<Recorded[]> {
+    const names = await generationNames(at);
+    const xml = await text(path.join(mhlFolder(at), names[n - 1]!));
+    const entries = xml.matchAll(/<path size="(\d+)" lastmodificationdate="([^"]+)">([^<]*)<\/path>\s*<xxh128 action="original">([0-9a-f]{32})<\/xxh128>/g);
+    return [...entries].map((m) => ({ relpath: m[3]!, size: Number(m[1]), mtime: Date.parse(m[2]!), xxh128: m[4]! }));
+  }
+
+  const relpathsOf = async (at: string, n: number): Promise<string[]> => (await generation(at, n)).map((e) => e.relpath);
+
+  /** Every file under `at` but the ascmhl folder, as `/`-separated paths relative to it. */
+  async function treeOf(at: string): Promise<string[]> {
+    const entries = await readdir(at, { recursive: true, withFileTypes: true });
+    return entries
+      .filter((e) => e.isFile())
+      .map((e) => path.relative(at, path.join(e.parentPath, e.name)).split(path.sep).join('/'))
+      .filter((p) => !p.startsWith('ascmhl/'))
+      .sort(byName);
+  }
+
+  const mirrored = (ctx: TestExportContext, file: MediaFile): string => path.join(root, `${ctx.render('{import_date}', file)} TEST`);
+  const p2Clip = async (): Promise<MediaFile> => {
+    await Promise.all(P2_SIDECARS.map((s) => cardFile(s, `bytes of ${s}`)));
+    return cardFile(P2, 'video', { kind: 'video', sidecars: P2_SIDECARS });
+  };
+
+  it('has the option off by default and writes nothing without it', async () => {
+    const file = await cardFile(ARW, 'raw bytes');
+    await runJob({}, [file]);
+    expect([FolderConfigSchema.parse({}).asc_mhl, await readdir(root)]).toEqual([false, ['2026']]);
+  });
+
+  it('turns verify on: a copy is verified even with verify set to off', async () => {
+    const file = await cardFile(ARW, 'raw bytes');
+    const [result] = await runJob({ asc_mhl: true, verify: 'off' }, [file]);
+    expect(result).toMatchObject({ status: 'done', verified: true });
+  });
+
+  it('writes one generation in the root of a date layout: path, size, time and hash of the copy as it is on disk', async () => {
+    const file = await cardFile(ARW, 'raw bytes');
+    await runJob({ asc_mhl: true }, [file]);
+    const dest = dated('DSC04512.ARW');
+    expect(await generation(root, 1)).toEqual([
+      { relpath: '2026/2026-10-23/DSC04512.ARW', size: 9, mtime: MTIME, xxh128: (await hashFile(dest)).xxh128 },
+    ]);
+  });
+
+  it('names the generation NNNN_<folder>_<UTC time>.mhl and keeps a chain file beside it', async () => {
+    const file = await cardFile(ARW, 'raw bytes');
+    await runJob({ asc_mhl: true }, [file]);
+    expect(await readdir(mhlFolder(root))).toEqual([expect.stringMatching(/^0001_import_\d{4}-\d{2}-\d{2}_\d{6}Z\.mhl$/), 'ascmhl_chain.xml']);
+  });
+
+  it('writes a generation and a chain that validate against the ASC MHL schema', async () => {
+    const file = await cardFile(ARW, 'raw bytes');
+    await runJob({ asc_mhl: true }, [file]);
+    const [name] = await generationNames(root);
+    const errors = [await xsdErrors(path.join(mhlFolder(root), name!), 'generation'), await xsdErrors(chainOf(root), 'chain')];
+    expect(errors).toEqual([[], []]);
+  });
+
+  it('signs the generation with AIM, its version, the host name and the job id', async () => {
+    const file = await cardFile(ARW, 'raw bytes');
+    await runJob({ asc_mhl: true }, [file], context({ host: 'ingest-01', appVersion: '1.13.0', jobId: 42 }));
+    const [name] = await generationNames(root);
+    const xml = await text(path.join(mhlFolder(root), name!));
+    expect([xml.includes('<hostname>ingest-01</hostname>'), xml.includes('<tool version="1.13.0">AIM</tool>'), xml.includes('<comment>AIM job 42</comment>')]).toEqual([true, true, true]);
+  });
+
+  it('appends a generation per job: one, two and three jobs give generations 1, 2 and 3, each listing only its own files', async () => {
+    await runJob({ asc_mhl: true }, [await cardFile('DCIM/100MSDCF/A.ARW', 'a')]);
+    await runJob({ asc_mhl: true }, [await cardFile('DCIM/100MSDCF/B.ARW', 'bb')]);
+    await runJob({ asc_mhl: true }, [await cardFile('DCIM/100MSDCF/C.ARW', 'ccc')]);
+    const names = await generationNames(root);
+    const listed = await Promise.all([1, 2, 3].map((n) => relpathsOf(root, n)));
+    expect([names.map((n) => n.slice(0, 5)), listed]).toEqual([
+      ['0001_', '0002_', '0003_'],
+      [['2026/2026-10-23/A.ARW'], ['2026/2026-10-23/B.ARW'], ['2026/2026-10-23/C.ARW']],
+    ]);
+  });
+
+  it('validates every one of three generations and the chain', async () => {
+    await runJob({ asc_mhl: true }, [await cardFile('DCIM/100MSDCF/A.ARW', 'a')]);
+    await runJob({ asc_mhl: true }, [await cardFile('DCIM/100MSDCF/B.ARW', 'bb')]);
+    await runJob({ asc_mhl: true }, [await cardFile('DCIM/100MSDCF/C.ARW', 'ccc')]);
+    const names = await generationNames(root);
+    const errors = await Promise.all([
+      ...names.map((n) => xsdErrors(path.join(mhlFolder(root), n), 'generation')),
+      xsdErrors(chainOf(root), 'chain'),
+    ]);
+    expect(errors).toEqual([[], [], [], []]);
+  });
+
+  describe('under the Card mirror', () => {
+    it('writes the generation in the card’s own folder, listing the clip, every sidecar and the support file', async () => {
+      const ctx = context();
+      const clip = await p2Clip();
+      const lastclip = await cardFile('LASTCLIP.TXT', '0001AB', { support: true });
+      await runJob({ ...MIRROR, copy_all_files: true, asc_mhl: true }, [clip, lastclip], ctx);
+      const card = mirrored(ctx, clip);
+      expect([(await relpathsOf(card, 1)).sort(byName), await readdir(root)]).toEqual([await treeOf(card), [path.basename(card)]]);
+    });
+
+    it('records each file’s size, time and hash as it is in the mirror, sidecars included', async () => {
+      const ctx = context();
+      const clip = await p2Clip();
+      await runJob({ ...MIRROR, copy_all_files: true, asc_mhl: true }, [clip], ctx);
+      const card = mirrored(ctx, clip);
+      const entries = await generation(card, 1);
+      const actual = await Promise.all(
+        entries.map(async (e) => {
+          const file = path.join(card, ...e.relpath.split('/'));
+          const st = await stat(file);
+          return { relpath: e.relpath, size: st.size, mtime: Math.round(st.mtimeMs), xxh128: (await hashFile(file)).xxh128 };
+        }),
+      );
+      expect(entries).toEqual(actual);
+    });
+
+    it('lists the essential sidecars of a clip while the sidecars option is off', async () => {
+      const ctx = context();
+      const clip = await p2Clip();
+      await runJob({ ...MIRROR, asc_mhl: true }, [clip], ctx);
+      expect(await relpathsOf(mirrored(ctx, clip), 1)).toEqual(['CONTENTS/AUDIO/0001AB00.MXF', P2]);
+    });
+
+    it('leaves no ascmhl folder in the instance root', async () => {
+      const ctx = context();
+      const clip = await p2Clip();
+      await runJob({ ...MIRROR, asc_mhl: true }, [clip], ctx);
+      expect(existsSync(mhlFolder(root))).toBe(false);
+    });
+  });
+
+  it('names AIM’s own manifest as ignored when write_manifest is on, and does not list it', async () => {
+    const file = await cardFile(ARW, 'raw bytes');
+    await runJob({ asc_mhl: true, write_manifest: true }, [file]);
+    const [name] = await generationNames(root);
+    const xml = await text(path.join(mhlFolder(root), name!));
+    expect([xml.includes('<pattern>.aim-manifest.xxh128</pattern>'), await relpathsOf(root, 1)]).toEqual([true, ['2026/2026-10-23/DSC04512.ARW']]);
+  });
+
+  it('leaves a failed file out and says so in the job log, and records the rest', async () => {
+    const good = await cardFile('DCIM/100MSDCF/GOOD.ARW', 'good bytes');
+    const bad = await cardFile('DCIM/100MSDCF/BAD.ARW', 'bad bytes '.repeat(200));
+    const ctx = context();
+    const spy = flipFirstWrittenByte('BAD');
+    let results: FileResult[];
+    try {
+      results = await runJob({ asc_mhl: true, verify: 'reread' }, [good, bad], ctx);
+    } finally {
+      spy.mockRestore();
+    }
+    expect([results.map((r) => r.status), await relpathsOf(root, 1)]).toEqual([['done', 'failed'], ['2026/2026-10-23/GOOD.ARW']]);
+    expect(ctx.logs.filter((l) => l.startsWith('warn: ASC MHL:') && l.includes('DCIM/100MSDCF/BAD.ARW'))).toHaveLength(1);
+  });
+
+  it('writes no generation when every file failed, and says so', async () => {
+    const bad = await cardFile('DCIM/100MSDCF/BAD.ARW', 'bad bytes '.repeat(200));
+    const ctx = context();
+    const spy = flipFirstWrittenByte();
+    try {
+      await runJob({ asc_mhl: true, verify: 'reread' }, [bad], ctx);
+    } finally {
+      spy.mockRestore();
+    }
+    expect([existsSync(mhlFolder(root)), ctx.logs.some((l) => l.includes('ASC MHL: no file of this job is in the destination'))]).toEqual([false, true]);
+  });
+
+  it('writes no generation when the job was cancelled', async () => {
+    const file = await cardFile(ARW, 'raw bytes');
+    const ctx = context();
+    const exporter = exporterFor({ asc_mhl: true });
+    const results = await resultsOf(exporter, [file], ctx);
+    ctx.cancel();
+    await exporter.afterJob?.(ctx, results);
+    expect(existsSync(mhlFolder(root))).toBe(false);
+  });
+
+  it('lists a verified file it found already in place (a retry), so the tree stays complete', async () => {
+    await runJob({ asc_mhl: true }, [await cardFile(ARW, 'raw bytes')]);
+    const [again] = await runJob({ asc_mhl: true }, [await cardFile(ARW, 'raw bytes')]);
+    expect([again?.status, await relpathsOf(root, 2)]).toEqual(['skipped', ['2026/2026-10-23/DSC04512.ARW']]);
+  });
+
+  it('serializes two jobs writing into one root: the generations are numbered 1 and 2 and each lists its own file', async () => {
+    const [one, two] = [context(), context({ jobId: 2 })];
+    const [a, b] = [exporterFor({ asc_mhl: true }), exporterFor({ asc_mhl: true })];
+    const ra = await resultsOf(a, [await cardFile('DCIM/100MSDCF/A.ARW', 'a')], one);
+    const rb = await resultsOf(b, [await cardFile('DCIM/100MSDCF/B.ARW', 'bb')], two);
+    await Promise.all([a.afterJob!(one, ra), b.afterJob!(two, rb)]);
+    const listed = await Promise.all([1, 2].map((n) => relpathsOf(root, n)));
+    expect([(await generationNames(root)).map((n) => n.slice(0, 5)), listed.flat().sort(byName)]).toEqual([
+      ['0001_', '0002_'],
+      ['2026/2026-10-23/A.ARW', '2026/2026-10-23/B.ARW'],
+    ]);
+  });
+
+  it.runIf(posix)('leaves out a file whose name XML cannot carry, says so, and records the rest', async () => {
+    const odd = await cardFile(`DCIM/100MSDCF/ODD${NOT_XML}.ARW`, 'odd');
+    const fine = await cardFile('DCIM/100MSDCF/FINE.ARW', 'fine');
+    const ctx = context();
+    await runJob({ asc_mhl: true }, [odd, fine], ctx);
+    expect([await relpathsOf(root, 1), ctx.logs.filter((l) => l.startsWith('warn: ASC MHL:') && l.includes('ODD'))]).toEqual([
+      ['2026/2026-10-23/FINE.ARW'],
+      [expect.stringContaining('is left out of the generation')],
+    ]);
+  });
+
+  // The reference tool is the normative check (pip `ascmhl`, installed by scripts/preflight-linux.mjs; `verify` is on `ascmhl-debug`).
+  describe.skipIf(process.platform === 'win32' || !referenceTool)('verified by the reference ascmhl tool', () => {
+    const verify = (at: string) => run('ascmhl-debug', ['verify', at], { allowNonZero: true, timeoutMs: 60_000 });
+
+    it('passes on the destination after each of three jobs', async () => {
+      await runJob({ asc_mhl: true }, [await cardFile('DCIM/100MSDCF/A.ARW', 'a')]);
+      const afterOne = (await verify(root)).code;
+      await runJob({ asc_mhl: true }, [await cardFile('DCIM/100MSDCF/B.ARW', 'bb')]);
+      const afterTwo = (await verify(root)).code;
+      await runJob({ asc_mhl: true }, [await cardFile('DCIM/100MSDCF/C.ARW', 'ccc')]);
+      expect([afterOne, afterTwo, (await verify(root)).code]).toEqual([0, 0, 0]);
+    });
+
+    it('passes on a card mirror with sidecars, a support file and AIM’s own manifests in the tree', async () => {
+      const ctx = context();
+      const clip = await p2Clip();
+      const lastclip = await cardFile('LASTCLIP.TXT', '0001AB', { support: true });
+      await runJob({ ...MIRROR, copy_all_files: true, asc_mhl: true, write_manifest: true }, [clip, lastclip], ctx);
+      expect((await verify(mirrored(ctx, clip))).code).toBe(0);
+    });
+
+    it('passes after a job that left a failed file out, and again after the retry that adds it', async () => {
+      const good = await cardFile('DCIM/100MSDCF/GOOD.ARW', 'good bytes');
+      const bad = await cardFile('DCIM/100MSDCF/BAD.ARW', 'bad bytes '.repeat(200));
+      const spy = flipFirstWrittenByte('BAD');
+      try {
+        await runJob({ asc_mhl: true, verify: 'reread' }, [good, bad]);
+      } finally {
+        spy.mockRestore();
+      }
+      const afterFirst = (await verify(root)).code;
+      await runJob({ asc_mhl: true, verify: 'reread' }, [bad]);
+      expect([afterFirst, (await verify(root)).code]).toEqual([0, 0]);
+    });
+
+    it('passes when a retry lists a file an earlier generation already holds (written again as original)', async () => {
+      await runJob({ asc_mhl: true }, [await cardFile(ARW, 'raw bytes')]);
+      const [again] = await runJob({ asc_mhl: true }, [await cardFile(ARW, 'raw bytes')]);
+      expect([again?.status, await relpathsOf(root, 1), await relpathsOf(root, 2), (await verify(root)).code]).toEqual([
+        'skipped',
+        ['2026/2026-10-23/DSC04512.ARW'],
+        ['2026/2026-10-23/DSC04512.ARW'],
+        0,
+      ]);
+    });
+
+    it('fails once a recorded file changes, so the passes above mean something', async () => {
+      await runJob({ asc_mhl: true }, [await cardFile(ARW, 'raw bytes')]);
+      await writeFile(dated('DSC04512.ARW'), 'RAW BYTES');
+      expect((await verify(root)).code).not.toBe(0);
+    });
   });
 });

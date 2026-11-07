@@ -35,8 +35,22 @@ export interface ExportContext {
    * `render()` shows capture times as written and `{mtime}` in this zone.
    */
   tz?: string;
+  /** The machine's host name (`os.hostname()`): for an exporter that signs what it writes (an ASC MHL generation's creator info). */
+  host: string;
+  /** AIM's version (the worker's `APP_VERSION`, `dev` when unset). */
+  appVersion: string;
 }
-export interface Exporter { validate(ctx?: Pick<ExportContext, 'bytesTotal'>): Promise<string[]>; test?(): Promise<TestResult>; export(files: MediaFile[], ctx: ExportContext): AsyncIterable<FileResult> }
+export interface Exporter {
+  validate(ctx?: Pick<ExportContext, 'bytesTotal'>): Promise<string[]>;
+  test?(): Promise<TestResult>;
+  export(files: MediaFile[], ctx: ExportContext): AsyncIterable<FileResult>;
+  /**
+   * Optional, called once per job after `export()` ended and every result was recorded, with every result it produced (R469): an
+   * exporter that writes something about the whole job (the Folder exporter's ASC MHL generation) does it here. It is not called
+   * for a cancelled job, nor for an instance that took no file of the job. A throw is logged as a warning and never fails the job.
+   */
+  afterJob?(ctx: ExportContext, results: FileResult[]): Promise<void>;
+}
 /** The media kinds an exporter type with no `takes` receives (R474): photos and videos, as before audio existed. */
 export const DEFAULT_TAKES: readonly MediaKind[] = ['photo', 'video'];
 /** The kinds `type` receives: its `takes`, else `DEFAULT_TAKES` (an unknown type, or one whose `takes` is no list, takes the default). */

@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
+import { hostname } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { jobs, migrateDb, openDb, schemaVersion } from '@aim/core/db';
@@ -403,6 +404,8 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       queue,
       configDir: opts.configDir,
       tz: env.TZ,
+      host: hostname(),
+      appVersion: version,
       afterExport: thumbnailStep(db, bus, settings, opts.configDir),
       notify: (ev) => notify.dispatch(ev),
     };

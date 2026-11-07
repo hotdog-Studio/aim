@@ -595,6 +595,43 @@ These apply to the folder exporter. rclone's rules are under [rclone](#copies).
   and turn `create_root` off. The exporter then fails with `Root does not exist: <root>` instead of
   writing into the empty host directory.
 
+### ASC MHL manifests
+
+`asc_mhl` (default off) makes a Folder instance keep an [ASC MHL](https://www.ascmitc.org/) history of
+what it copied, the proof of copy that post-production and insurers ask for. It turns `verify` on (an
+`off` is read as `stream`), and the layout editor shows it as the checkbox "ASC MHL manifests".
+
+- After each job the instance appends one generation to `<root>/ascmhl/`: a file named
+  `NNNN_<folder>_<UTC timestamp>.mhl` (`0001_2026-11-07 Card A_2026-11-07_115536Z.mhl`) and the chain file
+  `ascmhl_chain.xml` beside it, which lists every generation with its C4 ID. `<root>` is the
+  card's own folder under the [Card mirror](#the-card-mirror-a-cards-whole-tree)
+  (`<root>/2026-11-07 Card A`), else the instance's root (the videos or audio root of a file that
+  goes there). A layout that puts a date above `{card_path}` has no one folder for a card, so its
+  history sits in the root.
+- A generation lists the files this job put in the destination and verified: each clip, each
+  support file and every sidecar the instance copied, with its path relative to `<root>`, its size,
+  its modified time and its `xxh128`, as the file is on disk. A file the instance found already in
+  place (a retry) is listed too. The creator info names AIM, its version, the host name and the job
+  (`AIM job 42`).
+- A file that failed is left out, and the job log says so: `ASC MHL: DCIM/A.ARW is left out of the
+  generation: checksum mismatch`. So is a file whose name XML cannot hold (a control character,
+  U+FFFE, U+FFFF): the rest is still recorded. When every file failed, no generation is written and
+  the log warns. A cancelled job writes none. A generation that cannot be written is a warning in
+  the job log and never fails the job.
+- To check a destination with the reference tool (`pip install ascmhl`), run
+  `ascmhl-debug verify <root>`. In release 1.2 `verify` is on that second command; `ascmhl` has
+  `create`, `diff`, `info` and `flatten`. It hashes every file under `<root>` and reports a changed
+  or missing file, and any file no generation lists as a new file.
+- AIM's `.aim-manifest.xxh128` (the `write_manifest` option) is named in each generation's ignore
+  list, so the two options can be on together. Nothing else of AIM's lands in the tree.
+- The tool counts every file under `<root>`, not only the ones AIM wrote. Turn the option on for a
+  destination from its first import, and keep other programs' files out of it; the Card mirror,
+  which has a folder per card, makes this easy. A file replaced later (`collision: overwrite`, or by
+  hand) no longer matches the generation that recorded it.
+- A retry that finds a file already in place lists it again in its own generation, as `original`;
+  the reference tool accepts that. Two instances or jobs that write into one root add their
+  generations one at a time.
+
 ## Pro cameras: sidecars and proxies
 
 A pro camera writes more than the clip: a metadata file, a thumbnail, a GPS track, sometimes a low-resolution

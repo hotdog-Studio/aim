@@ -75,6 +75,10 @@ export interface ExportContextArgs {
    * `importedAt` must be a wall clock in this zone.
    */
   tz?: string;
+  /** The machine's host name (`os.hostname()`): the context's `host`. */
+  host: string;
+  /** AIM's version (`APP_VERSION`): the context's `appVersion`. */
+  appVersion: string;
   seqOf: (file: MediaFile) => number;
   /** Per-chunk byte deltas from the exporter, with the file being moved. */
   onProgress: (bytes: number, current?: string) => void;
@@ -104,5 +108,7 @@ export function makeExportContext(args: ExportContextArgs): ExportContext {
     render: (template, file) => renderTemplate(template, tokenContext(file)),
     tokenContext,
     tz: args.tz,
+    host: args.host,
+    appVersion: args.appVersion,
   };
 }

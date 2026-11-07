@@ -1,3 +1,4 @@
+import { hostname } from 'node:os';
 import path from 'node:path';
 import { exportResults } from '@aim/core/db';
 import type { ExportResultRow } from '@aim/core/db';
@@ -190,9 +191,10 @@ async function runInstance(st: JobState, card: MountedCard, { instance, ready }:
   }
   setPhase(st, ready.local ? 'copying' : 'uploading');
   const reported = new Set<MediaFile>();
+  const results: FileResult[] = [];
   let thrown: string | undefined;
   try {
-    await consume(st, card, instance, ready, items, reported);
+    await consume(st, card, instance, ready, items, reported, results);
   } catch (e) {
     thrown = `Exporter error: ${messageOf(e)}`;
   }
@@ -202,8 +204,22 @@ async function runInstance(st: JobState, card: MountedCard, { instance, ready }:
   const unreported = items.filter((i) => !reported.has(i.file));
   recordFailures(st, card, instance, unreported, thrown ?? 'No result from exporter');
   st.progress.writeOff(instance.id, itemBytes(st, unreported, sidecarOption(st, instance)));
+  await finishJob(st, instance, ready, results);
   const failed = items.some(({ p }) => p.results.some((r) => r.exporter_id === instance.id && r.status === 'failed'));
   st.progress.status(instance.id, failed ? 'failed' : 'done');
+}
+
+/**
+ * The exporter's end-of-job hook (R469), once the instance's results are recorded: given every result it reported. A throw
+ * is a warning in the job log and nothing more; the job's outcome is what its files say.
+ */
+async function finishJob(st: JobState, instance: ExporterInstance, { exporter, ctx }: Ready, results: FileResult[]): Promise<void> {
+  if (exporter.afterJob === undefined) return;
+  try {
+    await exporter.afterJob(ctx, results);
+  } catch (e) {
+    st.log('warn', `Exporter "${instance.name}" (${instance.id}) could not finish the job: ${messageOf(e)}`);
+  }
 }
 
 /** The exporter, its context and `validate()`; any problem comes back as one message. */
@@ -258,6 +274,8 @@ export function jobContext(
     importedAt: st.importedAt,
     card: cardName(card.volume),
     tz: st.deps.tz,
+    host: st.deps.host ?? hostname(),
+    appVersion: st.deps.appVersion ?? 'dev',
     seqOf: (file) => seqs.get(file.fileRowId) ?? 0,
     onProgress,
   });
@@ -275,7 +293,10 @@ function itemFor(r: FileResult, byRow: ReadonlyMap<number, Item[]>, reported: Re
   return items.find((i) => i.file === r.file) ?? items.find(isCopyOf);
 }
 
-/** One `export()` call per instance per job (the folder exporter's in-job duplicates live per call). */
+/**
+ * One `export()` call per instance per job (the folder exporter's in-job duplicates live per call). `results` collects
+ * every result the exporter reported for a file it was given, for its `afterJob`.
+ */
 async function consume(
   st: JobState,
   card: MountedCard,
@@ -283,6 +304,7 @@ async function consume(
   ready: Ready,
   items: Item[],
   reported: Set<MediaFile>,
+  results: FileResult[],
 ): Promise<void> {
   const byRow = Map.groupBy(items, (i) => i.p.rowId);
   for await (const r of ready.exporter.export(items.map((i) => i.file), ready.ctx)) {
@@ -291,6 +313,7 @@ async function consume(
       st.log('warn', `Exporter "${instance.name}" reported a file it was not given: ${r.file.relpath}`);
     } else {
       reported.add(item.file);
+      results.push(r);
       recordResult(st, card, instance, item, r, ready.local);
     }
     if (st.token.cancelled) break;

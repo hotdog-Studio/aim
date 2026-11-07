@@ -8,7 +8,7 @@ import type { JsonSchema } from './schema-form.ts';
 const FOLDER_LAYOUT_KEYS: readonly string[] = FolderLayoutSchema.keyof().options;
 
 /** Every key the layout editor shows besides the roots, in its order: the folder layout, then how files land. */
-export const LAYOUT_KEYS: readonly string[] = [...FOLDER_LAYOUT_KEYS, 'copy_all_files', 'collision', 'verify', 'write_manifest'];
+export const LAYOUT_KEYS: readonly string[] = [...FOLDER_LAYOUT_KEYS, 'copy_all_files', 'collision', 'verify', 'write_manifest', 'asc_mhl'];
 
 /** The root pickers the editor shows for a type whose schema declares `root`. */
 const ROOT_KEYS: readonly string[] = ['root', 'videos_root', 'audio_root'];
@@ -20,6 +20,7 @@ export const LAYOUT_DEFAULTS: Readonly<Record<string, string | boolean>> = {
   collision: 'suffix',
   verify: 'stream',
   write_manifest: false,
+  asc_mhl: false,
 };
 
 /**
@@ -47,6 +48,24 @@ export function flagSetting(value: Config, key: string, prop?: JsonSchema): bool
   if (typeof v === 'boolean') return v;
   const declared = prop?.['default'];
   return typeof declared === 'boolean' ? declared : LAYOUT_DEFAULTS[key] === true;
+}
+
+/** `verify` as the worker applies it: ASC MHL manifests need a verified copy, so `off` reads `stream` while `asc_mhl` is on. */
+export function verifySetting(value: Config, fields: LayoutFields): string {
+  const shown = textSetting(value, 'verify', fields['verify']);
+  return shown === 'off' && flagSetting(value, 'asc_mhl', fields['asc_mhl']) ? 'stream' : shown;
+}
+
+/** The `verify` choices the type declares, without `off` while `asc_mhl` is on. */
+export function verifyChoices(value: Config, fields: LayoutFields): string[] {
+  const all = choicesOf(fields['verify']);
+  return flagSetting(value, 'asc_mhl', fields['asc_mhl']) ? all.filter((choice) => choice !== 'off') : all;
+}
+
+/** The config with ASC MHL manifests switched: turning them on moves an `off` verify to `stream`, as the worker would apply it. */
+export function withAscMhl(value: Config, on: boolean, fields: LayoutFields): Record<string, unknown> {
+  const raise = on && Object.hasOwn(fields, 'verify') && textSetting(value, 'verify', fields['verify']) === 'off';
+  return { ...value, asc_mhl: on, ...(raise ? { verify: 'stream' } : {}) };
 }
 
 /** A property's choices, as text: its `enum`; none when it has no enum. */

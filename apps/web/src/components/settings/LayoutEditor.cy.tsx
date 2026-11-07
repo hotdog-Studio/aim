@@ -42,6 +42,7 @@ const folderSchema = {
     collision: { default: 'suffix', type: 'string', enum: ['suffix', 'skip', 'overwrite'] },
     verify: { default: 'stream', type: 'string', enum: ['off', 'stream', 'reread'] },
     write_manifest: { default: false, type: 'boolean' },
+    asc_mhl: { default: false, type: 'boolean' },
   },
 };
 
@@ -103,7 +104,7 @@ const LAYOUT_LABELS = [
   'Date source', 'Unknown date folder',
 ];
 /** The labels of the folder exporter's own keys, which an rclone instance has none of. */
-const FOLDER_ONLY_LABELS = ['Root', 'Videos root', 'Audio root', 'Copy every file of the card', 'Collision', 'Verify', 'Write manifest'];
+const FOLDER_ONLY_LABELS = ['Root', 'Videos root', 'Audio root', 'Copy every file of the card', 'Collision', 'Verify', 'Write manifest', 'ASC MHL manifests'];
 
 /** LayoutEditor is controlled: this holds the config, as the instance form does, and reports each change. */
 function Harness({
@@ -399,6 +400,24 @@ describe('<LayoutEditor>', () => {
     cy.contains('label', 'Unknown date folder').find('input').should('have.value', 'Unsorted');
     cy.contains('label', 'RAW subfolder').find('input').clear();
     cy.get('@change').its('lastCall.args.0').its('raw_subfolder').should('equal', '');
+  });
+
+  it('turns an off Verify to stream with ASC MHL manifests, and stops offering off while they are on', () => {
+    mount({ verify: 'off' });
+    cy.contains('label', 'Verify').find('select').should('have.value', 'off');
+    cy.contains('label', 'ASC MHL manifests').find('input').check();
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { verify: 'stream', asc_mhl: true });
+    cy.contains('label', 'Verify').find('select').should('have.value', 'stream');
+    cy.contains('label', 'Verify').find('option').then(($options) => {
+      expect([...$options].map((o) => o.textContent)).to.deep.equal(['stream', 'reread']);
+    });
+  });
+
+  it('turns ASC MHL manifests off again and offers every Verify choice back', () => {
+    mount({ asc_mhl: true, verify: 'reread' });
+    cy.contains('label', 'ASC MHL manifests').find('input').uncheck();
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { asc_mhl: false, verify: 'reread' });
+    cy.contains('label', 'Verify').find('option').should('have.length', 3);
   });
 
   it('puts each key’s errors under its own field', () => {

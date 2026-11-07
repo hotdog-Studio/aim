@@ -1,15 +1,14 @@
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { validateXML } from 'xmllint-wasm';
+import { xsdErrors } from '../../test/helpers/ascmhl-xsd.ts';
 import { hashFile } from '../hash.ts';
 import { commandExists, run } from '../sys.ts';
-import { appendGeneration, c4Of } from './ascmhl.ts';
+import { appendGeneration, c4Of, pathProblem } from './ascmhl.ts';
 import type { AscMhlCreator, AscMhlEntry } from './ascmhl.ts';
 
 const FIXTURES = path.join(import.meta.dirname, '..', '..', 'test', 'fixtures', 'ascmhl');
 const GEN_XSD = 'ASCMHL.xsd';
-const CHAIN_XSD = 'ASCMHLDirectory__combined.xsd';
 
 const T1 = new Date(Date.UTC(2026, 10, 7, 11, 55, 36));
 const T2 = new Date(Date.UTC(2026, 10, 7, 12, 30, 5));
@@ -35,22 +34,6 @@ afterEach(async () => {
 
 function entry(relpath: string, xxh128 = HASH_A, size = 6, mtime = MTIME): AscMhlEntry {
   return { relpath, size, mtime, xxh128 };
-}
-
-const fixture = async (name: string) => ({
-  fileName: name,
-  contents: await readFile(path.join(FIXTURES, name), 'utf8'),
-});
-
-/** The XSD errors libxml2 reports for a document (empty when it validates). */
-async function xsdErrors(file: string, kind: 'generation' | 'chain'): Promise<string[]> {
-  const generation = kind === 'generation';
-  const result = await validateXML({
-    xml: [{ fileName: path.basename(file), contents: await readFile(file, 'utf8') }],
-    schema: [await fixture(generation ? GEN_XSD : CHAIN_XSD)],
-    preload: generation ? [] : [await fixture(GEN_XSD), await fixture('ASCMHLDirectory.xsd')],
-  });
-  return result.errors.map((e) => e.message);
 }
 
 const mhlDir = () => path.join(root, 'ascmhl');
@@ -447,6 +430,22 @@ describe('appendGeneration: an ascmhl folder it did not just make', () => {
     }
     const made = await appendGeneration(root, [entry('a.txt')], CREATOR, { now: () => T1 });
     expect(made.number).toBe(2);
+  });
+});
+
+describe('pathProblem', () => {
+  it('is undefined for a path the writer takes, odd names and non-ASCII included', () => {
+    expect(['A/a b&c.txt', 'Ünï/名前.mp4', "it's.txt"].map(pathProblem)).toEqual([undefined, undefined, undefined]);
+  });
+
+  it('says why the writer would refuse a path: a control character, a lone surrogate, not relative, inside ascmhl/', () => {
+    const problems = ['a\u0001b.txt', 'a\ud800.txt', '/abs.txt', 'a\\b.txt', 'a/../b.txt', 'ascmhl/x.mhl'].map(pathProblem);
+    expect(problems.every((p) => typeof p === 'string' && p.length > 0)).toBe(true);
+  });
+
+  it('agrees with appendGeneration: a path it refuses is one the writer throws for', async () => {
+    const odd = 'a\u0001b.txt';
+    await expect(appendGeneration(root, [entry(odd)], CREATOR, { now: () => T1 })).rejects.toThrow(pathProblem(odd));
   });
 });
 

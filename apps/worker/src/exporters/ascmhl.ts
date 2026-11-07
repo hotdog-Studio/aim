@@ -117,6 +117,16 @@ function checkPath(relpath: string): string {
   return safe;
 }
 
+/** Why the writer would refuse this relative path (a caller that leaves such a file out and records the rest asks first), or undefined. */
+export function pathProblem(relpath: string): string | undefined {
+  try {
+    checkPath(relpath);
+    return undefined;
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
+}
+
 /** `2026-10-23T14:30:12+00:00`, with the milliseconds when the time has them. */
 function dateTime(ms: number, what: string): string {
   const failure = new Error(`The ${what} ${ms} is not a time ASC MHL can hold`);

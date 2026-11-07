@@ -14,6 +14,9 @@ export interface TestContextOptions {
   cancelAfter?: number;
   /** The context's `tz`, also the zone of its mtime and import wall clocks; UTC by default. */
   tz?: string;
+  /** The context's `host` (`test-host` by default) and `appVersion` (`0.0.0-test`). */
+  host?: string;
+  appVersion?: string;
 }
 
 export type TestExportContext = ExportContext & {
@@ -69,6 +72,8 @@ export function makeTestContext(opts: TestContextOptions = {}): TestExportContex
     render: (template, file) => renderTemplate(template, tokenContext(file)),
     tokenContext,
     tz,
+    host: opts.host ?? 'test-host',
+    appVersion: opts.appVersion ?? '0.0.0-test',
     cancel: () => {
       cancelledNow = true;
     },

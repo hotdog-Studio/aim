@@ -14,6 +14,8 @@ import { hashFile, hashingCopy, isDestinationTaken, isSourceError, markSourceErr
 import type { CopyHashes, CopyOptions } from '../hash.ts';
 import { isEssentialSidecar } from '../scan-pairing.ts';
 import { DestinationClaims } from './claims.ts';
+import { writeProofs } from './folder-ascmhl.ts';
+import type { ProofFile } from './folder-ascmhl.ts';
 import { collisionSuffix, firstPresent, sidecarName, sidecarSources } from './sidecar-paths.ts';
 
 // The templates' syntax is checked here, so Settings and a card's override refuse one that cannot render.
@@ -27,6 +29,8 @@ export const FolderConfigSchema = FolderLayoutSchema.extend({
   collision: z.enum(['suffix', 'skip', 'overwrite']).default('suffix'),
   verify: z.enum(['off', 'stream', 'reread']).default('stream'),
   write_manifest: z.boolean().default(false),
+  // An ASC MHL generation in the destination's `ascmhl/` folder after each job, listing the files that landed and were verified. Turns `verify` on.
+  asc_mhl: z.boolean().default(false),
   // Every file under the camera folders, not only the media and their sidecars: the card's support files too (R482). Implies `sidecars`.
   copy_all_files: z.boolean().default(false),
 }).superRefine(refineLayout);
@@ -291,10 +295,13 @@ class FolderExport {
   private readonly rootChecks = new Map<string, Promise<string | undefined>>();
   private readonly cfg: FolderConfig;
   private readonly ctx: ExportContext;
+  private readonly sidecarCopies: Map<string, MediaFile> | undefined;
 
-  constructor(cfg: FolderConfig, ctx: ExportContext) {
+  /** `sidecarCopies`: where each sidecar that landed went (its destination, with its clip), for the ASC MHL generation. */
+  constructor(cfg: FolderConfig, ctx: ExportContext, sidecarCopies?: Map<string, MediaFile>) {
     this.cfg = cfg;
     this.ctx = ctx;
+    this.sidecarCopies = sidecarCopies;
   }
 
   release(): void {
@@ -532,6 +539,7 @@ class FolderExport {
     try {
       const verify = this.cfg.verify !== 'off' && essential;
       await firstPresent(sidecarSources(clip, relpath), (from) => copySidecarFrom(from, to, at.place, verify, again));
+      this.sidecarCopies?.set(to, at.file);
       return undefined;
     } catch (err) {
       const message = `Sidecar ${relpath} not copied: ${messageOf(err)}`;
@@ -549,8 +557,13 @@ class FolderExport {
   }
 }
 
-async function* exportFiles(cfg: FolderConfig, files: MediaFile[], ctx: ExportContext): AsyncGenerator<FileResult> {
-  const run = new FolderExport(cfg, ctx);
+async function* exportFiles(
+  cfg: FolderConfig,
+  files: MediaFile[],
+  ctx: ExportContext,
+  sidecarCopies?: Map<string, MediaFile>,
+): AsyncGenerator<FileResult> {
+  const run = new FolderExport(cfg, ctx, sidecarCopies);
   try {
     for (const file of files) {
       if (ctx.cancelled()) return;
@@ -564,6 +577,64 @@ async function* exportFiles(cfg: FolderConfig, files: MediaFile[], ctx: ExportCo
   }
 }
 
+/** `asc_mhl` turns `verify` on: `off` becomes `stream`, the lightest check that makes a copy verified. */
+const normalised = (cfg: FolderConfig): FolderConfig => (cfg.asc_mhl && cfg.verify === 'off' ? { ...cfg, verify: 'stream' } : cfg);
+
+/** A file of the job that is in the destination, with what the ASC MHL generation needs to know about it. */
+interface Landed {
+  /** What the log calls it. */
+  readonly name: string;
+  /** The clip it belongs to (or is): the card and kind that decide its root. */
+  readonly file: MediaFile;
+  readonly dest: string;
+  readonly xxh128?: string;
+}
+
+/** A result whose file is in the destination and verified: what a generation can vouch for. */
+const isProvable = (r: FileResult): r is FileResult & { location: string } => r.status !== 'failed' && r.verified === true && r.location !== undefined;
+
+const isBelow = (root: string, file: string): boolean => {
+  const rel = path.relative(root, file);
+  return rel !== '' && !path.isAbsolute(rel) && rel.split(path.sep)[0] !== '..';
+};
+
+/** The folder the generation for `dest` goes in: the card's own folder, else the root (the videos or audio root too) that holds it. */
+function proofRoot(cfg: FolderConfig, ctx: ExportContext, { file, dest }: Landed): string | undefined {
+  return [cardRootOf(cfg, ctx, file), ...rootsOf(cfg).map((r) => path.resolve(r))].find((root) => isBelow(root, dest));
+}
+
+/** The generation's entry for a landed file, or none (the log says why) when no root of the instance holds it. */
+function proofFile(cfg: FolderConfig, ctx: ExportContext, landed: Landed): ProofFile[] {
+  const root = proofRoot(cfg, ctx, landed);
+  if (root === undefined) {
+    ctx.log('warn', `ASC MHL: ${landed.name} is left out of the generation: ${landed.dest} is not below a root of this destination`);
+    return [];
+  }
+  return [{ name: landed.name, dest: landed.dest, root, xxh128: landed.xxh128 }];
+}
+
+/** The job log's line for a result the generation cannot vouch for. */
+const leftOut = (r: FileResult): string =>
+  `ASC MHL: ${r.file.relpath} is left out of the generation: ${r.status === 'failed' ? (r.error ?? 'its copy failed') : 'it was not verified'}`;
+
+/**
+ * The end-of-job hook of an instance with `asc_mhl`: one generation per card root with the files this job verified into the
+ * destination (clip results, support files and the sidecars copied beside them), the failed ones left out and logged. Not for a cancelled job.
+ */
+async function proveJob(cfg: FolderConfig, ctx: ExportContext, results: readonly FileResult[], sidecarCopies: Map<string, MediaFile>): Promise<void> {
+  try {
+    if (ctx.cancelled()) return;
+    for (const r of results.filter((x) => !isProvable(x))) ctx.log('warn', leftOut(r));
+    const landed: Landed[] = [
+      ...results.filter(isProvable).map((r) => ({ name: r.file.relpath, file: r.file, dest: r.location, xxh128: r.file.checksum })),
+      ...[...sidecarCopies].map(([dest, file]) => ({ name: path.basename(dest), file, dest })),
+    ];
+    await writeProofs(ctx, landed.flatMap((l) => proofFile(cfg, ctx, l)), [MANIFEST]);
+  } finally {
+    sidecarCopies.clear();
+  }
+}
+
 export const folderExporter: ExporterType<typeof FolderConfigSchema> = {
   pluginKind: 'exporter',
   typeId: FOLDER_TYPE,
@@ -572,9 +643,15 @@ export const folderExporter: ExporterType<typeof FolderConfigSchema> = {
   producesLocalCopy: true,
   takes: ['photo', 'video', 'audio'],
   supportsTest: true,
-  create: (_instanceId, config) => ({
-    validate: (ctx) => validateFolder(config, ctx),
-    test: () => testFolder(config),
-    export: (files, ctx) => exportFiles(config, files, ctx),
-  }),
+  create: (_instanceId, given) => {
+    const config = normalised(given);
+    // The sidecars this job copied (their destination and clip), which the generation lists beside the clips' own results.
+    const sidecarCopies = config.asc_mhl ? new Map<string, MediaFile>() : undefined;
+    return {
+      validate: (ctx) => validateFolder(config, ctx),
+      test: () => testFolder(config),
+      export: (files, ctx) => exportFiles(config, files, ctx, sidecarCopies),
+      afterJob: sidecarCopies && ((ctx, results) => proveJob(config, ctx, results, sidecarCopies)),
+    };
+  },
 };

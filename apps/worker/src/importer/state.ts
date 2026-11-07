@@ -30,6 +30,10 @@ export interface ImportDeps {
   configDir: string;
   /** Zone for mtime-based dates and the import time (the worker's `TZ`). */
   tz?: string;
+  /** The host name an exporter's context carries (`os.hostname()` when omitted). */
+  host?: string;
+  /** AIM's version an exporter's context carries (`dev` when omitted). */
+  appVersion?: string;
   now?: () => Date;
   /**
    * Thumbnails (Task 49): the imported and partial files, after the exporters ran. `signal` is

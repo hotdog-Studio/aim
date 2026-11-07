@@ -16,6 +16,9 @@ import {
   previewProblem,
   previewRequest,
   textSetting,
+  verifyChoices,
+  verifySetting,
+  withAscMhl,
   withFolderTemplate,
   withPreset,
   withoutUndeclared,
@@ -67,6 +70,8 @@ interface PartProps {
   /** The Card mirror preset is shown: it copies the card's tree whole, so the options that sort files by kind do not apply. */
   mirrored: boolean;
   errorAt(key: string): string | undefined;
+  /** Emits a whole config (a change of more than one key). */
+  emit(next: Record<string, unknown>): void;
   set(key: string, next: unknown): void;
 }
 
@@ -172,8 +177,9 @@ function RootPickers({ value, fields, mirrored, errorAt, set, pathPrefix }: Read
 }
 
 /** The split, date and copy options the type declares; each one's default (and a choice's options) come from its schema. */
-function LayoutOptions({ value, fields, mirrored, errorAt, set }: Readonly<PartProps>): ReactElement {
+function LayoutOptions({ value, fields, mirrored, errorAt, emit, set }: Readonly<PartProps>): ReactElement {
   const has = (key: string): boolean => Object.hasOwn(fields, key);
+  const ascMhl = flagSetting(value, 'asc_mhl', fields['asc_mhl']);
   const flag = (key: string, label: string, help: string) =>
     has(key) && (
       <Checkbox label={label} help={help} checked={flagSetting(value, key, fields[key])} error={errorAt(key)} onChange={(on) => set(key, on)} />
@@ -224,8 +230,30 @@ function LayoutOptions({ value, fields, mirrored, errorAt, set }: Readonly<PartP
         />
       )}
       {choice('collision', 'Collision', 'A different file has the name: suffix saves as name_1, skip leaves it out, overwrite replaces it.')}
-      {choice('verify', 'Verify', 'off: no check; stream: hash while copying; reread: also re-read the copy and compare.')}
+      {has('verify') && (
+        <Choice
+          label="Verify"
+          help={
+            ascMhl
+              ? 'stream: hash while copying; reread: also re-read the copy and compare. ASC MHL manifests need a verified copy, so off is not offered.'
+              : 'off: no check; stream: hash while copying; reread: also re-read the copy and compare.'
+          }
+          error={errorAt('verify')}
+          value={verifySetting(value, fields)}
+          options={verifyChoices(value, fields)}
+          onChange={(v) => set('verify', v)}
+        />
+      )}
       {flag('write_manifest', 'Write manifest', 'An .aim-manifest.xxh128 in each folder, to check with xxhsum.')}
+      {has('asc_mhl') && (
+        <Checkbox
+          label="ASC MHL manifests"
+          help="After each job, an ascmhl folder with one generation of the files that landed and were verified (path, size, time, xxh128), in the card’s own folder under the Card mirror, else in the root. Turns Verify on."
+          checked={ascMhl}
+          error={errorAt('asc_mhl')}
+          onChange={(on) => emit(withAscMhl(value, on, fields))}
+        />
+      )}
     </div>
   );
 }
@@ -293,7 +321,7 @@ export function LayoutEditor({ value, onChange, errors, pathPrefix, fields }: Re
       target.current = which;
     },
   });
-  const parts: PartProps = { value, fields, mirrored: isMirror(preset), errorAt, set };
+  const parts: PartProps = { value, fields, mirrored: isMirror(preset), errorAt, emit, set };
   const { mirrored } = parts;
 
   return (

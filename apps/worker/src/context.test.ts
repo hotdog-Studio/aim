@@ -122,6 +122,8 @@ describe('makeExportContext', () => {
       importedAt: imported,
       card: 'Card A',
       tz: 'UTC',
+      host: 'ingest-01',
+      appVersion: '1.13.0',
       seqOf: () => 3,
       onProgress: (bytes, current) => progress.push([bytes, current]),
     });
@@ -132,6 +134,8 @@ describe('makeExportContext', () => {
       bytesTotal: 99,
       wantSha1: true,
       tz: 'UTC',
+      host: 'ingest-01',
+      appVersion: '1.13.0',
     });
     expect(ctx.cancelled()).toBe(false);
     token.cancel();

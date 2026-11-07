@@ -80,6 +80,7 @@ interface Exporter {
   validate(ctx?: Pick<ExportContext, 'bytesTotal'>): Promise<string[]>;
   test?(): Promise<TestResult>;
   export(files: MediaFile[], ctx: ExportContext): AsyncIterable<FileResult>;
+  afterJob?(ctx: ExportContext, results: FileResult[]): Promise<void>; // once per job, see below
 }
 
 interface TransformerType<C extends z.ZodType = z.ZodType> {
@@ -190,6 +191,8 @@ interface ExportContext {
   render(template: string, file: MediaFile): string;
   tokenContext(file: MediaFile): TokenContext;
   tz?: string;
+  host: string;          // the machine's host name
+  appVersion: string;    // AIM's version ("dev" when the worker has none)
 }
 
 interface NotifyMessage {
@@ -259,6 +262,13 @@ The Settings form for an instance is generated from the input JSON Schema of `co
   `No result from exporter`.
 - A file already at the destination is `skipped`, with its `location`. A second export of the same
   files must skip every one.
+- `afterJob(ctx, results)` is optional. AIM calls it once per job, after `export()` ended and every
+  result is recorded, with every `FileResult` the exporter reported (including `failed` and
+  `skipped` ones). Use it for something that describes the whole job; the built-in Folder exporter
+  writes its ASC MHL generation there. It is not called for a cancelled job, nor for an instance
+  that took no file of the job. A throw is a warning in the job log
+  (`Exporter "<name>" (<id>) could not finish the job: <error>`) and never fails the job or its
+  files. `ctx.host` and `ctx.appVersion` are there for what it signs.
 - Check `ctx.cancelled()` between files, and stop yielding once it is true. A file you were given
   but did not report then ends `cancelled`, and an abort error reported after the cancel is not
   counted as a failure.

@@ -15,6 +15,9 @@ import {
   previewProblem,
   previewRequest,
   textSetting,
+  verifyChoices,
+  verifySetting,
+  withAscMhl,
   withFolderTemplate,
   withPreset,
   withoutUndeclared,
@@ -24,7 +27,7 @@ describe('the layout keys and their defaults', () => {
   it('lists every key the editor shows, the folder layout first', () => {
     expect(LAYOUT_KEYS).toEqual([
       'preset', 'folder_template', 'filename_template', 'split_kind', 'raw_subfolder', 'sidecars', 'lowercase_ext',
-      'date_source', 'unknown_date_folder', 'copy_all_files', 'collision', 'verify', 'write_manifest',
+      'date_source', 'unknown_date_folder', 'copy_all_files', 'collision', 'verify', 'write_manifest', 'asc_mhl',
     ]);
   });
 
@@ -43,7 +46,41 @@ describe('the layout keys and their defaults', () => {
       collision: 'suffix',
       verify: 'stream',
       write_manifest: false,
+      asc_mhl: false,
     });
+  });
+});
+
+describe('ASC MHL manifests turn verify on', () => {
+  const fields = { asc_mhl: { type: 'boolean' }, verify: { type: 'string', enum: ['off', 'stream', 'reread'] } };
+
+  it('shows verify as the worker applies it: off reads stream while asc_mhl is on', () => {
+    expect([
+      verifySetting({ verify: 'off' }, fields),
+      verifySetting({ verify: 'off', asc_mhl: true }, fields),
+      verifySetting({ verify: 'reread', asc_mhl: true }, fields),
+      verifySetting({ asc_mhl: true }, fields),
+    ]).toEqual(['off', 'stream', 'reread', 'stream']);
+  });
+
+  it('offers no off choice while asc_mhl is on, and all the choices otherwise', () => {
+    expect([verifyChoices({}, fields), verifyChoices({ asc_mhl: true }, fields)]).toEqual([['off', 'stream', 'reread'], ['stream', 'reread']]);
+  });
+
+  it('turning asc_mhl on moves an off verify to stream and keeps any other; turning it off leaves verify as it is', () => {
+    expect([
+      withAscMhl({ root: '/import', verify: 'off' }, true, fields),
+      withAscMhl({ verify: 'reread' }, true, fields),
+      withAscMhl({ asc_mhl: true, verify: 'stream' }, false, fields),
+    ]).toEqual([
+      { root: '/import', verify: 'stream', asc_mhl: true },
+      { verify: 'reread', asc_mhl: true },
+      { asc_mhl: false, verify: 'stream' },
+    ]);
+  });
+
+  it('leaves verify alone for a type that has no verify option', () => {
+    expect(withAscMhl({}, true, { asc_mhl: { type: 'boolean' } })).toEqual({ asc_mhl: true });
   });
 });
 
