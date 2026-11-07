@@ -16,6 +16,7 @@ const volume = (o: Partial<CardVolume> = {}): CardVolume => ({
   first_seen: '2026-09-01T10:00:00.000Z',
   last_seen: '2026-10-27T18:42:00.000Z',
   source_state: null,
+  history_floor: null,
   job_count: 3,
   file_count: 1204,
   last_job_at: '2026-10-27T18:42:00.000Z',
