@@ -145,6 +145,7 @@ export interface SourceType<C extends z.ZodType = z.ZodType> {
   pluginKind: 'source'; typeId: string; displayName: string; config: C;
   capabilities: SourceCapabilities;
   create(instanceId: string, config: z.infer<C>, deps: SourceDeps): Source;   // deps: { run (sys.ts), log }
+  validate?(config: z.infer<C>, settings: AppSettings): Array<{ path: string; message: string }>;   // at save time, once the config passed its schema; path relative to the config (the drop type refuses a `dir` that overlaps an exporter root)
 }
 export interface SourceCapabilities {
   mounts: boolean;         // AIM mounts and unmounts its cards: cleanup() runs at start, forceUnmount() when a card leaves mid-job
@@ -203,6 +204,12 @@ export interface SourceSession {
   - **Safety:** every call is session and CSRF checked. Relpaths with `..`, absolute paths, drive letters or control characters are refused at the manifest. Extensions are checked before any bytes are accepted. The chunk route streams to the worker and sits outside the web's 1 MB JSON body cap.
   - **Browsers and phones:** `<input type="file" multiple>` picks photos and videos everywhere; `webkitdirectory` adds "Choose a folder…" on desktop browsers (hidden where unsupported). The Photos app on iOS hands the browser a fresh copy of each shot, so its modified time is the pick time, and a HEIC may arrive as a JPEG unless the phone's Photos → Transfer to Mac or PC setting is "Keep Originals"; the hash check copes with both, and EXIF dates still apply. The page asks for a screen wake lock while uploading and tells you to keep the page open and the phone awake. The uploader lives in the app shell, so moving between pages does not interrupt it.
   - **Reverse proxies:** chunks are 16 MiB, under Cloudflare's 100 MB request cap; nginx needs `client_max_body_size 20m;` for `/api/uploads`.
+- **rclone remote source** (`rclone`): a remote from `rclone.conf` read as a source, which covers SFTP, FTP, SMB and WebDAV servers, a Blackmagic HyperDeck's FTP and cloud camera-upload folders. It is a built-in source type with settings of its own and no environment variable, and it reaches the remote through the worker's one rcd, the one the rclone exporter uses; it polls nothing and reports an error when rclone is not installed.
+  - **Settings:** `remote` (a select filled from `GET /api/rclone/remotes`; a bare remote name, never a connection string, as for the exporter), `path` (a folder on the remote, empty for the remote itself), `cards` (`folders`, the default, or `whole`) and `settle_s` (default 60, 1 to 3600). Its capabilities are none of the four: nothing is mounted, it is never a camera, the camera-folder check does not apply, and a finished card reads "Imported", never "Safe to remove".
+  - **Cards:** with `folders`, each top-level folder of the path is one card: volume ID `rclone-<remote>-<folder name>`, label the folder name, vendor the remote, model "rclone remote", `fstype` `rclone`, size the folder's bytes at the last listing. Files directly in the path and hidden folders belong to no card, and a folder holding no file is not one. With `whole` the path is one card, named for the path's last folder (`root` when the path is the remote itself) and holding every file below it, those at the top included. A file's relpath is relative to its card.
+  - **Listing and settling:** the remote is listed through rcd (`operations/list`, recursive, files only, with each file's ModTime) at most every 10 s, whatever the poll interval; in between `poll()` answers from the last listing. A folder is offered once its listing (every file's relpath, size and modification time) has stayed the same from the first listing that showed it to the latest for `settle_s`; a size or time that changed, a new file or a vanished one starts the wait over. A folder that is not offered is simply absent from the poll. A card a job holds open stays offered while the job runs; if the folder changed meanwhile it leaves once the job lets go and returns as a new card when it has settled, and that job imports only what is new. Dedupe is the usual `(volume_id, relpath, size, mtime)`, with `mtime` from ModTime in epoch ms, so a second poll of an imported folder offers the same card and nothing new to import.
+  - **Downloading:** like a camera, nothing is read in place: the job's `downloading` phase copies the files into the work dir under their relpaths (`operations/copyfile`, four at a time, rclone's post-transfer checksum check on), starting the next group only when the importer asks for more, and a cancel stops the copies still running. A relpath that could write outside the work dir is refused. Nothing on the remote is deleted, moved or written: only listings and copies out of it are asked.
+  - **Failures:** a listing that fails (rclone missing, rcd not started, a remote `rclone.conf` does not have, a refused login, a missing path) rejects the poll, which raises one `system.error` per failing streak (`Source "<name>" (rclone) failed to poll: ...`) and keeps the other sources polling; the same error answers every poll for 30 s before the remote is asked again. Every rc call the source makes is bounded (30 s, a listing 60 s) and a call that outlives its bound is that error, so a remote that hangs cannot stall the card reader or the camera, which the device manager polls in turn.
 
 ## Import pipeline
 
@@ -765,7 +772,7 @@ The API is JSON under `/api`. All routes require a session unless marked public.
 | POST | `/api/notifications/read` | Body `{ids: [n]}` or `{up_to: n}`. Marks those entries read; returns `{unread}` |
 | GET | `/api/settings` | General settings plus exporter and notifier instances, secrets masked |
 | PUT | `/api/settings` | Validate and save; returns errors per field |
-| GET | `/api/plugins` | Exporter and notifier types, with config JSON Schema for the UI forms and load errors |
+| GET | `/api/plugins` | Exporter, transform, notifier and source types (a source's with its capabilities), with config JSON Schema for the UI forms and load errors |
 | POST | `/api/exporters/test` | Body `{type, config}`. Runs that exporter's `test()` |
 | POST | `/api/notifiers/test` | Body `{type, config}`. Sends a test message |
 | POST | `/api/layout/preview` | Body `{layout}`. Rendered paths and a folder tree for sample files |
@@ -862,10 +869,11 @@ Show everything inline by default. "See details…" is used only on really long 
 
 - Grouped into sections, saved per section, with validation errors shown under each field. Groups:
   1. **Import behaviour**: auto-import, only camera folders, unmount when done, extensions, the drop folder's settle and rescan times, how long an upload waits for a quiet browser.
-  2. **Exporters**: an ordered list of instances (drag to reorder) with enable toggles and Add exporter (choose a type). Each instance shows its full form directly (enable toggle, name, fields, last test result), generated from its JSON Schema, with a Test button where supported. Plugin load errors show at the top. First run starts with no exporters enabled; until one is, auto-import never starts and the dashboard shows the paused banner.
-  3. **Folder layout** (inside a folder instance): a root picker with free space, a preset dropdown, folder and filename template fields with a clickable token palette, split and date options, verify mode, and a live tree preview.
-  4. **Notifications**: an "AIM" row above the instances with the five event checkboxes for what the Notifications page keeps (`inbox_events`, "Kept on the Notifications page"), then the notifier instances, their event checkboxes, title and body templates, and a Send test button.
-  5. **Account**: change password, log out everywhere.
+  2. **Sources**: an unordered list of source instances (the card reader, the camera, drop folders and any drop-in source), each with its name, enable toggle and the form of its type's config generated from its JSON Schema (a drop folder's `dir` is the directory picker), Remove, and Add source (choose a type: the built-in ones and the drop-ins). The internal fake and upload sources are not listed. Saving checks each config against its type, and a drop folder's `dir` against the folder exporters' roots, with the errors under its fields. With no instance enabled it says "No source is enabled: AIM will detect nothing."; a source switched off or removed while a job reads its card fails that job. Plugin load errors, of every kind of plugin, show at the top of this section.
+  3. **Exporters**: an ordered list of instances (drag to reorder) with enable toggles and Add exporter (choose a type). Each instance shows its full form directly (enable toggle, name, fields, last test result), generated from its JSON Schema, with a Test button where supported. First run starts with no exporters enabled; until one is, auto-import never starts and the dashboard shows the paused banner.
+  4. **Folder layout** (inside a folder instance): a root picker with free space, a preset dropdown, folder and filename template fields with a clickable token palette, split and date options, verify mode, and a live tree preview.
+  5. **Notifications**: an "AIM" row above the instances with the five event checkboxes for what the Notifications page keeps (`inbox_events`, "Kept on the Notifications page"), then the notifier instances, their event checkboxes, title and body templates, and a Send test button.
+  6. **Account**: change password, log out everywhere.
 - Changes apply to the next job, not to a running one.
 
 **Notifications** (`/notifications`)
@@ -902,6 +910,7 @@ All settings are editable in the UI. An env var of the same name in caps (e.g. `
 | `exporters` | list | none | Ordered instances `{id, type, name, enabled, order, config}` |
 | folder `config` | object | root `/import`, preset Year / Date, verify `stream` | `root, videos_root, folder_template, filename_template, split_kind, raw_subfolder, sidecars, lowercase_ext, date_source, unknown_date_folder, collision, verify, write_manifest` |
 | immich `config` | object | none | `url, api_key, album_template, concurrency, visibility` |
+| `sources` | list | `block` "Card reader" and `ptp` "Camera", both on | Instances `{id, type, name, enabled, config}` of a source type (`block`, `ptp`, `drop`, `rclone` or a drop-in); no `order` |
 | `notifiers` | list | empty | Instances `{id, type, name, enabled, events, title, body, config}` |
 | `inbox_events` | list | `job.finished`, `job.problem`, `system.error` | The events the Notifications page keeps (see Notifications). An empty list keeps nothing. As `AIM_INBOX_EVENTS`: comma-separated; an unknown name rejects the whole value |
 

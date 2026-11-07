@@ -213,8 +213,8 @@ export class SharedRcd implements RcClient {
     });
   }
 
-  list(fs: string, remote: string, maxDepth?: number): Promise<ListItem[]> {
-    return this.call((rcd) => rcd.list(fs, remote, maxDepth));
+  list(...args: Parameters<Rcd['list']>): Promise<ListItem[]> {
+    return this.call((rcd) => rcd.list(...args));
   }
 
   /**

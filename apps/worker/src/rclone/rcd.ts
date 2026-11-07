@@ -60,6 +60,16 @@ export interface ListItem {
   Path: string;
   IsDir: boolean;
   Size: number;
+  /** RFC 3339, with up to nanoseconds; rclone sends it unless asked not to, a backend without modtimes sends a fixed one. */
+  ModTime?: string;
+}
+
+/** The `operations/list` options AIM asks for beyond the depth. */
+export interface ListOptions {
+  /** Every level below `remote`, `Path` relative to it. */
+  recurse?: boolean;
+  /** Skip the directory entries. */
+  filesOnly?: boolean;
 }
 
 const RCLONE = 'rclone';
@@ -312,12 +322,12 @@ export class Rcd {
     await this.call('job/stop', { jobid: id });
   }
 
-  /** `operations/list` of `remote` in `fs`, `maxDepth` levels deep. */
-  async list(fs: string, remote: string, maxDepth = 1): Promise<ListItem[]> {
+  /** `operations/list` of `remote` in `fs`, `maxDepth` levels deep (every level with `opt.recurse`). */
+  async list(fs: string, remote: string, maxDepth = 1, opt: ListOptions = {}): Promise<ListItem[]> {
     const { list } = await this.call<{ list?: ListItem[] | null }>('operations/list', {
       fs,
       remote,
-      opt: { maxDepth },
+      opt: { maxDepth, ...opt },
     });
     return list ?? [];
   }

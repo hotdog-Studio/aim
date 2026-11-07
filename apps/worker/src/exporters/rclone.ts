@@ -19,7 +19,7 @@ import { withSuffix } from './folder.ts';
  * A remote's bare name, never a connection string: rc builds a `:backend,opt=…` backend on the
  * fly, whose options can run programs (R105).
  */
-const REMOTE_NAME = /^\w[\w .@+-]*$/;
+export const REMOTE_NAME = /^\w[\w .@+-]*$/;
 
 /** One rate, as rclone's size suffixes write it: `20M`, `1.5G`, `512k` (a bare number is KiB/s). */
 const RATE = /^\d+(?:\.\d+)?[BKMGTP]?$/i;
@@ -74,8 +74,8 @@ export type RcloneConfig = z.infer<typeof RcloneConfigSchema>;
 const layoutOf = (config: RcloneConfig): FolderLayout => ({ ...config, sidecars: false });
 
 const RCLONE = 'rclone';
-const NOT_INSTALLED = 'rclone is not installed';
-const NO_RCD = 'No rclone rcd is set up in this process';
+export const NOT_INSTALLED = 'rclone is not installed';
+export const NO_RCD = 'No rclone rcd is set up in this process';
 const CANCELLED = 'Cancelled';
 const COPY_FAILED = 'rclone copy failed';
 const PATH_MISSING = 'Path does not exist yet';
@@ -110,7 +110,7 @@ export function rcloneInstalled(): Promise<boolean> {
 }
 
 /** The rcd of the installed provider; undefined when none is installed. */
-const installedRcd = (): RcClient | undefined => provider?.();
+export const installedRcd = (): RcClient | undefined => provider?.();
 
 /** `p` without trailing slashes; a root `/` stays. */
 function trimSlashes(p: string): string {

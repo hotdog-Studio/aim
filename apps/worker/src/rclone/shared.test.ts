@@ -223,6 +223,12 @@ describe('SharedRcd', () => {
     expect(rcd.ensure).toHaveBeenCalledTimes(9);
   });
 
+  it('passes the listing options through to the rcd', async () => {
+    const h = harness();
+    await h.shared.list('local:/x', 'sub', 1, { recurse: true, filesOnly: true });
+    expect(h.built[0]!.rcd.list).toHaveBeenCalledWith('local:/x', 'sub', 1, { recurse: true, filesOnly: true });
+  });
+
   it("translates a façade id that differs from the child's own for stats and stopJob (R109)", async () => {
     const h = harness(['--fast-list']);
     await h.shared.copyFile('/card', 'a', 'local:/x', 'a');

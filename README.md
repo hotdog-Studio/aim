@@ -160,6 +160,9 @@ the `rclone.conf` you already have.
 - Keep the file writable if a remote's OAuth token refreshes.
 - For an encrypted config, set `RCLONE_CONFIG_PASS` (or `RCLONE_PASSWORD_COMMAND`) in the compose
   file's `environment`.
+- The same remotes can also be a source: under Settings, Sources, add an "rclone remote" to import
+  from an SFTP, FTP, SMB or WebDAV server, a HyperDeck's FTP or a cloud camera-upload folder. See
+  [docs/operations.md](docs/operations.md#rclone-remote-as-a-source).
 
 ## Cameras in PTP/MTP mode
 
@@ -308,7 +311,7 @@ the same with a camera.
   privileges, rclone, Immich, drop-in plugins and what is in the image.
 - [docs/operations.md](docs/operations.md): running AIM day to day, including what each setting does
   at its edges and what the log and the UI tell you.
-- [docs/plugins.md](docs/plugins.md): writing drop-in exporters, transforms and notifiers.
+- [docs/plugins.md](docs/plugins.md): writing drop-in exporters, transforms, notifiers and sources.
 - [docs/testing.md](docs/testing.md): the test suites, how to run them locally, and what CI runs.
 - [docs/accessibility.md](docs/accessibility.md): what the accessibility checks cover, the visual
   review's findings, the known exceptions and the measured contrast ratios.

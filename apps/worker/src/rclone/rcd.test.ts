@@ -657,6 +657,22 @@ describe('Rcd rc methods', () => {
     const empty = harness({ route: answering({ 'operations/list': {} }) });
     expect(await empty.rcd.list('b2:', '')).toEqual([]);
   });
+
+  it("list() returns each entry's ModTime as rclone sends it", async () => {
+    const list = [{ Path: 'a.jpg', IsDir: false, Size: 3, ModTime: '2026-10-23T14:30:12.000000000Z' }];
+    const h = harness({ route: answering({ 'operations/list': { list } }) });
+    expect((await h.rcd.list('b2:photos', ''))[0]?.ModTime).toBe('2026-10-23T14:30:12.000000000Z');
+  });
+
+  it('list() sends the recurse and filesOnly options it is given, and only those', async () => {
+    const h = harness({ route: answering({ 'operations/list': { list: [] } }) });
+    await h.rcd.list('b2:photos', '', 1, { recurse: true, filesOnly: true });
+    expect(h.lastBody('operations/list')).toEqual({
+      fs: 'b2:photos',
+      remote: '',
+      opt: { maxDepth: 1, recurse: true, filesOnly: true },
+    });
+  });
 });
 
 /** Polls `job/status` every 100 ms until the job has finished. */

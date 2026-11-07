@@ -315,7 +315,7 @@ above and below it keep the loaded page's numbers until you reload.
 
 ## For plugin authors
 
-Writing drop-in exporters, transforms and notifiers, and how AIM runs them, is in
+Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs them, is in
 [plugins.md](plugins.md).
 
 ## Thumbnails
@@ -503,6 +503,14 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
 - A volume id belongs to one connected card. A card whose id another one already has, from the same
   or from another instance, is held and its row says so; across instances the row names the other
   instance.
+- Settings has a Sources section (after Import behaviour) for the list. To add a source, pick its
+  type under the list (the built-in ones and any drop-in in `/config/plugins`, see
+  [plugins.md](plugins.md#sources)), press Add source, fill in its form and Save. To stop watching
+  one without losing its settings, switch it off with its Enabled box; Remove deletes the instance.
+  With none enabled the section warns "No source is enabled: AIM will detect nothing."
+  A source switched off or removed while a job reads its card fails that job with
+  `Device removed`, as a pulled card does. A stored drop folder whose `dir` overlaps a folder
+  exporter's root is refused at save, at its folder field.
 - A poll asks the card readers (`lsblk`) and then the cameras (`gphoto2`), and handles what it
   found only once both have answered.
 - Card readers are therefore held up by the camera calls a poll makes: `gphoto2 --auto-detect` on
@@ -877,6 +885,60 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
 - AIM compares the paths inside the container. Keep the host folders apart as well: an export
   folder bound from a path under `/srv/photos/drop` on the host comes back as drop cards all the
   same.
+
+## rclone remote as a source
+
+- An rclone remote can be a source: an SFTP, FTP, SMB or WebDAV server, a Blackmagic HyperDeck's
+  FTP, a cloud folder a camera or phone uploads to. Add it in Settings under Sources, type
+  "rclone remote". It uses the `rclone.conf` and the one rcd of [the rclone exporter](#rclone); the
+  remote has to be defined in that file, and rclone has to be installed (the image has it).
+- Nothing on the remote is deleted, moved or written. AIM lists it and copies files out of it.
+
+### Settings
+
+- `remote`: a remote from `rclone.conf`. The list comes from the file, as for the exporter.
+- `path`: a folder on the remote. Empty is the remote itself.
+- `cards`: `folders` (the default) makes each top-level folder of the path a card, volume ID
+  `rclone-<remote>-<folder name>`. Files lying directly in the path and hidden folders are not
+  cards. `whole` makes the path itself one card, named for its last folder (`root` for the remote
+  itself), holding every file below it.
+- `settle_s`: how long a folder has to stay as it is before it is offered. Default 60 s, 1 to
+  3600.
+
+### Listing and settling
+
+- The remote is listed whole, with each file's size and modification time, at most every 10 s,
+  however fast the card readers are polled. A big remote is a big listing: keep `path` as narrow as
+  the cards allow.
+- A folder is offered once its files, sizes and times have been the same in every listing for
+  `settle_s`. A file still uploading, one that grew, a new file or a deleted one starts the wait
+  over, and until the wait is over the folder is not on the Dashboard at all.
+- A folder stays on the Dashboard as Imported after its job. When new files land in it, it leaves,
+  and comes back when it has settled again, as a new job that imports only the new files (the usual
+  dedupe by card, path, size and time; the remote's modification times have to stay put).
+- A job reading a folder keeps its card until it lets go, so a folder that changes during its own
+  import does not fail the job.
+
+### Downloads
+
+- Like a camera, the files are copied into `/config/work/<job id>` before they are exported (the
+  `downloading` phase), so `/config` needs room for the biggest folder. The copies run four at a
+  time, and rclone checks each against the remote's checksum when the remote has one. Cancel stops
+  the copies still running.
+- There is no "Safe to remove": nothing is mounted and nothing to unplug. A finished folder reads
+  "Imported".
+
+### Errors
+
+- One `system.error` is raised for each stretch of failures, naming the source, for example
+  `Source "HyperDeck" (rclone) failed to poll: Cannot list "hyperdeck:": ...`. The other sources keep
+  polling. The same error answers every poll for 30 s before the remote is asked again.
+- `rclone is not installed`: the binary is not on `PATH`. `Unknown rclone remote "<name>"`: the
+  name is not in `rclone.conf`. `No rclone rcd is set up in this process`: the worker has no rcd.
+- A remote that does not answer is cut off, not waited for: rcd start and the remote list at 30 s,
+  a listing at 60 s, a copy or its status at 30 s. The error then reads
+  `rclone did not answer ... within ... s`. A listing that really needs longer (a very large remote
+  on a slow link) never succeeds, so narrow `path`.
 
 ## Developing AIM
 

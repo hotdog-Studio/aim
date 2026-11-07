@@ -259,18 +259,29 @@ describe('loadDropIns', () => {
 });
 
 describe('builtinRegistry', () => {
-  it('registers the card reader, the camera and the drop folder as built-in sources with their capabilities', () => {
+  it('registers the card reader, the camera, the drop folder and an rclone remote as built-in sources with their capabilities', () => {
     const reg = builtinRegistry();
     const sources = reg.describe().filter((d) => d.kind === 'source');
     expect(sources.map((d) => [d.typeId, d.builtin, d.capabilities])).toEqual([
       ['block', true, { mounts: true, camera: false, cameraFolders: true, removable: true }],
       ['ptp', true, { mounts: false, camera: true, cameraFolders: true, removable: true }],
       ['drop', true, { mounts: false, camera: false, cameraFolders: false, removable: false }],
+      ['rclone', true, { mounts: false, camera: false, cameraFolders: false, removable: false }],
     ]);
     expect(sources.find((d) => d.typeId === 'drop')?.schema.properties).toMatchObject({ dir: { type: 'string', widget: 'dir' } });
     expect(reg.sources.has('fake')).toBe(false);
     expect(reg.sources.has('upload')).toBe(false);
     expect(reg.errors).toEqual([]);
+  });
+
+  it('describes the rclone source with a remote select, a path, the cards mode and the settle time', () => {
+    const rclone = builtinRegistry().describe().find((d) => d.kind === 'source' && d.typeId === 'rclone');
+    expect(rclone?.schema.properties).toMatchObject({
+      remote: { type: 'string', options: 'rclone/remotes' },
+      path: { type: 'string', default: '' },
+      cards: { enum: ['folders', 'whole'], default: 'folders' },
+      settle_s: { type: 'integer', minimum: 1, maximum: 3600, default: 60 },
+    });
   });
 
   it('registers the folder exporter as a built-in and describes it without errors', () => {

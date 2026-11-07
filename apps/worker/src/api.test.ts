@@ -483,6 +483,7 @@ describe('GET /plugins', () => {
       ['block', true],
       ['ptp', true],
       ['drop', true],
+      ['rclone', true],
     ]);
     expect(body.errors).toEqual([]);
   });
@@ -509,6 +510,7 @@ describe('GET /plugins', () => {
       'block',
       'ptp',
       'drop',
+      'rclone',
     ]);
   });
 });

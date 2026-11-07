@@ -1,6 +1,4 @@
-import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, open, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -12,12 +10,14 @@ import { startWorker } from '../../test/harness.ts';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
 import { freePort } from '../../test/helpers/net.ts';
+import { startRcloneFixture } from '../../test/helpers/rclone.ts';
+import type { RcloneFixture } from '../../test/helpers/rclone.ts';
 import { RCLONE_FLAG_ALLOWLIST, isAllowedFlag } from '../rclone/flags.ts';
 import type { RcClient } from '../rclone/flags.ts';
 import { Rcd, RcloneError } from '../rclone/rcd.ts';
 import type { FsInfo, ListItem } from '../rclone/rcd.ts';
 import { SharedRcd, rcloneFlags } from '../rclone/shared.ts';
-import { commandExists, run, SysError } from '../sys.ts';
+import { commandExists, SysError } from '../sys.ts';
 import { BUILTIN_EXPORTERS } from './index.ts';
 import { RcloneConfigSchema, destFor, rcloneExporter, setCommandExists, setRcdProvider } from './rclone.ts';
 
@@ -763,52 +763,13 @@ describe('test() through a stand-in rcd', () => {
   });
 });
 
-/** `rclone serve sftp` of `root` on a free loopback port, as user u, password p. */
-async function serveSftp(root: string, config: string): Promise<{ port: number; stop(): Promise<void> }> {
-  const child = spawn(
-    'rclone',
-    ['serve', 'sftp', '--addr', '127.0.0.1:0', '--user', 'u', '--pass', 'p', '--config', config, root],
-    { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true },
-  );
-  child.stderr.setEncoding('utf8');
-  let seen = '';
-  const port = await new Promise<number>((resolve, reject) => {
-    // A server that never says it listens is killed, so no child outlives the suite.
-    const timer = setTimeout(() => {
-      child.kill();
-      reject(new Error(`rclone serve sftp did not start: ${seen}`));
-    }, 15_000);
-    child.stderr.on('data', (chunk: string) => {
-      seen += chunk;
-      const m = /listening on \S*:(\d+)/i.exec(seen);
-      if (m) {
-        clearTimeout(timer);
-        resolve(Number(m[1]));
-      }
-    });
-    child.once('exit', (code) => {
-      clearTimeout(timer);
-      reject(new Error(`rclone serve sftp exited with ${code}: ${seen}`));
-    });
-  });
-  return {
-    port,
-    stop: async () => {
-      if (child.exitCode !== null || child.signalCode !== null) return;
-      const exited = once(child, 'exit');
-      child.kill();
-      await exited;
-    },
-  };
-}
-
 describe.skipIf(!(await commandExists('rclone')))('the rclone exporter against a real rclone', () => {
   let dir: string;
   let card: string;
   let served: string;
   let conf: string;
   let rcd: Rcd;
-  let sftp: Awaited<ReturnType<typeof serveSftp>>;
+  let fixture: RcloneFixture | undefined;
 
   /** A card file of `bytes` under `relpath`, mtime 2026-10-23. */
   async function cardFile(relpath: string, bytes: Buffer): Promise<MediaFile> {
@@ -824,16 +785,8 @@ describe.skipIf(!(await commandExists('rclone')))('the rclone exporter against a
     card = path.join(dir, 'card');
     served = path.join(dir, 'served');
     await mkdir(served);
-    sftp = await serveSftp(served, path.join(dir, 'serve.conf'));
-    const [good, bad] = await Promise.all(['p', 'wrong'].map((pass) => run('rclone', ['obscure', pass])));
-    const sftpSection = (name: string, obscured: string) =>
-      `[${name}]\ntype = sftp\nhost = 127.0.0.1\nport = ${sftp.port}\nuser = u\npass = ${obscured.trim()}\n`;
-    conf = path.join(dir, 'rclone.conf');
-    await writeFile(
-      conf,
-      ['[local]\ntype = local\n', sftpSection('sftp', good!.stdout), sftpSection('sftp-bad', bad!.stdout)].join('\n'),
-    );
-    rcd = new Rcd({ configPath: conf, addr: `127.0.0.1:${await freePort()}` });
+    fixture = await startRcloneFixture(dir, served);
+    ({ conf, rcd } = fixture);
   }, TIMEOUT);
 
   beforeEach(() => {
@@ -841,8 +794,7 @@ describe.skipIf(!(await commandExists('rclone')))('the rclone exporter against a
   });
 
   afterAll(async () => {
-    await rcd?.stop();
-    await sftp?.stop();
+    await fixture?.stop();
     if (dir) await rm(dir, { recursive: true, force: true });
   });
 

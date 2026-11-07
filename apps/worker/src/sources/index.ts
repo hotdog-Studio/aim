@@ -6,6 +6,7 @@ import { commandExists } from '../sys.ts';
 import { BLOCK_CAPABILITIES, BlockSource } from './block.ts';
 import { DROP_CAPABILITIES, DropSource } from './drop.ts';
 import { PTP_CAPABILITIES, PtpSource } from './ptp.ts';
+import { rcloneSourceType } from './rclone.ts';
 
 /** Where block cards are mounted (`<root>/<volume id>`). */
 export const MOUNT_ROOT = '/media/aim';
@@ -99,7 +100,7 @@ const dropType = (ctx: BuiltinSourceContext): SourceType<typeof DropConfigSchema
   },
 });
 
-/** The source types AIM ships: the card reader, the camera and the drop folder. `fake` and `upload` are internal sources, not types. */
+/** The source types AIM ships: the card reader, the camera, the drop folder and an rclone remote. `fake` and `upload` are internal sources, not types. */
 export function builtinSourceTypes(ctx: BuiltinSourceContext = {}): SourceType[] {
-  return [blockType(ctx), ptpType(ctx), dropType(ctx)] as SourceType[];
+  return [blockType(ctx), ptpType(ctx), dropType(ctx), rcloneSourceType] as SourceType[];
 }
