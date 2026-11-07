@@ -586,3 +586,24 @@ describe('<TopBar> in the worst case of the e2e 08-mobile lane: a 328 px bar, on
   }
 });
 
+describe('<TopBar> bell on the 328 px bar with nothing unread', () => {
+  installFakeEventSource();
+
+  beforeEach(() => {
+    cy.intercept('GET', '/api/state', { statusCode: 200, body: emptyState });
+    cy.viewport(WORST_VIEWPORT, 812);
+  });
+
+  // The icon alone, no count pill: the phone's tightened pill padding must not take it under 24 px.
+  it('is at least 24 by 24 pixels, as Log out is', () => {
+    cy.mount(
+      <PathnameContext.Provider value="/">
+        <EventsProvider initialUnread={0}>{inColumn(<TopBar username="admin" />)}</EventsProvider>
+      </PathnameContext.Provider>,
+    );
+    rectOf(BELL).should((bellBox) => {
+      expect(bellBox.width, 'width').to.be.at.least(24);
+      expect(bellBox.height, 'height').to.be.at.least(24);
+    });
+  });
+});

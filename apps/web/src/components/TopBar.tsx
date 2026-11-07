@@ -53,7 +53,7 @@ function Bell({ current }: Readonly<{ current: boolean }>): ReactElement {
       href={NOTIFICATIONS}
       title={name}
       aria-current={current ? 'page' : undefined}
-      className={`${pillClass(current)} inline-flex min-h-6 items-center gap-1`}
+      className={`${pillClass(current)} inline-flex min-h-6 min-w-6 items-center justify-center gap-1`}
     >
       <BellIcon />
       <span className="sr-only">{name}</span>
