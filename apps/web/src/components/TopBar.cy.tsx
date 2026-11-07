@@ -482,14 +482,48 @@ describe('<TopBar> on a phone', () => {
   });
 });
 
+/** The four pills' words: how wide this machine's font stack sets them says which fonts it has. */
+const REFERENCE_TEXT = 'Dashboard Jobs Cards Settings';
+
 /**
- * Stand-ins for a wider font stack than this machine's (the Jenkins runner's Linux fonts made the
- * nav scroll where a Windows font fitted): the same bar with every pill and the wordmark wider.
+ * REFERENCE_TEXT at 12 px in the body's font stack on the Windows dev box, where the stack resolves
+ * to Segoe UI: 163.671875 px, measured by referenceWidth() on 2026-11-07. The Jenkins runner's
+ * Debian fonts set it about 14 % wider (about 187 px, inferred from build #4's failures).
+ */
+const NARROW_REFERENCE_PX = 163.67;
+
+/** REFERENCE_TEXT's width in px at the pills' phone size (12 px) in the body's font stack, measured off screen. */
+function referenceWidth(): number {
+  const span = document.createElement('span');
+  span.textContent = REFERENCE_TEXT;
+  span.style.cssText = 'position: absolute; visibility: hidden; white-space: nowrap; font-size: 12px;';
+  document.body.append(span);
+  const width = span.getBoundingClientRect().width;
+  span.remove();
+  return width;
+}
+
+/**
+ * Whether this machine's fonts are wider than the dev box's by more than 3 %. The 85 % headroom and
+ * the wider-font stand-ins below are the dev box's proxies for wider fonts (R507, R516): where the
+ * fonts already are the wide stack (Jenkins), they would count the widening twice, so there the
+ * stand-ins do not run and the local fonts must fit with 2 % to spare instead.
+ */
+const WIDE_FONTS = referenceWidth() > NARROW_REFERENCE_PX * 1.03;
+
+/**
+ * The local fonts, and on the narrow stack two stand-ins for a wider one (the Jenkins runner's
+ * Linux fonts made the nav scroll where a Windows font fitted): the same bar with every pill and
+ * the wordmark wider.
  */
 const FONT_STACKS: ReadonlyArray<readonly [string, string]> = [
   ['the local fonts', ''],
-  ['letter-spacing 0.1em', 'header nav a, header span { letter-spacing: 0.1em; }'],
-  ['pills 115% larger', 'header nav a { zoom: 1.15; }'],
+  ...(WIDE_FONTS
+    ? []
+    : ([
+        ['letter-spacing 0.1em', 'header nav a, header span { letter-spacing: 0.1em; }'],
+        ['pills 115% larger', 'header nav a { zoom: 1.15; }'],
+      ] as const)),
 ];
 
 /** What the row leaves the nav, from the mounted layout: the row less the brand, the right group and the gaps, plus the nav's negative margins. */
@@ -560,10 +594,18 @@ describe('<TopBar> in the worst case of the e2e 08-mobile lane: a 328 px bar, on
           });
         });
 
-        if (css === '') {
+        if (css === '' && !WIDE_FONTS) {
           it('needs at most 85 % of the room the row leaves it, so a 15 % wider font still fits', () => {
             cy.get(NAV).should(($nav) => {
               expect($nav[0]!.scrollWidth).to.be.at.most(roomForNav($nav[0]!) * 0.85);
+            });
+          });
+        }
+
+        if (css === '' && WIDE_FONTS) {
+          it('needs at most 98 % of the room the row leaves it on these wide fonts, 2 % to spare', () => {
+            cy.get(NAV).should(($nav) => {
+              expect($nav[0]!.scrollWidth).to.be.at.most(roomForNav($nav[0]!) * 0.98);
             });
           });
         }
