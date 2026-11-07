@@ -257,7 +257,7 @@ which means the first start; after that Settings wins and they are ignored. Bool
 | `AIM_REQUIRE_DCIM` | `true` | Only treat volumes with a `DCIM` folder as camera cards |
 | `AIM_UNMOUNT_WHEN_DONE` | `true` | Unmount the card once every exporter has finished |
 | `AIM_ASK_ON_NEW_CARD` | `false` | Hold a card AIM has never seen until you import it or set its rules |
-| `AIM_EXTENSIONS` | `jpg,jpeg,heic,heif,png,dng,cr2,cr3,nef,arw,raf,orf,rw2,mp4,mov,mts,m2ts,insv,insp` | The extensions imported, comma-separated, case-insensitive |
+| `AIM_EXTENSIONS` | `jpg,jpeg,heic,heif,png,dng,cr2,cr3,nef,arw,raf,orf,rw2,mp4,mov,mts,m2ts,insv,insp,mxf,braw,r3d,crm,nev,avi,mkv,3gp,360,hif,mpo,gpr,iiq,3fr,fff,pef,nrw,srw,rwl,x3f` | The extensions imported, comma-separated, case-insensitive |
 | `AIM_POLL_INTERVAL_S` | `3` | Seconds between device polls, 1 to 30 |
 | `AIM_MAX_CONCURRENT_JOBS` | `2` | Imports that run at once, 1 to 4 |
 | `AIM_THUMBNAILS` | `true` | Keep small previews of imported photos for the job page |

@@ -332,7 +332,11 @@ Writing drop-in exporters, transforms and notifiers, and how AIM runs them, is i
   and ffmpeg's own error.
 - The job log ends the step with `Made N of M thumbnails`.
 - A RAW file, or a photo the image library cannot decode, uses its embedded `PreviewImage`, else
-  its `ThumbnailImage`.
+  its `ThumbnailImage`. The RAW types are `dng cr2 cr3 nef arw raf orf rw2` and, since 1.13.0,
+  `gpr iiq 3fr fff pef nrw srw rwl x3f`.
+- Cinema video (`mxf braw r3d crm nev`) and `360` files get a frame from ffmpeg when it can read
+  them. A codec it cannot decode (BRAW and R3D, for one) leaves the tile plain and one warning in
+  the log.
 - HEIC photos may show a plain tile; see [deploy.md](deploy.md#thumbnails).
 - A video thumbnail is one frame at 1 second, made by `ffmpeg`, which the image includes.
 - "Clear thumbnails" in Settings, under "Account and storage", deletes every thumbnail. Jobs that
@@ -378,6 +382,14 @@ Writing drop-in exporters, transforms and notifiers, and how AIM runs them, is i
 - Whenever the worker loads the settings, a stored field that fails its check is replaced by its
   default, and an instance that fails its check is dropped. Each gets a
   `settings: replaced <field> (<reason>) with default` line. Nothing is written back.
+- Types are added to the default `extensions` from time to time (1.13.0 added the pro video, RAW,
+  3DS and HEIF types). A stored list that is exactly the previous default was never a choice, so
+  the worker and Settings read it as the current default, and the worker logs
+  `settings: general.extensions was the earlier default list; using the current default` at each
+  load. The next save of Settings stores the new list. A list you edited is never touched; Settings
+  says "Your list leaves out types AIM now imports by default: …" under the Extensions field, and
+  its "Add them" button appends those types to the field (press Save to keep them). A card's own
+  `extensions` override (Cards, rules) is not migrated and has no such hint.
 
 ### Database
 

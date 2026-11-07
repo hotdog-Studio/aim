@@ -1,9 +1,13 @@
+import { useRef } from 'react';
 import type { ReactElement } from 'react';
+import { missingDefaultExtensions } from '@aim/core/settings';
 import type { FieldError } from '../../lib/api.ts';
 import { messagesAt } from '../../lib/schema-form.ts';
 import type { GeneralFlag, GeneralForm, GeneralNumber } from '../../lib/settings-form.ts';
+import { Button } from '../ui/Button.tsx';
 import { Checkbox } from '../ui/Checkbox.tsx';
 import { Field } from '../ui/Field.tsx';
+import { HINT } from '../ui/text.ts';
 
 const FLAGS: ReadonlyArray<{ key: GeneralFlag; label: string; help: string }> = [
   {
@@ -42,6 +46,14 @@ export function ImportBehaviour({
 }: Readonly<{ form: GeneralForm; errors: readonly FieldError[]; onChange(next: GeneralForm): void }>): ReactElement {
   const set = <K extends keyof GeneralForm>(key: K, value: GeneralForm[K]): void => onChange({ ...form, [key]: value });
   const error = (key: keyof GeneralForm): string | undefined => messagesAt(errors, `general.${key}`, false);
+  const extensionsRef = useRef<HTMLInputElement>(null);
+  const missing = missingDefaultExtensions(form.extensions);
+  // Appended to the field, unsaved until Save; the hint goes with the button, so the focus moves to the field.
+  const addMissing = (): void => {
+    const kept = form.extensions.trim().replace(/[\s,]+$/, '');
+    set('extensions', [kept, ...missing].filter(Boolean).join(','));
+    extensionsRef.current?.focus();
+  };
   return (
     <div className="space-y-3">
       <div className="grid gap-2 sm:grid-cols-2">
@@ -50,8 +62,16 @@ export function ImportBehaviour({
         ))}
       </div>
       <Field label="Extensions" help="Comma-separated, case-insensitive." error={error('extensions')}>
-        <input className="w-full" value={form.extensions} onChange={(e) => set('extensions', e.target.value)} />
+        <input ref={extensionsRef} className="w-full" value={form.extensions} onChange={(e) => set('extensions', e.target.value)} />
       </Field>
+      {missing.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <p className={HINT}>Your list leaves out types AIM now imports by default: {missing.join(', ')}</p>
+          <Button size="sm" onClick={addMissing}>
+            Add them
+          </Button>
+        </div>
+      )}
       <div className="grid gap-2 sm:grid-cols-3">
         {NUMBERS.map(({ key, label, min, max }) => (
           <Field key={key} label={label} help={`${min}–${max}`} error={error(key)}>

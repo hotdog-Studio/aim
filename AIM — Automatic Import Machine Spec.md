@@ -192,7 +192,8 @@ Each job runs scan, then diff, then dates, then export, then record, then unmoun
 
 - Walk `DCIM/` (or the whole volume if `require_dcim` is off). Skip hidden files. A drop folder is always walked whole; an upload is not walked at all, its manifest is the inventory.
 - Keep files whose extension (case-insensitive) is in the `extensions` setting.
-- Default extensions: `jpg jpeg heic heif png dng cr2 cr3 nef arw raf orf rw2 mp4 mov mts m2ts insv insp`. Leave out `lrv` and `thm` (GoPro proxies and thumbnails).
+- Default extensions: `jpg jpeg heic heif png dng cr2 cr3 nef arw raf orf rw2 mp4 mov mts m2ts insv insp mxf braw r3d crm nev avi mkv 3gp 360 hif mpo gpr iiq 3fr fff pef nrw srw rwl x3f`. Leave out `lrv` and `thm` (GoPro proxies and thumbnails) and `ari` (ARRI media needs Codex's own software to read). Video among them: `mp4 mov mts m2ts insv avi mkv 3gp mxf braw r3d crm nev 360`; every other type is a photo. The pro and RAW types came in Sprint 13: `mxf` (Panasonic P2, Sony XDCAM), `braw` (Blackmagic), `r3d` (RED), `crm` (Canon Cinema EOS), `nev` (Nikon), `360` (GoPro Max), `hif` (HEIF), `mpo` (3DS) and the RAW formats `gpr iiq 3fr fff pef nrw srw rwl x3f` (a `raw_subfolder` layout puts them with the other RAW files).
+- A stored `extensions` that equals the previous default (`jpg jpeg heic heif png dng cr2 cr3 nef arw raf orf rw2 mp4 mov mts m2ts insv insp`) is the default saved long ago, not a choice: it reads as the current default, and the next save of Settings stores it. Any other stored list is left alone; Settings then says "Your list leaves out types AIM now imports by default: …" and offers a button that adds them to the field (unsaved until Save). A per-card `extensions` override is a different setting and is never migrated.
 
 **2. Diff (dedupe)**
 
@@ -404,7 +405,7 @@ Transforms:
 
 - **Multi-file merges.** Timelapse, HDR, panorama and focus stacking each need a group of files at once, but the stage calls `transform([file], ctx)` with one file at a time. They wait on a batch mode: a way to group files (by the bracket or burst data in EXIF, a time gap, or a folder) and hand the group to one call, and a rule for which file's row the merged result belongs to, since a derived file sits on its source's row today.
 - **Sidecar output.** A metadata stamp hands back `.xmp` files, which the stage would treat as derived media (a photo, by extension). It needs a way to return a sidecar for its source instead.
-- **Extensions.** The HEIF, MPO and compatible-MP4 rows need `hif`, `mpo` and `avi` (and `3gp`, `mkv`) in the default `extensions`, or those files never reach the stage.
+- **Extensions.** The HEIF, MPO and compatible-MP4 rows need `hif`, `mpo` and `avi` (and `3gp`, `mkv`) in `extensions`, or those files never reach the stage. They are in the default list since Sprint 13; a list saved before then gets them through the stored-default migration or the Settings button (see Scan).
 - **Pro footage and stills.** A proxy keeps its source's timecode, frame rate and audio channel count, or editing software will not relink it, and a camera-made proxy (`.LRV`, `.LRF`, Sony `SUB`, P2 `PROXY`, paired with its clip in Sprint 13) is used instead of encoding one. HDR video (HLG, PQ, Dolby Vision from phones) and 10-bit HDR HEIF are tone-mapped to SDR, or the copies look washed out. Compatible MP4s get a constant frame rate: phones record a variable one, which drifts out of sync in editors. RAW video (`.braw`, `.r3d`, `.crm`, `.nev`, ProRes RAW) is left out: the image's ffmpeg cannot decode it, and the makers' decoders are SDKs. The share copy converts to sRGB before it removes metadata, or Display P3 and Adobe RGB photos look dull. The metadata stamp writes the IPTC Core fields press agencies read.
 
 ## Per-card rules
@@ -872,7 +873,7 @@ All settings are editable in the UI. An env var of the same name in caps (e.g. `
 | `auto_import` | bool | `true` | Start a job as soon as a card is detected. No job starts while no exporter is enabled |
 | `require_dcim` | bool | `true` | Only treat volumes with `DCIM/` as camera cards |
 | `unmount_when_done` | bool | `true` | Unmount after all exporters finish |
-| `extensions` | string | see Import pipeline | Comma-separated, case-insensitive |
+| `extensions` | string | see Import pipeline | Comma-separated, case-insensitive. A stored copy of the previous default reads as the current one; Settings offers to add the default types a customised list leaves out |
 | `poll_interval_s` | int | `3` | 1–30 |
 | `max_concurrent_jobs` | int | `2` | 1–4 |
 | `drop_settle_s` | int | `60` | 5–3600. A drop folder is offered once its fingerprint has held this long |

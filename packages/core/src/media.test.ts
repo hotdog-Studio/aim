@@ -1,5 +1,9 @@
 import path from 'node:path';
 import { VIDEO_EXTENSIONS, extOf, mediaKindOf, thumbPath } from './media.ts';
+import { DEFAULT_EXTENSIONS, parseExtensions } from './settings.ts';
+
+const PRO_VIDEO = ['mxf', 'braw', 'r3d', 'crm', 'nev', 'avi', 'mkv', '3gp', '360'];
+const PRO_PHOTO = ['hif', 'mpo', 'gpr', 'iiq', '3fr', 'fff', 'pef', 'nrw', 'srw', 'rwl', 'x3f'];
 
 describe('extOf', () => {
   it('lower-cases and handles no extension', () => {
@@ -14,6 +18,20 @@ describe('mediaKindOf', () => {
       expect(mediaKindOf(`DCIM/100/CLIP.${ext}`), ext).toBe('video');
       expect(mediaKindOf(`DCIM/100/CLIP.${ext.toUpperCase()}`), ext).toBe('video');
     }
+  });
+
+  it.each(PRO_VIDEO)('classifies .%s as video and imports it by default', (ext) => {
+    expect(mediaKindOf(`PRIVATE/CLIP/A001.${ext.toUpperCase()}`)).toBe('video');
+    expect(parseExtensions(DEFAULT_EXTENSIONS).has(ext)).toBe(true);
+  });
+
+  it.each(PRO_PHOTO)('classifies .%s as a photo and imports it by default', (ext) => {
+    expect(mediaKindOf(`DCIM/100/IMG_0001.${ext}`)).toBe('photo');
+    expect(parseExtensions(DEFAULT_EXTENSIONS).has(ext)).toBe(true);
+  });
+
+  it('leaves .ari out: ARRI media needs Codex software to read', () => {
+    expect(parseExtensions(DEFAULT_EXTENSIONS).has('ari')).toBe(false);
   });
 
   it('is photo for any other file, one without an extension too', () => {

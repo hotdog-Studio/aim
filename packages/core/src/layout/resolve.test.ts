@@ -140,6 +140,17 @@ test('raw_subfolder places RAW files in a subfolder only', () => {
   expect(resolvePath('/import', l, { ...ctx, filename: 'DSC04512.JPG' }, 'JPG')).toBe('/import/2026/2026-10-23/DSC04512.JPG');
 });
 
+test.each(['GPR', 'IIQ', '3FR', 'FFF', 'PEF', 'NRW', 'SRW', 'RWL', 'X3F'])('raw_subfolder places a .%s file in the RAW subfolder', (ext) => {
+  const l = layout({ raw_subfolder: 'RAW' });
+  expect(resolvePath('/import', l, { ...ctx, filename: `P0001.${ext}` }, ext)).toBe(`/import/2026/2026-10-23/RAW/P0001.${ext}`);
+});
+
+test('raw_subfolder leaves HIF and MPO, which are not RAW, in the date folder', () => {
+  const l = layout({ raw_subfolder: 'RAW' });
+  expect(resolvePath('/import', l, { ...ctx, filename: 'P0001.HIF' }, 'HIF')).toBe('/import/2026/2026-10-23/P0001.HIF');
+  expect(resolvePath('/import', l, { ...ctx, filename: 'P0001.MPO' }, 'MPO')).toBe('/import/2026/2026-10-23/P0001.MPO');
+});
+
 test('lowercase_ext lowercases the extension', () => {
   expect(resolvePath('/import', layout({ lowercase_ext: true }), ctx, 'ARW')).toBe('/import/2026/2026-10-23/DSC04512.arw');
 });

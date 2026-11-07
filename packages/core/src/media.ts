@@ -4,7 +4,7 @@ import path from 'node:path';
 export type MediaKind = 'photo' | 'video';
 
 /** Extensions, lower case and without the dot, of the files that are videos; every other media file is a photo. */
-export const VIDEO_EXTENSIONS: ReadonlySet<string> = new Set(['mp4', 'mov', 'mts', 'm2ts', 'insv', 'avi', 'mkv', '3gp']);
+export const VIDEO_EXTENSIONS: ReadonlySet<string> = new Set(['mp4', 'mov', 'mts', 'm2ts', 'insv', 'avi', 'mkv', '3gp', 'mxf', 'braw', 'r3d', 'crm', 'nev', '360']);
 
 /** Lower-cased text after the last '.' of the basename, or '' when there is none. */
 export function extOf(relpath: string): string {

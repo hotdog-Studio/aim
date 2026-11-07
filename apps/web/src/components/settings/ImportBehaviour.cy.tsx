@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
-import { defaultSettings } from '@aim/core/settings';
+import { DEFAULT_EXTENSIONS, OLD_DEFAULT_EXTENSIONS, defaultSettings, missingDefaultExtensions } from '@aim/core/settings';
 import type { GeneralSettings } from '@aim/core/settings';
 import { generalFormOf, generalFrom } from '../../lib/settings-form.ts';
 import { ImportBehaviour } from './ImportBehaviour.tsx';
@@ -84,5 +84,63 @@ describe('<ImportBehaviour> drop folder times (R282)', () => {
     cy.contains('label', 'Drop folder rescan (seconds)').find('input').clear().type('600');
     cy.contains('button', 'Send').click();
     cy.get('@send').its('lastCall.args.0').should('deep.equal', { ...formKeysOf(general), drop_settle_s: 30, drop_rescan_s: 600 });
+  });
+});
+
+describe('<ImportBehaviour> default types the list leaves out (Task 93)', () => {
+  const HINT = 'Your list leaves out types AIM now imports by default:';
+
+  it('names exactly the missing types, in the default order', () => {
+    cy.mount(<Section general={{ ...defaultSettings().general, extensions: 'jpg, .DNG, mp4,mxf,x3f' }} onSend={cy.stub()} />);
+    const missing = missingDefaultExtensions('jpg,dng,mp4,mxf,x3f');
+    expect(missing).not.to.include('mxf');
+    cy.contains('p', HINT).should('have.text', `${HINT} ${missing.join(', ')}`);
+    cy.contains('button', 'Add them').should('be.visible');
+  });
+
+  it('names the new pro types for the earlier default list', () => {
+    cy.mount(<Section general={{ ...defaultSettings().general, extensions: OLD_DEFAULT_EXTENSIONS }} onSend={cy.stub()} />);
+    cy.contains('p', HINT).should('contain.text', 'mxf, braw, r3d, crm, nev, avi, mkv, 3gp, 360, hif, mpo, gpr, iiq, 3fr, fff, pef, nrw, srw, rwl, x3f');
+  });
+
+  it('shows no hint for the current default, or for a list with extra types', () => {
+    cy.mount(<Section general={defaultSettings().general} onSend={cy.stub()} />);
+    cy.contains('label', 'Extensions').should('exist');
+    cy.contains(HINT).should('not.exist');
+    cy.contains('button', 'Add them').should('not.exist');
+    cy.mount(<Section general={{ ...defaultSettings().general, extensions: `${DEFAULT_EXTENSIONS},ari` }} onSend={cy.stub()} />);
+    cy.contains('label', 'Extensions').should('exist');
+    cy.contains(HINT).should('not.exist');
+  });
+
+  it('adds them to the field on the button, unsaved until sent, and the hint goes', () => {
+    const added = `jpg,dng,${missingDefaultExtensions('jpg,dng').join(',')}`;
+    cy.mount(<Section general={{ ...defaultSettings().general, extensions: 'jpg,dng' }} onSend={cy.stub().as('send')} />);
+    cy.contains('button', 'Add them').click();
+    cy.contains('label', 'Extensions').find('input').should('have.value', added);
+    cy.contains(HINT).should('not.exist');
+    cy.get('@send').should('not.have.been.called');
+    cy.contains('button', 'Send').click();
+    cy.get('@send').its('lastCall.args.0.extensions').should('equal', added);
+  });
+
+  it('adds them after a trailing comma without doubling it, and keeps the focus on the field', () => {
+    cy.mount(<Section general={{ ...defaultSettings().general, extensions: ' jpg, ' }} onSend={cy.stub()} />);
+    cy.contains('button', 'Add them').click();
+    cy.contains('label', 'Extensions').find('input').should('have.value', `jpg,${missingDefaultExtensions('jpg').join(',')}`).and('have.focus');
+  });
+
+  it('fills an empty list with the whole default, no leading comma', () => {
+    cy.mount(<Section general={{ ...defaultSettings().general, extensions: '' }} onSend={cy.stub()} />);
+    cy.contains('button', 'Add them').click();
+    cy.contains('label', 'Extensions').find('input').should('have.value', DEFAULT_EXTENSIONS);
+  });
+
+  it('follows an edit of the field', () => {
+    cy.mount(<Section general={defaultSettings().general} onSend={cy.stub()} />);
+    cy.contains('label', 'Extensions').find('input').clear().type('jpg,mxf');
+    cy.contains('p', HINT).should('contain.text', 'braw').and('not.contain.text', 'mxf');
+    cy.contains('label', 'Extensions').find('input').clear().type(DEFAULT_EXTENSIONS);
+    cy.contains(HINT).should('not.exist');
   });
 });

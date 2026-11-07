@@ -17,7 +17,11 @@ export const FolderLayoutSchema = z.object({
 });
 export type FolderLayout = z.infer<typeof FolderLayoutSchema>;
 
-export const RAW_EXTENSIONS = new Set(['dng', 'cr2', 'cr3', 'nef', 'arw', 'raf', 'orf', 'rw2']);
+export const RAW_EXTENSIONS = new Set([
+  'dng', 'cr2', 'cr3', 'nef', 'arw', 'raf', 'orf', 'rw2',
+  // Medium-format and less common RAW (Task 93): GoPro, Phase One, Hasselblad, Pentax, Nikon, Samsung, Leica, Sigma.
+  'gpr', 'iiq', '3fr', 'fff', 'pef', 'nrw', 'srw', 'rwl', 'x3f',
+]);
 
 /** Under the common 255-byte file-name limit, with room left for a collision suffix. */
 const MAX_SEGMENT_BYTES = 240;
