@@ -220,10 +220,15 @@ What was checked and found fine:
   that order: the error group, then the rest, newest first within each group, "N more" last. The
   level is written in the badge, never colour alone. An `info` toast hides after 8 s from its
   arrival, and not while hovered or focused (WCAG 2.2.1); `warn` and `error` stay until closed. The
-  stack is fixed at the bottom right and fits a 320 px screen. The suite walks no page with a toast
+  stack is fixed at the bottom right and fits a 320 px screen. At most three toasts show, and on a
+  short viewport (480 px high or less, the 640 × 400 reflow look and a phone held sideways among
+  them) one: the rest are in "N more". A focused control there could not be scrolled clear of a
+  stack of three (a nested scroll container ignores the root's scroll padding), so a persistent
+  `error` toast competes with nothing else for the space; the room the page keeps under its last
+  control (WCAG 2.4.11) is sized to the toasts shown. The suite walks no page with a toast
   showing: a toast is raised only by an entry that arrives while the page is open, and the specs
   that finish a job do so before they visit. `Toasts.cy.tsx` covers the
-  timing, the roles, the focus and the 320 px fit; `job-detail.cy.ts`'s running-job test may have a
+  timing, the roles, the focus, the 320 px fit and the short viewport; `job-detail.cy.ts`'s running-job test may have a
   `job.finished` toast on screen during `checkEveryLook` (axe in every look).
 
 ### Findings

@@ -1,7 +1,7 @@
 'use client';
 
 import { usePathname } from 'next/navigation.js';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactElement } from 'react';
 import type { NotificationView } from '@aim/core/notifications';
 import { useEventFrames } from '../hooks/EventsProvider.tsx';
@@ -13,6 +13,15 @@ import { Link } from './ui/Link.ts';
 
 /** How many toasts show at once (R324); the rest collapse into one "N more" line. */
 export const MAX_SHOWN = 3;
+/** How many show on a short viewport (R484): one, so a persistent toast covers no more than it must. */
+export const MAX_SHOWN_SHORT = 1;
+/**
+ * A viewport this high or lower is short (R484): the 640x400 reflow look and a phone held sideways
+ * (about 360 to 430 px) are, with margin. A stack of three toasts is a large part of such a viewport,
+ * a focused control cannot be scrolled clear of it, and a nested scroll container ignores the root's
+ * scroll padding.
+ */
+export const SHORT_VIEWPORT = '(max-height: 480px)';
 /** How long an info toast stays (R325); a warn or error toast stays until it is closed. */
 export const INFO_HIDE_MS = 8_000;
 
@@ -39,6 +48,25 @@ const STACKED = 'mt-2';
 function markRead(id: number): void {
   api('/api/notifications/read', { method: 'POST', json: { ids: [id] }, keepalive: true }).catch(
     () => undefined,
+  );
+}
+
+/** Calls back when the viewport crosses the short line, either way. */
+function watchShortViewport(onChange: () => void): () => void {
+  const query = window.matchMedia(SHORT_VIEWPORT);
+  query.addEventListener('change', onChange);
+  return () => query.removeEventListener('change', onChange);
+}
+
+/**
+ * Whether the viewport is short (R484), following a resize. The server and the first client render
+ * say no, so they agree; the real answer follows at once after mount.
+ */
+function useShortViewport(): boolean {
+  return useSyncExternalStore(
+    watchShortViewport,
+    () => window.matchMedia(SHORT_VIEWPORT).matches,
+    () => false,
   );
 }
 
@@ -155,7 +183,7 @@ function useScrollRoom(region: HTMLElement | null, showing: boolean): void {
 
 /**
  * The toast stack (R323–R326): a new entry from the tab's stream pops up, newest on top, at most
- * three with the rest as "N more" linking to the page. Only live `notification` frames raise one:
+ * three (one on a short viewport, R484) with the rest as "N more" linking to the page. Only live `notification` frames raise one:
  * the entries already unread when the tab opened do not, a delivery's update of an entry (`update`)
  * is not a new entry, and the Notifications page, which lists the entry itself, shows none (the
  * ones on screen when the user gets there go, the "N more" line with them).
@@ -239,8 +267,9 @@ export function Toasts(): ReactElement {
     else focusForNow(document.getElementById('main') ?? region);
   }, [toasts, region]);
 
-  const shown = toasts.slice(0, MAX_SHOWN);
-  const hidden = toasts.length - MAX_SHOWN;
+  const limit = useShortViewport() ? MAX_SHOWN_SHORT : MAX_SHOWN;
+  const shown = toasts.slice(0, limit);
+  const hidden = toasts.length - limit;
   const toast = (t: NotificationView): ReactElement => (
     <Toast key={t.id} toast={t} onClose={close} onDismiss={dismiss} onHold={hold} />
   );

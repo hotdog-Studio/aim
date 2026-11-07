@@ -649,6 +649,183 @@ describe('<Toasts>', () => {
     });
   });
 
+  // R484: on a viewport shorter than the stack a focused control cannot be scrolled clear of a
+  // persistent toast, so up to 480 px of height one toast shows and the rest are "N more".
+  describe('a short viewport (R484)', () => {
+    const SHORT = [800, 400] as const;
+    const TALL = [800, 800] as const;
+    /**
+     * Resizes the viewport while the toasts are shown and waits for the stack to follow, `count` toasts
+     * on screen. The check reads the media query on every try: the test window is not drawn, and
+     * it reports a change of the viewport to the page only once the query is read again.
+     */
+    const resize = (width: number, height: number, count: number) => {
+      cy.viewport(width, height);
+      cy.window().should((win) => {
+        expect(win.matchMedia('(max-height: 480px)').matches).to.equal(height <= 480);
+        expect(win.document.querySelectorAll(TOAST)).to.have.length(count);
+      });
+    };
+    const reserve = () =>
+      cy.get('html').then(($html) => Number.parseFloat($html[0]?.style.getPropertyValue('--toasts-reserve') ?? ''));
+
+    it('shows one toast, the newest, and the rest as "N more" with the right count', () => {
+      cy.viewport(...SHORT);
+      mountToasts();
+      openStream();
+      for (const id of [1, 2, 3, 4]) emit(frame(entry(id, { level: 'warn' }), id));
+      cy.get(TOAST).should('have.length', 1).and('contain.text', 'Card 4 imported');
+      cy.contains(`${REGION} a`, '3 more').should('have.attr', 'href', '/notifications');
+      emit(frame(entry(5, { level: 'error' }), 5));
+      cy.get(TOAST).should('have.length', 1).and('contain.text', 'Card 5 imported');
+      cy.contains(`${REGION} a`, '4 more');
+    });
+
+    it('shows no "N more" line for a single toast', () => {
+      cy.viewport(...SHORT);
+      mountToasts();
+      openStream();
+      emit(frame(entry(1)));
+      cy.get(TOAST).should('have.length', 1);
+      cy.get('[data-toast-more]').should('not.exist');
+    });
+
+    it('shows three on a tall viewport, as before', () => {
+      cy.viewport(...TALL);
+      mountToasts();
+      openStream();
+      for (const id of [1, 2, 3, 4]) emit(frame(entry(id, { level: 'warn' }), id));
+      cy.get(TOAST).should('have.length', 3);
+      cy.contains(`${REGION} a`, '1 more');
+    });
+
+    it('draws the line at 480 px: 480 is short, 481 is not', () => {
+      cy.viewport(800, 481);
+      mountToasts();
+      openStream();
+      for (const id of [1, 2]) emit(frame(entry(id, { level: 'warn' }), id));
+      cy.get(TOAST).should('have.length', 2);
+      resize(800, 480, 1);
+      cy.get(TOAST).should('have.length', 1);
+    });
+
+    it('re-stacks when the viewport crosses the line while toasts are shown, either way', () => {
+      cy.viewport(...TALL);
+      mountToasts();
+      openStream();
+      for (const id of [1, 2, 3, 4]) emit(frame(entry(id, { level: 'warn' }), id));
+      cy.get(TOAST).should('have.length', 3);
+      resize(...SHORT, 1);
+      cy.get(TOAST).should('have.length', 1).and('contain.text', 'Card 4 imported');
+      cy.contains(`${REGION} a`, '3 more');
+      resize(...TALL, 3);
+      cy.get(TOAST).should('have.length', 3);
+      cy.contains(`${REGION} a`, '1 more');
+    });
+
+    it('sizes the scroll room to the one toast shown', () => {
+      cy.viewport(...TALL);
+      mountToasts();
+      openStream();
+      for (const id of [1, 2, 3]) emit(frame(entry(id, { level: 'warn' }), id));
+      cy.get(TOAST).should('have.length', 3);
+      let three = 0;
+      reserve().then((px) => {
+        three = px;
+      });
+      resize(...SHORT, 1);
+      cy.get('html').should(($html) => {
+        const region = $html[0]?.ownerDocument.querySelector('[data-toasts]') as HTMLElement;
+        const px = Number.parseFloat($html[0]?.style.getPropertyValue('--toasts-reserve') ?? '');
+        expect(px).to.be.lessThan(three);
+        expect(px).to.be.at.least(region.getBoundingClientRect().height + 32);
+      });
+    });
+
+    it('scrolls a focused last control above the single toast, an error that stays until closed', () => {
+      cy.viewport(...SHORT);
+      mountToasts(
+        0,
+        '/',
+        <>
+          <div style={{ height: 3000 }} />
+          <button>Last control</button>
+        </>,
+      );
+      openStream();
+      emit(frame(entry(1, { level: 'warn' })));
+      emit(frame(entry(2, { level: 'error', body: 'A body long enough to take a line or two of the stack.' }), 2));
+      cy.get(TOAST).should('have.length', 1);
+      cy.contains('button', 'Last control').focus();
+      cy.contains('button', 'Last control').should(($button) => {
+        const stack = $button[0]?.ownerDocument.querySelector('[data-toasts]') as HTMLElement;
+        expect($button[0]?.getBoundingClientRect().bottom, 'the control ends above the stack').to.be.at.most(
+          stack.getBoundingClientRect().top,
+        );
+      });
+    });
+
+    it('closing the shown toast brings the next one up, and the focus goes to its Close', () => {
+      cy.viewport(...SHORT);
+      mountToasts();
+      openStream();
+      for (const id of [1, 2, 3]) emit(frame(entry(id, { level: 'warn' }), id));
+      cy.contains(TOAST, 'Card 3 imported').contains('button', 'Close').click();
+      cy.get(TOAST).should('have.length', 1).and('contain.text', 'Card 2 imported');
+      cy.contains(`${REGION} a`, '1 more');
+      cy.focused().should('have.text', 'Close Card 2 imported');
+    });
+
+    describe('time', () => {
+      beforeEach(() => {
+        cy.clock(Date.now(), ['setTimeout', 'clearTimeout']);
+        cy.viewport(...SHORT);
+      });
+
+      it('hides the shown info toast after 8 seconds and leaves the others to the count', () => {
+        mountToasts();
+        openStream();
+        emit(frame(entry(1, { level: 'warn' })));
+        emit(frame(entry(2), 2));
+        cy.get(TOAST).should('have.length', 1).and('contain.text', 'Card 2 imported');
+        cy.tick(7_900);
+        cy.get(TOAST).should('have.length', 1);
+        cy.tick(200);
+        cy.contains(TOAST, 'Card 2 imported').should('not.exist');
+        cy.contains(TOAST, 'Card 1 imported').should('exist');
+        cy.get('[data-toast-more]').should('not.exist');
+      });
+
+      it('does not hide the shown toast while the pointer is over it', () => {
+        mountToasts();
+        openStream();
+        emit(frame(entry(1)));
+        cy.get(TOAST).should('have.length', 1);
+        pointer('mouseover');
+        cy.tick(20_000);
+        cy.get(TOAST).should('have.length', 1);
+        pointer('mouseout');
+        cy.tick(7_900);
+        cy.get(TOAST).should('have.length', 1);
+        cy.tick(200);
+        cy.get(TOAST).should('not.exist');
+      });
+
+      it('counts a collapsed info toast from its arrival, and drops it from the count when its time is spent', () => {
+        mountToasts();
+        openStream();
+        emit(frame(entry(1)));
+        cy.get(TOAST).should('have.length', 1);
+        cy.tick(5_000);
+        emit(frame(entry(2, { level: 'warn' }), 2));
+        cy.get('[data-toast-more]').should('contain.text', '1 more');
+        cy.tick(3_100);
+        cy.get('[data-toast-more]').should('not.exist');
+        cy.get(TOAST).should('have.length', 1).and('contain.text', 'Card 2 imported');
+      });
+    });
+  });
+
   describe('focus', () => {
     it('never takes the focus when a toast appears', () => {
       mountToasts();
