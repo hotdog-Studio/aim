@@ -2412,6 +2412,44 @@ describe('what a source declares decides what the manager does (capabilities)', 
     expect(second).toMatchObject({ sourceName: 'Studio NAS', state: 'waiting', message: 'Another connected card has the same ID (Card reader)', warning: 'Another connected card has the same ID (Card reader)' });
     expect(dm.get('same')?.info.sourceInstance).toBe('one');
   });
+
+  describe('a renamed source instance', () => {
+    /** The `device` frames the bus carried since the last call, as [id, sourceName]. */
+    const deviceFrames = (): Array<[string, string | undefined]> =>
+      events.splice(0).flatMap((e) => (e.type === 'device' ? [[e.device.id, e.device.sourceName] as [string, string | undefined]] : []));
+
+    it('shows its new name on the cards of the live Dashboard at the next poll, in exactly one device frame', async () => {
+      settingsDoc.general.auto_import = false;
+      const entry = dropIn('w1', { name: 'Drop folder' });
+      const dm = make([entry]);
+      await dm.tick();
+      deviceFrames();
+      entry.name = 'Studio NAS'; // what SourceSet does when a saved instance is renamed: the entry follows in place
+      await dm.tick();
+      expect(deviceFrames()).toEqual([['w1', 'Studio NAS']]);
+    });
+
+    it('says nothing at a poll when the name did not change', async () => {
+      settingsDoc.general.auto_import = false;
+      const dm = make([dropIn('w1', { name: 'Drop folder' })]);
+      await dm.tick();
+      deviceFrames();
+      await dm.tick();
+      expect(deviceFrames()).toEqual([]);
+    });
+
+    it('says nothing again once the new name was announced', async () => {
+      settingsDoc.general.auto_import = false;
+      const entry = dropIn('w1', { name: 'Drop folder' });
+      const dm = make([entry]);
+      await dm.tick();
+      entry.name = 'Studio NAS';
+      await dm.tick();
+      deviceFrames();
+      await dm.tick();
+      expect(deviceFrames()).toEqual([]);
+    });
+  });
 });
 
 describe('a drop-in source (dir-source.mjs) through a real worker', () => {

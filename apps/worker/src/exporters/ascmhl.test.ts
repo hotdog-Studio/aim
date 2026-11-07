@@ -4,7 +4,7 @@ import path from 'node:path';
 import { xsdErrors } from '../../test/helpers/ascmhl-xsd.ts';
 import { hashFile } from '../hash.ts';
 import { commandExists, run } from '../sys.ts';
-import { appendGeneration, c4Of, pathProblem } from './ascmhl.ts';
+import { appendGeneration, c4Of, entryProblem, pathProblem } from './ascmhl.ts';
 import type { AscMhlCreator, AscMhlEntry } from './ascmhl.ts';
 
 const FIXTURES = path.join(import.meta.dirname, '..', '..', 'test', 'fixtures', 'ascmhl');
@@ -446,6 +446,62 @@ describe('pathProblem', () => {
   it('agrees with appendGeneration: a path it refuses is one the writer throws for', async () => {
     const odd = 'a\u0001b.txt';
     await expect(appendGeneration(root, [entry(odd)], CREATOR, { now: () => T1 })).rejects.toThrow(pathProblem(odd));
+  });
+});
+
+describe('entryProblem', () => {
+  /** One entry for each shape the writer refuses: a size, an xxh128, a time or a path it cannot hold. */
+  const REFUSED: readonly (readonly [string, AscMhlEntry])[] = [
+    ['a negative size', entry('a.txt', HASH_A, -1)],
+    ['a fractional size', entry('a.txt', HASH_A, 1.5)],
+    ['a size beyond the safe integers', entry('a.txt', HASH_A, 2 ** 53)],
+    ['a size that is not a number', entry('a.txt', HASH_A, Number.NaN)],
+    ['a hash that is too short', entry('a.txt', 'abc123')],
+    ['a hash with a letter outside hex', entry('a.txt', 'g'.repeat(32))],
+    ['an empty hash', entry('a.txt', '')],
+    ['a time that is not finite', entry('a.txt', HASH_A, 6, Number.NaN)],
+    ['a time beyond the Date range', entry('a.txt', HASH_A, 6, 8.64e15 + 1)],
+    ['a time in the year 10000', entry('a.txt', HASH_A, 6, Date.UTC(10_000, 0, 1))],
+    ['a time before the year 0', entry('a.txt', HASH_A, 6, -62_167_219_200_001)],
+    ['a path with a control character', entry('a\u0001b.txt')],
+    ['a path with a lone surrogate', entry('a\ud800.txt')],
+    ['an absolute path', entry('/abs.txt')],
+    ['a path inside the ascmhl folder', entry('ascmhl/x.mhl')],
+  ];
+
+  it('is null for a good entry, odd names and the edges of the time range included', () => {
+    const good = [
+      entry('A/a b&c.txt'),
+      entry('Ünï/名前.mp4', HASH_B.toUpperCase(), 0),
+      entry('first.txt', HASH_A, 6, -62_167_219_200_000),
+      entry('last.txt', HASH_A, 6, Date.UTC(9999, 11, 31, 23, 59, 59, 999)),
+    ];
+    expect(good.map(entryProblem)).toEqual([null, null, null, null]);
+  });
+
+  it.each(REFUSED)('says why for %s', (_what, bad) => {
+    expect(entryProblem(bad)).toEqual(expect.stringMatching(/\S/));
+  });
+
+  it('names the size, the hash and the time in its message', () => {
+    const messages = [entry('a.txt', HASH_A, -1), entry('a.txt', 'abc'), entry('a.txt', HASH_A, 6, Date.UTC(10_000, 0, 1))].map(entryProblem);
+    expect(messages).toEqual([expect.stringContaining('size'), expect.stringContaining('xxh128'), expect.stringContaining('time')]);
+  });
+
+  it('gives the path problem for a path the writer refuses', () => {
+    expect(entryProblem(entry('a/../b.txt'))).toBe(pathProblem('a/../b.txt'));
+  });
+
+  it('agrees with appendGeneration: every entry it refuses is one the writer throws for, and every entry it passes is written', async () => {
+    const mismatches: string[] = [];
+    for (const [what, candidate] of [...REFUSED, ['a good entry', entry('ok.txt')] as const]) {
+      const threw = await appendGeneration(root, [candidate], CREATOR, { now: () => T1 }).then(
+        () => false,
+        () => true,
+      );
+      if ((entryProblem(candidate) !== null) !== threw) mismatches.push(what);
+    }
+    expect(mismatches).toEqual([]);
   });
 });
 

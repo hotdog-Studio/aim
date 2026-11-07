@@ -10,8 +10,25 @@ import type { TestContextOptions, TestExportContext } from '../../test/helpers/c
 import { freeBytes, isMountpoint } from '../fsutil.ts';
 import { hashFile } from '../hash.ts';
 import { commandExists, run } from '../sys.ts';
+import { appendGeneration, c4Of } from './ascmhl.ts';
 import { claimedCount } from './claims.ts';
+import { writeProofs } from './folder-ascmhl.ts';
 import { FolderConfigSchema, SKIP_COLLISION_ERROR, cardRootOf, folderExporter, folderRoots, withSuffix } from './folder.ts';
+
+// Pass-through spies: the serialisation test holds one generation write, and learns when a second job has hashed its file.
+vi.mock('./ascmhl.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./ascmhl.ts')>();
+  return { ...actual, appendGeneration: vi.fn(actual.appendGeneration) };
+});
+// ...and a pass-through `stat`, so a test can give one destination file the time a filesystem that wrote a bogus one would report.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, stat: vi.fn(actual.stat) };
+});
+vi.mock('../hash.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../hash.ts')>();
+  return { ...actual, hashFile: vi.fn(actual.hashFile) };
+});
 
 const MTIME = Date.UTC(2026, 9, 23, 14, 30, 12);
 const TAKEN = { year: 2026, month: 10, day: 23, hour: 14, minute: 30, second: 12 };
@@ -1326,16 +1343,93 @@ describe('asc_mhl: one ASC MHL generation per job (Task 97b)', () => {
     expect([again?.status, await relpathsOf(root, 2)]).toEqual(['skipped', ['2026/2026-10-23/DSC04512.ARW']]);
   });
 
-  it('serializes two jobs writing into one root: the generations are numbered 1 and 2 and each lists its own file', async () => {
+  it('serializes two jobs writing into one root: the second waits for the first, whose generation it chains on', async () => {
     const [one, two] = [context(), context({ jobId: 2 })];
-    const [a, b] = [exporterFor({ asc_mhl: true }), exporterFor({ asc_mhl: true })];
-    const ra = await resultsOf(a, [await cardFile('DCIM/100MSDCF/A.ARW', 'a')], one);
-    const rb = await resultsOf(b, [await cardFile('DCIM/100MSDCF/B.ARW', 'bb')], two);
-    await Promise.all([a.afterJob!(one, ra), b.afterJob!(two, rb)]);
-    const listed = await Promise.all([1, 2].map((n) => relpathsOf(root, n)));
-    expect([(await generationNames(root)).map((n) => n.slice(0, 5)), listed.flat().sort(byName)]).toEqual([
-      ['0001_', '0002_'],
-      ['2026/2026-10-23/A.ARW', '2026/2026-10-23/B.ARW'],
+    const [fileA, fileB] = [path.join(root, 'A.ARW'), path.join(root, 'B.ARW')];
+    await mkdir(root, { recursive: true });
+    await Promise.all([writeFile(fileA, 'a'), writeFile(fileB, 'bb')]);
+    // Job 1's write is held until job 2 has hashed its file and reached the queue; unqueued, job 2 would write first.
+    const held = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const hashed = Promise.withResolvers<void>();
+    const { appendGeneration: write } = await vi.importActual<typeof import('./ascmhl.ts')>('./ascmhl.ts');
+    const { hashFile: hash } = await vi.importActual<typeof import('../hash.ts')>('../hash.ts');
+    vi.mocked(appendGeneration).mockImplementationOnce(async (...args) => {
+      entered.resolve();
+      await held.promise;
+      return write(...args);
+    });
+    vi.mocked(hashFile).mockImplementationOnce(async (...args) => {
+      const hashes = await hash(...args);
+      hashed.resolve();
+      return hashes;
+    });
+    const first = writeProofs(one, [{ name: 'A.ARW', dest: fileA, root, xxh128: '0'.repeat(32) }], []);
+    await entered.promise;
+    const second = writeProofs(two, [{ name: 'B.ARW', dest: fileB, root }], []);
+    await hashed.promise;
+    await new Promise<void>((resume) => setImmediate(resume));
+    held.resolve();
+    await Promise.all([first, second]);
+    const names = await generationNames(root);
+    expect(names.map((n) => n.slice(0, 5))).toEqual(['0001_', '0002_']);
+    const chain = [...(await text(chainOf(root))).matchAll(/sequencenr="(\d+)"\s*>\s*<path>([^<]*)<\/path>\s*<c4>([^<]*)<\/c4>/g)];
+    const c4s = await Promise.all(names.map(async (n) => c4Of(await text(path.join(mhlFolder(root), n)))));
+    expect({
+      files: chain.map((m) => [m[1], m[2]]),
+      c4s: chain.map((m) => m[3]),
+      listed: [await relpathsOf(root, 1), await relpathsOf(root, 2)],
+    }).toEqual({
+      files: [
+        ['1', names[0]],
+        ['2', names[1]],
+      ],
+      c4s,
+      listed: [['A.ARW'], ['B.ARW']],
+    });
+  });
+
+  it('leaves out a file whose time XML cannot hold, says so, and still records the rest (the generation validates)', async () => {
+    const odd = await cardFile('DCIM/100MSDCF/ODD.ARW', 'odd');
+    const fine = await cardFile('DCIM/100MSDCF/FINE.ARW', 'fine');
+    const ctx = context();
+    const exporter = exporterFor({ asc_mhl: true });
+    const results = await resultsOf(exporter, [odd, fine], ctx);
+    // The destination file reads as last modified in the year 10000, as it would on a filesystem that wrote a bogus time.
+    const { stat: real } = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    vi.mocked(stat).mockImplementation(async (...args: Parameters<typeof stat>) => {
+      const st = await real(...args);
+      return String(args[0]).endsWith('ODD.ARW') ? Object.assign(st, { mtimeMs: Date.UTC(10_000, 0, 1) }) : st;
+    });
+    try {
+      await exporter.afterJob!(ctx, results);
+    } finally {
+      vi.mocked(stat).mockImplementation(real);
+    }
+    const [name] = await generationNames(root);
+    expect([
+      await relpathsOf(root, 1),
+      ctx.logs.filter((l) => l.startsWith('warn: ASC MHL:') && l.includes('ODD')),
+      await xsdErrors(path.join(mhlFolder(root), name!), 'generation'),
+    ]).toEqual([['2026/2026-10-23/FINE.ARW'], [expect.stringMatching(/is left out of the generation: .*time/)], []]);
+  });
+
+  it('leaves out a file whose hash is not a hash, and records the rest', async () => {
+    const [fileA, fileB] = [path.join(root, 'A.ARW'), path.join(root, 'B.ARW')];
+    await mkdir(root, { recursive: true });
+    await Promise.all([writeFile(fileA, 'a'), writeFile(fileB, 'bb')]);
+    const ctx = context();
+    await writeProofs(
+      ctx,
+      [
+        { name: 'A.ARW', dest: fileA, root, xxh128: 'not a hash' },
+        { name: 'B.ARW', dest: fileB, root },
+      ],
+      [],
+    );
+    expect([await relpathsOf(root, 1), ctx.logs.filter((l) => l.includes('A.ARW') && l.includes('is left out of the generation: '))]).toEqual([
+      ['B.ARW'],
+      [expect.stringContaining('xxh128')],
     ]);
   });
 

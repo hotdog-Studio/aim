@@ -184,7 +184,6 @@ export class SourceSet {
     }
   }
 
-  /** One `system.error` for this instance with these settings and this problem, however often the settings are read. */
   /** Starts a source with a life of its own; a `start()` that throws is reported once, and the source stays polled without it. */
   private startEntry(instance: Pick<SourceInstance, 'id' | 'name' | 'type'>, signature: string, entry: SourceEntry): void {
     try {
@@ -194,6 +193,7 @@ export class SourceSet {
     }
   }
 
+  /** One `system.error` for this instance with these settings and this problem, however often the settings are read. */
   private fail(instance: Pick<SourceInstance, 'id' | 'name' | 'type'>, signature: string, problem: string): boolean {
     const key = `${signature}\0${problem}`;
     if (this.reported.get(instance.id) === key) return false;

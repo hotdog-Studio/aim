@@ -156,6 +156,19 @@ function hashElement(e: AscMhlEntry): string {
   ].join('\n');
 }
 
+/**
+ * Why the writer would refuse this entry (a path, size, time or hash it cannot hold), or null. A caller that leaves such
+ * a file out and records the rest asks first; an entry that passes never makes `appendGeneration` throw for its own sake.
+ */
+export function entryProblem(entry: AscMhlEntry): string | null {
+  try {
+    hashElement(entry);
+    return null;
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
+}
+
 function folderName(root: string): string {
   const name = [...path.basename(path.resolve(root))]
     .map((ch) => ((ch.codePointAt(0) ?? 0) < 32 || String.raw`\/:*?"<>|`.includes(ch) ? '_' : ch))

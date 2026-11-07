@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { ExportContext } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 import { hashFile } from '../hash.ts';
-import { appendGeneration, pathProblem } from './ascmhl.ts';
+import { appendGeneration, entryProblem, pathProblem } from './ascmhl.ts';
 import type { AscMhlEntry } from './ascmhl.ts';
 
 /** The tool name the creator info carries. */
@@ -43,20 +43,27 @@ async function serialized<T>(root: string, work: () => Promise<T>): Promise<T> {
 /** `dest` as a `/`-separated path relative to `root`. */
 const relpathOf = (root: string, dest: string): string => path.relative(root, dest).split(path.sep).join('/');
 
-/** The generation entry of a file as it is on disk, or undefined (the log says why) when the writer would refuse it or it cannot be read. */
+/** Logs that `file` is left out of the generation, and why; there is no entry for it. */
+function leaveOut(ctx: ExportContext, file: ProofFile, why: string): undefined {
+  ctx.log('warn', `ASC MHL: ${file.name} is left out of the generation: ${why}`);
+  return undefined;
+}
+
+/**
+ * The generation entry of a file as it is on disk, or undefined (the log says why) when the writer would refuse it
+ * (its path, size, time or hash) or it cannot be read: one odd file never costs the generation of the others.
+ */
 async function entryOf(ctx: ExportContext, file: ProofFile): Promise<AscMhlEntry | undefined> {
   const relpath = relpathOf(file.root, file.dest);
-  const problem = pathProblem(relpath);
-  if (problem !== undefined) {
-    ctx.log('warn', `ASC MHL: ${file.name} is left out of the generation: ${problem}`);
-    return undefined;
-  }
+  const pathIssue = pathProblem(relpath);
+  if (pathIssue !== undefined) return leaveOut(ctx, file, pathIssue);
   try {
     const st = await stat(file.dest);
-    return { relpath, size: st.size, mtime: Math.round(st.mtimeMs), xxh128: file.xxh128 ?? (await hashFile(file.dest)).xxh128 };
+    const entry = { relpath, size: st.size, mtime: Math.round(st.mtimeMs), xxh128: file.xxh128 ?? (await hashFile(file.dest)).xxh128 };
+    const problem = entryProblem(entry);
+    return problem === null ? entry : leaveOut(ctx, file, problem);
   } catch (err) {
-    ctx.log('warn', `ASC MHL: ${file.name} is left out of the generation: ${messageOf(err)}`);
-    return undefined;
+    return leaveOut(ctx, file, messageOf(err));
   }
 }
 

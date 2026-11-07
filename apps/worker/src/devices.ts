@@ -34,6 +34,8 @@ export interface Device {
   isNew: boolean;
   /** A drop folder's revisions and latest job, as `devices-drop.ts` keeps them; no other card has one. */
   drop?: DropMemory;
+  /** The source name the last `device` frame for this card carried (a renamed instance changes `entry.name` in place, so the entry cannot say). */
+  announcedName?: string;
 }
 
 export interface DeviceManagerDeps {
@@ -217,6 +219,7 @@ export class DeviceManager {
   private refresh(key: string, device: Device, info: DeviceInfo, entry: SourceEntry): Promise<void> | undefined {
     const { source } = entry;
     device.entry = entry;
+    this.announceRename(device);
     if (entry.flow === 'drop') return this.drops.refresh(key, device, info, source);
     const flagChanged = (device.info.busy === true) !== (info.busy === true) || (device.info.unreachable === true) !== (info.unreachable === true);
     device.info = info;
@@ -234,6 +237,11 @@ export class DeviceManager {
     }
     if (flagChanged) this.emitDevice(device);
     return undefined;
+  }
+
+  /** A renamed source instance shows its new name on the cards it owns at once, not at their next change. */
+  private announceRename(device: Device): void {
+    if (device.announcedName !== undefined && device.announcedName !== device.entry.name) this.emitDevice(device);
   }
 
   /** Not importing, not holding a job, and not in or queued for its add-time gate: nothing else is deciding the card's state. */
@@ -572,6 +580,8 @@ export class DeviceManager {
 
   private emitDevice(device: Device): void {
     const [view] = deviceViews(this.deps.db, [device]);
-    if (view) this.deps.bus.emit({ type: 'device', device: view });
+    if (!view) return;
+    device.announcedName = view.sourceName;
+    this.deps.bus.emit({ type: 'device', device: view });
   }
 }
