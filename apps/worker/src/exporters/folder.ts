@@ -105,9 +105,10 @@ export function folderRoots(instances: ExporterInstance[]): string[] {
 
 /**
  * The folder one card's files of a job start from for this instance: `<root>/<import_date> <card>` under the Card mirror
- * preset (any layout whose folder template holds `{card_path}`, the folders above that level), else the root the file's
- * kind goes to. The ASC MHL history of a mirrored card sits here (Task 97b). Every file of a card gives the same folder;
- * `file` is any of them (it only supplies the card and the job's import date).
+ * preset (any layout whose folder template holds `{card_path}` and whose tokens above it are the same for every file of
+ * the card: `{card}`, `{import_date}`, ...), else the root the file's kind goes to (a date or the camera above
+ * `{card_path}` follows each file, so there is no one folder for the card). The ASC MHL history of a mirrored card sits
+ * here (Task 97b). `file` is any file of the card in the job (it only supplies the card and the job's import date).
  */
 export function cardRootOf(cfg: FolderConfig, ctx: Pick<ExportContext, 'tokenContext'>, file: MediaFile): string {
   return path.resolve(rootFor(cfg, file.kind), cardRootFor('/', cfg, ctx.tokenContext(file)).slice(1));
@@ -225,6 +226,9 @@ async function copySidecarFrom(from: string, to: string, place: CopyOptions['pla
   const st = await fs.promises.stat(from);
   // A retry leaves a copy that landed the first time as it is.
   if (again && (await statOrUndefined(to))?.size === st.size) return;
+  // The sidecar's own folder on the card (a layout that keeps the card's tree) may not be there yet; made only now that
+  // the source exists, so a sidecar found nowhere leaves no empty folder.
+  await fs.promises.mkdir(path.dirname(to), { recursive: true });
   const check: CopyOptions['verify'] = verify
     ? async (part, hashes) => {
         if ((await hashFile(part)).xxh128 !== hashes.xxh128) throw new ChecksumMismatchError();
@@ -527,8 +531,6 @@ class FolderExport {
     const essential = isEssentialSidecar(relpath);
     try {
       const verify = this.cfg.verify !== 'off' && essential;
-      // The sidecar's own folder on the card (a layout that keeps the card's tree) may not be there yet.
-      await fs.promises.mkdir(path.dirname(to), { recursive: true });
       await firstPresent(sidecarSources(clip, relpath), (from) => copySidecarFrom(from, to, at.place, verify, again));
       return undefined;
     } catch (err) {

@@ -267,12 +267,6 @@ export function landed(p: PendingFile, instanceId?: string): boolean {
   return (p.retry?.landed.length ?? 0) > 0;
 }
 
-/** A support file keeps its reason, so it stays retryable and out of the media tallies; any other file is `read_error`, unless it landed elsewhere. */
-function readErrorReason(p: PendingFile): string | null {
-  if (isSupport(p)) return 'support';
-  return landed(p) ? null : 'read_error';
-}
-
 /**
  * The card could not be read for this file: `failed` / `read_error`, never partial (R22). A file
  * that landed elsewhere ends plain `failed` with the error instead, so a retry offers it again.
@@ -281,7 +275,7 @@ export function markReadError(st: JobState, p: PendingFile, error: string): void
   p.final = 'failed';
   st.deps.db
     .update(jobFiles)
-    .set({ status: 'failed', reason: readErrorReason(p), error })
+    .set({ status: 'failed', reason: landed(p) ? null : 'read_error', error })
     .where(eq(jobFiles.id, p.rowId))
     .run();
   st.log('warn', `Cannot read ${p.scanned.relpath}: ${error}`);

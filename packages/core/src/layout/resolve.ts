@@ -101,6 +101,9 @@ function joinUnder(base: string, parts: string[]): string {
 
 const DATE_TOKENS = new Set<string>(TOKEN_GROUPS.date);
 
+/** The tokens that give every file of one card in one job the same value. */
+const CONSTANT_PER_CARD = new Set<string>([...TOKEN_GROUPS.import, 'card', 'label', 'job']);
+
 /**
  * Stands between the folders of `{card_path}` while a piece of the folder template is rendered, so they stay separate
  * folders: `sanitizeSegment` would drop a `/` (a control character never survives it, so it cannot clash with a name).
@@ -169,14 +172,16 @@ export function resolveSupportPath(root: string, layout: FolderLayout, ctx: Toke
 
 /**
  * Where one card's tree starts under `root` (POSIX): the folders of the folder template before the level that holds
- * `{card_path}`, so `<root>/<import_date> <card>` for the Card mirror preset. Every layout that does not keep the card's
- * tree has no root of its own for a card: this is `root`. The same card in the same job always gives the same answer.
+ * `{card_path}`, so `<root>/<import_date> <card>` for the Card mirror preset. That folder is the card's own only when
+ * every token above `{card_path}` is the same for every file of the card in the job (`CONSTANT_PER_CARD`: the card, its
+ * label, the job and the import time). A layout that does not keep the card's tree, or has a token above `{card_path}`
+ * that follows the file (a date, the camera), has no root of its own for a card: this is `root`.
  */
 export function cardRootFor(root: string, layout: FolderLayout, ctx: TokenContext): string {
   const base = normaliseRoot(root);
   const pieces = splitTemplate(layout.folder_template);
   const at = pieces.findIndex((piece) => listTokens(piece).includes('card_path'));
-  if (at < 0) return base;
+  if (at < 0 || !pieces.slice(0, at).every((piece) => listTokens(piece).every((t) => CONSTANT_PER_CARD.has(t)))) return base;
   const above = folderOf({ ...layout, folder_template: pieces.slice(0, at).join('/') }, ctx, pickDate(layout, ctx));
   return above.length === 0 ? base : joinUnder(base, above);
 }

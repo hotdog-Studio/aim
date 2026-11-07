@@ -267,6 +267,15 @@ describe('card_mirror', () => {
     );
   });
 
+  it('caps a long folder name on the card like any segment (240 UTF-8 bytes) and keeps the path under the root', () => {
+    const long = 'x'.repeat(300);
+    const wide = '写'.repeat(100);
+    const out = resolvePath('/import', mirror(), { ...ctx, cardPath: `DCIM/${long}/${wide}/b` }, 'ARW');
+    const segments = out.split('/');
+    expect(segments.slice(0, 4)).toEqual(['', 'import', '2026-10-25 Card A', 'DCIM']);
+    expect([segments[4], Buffer.byteLength(segments[5]!), segments[5]!.isWellFormed(), segments.slice(6)]).toEqual(['x'.repeat(240), 240, true, ['b', 'DSC04512.ARW']]);
+  });
+
   it('puts a file at the card root straight under the card folder', () => {
     expect(resolvePath('/import', mirror(), onCard('LASTCLIP.TXT'), 'TXT')).toBe('/import/2026-10-25 Card A/LASTCLIP.TXT');
   });
@@ -338,6 +347,19 @@ describe('cardRootFor', () => {
     expect(cardRootFor('/import', layout({ preset: 'import_batch', folder_template: '{import_date} {card}' }), ctx)).toBe('/import');
   });
 
+  it('is the root when a token above {card_path} follows the file: a date, the camera (no one folder for the card)', () => {
+    const dated = layout({ folder_template: '{YYYY}/{card_path}' });
+    expect(cardRootFor('/import', dated, { ...ctx, cardPath: 'DCIM/100A' })).toBe('/import');
+    expect(cardRootFor('/import', layout({ folder_template: '{import_date} {camera}/{card_path}' }), ctx)).toBe('/import');
+    // The same file with no usable date goes to the unknown date folder: still the root, not a folder of its own.
+    expect(cardRootFor('/import', dated, { ...ctx, taken: undefined, mtime: { ...ctx.mtime, year: 1970 } })).toBe('/import');
+  });
+
+  it('is the folder of the tokens that are the same for every file of the card: card, label, job, import time', () => {
+    const constant = layout({ folder_template: '{import_YYYY}/{label|default:x} {card}-{job}/{card_path}' });
+    expect(cardRootFor('/import', constant, { ...ctx, cardPath: 'DCIM' })).toBe('/import/2026/x Card A-42');
+  });
+
   it('is the root when the card path is the whole template', () => {
     expect(cardRootFor('/import', layout({ folder_template: '{card_path}' }), { ...ctx, cardPath: 'DCIM' })).toBe('/import');
   });
@@ -373,6 +395,11 @@ describe('resolveSupportPath', () => {
   it('goes to the unknown date folder when its modified time is not a date, and still keeps its folders', () => {
     const odd = support('XDROOT/DISCMETA.XML', { mtime: { ...ctx.mtime, year: 1970 } });
     expect(resolveSupportPath('/import', layout(), odd)).toBe('/import/Unsorted/XDROOT/DISCMETA.XML');
+  });
+
+  it('goes to the unknown date folder without its card folders when the template holds a date and {card_path} (as media does)', () => {
+    const odd = support('XDROOT/DISCMETA.XML', { mtime: { ...ctx.mtime, year: 1970 } });
+    expect(resolveSupportPath('/import', layout({ folder_template: '{YYYY}/{card_path}' }), odd)).toBe('/import/Unsorted/DISCMETA.XML');
   });
 
   it('lets a template with {card_path} decide alone', () => {

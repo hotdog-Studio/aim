@@ -422,7 +422,7 @@ function saveDates(st: JobState, batch: PendingFile[], dates: FileDates[]): void
 async function datesPhase(st: JobState, card: MountedCard): Promise<void> {
   const unsettled = st.pending.filter((p) => p.final === undefined);
   // A support file has no capture date to read: it is dated by its modified time when a layout asks (the layout falls back to it), and adds no date to the job.
-  const support = unsettled.filter(isSupport);
+  const support = unsettled.filter((p) => isSupport(p));
   const readable = unsettled.filter((p) => !isSupport(p));
   if (unsettled.length === 0) return;
   setPhase(st, 'reading_dates');

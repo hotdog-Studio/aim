@@ -8,7 +8,7 @@ import { counterColumns, countsFromRows, fileStatusFrom, finalStatus } from '../
 import type { Counts } from '../counters.ts';
 import { messageOf } from '../errors.ts';
 import { cancelOutcome } from '../jobs.ts';
-import { countedFiles, instanceIdsFor, notifyJob, resultsOwed, setPhase, settleFile, updateJob } from './state.ts';
+import { countedFiles, instanceIdsFor, isSupport, notifyJob, resultsOwed, setPhase, settleFile, updateJob } from './state.ts';
 import type { JobState } from './state.ts';
 
 interface Outcome {
@@ -90,7 +90,7 @@ function settledCounts(st: JobState): { rows: JobFileRow[]; counts: Counts } {
   const { db } = st.deps;
   const rows = db.select().from(jobFiles).where(eq(jobFiles.job_id, st.job.id)).all();
   const results = db.select().from(exportResults).where(eq(exportResults.job_id, st.job.id)).all();
-  const counts = countsFromRows(rows, results);
+  const counts = countsFromRows(rows, results, new Set(st.pending.filter((p) => isSupport(p)).map((p) => p.rowId)));
   counts.skipped += st.unlistedSkipped;
   return { rows, counts };
 }

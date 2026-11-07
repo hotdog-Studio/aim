@@ -336,6 +336,34 @@ function couldPairInside(f: SourceFile): boolean {
   return f.readError === undefined && isTopLevel(f) && pairedExtensions.has(extOf(f.relpath));
 }
 
+/** The entries outside the camera roots a camera-folders scan keeps aside. */
+interface Aside {
+  /** Those that may pair with a clip inside the roots (a Blackmagic `.sidecar`). */
+  outside: ScannedFile[];
+  /** Every top-level regular file, listed only as support (R522). */
+  topLevel: ScannedFile[];
+}
+
+/** Keeps a top-level regular file outside the camera roots aside; anything deeper, or unreadable, is not listed. */
+function keepAside(f: SourceFile, opts: ClassifyOptions, aside: Aside): void {
+  if (f.readError !== undefined || !isTopLevel(f)) return;
+  const entry = scanEntry(f, opts);
+  aside.topLevel.push(entry);
+  if (couldPairInside(f)) aside.outside.push(entry);
+}
+
+/**
+ * The support pass over a finished scan: the files in the camera roots, and, when the volume has a camera root at its
+ * top level, the top-level files beside them. Returns the aside entries that turned out to be support (they join the scan).
+ */
+function markAllSupport(files: ScannedFile[], topLevel: ScannedFile[], copying: readonly string[], opts: ClassifyOptions): ScannedFile[] {
+  const withTopLevel = hasTopLevelRoot(files);
+  markSupport(files, copying, opts, withTopLevel);
+  if (!withTopLevel) return [];
+  markSupport(topLevel, copying, opts, true);
+  return topLevel.filter((f) => f.support !== undefined);
+}
+
 /** The listing reports the card root itself (`.`) as unreadable: nothing on the card can be trusted. */
 function isRootFailure(f: SourceFile): boolean {
   return f.readError !== undefined && (f.relpath === '.' || f.relpath === '');
@@ -368,29 +396,15 @@ export async function scanVolume(
   const bySizeMtime = session.kind === 'drop' ? opts.bySizeMtime : undefined;
   const entryOpts = { ...opts, volumeId: session.volumeId, bySizeMtime };
   const files: ScannedFile[] = [];
-  const outside: ScannedFile[] = [];
-  // Top-level regular files beside the camera roots: kept aside like the ones that may pair, listed only as support (R522).
-  const topLevel: ScannedFile[] = [];
+  const aside: Aside = { outside: [], topLevel: [] };
   for await (const f of session.list()) {
     if (isRootFailure(f)) throw new Error(`Cannot read the card: ${f.readError}`);
     if (!opts.requireDcim || inCameraRoots(f)) files.push(scanEntry(f, entryOpts));
-    else if (f.readError === undefined && isTopLevel(f)) {
-      const entry = scanEntry(f, entryOpts);
-      topLevel.push(entry);
-      if (couldPairInside(f)) outside.push(entry);
-    }
+    else keepAside(f, entryOpts, aside);
   }
   files.sort((a, b) => compareCodeUnits(a.relpath, b.relpath));
-  const joined = attachSidecars(files, opts.extensions, opts.sidecars, outside);
-  const asSupport: ScannedFile[] = [];
-  if (opts.supportInstances !== undefined) {
-    const withTopLevel = hasTopLevelRoot(files);
-    markSupport(files, opts.supportInstances, entryOpts, withTopLevel);
-    if (withTopLevel) {
-      markSupport(topLevel, opts.supportInstances, entryOpts, true);
-      asSupport.push(...topLevel.filter((f) => f.support !== undefined));
-    }
-  }
+  const joined = attachSidecars(files, opts.extensions, opts.sidecars, aside.outside);
+  const asSupport = opts.supportInstances === undefined ? [] : markAllSupport(files, aside.topLevel, opts.supportInstances, entryOpts);
   const extra = [...joined, ...asSupport];
   return extra.length === 0 ? files : [...files, ...extra].sort((a, b) => compareCodeUnits(a.relpath, b.relpath));
 }

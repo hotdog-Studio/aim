@@ -49,13 +49,14 @@ function hasSuspiciousDate(takenAt: string | null): boolean {
   return takenAt === null || Number(takenAt.slice(0, 4)) < 2001;
 }
 
-function tally(c: Counts, row: JobFileRow): void {
+function tally(c: Counts, row: JobFileRow, support: boolean): void {
   const key = STATUS_COUNTS.get(row.status ?? '');
   if (key !== undefined) c[key]++;
   if (row.reason === 'at_destination') c.atDestination++;
-  // Every media file on the card counts, skipped ones included; ignored files are not media, nor is a support file
-  // (it keeps its reason `support` whatever became of its copy).
-  if (row.status !== 'ignored' && row.reason !== 'support') {
+  // A support file is no media: no kind, no capture date to be suspicious about, whatever became of its copy.
+  if (support) return;
+  // Every media file on the card counts, skipped ones included; ignored files are not media.
+  if (row.status !== 'ignored') {
     c[COUNT_OF_KIND[mediaKindOf(row.relpath ?? '')]]++;
   }
   if (!landed(row)) return;
@@ -75,7 +76,11 @@ function verifiedFiles(rows: JobFileRow[], results: ExportResultRow[]): number {
   return verified.size;
 }
 
-export function countsFromRows(rows: JobFileRow[], results: ExportResultRow[]): Counts {
+/**
+ * `supportRows`: the ids of the rows of the job's support files that the run knows (a read error on one leaves the reason
+ * `read_error`, like media's, so only the run's own entry says what it is); a row with the reason `support` is one too.
+ */
+export function countsFromRows(rows: JobFileRow[], results: ExportResultRow[], supportRows: ReadonlySet<number> = new Set()): Counts {
   const c: Counts = {
     total: rows.length,
     imported: 0,
@@ -92,7 +97,7 @@ export function countsFromRows(rows: JobFileRow[], results: ExportResultRow[]): 
     verified: 0,
     suspicious: 0,
   };
-  for (const row of rows) tally(c, row);
+  for (const row of rows) tally(c, row, row.reason === 'support' || supportRows.has(row.id));
   c.verified = verifiedFiles(rows, results);
   return c;
 }

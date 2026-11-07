@@ -820,6 +820,15 @@ describe('card mirror and copy_all_files (Task 96)', () => {
       expect([await text(xml), Math.round((await stat(xml)).mtimeMs)]).toEqual(['bytes of CONTENTS/CLIP/0001AB.XML', MTIME]);
     });
 
+    it('leaves no empty folder for an optional sidecar that is missing from the card', async () => {
+      const ctx = context();
+      const present = P2_SIDECARS.filter((s) => !s.includes('/ICON/'));
+      await Promise.all(present.map((s) => cardFile(s, `bytes of ${s}`)));
+      const clip = await cardFile(P2, 'video', { kind: 'video', sidecars: P2_SIDECARS });
+      const [result] = await runExport({ ...MIRROR, copy_all_files: true }, [clip], ctx);
+      expect([result?.status, existsSync(mirrored(ctx, clip, 'CONTENTS', 'ICON')), existsSync(mirrored(ctx, clip, 'CONTENTS', 'PROXY', '0001AB.MP4'))]).toEqual(['done', false, true]);
+    });
+
     it('copies the sidecars without the sidecars option, as copy_all_files copies the whole tree', async () => {
       const ctx = context();
       const clip = await p2Clip();
@@ -952,6 +961,14 @@ describe('card mirror and copy_all_files (Task 96)', () => {
       const ctx = context();
       const a = await cardFile('DCIM/100A/A.JPG', 'a');
       expect(cardRootOf(FolderConfigSchema.parse({ root }), ctx, a)).toBe(root);
+    });
+
+    it('is the root when a date sits above {card_path}: each file follows its own date, so the card has no one folder', async () => {
+      const ctx = context();
+      const a = await cardFile('DCIM/100A/A.JPG', 'a');
+      const b = await cardFile('DCIM/100A/B.JPG', 'b', { taken: { ...TAKEN, year: 2025 } });
+      const cfg = FolderConfigSchema.parse({ root, folder_template: '{YYYY}/{card_path}' });
+      expect([cardRootOf(cfg, ctx, a), cardRootOf(cfg, ctx, b)]).toEqual([root, root]);
     });
 
     it('is where a mirrored file lands', async () => {

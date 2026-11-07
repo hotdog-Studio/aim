@@ -95,6 +95,14 @@ describe('countsFromRows', () => {
     expect([counts.photos, counts.videos, counts.audio, counts.ignored, counts.failed, counts.imported]).toEqual([1, 0, 0, 1, 1, 1]);
   });
 
+  it('leaves out of the tallies a support file the run names, though a card read error gave its row the reason read_error', () => {
+    const lost = row('XDROOT/MEDIAPRO.XML', 'failed', { reason: 'read_error', taken_at: null });
+    const rows = [row('DCIM/100/A.JPG', 'imported'), lost];
+    const counts = countsFromRows(rows, [], new Set([lost.id]));
+    expect([counts.photos, counts.failed, counts.suspicious]).toEqual([1, 1, 0]);
+    expect(countsFromRows(rows, []).photos).toBe(2);
+  });
+
   it('is all zeros for an empty job', () => {
     expect(countsFromRows([], [])).toEqual(zero);
   });

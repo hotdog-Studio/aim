@@ -673,6 +673,15 @@ preset in Settings for a Folder instance.
   essential audio files only) or turn it on under another preset. A support file under a date layout lands in the
   folder a photo of its modified date would, then at its folders on the card (`2026/2026-10-23/XDROOT/MEDIAPRO.XML`; a file at the card's root has no folder to add),
   under the card's own name.
+- Turning `copy_all_files` on later fetches sidecars only for clips imported from then on: a clip already imported to
+  that instance without its sidecars is not imported again, so it never gets them (the same as turning `sidecars` on).
+  Support files are different: the instance has no record of them yet, so the next import of the card copies them.
+- Under a template with a date token, a support file with no usable date (a modified time before 1990) lands in the
+  unknown-date folder, as a media file with no date does. If the template holds `{card_path}` too, the file goes there
+  without its folders on the card, as media does; under a date template without `{card_path}` its folders on the
+  card still follow (`Unsorted/XDROOT/MEDIAPRO.XML`).
+- A card read error on a support file is `failed` / `read_error` like a media file's and is not retried; a copy that
+  fails for another reason (a checksum mismatch, a full disk) is `failed` / `support` and Retry copies it.
 - The preset ignores `videos_root`, `audio_root`, `split_kind` and the RAW subfolder, and Settings hides them while it
   is chosen: the tree is copied whole under `root`.
 - A second import of the same card copies nothing, support files included. Another Folder instance of the same job

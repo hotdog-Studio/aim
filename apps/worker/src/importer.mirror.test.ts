@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { Readable } from 'node:stream';
 import { cp, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
@@ -9,7 +10,7 @@ import type { ExporterType, MediaFile } from '@aim/core/plugins';
 import { z } from 'zod';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
-import { requestRetry } from './retry.ts';
+import { planRetry, requestRetry } from './retry.ts';
 
 /**
  * The card-mirror layout (Task 96): a card's whole tree is offloaded byte for byte, the files that are neither media nor
@@ -104,7 +105,7 @@ const sizeOf = async (root: string): Promise<number> => {
   return Object.values(files).reduce((sum, b64) => sum + Buffer.from(b64, 'base64').length, 0);
 };
 
-const CARDS = ['sony-xavc', 'sony-xavc-checked', 'p2', 'p2-grow', 'p2-lean', 'p2-dates', 'p2-retry'];
+const CARDS = ['sony-xavc', 'sony-xavc-checked', 'p2', 'p2-grow', 'p2-lean', 'p2-dates', 'p2-retry', 'p2-read'];
 
 describe('the card-mirror layout through the worker', () => {
   let worker: TestWorker;
@@ -117,7 +118,7 @@ describe('the card-mirror layout through the worker', () => {
       prepare: async (fakeDir) => {
         await cp(path.join(fakeDir, 'sony-xavc'), path.join(fakeDir, 'sony-xavc-checked'), { recursive: true, preserveTimestamps: true });
         await Promise.all(
-          ['p2-grow', 'p2-lean', 'p2-dates', 'p2-retry'].map((name) => cp(path.join(fakeDir, 'p2'), path.join(fakeDir, name), { recursive: true, preserveTimestamps: true })),
+          ['p2-grow', 'p2-lean', 'p2-dates', 'p2-retry', 'p2-read'].map((name) => cp(path.join(fakeDir, 'p2'), path.join(fakeDir, name), { recursive: true, preserveTimestamps: true })),
         );
       },
     });
@@ -285,6 +286,29 @@ describe('the card-mirror layout through the worker', () => {
       'ignored/support',
       '0001AB',
     ]);
+  });
+
+  it('treats a card read error on a support file as it does on media: failed / read_error, never retried, and no photo of the job', async () => {
+    const nas = root('mirror-read');
+    configure(worker, [mirror('mirror', nas)]);
+    const open = fs.createReadStream;
+    const spy = vi.spyOn(fs, 'createReadStream').mockImplementation((file, options) => {
+      if (!String(file).includes('LASTCLIP')) return open(file, options);
+      return new Readable({
+        read() {
+          this.destroy(Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' }));
+        },
+      }) as fs.ReadStream;
+    });
+    let job: JobRow;
+    try {
+      job = await importCard(worker, 'fake-p2-read');
+    } finally {
+      spy.mockRestore();
+    }
+    const row = filesOf(worker, job.id).find((f) => f.relpath === 'LASTCLIP.TXT')!;
+    expect([row.status, row.reason, job.status, job.photos, job.files_total]).toEqual(['failed', 'read_error', 'partial', 0, 1]);
+    expect(planRetry(worker.db, job.id).files).toEqual([]);
   });
 
   it('lands the support file under the folder of a date layout, at its card path, when the option is on (R521)', async () => {
