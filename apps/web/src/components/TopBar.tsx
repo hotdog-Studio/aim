@@ -27,7 +27,7 @@ const SECTIONS: ReadonlyArray<{ id: PillSection; href: string; label: string }> 
  * theme toggle's buttons wear the same, the pressed one as the current section.
  */
 export function pillClass(current: boolean): string {
-  const base = 'rounded-sm px-1.5 py-1 no-underline sm:px-2.5 hover:bg-zinc-100 dark:hover:bg-zinc-800';
+  const base = 'rounded-sm px-1 py-1 text-[13px] no-underline sm:px-2.5 sm:text-[14px] hover:bg-zinc-100 dark:hover:bg-zinc-800';
   return current
     ? `${base} bg-zinc-100 font-bold text-blue-700 dark:bg-zinc-800 dark:text-blue-400`
     : `${base} text-zinc-700 dark:text-zinc-300`;
@@ -138,7 +138,7 @@ export function TopBar({
             {/* Material Symbols "image_arrow_up" (outlined), Google, Apache License 2.0 — the same glyph as app/icon.svg. */}
             <path d="M480-480ZM200-120q-33 0-56.5-23.5T120-200v-560q0-33 23.5-56.5T200-840h320v80H200v560h560v-280h80v280q0 33-23.5 56.5T760-120H200Zm40-160h480L570-480 450-320l-90-120-120 160Zm480-280v-167l-64 63-56-56 160-160 160 160-56 56-64-63v167h-80Z" />
           </svg>
-          AIM
+          <span className="sr-only sm:not-sr-only">AIM</span>
         </span>
         {/* px-1 / -mx-1: room inside the scroller for the end pills' focus rings (it clips outlines), with no shift. */}
         <nav className="-mx-1 flex min-w-0 scroll-px-1 items-center gap-0.5 overflow-x-auto px-1 py-1 [scrollbar-width:none] sm:gap-1">

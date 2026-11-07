@@ -81,9 +81,9 @@ describe('<TopBar>', () => {
 
   it('shows the Image Arrow Up glyph beside AIM in the one blue, in place of the old square', () => {
     cy.mount(<TopBar username="admin" active="dashboard" />);
-    cy.contains('span', 'AIM').find('svg[aria-hidden="true"]').should('have.attr', 'viewBox', '0 -960 960 960');
-    cy.contains('span', 'AIM').find('svg').should('have.class', 'text-blue-700');
-    cy.contains('span', 'AIM').find('.bg-blue-600').should('not.exist');
+    cy.get('header > div > span').first().find('svg[aria-hidden="true"]').should('have.attr', 'viewBox', '0 -960 960 960');
+    cy.get('header > div > span').first().find('svg').should('have.class', 'text-blue-700');
+    cy.get('header > div > span').first().find('.bg-blue-600').should('not.exist');
   });
 
   it('touches the session with one /api/state call on mount', () => {
@@ -353,15 +353,15 @@ describe('<TopBar> on a phone', () => {
     }
   }
 
-  // 360 px just fits with login on; at 300 the last pill is clipped to a sliver and at 250 hidden, so the nav must scroll.
-  for (const width of [360, 300, 250]) {
+  // 360 px fits with login on, with room to spare; at 260 and 220 the last pill is clipped or hidden, so the nav must scroll.
+  for (const width of [360, 260, 220]) {
     describe(`at ${width} px with login enabled`, () => {
       beforeEach(() => {
         cy.viewport(width, 740);
         cy.mount(<TopBar username="admin" active="dashboard" />);
       });
 
-      if (width < 360) {
+      if (width < 300) {
         it('scrolls the nav sideways inside its box', () => {
           cy.get(NAV).should(($nav) => {
             expect($nav[0]!.scrollWidth).to.be.greaterThan($nav[0]!.clientWidth);
@@ -408,7 +408,7 @@ describe('<TopBar> on a phone', () => {
 
   // The nav is a scroll container, which clips an outline at its padding box: the end pills' focus
   // rings need room inside it.
-  for (const width of [1280, 300]) {
+  for (const width of [1280, 240]) {
     describe(`the end pills' focus rings at ${width} px`, () => {
       beforeEach(() => {
         cy.viewport(width, 740);
@@ -432,6 +432,23 @@ describe('<TopBar> on a phone', () => {
       });
     });
   }
+
+  describe('the brand', () => {
+    it('is the icon alone below sm, named "AIM" in text', () => {
+      cy.viewport(375, 812);
+      cy.mount(<TopBar username="admin" active="jobs" />);
+      cy.get('header > div > span').first().should(($brand) => {
+        expect($brand[0]!.getBoundingClientRect().width, 'width').to.be.at.most(24);
+        expect($brand.text(), 'text').to.equal('AIM');
+      });
+    });
+
+    it('shows the AIM wordmark from sm up', () => {
+      cy.viewport(1280, 800);
+      cy.mount(<TopBar username="admin" active="jobs" />);
+      cy.contains('header span', 'AIM').should('be.visible');
+    });
+  });
 
   describe('with a long Log out error at 360 px', () => {
     beforeEach(() => {
@@ -460,4 +477,75 @@ describe('<TopBar> on a phone', () => {
       cy.get('[role=alert]').should('have.attr', 'title').and('match', /x{300}$/);
     });
   });
+});
+
+/**
+ * Stand-ins for a wider font stack than this machine's (the Jenkins runner's Linux fonts made the
+ * nav scroll where a Windows font fitted): the same bar with every pill and the wordmark wider.
+ */
+const FONT_STACKS: ReadonlyArray<readonly [string, string]> = [
+  ['the local fonts', ''],
+  ['letter-spacing 0.1em', 'header nav a, header span { letter-spacing: 0.1em; }'],
+  ['text 115% larger', 'header nav a { font-size: 115% !important; }'],
+];
+
+describe('<TopBar> on a 375 px phone with an unread count (the e2e 08-mobile guarantee)', () => {
+  installFakeEventSource();
+
+  beforeEach(() => {
+    cy.intercept('GET', '/api/state', { statusCode: 200, body: emptyState });
+    cy.viewport(375, 812);
+  });
+
+  for (const [name, css] of FONT_STACKS) {
+    describe(`with ${name}`, () => {
+      beforeEach(() => {
+        // The dashboard, so the widest pill is the bold one; one unread, so the bell wears its pill.
+        cy.mount(
+          <PathnameContext.Provider value="/">
+            <style>{css}</style>
+            <EventsProvider initialUnread={1}>
+              <TopBar username="admin" />
+            </EventsProvider>
+          </PathnameContext.Provider>,
+        );
+      });
+
+      it('has every nav pill fully on screen', () => {
+        cy.get(PILL).should(($links) => {
+          const width = $links[0]!.ownerDocument.defaultView!.innerWidth;
+          const edges = $links.toArray().map((a) => a.getBoundingClientRect());
+          expect(edges.map((box) => box.left).filter((left) => left < 0)).to.deep.equal([]);
+          expect(edges.map((box) => box.right).filter((right) => right > width)).to.deep.equal([]);
+        });
+      });
+
+      if (css === '') {
+        it("uses at most 85 % of the room the row leaves the nav, so a 15 % wider font still fits", () => {
+          cy.get(NAV).should(($nav) => {
+            const row = $nav[0]!.parentElement!;
+            const brand = row.children[0]!.getBoundingClientRect();
+            const right = row.children[2]!.getBoundingClientRect();
+            // The nav's -mx-1 takes 4 px back from the gap on each side.
+            const room = right.left - brand.right - 8;
+            expect($nav[0]!.scrollWidth).to.be.at.most(room * 0.85);
+          });
+        });
+      }
+
+      it('has every nav pill inside the nav, which needs no scrolling', () => {
+        cy.get(NAV).should(($nav) => {
+          expect($nav[0]!.scrollWidth).to.be.at.most($nav[0]!.clientWidth);
+        });
+      });
+
+      it('keeps the bell on the pills\' row', () => {
+        rectOf(PILL).then((pillBox) => {
+          rectOf(BELL).should((bellBox) => {
+            expect(Math.abs(centreOf(bellBox) - centreOf(pillBox))).to.be.at.most(1);
+          });
+        });
+      });
+    });
+  }
 });

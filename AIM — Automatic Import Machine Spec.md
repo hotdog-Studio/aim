@@ -819,7 +819,7 @@ The UI is the Next.js App Router frontend, styled with plain Tailwind and no com
 Old-school dev-tool style: dense, plain, fast. Think a tidy Jenkins or router admin page, not a SaaS dashboard.
 
 - Tailwind CSS only. A handful of hand-written primitives live in `components/ui/`: Button, Badge, Table, Details, Field, ProgressBar.
-- Top bar, one line: "AIM" on the left, text links `Dashboard · Jobs · Cards · Settings` (active one bold), and on the right the username, a bell with its unread count and a Log out icon button, each with a text name and a tooltip ("Notifications, 3 unread", "Log out"). The bell is a link to the Notifications page, with a red count that is hidden at zero and reads "99+" above 99. The four sections stay text links: no sidebar, no icon-only nav, no hamburger; the bar never wraps: on a phone the username is hidden (Log out's tooltip and description still name the user), the pills tighten, and where they still do not fit the links scroll sideways in their own row so the bell and Log out stay beside them.
+- Top bar, one line: "AIM" on the left, text links `Dashboard · Jobs · Cards · Settings` (active one bold), and on the right the username, a bell with its unread count and a Log out icon button, each with a text name and a tooltip ("Notifications, 3 unread", "Log out"). The bell is a link to the Notifications page, with a red count that is hidden at zero and reads "99+" above 99. The four sections stay text links: no sidebar, no icon-only nav, no hamburger; the bar never wraps: on a phone (below `sm`) the "AIM" wordmark shows as its icon alone (still named "AIM" in text) and the username is hidden (Log out's tooltip and description still name the user), the pills tighten and shrink to 13 px so that all four fit a 375 px screen with login on and an unread count, and where they still do not fit the links scroll sideways in their own row so the bell and Log out stay beside them.
 - Type: the system UI font at 14px for text, and `font-mono` for paths, filenames, sizes, hashes, IDs and log lines.
 - Colour: neutral `zinc` greys, 1px borders, `rounded-sm` corners. No shadows, gradients or decorative animation; the progress bar is the only motion. One accent (blue) for links and primary buttons; red marks only the unread count, the red dot on the tab icon and the error level of a toast, a notification and a failed badge, and never alone (the count is a number, the level a word).
 - Status colour only on badges: green ok or safe to remove, amber partial or skipped, red failed, grey ignored.
@@ -829,7 +829,7 @@ Old-school dev-tool style: dense, plain, fast. Think a tidy Jenkins or router ad
 - **Mobile is zero extra work:**
   - One centred column (`max-w-5xl px-4`).
   - Wide tables sit in an `overflow-x-auto` wrapper and scroll sideways.
-  - The top bar never wraps: below `sm` the nav compacts and, where it still does not fit, scrolls sideways inside its row.
+  - The top bar never wraps: below `sm` the brand is its icon alone, the nav compacts and, where it still does not fit, scrolls sideways inside its row.
   - No mobile-specific layouts or components, and no breakpoints beyond the top bar's `sm` (where the username hides and the pills loosen).
 
 **See details… (progressive disclosure)**
