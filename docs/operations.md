@@ -869,8 +869,11 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
 
 - A folder exporter whose root is inside the drop folder, or holds it, would bring its own copies
   back as drop cards. Settings refuses to save one, with the error under the root or videos root
-  field. One already in the stored settings (saved before the drop folder was set up) is logged at
-  start-up and raises a `system.error`.
+  field. One already in the stored settings (saved before the drop folder was set up) is logged and
+  raises a `system.error`, and the drop folder is left out until the roots are apart: it holds for
+  `AIM_DROP_DIR` and for every `drop` source instance alike, and the error reads
+  `Source "<name>" (drop): exporter <name> root <root> overlaps the drop folder <dir>`. The other
+  sources keep running.
 - AIM compares the paths inside the container. Keep the host folders apart as well: an export
   folder bound from a path under `/srv/photos/drop` on the host comes back as drop cards all the
   same.

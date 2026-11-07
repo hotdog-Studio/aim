@@ -1,5 +1,6 @@
 import type { SourceDeps, SourceRunner } from '@aim/core/plugins';
 import type { AppSettings, SourceInstance } from '@aim/core/settings';
+import { dropRootMessage, dropRootProblems } from '../drop-roots.ts';
 import { messageOf } from '../errors.ts';
 import type { PluginRegistry } from '../plugins/registry.ts';
 import type { DropSource } from './drop.ts';
@@ -131,13 +132,14 @@ export class SourceSet {
    */
   private instance(instance: SourceInstance): Built | undefined {
     const earlier = this.built.get(instance.id);
-    const signature = JSON.stringify([instance.type, instance.config]);
+    const clashes = this.rootClashes(instance);
+    const signature = JSON.stringify([instance.type, instance.config, clashes]);
     if (earlier?.signature === signature) {
       earlier.entry.name = instance.name;
       return earlier;
     }
     if (earlier !== undefined) this.retire(earlier.entry);
-    const made = this.create(instance, signature);
+    const made = this.create(instance, signature, clashes);
     if (made === undefined) return undefined;
     this.built.set(instance.id, made);
     this.reported.delete(instance.id);
@@ -145,7 +147,7 @@ export class SourceSet {
     return made;
   }
 
-  private create(instance: SourceInstance, signature: string): Built | undefined {
+  private create(instance: SourceInstance, signature: string, clashes: string[]): Built | undefined {
     const { registry, run, log } = this.deps;
     const type = registry.sources.get(instance.type);
     if (type === undefined) {
@@ -156,6 +158,11 @@ export class SourceSet {
     if (!parsed.success) {
       const issues = parsed.error.issues.map((i) => `${i.path.join('.') || 'config'}: ${i.message}`).join('; ');
       this.fail(instance, signature, `its settings are not valid (${issues})`);
+      return undefined;
+    }
+    if (clashes.length > 0) {
+      // Its exports would come back as cards (spec: Drop source, Edges): left out like a config that fails its schema.
+      if (this.fail(instance, signature, clashes.join('; '))) for (const line of clashes) log(`settings: ${line}`);
       return undefined;
     }
     const deps: SourceDeps = { run, log };
@@ -172,11 +179,22 @@ export class SourceSet {
   }
 
   /** One `system.error` for this instance with these settings and this problem, however often the settings are read. */
-  private fail(instance: SourceInstance, signature: string, problem: string): void {
+  private fail(instance: SourceInstance, signature: string, problem: string): boolean {
     const key = `${signature}\0${problem}`;
-    if (this.reported.get(instance.id) === key) return;
+    if (this.reported.get(instance.id) === key) return false;
     this.reported.set(instance.id, key);
     this.deps.report(`Source "${instance.name}" (${instance.type}): ${problem}`);
+    return true;
+  }
+
+  /**
+   * For a drop instance (the stored ones and the environment's alike): each folder exporter root, enabled
+   * or not, that lies in its `dir` or holds it, as the log and the error say it. Nothing for any other type.
+   */
+  private rootClashes(instance: SourceInstance): string[] {
+    const { dir } = instance.config;
+    if (instance.type !== 'drop' || typeof dir !== 'string' || dir === '') return [];
+    return dropRootProblems(this.deps.settings(), dir).map((problem) => dropRootMessage(problem, dir));
   }
 
   /** Retires the built entries no longer in use, and forgets the problems of instances that are gone. */

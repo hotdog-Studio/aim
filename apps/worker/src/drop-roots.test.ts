@@ -1,12 +1,11 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { migrateDb, notificationLog, openDb, settings } from '@aim/core/db';
-import type { NotifyEvent } from '@aim/core/notifications';
+import { migrateDb, notificationLog, notifications, openDb, settings } from '@aim/core/db';
 import { createWorker } from './app.ts';
 import type { WorkerHandle } from './app.ts';
-import { dropRootProblems, reportDropRoots } from './drop-roots.ts';
+import { dropRootMessage, dropRootProblems } from './drop-roots.ts';
 
 const DROP = path.resolve('/srv/photos/drop');
 
@@ -59,23 +58,11 @@ describe('dropRootProblems (review focus 5)', () => {
   });
 });
 
-describe('reportDropRoots', () => {
-  it('logs each overlap and raises it as a system.error', () => {
-    const lines: string[] = [];
-    const events: NotifyEvent[] = [];
+describe('dropRootMessage', () => {
+  it('names the exporter, its root and the drop folder', () => {
     const root = path.join(DROP, 'out');
-    const at = new Date('2026-11-05T12:00:00Z');
-    reportDropRoots({ exporters: [folder('NAS', { root })] }, DROP, (line) => lines.push(line), (ev) => events.push(ev), at);
-    expect(lines).toEqual([`settings: exporter NAS root ${root} overlaps the drop folder ${DROP}`]);
-    expect(events).toEqual([
-      { name: 'system.error', at: '2026-11-05T12:00:00.000Z', message: `exporter NAS root ${root} overlaps the drop folder ${DROP}` },
-    ]);
-  });
-
-  it('checks nothing while no drop folder is set', () => {
-    const said: string[] = [];
-    reportDropRoots({ exporters: [folder('NAS', { root: DROP })] }, undefined, (line) => said.push(line), (ev) => said.push(ev.name));
-    expect(said).toEqual([]);
+    const [problem] = dropRootProblems({ exporters: [folder('NAS', { root })] }, DROP);
+    expect(dropRootMessage(problem!, DROP)).toBe(`exporter NAS root ${root} overlaps the drop folder ${DROP}`);
   });
 });
 
@@ -116,5 +103,47 @@ describe('a stored root that overlaps the drop folder at start-up', () => {
     // The notifier's type is unknown, so the delivery fails at once: its log row is the trace.
     const sent = worker.db.select().from(notificationLog).where(eq(notificationLog.event, 'system.error')).all();
     expect(sent.map((n) => n.notifier_id)).toEqual(['pager']);
+    // One path for every drop instance: the one that clashes is left out, not run beside the warning.
+    expect(worker.drop).toBeUndefined();
+    expect(worker.sources.entries().map((e) => e.instance)).toEqual(['upload']);
+  });
+
+  /** A worker whose stored settings hold a folder exporter at `root` and one stored drop instance over `dropDir`. */
+  async function startWithStoredDrop(root: string, dropDir: string): Promise<WorkerHandle> {
+    const db = openDb(path.join(dir, 'aim.db'));
+    try {
+      migrateDb(db);
+      const doc = {
+        version: 1,
+        exporters: [{ id: 'nas', type: 'folder', name: 'NAS', enabled: true, order: 0, config: { root } }],
+        notifiers: [{ id: 'pager', type: 'recorder', name: 'Pager', events: ['system.error'] }],
+        sources: [{ id: 'phone-sync', type: 'drop', name: 'Phone sync', config: { dir: dropDir } }],
+      };
+      db.insert(settings).values({ key: 'app', value: JSON.stringify(doc) }).run();
+    } finally {
+      db.sqlite.close();
+    }
+    return createWorker({ configDir: dir, port: 0, log: () => undefined, env: { TZ: 'UTC' } });
+  }
+
+  it('leaves out a stored drop instance whose dir holds an exporter root, with one system.error', async () => {
+    const dropDir = path.join(dir, 'drop');
+    await mkdir(dropDir, { recursive: true });
+    worker = await startWithStoredDrop(path.join(dropDir, 'imported'), dropDir);
+    await worker.notify.drain();
+    expect(worker.sources.entries().map((e) => e.instance)).toEqual(['upload']);
+    const sent = worker.db.select().from(notificationLog).where(eq(notificationLog.event, 'system.error')).all();
+    expect(sent.map((n) => n.notifier_id)).toEqual(['pager']);
+    const [entry] = worker.db.select().from(notifications).where(eq(notifications.event, 'system.error')).all();
+    expect(entry?.body).toBe(`Source "Phone sync" (drop): exporter NAS root ${path.join(dropDir, 'imported')} overlaps the drop folder ${dropDir}`);
+  });
+
+  it('polls a stored drop instance whose dir clashes with no exporter root', async () => {
+    const dropDir = path.join(dir, 'drop');
+    await mkdir(dropDir, { recursive: true });
+    worker = await startWithStoredDrop(path.join(dir, 'imported'), dropDir);
+    await worker.notify.drain();
+    expect(worker.sources.entries().map((e) => e.instance)).toEqual(['phone-sync', 'upload']);
+    expect(worker.db.select().from(notifications).where(eq(notifications.event, 'system.error')).all()).toEqual([]);
   });
 });

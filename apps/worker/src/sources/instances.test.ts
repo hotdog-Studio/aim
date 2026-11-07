@@ -40,18 +40,22 @@ function setup(extra: Array<(made: Made[]) => SourceType> = [], env: NodeJS.Proc
   for (const type of extra) registry.register(type(made));
   let doc: AppSettings = defaultSettings();
   const reports: string[] = [];
+  const logs: string[] = [];
   const set = new SourceSet({
     registry,
     settings: () => doc,
     env,
     run: () => Promise.reject(new Error('no commands in this test')),
-    log: () => undefined,
+    log: (line) => logs.push(line),
     report: (message) => reports.push(message),
   });
   const save = (sources: unknown): void => {
     doc = parseSettings({ ...doc, sources });
   };
-  return { set, made, reports, save, registry };
+  const replace = (next: AppSettings): void => {
+    doc = next;
+  };
+  return { set, made, reports, logs, save, registry, replace };
 }
 
 describe('SourceSet', () => {
@@ -233,6 +237,20 @@ describe('SourceSet', () => {
     expect(set.entries().map((e) => [e.instance, e.name])).toEqual([['a', 'A'], [ENV_DROP_INSTANCE, 'Drop folder'], ['upload', 'Upload']]);
     expect(set.drop?.kind).toBe('drop');
     expect(set.entries()[1]?.flow).toBe('drop');
+  });
+
+  it('leaves out a drop instance whose dir holds a folder exporter root, once, logs each clash, and builds it once the root moves', () => {
+    const { set, reports, logs, replace } = setup();
+    const drop = [{ id: 'phone', type: 'drop', name: 'Phone sync', config: { dir: '/srv/drop' } }];
+    const folder = (root: string) => ({ id: 'nas', type: 'folder', name: 'NAS', config: { root } });
+    replace(parseSettings({ exporters: [folder('/srv/drop/out')], sources: drop }));
+    expect(set.entries().map((e) => e.instance)).toEqual([]);
+    set.entries();
+    expect(reports).toEqual(['Source "Phone sync" (drop): exporter NAS root /srv/drop/out overlaps the drop folder /srv/drop']);
+    expect(logs).toEqual(['settings: exporter NAS root /srv/drop/out overlaps the drop folder /srv/drop']);
+    replace(parseSettings({ exporters: [folder('/srv/inbox')], sources: drop }));
+    expect(set.entries().map((e) => e.instance)).toEqual(['phone']);
+    expect(reports).toHaveLength(1);
   });
 
   it('gives a drop-in source no flow, even when its source claims one', () => {

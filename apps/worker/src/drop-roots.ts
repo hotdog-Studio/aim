@@ -1,5 +1,4 @@
 import path from 'node:path';
-import type { NotifyEvent } from '@aim/core/notifications';
 import type { AppSettings } from '@aim/core/settings';
 import { FolderConfigSchema } from './exporters/folder.ts';
 
@@ -50,21 +49,7 @@ export function dropRootProblems(settings: Pick<AppSettings, 'exporters'>, dropD
   });
 }
 
-/**
- * Start-up: settings saved before `AIM_DROP_DIR` was set are loaded as they are, so each overlap is
- * logged and raised as a `system.error` for the notifiers. With no drop folder there is none.
- */
-export function reportDropRoots(
-  settings: Pick<AppSettings, 'exporters'>,
-  dropDir: string | undefined,
-  log: (line: string) => void,
-  notify: (ev: NotifyEvent) => void,
-  now = new Date(),
-): void {
-  if (dropDir === undefined) return;
-  for (const problem of dropRootProblems(settings, dropDir)) {
-    const message = `exporter ${problem.name} root ${problem.root} overlaps the drop folder ${dropDir}`;
-    log(`settings: ${message}`);
-    notify({ name: 'system.error', at: now.toISOString(), message });
-  }
+/** What a problem is called in the log and in the `system.error`: the exporter, its root and the drop folder. */
+export function dropRootMessage(problem: DropRootProblem, dropDir: string): string {
+  return `exporter ${problem.name} root ${problem.root} overlaps the drop folder ${dropDir}`;
 }

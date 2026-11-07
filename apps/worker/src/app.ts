@@ -13,7 +13,6 @@ import { Bus } from './bus.ts';
 import { makeCommands } from './commands.ts';
 import { endExiftool } from './dates.ts';
 import { DEVICE_REMOVED, DeviceManager } from './devices.ts';
-import { reportDropRoots } from './drop-roots.ts';
 import { storedDropStates } from './drop-state.ts';
 import { messageOf } from './errors.ts';
 import { folderRoots } from './exporters/folder.ts';
@@ -336,9 +335,9 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     reportSourceProblem = (message) => notify.dispatch({ name: 'system.error', at: new Date().toISOString(), message });
     for (const message of earlyProblems) reportSourceProblem(message);
     reportInterrupted(db, interrupted, notify);
-    // Settings saved before AIM_DROP_DIR was set never met the save-time check (review focus 5).
+    // Settings saved before a drop folder was set never met the save-time check (review focus 5): the source set
+    // left such a drop folder out and reported it (sources/instances.ts).
     const dropDir = env.AIM_DROP_DIR || undefined;
-    reportDropRoots(settings.get(), dropDir, log, (ev) => notify.dispatch(ev));
     // A changed health or paused reaches open streams as a fresh state frame; the stream itself
     // sends one only when it opens.
     const pushState = (): void => bus.emit({ type: 'state', state: state() });
