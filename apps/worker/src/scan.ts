@@ -305,15 +305,24 @@ function dueInstances(f: SourceFile, copying: readonly string[], opts: ClassifyO
   return copying.filter((id) => exporters?.has(id) !== true);
 }
 
+/** A file at the volume's top level, beside its folders. */
+const isTopLevel = (f: SourceFile): boolean => !f.relpath.includes('/');
+
+/**
+ * Whether the volume has a camera root at its top level (a folder of `CAMERA_ROOTS`, or a RED `.RDM` folder): only then are
+ * its top-level files part of the card (R522), like a P2 card's `LASTCLIP.TXT` beside `CONTENTS`.
+ */
+const hasTopLevelRoot = (files: readonly SourceFile[]): boolean => files.some((f) => !isTopLevel(f) && isCameraPath(f.relpath));
+
 /**
  * Marks the files under a camera root that nothing else claimed (still `ignored` / `file_type` after the sidecars were
- * attached: not media, not a sidecar, not hidden) as support (R482). They stay `ignored`; `support.due` says which of the
- * instances that copy every file (`copying`) still lack them.
+ * attached: not media, not a sidecar, not hidden) as support (R482), and with `topLevel` the volume's own top-level files
+ * too (R522). They stay `ignored`; `support.due` says which of the instances that copy every file (`copying`) still lack them.
  */
-function markSupport(files: ScannedFile[], copying: readonly string[], opts: ClassifyOptions): void {
+function markSupport(files: ScannedFile[], copying: readonly string[], opts: ClassifyOptions, topLevel: boolean): void {
   for (const f of files) {
     const c = f.classification;
-    if (c.status !== 'ignored' || c.reason !== 'file_type' || !isCameraPath(f.relpath)) continue;
+    if (c.status !== 'ignored' || c.reason !== 'file_type' || !(isCameraPath(f.relpath) || (topLevel && isTopLevel(f)))) continue;
     f.classification = { status: 'ignored', reason: 'support' };
     f.support = { due: dueInstances(f, copying, opts) };
   }
@@ -324,7 +333,7 @@ function markSupport(files: ScannedFile[], copying: readonly string[], opts: Cla
  * scan only if it turns out to belong to a clip inside them (a Blackmagic card's `.sidecar`, whose name no root holds).
  */
 function couldPairInside(f: SourceFile): boolean {
-  return f.readError === undefined && !f.relpath.includes('/') && pairedExtensions.has(extOf(f.relpath));
+  return f.readError === undefined && isTopLevel(f) && pairedExtensions.has(extOf(f.relpath));
 }
 
 /** The listing reports the card root itself (`.`) as unreadable: nothing on the card can be trusted. */
@@ -360,13 +369,28 @@ export async function scanVolume(
   const entryOpts = { ...opts, volumeId: session.volumeId, bySizeMtime };
   const files: ScannedFile[] = [];
   const outside: ScannedFile[] = [];
+  // Top-level regular files beside the camera roots: kept aside like the ones that may pair, listed only as support (R522).
+  const topLevel: ScannedFile[] = [];
   for await (const f of session.list()) {
     if (isRootFailure(f)) throw new Error(`Cannot read the card: ${f.readError}`);
     if (!opts.requireDcim || inCameraRoots(f)) files.push(scanEntry(f, entryOpts));
-    else if (couldPairInside(f)) outside.push(scanEntry(f, entryOpts));
+    else if (f.readError === undefined && isTopLevel(f)) {
+      const entry = scanEntry(f, entryOpts);
+      topLevel.push(entry);
+      if (couldPairInside(f)) outside.push(entry);
+    }
   }
   files.sort((a, b) => compareCodeUnits(a.relpath, b.relpath));
   const joined = attachSidecars(files, opts.extensions, opts.sidecars, outside);
-  if (opts.supportInstances !== undefined) markSupport(files, opts.supportInstances, entryOpts);
-  return joined.length === 0 ? files : [...files, ...joined].sort((a, b) => compareCodeUnits(a.relpath, b.relpath));
+  const asSupport: ScannedFile[] = [];
+  if (opts.supportInstances !== undefined) {
+    const withTopLevel = hasTopLevelRoot(files);
+    markSupport(files, opts.supportInstances, entryOpts, withTopLevel);
+    if (withTopLevel) {
+      markSupport(topLevel, opts.supportInstances, entryOpts, true);
+      asSupport.push(...topLevel.filter((f) => f.support !== undefined));
+    }
+  }
+  const extra = [...joined, ...asSupport];
+  return extra.length === 0 ? files : [...files, ...extra].sort((a, b) => compareCodeUnits(a.relpath, b.relpath));
 }

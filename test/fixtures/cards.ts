@@ -135,7 +135,7 @@ export const CARDS: Record<string, CardSpec> = {
     ],
   },
   p2: {
-    purpose: 'A Panasonic P2 card: CONTENTS/VIDEO, AUDIO, CLIP, PROXY and ICON, and CONTENTS/LASTCLIP.TXT.',
+    purpose: 'A Panasonic P2 card: CONTENTS/VIDEO, AUDIO, CLIP, PROXY and ICON, LASTCLIP.TXT at the root.',
     files: [
       { path: 'CONTENTS/VIDEO/0001AB.MXF', mtime: OCT_23, bytes: 'video' },
       { path: 'CONTENTS/AUDIO/0001AB00.MXF', mtime: OCT_23, bytes: 'audio0' },
@@ -143,7 +143,7 @@ export const CARDS: Record<string, CardSpec> = {
       { path: 'CONTENTS/CLIP/0001AB.XML', mtime: OCT_23, bytes: '<P2Main/>' },
       { path: 'CONTENTS/PROXY/0001AB.MP4', mtime: OCT_23, bytes: 'proxy' },
       { path: 'CONTENTS/ICON/0001AB.BMP', mtime: OCT_23, bytes: 'icon' },
-      { path: 'CONTENTS/LASTCLIP.TXT', mtime: OCT_23, bytes: '0001AB' },
+      { path: 'LASTCLIP.TXT', mtime: OCT_23, bytes: '0001AB' },
     ],
   },
   xdroot: {

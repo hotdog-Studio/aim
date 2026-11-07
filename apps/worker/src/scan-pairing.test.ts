@@ -345,7 +345,7 @@ describe('support files (R482)', () => {
   const supportOf = (files: ScannedFile[]): string[] => files.filter((x) => x.support !== undefined).map((x) => x.relpath);
 
   it.each([
-    ['p2', ['CONTENTS/LASTCLIP.TXT']],
+    ['p2', ['LASTCLIP.TXT']],
     ['sony-xavc', ['PRIVATE/M4ROOT/MEDIAPRO.XML']],
     ['xdroot', ['XDROOT/DISCMETA.XML', 'XDROOT/MEDIAPRO.XML']],
     ['canon-cinema', ['CONTENTS/CLIPS001/A001C001_261023AB_CANON/A001C001_261023AB_CANON.CIF']],
@@ -384,6 +384,42 @@ describe('support files (R482)', () => {
   it('leaves a file outside the camera roots alone, and the top-level files of a card without roots', async () => {
     const out = await scanStub(['Backup/notes.txt', 'DCIM/100A/notes.txt'], { ...marking, requireDcim: false });
     expect(supportOf(out)).toEqual(['DCIM/100A/notes.txt']);
+  });
+
+  describe('top-level files of a volume with a camera root (R522)', () => {
+    it('lists a regular file beside a DCIM root as support, and no hidden one, no importable one and no sidecar-less folder', async () => {
+      const out = await scanStub(['DCIM/100A/A.JPG', 'NOTES.TXT', '.Trashes', '._NOTES.TXT', 'REC001.MP4', 'Backup/b.txt'], marking);
+      expect(out.map((x) => x.relpath)).toEqual(['DCIM/100A/A.JPG', 'NOTES.TXT']);
+      expect(byPath(out, 'NOTES.TXT')).toMatchObject({ classification: { status: 'ignored', reason: 'support' }, support: { due: ['mirror'] } });
+    });
+
+    it('lists a P2 card’s LASTCLIP.TXT at the card root', async () => {
+      const out = await scanCard('p2', marking);
+      expect(byPath(out, 'LASTCLIP.TXT').classification).toEqual({ status: 'ignored', reason: 'support' });
+    });
+
+    it('returns no row for the top-level files of a volume without a camera root, as before', async () => {
+      const out = await scanStub(['Backup/a.JPG', 'NOTES.TXT', 'REC001.MP4'], marking);
+      expect(out).toEqual([]);
+    });
+
+    it('returns none without the option, and none for a Blackmagic card, whose clips sit at the top level', async () => {
+      const plain = await scanStub(['DCIM/100A/A.JPG', 'NOTES.TXT'], defaults);
+      const braw = await scanStub(['A_C0001.braw', 'A_C0001.sidecar', 'NOTES.TXT'], marking);
+      expect([plain.map((x) => x.relpath), braw.map((x) => x.relpath)]).toEqual([['DCIM/100A/A.JPG'], ['A_C0001.braw', 'A_C0001.sidecar']]);
+    });
+
+    it('marks them in a whole-volume scan too (a retry), and leaves a sidecar a sidecar', async () => {
+      const out = await scanStub(['DCIM/100A/A.JPG', 'NOTES.TXT', 'Backup/b.txt'], { ...marking, requireDcim: false });
+      expect(out.map((x) => [x.relpath, x.support !== undefined])).toEqual([['Backup/b.txt', false], ['DCIM/100A/A.JPG', false], ['NOTES.TXT', true]]);
+    });
+
+    it('is due the instances without a record, like any support file', async () => {
+      const known = new Map<string, ImportedEntry>([[dedupeKey('vol', 'NOTES.TXT', 10, 100), { jobId: 3, exporters: new Set(['a']) }]]);
+      const two = { ...marking, supportInstances: ['a', 'b'] };
+      const out = await scanStub(['DCIM/100A/A.JPG', 'NOTES.TXT'], { ...two, imported: known });
+      expect(byPath(out, 'NOTES.TXT').support?.due).toEqual(['b']);
+    });
   });
 
   it('marks nothing without the option: an upload sends no camera folders, so a file there stays file_type', async () => {

@@ -803,13 +803,13 @@ describe('card mirror and copy_all_files (Task 96)', () => {
     it('lays a clip, its sidecars and a support file out exactly as the card has them', async () => {
       const ctx = context();
       const clip = await p2Clip();
-      const lastclip = await support('CONTENTS/LASTCLIP.TXT', '0001AB');
+      const lastclip = await support('LASTCLIP.TXT', '0001AB');
       await runExport({ ...MIRROR, copy_all_files: true }, [clip, lastclip], ctx);
       const files = (await readdir(mirrored(ctx, clip), { recursive: true, withFileTypes: true }))
         .filter((e) => e.isFile())
         .map((e) => path.relative(mirrored(ctx, clip), path.join(e.parentPath, e.name)).split(path.sep).join('/'))
         .sort((a, b) => a.localeCompare(b));
-      expect(files).toEqual([...P2_SIDECARS, P2, 'CONTENTS/LASTCLIP.TXT'].sort((a, b) => a.localeCompare(b)));
+      expect(files).toEqual([...P2_SIDECARS, P2, 'LASTCLIP.TXT'].sort((a, b) => a.localeCompare(b)));
     });
 
     it('copies each file’s own bytes and time', async () => {
@@ -889,9 +889,22 @@ describe('card mirror and copy_all_files (Task 96)', () => {
     });
 
     it('under a date layout land in the folder a media file of their date would get, then at their card path, under the card’s name (R521)', async () => {
-      const file = await support('CONTENTS/LASTCLIP.TXT', '0001AB');
+      const file = await support('LASTCLIP.TXT', '0001AB');
       const [result] = await runExport({ copy_all_files: true, filename_template: '{date}_{filename}', lowercase_ext: true }, [file]);
+      expect(result?.location).toBe(dated('LASTCLIP.TXT'));
+    });
+
+    it('under a date layout keep their folders on the card below the dated folder', async () => {
+      const file = await support('CONTENTS/LASTCLIP.TXT', '0001AB');
+      const [result] = await runExport({ copy_all_files: true }, [file]);
       expect(result?.location).toBe(dated('CONTENTS', 'LASTCLIP.TXT'));
+    });
+
+    it('at the card root land at the card folder of the mirror, with nothing between', async () => {
+      const ctx = context();
+      const file = await support('LASTCLIP.TXT', '0001AB');
+      const [result] = await runExport({ ...MIRROR, copy_all_files: true }, [file], ctx);
+      expect(result?.location).toBe(mirrored(ctx, file, 'LASTCLIP.TXT'));
     });
 
     it('under a layout that holds {card_path} follow the template alone', async () => {

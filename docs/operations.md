@@ -664,12 +664,14 @@ preset in Settings for a Folder instance.
 - Everything the card has under its camera folders comes along: the clips, every sidecar and proxy, each at its own
   folder (a P2 card's `CLIP`, `AUDIO`, `ICON` and `PROXY`; Sony's `SUB`), and the **support files** (Sony's
   `MEDIAPRO.XML`, P2's `LASTCLIP.TXT`, an AVCHD card's playlists and index, a Canon `.CIF`), which the other layouts
-  leave out. A spanned clip (P2, XF-AVC, AVCHD, GoPro chapters, RED segments) stays together. A file in a hidden
-  folder, or outside the camera folders, is not copied.
+  leave out, and the regular files at the card's root beside the camera folders (P2's `LASTCLIP.TXT`, which sits
+  next to `CONTENTS`). A spanned clip (P2, XF-AVC, AVCHD, GoPro chapters, RED segments) stays together. A hidden
+  file, a folder outside the camera folders and a card with no camera folder at its root are not copied. A card
+  copied into a subfolder of a drop folder does not get the files beside its camera folders.
 - The **Copy every file of the card** option (`copy_all_files`) is what copies the sidecars and the support files.
   Choosing the preset turns it on; you can turn it off (the preset then keeps the tree for the clips and their
   essential audio files only) or turn it on under another preset. A support file under a date layout lands in the
-  folder a photo of its modified date would, then at its folders on the card (`2026/2026-10-23/CONTENTS/LASTCLIP.TXT`),
+  folder a photo of its modified date would, then at its folders on the card (`2026/2026-10-23/XDROOT/MEDIAPRO.XML`; a file at the card's root has no folder to add),
   under the card's own name.
 - The preset ignores `videos_root`, `audio_root`, `split_kind` and the RAW subfolder, and Settings hides them while it
   is chosen: the tree is copied whole under `root`.

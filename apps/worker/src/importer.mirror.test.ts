@@ -157,7 +157,7 @@ describe('the card-mirror layout through the worker', () => {
     it('names the card folder by the import date and the card, with the card’s own folders inside', async () => {
       const folderName = path.basename(await mirrorFolder(nas));
       expect(folderName).toMatch(/^\d{4}-\d{2}-\d{2} p2$/);
-      expect(await tree(await mirrorFolder(nas))).toContain('CONTENTS/LASTCLIP.TXT');
+      expect(await tree(await mirrorFolder(nas))).toContain('LASTCLIP.TXT');
     });
 
     it('gives a date-layout instance of the same job no support file, and the other exporters none', async () => {
@@ -167,7 +167,7 @@ describe('the card-mirror layout through the worker', () => {
 
     it('lists the support file as ignored, counts the clip as the only file, and counts every byte', async () => {
       expect(statusByPath(worker, job.id)).toMatchObject({
-        'CONTENTS/LASTCLIP.TXT': 'ignored/support',
+        'LASTCLIP.TXT': 'ignored/support',
         'CONTENTS/VIDEO/0001AB.MXF': 'imported',
         'CONTENTS/CLIP/0001AB.XML': 'ignored/sidecar',
       });
@@ -177,8 +177,8 @@ describe('the card-mirror layout through the worker', () => {
 
     it('indexes the support file like the media, once per instance that copied it', async () => {
       const indexed = worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, 'fake-p2')).all().map((r) => r.relpath);
-      expect(indexed).toContain('CONTENTS/LASTCLIP.TXT');
-      const support = filesOf(worker, job.id).find((f) => f.relpath === 'CONTENTS/LASTCLIP.TXT')!;
+      expect(indexed).toContain('LASTCLIP.TXT');
+      const support = filesOf(worker, job.id).find((f) => f.relpath === 'LASTCLIP.TXT')!;
       const results = worker.db.select().from(exportResults).where(eq(exportResults.file_rowid, support.id)).all();
       expect(results.map((r) => `${r.exporter_id}:${r.status}`)).toEqual(['mirror:done']);
     });
@@ -275,12 +275,12 @@ describe('the card-mirror layout through the worker', () => {
     } finally {
       spy.mockRestore();
     }
-    const before = [first.status, first.files_failed, first.photos, statusByPath(worker, first.id)['CONTENTS/LASTCLIP.TXT']];
+    const before = [first.status, first.files_failed, first.photos, statusByPath(worker, first.id)['LASTCLIP.TXT']];
     const id = await requestRetry({ db: worker.db, devices: worker.devices, queue: worker.queue }, first.id);
     await worker.queue.drain();
     const retry = worker.db.select().from(jobs).where(eq(jobs.id, id)).get()!;
     expect(before).toEqual(['partial', 1, 0, 'failed/support']);
-    expect([retry.status, statusByPath(worker, id)['CONTENTS/LASTCLIP.TXT'], await text(path.join(await mirrorFolder(nas), 'CONTENTS', 'LASTCLIP.TXT'))]).toEqual([
+    expect([retry.status, statusByPath(worker, id)['LASTCLIP.TXT'], await text(path.join(await mirrorFolder(nas), 'LASTCLIP.TXT'))]).toEqual([
       'success',
       'ignored/support',
       '0001AB',
@@ -292,6 +292,6 @@ describe('the card-mirror layout through the worker', () => {
     configure(worker, [folder('dates', nas, { copy_all_files: true })]);
     await importCard(worker, 'fake-p2-dates');
     const beside = ['0001AB.BMP', '0001AB.MP4', '0001AB.MXF', '0001AB.XML', '0001AB00.MXF', '0001AB01.MXF'].map((n) => `2026/2026-10-23/${n}`);
-    expect(await tree(nas)).toEqual([...beside, '2026/2026-10-23/CONTENTS/LASTCLIP.TXT'].sort(byName));
+    expect(await tree(nas)).toEqual([...beside, '2026/2026-10-23/LASTCLIP.TXT'].sort(byName));
   });
 });
