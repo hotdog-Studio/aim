@@ -95,9 +95,9 @@ const DropConfigSchema = z.object({
     title: 'Keeps receiving files',
     description: 'For a folder a camera keeps pushing files into (FTP): each file is imported once it stops growing, in batches.',
   }),
-  continuous_interval_s: z.number().int().min(5).max(3600).default(60).meta({
+  continuous_interval_s: z.number().int().min(15).max(3600).default(60).meta({
     title: 'Seconds between batches',
-    description: 'How often a folder that keeps receiving files is checked and what is ready imported; a file is ready after two checks without change.',
+    description: 'How often a folder that keeps receiving files is checked and what is ready imported; a file is ready after two checks without change, so a pause in an upload longer than this reads as finished.',
   }),
 });
 

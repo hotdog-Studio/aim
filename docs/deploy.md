@@ -12,9 +12,11 @@ git clone https://github.com/hotdog-Studio/aim.git && cd aim
 docker compose up -d --build
 ```
 
-Then open `http://<host>:8090` and create the login on `/setup`. To create the login from the
-environment instead, uncomment `AIM_USERNAME` and `AIM_PASSWORD` (8 characters or more) in
-`docker-compose.yml`: that user is created or reset on every start, and `/setup` is closed.
+Then open `http://<host>:8090`. As shipped, `docker-compose.yml` has `AIM_USERNAME=` empty, which
+turns the login off: every request runs as an anonymous user, which suits a home network only. To
+have a login, delete that line and create it on `/setup`, or set `AIM_USERNAME` to a name and
+uncomment `AIM_PASSWORD` (8 characters or more): that user is created or reset on every start, and
+`/setup` is closed.
 
 `docker-compose.yml` mounts:
 
@@ -85,7 +87,32 @@ If a camera logs in and the transfer then hangs, the passive ports are the first
 | `30000-30009:30000-30009` and `FTP_PASSIVE_PORTS: 30000:30009` | the data connections of passive mode. Both sides have to name the same range, and the host's firewall has to let it through. The image allows 5 clients at once (`FTP_MAX_CLIENTS`); a bigger number needs a bigger range. |
 | `PUBLICHOST` | the address the server tells a camera to connect to for data. A wrong address connects and then hangs. |
 | `FTP_USER_NAME`, `FTP_USER_PASS`, `FTP_USER_HOME` | one user, locked into its home folder. |
-| `/srv/photos/drop:/home/ftpusers` | the shared folder: the image makes each user's home inside it, and AIM mounts the same folder read-only. That the user can write there is the first thing to check. |
+| `/srv/photos/drop:/home/ftpusers` | the shared folder: the image makes each user's home inside it, and AIM mounts the same folder read-only. See "Folder ownership" below. |
+
+### Folder ownership
+
+A local run of this service (Docker 29.7.2 on Windows with Docker Desktop, the pinned image, a
+fresh empty host folder, 2026-11-07) showed this:
+
+- On start the image creates the user's home (`/home/ftpusers/cam1`) inside the mounted folder and
+  hands it to its own user, `ftpuser` (uid 1000, gid 1000 `ftpgroup`). The folder is left with
+  owner 1000, group 0 (root), mode 755; a file the camera sends is owned `1000:1000`, mode 644.
+  The container's root does the creating, so the host folder only has to exist and be writable by
+  root inside a container: a folder Docker makes for you (owned by root) works, and no `chown` or
+  `chmod` of the folder is needed for the FTP container.
+- AIM's container runs as root (the Dockerfile has no `USER`), and the files are world-readable
+  (644, folders 755), so AIM reads them whatever uid the host maps. The read-only mount was checked
+  with a root container (`alpine`), not the AIM image.
+- If Syncthing, an SMB share or a script also writes into the same folder, or if the host's other
+  users need to own the pictures, set `FTP_USER_UID` and `FTP_USER_GID` on the service to the owner's
+  ids (the image's own variables; not tried here). Do not `chmod -R` the drop folder to make the FTP
+  container work: it does not need it.
+- Passive mode through Docker's published ports worked: `curl --ftp-pasv -T file
+  ftp://cam1:change-me@127.0.0.1/` ended `226` and the 200 000-byte file was complete.
+- What this run could not prove: Docker Desktop on Windows shows the host owner of the folder as
+  the Windows user whatever uid the container wrote, so the host-side ownership on a Linux server
+  is still to be confirmed (`ls -ln /srv/photos/drop/cam1` after the first picture; expect uid
+  1000). It also could not prove a real camera, or the image's temporary upload name.
 
 ### One user per camera, or one for all
 
@@ -110,7 +137,10 @@ everywhere else use FTPS, and never expose port 21 to the internet either way. T
 uncomment the four lines under "FTPS" and the `./ftp-tls:/etc/ssl/private` volume. `--tls=1`
 allows FTPS and plain FTP side by side, `--tls=2` refuses plain FTP. With `TLS_CN`, `TLS_ORG` and
 `TLS_C` all set, the image makes a self-signed certificate the first time it starts and keeps it in
-the volume; delete `pure-ftpd.pem` there to make a new one.
+the volume; delete `pure-ftpd.pem` there to make a new one. In the local run above, with
+`--tls=1`, `TLS_CN: aim.lan`, `TLS_ORG: AIM` and `TLS_C: GB`, the certificate was made at the
+first start (a 5-year certificate for `CN=aim.lan`, with `CA:TRUE`), `curl --ssl-reqd` uploaded
+over FTPS, and plain FTP was still accepted beside it.
 
 A camera checks the server's certificate against a root certificate that you load into the
 camera, so FTPS means copying the certificate to the camera once. Take it from the volume:
@@ -121,7 +151,11 @@ openssl x509 -in ftp-tls/pure-ftpd.pem -out aim-ftp.crt
 
 and put `aim-ftp.crt` on the camera's card where its manual says. Which file format and folder each
 body wants is in its manual; that was not verified here. Set `TLS_CN` to the name the camera is
-given as the server's address, since a certificate for another name is refused.
+given as the server's address, since a certificate for another name is refused: in the local run
+`openssl x509 -in ftp-tls/pure-ftpd.pem -out aim-ftp.crt` gave a certificate that curl accepted
+with `--cacert aim-ftp.crt` when it connected to `aim.lan`, and refused when it connected to the
+IP address `127.0.0.1`. A camera's own checking of the name was not tested (so a camera may or may
+not accept an address that is not the CN).
 
 ### Camera settings
 
@@ -161,7 +195,17 @@ Fujifilm, [X-H2 manual, FTP upload](https://fujifilm-dsc.com/en/manual/x-h2_conn
   looks in a row, and a job imports only the ready ones. Pictures that arrive while a job runs are
   imported by the next one, and a file is imported once however many batches see it.
 - pure-ftpd writes an upload under a hidden name until it is complete (documented by the project,
-  not checked here); AIM ignores hidden files in any case.
+  not checked here); AIM ignores hidden files in any case, so the common case is covered.
+- **A stalled upload is read as finished.** AIM cannot tell a file that has stopped growing from one
+  whose camera has paused. If a visible file keeps the same size and modified time across two looks
+  in a row, for example because the link stalled for longer than the interval, it is ready and a
+  job imports it partial. The server's hidden temporary name does not help for a stall inside a
+  file the server already shows. A camera that sends over a slow or flaky link wants a longer
+  interval ("Seconds between batches" is at least 15, 60 by default); a partial file is then in
+  the destination and a later complete version, which has another size and time, imports again as
+  a changed file.
+- A continuous folder is walked whole every interval, and an FTP folder is never pruned by AIM, so
+  the walk grows with the pictures. See [operations.md](operations.md#folders-that-keep-receiving-files).
 - The card reads "Receiving — N ready, M settling" while files are still arriving, and a batch is
   one job in the Activity list. [operations.md](operations.md#folders-that-keep-receiving-files)
   has the details.

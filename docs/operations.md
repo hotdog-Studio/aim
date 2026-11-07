@@ -943,7 +943,7 @@ need no entry. An address another camera instance already lists is refused when 
 - A camera that pushes pictures over FTP keeps writing into its folder, so the folder never holds
   still for `drop_settle_s`. A Drop folder source (Settings, Sources) has two fields for it:
   "Keeps receiving files" (`continuous`, off by default) and "Seconds between batches"
-  (`continuous_interval_s`, 60 by default, 5 to 3600). The companion FTP container that fills such
+  (`continuous_interval_s`, 60 by default, 15 to 3600). The companion FTP container that fills such
   a folder is in [deploy.md](deploy.md#ftp-push-from-cameras). `AIM_DROP_DIR` is always the plain
   mode above; use a source instance for this one, and not both on one folder.
 - Each card is looked at every interval, file by file instead of as a folder: a file is ready once
@@ -966,6 +966,19 @@ need no entry. An address another camera instance already lists is refused when 
   keeps showing its failure. Import ▾ imports the ready files, never one still changing.
 - Latency is one to two intervals plus the poll: a file sent just after a look is first seen at the
   next one and ready at the one after.
+- **A stalled upload is read as finished.** A file that keeps the same size and modified time across
+  two looks in a row is ready, however it got there: a camera that pauses, or a link that stalls,
+  for longer than the interval leaves a visible, unchanged, partial file, and the next job imports
+  it partial. An FTP server's hidden temporary name (pure-ftpd's `.pureftpd-upload.*`, per its
+  documentation) covers the common case, since AIM does not look at hidden files; a stall inside a
+  file the server already shows is not covered. The interval therefore has a floor of 15 seconds;
+  on a slow link raise it. The complete file that follows has another size and time and imports
+  as a changed file.
+- **The cost of a look.** Every look walks the whole folder, listing and checking each file, and
+  does so every interval (60 seconds by default). AIM never deletes from a drop folder and nothing
+  prunes an FTP folder, so it keeps growing and each look takes longer; move or clear old pictures
+  from it now and then (a file removed from the folder is simply no longer there to import; the
+  dedupe index keeps what was imported).
 - Like any drop folder, nothing here is "Safe to remove", and AIM never writes into it.
 
 ### Export folders and the drop folder

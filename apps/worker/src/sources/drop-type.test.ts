@@ -53,11 +53,11 @@ describe('the drop folder source type', () => {
     expect(dropType().config.parse({ dir: '/drop' })).toEqual({ dir: '/drop', continuous: false, continuous_interval_s: 60 });
   });
 
-  it.each([5, 3600])('accepts a continuous interval of %i s', (seconds) => {
+  it.each([15, 3600])('accepts a continuous interval of %i s', (seconds) => {
     expect(dropType().config.safeParse({ dir: '/drop', continuous_interval_s: seconds }).success).toBe(true);
   });
 
-  it.each([4, 3601, 60.5])('refuses a continuous interval of %f s', (seconds) => {
+  it.each([14, 3601, 60.5])('refuses a continuous interval of %f s', (seconds) => {
     expect(dropType().config.safeParse({ dir: '/drop', continuous_interval_s: seconds }).success).toBe(false);
   });
 
@@ -85,17 +85,17 @@ describe('the drop folder source type', () => {
     expect(propertiesOf().continuous_interval_s?.description).toMatch(/^[^\n]+$/);
   });
 
-  it('settles a folder by its fingerprint when it is not continuous: still settling 5 s after the first walk', async () => {
+  it('settles a folder by its fingerprint when it is not continuous: still settling 15 s after the first walk', async () => {
     await putCamera();
-    const src = make({ continuous_interval_s: 5 });
-    await walks(src, 2, 5_000);
+    const src = make({ continuous_interval_s: 15 });
+    await walks(src, 2, 15_000);
     expect((await src.poll())[0]?.settling).toBe(true);
   });
 
-  it('polls a continuous folder every continuous_interval_s: settled at the second poll 5 s after the first', async () => {
+  it('polls a continuous folder every continuous_interval_s: settled at the second poll 15 s after the first', async () => {
     await putCamera();
-    const src = make({ continuous: true, continuous_interval_s: 5 });
-    await walks(src, 2, 5_000);
+    const src = make({ continuous: true, continuous_interval_s: 15 });
+    await walks(src, 2, 15_000);
     expect((await src.poll())[0]?.settling).toBeUndefined();
   });
 });

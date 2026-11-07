@@ -34,6 +34,9 @@ services:
   # A camera logs in as its own user and lands in that user's folder, /home/ftpusers/<camera>, which
   # is /drop/<camera> in AIM: add a Drop folder source on /drop that "keeps receiving files" in
   # Settings, and leave AIM_DROP_DIR unset. Uncomment this service and the /drop line above together.
+  # The image makes each user's home itself, owned by uid 1000 (ftpuser) with files 644: the host
+  # folder only has to exist, and AIM (root in its container) reads it. FTP_USER_UID/FTP_USER_GID
+  # change the owner (docs/deploy.md, "Folder ownership").
   # ftp:
   #   image: stilliard/pure-ftpd:bookworm-1.0.50@sha256:f819c178fddc6720630f4638468e1cef8fb86e710e72a3deb3376ce1283c0e9e
   #   container_name: aim-ftp
