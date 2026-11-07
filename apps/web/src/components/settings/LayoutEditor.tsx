@@ -248,7 +248,7 @@ function LayoutOptions({ value, fields, mirrored, errorAt, emit, set }: Readonly
       {has('asc_mhl') && (
         <Checkbox
           label="ASC MHL manifests"
-          help="After each job, an ascmhl folder with one generation of the files that landed and were verified (path, size, time, xxh128), in the card’s own folder under the Card mirror, else in the root. Turns Verify on."
+          help="After each job, an ascmhl folder with one generation of the verified copies (path, size, time, xxh128; for sidecars copied unverified, the destination’s own hash taken when the generation is written), in the card’s own folder under the Card mirror, else in the root. Turns Verify on."
           checked={ascMhl}
           error={errorAt('asc_mhl')}
           onChange={(on) => emit(withAscMhl(value, on, fields))}
