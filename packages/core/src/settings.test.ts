@@ -5,8 +5,10 @@ import {
   GeneralSettingsSchema,
   NotifierInstanceSchema,
   SourceInstanceSchema,
+  OLD_DEFAULT_EXTENSIONS,
   TransformInstanceSchema,
   defaultSettings,
+  missingDefaultExtensions,
   normaliseSettings,
   parseExtensions,
   parseSettings,
@@ -251,6 +253,69 @@ describe('normaliseSettings', () => {
 
   it('answers the defaults with nothing reported when there is no document', () => {
     expect(normaliseSettings(undefined)).toEqual({ settings: defaultSettings(), replaced: [] });
+  });
+});
+
+describe('the stored extension list (Task 93)', () => {
+  const stored = (extensions: string) => ({ version: 1, general: { extensions, auto_import: false } });
+
+  it('keeps the earlier default as a constant that the new default extends', () => {
+    expect(OLD_DEFAULT_EXTENSIONS).toBe('jpg,jpeg,heic,heif,png,dng,cr2,cr3,nef,arw,raf,orf,rw2,mp4,mov,mts,m2ts,insv,insp');
+    expect(DEFAULT_EXTENSIONS.startsWith(`${OLD_DEFAULT_EXTENSIONS},`)).toBe(true);
+    expect(DEFAULT_EXTENSIONS).not.toBe(OLD_DEFAULT_EXTENSIONS);
+  });
+
+  it('reads a stored earlier default as the new default, keeps the other keys and says so', () => {
+    const { settings, replaced } = normaliseSettings(stored(OLD_DEFAULT_EXTENSIONS));
+    expect(settings.general.extensions).toBe(DEFAULT_EXTENSIONS);
+    expect(settings.general.auto_import).toBe(false);
+    expect(replaced).toEqual(['general.extensions was the earlier default list; using the current default']);
+  });
+
+  it('migrates JSON text and a legacy flat document too', () => {
+    expect(normaliseSettings(JSON.stringify(stored(OLD_DEFAULT_EXTENSIONS))).settings.general.extensions).toBe(DEFAULT_EXTENSIONS);
+    expect(normaliseSettings({ extensions: OLD_DEFAULT_EXTENSIONS }).settings.general.extensions).toBe(DEFAULT_EXTENSIONS);
+    expect(parseSettings(stored(OLD_DEFAULT_EXTENSIONS)).general.extensions).toBe(DEFAULT_EXTENSIONS);
+  });
+
+  it('leaves a customised list alone, including the old default with a type added or removed', () => {
+    for (const list of [`${OLD_DEFAULT_EXTENSIONS},mxf`, 'jpg,dng', OLD_DEFAULT_EXTENSIONS.replace('insp', ''), '']) {
+      const { settings, replaced } = normaliseSettings(stored(list));
+      expect(settings.general.extensions).toBe(list);
+      expect(replaced).toEqual([]);
+    }
+  });
+
+  it('leaves the current default, and a document with no extensions, with nothing reported', () => {
+    expect(normaliseSettings(stored(DEFAULT_EXTENSIONS)).replaced).toEqual([]);
+    expect(normaliseSettings({ version: 1, general: {} }).replaced).toEqual([]);
+  });
+
+  it('does not change the object it is given', () => {
+    const doc = stored(OLD_DEFAULT_EXTENSIONS);
+    normaliseSettings(doc);
+    parseSettings(doc);
+    expect(doc.general.extensions).toBe(OLD_DEFAULT_EXTENSIONS);
+  });
+});
+
+describe('missingDefaultExtensions', () => {
+  it('is empty for the default list, in any case, order or separator', () => {
+    expect(missingDefaultExtensions(DEFAULT_EXTENSIONS)).toEqual([]);
+    expect(missingDefaultExtensions(DEFAULT_EXTENSIONS.toUpperCase().split(',').reverse().join(', .'))).toEqual([]);
+  });
+
+  it('names exactly the default types the list leaves out, in default order', () => {
+    expect(missingDefaultExtensions(OLD_DEFAULT_EXTENSIONS)).toEqual([
+      'mxf', 'braw', 'r3d', 'crm', 'nev', 'avi', 'mkv', '3gp', '360',
+      'hif', 'mpo', 'gpr', 'iiq', '3fr', 'fff', 'pef', 'nrw', 'srw', 'rwl', 'x3f',
+    ]);
+    expect(missingDefaultExtensions('jpg, .DNG')).toHaveLength(parseExtensions(DEFAULT_EXTENSIONS).size - 2);
+    expect(missingDefaultExtensions('')).toEqual([...parseExtensions(DEFAULT_EXTENSIONS)]);
+  });
+
+  it('does not count types the list has beyond the default', () => {
+    expect(missingDefaultExtensions(`${DEFAULT_EXTENSIONS},ari`)).toEqual([]);
   });
 });
 

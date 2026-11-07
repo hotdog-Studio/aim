@@ -1,7 +1,15 @@
 import { z } from 'zod';
 import { DEFAULT_BODY, DEFAULT_EVENTS, DEFAULT_TITLE, NOTIFY_EVENTS, type NotifyEventName } from './notifications.ts';
 
-export const DEFAULT_EXTENSIONS = 'jpg,jpeg,heic,heif,png,dng,cr2,cr3,nef,arw,raf,orf,rw2,mp4,mov,mts,m2ts,insv,insp';
+/**
+ * The default `extensions` before Task 93 (pro video, RAW, 3DS and HEIF types; unchanged since
+ * commit 7220917). A stored list equal to it is the default saved long ago, not a choice, so it
+ * reads as the current default (see migrateExtensions). Keep each retired default as its own constant.
+ */
+export const OLD_DEFAULT_EXTENSIONS = 'jpg,jpeg,heic,heif,png,dng,cr2,cr3,nef,arw,raf,orf,rw2,mp4,mov,mts,m2ts,insv,insp';
+
+/** Camera stills and video. `.ari` is left out: ARRI media needs Codex's own software to read. */
+export const DEFAULT_EXTENSIONS = `${OLD_DEFAULT_EXTENSIONS},mxf,braw,r3d,crm,nev,avi,mkv,3gp,360,hif,mpo,gpr,iiq,3fr,fff,pef,nrw,srw,rwl,x3f`;
 
 // A function default, so no two parsed documents share an array (see TransformInstanceSchema).
 const defaultEvents = (): NotifyEventName[] => [...DEFAULT_EVENTS];
@@ -139,9 +147,24 @@ function liftGeneralKeys(doc: Json): Json {
   return { ...rest, general };
 }
 
+/**
+ * A stored `general.extensions` equal to a retired default is the default itself, not a choice:
+ * the current default replaces it, so a new default reaches whoever saved Settings once. Any
+ * other list is kept. Returns a copy with the list replaced, or undefined when nothing applies;
+ * `doc` is not changed.
+ */
+function migrateExtensions(doc: Json): Json | undefined {
+  const general = doc.general;
+  if (!isObject(general) || typeof general.extensions !== 'string') return undefined;
+  if (general.extensions.trim() !== OLD_DEFAULT_EXTENSIONS) return undefined;
+  return { ...doc, general: { ...general, extensions: DEFAULT_EXTENSIONS } };
+}
+
 function normalise(input: unknown): unknown {
   const json = typeof input === 'string' ? parseJson(input) : input;
-  return isObject(json) ? liftGeneralKeys(json) : {};
+  if (!isObject(json)) return {};
+  const lifted = liftGeneralKeys(json);
+  return migrateExtensions(lifted) ?? lifted;
 }
 
 /** Parse a stored settings document (object or JSON text); see liftGeneralKeys for the legacy shape. */
@@ -154,6 +177,8 @@ export interface NormalisedSettings {
   /** One line per thing that was wrong with the document and what was used instead. */
   replaced: string[];
 }
+
+const EXTENSIONS_MIGRATED = 'general.extensions was the earlier default list; using the current default';
 
 /**
  * The lenient read of a stored settings document (JSON text or a parsed object), shared by the
@@ -176,7 +201,11 @@ export function normaliseSettings(input: unknown): NormalisedSettings {
   if (!isObject(json)) {
     return { settings: defaultSettings(), replaced: ['stored document is not an object; using defaults'] };
   }
-  return repair(structuredClone(liftGeneralKeys(json)));
+  const lifted = liftGeneralKeys(json);
+  const migrated = migrateExtensions(lifted);
+  const result = repair(structuredClone(migrated ?? lifted));
+  if (migrated) result.replaced.unshift(EXTENSIONS_MIGRATED);
+  return result;
 }
 
 /** Parses `doc` (a copy: it is changed), removing what each round's issues point at. */
@@ -291,4 +320,13 @@ export function parseExtensions(s: string): Set<string> {
   return new Set(
     s.split(/[\s,]+/).map((e) => e.trim().replace(/^\./, '').toLowerCase()).filter((e) => e.length > 0),
   );
+}
+
+/**
+ * The types of the current default list that `list` (a comma-separated extensions setting) leaves
+ * out, in the default's order; Settings offers to add them.
+ */
+export function missingDefaultExtensions(list: string): string[] {
+  const have = parseExtensions(list);
+  return [...parseExtensions(DEFAULT_EXTENSIONS)].filter((e) => !have.has(e));
 }

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { migrateDb, openDb, settings } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
+import { DEFAULT_EXTENSIONS, OLD_DEFAULT_EXTENSIONS } from '@aim/core/settings';
 import { SettingsStore } from './settings-store.ts';
 
 let db: Db;
@@ -100,6 +101,24 @@ describe('SettingsStore', () => {
     expect(s.general.auto_import).toBe(false);
     expect(lines.filter((l) => l.includes('replaced'))).toHaveLength(1);
     expect(rowText()).toBe(text);
+  });
+
+  it('reads a stored earlier default extension list as the new default, logs it once and leaves the row alone', () => {
+    const text = JSON.stringify({ version: 1, general: { extensions: OLD_DEFAULT_EXTENSIONS, auto_import: false } });
+    writeRow(text);
+    const store = new SettingsStore(db, {}, { log });
+    const s = store.load();
+    expect(s.general.extensions).toBe(DEFAULT_EXTENSIONS);
+    expect(s.general.auto_import).toBe(false);
+    expect(lines).toEqual(['settings: general.extensions was the earlier default list; using the current default']);
+    expect(rowText()).toBe(text);
+  });
+
+  it('keeps a customised extension list and logs nothing', () => {
+    writeRow({ version: 1, general: { extensions: 'jpg,dng' } });
+    const store = new SettingsStore(db, {}, { log });
+    expect(store.load().general.extensions).toBe('jpg,dng');
+    expect(lines).toEqual([]);
   });
 
   it('drops an invalid exporter instance and keeps the valid one', () => {
