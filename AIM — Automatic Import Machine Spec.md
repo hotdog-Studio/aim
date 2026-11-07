@@ -820,8 +820,8 @@ Old-school dev-tool style: dense, plain, fast. Think a tidy Jenkins or router ad
 - **Mobile is zero extra work:**
   - One centred column (`max-w-5xl px-4`).
   - Wide tables sit in an `overflow-x-auto` wrapper and scroll sideways.
-  - The nav wraps onto a second line.
-  - No mobile-specific layouts, components or breakpoints.
+  - The top bar never wraps: below `sm` the nav compacts and, where it still does not fit, scrolls sideways inside its row.
+  - No mobile-specific layouts or components, and no breakpoints beyond the top bar's `sm` (where the username hides and the pills loosen).
 
 **See details… (progressive disclosure)**
 

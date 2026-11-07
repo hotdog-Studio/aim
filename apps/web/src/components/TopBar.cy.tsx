@@ -258,11 +258,12 @@ const NAV = 'header nav';
 const PILL = 'header nav a';
 /** The row a box is on: its vertical centre (the bell is shorter than a pill, centred in the line). */
 const centreOf = (box: DOMRect): number => box.top + box.height / 2;
-/** Tab to the fourth pill with the real key, as a keyboard user does (Cypress's `.focus()` is only simulated). */
-function tabToSettings(): void {
-  for (let i = 0; i < 4; i++) cy.press(Cypress.Keyboard.Keys.TAB);
-  cy.focused().should('have.text', 'Settings');
+/** Tab the real key `count` times, as a keyboard user does (Cypress's `.focus()` is only simulated), to the pill `label`. */
+function tabTo(count: number, label: string): void {
+  for (let i = 0; i < count; i++) cy.press(Cypress.Keyboard.Keys.TAB);
+  cy.focused().should('have.text', label);
 }
+const tabToSettings = (): void => tabTo(4, 'Settings');
 const rectOf = (selector: string) => cy.get(selector).first().then(($el) => $el[0]!.getBoundingClientRect());
 
 /** The phone widths of the owner's Android, each with login on and off (off has no username and no Log out). */
@@ -402,6 +403,61 @@ describe('<TopBar> on a phone', () => {
       cy.viewport(1280, 800);
       cy.mount(<TopBar username="admin" active="jobs" />);
       cy.contains('header span', 'admin').should('be.visible');
+    });
+  });
+
+  // The nav is a scroll container, which clips an outline at its padding box: the end pills' focus
+  // rings need room inside it.
+  for (const width of [1280, 300]) {
+    describe(`the end pills' focus rings at ${width} px`, () => {
+      beforeEach(() => {
+        cy.viewport(width, 740);
+        cy.mount(<TopBar username="admin" active="jobs" />);
+      });
+
+      it('leave the focused first pill 2 px inside the nav on its left', () => {
+        tabTo(1, 'Dashboard');
+        cy.focused().should(($link) => {
+          const navBox = $link.closest('nav')[0]!.getBoundingClientRect();
+          expect($link[0]!.getBoundingClientRect().left - navBox.left).to.be.at.least(2);
+        });
+      });
+
+      it('leave the focused last pill 2 px inside the nav on its right', () => {
+        tabToSettings();
+        cy.focused().should(($link) => {
+          const navBox = $link.closest('nav')[0]!.getBoundingClientRect();
+          expect(navBox.right - $link[0]!.getBoundingClientRect().right).to.be.at.least(2);
+        });
+      });
+    });
+  }
+
+  describe('with a long Log out error at 360 px', () => {
+    beforeEach(() => {
+      cy.intercept('POST', '/api/auth/logout', { statusCode: 403, body: { error: `CSRF token mismatch ${'x'.repeat(300)}` } });
+      cy.viewport(360, 740);
+      cy.mount(<TopBar username="admin" active="jobs" />);
+      cy.contains('button', 'Log out').click();
+      cy.get('[role=alert]').should('be.visible');
+    });
+
+    it("keeps the bell on the pills' row", () => {
+      rectOf(PILL).then((pillBox) => {
+        rectOf(BELL).should((bellBox) => {
+          expect(Math.abs(centreOf(bellBox) - centreOf(pillBox))).to.be.at.most(1);
+        });
+      });
+    });
+
+    it('does not make the page scroll sideways', () => {
+      cy.document().should((doc) => {
+        expect(doc.documentElement.scrollWidth).to.be.at.most(doc.documentElement.clientWidth);
+      });
+    });
+
+    it('keeps the whole message in the error\'s title', () => {
+      cy.get('[role=alert]').should('have.attr', 'title').and('match', /x{300}$/);
     });
   });
 });

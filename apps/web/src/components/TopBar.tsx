@@ -140,7 +140,8 @@ export function TopBar({
           </svg>
           AIM
         </span>
-        <nav className="flex min-w-0 items-center gap-0.5 overflow-x-auto py-1 [scrollbar-width:none] sm:gap-1">
+        {/* px-1 / -mx-1: room inside the scroller for the end pills' focus rings (it clips outlines), with no shift. */}
+        <nav className="-mx-1 flex min-w-0 scroll-px-1 items-center gap-0.5 overflow-x-auto px-1 py-1 [scrollbar-width:none] sm:gap-1">
           {SECTIONS.map((s) => (
             <Link
               key={s.id}
@@ -157,7 +158,7 @@ export function TopBar({
         <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
           {!loginDisabled && <span className="hidden text-zinc-600 sm:inline dark:text-zinc-400">{username}</span>}
           {!loginDisabled && error && (
-            <span role="alert" className="text-red-700 dark:text-red-400">
+            <span role="alert" title={error} className="min-w-0 max-w-24 truncate text-red-700 sm:max-w-64 dark:text-red-400">
               {error}
             </span>
           )}

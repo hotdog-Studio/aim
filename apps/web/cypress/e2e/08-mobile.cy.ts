@@ -1,5 +1,5 @@
 // The phone viewport (spec "E2E"): the dashboard, a job's page and the upload panel fit a
-// phone's width, the top bar wrapping so that every nav link stays on screen.
+// phone's width, the top bar never wrapping, its nav compacting (and scrolling in its row) so that the bell stays beside it.
 import type { JobItem } from '../support/commands.ts';
 import { BASIC_PICK, exportRoot } from '../support/stack.ts';
 
