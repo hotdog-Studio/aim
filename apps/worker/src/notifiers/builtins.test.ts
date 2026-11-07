@@ -80,6 +80,7 @@ const JOB: Omit<JobRow, 'settings_snapshot'> = {
   bytes_done: 6_400_000_000,
   photos: 12,
   videos: 2,
+  audio: 0,
   date_min: '2026-10-01T09:00:00',
   date_max: '2026-10-03T18:00:00',
   message: null,

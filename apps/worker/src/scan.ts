@@ -2,6 +2,7 @@ import { and, asc, eq, gt, inArray, isNotNull, lt, or } from 'drizzle-orm';
 import { importedFileExporters, importedFiles, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import { extOf, isCameraPath, mediaKindOf } from '@aim/core/media';
+import type { MediaKind } from '@aim/core/media';
 import type { SourceFile, SourceSession } from '@aim/core/plugins';
 import { compareCodeUnits, isHiddenPath } from './sources/walk.ts';
 
@@ -10,16 +11,27 @@ export type Classification =
   | { status: 'pending'; only?: string[] }
   | { status: 'ignored'; reason: 'file_type' | 'hidden' | 'sidecar' }
   | { status: 'skipped'; reason: 'already_imported'; previousJobId: number }
+  // No exporter instance of the job takes the file's kind (R474); set by the importer, never by the scan.
+  | { status: 'skipped'; reason: 'not_taken' }
   | { status: 'failed'; reason: 'read_error'; error: string };
 
 export interface ScannedFile extends SourceFile {
   classification: Classification;
   ext: string;
-  kind: 'photo' | 'video';
+  kind: MediaKind;
   sidecars: string[];
 }
 
-export const SIDECAR_EXTENSIONS = new Set(['xmp', 'wav']);
+/**
+ * The sidecar pairing table: a sidecar type's extension, and whether it can also be a media file of its own (an audio
+ * extension the job imports). One that can is a sidecar only beside a photo or video with its stem, else it is audio.
+ */
+const SIDECAR_TYPES: ReadonlyMap<string, { alsoMedia: boolean }> = new Map([
+  ['xmp', { alsoMedia: false }],
+  ['wav', { alsoMedia: true }],
+]);
+
+export const SIDECAR_EXTENSIONS: ReadonlySet<string> = new Set(SIDECAR_TYPES.keys());
 
 /** Dedupe key for `imported_files` and `imported_file_exporters`: the four key fields joined with NUL. */
 export function dedupeKey(volumeId: string, relpath: string, size: number, mtime: number): string {
@@ -223,13 +235,14 @@ function scanEntry(f: SourceFile, opts: ClassifyOptions): ScannedFile {
 }
 
 /**
- * Media files that can own sidecars, by stem key. The first pending file in relpath order
- * wins, else the first one: a RAW already imported must not take the sidecar of a new JPEG.
+ * Photos and videos that can own sidecars, by stem key (an audio file never does: two takes with one stem are
+ * both audio). The first pending file in relpath order wins, else the first one: a RAW already imported must not
+ * take the sidecar of a new JPEG.
  */
 function sidecarParents(files: ScannedFile[], extensions: Set<string>): Map<string, ScannedFile> {
   const parents = new Map<string, ScannedFile>();
   for (const f of files) {
-    if (!extensions.has(f.ext) || f.classification.status === 'failed') continue;
+    if (!extensions.has(f.ext) || f.kind === 'audio' || f.classification.status === 'failed') continue;
     if (isHiddenPath(f.relpath)) continue;
     const key = stemKey(f.relpath);
     const current = parents.get(key);
@@ -240,16 +253,31 @@ function sidecarParents(files: ScannedFile[], extensions: Set<string>): Map<stri
   return parents;
 }
 
-/** Marks sidecar-type files that share a media file's stem; a pending parent lists them. */
-function attachSidecars(files: ScannedFile[], extensions: Set<string>): void {
+/**
+ * Whether `f` is looked up for a parent (see SIDECAR_TYPES): an ignored file of a sidecar type when sidecars are on, or
+ * a pending file of one that is also media (a `.wav` the extensions list) whether they are on or not: a voice memo beside
+ * its photo is never imported as audio of its own.
+ */
+function isSidecarCandidate(f: ScannedFile, attach: boolean): boolean {
+  const type = SIDECAR_TYPES.get(f.ext);
+  if (type === undefined) return false;
+  const c = f.classification;
+  if (c.status === 'ignored' && c.reason === 'file_type') return attach;
+  return type.alsoMedia && c.status === 'pending';
+}
+
+/**
+ * Marks sidecar-type files that share a media file's stem as sidecars; a pending parent lists them when `attach`
+ * (the sidecars setting) is on. A file of a type that is also media with no parent is left as it is: audio.
+ */
+function attachSidecars(files: ScannedFile[], extensions: Set<string>, attach: boolean): void {
   const parents = sidecarParents(files, extensions);
   for (const f of files) {
-    if (f.classification.status !== 'ignored' || f.classification.reason !== 'file_type') continue;
-    if (!SIDECAR_EXTENSIONS.has(f.ext)) continue;
+    if (!isSidecarCandidate(f, attach)) continue;
     const parent = parents.get(stemKey(f.relpath));
     if (parent === undefined) continue;
     f.classification = { status: 'ignored', reason: 'sidecar' };
-    if (parent.classification.status === 'pending') parent.sidecars.push(f.relpath);
+    if (attach && parent.classification.status === 'pending') parent.sidecars.push(f.relpath);
   }
 }
 
@@ -286,6 +314,6 @@ export async function scanVolume(
     files.push(scanEntry(f, entryOpts));
   }
   files.sort((a, b) => compareCodeUnits(a.relpath, b.relpath));
-  if (opts.sidecars) attachSidecars(files, opts.extensions);
+  attachSidecars(files, opts.extensions, opts.sidecars);
   return files;
 }

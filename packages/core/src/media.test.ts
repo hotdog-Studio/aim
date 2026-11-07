@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { CAMERA_ROOTS, VIDEO_EXTENSIONS, extOf, isCameraPath, mediaKindOf, thumbPath } from './media.ts';
+import { AUDIO_EXTENSIONS, CAMERA_ROOTS, VIDEO_EXTENSIONS, extOf, isCameraPath, mediaKindOf, thumbPath } from './media.ts';
 import { DEFAULT_EXTENSIONS, parseExtensions } from './settings.ts';
 
 const PRO_VIDEO = ['mxf', 'braw', 'r3d', 'crm', 'nev', 'avi', 'mkv', '3gp', '360'];
@@ -94,5 +94,38 @@ describe('isCameraPath', () => {
 
   it('refuses a root name that is not at the top', () => {
     expect(isCameraPath('Backup/DCIM/100/A.JPG')).toBe(false);
+  });
+});
+
+describe('audio files', () => {
+  it.each(['wav', 'bwf', 'flac', 'mp3', 'm4a'])('classifies .%s as audio in any case and imports it by default', (ext) => {
+    expect(mediaKindOf(`FOLDER01/ZOOM0001.${ext.toUpperCase()}`)).toBe('audio');
+    expect(mediaKindOf(`FOLDER01/zoom0001.${ext}`)).toBe('audio');
+    expect(parseExtensions(DEFAULT_EXTENSIONS).has(ext)).toBe(true);
+  });
+
+  it('lists exactly the audio extensions the default list carries', () => {
+    expect([...AUDIO_EXTENSIONS].sort((a, b) => a.localeCompare(b))).toEqual(['bwf', 'flac', 'm4a', 'mp3', 'wav']);
+  });
+
+  it('keeps mp4 a video although m4a is audio', () => {
+    expect(mediaKindOf('DCIM/100/CLIP.MP4')).toBe('video');
+  });
+});
+
+describe('recorder camera roots', () => {
+  it.each(['FOLDER01/ZOOM0001.WAV', 'FOLDER10/ZOOM0002.WAV', 'STEREO/FOLDER01/ZOOM0001.WAV', '4CH/FOLDER01/ZOOM0001.WAV', 'MULTI/FOLDER01/ZOOM0001/ZOOM0001_Tr1.WAV', 'MUSIC/DR_0001.wav', 'SOUND/DR_0001.wav'])(
+    'accepts %s',
+    (relpath) => {
+      expect(isCameraPath(relpath)).toBe(true);
+    },
+  );
+
+  it('refuses FOLDER11: Zoom numbers its folders 01 to 10', () => {
+    expect(isCameraPath('FOLDER11/ZOOM0001.WAV')).toBe(false);
+  });
+
+  it('keeps every root at two segments at most: the mounted-card probe looks one level below the root', () => {
+    expect(CAMERA_ROOTS.every((root) => root.split('/').length <= 2)).toBe(true);
   });
 });

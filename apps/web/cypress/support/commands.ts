@@ -15,6 +15,7 @@ export type { JobItem } from '../tasks.ts';
 /** The folder exporter's options besides `root` (apps/worker/src/exporters/folder.ts `FolderConfigSchema`). */
 export type FolderOptions = Partial<FolderLayout> & {
   videos_root?: string;
+  audio_root?: string;
   create_root?: boolean;
   require_mountpoint?: boolean;
   min_free_gb?: number;

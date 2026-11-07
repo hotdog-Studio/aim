@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { FolderLayoutSchema, refineLayout, resolvePath, validateLayout } from '@aim/core/layout';
+import type { MediaKind } from '@aim/core/media';
 import { formatBytes } from '@aim/core/notifications';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import type { ExportContext, ExporterType, FileResult, MediaFile, TestResult } from '@aim/core/plugins';
@@ -17,6 +18,7 @@ import { DestinationClaims } from './claims.ts';
 export const FolderConfigSchema = FolderLayoutSchema.extend({
   root: z.string().default('/import').meta({ widget: 'dir' }),
   videos_root: z.string().optional().meta({ widget: 'dir' }),
+  audio_root: z.string().optional().meta({ widget: 'dir' }),
   create_root: z.boolean().default(true),
   require_mountpoint: z.boolean().default(false),
   min_free_gb: z.number().min(0).default(0),
@@ -55,15 +57,31 @@ async function statOrUndefined(p: string): Promise<fs.Stats | undefined> {
   }
 }
 
-const videosRootOf = (cfg: FolderConfig): string | undefined =>
-  cfg.videos_root === undefined || cfg.videos_root.trim() === '' ? undefined : cfg.videos_root;
+const optionalRoot = (value: string | undefined): string | undefined => (value === undefined || value.trim() === '' ? undefined : value);
 
-function rootsOf(cfg: FolderConfig): string[] {
-  const videos = videosRootOf(cfg);
-  return videos === undefined || videos === cfg.root ? [cfg.root] : [cfg.root, videos];
+/** Where a kind of file goes: its own root when one is set, else `root`. */
+function rootFor(cfg: FolderConfig, kind: MediaKind): string {
+  if (kind === 'video') return optionalRoot(cfg.videos_root) ?? cfg.root;
+  if (kind === 'audio') return optionalRoot(cfg.audio_root) ?? cfg.root;
+  return cfg.root;
 }
 
-/** The roots (videos roots included) of the enabled folder instances, each once; a config that does not parse has none. */
+/** The roots in use, each once and `root` first; the videos root and the audio root only when they differ from the roots before. */
+function labelledRoots(cfg: FolderConfig): Array<{ root: string; label?: 'videos' | 'audio' }> {
+  const seen = new Set([cfg.root]);
+  const extra: Array<{ root: string; label: 'videos' | 'audio' }> = [];
+  for (const [kind, label] of [['video', 'videos'], ['audio', 'audio']] as const) {
+    const root = rootFor(cfg, kind);
+    if (seen.has(root)) continue;
+    seen.add(root);
+    extra.push({ root, label });
+  }
+  return [{ root: cfg.root }, ...extra];
+}
+
+const rootsOf = (cfg: FolderConfig): string[] => labelledRoots(cfg).map((r) => r.root);
+
+/** The roots (videos and audio roots included) of the enabled folder instances, each once; a config that does not parse has none. */
 export function folderRoots(instances: ExporterInstance[]): string[] {
   const roots = instances
     .filter((i) => i.enabled && i.type === FOLDER_TYPE)
@@ -133,14 +151,15 @@ async function testRoot(root: string, cfg: FolderConfig): Promise<RootTest> {
 }
 
 async function testFolder(cfg: FolderConfig): Promise<TestResult> {
-  const outcomes = await Promise.all(rootsOf(cfg).map((root) => testRoot(root, cfg)));
+  const roots = labelledRoots(cfg);
+  const outcomes = await Promise.all(roots.map(({ root }) => testRoot(root, cfg)));
   const free: string[] = [];
   for (const outcome of outcomes) {
     if (!outcome.ok) return { ok: false, message: outcome.message };
     free.push(outcome.free);
   }
-  const videos = free[1] === undefined ? '' : ` (videos: ${free[1]} free)`;
-  return { ok: true, message: `Writable, ${free[0]} free${videos}` };
+  const named = roots.flatMap(({ label }, i) => (label === undefined ? [] : [`${label}: ${free[i]} free`]));
+  return { ok: true, message: `Writable, ${free[0]} free${named.length > 0 ? ` (${named.join(', ')})` : ''}` };
 }
 
 /**
@@ -299,7 +318,7 @@ class FolderExport {
 
   /** Native destination path: the layout is rendered under '/' and joined onto the configured root. */
   private destination(file: MediaFile): { root: string; dest: string } {
-    const root = file.kind === 'video' ? (videosRootOf(this.cfg) ?? this.cfg.root) : this.cfg.root;
+    const root = rootFor(this.cfg, file.kind);
     const rel = resolvePath('/', this.cfg, this.ctx.tokenContext(file), path.posix.extname(file.relpath));
     return { root, dest: path.resolve(root, rel.slice(1)) };
   }
@@ -489,6 +508,7 @@ export const folderExporter: ExporterType<typeof FolderConfigSchema> = {
   displayName: 'Folder',
   config: FolderConfigSchema,
   producesLocalCopy: true,
+  takes: ['photo', 'video', 'audio'],
   supportsTest: true,
   create: (_instanceId, config) => ({
     validate: (ctx) => validateFolder(config, ctx),

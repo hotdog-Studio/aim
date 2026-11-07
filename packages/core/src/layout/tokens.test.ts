@@ -41,6 +41,12 @@ test.each([
   ['{kind}', 'photos'],
 ])('renders %s', (t, out) => expect(renderTemplate(t, ctx)).toBe(out));
 
+test.each([
+  ['photo', 'photos'],
+  ['video', 'videos'],
+  ['audio', 'audio'],
+] as const)('{kind} of a %s file is %s', (kind, word) => expect(renderTemplate('{kind}', { ...ctx, kind })).toBe(word));
+
 test('unknown token throws', () => expect(() => renderTemplate('{nope}', ctx)).toThrow(LayoutError));
 test('date token without taken throws no_date', () =>
   expect(() => renderTemplate('{YYYY}', { ...ctx, taken: undefined })).toThrow(expect.objectContaining({ code: 'no_date' })));

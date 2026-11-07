@@ -1,8 +1,20 @@
 import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
-import { isExporterType, isTransformerType, isNotifierType, isSourceType, BusyError, CAMERA_BUSY_MESSAGE } from './plugins.ts';
+import { isExporterType, isTransformerType, isNotifierType, isSourceType, takesOf, BusyError, CAMERA_BUSY_MESSAGE, DEFAULT_TAKES } from './plugins.ts';
 
 const exporter = { pluginKind: 'exporter', typeId: 'x', displayName: 'X', config: z.object({}), create() { return {}; } };
+
+describe('takesOf', () => {
+  it('is photos and videos for a type that declares nothing, and for an unknown type', () => {
+    expect([takesOf(exporter), takesOf(undefined), DEFAULT_TAKES]).toEqual([['photo', 'video'], ['photo', 'video'], ['photo', 'video']]);
+  });
+  it('is what the type declares', () => {
+    expect(takesOf({ takes: ['audio'] })).toEqual(['audio']);
+  });
+  it('falls back to the default for a drop-in whose takes is no list', () => {
+    expect(takesOf({ takes: 'audio' as unknown as [] })).toEqual(['photo', 'video']);
+  });
+});
 
 describe('plugin type guards', () => {
   it('accepts a valid exporter type', () => {

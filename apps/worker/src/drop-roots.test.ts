@@ -41,6 +41,13 @@ describe('dropRootProblems (review focus 5)', () => {
     ]);
   });
 
+  it('checks the audio root too', () => {
+    const exporters = [folder('Audio', { root: path.resolve('/srv/photos/inbox'), audio_root: path.join(DROP, 'takes') })];
+    expect(dropRootProblems({ exporters }, DROP)).toEqual([
+      { path: 'exporters.0.config.audio_root', message: 'Inside the drop folder', name: 'Audio', root: path.join(DROP, 'takes') },
+    ]);
+  });
+
   it('counts a folder instance that names no root as rooted at /import', () => {
     expect(dropRootProblems({ exporters: [folder('Default', {})] }, path.resolve('/import'))).toEqual([
       { path: 'exporters.0.config.root', message: 'Inside the drop folder', name: 'Default', root: '/import' },

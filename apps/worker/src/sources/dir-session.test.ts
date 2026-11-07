@@ -60,6 +60,7 @@ describe('DirSession options', () => {
     ['xdroot', true],
     ['braw', true],
     ['red', true],
+    ['zoom-recorder', true],
     ['nodcim', false],
     ['usb-stick', false],
   ])('finds camera folders on the %s fixture card: %s', async (card, expected) => {

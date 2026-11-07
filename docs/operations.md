@@ -331,6 +331,8 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
   Reasons include `no embedded preview`, `cannot decode the embedded preview: …`, `ffmpeg not found`
   and ffmpeg's own error.
 - The job log ends the step with `Made N of M thumbnails`.
+- Audio has no thumbnail, and that is not an error: audio files are left out of the step, with no warning
+  and out of N and M, and the job page shows a plain "audio" tile for them.
 - A RAW file, or a photo the image library cannot decode, uses its embedded `PreviewImage`, else
   its `ThumbnailImage`. The RAW types are `dng cr2 cr3 nef arw raf orf rw2` and, since 1.13.0,
   `gpr iiq 3fr fff pef nrw srw rwl x3f`.
@@ -574,6 +576,9 @@ These apply to the folder exporter. rclone's rules are under [rclone](#copies).
 - On such a destination, a different file whose name differs only in case gets `_1` under `suffix`
   and fails under `skip`. Under `overwrite` it replaces the first, even when the same job just
   copied it.
+- `videos_root` and `audio_root` (both optional) send videos and audio to a root of their own. With no
+  `audio_root`, audio goes under `root`, in an `Audio/` folder when `split_kind` is on. Each root is
+  checked, swept and tested like `root`.
 - `create_root` (default on) creates a missing root.
 - `require_mountpoint` (default off) refuses a root that is not itself a mountpoint, with
   `Root is not a mountpoint: <root>`. A folder below a mountpoint does not pass.
@@ -585,6 +590,26 @@ These apply to the folder exporter. rclone's rules are under [rclone](#copies).
 - To catch a share the host failed to mount, point `root` at a folder that exists only on the share
   and turn `create_root` off. The exporter then fails with `Root does not exist: <root>` instead of
   writing into the empty host directory.
+
+## Audio recorders
+
+A field recorder is a card like any other: AIM reads it read-only and imports what it has not imported before.
+
+- The folders it walks, besides the camera ones: `FOLDER01` to `FOLDER10` (Zoom H1n, H2n, H5, H6 and the
+  F-series write each project in the folder you chose), `STEREO`, `4CH` and `MULTI` (Zoom H4n and H5 mode
+  folders, which hold `FOLDER01` and so on), `MUSIC` (Tascam DR-05, DR-40) and `SOUND`. A card with none of them
+  and none of the camera folders is not a camera card while "Only camera folders" is on. `MUSIC` and `SOUND` are
+  the least certain of these; turn the setting off for a recorder that writes elsewhere.
+- `wav`, `bwf`, `flac`, `mp3` and `m4a` import by default. A Broadcast Wave is dated from its `bext`
+  origination date and time; any other audio file takes its modified time.
+- A `.wav` beside a photo or video with the same name (a camera's voice memo, `DSC00001.JPG` with
+  `DSC00001.WAV`) stays that file's sidecar, copied with it when the folder exporter's `sidecars` is on, and is
+  never imported as audio of its own, whether or not sidecars are copied. A `.wav` with no such partner is audio.
+- Audio goes to the folder exporter's `audio_root` (see [Destinations](#destinations)). Immich takes no audio: an
+  Immich instance is never handed a recording, and a job whose files only Immich could take ends `success`,
+  with those files `skipped` for the reason `not_taken`. Add a Folder or rclone instance to keep them.
+- The Summary tiles read "Photos / videos / audio". Settings > Transforms offers an Audio box beside Photos and
+  Videos; a new transform leaves it off.
 
 ## Cameras (PTP/MTP)
 
@@ -687,7 +712,7 @@ need no entry. An address another camera instance already lists is refused when 
 ## Browser uploads
 
 - "Upload photos…" at the head of the Dashboard's device list opens the upload panel in the page.
-  "Choose photos…" picks photos and videos, RAW files included; "Choose a folder…" picks a folder,
+  "Choose photos…" picks photos, videos and audio, RAW files included; "Choose a folder…" picks a folder,
   on browsers that can (desktop ones), and is not shown on the others.
 - The uploader belongs to the app, not the Dashboard: moving between Dashboard, Jobs and Cards does
   not stop it. While it runs, a line under the top bar reads `Uploading · 118/203 · 4.2 MB/s` and

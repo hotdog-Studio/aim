@@ -48,6 +48,7 @@ const recent = (o: Partial<JobListItem> = {}): JobListItem => ({
   bytes_done: 5.9e9,
   photos: 300,
   videos: 40,
+  audio: 0,
   date_min: null,
   date_max: null,
   message: null,

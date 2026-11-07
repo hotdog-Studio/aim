@@ -9,7 +9,7 @@ import type { TestContextOptions, TestExportContext } from '../../test/helpers/c
 import { freeBytes, isMountpoint } from '../fsutil.ts';
 import { hashFile } from '../hash.ts';
 import { claimedCount } from './claims.ts';
-import { FolderConfigSchema, SKIP_COLLISION_ERROR, folderExporter, withSuffix } from './folder.ts';
+import { FolderConfigSchema, SKIP_COLLISION_ERROR, folderExporter, folderRoots, withSuffix } from './folder.ts';
 
 const MTIME = Date.UTC(2026, 9, 23, 14, 30, 12);
 const TAKEN = { year: 2026, month: 10, day: 23, hour: 14, minute: 30, second: 12 };
@@ -414,6 +414,44 @@ describe('export', () => {
     expect(await text(path.join(videos, '2026', '2026-10-23', 'C0001.MP4'))).toBe('video');
   });
 
+  describe('audio_root', () => {
+    const take = () => cardFile('FOLDER01/ZOOM0001.WAV', 'audio bytes', { kind: 'audio' });
+
+    it('routes audio to audio_root', async () => {
+      const audio = path.join(dir, 'audio');
+      const [result] = await runExport({ audio_root: audio }, [await take()]);
+      expect(result?.location).toBe(path.join(audio, '2026', '2026-10-23', 'ZOOM0001.WAV'));
+    });
+
+    it('writes the audio file there', async () => {
+      const audio = path.join(dir, 'audio');
+      await runExport({ audio_root: audio }, [await take()]);
+      expect(await text(path.join(audio, '2026', '2026-10-23', 'ZOOM0001.WAV'))).toBe('audio bytes');
+    });
+
+    it('keeps photos and videos out of audio_root', async () => {
+      const audio = path.join(dir, 'audio');
+      const photo = await cardFile(ARW, 'raw');
+      const results = await runExport({ audio_root: audio }, [photo]);
+      expect(results.map((r) => r.location)).toEqual([dated('DSC04512.ARW')]);
+    });
+
+    it('puts audio under root when no audio_root is set', async () => {
+      const [result] = await runExport({}, [await take()]);
+      expect(result?.location).toBe(dated('ZOOM0001.WAV'));
+    });
+
+    it('puts audio under root in an Audio folder with split_kind', async () => {
+      const [result] = await runExport({ split_kind: true }, [await take()]);
+      expect(result?.location).toBe(path.join(root, '2026', '2026-10-23', 'Audio', 'ZOOM0001.WAV'));
+    });
+
+    it('treats a blank audio_root as none', async () => {
+      const [result] = await runExport({ audio_root: '  ' }, [await take()]);
+      expect(result?.location).toBe(dated('ZOOM0001.WAV'));
+    });
+  });
+
   describe('sidecars', () => {
     const renamed = { sidecars: true, filename_template: '{YYYY}{MM}{DD}_{stem}.{ext}' };
 
@@ -602,6 +640,12 @@ describe('validate', () => {
     expect(await validate({}, { bytesTotal: 1 })).toEqual([]);
   });
 
+  it('checks audio_root as well', async () => {
+    await mkdir(root);
+    const audio = path.join(dir, 'audio');
+    expect(await validate({ create_root: false, audio_root: audio })).toEqual([`Root does not exist: ${audio}`]);
+  });
+
   it('checks videos_root as well', async () => {
     await mkdir(root);
     const videos = path.join(dir, 'videos');
@@ -614,11 +658,29 @@ describe('validate', () => {
   });
 });
 
+describe('folderRoots', () => {
+  const instance = (config: Record<string, unknown>, enabled = true) => ({ id: 'nas', type: 'folder', name: 'NAS', enabled, order: 0, config });
+
+  it('lists the root, the videos root and the audio root of an enabled instance, each once', () => {
+    const roots = folderRoots([instance({ root: '/a', videos_root: '/b', audio_root: '/c' }), instance({ root: '/a', audio_root: '/c' })]);
+    expect(roots).toEqual(['/a', '/b', '/c']);
+  });
+
+  it('leaves out a disabled instance and an audio root equal to the root', () => {
+    expect(folderRoots([instance({ root: '/a', audio_root: '/a' }), instance({ root: '/z', audio_root: '/y' }, false)])).toEqual(['/a']);
+  });
+});
+
 describe('test()', () => {
   it('writes and removes a probe file and reports the free space', async () => {
     const result = await exporterFor({}).test!();
     expect(result).toEqual({ ok: true, message: expect.stringMatching(/^Writable, [\d.]+ [KMGTP]?B free$/) });
     expect(await readdir(root)).toEqual([]);
+  });
+
+  it('names the free space of the videos root and the audio root', async () => {
+    const result = await exporterFor({ videos_root: path.join(dir, 'videos'), audio_root: path.join(dir, 'audio') }).test!();
+    expect(result).toEqual({ ok: true, message: expect.stringMatching(/^Writable, [\d.]+ [KMGTP]?B free \(videos: [\d.]+ [KMGTP]?B free, audio: [\d.]+ [KMGTP]?B free\)$/) });
   });
 
   it('fails when the root cannot take files', async () => {

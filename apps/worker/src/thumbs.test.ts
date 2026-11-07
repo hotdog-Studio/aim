@@ -605,6 +605,52 @@ describe('thumbsForJob', () => {
     ]);
   });
 
+  describe('with audio among the files', () => {
+    const setup = () => {
+      const { db, jobId } = memoryDb();
+      const asked: string[] = [];
+      const making = (input: { path: string }): Promise<boolean> => {
+        asked.push(input.path);
+        return Promise.resolve(true);
+      };
+      const photo = { rowid: addRow(db, jobId, 'DCIM/A.JPG'), relpath: 'DCIM/A.JPG', path: 'a.jpg', kind: 'photo' as const, ext: 'jpg' };
+      const audio = { rowid: addRow(db, jobId, 'FOLDER01/ZOOM0001.WAV'), relpath: 'FOLDER01/ZOOM0001.WAV', path: 'z.wav', kind: 'audio' as const, ext: 'wav' };
+      return { db, jobId, asked, making, photo, audio };
+    };
+
+    it('never asks for an audio thumbnail', async () => {
+      const { db, jobId, asked, making, photo, audio } = setup();
+      await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), makeThumb: making }, jobId, [photo, audio]);
+      expect(asked).toEqual(['a.jpg']);
+    });
+
+    it('leaves the audio row unflagged and counts only the files that can have one', async () => {
+      const { db, jobId, making, photo, audio } = setup();
+      const made = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), makeThumb: making }, jobId, [photo, audio]);
+      expect([made, flagsOf(db, jobId)]).toEqual([1, [{ id: photo.rowid, thumb: 1 }, { id: audio.rowid, thumb: 0 }]]);
+    });
+
+    it('logs no warning for it and counts it out of "Made N of M"', async () => {
+      const { db, jobId, making, photo, audio } = setup();
+      await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), makeThumb: making }, jobId, [photo, audio]);
+      expect(linesOf(db, jobId)).toEqual(['info: Made 1 of 1 thumbnails']);
+    });
+
+    it('logs nothing at all when every file is audio', async () => {
+      const { db, jobId, making, audio } = setup();
+      await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), makeThumb: making }, jobId, [audio]);
+      expect(linesOf(db, jobId)).toEqual([]);
+    });
+  });
+
+  it('makeThumb makes none for an audio file and says nothing', async () => {
+    const warnings: string[] = [];
+    const src = path.join(dir, 'ZOOM0002.WAV');
+    await writeFile(src, 'RIFF');
+    const out = path.join(dir, 'thumbs', '1', '14.webp');
+    expect([await makeThumb({ path: src, kind: 'audio', ext: 'wav' }, out, 160, (w) => warnings.push(w)), warnings, existsSync(out)]).toEqual([false, [], false]);
+  });
+
   it('makes at most two at a time', async () => {
     const { db, jobId } = memoryDb();
     let active = 0;

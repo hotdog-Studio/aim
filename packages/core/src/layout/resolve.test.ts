@@ -134,6 +134,11 @@ test('split_kind inserts Photos or Videos', () => {
   expect(resolvePath('/import', l, { ...ctx, kind: 'video', filename: 'a.mp4' }, 'mp4')).toBe('/import/2026/2026-10-23/Videos/a.mp4');
 });
 
+test('split_kind puts an audio file under Audio', () => {
+  const l = layout({ split_kind: true });
+  expect(resolvePath('/import', l, { ...ctx, kind: 'audio', filename: 'ZOOM0001.WAV' }, 'WAV')).toBe('/import/2026/2026-10-23/Audio/ZOOM0001.WAV');
+});
+
 test('raw_subfolder places RAW files in a subfolder only', () => {
   const l = layout({ raw_subfolder: 'RAW' });
   expect(resolvePath('/import', l, ctx, 'ARW')).toBe('/import/2026/2026-10-23/RAW/DSC04512.ARW');

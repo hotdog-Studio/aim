@@ -168,6 +168,12 @@ describe('<PipelineList>', () => {
     cy.get('li[aria-label="Immich"]').should('exist');
   });
 
+  it('lets a transform apply to audio, which it does not by default', () => {
+    mount({ transforms: [jpg] });
+    cy.get(row('JPG copies')).contains('label', 'Audio').find('input').should('not.be.checked').check();
+    cy.get('@change').its(last('transforms.0.apply_to.kinds')).should('deep.equal', ['photo', 'video', 'audio']);
+  });
+
   it('adds a transform with both kinds and the originals kept', () => {
     mount();
     cy.contains('No transforms.').should('be.visible');

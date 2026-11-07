@@ -33,6 +33,7 @@ const isTransform = (instance: ExporterInstance): instance is TransformInstance 
 const KINDS = [
   { kind: 'photo', label: 'Photos' },
   { kind: 'video', label: 'Videos' },
+  { kind: 'audio', label: 'Audio' },
 ] as const;
 
 type TransformPatch = Partial<Pick<TransformInstance, 'apply_to' | 'keep_original'>>;

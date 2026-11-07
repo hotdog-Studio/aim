@@ -1,5 +1,6 @@
 import type { z } from 'zod';
 import type { WallClock, TokenContext } from './layout/tokens.ts';
+import type { MediaKind } from './media.ts';
 import type { NotifyEvent } from './notifications.ts';
 import type { AppSettings } from './settings.ts';
 
@@ -8,7 +9,7 @@ import type { AppSettings } from './settings.ts';
  * the camera download in the work dir). Sidecars are looked for beside `path`, then beside
  * `sourcePath`. Derived files have none.
  */
-export interface MediaFile { path: string; sourcePath?: string; relpath: string; size: number; mtime: number; taken_at?: string; taken?: WallClock; camera?: string; make?: string; kind: 'photo' | 'video'; checksum?: string; sha1?: string; fileRowId: number; sidecars?: string[]; derivedFrom?: string; variant?: string }
+export interface MediaFile { path: string; sourcePath?: string; relpath: string; size: number; mtime: number; taken_at?: string; taken?: WallClock; camera?: string; make?: string; kind: MediaKind; checksum?: string; sha1?: string; fileRowId: number; sidecars?: string[]; derivedFrom?: string; variant?: string }
 export interface FileResult { file: MediaFile; status: 'done' | 'skipped' | 'failed'; location?: string; verified?: boolean; error?: string }
 /**
  * A `failed` result whose `error` starts with this was caused by reading the source (the card),
@@ -31,7 +32,18 @@ export interface ExportContext {
   tz?: string;
 }
 export interface Exporter { validate(ctx?: Pick<ExportContext, 'bytesTotal'>): Promise<string[]>; test?(): Promise<TestResult>; export(files: MediaFile[], ctx: ExportContext): AsyncIterable<FileResult> }
-export interface ExporterType<C extends z.ZodType = z.ZodType> { pluginKind: 'exporter'; typeId: string; displayName: string; config: C; producesLocalCopy?: boolean; supportsTest?: boolean; create(instanceId: string, config: z.infer<C>): Exporter }
+/** The media kinds an exporter type with no `takes` receives (R474): photos and videos, as before audio existed. */
+export const DEFAULT_TAKES: readonly MediaKind[] = ['photo', 'video'];
+/**
+ * `takes`: the media kinds the type's instances receive; absent means `DEFAULT_TAKES`. The importer never hands an instance a
+ * kind it does not take and owes no result for it; a file no instance of the job takes is skipped as `not_taken`.
+ */
+/** The kinds `type` receives: its `takes`, else `DEFAULT_TAKES` (an unknown type, or one whose `takes` is no list, takes the default). */
+export function takesOf(type: object | undefined): readonly MediaKind[] {
+  const takes = (type as { takes?: unknown } | undefined)?.takes;
+  return Array.isArray(takes) ? (takes as MediaKind[]) : DEFAULT_TAKES;
+}
+export interface ExporterType<C extends z.ZodType = z.ZodType> { pluginKind: 'exporter'; typeId: string; displayName: string; config: C; producesLocalCopy?: boolean; takes?: readonly MediaKind[]; supportsTest?: boolean; create(instanceId: string, config: z.infer<C>): Exporter }
 export interface Transformer { transform(files: MediaFile[], ctx: ExportContext): AsyncIterable<MediaFile> }
 export interface TransformerType<C extends z.ZodType = z.ZodType> { pluginKind: 'transformer'; typeId: string; displayName: string; config: C; create(instanceId: string, config: z.infer<C>): Transformer }
 export interface NotifyMessage { event: NotifyEvent; title: string; body: string; url?: string; priority: 'default' | 'high' }
@@ -142,6 +154,9 @@ export interface Source { kind: string; poll(): Promise<DeviceInfo[]>; open(dev:
 /** What a device shows when its camera cannot be claimed (spec: Sources). */
 export const CAMERA_BUSY_MESSAGE = 'Camera busy or locked';
 
+/** What a device shows when a network camera does not answer on its address (spec: Sources). */
+export const CAMERA_UNREACHABLE_MESSAGE = 'Camera not reachable';
+
 /** PTP: camera claimed by another process, or locked. */
 export class BusyError extends Error {
   constructor(message = CAMERA_BUSY_MESSAGE) {
@@ -149,6 +164,3 @@ export class BusyError extends Error {
     this.name = 'BusyError';
   }
 }
-/** What a device shows when a network camera does not answer on its address (spec: Sources). */
-export const CAMERA_UNREACHABLE_MESSAGE = 'Camera not reachable';
-

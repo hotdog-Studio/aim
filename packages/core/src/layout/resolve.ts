@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { MediaKind } from '../media.ts';
 import { PRESET_IDS } from './presets.ts';
 import { SAMPLE_FILES } from './samples.ts';
 import { LayoutError, TOKEN_GROUPS, listTokens, malformedTokens, renderTemplate, splitTemplate } from './tokens.ts';
@@ -16,6 +17,9 @@ export const FolderLayoutSchema = z.object({
   unknown_date_folder: z.string().default('Unsorted'),
 });
 export type FolderLayout = z.infer<typeof FolderLayoutSchema>;
+
+/** The folder `split_kind` puts each media kind in. */
+const KIND_FOLDERS: Record<MediaKind, string> = { photo: 'Photos', video: 'Videos', audio: 'Audio' };
 
 export const RAW_EXTENSIONS = new Set([
   'dng', 'cr2', 'cr3', 'nef', 'arw', 'raf', 'orf', 'rw2',
@@ -117,7 +121,7 @@ export function resolvePath(root: string, layout: FolderLayout, ctx: TokenContex
   const bareExt = ext.startsWith('.') ? ext.slice(1) : ext;
 
   const parts = [...folder];
-  if (layout.split_kind) parts.push(ctx.kind === 'photo' ? 'Photos' : 'Videos');
+  if (layout.split_kind) parts.push(KIND_FOLDERS[ctx.kind]);
   if (layout.raw_subfolder !== '' && RAW_EXTENSIONS.has(bareExt.toLowerCase())) parts.push(sanitizeSegment(layout.raw_subfolder));
   parts.push(filename);
 

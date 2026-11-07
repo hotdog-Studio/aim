@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Tags } from 'exiftool-vendored';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { writeTinyJpeg, writeTinyMp4 } from '../../../test/helpers/media.ts';
+import { writeTinyJpeg, writeTinyMp4, writeTinyWav } from '../../../test/helpers/media.ts';
 import { applyOffset, endExiftool, getExiftool, isSuspiciousDate, readDates, wallClockFromExif } from './dates.ts';
 
 let dir: string;
@@ -152,6 +152,36 @@ describe('readDates zones and tag choice', () => {
     const [r] = await readDates([{ path: 'x', mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'UTC', read });
     expect(r?.source).toBe('mtime');
     expect(r?.taken?.year).toBe(2024);
+  });
+});
+
+describe('readDates for audio', () => {
+  it('dates a Broadcast Wave from its bext origination date and time, as written', async () => {
+    const p = join(dir, 'ZOOM0001.WAV');
+    await writeTinyWav(p, { bext: { date: '2026-10-23', time: '23:30:12' } });
+    const [r] = await readDates([{ path: p, mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'Pacific/Auckland' });
+    expect(r).toMatchObject({ source: 'exif', taken: { year: 2026, month: 10, day: 23, hour: 23, minute: 30, second: 12 }, suspicious: false });
+  });
+
+  it('applies the clock offset to a bext date like any capture date', async () => {
+    const p = join(dir, 'ZOOM0002.WAV');
+    await writeTinyWav(p, { bext: { date: '2026-10-23', time: '23:30:12' } });
+    const [r] = await readDates([{ path: p, mtime: MTIME_2024 }], { clockOffsetMs: 3_600_000, tz: 'UTC' });
+    expect(r?.taken).toEqual({ year: 2026, month: 10, day: 24, hour: 0, minute: 30, second: 12 });
+  });
+
+  it('falls back to the mtime for a WAV with no bext chunk', async () => {
+    const p = join(dir, 'ZOOM0003.WAV');
+    await writeTinyWav(p);
+    const [r] = await readDates([{ path: p, mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'UTC' });
+    expect(r).toMatchObject({ source: 'mtime', taken: { year: 2024, month: 5, day: 1, hour: 12 } });
+  });
+
+  it('flags a bext date before 2001 as suspicious: a recorder whose clock was never set', async () => {
+    const p = join(dir, 'ZOOM0004.WAV');
+    await writeTinyWav(p, { bext: { date: '2000-01-01', time: '00:00:05' } });
+    const [r] = await readDates([{ path: p, mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'UTC' });
+    expect(r).toMatchObject({ source: 'exif', suspicious: true });
   });
 });
 

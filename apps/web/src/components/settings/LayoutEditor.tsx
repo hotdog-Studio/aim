@@ -49,6 +49,7 @@ const PREVIEW_DEBOUNCE_MS = 300;
 const ROOTS: ReadonlyArray<{ key: string; label: string; schema: Record<string, unknown> }> = [
   { key: 'root', label: 'Root', schema: { type: 'string', widget: 'dir' } },
   { key: 'videos_root', label: 'Videos root', schema: { type: 'string', widget: 'dir', description: 'Optional: videos go here instead' } },
+  { key: 'audio_root', label: 'Audio root', schema: { type: 'string', widget: 'dir', description: 'Optional: audio goes here instead' } },
 ];
 
 interface Preview {
@@ -186,7 +187,7 @@ function LayoutOptions({ value, fields, errorAt, set }: Readonly<PartProps>): Re
     );
   return (
     <div className="grid gap-x-3 gap-y-2 sm:grid-cols-2">
-      {flag('split_kind', 'Videos in a separate tree', 'Adds Photos/ or Videos/ after the folder template.')}
+      {flag('split_kind', 'Videos in a separate tree', 'Adds Photos/, Videos/ or Audio/ after the folder template.')}
       {has('raw_subfolder') && (
         <Field label="RAW subfolder" help="RAW files go into this subfolder; empty keeps them beside the JPEGs" error={errorAt('raw_subfolder')}>
           <input

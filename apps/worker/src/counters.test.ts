@@ -37,6 +37,7 @@ const zero: Counts = {
   cancelled: 0,
   photos: 0,
   videos: 0,
+  audio: 0,
   bytes: 0,
   verified: 0,
   suspicious: 0,
@@ -66,10 +67,21 @@ describe('countsFromRows', () => {
       cancelled: 1,
       photos: 4,
       videos: 2,
+      audio: 0,
       bytes: 450,
       verified: 1,
       suspicious: 0,
     });
+  });
+
+  it('counts audio apart from photos and videos, a file no instance takes included', () => {
+    const rows = [
+      row('FOLDER01/ZOOM0001.WAV', 'imported'),
+      row('FOLDER01/ZOOM0002.WAV', 'skipped', { reason: 'not_taken' }),
+      row('FOLDER01/ZOOM0003.WAV', 'ignored', { reason: 'sidecar' }),
+      row('DCIM/100/A.JPG', 'imported'),
+    ];
+    expect(countsFromRows(rows, [])).toMatchObject({ photos: 1, videos: 0, audio: 2 });
   });
 
   it('is all zeros for an empty job', () => {

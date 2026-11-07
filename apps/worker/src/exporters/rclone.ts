@@ -462,6 +462,8 @@ export const rcloneExporter: ExporterType<typeof RcloneConfigSchema> = {
   typeId: 'rclone',
   displayName: 'rclone',
   config: RcloneConfigSchema,
+  // A remote path takes any file the layout names, audio included.
+  takes: ['photo', 'video', 'audio'],
   supportsTest: true,
   create: (_instanceId, config) => ({
     validate: () => validateRclone(config),

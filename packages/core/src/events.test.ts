@@ -20,6 +20,9 @@ describe('FILE_REASONS', () => {
   it('has a reason for an upload file the browser never sent', () => {
     expect(FILE_REASONS).toContain('not_received');
   });
+  it('has a reason for a file no exporter instance takes the kind of', () => {
+    expect(FILE_REASONS).toContain('not_taken');
+  });
 });
 
 describe('request schemas', () => {

@@ -70,6 +70,11 @@ describe('appliesTo', () => {
     expect(appliesTo(transform({}), file('C.MP4', 'video'))).toBe(true);
   });
 
+  it('takes audio only when it lists it: photos and videos are the default', () => {
+    const take = file('FOLDER01/ZOOM0001.WAV', 'audio');
+    expect([appliesTo(transform({}), take), appliesTo(transform({ apply_to: { kinds: ['audio'] } }), take)]).toEqual([false, true]);
+  });
+
   it('takes only the extensions it lists, in any case, with or without the dot', () => {
     const raws = transform({ apply_to: { kinds: ['photo'], extensions: ['.ARW', 'dng'] } });
     expect(appliesTo(raws, file('DSC.arw', 'photo'))).toBe(true);

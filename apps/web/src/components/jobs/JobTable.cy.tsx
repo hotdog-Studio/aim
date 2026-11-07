@@ -24,6 +24,7 @@ const job = (o: Partial<JobListItem> = {}): JobListItem => ({
   bytes_done: 5.9e9,
   photos: 100,
   videos: 18,
+  audio: 0,
   date_min: '2026-10-01T09:12:00',
   date_max: '2026-10-03T18:40:00',
   message: null,

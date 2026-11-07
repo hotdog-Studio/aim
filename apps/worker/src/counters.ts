@@ -19,6 +19,7 @@ export interface Counts {
   cancelled: number;
   photos: number;
   videos: number;
+  audio: number;
   bytes: number;
   verified: number;
   suspicious: number;
@@ -38,6 +39,9 @@ const STATUS_COUNTS: ReadonlyMap<string, StatusCount> = new Map<string, StatusCo
   ['cancelled', 'cancelled'],
 ]);
 
+/** The tally a media kind adds to. */
+const COUNT_OF_KIND = { photo: 'photos', video: 'videos', audio: 'audio' } as const;
+
 const landed = (row: JobFileRow): boolean => row.status === 'imported' || row.status === 'partial';
 
 /** No capture date, or one before 2001 (a camera whose clock was never set). */
@@ -51,8 +55,7 @@ function tally(c: Counts, row: JobFileRow): void {
   if (row.reason === 'at_destination') c.atDestination++;
   // Every media file on the card counts, skipped ones included; ignored files are not media.
   if (row.status !== 'ignored') {
-    if (mediaKindOf(row.relpath ?? '') === 'video') c.videos++;
-    else c.photos++;
+    c[COUNT_OF_KIND[mediaKindOf(row.relpath ?? '')]]++;
   }
   if (!landed(row)) return;
   c.bytes += row.size ?? 0;
@@ -83,6 +86,7 @@ export function countsFromRows(rows: JobFileRow[], results: ExportResultRow[]): 
     cancelled: 0,
     photos: 0,
     videos: 0,
+    audio: 0,
     bytes: 0,
     verified: 0,
     suspicious: 0,
@@ -115,6 +119,7 @@ export type CounterColumns = Pick<
   | 'bytes_done'
   | 'photos'
   | 'videos'
+  | 'audio'
   | 'date_min'
   | 'date_max'
 >;
@@ -130,6 +135,7 @@ export function counterColumns(c: Counts, rows: JobFileRow[]): CounterColumns {
     bytes_done: c.bytes,
     photos: c.photos,
     videos: c.videos,
+    audio: c.audio,
     ...dateRange(rows),
   };
 }

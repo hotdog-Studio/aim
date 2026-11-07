@@ -1,9 +1,10 @@
+import type { MediaKind } from '../media.ts';
 import type { TokenContext, WallClock } from './tokens.ts';
 
 const imported: WallClock = { year: 2026, month: 10, day: 25, hour: 9, minute: 0, second: 0 };
 const at = (year: number, month: number, day: number, hour: number, minute: number, second: number): WallClock => ({ year, month, day, hour, minute, second });
 
-function dated(seq: number, filename: string, taken: WallClock, camera: string, make: string, kind: 'photo' | 'video' = 'photo'): TokenContext {
+function dated(seq: number, filename: string, taken: WallClock, camera: string, make: string, kind: MediaKind = 'photo'): TokenContext {
   return { taken, mtime: taken, imported, camera, make, card: 'Card A', label: 'CARD_A', job: 0, filename, kind, seq };
 }
 

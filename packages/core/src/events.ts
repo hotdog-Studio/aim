@@ -9,8 +9,11 @@ export const JOB_PHASES = ['mounting', 'scanning', 'receiving', 'downloading', '
 export type JobPhase = (typeof JOB_PHASES)[number];
 export const FILE_STATUSES = ['pending', 'imported', 'partial', 'failed', 'skipped', 'ignored', 'cancelled'] as const;
 export type FileStatus = (typeof FILE_STATUSES)[number];
-/** `not_received`: an upload's file the browser never sent (the job went on without it). */
-export const FILE_REASONS = ['already_imported', 'at_destination', 'file_type', 'hidden', 'sidecar', 'read_error', 'not_received'] as const;
+/**
+ * `not_received`: an upload's file the browser never sent (the job went on without it). `not_taken`: no exporter instance
+ * of the job takes the file's kind (Immich takes no audio, R474): listed and counted as skipped, never a failure.
+ */
+export const FILE_REASONS = ['already_imported', 'at_destination', 'file_type', 'hidden', 'sidecar', 'read_error', 'not_received', 'not_taken'] as const;
 export type FileReason = (typeof FILE_REASONS)[number];
 
 export type DeviceState = 'detected' | 'not_camera' | 'ignored' | 'waiting' | 'importing' | 'done' | 'error';

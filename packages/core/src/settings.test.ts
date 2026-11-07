@@ -61,6 +61,11 @@ describe('hardening', () => {
     expect(c.apply_to.kinds).not.toBe(d.apply_to.kinds);
   });
 
+  it('apply_to accepts audio and still defaults to photos and videos', () => {
+    const t = TransformInstanceSchema.parse({ id: 't', type: 'convert', name: 'T', apply_to: { kinds: ['audio'] } });
+    expect(t.apply_to.kinds).toEqual(['audio']);
+  });
+
   it('inbox_events and a notifier instance\'s events are fresh per parse, never DEFAULT_EVENTS itself', () => {
     const a = GeneralSettingsSchema.parse({});
     const b = GeneralSettingsSchema.parse({});
@@ -309,6 +314,7 @@ describe('missingDefaultExtensions', () => {
     expect(missingDefaultExtensions(OLD_DEFAULT_EXTENSIONS)).toEqual([
       'mxf', 'braw', 'r3d', 'crm', 'nev', 'avi', 'mkv', '3gp', '360',
       'hif', 'mpo', 'gpr', 'iiq', '3fr', 'fff', 'pef', 'nrw', 'srw', 'rwl', 'x3f',
+      'wav', 'bwf', 'flac', 'mp3', 'm4a',
     ]);
     expect(missingDefaultExtensions('jpg, .DNG')).toHaveLength(parseExtensions(DEFAULT_EXTENSIONS).size - 2);
     expect(missingDefaultExtensions('')).toEqual([...parseExtensions(DEFAULT_EXTENSIONS)]);

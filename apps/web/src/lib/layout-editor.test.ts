@@ -199,6 +199,7 @@ describe('layoutSchemaSplit', () => {
       filename_template: { type: 'string' },
       root: { type: 'string', widget: 'dir' },
       videos_root: { type: 'string', widget: 'dir' },
+      audio_root: { type: 'string', widget: 'dir' },
       create_root: { type: 'boolean' },
       collision: { type: 'string' },
       verify: { type: 'string' },
@@ -221,6 +222,7 @@ describe('layoutSchemaSplit', () => {
       filename_template: { type: 'string' },
       root: { type: 'string', widget: 'dir' },
       videos_root: { type: 'string', widget: 'dir' },
+      audio_root: { type: 'string', widget: 'dir' },
       collision: { type: 'string' },
       verify: { type: 'string' },
       write_manifest: { type: 'boolean' },
@@ -230,7 +232,7 @@ describe('layoutSchemaSplit', () => {
       properties: { create_root: { type: 'boolean' }, min_free_gb: { type: 'number' } },
       required: ['root'],
     });
-    expect(Object.keys(folder.properties)).toHaveLength(10); // the schema itself is left alone
+    expect(Object.keys(folder.properties)).toHaveLength(11); // the schema itself is left alone
   });
 
   it('gives the editor only the keys the schema declares: rclone has no root, collision, verify, sidecars or manifest', () => {
@@ -266,6 +268,11 @@ describe('withoutUndeclared', () => {
     const config = { remote: 'b2', path: 'photos', folder_template: '{YYYY}', preset: 'custom', collision: 'skip', sidecars: true, write_manifest: false };
     expect(withoutUndeclared(config, rcloneFields)).toEqual({ remote: 'b2', path: 'photos', folder_template: '{YYYY}' });
     expect(config).toHaveProperty('collision'); // the config itself is left alone
+  });
+
+  it('owns audio_root like videos_root: kept when the type declares a root, left to the generated form when it has none', () => {
+    expect(withoutUndeclared({ audio_root: '/a', root: '/r' }, { ...rcloneFields, root: { type: 'string' }, audio_root: { type: 'string' } })).toEqual({ audio_root: '/a', root: '/r' });
+    expect(withoutUndeclared({ audio_root: '/a' }, rcloneFields)).toEqual({ audio_root: '/a' });
   });
 
   it('leaves videos_root to the generated form when the type has no root, and drops it when it has a root but no videos_root', () => {

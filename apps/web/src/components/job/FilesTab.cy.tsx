@@ -486,6 +486,16 @@ describe('<FilesTab>', () => {
     cy.get('#file-8').contains('a', 'Already imported in job #3').should('have.attr', 'href', '/jobs/3');
   });
 
+  it('says in its details why a file no exporter takes was skipped', () => {
+    const untaken = file({ id: 9, relpath: 'FOLDER01/ZOOM0001.WAV', status: 'skipped', reason: 'not_taken' });
+    cy.intercept(FILES, { body: page([untaken]) });
+    cy.intercept({ method: 'GET', pathname: '/api/jobs/1/files/9' }, { body: untaken }).as('detail');
+    mountTab();
+    cy.get('#file-9').contains('See details…').click();
+    cy.wait('@detail');
+    cy.get('#file-9').should('contain.text', 'No exporter of this job takes this kind of file');
+  });
+
   it('shows a failed detail fetch inline', () => {
     cy.intercept(FILES, { body: page([file()]) });
     cy.intercept({ method: 'GET', pathname: '/api/jobs/1/files/7' }, { statusCode: 404, body: { error: 'File not found' } });

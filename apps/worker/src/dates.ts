@@ -62,7 +62,10 @@ export function getExiftool(): ExifTool {
 
 const defaultRead = (path: string): Promise<Tags> => getExiftool().read(path, { readArgs: ['-fast'] });
 
-const DATE_TAGS = ['DateTimeOriginal', 'CreateDate', 'MediaCreateDate'] as const;
+// A Broadcast Wave's `bext` OriginationDate and OriginationTime come back from ExifTool as one DateTimeOriginal (the
+// recorder's wall clock, no zone), so an audio file needs no tag of its own; a plain WAV, MP3 or FLAC has none and
+// takes its mtime.
+const DATE_TAGS =['DateTimeOriginal', 'CreateDate', 'MediaCreateDate'] as const;
 
 /** A parsed date and time; a date-only value or an unparsed string is not one. */
 function isDateTime(v: unknown): v is ExifDateTime {

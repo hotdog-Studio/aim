@@ -72,6 +72,7 @@ interface ExporterType<C extends z.ZodType = z.ZodType> {
   displayName: string;
   config: C;
   producesLocalCopy?: boolean;
+  takes?: readonly ('photo' | 'video' | 'audio')[]; // the kinds it receives; absent = photo and video
   supportsTest?: boolean;
   create(instanceId: string, config: z.infer<C>): Exporter;
 }
@@ -155,7 +156,7 @@ interface MediaFile {
   taken?: WallClock;     // the same, as parts
   camera?: string;
   make?: string;
-  kind: 'photo' | 'video';
+  kind: 'photo' | 'video' | 'audio';  // by extension: wav bwf flac mp3 m4a are audio
   checksum?: string;     // XXH3-128 hex, once an earlier exporter has hashed the file
   sha1?: string;
   fileRowId: number;     // the file's row in the job
@@ -228,6 +229,13 @@ The Settings form for an instance is generated from the input JSON Schema of `co
 
 ### Exporters
 
+- `takes` names the kinds your type receives: `photo`, `video`, `audio`. Without it, the importer hands
+  your instances photos and videos only, so a drop-in written before audio recorders existed never
+  sees a `.wav`. Declare `audio` to receive it. The importer never hands an instance a kind its type
+  does not take and owes no result for it. A file that no instance of the job takes is listed as
+  `skipped` with the reason `not_taken`: it is counted, never a failure, and the job can still be
+  `success`. Built in: Folder and rclone take all three kinds; Immich and Immich (CLI) take photos and
+  videos.
 - An exporter instance gets one `export(files, ctx)` call per job, with the job's files (on a
   retry, only the ones it failed) and the files transforms derived from them. Instances run one
   after another, in their `order`.
@@ -273,7 +281,7 @@ The Settings form for an instance is generated from the input JSON Schema of `co
 
 ### Transforms
 
-A transform instance runs on the files its `apply_to` takes: `kinds` (`photo`, `video` or both) and,
+A transform instance runs on the files its `apply_to` takes: `kinds` (`photo`, `video`, `audio`; a new instance has the first two) and,
 when it lists any, `extensions`. Instances run in their order, and a later one also takes the files
 an earlier one derived.
 

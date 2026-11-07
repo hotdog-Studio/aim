@@ -550,6 +550,8 @@ export const immichExporter: ExporterType<typeof ImmichConfigSchema> = {
   typeId: 'immich',
   displayName: 'Immich',
   config: ImmichConfigSchema,
+  // Immich holds photos and videos; an audio recorder's take is not an asset it can show (R474).
+  takes: ['photo', 'video'],
   supportsTest: true,
   create: (_instanceId, config) => ({
     validate: () => validateImmich(config),

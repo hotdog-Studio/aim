@@ -21,6 +21,7 @@ import { bytesOf, exportPhase, jobContext } from './importer/export.ts';
 import { finishPhase } from './importer/finish.ts';
 import { JobProgress } from './importer/progress.ts';
 import { keepSidecarSources, markReadError, notifyJob, setPhase, updateJob } from './importer/state.ts';
+import { instancesTaking, skipUntaken } from './importer/takes.ts';
 import type { ImportDeps, JobState, MountedCard, PendingFile } from './importer/state.ts';
 import type { CancelToken, QueuedJob } from './jobs.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
@@ -117,7 +118,12 @@ function inventoryRow(jobId: number, s: ScannedFile) {
     case 'ignored':
       return { ...base, status: 'ignored', reason: c.reason };
     case 'skipped':
-      return { ...base, status: 'skipped', reason: c.reason, previous_job_id: c.previousJobId > 0 ? c.previousJobId : null };
+      return {
+        ...base,
+        status: 'skipped',
+        reason: c.reason,
+        previous_job_id: c.reason === 'already_imported' && c.previousJobId > 0 ? c.previousJobId : null,
+      };
     case 'failed':
       return { ...base, status: 'failed', reason: c.reason, error: c.error };
   }
@@ -136,10 +142,12 @@ function insertInventory(db: Db, jobId: number, scanned: ScannedFile[]): Array<{
  */
 function scanSummary(scanned: ScannedFile[], pending: PendingFile[]): string {
   const count = (status: string) => scanned.filter((s) => s.classification.status === status).length;
+  const untaken = scanned.filter((s) => s.classification.status === 'skipped' && s.classification.reason === 'not_taken').length;
+  const notTaken = untaken > 0 ? `, ${untaken} not taken by any exporter` : '';
   const known = pending.filter((p) => p.only !== undefined).length;
   const forNew = known > 0 ? `, ${known} for new exporters` : '';
   return (
-    `Scanned ${scanned.length} files: ${pending.length - known} new${forNew}, ${count('skipped')} already imported, ` +
+    `Scanned ${scanned.length} files: ${pending.length - known} new${forNew}, ${count('skipped') - untaken} already imported${notTaken}, ` +
     `${count('ignored')} ignored, ${count('failed')} unreadable`
   );
 }
@@ -169,7 +177,7 @@ function rowsToList(st: JobState, card: MountedCard, scanned: ScannedFile[]): Sc
 async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]> {
   const { db } = st.deps;
   const index = loadImportedIndex(db, st.job.volumeId);
-  const scanned = await scanVolume(card.session, {
+  const listed = await scanVolume(card.session, {
     requireDcim: card.cameraFolders && card.resolved.general.require_dcim,
     extensions: card.resolved.extensions,
     // Inventoried as sidecars of their media file (R26); copying them is each exporter's choice. An
@@ -181,11 +189,21 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
     hashes: card.session.kind === 'upload' ? loadImportedHashes(db, st.job.volumeId) : undefined,
     instances: card.instances.map((i) => i.id),
   });
+  const scanned = skipUntaken(listed, card.instances, st.deps.plugins);
   const pending: PendingFile[] = [];
   for (const { s, rowId } of insertInventory(db, st.job.id, rowsToList(st, card, scanned))) {
     if (s.classification.status === 'pending') {
       const { only } = s.classification;
-      pending.push({ scanned: s, rowId, seq: pending.length + 1, localPath: '', results: [], only });
+      const takers = instancesTaking(card.instances, st.deps.plugins, s.kind);
+      pending.push({
+        scanned: s,
+        rowId,
+        seq: pending.length + 1,
+        localPath: '',
+        results: [],
+        only,
+        takers: takers.length === card.instances.length ? undefined : takers,
+      });
     }
   }
   keepSidecarSources(st, scanned);

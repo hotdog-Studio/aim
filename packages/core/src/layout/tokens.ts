@@ -1,5 +1,7 @@
+import type { MediaKind } from '../media.ts';
+
 export interface WallClock { year: number; month: number; day: number; hour: number; minute: number; second: number }
-export interface TokenContext { taken?: WallClock; mtime: WallClock; imported: WallClock; camera?: string; make?: string; card: string; label?: string; job: number; filename: string; kind: 'photo' | 'video'; seq: number; variant?: string; extra?: Record<string, string | number | undefined> }
+export interface TokenContext { taken?: WallClock; mtime: WallClock; imported: WallClock; camera?: string; make?: string; card: string; label?: string; job: number; filename: string; kind: MediaKind; seq: number; variant?: string; extra?: Record<string, string | number | undefined> }
 
 export const TOKEN_GROUPS = {
   date: ['YYYY', 'YY', 'MM', 'M', 'MMM', 'MMMM', 'DD', 'D', 'ddd', 'dddd', 'HH', 'mm', 'ss', 'date', 'week', 'quarter'],
@@ -7,6 +9,9 @@ export const TOKEN_GROUPS = {
   source: ['camera', 'make', 'card', 'label', 'job'],
   file: ['filename', 'stem', 'ext', 'EXT', 'kind', 'seq', 'variant'],
 } as const;
+
+/** What `{kind}` renders for each media kind. */
+const KIND_WORDS: Record<MediaKind, string> = { photo: 'photos', video: 'videos', audio: 'audio' };
 
 export type LayoutErrorCode = 'unknown_token' | 'no_date' | 'escapes_root' | 'bad_template' | 'bad_root';
 
@@ -143,7 +148,7 @@ const RESOLVERS = new Map<string, Resolver>([
   }],
   ['ext', (c) => extOf(c.filename)],
   ['EXT', (c) => extOf(c.filename).toUpperCase()],
-  ['kind', (c) => (c.kind === 'photo' ? 'photos' : 'videos')],
+  ['kind', (c) => KIND_WORDS[c.kind]],
   ['seq', (c) => pad(c.seq, 4)],
   ['variant', (c) => c.variant ?? ''],
 ]);

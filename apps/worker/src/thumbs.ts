@@ -7,6 +7,7 @@ import { jobFiles } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import { RAW_EXTENSIONS } from '@aim/core/layout';
 import { thumbPath } from '@aim/core/media';
+import type { MediaKind } from '@aim/core/media';
 import type { Bus } from './bus.ts';
 import { jobLogger } from './context.ts';
 import { getExiftool } from './dates.ts';
@@ -15,7 +16,7 @@ import { commandExists, run } from './sys.ts';
 
 export interface ThumbInput {
   path: string;
-  kind: 'photo' | 'video';
+  kind: MediaKind;
   /** Without the dot, in any case. */
   ext: string;
 }
@@ -224,6 +225,8 @@ export async function makeThumb(
   size = DEFAULT_SIZE,
   warn?: (reason: string) => void,
 ): Promise<boolean> {
+  // Audio has no thumbnail, and that is no error: nothing is made and nothing is said.
+  if (input.kind === 'audio') return false;
   try {
     await render(input, out, size);
     return true;
@@ -240,7 +243,10 @@ export async function makeThumb(
  * starting new ones once `signal` aborts. Resolves with how many were made once every one
  * started has ended, so none still reads a file its job has moved on from.
  */
-export async function thumbsForJob(deps: ThumbsDeps, jobId: number, files: ThumbFile[]): Promise<number> {
+export async function thumbsForJob(deps: ThumbsDeps, jobId: number, allFiles: ThumbFile[]): Promise<number> {
+  // Audio files are skipped without a word and out of the count: they never have a thumbnail.
+  const files = allFiles.filter((f) => f.kind !== 'audio');
+  if (files.length === 0) return 0;
   const limit = pLimit(deps.concurrency ?? DEFAULT_CONCURRENCY);
   const make = deps.makeThumb ?? makeThumb;
   const log = jobLogger(deps.db, deps.bus, jobId);

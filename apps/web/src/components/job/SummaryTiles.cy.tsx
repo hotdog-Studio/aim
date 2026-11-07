@@ -19,6 +19,7 @@ const job = (o: Partial<JobDetail> = {}): JobDetail => ({
   bytes_done: 5.9e9,
   photos: 118,
   videos: 0,
+  audio: 0,
   date_min: null,
   date_max: null,
   message: null,
@@ -46,6 +47,11 @@ function readTiles(): Cypress.Chainable<string[][]> {
 }
 
 describe('<SummaryTiles>', () => {
+  it('counts audio apart from photos and videos', () => {
+    cy.mount(<SummaryTiles job={job({ photos: 4, videos: 2, audio: 7 })} />);
+    readTiles().should('deep.include', ['Photos / videos / audio', '4 / 2 / 7']);
+  });
+
   it('shows the counts, verified files (not copies), bytes, photos/videos, duration and average speed', () => {
     cy.mount(<SummaryTiles job={job()} />);
     readTiles().should('deep.equal', [
@@ -56,7 +62,7 @@ describe('<SummaryTiles>', () => {
       ['Failed', '0'],
       ['Verified', '118 verified'],
       ['Bytes', '5.9 GB'],
-      ['Photos / videos', '118 / 0'],
+      ['Photos / videos / audio', '118 / 0 / 0'],
       ['Duration', '4 min 12 s'],
       ['Average speed', '23.4 MB/s'],
     ]);

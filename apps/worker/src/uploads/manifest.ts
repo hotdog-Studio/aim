@@ -21,7 +21,7 @@ export function classifyManifest(
     if (c.status === 'pending') {
       check.send.push(file.n);
       check.bytes_to_send += file.size;
-    } else if (c.status === 'skipped') {
+    } else if (c.status === 'skipped' && c.reason === 'already_imported') {
       check.skipped.push({ n: file.n, job_id: c.previousJobId });
     } else if (c.status === 'ignored') {
       // `classifyFile` never pairs sidecars (the scan does), so anything not hidden is a file type.

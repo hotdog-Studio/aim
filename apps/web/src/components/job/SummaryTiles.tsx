@@ -24,7 +24,7 @@ export function SummaryTiles({ job }: Readonly<{ job: JobDetail }>): ReactElemen
     ['Failed', count(job.files_failed)],
     ['Verified', `${job.files_verified} verified`],
     ['Bytes', formatBytes(job.bytes_done ?? 0)],
-    ['Photos / videos', `${count(job.photos)} / ${count(job.videos)}`],
+    ['Photos / videos / audio', `${count(job.photos)} / ${count(job.videos)} / ${count(job.audio)}`],
     ['Duration', formatElapsed(job.started_at, job.finished_at)],
     ['Average speed', formatAverageRate(job.bytes_done ?? 0, job.started_at, job.finished_at)],
   ];

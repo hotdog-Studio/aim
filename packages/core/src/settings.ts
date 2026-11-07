@@ -8,8 +8,8 @@ import { DEFAULT_BODY, DEFAULT_EVENTS, DEFAULT_TITLE, NOTIFY_EVENTS, type Notify
  */
 export const OLD_DEFAULT_EXTENSIONS = 'jpg,jpeg,heic,heif,png,dng,cr2,cr3,nef,arw,raf,orf,rw2,mp4,mov,mts,m2ts,insv,insp';
 
-/** Camera stills and video. `.ari` is left out: ARRI media needs Codex's own software to read. */
-export const DEFAULT_EXTENSIONS = `${OLD_DEFAULT_EXTENSIONS},mxf,braw,r3d,crm,nev,avi,mkv,3gp,360,hif,mpo,gpr,iiq,3fr,fff,pef,nrw,srw,rwl,x3f`;
+/** Camera stills and video, and the audio recorders' takes. `.ari` is left out: ARRI media needs Codex's own software to read. */
+export const DEFAULT_EXTENSIONS = `${OLD_DEFAULT_EXTENSIONS},mxf,braw,r3d,crm,nev,avi,mkv,3gp,360,hif,mpo,gpr,iiq,3fr,fff,pef,nrw,srw,rwl,x3f,wav,bwf,flac,mp3,m4a`;
 
 // A function default, so no two parsed documents share an array (see TransformInstanceSchema).
 const defaultEvents = (): NotifyEventName[] => [...DEFAULT_EVENTS];
@@ -40,13 +40,14 @@ export const ExporterInstanceSchema = z.object({
   config: z.record(z.string(), z.unknown()).default({}),
 });
 
+// A transform's default kinds stay photos and videos: a converter or proxy maker has nothing to do with audio.
 const bothKinds = (): Array<'photo' | 'video'> => ['photo', 'video'];
 
 export const TransformInstanceSchema = ExporterInstanceSchema.extend({
   // Function defaults: zod clones a value default only shallowly, so a literal
   // here would share one `kinds` array between every parsed instance.
   apply_to: z.object({
-    kinds: z.array(z.enum(['photo', 'video'])).default(bothKinds),
+    kinds: z.array(z.enum(['photo', 'video', 'audio'])).default(bothKinds),
     extensions: z.array(z.string()).optional(),
   }).default(() => ({ kinds: bothKinds() })),
   keep_original: z.boolean().default(true),

@@ -64,6 +64,7 @@ export const jobs = sqliteTable(
     bytes_done: integer('bytes_done').default(0),
     photos: integer('photos').default(0),
     videos: integer('videos').default(0),
+    audio: integer('audio').default(0),
     date_min: text('date_min'),
     date_max: text('date_max'),
     settings_snapshot: text('settings_snapshot'),

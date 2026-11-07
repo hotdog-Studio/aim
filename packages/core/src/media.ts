@@ -1,9 +1,9 @@
 import path from 'node:path';
 
 /** What a media file is; the extension decides. */
-export type MediaKind = 'photo' | 'video';
+export type MediaKind = 'photo' | 'video' | 'audio';
 
-/** Extensions, lower case and without the dot, of the files that are videos; every other media file is a photo. */
+/** Extensions, lower case and without the dot, of the files that are videos; every media file that is neither video nor audio is a photo. */
 export const VIDEO_EXTENSIONS: ReadonlySet<string> = new Set(['mp4', 'mov', 'mts', 'm2ts', 'insv', 'avi', 'mkv', '3gp', 'mxf', 'braw', 'r3d', 'crm', 'nev', '360']);
 
 /** Lower-cased text after the last '.' of the basename, or '' when there is none. */
@@ -13,15 +13,35 @@ export function extOf(relpath: string): string {
   return dot === -1 ? '' : base.slice(dot + 1).toLowerCase();
 }
 
-/** Video by a video extension, in any case; photo otherwise. */
+/** Extensions, lower case and without the dot, of the files that are audio (a field recorder's takes). */
+export const AUDIO_EXTENSIONS: ReadonlySet<string> = new Set(['wav', 'bwf', 'flac', 'mp3', 'm4a']);
+
+/** Video or audio by its extension, in any case; photo otherwise. */
 export function mediaKindOf(relpath: string): MediaKind {
-  return VIDEO_EXTENSIONS.has(extOf(relpath)) ? 'video' : 'photo';
+  const ext = extOf(relpath);
+  if (VIDEO_EXTENSIONS.has(ext)) return 'video';
+  return AUDIO_EXTENSIONS.has(ext) ? 'audio' : 'photo';
 }
+
+/**
+ * Where field recorders write: Zoom's FOLDER01 to FOLDER10 (H1n, H2n, H5, H6 and the F-series pick one per project),
+ * its STEREO / 4CH / MULTI mode folders (H4n, H5 hold FOLDER01 etc. inside them), Tascam's MUSIC (DR-05, DR-40) and SOUND.
+ */
+const RECORDER_ROOTS: readonly string[] = [
+  ...Array.from({ length: 10 }, (_, i) => `FOLDER${String(i + 1).padStart(2, '0')}`),
+  'STEREO',
+  '4CH',
+  'MULTI',
+  'MUSIC',
+  'SOUND',
+];
 
 /**
  * The folders at a card's top level (a root is one or two segments) whose files are a camera's, matched
  * case-insensitively against a relpath's leading segments. A card with none of them is not a camera card
- * while "Only camera folders" is on. A recorder's folder is appended here (the audio recorders', later).
+ * while "Only camera folders" is on. The audio recorders' folders are here too.
+ * Keep every root at two segments at most: the mounted-card probe (dir-session) looks at a card's top level and one
+ * level below it, while this check and the PTP listing take any depth (media.test.ts pins it).
  */
 export const CAMERA_ROOTS: readonly string[] = [
   'DCIM', // stills and most video, every maker
@@ -29,6 +49,7 @@ export const CAMERA_ROOTS: readonly string[] = [
   'PRIVATE/AVCHD', // AVCHD camcorders and cameras
   'XDROOT', // Sony XDCAM / XAVC (FX6, FX9, Venice)
   'CONTENTS', // Canon Cinema EOS XF-AVC, Panasonic P2
+  ...RECORDER_ROOTS,
 ];
 
 const ROOT_SEGMENTS: readonly (readonly string[])[] = CAMERA_ROOTS.map((root) => root.toLowerCase().split('/'));

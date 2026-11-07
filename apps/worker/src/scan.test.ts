@@ -373,13 +373,56 @@ describe('scanVolume', () => {
     expect(out[0]?.sidecars).toEqual(['DCIM/100/dsc.XMP']);
   });
 
-  it('never treats a sidecar extension listed in extensions as a sidecar', async () => {
-    const out = await scanVolume(stub([f('DCIM/1/A.JPG'), f('DCIM/1/A.wav')]), {
-      ...base,
-      extensions: new Set(['jpg', 'wav']),
+  describe('a .wav the extensions list (audio)', () => {
+    const withWav = { ...base, extensions: new Set(['jpg', 'mp4', 'wav', 'mp3']) };
+
+    it('stays the sidecar of a photo with its stem: a camera voice memo', async () => {
+      const out = await scanVolume(stub([f('DCIM/1/A.JPG'), f('DCIM/1/A.wav')]), withWav);
+      expect(out[1]?.classification).toEqual({ status: 'ignored', reason: 'sidecar' });
     });
-    expect(out[1]?.classification).toEqual({ status: 'pending' });
-    expect(out[0]?.sidecars).toEqual([]);
+
+    it('is listed on its photo as a sidecar', async () => {
+      const out = await scanVolume(stub([f('DCIM/1/A.JPG'), f('DCIM/1/A.wav')]), withWav);
+      expect(out[0]?.sidecars).toEqual(['DCIM/1/A.wav']);
+    });
+
+    it('stays the sidecar of a video with its stem', async () => {
+      const out = await scanVolume(stub([f('DCIM/1/C.MP4'), f('DCIM/1/C.WAV')]), withWav);
+      expect(out.map((x) => [x.relpath, x.classification.status, x.sidecars])).toEqual([
+        ['DCIM/1/C.MP4', 'pending', ['DCIM/1/C.WAV']],
+        ['DCIM/1/C.WAV', 'ignored', []],
+      ]);
+    });
+
+    it('stays a sidecar, not imported alone, when sidecars are off', async () => {
+      const out = await scanVolume(stub([f('DCIM/1/A.JPG'), f('DCIM/1/A.wav')]), { ...withWav, sidecars: false });
+      expect(out.map((x) => [x.classification.status, x.sidecars])).toEqual([['pending', []], ['ignored', []]]);
+    });
+
+    it('stays the sidecar of a photo that is already imported', async () => {
+      const out = await scanVolume(stub([f('DCIM/1/A.JPG'), f('DCIM/1/A.wav')]), { ...withWav, imported: indexed('DCIM/1/A.JPG', 3) });
+      expect(out[1]?.classification).toEqual({ status: 'ignored', reason: 'sidecar' });
+    });
+
+    it('is audio, pending, when no photo or video has its stem', async () => {
+      const out = await scanVolume(stub([f('FOLDER01/ZOOM0001.WAV')]), withWav);
+      expect(out[0]).toMatchObject({ classification: { status: 'pending' }, kind: 'audio', ext: 'wav' });
+    });
+
+    it('is audio when the photo with its stem is in another folder', async () => {
+      const out = await scanVolume(stub([f('DCIM/1/A.JPG'), f('DCIM/2/A.wav')]), withWav);
+      expect(out[1]?.classification).toEqual({ status: 'pending' });
+    });
+
+    it('is audio beside an audio file with its stem: an mp3 is no parent', async () => {
+      const out = await scanVolume(stub([f('FOLDER01/T.mp3'), f('FOLDER01/T.wav')]), withWav);
+      expect(out.map((x) => [x.classification.status, x.sidecars])).toEqual([['pending', []], ['pending', []]]);
+    });
+
+    it('keeps a wav not in the extensions an ignored file_type when nothing has its stem', async () => {
+      const out = await scanVolume(stub([f('DCIM/1/LONE.wav')]), base);
+      expect(out[0]?.classification).toEqual({ status: 'ignored', reason: 'file_type' });
+    });
   });
 
   it('throws when the card root itself cannot be read', async () => {
@@ -653,6 +696,7 @@ describe('scanVolume over the fixture cards', () => {
     ],
     ['p2', ['CONTENTS/AUDIO/0001AB00.MXF', 'CONTENTS/AUDIO/0001AB01.MXF', 'CONTENTS/PROXY/0001AB.MP4', 'CONTENTS/VIDEO/0001AB.MXF']],
     ['xdroot', ['XDROOT/Clip/C0001.MXF', 'XDROOT/Sub/C0001S01.MP4']],
+    ['zoom-recorder', ['FOLDER01/ZOOM0001.WAV', 'FOLDER02/ZOOM0002.WAV']],
     ['braw', ['Pocket4K_2026-10-23_1042_C0001.braw', 'Pocket4K_2026-10-23_1043_C0002.braw']],
     [
       'red',
@@ -665,6 +709,15 @@ describe('scanVolume over the fixture cards', () => {
 
   it.each(CLIPS)('has every clip of the %s card pending with the default settings', async (card, expected) => {
     expect(await pendingOf(card)).toEqual(expected);
+  });
+
+  it('has the takes of the recorder card as audio, and ignores its project file', async () => {
+    const out = await scanVolume(new DirSession('zoom-recorder', fixtureCard('zoom-recorder'), () => Promise.resolve()), defaults);
+    expect(out.map((x) => [x.relpath, x.kind, x.classification.status])).toEqual([
+      ['FOLDER01/ZOOM0001.WAV', 'audio', 'pending'],
+      ['FOLDER01/ZOOM0001.hprj', 'photo', 'ignored'],
+      ['FOLDER02/ZOOM0002.WAV', 'audio', 'pending'],
+    ]);
   });
 
   it('lists nothing of the usb-stick card: its media is under Backup/', async () => {

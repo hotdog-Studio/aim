@@ -34,6 +34,7 @@ const folderSchema = {
     unknown_date_folder: { default: 'Unsorted', type: 'string' },
     root: { default: '/import', widget: 'dir', type: 'string' },
     videos_root: { widget: 'dir', type: 'string' },
+    audio_root: { widget: 'dir', type: 'string' },
     create_root: { default: true, type: 'boolean' },
     require_mountpoint: { default: false, type: 'boolean' },
     min_free_gb: { default: 0, type: 'number', minimum: 0 },
@@ -69,7 +70,7 @@ function spyFetch(): void {
 /** The folder schema without its roots: the editor then shows no root pickers. */
 const folderNoRoots = {
   ...folderSchema,
-  properties: Object.fromEntries(Object.entries(folderSchema.properties).filter(([key]) => key !== 'root' && key !== 'videos_root')),
+  properties: Object.fromEntries(Object.entries(folderSchema.properties).filter(([key]) => key !== 'root' && key !== 'videos_root' && key !== 'audio_root')),
 };
 
 /** The rclone exporter's config schema as the worker emits it (`RcloneConfigSchema`: the layout without sidecars, no roots, no collision or verify). */
@@ -100,7 +101,7 @@ const LAYOUT_LABELS = [
   'Date source', 'Unknown date folder',
 ];
 /** The labels of the folder exporter's own keys, which an rclone instance has none of. */
-const FOLDER_ONLY_LABELS = ['Root', 'Videos root', 'Collision', 'Verify', 'Copy sidecar files', 'Write manifest'];
+const FOLDER_ONLY_LABELS = ['Root', 'Videos root', 'Audio root', 'Collision', 'Verify', 'Copy sidecar files', 'Write manifest'];
 
 /** LayoutEditor is controlled: this holds the config, as the instance form does, and reports each change. */
 function Harness({
@@ -429,6 +430,16 @@ describe('<LayoutEditor>', () => {
     cy.get('@change').its('lastCall.args.0').should('deep.equal', { videos_root: '/fast' });
     cy.contains('label', 'Root').find('input').clear().type('/import/photos');
     cy.get('@change').its('lastCall.args.0').should('deep.equal', { videos_root: '/fast', root: '/import/photos' });
+  });
+
+  it('edits audio_root beside videos_root, with its help', () => {
+    cy.intercept(DIRS, { body: { path: '', dirs: [{ name: '/import', path: '/import' }, { name: '/takes', path: '/takes' }], free_bytes: 0, is_mountpoint: false, roots: ['/import', '/takes'] } });
+    mount({}, { showRoot: true });
+    cy.contains('label', 'Audio root').find('input').should('have.value', '');
+    cy.contains('Optional: audio goes here instead').should('be.visible');
+    cy.contains('label', 'Audio root').parent().contains('button', 'Browse').click();
+    cy.contains('button', '/takes').click();
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { audio_root: '/takes' });
   });
 
   it('shows only the layout keys an rclone schema declares, and emits none of the others', () => {

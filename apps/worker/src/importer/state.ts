@@ -86,6 +86,8 @@ export interface PendingFile {
   readonly retry?: RetriedFile;
   /** A known file: the instances it still runs for, those with no record of it (GC7); undefined = every instance. */
   readonly only?: readonly string[];
+  /** The instances whose exporter type takes the file's kind (R474); undefined = every instance takes it. */
+  readonly takers?: readonly string[];
 }
 
 /** What the mounting phase established. */
@@ -184,10 +186,12 @@ export function settleFile(st: JobState, p: PendingFile, status: FinalFileStatus
 }
 
 /**
- * Whether `instanceId` runs for the file: every instance does, except for a known file (only those
- * without a record of it, GC7) and in a retry (only those it is retried against).
+ * Whether `instanceId` runs for the file: every instance does, except those whose exporter type does not take
+ * the file's kind (R474), for a known file all but those without a record of it (GC7) and in a retry all
+ * but those it is retried against.
  */
 export function runsFor(p: PendingFile, instanceId: string): boolean {
+  if (p.takers?.includes(instanceId) === false) return false;
   return (p.only ?? p.retry?.instances)?.includes(instanceId) ?? true;
 }
 

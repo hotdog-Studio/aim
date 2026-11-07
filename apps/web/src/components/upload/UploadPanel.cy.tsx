@@ -125,8 +125,8 @@ describe('<UploadPanel>', () => {
     cy.get('input[type=file][multiple]').should(
       'have.attr',
       'accept',
-      'image/*,video/*,.jpg,.jpeg,.heic,.heif,.png,.dng,.cr2,.cr3,.nef,.arw,.raf,.orf,.rw2,.mp4,.mov,.mts,.m2ts,.insv,.insp,' +
-        '.mxf,.braw,.r3d,.crm,.nev,.avi,.mkv,.3gp,.360,.hif,.mpo,.gpr,.iiq,.3fr,.fff,.pef,.nrw,.srw,.rwl,.x3f',
+      'image/*,video/*,audio/*,.jpg,.jpeg,.heic,.heif,.png,.dng,.cr2,.cr3,.nef,.arw,.raf,.orf,.rw2,.mp4,.mov,.mts,.m2ts,.insv,.insp,' +
+        '.mxf,.braw,.r3d,.crm,.nev,.avi,.mkv,.3gp,.360,.hif,.mpo,.gpr,.iiq,.3fr,.fff,.pef,.nrw,.srw,.rwl,.x3f,.wav,.bwf,.flac,.mp3,.m4a',
     );
     cy.get('input[type=file][webkitdirectory]').should('exist');
     cy.contains('Nothing picked yet.').should('be.visible');

@@ -11,7 +11,7 @@ const FOLDER_LAYOUT_KEYS: readonly string[] = FolderLayoutSchema.keyof().options
 export const LAYOUT_KEYS: readonly string[] = [...FOLDER_LAYOUT_KEYS, 'collision', 'verify', 'write_manifest'];
 
 /** The root pickers the editor shows for a type whose schema declares `root`. */
-const ROOT_KEYS: readonly string[] = ['root', 'videos_root'];
+const ROOT_KEYS: readonly string[] = ['root', 'videos_root', 'audio_root'];
 
 /** What the folder exporter applies while a key is unset, for a key whose property declares no default. */
 export const LAYOUT_DEFAULTS: Readonly<Record<string, string | boolean>> = {

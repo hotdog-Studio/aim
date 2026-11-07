@@ -184,6 +184,7 @@ export function FileRow({ item, exporters }: Readonly<{ item: JobFileItem; expor
               <Link href={`/jobs/${item.previous_job_id}`}>Already imported in job #{item.previous_job_id}</Link>
             </p>
           )}
+          {item.reason === 'not_taken' && <p>No exporter of this job takes this kind of file (Immich takes photos and videos only).</p>}
           {detail && <FileDetail file={detail} exporters={exporters} />}
           {!detail && !error && <p className={MUTED}>Loading…</p>}
           {error && (
