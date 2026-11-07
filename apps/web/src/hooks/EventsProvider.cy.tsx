@@ -101,6 +101,12 @@ const mountWith = (initialUnread: number, ...children: ReactElement[]) =>
 
 const open = () => streamsOpened(1).then(() => FakeEventSource.latest().open());
 const emit = (frame: AimEvent | string) => cy.then(() => FakeEventSource.latest().emit(frame));
+/**
+ * The first frame of the worker's stream (api.ts sends the state before anything else). The hub
+ * then ignores the open-time /api/state answer whichever order they land in, so a later frame
+ * cannot be overwritten by the fallback snapshot on a slow machine.
+ */
+const seedState = (...jobs: JobView[]) => emit({ type: 'state', state: { ...emptyState, jobs } });
 
 describe('EventsProvider', () => {
   installFakeEventSource();
@@ -193,6 +199,7 @@ describe('EventsProvider', () => {
     cy.intercept('GET', '/api/state', { body: { ...emptyState, jobs: [job(7, 10)] } }).as('state');
     mountWith(0, <LateConsumer key="l" />);
     open();
+    seedState(job(7, 10));
     cy.wait('@state');
     emit({ type: 'job', job: job(7, 55) });
     cy.contains('button', 'Move to the dashboard').click();
@@ -209,6 +216,7 @@ describe('EventsProvider', () => {
       cy.intercept('GET', '/api/state', { body: { ...emptyState, jobs: [job(7, 10)] } }).as('state');
       mountWith(0, <LateConsumer key="l" jobId={7} />);
       open();
+      seedState(job(7, 10));
       cy.wait('@state');
       emit({ type: 'job', job: { ...job(7, 10), status: 'success' } });
       move();
@@ -220,6 +228,7 @@ describe('EventsProvider', () => {
       cy.intercept('GET', '/api/state', { body: { ...emptyState, jobs: [job(7, 10)] } }).as('state');
       mountWith(0, <LateConsumer key="l" jobId={7} />);
       open();
+      seedState(job(7, 10));
       cy.wait('@state');
       emit({ type: 'job', job: job(7, 55) });
       move();
