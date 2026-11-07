@@ -572,14 +572,53 @@ describe('export', () => {
         expect([await text(dated('0001AB.XML')), ctx.logs]).toEqual(['bytes of CONTENTS/CLIP/0001AB.XML', []]);
       });
 
-      it('copies the sidecar from beside a moved copy that has it, under the name an earlier exporter gave it', async () => {
+      it('reads a sidecar from the card first, even when the moved copy has one beside it', async () => {
         const onCard = await p2Card();
         const prev = path.join(dir, 'prev');
         await mkdir(prev, { recursive: true });
         await writeFile(path.join(prev, 'EARLIER.MXF'), 'video');
         await writeFile(path.join(prev, 'EARLIER.XML'), 'the earlier copy');
         await runExport({ sidecars: true }, [{ ...onCard, path: path.join(prev, 'EARLIER.MXF'), sourcePath: onCard.path }]);
+        expect(await text(dated('0001AB.XML'))).toBe('bytes of CONTENTS/CLIP/0001AB.XML');
+      });
+
+      it('copies the sidecar from beside a moved copy that has it when the card no longer does', async () => {
+        const onCard = await p2Card();
+        await rm(path.join(card, 'CONTENTS', 'CLIP', '0001AB.XML'));
+        const prev = path.join(dir, 'prev');
+        await mkdir(prev, { recursive: true });
+        await writeFile(path.join(prev, 'EARLIER.MXF'), 'video');
+        await writeFile(path.join(prev, 'EARLIER.XML'), 'the earlier copy');
+        await runExport({ sidecars: true }, [{ ...onCard, path: path.join(prev, 'EARLIER.MXF'), sourcePath: onCard.path }]);
         expect(await text(dated('0001AB.XML'))).toBe('the earlier copy');
+      });
+
+      it('never takes another card’s bare-named file beside a copy that took _1: its own sidecar is the suffixed one', async () => {
+        const sony = ['PRIVATE/M4ROOT/CLIP/C0001M01.XML', 'PRIVATE/M4ROOT/SUB/C0001S03.MP4'];
+        const onCard = await cardFile('PRIVATE/M4ROOT/CLIP/C0001.MP4', 'clip b', { kind: 'video', sidecars: sony });
+        // The card B files are gone; the first exporter put this card's clip at C0001_1 and its proxy at _1 beside it,
+        // after another card's files had taken the bare names.
+        const prev = path.join(dir, 'prev');
+        await mkdir(prev, { recursive: true });
+        await writeFile(path.join(prev, 'C0001_1.MP4'), 'clip b');
+        await writeFile(path.join(prev, 'C0001S03_1.MP4'), 'card B proxy');
+        await writeFile(path.join(prev, 'C0001S03.MP4'), 'card A proxy');
+        await writeFile(path.join(prev, 'C0001M01.XML'), 'card A xml');
+        const ctx = context();
+        await runExport({ sidecars: true }, [{ ...onCard, path: path.join(prev, 'C0001_1.MP4'), sourcePath: onCard.path }], ctx);
+        // Only the proxy has a copy under the suffixed name; the XML, found nowhere, is a warning, not card A's file.
+        expect([await readdir(dated()), ctx.logs.filter((l) => l.includes('C0001M01.XML')).length]).toEqual([['C0001.MP4', 'C0001S03.MP4'], 1]);
+      });
+
+      it('copies the proxy’s bytes from beside the _1 copy, not the stale bare-named file', async () => {
+        const onCard = await cardFile('PRIVATE/M4ROOT/CLIP/C0001.MP4', 'clip b', { kind: 'video', sidecars: ['PRIVATE/M4ROOT/SUB/C0001S03.MP4'] });
+        const prev = path.join(dir, 'prev');
+        await mkdir(prev, { recursive: true });
+        await writeFile(path.join(prev, 'C0001_1.MP4'), 'clip b');
+        await writeFile(path.join(prev, 'C0001S03_1.MP4'), 'card B proxy');
+        await writeFile(path.join(prev, 'C0001S03.MP4'), 'card A proxy');
+        await runExport({ sidecars: true }, [{ ...onCard, path: path.join(prev, 'C0001_1.MP4'), sourcePath: onCard.path }]);
+        expect(await text(dated('C0001S03.MP4'))).toBe('card B proxy');
       });
 
       it('logs a missing sidecar by its relpath, copies the others and still imports the clip', async () => {
@@ -589,9 +628,40 @@ describe('export', () => {
         expect([result?.status, ctx.logs.filter((l) => l.includes('0001AB.WAV')).length, (await readdir(dated())).length]).toEqual(['done', 1, 5]);
       });
 
-      it('copies none when the layout turns sidecars off', async () => {
+      it('copies only the clip’s essential files, its audio channels, when the layout turns sidecars off (R517)', async () => {
         await runExport({ sidecars: false }, [await p2Card()]);
-        expect(await readdir(dated())).toEqual(['0001AB.MXF']);
+        expect((await readdir(dated())).sort((a, b) => a.localeCompare(b))).toEqual(['0001AB.MXF', '0001AB00.MXF']);
+      });
+
+      it('copies the essential files with the default layout: the sidecars option is off by default', async () => {
+        await runExport({}, [await p2Card()]);
+        expect(await readdir(dated())).toContain('0001AB00.MXF');
+      });
+
+      it('copies the clip alone, no optional sidecar, when it has no essential one', async () => {
+        const sony = ['PRIVATE/M4ROOT/CLIP/C0001M01.XML', 'PRIVATE/M4ROOT/SUB/C0001S03.MP4'];
+        await Promise.all(sony.map((s) => cardFile(s, s)));
+        await runExport({}, [await cardFile('PRIVATE/M4ROOT/CLIP/C0001.MP4', 'clip', { kind: 'video', sidecars: sony })]);
+        expect(await readdir(dated())).toEqual(['C0001.MP4']);
+      });
+
+      it('reads an essential copy back under verify: a copy that does not match never takes its name', async () => {
+        const create = fs.createWriteStream;
+        vi.spyOn(fs, 'createWriteStream').mockImplementation((file, options) => {
+          const stream = create(file, options);
+          if (!String(file).includes('0001AB00')) return stream;
+          const write = stream.write.bind(stream) as (chunk: unknown, ...rest: unknown[]) => boolean;
+          stream.write = ((chunk: unknown, ...rest: unknown[]) =>
+            write(Buffer.isBuffer(chunk) && chunk.length > 0 ? Buffer.alloc(chunk.length, 0xff) : chunk, ...rest)) as typeof stream.write;
+          return stream;
+        });
+        const ctx = context();
+        const [result] = await runExport({ sidecars: false }, [await p2Card()], ctx);
+        expect([result?.status, await readdir(dated()), ctx.logs.some((l) => l.includes('0001AB00.MXF') && l.includes('checksum mismatch'))]).toEqual([
+          'done',
+          ['0001AB.MXF'],
+          true,
+        ]);
       });
     });
 

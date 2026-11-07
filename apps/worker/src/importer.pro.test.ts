@@ -82,7 +82,7 @@ async function tree(root: string): Promise<string[]> {
     .sort((a, b) => a.localeCompare(b));
 }
 
-const CARDS = ['sony-xavc', 'sony-xavc-off', 'p2', 'braw', 'action-cams'];
+const CARDS = ['sony-xavc', 'sony-xavc-off', 'p2', 'p2-default', 'braw', 'action-cams'];
 
 describe('pro cards through the worker', () => {
   let worker: TestWorker;
@@ -92,6 +92,7 @@ describe('pro cards through the worker', () => {
       fixtureCards: ['sony-xavc', 'p2', 'braw', 'action-cams'],
       prepare: async (fakeDir) => {
         await cp(path.join(fakeDir, 'sony-xavc'), path.join(fakeDir, 'sony-xavc-off'), { recursive: true, preserveTimestamps: true });
+        await cp(path.join(fakeDir, 'p2'), path.join(fakeDir, 'p2-default'), { recursive: true, preserveTimestamps: true });
       },
     });
     worker.plugins.register(recorder);
@@ -174,6 +175,17 @@ describe('pro cards through the worker', () => {
     expect([job.files_total, await tree(nas)]).toEqual([
       1,
       ['0001AB.BMP', '0001AB.MP4', '0001AB.MXF', '0001AB.XML', '0001AB00.MXF', '0001AB01.MXF'].map((n) => `2026/2026-10-23/${n}`),
+    ]);
+  });
+
+  it('brings a P2 clip’s audio channels, and only those, with the default settings: sidecars are off (R517)', async () => {
+    const nas = path.join(worker.configDir, 'nas-p2-default');
+    configure(worker, [folder('nas', nas)]);
+    const job = await importCard(worker, 'fake-p2-default');
+    expect([job.files_total, statusByPath(worker, job.id)['CONTENTS/AUDIO/0001AB00.MXF'], await tree(nas)]).toEqual([
+      1,
+      'ignored/sidecar',
+      ['0001AB.MXF', '0001AB00.MXF', '0001AB01.MXF'].map((n) => `2026/2026-10-23/${n}`),
     ]);
   });
 

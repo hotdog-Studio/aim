@@ -2,7 +2,7 @@ import type { SourceFile, SourceSession } from '@aim/core/plugins';
 import { DEFAULT_EXTENSIONS, parseExtensions } from '@aim/core/settings';
 import { describe, expect, it } from 'vitest';
 import { fixtureCard } from '../../../test/helpers/cards.ts';
-import { PAIRING_TABLE, pairedExtensions } from './scan-pairing.ts';
+import { PAIRING_TABLE, isEssentialSidecar, pairedExtensions } from './scan-pairing.ts';
 import { dedupeKey, scanVolume } from './scan.ts';
 import type { ImportedEntry, ScannedFile } from './scan.ts';
 import { DirSession } from './sources/dir-session.ts';
@@ -178,15 +178,28 @@ describe('an already-imported clip', () => {
 });
 
 describe('with the sidecars option off', () => {
-  it('still keeps an importable proxy or audio channel out of the media, and lists nothing on the clip', async () => {
+  it('still keeps an importable proxy out of the media, lists nothing on the clip, and leaves the essential audio channels media (R517)', async () => {
     const layout = layoutOf('Panasonic P2');
     const out = await scanStub([layout.media, ...layout.sidecars], { ...defaults, sidecars: false });
     expect({
       clip: byPath(out, layout.media).sidecars,
       proxy: byPath(out, layout.media).cameraProxy,
+      proxyRow: byPath(out, 'CONTENTS/PROXY/0001AB.MP4').classification,
       audio: byPath(out, 'CONTENTS/AUDIO/0001AB00.MXF').classification.status,
       xml: byPath(out, 'CONTENTS/CLIP/0001AB.XML').classification,
-    }).toEqual({ clip: [], proxy: undefined, audio: 'ignored', xml: { status: 'ignored', reason: 'file_type' } });
+    }).toEqual({
+      clip: [],
+      proxy: undefined,
+      proxyRow: { status: 'ignored', reason: 'sidecar' },
+      audio: 'pending',
+      xml: { status: 'ignored', reason: 'file_type' },
+    });
+  });
+
+  it('marks the P2 audio channels essential, and no other row’s file', () => {
+    expect(
+      ['CONTENTS/AUDIO/0001AB00.MXF', 'CONTENTS/CLIP/0001AB.XML', 'CONTENTS/PROXY/0001AB.MP4', 'DCIM/1/A.wav', 'PRIVATE/M4ROOT/SUB/C0001S03.MP4'].map(isEssentialSidecar),
+    ).toEqual([true, false, false, false, false]);
   });
 });
 
@@ -259,6 +272,20 @@ describe('matching', () => {
       ['Shoot 1/Card A/PRIVATE/M4ROOT/SUB/C0001S03.MP4', []],
       ['Shoot 1/Card B/CONTENTS/CLIP/0001AB.XML', []],
       ['Shoot 1/Card B/CONTENTS/VIDEO/0001AB.MXF', ['Shoot 1/Card B/CONTENTS/CLIP/0001AB.XML']],
+    ]);
+  });
+
+  it('pairs clips of one stem in different folders each with its own sidecars: the folder is part of the key', async () => {
+    const out = await scanStub([
+      'DCIM/100GOPRO/GX010001.MP4',
+      'DCIM/100GOPRO/GX010001.THM',
+      'DCIM/101GOPRO/GX010001.MP4',
+      'DCIM/101GOPRO/GX010001.THM',
+      'DCIM/101GOPRO/GL010001.LRV',
+    ]);
+    expect(out.filter((x) => x.kind === 'video').map((x) => [x.relpath, x.sidecars, x.cameraProxy])).toEqual([
+      ['DCIM/100GOPRO/GX010001.MP4', ['DCIM/100GOPRO/GX010001.THM'], undefined],
+      ['DCIM/101GOPRO/GX010001.MP4', ['DCIM/101GOPRO/GL010001.LRV', 'DCIM/101GOPRO/GX010001.THM'], 'DCIM/101GOPRO/GL010001.LRV'],
     ]);
   });
 

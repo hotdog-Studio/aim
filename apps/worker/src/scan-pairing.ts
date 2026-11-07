@@ -25,6 +25,13 @@ export interface PairingRule {
    * file of an extension that is not importable pairs only when the `sidecars` option is on.
    */
   readonly alsoMedia: boolean;
+  /**
+   * The file is part of the clip itself, not an extra: without it the clip cannot be played (a P2 clip's audio
+   * channels). The exporters copy an essential file whenever they copy the clip, whatever their `sidecars` option says
+   * (R517), and verify the copy. An essential rule pairs only when the clip will list the file (the `sidecars` scan
+   * option, off for an upload): otherwise the file would go nowhere, so it stays a media file of its own.
+   */
+  readonly essential: boolean;
   /** The extension the rule matches, lower case, no dot. */
   readonly ext: string;
   /** The stem keys of the clip a file with this lower-cased relpath belongs to, preferred first; none when the rule does not match. */
@@ -46,6 +53,7 @@ export function stemKey(relpath: string): string {
 interface Kind {
   readonly role?: PairRole;
   readonly alsoMedia?: boolean;
+  readonly essential?: boolean;
 }
 
 /** A file beside its clip with the clip's stem and one of `exts`: `<stem>.<ext>`. */
@@ -54,6 +62,7 @@ function sameStem(layout: string, exts: readonly string[], kind: Kind = {}): Pai
     layout,
     role: kind.role ?? 'sidecar',
     alsoMedia: kind.alsoMedia ?? false,
+    essential: kind.essential ?? false,
     ext,
     parents: (relpath) => (extOf(relpath) === ext ? [stemKey(relpath)] : []),
   }));
@@ -71,6 +80,7 @@ function byPattern(
     layout,
     role: kind.role ?? 'sidecar',
     alsoMedia: kind.alsoMedia ?? false,
+    essential: kind.essential ?? false,
     ext,
     parents: (relpath) => {
       const match = pattern.exec(relpath);
@@ -108,7 +118,7 @@ function p2Folders(): PairingRule[] {
   return [
     byPattern('metadata XML in CLIP', 'xml', inFolder('clip', 'xml'), clip),
     // One MXF per audio channel: the clip's id and two digits.
-    byPattern('audio channels in AUDIO (0001AB00.MXF)', 'mxf', inFolder('audio', 'mxf', String.raw`(?<id>[^/]+)\d{2}`), clip, { alsoMedia: true }),
+    byPattern('audio channels in AUDIO (0001AB00.MXF)', 'mxf', inFolder('audio', 'mxf', String.raw`(?<id>[^/]+)\d{2}`), clip, { alsoMedia: true, essential: true }),
     byPattern('icon in ICON', 'bmp', inFolder('icon', 'bmp'), clip),
     byPattern('proxy in PROXY', 'mp4', inFolder('proxy', 'mp4'), clip, { role: 'proxy', alsoMedia: true }),
   ];
@@ -175,3 +185,12 @@ export const RULES_BY_EXT: ReadonlyMap<string, readonly PairingRule[]> = (() => 
 
 /** The extensions some rule matches: a file of any other extension never pairs. */
 export const pairedExtensions: ReadonlySet<string> = new Set(RULES_BY_EXT.keys());
+
+/**
+ * Whether the pairing table counts `relpath` as essential to its clip (R517): a file some essential rule matches by
+ * name. Exporters copy such a file with its clip even when their `sidecars` option is off.
+ */
+export function isEssentialSidecar(relpath: string): boolean {
+  const lower = relpath.toLowerCase();
+  return (RULES_BY_EXT.get(extOf(lower)) ?? []).some((rule) => rule.essential && rule.parents(lower).length > 0);
+}

@@ -48,28 +48,38 @@ export interface ClipPaths {
   sourcePath?: string;
 }
 
+/** The `_n` that ends a copy's stem (`withSuffix`), or nothing. */
+const trailingSuffix = (name: string): string => /_\d+$/.exec(stemOf(nameOf(name)))?.[0] ?? '';
+
 /**
- * The places to look for a sidecar, in order. Beside the clip's current copy, under the name an exporter gave it there
- * (a sidecar in the clip's folder, or any when `path` was moved: an earlier exporter put every sidecar beside the
- * copy); then in the sidecar's own folder at the source, found by its relpath from the clip's: the card, or the camera
- * download in the work dir, which keep the card's folders.
+ * The places to look for a sidecar, in order.
+ * 1. Its own relpath at the source (the card, or the camera download in the work dir, which keep the card's folders),
+ *    found from the clip's: `resolve(dirname(source), relative(dirname(clip.relpath), sidecar.relpath))`.
+ * 2. Only when an earlier exporter moved the clip (`path !== sourcePath`): beside that copy, under the name that
+ *    exporter gave the sidecar. A sidecar with the clip's stem took the copy's stem; one with a stem of its own took
+ *    its own plus the `_n` the copy's name carries (read off the copy's name; a clip that carries one is never matched
+ *    to the bare name, which may be another card's file that took the name first).
+ * 3. An unmoved clip whose sidecar is in its own folder: beside the clip, as before (a copy renamed in place).
  */
 export function sidecarSources(clip: ClipPaths, sidecarRelpath: string): string[] {
   const source = clip.sourcePath ?? clip.path;
+  const moved = clip.path !== source;
   const sameFolder = path.posix.dirname(sidecarRelpath).toLowerCase() === path.posix.dirname(clip.relpath).toLowerCase();
-  const found: string[] = [];
-  if (sameFolder || clip.path !== source) {
-    found.push(path.join(path.dirname(clip.path), sidecarName(clip.relpath, sidecarRelpath, path.basename(clip.path), '')));
-  }
+  const beside = (): string =>
+    path.join(path.dirname(clip.path), sidecarName(clip.relpath, sidecarRelpath, path.basename(clip.path), trailingSuffix(clip.path)));
   const from = path.posix.relative(path.posix.dirname(clip.relpath), sidecarRelpath);
-  found.push(path.resolve(path.dirname(source), ...from.split('/')));
+  const atSource = path.resolve(path.dirname(source), ...from.split('/'));
+  const found: string[] = [];
+  if (!moved && sameFolder) found.push(beside());
+  found.push(atSource);
+  if (moved) found.push(beside());
   return [...new Set(found)];
 }
 
-/** The first of `places` that is a file, or undefined when none is (for a copier that cannot try a place and move on). */
-export async function existingSource(places: readonly string[]): Promise<string | undefined> {
-  const found = await Promise.all(places.map((place) => stat(place).then((s) => s.isFile(), () => false)));
-  return places.find((_, i) => found[i]);
+/** The first of `places` that is a file, with its size; undefined when none is (for a copier that cannot try a place and move on). */
+export async function existingSource(places: readonly string[]): Promise<{ path: string; size: number } | undefined> {
+  const found = await Promise.all(places.map((place) => stat(place).then((s) => (s.isFile() ? { path: place, size: s.size } : undefined), () => undefined)));
+  return found.find((f) => f !== undefined);
 }
 
 /**

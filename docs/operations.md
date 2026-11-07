@@ -622,16 +622,23 @@ was: an importable one (a lone proxy) is imported, any other is `ignored` as a `
 - The clip is the photo or video the job imports; a sidecar is never the clip of another. A clip already imported
   keeps its sidecars as `ignored` (`sidecar`) rows and lists none.
 - A clip lists its sidecars on every card, camera and drop folder; an upload lists none (the browser sends one file at
-  a time), and there a proxy or an audio channel that pairs is still kept out of the media and goes nowhere. Whether
-  they are copied is each exporter's `sidecars` option. The camera's proxy is marked on its clip (`cameraProxy`), so
+  a time), and there a proxy that pairs is still kept out of the media and goes nowhere, while an essential file (below)
+  stays a media file. Whether they are copied is each exporter's `sidecars` option, except for the essential ones. The camera's proxy is marked on its clip (`cameraProxy`), so
   the planned proxy transform can use it instead of encoding one.
 - On a Blackmagic card the `.sidecar` is at the top level, outside every camera folder; it is kept with its `.braw`.
   A top-level file that pairs with nothing is still not listed.
-- Copying: the Folder and rclone exporters copy them when their `sidecars` option is on. Each lands beside the
+- Essential files: a P2 clip's `AUDIO/*.MXF` channels are the clip's own audio, not an extra, so the Folder and rclone
+  exporters copy them with the clip even when their `sidecars` option is off (the default), read each Folder copy back
+  under any `verify` but `off`, and the scan still keeps them out of the media (`ignored`, `sidecar`). The P2 `CLIP`
+  XML, `ICON` and `PROXY` stay optional. Nothing else in the table is essential.
+- Copying: the Folder and rclone exporters copy the others when their `sidecars` option is on. Each lands beside the
   clip's copy. A sidecar with the clip's own name (`.xmp`, `.XML`, `.THM`, `.SRT`, `.AAE`, `.sidecar`, a P2
   `CLIP/0001AB.XML`) is renamed with the clip, so a layout that renames the clip renames it; one with a name of its
   own (Sony's `C0001M01.XML` and `C0001S03.MP4`, GoPro's `GL010001.LRV`, a P2 audio channel) keeps it. When the
   clip's name was taken and it became `<name>_1`, such a sidecar becomes `<name>_1` too, so the pair stays together.
+  The sidecar is read from its own place on the card (or the camera download) first; only when that is gone is it
+  taken from beside the copy an earlier exporter wrote, under the name that exporter gave it (`_1` included), never
+  under the bare name another card's file may have taken. One found nowhere is a warning in the job log.
   The card's own folder structure is not kept: a P2 card needs the card mirror to be read as P2 again.
 - A camera job downloads a clip's sidecars from their folders along with it (see
   [Importing from a camera](#importing-from-a-camera)).

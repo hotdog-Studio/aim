@@ -1,4 +1,3 @@
-import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import pLimit from 'p-limit';
 import type { LimitFunction } from 'p-limit';
@@ -11,6 +10,7 @@ import { RCLONE_FLAG_ALLOWLIST, isAllowedFlag, isDeniedFlag } from '../rclone/fl
 import type { RcClient } from '../rclone/flags.ts';
 import { RcloneError } from '../rclone/rcd.ts';
 import type { JobStatus, StatItem } from '../rclone/rcd.ts';
+import { isEssentialSidecar } from '../scan-pairing.ts';
 import { commandExists, SysError } from '../sys.ts';
 import { DestinationClaims } from './claims.ts';
 import { collisionSuffix, existingSource, sidecarName, sidecarSources } from './sidecar-paths.ts';
@@ -335,16 +335,18 @@ class RcloneExport {
     // A cancel that landed during the stat starts no copy.
     if (this.isStopped()) return failure(file, CANCELLED);
     const result = await this.copy(file, target.remote, location);
-    if (result.status === 'done' && this.cfg.sidecars) {
-      await this.copySidecars(file, target.remote, collisionSuffix(remote, target.remote));
-    }
+    if (result.status === 'done') await this.copySidecars(file, target.remote, collisionSuffix(remote, target.remote));
     return result;
   }
 
-  /** Sidecars are auxiliary: one that cannot be copied is a warning and never fails the file (R477). */
+  /**
+   * Sidecars are auxiliary: one that cannot be copied is a warning and never fails the file (R477). With `sidecars` off
+   * the clip's essential files (a P2 clip's audio channels, R517) are still copied.
+   */
   private async copySidecars(file: MediaFile, remote: string, suffix: string): Promise<void> {
+    const wanted = (file.sidecars ?? []).filter((relpath) => this.cfg.sidecars || isEssentialSidecar(relpath));
     await Promise.all(
-      (file.sidecars ?? []).map((relpath) =>
+      wanted.map((relpath) =>
         this.copySidecar(file, relpath, remote, suffix).catch((err: unknown) => {
           this.ctx.log('warn', `Sidecar ${relpath} not copied: ${err instanceof SidecarProblem ? err.message : rcError(err)}`);
         }),
@@ -364,10 +366,10 @@ class RcloneExport {
     const dstRemote = path.posix.join(path.posix.dirname(remote), sidecarName(file.relpath, relpath, path.posix.basename(remote), suffix));
     const found = await this.rcd.stat(this.dstFs, dstRemote);
     if (found !== null) {
-      if (found.IsDir || found.Size !== (await stat(from)).size) throw new SidecarProblem(`${dstRemote} already holds a different file`);
+      if (found.IsDir || found.Size !== from.size) throw new SidecarProblem(`${dstRemote} already holds a different file`);
       return;
     }
-    const id = await this.rcd.copyFile(path.dirname(from), path.basename(from), this.dstFs, dstRemote, {
+    const id = await this.rcd.copyFile(path.dirname(from.path), path.basename(from.path), this.dstFs, dstRemote, {
       CheckSum: this.cfg.checksum,
       IgnoreChecksum: !this.cfg.checksum,
       Transfers: this.cfg.transfers,

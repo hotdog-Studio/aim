@@ -59,10 +59,24 @@ describe('sidecarSources', () => {
     ]);
   });
 
-  it('looks first beside a copy an earlier exporter moved, then at the source', () => {
-    const moved = path.resolve('out', '2026', 'RENAMED_1.MXF');
+  it('looks at the source first, then beside a copy an earlier exporter moved', () => {
+    const moved = path.resolve('out', '2026', 'RENAMED.MXF');
     const from = sidecarSources(clip('CONTENTS/VIDEO/0001AB.MXF', { path: moved, sourcePath: path.join(card, 'CONTENTS', 'VIDEO', '0001AB.MXF') }), 'CONTENTS/CLIP/0001AB.XML');
-    expect(from).toEqual([path.resolve('out', '2026', 'RENAMED_1.XML'), path.join(card, 'CONTENTS', 'CLIP', '0001AB.XML')]);
+    expect(from).toEqual([path.join(card, 'CONTENTS', 'CLIP', '0001AB.XML'), path.resolve('out', '2026', 'RENAMED.XML')]);
+  });
+
+  it('looks beside a moved copy that took _1 only under the suffixed name of a sidecar with a name of its own, never the bare one', () => {
+    const moved = path.resolve('out', '2026', 'C0001_1.MP4');
+    const source = path.join(card, 'PRIVATE', 'M4ROOT', 'CLIP', 'C0001.MP4');
+    const from = sidecarSources(clip('PRIVATE/M4ROOT/CLIP/C0001.MP4', { path: moved, sourcePath: source }), 'PRIVATE/M4ROOT/SUB/C0001S03.MP4');
+    expect(from).toEqual([path.join(card, 'PRIVATE', 'M4ROOT', 'SUB', 'C0001S03.MP4'), path.resolve('out', '2026', 'C0001S03_1.MP4')]);
+  });
+
+  it('looks beside a moved copy that took no suffix under the bare name', () => {
+    const moved = path.resolve('out', '2026', 'C0001.MP4');
+    const source = path.join(card, 'PRIVATE', 'M4ROOT', 'CLIP', 'C0001.MP4');
+    const from = sidecarSources(clip('PRIVATE/M4ROOT/CLIP/C0001.MP4', { path: moved, sourcePath: source }), 'PRIVATE/M4ROOT/SUB/C0001S03.MP4');
+    expect(from[1]).toBe(path.resolve('out', '2026', 'C0001S03.MP4'));
   });
 
   it('looks beside a renamed copy under its stem for a same-folder, same-stem sidecar (R17)', () => {

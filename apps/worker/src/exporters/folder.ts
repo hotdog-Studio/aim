@@ -12,6 +12,7 @@ import { messageOf } from '../errors.ts';
 import { freeBytes, isMountpoint } from '../fsutil.ts';
 import { hashFile, hashingCopy, isDestinationTaken, isSourceError, markSourceError, partPathFor } from '../hash.ts';
 import type { CopyHashes, CopyOptions } from '../hash.ts';
+import { isEssentialSidecar } from '../scan-pairing.ts';
 import { DestinationClaims } from './claims.ts';
 import { collisionSuffix, firstPresent, sidecarName, sidecarSources } from './sidecar-paths.ts';
 
@@ -197,10 +198,18 @@ async function addManifestLine(dest: string, xxh128: string, replacing: boolean)
   await replaceFile(manifest, kept.map((l) => `${l}\n`).join('') + line);
 }
 
-/** Copies the sidecar at `from` to `to` with its own time. */
-async function copySidecarFrom(from: string, to: string, place: CopyOptions['place']): Promise<void> {
+/**
+ * Copies the sidecar at `from` to `to` with its own time. `verify` (an essential file under a verifying exporter): the
+ * copy is read back before it takes its name and must hash as the stream did, else it never reaches `to`.
+ */
+async function copySidecarFrom(from: string, to: string, place: CopyOptions['place'], verify: boolean): Promise<void> {
   const st = await fs.promises.stat(from);
-  await hashingCopy(from, to, { mtime: st.mtimeMs, place });
+  const check: CopyOptions['verify'] = verify
+    ? async (part, hashes) => {
+        if ((await hashFile(part)).xxh128 !== hashes.xxh128) throw new ChecksumMismatchError();
+      }
+    : undefined;
+  await hashingCopy(from, to, { mtime: st.mtimeMs, place, verify: check });
 }
 
 /** Fills in hashes the file does not carry yet; a known checksum is compared, never replaced. */
@@ -452,11 +461,12 @@ class FolderExport {
 
   /**
    * Sidecars are auxiliary: a failed copy is logged and never fails the file. They are placed
-   * like their media file, so only an overwrite replaces a sidecar already there.
+   * like their media file, so only an overwrite replaces a sidecar already there. With `sidecars` off the
+   * clip's essential files (a P2 clip's audio channels, R517) are still copied.
    */
   private async copySidecars(at: SidecarCopy): Promise<void> {
-    if (!this.cfg.sidecars) return;
-    await Promise.all((at.file.sidecars ?? []).map((relpath) => this.copySidecar(relpath, at)));
+    const wanted = (at.file.sidecars ?? []).filter((relpath) => this.cfg.sidecars || isEssentialSidecar(relpath));
+    await Promise.all(wanted.map((relpath) => this.copySidecar(relpath, at)));
   }
 
   /**
@@ -470,7 +480,8 @@ class FolderExport {
     // `file.path` is `dest` by now: the places are those of the clip as it was read.
     const clip = { relpath: at.file.relpath, path: at.src, sourcePath: at.file.sourcePath };
     try {
-      await firstPresent(sidecarSources(clip, relpath), (from) => copySidecarFrom(from, to, at.place));
+      const verify = this.cfg.verify !== 'off' && isEssentialSidecar(relpath);
+      await firstPresent(sidecarSources(clip, relpath), (from) => copySidecarFrom(from, to, at.place, verify));
     } catch (err) {
       this.ctx.log('warn', `Sidecar ${relpath} not copied: ${messageOf(err)}`);
     }

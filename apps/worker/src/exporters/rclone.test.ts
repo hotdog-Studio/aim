@@ -757,17 +757,54 @@ describe('sidecars through a stand-in rcd (R477)', () => {
     expect([sidecarJobs(fake).map((j) => j[2]), ctx.logs.filter((l) => l.includes('C0001M01.XML')).length]).toEqual([[`${DATED}/C0001S03.MP4`], 1]);
   });
 
-  it('reads a sidecar beside the copy an earlier exporter moved, before the card', async () => {
+  it('reads a sidecar from the card first, and beside the copy an earlier exporter moved only when the card has none', async () => {
     const clip = await sonyClip();
     const moved = path.join(cardDir, 'moved');
     await mkdir(moved, { recursive: true });
     await writeFile(path.join(moved, 'EARLIER.MP4'), Buffer.alloc(1000));
     await writeFile(path.join(moved, 'C0001M01.XML'), Buffer.alloc(100));
     await writeFile(path.join(moved, 'C0001S03.MP4'), Buffer.alloc(100));
+    await rm(path.join(cardDir, 'PRIVATE', 'M4ROOT', 'SUB', 'C0001S03.MP4'));
     const file = { ...clip, path: path.join(moved, 'EARLIER.MP4'), sourcePath: clip.path };
     const fake = installed().serve(file);
     await runExport({ sidecars: true }, [file]);
-    expect(sidecarJobs(fake).map((j) => j[0])).toEqual(['moved', 'moved']);
+    expect(sidecarJobs(fake).map((j) => j[0])).toEqual(['PRIVATE/M4ROOT/CLIP', 'moved']);
+  });
+
+  it('never reads another card’s bare-named file beside a copy that took _1', async () => {
+    const clip = await sonyClip({ sidecars: ['PRIVATE/M4ROOT/SUB/C0001S03.MP4'] });
+    await rm(path.join(cardDir, 'PRIVATE', 'M4ROOT', 'SUB', 'C0001S03.MP4'));
+    const moved = path.join(cardDir, 'moved');
+    await mkdir(moved, { recursive: true });
+    await writeFile(path.join(moved, 'C0001_1.MP4'), Buffer.alloc(1000));
+    await writeFile(path.join(moved, 'C0001S03.MP4'), Buffer.alloc(100));
+    const file = { ...clip, path: path.join(moved, 'C0001_1.MP4'), sourcePath: clip.path };
+    const fake = installed().serve(file);
+    const ctx = context();
+    await runExport({ sidecars: true }, [file], ctx);
+    expect([sidecarJobs(fake), ctx.logs.filter((l) => l.includes('C0001S03.MP4')).length]).toEqual([[], 1]);
+  });
+
+  describe('a Panasonic P2 clip with sidecars off (R517)', () => {
+    const P2 = ['CONTENTS/AUDIO/0001AB00.MXF', 'CONTENTS/AUDIO/0001AB01.MXF', 'CONTENTS/CLIP/0001AB.XML', 'CONTENTS/PROXY/0001AB.MP4'];
+    async function p2Clip(): Promise<MediaFile> {
+      await Promise.all(P2.map((s) => onCard(s)));
+      return onCard('CONTENTS/VIDEO/0001AB.MXF', { sidecars: P2 }, 1000);
+    }
+
+    it('copies the audio channels beside the clip and nothing else', async () => {
+      const clip = await p2Clip();
+      const fake = installed().serve(clip);
+      await runExport({}, [clip]);
+      expect(sidecarJobs(fake).map((j) => j[2])).toEqual([`${DATED}/0001AB00.MXF`, `${DATED}/0001AB01.MXF`]);
+    });
+
+    it('copies the channels and the optional sidecars with sidecars on', async () => {
+      const clip = await p2Clip();
+      const fake = installed().serve(clip);
+      await runExport({ sidecars: true }, [clip]);
+      expect(sidecarJobs(fake)).toHaveLength(4);
+    });
   });
 });
 
@@ -967,6 +1004,30 @@ describe.skipIf(!(await commandExists('rclone')))('the rclone exporter against a
         true,
         [],
       ]);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'copies a P2 clip’s audio channels with sidecars off and leaves its optional sidecars behind (R517)',
+    async () => {
+      const root = path.join(dir, 'essence');
+      const audio = [randomBytes(700), randomBytes(800)];
+      const sidecars = ['CONTENTS/AUDIO/0001AB00.MXF', 'CONTENTS/AUDIO/0001AB01.MXF', 'CONTENTS/CLIP/0001AB.XML', 'CONTENTS/PROXY/0001AB.MP4'];
+      await cardFile(sidecars[0]!, audio[0]!);
+      await cardFile(sidecars[1]!, audio[1]!);
+      await cardFile(sidecars[2]!, randomBytes(50));
+      await cardFile(sidecars[3]!, randomBytes(60));
+      const clip = { ...(await cardFile('CONTENTS/VIDEO/0001AB.MXF', randomBytes(5000))), kind: 'video' as const, sidecars };
+      const [result] = await runExport({ remote: 'local', path: root }, [clip]);
+      const landed = path.join(root, '2026', '2026-10-23');
+      expect(result?.status).toBe('done');
+      expect([
+        (await readFile(path.join(landed, '0001AB00.MXF'))).equals(audio[0]!),
+        (await readFile(path.join(landed, '0001AB01.MXF'))).equals(audio[1]!),
+        existsSync(path.join(landed, '0001AB.XML')),
+        existsSync(path.join(landed, '0001AB.MP4')),
+      ]).toEqual([true, true, false, false]);
     },
     TIMEOUT,
   );

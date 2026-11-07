@@ -243,13 +243,16 @@ function sidecarParents(files: ScannedFile[], extensions: Set<string>): Map<stri
 /**
  * Whether `f` can pair at all: an ignored file of a paired extension when the `sidecars` option is on, or a pending
  * one (an importable extension) whatever the option says, whose rule says it is still a sidecar (`alsoMedia`): a voice
- * memo beside its photo, a camera proxy beside its clip, is never imported as a file of its own.
+ * memo beside its photo, a camera proxy beside its clip, is never imported as a file of its own. A rule that is
+ * `essential` (a P2 audio channel) pairs a pending file only when `attach` is on: an upload lists none, and the channel
+ * would be lost, so there it stays a media file.
  */
 function rulesFor(f: ScannedFile, attach: boolean): readonly PairingRule[] {
   const c = f.classification;
   const ignoredType = c.status === 'ignored' && c.reason === 'file_type';
   if (!ignoredType && c.status !== 'pending') return [];
-  return (RULES_BY_EXT.get(f.ext) ?? []).filter((rule) => (ignoredType ? attach : rule.alsoMedia));
+  // A pending file pairs through an `alsoMedia` rule; an essential one only when the clip lists it, else it would go nowhere.
+  return (RULES_BY_EXT.get(f.ext) ?? []).filter((rule) => (ignoredType ? attach : rule.alsoMedia && (attach || !rule.essential)));
 }
 
 /** The first clip of the first rule that finds one for `f`, with the rule. */
