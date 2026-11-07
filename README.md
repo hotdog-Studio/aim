@@ -217,6 +217,40 @@ includes. Nothing has to be turned on.
   `/config` needs room for them. Expect roughly 10 to 40 MB/s; a card reader is faster for large
   video dumps.
 
+## Supported devices
+
+AIM does not look at a camera's make. It looks for the folders a maker writes, pairs each clip with the files that
+belong to it, and imports the types in `AIM_EXTENSIONS` (the list is in the environment reference below). The table is
+what each family brings, with the setting that turns each extra on. Every row is covered by fixture cards or fake
+devices in the test suite, laid out from the makers' manuals where they could be found and from forum descriptions of
+the format otherwise; **none of these families has been verified on hardware yet**. The owner's hardware checks are
+listed under [Pro media](docs/operations.md#pro-media), and each row says what is still open.
+
+| Device | How AIM finds it | What travels with the clip | What turns it on |
+| --- | --- | --- | --- |
+| Stills cameras and phones (DCIM cards) | A card in a USB card reader with a `DCIM` folder, or the camera or phone over USB in PTP/MTP mode | JPEG, HEIF/HEIC, PNG, MPO and RAW by extension: `dng cr2 cr3 nef arw raf orf rw2 gpr iiq 3fr fff pef nrw srw rwl x3f`. A same-name `.xmp`, a voice-memo `.wav` or an iPhone `.AAE` is the photo's sidecar | On by default. The Folder and rclone exporters copy sidecars with **Copy sidecar files** (`sidecars`). Not verified on hardware; a Thunderbolt or PCIe CFexpress reader is an open question |
+| Video cameras: Sony XAVC S and XAVC HS, AVCHD, GoPro, DJI, 360° cameras | `PRIVATE/M4ROOT`, `PRIVATE/AVCHD` or `DCIM` on the card | Clips (`mp4 mov mts m2ts avi mkv 3gp insv insp 360`) with Sony's `M01.XML` and its `SUB` proxy, GoPro's `.THM` and `.LRV` proxy, DJI's `.SRT` and `.LRF` proxy. An AVCHD card's index and playlists are copied only by the card mirror | On by default; `sidecars` for the extras; the **Card mirror** layout for the whole card. Not verified on hardware |
+| Cinema cameras: Canon Cinema EOS (XF-AVC), Sony XDCAM and XAVC, Panasonic P2, RED, Blackmagic | `CONTENTS`, `XDROOT`, a top-level `.RDM` folder, or `.braw` files at the card's top level | Clips (`mxf braw r3d crm nev`) with their companions: Canon and Sony's `.XML`, a Sony `Sub` proxy, a P2 clip's audio channels (always) and its `CLIP` XML, `ICON` and `PROXY`, RED's `.RMD`, Blackmagic's `.sidecar`. The card mirror also keeps the maker's other files (`MEDIAPRO.XML`, `LASTCLIP.TXT`) | On by default; `sidecars` for the extras; the **Card mirror** layout and **Copy every file of the card** (`copy_all_files`) for the card's tree; a Folder destination with `asc_mhl` on writes ASC MHL generations. Not verified on hardware |
+| Audio recorders (Zoom, Tascam) | A Zoom's `FOLDER01` to `FOLDER10`, `STEREO`, `4CH` or `MULTI`. A Tascam keeps its takes in `MUSIC`, which is no known camera folder | `wav bwf flac mp3 m4a`, a Broadcast Wave dated from its `bext` origination date and time. Folder and rclone take audio; Immich does not. Other files on the card only with the card mirror | On by default. For a Tascam, turn **Only camera folders** off for that card (its rules, on the Cards page). Not verified on hardware |
+| Network cameras (PTP/IP) | Added by address in Settings, Sources, Camera, Network cameras | As for the same camera over USB. Some makers need a one-time pairing first | Add the address. Not verified on hardware: whether a paired camera lets `gphoto2` in |
+| Servers and cloud folders (SFTP, FTP, SMB, WebDAV, HyperDeck, camera-upload folders) | A folder under an rclone remote's path, once it has stopped changing for `settle_s` | The folder's files, downloaded first and paired with their sidecars as on any card; no camera-folder check | Settings, Sources, **rclone remote**. Tested against an SFTP server in the test suite; not verified against a HyperDeck, an FTP or SMB server or a cloud camera-upload folder |
+| Cameras that push over FTP | A folder under the drop folder that the companion FTP container writes into, one per camera user | Each file once it has stopped growing, in batches | Uncomment the `ftp` service in `docker-compose.yml`, and add a drop folder source with **Keeps receiving files**. Not verified on hardware |
+
+- The card mirror keeps the camera folders' whole tree and the regular files at the card's top level, which is the
+  card as the camera wrote it. A file in a folder outside the camera folders is not copied. rclone takes the preset
+  but has no **Copy every file of the card**, so it copies no maker file.
+- Mounted cards are read as exFAT, FAT32, NTFS, and HFS+ (read-only, where the host's kernel has the `hfsplus`
+  module). APFS has no Linux driver: a drive formatted APFS shows "APFS is not supported". See
+  [Pro media](docs/operations.md#pro-media).
+- A drive or recorder with none of the known camera folders is "No camera folders" while **Only camera folders** is
+  on; turn that off for the drive on the Cards page.
+- The detail behind each row: [Pro cameras](docs/operations.md#pro-cameras-sidecars-and-proxies),
+  [the card mirror](docs/operations.md#the-card-mirror-a-cards-whole-tree),
+  [audio recorders](docs/operations.md#audio-recorders),
+  [network cameras](docs/operations.md#network-cameras-ptpip),
+  [an rclone remote as a source](docs/operations.md#rclone-remote-as-a-source) and
+  [FTP push](docs/deploy.md#ftp-push-from-cameras).
+
 ## Reverse proxy
 
 Put AIM behind your reverse proxy for HTTPS. The session cookie is marked `Secure` automatically

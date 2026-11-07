@@ -823,6 +823,62 @@ need no entry. An address another camera instance already lists is refused when 
 - Later imports skip both copies as already imported: they share one dedupe key, so an exporter
   that has either copy counts as having both.
 
+## Pro media
+
+What a pro workflow needs beyond a consumer camera's card, in one place. The README's
+[Supported devices](../README.md#supported-devices) table lists each device family and the setting that turns its extras
+on; the sections it links to hold the detail: [Pro cameras](#pro-cameras-sidecars-and-proxies),
+[the card mirror](#the-card-mirror-a-cards-whole-tree), [Audio recorders](#audio-recorders) and
+[Cameras with two card slots](#cameras-with-two-card-slots).
+
+### Drives and filesystems
+
+- AIM mounts every drive read-only, as `exfat`, `vfat` (FAT32), `ntfs3` (NTFS) or `hfsplus`. It never writes to a card.
+- A Mac-formatted drive from a Blackmagic camera or an Atomos recorder is HFS+ (Mac OS Extended) when it was formatted
+  in the recorder or in Disk Utility as such. It mounts as `hfsplus`, **read-only**, and only where the host's kernel
+  has the `hfsplus` module: the container mounts with the host's kernel. `grep hfsplus /proc/filesystems` on the host
+  lists it, and `sudo modprobe hfsplus` loads it if it is missing. Without it the drive shows `mount`'s own error.
+- Linux has no APFS driver. A volume that `lsblk` or `blkid` reports as `apfs` is not mounted at all: its row reads
+  `error` with the message `APFS is not supported`. Format the drive as exFAT in the recorder or camera, which AIM
+  reads everywhere, or copy its files over by another route. AIM never formats a drive.
+- A drive whose root holds none of the [known camera folders](../README.md#first-run) reads `No camera folders`
+  while "Only camera folders" is on. A recorder or SSD that writes its clips to the top level of the drive needs that
+  setting off for it, in its rules on the Cards page.
+- AIM admits a drive as a card when `lsblk` reports it with a `usb` transport, as hotplug, or as removable. A
+  Thunderbolt or PCIe card reader may report none of the three; the first hardware check below settles what to do about
+  that. To see what a reader reports, run `lsblk -o NAME,TRAN,HOTPLUG,RM` on the host with a card in it.
+
+### Offloading a pro card
+
+- **Sidecars and proxies**: the Folder and rclone exporters copy a clip's companion files with it when **Copy sidecar
+  files** (`sidecars`) is on; a P2 clip's audio channels are always copied.
+- **The whole card**: the **Card mirror** preset, with **Copy every file of the card** (`copy_all_files`), copies the camera
+  folders' tree and the regular files at the card's top level, each file at its own place, so the maker's own software
+  can read the copy. A file in a folder outside the camera folders is not copied, and a hidden file is not either.
+  rclone takes the preset but not `copy_all_files`. A support file under a date layout, and what the layouts do with it,
+  are under [the card mirror](#the-card-mirror-a-cards-whole-tree).
+- **Proof of copy**: a Folder destination with `asc_mhl` on writes ASC MHL generations. See
+  [Destinations](#destinations).
+- **Default types**: `mxf braw r3d crm nev` and the other pro types import by default. A list saved under the earlier
+  default is read as the current default; a customised list keeps what it has, and Settings offers to add the types it
+  leaves out.
+
+### Hardware checks
+
+The pro-media features above have not been checked against the devices themselves yet. The owner's three checks, and
+the result each one gives, are below; a result cell reads "pending (owner)" until the owner has run the check.
+
+| Check | How to run it | What it settles | Result |
+| --- | --- | --- | --- |
+| A Thunderbolt or PCIe CFexpress reader | Plug in the reader with a card. On the host run `lsblk -o NAME,TRAN,HOTPLUG,RM`, then look at the dashboard | Whether the reader's disk reports `usb` as its transport, or hotplug or removable. If it reports none, AIM does not see the card, and the owner decides how such a reader is admitted. An open question | pending (owner) |
+| A Mac-formatted drive from a Blackmagic camera or an Atomos recorder | Plug in a drive formatted HFS+, then one formatted APFS | HFS+ mounts read-only as `hfsplus`. The APFS drive's row reads "APFS is not supported", not a mount error | pending (owner) |
+| A dual-slot body in backup mode | Import the camera over USB (PTP) with a card in each slot, and look in the Folder destination | Both cards import, and the Folder destination keeps both copies, the second as `_1`. The owner decides whether identical content across one body's two cards is skipped. An open question | pending (owner) |
+
+The dual-slot check has two parts. A camera over USB lists each photo twice in one job, and the second copy always
+takes `_n` (see [Cameras with two card slots](#cameras-with-two-card-slots)). Two cards plugged into readers are two
+jobs, and a Folder destination that already holds a file with the same name, size and hash skips it
+([Destinations](#destinations)); what the folder holds after two cards is part of what the check records.
+
 ## Browser uploads
 
 - "Upload photos…" at the head of the Dashboard's device list opens the upload panel in the page.
