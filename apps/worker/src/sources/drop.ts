@@ -3,11 +3,11 @@ import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { DROP_ROOT_VOLUME_ID, DROP_VOLUME_PREFIX, dropVolumeId, revisionOf } from '@aim/core/drop';
 import type { DropFingerprint, DropState } from '@aim/core/drop';
-import type { DeviceInfo, Source, SourceCapabilities } from '@aim/core/plugins';
+import type { DeviceInfo, Source, SourceCapabilities, SourceFile } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 import { trueWithin } from '../timing.ts';
 import { DirSession } from './dir-session.ts';
-import { compareCodeUnits, errorText } from './walk.ts';
+import { compareCodeUnits, errorText, walkDir } from './walk.ts';
 
 /** The walker's own interval when the caller names none. */
 const DEFAULT_TICK_MS = 2_000;
@@ -50,6 +50,14 @@ export interface DropSourceDeps {
   now?(): number;
   /** The stat-walk; default `fingerprintDir`. Rejecting with ENOENT means the card folder is gone. */
   fingerprint?(dir: string, opts: FingerprintOptions): Promise<DropFingerprint>;
+  /**
+   * Continuous mode, for a folder that keeps receiving files (a camera pushing over FTP): the
+   * milliseconds between two polls of each card. A file is ready once its size and mtime have held
+   * for two polls, and a job lists only the ready files. Unset, a card settles by its fingerprint.
+   */
+  continuousMs?: number;
+  /** Continuous mode's listing of a card's files, hidden ones left out; default `listFiles`. */
+  files?(dir: string, opts: { maxDepth?: number }): Promise<SourceFile[]>;
   /** What `volumes.source_state` holds for a card: the fingerprint its last job imported. */
   storedState(volumeId: string): DropState | undefined;
   log(line: string): void;
@@ -68,7 +76,17 @@ type Listing = { kind: 'cards'; cards: Card[] } | { kind: 'keep' } | { kind: 'no
  * What the walker last learnt of a card: its fingerprint, since when that has held, when it was
  * taken, and the relpaths the walk could not read (in code-unit order).
  */
-interface Walked { card: Card; fp: DropFingerprint; heldSince: number; walkedAt: number; unreadable: readonly string[] }
+interface Walked { card: Card; fp: DropFingerprint; heldSince: number; walkedAt: number; unreadable: readonly string[]; receiving?: Receiving }
+
+/**
+ * What continuous mode knows of a card's files: `seen`, each file's size and mtime at the last
+ * poll; `ready`, those that were the same at the poll before; `settling`, the rest; `compared`,
+ * whether there was a poll before (the first one can call nothing ready).
+ */
+interface Receiving { seen: ReadonlyMap<string, string>; ready: ReadonlyMap<string, SourceFile>; settling: number; compared: boolean }
+
+/** A card as the poll reports it; a continuous card's `note` says what it is receiving. */
+export interface DropDeviceInfo extends DeviceInfo { note?: string }
 
 /** An entry a walk met: its path, its relpath under the walk's root ('' for the root) and its depth (the root's own entries are 1). */
 interface Entry { abs: string; rel: string; depth: number }
@@ -165,6 +183,51 @@ export async function fingerprintDir(dir: string, opts: FingerprintOptions): Pro
   return fp;
 }
 
+/** The files of a card, hidden ones (an in-flight `.pureftpd-upload.*`) left out; `maxDepth` as `walkDir` takes it. */
+export async function listFiles(dir: string, opts: { maxDepth?: number }): Promise<SourceFile[]> {
+  const files: SourceFile[] = [];
+  for await (const f of walkDir(dir, { skipHidden: true, maxDepth: opts.maxDepth })) files.push(f);
+  return files;
+}
+
+/** What a poll saw of a file: held for two polls, it is ready. */
+const stampOf = (f: SourceFile): string => `${f.size}:${f.mtime}`;
+
+/** A file as the batch it was offered in knows it. */
+const offeredKey = (f: SourceFile): string => `${f.relpath}\0${stampOf(f)}`;
+
+/** The unreadable entries a listing holds; one of the card's folder itself gone rejects with ENOENT, as a fingerprint walk does (R351). */
+function unreadableIn(files: readonly SourceFile[]): Unreadable[] {
+  const found = files.filter((f) => f.readError !== undefined);
+  if (found.some((f) => f.relpath === '.' && f.readError === 'ENOENT')) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+  // A folder below deleted mid-listing is a change the next poll sees, not an error.
+  return found.filter((f) => f.readError !== 'ENOENT').map((f) => ({ relpath: f.relpath, error: f.readError! }));
+}
+
+/** The files `last` saw unchanged since are ready; the others are settling. */
+function receivingOf(files: readonly SourceFile[], last: Receiving | undefined): Receiving {
+  const seen = new Map<string, string>();
+  const ready = new Map<string, SourceFile>();
+  let settling = 0;
+  for (const f of files) {
+    if (f.readError !== undefined) continue;
+    seen.set(f.relpath, stampOf(f));
+    if (last?.seen.get(f.relpath) === stampOf(f)) ready.set(f.relpath, f);
+    else settling += 1;
+  }
+  return { seen, ready, settling, compared: last !== undefined };
+}
+
+/** The ready files as a fingerprint: their number, bytes and newest mtime. */
+function fingerprintOf(ready: ReadonlyMap<string, SourceFile>): DropFingerprint {
+  const fp = { count: ready.size, bytes: 0, newest: 0 };
+  for (const f of ready.values()) {
+    fp.bytes += f.size;
+    fp.newest = Math.max(fp.newest, f.mtime);
+  }
+  return fp;
+}
+
 /** `unreadable` named in a log line, at most `UNREADABLE_NAMED` of them. */
 function named(unreadable: readonly string[]): string {
   const more = unreadable.length - UNREADABLE_NAMED;
@@ -199,6 +262,8 @@ export class DropSource implements Source {
   private timer: ReturnType<typeof setTimeout> | undefined;
   /** The ticks in a row whose listing of the drop folder failed; the first of a streak is logged. */
   private failedListings = 0;
+  /** Continuous mode: card id → the files (`offeredKey`) a job opened the card with, so the poll counts only the others as ready for the next batch. */
+  private readonly offered = new Map<string, ReadonlySet<string>>();
 
   constructor(deps: DropSourceDeps) {
     this.deps = deps;
@@ -217,11 +282,26 @@ export class DropSource implements Source {
     return Promise.resolve(walked.map((w) => this.infoOf(w)));
   }
 
-  /** The card's folder, read in place; the root card's session lists only the files at the top. */
+  /**
+   * The card's folder, read in place; the root card's session lists only the files at the top. A
+   * continuous card's session lists only the files that are ready, and only while their size and
+   * mtime still read as they did at the last poll, so a file being written is never imported.
+   */
   open(dev: DeviceInfo): Promise<DirSession> {
     const root = dev.id === DROP_ROOT_VOLUME_ID;
     const folder = root ? this.deps.dir : path.join(this.deps.dir, dev.id.slice(DROP_VOLUME_PREFIX.length));
-    return Promise.resolve(new DirSession(dev.id, folder, () => Promise.resolve(), { kind: 'drop', maxDepth: root ? 1 : undefined }));
+    const include = this.deps.continuousMs === undefined ? undefined : this.readyOnly(dev.id);
+    return Promise.resolve(new DirSession(dev.id, folder, () => Promise.resolve(), { kind: 'drop', maxDepth: root ? 1 : undefined, include }));
+  }
+
+  /** The filter of a continuous card's session, which also records the files ready now as offered to a job. */
+  private readyOnly(id: string): (file: SourceFile) => boolean {
+    const ready = this.walked.get(id)?.receiving?.ready;
+    this.offered.set(id, new Set([...(ready?.values() ?? [])].map(offeredKey)));
+    return (file) => {
+      const held = this.walked.get(id)?.receiving?.ready.get(file.relpath);
+      return held !== undefined && stampOf(held) === stampOf(file);
+    };
   }
 
   /**
@@ -270,7 +350,11 @@ export class DropSource implements Source {
     if (listing.kind === 'keep') return;
     const cards = listing.kind === 'cards' ? listing.cards : [];
     const listed = new Set(cards.map((c) => c.id));
-    for (const id of this.walked.keys()) if (!listed.has(id)) this.walked.delete(id);
+    for (const id of this.walked.keys()) {
+      if (listed.has(id)) continue;
+      this.walked.delete(id);
+      this.offered.delete(id);
+    }
     // One card after another, so a tick keeps no more than one walk's calls in flight.
     await drain(cards, 1, (card) => this.visit(card));
   }
@@ -323,13 +407,31 @@ export class DropSource implements Source {
     try {
       const last = this.walked.get(card.id);
       if (last !== undefined && !this.due(last)) return;
-      const { fp, unreadable } = await this.measure(card, last?.unreadable ?? []);
-      const at = this.now();
-      const heldSince = last !== undefined && revisionOf(last.fp) === revisionOf(fp) ? last.heldSince : at;
-      this.walked.set(card.id, { card, fp, heldSince, walkedAt: at, unreadable });
+      this.walked.set(card.id, this.deps.continuousMs === undefined ? await this.walkFolder(card, last) : await this.pollFiles(card, last));
     } catch (e) {
       if (!isMissing(e)) this.deps.log(`drop: cannot walk ${card.folder}: ${messageOf(e)}`);
     }
+  }
+
+  /** A card settling by its fingerprint: when it first held its present value, and the walk's unreadable entries. */
+  private async walkFolder(card: Card, last: Walked | undefined): Promise<Walked> {
+    const { fp, unreadable } = await this.measure(card, last?.unreadable ?? []);
+    const at = this.now();
+    const heldSince = last !== undefined && revisionOf(last.fp) === revisionOf(fp) ? last.heldSince : at;
+    return { card, fp, heldSince, walkedAt: at, unreadable };
+  }
+
+  /**
+   * A continuous card, polled: a file whose size and mtime read as they did at the last poll is
+   * ready (R-continuous); the card's fingerprint is that of its ready files, so it changes when a
+   * file becomes ready, never while one is still being written.
+   */
+  private async pollFiles(card: Card, last: Walked | undefined): Promise<Walked> {
+    const files = await (this.deps.files ?? listFiles)(card.folder, { maxDepth: card.maxDepth });
+    const unreadable = this.reportUnreadable(card, unreadableIn(files), last?.unreadable ?? []);
+    const receiving = receivingOf(files, last?.receiving);
+    const at = this.now();
+    return { card, fp: fingerprintOf(receiving.ready), heldSince: at, walkedAt: at, unreadable, receiving };
   }
 
   /**
@@ -342,6 +444,11 @@ export class DropSource implements Source {
       maxDepth: card.maxDepth,
       onUnreadable: (relpath, error) => found.push({ relpath, error }),
     });
+    return { fp, unreadable: this.reportUnreadable(card, found, before) };
+  }
+
+  /** The relpaths `found` could not read, in code-unit order; logged in one line when they differ from `before`, and once when none is left. */
+  private reportUnreadable(card: Card, found: Unreadable[], before: readonly string[]): string[] {
     found.sort((a, b) => compareCodeUnits(a.relpath, b.relpath));
     const unreadable = found.map((u) => u.relpath);
     if (!sameList(unreadable, before)) {
@@ -351,26 +458,46 @@ export class DropSource implements Source {
           : `drop: ${card.folder}: every entry is readable again`,
       );
     }
-    return { fp, unreadable };
+    return unreadable;
   }
 
-  /** Walked at this tick: a settling card always, a settled one once `rescanMs` has passed since its last walk (R289). */
+  /**
+   * Walked at this tick: a continuous card every `continuousMs`; a settling card always, a settled
+   * one once `rescanMs` has passed since its last walk (R289).
+   */
   private due(w: Walked): boolean {
+    const every = this.deps.continuousMs;
+    if (every !== undefined) return this.now() - w.walkedAt >= every;
     return !this.settled(w) || this.now() - w.walkedAt >= this.deps.rescanMs();
   }
 
   /**
    * Settled: its fingerprint is the one its last job imported (R279), or a walk found it unchanged
-   * `settleMs` after it was first seen so.
+   * `settleMs` after it was first seen so. A continuous card is settled once it has been polled
+   * twice: what is not ready is settled file by file.
    */
   private settled(w: Walked): boolean {
+    if (w.receiving !== undefined) return w.receiving.compared;
     const stored = this.deps.storedState(w.card.id);
     if (stored !== undefined && revisionOf(stored.fingerprint) === revisionOf(w.fp)) return true;
     return w.walkedAt - w.heldSince >= this.deps.settleMs();
   }
 
-  private infoOf(w: Walked): DeviceInfo {
-    const info: DeviceInfo = {
+  /**
+   * What a continuous card says it is receiving: the files ready for the next batch (the ready
+   * ones no job has opened the card with) and those still settling; nothing when none is settling
+   * or the card has been polled once only.
+   */
+  private noteOf(w: Walked): string | undefined {
+    const r = w.receiving;
+    if (r === undefined || !r.compared || r.settling === 0) return undefined;
+    const offered = this.offered.get(w.card.id);
+    const waiting = [...r.ready.values()].filter((f) => offered?.has(offeredKey(f)) !== true).length;
+    return `Receiving — ${waiting} ready, ${r.settling} settling`;
+  }
+
+  private infoOf(w: Walked): DropDeviceInfo {
+    const info: DropDeviceInfo = {
       id: w.card.id,
       sourceKind: 'drop',
       sourceInstance: this.instance,
@@ -381,6 +508,8 @@ export class DropSource implements Source {
       revision: revisionOf(w.fp),
     };
     if (!this.settled(w)) info.settling = true;
+    const note = this.noteOf(w);
+    if (note !== undefined) info.note = note;
     return info;
   }
 }

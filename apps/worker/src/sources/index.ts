@@ -80,8 +80,25 @@ const ptpType = (ctx: BuiltinSourceContext): SourceType<typeof PtpConfigSchema> 
     }),
 });
 
+/**
+ * The drop folder's settings, as the Sources form shows them (`title` is a field's label,
+ * `description` its hint). `continuous` is for a folder that keeps receiving files, such as a camera's
+ * FTP folder: a file is imported once its size and mtime have held for two polls, in a batch every
+ * `continuous_interval_s`, instead of the whole folder waiting to settle.
+ */
 const DropConfigSchema = z.object({
-  dir: z.string().min(1).meta({ widget: 'dir' }),
+  dir: z
+    .string()
+    .min(1)
+    .meta({ widget: 'dir', title: 'Folder', description: 'The folder to watch; each folder inside it is a card.' }),
+  continuous: z.boolean().default(false).meta({
+    title: 'Keeps receiving files',
+    description: 'For a folder a camera keeps pushing files into (FTP): each file is imported once it stops growing, in batches.',
+  }),
+  continuous_interval_s: z.number().int().min(5).max(3600).default(60).meta({
+    title: 'Seconds between batches',
+    description: 'How often a folder that keeps receiving files is checked and what is ready imported; a file is ready after two checks without change.',
+  }),
 });
 
 const dropType = (ctx: BuiltinSourceContext): SourceType<typeof DropConfigSchema> => ({
@@ -101,6 +118,7 @@ const dropType = (ctx: BuiltinSourceContext): SourceType<typeof DropConfigSchema
       settleMs: () => general().drop_settle_s * 1000,
       rescanMs: () => general().drop_rescan_s * 1000,
       tickMs: () => general().poll_interval_s * 1000,
+      continuousMs: config.continuous ? config.continuous_interval_s * 1000 : undefined,
       now: ctx.drop?.now,
       storedState: (volumeId) => ctx.drop?.storedState(volumeId),
       log: deps.log,

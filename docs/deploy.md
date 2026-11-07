@@ -25,7 +25,7 @@ environment instead, uncomment `AIM_USERNAME` and `AIM_PASSWORD` (8 characters o
 | `/srv/photos/inbox` | `/import` | the folder exporter's default destination |
 | `/dev` | `/dev` | cards and cameras appear as they are plugged in |
 | `/run/udev` | `/run/udev` (read-only) | lets `lsblk` read labels and UUIDs |
-| `/srv/photos/drop` | `/drop` (read-only, optional) | the drop folder: other tools write here, AIM imports in place |
+| `/srv/photos/drop` | `/drop` (read-only, optional) | the drop folder: other tools write here, AIM imports in place. The optional FTP container ([below](#ftp-push-from-cameras)) mounts the same host folder read-write at `/home/ftpusers`, so it is the one that writes |
 
 Keep the `/run/udev` line. Without it `lsblk` cannot name a card's filesystem, and a card formatted
 without a partition table, with the filesystem on the whole device, is not seen at all.
@@ -33,7 +33,7 @@ without a partition table, with the filesystem on the whole device, is not seen 
 The drop folder's line and `AIM_DROP_DIR=/drop` ship commented out; uncomment both to use it. Keep
 the `:ro`: AIM never writes into the drop folder, and the read-only mount makes sure of it. Create
 the host folder before the first start, owned by whatever writes into it (Syncthing, the SMB share,
-an rsync user), since Docker creates a missing one empty and owned by root. How AIM reads it is in
+an rsync user, the FTP container), since Docker creates a missing one empty and owned by root. How AIM reads it is in
 [operations.md](operations.md#drop-folder).
 
 Set `TZ` to your time zone: the UI shows times in it, and the Immich exporter reads camera clocks
@@ -44,6 +44,127 @@ To run a release build instead of building from the checkout, replace `build: .`
 `docker compose pull && docker compose up -d`. A green build of `main` or of the current sprint's
 branch (`sprint-<N>/<name>`) publishes a `:<version>`; pin one of those. `:latest` is only ever the
 newest build of `main`, so a sprint branch's release is never `:latest`.
+
+## FTP push from cameras
+
+Some cameras can send each picture over FTP as it is shot. AIM has no FTP listener of its own: a
+companion FTP container receives the files into the drop folder's host path, and AIM reads them
+there as a drop folder that keeps receiving files. The camera never talks to AIM.
+
+```
+camera --FTP/FTPS--> aim-ftp  --writes-->  /srv/photos/drop/<camera>/  <--reads-- aim at /drop/<camera>
+```
+
+### The service
+
+`docker-compose.yml` ships a second service, `ftp`, commented out. It runs
+[`stilliard/pure-ftpd`](https://github.com/stilliard/docker-pure-ftpd), pinned to a tag and its
+digest (`bookworm-1.0.50`, the Debian 12 build of pure-ftpd 1.0.50; its digest was read from Docker
+Hub when this was written). Why that image: it is maintained (its latest tags are from 2026-11-01),
+it speaks plain FTP and FTPS with passive mode, and it creates a user from three environment
+variables. To use it:
+
+1. Create the host folder, `/srv/photos/drop`, and uncomment AIM's `/srv/photos/drop:/drop:ro` line
+   (the same folder as the drop folder above) and the `ftp` service. Leave `AIM_DROP_DIR` commented
+   out: the next step adds the folder as a source that keeps receiving files, and two sources on
+   one folder show the same cards twice.
+2. Set `PUBLICHOST` to the host's address as the cameras reach it (an IP address, or a name the
+   cameras can resolve), and `FTP_USER_PASS` to a password of your own.
+3. `docker compose up -d`. In AIM open Settings, Sources, add a "Drop folder", set Folder to
+   `/drop`, tick "Keeps receiving files", and save.
+4. Point the camera at the host: port 21, user `cam1`, passive mode on. A first picture lands in
+   `/srv/photos/drop/cam1/` and AIM shows a card `cam1` ("drop-cam1") that reads "Settling…" until
+   the folder has been looked at twice, then imports it.
+
+`docker compose logs ftp` shows each login and upload (`docker compose logs -f ftp` follows them).
+If a camera logs in and the transfer then hangs, the passive ports are the first suspect.
+
+| Setting | Meaning |
+| --- | --- |
+| `21:21` | the control connection |
+| `30000-30009:30000-30009` and `FTP_PASSIVE_PORTS: 30000:30009` | the data connections of passive mode. Both sides have to name the same range, and the host's firewall has to let it through. The image allows 5 clients at once (`FTP_MAX_CLIENTS`); a bigger number needs a bigger range. |
+| `PUBLICHOST` | the address the server tells a camera to connect to for data. A wrong address connects and then hangs. |
+| `FTP_USER_NAME`, `FTP_USER_PASS`, `FTP_USER_HOME` | one user, locked into its home folder. |
+| `/srv/photos/drop:/home/ftpusers` | the shared folder: the image makes each user's home inside it, and AIM mounts the same folder read-only. That the user can write there is the first thing to check. |
+
+### One user per camera, or one for all
+
+A user lands in its home folder, and the folder under the drop folder is the card, so one user per
+camera gives each camera a card of its own (`/home/ftpusers/cam1` is `drop-cam1`, with its own name,
+nickname and rules). Add the second camera inside the running container:
+
+```sh
+docker exec -it aim-ftp pure-pw useradd cam2 -f /etc/pure-ftpd/passwd/pureftpd.passwd -m -u ftpuser -d /home/ftpusers/cam2
+```
+
+and add `- ./ftp-users:/etc/pure-ftpd/passwd` to the service's volumes so that users made this way
+survive the container being recreated. (The command is the image's own; the user and group name
+`ftpuser` is the image's.) The alternative is one shared user whose home is `/home/ftpusers`, with
+every camera told its own destination folder (`cam1`, `cam2`); that works only for bodies with a
+destination folder setting (Nikon, Sony and Fujifilm below), and the folder has to exist.
+
+### FTPS
+
+Plain FTP sends the password and the pictures unencrypted. On a trusted home network that may do;
+everywhere else use FTPS, and never expose port 21 to the internet either way. To turn it on,
+uncomment the four lines under "FTPS" and the `./ftp-tls:/etc/ssl/private` volume. `--tls=1`
+allows FTPS and plain FTP side by side, `--tls=2` refuses plain FTP. With `TLS_CN`, `TLS_ORG` and
+`TLS_C` all set, the image makes a self-signed certificate the first time it starts and keeps it in
+the volume; delete `pure-ftpd.pem` there to make a new one.
+
+A camera checks the server's certificate against a root certificate that you load into the
+camera, so FTPS means copying the certificate to the camera once. Take it from the volume:
+
+```sh
+openssl x509 -in ftp-tls/pure-ftpd.pem -out aim-ftp.crt
+```
+
+and put `aim-ftp.crt` on the camera's card where its manual says. Which file format and folder each
+body wants is in its manual; that was not verified here. Set `TLS_CN` to the name the camera is
+given as the server's address, since a certificate for another name is refused.
+
+### Camera settings
+
+Menu names differ between models and firmware, so these are the menus of the manuals named, with
+what was read in them. "Not verified" marks a setting the manual page read here did not state.
+
+What AIM wants of any body is the same few values (Canon's manual pages read here do not show the server items, so for Canon these are what to look for):
+
+- Server: the host's address, port 21, **passive mode on** (the server is in a container, and passive
+  mode is the one where the camera makes every connection; Sony's newer help guides say the body
+  has no active mode).
+- Login: the user name and password above (not anonymous).
+- Destination: the user's home (the camera's "root" or "home" folder), or a folder you made inside
+  it for a shared user. A camera that copies its card's folders (Sony's "Same as in Camera") makes
+  them under that folder, and AIM reads them whatever their depth.
+- Secure connection: off for plain FTP, or FTPS (explicit, FTPES) with the root certificate loaded.
+  SFTP is a different protocol and the container does not offer it.
+- Automatic transfer on, so each picture is sent as it is shot.
+
+| Maker | Where | What was confirmed | Not verified |
+| --- | --- | --- | --- |
+| Canon (EOS R5, R5 C) | Network settings, Connection option settings, FTP transfer settings: Automatic transfer, Transfer type/size (JPEG size, RAW+JPEG). | FTP and FTPS are offered, FTPS needs a root certificate loaded into the camera (R5 C: Network Settings, Advanced Settings, FTP Transfer Settings, Read Root Certificate). Canon suggests passive mode when a firewall blocks a transfer. SFTP is on newer bodies (R5 Mark II, R6 Mark II, R3, per Canon's community answer). | The menu items for the server address, port, login and target folder; which of FTP and FTPS a given body shows. |
+| Nikon (Z9) | Network menu, Connect to FTP server, Network settings, Create profile: General, Wireless, TCP/IP, FTP. | The FTP step takes the server type, URL or IP address, destination folder and port; a "PASV mode" switch; FTPS: Connect to FTP server, Options, Manage root certificate, Import root certificate. "Auto upload" marks each photo as it is taken (videos are not uploaded automatically); "Overwrite if same name": off adds a number. | The list of server types; how the destination folder is chosen on firmware newer than the manual read. |
+| Sony (the Alpha bodies with FTP transfer) | MENU, Network, FTP Transfer, FTP Transfer Func., Server Setting, Server 1 to 9 (some newer bodies call the menu Transfer/Remote). | Display Name (8 characters), Host Name, Port, Secure Protocol (Off, On: FTPES, On: SFTP), Root Certificate Error, Specify Directory, Directory Hierarchy (Standard puts everything in that folder; Same as in Camera copies the card's folder tree), Same File Name, User, Password, Passive Mode (On, or Off for active mode). Newer help guides say active mode is not supported. | Which bodies have which of these items. |
+| Fujifilm (X-H2, X-H2S, GFX100 II) | Network/USB setting, Create/Edit connection setting, Create using wizard, FTP transfer. | The X-H2 and X-H2S need the optional FT-XH file transmitter. FTP server settings: server type, address, port, proxy, PASV mode, user name and password or anonymous, FTP optional setting, Root certificate (FTPS), destination Root folder or Specify folder, duplicate file names (Yes overwrites, No adds a number). Auto image transfer order sends new pictures as they are shot. | Whether the GFX100 II needs the transmitter; the other X bodies. |
+
+Sources, read 2026-11-07: Canon, [R5 C advanced user guide](https://www.manualowl.com/m/Canon/EOS-R5-C/Manual/659786?page=536)
+and [start.canon](https://cam.start.canon/et/A001/manual/html/UG-02_FTPserver_0030.html);
+Nikon, [Z9 reference manual, Connect to FTP server](https://onlinemanual.nikonimglib.com/z9/en/nwm_connect_to_ftp_server_325.html);
+Sony, [FTP help guide, registering an FTP server](https://helpguide.sony.net/di/ftp_2620/v1/en/contents/FTP_server_registration.html);
+Fujifilm, [X-H2 manual, FTP upload](https://fujifilm-dsc.com/en/manual/x-h2_connection/overview_usage/ftp_upload/).
+
+### What AIM does with the files
+
+- A file the camera is still sending is not imported. AIM looks at the folder every "Seconds between
+  batches" (60 by default); a file is ready once its size and modified time are the same at two
+  looks in a row, and a job imports only the ready ones. Pictures that arrive while a job runs are
+  imported by the next one, and a file is imported once however many batches see it.
+- pure-ftpd writes an upload under a hidden name until it is complete (documented by the project,
+  not checked here); AIM ignores hidden files in any case.
+- The card reads "Receiving — N ready, M settling" while files are still arriving, and a batch is
+  one job in the Activity list. [operations.md](operations.md#folders-that-keep-receiving-files)
+  has the details.
 
 ## Stopping
 

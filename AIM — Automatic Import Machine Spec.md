@@ -118,7 +118,7 @@ A poller runs `lsblk` every 3 s and diffs the result against the last snapshot. 
 
 - Mount with `mount -o ro -t <fs> <dev> /media/aim/<volume-id>`.
 - Map `ntfs` to `ntfs3`. `vfat` and `exfat` use the kernel drivers.
-- If `require_dcim` is on and the root holds none of the known camera folders (`DCIM`, `PRIVATE/M4ROOT`, `PRIVATE/AVCHD`, `XDROOT`, `CONTENTS`, matched in any letter case; a top level with `.RDM` folders or `.braw` files counts too), unmount and mark the device "No camera folders (DCIM, PRIVATE/M4ROOT, …)". No job is created.
+- If `require_dcim` is on and the root holds none of the known camera folders (`DCIM`, `PRIVATE/M4ROOT`, `PRIVATE/AVCHD`, `XDROOT`, `CONTENTS`, the audio recorders' `FOLDER01` to `FOLDER10`, `STEREO`, `4CH`, `MULTI`, `MUSIC` and `SOUND`, matched in any letter case; a top level with `.RDM` folders or `.braw` files counts too), unmount and mark the device "No camera folders (DCIM, PRIVATE/M4ROOT, …)". No job is created.
 - When a device disappears, run `umount -l` on its mountpoint and fail any running job with "Device removed".
 - Unmount after a job when `unmount_when_done` is on. Never power off the device.
 
@@ -196,7 +196,8 @@ export interface SourceSession {
   - **In place:** there is nothing to mount; `root` is the folder itself and `materialize` returns the path, so nothing is read twice. `require_dcim` does not apply; the folder is scanned whole. `not_camera`, `unmount_when_done`, "Safe to remove" and `card.removable` do not apply, and `done` reads "Imported". `card.detected` fires when a new or changed folder has settled.
   - **Rows:** a drop-folder job lists only the files it acted on (new, failed and ignored, each ignored file once per card); the files already imported, a renamed or moved one included (a file with the size and mtime of one imported under another path), and the ignored files an earlier job listed are counted as skipped, not listed, since the folder is permanent and a camera roll of 20,000 photos would otherwise be re-listed on every burst. "Forget history" on a drop card records the card's newest job as a floor (`volumes.history_floor`, migration 0006), and the ignored-once rule counts only the jobs above it, so the next import lists the folder's ignored files again, as a first import does. Cards keep their full inventory.
   - **Files stay where they are.** AIM never writes into the drop folder and mounts it read-only; deleting would travel back to the sender under a two-way sync tool. Dedupe makes leaving them safe, provided the writer keeps mtimes (Syncthing and `rsync -a` do; a tool that rewrites them causes re-imports, like a camera with a reset clock).
-  - **Edges:** deleting a folder during its import fails the job with "Device removed", like a pulled card; files landing during an import wait for the next rescan; a folder exporter root inside the drop folder, or the drop folder inside a root, is a settings validation error, otherwise exports would reappear as drop folders. A drop folder (`AIM_DROP_DIR` or a `drop` instance) whose `dir` clashes with a root already stored is left out like an instance whose config fails its schema: one `system.error` naming the exporter, its root and the folder, the other sources unaffected, and it is built once the roots are apart.
+  - **Continuous mode:** the instance's `continuous` (default off) and `continuous_interval_s` (default 60, 5 to 3600) are for a folder that keeps receiving files, such as a camera's FTP folder (Deployment). Each card is polled every interval, file by file instead of by fingerprint: a file (hidden ones left out) is ready once its size and mtime equal what the previous poll saw, and the first poll of a card readies nothing, so the card shows "Settling…" until the second. The card's fingerprint is that of its ready files (count, bytes, newest mtime), so it moves when a file becomes ready, never while one is being written, and the folder is offered again exactly as a settled one is; the job's session lists only files whose size and mtime still equal the ready ones, so a file being written is never imported, even by Import ▾. Files arriving during a job are in the next batch, the dedupe index makes each import once, and `drop_settle_s` and `drop_rescan_s` do not apply. A done row reads "Receiving — N ready, M settling" while M files are settling (N: ready and not yet offered to a job), the job's own message returning when the note ends; an error row keeps its failure. Capabilities stay all false, so the card is never "Safe to remove".
+  - **Edges:** deleting a folder during its import fails the job with "Device removed", like a pulled card; files landing during an import wait for the next rescan (the next batch, in continuous mode); a folder exporter root inside the drop folder, or the drop folder inside a root, is a settings validation error, otherwise exports would reappear as drop folders. A drop folder (`AIM_DROP_DIR` or a `drop` instance) whose `dir` clashes with a root already stored is left out like an instance whose config fails its schema: one `system.error` naming the exporter, its root and the folder, the other sources unaffected, and it is built once the roots are apart.
 - **Upload source** (`upload`): photos sent from a browser, on a phone or a desktop. The "device" is the sending browser, and the job is an ordinary job from the moment the upload starts, so the Dashboard row, the catalogue, notifications and per-card rules need nothing new.
   - **Cards:** one card per sending browser. The browser keeps a random id in its own storage; the card is `upload-<id>`, its label defaults to what the browser can say about itself (OS and browser, e.g. "iPhone · Safari"; a browser cannot read the device's name), model "Upload", `fstype` `upload`. The nickname is editable on Cards, and the upload panel's "Upload as" chooser lists the existing upload cards (this browser's first) and "New device…", for a browser that has forgotten.
   - **Manifest first:** the browser hashes every picked file (XXH128 with `hash-wasm`, the same digest and text form the worker stores in `job_files.checksum`) and builds the manifest: relpath, size, modified time and hash per file, plus the card and an optional exporter override. Before anything is created it posts the manifest to the check call, which classifies every entry against the card's history (hidden → `ignored/hidden`, extension not in the list → `ignored/file_type`, hash already imported by this card for the exporters in play → `skipped/already_imported` linking the earlier job, else wanted) and answers the counts the panel shows; changing the exporters re-runs it. Start posts the same manifest to the create call: the worker classifies it again, creates the job, records the card, writes the whole inventory as `job_files` rows and answers which files to send. Only wanted files send a byte, and no job exists before Start.
@@ -219,10 +220,11 @@ Each job runs scan, then diff, then dates, then export, then record, then unmoun
 
 **1. Scan**
 
-- Walk the known camera folders (`DCIM`, `PRIVATE/M4ROOT`, `PRIVATE/AVCHD`, `XDROOT`, `CONTENTS`, a RED `.RDM` folder, a Blackmagic `.braw` file at the top level), or the whole volume if `require_dcim` is off or the source has no `cameraFolders`; files outside them get no row. Skip hidden files. A drop folder is always walked whole; an upload is not walked at all, its manifest is the inventory.
+- Walk the known camera folders (`DCIM`, `PRIVATE/M4ROOT`, `PRIVATE/AVCHD`, `XDROOT`, `CONTENTS`, the audio recorders' `FOLDER01` to `FOLDER10`, `STEREO`, `4CH`, `MULTI`, `MUSIC` and `SOUND`, a RED `.RDM` folder, a Blackmagic `.braw` file at the top level), or the whole volume if `require_dcim` is off or the source has no `cameraFolders`; files outside them get no row. Skip hidden files. A drop folder is always walked whole; an upload is not walked at all, its manifest is the inventory.
 - Keep files whose extension (case-insensitive) is in the `extensions` setting.
-- Default extensions: `jpg jpeg heic heif png dng cr2 cr3 nef arw raf orf rw2 mp4 mov mts m2ts insv insp mxf braw r3d crm nev avi mkv 3gp 360 hif mpo gpr iiq 3fr fff pef nrw srw rwl x3f`. Leave out `lrv` and `thm` (GoPro proxies and thumbnails) and `ari` (ARRI media needs Codex's own software to read). Video among them: `mp4 mov mts m2ts insv avi mkv 3gp mxf braw r3d crm nev 360`; every other type is a photo. The pro and RAW types came in Sprint 13: `mxf` (Panasonic P2, Sony XDCAM), `braw` (Blackmagic), `r3d` (RED), `crm` (Canon Cinema EOS), `nev` (Nikon), `360` (GoPro Max), `hif` (HEIF), `mpo` (3DS) and the RAW formats `gpr iiq 3fr fff pef nrw srw rwl x3f` (a `raw_subfolder` layout puts them with the other RAW files).
+- Default extensions: `jpg jpeg heic heif png dng cr2 cr3 nef arw raf orf rw2 mp4 mov mts m2ts insv insp mxf braw r3d crm nev avi mkv 3gp 360 hif mpo gpr iiq 3fr fff pef nrw srw rwl x3f wav bwf flac mp3 m4a`. Leave out `lrv` and `thm` (GoPro proxies and thumbnails) and `ari` (ARRI media needs Codex's own software to read). Video among them: `mp4 mov mts m2ts insv avi mkv 3gp mxf braw r3d crm nev 360`; audio among them: `wav bwf flac mp3 m4a`; every other type is a photo. A file has one of three kinds, photo, video or audio, by its extension. The pro and RAW types came in Sprint 13: `mxf` (Panasonic P2, Sony XDCAM), `braw` (Blackmagic), `r3d` (RED), `crm` (Canon Cinema EOS), `nev` (Nikon), `360` (GoPro Max), `hif` (HEIF), `mpo` (3DS) and the RAW formats `gpr iiq 3fr fff pef nrw srw rwl x3f` (a `raw_subfolder` layout puts them with the other RAW files). Audio recorders came with Sprint 13 too (see Audio below).
 - A stored `extensions` that equals the previous default (`jpg jpeg heic heif png dng cr2 cr3 nef arw raf orf rw2 mp4 mov mts m2ts insv insp`) is the default saved long ago, not a choice: it reads as the current default, and the next save of Settings stores it. Any other stored list is left alone; Settings then says "Your list leaves out types AIM now imports by default: …" and offers a button that adds them to the field (unsaved until Save). A per-card `extensions` override is a different setting and is never migrated.
+- **Audio.** A field recorder (Zoom, Tascam) writes `.wav`, `.bwf`, `.flac`, `.mp3` or `.m4a` takes into its own folders (above). An audio file is dated from its Broadcast Wave `bext` origination date and time as written (the recorder's wall clock, no zone, like EXIF); a file with no such chunk takes its modified time, and the usual "no usable date" and "suspicious date" rules apply. A `.wav` that shares a folder and stem with a photo or a video is that file's sidecar (a camera's voice memo: `DSC00001.JPG` with `DSC00001.WAV`), whether or not sidecars are copied, and is never imported as audio; a `.wav` with no such parent is audio. Two audio files with one stem are both audio. Audio has no thumbnail, and that is no error.
 
 **2. Diff (dedupe)**
 
@@ -242,6 +244,7 @@ Every file found on the volume gets a `job_files` row, including skipped and ign
 | failed | `not_received` | Upload: the browser never sent it within `upload_resume_window_s`; the next upload from that card sends it |
 | skipped | `already_imported` | Dedupe key matched an earlier job; links to that job |
 | skipped | `at_destination` | An identical file was already at the destination or on the server |
+| skipped | `not_taken` | No exporter instance of the job takes this kind of file (Immich takes photos and videos, not audio). Listed and counted as skipped, never a failure; it stays out of the dedupe index, so an instance added later imports it |
 | ignored | `file_type` | Extension not in the import list (e.g. `.LRV`, `.THM`, `.XML`) |
 | ignored | `hidden` | Hidden or system files (`._*`, `.Trashes`, camera index files) |
 | cancelled |  | Not processed because the job was cancelled |
@@ -281,6 +284,7 @@ const camera = t.Model;
 - After the exporters finish, the worker makes a 160 px WebP (quality about 60, roughly 3–6 KB) for each imported or partial file. It runs as a low-priority step with a concurrency of 2, so it never slows the import itself. Skipped files reuse the thumbnail from the job that imported them.
 - Photos and RAW files: extract the camera's embedded preview with exiftool (`-PreviewImage`, falling back to `-ThumbnailImage`), so no RAW decoding is needed, then resize with `sharp`. HEIC and PNG files go straight through `sharp`.
 - Video: grab one frame at 1 s with `ffmpeg`, which is included in the image for this. If it fails, the UI shows a plain "video" tile.
+- Audio has no thumbnail: the step skips it without a warning and leaves it out of the count ("Made N of M"); the UI shows a plain "audio" tile.
 - Stored at `/config/thumbs/<job_id>/<file_rowid>.webp` and flagged on `job_files.thumb`. 10,000 files is roughly 50 MB.
 - The web app serves them from `GET /api/thumbs/{file_rowid}` with `Cache-Control: immutable` (session required).
 - Settings: `thumbnails` (on by default) and `thumb_size` (default 160). A "Clear thumbnails" button sits under Account and storage.
@@ -297,6 +301,7 @@ export interface ExporterType<C extends z.ZodType = z.ZodType> {
   displayName: string;               // 'Folder', 'Immich'
   config: C;                         // zod schema -> validation + UI form (z.toJSONSchema)
   producesLocalCopy?: boolean;
+  takes?: readonly MediaKind[];      // the kinds it receives; absent = ['photo', 'video']
   supportsTest?: boolean;
   create(instanceId: string, config: z.infer<C>): Exporter;
 }
@@ -308,7 +313,8 @@ export interface Exporter {
 }
 ```
 
-- `MediaFile`: `path, relpath, size, mtime, taken_at, camera, kind (photo|video), checksum?`.
+- `MediaFile`: `path, relpath, size, mtime, taken_at, camera, kind (photo|video|audio), checksum?`.
+- `takes`: the importer never hands an instance a kind its type does not take and owes no result for it. Folder and rclone take all three kinds; Immich and Immich (CLI) take photos and videos; a drop-in that says nothing takes photos and videos only. A file no instance of the job takes is `skipped` / `not_taken` and does not fail or partial the job: a card of recorder takes imported to Immich alone ends `success` with every take skipped.
 - `ExportContext`: `job_id`, `volume`, `cancelled()`, `progress(bytes, current_file)`, `log`, and `render(template, file)` for the shared token engine.
 - `FileResult`: `file, status (done|skipped|failed), location, error`. `location` is the final path or remote ID shown in the job detail.
 - Exporters yield results as they go, so progress and `export_results` rows stream. Batching is internal (Immich chunks 100 files per CLI call).
@@ -398,7 +404,7 @@ export interface Transformer {
 
 - Output goes to a per-job work dir (`/config/work/<job>`), cleaned up after the exporters finish.
 - Derived files carry `derivedFrom` (the source relpath) and a `variant` token (`proxy`, `jpeg`, `dng`). Layouts can use it, e.g. `{YYYY}/{date}/{variant|default:originals}/{filename}`.
-- Each transform has an apply-to filter (photos / videos / extensions) and a `keep_original` flag.
+- Each transform has an apply-to filter (photos / videos / audio / extensions; a new one applies to photos and videos) and a `keep_original` flag.
 - Failures are per file. The original still flows on to the exporters, and the job is marked `partial`.
 - Settings shows one ordered pipeline: transforms, then exporters.
 
@@ -450,8 +456,8 @@ Any card can override the global pipeline. A camera card can go to Immich plus t
 | Per-exporter Immich album template | `{date} DJI` |
 | Per-exporter rclone destination path | `b2:photos/drone` |
 | Auto-import | Off: always wait for a manual import |
-| Only camera folders | Off, for recorders that write to the card root |
-| Extensions | Add `.wav` for an audio recorder |
+| Only camera folders | Off, for a recorder or camera that writes somewhere else |
+| Extensions | Add `lrv` to import a GoPro's proxy files |
 | Clock offset | `+1h` for a camera stuck on GMT |
 
 - Resolution: global settings, then the card's overrides on top. The resolved result is what's saved as the job's `settings_snapshot`, so job history shows exactly what ran.
@@ -469,6 +475,7 @@ Each folder exporter has a root directory plus a layout, which is a folder templ
 - Directory picker in the UI: `GET /api/fs/dirs?path=` lists subfolders, restricted to the paths in `AIM_ALLOWED_ROOTS` (default `/import`).
 - Options: create if missing; warn below N GB free; refuse to run if the root is not a mountpoint. That last one catches a NAS that failed to mount and stops files filling the container's disk.
 - `videos_root` (optional): send videos to a different root, e.g. a faster disk for editing.
+- `audio_root` (optional): send audio to a different root. With none, audio goes under `root`, in an `Audio/` folder when `split_kind` is on.
 
 **Folder presets**
 
@@ -494,7 +501,7 @@ Each folder exporter has a root directory plus a layout, which is a folder templ
 | Source | `{camera} {make} {card} {label} {job}` |
 | File | `{filename} {stem} {ext} {EXT} {kind} {seq}` |
 
-- `{MMM}` = Oct, `{MMMM}` = October, `{ddd}` = Fri, `{quarter}` = Q4, `{kind}` = photos or videos, `{seq}` = a 4-digit counter within the job.
+- `{MMM}` = Oct, `{MMMM}` = October, `{ddd}` = Fri, `{quarter}` = Q4, `{kind}` = photos, videos or audio, `{seq}` = a 4-digit counter within the job.
 - Filters: `{camera|lower}`, `{camera|slug}`, `{camera|default:Unknown}`.
 - Use `{{` and `}}` for literal braces.
 
@@ -507,9 +514,9 @@ Each folder exporter has a root directory plus a layout, which is a folder templ
 
 **Splitting**
 
-- `split_kind`: insert `Photos/` or `Videos/` after the folder template.
+- `split_kind`: insert `Photos/`, `Videos/` or `Audio/` after the folder template.
 - `raw_subfolder`: put RAW files in a subfolder, e.g. `RAW/`, beside the JPEGs.
-- `sidecars`: copy `.xmp` and `.wav` files that share a stem with an imported file, next to it.
+- `sidecars`: copy `.xmp` and `.wav` files that share a stem with an imported photo or video, next to it.
 
 **Dates**
 
@@ -675,7 +682,7 @@ CREATE TABLE jobs (
   files_skipped INTEGER DEFAULT 0, files_failed INTEGER DEFAULT 0,
   files_ignored INTEGER DEFAULT 0, files_partial INTEGER DEFAULT 0,
   bytes_total INTEGER DEFAULT 0, bytes_done INTEGER DEFAULT 0,
-  photos INTEGER DEFAULT 0, videos INTEGER DEFAULT 0,
+  photos INTEGER DEFAULT 0, videos INTEGER DEFAULT 0, audio INTEGER DEFAULT 0,
   date_min TEXT, date_max TEXT,  -- capture range, for the catalogue
   settings_snapshot TEXT,        -- JSON of settings used
   message TEXT,
@@ -856,7 +863,7 @@ Show everything inline by default. "See details…" is used only on really long 
 - Table columns: date, card (nickname), exporters (icons, red if one failed), status badge, files (on card / imported / skipped / ignored / failed), size, capture date range, duration.
 - Filters: status, card, exporter, date range, and a filename search (searches `job_files`). Paginate 50 per page.
 - Job detail (`/jobs/:id`):
-  - Summary tiles: files on card, imported, skipped, ignored, failed, bytes, photos/videos, duration, average speed. Below them, a strip of low-res thumbnails (96 px square tiles, lazy-loaded, the first 60 then "Show all"). Clicking one jumps to its row in the Files tab.
+  - Summary tiles: files on card, imported, skipped, ignored, failed, bytes, photos / videos / audio, duration, average speed. Below them, a strip of low-res thumbnails (96 px square tiles, lazy-loaded, the first 60 then "Show all"). Clicking one jumps to its row in the Files tab.
   - The settings used (from the snapshot), as a small key/value table.
   - **Files tab**: every file found on the card in a compact table of path, size and state. Filter links with counts run across the top (`All 340 · Imported 118 · Skipped 210 · Ignored 12 · Failed 0`), Partial and Skipped only when there is something to filter, and a toggle switches to a folder tree that mirrors the card. Each row's "See details…" expands inline: capture date, camera, checksum, reason, each exporter's result (destination path or Immich asset link, verified) and the full error. "Already imported" links to the job that imported it. Search by filename; download the current view as CSV. A drop-folder job lists only the files it acted on, each ignored file once per card; its Skipped count comes from the job and has no rows behind it, and its All link reads Listed while some skipped files have no rows.
   - The full log, with a download link.
@@ -901,7 +908,7 @@ All settings are editable in the UI. An env var of the same name in caps (e.g. `
 | Key | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `auto_import` | bool | `true` | Start a job as soon as a card is detected. No job starts while no exporter is enabled |
-| `require_dcim` | bool | `true` | Settings label "Only camera folders" (the stored key is unchanged). Only treat volumes with a known camera folder as camera cards (`DCIM`, `PRIVATE/M4ROOT`, `PRIVATE/AVCHD`, `XDROOT`, `CONTENTS`, a RED `.RDM` folder or a Blackmagic `.braw` file), and import only the files under them. A drop folder and an upload are never held to it |
+| `require_dcim` | bool | `true` | Settings label "Only camera folders" (the stored key is unchanged). Only treat volumes with a known camera folder as camera cards (`DCIM`, `PRIVATE/M4ROOT`, `PRIVATE/AVCHD`, `XDROOT`, `CONTENTS`, the audio recorders' `FOLDER01` to `FOLDER10`, `STEREO`, `4CH`, `MULTI`, `MUSIC` and `SOUND`, a RED `.RDM` folder or a Blackmagic `.braw` file), and import only the files under them. A drop folder and an upload are never held to it |
 | `unmount_when_done` | bool | `true` | Unmount after all exporters finish |
 | `extensions` | string | see Import pipeline | Comma-separated, case-insensitive. A stored copy of the previous default reads as the current one; Settings offers to add the default types a customised list leaves out |
 | `poll_interval_s` | int | `3` | 1–30 |
@@ -910,7 +917,7 @@ All settings are editable in the UI. An env var of the same name in caps (e.g. `
 | `drop_rescan_s` | int | `300` | 30–86400. How often an imported drop folder is re-walked for new files |
 | `upload_resume_window_s` | int | `1800` | 60–86400. How long a receiving upload waits for a quiet browser before going on without the rest |
 | `exporters` | list | none | Ordered instances `{id, type, name, enabled, order, config}` |
-| folder `config` | object | root `/import`, preset Year / Date, verify `stream` | `root, videos_root, folder_template, filename_template, split_kind, raw_subfolder, sidecars, lowercase_ext, date_source, unknown_date_folder, collision, verify, write_manifest` |
+| folder `config` | object | root `/import`, preset Year / Date, verify `stream` | `root, videos_root, audio_root, folder_template, filename_template, split_kind, raw_subfolder, sidecars, lowercase_ext, date_source, unknown_date_folder, collision, verify, write_manifest` |
 | immich `config` | object | none | `url, api_key, album_template, concurrency, visibility` |
 | `sources` | list | `block` "Card reader" and `ptp` "Camera", both on | Instances `{id, type, name, enabled, config}` of a source type (`block`, `ptp`, `drop`, `rclone` or a drop-in); no `order` |
 | `notifiers` | list | empty | Instances `{id, type, name, enabled, events, title, body, config}` |
@@ -968,17 +975,40 @@ services:
     ports: ["8090:8000"]
     environment:
       - TZ=Europe/London
-      - AIM_USERNAME=tom
-      - AIM_PASSWORD=change-me      # or omit and use /setup
-      - AIM_DROP_DIR=/drop          # optional: import from the drop folder below
+      - AIM_USERNAME=               # empty, as shipped, turns the login off; omit the line to use /setup
+      # - AIM_PASSWORD=change-me    # with a name in AIM_USERNAME: that user is created at every start
+      # - AIM_DROP_DIR=/drop        # optional: import from the drop folder below
     volumes:
       - ./config:/config            # db + settings
       - ~/.config/rclone:/config/rclone   # your existing rclone.conf
       - /srv/photos/inbox:/import   # copy destination
       - /dev:/dev                   # hot-plugged devices appear
       - /run/udev:/run/udev:ro      # lets lsblk read labels/UUIDs
-      - /srv/photos/drop:/drop:ro   # optional drop folder: Syncthing, SMB, rsync or scripts write here
+      # - /srv/photos/drop:/drop:ro # optional drop folder: Syncthing, SMB, rsync or scripts write here
+
+  # Optional: an FTP server for cameras that push over FTP. A camera logs in as its own user and
+  # lands in /home/ftpusers/<camera>, which AIM reads as /drop/<camera> in a Drop folder source that
+  # "keeps receiving files" (Settings, Sources); leave AIM_DROP_DIR unset for it.
+  # ftp:
+  #   image: stilliard/pure-ftpd:bookworm-1.0.50@sha256:f819c178fddc6720630f4638468e1cef8fb86e710e72a3deb3376ce1283c0e9e
+  #   container_name: aim-ftp
+  #   restart: unless-stopped
+  #   ports:
+  #     - "21:21"
+  #     - "30000-30009:30000-30009" # passive data connections, FTP_PASSIVE_PORTS below
+  #   environment:
+  #     PUBLICHOST: 192.168.1.20    # this host's address as the cameras reach it
+  #     FTP_USER_NAME: cam1
+  #     FTP_USER_PASS: change-me
+  #     FTP_USER_HOME: /home/ftpusers/cam1
+  #     FTP_PASSIVE_PORTS: 30000:30009
+  #     # FTPS: ADDED_FLAGS: --tls=1, with TLS_CN, TLS_ORG and TLS_C set (the camera loads the certificate)
+  #   volumes:
+  #     - /srv/photos/drop:/home/ftpusers   # the folder AIM mounts read-only at /drop
+  #     # - ./ftp-tls:/etc/ssl/private      # keeps the FTPS certificate across restarts
 ```
+
+- **FTP push from cameras:** AIM has no FTP listener. The optional `ftp` service (a pinned `stilliard/pure-ftpd`: FTP and FTPS, passive mode) writes into the host folder AIM mounts read-only as the drop folder, one user per camera or one shared user with a destination folder per camera. `docs/deploy.md` has the passive ports, the FTPS certificate and the camera menus (Canon, Nikon, Sony, Fujifilm), marking what was and was not verified. The folder is read by a Drop folder source with `continuous` on (Sources → Drop source).
 
 - The worker is bundled for production because Node won't strip types from files inside `node_modules`, which is where `pnpm deploy` puts `@aim/core`. In dev, workspace symlinks resolve outside `node_modules`, so `.ts` runs as-is.
 - Only port 8000 (web) is exposed. The worker's 8001 stays on loopback inside the container.
@@ -1019,7 +1049,7 @@ There are four layers. Vitest (one workspace config across core, worker and web)
 - Route handlers: call the exported `GET`/`POST` directly with a `Request` (no server needed). Check auth, CSRF, validation errors and pagination. Command routes run against a stub worker (a tiny HTTP server started in the test) to check forwarding, the 503 when the worker is down, and SSE pass-through.
 - Worker API: start the worker in-process on a random port with a temp config dir and fake devices, drive commands over HTTP, and read its events stream (frames, throttling, cleanup on abort). This is the contract the web app depends on.
 - Auth: login rate limit, session expiry and sliding, logout everywhere.
-- Drop source: a temp folder as `AIM_DROP_DIR` with a fake clock. A folder still growing is not offered; it settles after `drop_settle_s` and imports whole without DCIM; new files after the job re-admit it at the rescan and the second job imports only them, lists only them and counts the rest as skipped; files at the top level import as the root card and never appear in a subfolder's job; after a worker restart an unchanged folder is Imported with no job and a changed one imports (migration 0004 stores the fingerprint and has its own test); a folder deleted mid-import fails the job with "Device removed"; a folder exporter root inside the drop folder is refused by settings validation; a slow walk does not delay the other sources' poll.
+- Drop source: a temp folder as `AIM_DROP_DIR` with a fake clock. A folder still growing is not offered; it settles after `drop_settle_s` and imports whole without DCIM; new files after the job re-admit it at the rescan and the second job imports only them, lists only them and counts the rest as skipped; files at the top level import as the root card and never appear in a subfolder's job; after a worker restart an unchanged folder is Imported with no job and a changed one imports (migration 0004 stores the fingerprint and has its own test); a folder deleted mid-import fails the job with "Device removed"; a folder exporter root inside the drop folder is refused by settings validation; a slow walk does not delay the other sources' poll. A continuous drop folder (a fake clock, the walker polled by hand): a file whose size changed between two polls is not listed and not imported; a file that arrives while a job runs is imported by the next batch alone while the first file is counted as skipped; every file is imported exactly once however many batches; the done row's "Receiving — N ready, M settling" note gives way to the job's message and never hides an error.
 - Upload: the in-process worker driven over HTTP. Check classifies a manifest without creating a job or a card; create from the same manifest (ignored, skipped and wanted rows; the skipped rows link to the earlier job), chunked `PUT`s with resume from the reported offset, a hash mismatch resent once then `failed`, finish by the browser and by the waiting row's button, the files in the work dir with the manifest's mtimes, a second manifest of the same photos under new names and mtimes sends nothing; the patience timer (fake clock) marks `not_received` and the job goes on; the caps (files, free space, one per card); the web routes' auth, CSRF, 413 on an oversized chunk, and streaming without buffering (a stub worker records the bytes as they arrive).
 - Notifications: the worker keeps an entry for each event `inbox_events` names, before any delivery is queued; a delivery is pending, then sent or failed, and a restart marks unfinished ones failed; the 90-day and 1,000-entry prune takes the entry's log rows with it; mark-read by `ids` and by `up_to`; `GET /api/notifications` filters, paging and deliveries (a deleted instance, a delivery still sending); migration 0005 leaves older log rows with no entry.
 - **Linux-only suite** (`describe.runIf(process.platform === 'linux' && isRoot)`): exFAT, FAT32 and NTFS loop images through the real `lsblk` → `blkid` → `mount -o ro` path, with `AIM_ALLOW_LOOP=1`. Detach mid-copy to simulate a card being pulled.

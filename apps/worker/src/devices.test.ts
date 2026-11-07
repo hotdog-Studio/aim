@@ -21,6 +21,7 @@ import { ConflictError, DeviceManager } from './devices.ts';
 import { NotFoundError } from './errors.ts';
 import { isEntry } from './sources/entries.ts';
 import type { SourceEntry } from './sources/entries.ts';
+import type { DropDeviceInfo } from './sources/drop.ts';
 import { FakeSource } from './sources/fake.ts';
 
 const FOLDER = { id: 'f1', type: 'folder', name: 'Folder', enabled: true, order: 0, config: {} };
@@ -1619,6 +1620,78 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     await dm.tick();
     expect(dm.get(ID)).toMatchObject({ state: 'done', message: undefined });
     expect({ enqueued: enqueued.length, notified: notified.length }).toEqual({ enqueued: 1, notified: 1 });
+  });
+
+  describe('a folder that keeps receiving files says what it is receiving', () => {
+    const RECEIVING = 'Receiving — 0 ready, 1 settling';
+    /** The folder at `revision` as a continuous drop source polls it: `note` says what is settling. */
+    const receiving = (revision: string, note?: string): DropDeviceInfo => ({ ...folder(revision), ...(note === undefined ? {} : { note }) });
+
+    it('shows the note as the message of a done folder', async () => {
+      const { src, dm } = await importingAtA();
+      await dm.jobFinished(ID, 'success');
+      src.info = receiving(A, RECEIVING);
+      await dm.tick();
+      expect(dm.get(ID)).toMatchObject({ state: 'done', message: RECEIVING });
+    });
+
+    it('announces the new note when the counts change', async () => {
+      const { src, dm } = await importingAtA();
+      await dm.jobFinished(ID, 'success');
+      src.info = receiving(A, RECEIVING);
+      await dm.tick();
+      src.info = receiving(A, 'Receiving — 0 ready, 2 settling');
+      await dm.tick();
+      expect(events.at(-1)).toEqual({ type: 'device', device: expect.objectContaining({ state: 'done', message: 'Receiving — 0 ready, 2 settling' }) });
+    });
+
+    it('gives back the message of the job that ended once nothing is settling', async () => {
+      const { src, dm } = await importingAtA();
+      await dm.jobFinished(ID, 'partial', '1 file failed');
+      src.info = receiving(A, RECEIVING);
+      await dm.tick();
+      src.info = receiving(A);
+      await dm.tick();
+      expect(dm.get(ID)).toMatchObject({ state: 'done', message: '1 file failed' });
+    });
+
+    it('imports the next batch when files became ready, whatever the note said', async () => {
+      const { src, dm } = await importingAtA();
+      await dm.jobFinished(ID, 'success');
+      src.info = receiving(A, RECEIVING);
+      await dm.tick();
+      src.info = receiving(B, RECEIVING);
+      await dm.tick();
+      expect(dm.get(ID)).toMatchObject({ state: 'importing', message: undefined, jobId: 2 });
+    });
+
+    it('does not keep the note once the next job has ended', async () => {
+      const { src, dm } = await importingAtA();
+      await dm.jobFinished(ID, 'success');
+      src.info = receiving(A, RECEIVING);
+      await dm.tick();
+      src.info = receiving(B);
+      await dm.tick();
+      await dm.jobFinished(ID, 'success');
+      src.info = receiving(B);
+      await dm.tick();
+      expect(dm.get(ID)).toMatchObject({ state: 'done', message: undefined });
+    });
+
+    it('leaves a failed folder showing its failure', async () => {
+      const { src, dm } = await importingAtA();
+      await dm.jobFinished(ID, 'failed', 'Disk full');
+      src.info = receiving(A, RECEIVING);
+      await dm.tick();
+      expect(dm.get(ID)).toMatchObject({ state: 'error', message: 'Disk full' });
+    });
+
+    it('shows the note on a folder done at its stored fingerprint when it first appears', async () => {
+      storeA();
+      const dm = make([drop(receiving(A, RECEIVING))]);
+      await dm.tick();
+      expect(dm.get(ID)).toMatchObject({ state: 'done', message: RECEIVING });
+    });
   });
 
   it('re-evaluates a waiting folder that settles back at its revision on the settings of the moment, with no second card.detected (R309)', async () => {

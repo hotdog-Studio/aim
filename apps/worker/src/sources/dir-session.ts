@@ -44,9 +44,11 @@ export async function dirHasCameraFolders(root: string): Promise<boolean> {
 
 /**
  * `kind: 'drop'` makes the session a drop folder's (the scan walks it whole and camera folders never gate
- * it); `maxDepth` limits the listing (`1` = the root's own files, for the drop folder's root card).
+ * it); `maxDepth` limits the listing (`1` = the root's own files, for the drop folder's root card);
+ * `include` lists only the files it accepts, asked as each file is met (a folder that keeps receiving
+ * files lists only those whose size and mtime have held, never one still being written).
  */
-export interface DirSessionOptions { kind?: 'drop'; maxDepth?: number }
+export interface DirSessionOptions { kind?: 'drop'; maxDepth?: number; include?(file: SourceFile): boolean }
 
 /**
  * A session over a plain directory: a mounted card, a fake one or a drop folder. It counts as
@@ -59,6 +61,7 @@ export class DirSession implements SourceSession {
   root: string;
   readonly kind?: 'drop';
   private readonly maxDepth: number | undefined;
+  private readonly include: ((file: SourceFile) => boolean) | undefined;
   private readonly onClose: () => Promise<void>;
   private closing: Promise<void> | undefined;
 
@@ -68,6 +71,7 @@ export class DirSession implements SourceSession {
     this.onClose = onClose;
     this.kind = options.kind;
     this.maxDepth = options.maxDepth;
+    this.include = options.include;
   }
 
   /** A drop folder is never gated: like an upload, it has no camera folders to look for. */
@@ -81,7 +85,7 @@ export class DirSession implements SourceSession {
     for await (const f of walkDir(this.root, { skipHidden: false, maxDepth: this.maxDepth })) {
       // A walk the unmount overtook goes on in the bare mount point.
       this.assertOpen();
-      yield f;
+      if (this.include === undefined || this.include(f)) yield f;
     }
   }
 

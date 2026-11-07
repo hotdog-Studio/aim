@@ -6,6 +6,7 @@ import type { DropStateInput } from '@aim/core/drop';
 import type { DeviceState, JobStatus } from '@aim/core/events';
 import type { DeviceInfo, Source } from '@aim/core/plugins';
 import type { Device } from './devices.ts';
+import type { DropDeviceInfo } from './sources/drop.ts';
 import type { SourceEntry } from './sources/entries.ts';
 import { parseDropState } from './drop-state.ts';
 import { USER_CANCEL } from './jobs.ts';
@@ -36,6 +37,11 @@ export interface DropMemory {
    * job, or of the job it retried, stores when it succeeds (R308, R312, R350).
    */
   lastJob?: { id: number; revision: string; retryOf?: number };
+  /**
+   * While a done folder shows the source's note (a folder that keeps receiving files, "Receiving —
+   * 0 ready, 2 settling"): the message the note replaced, given back when the note ends.
+   */
+  annotated?: { message?: string };
 }
 
 /** How a drop folder's job ended: the device's new state and the job's message; `retried`, the job a retry retries. */
@@ -123,7 +129,10 @@ export class DropFolders {
       return undefined;
     }
     const admission = this.admitSettled(key, device, entry.source, row);
-    if (admission === undefined) this.host.emit(device);
+    if (admission === undefined) {
+      this.annotate(device);
+      this.host.emit(device);
+    }
     return admission;
   }
 
@@ -140,15 +149,43 @@ export class DropFolders {
     return admission;
   }
 
+  /** What the polled info means for the folder (`followRevision`), and the note its source gave it (`annotate`). */
+  private follow(key: string, device: Device, source: Source): Promise<void> | undefined {
+    const admission = this.followRevision(key, device, source);
+    if (admission === undefined) this.annotate(device);
+    return admission;
+  }
+
   /**
-   * What the polled info means for the folder (spec: Drop source, Settling). A job (which stores the
-   * revision it opened at, R278) and the gate leave it be; a settling folder shows "Settling…",
+   * A done folder shows the source's note while it has one: a folder that keeps receiving files
+   * says how many files are ready for its next batch and how many are still settling. The message
+   * it replaces comes back when the note ends; a folder in any other state shows its own.
+   */
+  private annotate(device: Device): void {
+    const memory = this.memoryOf(device);
+    if (device.state !== 'done') {
+      memory.annotated = undefined;
+      return;
+    }
+    const { note } = device.info as DropDeviceInfo;
+    if (note !== undefined) {
+      memory.annotated ??= { message: device.message };
+      device.message = note;
+    } else if (memory.annotated !== undefined) {
+      device.message = memory.annotated.message;
+      memory.annotated = undefined;
+    }
+  }
+
+  /**
+   * What the polled revision means for the folder (spec: Drop source, Settling). A job (which stores
+   * the revision it opened at, R278) and the gate leave it be; a settling folder shows "Settling…",
    * except an ignored one; a settled revision the folder was not acted on yet is `done` at the
    * stored fingerprint (R279) or admitted again; one it settled back at shows again what it showed
    * then, and a waiting folder is then re-evaluated on the settings of the moment, as a settings
    * change would have, with no second `card.detected` (R309).
    */
-  private follow(key: string, device: Device, source: Source): Promise<void> | undefined {
+  private followRevision(key: string, device: Device, source: Source): Promise<void> | undefined {
     if (device.state === 'importing' || this.host.gate.holds(device)) return undefined;
     if (device.info.settling === true) {
       this.showSettling(device);
@@ -208,6 +245,7 @@ export class DropFolders {
     const memory = this.memoryOf(device);
     memory.actedRevision = revision;
     memory.beforeSettling = undefined;
+    memory.annotated = undefined;
     device.session = undefined;
     device.state = 'done';
     device.message = stored.cancelled ? USER_CANCEL : undefined;
@@ -223,6 +261,7 @@ export class DropFolders {
     const memory = this.memoryOf(device);
     memory.actedRevision = device.info.revision;
     memory.beforeSettling = undefined;
+    memory.annotated = undefined;
     device.session = undefined;
     device.state = 'detected';
     device.message = undefined;
@@ -277,6 +316,7 @@ export class DropFolders {
     if (status === 'success' || status === 'partial') this.storeFingerprint(device.info.id, revision, 'imported');
     else if (status === 'cancelled' && retried === undefined) this.storeFingerprint(device.info.id, memory.actedRevision, 'cancelled');
     memory.jobRevision = undefined;
+    memory.annotated = undefined;
     device.jobId = undefined;
     device.state = end.state;
     device.message = end.message;

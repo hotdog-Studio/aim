@@ -5,8 +5,8 @@ import path from 'node:path';
 import { DROP_ROOT_VOLUME_ID, DropStateSchema, revisionOf } from '@aim/core/drop';
 import type { DropFingerprint, DropState } from '@aim/core/drop';
 import type { DeviceInfo, SourceSession } from '@aim/core/plugins';
-import { DropSource, fingerprintDir } from './drop.ts';
-import type { DropSourceDeps } from './drop.ts';
+import { DropSource, fingerprintDir, listFiles } from './drop.ts';
+import type { DropDeviceInfo, DropSourceDeps } from './drop.ts';
 import { compareCodeUnits } from './walk.ts';
 
 // Pass-through spies, so a test can count the walk's lstat calls in flight or fail one folder's listing.
@@ -778,5 +778,185 @@ describe('DropSource open', () => {
     const root = (await src.poll()).find((d) => d.id === DROP_ROOT_VOLUME_ID)!;
     const session = await src.open(root);
     expect({ kind: session.kind, root: session.root, files: await listed(session) }).toEqual({ kind: 'drop', root: dir, files: ['a.jpg', 'b.jpg'] });
+  });
+});
+
+describe('DropSource in continuous mode (a folder that keeps receiving files)', () => {
+  const INTERVAL_MS = 60_000;
+  const continuous = (patch: Partial<DropSourceDeps> = {}): DropSource => make({ continuousMs: INTERVAL_MS, ...patch });
+
+  /** Appends to a file, which moves its size and its mtime, as a camera still writing it does. */
+  const grow = (relpath: string, content: string): Promise<void> => appendFile(path.join(dir, ...relpath.split('/')), content);
+
+  /** The files the card's session lists, the session opened as a job opens it. */
+  async function sessionFiles(src: DropSource, id = 'drop-cam1'): Promise<string[]> {
+    const info = (await src.poll()).find((d) => d.id === id)!;
+    return listed(await src.open(info));
+  }
+
+  /** The note the poll gives the one card. */
+  async function noteOf(src: DropSource): Promise<string | undefined> {
+    return ((await only(src)) as DropDeviceInfo).note;
+  }
+
+  it('polls the card settling after its first walk', async () => {
+    await put({ 'cam1/A.JPG': 'abc' });
+    const src = continuous();
+    await src.walkNow();
+    expect((await only(src)).settling).toBe(true);
+  });
+
+  it('polls the card settled after its second walk, its revision and size those of the ready files', async () => {
+    await put({ 'cam1/A.JPG': 'abc' });
+    const src = continuous();
+    await src.walkNow();
+    await walkAfter(src, INTERVAL_MS);
+    const info = await only(src);
+    expect({ settling: info.settling, revision: info.revision, size: info.size }).toEqual({
+      settling: undefined,
+      revision: `1:3:${T0 - WRITTEN_AGO}`,
+      size: 3,
+    });
+  });
+
+  it('lists no file for a session opened after the first walk: nothing has held for two polls yet', async () => {
+    await put({ 'cam1/A.JPG': 'abc' });
+    const src = continuous();
+    await src.walkNow();
+    expect(await sessionFiles(src)).toEqual([]);
+  });
+
+  it('does not list a file whose size changed between two polls: a file still growing is not imported', async () => {
+    await put({ 'cam1/A.JPG': 'abc' });
+    const src = continuous();
+    await src.walkNow();
+    await grow('cam1/A.JPG', 'def');
+    await walkAfter(src, INTERVAL_MS);
+    expect(await sessionFiles(src)).toEqual([]);
+  });
+
+  it('lists a file once its size and mtime have held for two polls', async () => {
+    await put({ 'cam1/A.JPG': 'abc' });
+    const src = continuous();
+    await src.walkNow();
+    await grow('cam1/A.JPG', 'def');
+    await walkAfter(src, INTERVAL_MS);
+    await walkAfter(src, INTERVAL_MS);
+    expect(await sessionFiles(src)).toEqual(['A.JPG']);
+  });
+
+  it('refuses a file that grew after the last poll though the poll called it ready', async () => {
+    await put({ 'cam1/A.JPG': 'abc' });
+    const src = continuous();
+    await src.walkNow();
+    await walkAfter(src, INTERVAL_MS);
+    const info = await only(src);
+    await grow('cam1/A.JPG', 'def');
+    expect(await listed(await src.open(info))).toEqual([]);
+  });
+
+  it('lists the ready files and leaves out the one still growing in the same folder', async () => {
+    await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'xyz' });
+    const src = continuous();
+    await src.walkNow();
+    await grow('cam1/B.JPG', 'more');
+    await walkAfter(src, INTERVAL_MS);
+    expect(await sessionFiles(src)).toEqual(['A.JPG']);
+  });
+
+  it('lists a file that arrived while a job ran in the next batch', async () => {
+    await put({ 'cam1/A.JPG': 'abc' });
+    const src = continuous();
+    await src.walkNow();
+    await walkAfter(src, INTERVAL_MS);
+    const firstBatch = await sessionFiles(src);
+    await put({ 'cam1/B.JPG': 'def' });
+    await walkAfter(src, INTERVAL_MS);
+    await walkAfter(src, INTERVAL_MS);
+    expect({ firstBatch, nextBatch: await sessionFiles(src) }).toEqual({ firstBatch: ['A.JPG'], nextBatch: ['A.JPG', 'B.JPG'] });
+  });
+
+  it('keeps the revision while a new file settles and changes it once the file is ready, which is when the manager offers the card again', async () => {
+    await put({ 'cam1/A.JPG': 'abc' });
+    const src = continuous();
+    await src.walkNow();
+    await walkAfter(src, INTERVAL_MS);
+    const before = (await only(src)).revision;
+    await put({ 'cam1/B.JPG': 'def' });
+    await walkAfter(src, INTERVAL_MS);
+    const whileSettling = (await only(src)).revision;
+    await walkAfter(src, INTERVAL_MS);
+    expect({ whileSettling, ready: (await only(src)).revision }).toEqual({ whileSettling: before, ready: `2:6:${T0 + INTERVAL_MS - WRITTEN_AGO}` });
+  });
+
+  it('keeps a hidden in-flight file (.pureftpd-upload.*) out of the ready files and the revision', async () => {
+    await put({ 'cam1/A.JPG': 'abc', 'cam1/.pureftpd-upload.1': 'partial' });
+    const src = continuous();
+    await src.walkNow();
+    await walkAfter(src, INTERVAL_MS);
+    expect({ files: await sessionFiles(src), revision: (await only(src)).revision }).toEqual({ files: ['A.JPG'], revision: `1:3:${T0 - WRITTEN_AGO}` });
+  });
+
+  it("lists only the ready top-level files in the root card's session", async () => {
+    await put({ 'a.jpg': 'abc', 'cam1/c.jpg': 'z' });
+    const src = continuous();
+    await src.walkNow();
+    await walkAfter(src, INTERVAL_MS);
+    expect(await sessionFiles(src, DROP_ROOT_VOLUME_ID)).toEqual(['a.jpg']);
+  });
+
+  it('walks a card once every continuous interval, not on every tick', async () => {
+    await put({ 'cam1/A.JPG': 'abc' });
+    const walks: number[] = [];
+    const src = continuous({
+      files: (folder, opts) => {
+        walks.push(clock - T0);
+        return listFiles(folder, opts);
+      },
+    });
+    await src.walkNow();
+    await walkAfter(src, 2_000);
+    await walkAfter(src, INTERVAL_MS - 2_001);
+    await walkAfter(src, 1);
+    await walkAfter(src, 2_000);
+    await walkAfter(src, INTERVAL_MS - 2_000);
+    expect(walks).toEqual([0, INTERVAL_MS, 2 * INTERVAL_MS]);
+  });
+
+  it('notes the files ready for the next batch and those still settling', async () => {
+    await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'def' });
+    const src = continuous();
+    await src.walkNow();
+    await walkAfter(src, INTERVAL_MS);
+    await put({ 'cam1/C.JPG': 'ghi', 'cam1/D.JPG': 'jkl' });
+    await walkAfter(src, INTERVAL_MS);
+    expect(await noteOf(src)).toBe('Receiving — 2 ready, 2 settling');
+  });
+
+  it('counts the files a job opened the card with as no longer ready for the next batch', async () => {
+    await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'def' });
+    const src = continuous();
+    await src.walkNow();
+    await walkAfter(src, INTERVAL_MS);
+    await put({ 'cam1/C.JPG': 'ghi' });
+    await walkAfter(src, INTERVAL_MS);
+    await sessionFiles(src);
+    expect(await noteOf(src)).toBe('Receiving — 0 ready, 1 settling');
+  });
+
+  it('has no note while no file is settling', async () => {
+    await put({ 'cam1/A.JPG': 'abc' });
+    const src = continuous();
+    await src.walkNow();
+    await walkAfter(src, INTERVAL_MS);
+    expect(await noteOf(src)).toBeUndefined();
+  });
+
+  it('leaves a folder without continuous mode settling by the folder fingerprint, with no note', async () => {
+    await put({ 'cam1/A.JPG': 'abc' });
+    const src = make();
+    await src.walkNow();
+    await walkAfter(src, INTERVAL_MS);
+    expect({ settled: (await only(src)).settling, note: await noteOf(src) }).toEqual({ settled: undefined, note: undefined });
   });
 });

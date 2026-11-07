@@ -1,4 +1,5 @@
-import { appendFile, copyFile, readFile, readdir, rm, stat, utimes } from 'node:fs/promises';
+import { appendFile, copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { eq } from 'drizzle-orm';
@@ -15,6 +16,7 @@ import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { tree } from '../test/helpers/tree.ts';
 import { hashFile } from './hash.ts';
+import { DropSource } from './sources/drop.ts';
 import type { ChunkAnswer } from './uploads/types.ts';
 
 const BASIC_FILES = [
@@ -286,6 +288,157 @@ describe('drop folder', () => {
     await copyCard(fixtureCard('nodcim'), path.join(dropDir, 'pulled'), { staged: true });
     await settle();
     expect(await worker.finishedJob('drop-pulled', 2)).toMatchObject({ status: 'success', files_done: 1 });
+  });
+});
+
+describe('a drop folder that keeps receiving files (FTP push from a camera)', () => {
+  const INTERVAL_MS = 5000;
+  const GENERAL = { auto_import: true, poll_interval_s: 1, drop_settle_s: 60, drop_rescan_s: 300 };
+  const REC001 = path.join(fixtureCard('nodcim'), 'REC001.MP4');
+  const VIDEO = path.join(fixtureCard('basic'), 'DCIM', '100MSDCF', 'MOV00004.MP4');
+  /** Each file is dated by hand, so no copy reads as a rename of another (R345). */
+  const DATED = { REC001: new Date('2026-10-23T11:00:00.000Z'), REC002: new Date('2026-10-23T12:00:00.000Z'), REC003: new Date('2026-10-23T13:00:00.000Z'), NEXT_DAY: new Date('2026-10-24T11:00:00.000Z') };
+  let worker: TestWorker;
+  let ftp: string;
+  let source: DropSource;
+  let clock: number;
+  /** Runs inside the next job's export: the camera sends a file while the job runs. */
+  let duringJob: (() => Promise<void>) | undefined;
+
+  /** The folder exporter, running `duringJob` (once) as a job's export begins. */
+  const hooked = (folder: ExporterType): ExporterType => ({
+    ...folder,
+    typeId: 'folder-hooked',
+    displayName: 'Folder (hooked)',
+    supportsTest: false,
+    create: (id, config) => {
+      const inner = folder.create(id, config);
+      return {
+        validate: (ctx) => inner.validate(ctx),
+        export: async function* (files, ctx) {
+          const hook = duringJob;
+          duringJob = undefined;
+          await hook?.();
+          yield* inner.export(files, ctx);
+        },
+      };
+    },
+  });
+
+  const importedOf = (volumeId: string): string[] =>
+    worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, volumeId)).all().map((r) => r.relpath).sort(byName);
+  const rowsOf = (job: JobRow): Array<[string, string]> =>
+    worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, job.id)).all().map((r) => [r.relpath ?? '', r.status ?? '']);
+
+  /** Writes `bytes` to `<ftp>/<card>/<name>` dated `at`, as a camera's upload leaves it. */
+  async function send(card: string, name: string, bytes: Buffer, at: Date): Promise<void> {
+    const file = path.join(ftp, card, name);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, bytes);
+    await utimes(file, at, at);
+  }
+
+  /** `count` polls of the folder, a continuous interval apart on the walker's clock. */
+  async function polls(count: number): Promise<void> {
+    if (count === 0) return;
+    await source.walkNow();
+    clock += INTERVAL_MS;
+    await polls(count - 1);
+  }
+
+  beforeAll(async () => {
+    ftp = await mkdtemp(path.join(tmpdir(), 'aim-ftp-'));
+    clock = Date.now();
+    source = new DropSource({
+      dir: ftp,
+      instance: 'ftp',
+      settleMs: () => GENERAL.drop_settle_s * 1000,
+      rescanMs: () => GENERAL.drop_rescan_s * 1000,
+      continuousMs: INTERVAL_MS,
+      now: () => clock,
+      storedState: () => undefined,
+      log: () => undefined,
+    });
+    worker = await startWorker({ sources: [source] });
+    worker.plugins.register(hooked(worker.plugins.exporters.get('folder') as ExporterType));
+    const root = path.join(worker.configDir, 'nas');
+    worker.writeSettings({ version: 1, general: GENERAL, exporters: [{ id: 'nas', type: 'folder-hooked', name: 'nas', order: 0, enabled: true, config: { root } }] });
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+    await rm(ftp, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  describe('a file that is still growing', () => {
+    let first: JobRow;
+    let second: JobRow;
+
+    beforeAll(async () => {
+      const video = await readFile(VIDEO);
+      await send('growing', 'REC001.MP4', await readFile(REC001), DATED.REC001);
+      await send('growing', 'REC003.MP4', video.subarray(0, 100), DATED.REC003);
+      await polls(1);
+      await send('growing', 'REC003.MP4', video.subarray(0, 200), DATED.REC003);
+      await polls(1);
+      await worker.devices.pollNow();
+      first = await worker.finishedJob('drop-growing', 1);
+      await send('growing', 'REC003.MP4', video, DATED.REC003);
+      await polls(2);
+      await worker.devices.pollNow();
+      second = await worker.finishedJob('drop-growing', 2);
+    }, 60_000);
+
+    it('is left out of the first batch, which imports the files that are whole', () => {
+      expect(rowsOf(first)).toEqual([['REC001.MP4', 'imported']]);
+    });
+
+    it('is imported by the next batch once it is whole and has held for two polls', () => {
+      expect(rowsOf(second)).toEqual([['REC003.MP4', 'imported']]);
+    });
+
+    it('leaves every file imported exactly once', () => {
+      expect(importedOf('drop-growing')).toEqual(['REC001.MP4', 'REC003.MP4']);
+    });
+  });
+
+  describe('a file that arrives while a job runs', () => {
+    let first: JobRow;
+    let second: JobRow;
+
+    beforeAll(async () => {
+      await send('arriving', 'REC001.MP4', await readFile(REC001), DATED.NEXT_DAY);
+      duringJob = async () => {
+        await send('arriving', 'REC002.MP4', await readFile(VIDEO), DATED.REC002);
+        await polls(2);
+      };
+      await polls(2);
+      await worker.devices.pollNow();
+      first = await worker.finishedJob('drop-arriving', 1);
+      await worker.devices.pollNow();
+      second = await worker.finishedJob('drop-arriving', 2);
+      await polls(2);
+      await worker.devices.pollNow();
+    }, 60_000);
+
+    it('is not in the job that was running', () => {
+      expect(rowsOf(first)).toEqual([['REC001.MP4', 'imported']]);
+    });
+
+    it('is imported by the next batch', () => {
+      expect(rowsOf(second)).toEqual([['REC002.MP4', 'imported']]);
+    });
+
+    it('is the next batch that finds the first file already imported', () => {
+      expect(second.files_skipped).toBe(1);
+    });
+
+    it('leaves every file imported exactly once, and no third job', () => {
+      expect({ files: importedOf('drop-arriving'), jobs: worker.db.select().from(jobs).where(eq(jobs.volume_id, 'drop-arriving')).all().length }).toEqual({
+        files: ['REC001.MP4', 'REC002.MP4'],
+        jobs: 2,
+      });
+    });
   });
 });
 

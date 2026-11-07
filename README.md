@@ -29,6 +29,8 @@ Before the first start, edit `docker-compose.yml`:
 - `/srv/photos/drop`: optional, a folder that Syncthing, an SMB share, rsync or a script fills, which
   AIM imports from. Uncomment its line and `AIM_DROP_DIR` together; see
   [Drop folder](docs/operations.md#drop-folder).
+- the commented `ftp` service: optional, an FTP server for cameras that push their pictures over
+  FTP into the drop folder; see [FTP push from cameras](docs/deploy.md#ftp-push-from-cameras).
 
 The file as it ships, without its header comment and the commented-out hardened variant:
 
@@ -44,8 +46,9 @@ services:
     ports: ["8090:8000"]
     environment:
       - TZ=Europe/London
-      # Optional: the login, created or refreshed on every start. Leave out to use /setup.
-      # - AIM_USERNAME=tom
+      # Optional: the login, created or refreshed on every start. Leave the line out to use /setup;
+      # empty, as shipped, turns the login off. Set a name and AIM_PASSWORD to keep it on.
+      - AIM_USERNAME=
       # - AIM_PASSWORD=change-me
       # - AIM_DROP_DIR=/drop # optional: import from the drop folder below
     volumes:
@@ -55,6 +58,32 @@ services:
       - /dev:/dev # hot-plugged devices appear
       - /run/udev:/run/udev:ro # lets lsblk read labels/UUIDs
       # - /srv/photos/drop:/drop:ro # optional drop folder: Syncthing, SMB, rsync or scripts write here
+
+  # Optional: an FTP server for cameras that push over FTP (docs/deploy.md, "FTP push from cameras").
+  # A camera logs in as its own user and lands in that user's folder, /home/ftpusers/<camera>, which
+  # is /drop/<camera> in AIM: add a Drop folder source on /drop that "keeps receiving files" in
+  # Settings, and leave AIM_DROP_DIR unset. Uncomment this service and the /drop line above together.
+  # ftp:
+  #   image: stilliard/pure-ftpd:bookworm-1.0.50@sha256:f819c178fddc6720630f4638468e1cef8fb86e710e72a3deb3376ce1283c0e9e
+  #   container_name: aim-ftp
+  #   restart: unless-stopped
+  #   ports:
+  #     - "21:21"
+  #     - "30000-30009:30000-30009" # passive data connections, FTP_PASSIVE_PORTS below
+  #   environment:
+  #     PUBLICHOST: 192.168.1.20 # this host's address as the cameras reach it
+  #     FTP_USER_NAME: cam1
+  #     FTP_USER_PASS: change-me
+  #     FTP_USER_HOME: /home/ftpusers/cam1
+  #     FTP_PASSIVE_PORTS: 30000:30009
+  #     # FTPS (cameras need the certificate loaded, docs/deploy.md): uncomment these four
+  #     # ADDED_FLAGS: --tls=1
+  #     # TLS_CN: aim.lan
+  #     # TLS_ORG: AIM
+  #     # TLS_C: GB
+  #   volumes:
+  #     - /srv/photos/drop:/home/ftpusers # the folder AIM mounts read-only at /drop
+  #     # - ./ftp-tls:/etc/ssl/private # keeps the FTPS certificate across restarts
 ```
 
 Then build and start it:

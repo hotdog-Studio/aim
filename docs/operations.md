@@ -909,6 +909,36 @@ need no entry. An address another camera instance already lists is refused when 
 - A folder re-created under the same name is the same card: it settles and imports again, and
   dedupe skips the files the failed job had finished.
 
+### Folders that keep receiving files
+
+- A camera that pushes pictures over FTP keeps writing into its folder, so the folder never holds
+  still for `drop_settle_s`. A Drop folder source (Settings, Sources) has two fields for it:
+  "Keeps receiving files" (`continuous`, off by default) and "Seconds between batches"
+  (`continuous_interval_s`, 60 by default, 5 to 3600). The companion FTP container that fills such
+  a folder is in [deploy.md](deploy.md#ftp-push-from-cameras). `AIM_DROP_DIR` is always the plain
+  mode above; use a source instance for this one, and not both on one folder.
+- Each card is looked at every interval, file by file instead of as a folder: a file is ready once
+  its size and modified time are the same as at the look before, and a file still changing is not.
+  Hidden files, such as an FTP server's upload in progress, are not looked at. The first look at a
+  card finds nothing ready, so the card reads "Settling…" until the second.
+- The card's fingerprint is that of its ready files only, so it changes when a file becomes ready,
+  not while one is being written. A change offers the folder as it would a settled one: it is
+  handled as a card just plugged in, and the job lists only the ready files. A file whose size or
+  modified time changed since the look is left out even if it was ready, so a file is never read
+  while it is being written. `drop_settle_s` and `drop_rescan_s` do not apply to such a folder.
+- Files that arrive while a job runs wait for the next batch: the job, which stores the fingerprint
+  it opened at, ends, the folder's fingerprint has moved on, and a new job follows. The dedupe
+  index skips what an earlier batch imported, so every file is imported once however many batches
+  list it. A file the camera later overwrites in place has a new size and time and is imported as
+  a changed file.
+- While files are arriving, a finished folder's row reads "Receiving — N ready, M settling": N
+  files are ready for the next batch, M are not yet. The line gives way to the job's own message
+  when a job ends and comes back when the next look finds files settling; a folder that failed
+  keeps showing its failure. Import ▾ imports the ready files, never one still changing.
+- Latency is one to two intervals plus the poll: a file sent just after a look is first seen at the
+  next one and ready at the one after.
+- Like any drop folder, nothing here is "Safe to remove", and AIM never writes into it.
+
 ### Export folders and the drop folder
 
 - A folder exporter whose root is inside the drop folder, or holds it, would bring its own copies
