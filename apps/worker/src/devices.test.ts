@@ -1194,7 +1194,6 @@ describe('busy cameras (R149)', () => {
   });
 });
 
-describe('a camera is safe to remove after every finished job (R111)', () => {
 describe('network cameras that do not answer (Task 99)', () => {
   const ID = 'ptp-6012345';
   const ADDRESS = '192.168.1.5';
@@ -1331,6 +1330,7 @@ describe('network cameras that do not answer (Task 99)', () => {
   });
 });
 
+describe('a camera is safe to remove after every finished job (R111)', () => {
   const ID = 'ptp-6012345';
 
   /** A camera that answers on one port; a PTP session has nothing to unmount. */

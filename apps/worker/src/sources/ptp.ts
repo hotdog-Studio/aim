@@ -47,6 +47,13 @@ const FAILED_PROBE_RETRY_MS = 30_000;
  */
 const BUSY_LISTING_BACKOFF_MS = [30_000, 60_000, 120_000, 300_000];
 
+/**
+ * An idle network camera that answered is asked again once this has passed since its last answer (R508):
+ * it has no USB port to leave, so a camera switched off and on again is only noticed by being asked. The
+ * ladder's cap, so a camera that sleeps is woken no oftener than a silent one is tried.
+ */
+const NETWORK_REPROBE_MS = BUSY_LISTING_BACKOFF_MS[BUSY_LISTING_BACKOFF_MS.length - 1];
+
 /** The wait after the `attempts`-th failure in a row (1-based): the ladder's entry, the last one repeating. */
 const backoffMs = (attempts: number): number => BUSY_LISTING_BACKOFF_MS[Math.min(attempts - 1, BUSY_LISTING_BACKOFF_MS.length - 1)];
 /** `--list-files` walks every folder of every store, and a phone can hold tens of thousands of files. */
@@ -201,6 +208,8 @@ interface Probe {
   serial: string | null;
   /** An open or a listing found the camera busy, so a later poll asks again (R149). */
   stale: boolean;
+  /** When the camera last answered a `--summary`; an idle network camera is asked again `NETWORK_REPROBE_MS` after it (R508). */
+  at: number;
 }
 
 type Summary = { busy: true } | { busy: false; serial: string | null; model: string | undefined };
@@ -225,6 +234,8 @@ export class PtpSource implements Source {
   private readonly busyListings = new Map<string, { model: string; at: number; attempts: number }>();
   /** The `ptpip:` port of every configured network camera. */
   private readonly networkPorts: string[];
+  /** By port: how many sessions are open, a job holding the camera while it runs; an idle camera is one with none (R508). */
+  private readonly openSessions = new Map<string, number>();
   /** The network cameras whose streak of failures was logged, so the next failure says nothing until one answers. */
   private readonly unreachable = new Set<string>();
 
@@ -260,9 +271,11 @@ export class PtpSource implements Source {
     const cameras = [...detected, ...configured];
     // A port that was left forgets its camera: whatever is plugged in there next is asked afresh.
     const ports = new Set(cameras.map((c) => c.port));
-    for (const byPort of [this.probes, this.failedProbes, this.busyListings]) {
+    for (const byPort of [this.probes, this.failedProbes, this.busyListings, this.openSessions]) {
       for (const port of byPort.keys()) if (!ports.has(port)) byPort.delete(port);
     }
+    // A streak that was logged ends with the port, so the next failure there is a first one again.
+    for (const port of this.unreachable) if (!ports.has(port)) this.unreachable.delete(port);
     const devices = await Promise.all(cameras.map((c) => this.deviceOf(c.model, c.port)));
     return devices.filter((d) => d !== undefined);
   }
@@ -277,31 +290,61 @@ export class PtpSource implements Source {
    * names it by its address (`label`) while it is busy or unreachable.
    */
   private async deviceOf(model: string, port: string): Promise<DeviceInfo | undefined> {
-    const network = isNetworkPort(port);
     const known = this.probes.get(port);
     const probe = known?.model === model ? known : undefined;
-    if (probe !== undefined && !probe.stale) return ptpDevice(model, port, probe.serial, this.instance);
-    const held = (state: { busy: true } | { unreachable: true }): DeviceInfo => ({
-      ...ptpDevice(model, port, probe?.serial ?? null, this.instance),
-      ...(network ? { label: addressOf(port) } : {}),
-      ...state,
-    });
-    if (this.listedBusyRecently(model, port)) return held({ busy: true });
-    if (this.failedRecently(model, port)) return network ? held({ unreachable: true }) : undefined;
+    if (probe !== undefined && !probe.stale && !this.reprobeDue(port, probe)) {
+      return ptpDevice(model, port, probe.serial, this.instance);
+    }
+    if (this.listedBusyRecently(model, port)) return this.heldDevice(model, port, probe, { busy: true });
+    if (this.failedRecently(model, port)) return this.silentDevice(model, port, probe);
     let answer: Summary;
     try {
       answer = await this.summary(port);
     } catch (e) {
       // Unplugged meanwhile, or a camera fault; a network camera that is off or asleep.
       this.probeFailed(model, port, e);
-      return network ? held({ unreachable: true }) : undefined;
+      return this.silentDevice(model, port, probe);
     }
     this.failedProbes.delete(port);
     this.answered(port);
-    if (answer.busy) return held({ busy: true });
-    // A network camera is known by what its summary says; a USB one by what `--auto-detect` printed.
-    const learned = network ? (answer.model ?? NETWORK_MODEL) : model;
-    this.probes.set(port, { model: learned, serial: answer.serial, stale: false });
+    return answer.busy ? this.busyDevice(model, port, probe) : this.answeredDevice(model, port, answer);
+  }
+
+  /**
+   * An idle network camera whose last answer is `NETWORK_REPROBE_MS` old (R508): not while a session is open
+   * (a job holds the camera), and never a USB camera, which leaves its port when it goes.
+   */
+  private reprobeDue(port: string, probe: Probe): boolean {
+    return isNetworkPort(port) && !this.openSessions.has(port) && this.now() - probe.at >= NETWORK_REPROBE_MS;
+  }
+
+  /** A camera listed as busy or unreachable: the ID it was last known by, and for a network camera its address as the name. */
+  private heldDevice(model: string, port: string, probe: Probe | undefined, state: { busy: true } | { unreachable: true }): DeviceInfo {
+    const device = ptpDevice(model, port, probe?.serial ?? null, this.instance);
+    return { ...device, ...(isNetworkPort(port) ? { label: addressOf(port) } : {}), ...state };
+  }
+
+  /**
+   * A camera that did not answer. A USB one is left out (it went, or will be asked again after
+   * `FAILED_PROBE_RETRY_MS`); a network one is listed unreachable and its cached answer, if any, no longer stands.
+   */
+  private silentDevice(model: string, port: string, probe: Probe | undefined): DeviceInfo | undefined {
+    if (!isNetworkPort(port)) return undefined;
+    if (probe !== undefined) probe.stale = true;
+    return this.heldDevice(model, port, probe, { unreachable: true });
+  }
+
+  /** A busy answer: a camera that was free and merely re-probed stays free; one not yet known is listed busy. */
+  private busyDevice(model: string, port: string, probe: Probe | undefined): DeviceInfo {
+    if (probe === undefined || probe.stale) return this.heldDevice(model, port, probe, { busy: true });
+    probe.at = this.now();
+    return ptpDevice(model, port, probe.serial, this.instance);
+  }
+
+  /** A camera that answered: a network camera is known by what its summary says, a USB one by what `--auto-detect` printed. */
+  private answeredDevice(model: string, port: string, answer: Extract<Summary, { busy: false }>): DeviceInfo {
+    const learned = isNetworkPort(port) ? (answer.model ?? NETWORK_MODEL) : model;
+    this.probes.set(port, { model: learned, serial: answer.serial, stale: false, at: this.now() });
     return ptpDevice(learned, port, answer.serial, this.instance);
   }
 
@@ -398,12 +441,13 @@ export class PtpSource implements Source {
       this.markStale(port);
       throw new BusyError();
     }
-    this.probes.set(port, { model, serial: answer.serial, stale: false });
+    this.probes.set(port, { model, serial: answer.serial, stale: false, at: this.now() });
     // A camera first seen busy is listed by its fallback ID; importing under it would split its dedupe index.
     const id = ptpVolumeId(model, port, answer.serial);
     if (id !== dev.id) {
       throw new Error(`The camera now reports itself as ${id}; it is listed under that ID on the next poll`);
     }
+    this.openSessions.set(port, (this.openSessions.get(port) ?? 0) + 1);
     return new PtpSession({
       volumeId: dev.id,
       port,
@@ -414,7 +458,15 @@ export class PtpSource implements Source {
       onListed: () => {
         this.busyListings.delete(port);
       },
+      onClose: () => this.sessionClosed(port),
     });
+  }
+
+  /** A session on `port` ended: with none left open, the camera is idle again (R508). */
+  private sessionClosed(port: string): void {
+    const left = (this.openSessions.get(port) ?? 1) - 1;
+    if (left > 0) this.openSessions.set(port, left);
+    else this.openSessions.delete(port);
   }
 }
 
@@ -505,6 +557,7 @@ export class PtpSession implements SourceSession {
   private checked: { files: PtpFile[]; at: number } | undefined;
   private readonly onBusyListing: (() => void) | undefined;
   private readonly onListed: (() => void) | undefined;
+  private onClose: (() => void) | undefined;
 
   constructor(deps: {
     volumeId: string;
@@ -516,6 +569,8 @@ export class PtpSession implements SourceSession {
     onBusyListing?: () => void;
     /** Called once a listing has worked, so that back-off starts over (R149). */
     onListed?: () => void;
+    /** Called once, when the session is closed. */
+    onClose?: () => void;
   }) {
     this.volumeId = deps.volumeId;
     this.port = deps.port;
@@ -524,6 +579,7 @@ export class PtpSession implements SourceSession {
     this.now = deps.now ?? Date.now;
     this.onBusyListing = deps.onBusyListing;
     this.onListed = deps.onListed;
+    this.onClose = deps.onClose;
   }
 
   /** Any file under a known camera folder (`isCameraPath`; the store prefix is stripped before matching). */
@@ -642,6 +698,9 @@ export class PtpSession implements SourceSession {
   }
 
   async close(): Promise<void> {
-    // Nothing to release: no gphoto2 process outlives its call.
+    // Nothing to release: no gphoto2 process outlives its call. The source is told once, so it knows the camera is idle.
+    const onClose = this.onClose;
+    this.onClose = undefined;
+    onClose?.();
   }
 }

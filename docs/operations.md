@@ -656,9 +656,13 @@ need no entry. An address another camera instance already lists is refused when 
   asked again after 30 seconds, then 60, 120 and 300 while it stays silent, and the log has one line
   when the silence begins and one when it ends. It raises no error notification. When it answers, it
   is imported as if just plugged in.
-- AIM asks a camera that has answered again only after an open fails. A camera that went to sleep
-  after a job is therefore noticed when you press Import or at the next failed open, then re-checked
-  on the back-off above; it is not woken or polled in between.
+- AIM has no USB port to watch for a network camera, so an idle one (waiting or done, no job running,
+  not busy or unreachable) is asked again every 300 seconds after its last answer. One that answers
+  as before changes nothing. One that is silent is held as `Camera not reachable` and asked again on
+  the back-off above; when it answers, it is checked and imported as if just plugged in. A camera
+  that is switched off and on again with new photos is therefore imported within about five minutes
+  of waking, and one that never sleeps is asked once every five minutes (about as often as a silent
+  one is tried). Nothing is asked while a job runs or while the camera is held busy.
 - Some makers refuse a PTP/IP client until the camera has been paired with the computer once. AIM
   cannot pair. What the makers' own documentation says:
   - Canon (EOS Utility, "Connect to EOS Utility" in the camera's wireless menu): on the computer,

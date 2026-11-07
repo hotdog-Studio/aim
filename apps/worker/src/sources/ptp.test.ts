@@ -446,6 +446,153 @@ describe('PtpSource network cameras (Task 99)', () => {
   });
 });
 
+describe('PtpSource idle network cameras are re-probed slowly (R508)', () => {
+  /** A network camera on the test's clock; `summary` is what its next `--summary` answers. */
+  function idleCamera(answer: Answer = fixture('summary')) {
+    const clock = { now: 0 };
+    const state = { summary: answer };
+    const { calls, runner } = recorder(networkCamera(() => state.summary));
+    const source = new PtpSource({ run: runner, log: quiet, networkCameras: [ADDRESS], now: () => clock.now });
+    return { clock, state, source, summaries: (): number => summariesOf(calls).length };
+  }
+
+  it('asks an idle network camera nothing before 300 s have passed since it answered', async () => {
+    const { clock, source, summaries } = idleCamera();
+    await source.poll();
+    clock.now = 299_999;
+    await source.poll();
+    expect(summaries()).toBe(1);
+  });
+
+  it('asks it once at 300 s', async () => {
+    const { clock, source, summaries } = idleCamera();
+    await source.poll();
+    clock.now = 300_000;
+    await source.poll();
+    expect(summaries()).toBe(2);
+  });
+
+  it('changes nothing when the re-probe answers with the same id, and counts the 300 s from that answer', async () => {
+    const { clock, source, summaries } = idleCamera();
+    await source.poll();
+    clock.now = 300_000;
+    expect(await source.poll()).toEqual([NET_CAMERA]);
+    clock.now = 599_999;
+    await source.poll();
+    expect(summaries()).toBe(2);
+  });
+
+  it('asks again at 600 s after the first re-probe', async () => {
+    const { clock, source, summaries } = idleCamera();
+    await source.poll();
+    clock.now = 300_000;
+    await source.poll();
+    clock.now = 600_000;
+    await source.poll();
+    expect(summaries()).toBe(3);
+  });
+
+  it('keeps a camera free that answers the re-probe busy', async () => {
+    const { clock, state, source } = idleCamera();
+    await source.poll();
+    clock.now = 300_000;
+    state.summary = BUSY;
+    expect(await source.poll()).toEqual([NET_CAMERA]);
+  });
+
+  it('lists a camera that is silent at its re-probe as unreachable, by its serial', async () => {
+    const { clock, state, source } = idleCamera();
+    await source.poll();
+    clock.now = 300_000;
+    state.summary = NOT_ANSWERING;
+    expect(await source.poll()).toEqual([{ ...NET_CAMERA, label: ADDRESS, unreachable: true }]);
+  });
+
+  it('backs off from the ladder after a silent re-probe: no probe at 329.999 s, one at 330 s', async () => {
+    const { clock, state, source, summaries } = idleCamera();
+    await source.poll();
+    clock.now = 300_000;
+    state.summary = NOT_ANSWERING;
+    await source.poll();
+    clock.now = 329_999;
+    await source.poll();
+    expect(summaries()).toBe(2);
+  });
+
+  it('asks again at 330 s, and offers the camera when it answers', async () => {
+    const { clock, state, source, summaries } = idleCamera();
+    await source.poll();
+    clock.now = 300_000;
+    state.summary = NOT_ANSWERING;
+    await source.poll();
+    clock.now = 330_000;
+    state.summary = fixture('summary');
+    expect(await source.poll()).toEqual([NET_CAMERA]);
+    expect(summaries()).toBe(3);
+  });
+
+  it('logs the silence of a re-probe once, and the answer after it', async () => {
+    const lines: string[] = [];
+    const clock = { now: 0 };
+    let summary: Answer = fixture('summary');
+    const { runner } = recorder(networkCamera(() => summary));
+    const source = new PtpSource({ run: runner, log: (line) => lines.push(line), networkCameras: [ADDRESS], now: () => clock.now });
+    await source.poll();
+    clock.now = 300_000;
+    summary = NOT_ANSWERING;
+    await source.poll();
+    clock.now = 330_000;
+    summary = fixture('summary');
+    await source.poll();
+    expect(lines).toEqual([
+      `ptp: network camera ${ADDRESS} is not reachable: ${NOT_ANSWERING_LOG}`,
+      `ptp: network camera ${ADDRESS} answers again`,
+    ]);
+  });
+
+  it('asks nothing of a camera with a session open, as while a job runs', async () => {
+    const { clock, source, summaries } = idleCamera();
+    await source.poll();
+    await source.open(NET_CAMERA);
+    clock.now = 900_000;
+    await source.poll();
+    expect(summaries()).toBe(2);
+  });
+
+  it('asks the camera again once its session is closed and the 300 s have passed since it answered', async () => {
+    const { clock, source, summaries } = idleCamera();
+    await source.poll();
+    const session = await source.open(NET_CAMERA);
+    clock.now = 900_000;
+    await session.close();
+    await source.poll();
+    expect(summaries()).toBe(3);
+  });
+
+  it('never re-probes a USB camera on a clock', async () => {
+    const clock = { now: 0 };
+    const { calls, runner } = recorder(camera());
+    const source = new PtpSource({ run: runner, now: () => clock.now });
+    await source.poll();
+    clock.now = 3_600_000;
+    await source.poll();
+    expect(summariesOf(calls)).toHaveLength(1);
+  });
+
+  it('logs the first failure again when an auto-detected ptpip: camera left and came back silent', async () => {
+    const lines: string[] = [];
+    let detected = [fixture('auto-detect').trimEnd(), `${'Canon EOS R5'.padEnd(31)}ptpip:192.168.1.20`].join('\n');
+    const { runner } = recorder((args) => (args[0] === '--auto-detect' ? detected : NOT_ANSWERING));
+    const source = new PtpSource({ run: runner, log: (line) => lines.push(line), now: () => 0 });
+    await source.poll();
+    detected = fixture('auto-detect');
+    await source.poll();
+    detected = [fixture('auto-detect').trimEnd(), `${'Canon EOS R5'.padEnd(31)}ptpip:192.168.1.20`].join('\n');
+    await source.poll();
+    expect(lines.filter((line) => line.includes('is not reachable'))).toHaveLength(2);
+  });
+});
+
 describe('the camera source type\'s network_cameras (Task 99)', () => {
   const type = builtinSourceTypes().find((t) => t.typeId === 'ptp')!;
   const accepts = (value: string): boolean => type.config.safeParse({ network_cameras: value }).success;
@@ -1060,14 +1207,17 @@ function configure(worker: TestWorker, root: string, sources?: unknown[]): void 
 /** The stored sources of a worker with one camera instance that polls `ADDRESS`. */
 const NETWORK_SOURCES = [{ id: 'ptp', type: 'ptp', name: 'Camera', config: { network_cameras: ADDRESS } }];
 
-/** A worker whose stored settings hold `NETWORK_SOURCES` and no fake cards; auto-import off, the camera polled whatever is on PATH. */
-async function startWithAddress(): Promise<TestWorker> {
+/** A worker whose stored settings hold `NETWORK_SOURCES` and no fake cards; auto-import off unless asked, the camera polled whatever is on PATH. */
+async function startWithAddress(autoImport = false): Promise<TestWorker> {
   return startWorker({
     env: { AIM_FAKE_DEVICES: undefined, AIM_PTP: '1' },
     prepare: (fakeDir) => {
-      const seed = openDb(path.join(path.dirname(fakeDir), 'aim.db'));
+      const configDir = path.dirname(fakeDir);
+      const seed = openDb(path.join(configDir, 'aim.db'));
       migrateDb(seed);
-      const doc = { version: 1, general: { auto_import: false }, sources: NETWORK_SOURCES };
+      // An auto-import needs its exporter from the start; the folder is under the config dir.
+      const exporters = autoImport ? [{ id: 'nas', type: 'folder', name: 'NAS', enabled: true, order: 0, config: { root: path.join(configDir, 'nas') } }] : [];
+      const doc = { version: 1, general: { auto_import: autoImport }, exporters, sources: NETWORK_SOURCES };
       seed.insert(settings).values({ key: 'app', value: JSON.stringify(doc) }).run();
       seed.sqlite.close();
       return Promise.resolve();
@@ -1495,6 +1645,7 @@ describe('the importer and a PTP camera (R149, R151)', () => {
 describe('the importer and a network camera (Task 99)', () => {
   let worker: TestWorker | undefined;
   afterEach(async () => {
+    vi.useRealTimers();
     await worker?.stop();
     worker = undefined;
     setRunner(null);
@@ -1516,8 +1667,8 @@ describe('the importer and a network camera (Task 99)', () => {
     return cam;
   }
 
-  async function start(): Promise<TestWorker> {
-    worker = await startWithAddress();
+  async function start(autoImport = false): Promise<TestWorker> {
+    worker = await startWithAddress(autoImport);
     return worker;
   }
 
@@ -1558,5 +1709,22 @@ describe('the importer and a network camera (Task 99)', () => {
       [],
       [],
     ]);
+  }, 60_000);
+  it('imports again when an idle camera goes silent at its slow re-probe and then answers, as a re-plugged USB camera does (R508)', async () => {
+    // Only the wall clock is faked: the source's clock is Date.now, the worker's timers stay real.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const cam = networkCameraInProcess();
+    const w = await start(true);
+    await w.finishedJob(SERIAL_ID);
+    cam.reachable = false;
+    vi.setSystemTime(Date.now() + 300_000);
+    await w.devices.pollNow();
+    await w.waitFor((s) => s.devices.some((d) => d.state === 'error' && d.message === 'Camera not reachable'), 15_000);
+
+    cam.reachable = true;
+    vi.setSystemTime(Date.now() + 30_000);
+    await w.devices.pollNow();
+
+    expect(await w.finishedJob(SERIAL_ID, 2)).toMatchObject({ status: 'success', files_total: 0, files_skipped: LISTED.length });
   }, 60_000);
 });
