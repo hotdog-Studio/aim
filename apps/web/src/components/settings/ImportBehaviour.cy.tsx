@@ -92,9 +92,10 @@ describe('<ImportBehaviour> default types the list leaves out (Task 93)', () => 
 
   it('names exactly the missing types, in the default order', () => {
     cy.mount(<Section general={{ ...defaultSettings().general, extensions: 'jpg, .DNG, mp4,mxf,x3f' }} onSend={cy.stub()} />);
-    const missing = missingDefaultExtensions('jpg,dng,mp4,mxf,x3f');
-    expect(missing).not.to.include('mxf');
-    cy.contains('p', HINT).should('have.text', `${HINT} ${missing.join(', ')}`);
+    const missing =
+      'jpeg, heic, heif, png, cr2, cr3, nef, arw, raf, orf, rw2, mov, mts, m2ts, insv, insp, braw, r3d, crm, nev, avi, mkv, 3gp, 360, ' +
+      'hif, mpo, gpr, iiq, 3fr, fff, pef, nrw, srw, rwl';
+    cy.contains('p', HINT).should('have.text', `${HINT} ${missing}`);
     cy.contains('button', 'Add them').should('be.visible');
   });
 

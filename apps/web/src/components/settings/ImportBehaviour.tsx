@@ -50,8 +50,8 @@ export function ImportBehaviour({
   const missing = missingDefaultExtensions(form.extensions);
   // Appended to the field, unsaved until Save; the hint goes with the button, so the focus moves to the field.
   const addMissing = (): void => {
-    const kept = form.extensions.trim().replace(/[\s,]+$/, '');
-    set('extensions', [kept, ...missing].filter(Boolean).join(','));
+    const kept = form.extensions.split(/[\s,]+/).filter(Boolean);
+    set('extensions', [...kept, ...missing].join(','));
     extensionsRef.current?.focus();
   };
   return (
