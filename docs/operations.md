@@ -257,17 +257,19 @@ Set `TZ` to an IANA zone name such as `Europe/London`. When it is unset, AIM use
   `job.problem` and `system.error`. The page needs no notifier: with none configured, each entry
   says `Shown here only`. A new entry also pops up as a toast in every open AIM tab; entries that
   were already unread when a tab opened raise none, but the bell counts them.
-- An entry is unread until you press `Mark read`, press `Mark all read` (which marks the entries up
-  to the newest one shown) or follow its link, or the link of its toast, with a click or a
-  middle-click. Read entries stay, greyed.
+- An entry is unread until you press `Mark read`, press `Mark all read` (which marks every unread
+  entry up to the newest one shown, on any page and whatever the event filter) or follow its link,
+  or the link of its toast, with a click or a middle-click. Read entries stay, greyed.
   The state is shared by everyone who signs in.
 - `Unread` is the default list and `All` adds the read entries; the event select narrows either one.
 - Page 1 follows new entries live: one that fits the list appears at the top without a reload, and
   the page keeps its 50, so the oldest entry drops off the bottom as a new one arrives. The count
   above the list and the page links stay as the page was loaded until you reload it.
 - The history keeps nothing older than 90 days and at most 1,000 entries, whichever removes more,
-  oldest first, read or not. An entry's delivery lines go with it. AIM checks this at start-up and
-  after each new entry, and the two limits are not settings.
+  oldest first, read or not: with more than 1,000 entries, unread ones are removed too. An entry's
+  delivery lines go with it, and the delivery lines of events the page did not keep go once they
+  are 90 days old. AIM checks this at start-up and after each new entry, and the two limits are
+  not settings.
 - Turning an event off in the AIM row stops new entries for it. The entries already kept age out as
   above. An empty selection keeps nothing.
 
@@ -369,6 +371,10 @@ Writing drop-in exporters, transforms and notifiers, and how AIM runs them, is i
   keys) seed the settings only when the database holds none yet. After that, Settings wins.
 - A seed value that fails its field's check is logged as
   `settings: ignoring AIM_<KEY>="<value>" (<reason>)` and left out.
+- A list value left empty, as `AIM_INBOX_EVENTS=""` is, is taken as an empty list, which turns
+  that setting off (the Notifications page keeps nothing). It is logged as
+  `settings: AIM_INBOX_EVENTS="" accepted as an empty list (off)`, so the empty value shows in the
+  log.
 - Whenever the worker loads the settings, a stored field that fails its check is replaced by its
   default, and an instance that fails its check is dropped. Each gets a
   `settings: replaced <field> (<reason>) with default` line. Nothing is written back.
@@ -804,7 +810,9 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
 - A drop-folder job lists only the files it acted on: the new ones, those that failed, and those it
   ignored, each ignored file once per card. The files it skipped as already imported, and the
   ignored files an earlier job of the card listed, have no rows, so a camera roll of 20,000 photos
-  is not listed again on every burst.
+  is not listed again on every burst. Forget history on a drop card starts that count over: the
+  next job lists the folder's ignored files again, as the card's first job did, and the job after
+  it lists them no more.
 - Skipped counts the files already imported and the ignored files listed before, which have no
   rows, and any new file every exporter found already at the destination, which is listed. When
   some were skipped and none is listed, the job page's Files tab reads `Skipped N (not listed)`,

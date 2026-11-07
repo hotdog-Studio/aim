@@ -165,7 +165,11 @@ row is named after the drop folder, `drop`, and deleting `phone` with `cy.dropRe
 row off the dashboard. The tasks behind these commands (`dropCard`, `dropFile`, `dropRemove` in
 `apps/web/cypress/tasks.ts`) copy from `test/fixtures/cards` into `e2e/drop` with the files' mtimes,
 which are the dedupe key, through a hidden staging folder and one rename, so the worker never sees
-half a card. `cy.resetAim()` empties `e2e/drop` first (`dropClear`), and the reset hook drops the
+half a card. Keeping mtimes has a catch on Windows: `fs.copyFile` keeps the source's mtime there,
+so a same-size copy of an imported file made in a drop folder has the imported file's size and
+mtime and reads as a rename of it (R345), which a drop scan counts as already imported and does
+not import. A test that adds such a copy gives it its own mtime with `utimes`, as
+`importer.e2e.test.ts` does for its second video. `cy.resetAim()` empties `e2e/drop` first (`dropClear`), and the reset hook drops the
 worker's drop cards and walks the folder before its poll, so nothing a spec dropped reaches the
 next one.
 
