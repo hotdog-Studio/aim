@@ -5,6 +5,7 @@ import type { ExportContext, MediaFile, Transformer, TransformerType } from '@ai
 import { RAW_EXTENSIONS } from '@aim/core/layout';
 import { SysError } from '../sys.ts';
 import { runTool } from './tools.ts';
+import { derivedPath } from './paths.ts';
 
 /**
  * The built-in DNG conversion (Task 108): an Adobe DNG copy of each camera RAW, made by `dnglab convert` (a static Rust
@@ -91,21 +92,6 @@ function sayOnce(job: Job, ctx: ExportContext, key: string, line: string): void 
   ctx.log('info', line);
 }
 
-/** A path segment safe inside the work dir. */
-const slug = (text: string): string => text.replaceAll(/[^\w.-]+/g, '_');
-
-/**
- * Where the DNG goes: `<workDir>/dng-<instance>/<the source's folders>/<EXT>/<variant or original>/<stem>.dng`. The same every
- * run (overwritten, never suffixed), apart per instance, per folder (two cards' `DSC00001.ARW`), per source extension (`A1.ARW`
- * and `A1.NEF` in one folder) and per variant (a derived RAW, such as a stamped copy, shares its source's relpath, R564),
- * while the file keeps the stem so editing software relinks.
- */
-function outputPath(file: MediaFile, ctx: ExportContext, instanceId: string): string {
-  const parts = file.relpath.split('/').filter((p) => p !== '' && p !== '.' && p !== '..');
-  const { name: stem, ext } = path.parse(parts.pop() ?? 'image');
-  return path.join(ctx.workDir, `${DNG_TYPE}-${slug(instanceId)}`, ...parts.map(slug), slug(ext.slice(1)) || 'noext', slug(file.variant ?? '') || 'original', `${stem}.dng`);
-}
-
 /** The file stays as it is: the original flows on, no failure, dnglab's message in the log (once per job). */
 function passThrough(job: Job, file: MediaFile, said: string, ctx: ExportContext): undefined {
   sayOnce(job, ctx, 'unsupported', `dnglab cannot convert ${file.relpath}, the original goes on unconverted: ${said}`);
@@ -127,7 +113,7 @@ async function convert(job: Job, file: MediaFile, out: string, ctx: ExportContex
 
 /** The DNG of `file`, or undefined when dnglab does not know the camera. */
 async function derive(job: Job, file: MediaFile, ctx: ExportContext): Promise<MediaFile | undefined> {
-  const out = outputPath(file, ctx, job.instanceId);
+  const out = derivedPath(ctx, DNG_TYPE, job.instanceId, file, '.dng');
   await mkdir(path.dirname(out), { recursive: true });
   await rm(out, { force: true });
   let kept = false;

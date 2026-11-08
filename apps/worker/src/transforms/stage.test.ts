@@ -19,6 +19,7 @@ import type { TestExportContext } from '../../test/helpers/context.ts';
 import { tree } from '../../test/helpers/tree.ts';
 import { runImport } from '../importer.ts';
 import { bytesOf } from '../importer/export.ts';
+import { derivedPath } from './paths.ts';
 import { CancelToken } from '../jobs.ts';
 import { loadDropIns } from '../plugins/load.ts';
 import { PluginRegistry } from '../plugins/registry.ts';
@@ -965,6 +966,8 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     'proxy', 'dropped', 'flaky', 'ghost', 'clash', 'refused', 'phase', 'nameless', 'still', 'cased', 'spaced',
     'proxied-flaky', 'stills', 'cut', 'again', 'stamped', 'merged', 'merged-kept', 'merge-fails',
   ];
+  /** The card of the derived-chain case (R564), kept apart from the list above. */
+  const CHAIN_CARDS = ['derived-chain'];
   let worker: TestWorker;
   /** What the recorder instance was given: each file as it reached it, and its row's status once reported. */
   const recorded: { bytesTotal: number; files: Array<{ variant?: string; path: string; row: string | null }> } = {
@@ -1084,6 +1087,27 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     }),
   };
 
+  /**
+   * A JPEG copy of each file, written where `derivedPath` puts it (R564) and named after the instance and the source's variant, so
+   * a second instance handed the first's copy of a `.jpg` makes a copy of a copy of the same stem and extension.
+   */
+  const jpegCopier: TransformerType = {
+    pluginKind: 'transformer',
+    typeId: 'jpeg-copier',
+    displayName: 'JPEG copier',
+    config: z.object({}),
+    create: (instanceId) => ({
+      transform: async function* (files, ctx) {
+        for (const f of files) {
+          const out = derivedPath(ctx, 'jpeg-copier', instanceId, f, '.jpg');
+          await mkdir(path.dirname(out), { recursive: true });
+          await writeFile(out, `${instanceId}<-${f.variant ?? 'original'}`);
+          yield { path: out, relpath: f.relpath, variant: [instanceId, f.variant].filter(Boolean).join('-') } as MediaFile;
+        }
+      },
+    }),
+  };
+
   /** A local copy that reports a copy of each file it was given (not the file itself), last file first. */
   const reverseCopier: ExporterType = {
     pluginKind: 'exporter',
@@ -1187,7 +1211,7 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
         for (const name of ['proxy-transform.mjs', 'flaky-transform.mjs']) {
           await copyFile(path.join(PLUGINS, name), path.join(plugins, name));
         }
-        for (const name of CARDS) await copyCard(fixtureCard('basic'), path.join(fakeDir, name));
+        for (const name of [...CARDS, ...CHAIN_CARDS]) await copyCard(fixtureCard('basic'), path.join(fakeDir, name));
       },
     });
     worker.plugins.register(recorder);
@@ -1199,11 +1223,12 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     worker.plugins.register(reverseCopier);
     worker.plugins.register(derivedRecorder);
     worker.plugins.register(cutter);
+    worker.plugins.register(jpegCopier);
     worker.plugins.register(sidecarMaker('stamp'));
     worker.plugins.register(merger('merger'));
     worker.plugins.register(merger('merger-fails', true));
     await worker.waitFor(
-      (s) => CARDS.every((n) => s.devices.some((d) => d.id === `fake-${n}` && d.state === 'waiting')),
+      (s) => [...CARDS, ...CHAIN_CARDS].every((n) => s.devices.some((d) => d.id === `fake-${n}` && d.state === 'waiting')),
       15_000,
     );
   }, 60_000);
@@ -1454,6 +1479,32 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
       ['Stills/MOV00004-1.jpg', '/copies/Stills/MOV00004-1.jpg'],
       ['Stills/MOV00004-2.jpg', '/copies/Stills/MOV00004-2.jpg'],
     ]);
+  });
+
+  it('keeps a second instance’s copy of the first’s same-stem, same-extension copy apart from its copy of the original, and exports all (R564)', async () => {
+    const root = path.join(worker.configDir, 'nas-derived-chain');
+    const onlyJpg = { kinds: ['photo'], extensions: ['jpg'] };
+    configure(
+      [nas(root)],
+      [
+        { id: 'jc-a', type: 'jpeg-copier', name: 'Copy A', apply_to: onlyJpg },
+        { id: 'jc-b', type: 'jpeg-copier', name: 'Copy B', apply_to: onlyJpg },
+      ],
+    );
+    const job = await importCard('fake-derived-chain');
+
+    expect(job).toMatchObject({ status: 'success', files_done: 5, files_failed: 0 });
+    const jpgs = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.JPG'];
+    // Instance B was handed each original and instance A's copy of it: its two copies of one stem land in different work folders.
+    expect(await tree(root)).toEqual(
+      [...BASIC_ORIGINALS, ...jpgs.flatMap((n) => [`jc-a/${n}`, `jc-b/${n}`, `jc-b-jc-a/${n}`])].sort((a, b) => a.localeCompare(b)),
+    );
+    const results = resultsOf(job.id, rowOf(job.id, `${DCIM}/DSC00001.JPG`).id).map((r) => r[2]);
+    expect(results).toEqual(expect.arrayContaining([`jc-b:${path.join(root, 'jc-b', 'DSC00001.JPG')}`, `jc-b-jc-a:${path.join(root, 'jc-b-jc-a', 'DSC00001.JPG')}`]));
+    // The bytes say which instance made which: B's copy of A's copy did not overwrite B's copy of the original.
+    expect(await readFile(path.join(root, 'jc-b', 'DSC00001.JPG'), 'utf8')).toBe('jc-b<-original');
+    expect(await readFile(path.join(root, 'jc-b-jc-a', 'DSC00001.JPG'), 'utf8')).toBe('jc-b<-jc-a');
+    expect(await readFile(path.join(root, 'jc-a', 'DSC00001.JPG'), 'utf8')).toBe('jc-a<-original');
   });
 
   it('cancels the row of a file cancelled between its original and its derived file: no result for the proxy, not indexed', async () => {

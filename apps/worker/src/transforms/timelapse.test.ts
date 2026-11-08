@@ -254,6 +254,7 @@ describe('timelapse transformer', () => {
       (await run(make(), c)).at(-1)!.path,
     ];
     expect(new Set(paths).size).toBe(4);
+    expect(paths[3]).toBe(path.join(ctx.workDir, 'timelapse-tl-1', 'DCIM', '100CANON', 'JPG', 'stamped', 'IMG_0001.timelapse.mp4'));
   });
 
   it('removes the half-written video and the list when ffmpeg fails, and says why', async () => {

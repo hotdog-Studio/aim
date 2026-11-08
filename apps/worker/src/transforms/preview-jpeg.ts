@@ -7,6 +7,7 @@ import type { ExportContext, MediaFile, Transformer, TransformerType } from '@ai
 import { getExiftool } from '../dates.ts';
 import { jpegImages, largestPreview, orientationOf, PREVIEW_TAGS, UPRIGHT } from '../previews.ts';
 import type { PreviewSource } from '../previews.ts';
+import { derivedPath } from './paths.ts';
 
 /**
  * The built-in RAW and MPO transform (Task 105). Not a RAW decoder: a RAW file already holds the camera's own JPEG
@@ -92,20 +93,6 @@ function sayOnce(job: Job, ctx: ExportContext, key: string, line: string): void 
   ctx.log('info', line);
 }
 
-/** A path segment safe inside the work dir. */
-const slug = (text: string): string => text.replaceAll(/[^\w.-]+/g, '_');
-
-/**
- * Where a file derived from `file` goes: `<workDir>/preview-jpeg-<instance>/<the source's folders>/<EXT>/<stem><suffix>`. The
- * same every run (overwritten, never suffixed), apart per instance, per folder and per source extension, while the name keeps
- * the stem so editing software relinks.
- */
-function outputPath(file: MediaFile, ctx: ExportContext, instanceId: string, suffix: string): string {
-  const parts = file.relpath.split('/').filter((p) => p !== '' && p !== '.' && p !== '..');
-  const { name: stem, ext } = path.parse(parts.pop() ?? 'image');
-  return path.join(ctx.workDir, `${PREVIEW_JPEG_TYPE}-${slug(instanceId)}`, ...parts.map(slug), slug(ext.slice(1)) || 'noext', `${stem}${suffix}`);
-}
-
 /** The camera a log line names. */
 const cameraOf = (file: MediaFile): string => file.camera ?? file.make ?? 'an unknown camera';
 
@@ -173,7 +160,7 @@ async function convertRaw(job: Job, file: MediaFile, out: string, ctx: ExportCon
 
 /** The JPEG of a RAW, or undefined when it is left alone. */
 async function deriveRaw(job: Job, file: MediaFile, ctx: ExportContext): Promise<MediaFile | undefined> {
-  const out = outputPath(file, ctx, job.instanceId, '.jpg');
+  const out = derivedPath(ctx, PREVIEW_JPEG_TYPE, job.instanceId, file, '.jpg');
   await mkdir(path.dirname(out), { recursive: true });
   await rm(out, { force: true });
   let finished = false;
@@ -226,7 +213,7 @@ async function* deriveMpo(job: Job, file: MediaFile, ctx: ExportContext): AsyncG
     passThrough(file, ctx);
     return;
   }
-  const left = outputPath(file, ctx, job.instanceId, '.jpg');
+  const left = derivedPath(ctx, PREVIEW_JPEG_TYPE, job.instanceId, file, '.jpg');
   await writeLeftEye(data.subarray(leftSpan.start, leftSpan.end), left, ctx);
   ctx.progress(file.size, file.relpath);
   yield { ...file, path: left, size: leftSpan.end - leftSpan.start, variant: 'jpeg' };
@@ -236,7 +223,7 @@ async function* deriveMpo(job: Job, file: MediaFile, ctx: ExportContext): AsyncG
     return;
   }
   checkCancelled(ctx);
-  const right = outputPath(file, ctx, job.instanceId, '.right.jpg');
+  const right = derivedPath(ctx, PREVIEW_JPEG_TYPE, job.instanceId, file, '.right.jpg');
   await rm(right, { force: true });
   await writeRightEye(job, data.subarray(rightSpan.start, rightSpan.end), left, right);
   yield { ...file, path: right, relpath: rightRelpath(file.relpath), size: (await stat(right)).size, variant: 'jpeg-right' };

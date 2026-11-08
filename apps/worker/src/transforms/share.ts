@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { RAW_EXTENSIONS } from '@aim/core/layout';
 import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
 import { getExiftool } from '../dates.ts';
+import { derivedPath } from './paths.ts';
 
 /**
  * The built-in share-copy transform (Task 106): a smaller sRGB JPEG of each photo, upright, with the place taken out, to send
@@ -140,21 +141,6 @@ function sayOnce(job: Job, ctx: ExportContext, key: string, line: string): void 
   ctx.log('info', line);
 }
 
-/** A path segment safe inside the work dir. */
-const slug = (text: string): string => text.replaceAll(/[^\w.-]+/g, '_');
-
-/**
- * Where the copy goes: `<workDir>/share-<instance>/<the source's folders>/<EXT>/<stem>.jpg`. The same every run (overwritten,
- * never suffixed), apart per instance, per folder (two cards' `IMG_0001.JPG`) and per source extension, while the file keeps
- * the stem so editing software relinks.
- */
-function outputPath(file: MediaFile, ctx: ExportContext, instanceId: string): string {
-  const parts = file.relpath.split('/').filter((p) => p !== '' && p !== '.' && p !== '..');
-  const { name: stem } = path.parse(parts.pop() ?? 'image');
-  const ext = extNameOf(file);
-  return path.join(ctx.workDir, `${SHARE_TYPE}-${slug(instanceId)}`, ...parts.map(slug), slug(ext) || 'noext', `${stem}.jpg`);
-}
-
 /** A cancel is a throw (the stage counts it as the cancel, not as a failure). */
 function checkCancelled(ctx: ExportContext): void {
   if (ctx.cancelled()) throw new Error('share cancelled');
@@ -246,7 +232,7 @@ async function derive(job: Job, file: MediaFile, ctx: ExportContext): Promise<Me
     sayOnce(job, ctx, 'probe', `${file.relpath} is not copied: ${probed.why}`);
     return passThrough(file, ctx);
   }
-  const out = outputPath(file, ctx, job.instanceId);
+  const out = derivedPath(ctx, SHARE_TYPE, job.instanceId, file, '.jpg');
   await mkdir(path.dirname(out), { recursive: true });
   await rm(out, { force: true });
   let finished = false;

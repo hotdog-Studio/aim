@@ -188,11 +188,17 @@ describe('a RAW, with fake previews', () => {
     const [original, jpeg] = await run(transformer, file);
     expect(original!.path).toBe(file.path);
     expect(jpeg).toMatchObject({ relpath: file.relpath, variant: 'jpeg' });
-    expect(jpeg!.path).toBe(path.join(ctx.workDir, 'preview-jpeg-prev-1', 'DCIM', '100MSDCF', 'ARW', 'DSC00001.jpg'));
+    expect(jpeg!.path).toBe(path.join(ctx.workDir, 'preview-jpeg-prev-1', 'DCIM', '100MSDCF', 'ARW', 'original', 'DSC00001.jpg'));
     expect(transformer.source.extracted).toEqual(['JpgFromRaw']);
     expect(await readFile(jpeg!.path!)).toEqual(big); // an upright preview is copied byte for byte
     expect((await stat(jpeg!.path!)).size).toBe(jpeg!.size);
     expect(fakes.writes).toEqual([{ file: jpeg!.path, args: rawCopyArgs(file.path) }]);
+  });
+
+  it('puts the JPEG of a derived RAW under its variant, apart from the original\'s (R564)', async () => {
+    const file = await fileAt('DCIM/100MSDCF/DSC00001.ARW', 'photo', { variant: 'stamped' });
+    const [, jpeg] = await run(fakeTransformer({ JpgFromRaw: await solid(2400, 1600) }, fakes), file);
+    expect(jpeg!.path).toBe(path.join(ctx.workDir, 'preview-jpeg-prev-1', 'DCIM', '100MSDCF', 'ARW', 'stamped', 'DSC00001.jpg'));
   });
 
   it('falls back to the PreviewImage, then a ThumbnailImage, when the bigger tags are absent', async () => {
@@ -265,7 +271,7 @@ describe('a RAW, with fake previews', () => {
         red: await redCorner(expected),
       });
     }
-    expect(await readdir(path.join(ctx.workDir, 'preview-jpeg-prev-1', 'O', 'ARW'))).toHaveLength(8); // no .preview temp files
+    expect(await readdir(path.join(ctx.workDir, 'preview-jpeg-prev-1', 'O', 'ARW', 'original'))).toHaveLength(8); // no .preview temp files
   });
 
   it("applies a preview's own Orientation when the RAW has none, and writes Orientation 1", async () => {
@@ -343,7 +349,7 @@ describe('a RAW, with fake previews', () => {
     const file = await fileAt('A/ONE.ARW');
     const failing = fakeTransformer({ PreviewImage: await solid(2000, 1500) }, { ...fakes, writeError: new Error('exiftool exploded') });
     await expect(run(failing, file)).rejects.toThrow('exiftool exploded');
-    expect(await readdir(path.join(ctx.workDir, 'preview-jpeg-prev-1', 'A', 'ARW'))).toEqual([]);
+    expect(await readdir(path.join(ctx.workDir, 'preview-jpeg-prev-1', 'A', 'ARW', 'original'))).toEqual([]);
   });
 
   it('starts nothing for a job already cancelled, and removes a JPEG whose job is cancelled before the metadata copy', async () => {
@@ -364,7 +370,7 @@ describe('a RAW, with fake previews', () => {
     ).rejects.toThrow('cancelled');
     expect(seen).toHaveLength(1);
     expect(fakes.writes).toEqual([]);
-    expect(await readdir(path.join(later.workDir, 'preview-jpeg-prev-1', 'A', 'ARW'))).toEqual([]);
+    expect(await readdir(path.join(later.workDir, 'preview-jpeg-prev-1', 'A', 'ARW', 'original'))).toEqual([]);
     await later.cleanup();
   });
 });
@@ -385,7 +391,7 @@ describe('an MPO', () => {
     expect(original!.path).toBe(file.path);
     expect(rest).toEqual([]);
     expect(left).toMatchObject({ relpath: file.relpath, variant: 'jpeg', size: mpo.left.length });
-    expect(left!.path).toBe(path.join(ctx.workDir, 'preview-jpeg-prev-1', 'DCIM', '100_FUJI', 'MPO', 'DSCF0001.jpg'));
+    expect(left!.path).toBe(path.join(ctx.workDir, 'preview-jpeg-prev-1', 'DCIM', '100_FUJI', 'MPO', 'original', 'DSCF0001.jpg'));
     expect(await readFile(left!.path!)).toEqual(mpo.left);
     expect(fakes.writes).toEqual([]); // nothing to copy: the bytes are the camera's
     expect(ctx.progressCalls).toEqual([[file.size, file.relpath]]);
@@ -395,7 +401,7 @@ describe('an MPO', () => {
     const [, left, right] = await run(fakeTransformer({}, fakes, { both_eyes: true }), file);
     expect(left).toMatchObject({ variant: 'jpeg' });
     expect(right).toMatchObject({ relpath: 'DCIM/100_FUJI/DSCF0001.right.jpg', variant: 'jpeg-right' });
-    expect(right!.path).toBe(path.join(ctx.workDir, 'preview-jpeg-prev-1', 'DCIM', '100_FUJI', 'MPO', 'DSCF0001.right.jpg'));
+    expect(right!.path).toBe(path.join(ctx.workDir, 'preview-jpeg-prev-1', 'DCIM', '100_FUJI', 'MPO', 'original', 'DSCF0001.right.jpg'));
     expect(await readFile(right!.path!)).toEqual(mpo.right);
     expect(fakes.writes).toEqual([{ file: right!.path, args: eyeCopyArgs(left!.path!) }]);
   });
@@ -429,7 +435,7 @@ describe('an MPO', () => {
       })(),
     ).rejects.toThrow('exiftool exploded');
     expect(seen.map((m) => m.variant)).toEqual([undefined, 'jpeg']);
-    expect(await readdir(path.join(ctx.workDir, 'preview-jpeg-prev-1', 'DCIM', '100_FUJI', 'MPO'))).toEqual(['DSCF0001.jpg']);
+    expect(await readdir(path.join(ctx.workDir, 'preview-jpeg-prev-1', 'DCIM', '100_FUJI', 'MPO', 'original'))).toEqual(['DSCF0001.jpg']);
   });
 
   it('writes no left eye for a job cancelled before it is written', async () => {
@@ -443,7 +449,7 @@ describe('an MPO', () => {
       })(),
     ).rejects.toThrow('cancelled');
     expect(seen).toHaveLength(1);
-    await expect(stat(path.join(ctx.workDir, 'preview-jpeg-prev-1', 'DCIM', '100_FUJI', 'MPO', 'DSCF0001.jpg'))).rejects.toThrow();
+    await expect(stat(path.join(ctx.workDir, 'preview-jpeg-prev-1', 'DCIM', '100_FUJI', 'MPO', 'original', 'DSCF0001.jpg'))).rejects.toThrow();
   });
 
   it('takes no min_long_edge into account: an MPO is already a JPEG', async () => {
@@ -539,4 +545,4 @@ describe('a RAW and an MPO, with the real exiftool', () => {
     expect(await tagsOf(right!.path!)).toMatchObject({ Make: 'AIM Corp', Model: '3D-1' });
     expect(await embeddedPreviews(right!.path!)).toEqual([]); // the thumbnail shows the left eye: it is not copied
   });
-});
+}, 20_000); // real exiftool processes: a loaded gate machine took longer than the default 5 s

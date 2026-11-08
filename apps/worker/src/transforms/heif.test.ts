@@ -151,9 +151,15 @@ describe('heif transformer', () => {
     const [original, jpeg] = await run(make(), file);
     expect(original!.path).toBe(file.path);
     expect(jpeg).toMatchObject({ relpath: file.relpath, variant: 'jpeg' });
-    expect(jpeg!.path).toBe(path.join(ctx.workDir, 'heif-heif-1', 'DCIM', '100APPLE', 'HEIC', 'IMG_0001.jpg'));
+    expect(jpeg!.path).toBe(path.join(ctx.workDir, 'heif-heif-1', 'DCIM', '100APPLE', 'HEIC', 'original', 'IMG_0001.jpg'));
     expect((await stat(jpeg!.path!)).size).toBe(jpeg!.size);
     expect(await readFile(jpeg!.path!)).toEqual(TINY_JPEG);
+  });
+
+  it('puts the JPEG of a derived photo under its variant, apart from the original\'s (R564)', async () => {
+    const file = await photo('DCIM/100APPLE/IMG_0001.HEIC');
+    const [, fromDerived] = await run(make(), { ...file, variant: 'stamped' });
+    expect(fromDerived!.path).toBe(path.join(ctx.workDir, 'heif-heif-1', 'DCIM', '100APPLE', 'HEIC', 'stamped', 'IMG_0001.jpg'));
   });
 
   it('decodes with heif-convert at the configured quality, then copies the metadata with exiftool', async () => {
@@ -225,7 +231,7 @@ describe('heif transformer: failures', () => {
     const file = await photo('DCIM/100/IMG_1.HEIC');
     await expect(run(make(), file)).rejects.toThrow('heif-convert not found');
     expect(writes).toEqual([]);
-    await expect(stat(path.join(ctx.workDir, 'heif-heif-1', 'DCIM', '100', 'HEIC', 'IMG_1.jpg'))).rejects.toThrow();
+    await expect(stat(path.join(ctx.workDir, 'heif-heif-1', 'DCIM', '100', 'HEIC', 'original', 'IMG_1.jpg'))).rejects.toThrow();
   });
 
   it('turns a heif-convert failure into an error naming the tool and leaves no partial output', async () => {
@@ -235,15 +241,15 @@ describe('heif transformer: failures', () => {
     };
     const file = await photo('DCIM/100/IMG_1.HEIC');
     await expect(run(make(), file)).rejects.toThrow('heif-convert exited with code 1: Could not read HEIF/AVIF file');
-    await expect(stat(path.join(ctx.workDir, 'heif-heif-1', 'DCIM', '100', 'HEIC', 'IMG_1.jpg'))).rejects.toThrow();
-    await expect(stat(path.join(ctx.workDir, 'heif-heif-1', 'DCIM', '100', 'HEIC', 'IMG_1.jpg.work'))).rejects.toThrow();
+    await expect(stat(path.join(ctx.workDir, 'heif-heif-1', 'DCIM', '100', 'HEIC', 'original', 'IMG_1.jpg'))).rejects.toThrow();
+    await expect(stat(path.join(ctx.workDir, 'heif-heif-1', 'DCIM', '100', 'HEIC', 'original', 'IMG_1.jpg.work'))).rejects.toThrow();
   });
 
   it('fails the photo, and removes the JPEG, when exiftool cannot copy the metadata', async () => {
     answers.write = () => Promise.reject(new Error('Error: Not a valid JPG'));
     const file = await photo('DCIM/100/IMG_1.HEIC');
     await expect(run(make(), file)).rejects.toThrow('Not a valid JPG');
-    await expect(stat(path.join(ctx.workDir, 'heif-heif-1', 'DCIM', '100', 'HEIC', 'IMG_1.jpg'))).rejects.toThrow();
+    await expect(stat(path.join(ctx.workDir, 'heif-heif-1', 'DCIM', '100', 'HEIC', 'original', 'IMG_1.jpg'))).rejects.toThrow();
   });
 
   it('fails the photo when heif-convert exits 0 but wrote no image', async () => {

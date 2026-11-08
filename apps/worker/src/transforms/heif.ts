@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
 import { getExiftool } from '../dates.ts';
 import { runTool } from './tools.ts';
+import { derivedPath } from './paths.ts';
 
 /**
  * The built-in HEIC/HEIF transform (Task 104): a JPEG copy of each phone `.heic`, `.heif` and Canon or Sony `.hif` still.
@@ -97,20 +98,6 @@ function sayOnce(job: Job, ctx: ExportContext, key: string, line: string): void 
   ctx.log('info', line);
 }
 
-/** A path segment safe inside the work dir. */
-const slug = (text: string): string => text.replaceAll(/[^\w.-]+/g, '_');
-
-/**
- * Where the JPEG goes: `<workDir>/heif-<instance>/<the source's folders>/<EXT>/<stem>.jpg`. The same every run (overwritten,
- * never suffixed), apart per instance, per folder (two cards' `IMG_0001.HEIC`) and per source extension (`IMG_1.HEIC`
- * and `IMG_1.HIF` in one folder), while the file keeps the stem so editing software relinks.
- */
-function outputPath(file: MediaFile, ctx: ExportContext, instanceId: string): string {
-  const parts = file.relpath.split('/').filter((p) => p !== '' && p !== '.' && p !== '..');
-  const { name: stem, ext } = path.parse(parts.pop() ?? 'image');
-  return path.join(ctx.workDir, `${HEIF_TYPE}-${slug(instanceId)}`, ...parts.map(slug), slug(ext.slice(1)) || 'noext', `${stem}.jpg`);
-}
-
 /** A tool's stdout lines, for the answers that are read whole (heif-info's listing). */
 async function linesOf(tool: string, args: string[], ctx: ExportContext): Promise<string[]> {
   const lines: string[] = [];
@@ -157,7 +144,7 @@ function passThroughHdr(job: Job, file: MediaFile, ctx: ExportContext): undefine
 /** The JPEG of `file`, or undefined when it is left alone. */
 async function derive(job: Job, deps: HeifDeps, file: MediaFile, ctx: ExportContext): Promise<MediaFile | undefined> {
   if (isHdrTransfer(await deps.transferOf(file.path))) return passThroughHdr(job, file, ctx);
-  const out = outputPath(file, ctx, job.instanceId);
+  const out = derivedPath(ctx, HEIF_TYPE, job.instanceId, file, '.jpg');
   await mkdir(path.dirname(out), { recursive: true });
   await rm(out, { force: true });
   let finished = false;

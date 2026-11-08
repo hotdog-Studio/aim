@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
 import { onePerStem } from './frames.ts';
 import { bytesReporter, ffmpegLines, runTool } from './tools.ts';
+import { derivedPath } from './paths.ts';
 
 /**
  * The built-in timelapse (Task 109): one H.264 MP4 from a run of interval shots, made by ffmpeg's concat demuxer. It is the first
@@ -106,19 +107,6 @@ function sayOnce(job: Job, ctx: ExportContext, key: string, line: string): void 
   ctx.log('info', line);
 }
 
-/** A path segment safe inside the work dir. */
-const slug = (text: string): string => text.replaceAll(/[^\w.-]+/g, '_');
-
-/**
- * Where the MP4 goes: `<workDir>/timelapse-<instance>/<the first file's folders>/<EXT>/<variant or original>/<stem>.timelapse.mp4`,
- * the same every run (overwritten), apart per instance, folder, source extension and variant (R564). The first file of the group names it.
- */
-function outputPath(first: MediaFile, ctx: ExportContext, instanceId: string): string {
-  const parts = first.relpath.split('/').filter((p) => p !== '' && p !== '.' && p !== '..');
-  const { name: stem, ext } = path.parse(parts.pop() ?? 'frame');
-  return path.join(ctx.workDir, `${TIMELAPSE_TYPE}-${slug(instanceId)}`, ...parts.map(slug), slug(ext.slice(1)) || 'noext', slug(first.variant ?? '') || 'original', `${stem}.timelapse.mp4`);
-}
-
 /** The merged file's relpath: the first file's folder and stem, `.timelapse.mp4` (the exporters and layouts name it by this). */
 const relpathOf = (first: MediaFile): string => `${stemKeyOf(first.relpath)}.timelapse.mp4`;
 const stemKeyOf = (relpath: string): string => relpath.slice(0, relpath.length - path.posix.extname(relpath).length);
@@ -149,7 +137,7 @@ async function derive(job: Job, group: readonly MediaFile[], ctx: ExportContext)
   }
   // ffmpeg's concat demuxer skips a missing entry and exits 0 (proven in the Linux lane): a run with a frame gone fails here instead.
   await Promise.all(frames.map((f) => access(f.path, constants.R_OK)));
-  const out = outputPath(first, ctx, job.instanceId);
+  const out = derivedPath(ctx, TIMELAPSE_TYPE, job.instanceId, first, '.timelapse.mp4');
   await mkdir(path.dirname(out), { recursive: true });
   await rm(out, { force: true });
   await encode(job, frames, out.replace(/\.mp4$/, '.txt'), out, ctx);

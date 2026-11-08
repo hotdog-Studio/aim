@@ -313,10 +313,18 @@ describe('video transformer', () => {
     const [original, proxy] = await run(make(), file);
     expect(original!.path).toBe(file.path);
     expect(proxy).toMatchObject({ relpath: file.relpath, variant: 'proxy', kind: 'video' });
-    expect(proxy!.path).toBe(path.join(ctx.workDir, 'video-video-1', 'DCIM', '100', 'MP4', 'C0001.mp4'));
+    expect(proxy!.path).toBe(path.join(ctx.workDir, 'video-video-1', 'DCIM', '100', 'MP4', 'original', 'C0001.mp4'));
     expect((await stat(proxy!.path!)).size).toBe(proxy!.size);
     expect(encodes()).toHaveLength(1);
     expect(encodes()[0]!.args.at(-1)).toBe(proxy!.path);
+  });
+
+  it('puts the proxy of a derived clip under its variant, apart from the original\'s (R564)', async () => {
+    const file = await clip('DCIM/100/C0001.MP4');
+    const [, fromOriginal] = await run(make(), file);
+    const [, fromDerived] = await run(make(), { ...file, variant: 'mp4' });
+    expect(fromDerived!.path).toBe(path.join(ctx.workDir, 'video-video-1', 'DCIM', '100', 'MP4', 'mp4', 'C0001.mp4'));
+    expect(fromDerived!.path).not.toBe(fromOriginal!.path);
   });
 
   it('gives the compatible preset the mp4 variant', async () => {
@@ -385,7 +393,7 @@ describe('video transformer', () => {
       throw new SysError('ffmpeg', call.args, 1, 'Invalid data found');
     };
     const file = await clip('DCIM/100/C0001.MP4');
-    const target = path.join(ctx.workDir, 'video-video-1', 'DCIM', '100', 'MP4', 'C0001.mp4');
+    const target = path.join(ctx.workDir, 'video-video-1', 'DCIM', '100', 'MP4', 'original', 'C0001.mp4');
     await expect(run(make(), file)).rejects.toThrow('ffmpeg exited with code 1: Invalid data found');
     await expect(stat(target)).rejects.toThrow();
   });

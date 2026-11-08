@@ -9,6 +9,7 @@ import { getExiftool } from '../dates.ts';
 import { instantOf } from '../exporters/immich.ts';
 import { existingSource, sidecarSources } from '../exporters/sidecar-paths.ts';
 import { allowedRoots, underAllowedRoots } from '../fsdirs.ts';
+import { derivedPath } from './paths.ts';
 
 /**
  * The built-in metadata stamp (Task 107): the photographer's name, copyright and keywords, the card's nickname and the job's id,
@@ -306,21 +307,6 @@ function gpxDirProblem(dir: string): string | undefined {
   }
 }
 
-/** A path segment safe inside the work dir. */
-const slug = (text: string): string => text.replaceAll(/[^\w.-]+/g, '_');
-
-/**
- * Where the output goes: `<workDir>/metadata-<instance>/<the source's folders>/<EXT>/<variant or original>/<stem>.<ext>`: the same
- * every run (overwritten), apart per instance, per folder, per source extension (`IMG.CR3` and `IMG.JPG` of one folder) and per
- * variant (a derived file shares its source's relpath, R564), the file keeping its stem so a sidecar carries it and editing
- * software relinks.
- */
-function outputPath(file: MediaFile, ctx: ExportContext, instanceId: string, ext: string): string {
-  const parts = file.relpath.split('/').filter((p) => p !== '' && p !== '.' && p !== '..');
-  const { name: stem, ext: sourceExt } = path.parse(parts.pop() ?? 'file');
-  return path.join(ctx.workDir, `${METADATA_TYPE}-${slug(instanceId)}`, ...parts.map(slug), slug(sourceExt.slice(1)) || 'noext', slug(file.variant ?? '') || 'original', `${stem}${ext}`);
-}
-
 /** A cancel is a throw (the stage counts it as the cancel, not as a failure). */
 function checkCancelled(ctx: ExportContext): void {
   if (ctx.cancelled()) throw new Error('metadata cancelled');
@@ -384,7 +370,7 @@ async function fixFor(job: Job, file: MediaFile, ctx: ExportContext): Promise<Fi
 async function ownOrTrackFix(job: Job, file: MediaFile, ctx: ExportContext): Promise<Fix | undefined> {
   const fix = await fixFor(job, file, ctx);
   if (fix === undefined || job.config.gpx_overwrite) return fix;
-  const seed = job.config.write === 'copy' ? undefined : await seedXmp(file, outputPath(file, ctx, job.instanceId, '.xmp'));
+  const seed = job.config.write === 'copy' ? undefined : await seedXmp(file, derivedPath(ctx, METADATA_TYPE, job.instanceId, file, '.xmp'));
   if (!(await job.deps.hasPosition(seed === undefined ? [file.path] : [file.path, seed]))) return fix;
   sayOnce(job, ctx, 'info', 'own-position', 'A file that already has a GPS position keeps it; the track geotags only the others (turn on "Let a track replace the camera’s position" to change that)');
   return undefined;
@@ -437,7 +423,7 @@ async function removingUnlessFinished(out: string, body: () => Promise<void>): P
 async function makeSidecar(job: Job, file: MediaFile, stamp: Stamp, ctx: ExportContext): Promise<SidecarOutput> {
   // The sidecar never reads the file, but a file the card no longer has (a pulled card) is that file's failure, not a stamp for nothing.
   await access(file.path, constants.R_OK);
-  const out = outputPath(file, ctx, job.instanceId, '.xmp');
+  const out = derivedPath(ctx, METADATA_TYPE, job.instanceId, file, '.xmp');
   await mkdir(path.dirname(out), { recursive: true });
   await removingUnlessFinished(out, async () => {
     const seed = await seedXmp(file, out);
@@ -452,7 +438,7 @@ async function makeSidecar(job: Job, file: MediaFile, stamp: Stamp, ctx: ExportC
 
 /** A stamped copy of `file` (variant `stamped`); the original is only read. */
 async function makeCopy(job: Job, file: MediaFile, stamp: Stamp, ctx: ExportContext): Promise<MediaFile> {
-  const out = outputPath(file, ctx, job.instanceId, path.extname(file.relpath));
+  const out = derivedPath(ctx, METADATA_TYPE, job.instanceId, file, path.extname(file.relpath));
   await mkdir(path.dirname(out), { recursive: true });
   await rm(out, { force: true });
   await removingUnlessFinished(out, async () => {

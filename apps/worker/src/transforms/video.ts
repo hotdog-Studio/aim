@@ -6,6 +6,7 @@ import type { ExportContext, MediaFile, SourceConfigProblem, Transformer, Transf
 import { existingSource, sidecarSources } from '../exporters/sidecar-paths.ts';
 import { allowedRoots, underAllowedRoots } from '../fsdirs.ts';
 import { bytesReporter, ffmpegLines, runTool } from './tools.ts';
+import { derivedPath } from './paths.ts';
 
 /**
  * The built-in video transform (Task 103): one type with two presets, run through ffmpeg.
@@ -361,20 +362,6 @@ function lutProblem(lut: string): string | undefined {
   }
 }
 
-/** A path segment safe inside the work dir. */
-const slug = (text: string): string => text.replaceAll(/[^\w.-]+/g, '_');
-
-/**
- * Where the output goes: `<workDir>/video-<instance>/<the source's folders>/<EXT>/<stem>.mp4`. The same every run (overwritten,
- * never suffixed), apart per instance (a proxy and a compatible MP4 of one clip both exist), per folder (two cards' `0001.MP4`)
- * and per source extension (`CLIP.MOV` and `CLIP.AVI` in one folder), while the file keeps the clip's stem for relinking.
- */
-function outputPath(file: MediaFile, ctx: ExportContext, instanceId: string): string {
-  const parts = file.relpath.split('/').filter((p) => p !== '' && p !== '.' && p !== '..');
-  const { name: stem, ext } = path.parse(parts.pop() ?? 'clip');
-  return path.join(ctx.workDir, `video-${slug(instanceId)}`, ...parts.map(slug), slug(ext.slice(1)) || 'noext', `${stem}.mp4`);
-}
-
 /** A tool's stdout, joined: for the answers that are read whole (ffprobe's JSON, ffmpeg's lists). */
 async function capture(tool: string, args: string[], ctx: ExportContext): Promise<string> {
   const lines: string[] = [];
@@ -503,7 +490,7 @@ async function encode(job: Job, file: MediaFile, out: string, info: VideoInfo, c
 /** The derived MP4 of `file`, or undefined when it is left alone. */
 async function derive(job: Job, file: MediaFile, ctx: ExportContext): Promise<MediaFile | undefined> {
   if (rawExtension(file.relpath)) return passThrough(job, file, ctx);
-  const out = outputPath(file, ctx, job.instanceId);
+  const out = derivedPath(ctx, VIDEO_TYPE, job.instanceId, file, '.mp4');
   await mkdir(path.dirname(out), { recursive: true });
   const copied = !job.compatible && job.config.use_camera_proxy && (await copyCameraProxy(file, out, ctx));
   if (!copied) {

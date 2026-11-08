@@ -385,7 +385,7 @@ describe('what it leaves alone', () => {
     const out = [...(await run(transformer, first)), ...(await run(transformer, second))];
     expect(out.map((f) => f.path)).toEqual([first.path, second.path]);
     expect(ctx.logs.filter((l) => /cannot be decoded/.test(l))).toHaveLength(1);
-    await expect(stat(path.join(ctx.workDir, 'share-share-1', 'Shots', 'avif', 'a.jpg'))).rejects.toThrow();
+    await expect(stat(path.join(ctx.workDir, 'share-share-1', 'Shots', 'avif', 'original', 'a.jpg'))).rejects.toThrow();
   });
 
   it('fails the file, not a pass-through, when writing the copy fails (a full disk)', async () => {
@@ -423,8 +423,16 @@ describe('outputs and failures', () => {
     const first = await copyOf(file);
     const second = await copyOf(file);
     expect(first.path).toBe(second.path);
-    expect(path.relative(ctx.workDir, first.path!).split(path.sep)).toEqual(['share-share-1', 'DCIM', '100CANON', 'JPG', 'IMG_0007.jpg']);
+    expect(path.relative(ctx.workDir, first.path!).split(path.sep)).toEqual(['share-share-1', 'DCIM', '100CANON', 'JPG', 'original', 'IMG_0007.jpg']);
     expect(first.size).toBe((await stat(first.path!)).size);
+  });
+
+  it('puts the copy of a derived file under its variant, apart from an original of the same stem and extension (R564)', async () => {
+    const file = await photoAt('DCIM/100CANON/IMG_0007.JPG', await srgbJpeg());
+    const fromOriginal = await copyOf(file);
+    const fromDerived = await copyOf({ ...file, variant: 'share' });
+    expect(path.relative(ctx.workDir, fromDerived.path!).split(path.sep)).toEqual(['share-share-1', 'DCIM', '100CANON', 'JPG', 'share', 'IMG_0007.jpg']);
+    expect(fromDerived.path).not.toBe(fromOriginal.path);
   });
 
   it('keeps two instances apart and two same-stem sources of different types in one folder apart', async () => {
@@ -455,7 +463,7 @@ describe('outputs and failures', () => {
       })(),
     ).rejects.toThrow('exiftool broke');
     expect(seen).toHaveLength(1);
-    const expected = path.join(ctx.workDir, 'share-share-1', 'DCIM', 'JPG', 'IMG_0010.jpg');
+    const expected = path.join(ctx.workDir, 'share-share-1', 'DCIM', 'JPG', 'original', 'IMG_0010.jpg');
     await expect(stat(expected)).rejects.toThrow();
   });
 
@@ -484,7 +492,7 @@ describe('outputs and failures', () => {
       expect(ctx.cancelled()).toBe(true);
     }
     expect(seen.map((f) => f.path)).toEqual([file.path]);
-    await expect(stat(path.join(ctx.workDir, 'share-share-1', 'DCIM', 'JPG', 'IMG_0012.jpg'))).rejects.toThrow();
+    await expect(stat(path.join(ctx.workDir, 'share-share-1', 'DCIM', 'JPG', 'original', 'IMG_0012.jpg'))).rejects.toThrow();
   });
 
   it('reports the file size once as progress', async () => {
