@@ -337,6 +337,8 @@ class FolderExport {
   private readonly cfg: FolderConfig;
   private readonly ctx: ExportContext;
   private readonly sidecarCopies: Map<string, MediaFile> | undefined;
+  /** The destinations a transform-made sidecar was placed at this run (lower-cased): a second file's sidecar of one name is left out. */
+  private readonly derivedPlaced = new Set<string>();
 
   /** `sidecarCopies`: where each sidecar that landed went (its destination, with its clip), for the ASC MHL generation. */
   constructor(cfg: FolderConfig, ctx: ExportContext, sidecarCopies?: Map<string, MediaFile>) {
@@ -578,11 +580,19 @@ class FolderExport {
    */
   private async copyDerivedSidecar(from: string, at: SidecarCopy, again: boolean): Promise<undefined> {
     const to = path.join(path.dirname(at.dest), sidecarName(at.file.relpath, path.basename(from), path.basename(at.dest), at.suffix));
+    // A RAW and a JPEG of one shot share a stem, so their sidecars share a name: the first placed keeps it, the other is left out quietly.
+    const claim = to.toLowerCase();
+    if (this.derivedPlaced.has(claim)) {
+      this.ctx.log('info', `Sidecar ${path.basename(from)} made for ${at.file.relpath} not copied: ${to} was already placed for another file of this job`);
+      return undefined;
+    }
+    this.derivedPlaced.add(claim);
     try {
       const how: SidecarHow = { place: at.place, verify: this.cfg.verify !== 'off', again, essential: false };
       const landedAt = await copySidecarFrom(from, to, how);
       this.sidecarCopies?.set(landedAt, at.file);
     } catch (err) {
+      this.derivedPlaced.delete(claim);
       this.ctx.log('warn', `Sidecar ${path.basename(from)} made by a transform not copied: ${messageOf(err)}`);
     }
     return undefined;

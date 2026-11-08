@@ -95,7 +95,7 @@ describe('appliesTo', () => {
  * A transform that writes `<stem>.xmp` in the work dir and yields it as the file's sidecar (R537), after the original. `missing`
  * yields a sidecar that was never written, `throws` fails after yielding one, `with-still` also derives a still.
  */
-function sidecarMaker(typeId: string, mode: 'plain' | 'missing' | 'throws' | 'with-still' = 'plain'): TransformerType {
+function sidecarMaker(typeId: string, mode: 'plain' | 'missing' | 'throws' | 'with-still' | 'own-folder' = 'plain'): TransformerType {
   return {
     pluginKind: 'transformer',
     typeId,
@@ -106,7 +106,9 @@ function sidecarMaker(typeId: string, mode: 'plain' | 'missing' | 'throws' | 'wi
         await mkdir(c.workDir, { recursive: true });
         for (const f of files) {
           yield f;
-          const xmp = path.join(c.workDir, `${path.parse(f.path).name}.xmp`);
+          // `own-folder`: this instance's own folder, so two instances' `<stem>.xmp` are two files.
+          const xmp = path.join(c.workDir, mode === 'own-folder' ? typeId : '', `${path.parse(f.path).name}.xmp`);
+          await mkdir(path.dirname(xmp), { recursive: true });
           if (mode !== 'missing') await writeFile(xmp, '<x:xmpmeta/>');
           yield { path: xmp, role: 'sidecar' };
           if (mode === 'throws') throw new Error('stamp failed');
@@ -231,6 +233,8 @@ describe('runTransforms', () => {
     registry.register(sidecarMaker('stamp-missing', 'missing'));
     registry.register(sidecarMaker('stamp-throws', 'throws'));
     registry.register(sidecarMaker('stamp-and-still', 'with-still'));
+    registry.register(sidecarMaker('stamp-one', 'own-folder'));
+    registry.register(sidecarMaker('stamp-two', 'own-folder'));
   });
 
   beforeEach(async () => {
@@ -594,6 +598,12 @@ describe('runTransforms', () => {
       const out = await runTransforms([stamp({ id: 'late', type: 'stamp-throws' })], registry, files, ctx);
       expect(out.failures.map((f) => f.error)).toEqual(['stamp failed', 'stamp failed']);
       expect(files[0]!.derivedSidecars).toBeUndefined();
+    });
+
+    it('keeps one sidecar per name when two instances make one: the later instance’s replaces the earlier’s', async () => {
+      const files = cardFiles();
+      await runTransforms([stamp({ id: 'one', type: 'stamp-one' }), stamp({ id: 'two', type: 'stamp-two' })], registry, files, ctx);
+      expect(files[0]!.derivedSidecars).toEqual([path.join(workDir, 'stamp-two', 'A.xmp')]);
     });
 
     it('attaches the stamp of a later instance to the derived file it was given, and to the original it was given', async () => {

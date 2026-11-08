@@ -723,6 +723,28 @@ describe('sidecars through a stand-in rcd (R477)', () => {
       expect(sidecarJobs(fake).map((j) => j[2])).toEqual([`${DATED}/C0001M01.XML`, `${DATED}/C0001S03.MP4`]);
     });
 
+    it('places the first sidecar of a name and leaves a second file’s out with an info line, not a warning', async () => {
+      const first = await stamped();
+      const second = await onCard('PRIVATE/M4ROOT/CLIP/C0001.JPG', { kind: 'photo', derivedSidecars: first.derivedSidecars }, 1000);
+      const fake = installed().serve(first, second);
+      const ctx = context();
+      const results = await runExport({}, [first, second], ctx);
+      expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+      expect(sidecarJobs(fake).map((j) => j[2]).filter((r) => r.endsWith('.xmp'))).toEqual([`${DATED}/C0001.xmp`]);
+      expect(ctx.logs.filter((l) => l.startsWith('warn: '))).toEqual([]);
+      expect(ctx.logs.filter((l) => l.startsWith('info: Sidecar C0001.xmp'))).toHaveLength(1);
+    });
+
+    it('says in an info line that a same-size file already under the stamp’s name was left as it is', async () => {
+      const clip = await stamped();
+      const fake = installed().serve(clip);
+      fake.objects.set(at(DST_FS, `${DATED}/C0001.xmp`), 8);
+      const ctx = context();
+      await runExport({}, [clip], ctx);
+      expect(sidecarJobs(fake)).toEqual([]);
+      expect(ctx.logs.filter((l) => l.startsWith('info: Sidecar C0001.xmp') && l.includes('left as it is'))).toHaveLength(1);
+    });
+
     it('warns and leaves the clip done when the stamp is gone', async () => {
       const clip = await stamped();
       await rm(clip.derivedSidecars![0]!);

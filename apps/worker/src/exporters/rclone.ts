@@ -253,6 +253,8 @@ class RcloneExport {
   /** Each job's `job/stop`, sent at most once, and whether it landed. */
   private readonly stops = new Map<number, Promise<boolean>>();
   private readonly claims = new DestinationClaims(claimKeyOf);
+  /** The remotes a transform-made sidecar was placed at this run (lower-cased): a second file's sidecar of one name is left out. */
+  private readonly derivedPlaced = new Set<string>();
   private readonly dstFs: string;
   private readonly cfg: RcloneConfig;
   private readonly ctx: ExportContext;
@@ -381,8 +383,21 @@ class RcloneExport {
       const source = await existingSource([from]);
       if (source === undefined) throw new SidecarProblem('not found in the work folder');
       const named = path.posix.join(path.posix.dirname(remote), sidecarName(file.relpath, path.basename(from), path.posix.basename(remote), suffix));
-      const dstRemote = await this.sidecarRemote(named, source.size, false, 0);
-      if (dstRemote !== undefined) await this.copySidecarFile(source.path, dstRemote);
+      // A RAW and a JPEG of one shot share a stem, so their sidecars share a name: the first placed keeps it, the other is left out quietly.
+      const claim = named.toLowerCase();
+      if (this.derivedPlaced.has(claim)) {
+        this.ctx.log('info', `Sidecar ${path.basename(from)} made for ${file.relpath} not copied: ${named} was already placed for another file of this job`);
+        return;
+      }
+      this.derivedPlaced.add(claim);
+      try {
+        const dstRemote = await this.sidecarRemote(named, source.size, false, 0);
+        if (dstRemote === undefined) this.ctx.log('info', `Sidecar ${path.basename(from)} made for ${file.relpath}: ${named} already holds a file of the same size, left as it is`);
+        else await this.copySidecarFile(source.path, dstRemote);
+      } catch (err) {
+        this.derivedPlaced.delete(claim);
+        throw err;
+      }
     } catch (err) {
       this.ctx.log('warn', `Sidecar ${path.basename(from)} made by a transform not copied: ${err instanceof SidecarProblem ? err.message : rcError(err)}`);
     }

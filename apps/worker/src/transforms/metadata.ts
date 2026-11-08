@@ -46,6 +46,13 @@ export const MetadataConfigSchema = z.object({
       description:
         'A folder under AIM_ALLOWED_ROOTS holding .gpx tracks. A photo taken within the time a track covers is geotagged. The capture time has no zone: it is read in the server’s time zone (TZ) with the card’s clock offset.',
     }),
+  gpx_overwrite: z
+    .boolean()
+    .default(false)
+    .meta({
+      title: 'Let a track replace the camera’s position',
+      description: 'Off: a file that has a position of its own (a phone, a camera with GPS) keeps it and the track geotags only the others.',
+    }),
   max_gap_s: z
     .number()
     .int()
@@ -212,16 +219,17 @@ function exifPosition(fix: Fix): string[] {
 
 /**
  * exiftool's arguments to write `stamp`. XMP Creator, Rights and Subject (IPTC Core's creator, rights and keywords) always;
- * keywords are added to those the file has (removed and added, so none repeats), the rest replace. For a copy the EXIF Artist and Copyright and the EXIF GPS
- * IFD too, where readers of a JPEG look; for a sidecar the position goes in XMP-exif. `-overwrite_original` leaves no `_original`.
+ * keywords are added to those the file has (removed and added, so none repeats), the rest replace. With `exif` (a stamped copy of a
+ * photo) the EXIF Artist and Copyright and the EXIF GPS IFD too, where readers of a JPEG look; without it (a sidecar, or a video,
+ * which has no EXIF) the position goes in XMP-exif. `-overwrite_original` leaves no `_original`.
  */
-export function stampArgs(stamp: Stamp, target: 'sidecar' | 'copy'): string[] {
+export function stampArgs(stamp: Stamp, exif: boolean): string[] {
   const args: string[] = [];
-  if (stamp.artist !== '') args.push(`-XMP-dc:Creator=${stamp.artist}`, ...(target === 'copy' ? [`-EXIF:Artist=${stamp.artist}`] : []));
-  if (stamp.copyright !== '') args.push(`-XMP-dc:Rights=${stamp.copyright}`, ...(target === 'copy' ? [`-EXIF:Copyright=${stamp.copyright}`] : []));
+  if (stamp.artist !== '') args.push(`-XMP-dc:Creator=${stamp.artist}`, ...(exif ? [`-EXIF:Artist=${stamp.artist}`] : []));
+  if (stamp.copyright !== '') args.push(`-XMP-dc:Rights=${stamp.copyright}`, ...(exif ? [`-EXIF:Copyright=${stamp.copyright}`] : []));
   // `-=` first: exiftool's `+=` would add a keyword the file already has a second time.
   args.push(...stamp.keywords.flatMap((keyword) => [`-XMP-dc:Subject-=${keyword}`, `-XMP-dc:Subject+=${keyword}`]));
-  if (stamp.fix !== undefined) args.push(...(target === 'copy' ? exifPosition(stamp.fix) : xmpPosition(stamp.fix)));
+  if (stamp.fix !== undefined) args.push(...(exif ? exifPosition(stamp.fix) : xmpPosition(stamp.fix)));
   return args.length === 0 ? args : [...args, '-overwrite_original'];
 }
 
@@ -237,12 +245,28 @@ const EMPTY_XMP = `<?xpacket begin="\uFEFF" id="W5M0MpCehiHzreSzNTczkc9d"?>
 export interface MetadataDeps {
   /** The worker's exiftool writing `args` to `file`. */
   exiftoolWrite(file: string, args: string[]): Promise<void>;
+  /** Whether any of `files` already holds a GPS position (a photo, a video or an `.xmp`). */
+  hasPosition(files: string[]): Promise<boolean>;
 }
 
 const defaultDeps: MetadataDeps = {
   async exiftoolWrite(file, args) {
     // Minor errors (a tag the format cannot hold) are warnings that must not fail the photo; a real error still throws.
     await getExiftool().write(file, {}, { writeArgs: args, ignoreMinorErrors: true });
+  },
+  async hasPosition(files) {
+    const found = await Promise.all(
+      files.map(async (file) => {
+        try {
+          const tags = (await getExiftool().readRaw(file, { readArgs: ['-n', '-GPSLatitude', '-GPSLongitude'] })) as Record<string, unknown>;
+          return typeof tags.GPSLatitude === 'number' && typeof tags.GPSLongitude === 'number';
+        } catch {
+          // A file exiftool cannot read has no position it could keep.
+          return false;
+        }
+      }),
+    );
+    return found.some(Boolean);
   },
 };
 
@@ -286,14 +310,15 @@ function gpxDirProblem(dir: string): string | undefined {
 const slug = (text: string): string => text.replaceAll(/[^\w.-]+/g, '_');
 
 /**
- * Where the output goes: `<workDir>/metadata-<instance>/<the source's folders>/<EXT>/<stem>.<ext>`: the same every run (overwritten),
- * apart per instance, per folder and per source extension (`IMG.CR3` and `IMG.JPG` of one folder), the file keeping its stem so a
- * sidecar carries it and editing software relinks.
+ * Where the output goes: `<workDir>/metadata-<instance>/<the source's folders>/<EXT>/<variant or original>/<stem>.<ext>`: the same
+ * every run (overwritten), apart per instance, per folder, per source extension (`IMG.CR3` and `IMG.JPG` of one folder) and per
+ * variant (a derived file shares its source's relpath, R564), the file keeping its stem so a sidecar carries it and editing
+ * software relinks.
  */
 function outputPath(file: MediaFile, ctx: ExportContext, instanceId: string, ext: string): string {
   const parts = file.relpath.split('/').filter((p) => p !== '' && p !== '.' && p !== '..');
   const { name: stem, ext: sourceExt } = path.parse(parts.pop() ?? 'file');
-  return path.join(ctx.workDir, `${METADATA_TYPE}-${slug(instanceId)}`, ...parts.map(slug), slug(sourceExt.slice(1)) || 'noext', `${stem}${ext}`);
+  return path.join(ctx.workDir, `${METADATA_TYPE}-${slug(instanceId)}`, ...parts.map(slug), slug(sourceExt.slice(1)) || 'noext', slug(file.variant ?? '') || 'original', `${stem}${ext}`);
 }
 
 /** A cancel is a throw (the stage counts it as the cancel, not as a failure). */
@@ -301,12 +326,21 @@ function checkCancelled(ctx: ExportContext): void {
   if (ctx.cancelled()) throw new Error('metadata cancelled');
 }
 
+const isControl = (char: string): boolean => {
+  const code = char.codePointAt(0)!;
+  return code < 0x20 || (code >= 0x7f && code <= 0x9f);
+};
+
+/** A rendered value as one line of printable text: a control character or a line break (in a camera name, say) becomes a space. */
+const clean = (text: string): string => [...text].map((c) => (isControl(c) ? ' ' : c)).join('').replaceAll(/ {2,}/g, ' ').trim();
+
+/** The card's nickname, else its label; a blank nickname counts as none. */
+const cardName = (ctx: ExportContext): string => clean(ctx.volume.nickname ?? '') || clean(ctx.volume.label ?? '');
+
 /** The keywords of `file`: the configured lines rendered, the job and card tags, without blanks or repeats. */
 function keywordsOf(job: Job, file: MediaFile, ctx: ExportContext): string[] {
-  const lines = job.config.keywords.map((line) => ctx.render(line, file).trim());
-  if (job.config.job_tags) {
-    lines.push(`aim:job=${ctx.jobId}`, (ctx.volume.nickname ?? ctx.volume.label ?? '').trim());
-  }
+  const lines = job.config.keywords.map((line) => clean(ctx.render(line, file)));
+  if (job.config.job_tags) lines.push(`aim:job=${ctx.jobId}`, cardName(ctx));
   return [...new Set(lines.filter((line) => line !== ''))];
 }
 
@@ -343,13 +377,26 @@ async function fixFor(job: Job, file: MediaFile, ctx: ExportContext): Promise<Fi
   return locate(await trackOf(job, ctx), instant, job.config.max_gap_s);
 }
 
+/**
+ * The track's position, unless the file has one of its own and `gpx_overwrite` is off (R565). The file is read only when the track
+ * covers it. In sidecar mode the `.xmp` the sidecar starts from is read too, as part of what the file already says.
+ */
+async function ownOrTrackFix(job: Job, file: MediaFile, ctx: ExportContext): Promise<Fix | undefined> {
+  const fix = await fixFor(job, file, ctx);
+  if (fix === undefined || job.config.gpx_overwrite) return fix;
+  const seed = job.config.write === 'copy' ? undefined : await seedXmp(file, outputPath(file, ctx, job.instanceId, '.xmp'));
+  if (!(await job.deps.hasPosition(seed === undefined ? [file.path] : [file.path, seed]))) return fix;
+  sayOnce(job, ctx, 'info', 'own-position', 'A file that already has a GPS position keeps it; the track geotags only the others (turn on "Let a track replace the camera’s position" to change that)');
+  return undefined;
+}
+
 /** What `file` is stamped with; nothing to write when every field is empty and no track covers it. */
 async function stampOf(job: Job, file: MediaFile, ctx: ExportContext): Promise<Stamp> {
   return {
-    artist: ctx.render(job.config.artist, file).trim(),
-    copyright: ctx.render(job.config.copyright, file).trim(),
+    artist: clean(ctx.render(job.config.artist, file)),
+    copyright: clean(ctx.render(job.config.copyright, file)),
     keywords: keywordsOf(job, file, ctx),
-    fix: await fixFor(job, file, ctx),
+    fix: await ownOrTrackFix(job, file, ctx),
   };
 }
 
@@ -359,6 +406,20 @@ async function cameraXmp(file: MediaFile): Promise<string | undefined> {
   const listed = (file.sidecars ?? []).find((relpath) => path.posix.extname(relpath).toLowerCase() === '.xmp' && path.posix.parse(relpath).name.toLowerCase() === stem);
   if (listed === undefined) return undefined;
   return (await existingSource(sidecarSources(file, listed)))?.path;
+}
+
+/**
+ * The `.xmp` a new sidecar of `file` starts from: one an earlier stamp instance already made for it (the stage lists it in
+ * `derivedSidecars`; a second instance's sidecar replaces the first's under that name, so it must carry what the first said),
+ * else the camera's. Not `out` itself: that is this instance's own sidecar from an earlier run.
+ */
+async function seedXmp(file: MediaFile, out: string): Promise<string | undefined> {
+  const stem = path.parse(file.relpath).name.toLowerCase();
+  const earlier = (file.derivedSidecars ?? []).find(
+    (made) => made !== out && path.extname(made).toLowerCase() === '.xmp' && path.parse(made).name.toLowerCase() === stem,
+  );
+  if (earlier !== undefined && (await existingSource([earlier])) !== undefined) return earlier;
+  return cameraXmp(file);
 }
 
 /** Runs `body`, removing `out` unless it returned true: a cancel or a failure leaves a half-made file that is never offered. */
@@ -372,18 +433,18 @@ async function removingUnlessFinished(out: string, body: () => Promise<void>): P
   }
 }
 
-/** The sidecar of `file`: the camera's `.xmp` copied (or an empty packet) with the stamp written into it. */
+/** The sidecar of `file`: the `.xmp` it starts from copied (or an empty packet) with the stamp written into it. */
 async function makeSidecar(job: Job, file: MediaFile, stamp: Stamp, ctx: ExportContext): Promise<SidecarOutput> {
   // The sidecar never reads the file, but a file the card no longer has (a pulled card) is that file's failure, not a stamp for nothing.
   await access(file.path, constants.R_OK);
   const out = outputPath(file, ctx, job.instanceId, '.xmp');
   await mkdir(path.dirname(out), { recursive: true });
   await removingUnlessFinished(out, async () => {
-    const camera = await cameraXmp(file);
-    if (camera === undefined) await writeFile(out, EMPTY_XMP);
-    else await copyFile(camera, out);
+    const seed = await seedXmp(file, out);
+    if (seed === undefined) await writeFile(out, EMPTY_XMP);
+    else await copyFile(seed, out);
     checkCancelled(ctx);
-    await job.deps.exiftoolWrite(out, stampArgs(stamp, 'sidecar'));
+    await job.deps.exiftoolWrite(out, stampArgs(stamp, false));
     checkCancelled(ctx);
   });
   return { path: out, role: 'sidecar' };
@@ -397,7 +458,8 @@ async function makeCopy(job: Job, file: MediaFile, stamp: Stamp, ctx: ExportCont
   await removingUnlessFinished(out, async () => {
     await copyFile(file.path, out);
     checkCancelled(ctx);
-    await job.deps.exiftoolWrite(out, stampArgs(stamp, 'copy'));
+    // EXIF is for stills: a video (MP4, MOV) has no EXIF block, so it gets the XMP fields alone.
+    await job.deps.exiftoolWrite(out, stampArgs(stamp, file.kind === 'photo'));
     checkCancelled(ctx);
   });
   return { ...file, path: out, size: (await stat(out)).size, variant: 'stamped' };
@@ -408,7 +470,7 @@ async function* transformOne(job: Job, file: MediaFile, ctx: ExportContext): Asy
   yield file;
   if ((file.kind !== 'photo' && file.kind !== 'video') || ctx.cancelled()) return;
   const stamp = await stampOf(job, file, ctx);
-  if (stampArgs(stamp, 'sidecar').length === 0) {
+  if (stampArgs(stamp, false).length === 0) {
     sayOnce(job, ctx, 'info', 'nothing', 'The metadata stamp has nothing to write for a file (no artist, copyright, keywords, tags or position); such files pass through');
   } else {
     yield job.config.write === 'copy' ? await makeCopy(job, file, stamp, ctx) : await makeSidecar(job, file, stamp, ctx);

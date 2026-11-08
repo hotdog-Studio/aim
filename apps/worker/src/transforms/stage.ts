@@ -186,7 +186,8 @@ async function sidecarPath(out: { path?: unknown }): Promise<string> {
 
 /**
  * Records `sidecar` as one the exporters copy beside `source` (R537). It replaces a card sidecar of the same name (whatever the
- * case), so the copy set holds one file under that name, and a sidecar already recorded at that path (the transform ran again).
+ * case), so the copy set holds one file under that name, and so a sidecar already recorded under that name (the transform ran
+ * again, or another instance made one: the last wins).
  */
 function attachSidecar(source: MediaFile, sidecar: string): void {
   const name = path.basename(sidecar).toLowerCase();
@@ -194,7 +195,8 @@ function attachSidecar(source: MediaFile, sidecar: string): void {
     source.sidecars = source.sidecars.filter((relpath) => path.posix.basename(relpath).toLowerCase() !== name);
     if (source.sidecars.length === 0) delete source.sidecars;
   }
-  const kept = (source.derivedSidecars ?? []).filter((p) => p !== sidecar);
+  // One file per name: a second instance's `<stem>.xmp` replaces the first's (they would race for one destination), a rerun's its own.
+  const kept = (source.derivedSidecars ?? []).filter((p) => path.basename(p).toLowerCase() !== name);
   source.derivedSidecars = [...kept, sidecar];
 }
 

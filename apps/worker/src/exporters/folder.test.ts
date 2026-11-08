@@ -576,6 +576,20 @@ describe('export', () => {
         expect(ctx.logs.filter((l) => l.startsWith('warn: '))).toEqual([]);
       });
 
+      it('places the first sidecar of a name and leaves a second file’s out with an info line, not a warning (a RAW and a JPEG of one shot)', async () => {
+        const first = await stamped('<for the raw/>');
+        const jpeg = await cardFile('DCIM/100MSDCF/DSC04512.JPG', 'jpeg bytes');
+        const other = path.join(dir, 'work2', 'DSC04512.xmp');
+        await mkdir(path.dirname(other), { recursive: true });
+        await writeFile(other, '<for the jpeg/>');
+        const ctx = context();
+        const results = await runExport({}, [first, { ...jpeg, derivedSidecars: [other] }], ctx);
+        expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+        expect(await text(dated('DSC04512.xmp'))).toBe('<for the raw/>');
+        expect(ctx.logs.filter((l) => l.startsWith('warn: '))).toEqual([]);
+        expect(ctx.logs.filter((l) => l.startsWith('info: Sidecar DSC04512.xmp'))).toHaveLength(1);
+      });
+
       it('warns and leaves the file done when the stamp is gone', async () => {
         const gone = await stamped();
         await rm(gone.derivedSidecars![0]!);
