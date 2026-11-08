@@ -117,6 +117,10 @@ describe('restic config', () => {
     expect(message('rest:https://user@host/repo')).toBe(USERINFO_REFUSED);
     expect(message('s3:https://key:secret@host/bucket')).toBe(USERINFO_REFUSED);
     expect(message('rest:https://host:8000/repo')).toBeUndefined();
+    // An `@` past the authority is a path or a key, not a login.
+    for (const fine of ['rclone:remote:dir//x@y', 's3:s3.amazonaws.com/bucket//x@y', 'rest:https://host/repo//x@y', 'rest:https://host/user@home', 'b2:bucket:path//a@b', 'rclone:nas:photos/me@mail']) {
+      expect(message(fine), fine).toBeUndefined();
+    }
     expect(locationProblem('sftp:host:/x')).toBe(SFTP_REFUSED);
     expect(locationProblem('rest:https://u:p@host/r')).toBe(USERINFO_REFUSED);
   });
@@ -183,6 +187,12 @@ describe('restic environment and arguments', () => {
     const empty = resticEnv(configOf({ repository, rest_user: '', rest_password: '' }), {});
     expect(empty).not.toHaveProperty('RESTIC_REST_USERNAME');
     expect(empty).not.toHaveProperty('RESTIC_REST_PASSWORD');
+  });
+
+  it('opens a local repository as the resolved path the root check judged, and a remote one as written', () => {
+    const messy = `${path.join(dir, 'link')}${path.sep}..${path.sep}repo`;
+    expect(resticEnv(configOf({ repository: messy }), {}).RESTIC_REPOSITORY).toBe(path.join(dir, 'repo'));
+    expect(resticEnv(configOf({ repository: 's3:s3.amazonaws.com/b/../x' }), {}).RESTIC_REPOSITORY).toBe('s3:s3.amazonaws.com/b/../x');
   });
 
   it('points an rclone: repository at the worker\'s rclone.conf', () => {

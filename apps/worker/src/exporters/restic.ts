@@ -39,8 +39,8 @@ const resticInstalled = (): Promise<boolean> => (lookup ?? commandExists)(RESTIC
 
 /** The repositories restic can open that AIM accepts: a local folder, or one of these backends (rclone's needs `<remote>:<path>`). */
 const REMOTE_REPOSITORY = /^(?:(?:s3|b2|rest):\S+|rclone:[^:\s]+:\S+)$/;
-/** A URL that carries `user:pass@` before its first path slash. */
-const USERINFO = /\/\/[^/@\s]*@/;
+/** A `rest:`, `s3:` or `b2:` URL whose authority (right after the scheme's `//`) carries `user:pass@`; an `@` further on is just part of a path or a key. */
+const USERINFO = /^(?:rest|s3|b2):(?:[a-z][a-z0-9+.-]*:)?\/\/[^/@\s]*@/i;
 const isLocalRepository = (repository: string): boolean => path.isAbsolute(repository) || /^[A-Za-z]:[\\/]/.test(repository);
 const isRemoteRepository = (repository: string): boolean => REMOTE_REPOSITORY.test(repository);
 
@@ -100,6 +100,9 @@ export type ResticConfig = z.infer<typeof ResticConfigSchema>;
 
 type ResticEnv = Record<string, string | undefined>;
 
+/** What restic is told to open: a local folder as the absolute, `..`-free path the root check judged, so it cannot check as one path and open as another. */
+const repositoryArg = (repository: string): string => (path.isAbsolute(repository) ? path.resolve(repository) : repository);
+
 /** `<AIM_CONFIG_DIR>/rclone/rclone.conf`, the config the worker's own rclone uses (app.ts). */
 const rcloneConfigPath = (env: NodeJS.ProcessEnv): string => path.join(env.AIM_CONFIG_DIR ?? '/config', 'rclone', 'rclone.conf');
 
@@ -118,7 +121,7 @@ export function resticEnv(config: ResticConfig, env: NodeJS.ProcessEnv = process
   }
   return {
     ...out,
-    RESTIC_REPOSITORY: config.repository,
+    RESTIC_REPOSITORY: repositoryArg(config.repository),
     RESTIC_PASSWORD: config.password,
     RESTIC_CACHE_DIR: path.join(env.AIM_CONFIG_DIR ?? '/config', 'restic-cache'),
     ...(config.repository.startsWith('rclone:') ? { RCLONE_CONFIG: rcloneConfigPath(env) } : {}),

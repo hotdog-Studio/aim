@@ -1,12 +1,13 @@
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FileResult, MediaFile } from '@aim/core/plugins';
+import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
 import { commandExists } from '../sys.ts';
@@ -30,6 +31,7 @@ const PASSWORD = 'lane password';
 const PINNED = /^ARG RESTIC_VERSION=(\d{1,3}\.\d{1,3}\.\d{1,3})$/m.exec(readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8'))?.[1];
 
 let dir: string;
+let configDir: string;
 let counter = 0;
 const contexts: TestExportContext[] = [];
 
@@ -76,12 +78,16 @@ const statusesOf = (results: FileResult[]): string[] => results.map((r) => r.sta
 describe.skipIf(!HAS_RESTIC)('the Restic exporter against the real restic', { timeout: 60_000 }, () => {
   beforeAll(async () => {
     dir = await mkdtemp(path.join(os.tmpdir(), 'aim-restic-lane-'));
+    configDir = await mkdtemp(path.join(os.tmpdir(), 'aim-restic-lane-config-'));
     process.env.AIM_ALLOWED_ROOTS = dir;
+    // restic's cache goes to <AIM_CONFIG_DIR>/restic-cache: a writable one, as in production.
+    process.env.AIM_CONFIG_DIR = configDir;
   });
 
   afterAll(async () => {
     delete process.env.AIM_ALLOWED_ROOTS;
-    await Promise.all([rm(dir, { recursive: true, force: true }), ...contexts.map((c) => c.cleanup())]);
+    delete process.env.AIM_CONFIG_DIR;
+    await Promise.all([rm(dir, { recursive: true, force: true }), rm(configDir, { recursive: true, force: true }), ...contexts.map((c) => c.cleanup())]);
   });
 
   it('is the release the Dockerfile pins', async () => {
@@ -131,6 +137,21 @@ describe.skipIf(!HAS_RESTIC)('the Restic exporter against the real restic', { ti
     const results = await exportJob(config, files);
     expect(statusesOf(results)).toEqual(['done', 'failed', 'done']);
     expect(results[1]!.error).toBeTruthy();
+  });
+
+  // The real exit-3 path: stat succeeds on a mode-000 file, so the pre-check lets it through and restic itself reports it (an
+  // `error` message with the item, then a summary). root reads it anyway, so the case needs the lane's unprivileged user.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('fails a file restic cannot read with its message and still makes the snapshot of the rest', async () => {
+    const config = configOf(newRepository(), { init_if_missing: true });
+    const files = await makeFiles();
+    await chmod(files[1]!.path, 0o000);
+    const results = await exportJob(config, files);
+    await chmod(files[1]!.path, 0o644);
+    expect(statusesOf(results)).toEqual(['done', 'failed', 'done']);
+    expect(results[1]!.error).toMatch(new RegExp(`^${READ_ERROR_PREFIX}.*(?:permission denied|EACCES)`, 'i'));
+    expect(results[1]!.error).not.toContain(PASSWORD);
+    expect(await snapshotsOf(config)).toHaveLength(1);
+    expect(results[0]!.location).toMatch(/^[0-9a-f]{8}:/);
   });
 
   it('fails validate() and test() for a wrong password, and for a location with no repository', async () => {
