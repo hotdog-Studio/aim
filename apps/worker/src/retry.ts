@@ -9,6 +9,7 @@ import { parseRules } from './devices.ts';
 import type { DeviceManager } from './devices.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
 import { keepSidecarSources, listsSidecars } from './importer/state.ts';
+import { instancesCopyingAll, instancesLeavingSupport } from './importer/takes.ts';
 import type { JobState, MountedCard, PendingFile, RetryPlan } from './importer/state.ts';
 import type { JobQueue } from './jobs.ts';
 import { loadImportedKeys, scanVolume } from './scan.ts';
@@ -269,10 +270,17 @@ export async function retryInventory(st: JobState, card: MountedCard, plan: Retr
   keepSidecarSources(st, listed);
   const onCard = pairWithListing(plan.files, listed);
   const running = new Set(card.instances.map((i) => i.id));
+  // A support file is copied only by an instance whose layout keeps the card's tree (decision 2): one whose layout changed since is left alone.
+  const mirrors = new Set(instancesCopyingAll(card.instances, st.deps.plugins));
+  const left = new Map<string, number>();
   const work = plan.files.flatMap((f) => {
-    const instances = f.instances.filter((id) => running.has(id));
-    if (instances.length === 0) return [];
     const s = onCard.get(f);
+    const support = s?.support !== undefined;
+    const instances = f.instances.filter((id) => running.has(id) && (!support || mirrors.has(id)));
+    if (support) {
+      for (const id of f.instances.filter((i) => running.has(i) && !mirrors.has(i))) left.set(id, (left.get(id) ?? 0) + 1);
+    }
+    if (instances.length === 0) return [];
     const found: ScannedFile | undefined = s === undefined ? undefined : { ...s, classification: { status: 'pending' } };
     return [{ f, instances, found }];
   });
@@ -307,5 +315,9 @@ export async function retryInventory(st: JobState, card: MountedCard, plan: Retr
   );
   const missing = pending.filter((p) => p.final !== undefined).length;
   st.log('info', `Retrying ${pending.length} files: ${missing} missing from card`);
+  for (const instance of instancesLeavingSupport(card.instances, st.deps.plugins)) {
+    const n = left.get(instance.id) ?? 0;
+    if (n > 0) st.log('info', `${instance.name}: support files are copied only by a card-mirror layout; ${n} skipped`);
+  }
   return pending;
 }

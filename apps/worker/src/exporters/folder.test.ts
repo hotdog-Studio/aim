@@ -978,16 +978,14 @@ describe('card mirror and copy_all_files (Task 96)', () => {
       ]);
     });
 
-    it('under a date layout land in the folder a media file of their date would get, then at their card path, under the card’s name (R521)', async () => {
-      const file = await support('LASTCLIP.TXT', '0001AB');
-      const [result] = await runExport({ copy_all_files: true, filename_template: '{date}_{filename}', lowercase_ext: true }, [file]);
-      expect(result?.location).toBe(dated('LASTCLIP.TXT'));
-    });
-
-    it('under a date layout keep their folders on the card below the dated folder', async () => {
+    it('are not copied under a date layout, even handed one: the file fails with the reason and nothing lands (decision 2)', async () => {
       const file = await support('CONTENTS/LASTCLIP.TXT', '0001AB');
       const [result] = await runExport({ copy_all_files: true }, [file]);
-      expect(result?.location).toBe(dated('CONTENTS', 'LASTCLIP.TXT'));
+      expect([result?.status, result?.error, existsSync(dated('CONTENTS', 'LASTCLIP.TXT'))]).toEqual([
+        'failed',
+        'A support file is copied only by a layout that holds {card_path}',
+        false,
+      ]);
     });
 
     it('at the card root land at the card folder of the mirror, with nothing between', async () => {

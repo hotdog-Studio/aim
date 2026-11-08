@@ -404,20 +404,13 @@ describe('resolveSupportPath', () => {
     expect(resolveSupportPath('/import', mirror, support('XDROOT/MEDIAPRO.XML'))).toBe('/import/2026-10-25 Card A/XDROOT/MEDIAPRO.XML');
   });
 
-  it('under a date layout is the media file’s folder of its modified time, then its folders on the card, under its own name', () => {
-    const l = layout({ filename_template: '{date}_{filename}', lowercase_ext: true, split_kind: true, raw_subfolder: 'RAW' });
-    expect(resolveSupportPath('/import', l, support('CONTENTS/LASTCLIP.TXT'))).toBe('/import/2026/2026-10-23/CONTENTS/LASTCLIP.TXT');
-    expect(resolveSupportPath('/import', l, support('LASTCLIP.TXT'))).toBe('/import/2026/2026-10-23/LASTCLIP.TXT');
-  });
-
-  it('goes to the unknown date folder when its modified time is not a date, and still keeps its folders', () => {
-    const odd = support('XDROOT/DISCMETA.XML', { mtime: { ...ctx.mtime, year: 1970 } });
-    expect(resolveSupportPath('/import', layout(), odd)).toBe('/import/Unsorted/XDROOT/DISCMETA.XML');
-  });
-
   it('goes to the unknown date folder without its card folders when the template holds a date and {card_path} (as media does)', () => {
     const odd = support('XDROOT/DISCMETA.XML', { mtime: { ...ctx.mtime, year: 1970 } });
     expect(resolveSupportPath('/import', layout({ folder_template: '{YYYY}/{card_path}' }), odd)).toBe('/import/Unsorted/DISCMETA.XML');
+  });
+
+  it('has no place for a support file under a layout without {card_path}: it throws (R521 amended)', () => {
+    expect(() => resolveSupportPath('/import', layout(), support('CONTENTS/LASTCLIP.TXT'))).toThrow('only by a layout that holds {card_path}');
   });
 
   it('lets a template with {card_path} decide alone', () => {
@@ -426,6 +419,6 @@ describe('resolveSupportPath', () => {
   });
 
   it('can never leave the root', () => {
-    expect(resolveSupportPath('/import', layout(), support('x', { cardPath: '../../etc', filename: '..' }))).toBe('/import/2026/2026-10-23/_/_/etc/_');
+    expect(resolveSupportPath('/import', mirror, support('x', { cardPath: '../../etc', filename: '..' }))).toBe('/import/2026-10-25 Card A/_/_/etc/_');
   });
 });

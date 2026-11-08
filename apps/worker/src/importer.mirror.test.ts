@@ -126,7 +126,7 @@ async function outsideTheRoots(card: string): Promise<void> {
   );
 }
 
-const CARDS = ['sony-xavc', 'sony-xavc-checked', 'p2', 'p2-grow', 'p2-lean', 'p2-dates', 'p2-retry', 'p2-read', 'p2-both', 'sony-whole'];
+const CARDS = ['sony-xavc', 'sony-xavc-checked', 'p2', 'p2-grow', 'p2-lean', 'p2-dates', 'p2-retry', 'p2-read', 'p2-both', 'sony-whole', 'p2-left'];
 
 describe('the card-mirror layout through the worker', () => {
   let worker: TestWorker;
@@ -141,7 +141,7 @@ describe('the card-mirror layout through the worker', () => {
         await cp(path.join(fakeDir, 'sony-xavc'), path.join(fakeDir, 'sony-whole'), { recursive: true, preserveTimestamps: true });
         await outsideTheRoots(path.join(fakeDir, 'sony-whole'));
         await Promise.all(
-          ['p2-grow', 'p2-lean', 'p2-dates', 'p2-retry', 'p2-read', 'p2-both'].map((name) => cp(path.join(fakeDir, 'p2'), path.join(fakeDir, name), { recursive: true, preserveTimestamps: true })),
+          ['p2-grow', 'p2-lean', 'p2-dates', 'p2-retry', 'p2-read', 'p2-both', 'p2-left'].map((name) => cp(path.join(fakeDir, 'p2'), path.join(fakeDir, name), { recursive: true, preserveTimestamps: true })),
         );
       },
     });
@@ -217,6 +217,15 @@ describe('the card-mirror layout through the worker', () => {
       expect([again.status, again.files_total, filesOf(worker, again.id).filter((f) => f.status === 'pending').length]).toEqual(['success', 0, 0]);
       expect(worker.db.select().from(exportResults).where(eq(exportResults.job_id, again.id)).all()).toEqual([]);
       expect(await snapshot(nas)).toEqual(before);
+    });
+
+    it('adds no bytes for what it found already at the destination: a job that moved nothing ends with bytes_done 0 (M8)', async () => {
+      // The mirror alone: the recording exporter would call the clip done again.
+      configure(worker, [mirror('mirror', nas)]);
+      worker.db.delete(importedFiles).where(eq(importedFiles.volume_id, 'fake-p2')).run();
+      worker.db.delete(importedFileExporters).where(eq(importedFileExporters.volume_id, 'fake-p2')).run();
+      const again = await importCard(worker, 'fake-p2');
+      expect([again.status, again.files_skipped, again.bytes_done, again.bytes_total]).toEqual(['success', 1, 0, job.bytes_total]);
     });
   });
 
@@ -330,11 +339,45 @@ describe('the card-mirror layout through the worker', () => {
     await worker.queue.drain();
     const retry = worker.db.select().from(jobs).where(eq(jobs.id, id)).get()!;
     expect(before).toEqual(['partial', 1, 0, 'failed/support']);
+    // The support file that failed to copy is not in the bytes done: the clip and its sidecars that landed are (M8).
+    expect(first.bytes_done).toBe(first.bytes_total! - Buffer.byteLength('0001AB'));
     expect([retry.status, statusByPath(worker, id)['LASTCLIP.TXT'], await text(path.join(await mirrorFolder(nas), 'LASTCLIP.TXT'))]).toEqual([
       'success',
       'ignored/support',
       '0001AB',
     ]);
+  });
+
+  it('leaves a failed support file alone on retry when the instance’s layout is no card mirror any more, and says so (decision 2)', async () => {
+    const nas = root('mirror-left');
+    configure(worker, [mirror('mirror', nas, { verify: 'reread' })]);
+    const create = fs.createWriteStream;
+    const spy = vi.spyOn(fs, 'createWriteStream').mockImplementation((file, options) => {
+      const stream = create(file, options);
+      if (!String(file).includes('LASTCLIP')) return stream;
+      const write = stream.write.bind(stream) as (chunk: unknown, ...rest: unknown[]) => boolean;
+      stream.write = ((chunk: unknown, ...rest: unknown[]) => write(Buffer.isBuffer(chunk) ? Buffer.alloc(chunk.length, 0xff) : chunk, ...rest)) as typeof stream.write;
+      return stream;
+    });
+    let first: JobRow;
+    try {
+      first = await importCard(worker, 'fake-p2-left');
+    } finally {
+      spy.mockRestore();
+    }
+    // The instance is a date layout now, with the option still on.
+    configure(worker, [folder('mirror', nas, { copy_all_files: true })]);
+    const id = await requestRetry({ db: worker.db, devices: worker.devices, queue: worker.queue }, first.id);
+    await worker.queue.drain();
+    const retry = worker.db.select().from(jobs).where(eq(jobs.id, id)).get()!;
+    const lines = worker.db.select().from(jobLog).where(eq(jobLog.job_id, id)).all().map((l) => l.line ?? '');
+    expect([first.status, retry.status, filesOf(worker, id), lines.filter((l) => l.includes('card-mirror layout'))]).toEqual([
+      'partial',
+      'success',
+      [],
+      ['mirror: support files are copied only by a card-mirror layout; 1 skipped'],
+    ]);
+    expect(fs.existsSync(path.join(await mirrorFolder(nas), 'LASTCLIP.TXT'))).toBe(false);
   });
 
   it('treats a card read error on a support file as it does on media: failed / read_error, never retried, and no photo of the job', async () => {

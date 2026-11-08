@@ -746,7 +746,8 @@ preset in Settings for a Folder instance.
 - A support file is verified (`verify`), counts in the manifest (`write_manifest`) and in the job's bytes and the
   destination's free-space check like a clip. The job's Files tab lists it as `ignored` with the reason `support`, and
   it is never a photo, video or audio, a thumbnail or a catalogue entry (nor a sample file in the layout preview, nor a
-  verified file in the job's counts). If its copy fails, the job is `partial` and Retry copies it. A job that copied
+  verified file in the job's counts). If its copy fails, the job is `partial` and Retry copies it (not for an instance
+  whose layout is no card mirror any more: Retry leaves the file alone and logs the same line). A job that copied
   the whole card ends with the bytes it moved equal to its total: the sidecars and support files that landed are in
   the bytes done as well as the clips; a file that failed or was found at the destination leaves its bytes out.
 - rclone also takes the preset: a clip and its sidecars land in the card's tree, but rclone has no

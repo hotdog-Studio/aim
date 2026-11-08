@@ -63,7 +63,9 @@ function knownSuffix(clip: ClipPaths, moved: boolean): string {
   if (clip.suffix !== undefined) return clip.suffix;
   if (!moved) return '';
   const base = stemOf(path.posix.basename(clip.relpath));
-  return stemOf(nameOf(clip.path)).startsWith(base) ? collisionSuffix(clip.relpath, clip.path) : trailingSuffix(clip.path);
+  const kept = stemOf(nameOf(clip.path)).startsWith(base) ? collisionSuffix(clip.relpath, clip.path) : undefined;
+  // Only an `_n` is a collision suffix: a layout that appended text of its own (`C0001_cam1`) leaves the name to be read.
+  return kept !== undefined && /^(?:_\d+)?$/.test(kept) ? kept : trailingSuffix(clip.path);
 }
 
 /**

@@ -159,15 +159,15 @@ export const keepsCardTree = (layout: Pick<FolderLayout, 'folder_template'>): bo
 
 /**
  * Absolute destination path (POSIX) of a support file (a file under the camera folders that is neither media nor a sidecar,
- * Task 96): the folder the folder template gives a media file of its date (its modified time, there is no EXIF), then its
- * folders on the card unless the template already holds `{card_path}`, which then decides alone; the file keeps the card's own
+ * Task 96): only a layout that holds `{card_path}` has a place for one (R521 amended: under any other layout a support file is
+ * not copied, and throws here); the folder template decides alone, as it does for media. The file keeps the card's own
  * name (`LASTCLIP.TXT` must stay `LASTCLIP.TXT`), so the filename template, `lowercase_ext`, `split_kind` and `raw_subfolder` do not apply.
  */
 export function resolveSupportPath(root: string, layout: FolderLayout, ctx: TokenContext): string {
+  if (!keepsCardTree(layout)) throw new LayoutError('bad_template', 'A support file is copied only by a layout that holds {card_path}');
   const base = normaliseRoot(root);
   const folder = folderOf(layout, ctx, pickDate(layout, ctx));
-  const tree = keepsCardTree(layout) ? [] : cardPathFolders(ctx.cardPath);
-  return joinUnder(base, [...folder, ...tree, sanitizeSegment(ctx.filename)]);
+  return joinUnder(base, [...folder, sanitizeSegment(ctx.filename)]);
 }
 
 /**
