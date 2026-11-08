@@ -57,40 +57,75 @@ export function manifestToCsv(manifest: JobManifest): string {
   return [CSV_HEADER, ...manifest.files.map((f) => rowOf(manifest.job.id, f))].map((line) => `${line}\r\n`).join('');
 }
 
+/** Where the reader is in the text: the rows done, the row and the field being read, and whether inside a quoted field. */
+interface Reading {
+  rows: string[][];
+  row: string[];
+  value: string;
+  quoted: boolean;
+}
+
+function endField(r: Reading): void {
+  r.row.push(r.value);
+  r.value = '';
+}
+
+function endRow(r: Reading): void {
+  endField(r);
+  r.rows.push(r.row);
+  r.row = [];
+}
+
+/** One character inside a quoted field: how many characters it used (a doubled quote is one quote, two characters). */
+function quotedStep(r: Reading, ch: string, next: string): number {
+  if (ch !== '"') {
+    r.value += ch;
+    return 1;
+  }
+  if (next === '"') {
+    r.value += '"';
+    return 2;
+  }
+  r.quoted = false;
+  return 1;
+}
+
+/** The length of the line end at the start of `ch` and `next`: LF, CRLF, or 0 (a lone CR is data). */
+function lineEndLength(ch: string, next: string): number {
+  if (ch === '\n') return 1;
+  return ch === '\r' && next === '\n' ? 2 : 0;
+}
+
+/** One character outside quotes: a quote opens a field only at its start, a comma ends it, a line end ends the row. */
+function plainStep(r: Reading, ch: string, next: string): number {
+  if (ch === '"' && r.value === '') {
+    r.quoted = true;
+    return 1;
+  }
+  if (ch === ',') {
+    endField(r);
+    return 1;
+  }
+  const end = lineEndLength(ch, next);
+  if (end > 0) {
+    endRow(r);
+    return end;
+  }
+  r.value += ch;
+  return 1;
+}
+
 /** `text` as rows of fields (RFC 4180; CRLF or LF ends a row); undefined when a quote never closes. */
 function rowsOf(text: string): string[][] | undefined {
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let value = '';
-  let quoted = false;
-  let i = 0;
-  const endRow = (): void => {
-    row.push(value);
-    rows.push(row);
-    row = [];
-    value = '';
-  };
-  while (i < text.length) {
+  const r: Reading = { rows: [], row: [], value: '', quoted: false };
+  for (let i = 0; i < text.length; ) {
     const ch = text.charAt(i);
-    if (quoted) {
-      if (ch !== '"') value += ch;
-      else if (text.charAt(i + 1) === '"') {
-        value += '"';
-        i++;
-      } else quoted = false;
-    } else if (ch === '"' && value === '') quoted = true;
-    else if (ch === ',') {
-      row.push(value);
-      value = '';
-    } else if (ch === '\n' || (ch === '\r' && text.charAt(i + 1) === '\n')) {
-      endRow();
-      if (ch === '\r') i++;
-    } else value += ch;
-    i++;
+    const next = text.charAt(i + 1);
+    i += r.quoted ? quotedStep(r, ch, next) : plainStep(r, ch, next);
   }
-  if (quoted) return undefined;
-  if (value !== '' || row.length > 0) endRow();
-  return rows;
+  if (r.quoted) return undefined;
+  if (r.value !== '' || r.row.length > 0) endRow(r);
+  return r.rows;
 }
 
 function locationOf(text: string): ManifestLocation | undefined {

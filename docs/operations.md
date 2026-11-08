@@ -341,7 +341,9 @@ and the manifest lists it.
   as the Folder exporter's templates: `{job}` is the job's number, `{card}`, `{import_date}` and the date tokens work), rendered
   with the first file of the job. The date tokens use its capture date, and its modification time when it has none. A `/`
   makes a subfolder, which AIM creates. Every part is made safe as a file name (no separators, no `..`), so a name cannot leave the
-  folder. Keep `{job}` in it: two jobs with the same name replace each other's manifest.
+  folder. Keep `{job}` in it: two jobs with the same name replace each other's manifest. The name is rendered from the job's
+  first file, so a card that spans midnight, or a Retry over a subset of the files, can render a different date and leave a
+  second manifest for the same job; keep date tokens out of the name when a card can span days, or accept the second file.
 - The **JSON** file is the document in [The job manifest](#the-job-manifest), indented by two spaces, with one entry for each file
   and each derived file.
 - The **CSV** file has the header
@@ -361,7 +363,8 @@ and the manifest lists it.
   rewritten; a file it does not list (a Retry of files that failed earlier, for one) is added to it, with the earlier entries kept
   as they were, and its result is `done`. Because the disk decides, a restart between the two exports makes no difference. A
   manifest of another job at the same path is replaced, and a file there that is no manifest is overwritten. With `both`, a
-  missing second file is written again.
+  missing second file is written again; when that is the JSON and only the CSV is left, the `job` block is rebuilt with a fresh
+  `started_at`, since a CSV carries none.
 - A failure fails every file of the job with the reason (the folder is missing or outside the allowed roots, the disk refused the
   write). A Retry writes it again.
 - The Test button checks the folder the same way a job does and writes and removes a small probe file in it.
