@@ -26,7 +26,7 @@ import { uploadVolumeId } from '@aim/core/upload';
 import type { ManifestFile, UploadCheck } from '@aim/core/upload';
 import { z } from 'zod';
 import { copyCard, fixtureCard } from '../../../test/helpers/cards.ts';
-import { writeTinyJpeg, writeTinyMp4 } from '../../../test/helpers/media.ts';
+import { writeTinyJpeg, writeTinyMp4, writeTinyWav } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
 import { declared } from '../test/helpers/entries.ts';
 import type { TestWorker } from '../test/harness.ts';
@@ -1457,7 +1457,7 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', () =
   /** `files_skipped` on the job's row as each file is exported by the `peek` exporter. */
   const skippedWhileRunning: Array<number | null | undefined> = [];
 
-  const FOLDERS = ['roll', 'mixed', 'live', 'basic', 'floor', 'moved', 'support'];
+  const FOLDERS = ['roll', 'mixed', 'live', 'basic', 'floor', 'moved', 'support', 'untaken'];
   /** The drop source as the importer meets it: each folder is a settled card, read in place by a drop session. */
   const source: Source = {
     kind: 'drop',
@@ -1480,7 +1480,11 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', () =
     await copyCard(fixtureCard('basic'), path.join(folders, 'support'));
     await mkdir(path.join(folders, 'moved'));
     await writeTinyJpeg(path.join(folders, 'moved', 'IMG_0001.JPG'), { DateTimeOriginal: '2026:10:26 10:00:01' });
+    await mkdir(path.join(folders, 'untaken'));
+    await writeTinyJpeg(path.join(folders, 'untaken', 'IMG_0001.JPG'), { DateTimeOriginal: '2026:10:27 10:00:01' });
+    await writeTinyWav(path.join(folders, 'untaken', 'TAKE_0001.WAV'));
     worker = await startWorker({ sources: [source].map((s) => declared(s)) });
+    worker.plugins.register({ ...folderExporter, typeId: 'photos-only', displayName: 'Photos only', takes: ['photo'] });
     worker.plugins.register(
       tapped('peek', async (_r, ctx) => {
         skippedWhileRunning.push(worker.db.select({ skipped: jobs.files_skipped }).from(jobs).where(eq(jobs.id, ctx.jobId)).get()?.skipped);
@@ -1568,6 +1572,25 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', () =
     const second = await importCard(worker, 'drop-support');
     expect(logOf(worker, second.id)).toContain('info: Scanned 7 files: 0 new, 5 for new exporters, 0 already imported, 2 ignored, 1 support files to copy, 0 unreadable');
     expect([statusOf(worker, second.id)['GOPR0005.LRV'], (await tree(everything)).some((p) => p.endsWith(' support/DCIM/100MSDCF/GOPR0005.LRV'))]).toEqual(['ignored', true]);
+  });
+
+  it('lists a file no exporter takes once: the first job has its row, a later job counts it as skipped with none (406, R347)', async () => {
+    await configure(worker, [folder('only', path.join(worker.configDir, 'only-photos'), 0, 'photos-only')]);
+    const first = await importCard(worker, 'drop-untaken');
+    expect(first).toMatchObject({ status: 'success', files_done: 1, files_skipped: 1, audio: 1 });
+    expect(statusOf(worker, first.id)).toEqual({ 'IMG_0001.JPG': 'imported', 'TAKE_0001.WAV': 'skipped' });
+    expect(filesOf(worker, first.id).find((f) => f.relpath === 'TAKE_0001.WAV')?.reason).toBe('not_taken');
+
+    const second = await importCard(worker, 'drop-untaken');
+    expect(second).toMatchObject({ status: 'success', files_total: 0, files_done: 0, files_skipped: 2 });
+    expect(statusOf(worker, second.id)).toEqual({});
+  });
+
+  it('lists the file again, as a file to import, once an exporter that takes audio is added (406)', async () => {
+    const everything = path.join(worker.configDir, 'untaken-everything');
+    await configure(worker, [folder('only', path.join(worker.configDir, 'only-photos'), 0, 'photos-only'), folder('all', everything, 1)]);
+    const third = await importCard(worker, 'drop-untaken');
+    expect(statusOf(worker, third.id)).toMatchObject({ 'TAKE_0001.WAV': 'imported' });
   });
 
   it('never imports a renamed file again, moved into a subfolder or not (R345)', async () => {

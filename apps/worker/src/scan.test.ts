@@ -570,12 +570,17 @@ describe('loadListedIgnored', () => {
         { job_id: 1, relpath: 'GOPR0005.LRV', size: 5, mtime: 20, status: 'ignored', reason: 'file_type' },
         { job_id: 1, relpath: '._A.JPG', size: 6, mtime: 20, status: 'ignored', reason: 'hidden' },
         { job_id: 1, relpath: 'A.JPG', size: 7, mtime: 20, status: 'imported' },
+        // A file no exporter took (406) is listed once too; one skipped as already imported is not.
+        { job_id: 1, relpath: 'TAKE.WAV', size: 10, mtime: 20, status: 'skipped', reason: 'not_taken' },
+        { job_id: 1, relpath: 'B.JPG', size: 11, mtime: 20, status: 'skipped', reason: 'already_imported' },
         { job_id: 2, relpath: 'other.LRV', size: 8, mtime: 20, status: 'ignored', reason: 'file_type' },
         // The job asking: its own rows never count.
         { job_id: 3, relpath: 'new.LRV', size: 9, mtime: 20, status: 'ignored', reason: 'file_type' },
       ])
       .run();
-    expect(loadListedIgnored(db, 'v1', 3)).toEqual(new Set([dedupeKey('v1', 'GOPR0005.LRV', 5, 20), dedupeKey('v1', '._A.JPG', 6, 20)]));
+    expect(loadListedIgnored(db, 'v1', 3)).toEqual(
+      new Set([dedupeKey('v1', 'GOPR0005.LRV', 5, 20), dedupeKey('v1', '._A.JPG', 6, 20), dedupeKey('v1', 'TAKE.WAV', 10, 20)]),
+    );
   });
 
   it("looks only at jobs above the card's history floor, which Forget history sets (decision 4)", () => {

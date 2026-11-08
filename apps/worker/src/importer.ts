@@ -166,13 +166,14 @@ function scanSummary(scanned: ScannedFile[], pending: PendingFile[]): string {
 function rowsToList(st: JobState, card: MountedCard, scanned: ScannedFile[]): ScannedFile[] {
   if (card.session.kind !== 'drop') return scanned;
   const { volumeId, id } = st.job;
-  const ignoredBefore = loadListedIgnored(st.deps.db, volumeId, id);
+  const listedEarlier = loadListedIgnored(st.deps.db, volumeId, id);
   // A support file an instance still has to copy is listed again, whatever an earlier job did with it.
   const listedBefore = (s: ScannedFile): boolean =>
-    s.classification.status === 'ignored' &&
-    (s.support?.due.length ?? 0) === 0 &&
-    ignoredBefore.has(dedupeKey(volumeId, s.relpath, s.size, s.mtime));
-  const listed = scanned.filter((s) => s.classification.status !== 'skipped' && !listedBefore(s));
+    (s.support?.due.length ?? 0) === 0 && listedEarlier.has(dedupeKey(volumeId, s.relpath, s.size, s.mtime));
+  // A file no exporter takes is listed once, like an ignored one (406); a skipped one already imported has no row.
+  const onlyOnce = (c: ScannedFile['classification']): boolean =>
+    c.status === 'ignored' || (c.status === 'skipped' && c.reason === 'not_taken');
+  const listed = scanned.filter((s) => (onlyOnce(s.classification) ? !listedBefore(s) : s.classification.status !== 'skipped'));
   st.unlistedSkipped = scanned.length - listed.length;
   return listed;
 }

@@ -93,8 +93,9 @@ export function loadImportedKeys(db: Db, volumeId: string): Map<string, Imported
 
 /**
  * The dedupe keys of the files the volume's jobs before `jobId` listed as ignored, whatever the
- * reason: a drop folder's job lists each such file once (R347). Jobs at or below the volume's
- * `history_floor` (set by Forget history) are not counted, so the next import lists them again.
+ * reason, or as skipped because no exporter takes them (`not_taken`, 406): a drop folder's job lists
+ * each such file once (R347). Jobs at or below the volume's `history_floor` (set by Forget history)
+ * are not counted, so the next import lists them again.
  */
 export function loadListedIgnored(db: Db, volumeId: string, jobId: number): Set<string> {
   const floor = db.select({ floor: volumes.history_floor }).from(volumes).where(eq(volumes.id, volumeId)).get()?.floor ?? 0;
@@ -102,7 +103,14 @@ export function loadListedIgnored(db: Db, volumeId: string, jobId: number): Set<
     .select({ relpath: jobFiles.relpath, size: jobFiles.size, mtime: jobFiles.mtime })
     .from(jobFiles)
     .innerJoin(jobs, eq(jobFiles.job_id, jobs.id))
-    .where(and(eq(jobs.volume_id, volumeId), eq(jobFiles.status, 'ignored'), gt(jobFiles.job_id, floor), lt(jobFiles.job_id, jobId)))
+    .where(
+      and(
+        eq(jobs.volume_id, volumeId),
+        or(eq(jobFiles.status, 'ignored'), and(eq(jobFiles.status, 'skipped'), eq(jobFiles.reason, 'not_taken'))),
+        gt(jobFiles.job_id, floor),
+        lt(jobFiles.job_id, jobId),
+      ),
+    )
     .all();
   return new Set(rows.map((r) => dedupeKey(volumeId, r.relpath ?? '', r.size ?? 0, r.mtime ?? 0)));
 }
