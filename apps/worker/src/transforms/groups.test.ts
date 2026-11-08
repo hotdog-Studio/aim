@@ -460,7 +460,39 @@ describe('formGroups by bracket', () => {
 });
 
 describe('formGroups with same_camera and a JPEG that lacks Make and Model', () => {
-  it('splits a RAW from its camera JPEG when only the RAW says which camera it is: the partition is by make and model, as read (the owner\'s check stands)', () => {
+  const CANON = { make: 'Canon', camera: 'EOS R5' } as const;
+  /** The RAW+JPEG pairs `1`..`n` one second apart: the RAW names the body, the JPEG (stripped of its Make and Model) does not. */
+  const strippedPairs = (n: number): MediaFile[] =>
+    Array.from({ length: n }, (_, i) => [shot(`${D}/${i + 1}.CR3`, i, CANON), shot(`${D}/${i + 1}.JPG`, i)]).flat();
+
+  it('gives a JPEG the Make and Model of the RAW it shares its stem with, so a pair stays one shot (R601)', () => {
+    const files = strippedPairs(3);
+    expect(names(formGroups(files, resolved({ by: 'sequence', max_gap_s: 5 })))).toEqual([['1.CR3', '1.JPG', '2.CR3', '2.JPG', '3.CR3', '3.JPG']]);
+  });
+
+  it('inherits only from a RAW in the same folder with the same stem, and only for a file that names no camera itself', () => {
+    const files = [
+      ...strippedPairs(2),
+      // The same stem in another folder (no RAW beside it), a JPEG of another make beside a Canon RAW, and a pair that names nothing.
+      shot('DCIM/101CANON/1.JPG', 0),
+      shot(`${D}/3.CR3`, 2, CANON),
+      shot(`${D}/3.JPG`, 2, { make: 'Sony', camera: 'ILCE-7M4' }),
+      shot(`${D}/4.CR3`, 3),
+      shot(`${D}/4.JPG`, 3),
+    ];
+    // Canon: both inheriting pairs and the RAW 3. The unnamed: the other folder's 1.JPG and the pair that names nothing. The Sony JPEG is alone and dissolves.
+    expect(names(formGroups(files, resolved({ by: 'sequence', max_gap_s: 5, min_files: 2 })))).toEqual([
+      ['1.CR3', '1.JPG', '2.CR3', '2.JPG', '3.CR3'],
+      ['1.JPG', '4.CR3', '4.JPG'],
+    ]);
+  });
+
+  it('keeps two JPEGs with no Make and Model from different stems apart from a RAW\'s camera, as before', () => {
+    const files = [shot(`${D}/1.CR3`, 0, CANON), shot(`${D}/2.CR3`, 1, CANON), shot(`${D}/8.JPG`, 1), shot(`${D}/9.JPG`, 2)];
+    expect(names(formGroups(files, resolved({ by: 'sequence', max_gap_s: 5, min_files: 2 })))).toEqual([['1.CR3', '2.CR3'], ['8.JPG', '9.JPG']]);
+  });
+
+  it('splits a RAW from a camera JPEG with no RAW of its own stem: the partition is by make and model, as read (the owner\'s check stands)', () => {
     const files = [
       shot(`${D}/1.CR3`, 0, { make: 'Canon', camera: 'EOS R5' }),
       shot(`${D}/2.CR3`, 1, { make: 'Canon', camera: 'EOS R5' }),

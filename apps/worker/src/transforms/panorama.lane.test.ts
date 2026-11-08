@@ -143,20 +143,20 @@ describe.skipIf(!HAS_HUGIN)('the panorama against the real Hugin chain', { timeo
     expect(ctx.logs.some((l) => /scaled down to 1000x\d+$/.test(l))).toBe(true);
   });
 
-  it('fails a sequence of unrelated frames as a group with Hugin\'s words and leaves the originals alone', async () => {
+  it('lets a sequence of unrelated frames through untouched with one warning in Hugin\'s words, not as a failure (R599)', async () => {
     const paths = await makeUnrelated(path.join(dir, 'unrelated'));
     const files = await group(paths);
     const ctx = makeTestContext();
     contexts.push(ctx);
     const transformer = panoramaTransformer.create('lane', panoramaTransformer.config.parse({}));
     const made: Array<Partial<MediaFile>> = [];
-    const attempt = (async () => {
-      for await (const out of transformer.transform(files.map((f) => structuredClone(f)), ctx)) made.push(out);
-    })();
-    await expect(attempt).rejects.toThrow(/^too few control points to join the pictures \(\d+ control points?, \d of 3 pictures joined\)/);
-    // The message carries what cpclean printed about the unconnected pictures: stdout's "unconnected image pairs" or stderr's
+    for await (const out of transformer.transform(files.map((f) => structuredClone(f)), ctx)) made.push(out);
+    // The warning carries what cpclean printed about the unconnected pictures: stdout's "unconnected image pairs" or stderr's
     // "at least 3 control point", which `onStderr` keeps although cpclean exits 0 (ledger 111).
-    await expect(attempt).rejects.toThrow(/: .*(unconnected image|at least 3 control point)/);
+    expect(ctx.logs).toEqual([
+      expect.stringMatching(/^warn: Panorama: DCIM\/100CANON\/IMG_0001\.JPG and 2 more are left as they are, they do not form a panorama: too few control points to join the pictures \(\d+ control points?, \d of 3 pictures joined\)/),
+    ]);
+    expect(ctx.logs[0]).toMatch(/: .*(unconnected image|at least 3 control point)/);
     expect(made).toEqual([]);
     expect((await Promise.all(paths.map((p) => stat(p)))).every((s) => s.size > 0)).toBe(true);
     const work = path.join(ctx.workDir, 'panorama-lane', 'DCIM', '100CANON', 'JPG', 'original');

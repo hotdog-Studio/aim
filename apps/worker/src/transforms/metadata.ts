@@ -15,8 +15,8 @@ import { onceKey, sayOnce } from './say-once.ts';
 /**
  * The built-in metadata stamp (Task 107): the photographer's name, copyright and keywords, the card's nickname and the job's id,
  * and a position from a GPX track, written as IPTC Core in XMP. By default it hands back an `.xmp` sidecar for each file (the
- * stage records it as the file's sidecar, R537) and writes nothing to the file itself; `write: copy` stamps a copy instead
- * (variant `stamped`). A camera's own `.xmp` is copied first and the stamp merged into the copy, so what Lightroom keeps in it
+ * stage records it as the file's sidecar, R537; named `<stem>.xmp`, or `<file>.<ext>.xmp` as darktable does with `sidecar_naming:
+ * full`, R602) and writes nothing to the file itself; `write: copy` stamps a copy instead (variant `stamped`). A camera's own `.xmp` is copied first and the stamp merged into the copy, so what Lightroom keeps in it
  * survives. The original is never written to. What it writes is in `docs/operations.md`.
  */
 
@@ -65,6 +65,10 @@ export const MetadataConfigSchema = z.object({
     .enum(['sidecar', 'copy'])
     .default('sidecar')
     .meta({ title: 'Write', description: 'Sidecar: an .xmp beside each file, nothing written to the file. Copy: a stamped copy of each file (variant "stamped").' }),
+  sidecar_naming: z
+    .enum(['stem', 'full'])
+    .default('stem')
+    .meta({ title: 'Sidecar name', description: 'stem writes IMG_0001.xmp; full writes IMG_0001.CR3.xmp as darktable does' }),
 });
 export type MetadataConfig = z.infer<typeof MetadataConfigSchema>;
 
@@ -352,7 +356,7 @@ async function fixFor(job: Job, file: MediaFile, ctx: ExportContext): Promise<Fi
   if ((job.config.gpx_dir?.trim() ?? '') === '') return undefined;
   const instant = capturedAt(file, ctx);
   if (instant === undefined) {
-    sayOnce(job, ctx, onceKey('no-date'),`${file.relpath} has no capture time, so it is not geotagged (this line is said once per job)`);
+    sayOnce(job, ctx, onceKey('no-date'), `${file.relpath} has no capture time, so it is not geotagged (this line is said once per job)`);
     return undefined;
   }
   return locate(await trackOf(job, ctx), instant, job.config.max_gap_s);
@@ -365,9 +369,9 @@ async function fixFor(job: Job, file: MediaFile, ctx: ExportContext): Promise<Fi
 async function ownOrTrackFix(job: Job, file: MediaFile, ctx: ExportContext): Promise<Fix | undefined> {
   const fix = await fixFor(job, file, ctx);
   if (fix === undefined || job.config.gpx_overwrite) return fix;
-  const seed = job.config.write === 'copy' ? undefined : await seedXmp(file, derivedPath(ctx, METADATA_TYPE, job.instanceId, file, '.xmp'));
+  const seed = job.config.write === 'copy' ? undefined : await seedXmp(file, sidecarOut(job, ctx, file));
   if (!(await job.deps.hasPosition(seed === undefined ? [file.path] : [file.path, seed]))) return fix;
-  sayOnce(job, ctx, onceKey('own-position'),'A file that already has a GPS position keeps it; the track geotags only the others (turn on "Let a track replace the camera’s position" to change that)');
+  sayOnce(job, ctx, onceKey('own-position'), 'A file that already has a GPS position keeps it; the track geotags only the others (turn on "Let a track replace the camera’s position" to change that)');
   return undefined;
 }
 
@@ -381,24 +385,35 @@ async function stampOf(job: Job, file: MediaFile, ctx: ExportContext): Promise<S
   };
 }
 
-/** The `.xmp` the camera made for `file` (the one under its stem), found beside it or on the card, or undefined. */
+/** Where `file`'s sidecar goes: `<stem>.xmp`, or with `sidecar_naming: full` `<file>.<ext>.xmp` as darktable names it (R602). */
+const sidecarOut = (job: Job, ctx: ExportContext, file: MediaFile): string =>
+  derivedPath(ctx, METADATA_TYPE, job.instanceId, file, job.config.sidecar_naming === 'full' ? `${path.posix.extname(file.relpath)}.xmp` : '.xmp');
+
+/**
+ * Whether `xmp` is an `.xmp` that belongs to `file`, under either name a sidecar can have (R602): its stem (`IMG_0001.xmp`) or
+ * its whole name (`IMG_0001.CR3.xmp`). `parse` is the path module of the place `xmp` is named in (a relpath is POSIX, a work-dir
+ * path is the platform's).
+ */
+function isXmpOf(file: MediaFile, xmp: string, parse: typeof path.parse): boolean {
+  const { name, ext } = parse(xmp);
+  const { name: stem, base } = path.posix.parse(file.relpath);
+  return ext.toLowerCase() === '.xmp' && [stem, base].some((owner) => owner.toLowerCase() === name.toLowerCase());
+}
+
+/** The `.xmp` the camera (or another program) made for `file`, under its stem or its whole name, found beside it or on the card, or undefined. */
 async function cameraXmp(file: MediaFile): Promise<string | undefined> {
-  const stem = path.posix.parse(file.relpath).name.toLowerCase();
-  const listed = (file.sidecars ?? []).find((relpath) => path.posix.extname(relpath).toLowerCase() === '.xmp' && path.posix.parse(relpath).name.toLowerCase() === stem);
+  const listed = (file.sidecars ?? []).find((relpath) => isXmpOf(file, relpath, path.posix.parse));
   if (listed === undefined) return undefined;
   return (await existingSource(sidecarSources(file, listed)))?.path;
 }
 
 /**
  * The `.xmp` a new sidecar of `file` starts from: one an earlier stamp instance already made for it (the stage lists it in
- * `derivedSidecars`; a second instance's sidecar replaces the first's under that name, so it must carry what the first said),
- * else the camera's. Not `out` itself: that is this instance's own sidecar from an earlier run.
+ * `derivedSidecars`; a second instance's sidecar replaces the first's under that name, so it must carry what the first said,
+ * whichever of the two names it has), else the camera's. Not `out` itself: that is this instance's own sidecar from an earlier run.
  */
 async function seedXmp(file: MediaFile, out: string): Promise<string | undefined> {
-  const stem = path.parse(file.relpath).name.toLowerCase();
-  const earlier = (file.derivedSidecars ?? []).find(
-    (made) => made !== out && path.extname(made).toLowerCase() === '.xmp' && path.parse(made).name.toLowerCase() === stem,
-  );
+  const earlier = (file.derivedSidecars ?? []).find((made) => made !== out && isXmpOf(file, made, path.parse));
   if (earlier !== undefined && (await existingSource([earlier])) !== undefined) return earlier;
   return cameraXmp(file);
 }
@@ -418,7 +433,7 @@ async function removingUnlessFinished(out: string, body: () => Promise<void>): P
 async function makeSidecar(job: Job, file: MediaFile, stamp: Stamp, ctx: ExportContext): Promise<SidecarOutput> {
   // The sidecar never reads the file, but a file the card no longer has (a pulled card) is that file's failure, not a stamp for nothing.
   await access(file.path, constants.R_OK);
-  const out = derivedPath(ctx, METADATA_TYPE, job.instanceId, file, '.xmp');
+  const out = sidecarOut(job, ctx, file);
   await mkdir(path.dirname(out), { recursive: true });
   await removingUnlessFinished(out, async () => {
     const seed = await seedXmp(file, out);
@@ -455,7 +470,7 @@ async function* transformOne(job: Job, file: MediaFile, ctx: ExportContext): Asy
   if ((file.kind !== 'photo' && file.kind !== 'video') || ctx.cancelled()) return;
   const stamp = await stampOf(job, file, ctx);
   if (stampArgs(stamp, false).length === 0) {
-    sayOnce(job, ctx, onceKey('nothing'),'The metadata stamp has nothing to write for a file (no artist, copyright, keywords, tags or position); such files pass through');
+    sayOnce(job, ctx, onceKey('nothing'), 'The metadata stamp has nothing to write for a file (no artist, copyright, keywords, tags or position); such files pass through');
   } else {
     yield job.config.write === 'copy' ? await makeCopy(job, file, stamp, ctx) : await makeSidecar(job, file, stamp, ctx);
   }

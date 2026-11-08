@@ -3,6 +3,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
+import { SysError } from '../sys.ts';
 import { stemKey } from './frames.ts';
 import { advance, barOf, copyArgs as mergedCopyArgs, copyMetadata, mergeDeps, mergeInto, passThrough, relpathWith, shotsOf, usedLine, yieldMerge } from './merge-common.ts';
 import type { Bar, Labels, MergeDeps, MergeRun, Merged, Shot } from './merge-common.ts';
@@ -18,8 +19,10 @@ import { runTool } from './tools.ts';
  * and with `keep_original` off the pictures it used are dropped for it.
  *
  * Like the HDR merge it takes one picture per stem (R539): the JPEG of a RAW+JPEG pair, else the largest JPEG embedded in the RAW.
- * Unlike it, a sequence Hugin cannot join (too few control points) FAILS: the brief says so, and a panorama that is half a
- * panorama is not worth keeping. A throw before the yields leaves every original flowing on (R570).
+ * A sequence that does not form a panorama (too few control points, pictures nothing joins, a canvas or a crop Hugin cannot work
+ * out) is not a failure either: its pictures pass through untouched with one warning (R599, the owner's call of 2026-11-08; a burst
+ * of ordinary shots must not make every job `partial`). A tool that crashes, runs out of time or fails to stitch still FAILS the
+ * sequence, and a throw before the yields leaves every original flowing on (R570).
  */
 
 export const PANORAMA_TYPE = 'panorama';
@@ -52,6 +55,8 @@ export const STITCH_TIMEOUT_MS = 60 * 60 * 1000;
 export const STEPS = 6;
 /** The fewest control points Hugin's own `cpclean` accepts for a panorama ("Panorama should contain at least 3 control point"). */
 const MIN_CONTROL_POINTS = 3;
+/** The fewest pictures a panorama has: the type's group default (`min_files` 2) and what the optimised project must still hold. */
+const MIN_PICTURES = 2;
 
 // --- The arguments ---------------------------------------------------------------------------------------
 
@@ -234,7 +239,23 @@ async function step(chain: Chain, n: number, label: string, work: () => Promise<
 }
 
 /**
- * Fails the sequence, in Hugin's words, when the control points do not join all the pictures: the optimiser would place the
+ * The pictures do not form a panorama (R599, the owner's call of 2026-11-08): too few control points, pictures that nothing
+ * joins, a project the optimiser leaves with a single picture, a canvas or a crop Hugin cannot work out. It is not a tool failure:
+ * the sequence passes through untouched with one warning. A tool that crashes, runs out of time or fails to stitch is still a
+ * failure.
+ */
+class NotAPanorama extends Error {}
+
+/** The unfinished sequence is declined: one warning naming the first file and the reason, the bar moved by the group's size. */
+function declined(run: MergeRun, reason: string): undefined {
+  const { group, bar, ctx } = run;
+  ctx.log('warn', `${LABELS.label}: ${group[0]!.relpath} and ${group.length - 1} more are left as they are, they do not form a panorama: ${reason}`);
+  advance(bar, ctx, 1);
+  return undefined;
+}
+
+/**
+ * Declines the sequence, in Hugin's words, when the control points do not join all the pictures: the optimiser would place the
  * unjoined ones wherever, and the stitch would be a collage. `said` is what `cpclean` printed about control points.
  */
 async function requireJoined(chain: Chain, pictures: number, said: string[]): Promise<void> {
@@ -243,7 +264,27 @@ async function requireJoined(chain: Chain, pictures: number, said: string[]): Pr
   const hugin = said.at(-1);
   const points = facts.controlPoints === 1 ? '1 control point' : `${facts.controlPoints} control points`;
   const message = `too few control points to join the pictures (${points}, ${facts.joined} of ${pictures} pictures joined)`;
-  throw new Error(hugin === undefined ? message : `${message}: ${hugin}`);
+  throw new NotAPanorama(hugin === undefined ? message : `${message}: ${hugin}`);
+}
+
+/** Declines the sequence when the optimised project holds fewer pictures than a panorama needs (the `min_files` of the type's group defaults). */
+async function requireOptimised(chain: Chain): Promise<void> {
+  const { images } = readProject(await readFile(projectAfter(chain, 4), 'utf8'));
+  if (images < MIN_PICTURES) throw new NotAPanorama(`only ${images} picture${images === 1 ? ' is' : 's are'} left in the optimised project (a panorama needs at least ${MIN_PICTURES})`);
+}
+
+/**
+ * `pano_modify` (the canvas, then the crop): a non-zero exit means Hugin could not frame these pictures, which is the sequence not
+ * being a panorama. A timeout, a crash by a signal and a missing binary are failures, as for every other step.
+ */
+async function framing(chain: Chain, args: string[]): Promise<void> {
+  try {
+    await tool(chain, 'pano_modify', args);
+  } catch (e) {
+    const exited = e instanceof Error && e.cause instanceof SysError && e.cause.code !== null && !chain.ctx.cancelled();
+    if (exited) throw new NotAPanorama(e.message, { cause: e });
+    throw e;
+  }
 }
 
 /**
@@ -252,11 +293,12 @@ async function requireJoined(chain: Chain, pictures: number, said: string[]): Pr
  */
 async function frame(chain: Chain): Promise<void> {
   const { job } = chain;
-  await tool(chain, 'pano_modify', canvasArgs(projectAfter(chain, 4), projectAfter(chain, '5a'), job.config));
+  await framing(chain, canvasArgs(projectAfter(chain, 4), projectAfter(chain, '5a'), job.config));
   const { canvas } = readProject(await readFile(projectAfter(chain, '5a'), 'utf8'));
-  const capped = canvas === undefined ? undefined : cappedCanvas(canvas, job.config.max_width);
-  if (capped !== undefined) chain.ctx.log('info', `Panorama: ${chain.first.relpath}: the canvas would be ${canvas!.width} pixels wide, scaled down to ${capped}`);
-  await tool(chain, 'pano_modify', cropArgs(projectAfter(chain, '5a'), projectAfter(chain, 5), capped));
+  if (canvas === undefined || canvas.width < 1 || canvas.height < 1) throw new NotAPanorama('Hugin worked out no canvas for the pictures');
+  const capped = cappedCanvas(canvas, job.config.max_width);
+  if (capped !== undefined) chain.ctx.log('info', `Panorama: ${chain.first.relpath}: the canvas would be ${canvas.width} pixels wide, scaled down to ${capped}`);
+  await framing(chain, cropArgs(projectAfter(chain, '5a'), projectAfter(chain, 5), capped));
 }
 
 /** Runs the six steps over the pictures; the stitched JPEG is left at `<scratch>/pano.jpg`. */
@@ -273,7 +315,10 @@ async function runChain(chain: Chain, pictures: readonly Shot[]): Promise<string
     await tool(chain, 'cpclean', cpcleanArgs(project(2), project(3)), { onProgress: guard, onStderr: guard });
     await requireJoined(chain, pictures.length, said);
   });
-  await step(chain, 4, 'positions', () => tool(chain, 'autooptimiser', optimiseArgs(project(3), project(4))));
+  await step(chain, 4, 'positions', async () => {
+    await tool(chain, 'autooptimiser', optimiseArgs(project(3), project(4)));
+    await requireOptimised(chain);
+  });
   await step(chain, 5, 'canvas and crop', () => frame(chain));
   await step(chain, 6, 'stitching', () => tool(chain, 'hugin_executor', stitchArgs(project(5), prefix), { timeoutMs: STITCH_TIMEOUT_MS }));
   return `${prefix}.jpg`;
@@ -301,7 +346,13 @@ async function stitch(job: Job, run: MergeRun, scratch: string): Promise<MediaFi
   const first = group[0]!;
   const { shots, unusable } = await shotsOf({ deps: job.deps, labels: LABELS, ctx, prepare: (raw, image) => lensOnto(job, raw, image, ctx) }, group, scratch);
   if (unusable.length > 0) return passThrough(LABELS, group, `${unusable.join(', ')} gives no picture Hugin reads (a RAW with no embedded JPEG, a video, or a format it cannot decode)`, bar, ctx);
-  const stitched = await runChain({ job, first, scratch, bar, ctx }, shots);
+  let stitched: string;
+  try {
+    stitched = await runChain({ job, first, scratch, bar, ctx }, shots);
+  } catch (e) {
+    if (e instanceof NotAPanorama) return declined(run, e.message);
+    throw e;
+  }
   if (!(await stat(stitched).catch(() => undefined))?.isFile()) throw new Error('hugin_executor wrote no picture');
   await rename(stitched, out);
   await copyMetadata(job.deps, LABELS, first, out, ctx, 1);

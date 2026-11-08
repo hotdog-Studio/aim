@@ -458,19 +458,19 @@ describe('panorama transformer', () => {
   });
 });
 
-describe('a sequence Hugin cannot join', () => {
-  /** Runs a group that must fail and returns what it handed back before the throw. */
-  async function failing(group: MediaFile[]): Promise<{ handed: Array<Partial<MediaFile>>; error: Error }> {
-    const handed: Array<Partial<MediaFile>> = [];
-    try {
-      for await (const made of make().transform(group.map((f) => structuredClone(f)), ctx)) handed.push(made);
-    } catch (e) {
-      return { handed, error: e as Error };
-    }
-    throw new Error('the sequence did not fail');
+describe('pictures that do not form a panorama pass through (R599)', () => {
+  const FIRST = 'DCIM/100CANON/IMG_0001.JPG';
+  /** The one warning a declined sequence leaves, for `reason`: it names the first file and how many more were left. */
+  const warning = (more: number, reason: string): string => `warn: Panorama: ${FIRST} and ${more} more are left as they are, they do not form a panorama: ${reason}`;
+
+  /** Runs a sequence that must be declined: nothing is handed back (the stage leaves every original as it is, R570), nothing throws, no work file is left. */
+  async function declined(group: MediaFile[]): Promise<void> {
+    expect(await run(make(), group)).toEqual([]);
+    expect(ctx.progressCalls.reduce((sum, [bytes]) => sum + bytes, 0)).toBe(group.reduce((sum, f) => sum + f.size, 0));
+    await expect(readdir(outputDirOf())).resolves.toEqual([]);
   }
 
-  it('fails the group with Hugin\'s words when cpfind finds no control points, handing back nothing and leaving no work files', async () => {
+  it('lets the pictures through with one warning in Hugin\'s words when cpfind finds no control points', async () => {
     world.pairs = [];
     // What the real cpclean prints for frames that share nothing (Hugin 2022.0, lane run): statistics and the unconnected pairs on
     // stdout, "at least 3 control point" on stderr, which `runTool` hands over as it is written (ledger 111), so Hugin's own
@@ -485,24 +485,23 @@ describe('a sequence Hugin cannot join', () => {
       'Written output to p2.pto',
     ];
     world.cpcleanErr = ['Panorama should contain at least 3 control point'];
-    const { handed, error } = await failing(await sequence(3));
-    expect(error.message).toBe('too few control points to join the pictures (0 control points, 1 of 3 pictures joined): Panorama should contain at least 3 control point');
-    expect(handed).toEqual([]);
+    await declined(await sequence(3));
+    expect(ctx.logs).toEqual([warning(2, 'too few control points to join the pictures (0 control points, 1 of 3 pictures joined): Panorama should contain at least 3 control point')]);
     expect(calls.map((c) => c.cmd)).toEqual(['pto_gen', 'cpfind', 'cpclean']);
-    await expect(readdir(outputDirOf())).resolves.toEqual([]);
   });
 
   it('does not quote cpclean\'s statistics as the reason, only what it says about unconnected pictures', async () => {
     world.pairs = [[0, 1]];
     world.cpcleanSays = ['Removed 2 control points in step 1', 'Removed 1 control points in step 2', 'Written output to p3.pto'];
-    const { error } = await failing(await sequence(3));
-    expect(error.message).toBe('too few control points to join the pictures (2 control points, 2 of 3 pictures joined)');
+    await declined(await sequence(3));
+    expect(ctx.logs).toEqual([warning(2, 'too few control points to join the pictures (2 control points, 2 of 3 pictures joined)')]);
   });
 
-  it('fails the group when the control points join only some of the pictures', async () => {
+  it('lets the pictures through when the control points join only some of them', async () => {
     world.pairs = [[0, 1]];
-    const { error } = await failing(await sequence(3));
-    expect(error.message).toMatch(/^too few control points to join the pictures \(2 control points, 2 of 3 pictures joined\)$/);
+    await declined(await sequence(3));
+    expect(ctx.logs).toHaveLength(1);
+    expect(ctx.logs[0]).toMatch(/\(2 control points, 2 of 3 pictures joined\)$/);
     expect(calls.map((c) => c.cmd)).not.toContain('autooptimiser');
   });
 
@@ -516,19 +515,75 @@ describe('a sequence Hugin cannot join', () => {
       }
       return result;
     };
-    const { error, handed } = await failing(await sequence(2));
-    expect(error.message).toBe('too few control points to join the pictures (2 control points, 2 of 2 pictures joined)');
-    expect(handed).toEqual([]);
+    await declined(await sequence(2));
+    expect(ctx.logs).toEqual([warning(1, 'too few control points to join the pictures (2 control points, 2 of 2 pictures joined)')]);
     expect(calls.map((c) => c.cmd)).not.toContain('autooptimiser');
   });
 
-  it('fails the group when the whole sequence has fewer control points than the minimum of 3 Hugin\'s cpclean asks for', async () => {
+  it('lets two pictures through when the whole sequence has fewer control points than the minimum of 3 Hugin\'s cpclean asks for, and stitches them with 4', async () => {
     world.pairs = [[0, 1]];
-    const { error } = await failing(await sequence(2));
-    expect(error.message).toMatch(/\(2 control points, 2 of 2 pictures joined\)/);
+    await declined(await sequence(2));
+    expect(ctx.logs[0]).toMatch(/\(2 control points, 2 of 2 pictures joined\)/);
+    ctx.logs.length = 0;
     world.pairs = [[0, 1], [0, 1]];
     expect((await run(make(), await sequence(2))).at(-1)!.variant).toBe('panorama');
+    expect(ctx.logs.some((l) => l.startsWith('warn:'))).toBe(false);
   });
+
+  it('lets the pictures through when fewer than two are left in the optimised project', async () => {
+    tools = async (call) => {
+      if (call.cmd === 'autooptimiser') {
+        await writeFile(outputOf(call.args), 'p f1 w1276 h464 v124 k0\ni w800 h600 f0 n"only.JPG"');
+        return ok;
+      }
+      return fakeTools(call);
+    };
+    await declined(await sequence(3));
+    expect(ctx.logs).toEqual([warning(2, 'only 1 picture is left in the optimised project (a panorama needs at least 2)')]);
+    expect(calls.map((c) => c.cmd)).not.toContain('pano_modify');
+  });
+
+  it('lets the pictures through when pano_modify cannot frame them: a canvas that fails, a canvas with no size, a crop that fails', async () => {
+    const exitsOn = (match: (args: string[]) => boolean) => async (call: Call): Promise<StreamResult> => {
+      if (call.cmd === 'pano_modify' && match(call.args)) throw new SysError(call.cmd, call.args, 1, 'pano_modify: cannot work out the area');
+      return fakeTools(call);
+    };
+    tools = exitsOn((args) => args.includes('--canvas=AUTO'));
+    await declined(await sequence(3));
+    expect(ctx.logs).toEqual([warning(2, 'pano_modify exited with code 1: pano_modify: cannot work out the area')]);
+
+    ctx.logs.length = 0;
+    ctx.progressCalls.length = 0;
+    tools = exitsOn((args) => args.includes('--crop=AUTO'));
+    await declined(await sequence(3));
+    expect(ctx.logs).toEqual([warning(2, 'pano_modify exited with code 1: pano_modify: cannot work out the area')]);
+
+    ctx.logs.length = 0;
+    ctx.progressCalls.length = 0;
+    tools = async (call) => {
+      if (call.cmd === 'pano_modify' && call.args.includes('--canvas=AUTO')) {
+        await writeFile(outputOf(call.args), 'i w800 h600 f0 n"a.JPG"');
+        return ok;
+      }
+      return fakeTools(call);
+    };
+    await declined(await sequence(3));
+    expect(ctx.logs).toEqual([warning(2, 'Hugin worked out no canvas for the pictures')]);
+    expect(calls.map((c) => c.cmd)).not.toContain('hugin_executor');
+  });
+});
+
+describe('a sequence the tools fail on is still a failure', () => {
+  /** Runs a group that must fail and returns what it handed back before the throw. */
+  async function failing(group: MediaFile[]): Promise<{ handed: Array<Partial<MediaFile>>; error: Error }> {
+    const handed: Array<Partial<MediaFile>> = [];
+    try {
+      for await (const made of make().transform(group.map((f) => structuredClone(f)), ctx)) handed.push(made);
+    } catch (e) {
+      return { handed, error: e as Error };
+    }
+    throw new Error('the sequence did not fail');
+  }
 
   it('fails the group with the optimiser\'s own words when autooptimiser refuses the project', async () => {
     tools = async (call) => {
@@ -553,6 +608,7 @@ describe('a sequence Hugin cannot join', () => {
     expect(error.message).toMatch(/hugin_executor exited with code 1: enblend: error: unsupported image/);
     expect(handed).toEqual([]);
     await expect(readdir(outputDirOf())).resolves.toEqual([]);
+    expect(ctx.logs.filter((l) => l.startsWith('warn:'))).toEqual([]);
   });
 
   it('fails the group when the stitch writes no picture', async () => {
@@ -571,13 +627,27 @@ describe('a sequence Hugin cannot join', () => {
     await expect(readdir(outputDirOf())).resolves.toEqual([]);
   });
 
-  it('fails the group when a tool runs out of time', async () => {
+  it('fails the group when a tool runs out of time, and when pano_modify does', async () => {
     tools = async (call) => {
       if (call.cmd === 'cpfind') throw new SysError(call.cmd, call.args, null, '', 'cpfind timed out after 1200000ms');
       return fakeTools(call);
     };
+    expect((await failing(await sequence(3))).error.message).toMatch(/cpfind timed out after 1200000ms/);
+    tools = async (call) => {
+      if (call.cmd === 'pano_modify') throw new SysError(call.cmd, call.args, null, '', 'pano_modify timed out after 1200000ms');
+      return fakeTools(call);
+    };
+    expect((await failing(await sequence(3))).error.message).toMatch(/pano_modify timed out after 1200000ms/);
+    expect(ctx.logs.filter((l) => l.startsWith('warn:'))).toEqual([]);
+  });
+
+  it('fails the group when pano_modify crashes (killed by a signal), which is not a refusal', async () => {
+    tools = async (call) => {
+      if (call.cmd === 'pano_modify') throw new SysError(call.cmd, call.args, null, 'Segmentation fault', `${call.cmd} failed`);
+      return fakeTools(call);
+    };
     const { error } = await failing(await sequence(3));
-    expect(error.message).toMatch(/cpfind timed out after 1200000ms/);
+    expect(error.message).toBe('pano_modify could not run: Segmentation fault');
   });
 
   it('fails the group when a picture is gone, without running a tool', async () => {

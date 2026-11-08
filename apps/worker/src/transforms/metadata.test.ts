@@ -72,7 +72,7 @@ async function gpxDir(name: string, points: Array<[string, number, number, numbe
 
 describe('the config', () => {
   it('defaults to a sidecar stamp with no fields, a 300 s gap and no tracks folder', () => {
-    expect(MetadataConfigSchema.parse({})).toEqual({ artist: '', copyright: '', keywords: [], job_tags: false, gpx_overwrite: false, max_gap_s: 300, write: 'sidecar' });
+    expect(MetadataConfigSchema.parse({})).toEqual({ artist: '', copyright: '', keywords: [], job_tags: false, gpx_overwrite: false, max_gap_s: 300, write: 'sidecar', sidecar_naming: 'stem' });
     expect(metadataTransformer).toMatchObject({ pluginKind: 'transformer', typeId: 'metadata', displayName: 'Metadata stamp' });
   });
 
@@ -83,6 +83,7 @@ describe('the config', () => {
     expect(properties.keywords).toMatchObject({ type: 'array', items: { type: 'string' } });
     expect(properties.gpx_dir).toMatchObject({ widget: 'dir' });
     expect(properties.write).toMatchObject({ enum: ['sidecar', 'copy'] });
+    expect(properties.sidecar_naming).toMatchObject({ enum: ['stem', 'full'], default: 'stem', title: 'Sidecar name' });
   });
 });
 
@@ -332,6 +333,87 @@ describe('a sidecar stamp', () => {
     });
     await expect(run(await photo(), { artist: 'Jane' }, type)).rejects.toThrow('cancelled');
     expect(existsSync(path.join(ctx.workDir, 'metadata-stamp', 'DCIM', '100MSDCF', 'JPG', 'original', 'IMG_0001.xmp'))).toBe(false);
+  });
+});
+
+describe('sidecar_naming (R602)', () => {
+  const XMP = (settings: string): string =>
+    `<?xpacket begin="\uFEFF" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="${settings}"/></rdf:RDF></x:xmpmeta><?xpacket end="w"?>`;
+  const where = (sidecar: SidecarOutput): string => path.relative(ctx.workDir, sidecar.path).split(path.sep).join('/');
+
+  it('writes <stem>.xmp by default and when asked for stem', async () => {
+    const file = await photo('DCIM/100/IMG_0001.CR3');
+    expect(where(sidecarsOf(await run(file, { artist: 'Jane' }))[0]!)).toBe('metadata-stamp/DCIM/100/CR3/original/IMG_0001.xmp');
+    expect(where(sidecarsOf(await run(file, { artist: 'Jane', sidecar_naming: 'stem' }))[0]!)).toBe('metadata-stamp/DCIM/100/CR3/original/IMG_0001.xmp');
+  });
+
+  it('writes <file>.<ext>.xmp, as darktable does, with full, keeping the extension as the card spells it', async () => {
+    const raw = await photo('DCIM/100/IMG_0001.CR3');
+    const [sidecar] = sidecarsOf(await run(raw, { artist: 'Jane Doe', sidecar_naming: 'full' }));
+    expect(where(sidecar!)).toBe('metadata-stamp/DCIM/100/CR3/original/IMG_0001.CR3.xmp');
+    expect(sidecar).toMatchObject({ role: 'sidecar' });
+    expect((await tagsOf(sidecar!.path))['XMP-dc:Creator']).toBe('Jane Doe');
+    const lower = await photo('DCIM/100/IMG_0002.jpg');
+    expect(where(sidecarsOf(await run(lower, { artist: 'Jane', sidecar_naming: 'full' }))[0]!)).toBe('metadata-stamp/DCIM/100/jpg@lll/original/IMG_0002.jpg.xmp');
+  });
+
+  it('gives a RAW+JPEG pair two sidecars of different names with full, where stem makes both IMG_0001.xmp', async () => {
+    const [raw, jpg] = [await photo('DCIM/100/IMG_0001.CR3'), await photo('DCIM/100/IMG_0001.JPG')];
+    const names = async (sidecar_naming: 'stem' | 'full') =>
+      [...sidecarsOf(await run(raw, { artist: 'Jane', sidecar_naming })), ...sidecarsOf(await run(jpg, { artist: 'Jane', sidecar_naming }))].map((s) => path.basename(s.path));
+    expect(await names('stem')).toEqual(['IMG_0001.xmp', 'IMG_0001.xmp']);
+    expect(await names('full')).toEqual(['IMG_0001.CR3.xmp', 'IMG_0001.JPG.xmp']);
+  });
+
+  it('writes nothing different for a stamped copy: the name is a sidecar\'s', async () => {
+    const [, copy] = filesOf(await run(await photo(), { write: 'copy', artist: 'Jane', sidecar_naming: 'full' }));
+    expect(path.basename(copy!.path)).toBe('IMG_0001.JPG');
+  });
+
+  describe('the seed reads whichever of the two names the camera or an earlier stamp left (R602)', () => {
+    const cardXmp = async (name: string, exposure: string): Promise<void> => {
+      await writeFile(path.join(dir, 'card', 'DCIM', '100MSDCF', name), XMP(exposure));
+    };
+
+    it.each([
+      ['stem', 'IMG_0001.xmp'],
+      ['stem', 'IMG_0001.JPG.xmp'],
+      ['full', 'IMG_0001.xmp'],
+      ['full', 'IMG_0001.JPG.xmp'],
+    ] as const)('with %s naming, starts from the card\'s %s', async (sidecar_naming, name) => {
+      const file = await photo(RELPATH, { sidecars: [`DCIM/100MSDCF/${name}`] });
+      await cardXmp(name, '+0.65');
+      const [sidecar] = sidecarsOf(await run(file, { artist: 'Jane', sidecar_naming }));
+      const tags = await tagsOf(sidecar!.path);
+      expect(tags['XMP-crs:Exposure2012']).toBe('+0.65');
+      expect(tags['XMP-dc:Creator']).toBe('Jane');
+    });
+
+    it('does not start from the xmp of another file, whichever name it has', async () => {
+      const file = await photo(RELPATH, { sidecars: ['DCIM/100MSDCF/IMG_0002.JPG.xmp', 'DCIM/100MSDCF/IMG_0001.CR3.xmp'] });
+      await cardXmp('IMG_0002.JPG.xmp', '+1');
+      await cardXmp('IMG_0001.CR3.xmp', '+2');
+      const [sidecar] = sidecarsOf(await run(file, { artist: 'Jane', sidecar_naming: 'full' }));
+      expect((await tagsOf(sidecar!.path))['XMP-crs:Exposure2012']).toBeUndefined();
+    });
+
+    it('starts a second instance from the first one\'s sidecar whichever name each writes', async () => {
+      const file = await photo();
+      const [first] = sidecarsOf(await run(file, { keywords: ['from-first'], sidecar_naming: 'stem' }, metadataTransformer, 'a'));
+      const [second] = sidecarsOf(await run({ ...file, derivedSidecars: [first!.path] }, { keywords: ['from-second'], sidecar_naming: 'full' }, metadataTransformer, 'b'));
+      expect(path.basename(second!.path)).toBe('IMG_0001.JPG.xmp');
+      expect([...((await tagsOf(second!.path))['XMP-dc:Subject'] as string[])].sort((a, b) => a.localeCompare(b))).toEqual(['from-first', 'from-second']);
+      const [third] = sidecarsOf(await run({ ...file, derivedSidecars: [second!.path] }, { keywords: ['from-third'], sidecar_naming: 'stem' }, metadataTransformer, 'c'));
+      expect([...((await tagsOf(third!.path))['XMP-dc:Subject'] as string[])].sort((a, b) => a.localeCompare(b))).toEqual(['from-first', 'from-second', 'from-third']);
+    });
+
+    it('does not start from its own earlier sidecar on a rerun, with full as with stem', async () => {
+      const file = await photo();
+      const [first] = sidecarsOf(await run(file, { keywords: ['once'], sidecar_naming: 'full' }, metadataTransformer, 'a'));
+      const [again] = sidecarsOf(await run({ ...file, derivedSidecars: [first!.path] }, { keywords: ['once'], sidecar_naming: 'full' }, metadataTransformer, 'a'));
+      expect(again!.path).toBe(first!.path);
+      expect((await tagsOf(again!.path))['XMP-dc:Subject']).toBe('once');
+    });
   });
 });
 

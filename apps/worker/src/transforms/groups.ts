@@ -1,6 +1,7 @@
 import path from 'node:path';
+import { RAW_EXTENSIONS } from '@aim/core/layout';
 import type { MediaFile, ResolvedGroup } from '@aim/core/plugins';
-import { stemKey } from './frames.ts';
+import { extOf, stemKey } from './frames.ts';
 
 /**
  * Forms the groups of a grouped transform (Task 109, R538): which of the files an instance applies to belong together. A file
@@ -55,12 +56,28 @@ export function autoGapS(times: ReadonlyArray<number | undefined>): number {
   return AUTO_GAP_FACTOR * (medianOf(intervals) ?? 0);
 }
 
-/**
- * Which camera shot the file: the make and model, as the dates phase read them. A file that carries neither (a camera JPEG
- * stripped of its Make and Model beside its RAW) is a camera of its own, so `same_camera` splits it from the RAWs around it; the
- * owner's check on real files settles whether any camera does that, and `same_camera: false` is the way round it.
- */
+/** Which camera shot the file: the make and model, as the dates phase read them. */
 const cameraKey = (file: MediaFile): string => `${file.make ?? ''}\n${file.camera ?? ''}`;
+
+const namesCamera = (file: MediaFile): boolean => (file.make ?? '') !== '' || (file.camera ?? '') !== '';
+
+/**
+ * The camera key `same_camera` splits by (R601). A file that names no camera is a camera of its own, with one exception: a
+ * picture that shares its folder and stem with a RAW that does name one (a camera JPEG stripped of its Make and Model beside its
+ * RAW) takes the RAW's, so the pair stays one shot instead of being cut in two. A file that names a camera keeps it, and a stray
+ * file with no RAW of its stem is still split from the cameras around it; `same_camera: false` is the way round that.
+ */
+function cameraKeyOf(files: readonly MediaFile[]): (file: MediaFile) => string {
+  const raws = new Map<string, MediaFile>();
+  for (const file of files) {
+    const stem = stemKey(file.relpath);
+    if (RAW_EXTENSIONS.has(extOf(file.relpath)) && namesCamera(file) && !raws.has(stem)) raws.set(stem, file);
+  }
+  return (file) => {
+    const raw = namesCamera(file) ? undefined : raws.get(stemKey(file.relpath));
+    return cameraKey(raw ?? file);
+  };
+}
 
 /** Cuts `files` (in order) into runs: a file starts a new run unless `joins` says it continues the current one. */
 function splitRuns(files: readonly MediaFile[], joins: (run: readonly MediaFile[], next: MediaFile) => boolean): MediaFile[][] {
@@ -112,6 +129,13 @@ function numberedJoins(run: readonly MediaFile[], next: MediaFile): boolean {
  * Whether `next` continues a series the camera marks but does not number: close in time, and for an exposure bracket an offset the
  * series does not have yet. A focus bracket has no offset to tell its shots apart (a Canon focus bracket leaves the compensation
  * at 0 on every shot), so its shots join on time alone (R578): the same kind, the same camera (the caller's partition), the gap.
+ *
+ * Two known edges, documented rather than coded (ledger B1-1, B1-2; the operator-facing sentences are in docs/operations.md): the
+ * gap is measured between neighbours, so a run is bounded by the time between its shots and not by its total span, and an
+ * unmarked stray shot that carries a new offset within the gap joins a marked series (`offsetJoins`); and two focus brackets
+ * shot less than the gap apart (5 s unless set) are one run, because nothing in a focus bracket's tags tells where one ends and
+ * the next begins. A `max_gap_s` larger than the spacing inside a bracket and smaller than the pause between two brackets
+ * separates them.
  */
 function markedJoins(run: readonly MediaFile[], next: MediaFile, gap: number): boolean {
   if ((secondsBetween(run.at(-1)!, next) ?? Infinity) > gap) return false;
@@ -186,7 +210,7 @@ function runsOf(part: readonly MediaFile[], group: ResolvedGroup): MediaFile[][]
 export function formGroups(files: readonly MediaFile[], group: ResolvedGroup): MediaFile[][] {
   const ordered = orderFiles(files);
   const position = new Map(ordered.map((f, i) => [f, i]));
-  const parts = group.same_camera ? [...Map.groupBy(ordered, cameraKey).values()] : [ordered];
+  const parts = group.same_camera ? [...Map.groupBy(ordered, cameraKeyOf(ordered)).values()] : [ordered];
   return parts
     .flatMap((part) => runsOf(part, group))
     .filter((run) => run.length >= group.min_files)
