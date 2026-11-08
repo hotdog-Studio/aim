@@ -789,8 +789,9 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
 ### Network cameras (PTP/IP)
 
 A camera on Wi-Fi or Ethernet is added by address: Settings → Sources → the camera instance →
-**Network cameras**. Enter `host` or `host:port`, one per line or separated by commas; IPv6 as
-`[address]:port`. AIM polls each with `gphoto2 --port ptpip:<address> --summary`, and from there the
+**Network cameras**. Enter `host` or `host:port`, one address per line (the field is a list; a list
+saved earlier as text, with commas, reads as the same list); IPv6 as `[address]:port`. AIM polls each
+with `gphoto2 --port ptpip:<address> --summary`, and from there the
 camera is a camera like any other: the same folders check, downloads, one job at a time. USB cameras
 need no entry. An address another camera instance already lists is refused when you save.
 
@@ -804,18 +805,23 @@ need no entry. An address another camera instance already lists is refused when 
   asked again after 30 seconds, then 60, 120 and 300 while it stays silent, and the log has one line
   when the silence begins and one when it ends. It raises no error notification. When it answers, it
   is imported as if just plugged in.
-- AIM has no USB port to watch for a network camera, so an idle one (no session open, so no job
-  running; not busy or unreachable) is asked again every 300 seconds after its last answer. That is a
-  camera whose import is `Done`, one that turned out not to be a camera, or one that failed. A camera
-  shown as `Waiting` (auto-import off, no destinations, or a new card held for its rules) keeps the
-  session its check opened, so it is not asked again until it is released. One that answers as before
-  changes nothing. One that is silent is held as `Camera not reachable` and asked again on the
-  back-off above; when it answers, it is checked and imported as if just plugged in. A camera that is
-  asleep when a probe comes is therefore imported within about five minutes of waking, and one that
-  never sleeps is asked once every five minutes (about as often as a silent one is tried). A camera
-  that sleeps and wakes again between two probes is never seen silent: it answers as before, so
-  nothing new is noticed until you import by hand. Nothing is asked while a job runs or while the
-  camera is held busy.
+- AIM has no USB port to watch for a network camera, so an idle one (no job running; not busy or
+  unreachable) is asked again every **Re-probe idle network cameras after (s)** seconds after its
+  last answer (`reprobe_s` on the camera instance: 300 by default, 60 to 3600). That is a camera whose
+  import is `Done`, one that turned out not to be a camera, one that failed, and one shown as
+  `Waiting` (auto-import off, no destinations, or a new card held for its rules), whose session from
+  the check does not keep it from being asked. One that answers as before changes nothing, a waiting
+  camera stays waiting. One that is silent is held as `Camera not reachable`, a waiting camera lets
+  go of its session, and it is asked again on the back-off above; when it answers, it is checked and
+  imported as if just plugged in. A camera that is asleep when a probe comes is therefore
+  imported within about the interval after waking, and one that never sleeps is asked once every
+  interval (with the default, about as often as a silent one is tried). A camera that sleeps and
+  wakes again between two probes is never seen silent: it answers as before, so nothing new is
+  noticed until you import by hand. Nothing is asked while a job runs or while the camera is held
+  busy. Asking a camera that sleeps may wake it; a longer interval asks less often.
+- A network camera another program holds (its `--summary` answers busy) and that AIM has not seen
+  answer yet is not asked on every poll: it waits the same back-off, 30 seconds and up to 300. Only
+  one `--summary` runs on a camera at a time, so a poll and an import never read each other as busy.
 - Some makers refuse a PTP/IP client until the camera has been paired with the computer once. AIM
   cannot pair. What the makers' own documentation says:
   - Canon (EOS Utility, "Connect to EOS Utility" in the camera's wireless menu): on the computer,
@@ -1222,8 +1228,12 @@ jobs, and a Folder destination that already holds a file with the same name, siz
 - `remote`: a remote from `rclone.conf`. The list comes from the file, as for the exporter.
 - `path`: a folder on the remote. Empty is the remote itself.
 - `cards`: `folders` (the default) makes each top-level folder of the path a card, volume ID
-  `rclone-<remote>-<folder name>`. Files lying directly in the path and hidden folders are not
-  cards. `whole` makes the path itself one card, named for its last folder (`root` for the remote
+  `rclone-<remote>-<folder name>`; a `-` in the remote's name is written `~` there
+  (`rclone-my~nas-Trip`), so remote `a-b` with folder `c` and remote `a` with folder `b-c` are two
+  cards and not one. A remote with no `-` in its name keeps the ID it had. One with a `-` gets new
+  IDs once, so AIM sees its folders as never imported (a destination that already holds a file skips
+  it). Files lying directly in the path and hidden folders are not cards. `whole` makes the path
+  itself one card, named for its last folder (`root` for the remote
   itself), holding every file below it.
 - `settle_s`: how long a folder has to stay as it is before it is offered. Default 60 s, 1 to
   3600.
@@ -1262,6 +1272,11 @@ jobs, and a Folder destination that already holds a file with the same name, siz
   a listing at 60 s, a copy or its status at 30 s. The error then reads
   `rclone did not answer ... within ... s`. A listing that really needs longer (a very large remote
   on a slow link) never succeeds, so narrow `path`.
+- Behind those bounds the Dashboard allows any source's poll 90 s in all. A source that takes longer
+  fails its poll like one that throws (one `system.error`, its cards kept), and the other sources'
+  cards no longer wait for it.
+- A copy whose start rcd did not answer in time may still have begun; it is stopped, so no copy is
+  left writing into the work dir after its file was reported failed.
 
 ## Developing AIM
 
