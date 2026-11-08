@@ -203,8 +203,10 @@ describe('<SchemaForm>', () => {
     cy.contains('label', 'Remote').find('select').should('have.value', 'old-remote');
     cy.contains('label', 'Remote').find('select')
       .find('option')
-      .then((options) => [...options].map((o) => o.value))
-      .should('deep.equal', ['', 'old-remote', 'b2', 'nas-sftp']);
+      // A callback should retries the query: cy.wait on the intercept does not order React applying the answer.
+      .should(($options) => {
+        expect([...$options].map((o) => o.value)).to.deep.equal(['', 'old-remote', 'b2', 'nas-sftp']);
+      });
     cy.contains('label', 'Remote').find('select').select('nas-sftp');
     cy.get('@change').its('lastCall.args.0').should('deep.equal', { remote: 'nas-sftp' });
     cy.get('@remotes.all').should('have.length', 1);
