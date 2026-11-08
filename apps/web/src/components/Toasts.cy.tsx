@@ -102,8 +102,17 @@ const pointer = (type: 'mouseover' | 'mouseout') =>
     $toast[0]?.dispatchEvent(new MouseEvent(type, { bubbles: true, relatedTarget: null }));
   });
 
-/** The info toasts' 8 s timers the page has started and cleared since `fakeClock()` (ids of the faked setTimeout). */
-let infoLog: { started: unknown[]; cleared: unknown[] } = { started: [], cleared: [] };
+/**
+ * The info toasts' 8 s timers the page has started and cleared since `fakeClock()` (ids of the faked setTimeout). A timer
+ * that has fired is over: clearing its id afterwards (React's cleanup after a toast hid itself) cancels nothing, so it
+ * counts as `spent` (a clear of a fired timer), not as `cleared`.
+ */
+let infoLog: { started: unknown[]; cleared: unknown[]; fired: unknown[]; spent: unknown[] } = {
+  started: [],
+  cleared: [],
+  fired: [],
+  spent: [],
+};
 
 /**
  * A fake clock for timers only (the page's Date and the stub fetch are left alone), plus a log of the 8 s timers the
@@ -114,26 +123,40 @@ let infoLog: { started: unknown[]; cleared: unknown[] } = { started: [], cleared
 function fakeClock(): void {
   cy.clock(Date.now(), ['setTimeout', 'clearTimeout']);
   cy.window({ log: false }).then((win) => {
-    const log: typeof infoLog = { started: [], cleared: [] };
+    const log: typeof infoLog = { started: [], cleared: [], fired: [], spent: [] };
     infoLog = log;
     const set = win.setTimeout;
     const clear = win.clearTimeout;
     win.setTimeout = ((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
-      const id: unknown = Reflect.apply(set, win, [handler, delay, ...args]);
-      if (delay === INFO_HIDE_MS) log.started.push(id);
-      return id;
+      if (delay !== INFO_HIDE_MS) return Reflect.apply(set, win, [handler, delay, ...args]);
+      // The wrapper records the id as fired when the timer runs; the id exists only once `set` has returned.
+      const timer: { id?: unknown } = {};
+      const run: TimerHandler = (...handlerArgs: unknown[]) => {
+        log.fired.push(timer.id);
+        return typeof handler === 'function' ? handler(...handlerArgs) : undefined;
+      };
+      timer.id = Reflect.apply(set, win, [run, delay, ...args]);
+      log.started.push(timer.id);
+      return timer.id;
     }) as typeof win.setTimeout;
     win.clearTimeout = ((id?: number) => {
-      if (log.started.includes(id)) log.cleared.push(id);
+      if (log.started.includes(id)) (log.fired.includes(id) ? log.spent : log.cleared).push(id);
       clear.call(win, id);
     }) as typeof win.clearTimeout;
   });
 }
 
-/** Retries until the toasts have started `started` and cleared `cleared` info timers in all: the effect has run. */
-const infoTimers = (started: number, cleared = 0) =>
+/**
+ * Retries until the toasts have started `started` info timers, cleared `cleared` of them before they fired and cleared
+ * `spent` after they fired, in all: the effect has run.
+ */
+const infoTimers = (started: number, cleared = 0, spent = 0) =>
   cy.wrap(null, { log: false }).should(() => {
-    expect({ started: infoLog.started.length, cleared: infoLog.cleared.length }).to.deep.equal({ started, cleared });
+    expect({ started: infoLog.started.length, cleared: infoLog.cleared.length, spent: infoLog.spent.length }).to.deep.equal({
+      started,
+      cleared,
+      spent,
+    });
   });
 
 describe('<Toasts>', () => {
@@ -539,9 +562,10 @@ describe('<Toasts>', () => {
       infoTimers(2);
       cy.tick(3_100);
       cy.get(TOAST).should('have.length', 1).and('contain.text', 'Card 2 imported');
-      // The first toast's spent clock is cleared by the render that drops it: that effect has run (and no clock was
-      // cleared and started anew, which would move the second toast's 8 s) before the clock moves on (R572).
-      infoTimers(2, 1);
+      // The first toast's clock fired at 8 s, so the render that drops it clears a spent id (no pending timer is cleared):
+      // that effect has run (and no clock was cleared and started anew, which would move the second toast's 8 s) before
+      // the clock moves on (R572, 250).
+      infoTimers(2, 0, 1);
       cy.tick(5_000);
       cy.get(TOAST).should('not.exist');
     });

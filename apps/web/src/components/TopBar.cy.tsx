@@ -10,6 +10,35 @@ import { EventsProvider } from '../hooks/EventsProvider.tsx';
 import { ThemeToggle } from './ThemeToggle.tsx';
 import { TopBar, sectionOf } from './TopBar.tsx';
 
+/** The four pills' words: how wide this machine's font stack sets them says which fonts it has. */
+const REFERENCE_TEXT = 'Dashboard Jobs Cards Settings';
+
+/**
+ * REFERENCE_TEXT at 12 px in the body's font stack on the Windows dev box, where the stack resolves
+ * to Segoe UI: 163.671875 px, measured by referenceWidth() on 2026-11-07. The Jenkins runner's
+ * Debian fonts set it about 14 % wider (about 187 px, inferred from build #4's failures).
+ */
+const NARROW_REFERENCE_PX = 163.67;
+
+/** REFERENCE_TEXT's width in px at the pills' phone size (12 px) in the body's font stack, measured off screen. */
+function referenceWidth(): number {
+  const span = document.createElement('span');
+  span.textContent = REFERENCE_TEXT;
+  span.style.cssText = 'position: absolute; visibility: hidden; white-space: nowrap; font-size: 12px;';
+  document.body.append(span);
+  const width = span.getBoundingClientRect().width;
+  span.remove();
+  return width;
+}
+
+/**
+ * Whether this machine's fonts are wider than the dev box's by more than 3 %. The 85 % headroom and
+ * the wider-font stand-ins below are the dev box's proxies for wider fonts (R507, R516): where the
+ * fonts already are the wide stack (Jenkins), they would count the widening twice, so there the
+ * stand-ins do not run and the local fonts must fit with a few pixels to spare instead (WIDE_FONTS_SLACK_PX).
+ */
+const WIDE_FONTS = referenceWidth() > NARROW_REFERENCE_PX * 1.03;
+
 describe('sectionOf', () => {
   it('maps a path to its top-bar section', () => {
     const paths = ['/', '/jobs', '/jobs/12', '/cards', '/settings', '/jobsx', '/login', '/notifications', '/notifications/x', '/notificationsx', null];
@@ -423,13 +452,15 @@ describe('<TopBar> on a phone', () => {
       cy.get('header button').should('have.attr', 'title', `Log out ${LONG}`);
     });
 
-    // Font-dependent (the pills' text sets the nav's width), so it runs only where the measured reference string says
-    // the fonts are the narrow stack (R516); WIDE_FONTS is declared below, so it is read here at run time.
-    it('keeps the nav from scrolling on the narrow font stack', () => {
-      cy.get(NAV).should(($nav) => {
-        if (!WIDE_FONTS) expect($nav[0]!.scrollWidth).to.be.at.most($nav[0]!.clientWidth);
+    // Font-dependent (the pills' text sets the nav's width), so it is registered only where the measured reference string
+    // says the fonts are the narrow stack (R516): on wide fonts the case is skipped, not a pass with no assertion (104).
+    if (!WIDE_FONTS) {
+      it('keeps the nav from scrolling on the narrow font stack', () => {
+        cy.get(NAV).should(($nav) => {
+          expect($nav[0]!.scrollWidth).to.be.at.most($nav[0]!.clientWidth);
+        });
       });
-    });
+    }
   });
 
   describe('at 1280 px', () => {
@@ -513,35 +544,6 @@ describe('<TopBar> on a phone', () => {
   });
 });
 
-/** The four pills' words: how wide this machine's font stack sets them says which fonts it has. */
-const REFERENCE_TEXT = 'Dashboard Jobs Cards Settings';
-
-/**
- * REFERENCE_TEXT at 12 px in the body's font stack on the Windows dev box, where the stack resolves
- * to Segoe UI: 163.671875 px, measured by referenceWidth() on 2026-11-07. The Jenkins runner's
- * Debian fonts set it about 14 % wider (about 187 px, inferred from build #4's failures).
- */
-const NARROW_REFERENCE_PX = 163.67;
-
-/** REFERENCE_TEXT's width in px at the pills' phone size (12 px) in the body's font stack, measured off screen. */
-function referenceWidth(): number {
-  const span = document.createElement('span');
-  span.textContent = REFERENCE_TEXT;
-  span.style.cssText = 'position: absolute; visibility: hidden; white-space: nowrap; font-size: 12px;';
-  document.body.append(span);
-  const width = span.getBoundingClientRect().width;
-  span.remove();
-  return width;
-}
-
-/**
- * Whether this machine's fonts are wider than the dev box's by more than 3 %. The 85 % headroom and
- * the wider-font stand-ins below are the dev box's proxies for wider fonts (R507, R516): where the
- * fonts already are the wide stack (Jenkins), they would count the widening twice, so there the
- * stand-ins do not run and the local fonts must fit with 2 % to spare instead.
- */
-const WIDE_FONTS = referenceWidth() > NARROW_REFERENCE_PX * 1.03;
-
 /**
  * The local fonts, and on the narrow stack two stand-ins for a wider one (the Jenkins runner's
  * Linux fonts made the nav scroll where a Windows font fitted): the same bar with every pill and
@@ -556,6 +558,14 @@ const FONT_STACKS: ReadonlyArray<readonly [string, string]> = [
         ['pills 115% larger', 'header nav a { zoom: 1.15; }'],
       ] as const)),
 ];
+
+/**
+ * The pixels a wide-font nav must leave unused in the room `roomForNav` reports. That room already counts the nav's
+ * `-mx-1` margins (8 px in all), so the nav may not use a pixel more than the row gives it; 4 px of it stay spare, which
+ * is what the old 98 % bound came to on a ~250 px room (about 5 px) less a pixel of rounding. A pixel value reads in the
+ * failure message and does not shrink or grow with the bar (100).
+ */
+const WIDE_FONTS_SLACK_PX = 4;
 
 /** What the row leaves the nav, from the mounted layout: the row less the brand, the right group and the gaps, plus the nav's negative margins. */
 function roomForNav(nav: HTMLElement): number {
@@ -634,9 +644,14 @@ describe('<TopBar> in the worst case of the e2e 08-mobile lane: a 328 px bar, on
         }
 
         if (css === '' && WIDE_FONTS) {
-          it('needs at most 98 % of the room the row leaves it on these wide fonts, 2 % to spare', () => {
+          it(`needs at least ${WIDE_FONTS_SLACK_PX} px less than the room the row leaves it on these wide fonts`, () => {
             cy.get(NAV).should(($nav) => {
-              expect($nav[0]!.scrollWidth).to.be.at.most(roomForNav($nav[0]!) * 0.98);
+              const room = roomForNav($nav[0]!);
+              const needs = $nav[0]!.scrollWidth;
+              expect(
+                needs,
+                `the nav needs ${needs} px of the ${room} px the row leaves it: ${(room - needs).toFixed(1)} px to spare, ${WIDE_FONTS_SLACK_PX} px wanted`,
+              ).to.be.at.most(room - WIDE_FONTS_SLACK_PX);
             });
           });
         }

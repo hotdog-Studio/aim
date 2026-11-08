@@ -138,11 +138,12 @@ function FileDetail({ file, exporters }: Readonly<{ file: JobFileItem; exporters
 
 /**
  * Why a duplicate was skipped: its row's `error` names the file it is identical to, with the job (`<path> (job 12)`) when an
- * earlier job imported that one, which `previous_job_id` also tells.
+ * earlier job imported that one, which `previous_job_id` also tells. Without an id the twin may be in this job or in an
+ * earlier job that has no id (the worker writes null for both), so the text claims neither.
  */
 function duplicateText(item: JobFileItem): string {
   const twin = item.error ?? 'another file';
-  return item.previous_job_id === null ? `Identical to ${twin} in this job` : `Identical to ${twin}, already imported`;
+  return item.previous_job_id === null ? `Identical to ${twin}` : `Identical to ${twin}, already imported`;
 }
 
 /** Why a group member has no copy of its own: a grouped transform (a timelapse) replaced it with a merged file, which its row names. */

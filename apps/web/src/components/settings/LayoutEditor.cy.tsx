@@ -168,13 +168,15 @@ describe('<LayoutEditor>', () => {
     cy.contains('label', 'Preset').find('select').select('Custom');
     cy.contains('label', 'Folder template').find('input').should('have.value', '{YYYY}/{MM}');
     cy.get('@change').its('lastCall.args.0').should('deep.equal', { preset: 'custom', folder_template: '{YYYY}/{MM}' });
+    // A callback `should` retries until the options are there; a `.then` snapshot would not (197, the R556 pattern).
     cy.contains('label', 'Preset').find('select')
       .find('option')
-      .then((options) => [...options].map((o) => o.textContent))
-      .should('deep.equal', [
-        'Flat', 'Year / Month', 'Year / Month name', 'Month-Year', 'Year / Date', 'Year / Month / Day',
-        'Camera / Year / Month', 'Card / Date', 'Import batch', 'Card mirror', 'Custom',
-      ]);
+      .should(($options) => {
+        expect([...$options].map((o) => o.textContent)).to.deep.equal([
+          'Flat', 'Year / Month', 'Year / Month name', 'Month-Year', 'Year / Date', 'Year / Month / Day',
+          'Camera / Year / Month', 'Card / Date', 'Import batch', 'Card mirror', 'Custom',
+        ]);
+      });
   });
 
   it('switches the preset to Custom when the folder template is typed in', () => {
@@ -230,19 +232,22 @@ describe('<LayoutEditor>', () => {
     cy.contains('legend', 'Date')
       .parent('fieldset')
       .find('button')
-      .then((chips) => [...chips].map((c) => c.textContent))
-      .should('deep.equal', ['{YYYY}', '{YY}', '{MM}', '{M}', '{MMM}', '{MMMM}', '{DD}', '{D}', '{ddd}', '{dddd}', '{HH}', '{mm}', '{ss}', '{date}', '{week}', '{quarter}']);
+      .should((chips) => {
+        expect([...chips].map((c) => c.textContent)).to.deep.equal(['{YYYY}', '{YY}', '{MM}', '{M}', '{MMM}', '{MMMM}', '{DD}', '{D}', '{ddd}', '{dddd}', '{HH}', '{mm}', '{ss}', '{date}', '{week}', '{quarter}']);
+      });
     cy.contains('legend', 'Import').parent('fieldset').find('button').should('have.length', 4);
     cy.contains('legend', 'Source')
       .parent('fieldset')
       .find('button')
-      .then((chips) => [...chips].map((c) => c.textContent))
-      .should('deep.equal', ['{camera}', '{make}', '{card}', '{label}', '{job}']);
+      .should((chips) => {
+        expect([...chips].map((c) => c.textContent)).to.deep.equal(['{camera}', '{make}', '{card}', '{label}', '{job}']);
+      });
     cy.contains('legend', 'File')
       .parent('fieldset')
       .find('button')
-      .then((chips) => [...chips].map((c) => c.textContent))
-      .should('deep.equal', ['{filename}', '{stem}', '{ext}', '{EXT}', '{kind}', '{seq}', '{variant}', '{card_path}']);
+      .should((chips) => {
+        expect([...chips].map((c) => c.textContent)).to.deep.equal(['{filename}', '{stem}', '{ext}', '{EXT}', '{kind}', '{seq}', '{variant}', '{card_path}']);
+      });
     // The legend heads its row, left of the first chip, not on a border above it.
     cy.contains('legend', 'File').should(($legend) => {
       const chip = $legend.next('button')[0]?.getBoundingClientRect();
@@ -408,7 +413,7 @@ describe('<LayoutEditor>', () => {
     cy.contains('label', 'ASC MHL manifests').find('input').check();
     cy.get('@change').its('lastCall.args.0').should('deep.equal', { verify: 'stream', asc_mhl: true });
     cy.contains('label', 'Verify').find('select').should('have.value', 'stream');
-    cy.contains('label', 'Verify').find('option').then(($options) => {
+    cy.contains('label', 'Verify').find('option').should(($options) => {
       expect([...$options].map((o) => o.textContent)).to.deep.equal(['stream', 'reread']);
     });
   });
@@ -553,8 +558,9 @@ describe('<LayoutEditor>', () => {
       cy.contains('label', label).find('select').should('have.value', options[0]);
       cy.contains('label', label)
         .find('option')
-        .then((found) => [...found].map((o) => o.textContent))
-        .should('deep.equal', options);
+        .should(($found) => {
+          expect([...$found].map((o) => o.textContent)).to.deep.equal(options);
+        });
     }
     cy.get('@change').should('not.have.been.called');
   });
@@ -676,8 +682,9 @@ describe('<RootPicker>', () => {
     cy.contains('not a mountpoint').should('not.exist');
     cy.contains('button', '..').should('not.exist'); // a root has nothing above it to browse
     cy.get('[data-dirs] li button')
-      .then((buttons) => [...buttons].map((b) => b.textContent))
-      .should('deep.equal', ['photos', 'scans']);
+      .should((buttons) => {
+        expect([...buttons].map((b) => b.textContent)).to.deep.equal(['photos', 'scans']);
+      });
     cy.contains('[data-dirs] button', 'photos').click();
     cy.get('@change').its('lastCall.args.0').should('deep.equal', { root: '/import/photos' });
     cy.contains('label', 'Root').find('input').should('have.value', '/import/photos');

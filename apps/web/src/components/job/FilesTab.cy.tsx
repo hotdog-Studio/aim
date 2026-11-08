@@ -497,7 +497,7 @@ describe('<FilesTab>', () => {
     cy.get('#file-9').should('contain.text', 'No exporter of this job takes this kind of file.').and('not.contain.text', 'Immich');
   });
 
-  it('says in its details which file a duplicate is identical to, in this job or an earlier one', () => {
+  it('says in its details which file a duplicate is identical to, with the job when an earlier one imported it', () => {
     const inJob = file({ id: 10, relpath: 'DCIM/200A/IMG_0001.JPG', status: 'skipped', reason: 'duplicate', error: 'DCIM/100A/IMG_0001.JPG', previous_job_id: null });
     const earlier = file({ id: 11, relpath: 'DCIM/100B/IMG_0001.JPG', status: 'skipped', reason: 'duplicate', error: 'DCIM/100A/IMG_0001.JPG (job 3)', previous_job_id: 3 });
     cy.intercept(FILES, { body: page([inJob, earlier]) });
@@ -506,12 +506,29 @@ describe('<FilesTab>', () => {
     mountTab();
     cy.get('#file-10').contains('See details…').click();
     cy.wait('@inJob');
-    cy.get('#file-10').should('contain.text', 'Identical to DCIM/100A/IMG_0001.JPG in this job').and('not.contain.text', 'already imported');
+    cy.get('#file-10').should('contain.text', 'Identical to DCIM/100A/IMG_0001.JPG').and('not.contain.text', 'already imported');
     cy.get('#file-11').contains('See details…').click();
     cy.wait('@earlier');
     cy.get('#file-11').should('contain.text', 'Identical to DCIM/100A/IMG_0001.JPG (job 3), already imported');
     // The twin's name is no error: the detail does not show it in the failure style.
     cy.get('#file-11 p.font-mono').should('not.exist');
+  });
+
+  // 157: the worker writes a null previous_job_id for a twin in this job and for a twin an earlier job imported without an id,
+  // so the text must not say "in this job".
+  it('does not claim a duplicate without a previous job is in this job', () => {
+    const noId = file({ id: 13, relpath: 'DCIM/200A/IMG_0003.JPG', status: 'skipped', reason: 'duplicate', error: 'DCIM/100A/IMG_0003.JPG', previous_job_id: null });
+    cy.intercept(FILES, { body: page([noId]) });
+    cy.intercept({ method: 'GET', pathname: '/api/jobs/1/files/13' }, { body: noId }).as('noId');
+    mountTab();
+    cy.get('#file-13').contains('See details…').click();
+    cy.wait('@noId');
+    cy.get('#file-13').should(($row) => {
+      const text = $row.text();
+      expect(text).to.contain('Identical to DCIM/100A/IMG_0003.JPG');
+      expect(text).not.to.contain('in this job');
+      expect(text).not.to.contain('already imported');
+    });
   });
 
   it('says in its details which merged file replaced a group member, and shows no failure for it', () => {
