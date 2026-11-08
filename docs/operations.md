@@ -522,7 +522,13 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
 - Migration `0010` rewrites the volume IDs of rclone cards whose remote name has a `-` from
   `rclone-a-b-folder` to `rclone-a~b-folder` in `volumes`, `jobs`, `imported_files`,
   `imported_file_exporters` and `notifications`, using the remotes of the configured rclone
-  sources. A card seen under both forms is merged into the `~` one.
+  sources; a source in the settings that is not an object is skipped. A card seen under both forms is merged into the
+  `~` one: it keeps its own label, vendor, model and last-seen time; the nickname and rules come from the old one when it
+  has none, the first-seen time is the earlier of the two, the history floor the later, and the card is ignored if either
+  was.
+- Migration `0011` adds `job_files.merged_head`: when a merge settles, the relpath of the group's first file is written on
+  each merged member's row, and a Retry uses it to find the merged first row. It runs at the first start of the worker and
+  needs no backfill. Member rows from before `0011` have no head, so a Retry of them finds nothing and logs no warning.
 - The worker migrates the database at start.
 - Until it has, `/api/health` answers 503 with `"status": "migrating"`, so the image's Docker health
   check fails.
@@ -546,9 +552,10 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
   exported to that destination. This applies when the transform's "Keep original" is off. The job log says so with one line
   per transform, `Transform "<name>" (<id>): retry over 1 of 3 members — the merge is not re-made; the original is exported`
   (when a smaller group does form among the retried files, the line ends "the merge is re-made over the members present").
-  The retry does not export the other members, and it records them as imported although their content landed at no
-  destination, because the merge never did. The warning line in the job log is the signal; Forget history on the card
-  brings the members back.
+  AIM finds the group through the first file recorded on its members' rows; when a RAW and the JPEG of one shot both
+  failed, the retry covers both and the log carries that one line. The retry does not export the other members, and it
+  records them as imported although their content landed at no destination, because the merge never did. The warning
+  line in the job log is the signal; Forget history on the card brings the members back.
 - A camera with two card slots can hold two different files with the same path and size (identical
   ones are skipped as duplicates, see [Cameras with two card slots](#cameras-with-two-card-slots)). A
   retry of both re-reads each from its own slot. A retry of only one of them may read the other slot's
@@ -785,9 +792,9 @@ takes what an earlier one made.
   original still goes on to the exporters, and the job ends `partial`.
 - **Progress and cancel.** While a job is `transforming`, its bar counts the bytes of the files going
   into the stage, advancing as ffmpeg encodes (a photo converter counts a photo when it is done).
-  With several transform instances the bar counts each instance's input once, so it reaches 100 % with the last
-  instance, not the first. Cancelling a job stops ffmpeg or heif-convert and
-  removes the half-written file.
+  With several transform instances the bar counts each instance's input once (the files it applies to), so it
+  reaches 100 % with the last instance, not the first. Cancelling a job stops ffmpeg or heif-convert and removes the
+  half-written file.
 - **Groups.** A few transforms work on several files at once (the timelapse, the HDR merge, the panorama and the focus stack).
   For those the instance has a "Groups" box in Settings: "Group by" (Consecutive shots, Bracketed shots or One card folder),
   "Largest gap" (seconds), "Fewest files" and "Same camera only". The merged file is exported on the row of the
