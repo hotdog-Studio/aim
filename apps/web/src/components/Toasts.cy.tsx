@@ -11,7 +11,7 @@ import {
 import { WithRouter, stubRouter } from '../../cypress/support/router.tsx';
 import { emptyState } from '../hooks/applyEvent.ts';
 import { EventsProvider, useUnreadCount } from '../hooks/EventsProvider.tsx';
-import { Toasts } from './Toasts.tsx';
+import { INFO_HIDE_MS, Toasts } from './Toasts.tsx';
 
 const READ = { method: 'POST', pathname: '/api/notifications/read' };
 const REGION = '[data-toasts]';
@@ -100,6 +100,40 @@ const holdNavigation = () =>
 const pointer = (type: 'mouseover' | 'mouseout') =>
   cy.get(TOAST).then($toast => {
     $toast[0]?.dispatchEvent(new MouseEvent(type, { bubbles: true, relatedTarget: null }));
+  });
+
+/** The info toasts' 8 s timers the page has started and cleared since `fakeClock()` (ids of the faked setTimeout). */
+let infoLog: { started: unknown[]; cleared: unknown[] } = { started: [], cleared: [] };
+
+/**
+ * A fake clock for timers only (the page's Date and the stub fetch are left alone), plus a log of the 8 s timers the
+ * toasts start and clear. The toasts start and clear them in an effect after the render, which `cy.get(TOAST)` does not
+ * wait for: a `cy.tick` that runs first moves the fake clock before the timer exists (R501: the timing cases wait on
+ * the log, never on real time).
+ */
+function fakeClock(): void {
+  cy.clock(Date.now(), ['setTimeout', 'clearTimeout']);
+  cy.window({ log: false }).then((win) => {
+    const log: typeof infoLog = { started: [], cleared: [] };
+    infoLog = log;
+    const set = win.setTimeout;
+    const clear = win.clearTimeout;
+    win.setTimeout = ((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
+      const id: unknown = Reflect.apply(set, win, [handler, delay, ...args]);
+      if (delay === INFO_HIDE_MS) log.started.push(id);
+      return id;
+    }) as typeof win.setTimeout;
+    win.clearTimeout = ((id?: number) => {
+      if (log.started.includes(id)) log.cleared.push(id);
+      clear.call(win, id);
+    }) as typeof win.clearTimeout;
+  });
+}
+
+/** Retries until the toasts have started `started` and cleared `cleared` info timers in all: the effect has run. */
+const infoTimers = (started: number, cleared = 0) =>
+  cy.wrap(null, { log: false }).should(() => {
+    expect({ started: infoLog.started.length, cleared: infoLog.cleared.length }).to.deep.equal({ started, cleared });
   });
 
 describe('<Toasts>', () => {
@@ -383,8 +417,7 @@ describe('<Toasts>', () => {
 
   describe('time', () => {
     beforeEach(() => {
-      // Timers only: the page's Date and the stub fetch are left alone.
-      cy.clock(Date.now(), ['setTimeout', 'clearTimeout']);
+      fakeClock();
     });
 
     it('hides an info toast after 8 seconds', () => {
@@ -392,6 +425,7 @@ describe('<Toasts>', () => {
       openStream();
       emit(frame(entry(1)));
       cy.get(TOAST).should('have.length', 1);
+      infoTimers(1);
       cy.tick(7_900);
       cy.get(TOAST).should('have.length', 1);
       cy.tick(200);
@@ -402,10 +436,13 @@ describe('<Toasts>', () => {
       mountToasts();
       openStream();
       emit(frame(entry(1)));
+      infoTimers(1);
       pointer('mouseover');
+      infoTimers(1, 1);
       cy.tick(30_000);
       cy.get(TOAST).should('have.length', 1);
       pointer('mouseout');
+      infoTimers(2, 1);
       cy.tick(7_900);
       cy.get(TOAST).should('have.length', 1);
       cy.tick(200);
@@ -416,10 +453,13 @@ describe('<Toasts>', () => {
       mountToasts();
       openStream();
       emit(frame(entry(1)));
+      infoTimers(1);
       cy.get(`${TOAST} a`).focus();
+      infoTimers(1, 1);
       cy.tick(30_000);
       cy.get(TOAST).should('have.length', 1);
       cy.get(`${TOAST} a`).blur();
+      infoTimers(2, 1);
       cy.tick(7_900);
       cy.get(TOAST).should('have.length', 1);
       cy.tick(200);
@@ -430,8 +470,10 @@ describe('<Toasts>', () => {
       mountToasts();
       openStream();
       emit(frame(entry(1)));
+      infoTimers(1);
       cy.get(`${TOAST} a`).focus();
       cy.get(`${TOAST} button`).focus();
+      infoTimers(1, 1);
       cy.tick(30_000);
       cy.get(TOAST).should('have.length', 1);
     });
@@ -457,6 +499,7 @@ describe('<Toasts>', () => {
       [2, 3, 4].forEach((id) => emit(frame(entry(id, { level: 'warn' }), id)));
       cy.get(TOAST).should('have.length', 3);
       cy.get('[data-toast-more]').should('contain.text', '1 more');
+      infoTimers(1);
       cy.tick(8_100);
       // Its time is up: it leaves the "N more" count too.
       cy.get('[data-toast-more]').should('not.exist');
@@ -471,7 +514,8 @@ describe('<Toasts>', () => {
       mountToasts();
       openStream();
       emit(frame(entry(1), 1));
-      cy.get(TOAST).should('have.length', 1); // rendered, so its clock is running
+      cy.get(TOAST).should('have.length', 1);
+      infoTimers(1); // its clock is running
       cy.tick(5_000);
       [2, 3, 4].forEach((id) => emit(frame(entry(id, { level: 'warn' }), id)));
       cy.get('[data-toast-more]').should('contain.text', '1 more');
@@ -488,9 +532,11 @@ describe('<Toasts>', () => {
       openStream();
       emit(frame(entry(1)));
       cy.get(TOAST).should('have.length', 1);
+      infoTimers(1);
       cy.tick(5_000);
       emit(frame(entry(2), 2));
       cy.get(TOAST).should('have.length', 2);
+      infoTimers(2);
       cy.tick(3_100);
       cy.get(TOAST).should('have.length', 1).and('contain.text', 'Card 2 imported');
       cy.tick(5_000);
@@ -575,12 +621,13 @@ describe('<Toasts>', () => {
     });
 
     it('leaves the focus where it is when an info toast hides by its clock', () => {
-      cy.clock(Date.now(), ['setTimeout', 'clearTimeout']);
+      fakeClock();
       mountToasts();
       openStream();
       cy.contains('button', 'Page control').focus();
       emit(frame(entry(1)));
       cy.get(TOAST).should('have.length', 1);
+      infoTimers(1);
       cy.tick(8_100);
       cy.get(TOAST).should('not.exist');
       cy.contains('button', 'Page control').should('have.focus');
@@ -778,7 +825,7 @@ describe('<Toasts>', () => {
 
     describe('time', () => {
       beforeEach(() => {
-        cy.clock(Date.now(), ['setTimeout', 'clearTimeout']);
+        fakeClock();
         cy.viewport(...SHORT);
       });
 
@@ -788,6 +835,7 @@ describe('<Toasts>', () => {
         emit(frame(entry(1, { level: 'warn' })));
         emit(frame(entry(2), 2));
         cy.get(TOAST).should('have.length', 1).and('contain.text', 'Card 2 imported');
+        infoTimers(1);
         cy.tick(7_900);
         cy.get(TOAST).should('have.length', 1);
         cy.tick(200);
@@ -801,10 +849,13 @@ describe('<Toasts>', () => {
         openStream();
         emit(frame(entry(1)));
         cy.get(TOAST).should('have.length', 1);
+        infoTimers(1);
         pointer('mouseover');
+        infoTimers(1, 1);
         cy.tick(20_000);
         cy.get(TOAST).should('have.length', 1);
         pointer('mouseout');
+        infoTimers(2, 1);
         cy.tick(7_900);
         cy.get(TOAST).should('have.length', 1);
         cy.tick(200);
@@ -816,6 +867,7 @@ describe('<Toasts>', () => {
         openStream();
         emit(frame(entry(1)));
         cy.get(TOAST).should('have.length', 1);
+        infoTimers(1);
         cy.tick(5_000);
         emit(frame(entry(2, { level: 'warn' }), 2));
         cy.get('[data-toast-more]').should('contain.text', '1 more');
