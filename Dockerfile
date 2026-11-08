@@ -79,12 +79,13 @@ FROM node:24-bookworm-slim
 # util-linux: lsblk, blkid, mount, umount. perl: exiftool (slim ships perl-base only).
 # ffmpeg: video thumbnails and the video transform. libheif-examples: heif-convert, the HEIC/HEIF transform (sharp's
 # libvips cannot decode HEVC). hugin-tools: align_image_stack, and enfuse: the HDR merge transform (Debian bookworm's
-# packages are `hugin-tools` and `enfuse`; there is no `enblend-enfuse`). gphoto2: PTP/MTP cameras. tini: PID 1, reaps and
-# forwards signals.
+# packages are `hugin-tools` and `enfuse`; there is no `enblend-enfuse`). hugin-tools also holds the panorama's chain
+# (pto_gen ... hugin_executor), which blends with enblend, a package of its own. gphoto2: PTP/MTP cameras. tini: PID 1, reaps
+# and forwards signals.
 # ca-certificates: rclone's TLS to cloud remotes (Node carries its own CA bundle, Go does not).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates util-linux exfatprogs perl ffmpeg libheif-examples hugin-tools enfuse gphoto2 tini \
+      ca-certificates util-linux exfatprogs perl ffmpeg libheif-examples hugin-tools enfuse enblend gphoto2 tini \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=rclone /usr/local/bin/rclone /usr/local/bin/rclone
 COPY --from=dnglab /out/usr/bin/dnglab /usr/local/bin/dnglab

@@ -42,7 +42,8 @@ if (ASCMHL_VERSION === undefined) {
 // ffmpeg (Debian bookworm's 5.1, the image's own): the video transform's lane generates clips and runs it for real (R534).
 // libheif-examples (Debian bookworm's libheif 1.15, the image's own): heif-convert, which the HEIC/HEIF transform runs, and
 // heif-enc, which its lane uses to make the HEIC files it converts (R534, R535).
-// hugin-tools (align_image_stack) and enfuse (Debian bookworm's, the image's own): the HDR transform's lane runs them for real (R534).
+// hugin-tools (align_image_stack and the panorama's chain, pto_gen to hugin_executor), enfuse and enblend (Debian bookworm's, the image's own): the HDR
+// and panorama transforms' lanes run them for real (R534).
 // dnglab: the DNG transform's lane suite runs the release the image ships (R541, R534): the version and the .deb's SHA-256 come from the
 // archived Dockerfile's `ARG DNGLAB_VERSION=` and `ARG DNGLAB_SHA256_<ARCH>=` lines, the .deb from the project's release page, checked
 // with `sha256sum -c` before dpkg-deb unpacks the binary. The lane runs on whichever architecture Docker gives it.
@@ -53,7 +54,7 @@ const inContainer = [
   'set -eu',
   'mkdir -p /w && cd /w && tar -xf -',
   'apt-get update -qq >/dev/null',
-  'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends perl ca-certificates curl unzip git python3 python3-venv ffmpeg libheif-examples hugin-tools enfuse make g++ >/dev/null',
+  'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends perl ca-certificates curl unzip git python3 python3-venv ffmpeg libheif-examples hugin-tools enfuse enblend make g++ >/dev/null',
   'RCLONE_VERSION=$(sed -n "s/^ARG RCLONE_VERSION=//p" Dockerfile)',
   'test -n "$RCLONE_VERSION"',
   'curl -fsSL -o /tmp/rclone.zip "https://downloads.rclone.org/v$RCLONE_VERSION/rclone-v$RCLONE_VERSION-linux-$(dpkg --print-architecture).zip"',
@@ -83,6 +84,15 @@ const inContainer = [
   // (it prints its usage with -h and exits 0), so ask for that and for its name; enfuse prints "enfuse x.y".
   'align_image_stack -h | grep -q "align_image_stack: align overlapping images"',
   'enfuse --version | head -n 1 | grep -q "^enfuse "',
+  // The panorama lane skips without Hugin's chain and enblend: fail the lane loudly instead. hugin_executor exits 255 for its help
+  // (it wants a project), so only its presence is asked; the others print their usage with -h and exit 0.
+  'command -v hugin_executor',
+  'pto_gen -h | grep -q "pto_gen: generate project file from images"',
+  'cpfind --version | head -n 1 | grep -q "^Hugin.s cpfind "',
+  'cpclean -h | grep -q "cpclean: remove wrong control points"',
+  'autooptimiser -h | grep -q "autooptimiser: optimize image positions"',
+  'pano_modify -h | grep -q "pano_modify: change output parameters"',
+  'enblend --version | head -n 1 | grep -q "^enblend "',
   'python3 -m venv /opt/ascmhl',
   '/opt/ascmhl/bin/pip install -q --disable-pip-version-check --require-hashes -r scripts/ascmhl-requirements.txt',
   `/opt/ascmhl/bin/pip show ascmhl | grep -qx 'Version: ${ASCMHL_VERSION}'`,

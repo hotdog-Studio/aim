@@ -45,6 +45,10 @@ const TOOLS = [
   // The HDR merge's tools (Hugin's align_image_stack has no --version; -h prints its usage and exits 0).
   ['align_image_stack', ['-h'], 'align_image_stack: align overlapping images'],
   ['enfuse', ['--version'], 'enfuse '],
+  // The panorama's chain: hugin-tools (pano_modify -h exits 0; hugin_executor exits 255 for its help, so it is not asked) and enblend,
+  // which hugin_executor blends with.
+  ['pano_modify', ['-h'], 'pano_modify: change output parameters'],
+  ['enblend', ['--version'], 'enblend '],
   // `dnglab --version` prints "dnglab x.y.z": the pinned release, not merely some dnglab.
   ['dnglab', ['--version'], `dnglab ${DNGLAB_VERSION}`],
 ];

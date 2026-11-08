@@ -607,3 +607,80 @@ export async function makeBracket(dir: string, spec: BracketSpec = {}): Promise<
   await rm(scene, { force: true });
   return files;
 }
+
+// --- Panorama sequences (Task 111) ----------------------------------------------------------------------------
+// One wide scene cut into overlapping frames, as a camera panned across it would take them: a fractal again (ffmpeg's
+// `mandelbrot`, detail everywhere for `cpfind`), each frame a window of it with 40 % overlap on its neighbour. A portrait
+// sequence is the upright frames turned 90 degrees and tagged `Orientation` 6, the way a camera held upright stores them.
+
+/** How a lane panorama sequence is made. */
+export interface PanoramaSpec {
+  /** How many overlapping frames; 3 by default. */
+  frames?: number;
+  /** Frames are taller than wide (stored turned, tagged `Orientation` 6, so they show upright); landscape by default. */
+  portrait?: boolean;
+  /** The first frame's number: `IMG_0001.JPG` by default. */
+  startAt?: number;
+}
+
+/** What `makePanorama` made: the frames in shooting order, and the scene they are windows of (the stitch should be about its width). */
+export interface MadePanorama {
+  files: string[];
+  /** The upright frame's size (a portrait frame is stored with these swapped). */
+  frame: { width: number; height: number };
+  scene: { width: number; height: number };
+}
+
+/** The upright size of a panorama frame. */
+const PANORAMA_FRAME = { landscape: { width: 800, height: 600 }, portrait: { width: 600, height: 800 } } as const;
+/** How much of a frame is new compared with the one before it: 60 %, which leaves 40 % overlap. */
+const PANORAMA_STEP = 0.6;
+/** The lens every panorama frame says it was shot with (Hugin takes the field of view from it). */
+const PANORAMA_LENS = { Make: 'Canon', Model: 'EOS R5', FocalLength: 35, FocalLengthIn35mmFormat: 35 } as const;
+
+/**
+ * An overlapping sequence in `dir`: `IMG_000N.JPG` per frame, one `DateTimeOriginal` second apart (so a `sequence` group with a
+ * gap of a few seconds holds them), the same Make and Model and a 35 mm lens.
+ */
+export async function makePanorama(dir: string, spec: PanoramaSpec = {}): Promise<MadePanorama> {
+  const frames = spec.frames ?? 3;
+  const startAt = spec.startAt ?? 1;
+  const frame = spec.portrait === true ? PANORAMA_FRAME.portrait : PANORAMA_FRAME.landscape;
+  const step = Math.round(frame.width * PANORAMA_STEP);
+  const scene = { width: frame.width + step * (frames - 1), height: frame.height };
+  await mkdir(dir, { recursive: true });
+  const scenePng = path.join(dir, `scene-${startAt}.png`);
+  await ffmpeg(['-f', 'lavfi', '-i', `mandelbrot=size=${scene.width}x${scene.height}:rate=1`, '-frames:v', '1', scenePng]);
+  const files = await Promise.all(
+    Array.from({ length: frames }, async (_, i) => {
+      const file = path.join(dir, `IMG_${String(startAt + i).padStart(4, '0')}.JPG`);
+      // transpose=2 turns the upright frame 90 degrees counter-clockwise; Orientation 6 says "turn it 90 clockwise to show it".
+      const turn = spec.portrait === true ? ',transpose=2' : '';
+      await ffmpeg(['-i', scenePng, '-vf', `crop=${frame.width}:${frame.height}:${i * step}:0${turn}`, '-q:v', '2', file]);
+      const orientation = spec.portrait === true ? { 'Orientation#': 6 } : {};
+      const tags = { ...PANORAMA_LENS, DateTimeOriginal: `2026:05:01 10:00:${String(i).padStart(2, '0')}`, ...orientation };
+      await getExiftool().write(file, tags, { writeArgs: ['-overwrite_original'] });
+      return file;
+    }),
+  );
+  await rm(scenePng, { force: true });
+  return { files, frame, scene };
+}
+
+/**
+ * Three frames that overlap nothing: the same fractal at three very different zooms and places (800x600 each, the Make, Model and
+ * lens of `makePanorama`, one second apart). `cpfind` finds no matching details between them.
+ */
+export async function makeUnrelated(dir: string): Promise<string[]> {
+  await mkdir(dir, { recursive: true });
+  const views = ['start_scale=3', 'start_x=-0.6:start_y=0.2:start_scale=0.01', 'start_x=-1.2:start_y=0.1:start_scale=0.002'];
+  return Promise.all(
+    views.map(async (view, i) => {
+      const file = path.join(dir, `IMG_${String(i + 1).padStart(4, '0')}.JPG`);
+      await ffmpeg(['-f', 'lavfi', '-i', `mandelbrot=size=800x600:rate=1:${view}`, '-frames:v', '1', '-q:v', '2', file]);
+      const tags = { ...PANORAMA_LENS, DateTimeOriginal: `2026:05:01 10:00:${String(i).padStart(2, '0')}` };
+      await getExiftool().write(file, tags, { writeArgs: ['-overwrite_original'] });
+      return file;
+    }),
+  );
+}
