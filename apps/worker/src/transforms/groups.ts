@@ -55,7 +55,11 @@ export function autoGapS(times: ReadonlyArray<number | undefined>): number {
   return AUTO_GAP_FACTOR * (medianOf(intervals) ?? 0);
 }
 
-/** Which camera shot the file: the make and model, as the dates phase read them. */
+/**
+ * Which camera shot the file: the make and model, as the dates phase read them. A file that carries neither (a camera JPEG
+ * stripped of its Make and Model beside its RAW) is a camera of its own, so `same_camera` splits it from the RAWs around it; the
+ * owner's check on real files settles whether any camera does that, and `same_camera: false` is the way round it.
+ */
 const cameraKey = (file: MediaFile): string => `${file.make ?? ''}\n${file.camera ?? ''}`;
 
 /** Cuts `files` (in order) into runs: a file starts a new run unless `joins` says it continues the current one. */
@@ -104,9 +108,14 @@ function numberedJoins(run: readonly MediaFile[], next: MediaFile): boolean {
   return next.bracket!.index === last.bracket!.index! + 1 && (size === undefined || run.length < size);
 }
 
-/** Whether `next` continues a series the camera marks but does not number: close in time, and an offset the series does not have yet. */
+/**
+ * Whether `next` continues a series the camera marks but does not number: close in time, and for an exposure bracket an offset the
+ * series does not have yet. A focus bracket has no offset to tell its shots apart (a Canon focus bracket leaves the compensation
+ * at 0 on every shot), so its shots join on time alone (R578): the same kind, the same camera (the caller's partition), the gap.
+ */
 function markedJoins(run: readonly MediaFile[], next: MediaFile, gap: number): boolean {
   if ((secondsBetween(run.at(-1)!, next) ?? Infinity) > gap) return false;
+  if (next.bracket?.kind === 'focus') return true;
   return next.bracket?.ev === undefined || run.every((f) => f.bracket?.ev !== next.bracket!.ev);
 }
 
@@ -117,12 +126,27 @@ function fallbackJoins(run: readonly MediaFile[], next: MediaFile): boolean {
   return secondsBetween(run.at(-1)!, next) === 0 && run.every((f) => f.bracket!.ev !== ev);
 }
 
-/** Whether `next` continues a bracket: by the maker's tags when both shots have them, else by the fallback when neither does. */
+/**
+ * One side marked, the other not (R580). An offset-only maker (Nikon's `ExposureBracketValue`: 0 on the middle shot, no mode tag)
+ * marks its outer shots `exposure` through their non-zero offsets and leaves the middle one with an `ev` alone (R571b: a zero
+ * offset marks nothing, or Canon's every-photo `AEBBracketValue: 0` would). The unmarked shot continues the marked exposure
+ * series when it carries an `ev`, is within the gap and its offset is new to the series, and a marked shot continues a series
+ * whose last shot is such an unmarked one the same way. The cost: an ordinary shot carrying a compensation the series lacks,
+ * taken within the gap of a bracket, joins it (a repeated offset, the usual 0, never does).
+ */
+function offsetJoins(run: readonly MediaFile[], next: MediaFile, gap: number): boolean {
+  const last = run.at(-1)!;
+  const [marked, unmarked] = last.bracket?.kind === undefined ? [next, last] : [last, next];
+  return marked.bracket?.kind === 'exposure' && unmarked.bracket?.ev !== undefined && markedJoins(run, next, gap);
+}
+
+/** Whether `next` continues a bracket: by the maker's tags when both shots have them, by the fallback when neither does, by the offsets alone when only one does. */
 function bracketJoins(run: readonly MediaFile[], next: MediaFile, gap: number): boolean {
   const last = run.at(-1)!;
   const [a, b] = [last.bracket?.kind, next.bracket?.kind];
   if (a === undefined && b === undefined) return fallbackJoins(run, next);
-  if (a === undefined || a !== b) return false;
+  if (a === undefined || b === undefined) return offsetJoins(run, next, gap);
+  if (a !== b) return false;
   const numbered = last.bracket!.index !== undefined && next.bracket!.index !== undefined;
   return numbered ? numberedJoins(run, next) : markedJoins(run, next, gap);
 }

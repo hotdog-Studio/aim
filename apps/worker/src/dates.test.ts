@@ -322,6 +322,24 @@ describe('bracketOf (Task 109)', () => {
     expect(bracketOf(tags({ ExposureCompensation: 'a lot' }))).toBeUndefined();
   });
 
+  it('reads the fractions exiftool prints for third- and half-stop compensations ("+1/3", "-2/3", "+1/2", "+4/3"), R579', () => {
+    const cases: Array<[string | number, number]> = [['+1/3', 1 / 3], ['-2/3', -2 / 3], ['+1/2', 0.5], ['+4/3', 4 / 3], ['-1/3', -1 / 3], ['2/3', 2 / 3], [' -1/2 ', -0.5], ['+2', 2], ['+1', 1], [-1, -1], [0, 0], ['0', 0]];
+    for (const [value, ev] of cases) {
+      expect(bracketOf(tags({ ExposureCompensation: value }))).toEqual({ ev });
+      expect(bracketOf(tags({ AEBBracketValue: value, BracketMode: 'AEB' }))).toEqual({ kind: 'exposure', ev });
+      expect(bracketOf(tags({ ExposureBracketValue: value, BracketMode: 'AEB' }))).toEqual({ kind: 'exposure', ev });
+    }
+    // a non-zero fraction in an offset tag marks a bracket on its own; "0" does not
+    expect(bracketOf(tags({ ExposureBracketValue: '-2/3' }))).toEqual({ kind: 'exposure', ev: -2 / 3 });
+    expect(bracketOf(tags({ ExposureBracketValue: '0' }))).toEqual({ ev: 0 });
+  });
+
+  it('reads no number from a fraction with a zero denominator, a mixed number, an oversized one or a word', () => {
+    for (const value of ['1/0', '0/0', '+1 1/3', '1/2/3', '1234567/2', '1/1234567', '/3', '1/', 'a/b']) {
+      expect(bracketOf(tags({ ExposureCompensation: value }))).toBeUndefined();
+    }
+  });
+
   it('reads Canon’s bracket mode, shot number and offset', () => {
     expect(bracketOf(tags({ BracketMode: 'AEB', BracketShotNumber: 2, AEBBracketValue: 0, ExposureCompensation: 0 }))).toEqual({ kind: 'exposure', index: 2, ev: 0 });
     expect(bracketOf(tags({ AutoExposureBracketing: 'On (shot 3)', AEBBracketValue: 2 }))).toEqual({ kind: 'exposure', index: 3, ev: 2 });
@@ -359,8 +377,26 @@ describe('bracketOf (Task 109)', () => {
     expect(bracketOf(tags({ AutoBracketing: 'Off', SequenceNumber: 2 }))).toBeUndefined();
   });
 
-  it('calls a focus bracket a focus bracket (Olympus)', () => {
+  it('calls a focus bracket a focus bracket (Canon’s FocusBracketing)', () => {
     expect(bracketOf(tags({ FocusBracketing: 'On', SequenceLength: 8 }))).toEqual({ kind: 'focus', size: 8 });
+  });
+
+  it('reads a fractional compensation written into a real JPEG back as a number (R579: exiftool-vendored returns "-2/3" as a string)', async () => {
+    const stops = [-0.6667, 0.3333, 0.5, 0, 1, -1];
+    const files = await Promise.all(
+      stops.map(async (stop, i) => {
+        const p = join(dir, `ev-${i}.jpg`);
+        await writeTinyJpeg(p, { DateTimeOriginal: '2026:10:23 14:30:12', Make: 'Canon', Model: 'EOS R5', ExposureCompensation: stop });
+        return p;
+      }),
+    );
+    const read = await readDates(
+      files.map((path) => ({ path, mtime: MTIME_2024 })),
+      { clockOffsetMs: 0 },
+    );
+    const evs = read.map((r) => r.bracket?.ev);
+    expect(evs).toHaveLength(stops.length);
+    stops.forEach((stop, i) => expect(evs[i]).toBeCloseTo(stop, 3));
   });
 
   it('puts the bracket on the dates a read returns, and nothing when the file has none', async () => {

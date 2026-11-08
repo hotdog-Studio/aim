@@ -566,7 +566,7 @@ export async function writeMpo(file: string): Promise<MadeMpo> {
 
 /** How a lane bracket is made. */
 export interface BracketSpec {
-  /** The exposure of each frame in stops, in shooting order; -2, 0, +2 by default. */
+  /** The exposure of each frame in stops, in shooting order; -2, 0, +2 by default. Fractions are fine (`-2 / 3`): exiftool stores the compensation as a rational and reads it back as the string `"-2/3"` (R579). */
   stops?: readonly number[];
   /** The first frame's number: `IMG_0001.JPG` by default. */
   startAt?: number;

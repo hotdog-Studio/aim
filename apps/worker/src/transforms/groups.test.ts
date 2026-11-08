@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { MediaBracket, MediaFile } from '@aim/core/plugins';
 import { resolveGroup } from '@aim/core/plugins';
 import type { GroupSettings } from '@aim/core/settings';
+import type { Tags } from 'exiftool-vendored';
+import { bracketOf } from '../dates.ts';
 import { AUTO_SPLIT_S, autoGapS, captureSeconds, formGroups, medianOf, orderFiles } from './groups.ts';
 
 /** A photo captured `at` seconds after 2026-05-01 10:00:00 (wall clock, no zone). */
@@ -12,6 +14,9 @@ const shot = (relpath: string, at: number | undefined, patch: Partial<MediaFile>
   }
   return file;
 };
+
+/** Tags as exiftool-vendored reads them, for `bracketOf`. */
+const tags = (t: Record<string, unknown>): Tags => t as unknown as Tags;
 
 const D = 'DCIM/100CANON';
 /** `n` frames `every` seconds apart from `start`, named IMG_0001... */
@@ -335,14 +340,134 @@ describe('formGroups by bracket', () => {
       expect(names(formGroups(files, resolved({ by: 'bracket' })))).toEqual([six.slice(0, 4)]);
     });
 
-    it('keeps the same stem in two folders two shots', () => {
+    it('keeps the same stem in two folders two shots: the second folder\'s IMG_1 is no part of the first\'s', () => {
+      // Read as one shot, A's pair and B/IMG_1 (offset -2) would leave IMG_2's 0 new and make four files; as two shots, B/IMG_2 repeats B/IMG_1's 0.
       const files = [
         b('A/IMG_1.CR3', 0, { ev: -2 }),
         b('A/IMG_1.JPG', 0, { ev: -2 }),
         b('B/IMG_1.JPG', 0, { ev: 0 }),
-        b('B/IMG_2.JPG', 0, { ev: 2 }),
+        b('B/IMG_2.JPG', 0, { ev: 0 }),
       ];
-      expect(names(formGroups(files, resolved({ by: 'bracket', min_files: 4 })))).toEqual([['IMG_1.CR3', 'IMG_1.JPG', 'IMG_1.JPG', 'IMG_2.JPG']]);
+      expect(names(formGroups(files, resolved({ by: 'bracket', min_files: 3 })))).toEqual([['IMG_1.CR3', 'IMG_1.JPG', 'IMG_1.JPG']]);
     });
+  });
+
+  describe('focus brackets join on time alone (R578)', () => {
+    const canon = (relpath: string, at: number, patch: Partial<MediaFile> = {}): MediaFile =>
+      shot(relpath, at, { bracket: bracketOf(tags({ FocusBracketing: 'Enable', ExposureCompensation: 0 })), make: 'Canon', camera: 'EOS R5', ...patch });
+
+    it('reads Canon\'s FocusBracketing with compensation 0 as a focus shot whose only offset is 0', () => {
+      expect(canon(`${D}/1.CR3`, 0).bracket).toEqual({ kind: 'focus', ev: 0 });
+    });
+
+    it('forms one group from five such shots within the gap, though every offset repeats', () => {
+      const files = [0, 1, 2, 3, 4].map((at) => canon(`${D}/${at + 1}.CR3`, at));
+      expect(names(formGroups(files, resolved({ by: 'bracket' })))).toEqual([['1.CR3', '2.CR3', '3.CR3', '4.CR3', '5.CR3']]);
+    });
+
+    it('cuts the series where the gap is exceeded and keeps two cameras apart under same_camera', () => {
+      const files = [
+        ...[0, 1, 2].map((at) => canon(`${D}/${at + 1}.CR3`, at)),
+        ...[20, 21, 22].map((at) => canon(`${D}/${at + 1}.CR3`, at)),
+        ...[30, 31, 32].map((at) => canon(`${D}/${at + 1}.CR3`, at, { camera: 'EOS R6' })),
+      ];
+      expect(names(formGroups(files, resolved({ by: 'bracket' })))).toEqual([
+        ['1.CR3', '2.CR3', '3.CR3'],
+        ['21.CR3', '22.CR3', '23.CR3'],
+        ['31.CR3', '32.CR3', '33.CR3'],
+      ]);
+      expect(formGroups(files, resolved({ by: 'bracket', max_gap_s: 30, same_camera: false }))).toHaveLength(1);
+    });
+
+    it('never joins a focus shot to an exposure shot, in either order', () => {
+      const exposure = (relpath: string, at: number, ev: number): MediaFile => b(relpath, at, { kind: 'exposure', ev });
+      const files = [canon(`${D}/1.CR3`, 0), canon(`${D}/2.CR3`, 1), exposure(`${D}/3.JPG`, 2, -1), exposure(`${D}/4.JPG`, 3, 1), canon(`${D}/5.CR3`, 4)];
+      expect(formGroups(files, resolved({ by: 'bracket' }))).toEqual([]);
+      expect(names(formGroups(files, resolved({ by: 'bracket', min_files: 2 })))).toEqual([['1.CR3', '2.CR3'], ['3.JPG', '4.JPG']]);
+    });
+  });
+
+  describe('an offset-only maker (R580): the outer shots carry a non-zero offset, the middle one 0 and no mode tag', () => {
+    /** What bracketOf reads from Nikon's ExposureBracketValue alone. */
+    const nikon = (relpath: string, at: number, value: number | string, patch: Partial<MediaFile> = {}): MediaFile =>
+      shot(relpath, at, { bracket: bracketOf(tags({ ExposureBracketValue: value })), ...patch });
+
+    it('reads the middle shot as unmarked, the outer two as exposure shots', () => {
+      expect([-1, 0, 1].map((v) => nikon('x.NEF', 0, v).bracket)).toEqual([{ kind: 'exposure', ev: -1 }, { ev: 0 }, { kind: 'exposure', ev: 1 }]);
+    });
+
+    it('forms one group of three from -1 / 0 / +1', () => {
+      const files = [nikon(`${D}/1.NEF`, 0, -1), nikon(`${D}/2.NEF`, 1, 0), nikon(`${D}/3.NEF`, 2, 1)];
+      expect(names(formGroups(files, resolved({ by: 'bracket' })))).toEqual([['1.NEF', '2.NEF', '3.NEF']]);
+    });
+
+    it('forms one group of three whichever shot the camera takes first (0 / -1 / +1, and -1 / +1 / 0)', () => {
+      const zeroFirst = [nikon(`${D}/1.NEF`, 0, 0), nikon(`${D}/2.NEF`, 1, -1), nikon(`${D}/3.NEF`, 2, 1)];
+      expect(names(formGroups(zeroFirst, resolved({ by: 'bracket' })))).toEqual([['1.NEF', '2.NEF', '3.NEF']]);
+      const zeroLast = [nikon(`${D}/1.NEF`, 0, -1), nikon(`${D}/2.NEF`, 1, 1), nikon(`${D}/3.NEF`, 2, 0)];
+      expect(names(formGroups(zeroLast, resolved({ by: 'bracket' })))).toEqual([['1.NEF', '2.NEF', '3.NEF']]);
+    });
+
+    it('forms one group of five from -2 / -1 / 0 / +1 / +2, and of three from third-stop offsets read as fractions', () => {
+      const five = [-2, -1, 0, 1, 2].map((v, i) => nikon(`${D}/${i + 1}.NEF`, i, v));
+      expect(names(formGroups(five, resolved({ by: 'bracket' })))).toEqual([['1.NEF', '2.NEF', '3.NEF', '4.NEF', '5.NEF']]);
+      const thirds = ['-1/3', '0', '+1/3'].map((v, i) => nikon(`${D}/${i + 1}.NEF`, i, v));
+      expect(names(formGroups(thirds, resolved({ by: 'bracket' })))).toEqual([['1.NEF', '2.NEF', '3.NEF']]);
+    });
+
+    it('keeps two such brackets 10 seconds apart two groups', () => {
+      const files = [
+        nikon(`${D}/1.NEF`, 0, -1), nikon(`${D}/2.NEF`, 1, 0), nikon(`${D}/3.NEF`, 2, 1),
+        nikon(`${D}/4.NEF`, 12, -1), nikon(`${D}/5.NEF`, 13, 0), nikon(`${D}/6.NEF`, 14, 1),
+      ];
+      expect(names(formGroups(files, resolved({ by: 'bracket' })))).toEqual([['1.NEF', '2.NEF', '3.NEF'], ['4.NEF', '5.NEF', '6.NEF']]);
+    });
+
+    it('keeps two brackets that follow each other within the gap two groups: the second 0 repeats', () => {
+      const files = [
+        nikon(`${D}/1.NEF`, 0, -1), nikon(`${D}/2.NEF`, 1, 0), nikon(`${D}/3.NEF`, 2, 1),
+        nikon(`${D}/4.NEF`, 3, -1), nikon(`${D}/5.NEF`, 4, 0), nikon(`${D}/6.NEF`, 5, 1),
+      ];
+      expect(names(formGroups(files, resolved({ by: 'bracket' })))).toEqual([['1.NEF', '2.NEF', '3.NEF'], ['4.NEF', '5.NEF', '6.NEF']]);
+    });
+
+    it('lets an ordinary shot with ev 0 between two brackets join neither: its 0 repeats in the first, the second is out of its gap', () => {
+      const files = [
+        nikon(`${D}/1.NEF`, 0, -1), nikon(`${D}/2.NEF`, 1, 0), nikon(`${D}/3.NEF`, 2, 1),
+        shot(`${D}/4.NEF`, 4, { bracket: { ev: 0 } }),
+        nikon(`${D}/5.NEF`, 20, -1), nikon(`${D}/6.NEF`, 21, 0), nikon(`${D}/7.NEF`, 22, 1),
+      ];
+      expect(names(formGroups(files, resolved({ by: 'bracket' })))).toEqual([['1.NEF', '2.NEF', '3.NEF'], ['5.NEF', '6.NEF', '7.NEF']]);
+    });
+
+    it('leaves shots with an ev of 0 and nothing marked alone, and a lone marked shot beside one that has no ev', () => {
+      const unmarked = [nikon(`${D}/1.NEF`, 0, 0), shot(`${D}/2.NEF`, 1), shot(`${D}/3.NEF`, 2, { bracket: { ev: 0 } })];
+      expect(formGroups(unmarked, resolved({ by: 'bracket' }))).toEqual([]);
+      const noEv = [nikon(`${D}/1.NEF`, 0, 1), shot(`${D}/2.NEF`, 1), shot(`${D}/3.NEF`, 2)];
+      expect(formGroups(noEv, resolved({ by: 'bracket' }))).toEqual([]);
+    });
+
+    it('does not make a bracket of Canon\'s every-photo AEBBracketValue 0 (R571b)', () => {
+      const files = [0, 1, 2].map((at) => shot(`${D}/${at + 1}.CR3`, at, { bracket: bracketOf(tags({ AEBBracketValue: 0 })) }));
+      expect(formGroups(files, resolved({ by: 'bracket' }))).toEqual([]);
+    });
+
+    it('keeps RAW+JPEG pairs one shot each (R574): three offset-only pairs form one group of six', () => {
+      const pairs = [-1, 0, 1].flatMap((v, i) => [nikon(`${D}/DSC_000${i + 1}.NEF`, i, v), nikon(`${D}/DSC_000${i + 1}.JPG`, i, v)]);
+      expect(names(formGroups(pairs, resolved({ by: 'bracket' })))).toEqual([['DSC_0001.JPG', 'DSC_0001.NEF', 'DSC_0002.JPG', 'DSC_0002.NEF', 'DSC_0003.JPG', 'DSC_0003.NEF']]);
+    });
+  });
+});
+
+describe('formGroups with same_camera and a JPEG that lacks Make and Model', () => {
+  it('splits a RAW from its camera JPEG when only the RAW says which camera it is: the partition is by make and model, as read (the owner\'s check stands)', () => {
+    const files = [
+      shot(`${D}/1.CR3`, 0, { make: 'Canon', camera: 'EOS R5' }),
+      shot(`${D}/2.CR3`, 1, { make: 'Canon', camera: 'EOS R5' }),
+      shot(`${D}/3.CR3`, 2, { make: 'Canon', camera: 'EOS R5' }),
+      shot(`${D}/4.JPG`, 1),
+    ];
+    expect(names(formGroups(files, resolved({ by: 'sequence', max_gap_s: 5 })))).toEqual([['1.CR3', '2.CR3', '3.CR3']]);
+    expect(names(formGroups(files, resolved({ by: 'sequence', max_gap_s: 5, same_camera: false })))).toEqual([['1.CR3', '2.CR3', '4.JPG', '3.CR3']]);
   });
 });

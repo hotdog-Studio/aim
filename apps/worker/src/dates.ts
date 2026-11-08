@@ -131,7 +131,7 @@ function serialOf(tags: Tags): string | undefined {
 // --- Bracketing (Task 109) -------------------------------------------------------------------------------
 // The makers' tags are read from the one exiftool read the dates already make. The names are the ones exiftool documents
 // per maker (Canon's AEB/Bracket tags, Nikon's ExposureBracketValue, Sony's ReleaseMode and Sequence* tags, Fujifilm's
-// AutoBracketing and SequenceNumber, Olympus's focus bracketing); they are best effort and the owner's check on real files
+// AutoBracketing and SequenceNumber, Canon's FocusBracketing; Olympus's drive mode is read only for the word "bracket"); they are best effort and the owner's check on real files
 // confirms them. A group by bracket falls back to "same second, different exposure compensation" for a file that says nothing.
 
 /** Tags whose value says the shot is part of a bracket unless it reads off. */
@@ -142,10 +142,21 @@ const BRACKET_WORD_TAGS = ['ReleaseMode', 'ReleaseMode2', 'DriveMode'] as const;
 const BRACKET_VALUE_TAGS = ['AEBBracketValue', 'ExposureBracketValue', 'AEBracketValue', 'BracketValue'] as const;
 
 const tagOf = (tags: Tags, name: string): unknown => (tags as Record<string, unknown>)[name];
-/** A number, or a signed decimal in a string: exiftool-vendored hands a positive compensation over as `'+2'` (Task 110, found in the Linux lane). */
+/**
+ * A number, a signed decimal in a string, or a signed fraction in a string. exiftool-vendored hands a positive compensation over as
+ * `'+2'` (Task 110, found in the Linux lane) and prints a fractional one through `PrintFraction` as `'+1/3'`, `'-2/3'`, `'+1/2'`,
+ * `'+4/3'` (R579: the final review proved it with the vendored exiftool), which is how a third- or half-stop bracket reads. A
+ * fraction with a zero denominator is no number.
+ */
 const numberOf = (v: unknown): number | undefined => {
-  const n = typeof v === 'string' && /^\s{0,3}[+-]?\d{1,6}(\.\d{1,6})?\s{0,3}$/.test(v) ? Number(v) : v;
-  return typeof n === 'number' && Number.isFinite(n) ? n : undefined;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
+  if (typeof v !== 'string') return undefined;
+  const fraction = /^\s{0,3}([+-]?\d{1,6})\/(\d{1,6})\s{0,3}$/.exec(v);
+  if (fraction !== null) {
+    const ratio = Number(fraction[1]) / Number(fraction[2]);
+    return Number.isFinite(ratio) ? ratio : undefined;
+  }
+  return /^\s{0,3}[+-]?\d{1,6}(\.\d{1,6})?\s{0,3}$/.test(v) ? Number(v) : undefined;
 };
 /** The first number inside a value (`5 files`, `On (shot 2)`, 3). */
 const firstNumber = (v: unknown): number | undefined => {
