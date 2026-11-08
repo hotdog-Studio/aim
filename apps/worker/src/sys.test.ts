@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { access, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -165,6 +166,86 @@ describe('stream', () => {
     expect(err.code).toBeNull();
     expect(err.message).toContain('aborted');
     expect(err.stderr).toBe('working');
+  });
+
+  describe.skipIf(process.platform === 'win32')('and what the tool started (R576)', () => {
+    /** Whether a process is running: it exists and is not a zombie waiting for a reaper (a container's PID 1 may not reap). */
+    const alive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+      try {
+        return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8'));
+      } catch {
+        return true; // no /proc: it exists
+      }
+    };
+    /** Polls briefly for the process to be gone: the kill is asynchronous. */
+    const goneWithin = async (pid: number, tries = 100): Promise<boolean> => {
+      if (!alive(pid)) return true;
+      if (tries === 0) return false;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return goneWithin(pid, tries - 1);
+    };
+    const started: number[] = [];
+    afterEach(() => {
+      for (const pid of started.splice(0)) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          // already gone, as it should be
+        }
+      }
+    });
+
+    /**
+     * Tools that start a child, print its pid and wait for it, the way `hugin_executor` waits on `nona` and `enblend`: `sh` with a
+     * background `sleep` (the child stays in the tool's group), and a Node process whose child is `detached`, so it leads a group of
+     * its own as the shells wxWidgets starts do (the case a group kill alone misses, found with the real `hugin_executor`).
+     */
+    const tools: Record<string, [string, string[]]> = {
+      "in the tool's group": ['sh', ['-c', 'sleep 30 & echo $!; wait']],
+      'in a group of its own': [
+        node,
+        ['-e', 'const c = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { detached: true, stdio: "ignore" }); console.log(c.pid); setTimeout(() => {}, 30000)'],
+      ],
+    };
+
+    const withGrandchild = ([cmd, args]: [string, string[]], opts: Parameters<typeof stream>[2], onPid: (pid: number) => void) =>
+      stream(cmd, args, {
+        ...opts,
+        onStdoutLine: (line) => {
+          started.push(Number(line));
+          onPid(Number(line));
+        },
+      }).then(
+        () => new SysError(cmd, args, 0, '', 'the tool finished'),
+        (e: unknown) => e as SysError,
+      );
+
+    it.each(Object.keys(tools))('ends a child the tool started, %s, when the signal aborts', async (where) => {
+      const controller = new AbortController();
+      let grandchild = 0;
+      const err = await withGrandchild(tools[where]!, { signal: controller.signal }, (pid) => {
+        grandchild = pid;
+        controller.abort();
+      });
+      expect(err.message).toContain('aborted');
+      expect(grandchild).toBeGreaterThan(1);
+      expect(await goneWithin(grandchild)).toBe(true);
+    });
+
+    it.each(Object.keys(tools))('ends a child the tool started, %s, when the tool times out', async (where) => {
+      let grandchild = 0;
+      const err = await withGrandchild(tools[where]!, { timeoutMs: 800 }, (pid) => {
+        grandchild = pid;
+      });
+      expect(err.message).toContain('timed out after 800ms');
+      expect(grandchild).toBeGreaterThan(1);
+      expect(await goneWithin(grandchild)).toBe(true);
+    });
   });
 
   it('does not start a child for a signal that already aborted', async () => {

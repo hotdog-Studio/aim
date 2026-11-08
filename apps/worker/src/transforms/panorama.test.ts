@@ -81,7 +81,10 @@ describe('the arguments', () => {
   });
 
   it('gives a picture cut out of a RAW the RAW\'s lens and orientation', () => {
-    expect(lensArgs('/c/a.cr3')).toEqual(['-TagsFromFile', '/c/a.cr3', '-Make', '-Model', '-LensModel', '-FocalLength', '-FocalLengthIn35mmFormat', '-Orientation', '-overwrite_original']);
+    expect(lensArgs('/c/a.cr3')).toEqual([
+      '-TagsFromFile', '/c/a.cr3', '-Make', '-Model', '-LensModel', '-FocalLength', '-FocalLengthIn35mmFormat',
+      '-FocalPlaneXResolution', '-FocalPlaneYResolution', '-FocalPlaneResolutionUnit', '-Orientation', '-overwrite_original',
+    ]);
   });
 });
 
@@ -132,8 +135,9 @@ interface Call {
 interface World {
   /** Pairs of picture indexes `cpfind` finds control points between. */
   pairs: Array<[number, number]>;
-  /** What `cpclean` prints. */
+  /** What `cpclean` prints on stdout and on stderr. */
   cpcleanSays: string[];
+  cpcleanErr: string[];
   canvas: { width: number; height: number };
 }
 
@@ -163,6 +167,7 @@ async function fakeTools(call: Call): Promise<StreamResult> {
     await writeFile(outputOf(args), `${await readFile(inputOf(args), 'utf8')}\n${control.join('\n')}`);
   } else if (cmd === 'cpclean') {
     for (const line of world.cpcleanSays) call.opts.onStdoutLine?.(line);
+    for (const line of world.cpcleanErr) call.opts.onStderrLine?.(line);
     await writeFile(outputOf(args), await readFile(inputOf(args), 'utf8'));
   } else if (cmd === 'autooptimiser') {
     await writeFile(outputOf(args), (await readFile(inputOf(args), 'utf8')).replace(/^p .*$/m, 'p f1 w1276 h464 v124 k0'));
@@ -231,7 +236,7 @@ beforeEach(async () => {
   calls = [];
   written = [];
   previewsFrom = [];
-  world = { pairs: [[0, 1], [1, 2]], cpcleanSays: [], canvas: { width: 1823, height: 663 } };
+  world = { pairs: [[0, 1], [1, 2]], cpcleanSays: [], cpcleanErr: [], canvas: { width: 1823, height: 663 } };
   tools = fakeTools;
   deps = {
     exiftoolWrite: async (file, args) => {
@@ -400,6 +405,23 @@ describe('panorama transformer', () => {
     expect(ctx.logs[0]).toMatch(/a panorama needs at least two different pictures/);
   });
 
+  it('leaves a sequence alone, saying why, when a name holds a double quote or a line break (a Hugin project cannot)', async () => {
+    const group = await sequence(3);
+    const quoted = group.map((f, i) => (i === 1 ? { ...f, path: path.join(path.dirname(f.path), 'IMG "2".JPG') } : f));
+    expect(await run(make(), quoted)).toHaveLength(0);
+    const folded = group.map((f, i) => (i === 2 ? { ...f, path: `${f.path}\n` } : f));
+    expect(await run(make(), folded)).toHaveLength(0);
+    expect(calls).toEqual([]);
+    expect(ctx.logs).toHaveLength(2);
+    expect(ctx.logs.every((l) => l.includes('a double quote or a line break in a name cannot be written into a Hugin project'))).toBe(true);
+  });
+
+  it('stitches pictures whose names and folders hold spaces and other punctuation', async () => {
+    const group = (await sequence(3)).map((f) => ({ ...f, relpath: f.relpath.replace('100CANON', '100 CANON (2)').replace('IMG_', 'My pano #') }));
+    const out = await run(make(), group);
+    expect(out.at(-1)!.relpath).toBe('DCIM/100 CANON (2)/My pano #0001.panorama.jpg');
+  });
+
   it('stitches two pictures', async () => {
     world.pairs = [[0, 1], [0, 1]];
     const out = await run(make(), await sequence(2));
@@ -445,12 +467,30 @@ describe('a sequence Hugin cannot join', () => {
 
   it('fails the group with Hugin\'s words when cpfind finds no control points, handing back nothing and leaving no work files', async () => {
     world.pairs = [];
-    world.cpcleanSays = ['Step 1: Do image pair control point checking...', 'Skipped step 2 because of unconnected image pairs', 'Panorama should contain at least 3 control point'];
+    // What the real cpclean prints for frames that share nothing (Hugin 2022.0, lane run): statistics and the unconnected pairs on
+    // stdout, "at least 3 control point" on stderr, which `runTool` keeps only for a run that fails.
+    world.cpcleanSays = [
+      'Step 1: Do image pair control point checking...',
+      'Skipping whole panorama checking because of unconnected image groups',
+      '',
+      'Removed 0 control points in step 1',
+      'Skipped step 2 because of unconnected image pairs',
+      '',
+      'Written output to p2.pto',
+    ];
+    world.cpcleanErr = ['Panorama should contain at least 3 control point'];
     const { handed, error } = await failing(await sequence(3));
-    expect(error.message).toBe('too few control points to join the pictures (0 control points, 1 of 3 pictures joined): Panorama should contain at least 3 control point');
+    expect(error.message).toBe('too few control points to join the pictures (0 control points, 1 of 3 pictures joined): Skipped step 2 because of unconnected image pairs');
     expect(handed).toEqual([]);
     expect(calls.map((c) => c.cmd)).toEqual(['pto_gen', 'cpfind', 'cpclean']);
     await expect(readdir(outputDirOf())).resolves.toEqual([]);
+  });
+
+  it('does not quote cpclean\'s statistics as the reason, only what it says about unconnected pictures', async () => {
+    world.pairs = [[0, 1]];
+    world.cpcleanSays = ['Removed 2 control points in step 1', 'Removed 1 control points in step 2', 'Written output to p3.pto'];
+    const { error } = await failing(await sequence(3));
+    expect(error.message).toBe('too few control points to join the pictures (2 control points, 2 of 3 pictures joined)');
   });
 
   it('fails the group when the control points join only some of the pictures', async () => {

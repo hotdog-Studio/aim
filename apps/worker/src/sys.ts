@@ -1,4 +1,6 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
+import { readdirSync, readFileSync } from 'node:fs';
 import { access } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -95,7 +97,7 @@ export function setRunner(fn: Runner | null): void {
 }
 
 export interface StreamOptions {
-  /** Aborting it kills the child (SIGTERM, then SIGKILL after a short grace) and rejects with a SysError. */
+  /** Aborting it kills the child and, on POSIX, everything it started (SIGTERM, then SIGKILL after a short grace) and rejects with a SysError. */
   signal?: AbortSignal;
   timeoutMs?: number;
   cwd?: string;
@@ -119,6 +121,90 @@ export interface StreamResult {
 const DEFAULT_STDERR_TAIL = 20;
 /** After SIGTERM, how long a child may take to exit before SIGKILL. */
 const KILL_GRACE_MS = 2000;
+
+/** Whether tools run in a process group of their own, which a kill can then signal as a whole (POSIX; Windows has no such groups). */
+const GROUPS = process.platform !== 'win32';
+
+/** The parent pid of every process from `/proc`, or undefined where there is none (macOS, BSD). */
+function parentsFromProc(): Map<number, number> | undefined {
+  let entries: string[];
+  try {
+    entries = readdirSync('/proc');
+  } catch {
+    return undefined;
+  }
+  const parents = new Map<number, number>();
+  for (const entry of entries) {
+    if (!/^\d{1,10}$/.test(entry)) continue;
+    try {
+      // "pid (comm) state ppid ...": comm may hold spaces and parentheses, so read from the last ")".
+      const stat = readFileSync(`/proc/${entry}/stat`, 'utf8');
+      parents.set(Number(entry), Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]));
+    } catch {
+      // The process ended while the list was read.
+    }
+  }
+  return parents;
+}
+
+/** The parent pid of every process from `ps`; empty when it cannot run (only the process group is then signalled). */
+function parentsFromPs(): Map<number, number> {
+  const parents = new Map<number, number>();
+  try {
+    for (const line of execFileSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8' }).split('\n')) {
+      const [pid, ppid] = line.trim().split(/\s+/).map(Number);
+      if (pid !== undefined && ppid !== undefined && Number.isFinite(pid) && Number.isFinite(ppid)) parents.set(pid, ppid);
+    }
+  } catch {
+    // No ps: nothing to read the tree from.
+  }
+  return parents;
+}
+
+const parentsOfAll = (): Map<number, number> => parentsFromProc() ?? parentsFromPs();
+
+/** Every process that descends from `root` right now (children, their children, ...), found by parent pid. */
+function descendantsOf(root: number): number[] {
+  const parents = parentsOfAll();
+  const found: number[] = [];
+  const queue = [root];
+  for (let at = queue.shift(); at !== undefined; at = queue.shift()) {
+    for (const [pid, ppid] of parents) {
+      if (ppid === at && !found.includes(pid)) {
+        found.push(pid);
+        queue.push(pid);
+      }
+    }
+  }
+  return found;
+}
+
+/**
+ * Signals the tool and everything it started. A tool such as Hugin's `hugin_executor` runs `nona` and `enblend` below it, and
+ * killing only the process we spawned leaves them running (for minutes, at several GB, writing into a folder that is being
+ * removed). On POSIX the tool leads a group of its own (`detached` below) and the group is signalled; that is not enough alone,
+ * because `hugin_executor` (wxWidgets) starts its tools through a shell in a group of its own, so the descendants found by parent
+ * pid (`known`, taken before the tool is signalled, since its children are re-parented once it dies) are signalled too. On Windows
+ * the child alone is.
+ */
+function killTree(child: ChildProcess, signal: NodeJS.Signals, known: readonly number[]): void {
+  if (!GROUPS || child.pid === undefined) {
+    child.kill(signal);
+    return;
+  }
+  try {
+    process.kill(-child.pid, signal);
+  } catch {
+    child.kill(signal); // No such group any more.
+  }
+  for (const pid of known) {
+    try {
+      process.kill(pid, signal);
+    } catch {
+      // Already gone.
+    }
+  }
+}
 
 /** Cuts a text stream into lines as chunks arrive; `flush()` gives the unfinished last line. */
 class LineSplitter {
@@ -161,6 +247,7 @@ async function realStream(cmd: string, args: string[], opts: StreamOptions = {})
       env: { ...process.env, ...opts.env },
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      detached: GROUPS,
     });
     const out = new LineSplitter((line) => opts.onStdoutLine?.(line));
     const err = new LineSplitter((line) => {
@@ -175,10 +262,12 @@ async function realStream(cmd: string, args: string[], opts: StreamOptions = {})
 
     let why: 'aborted' | 'timeout' | undefined;
     let killTimer: NodeJS.Timeout | undefined;
+    let known: number[] = [];
     const kill = (reason: 'aborted' | 'timeout'): void => {
       why ??= reason;
-      child.kill('SIGTERM');
-      killTimer ??= setTimeout(() => child.kill('SIGKILL'), KILL_GRACE_MS);
+      known = [...known, ...(GROUPS && child.pid !== undefined ? descendantsOf(child.pid) : [])];
+      killTree(child, 'SIGTERM', known);
+      killTimer ??= setTimeout(() => killTree(child, 'SIGKILL', known), KILL_GRACE_MS);
     };
     const onAbort = (): void => kill('aborted');
     opts.signal?.addEventListener('abort', onAbort, { once: true });

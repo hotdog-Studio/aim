@@ -38,6 +38,13 @@ export type PanoramaConfig = z.infer<typeof PanoramaConfigSchema>;
 /** The pictures `pto_gen` and `enblend` read (vigra decodes these; Hugin reads no RAW). */
 const IMAGE_EXTENSIONS: ReadonlySet<string> = new Set(['jpg', 'jpeg', 'png', 'tif', 'tiff']);
 
+/**
+ * The lines of `cpclean`'s stdout worth quoting when it could not join the pictures ("Skipped step 2 because of unconnected image
+ * pairs"; its "Panorama should contain at least 3 control point" goes to stderr, which a run that succeeds does not keep). Its
+ * other lines ("Removed 2 control points in step 1") are statistics, not a reason.
+ */
+const SAID = /unconnected|too few|at least/i;
+
 /** The most each of the first five steps may take: Hugin can search a featureless or a degenerate project for minutes. */
 export const STEP_TIMEOUT_MS = 20 * 60 * 1000;
 /** The most the stitch may take: remapping and blending a large panorama is the long step. */
@@ -101,7 +108,9 @@ export const copyArgs = (src: string): string[] => [
 
 /**
  * The tags `pto_gen` needs from a picture cut out of a RAW (it has none of its own): the lens (which gives the field of view) and
- * the orientation (the preview is stored as the sensor saw it).
+ * the orientation (the preview is stored as the sensor saw it). A Canon or Nikon RAW states no 35 mm equivalent (ExifTool computes
+ * it from the focal-plane tags), so those three go too: without them `pto_gen` looks the body up by Make and Model in its lens
+ * database, and a body it does not know gets a wrong field of view.
  */
 export const lensArgs = (raw: string): string[] => [
   '-TagsFromFile',
@@ -111,6 +120,9 @@ export const lensArgs = (raw: string): string[] => [
   '-LensModel',
   '-FocalLength',
   '-FocalLengthIn35mmFormat',
+  '-FocalPlaneXResolution',
+  '-FocalPlaneYResolution',
+  '-FocalPlaneResolutionUnit',
   '-Orientation',
   '-overwrite_original',
 ];
@@ -218,6 +230,13 @@ function outputPath(first: MediaFile, ctx: ExportContext, job: Job): string {
 
 /** The panorama's relpath: the first file's folder and stem, `.panorama.jpg`. */
 const relpathOf = (first: MediaFile): string => `${first.relpath.slice(0, first.relpath.length - path.posix.extname(first.relpath).length)}.panorama.jpg`;
+
+/**
+ * Whether a path can be written into a Hugin project: the project holds picture names as `n"<name>"` lines, so a double quote or a
+ * line break in a name or a folder (the work folder is named after the first picture) would corrupt it. Spaces and every other
+ * character are fine (proven in the Linux lane).
+ */
+const fitsProject = (file: string): boolean => !/["\r\n]/.test(file);
 
 /** The folder the intermediates live in, beside the output and removed after. */
 const scratchOf = (out: string): string => `${out}.work`;
@@ -344,7 +363,7 @@ async function frame(chain: Chain): Promise<void> {
 async function runChain(chain: Chain, pictures: readonly Picture[]): Promise<string> {
   const said: string[] = [];
   const guard = (line: string): void => {
-    if (/control point|unconnected|too few/i.test(line)) said.push(line.trim());
+    if (SAID.test(line)) said.push(line.trim());
   };
   const project = (n: number | string): string => projectAfter(chain, n);
   const prefix = path.join(chain.scratch, 'pano');
@@ -391,10 +410,11 @@ async function derive(job: Job, group: readonly MediaFile[], ctx: ExportContext)
   const bar: Bar = { total: group.reduce((sum, f) => sum + f.size, 0), reported: 0, current: first.relpath };
   // A RAW+JPEG pair is one picture: fewer than two stems is no sequence.
   if (new Set(group.map((f) => stemKey(f.relpath))).size < 2) return passThrough(group, 'a panorama needs at least two different pictures', bar, ctx);
-  // The tools skip nothing quietly, but a picture that is gone should fail the sequence with the file's name, not a tool's message.
-  await Promise.all(group.map((f) => access(f.path)));
   const out = outputPath(first, ctx, job);
   const scratch = scratchOf(out);
+  if (![...group.map((f) => f.path), out].every(fitsProject)) return passThrough(group, 'a double quote or a line break in a name cannot be written into a Hugin project (panoramas do not support such names)', bar, ctx);
+  // The tools skip nothing quietly, but a picture that is gone should fail the sequence with the file's name, not a tool's message.
+  await Promise.all(group.map((f) => access(f.path)));
   await rm(scratch, { recursive: true, force: true });
   await mkdir(scratch, { recursive: true });
   await rm(out, { force: true });

@@ -1189,12 +1189,17 @@ the sequence passes `cpclean` but a later step fails, that tool's own words are 
 
 **What is left as it is** (the originals go on, no failure, the job log says why): fewer than two different pictures once a
 RAW+JPEG pair counts as one, and a sequence in which a file gives no picture Hugin reads (a RAW with no embedded JPEG, a video,
-a format it cannot decode; the log names the file). Because nothing is consumed then, "Keep original" off does not discard them.
+a format it cannot decode; the log names the file), and a sequence with a **double quote or a line break in a file's path** (a
+Hugin project holds picture names between double quotes, so such a name would corrupt it; spaces, `#`, `'` and the like are
+fine, and the Linux lane stitches a sequence named `Pano #1 it's.JPG` in `My card (2)/DCIM/100 CANON`; the log says so, and the
+panorama does not support such names). Because nothing is consumed then, "Keep original" off does not discard them.
 
 **Time and memory.** Three small pictures take a few seconds. The time grows with the pixel count and the number of pictures:
 `cpfind` and the blend are the long parts. Nothing here is measured on a real card, so expect minutes for a dozen 24-megapixel
 pictures and plan the first run accordingly. Each of the first five steps is stopped after 20 minutes and the stitch after 60
-(the sequence then fails with "timed out"); a half-made panorama is removed, as is one from a cancelled job. **The canvas cap
+(the sequence then fails with "timed out"); a half-made panorama is removed, as is one from a cancelled job. A cancel or a time
+limit stops the program and everything it started (`hugin_executor` runs `nona` and `enblend` below itself), so none keeps
+running into the removed work folder. **The canvas cap
 matters:** Hugin's own "optimal" canvas for a sequence it positioned badly can be hundreds of thousands of pixels wide (measured
 in a test container: 233,524 pixels, from a sequence whose frames were tagged with the wrong orientation), and cropping such a
 canvas used 6.6 GB of memory before it was stopped. The cap (16000 by default) is applied before the crop for that reason; lower

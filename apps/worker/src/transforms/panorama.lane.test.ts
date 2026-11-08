@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm, stat } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
@@ -113,6 +113,24 @@ describe.skipIf(!HAS_HUGIN)('the panorama against the real Hugin chain', { timeo
     expect(meta.width!).toBeGreaterThan(meta.height! * 1.4);
     expect(Math.abs(meta.width! - scene.width) / scene.width).toBeLessThan(0.35);
     expect((await tagsOf(stitched.path!)).Orientation).toBe(1);
+  });
+
+  it('stitches pictures whose folder and names hold spaces and punctuation (the project and the prefix carry their paths)', async () => {
+    const { files: made, scene } = await makePanorama(path.join(dir, 'plain-names'));
+    const folder = path.join(dir, 'My card (2)', 'DCIM', '100 CANON');
+    await mkdir(folder, { recursive: true });
+    const paths = await Promise.all(
+      made.map(async (file, i) => {
+        const copy = path.join(folder, `Pano #${i + 1} it's.JPG`);
+        await copyFile(file, copy);
+        return copy;
+      }),
+    );
+    const { made: out } = await stitch(await group(paths));
+    const stitched = panoramaOf(out)!;
+    expect(stitched.relpath).toBe("DCIM/100CANON/Pano #1 it's.panorama.jpg");
+    const meta = await sharp(stitched.path!).metadata();
+    expect(Math.abs(meta.width! - scene.width) / scene.width).toBeLessThan(0.15);
   });
 
   it('scales a canvas wider than max_width down to it', async () => {
