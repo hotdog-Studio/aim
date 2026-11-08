@@ -210,10 +210,13 @@ export const SDR_COLOUR: Colour = { primaries: 1, transfer: 13, matrix: 6 };
 export const PQ_COLOUR: Colour = { primaries: 9, transfer: 16, matrix: 9 };
 export const HLG_COLOUR: Colour = { primaries: 9, transfer: 18, matrix: 9 };
 
-/** The lane's GPS fixture as exiftool writes it (unsigned values with their Ref letters): south and west, in Rio de Janeiro. */
-export const LANE_PLACE = { GPSLatitude: 22.9068, GPSLatitudeRef: 'S', GPSLongitude: 43.1729, GPSLongitudeRef: 'W' } as const;
-/** The same place as exiftool reads it with `-n`: signed degrees. */
+/** The same place as exiftool reads it with `-n`: signed degrees (south and west, in Rio de Janeiro). */
 export const LANE_PLACE_SIGNED = { latitude: -22.9068, longitude: -43.1729 } as const;
+/**
+ * The lane's GPS fixture as exiftool-vendored writes it: signed values only. It derives the `GPSLatitudeRef` / `GPSLongitudeRef`
+ * letters (S, W) from the sign, and a positive value with a separate `Ref: 'S'` came out as "N" in the lane (measured 2026-11-08).
+ */
+export const LANE_PLACE = { GPSLatitude: LANE_PLACE_SIGNED.latitude, GPSLongitude: LANE_PLACE_SIGNED.longitude } as const;
 
 /** The camera tags of the lane's HEICs, the ones a derived JPEG must keep. */
 export const CAMERA_TAGS = {

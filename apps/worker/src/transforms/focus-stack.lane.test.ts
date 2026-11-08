@@ -154,11 +154,12 @@ describe.skipIf(!HAS_HUGIN)('the focus stack against the real align_image_stack 
     // is all on the left (the frame's width less the stack's): the stack's pixel (0, 0) is the first frame's (crop, 0).
     const origin = { x: main.origins[0]!.x + BRACKET_FRAME.width - meta.width!, y: main.origins[0]!.y };
     const measured = await Promise.all(main.centres.map((_, k) => bandSharpness(main, k, { file: stacked!.path!, origin })));
-    // The ratio is logged so the lane's output shows how tight the 0.5 bound can become (ledger 407, deferred to the final fix wave).
+    // The ratios are logged so the lane's output shows how much room the bound has (ledger 407).
     for (const m of measured) console.info(`focus-stack lane: stack/own sharpness ratio ${(m.stack! / m.own).toFixed(3)} (band ${m.band})`);
     for (const m of measured) {
-      // Close to the sharpest input, and far from the blurred one: a stack that averaged the frames would sit in between.
-      expect(m.stack!, JSON.stringify(measured)).toBeGreaterThan(0.5 * m.own);
+      // Close to the sharpest input, and far from the blurred one: a stack that averaged the frames would sit in between, near 0.5.
+      // 0.6 is the lane's measured minimum of 2026-11-08 (1.062, 0.704, 1.049) less a margin of about 15 %.
+      expect(m.stack!, JSON.stringify(measured)).toBeGreaterThan(0.6 * m.own);
       expect(m.stack!, JSON.stringify(measured)).toBeGreaterThan(20 * m.soft);
     }
   });
