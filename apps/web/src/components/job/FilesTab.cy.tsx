@@ -29,6 +29,7 @@ const file = (o: Partial<JobFileItem> = {}): JobFileItem => ({
   previous_job_id: null,
   error: null,
   support: null,
+  merged_head: null,
   results: [],
   ...o,
 });
@@ -69,6 +70,16 @@ const tree: TreeNode = {
 /** The filter group's text after its screen-reader legend: the counts line as it reads on screen. */
 function countsLine($group: JQuery): string {
   return $group.text().replace(/^Filter by state/, '');
+}
+
+/**
+ * Observes the list requests whose query holds `query` under an alias of their own (R618). `cy.wait('@files')` takes the
+ * next request of any kind, so on a loaded machine a late earlier request (the first load) can answer the wait meant for the
+ * filter's, and an assertion on that request's URL then never changes. Register it before the click that sends the request;
+ * it only observes, the generic intercept still replies.
+ */
+function watchQuery(alias: string, query: Record<string, string>): void {
+  cy.intercept({ ...FILES, query }).as(alias);
 }
 
 function mountTab(o: Partial<{ counts: Record<string, number>; dropJob: boolean }> = {}): void {
@@ -139,12 +150,18 @@ describe('<FilesTab>', () => {
 
     it('requests nothing when the Skipped text is clicked: the next request is the next filter’s', () => {
       cy.intercept(FILES, { body: page([file()]) }).as('files');
+      watchQuery('imported', { status: 'imported' });
       mountTab({ counts: dropCounts, dropJob: true });
       cy.wait('@files');
       cy.contains('Skipped 210 (not listed)').click();
       cy.contains('button', 'Imported 118').click();
-      cy.wait('@files').its('request.url').should('include', 'status=imported');
-      cy.get('@files.all').should('have.length', 2);
+      cy.wait('@imported').its('request.url').should('include', 'status=imported');
+      // Clicking the Skipped text sent nothing: no request asked for skipped, and the filter's own went once.
+      cy.get<Array<{ request: { query: Record<string, unknown> } }>>('@files.all').should(($calls) => {
+        const statuses = $calls.map((call) => call.request.query.status);
+        expect(statuses, 'the status of each list request').not.to.include('skipped');
+        expect(statuses.filter((status: unknown) => status === 'imported'), 'requests for imported').to.have.length(1);
+      });
       cy.contains('button', 'Listed 130').should('have.attr', 'aria-pressed', 'false');
     });
 
@@ -194,10 +211,11 @@ describe('<FilesTab>', () => {
 
     it('filters to the listed skipped rows from that button', () => {
       cy.intercept(FILES, (req) => req.reply(page(req.query.status === 'skipped' ? [skipped] : [file()]))).as('files');
+      watchQuery('skipped', { status: 'skipped' });
       mountTab({ counts: mixedCounts, dropJob: true });
       cy.wait('@files');
       cy.contains('button', 'Skipped 210').click();
-      cy.wait('@files').its('request.url').should('include', 'status=skipped');
+      cy.wait('@skipped').its('request.url').should('include', 'status=skipped');
       cy.contains('button', 'Skipped 210').should('have.attr', 'aria-pressed', 'true');
       cy.get('#file-8').should('exist');
     });
@@ -246,10 +264,11 @@ describe('<FilesTab>', () => {
 
   it('requests status=skipped when Skipped is clicked, and the csv link follows', () => {
     cy.intercept(FILES, (req) => req.reply(page(req.query.status === 'skipped' ? [skipped] : [file()]))).as('files');
+    watchQuery('skipped', { status: 'skipped' });
     mountTab();
     cy.wait('@files');
     cy.contains('button', 'Skipped 210').click();
-    cy.wait('@files').its('request.url').should('include', 'status=skipped');
+    cy.wait('@skipped').its('request.url').should('include', 'status=skipped');
     cy.contains('button', 'Skipped 210').should('have.attr', 'aria-pressed', 'true');
     cy.contains('button', 'All 340').should('have.attr', 'aria-pressed', 'false');
     cy.get('#file-8').should('exist');
@@ -259,20 +278,23 @@ describe('<FilesTab>', () => {
 
   it('requests q= once typing in the search box settles', () => {
     cy.intercept(FILES, { body: page([file()]) }).as('files');
+    watchQuery('search', { q: '*' });
     mountTab();
     cy.wait('@files');
     cy.get('input[placeholder="Filename contains…"]').type('DSC0451');
-    cy.wait('@files').its('request.url').should('include', 'q=DSC0451');
-    cy.get('@files.all').should('have.length', 2); // debounced: one request for the whole word
+    cy.wait('@search').its('request.url').should('include', 'q=DSC0451');
+    // Debounced: one request for the whole word, not one per letter.
+    cy.get('@search.all').should('have.length', 1);
     cy.contains('a', 'Download CSV').should('have.attr', 'href', '/api/jobs/1/files?format=csv&q=DSC0451');
   });
 
   it('requests view=tree on the toggle and renders the nested folders', () => {
     cy.intercept(FILES, (req) => req.reply(req.query.view === 'tree' ? { tree, counts } : page([file()]))).as('files');
+    watchQuery('tree', { view: 'tree' });
     mountTab();
     cy.wait('@files');
     cy.contains('button', 'Tree').click();
-    cy.wait('@files').its('request.url').should('include', 'view=tree');
+    cy.wait('@tree').its('request.url').should('include', 'view=tree');
     cy.contains('button', 'Tree').should('have.attr', 'aria-pressed', 'true');
     cy.get('table').should('not.exist');
     cy.contains('li', 'DCIM/').within(() => {
@@ -555,12 +577,13 @@ describe('<FilesTab>', () => {
     cy.intercept(FILES, (req) =>
       req.reply(page([file({ id: req.query.page === '2' ? 207 : 7 })], { total: 340, page: Number(req.query.page ?? 1) })),
     ).as('files');
+    watchQuery('page2', { page: '2' });
     mountTab();
     cy.wait('@files');
     cy.contains('Showing 1–200 of 340').should('be.visible');
     cy.contains('button', 'Prev').should('be.disabled');
     cy.contains('button', 'Next').click();
-    cy.wait('@files').its('request.url').should('include', 'page=2');
+    cy.wait('@page2').its('request.url').should('include', 'page=2');
     cy.contains('Showing 201–340 of 340').should('be.visible');
     cy.get('#file-207').should('exist');
     cy.contains('button', 'Next').should('be.disabled');
@@ -661,16 +684,18 @@ describe('<FilesTab>', () => {
             : page(fullPage('DCIM'), { total: 500, page: Number(req.query.page ?? 1) }),
         ),
       ).as('paged');
+      watchQuery('around', { around: '207' });
+      watchQuery('page3', { page: '3' });
       mountTab();
       cy.wait('@paged');
       cy.get('#file-200').should('exist');
       setHash('file-207');
-      cy.wait('@paged').its('request.query').should('deep.equal', { around: '207' });
+      cy.wait('@around').its('request.query').should('deep.equal', { around: '207' });
       cy.get('#file-207').should(inView);
       cy.contains('Showing 201–400 of 500').should('be.visible');
       // Prev and Next go on from the page that holds it.
       cy.contains('button', 'Next').click();
-      cy.wait('@paged').its('request.query').should('deep.equal', { page: '3' });
+      cy.wait('@page3').its('request.query').should('deep.equal', { page: '3' });
     });
 
     it('leaves a hash that names no rowid alone: #file-0, or a number past a safe integer (R226)', () => {
@@ -709,10 +734,11 @@ describe('<FilesTab>', () => {
     });
 
     it('is scrolled to again when a strip click asks for it again, without a second request', () => {
+      watchQuery('around', { around: '180' });
       mountTab();
       cy.wait('@files');
       showFile(180);
-      cy.wait('@files').its('request.query').should('deep.equal', { around: '180' });
+      cy.wait('@around').its('request.query').should('deep.equal', { around: '180' });
       cy.get('#file-180').should(inView);
       scrollBox().scrollTo('top');
       scrollBox().its('0.scrollTop').should('eq', 0);
