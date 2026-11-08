@@ -866,6 +866,48 @@ built from bytes, not on a real body's file. Put one RAW from each camera you ow
 transform: the JPEG should open upright, show the right date and camera, and be as large as the table says. The folder
 `test/fixtures/media/` holds a README that says where to put them for the test that runs them.
 
+### Share copy
+
+One transform type, **Share copy**, makes a smaller JPEG of each photo to send to other people: upright, in sRGB, at most
+2048 px on the long side, and without the place it was taken. It uses sharp (which also runs on Windows) and exiftool, both
+already in the image. Its result has the variant `share`, named `<name>.jpg`; the original is never touched.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Long edge in pixels | 2048 | The longer side of the copy (at least 320); the other side follows. A picture already smaller is not enlarged. |
+| JPEG quality | 85 | From 1 (smallest) to 100 (cleanest). |
+| Remove the location | on | Leaves the place out of the metadata that is kept. |
+| Remove all metadata | off | Off keeps the capture time, camera and copyright; on keeps nothing but the sRGB colour profile. |
+
+**The picture.** The orientation tag is applied to the pixels, so a portrait photo is upright in every viewer. Colours are
+converted to sRGB from the file's own profile (a Display P3 photo from a phone looks the same, not washed out) and an sRGB
+profile is embedded. A transparent PNG is put on white.
+
+**Metadata.** With **Remove all metadata** off, exiftool copies everything from the source except the colour profile, the
+embedded thumbnail and preview and the stale pixel size: this keeps the capture time and its `OffsetTime`, the camera make and
+model, the lens and exposure, `Artist`, the copyright and the keywords and XMP. `Orientation` is set to 1 and `ColorSpace` to
+sRGB. With **Remove location** on, these are also left out: the GPS tags (`GPS*`, EXIF's position, altitude and direction, and
+XMP's copy of them), the city, state or province, country and country code (IPTC and XMP), the IPTC sub-location and XMP's
+`Location*` and `LocationShown*`/`LocationCreated*` structures. A camera's maker notes are copied as they are, and a few makers
+record a position there; turn on **Remove all metadata** when that matters. With **Remove all metadata** on, no EXIF, XMP or
+IPTC is written at all; the colour profile is the only thing left, and **Remove location** has nothing to do.
+
+**What it takes.** JPEG, PNG, WebP, TIFF and AVIF, decided by what is in the file, not by its name. Everything else passes
+through: the original goes on to the exporters, there is no copy, and the job log says so once. That covers HEIC/HEIF, RAW
+(including DNG) and MPO files, a file sharp cannot decode, and a file over 1 GiB. None is a failure. A file that cannot be
+read at all fails that file only.
+
+**Order.** The transforms run in the order you list them, and a later one takes what an earlier one made. Put the share copy **after** the HEIC/HEIF and the
+RAW/MPO transforms and it also takes their JPEGs (a derived `.jpg` is a photo like any other), so one pipeline gives a share
+copy of an iPhone shot and of a RAW. Placed before them, it sees only the originals and passes those files through.
+
+**Naming and layout.** A share copy of `IMG_0001.JPG` is again `IMG_0001.jpg`, with the same name as the original, so a layout
+such as `{YYYY}/{date}/{variant|default:originals}/{filename}` keeps them apart; tick only Photos under "Applies to". Keep
+original stays on unless you want the exporters to get the copy alone.
+
+**What to check on your own files.** Send one share copy of a phone photo to yourself: it should open upright with the right
+colours, and a metadata viewer (or `exiftool -a -G1 yourfile.jpg`) should show no GPS tags.
+
 ## Pro cameras: sidecars and proxies
 
 A pro camera writes more than the clip: a metadata file, a thumbnail, a GPS track, sometimes a low-resolution
