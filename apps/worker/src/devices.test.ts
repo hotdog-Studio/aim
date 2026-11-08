@@ -17,7 +17,8 @@ import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { declared } from '../test/helpers/entries.ts';
 import { Bus } from './bus.ts';
-import { ConflictError, DeviceManager } from './devices.ts';
+import { ConflictError, DeviceManager, POLL_DEADLINE_MS } from './devices.ts';
+import type { DeviceManagerDeps } from './devices.ts';
 import { NotFoundError } from './errors.ts';
 import { isEntry } from './sources/entries.ts';
 import type { SourceEntry } from './sources/entries.ts';
@@ -44,7 +45,7 @@ async function card(name: string, dcim = true): Promise<void> {
   await writeFile(path.join(dir, dcim ? 'A.JPG' : 'a.txt'), 'x');
 }
 
-function make(sources?: Array<Source | SourceEntry>): DeviceManager {
+function make(sources?: Array<Source | SourceEntry>, extra: Partial<DeviceManagerDeps> = {}): DeviceManager {
   const bus = new Bus();
   bus.on((e) => events.push(e));
   return new DeviceManager({
@@ -61,6 +62,7 @@ function make(sources?: Array<Source | SourceEntry>): DeviceManager {
     notify: (ev) => notified.push(ev),
     now: () => clock,
     log: (_level, line) => logs.push(line),
+    ...extra,
   });
 }
 
@@ -2523,6 +2525,227 @@ describe('a drop-in source (dir-source.mjs) through a real worker', () => {
     } finally {
       await worker.stop();
     }
+  });
+});
+
+describe('what the manager tells a source and asks of it (Task 129b)', () => {
+  const ID = 'ptp-6012345';
+  const PORT = 'ptpip:192.168.1.5';
+
+  /** A session that counts its closes. */
+  function countedSession(volumeId: string): SourceSession & { closed: () => number } {
+    let closes = 0;
+    return {
+      ...okSession(volumeId),
+      close: async () => {
+        closes += 1;
+      },
+      closed: () => closes,
+    };
+  }
+
+  /** A network camera whose answer the test sets, with the manager's hook calls recorded. */
+  function networkCamera() {
+    const src = {
+      answering: true,
+      sessions: [] as Array<ReturnType<typeof countedSession>>,
+      idle: [] as boolean[],
+      ended: [] as string[],
+      kind: 'ptp' as const,
+      poll: async (): Promise<DeviceInfo[]> => {
+        const base = { id: ID, sourceKind: 'ptp', sourceInstance: 'ptp', port: PORT, model: 'Nikon Z 6_2' };
+        return [src.answering ? base : { ...base, label: '192.168.1.5', unreachable: true }];
+      },
+      open: async (): Promise<SourceSession> => {
+        const session = countedSession(ID);
+        src.sessions.push(session);
+        return session;
+      },
+      sessionIdle: (_info: DeviceInfo, idle: boolean): void => {
+        src.idle.push(idle);
+      },
+      jobEnded: (_info: DeviceInfo, status: string): void => {
+        src.ended.push(status);
+      },
+    };
+    return src;
+  }
+
+  it('releases the session of a camera that waited and stopped answering, and opens a new one once it answers', async () => {
+    settingsDoc.general.auto_import = false;
+    const src = networkCamera();
+    const dm = make([src]);
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'waiting' });
+    expect(dm.get(ID)?.session).toBeDefined();
+
+    src.answering = false;
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'error', message: 'Camera not reachable', session: undefined });
+    expect(src.sessions[0]?.closed()).toBe(1);
+
+    src.answering = true;
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'waiting' });
+    expect(src.sessions).toHaveLength(2);
+  });
+
+  it('keeps the session of a camera whose job is running when a poll lists it unreachable', async () => {
+    const src = networkCamera();
+    const dm = make([src]);
+    await dm.tick();
+    src.answering = false;
+    await dm.tick();
+    expect(src.sessions[0]?.closed()).toBe(0);
+  });
+
+  it('tells the source before each poll whether a card holds its session only because it waits', async () => {
+    settingsDoc.general.auto_import = false;
+    const src = networkCamera();
+    const dm = make([src]);
+    await dm.tick();
+    await dm.tick();
+    expect(src.idle).toEqual([true]);
+  });
+
+  it('tells it a card is not idle while its job runs', async () => {
+    const src = networkCamera();
+    const dm = make([src]);
+    await dm.tick();
+    await dm.tick();
+    expect(src.idle).toEqual([false]);
+  });
+
+  it('tells the source when a card\'s job ended, and how', async () => {
+    const src = networkCamera();
+    const dm = make([src]);
+    await dm.tick();
+    await dm.jobFinished(ID, 'failed', 'boom');
+    expect(src.ended).toEqual(['failed']);
+  });
+
+  it('does not tell it about a job status that is not an end', async () => {
+    const src = networkCamera();
+    const dm = make([src]);
+    await dm.tick();
+    await dm.jobFinished(ID, 'running');
+    expect(src.ended).toEqual([]);
+  });
+});
+
+describe('a source whose poll never returns (R494, R528)', () => {
+  /** A timer that holds what was scheduled: `fire(what)` runs the bound named `what`, `cancelled` lists those cancelled. */
+  function fakeTimer() {
+    const scheduled: Array<{ fn: () => void; ms: number; what: string; live: boolean }> = [];
+    return {
+      scheduled,
+      timer: (fn: () => void, ms: number, what: string) => {
+        const entry = { fn, ms, what, live: true };
+        scheduled.push(entry);
+        return () => {
+          entry.live = false;
+        };
+      },
+      fire: (what: string): void => {
+        const entry = scheduled.find((s) => s.what === what && s.live);
+        if (entry === undefined) throw new Error(`no live bound for ${what}`);
+        entry.fn();
+      },
+    };
+  }
+
+  function hanging(dir: string): Source & { hang: boolean } {
+    const inner = new FakeSource(dir);
+    const src = {
+      kind: 'fake',
+      hang: false,
+      poll: (): Promise<DeviceInfo[]> => (src.hang ? new Promise<DeviceInfo[]>(() => {}) : inner.poll()),
+      open: (d: DeviceInfo): Promise<SourceSession> => inner.open(d),
+    };
+    return src;
+  }
+
+  it('bounds each poll at 90 s, which is longer than the rclone source\'s 60 s listing bound', async () => {
+    await card('basic');
+    const clock = fakeTimer();
+    await make(undefined, { timer: clock.timer }).tick();
+    expect(clock.scheduled.map((s) => s.ms)).toEqual([POLL_DEADLINE_MS]);
+    expect(POLL_DEADLINE_MS).toBeGreaterThan(60_000);
+  });
+
+  it('cancels the bound when the poll answers in time', async () => {
+    await card('basic');
+    const clock = fakeTimer();
+    await make(undefined, { timer: clock.timer }).tick();
+    expect(clock.scheduled.map((s) => s.live)).toEqual([false]);
+  });
+
+  it('fails a poll that outlives the bound like one that throws: one system.error, the cards kept, the others polled', async () => {
+    await card('basic');
+    const nas = path.join(root, 'nas', 'shoot', 'DCIM', '100X');
+    await mkdir(nas, { recursive: true });
+    await writeFile(path.join(nas, 'B.JPG'), 'x');
+    const clock = fakeTimer();
+    const stuck = hanging(path.join(root, 'nas'));
+    const dm = make([declared(stuck, { instance: 'nas', name: 'Studio NAS' }), new FakeSource(path.join(root, 'cards'))], { timer: clock.timer });
+    await dm.tick();
+    expect(dm.get('fake-shoot')).toBeDefined();
+
+    stuck.hang = true;
+    const ticking = dm.tick();
+    await new Promise((resolve) => setImmediate(resolve));
+    clock.fire('the poll of Studio NAS (fake)');
+    await ticking;
+
+    const errors = notified.filter((n) => n.name === 'system.error');
+    expect(errors.map((n) => n.message)).toEqual(['Source "Studio NAS" (fake) failed to poll: the source did not answer within 90 s']);
+    expect([dm.get('fake-shoot') !== undefined, dm.get('fake-basic') !== undefined]).toEqual([true, true]);
+  });
+
+  it('raises the error once for a streak of hung polls', async () => {
+    const clock = fakeTimer();
+    const stuck = hanging(path.join(root, 'cards'));
+    stuck.hang = true;
+    const dm = make([declared(stuck, { name: 'Studio NAS' })], { timer: clock.timer });
+    for (let i = 0; i < 3; i++) {
+      const ticking = dm.tick();
+      await new Promise((resolve) => setImmediate(resolve));
+      clock.fire('the poll of Studio NAS (fake)');
+      await ticking;
+    }
+    expect(notified.filter((n) => n.name === 'system.error')).toHaveLength(1);
+  });
+
+  it('drops a failing source from the streak when it is retired, so one that comes back and fails is a first failure again (196)', async () => {
+    let list: Array<Source | SourceEntry> = [];
+    const bad: Source = {
+      kind: 'weird',
+      poll: async () => {
+        throw new Error('no route to host');
+      },
+      open: async () => {
+        throw new Error('unused');
+      },
+    };
+    const bus = new Bus();
+    const dm = new DeviceManager({
+      sources: () => list.map((s) => (isEntry(s) ? s : declared(s))),
+      db,
+      bus,
+      settings: () => settingsDoc,
+      enqueue: async () => 1,
+      onDeviceRemoved: () => {},
+      notify: (ev) => notified.push(ev),
+      now: () => clock,
+      log: () => {},
+    });
+    list = [bad];
+    await dm.tick();
+    list = [];
+    await dm.tick();
+    list = [bad];
+    await dm.tick();
+    expect(notified.filter((n) => n.name === 'system.error')).toHaveLength(2);
   });
 });
 

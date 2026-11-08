@@ -7,7 +7,7 @@ import { Rcd } from './rcd.ts';
 import type { CoreStats, FsInfo, JobStatus, ListItem, RcdOptions, StatItem } from './rcd.ts';
 
 /** An rcd the worker owns: the rc calls the exporter makes, `stop()`, and how many children it spawned. */
-export type ManagedRcd = RcClient & Pick<Rcd, 'stop' | 'starts'>;
+export type ManagedRcd = RcClient & Pick<Rcd, 'stop' | 'starts' | 'stopGroup'>;
 
 export interface SharedRcdOptions {
   /** `<configDir>/rclone/rclone.conf`. */
@@ -117,12 +117,16 @@ interface CurrentRcd extends Pick<RcdFlags, 'flags' | 'owners'> {
   readonly rcd: ManagedRcd;
 }
 
-/** A copy job as rclone knows it: the rcd, and the child (by spawn count) that issued its id. */
+/** A copy job as rclone knows it: the rcd, the child (by spawn count) that issued its id, and the stats group it runs in. */
 interface IssuedJob {
   readonly rcd: ManagedRcd;
   readonly start: number;
   readonly rcloneId: number;
+  readonly group: string;
 }
+
+/** The stats group a copy runs in: ours, named for the façade id, so a start that was not answered can still be stopped (239). */
+const groupOfJob = (id: number): string => `aim/${id}`;
 
 /** What `jobStatus` answers, without asking, for a job whose rcd has since been replaced or restarted. */
 const RESTARTED: JobStatus = { finished: true, success: false, error: 'rclone restarted' };
@@ -172,15 +176,33 @@ export class SharedRcd implements RcClient {
     return this.call((rcd) => rcd.stat(fs, remote));
   }
 
-  /** Starts the copy; its id is the façade's, never one an earlier child issued. */
-  async copyFile(...args: Parameters<Rcd['copyFile']>): Promise<number> {
+  /**
+   * Starts the copy; its id is the façade's, never one an earlier child issued. The copy runs in a stats
+   * group of our own naming: a start that was not answered in time may still have made the job, so the
+   * group is stopped before the failure goes on, and no copy is left writing where nobody looks (239).
+   */
+  async copyFile(srcFs: string, srcRemote: string, dstFs: string, dstRemote: string, config?: Record<string, unknown>): Promise<number> {
     const rcd = await this.ready();
     // Read before the post: a child that dies meanwhile makes this job stale, as it should.
     const start = rcd.starts;
-    const rcloneId = await rcd.copyFile(...args);
     const id = this.nextJobId++;
-    this.jobs.set(id, { rcd, start, rcloneId });
+    const group = groupOfJob(id);
+    let rcloneId: number;
+    try {
+      rcloneId = await rcd.copyFile(srcFs, srcRemote, dstFs, dstRemote, config, group);
+    } catch (err) {
+      this.abandon(rcd, group);
+      throw err;
+    }
+    this.jobs.set(id, { rcd, start, rcloneId, group });
     return id;
+  }
+
+  /** Best effort and not waited for: `job/stopgroup` on a start that failed, whose job rcd may have made all the same. */
+  private abandon(rcd: ManagedRcd, group: string): void {
+    rcd.stopGroup(group).catch((err: unknown) => {
+      this.opts.log(`rclone: the copy in group ${group} could not be stopped after its start failed: ${messageOf(err)}`);
+    });
   }
 
   /**
@@ -202,7 +224,7 @@ export class SharedRcd implements RcClient {
     const id = jobOfGroup(group);
     if (id === undefined) return this.call((rcd) => rcd.stats(group));
     const job = await this.live(id);
-    return job === undefined ? { bytes: 0 } : job.rcd.stats(`job/${job.rcloneId}`);
+    return job === undefined ? { bytes: 0 } : job.rcd.stats(job.group);
   }
 
   /** Nothing to stop once the job's child is gone; a job that would not stop is forgotten (`forgetting`). */
@@ -279,12 +301,12 @@ export class SharedRcd implements RcClient {
    * (and forgotten) when its rcd was replaced, or restarted since. A replaced rcd is told apart
    * before anything is started.
    */
-  private async live(id: number): Promise<{ rcd: ManagedRcd; rcloneId: number } | undefined> {
+  private async live(id: number): Promise<{ rcd: ManagedRcd; rcloneId: number; group: string } | undefined> {
     const job = this.jobs.get(id);
     const current = this.current?.rcd;
     if (current !== undefined && job?.rcd === current) {
       const rcd = await this.ready();
-      if (rcd === job.rcd && rcd.starts === job.start) return { rcd, rcloneId: job.rcloneId };
+      if (rcd === job.rcd && rcd.starts === job.start) return { rcd, rcloneId: job.rcloneId, group: job.group };
     }
     this.jobs.delete(id);
     return undefined;

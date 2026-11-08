@@ -1255,3 +1255,31 @@ describe.skipIf(!(await commandExists('rclone')))('the rclone exporter against a
     TIMEOUT,
   );
 });
+
+describe('a copy whose start was not answered, through the shared rcd (239)', () => {
+  /** A SharedRcd over `fake`, which also stops and counts starts like the child's owner. */
+  function sharedOver(fake: FakeRc) {
+    const stopGroup = vi.fn<(group: string) => Promise<void>>(async () => undefined);
+    const shared = new SharedRcd({
+      configPath: '/config/rclone/rclone.conf',
+      flags: () => ({ flags: [] }),
+      log: () => {},
+      build: () => Object.assign(fake, { starts: 1, stop: async () => undefined, stopGroup }),
+    });
+    setRcdProvider(() => shared);
+    return { shared, stopGroup };
+  }
+
+  it('fails the file as the start did, stops the group the copy was started under, and starts the next file in a group of its own', async () => {
+    const files = [media('DCIM/ONE.JPG', 10), media('DCIM/TWO.JPG', 10)];
+    const fake = new FakeRc().serve(...files);
+    const { stopGroup } = sharedOver(fake);
+    fake.copyFile.mockRejectedValueOnce(new RcloneError(0, 'rclone rcd did not answer operations/copyfile within 120 s'));
+    const results = await runExport({ transfers: 1 }, files);
+    expect(results.map((r) => [r.file.relpath, r.status])).toEqual([
+      ['DCIM/ONE.JPG', 'failed'],
+      ['DCIM/TWO.JPG', 'done'],
+    ]);
+    expect([stopGroup.mock.calls, fake.copyFile.mock.calls.map((c) => c[5])]).toEqual([[['aim/1']], ['aim/1', 'aim/2']]);
+  });
+});

@@ -288,13 +288,18 @@ export class Rcd {
     return item ?? null;
   }
 
-  /** Starts an async `operations/copyfile` with `config` as its `_config`; returns the job id. */
+  /**
+   * Starts an async `operations/copyfile` with `config` as its `_config`; returns the job id. `group`
+   * names the job's stats group, a name the caller chose (`_group`), so a job whose start was not
+   * answered in time can still be stopped with `stopGroup` and its bytes read with `stats(group)` (239).
+   */
   async copyFile(
     srcFs: string,
     srcRemote: string,
     dstFs: string,
     dstRemote: string,
     config?: Record<string, unknown>,
+    group?: string,
   ): Promise<number> {
     const { jobid } = await this.call<{ jobid: number }>('operations/copyfile', {
       srcFs,
@@ -303,6 +308,7 @@ export class Rcd {
       dstRemote,
       _async: true,
       _config: config,
+      _group: group,
     });
     return jobid;
   }
@@ -320,6 +326,11 @@ export class Rcd {
   /** `job/stop`: cancels an async job. */
   async stopJob(id: number): Promise<void> {
     await this.call('job/stop', { jobid: id });
+  }
+
+  /** `job/stopgroup`: cancels every job of the stats group, one whose id the caller never learned included. */
+  async stopGroup(group: string): Promise<void> {
+    await this.call('job/stopgroup', { group });
   }
 
   /** `operations/list` of `remote` in `fs`, `maxDepth` levels deep (every level with `opt.recurse`). */

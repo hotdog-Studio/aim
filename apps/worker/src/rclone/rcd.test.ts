@@ -621,6 +621,18 @@ describe('Rcd rc methods', () => {
     expect(h.lastBody('operations/copyfile')).not.toHaveProperty('_config');
   });
 
+  it('copyFile() puts the job in the stats group it is given (_group, 239)', async () => {
+    const h = harness({ route: answering({ 'operations/copyfile': { jobid: 7 } }) });
+    await h.rcd.copyFile('/card', 'a.jpg', 'b2:photos', 'a.jpg', undefined, 'aim/4');
+    expect(h.lastBody('operations/copyfile')).toMatchObject({ _async: true, _group: 'aim/4' });
+  });
+
+  it('stopGroup() posts { group } to job/stopgroup', async () => {
+    const h = harness({ route: answering({ 'job/stopgroup': {} }) });
+    expect(await h.rcd.stopGroup('aim/4')).toBeUndefined();
+    expect(h.lastBody('job/stopgroup')).toEqual({ group: 'aim/4' });
+  });
+
   it('jobStatus() and stopJob() post { jobid }', async () => {
     const status = { finished: true, success: false, error: 'context canceled', id: 7 };
     const h = harness({ route: answering({ 'job/status': status, 'job/stop': {} }) });
@@ -774,6 +786,21 @@ describe.skipIf(!(await commandExists('rclone')))('Rcd against a real rclone rcd
       const status = await waitForJob(rcd, id);
       expect(status).toMatchObject({ finished: true, success: false });
       expect(status.error).not.toBe('');
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'stopGroup() ends a copy started under that group, and stats(group) counts its bytes (239)',
+    async () => {
+      const big = await fs.open(path.join(src, 'grouped.bin'), 'w');
+      await big.truncate(200 * MiB);
+      await big.close();
+      const id = await rcd.copyFile(src, 'grouped.bin', dst, 'grouped.bin', undefined, 'aim/grouped');
+      expect(await rcd.stats('aim/grouped')).toEqual(expect.objectContaining({ bytes: expect.any(Number) }));
+      await rcd.stopGroup('aim/grouped');
+      const status = await waitForJob(rcd, id);
+      expect(status).toMatchObject({ finished: true, success: false });
     },
     TIMEOUT,
   );

@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { z } from 'zod';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -664,6 +665,72 @@ describe('a call that hangs (R494)', () => {
     fake.stopJob.mockImplementation(never);
     await downloadExpiring(session, 'the status of a.jpg', 'the stop of job 1');
     expect(logs).toContain('rclone: job 1 was not stopped: rclone did not answer the stop of job 1 within 0.02 s');
+  });
+});
+
+describe('the rclone source type in the Settings form and the volume ids (M10, R528)', () => {
+  it('titles all four fields, so the form does not label them from their keys', () => {
+    const schema = z.toJSONSchema(rcloneSourceType.config, { io: 'input' }) as { properties: Record<string, { title?: string }> };
+    expect(Object.entries(schema.properties).map(([key, prop]) => [key, prop.title])).toEqual([
+      ['remote', 'Remote'],
+      ['path', 'Folder on the remote'],
+      ['cards', 'Cards'],
+      ['settle_s', 'Settle seconds'],
+    ]);
+  });
+
+  it('keeps the remote field\'s options list beside its title', () => {
+    expect(RcloneSourceConfigSchema.shape.remote.meta()).toMatchObject({ title: 'Remote', options: 'rclone/remotes' });
+  });
+
+  it('gives remote a-b with folder c and remote a with folder b-c two ids, not one', async () => {
+    fake.remotes = ['a', 'a-b'];
+    fake.listing = [item('c/x.jpg')];
+    const dashed = ids(await settled(make({ remote: 'a-b' })));
+    fake.listing = [item('b-c/x.jpg')];
+    const plain = ids(await settled(make({ remote: 'a' })));
+    expect([dashed, plain]).toEqual([['rclone-a~b-c'], ['rclone-a-b-c']]);
+  });
+
+  it('leaves the id of a remote whose name holds no hyphen as it was', async () => {
+    fake.remotes = ['my_nas.2'];
+    fake.listing = [item('Trip/a.jpg')];
+    expect(ids(await settled(make({ remote: 'my_nas.2' })))).toEqual(['rclone-my_nas.2-Trip']);
+  });
+
+  it('can tell the remote from the folder in an escaped id: no remote name holds a ~', () => {
+    expect(RcloneSourceConfigSchema.safeParse({ remote: 'a~b' }).success).toBe(false);
+  });
+});
+
+describe('a copy whose start rcd answers late (239)', () => {
+  it('stops the job when its id arrives after the bound gave the file up', async () => {
+    fake.listing = [item('Trip/a.jpg')];
+    const src = make({}, { timeouts: { call: 20 } });
+    const session = await opened(src, await settled(src), 'rclone-sftp-Trip');
+    const answer = Promise.withResolvers<number>();
+    fake.copyFile.mockImplementation(() => answer.promise);
+    const done = downloaded(session, await listed(session));
+    await timers.expire('the copy of a.jpg');
+    expect(await done).toMatchObject([{ file: { relpath: 'a.jpg' }, error: 'rclone did not answer the copy of a.jpg within 0.02 s' }]);
+
+    fake.jobs.set(9, { src: 'Trip/a.jpg', unfinished: 0, stopped: false });
+    answer.resolve(9);
+    await vi.waitFor(() => expect(fake.stopJob).toHaveBeenCalledWith(9));
+  });
+
+  it('says nothing and stops nothing when the start never answers and then fails', async () => {
+    fake.listing = [item('Trip/a.jpg')];
+    const src = make({}, { timeouts: { call: 20 } });
+    const session = await opened(src, await settled(src), 'rclone-sftp-Trip');
+    const answer = Promise.withResolvers<number>();
+    fake.copyFile.mockImplementation(() => answer.promise);
+    const done = downloaded(session, await listed(session));
+    await timers.expire('the copy of a.jpg');
+    await done;
+    answer.reject(new Error('rclone rcd did not answer operations/copyfile within 120 s'));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect([fake.stopJob.mock.calls, logs]).toEqual([[], []]);
   });
 });
 

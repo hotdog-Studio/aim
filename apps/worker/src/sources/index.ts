@@ -5,7 +5,7 @@ import { dropRootMessage, dropRootProblems } from '../drop-roots.ts';
 import { commandExists } from '../sys.ts';
 import { BLOCK_CAPABILITIES, BlockSource } from './block.ts';
 import { DROP_CAPABILITIES, DropSource } from './drop.ts';
-import { PTP_CAPABILITIES, PtpConfigSchema, PtpSource, networkCameraProblems, parseNetworkCameras } from './ptp.ts';
+import { PTP_CAPABILITIES, PtpConfigSchema, PtpSource, networkCameraProblems } from './ptp.ts';
 import { rcloneSourceType } from './rclone.ts';
 
 /** Where block cards are mounted (`<root>/<volume id>`). */
@@ -76,7 +76,8 @@ const ptpType = (ctx: BuiltinSourceContext): SourceType<typeof PtpConfigSchema> 
       instance: instanceId,
       available: ctx.ptpAvailable,
       log: deps.log,
-      networkCameras: parseNetworkCameras(config.network_cameras),
+      networkCameras: config.network_cameras,
+      reprobeMs: config.reprobe_s * 1000,
     }),
 });
 

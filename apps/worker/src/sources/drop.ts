@@ -3,10 +3,12 @@ import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { DROP_ROOT_VOLUME_ID, DROP_VOLUME_PREFIX, dropVolumeId, revisionOf } from '@aim/core/drop';
 import type { DropFingerprint, DropState } from '@aim/core/drop';
+import type { JobStatus } from '@aim/core/events';
 import type { DeviceInfo, Source, SourceCapabilities, SourceFile } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 import { trueWithin } from '../timing.ts';
 import { DirSession } from './dir-session.ts';
+import type { ManagerHooks } from './hooks.ts';
 import { compareCodeUnits, errorText, walkDir } from './walk.ts';
 
 /** The walker's own interval when the caller names none. */
@@ -247,7 +249,7 @@ export const DROP_CAPABILITIES: SourceCapabilities = { mounts: false, camera: fa
  * to `FAILED_LISTINGS_KEPT` ticks (R349). `poll()` answers from the last walk at once, never
  * waiting for a walk.
  */
-export class DropSource implements Source {
+export class DropSource implements Source, ManagerHooks {
   readonly kind = 'drop';
   /** The device manager gives a drop folder's cards the folder treatment (settling, fingerprints, `devices-drop.ts`). */
   readonly flow = 'drop' as const;
@@ -264,6 +266,8 @@ export class DropSource implements Source {
   private failedListings = 0;
   /** Continuous mode: card id → the files (`offeredKey`) a job opened the card with, so the poll counts only the others as ready for the next batch. */
   private readonly offered = new Map<string, ReadonlySet<string>>();
+  /** Continuous mode: the cards whose ready files changed without a file no job has had, so the poll kept their revision (R543); one line is logged per such change. */
+  private readonly heldBack = new Set<string>();
 
   constructor(deps: DropSourceDeps) {
     this.deps = deps;
@@ -292,6 +296,15 @@ export class DropSource implements Source {
     const folder = root ? this.deps.dir : path.join(this.deps.dir, dev.id.slice(DROP_VOLUME_PREFIX.length));
     const include = this.deps.continuousMs === undefined ? undefined : this.readyOnly(dev.id);
     return Promise.resolve(new DirSession(dev.id, folder, () => Promise.resolve(), { kind: 'drop', maxDepth: root ? 1 : undefined, include }));
+  }
+
+  /**
+   * A card's job ended (the manager tells every source). One that did not succeed leaves the files it
+   * was opened with as ready for the next batch, as they are still to import (376); the note then
+   * counts them again.
+   */
+  jobEnded(info: DeviceInfo, status: JobStatus): void {
+    if (status !== 'success') this.offered.delete(info.id);
   }
 
   /** The filter of a continuous card's session, which also records the files ready now as offered to a job. */
@@ -354,6 +367,7 @@ export class DropSource implements Source {
       if (listed.has(id)) continue;
       this.walked.delete(id);
       this.offered.delete(id);
+      this.heldBack.delete(id);
     }
     // One card after another, so a tick keeps no more than one walk's calls in flight.
     await drain(cards, 1, (card) => this.visit(card));
@@ -431,7 +445,28 @@ export class DropSource implements Source {
     const unreadable = this.reportUnreadable(card, unreadableIn(files), last?.unreadable ?? []);
     const receiving = receivingOf(files, last?.receiving);
     const at = this.now();
-    return { card, fp: fingerprintOf(receiving.ready), heldSince: at, walkedAt: at, unreadable, receiving };
+    return { card, fp: this.readyFingerprint(card, receiving, last), heldSince: at, walkedAt: at, unreadable, receiving };
+  }
+
+  /**
+   * The fingerprint of the ready files, except when they changed without a file that no job has had:
+   * the card is then not offered again, because a job would only find every file already imported
+   * (R543, 376). Its last fingerprint stands and one line is logged until the files change in a way
+   * that matters.
+   */
+  private readyFingerprint(card: Card, receiving: Receiving, last: Walked | undefined): DropFingerprint {
+    const fp = fingerprintOf(receiving.ready);
+    const offered = this.offered.get(card.id);
+    const nothingNew = offered !== undefined && last !== undefined && [...receiving.ready.values()].every((f) => offered.has(offeredKey(f)));
+    if (!nothingNew || revisionOf(fp) === revisionOf(last.fp)) {
+      this.heldBack.delete(card.id);
+      return fp;
+    }
+    if (!this.heldBack.has(card.id)) {
+      this.heldBack.add(card.id);
+      this.deps.log(`drop: ${card.folder}: its files changed but every one was already imported, so no job is started`);
+    }
+    return last.fp;
   }
 
   /**

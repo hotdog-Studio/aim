@@ -39,19 +39,19 @@ const COPY_FAILED = 'rclone copy failed';
 export const RCLONE_CAPABILITIES: SourceCapabilities = { mounts: false, camera: false, cameraFolders: false, removable: false };
 
 export const RcloneSourceConfigSchema = z.object({
-  remote: z.string().regex(REMOTE_NAME, 'Not a remote name').meta({ options: 'rclone/remotes' }),
-  path: z.string().default('').meta({ description: 'Folder on the remote; empty is the remote itself' }),
+  remote: z.string().regex(REMOTE_NAME, 'Not a remote name').meta({ title: 'Remote', options: 'rclone/remotes' }),
+  path: z.string().default('').meta({ title: 'Folder on the remote', description: 'Folder on the remote; empty is the remote itself' }),
   cards: z
     .enum(['folders', 'whole'])
     .default('folders')
-    .meta({ description: 'folders: each top-level folder of the path is a card. whole: the path is one card.' }),
+    .meta({ title: 'Cards', description: 'folders: each top-level folder of the path is a card. whole: the path is one card.' }),
   settle_s: z
     .number()
     .int()
     .min(1)
     .max(3600)
     .default(60)
-    .meta({ description: 'Seconds a folder has to stay as it is before it is offered' }),
+    .meta({ title: 'Settle seconds', description: 'Seconds a folder has to stay as it is before it is offered' }),
 });
 export type RcloneSourceConfig = z.infer<typeof RcloneSourceConfigSchema>;
 
@@ -109,6 +109,13 @@ function trimSlashes(p: string): string {
 
 /** A name as it goes into a volume id: as it is, bar control characters. */
 const cleaned = (name: string): string => name.replaceAll(/\p{Cc}/gu, '_');
+
+/**
+ * The remote as it goes into a volume id. A `-` in a remote's name is written `~`, which no remote name
+ * holds, so remote `a-b` with folder `c` and remote `a` with folder `b-c` are two ids and not one
+ * (R528). A name without a `-` is as it was, so its cards keep their history.
+ */
+const remoteInId = (remote: string): string => remote.replaceAll('-', '~');
 
 /** An RFC 3339 ModTime (up to nanoseconds) as epoch ms; 0 when there is none to read. */
 function epochMs(modTime: string | undefined): number {
@@ -332,7 +339,7 @@ export class RcloneSource implements Source {
 
   private newGroup(folder: string): Group {
     const prefix = this.deps.config.cards === 'whole' ? '' : `${folder}/`;
-    return { id: `rclone-${this.deps.config.remote}-${cleaned(folder)}`, label: folder, prefix, files: [] };
+    return { id: `rclone-${remoteInId(this.deps.config.remote)}-${cleaned(folder)}`, label: folder, prefix, files: [] };
   }
 
   /** The whole mode's card is named for the path's last folder, or `root` when the path is the remote itself. */
@@ -487,7 +494,13 @@ class RcloneSession implements SourceSession {
       await mkdir(wanted.dir, { recursive: true });
       // IgnoreChecksum per copy, so an `--ignore-checksum` another instance gave rcd never turns the post-transfer check off (R104).
       const copy = rcd.copyFile(this.deps.fs, wanted.src, wanted.dir, wanted.name, { IgnoreChecksum: false });
-      return { wanted, id: await bounded(copy, this.deps.call, `the copy of ${wanted.file.relpath}`, this.deps.timer) };
+      try {
+        return { wanted, id: await bounded(copy, this.deps.call, `the copy of ${wanted.file.relpath}`, this.deps.timer) };
+      } catch (e) {
+        // A start rcd answers after our bound still made its job: stopped when its id arrives (239); one it never answers is stopped by the shared client.
+        copy.then((id) => this.stop(rcd, id), () => undefined);
+        throw e;
+      }
     } catch (e) {
       return { wanted, error: messageOf(e) };
     }

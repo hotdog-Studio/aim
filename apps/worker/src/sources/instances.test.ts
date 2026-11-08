@@ -6,6 +6,7 @@ import type { AppSettings } from '@aim/core/settings';
 import { builtinRegistry } from '../plugins/load.ts';
 import type { PluginRegistry } from '../plugins/registry.ts';
 import { entryOf } from './entries.ts';
+import type { SourceEntry } from './entries.ts';
 import { ENV_DROP_INSTANCE, SourceSet } from './instances.ts';
 
 const NONE = { mounts: false, camera: false, cameraFolders: false, removable: false };
@@ -195,6 +196,85 @@ describe('SourceSet', () => {
     save([{ id: 'a', type: 'walker', name: 'A' }, { id: 'b', type: 'walker', name: 'B' }]);
     set.entries();
     expect(started).toEqual(['a', 'b']);
+  });
+
+  describe('the entries no type built have lives of their own too (202)', () => {
+    /** A source that records its starts and stops under `name`. */
+    function lived(name: string, calls: string[]): Source & { start(): void; stop(): Promise<void> } {
+      return {
+        kind: 'block',
+        poll: async () => [],
+        open: async () => Promise.reject(new Error('unused')),
+        start: () => {
+          calls.push(`start:${name}`);
+        },
+        stop: async () => {
+          calls.push(`stop:${name}`);
+        },
+      };
+    }
+
+    const make = (calls: string[], fixed?: Source[], after?: SourceEntry[]) =>
+      new SourceSet({
+        registry: builtinRegistry(),
+        settings: () => defaultSettings(),
+        env: {},
+        run: () => Promise.reject(new Error('no commands in this test')),
+        log: () => {},
+        report: (message) => calls.push(`report:${message}`),
+        fixed,
+        after,
+      });
+
+    it('starts and stops the sources it was given', async () => {
+      const calls: string[] = [];
+      const set = make(calls, [lived('given', calls)]);
+      set.start();
+      await set.stop();
+      expect(calls).toEqual(['start:given', 'stop:given']);
+    });
+
+    it('starts and stops the entries that follow the instances', async () => {
+      const calls: string[] = [];
+      const set = make(calls, undefined, [entryOf(lived('after', calls), { name: 'Upload' })]);
+      set.start();
+      await set.stop();
+      expect(calls).toEqual(['start:after', 'stop:after']);
+    });
+
+    it('stops each only once however often it is stopped', async () => {
+      const calls: string[] = [];
+      const set = make(calls, [lived('given', calls)]);
+      set.start();
+      await set.stop();
+      await set.stop();
+      expect(calls.filter((c) => c.startsWith('stop:'))).toEqual(['stop:given']);
+    });
+
+    it('starts the fake cards under AIM_FAKE_DEVICES, which have no life of their own, without a fault', () => {
+      const set = new SourceSet({
+        registry: builtinRegistry(),
+        settings: () => defaultSettings(),
+        env: { AIM_FAKE_DEVICES: '/cards' },
+        run: () => Promise.reject(new Error('no commands in this test')),
+        log: () => {},
+        report: () => {},
+      });
+      expect(() => set.start()).not.toThrow();
+    });
+
+    it('reports a start that throws and goes on with the others', () => {
+      const calls: string[] = [];
+      const bad = {
+        ...lived('bad', calls),
+        start: (): void => {
+          throw new Error('no walker');
+        },
+      };
+      const set = make(calls, [bad, lived('good', calls)]);
+      set.start();
+      expect(calls).toEqual(['report:Source "block" (block): start failed: no walker', 'start:good']);
+    });
   });
 
   it('replaces the stored instances with the fake cards under AIM_FAKE_DEVICES, and adds the camera only with AIM_PTP=1', () => {

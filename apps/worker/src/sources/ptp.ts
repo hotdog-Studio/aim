@@ -25,6 +25,7 @@ import {
   parseSummarySerial,
 } from './gphoto2-parse.ts';
 import type { PtpFile } from './gphoto2-parse.ts';
+import type { ManagerHooks } from './hooks.ts';
 
 /** `--auto-detect` and `--summary`: a camera that does not answer must not stall the device poll. */
 const PROBE_TIMEOUT_MS = 30_000;
@@ -48,11 +49,12 @@ const FAILED_PROBE_RETRY_MS = 30_000;
 const BUSY_LISTING_BACKOFF_MS = [30_000, 60_000, 120_000, 300_000];
 
 /**
- * An idle network camera that answered is asked again once this has passed since its last answer (R508):
- * it has no USB port to leave, so a camera switched off and on again is only noticed by being asked. The
- * ladder's cap, so a camera that sleeps is woken no oftener than a silent one is tried.
+ * An idle network camera that answered is asked again once the `reprobe_s` setting has passed since its
+ * last answer (R508, decision 7 of Task 129): it has no USB port to leave, so a camera switched off and on
+ * again is only noticed by being asked. The default is the ladder's cap, so a camera that sleeps is woken
+ * no oftener than a silent one is tried.
  */
-const NETWORK_REPROBE_MS = BUSY_LISTING_BACKOFF_MS.at(-1) ?? Number.POSITIVE_INFINITY;
+const DEFAULT_REPROBE_S = (BUSY_LISTING_BACKOFF_MS.at(-1) ?? 300_000) / 1000;
 
 /** The wait after the `attempts`-th failure in a row (1-based): the ladder's entry, the last one repeating. */
 const backoffMs = (attempts: number): number => BUSY_LISTING_BACKOFF_MS[Math.min(attempts - 1, BUSY_LISTING_BACKOFF_MS.length - 1)];
@@ -119,43 +121,66 @@ function isNetworkAddress(entry: string): boolean {
   return port >= 1 && port <= 65_535;
 }
 
+/** A stored `network_cameras` is a list; one saved as text (commas or line breaks) before R480 still reads as the list it was. */
+const addressList = (value: unknown): unknown => (typeof value === 'string' ? parseNetworkCameras(value) : value);
+
 /**
- * The camera source's config. `network_cameras` is text, not a list: the Settings form has no list
- * control (R480), so the addresses are separated by commas or line breaks and parsed by the source.
+ * The camera source's config. `network_cameras` is a list of strings, which the Settings form draws as
+ * its one-per-line control (R480); text saved before that, separated by commas or line breaks, is read
+ * as the list it was. `reprobe_s` is how long an idle network camera is left before it is asked again
+ * (decision 7 of Task 129; R508 had it as a constant).
  */
 export const PtpConfigSchema = z.object({
   network_cameras: z
-    .string()
-    .check((ctx) => {
-      const wrong = parseNetworkCameras(ctx.value).find((address) => !isNetworkAddress(address));
-      if (wrong !== undefined) {
-        ctx.issues.push({
-          code: 'custom',
-          input: ctx.value,
-          message: `"${wrong}" is not an address: use host or host:port, one per line or separated by commas`,
-        });
-      }
-    })
-    .default('')
+    .preprocess(
+      addressList,
+      z
+        .array(z.string())
+        .check((ctx) => {
+          const wrong = parseNetworkCameras(ctx.value.join('\n')).find((address) => !isNetworkAddress(address));
+          if (wrong !== undefined) {
+            ctx.issues.push({
+              code: 'custom',
+              input: ctx.value,
+              message: `"${wrong}" is not an address: use host or host:port, one per line or separated by commas`,
+            });
+          }
+        })
+        .transform((entries) => parseNetworkCameras(entries.join('\n')))
+        .default([]),
+    )
     .meta({
       title: 'Network cameras',
+      description: 'Cameras reached over Wi-Fi or Ethernet (PTP/IP), by address: host or host:port, one per line. USB cameras need no entry.',
+    }),
+  reprobe_s: z
+    .number()
+    .int()
+    .min(60)
+    .max(3600)
+    .default(DEFAULT_REPROBE_S)
+    .meta({
+      title: 'Re-probe idle network cameras after (s)',
       description:
-        'Cameras reached over Wi-Fi or Ethernet (PTP/IP), by address: host or host:port, one per line or separated by commas. USB cameras need no entry.',
+        'How long an idle network camera (no job running, not busy or unreachable) is left before it is asked again whether it is there; a camera that sleeps is imported within about this long of waking.',
     }),
 });
+
+/** The addresses a stored `network_cameras` holds, whether it is the list or the text of before R480. */
+const addressesOf = (stored: unknown): string[] => {
+  if (typeof stored === 'string') return parseNetworkCameras(stored);
+  return Array.isArray(stored) ? parseNetworkCameras(stored.filter((a): a is string => typeof a === 'string').join('\n')) : [];
+};
 
 /**
  * An address two camera instances both poll would be two devices fighting over one camera, so
  * the save is refused (the hook of Task 91). Disabled instances poll nothing and do not count.
  */
-export function networkCameraProblems(config: { network_cameras: string }, settings: AppSettings): SourceConfigProblem[] {
+export function networkCameraProblems(config: { network_cameras: string[] }, settings: AppSettings): SourceConfigProblem[] {
   const polled = settings.sources
     .filter((instance) => instance.type === 'ptp' && instance.enabled)
-    .map((instance) => {
-      const text = (instance.config as { network_cameras?: unknown }).network_cameras;
-      return new Set(typeof text === 'string' ? parseNetworkCameras(text).map((a) => a.toLowerCase()) : []);
-    });
-  return parseNetworkCameras(config.network_cameras)
+    .map((instance) => new Set(addressesOf((instance.config as { network_cameras?: unknown }).network_cameras).map((a) => a.toLowerCase())));
+  return config.network_cameras
     .filter((address) => polled.filter((addresses) => addresses.has(address.toLowerCase())).length > 1)
     .map((address) => ({ path: 'network_cameras', message: `${address} is also configured on another camera instance` }));
 }
@@ -208,14 +233,14 @@ interface Probe {
   serial: string | null;
   /** An open or a listing found the camera busy, so a later poll asks again (R149). */
   stale: boolean;
-  /** When the camera last answered a `--summary`; an idle network camera is asked again `NETWORK_REPROBE_MS` after it (R508). */
+  /** When the camera last answered a `--summary`; an idle network camera is asked again `reprobeMs` after it (R508). */
   at: number;
 }
 
 type Summary = { busy: true } | { busy: false; serial: string | null; model: string | undefined };
 
 /** Cameras in PTP/MTP mode, through the gphoto2 CLI; their files are downloaded into the job's work dir. */
-export class PtpSource implements Source {
+export class PtpSource implements Source, ManagerHooks {
   readonly kind = 'ptp';
   readonly instance: string;
   readonly capabilities = PTP_CAPABILITIES;
@@ -238,6 +263,12 @@ export class PtpSource implements Source {
   private readonly openSessions = new Map<string, number>();
   /** The network cameras whose streak of failures was logged, so the next failure says nothing until one answers. */
   private readonly unreachable = new Set<string>();
+  /** The network port whose open sessions are all held by a card that only waits for the user: no job runs there (R528). */
+  private readonly idlePorts = new Set<string>();
+  /** How long an idle network camera is left before it is asked again (`reprobe_s`, R508). */
+  private readonly reprobeMs: number;
+  /** By port: the tail of its `--summary` calls, which never rejects, so two claims never overlap on one camera (396). */
+  private readonly summaryQueue = new Map<string, Promise<unknown>>();
 
   /**
    * `available`: whether gphoto2 is installed; without it no camera is polled and nothing fails (the
@@ -252,7 +283,10 @@ export class PtpSource implements Source {
     available?: () => Promise<boolean>;
     log?: (line: string) => void;
     networkCameras?: readonly string[];
+    /** `reprobe_s` in ms; default 300 s. */
+    reprobeMs?: number;
   }) {
+    this.reprobeMs = deps.reprobeMs ?? DEFAULT_REPROBE_S * 1000;
     this.instance = deps.instance ?? this.kind;
     this.available = deps.available;
     this.log = deps.log ?? ((line) => console.warn(line));
@@ -271,7 +305,7 @@ export class PtpSource implements Source {
     const cameras = [...detected, ...configured];
     // A port that was left forgets its camera: whatever is plugged in there next is asked afresh.
     const ports = new Set(cameras.map((c) => c.port));
-    for (const byPort of [this.probes, this.failedProbes, this.busyListings, this.openSessions]) {
+    for (const byPort of [this.probes, this.failedProbes, this.busyListings, this.openSessions, this.idlePorts, this.summaryQueue]) {
       for (const port of byPort.keys()) if (!ports.has(port)) byPort.delete(port);
     }
     // A streak that was logged ends with the port, so the next failure there is a first one again.
@@ -311,11 +345,25 @@ export class PtpSource implements Source {
   }
 
   /**
-   * An idle network camera whose last answer is `NETWORK_REPROBE_MS` old (R508): not while a session is open
-   * (a job holds the camera), and never a USB camera, which leaves its port when it goes.
+   * An idle network camera whose last answer is `reprobeMs` old (R508): not while a session is open
+   * that a job may hold, and never a USB camera, which leaves its port when it goes. A session held
+   * only by a card that waits for the user (`sessionIdle`) does not count: a camera switched off
+   * meanwhile is noticed, and the manager releases that session (R528).
    */
   private reprobeDue(port: string, probe: Probe): boolean {
-    return isNetworkPort(port) && !this.openSessions.has(port) && this.now() - probe.at >= NETWORK_REPROBE_MS;
+    const held = this.openSessions.has(port) && !this.idlePorts.has(port);
+    return isNetworkPort(port) && !held && this.now() - probe.at >= this.reprobeMs;
+  }
+
+  /**
+   * The manager's word about the card on a network port: `idle` when it holds its session only
+   * because it waits for the user (no job, not in its gate). A USB camera is never re-probed, so it is ignored.
+   */
+  sessionIdle(info: DeviceInfo, idle: boolean): void {
+    const { port } = info;
+    if (port === undefined || !isNetworkPort(port)) return;
+    if (idle && this.openSessions.has(port)) this.idlePorts.add(port);
+    else this.idlePorts.delete(port);
   }
 
   /** A camera listed as busy or unreachable: the ID it was last known by, and for a network camera its address as the name. */
@@ -334,9 +382,15 @@ export class PtpSource implements Source {
     return this.heldDevice(model, port, probe, { unreachable: true });
   }
 
-  /** A busy answer: a camera that was free and merely re-probed stays free; one not yet known is listed busy. */
+  /**
+   * A busy answer: a camera that was free and merely re-probed stays free; one not yet known is listed
+   * busy; a network camera not yet known (or stale) is then not asked again until the busy ladder's next wait (395), as after a busy listing, where a USB one is asked on every poll (R149).
+   */
   private busyDevice(model: string, port: string, probe: Probe | undefined): DeviceInfo {
-    if (probe === undefined || probe.stale) return this.heldDevice(model, port, probe, { busy: true });
+    if (probe === undefined || probe.stale) {
+      if (isNetworkPort(port)) this.listedBusy(model, port);
+      return this.heldDevice(model, port, probe, { busy: true });
+    }
     probe.at = this.now();
     return ptpDevice(model, port, probe.serial, this.instance);
   }
@@ -406,8 +460,20 @@ export class PtpSource implements Source {
     if (probe !== undefined) probe.stale = true;
   }
 
-  /** `--summary` claims the camera: its serial number, or busy. Any other failure throws. */
-  private async summary(port: string): Promise<Summary> {
+  /**
+   * `--summary` claims the camera: its serial number, or busy. Any other failure throws. One at a time
+   * on a port, in the order asked (396): a claim that overlapped another could read busy because of it.
+   */
+  private summary(port: string): Promise<Summary> {
+    const run = (this.summaryQueue.get(port) ?? Promise.resolve()).then(() => this.summaryOnce(port));
+    this.summaryQueue.set(
+      port,
+      run.catch(() => undefined),
+    );
+    return run;
+  }
+
+  private async summaryOnce(port: string): Promise<Summary> {
     try {
       const timeoutMs = isNetworkPort(port) ? NETWORK_PROBE_TIMEOUT_MS : PROBE_TIMEOUT_MS;
       const { stdout } = await gphoto2(this.run, ['--port', port, '--summary'], { timeoutMs });
@@ -465,8 +531,12 @@ export class PtpSource implements Source {
   /** A session on `port` ended: with none left open, the camera is idle again (R508). */
   private sessionClosed(port: string): void {
     const left = (this.openSessions.get(port) ?? 1) - 1;
-    if (left > 0) this.openSessions.set(port, left);
-    else this.openSessions.delete(port);
+    if (left > 0) {
+      this.openSessions.set(port, left);
+    } else {
+      this.openSessions.delete(port);
+      this.idlePorts.delete(port);
+    }
   }
 }
 

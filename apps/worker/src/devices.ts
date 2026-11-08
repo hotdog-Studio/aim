@@ -13,6 +13,7 @@ import { AdmissionGate, duplicateWarning, openFailure, polledHold } from './devi
 import { SessionOpener, keyOf } from './devices-session.ts';
 import { ConflictError, NotFoundError, messageOf } from './errors.ts';
 import { entryOf, isEntry } from './sources/entries.ts';
+import { hooksOf } from './sources/hooks.ts';
 import type { SourceEntry, SourceList } from './sources/entries.ts';
 import { isoAt } from './timing.ts';
 import { parseRules, volumeRow, writeVolume } from './volume-rows.ts';
@@ -53,7 +54,28 @@ export interface DeviceManagerDeps {
   notify?: (ev: NotifyEvent) => void;
   now?: () => number;
   log?: (level: LogLevel, line: string) => void;
+  /** Schedules a poll's deadline (R494, R501); `setTimeout` when omitted. A test fires it by the `what` label. */
+  timer?: PollTimer;
 }
+
+/**
+ * Runs `fn` after `ms`; the returned function cancels it. `what` names the poll the deadline is on
+ * (`the poll of Studio NAS (rclone)`): the real timer ignores it, a test fires the one it wants by it.
+ */
+export type PollTimer = (fn: () => void, ms: number, what: string) => () => void;
+
+const realTimer: PollTimer = (fn, ms) => {
+  const handle = setTimeout(fn, ms);
+  handle.unref();
+  return () => clearTimeout(handle);
+};
+
+/**
+ * How long one source's `poll()` may take before the manager gives up on it (R494, R528): longer than
+ * the rclone source's 60 s listing bound, which is the slowest answer a source legitimately gives. A
+ * source that outlives it fails its poll, and the others' cards stop waiting for it.
+ */
+export const POLL_DEADLINE_MS = 90_000;
 
 export { ConflictError } from './errors.ts';
 export { showsSettling } from './devices-drop.ts';
@@ -110,6 +132,7 @@ export class DeviceManager {
   private readonly deps: DeviceManagerDeps;
   private readonly now: () => number;
   private readonly log: (level: LogLevel, line: string) => void;
+  private readonly pollTimer: PollTimer;
   /** Opens the cards' sessions (`devices-session.ts`). */
   private readonly sessions: SessionOpener;
   /** The add-time gate (`devices-gate.ts`): who is queued for admission or in a gate, and what a gate does. */
@@ -125,6 +148,7 @@ export class DeviceManager {
     this.deps = deps;
     this.now = deps.now ?? Date.now;
     this.log = deps.log ?? defaultLog;
+    this.pollTimer = deps.timer ?? realTimer;
     this.sessions = new SessionOpener({ devices: this.devices, log: (level, line) => this.log(level, line) });
     this.gate = new AdmissionGate({
       db: deps.db,
@@ -190,8 +214,11 @@ export class DeviceManager {
   /** Polls the sources and reconciles the map; returns the admissions it queued. */
   private async poll(): Promise<Array<Promise<void>>> {
     const present = new Map<string, PolledDevice>();
+    const entries = this.entries();
+    // A source that failed and was then retired (its instance removed or rebuilt) is not kept in the set (196).
+    for (const source of this.failingSources) if (!entries.some((e) => e.source === source)) this.failingSources.delete(source);
     // In turn by design (R494), so S9382 (await in a loop) is waived: block and PTP both touch USB, and `present` fills in order.
-    for (const entry of this.entries()) await this.pollSource(entry, present); // NOSONAR
+    for (const entry of entries) await this.pollSource(entry, present); // NOSONAR
 
     // Removals go first, so an added card is never compared with one that has already left.
     // A different card on a known key (a reader slot swapped within one poll) is a removal
@@ -233,7 +260,11 @@ export class DeviceManager {
     const message = flaggedMessage(device, info);
     if (message !== undefined && device.message !== message && this.idle(device)) {
       this.fail(device, message);
-      return undefined;
+      // A camera that waited with its session open and stopped answering lets the session go (R528),
+      // so the poll that finds it answering admits it afresh instead of leaving a session on a dead link.
+      return device.session === undefined || message !== CAMERA_UNREACHABLE_MESSAGE
+        ? undefined
+        : this.gate.release(device).then(() => undefined);
     }
     if (flagChanged) this.emitDevice(device);
     return undefined;
@@ -273,7 +304,8 @@ export class DeviceManager {
     const { source } = entry;
     let infos: DeviceInfo[];
     try {
-      infos = await source.poll();
+      this.tellSessions(entry);
+      infos = await this.withinDeadline(source.poll(), entry);
     } catch (e) {
       if (!this.failingSources.has(source)) {
         this.failingSources.add(source);
@@ -291,6 +323,35 @@ export class DeviceManager {
       // The instance that was polled owns the card, whatever the source wrote.
       const info = found.sourceInstance === entry.instance ? found : { ...found, sourceInstance: entry.instance };
       present.set(keyOf(info), { info, entry });
+    }
+  }
+
+  /**
+   * `poll`, or a rejection once `POLL_DEADLINE_MS` has passed: a source whose poll hangs fails like one
+   * whose poll throws (R494). The poll going on in the background settles into nothing.
+   */
+  private withinDeadline(poll: Promise<DeviceInfo[]>, entry: SourceEntry): Promise<DeviceInfo[]> {
+    let cancel: (() => void) | undefined;
+    const late = new Promise<never>((_, reject) => {
+      cancel = this.pollTimer(
+        () => reject(new Error(`the source did not answer within ${POLL_DEADLINE_MS / 1000} s`)),
+        POLL_DEADLINE_MS,
+        `the poll of ${entry.name} (${entry.source.kind})`,
+      );
+    });
+    return Promise.race([poll, late]).finally(() => cancel?.());
+  }
+
+  /**
+   * Tells the source, before it is polled, which of its cards hold a session only because they wait for
+   * the user: a network camera in that state can be asked again, and one that stopped answering has its
+   * session released (R528).
+   */
+  private tellSessions(entry: SourceEntry): void {
+    const { sessionIdle } = hooksOf(entry.source);
+    for (const d of this.devices.values()) {
+      if (d.entry.source !== entry.source) continue;
+      sessionIdle(d.info, d.session !== undefined && d.state === 'waiting' && d.jobId === undefined && !this.gate.holds(d));
     }
   }
 
@@ -538,6 +599,7 @@ export class DeviceManager {
     if (status === 'success' || status === 'partial' || status === 'cancelled') state = 'done';
     else if (status === 'failed') state = 'error';
     else return;
+    hooksOf(device.entry.source).jobEnded(device.info, status);
     // R243: an upload's row exists only while its job runs; it has nothing to release and is never
     // "Safe to remove".
     if (device.entry.flow === 'upload') {

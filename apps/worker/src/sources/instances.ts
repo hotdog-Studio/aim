@@ -84,12 +84,19 @@ export class SourceSet {
     this.entries();
     this.started = true;
     for (const [id, { signature, entry }] of this.built) this.startEntry({ id, name: entry.name, type: entry.source.kind }, signature, entry);
+    for (const entry of this.unbuilt()) this.startEntry({ id: entry.instance, name: entry.name, type: entry.source.kind }, '', entry);
+  }
+
+  /** The entries no type built (the sources given, the fake cards, the ones that follow): they have lives of their own too (202). */
+  private unbuilt(): SourceEntry[] {
+    return [...(this.fixed ?? []), ...(this.fake === undefined ? [] : [this.fake]), ...(this.deps.after ?? [])];
   }
 
   /** Stops them all, and waits for the ones removed meanwhile. Never rejects. */
   async stop(): Promise<void> {
     this.started = false;
     for (const { entry } of this.built.values()) this.retire(entry);
+    for (const entry of this.unbuilt()) this.retire(entry);
     await Promise.all(this.stopping);
   }
 

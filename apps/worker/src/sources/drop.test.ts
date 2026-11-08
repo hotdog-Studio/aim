@@ -952,6 +952,98 @@ describe('DropSource in continuous mode (a folder that keeps receiving files)', 
     expect(await noteOf(src)).toBeUndefined();
   });
 
+  describe('a job that ended (376)', () => {
+    /** A card with A and B ready, a job opened on it. */
+    async function opened(): Promise<DropSource> {
+      await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'def' });
+      const src = continuous();
+      await src.walkNow();
+      await walkAfter(src, INTERVAL_MS);
+      await put({ 'cam1/C.JPG': 'ghi' });
+      await walkAfter(src, INTERVAL_MS);
+      await sessionFiles(src);
+      return src;
+    }
+
+    it.each(['failed', 'cancelled', 'partial'] as const)('counts the files a %s job opened the card with as ready again', async (status) => {
+      const src = await opened();
+      expect(await noteOf(src)).toBe('Receiving — 0 ready, 1 settling');
+      src.jobEnded((await only(src)) as DeviceInfo, status);
+      expect(await noteOf(src)).toBe('Receiving — 2 ready, 1 settling');
+    });
+
+    it('keeps them as imported when the job succeeded', async () => {
+      const src = await opened();
+      src.jobEnded((await only(src)) as DeviceInfo, 'success');
+      expect(await noteOf(src)).toBe('Receiving — 0 ready, 1 settling');
+    });
+
+    it('is ignored for a card that was not opened', async () => {
+      const src = await opened();
+      src.jobEnded({ id: 'drop-other', sourceKind: 'drop', sourceInstance: 'drop' }, 'failed');
+      expect(await noteOf(src)).toBe('Receiving — 0 ready, 1 settling');
+    });
+  });
+
+  describe('a card whose files changed but every one is already imported (R543)', () => {
+    /** A and B ready, a job opened on both and succeeded: they are imported. */
+    async function imported(): Promise<DropSource> {
+      await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'def' });
+      const src = continuous();
+      await src.walkNow();
+      await walkAfter(src, INTERVAL_MS);
+      await sessionFiles(src);
+      return src;
+    }
+
+    it('keeps the revision when a file goes, so the manager offers the card no more', async () => {
+      const src = await imported();
+      const before = (await only(src)).revision;
+      await rm(path.join(dir, 'cam1', 'B.JPG'));
+      await walkAfter(src, INTERVAL_MS);
+      expect((await only(src)).revision).toBe(before);
+    });
+
+    it('says so in one line, however many polls follow', async () => {
+      const src = await imported();
+      await rm(path.join(dir, 'cam1', 'B.JPG'));
+      await walkAfter(src, INTERVAL_MS);
+      await walkAfter(src, INTERVAL_MS);
+      await walkAfter(src, INTERVAL_MS);
+      expect(logs).toEqual([`drop: ${path.join(dir, 'cam1')}: its files changed but every one was already imported, so no job is started`]);
+    });
+
+    it('changes the revision as soon as a file that no job has had is ready', async () => {
+      const src = await imported();
+      const before = (await only(src)).revision;
+      await rm(path.join(dir, 'cam1', 'B.JPG'));
+      await walkAfter(src, INTERVAL_MS);
+      await put({ 'cam1/C.JPG': 'ghi' });
+      await walkAfter(src, INTERVAL_MS);
+      await walkAfter(src, INTERVAL_MS);
+      expect((await only(src)).revision).not.toBe(before);
+    });
+
+    it('changes the revision for a file that grew since the job had it: its stamp is not the one offered', async () => {
+      const src = await imported();
+      const before = (await only(src)).revision;
+      await grow('cam1/A.JPG', 'more');
+      await walkAfter(src, INTERVAL_MS);
+      await walkAfter(src, INTERVAL_MS);
+      expect((await only(src)).revision).not.toBe(before);
+    });
+
+    it('offers the card again after a failed job, whose files were not imported', async () => {
+      const src = await imported();
+      const before = (await only(src)).revision;
+      src.jobEnded((await only(src)) as DeviceInfo, 'failed');
+      await rm(path.join(dir, 'cam1', 'B.JPG'));
+      await walkAfter(src, INTERVAL_MS);
+      expect([(await only(src)).revision === before, logs]).toEqual([false, []]);
+    });
+  });
+
+
   it('leaves a folder without continuous mode settling by the folder fingerprint, with no note', async () => {
     await put({ 'cam1/A.JPG': 'abc' });
     const src = make();

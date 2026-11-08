@@ -113,6 +113,7 @@ function standIn(stopped: Promise<void>) {
     jobStatus: vi.fn(async () => ({ finished: false, success: false, error: '' })),
     stats: vi.fn(async () => ({ bytes: 3 })),
     stopJob: vi.fn(async () => undefined),
+    stopGroup: vi.fn(async () => undefined),
     list: vi.fn(async () => []),
     stop: vi.fn(() => stopped),
   } satisfies ManagedRcd;
@@ -215,12 +216,49 @@ describe('SharedRcd', () => {
     const { rcd } = h.built[0]!;
     expect(rcd.fsInfo).toHaveBeenCalledWith('local:/x');
     expect(rcd.stat).toHaveBeenCalledWith('local:/x', 'a');
-    expect(rcd.copyFile).toHaveBeenLastCalledWith('/card', 'b', 'local:/x', 'b', { CheckSum: true });
-    expect(rcd.stats.mock.calls).toEqual([['job/2'], [undefined]]);
+    expect(rcd.copyFile).toHaveBeenLastCalledWith('/card', 'b', 'local:/x', 'b', { CheckSum: true }, 'aim/2');
+    expect(rcd.stats.mock.calls).toEqual([['aim/2'], [undefined]]);
     expect(rcd.stopJob).toHaveBeenCalledWith(2);
     expect(rcd.jobStatus).toHaveBeenCalledWith(2);
     expect(rcd.list).toHaveBeenCalledWith('local:/x', '', 1);
     expect(rcd.ensure).toHaveBeenCalledTimes(9);
+  });
+
+  it('runs every copy in a stats group of its own and stops that group when the start was not answered, then fails as the start did (239)', async () => {
+    const h = harness();
+    await h.shared.ensure();
+    const { rcd } = h.built[0]!;
+    rcd.copyFile.mockRejectedValueOnce(new RcloneError(0, 'rclone rcd did not answer operations/copyfile within 120 s'));
+    await expect(h.shared.copyFile('/card', 'a', 'local:/x', 'a')).rejects.toThrow('did not answer operations/copyfile');
+    expect(rcd.copyFile).toHaveBeenCalledWith('/card', 'a', 'local:/x', 'a', undefined, 'aim/1');
+    expect(rcd.stopGroup).toHaveBeenCalledWith('aim/1');
+  });
+
+  it('does not stop a group for a copy whose start was answered', async () => {
+    const h = harness();
+    await h.shared.copyFile('/card', 'a', 'local:/x', 'a');
+    expect(h.built[0]!.rcd.stopGroup).not.toHaveBeenCalled();
+  });
+
+  it('logs a group that could not be stopped, and still fails as the start did', async () => {
+    const h = harness();
+    await h.shared.ensure();
+    const { rcd } = h.built[0]!;
+    rcd.copyFile.mockRejectedValueOnce(new Error('start failed'));
+    rcd.stopGroup.mockRejectedValueOnce(new RcloneError(0, 'rclone rcd unreachable: refused'));
+    await expect(h.shared.copyFile('/card', 'a', 'local:/x', 'a')).rejects.toThrow('start failed');
+    await vi.waitFor(() => expect(h.log).toHaveBeenCalledWith('rclone: the copy in group aim/1 could not be stopped after its start failed: rclone rcd unreachable: refused'));
+  });
+
+  it('never reuses a group: a failed start has used its id', async () => {
+    const h = harness();
+    await h.shared.ensure();
+    const { rcd } = h.built[0]!;
+    rcd.copyFile.mockRejectedValueOnce(new Error('start failed'));
+    await h.shared.copyFile('/card', 'a', 'local:/x', 'a').catch(() => undefined);
+    const id = await h.shared.copyFile('/card', 'b', 'local:/x', 'b');
+    expect(id).toBe(2);
+    expect(rcd.copyFile).toHaveBeenLastCalledWith('/card', 'b', 'local:/x', 'b', undefined, 'aim/2');
   });
 
   it('passes the listing options through to the rcd', async () => {
@@ -241,7 +279,7 @@ describe('SharedRcd', () => {
     expect([id, await next.copyFile.mock.results[0]!.value]).toEqual([3, 1]);
     expect(await h.shared.stats(`job/${id}`)).toEqual({ bytes: 3 });
     await h.shared.stopJob(id);
-    expect(next.stats).toHaveBeenCalledWith('job/1');
+    expect(next.stats).toHaveBeenCalledWith('aim/3');
     expect(next.stopJob).toHaveBeenCalledWith(1);
   });
 

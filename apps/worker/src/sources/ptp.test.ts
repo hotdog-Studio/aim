@@ -593,12 +593,179 @@ describe('PtpSource idle network cameras are re-probed slowly (R508)', () => {
   });
 });
 
+describe('PtpSource re-probe interval and idle sessions (Task 129b)', () => {
+  function idleCamera(reprobeMs?: number) {
+    const clock = { now: 0 };
+    const state = { summary: fixture('summary') as Answer };
+    const { calls, runner } = recorder(networkCamera(() => state.summary));
+    const source = new PtpSource({ run: runner, log: quiet, networkCameras: [ADDRESS], now: () => clock.now, reprobeMs });
+    return { clock, state, source, summaries: (): number => summariesOf(calls).length };
+  }
+
+  it('asks an idle network camera again after the interval it was given, not after 300 s (decision 7)', async () => {
+    const { clock, source, summaries } = idleCamera(60_000);
+    await source.poll();
+    clock.now = 59_999;
+    await source.poll();
+    expect(summaries()).toBe(1);
+    clock.now = 60_000;
+    await source.poll();
+    expect(summaries()).toBe(2);
+  });
+
+  it('asks a camera whose only session is held by an idle waiting card, and lists it unreachable when it is silent', async () => {
+    const { clock, state, source, summaries } = idleCamera();
+    await source.poll();
+    await source.open(NET_CAMERA);
+    source.sessionIdle(NET_CAMERA, true);
+    clock.now = 300_000;
+    state.summary = NOT_ANSWERING;
+    expect(await source.poll()).toEqual([{ ...NET_CAMERA, label: ADDRESS, unreachable: true }]);
+    expect(summaries()).toBe(3);
+  });
+
+  it('leaves a camera whose session a job holds alone, once the card is no longer idle', async () => {
+    const { clock, source, summaries } = idleCamera();
+    await source.poll();
+    await source.open(NET_CAMERA);
+    source.sessionIdle(NET_CAMERA, true);
+    source.sessionIdle(NET_CAMERA, false);
+    clock.now = 900_000;
+    await source.poll();
+    expect(summaries()).toBe(2);
+  });
+
+  it('forgets the idle mark when the session closes, so a later session is a held one again', async () => {
+    const { clock, source, summaries } = idleCamera();
+    await source.poll();
+    const first = await source.open(NET_CAMERA);
+    source.sessionIdle(NET_CAMERA, true);
+    await first.close();
+    await source.open(NET_CAMERA);
+    clock.now = 900_000;
+    await source.poll();
+    expect(summaries()).toBe(3);
+  });
+
+  it('ignores the idle mark of a USB camera', async () => {
+    const clock = { now: 0 };
+    const { calls, runner } = recorder(camera());
+    const source = new PtpSource({ run: runner, now: () => clock.now });
+    await source.poll();
+    await source.open(CAMERA);
+    source.sessionIdle(CAMERA, true);
+    clock.now = 3_600_000;
+    await source.poll();
+    expect(summariesOf(calls)).toHaveLength(2);
+  });
+});
+
+describe('PtpSource busy summaries and overlapping claims (395, 396)', () => {
+  it('holds a network camera whose summary answers busy on the busy ladder: no ask at 29.999 s, one at 30 s', async () => {
+    const clock = { now: 0 };
+    const { calls, runner } = recorder(networkCamera(() => BUSY));
+    const source = new PtpSource({ run: runner, log: quiet, networkCameras: [ADDRESS], now: () => clock.now });
+    await source.poll();
+    clock.now = 3_000;
+    const [held] = await source.poll();
+    expect(held).toEqual({ id: NET_UNKNOWN_ID, sourceKind: 'ptp', sourceInstance: 'ptp', port: NET_PORT, label: ADDRESS, busy: true });
+    clock.now = 29_999;
+    await source.poll();
+    expect(summariesOf(calls)).toHaveLength(1);
+    clock.now = 30_000;
+    await source.poll();
+    expect(summariesOf(calls)).toHaveLength(2);
+  });
+
+  it('climbs the ladder while the summary stays busy: 30 s, then 60 s', async () => {
+    const clock = { now: 0 };
+    const probedAt: number[] = [];
+    const { runner } = recorder(
+      networkCamera(() => {
+        probedAt.push(clock.now);
+        return BUSY;
+      }),
+    );
+    const source = new PtpSource({ run: runner, log: quiet, networkCameras: [ADDRESS], now: () => clock.now });
+    for (const at of [0, 30_000, 89_999, 90_000]) {
+      clock.now = at;
+      await source.poll();
+    }
+    expect(probedAt).toEqual([0, 30_000, 90_000]);
+  });
+
+  it('still asks a USB camera that was busy when first seen on every poll (R149)', async () => {
+    const clock = { now: 0 };
+    const { calls, runner } = recorder(camera(() => BUSY));
+    const source = new PtpSource({ run: runner, now: () => clock.now });
+    await source.poll();
+    clock.now = 3_000;
+    await source.poll();
+    expect(summariesOf(calls)).toHaveLength(2);
+  });
+
+  it('offers the camera when it answers free after the wait', async () => {
+    const clock = { now: 0 };
+    let summary: Answer = BUSY;
+    const { runner } = recorder(networkCamera(() => summary));
+    const source = new PtpSource({ run: runner, log: quiet, networkCameras: [ADDRESS], now: () => clock.now });
+    await source.poll();
+    summary = fixture('summary');
+    clock.now = 30_000;
+    expect(await source.poll()).toEqual([NET_CAMERA]);
+  });
+
+  it("runs one --summary at a time on a port: an open that meets a poll's probe waits for it", async () => {
+    let inFlight = 0;
+    let most = 0;
+    const { runner } = recorder(async (args) => {
+      if (args[0] === '--auto-detect') return fixture('auto-detect-empty');
+      inFlight += 1;
+      most = Math.max(most, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      inFlight -= 1;
+      return fixture('summary');
+    });
+    const source = new PtpSource({ run: runner, log: quiet, networkCameras: [ADDRESS], now: () => 0 });
+    await Promise.all([source.poll(), source.open(NET_CAMERA), source.open(NET_CAMERA)]);
+    expect(most).toBe(1);
+  });
+
+  it('keeps going after a --summary that failed: the next one on the port still runs', async () => {
+    let summary: Answer = NOT_ANSWERING;
+    const { runner } = recorder(networkCamera(() => summary));
+    const source = new PtpSource({ run: runner, log: quiet, networkCameras: [ADDRESS], now: () => 0 });
+    await source.open(NET_CAMERA).catch(() => undefined);
+    summary = fixture('summary');
+    const session = await source.open(NET_CAMERA);
+    expect(session.volumeId).toBe(NET_CAMERA.id);
+  });
+});
+
 describe('the camera source type\'s network_cameras (Task 99)', () => {
   const type = builtinSourceTypes().find((t) => t.typeId === 'ptp')!;
   const accepts = (value: string): boolean => type.config.safeParse({ network_cameras: value }).success;
 
-  it('defaults to no network camera, so a stored {} stays valid', () => {
-    expect(type.config.parse({})).toEqual({ network_cameras: '' });
+  it('defaults to no network camera and a 300 s re-probe, so a stored {} stays valid', () => {
+    expect(type.config.parse({})).toEqual({ network_cameras: [], reprobe_s: 300 });
+  });
+
+  it('keeps a stored comma- or line-separated string parsing, as the list of its addresses (R480)', () => {
+    expect((type.config.parse({ network_cameras: '192.168.1.5, EOS.local\n\n 192.168.1.5' }) as { network_cameras: string[] }).network_cameras).toEqual(['192.168.1.5', 'EOS.local']);
+  });
+
+  it("takes the addresses as a list of strings, the Settings form's one-per-line control (R480)", () => {
+    expect((type.config.parse({ network_cameras: ['192.168.1.5', ' eos.local '] }) as { network_cameras: string[] }).network_cameras).toEqual(['192.168.1.5', 'eos.local']);
+  });
+
+  it('refuses a list with a wrong entry, and names it', () => {
+    const result = type.config.safeParse({ network_cameras: ['192.168.1.5', 'nope!'] });
+    expect(result.error?.issues[0]?.message).toBe('"nope!" is not an address: use host or host:port, one per line or separated by commas');
+  });
+
+  it('is drawn by the Settings form as a list of strings, not as text (R480)', () => {
+    const schema = z.toJSONSchema(type.config, { io: 'input' }) as { properties: Record<string, { type?: string; items?: { type?: string } }> };
+    expect([schema.properties.network_cameras?.type, schema.properties.network_cameras?.items?.type]).toEqual(['array', 'string']);
   });
 
   it.each([
@@ -670,12 +837,58 @@ describe('the camera source type\'s network_cameras (Task 99)', () => {
   }
 
   it('refuses at save time an address another camera instance also polls', () => {
-    const problems = type.validate?.({ network_cameras: `${ADDRESS}, 192.168.1.6` }, settingsWith(ADDRESS, `${ADDRESS}`));
+    const problems = type.validate?.({ network_cameras: [ADDRESS, '192.168.1.6'], reprobe_s: 300 }, settingsWith(ADDRESS, `${ADDRESS}`));
     expect(problems).toEqual([{ path: 'network_cameras', message: `${ADDRESS} is also configured on another camera instance` }]);
   });
 
   it('finds no problem in addresses that are each configured once', () => {
-    expect(type.validate?.({ network_cameras: ADDRESS }, settingsWith(ADDRESS, '192.168.1.6'))).toEqual([]);
+    expect(type.validate?.({ network_cameras: [ADDRESS], reprobe_s: 300 }, settingsWith(ADDRESS, '192.168.1.6'))).toEqual([]);
+  });
+
+  it("reads another instance's stored list as well as a stored string when it looks for a shared address", () => {
+    const doc = parseSettings({
+      ...defaultSettings(),
+      sources: [
+        { id: 'a', type: 'ptp', name: 'A', config: { network_cameras: [ADDRESS] } },
+        { id: 'b', type: 'ptp', name: 'B', config: { network_cameras: `${ADDRESS}
+192.168.1.9` } },
+      ],
+    });
+    const problems = type.validate?.({ network_cameras: [ADDRESS], reprobe_s: 300 }, doc);
+    expect(problems).toEqual([{ path: 'network_cameras', message: `${ADDRESS} is also configured on another camera instance` }]);
+  });
+
+  it.each([
+    ['below 60', 59, false],
+    ['60', 60, true],
+    ['3600', 3600, true],
+    ['above 3600', 3601, false],
+    ['not a whole number', 90.5, false],
+  ])('takes a re-probe interval of %s s: %s', (_what, value, ok) => {
+    expect(type.config.safeParse({ reprobe_s: value }).success).toBe(ok);
+  });
+
+  it('describes the re-probe field in the JSON schema the Settings form is drawn from', () => {
+    const schema = z.toJSONSchema(type.config, { io: 'input' }) as { properties: Record<string, { title?: string; default?: number }> };
+    expect([schema.properties.reprobe_s?.title, schema.properties.reprobe_s?.default]).toEqual(['Re-probe idle network cameras after (s)', 300]);
+  });
+
+  it('hands a created source the interval, so an idle camera is asked again after reprobe_s', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(0);
+      const { calls, runner } = recorder(networkCamera());
+      const source = type.create('ptp', type.config.parse({ network_cameras: [ADDRESS], reprobe_s: 600 }), { run: runner, log: quiet });
+      await source.poll();
+      vi.setSystemTime(599_999);
+      await source.poll();
+      expect(summariesOf(calls)).toHaveLength(1);
+      vi.setSystemTime(600_000);
+      await source.poll();
+      expect(summariesOf(calls)).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
