@@ -3,8 +3,10 @@
 // they acted on and walks the folder before its poll, so whatever the folder holds then comes back as
 // a new card with a row, and nothing "Imported" survives without one. The e2e runner also empties the
 // folder before the hook (R291). The other hooks are tested beside the commands (commands.test.ts).
-import { rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
+import Fastify from 'fastify';
 import { eq } from 'drizzle-orm';
 import { volumes } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
@@ -12,6 +14,8 @@ import type { DeviceView } from '@aim/core/events';
 import { copyCard, fixtureCard } from '../../../test/helpers/cards.ts';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
+import { registerTestHooks } from './test-hooks.ts';
+import type { TestHookDeps } from './test-hooks.ts';
 
 describe('POST /test/reset with a drop folder (R305, R311)', () => {
   const SETTLE_MS = 5000;
@@ -77,5 +81,89 @@ describe('POST /test/reset with a drop folder (R305, R311)', () => {
     expect((await worker.post('/test/reset')).status).toBe(204);
     expect(await deviceOf('drop-phone')).toMatchObject({ state: 'detected', message: 'Settling…' });
     expect(rowOf('drop-phone')).toMatchObject({ id: 'drop-phone', source_state: null });
+  });
+});
+
+// The plug hook's final rename can be denied for a moment on a Windows Docker bind mount (EACCES);
+// it retries with a growing wait before it gives up. The rename and the waits are seams.
+describe('POST /test/plug, the rename', () => {
+  let root: string;
+  let fake: string;
+  let polls: number;
+
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(tmpdir(), 'aim-plug-'));
+    fake = path.join(root, 'fake');
+    await mkdir(fake);
+    await mkdir(path.join(root, 'cards', 'basic'), { recursive: true });
+    await writeFile(path.join(root, 'cards', 'basic', 'a.txt'), 'photo');
+    polls = 0;
+  });
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const denied = (): NodeJS.ErrnoException => Object.assign(new Error('EACCES: permission denied, rename'), { code: 'EACCES' });
+
+  /** A bare app with only the hooks; `renames` decides each attempt, `waits` records each backoff. */
+  async function plug(renames: Array<() => void>, waits: number[]) {
+    const app = Fastify();
+    let attempt = 0;
+    const deps = {
+      env: { AIM_TEST_HOOKS: '1', AIM_TEST_CARDS: path.join(root, 'cards'), AIM_FAKE_DEVICES: fake },
+      devices: { pollNow: async () => void (polls += 1) },
+      rename: async (from: string, to: string) => {
+        attempt += 1;
+        renames[Math.min(attempt, renames.length) - 1]?.();
+        await rename(from, to);
+      },
+      sleep: async (ms: number) => void waits.push(ms),
+    } as unknown as TestHookDeps;
+    registerTestHooks(app, deps);
+    try {
+      return { res: await app.inject({ method: 'POST', url: '/test/plug', payload: { name: 'basic' } }), attempts: () => attempt };
+    } finally {
+      await app.close();
+    }
+  }
+
+  it('retries a rename denied twice, waiting 100 then 200 ms, and plugs the card', async () => {
+    const waits: number[] = [];
+    const fail = (): void => {
+      throw denied();
+    };
+    const { res, attempts } = await plug([fail, fail, () => undefined], waits);
+    expect(res.statusCode).toBe(204);
+    expect(waits).toEqual([100, 200]);
+    expect(attempts()).toBe(3);
+    expect(await readFile(path.join(fake, 'basic', 'a.txt'), 'utf8')).toBe('photo');
+    expect(polls).toBe(1);
+  });
+
+  it('gives up after five retries with the denial, leaving the staging copy and no card', async () => {
+    const waits: number[] = [];
+    const { res, attempts } = await plug([
+      () => {
+        throw denied();
+      },
+    ], waits);
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toMatchObject({ message: expect.stringContaining('EACCES') });
+    expect(waits).toEqual([100, 200, 400, 800, 1600]);
+    expect(attempts()).toBe(6);
+    await expect(stat(path.join(fake, 'basic'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(polls).toBe(0);
+  });
+
+  it('does not retry an error that is not a denial', async () => {
+    const waits: number[] = [];
+    const { res, attempts } = await plug([
+      () => {
+        throw Object.assign(new Error('ENOSPC: no space left'), { code: 'ENOSPC' });
+      },
+    ], waits);
+    expect(res.statusCode).toBe(500);
+    expect(waits).toEqual([]);
+    expect(attempts()).toBe(1);
   });
 });

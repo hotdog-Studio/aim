@@ -46,6 +46,33 @@ export interface TestHookDeps {
   env: NodeJS.ProcessEnv;
   /** The drop folder's source while AIM_DROP_DIR is set: a reset walks it before its poll (R305). */
   drop?: Pick<DropSource, 'walkNow'>;
+  /** Seams for the plug hook's rename retry; a test replaces them to fail the rename and skip the waits. */
+  rename?: (from: string, to: string) => Promise<void>;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/** The waits between a denied rename and its retries; five retries, then the last error is thrown. */
+const RENAME_BACKOFF_MS = [100, 200, 400, 800, 1600];
+
+/** What a Docker bind mount on Windows answers while another process still holds the directory. */
+const RENAME_RETRY_CODES = new Set(['EACCES', 'EPERM', 'EBUSY']);
+
+const sleepFor = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Renames, retrying a denied rename with a growing wait: the bind-mount race of the e2e stack on Windows. */
+async function renameWithRetry(deps: TestHookDeps, from: string, to: string): Promise<void> {
+  const move = deps.rename ?? rename;
+  const sleep = deps.sleep ?? sleepFor;
+  for (const wait of RENAME_BACKOFF_MS) {
+    try {
+      return await move(from, to);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === undefined || !RENAME_RETRY_CODES.has(code)) throw err;
+    }
+    await sleep(wait);
+  }
+  await move(from, to);
 }
 
 /** The reason `/test/reset` fails the jobs it finds running with. */
@@ -103,7 +130,7 @@ async function plugCard(deps: TestHookDeps, name: string): Promise<void> {
   const staging = path.join(fake, `.plug-${name}`);
   await rm(staging, { recursive: true, force: true });
   await copyDirPreservingMtimes(from, staging);
-  await rename(staging, to);
+  await renameWithRetry(deps, staging, to);
   await deps.devices.pollNow();
 }
 

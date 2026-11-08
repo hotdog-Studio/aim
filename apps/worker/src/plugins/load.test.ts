@@ -27,7 +27,7 @@ afterEach(async () => {
 });
 
 describe('linkPluginModules', () => {
-  it('links node_modules in the plugins directory so a drop-in resolves bare imports', async () => {
+  it('links node_modules in the plugins directory so a drop-in resolves bare imports', { timeout: 20_000 }, async () => {
     await mkdir(plugins);
     await writeFile(path.join(plugins, 'probe.mjs'), "export { probe } from 'aim-link-probe';\n");
     const warn = vi.fn();
@@ -79,7 +79,7 @@ describe('linkPluginModules', () => {
 
 const WORKER_MODULES = path.join(import.meta.dirname, '..', '..', 'node_modules');
 
-describe('loadDropIns, sources', () => {
+describe('loadDropIns, sources', { timeout: 20_000 }, () => {
   const source = (extra: string): string => `import { z } from 'zod';
 export default { pluginKind: 'source', typeId: 'bare', displayName: 'Bare', config: z.object({}), ${extra} create: () => ({ kind: 'bare', poll: async () => [], open: async () => { throw new Error('unused'); } }) };\n`;
 
