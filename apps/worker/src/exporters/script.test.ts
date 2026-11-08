@@ -9,7 +9,7 @@ import type { TestExportContext } from '../../test/helpers/context.ts';
 import { PluginRegistry } from '../plugins/registry.ts';
 import { idempotencyKey } from './manifest-data.ts';
 import type { JobManifest } from './manifest-data.ts';
-import { outsideProblem, scriptExporter, scriptsDir } from './script.ts';
+import { outsideProblem, scriptEnv, scriptExporter, scriptsDir } from './script.ts';
 
 const MTIME = Date.UTC(2026, 9, 23, 14, 30, 12);
 const files: MediaFile[] = [1, 2, 3].map((n) => ({
@@ -82,6 +82,47 @@ describe('the script exporter: what the script is given', () => {
     expect(received.key).toBe(received.manifest.job.idempotency_key);
     expect(await realpath(received.cwd)).toBe(await realpath(scripts));
     expect(results).toHaveLength(3);
+  });
+
+  it('runs the hook with a curated environment: the AIM variables it is promised and nothing the worker was started with (R609)', async () => {
+    vi.stubEnv('AIM_PASSWORD', 'hunter2');
+    vi.stubEnv('AIM_USERNAME', 'admin');
+    vi.stubEnv('SOME_API_TOKEN', 'tok-123');
+    vi.stubEnv('LC_ALL', 'C');
+    await addScript('env.mjs', `${PRELUDE}out('env.json', process.env);`);
+
+    await run('env.mjs', { ctx: contextOf({ jobId: 31 }) });
+
+    const env = JSON.parse(await readFile(path.join(scripts, 'env.json'), 'utf8')) as Record<string, string>;
+    expect(env).toMatchObject({
+      AIM_CONFIG_DIR: configDir,
+      AIM_IDEMPOTENCY_KEY: idempotencyKey(31, files),
+      AIM_JOB_ID: '31',
+      LC_ALL: 'C',
+    });
+    expect(env.PATH ?? env.Path).toBeTruthy();
+    expect(JSON.stringify(env)).not.toMatch(/hunter2|tok-123/);
+    const kept = 'PATH|HOME|TMPDIR|TEMP|TMP|TZ|LANG|LC_\\w+|SYSTEMROOT|AIM_CONFIG_DIR|AIM_IDEMPOTENCY_KEY|AIM_JOB_ID';
+    // Windows itself puts its per-user variables into any process it starts, whatever env it was given.
+    const system = process.platform === 'win32' ? '|HOMEDRIVE|HOMEPATH|LOGONSERVER|SYSTEMDRIVE|USERDOMAIN|USERNAME|USERPROFILE|WINDIR' : '';
+    const allowed = new RegExp(`^(?:${kept}${system})$`, 'i');
+    expect(Object.keys(env).filter((key) => !allowed.test(key))).toEqual([]);
+  });
+
+  it('builds the environment from the kept names, any case, and unsets every other inherited variable', () => {
+    const env = scriptEnv(
+      { Path: '/bin', HOME: '/h', TZ: 'UTC', LANG: 'C', LC_TIME: 'C', AIM_PASSWORD: 'x', AIM_CONFIG_DIR: '/data', NODE_OPTIONS: '--x', tmp: '/t' },
+      'key',
+      9,
+    );
+    expect(env).toEqual({
+      AIM_PASSWORD: undefined,
+      NODE_OPTIONS: undefined,
+      AIM_CONFIG_DIR: '/data',
+      AIM_IDEMPOTENCY_KEY: 'key',
+      AIM_JOB_ID: '9',
+    });
+    expect(scriptEnv({}, 'k', 1).AIM_CONFIG_DIR).toBe('/config');
   });
 
   it('lists what the instances before it reported for each file', async () => {

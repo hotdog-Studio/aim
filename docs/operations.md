@@ -316,7 +316,11 @@ One JSON document, `schema_version` 1. Keys are snake_case and times are ISO 860
 - `timeout_s` (10 to 3600, default 600) bounds the run. A script that outlives it is killed with everything it started, and the
   files fail with `script timed out after N s` and the last stderr lines. Cancelling the job kills it the same way.
 - The Test button checks that the file is there, is a file and, for a script that runs directly, is executable. It runs nothing.
-- Scripts run with the worker's privileges and environment, in the container. Only put there what you would run yourself.
+- A script runs as the worker's user in the container, so only put there what you would run yourself. It does not get the
+  worker's environment: it sees `PATH`, `HOME`, `TMPDIR`/`TEMP`/`TMP`, `TZ`, `LANG` and every `LC_*` the worker has, and
+  `AIM_CONFIG_DIR`, `AIM_IDEMPOTENCY_KEY` and `AIM_JOB_ID` (the job's number). Nothing else the worker was started with
+  (`AIM_PASSWORD`, `AIM_USERNAME` and any other variable of the container) reaches it. A script that needs a secret reads it
+  from a file in the scripts folder.
 
 ## Notifications and health
 

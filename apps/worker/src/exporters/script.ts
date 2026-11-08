@@ -60,6 +60,24 @@ async function resolveScript(script: string, env: NodeJS.ProcessEnv = process.en
   return { file };
 }
 
+/** The worker's variables a hook keeps (R609), by upper-cased name: where to find programs and temp space, the time zone and the locale. */
+const KEPT_ENV = new Set(['PATH', 'HOME', 'TMPDIR', 'TEMP', 'TMP', 'TZ', 'LANG', ...(process.platform === 'win32' ? ['SYSTEMROOT'] : [])]);
+
+/**
+ * The environment of a hook (R609): the worker's own `env` reduced to `KEPT_ENV` and every `LC_*`, then `AIM_CONFIG_DIR`, the
+ * job's idempotency key (R606) and `AIM_JOB_ID`. `stream` overlays what it is given on `process.env`, so every other inherited
+ * variable is unset (`undefined`, as `cliEnv` does): a hook never sees `AIM_PASSWORD`, `AIM_USERNAME` or anything else the
+ * worker was started with.
+ */
+export function scriptEnv(env: NodeJS.ProcessEnv, idempotencyKey: string, jobId: number): Record<string, string | undefined> {
+  const out: Record<string, string | undefined> = {};
+  for (const key of Object.keys(env)) {
+    const name = key.toUpperCase();
+    if (!KEPT_ENV.has(name) && !name.startsWith('LC_')) out[key] = undefined;
+  }
+  return { ...out, AIM_CONFIG_DIR: env.AIM_CONFIG_DIR ?? '/config', AIM_IDEMPOTENCY_KEY: idempotencyKey, AIM_JOB_ID: String(jobId) };
+}
+
 /** The command and arguments that run `file`: a `.mjs`, `.cjs` or `.js` under this Node, anything else directly (never a shell). */
 const commandFor = (file: string): [string, string[]] => (NODE_SCRIPT.test(file) ? [process.execPath, [file]] : [file, []]);
 
@@ -130,7 +148,7 @@ async function runScript(config: ScriptConfig, file: string, manifest: JobManife
   try {
     const { code, stderrTail } = await stream(cmd, args, {
       cwd: scriptsDir(),
-      env: { AIM_IDEMPOTENCY_KEY: manifest.job.idempotency_key },
+      env: scriptEnv(process.env, manifest.job.idempotency_key, ctx.jobId),
       stdin: JSON.stringify(manifest),
       timeoutMs: config.timeout_s * 1000,
       signal: ctx.signal,
