@@ -1,7 +1,8 @@
 import type { TransformerType } from '@aim/core/plugins';
+import { videoTransformer } from './video.ts';
 
 /**
  * The transforms AIM ships, registered as built-ins by `builtinRegistry` the way `BUILTIN_EXPORTERS` are.
- * Empty until Sprint 14's Task 103 adds the first; each later transform adds one entry here.
+ * Each later transform adds one entry here.
  */
-export const BUILTIN_TRANSFORMERS: TransformerType[] = [];
+export const BUILTIN_TRANSFORMERS: TransformerType[] = [videoTransformer];

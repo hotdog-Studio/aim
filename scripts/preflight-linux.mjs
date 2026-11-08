@@ -39,19 +39,24 @@ if (ASCMHL_VERSION === undefined) {
 // Debian's python3 is externally managed, so the package goes into a venv and its entry points are linked into PATH.
 // The venv installs from the hashed requirements file in the archive (`--require-hashes`: a package whose hash changed
 // upstream fails the lane instead of floating in), then the lane checks the version it got.
+// ffmpeg (Debian bookworm's 5.1, the image's own): the video transform's lane generates clips and runs it for real (R534).
+// make g++ (python3 is above): the toolchain node-gyp falls back to when better-sqlite3's prebuilt download fails (R554).
 // CYPRESS_INSTALL_BINARY=0: no component tests run here, so skip the binary download
 // (typecheck only needs the npm package's types).
 const inContainer = [
   'set -eu',
   'mkdir -p /w && cd /w && tar -xf -',
   'apt-get update -qq >/dev/null',
-  'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends perl ca-certificates curl unzip git python3 python3-venv >/dev/null',
+  'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends perl ca-certificates curl unzip git python3 python3-venv ffmpeg make g++ >/dev/null',
   'RCLONE_VERSION=$(sed -n "s/^ARG RCLONE_VERSION=//p" Dockerfile)',
   'test -n "$RCLONE_VERSION"',
   'curl -fsSL -o /tmp/rclone.zip "https://downloads.rclone.org/v$RCLONE_VERSION/rclone-v$RCLONE_VERSION-linux-$(dpkg --print-architecture).zip"',
   'unzip -q -j -o /tmp/rclone.zip "*/rclone" -d /usr/local/bin',
   'chmod 755 /usr/local/bin/rclone',
   'rclone version | head -n 1',
+  // The video lane skips without ffmpeg: fail the lane loudly instead.
+  'ffmpeg -version | head -n 1',
+  'ffprobe -version >/dev/null',
   'python3 -m venv /opt/ascmhl',
   '/opt/ascmhl/bin/pip install -q --disable-pip-version-check --require-hashes -r scripts/ascmhl-requirements.txt',
   `/opt/ascmhl/bin/pip show ascmhl | grep -qx 'Version: ${ASCMHL_VERSION}'`,
