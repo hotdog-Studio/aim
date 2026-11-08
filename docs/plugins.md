@@ -4,7 +4,7 @@ AIM has four kinds of plugin. An exporter copies the files of an import to a des
 transform runs before the exporters and makes other files from them, such as a video proxy. A
 notifier sends messages about jobs and cards. A source finds the cards to import: a card reader, a
 camera, a folder, a remote. The built-ins are plugins too: the `folder`, `immich`, `immich-cli`,
-`rclone`, `webhook` and `script` exporters, the `ntfy`, `gotify` and `webhook` notifiers, and the `block` (card reader),
+`rclone`, `webhook`, `script` and `manifest` exporters, the `ntfy`, `gotify` and `webhook` notifiers, and the `block` (card reader),
 `ptp` (camera) and `drop` (watched folder) sources, and the ten transforms `video` (video proxy and compatible MP4),
 `heif` (HEIC/HEIF to JPEG), `preview-jpeg` (RAW/MPO to JPEG), `share` (share copy), `metadata` (metadata stamp), `dng` (DNG
 conversion), `timelapse`, `hdr` (HDR merge), `panorama` and `focus-stack` (focus stacking), described under
@@ -77,6 +77,7 @@ interface ExporterType<C extends z.ZodType = z.ZodType> {
   producesLocalCopy?: boolean;
   takes?: readonly ('photo' | 'video' | 'audio')[]; // the kinds it receives; absent = photo and video
   supportsTest?: boolean;
+  hint?: string; // a sentence Settings shows under each instance's name, see Exporters
   create(instanceId: string, config: z.infer<C>): Exporter;
   validate?(config: z.infer<C>, settings: AppSettings): Problems | Promise<Problems>; // on save, see Exporters
 }
@@ -260,11 +261,15 @@ The Settings form for an instance is generated from the input JSON Schema of `co
   sees a `.wav`. Declare `audio` to receive it. The importer never hands an instance a kind its type
   does not take and owes no result for it. A file that no instance of the job takes is listed as
   `skipped` with the reason `not_taken`: it is counted, never a failure, and the job can still be
-  `success`. Built in: Folder, rclone, Webhook and Script take all three kinds; Immich and Immich (CLI)
+  `success`. Built in: Folder, rclone, Webhook, Script and Manifest take all three kinds; Immich and Immich (CLI)
   take photos and videos.
+- `hint` on the type is optional: one sentence Settings shows as small help text under each instance's
+  name, for what the config form cannot say. The built-in Manifest type uses it to ask for a place last in the
+  order. It reaches the page as `hint` in `GET /plugins`.
 - `validate(config, settings)` on the type is optional and runs when Settings are saved, once the
   config has passed its schema: it returns `{ path, message }` problems, `path` relative to the
-  config (the Script exporter refuses a script outside `/config/scripts` there, at `script`). It
+  config (the Script exporter refuses a script outside `/config/scripts` there, at `script`, and the
+  Manifest exporter a folder outside `AIM_ALLOWED_ROOTS`, at `root`). It
   is the same hook transforms and sources have, and may be async. The instance's own `validate()`
   still runs at job start.
 - An exporter instance gets one `export(files, ctx)` call per job, with the job's files (on a
@@ -312,7 +317,7 @@ The Settings form for an instance is generated from the input JSON Schema of `co
   (empty for the first instance, and never this instance's own). A derived file has its own, apart
   from its source's, with the variant left off the `location`. Ask with the very `MediaFile` object
   `export()` was given (the match is by identity), not a copy of it. An exporter that describes where the
-  job's files went reads them: the Webhook and Script exporters list them in the job manifest, so
+  job's files went reads them: the Webhook, Script and Manifest exporters list them in the job manifest, so
   put such an instance last in the order. A test context from `makeTestContext()` answers `[]`
   unless you pass `earlierResults` (a function of the file, or a Map by `fileRowId`).
 - `ctx.log(level, line)` writes to the job log.

@@ -309,6 +309,7 @@ export interface ExporterType<C extends z.ZodType = z.ZodType> {
   producesLocalCopy?: boolean;
   takes?: readonly MediaKind[];      // the kinds it receives; absent = ['photo', 'video']
   supportsTest?: boolean;
+  hint?: string;                     // a sentence Settings shows under each instance's name
   create(instanceId: string, config: z.infer<C>): Exporter;
   validate?(config: z.infer<C>, settings: AppSettings): SourceConfigProblem[] | Promise<SourceConfigProblem[]>; // on save (optional)
 }
@@ -324,7 +325,7 @@ export interface Exporter {
 - The type's `validate?` hook is the save-time check (the settings form's problems, by field `path`), called by `POST /settings/validate` after the config passed its schema, like a transform's or a source's. The instance's `validate()` runs only at job start (Folder's free-space check needs the job's bytes).
 
 - `MediaFile`: `path, relpath, size, mtime, taken_at, camera, kind (photo|video|audio), checksum?`. Also `sidecars?` (relpaths of the files that belong to it, which may be in other folders of the card) and `cameraProxy?` (the one of them the camera made as a low-resolution copy).
-- `takes`: the importer never hands an instance a kind its type does not take and owes no result for it. Folder, rclone, Webhook and Script take all three kinds; Immich and Immich (CLI) take photos and videos; a drop-in that says nothing takes photos and videos only. A file no instance of the job takes is `skipped` / `not_taken` and does not fail or partial the job: a card of recorder takes imported to Immich alone ends `success` with every take skipped.
+- `takes`: the importer never hands an instance a kind its type does not take and owes no result for it. Folder, rclone, Webhook, Script and Manifest take all three kinds; Immich and Immich (CLI) take photos and videos; a drop-in that says nothing takes photos and videos only. A file no instance of the job takes is `skipped` / `not_taken` and does not fail or partial the job: a card of recorder takes imported to Immich alone ends `success` with every take skipped.
 - `ExportContext`: `job_id`, `volume`, `cancelled()`, `progress(bytes, current_file)`, `log`, and `render(template, file)` for the shared token engine. Also `signal`, `host`, `appVersion` and `earlierResults(file)`: what the instances that ran before this one in the job reported for the file (`{ exporter_id, status, location?, verified?, error? }`, in the order they ran, never the instance's own, a derived file's apart from its source's), for an exporter that describes the job's destinations.
 - `FileResult`: `file, status (done|skipped|failed), location, error`. `location` is the final path or remote ID shown in the job detail.
 - Exporters yield results as they go, so progress and `export_results` rows stream. Batching is internal (Immich chunks 100 files per CLI call).
@@ -402,6 +403,14 @@ The escape hatch for anything AIM does not export to. Both take all three kinds,
 - Webhook: `url`, `token` (secret, sent as a bearer), `secret` (secret, signs the body: `X-AIM-Signature: sha256=<HMAC-SHA256 hex>`) and `timeout_s` (5–300, default 30). It POSTs the manifest with an `Idempotency-Key`. A 2xx marks every file `done` at the URL; a 208 or 409 marks them `skipped`, which is how a receiver answers a key it has seen and how the contract's second export is met; anything else, or no answer, fails them with the status line or the error. No retries, no redirects. `test()` posts a sample manifest (job 0, `test: true`) and shows the status.
 - Script: `script` (a file under `<config>/scripts/`; an absolute path, `..` and a symlink out of the folder are refused on save by the type's `validate`, at job start and by `test()`) and `timeout_s` (10–3600, default 600). It runs through `sys.ts` (never a shell), a `.mjs`, `.cjs` or `.js` under the worker's Node and anything else directly, with the manifest on stdin, the key in `AIM_IDEMPOTENCY_KEY` and a curated environment (`PATH`, `HOME`, the temp dir variables, `TZ`, `LANG`, `LC_*`, `AIM_CONFIG_DIR`, `AIM_JOB_ID`; none of the worker's other variables, R609). Exit 0 marks every file `done`; a script may print one `{ relpath, status, location?, error? }` line per file to report `skipped` or `failed`; files it names no verdict for get the exit code's, a non-zero one with the last stderr lines. A timeout or a cancel kills the process tree. `test()` checks the file and runs nothing.
 
+**Built-in: Manifest** (`manifest`; Sprint 15)
+
+Writes the job manifest above to a folder, one file per job, for a record or a spreadsheet. It takes all three kinds and makes no copy of its own; its jobs turn `wantSha1` on like the Webhook's. Because it lists what the instances before it reported, it belongs last in the order: the type carries a `hint` that Settings shows under each instance (`ExporterType.hint` reaches the web as `PluginDescription.hint`, R596), and nothing enforces it, so an instance placed earlier lists only what ran before it.
+
+- Config: `root` (default `/import`; an absolute path under `AIM_ALLOWED_ROOTS`, refused on save by the type's `validate`, checked again at job start and by `test()`; it must exist and is never created), `format` (`json` default, `csv` or `both`) and `name_template` (default `{YYYY}-{MM}-{DD} {card} job-{job}`, rendered with the first file's tokens, the date from its capture time or else its modification time; each `/`-separated part goes through `sanitizeSegment`, so a name stays under the root; `.json` and `.csv` are appended).
+- It writes `<root>/<name>.json` (the manifest, indented by two spaces) and/or `<root>/<name>.csv` (header `job_id,relpath,size,mtime,taken_at,kind,variant,derived_from,xxh128,sha1,locations`, one row per entry, RFC 4180; `locations` is `exporter=status[:verified|:unverified][@location]` joined by `;`, with `%`, `;` and `=` in a value written `%XX`; a text cell that begins with `=`, `+`, `-`, `@`, a tab or a carriage return gets one leading `'` inside its quoted field against spreadsheet formula injection, R614, and the reader strips it), each through a `.part` file renamed into place. Every file is `done` with the JSON path as its location (the CSV's for `csv`). Progress is per landed file (R607).
+- A second export of a job's files finds the manifest already at the rendered path and trusts the file on disk, not memory: when its job id is this job's, every file it lists is `skipped` with the manifest's path as location and nothing is rewritten; a file it does not list is added to it, earlier entries kept, and is `done`. A manifest of another job at the path is replaced, and a file that is no manifest is overwritten. The contract fixture omits `breakFile`: a manifest has no per-file failure path. A root that is outside the allowed roots, missing or not a folder, or a write that fails, fails every file with the reason. `test()` checks the root and writes and removes a probe file.
+
 **Transform plugins**
 
 A second plugin type runs *before* the exporters and turns files into other files. Exporters don't need to know about it.
@@ -442,7 +451,6 @@ Exporters:
 | S3 native | `@aws-sdk/client-s3` multipart with checksum metadata; only if rclone's progress isn't good enough | Low |
 | Restic | An encrypted, deduplicated snapshot per import | Low |
 | Google Photos | Upload into an app-created album; API limits make it backup-only | Low |
-| Manifest | Write a CSV/JSON of what was imported, per job | Low |
 
 Transforms:
 

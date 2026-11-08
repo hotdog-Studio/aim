@@ -322,6 +322,50 @@ One JSON document, `schema_version` 1. Keys are snake_case and times are ISO 860
   (`AIM_PASSWORD`, `AIM_USERNAME` and any other variable of the container) reaches it. A script that needs a secret reads it
   from a file in the scripts folder.
 
+## Manifest
+
+The `Manifest` exporter writes the [job manifest](#the-job-manifest) to a folder, one file per job, as JSON, CSV or both. Use it for
+a record of what a card brought in and where every file went, or a spreadsheet to sort and filter. It takes photos, videos and
+audio, makes no copy of its own, and has a Test button. Like the webhook and the script it makes the Folder exporter compute SHA-1,
+and the manifest lists it.
+
+- **Put it last in the order.** It lists what the instances before it reported (`locations`), so an instance placed earlier lists
+  only what ran before it, and one placed first lists no location at all. AIM does not move it for you: Settings shows a note
+  under the instance's name, and the order is yours to set (drag it to the end).
+- **Folder** is where the files go. It must be an absolute path under `AIM_ALLOWED_ROOTS` (Settings refuses it otherwise), and it
+  must exist when the job runs: AIM does not create it, so an unmounted share is an error and not a stray folder on the
+  container's disk. The default is `/import`.
+- **Format** is `json` (the default), `csv` or `both`.
+- **File name** is a template without the extension, which AIM adds (`.json`, `.csv`). The default is
+  `{YYYY}-{MM}-{DD} {card} job-{job}`, which makes `2026-11-08 Camera A job-42.json`. It takes the layout tokens (the same ones
+  as the Folder exporter's templates: `{job}` is the job's number, `{card}`, `{import_date}` and the date tokens work), rendered
+  with the first file of the job. The date tokens use its capture date, and its modification time when it has none. A `/`
+  makes a subfolder, which AIM creates. Every part is made safe as a file name (no separators, no `..`), so a name cannot leave the
+  folder. Keep `{job}` in it: two jobs with the same name replace each other's manifest.
+- The **JSON** file is the document in [The job manifest](#the-job-manifest), indented by two spaces, with one entry for each file
+  and each derived file.
+- The **CSV** file has the header
+  `job_id,relpath,size,mtime,taken_at,kind,variant,derived_from,xxh128,sha1,locations` and one row per entry, in the order of the
+  JSON `files` (RFC 4180: CRLF line ends, a field with a comma, a quote or a line break in quotes). `job_id` repeats on every row so
+  a file says which job it belongs to. An empty cell is a field the entry does not have. `locations` is
+  `exporter=status[:verified|:unverified][@location]` for each earlier instance, joined by `;`, such as
+  `nas=done:verified@/photos/2026/DSC00001.JPG;hook=skipped@https://example.test/hook`. A `%`, a `;` or (in the exporter's id) a `=`
+  inside a value is written `%25`, `%3B` or `%3D`. A spreadsheet runs a cell that starts with `=`, `+`, `-`, `@`, a tab or a
+  carriage return as a formula, and a file name on a card can be anything, so AIM writes such a text cell (any column but
+  `job_id` and `size`) with one `'` in front, in quotes: a file called `=SUM(1)` shows as `'=SUM(1)` in the CSV, and a
+  spreadsheet shows it as text. Strip that one leading `'` if a script reads the CSV; the JSON file has no such change.
+- Both files are written whole to a hidden `.part` file and renamed into place, so a reader sees the old file or the new one. The
+  job page shows the JSON path (the CSV's when the format is `csv`) as every file's location.
+- **A second export of the same job** skips. The file on disk is the record: when the manifest at the name's path is this job's
+  (`job.id`, or the `job_id` column of a CSV) and lists a file, that file is `skipped` at the manifest's path and nothing is
+  rewritten; a file it does not list (a Retry of files that failed earlier, for one) is added to it, with the earlier entries kept
+  as they were, and its result is `done`. Because the disk decides, a restart between the two exports makes no difference. A
+  manifest of another job at the same path is replaced, and a file there that is no manifest is overwritten. With `both`, a
+  missing second file is written again.
+- A failure fails every file of the job with the reason (the folder is missing or outside the allowed roots, the disk refused the
+  write). A Retry writes it again.
+- The Test button checks the folder the same way a job does and writes and removes a small probe file in it.
+
 ## Notifications and health
 
 ### Delivery

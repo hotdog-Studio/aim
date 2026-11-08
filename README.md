@@ -220,6 +220,14 @@ its standard input. A `.mjs` script runs under AIM's Node; anything else needs t
   non-zero exit fails the files with the last lines of stderr. Details are in
   [docs/operations.md](docs/operations.md#webhook-and-script).
 
+### Manifest
+
+The `Manifest` exporter writes the job's manifest (the card, and per file its path, size, times, hashes and where the exporters
+before it put it) to a folder as JSON, CSV or both, one file per job, for a record or a spreadsheet.
+
+- Put it last in the order so it can list every earlier destination's results. A second export of a job skips what its manifest
+  already lists. Details are in [docs/operations.md](docs/operations.md#manifest).
+
 ## Cameras in PTP/MTP mode
 
 AIM reads cameras, and phones in file-transfer mode, over USB with `gphoto2`, which the image
