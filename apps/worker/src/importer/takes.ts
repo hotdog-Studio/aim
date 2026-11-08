@@ -1,6 +1,7 @@
 import { keepsCardTree } from '@aim/core/layout';
 import type { MediaKind } from '@aim/core/media';
 import { takesOf } from '@aim/core/plugins';
+import type { ExporterType } from '@aim/core/plugins';
 import type { ExporterInstance } from '@aim/core/settings';
 import type { PluginRegistry } from '../plugins/registry.ts';
 import type { ScannedFile } from '../scan.ts';
@@ -39,14 +40,24 @@ export function instancesTaking(instances: readonly ExporterInstance[], plugins:
   return instances.filter((i) => instanceTakes(i, plugins).includes(kind)).map((i) => i.id);
 }
 
+/** The kinds worked out for an instance object, with the type they were worked out for: the scan asks once for every file of a card. */
+const KINDS_OF = new WeakMap<ExporterInstance, { type: ExporterType | undefined; kinds: readonly MediaKind[] }>();
+
 /**
- * The kinds one instance receives: its type's `takes`, given the instance's config as the type parses it (R597). An instance whose
- * config does not parse gets no config to answer from, so it takes the default kinds and fails with its own message.
+ * The kinds one instance receives: its type's `takes`, given the instance's config as the type parses it (R597). The config is
+ * parsed only for a `takes` that is a function, and once per instance object (settings are replaced, not edited, so a changed
+ * config is a new object). An instance whose config does not parse gets no config to answer from, so it takes the default kinds and
+ * fails with its own message.
  */
 function instanceTakes(instance: ExporterInstance, plugins: PluginRegistry): readonly MediaKind[] {
   const type = plugins.exporters.get(instance.type);
-  const parsed = type?.config.safeParse(instance.config);
-  return takesOf(type, parsed?.success === true ? parsed.data : undefined);
+  if (typeof type?.takes !== 'function') return takesOf(type);
+  const known = KINDS_OF.get(instance);
+  if (known?.type === type) return known.kinds;
+  const parsed = type.config.safeParse(instance.config);
+  const kinds = takesOf(type, parsed.success ? parsed.data : undefined);
+  KINDS_OF.set(instance, { type, kinds });
+  return kinds;
 }
 
 /**

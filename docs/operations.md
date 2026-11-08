@@ -384,7 +384,9 @@ takes **videos only** by default, and photos too when **Photos too** is on (a ph
   select of the libraries by name (it stores the library's id: the item id on Jellyfin and Emby, the section key on Plex). Until a
   Test has answered, the field is a text box holding what is saved. A new instance can be tested before it has a library: the Test
   lists them and warns that none is chosen. An instance with none chosen copies nothing and reports "Choose a library" at job
-  start. A library the server does not have makes the Test fail, and still lists the ones it has.
+  start. A library the server does not have makes the Test fail, and still lists the ones it has. The list stays in the form after
+  you change the server, address or key, so press **Test** again to load the new server's libraries; it is gone when the page is
+  reloaded.
 - **Folder, layout and the rest** are the Folder exporter's settings (root, videos root, folder and file name templates, collision,
   verify, free space), and the copy is the Folder exporter's: the same results, the same skipping of a file already there, the same
   location on the job page. This type leaves out the Folder exporter's manifest, ASC MHL and "copy every file of the card" options.

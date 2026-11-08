@@ -34,6 +34,17 @@ describe('instancesTaking with a takes function (R597)', () => {
     ]).toEqual([['both', 'nas'], ['videos', 'both', 'nas'], ['nas']]);
   });
 
+  it('parses an instance’s config once however many files ask, and never for a type whose takes is a list', () => {
+    const parse = vi.spyOn(byConfig.config, 'safeParse');
+    const fixedParse = vi.spyOn(fixed.config, 'safeParse');
+    const instances = [instance('videos', 'by-config'), instance('nas', 'fixed')];
+    const answers = Array.from({ length: 500 }, () => instancesTaking(instances, registry, 'video'));
+    expect(answers.every((a) => a.join() === 'videos,nas')).toBe(true);
+    expect([parse.mock.calls.length, fixedParse.mock.calls.length]).toEqual([1, 0]);
+    parse.mockRestore();
+    fixedParse.mockRestore();
+  });
+
   it('gives an instance whose config does not parse the default kinds, so it still fails with its own message', () => {
     expect(instancesTaking([instance('bad', 'by-config', { photos: 'sometimes' })], registry, 'photo')).toEqual(['bad']);
   });

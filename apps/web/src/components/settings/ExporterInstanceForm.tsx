@@ -143,7 +143,7 @@ export function ExporterInstanceForm<T extends ExporterInstance>({
 }: Readonly<ExporterInstanceFormProps<T>>): ReactElement {
   const prefix = `${list}.${index}`;
   const [tested, setTested] = useState<TestLists>();
-  const test =(): Promise<TestResult> =>
+  const test = (): Promise<TestResult> =>
     api<TestResult>('/api/exporters/test', {
       method: 'POST',
       json: { id: instance.id, type: instance.type, config: instance.config },

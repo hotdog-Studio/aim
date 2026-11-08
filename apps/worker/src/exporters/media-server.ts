@@ -117,7 +117,8 @@ async function rescan(config: MediaServerConfig, ctx: ExportContext, results: re
   if (folders.length === 0) return;
   try {
     for (const call of rescansOf(config, folders)) {
-      const answer = await httpRequest(call.method, call.url, { headers: headersOf(config), timeoutMs: RESCAN_TIMEOUT_MS, signal: ctx.signal });
+      // In turn by design, so S9382 (await in a loop) is waived: the first failure ends them, and a many-day card must not become parallel scans.
+      const answer = await httpRequest(call.method, call.url, { headers: headersOf(config), timeoutMs: RESCAN_TIMEOUT_MS, signal: ctx.signal }); // NOSONAR
       if (!isSuccess(answer)) throw new Error(failure(answer));
     }
   } catch (e) {
@@ -166,7 +167,8 @@ async function listLibraries(config: MediaServerConfig, ctx?: Pick<ExportContext
   } catch (e) {
     return { ok: false, message: `Cannot reach ${name}: ${messageOf(e)}` };
   }
-  const libraries = isSuccess(answer) ? (plex ? plexSections : virtualFolders)(answer.json) : undefined;
+  const parse = plex ? plexSections : virtualFolders;
+  const libraries = isSuccess(answer) ? parse(answer.json) : undefined;
   return libraries === undefined ? { ok: false, message: refusal(name, answer) } : { ok: true, libraries };
 }
 
