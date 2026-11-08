@@ -1,5 +1,6 @@
 import path from 'node:path';
 import type { MediaFile, ResolvedGroup } from '@aim/core/plugins';
+import { stemKey } from './frames.ts';
 
 /**
  * Forms the groups of a grouped transform (Task 109, R538): which of the files an instance applies to belong together. A file
@@ -126,10 +127,26 @@ function bracketJoins(run: readonly MediaFile[], next: MediaFile, gap: number): 
   return numbered ? numberedJoins(run, next) : markedJoins(run, next, gap);
 }
 
-/** Exposure and focus brackets: the camera's own numbering or marking first, then the same second with a different compensation. */
+/**
+ * The files of one shot stand for it as one: the first of them, with the bracket data of the first member that has any, so a
+ * RAW+JPEG pair (R574) is one shot whose offset or number is stated once, and a member with no tags (or the same offset written
+ * another way) is the same shot rather than a repeated offset.
+ */
+function shotOf(members: readonly MediaFile[]): MediaFile {
+  const bracket = members.find((f) => f.bracket !== undefined)?.bracket;
+  return bracket === undefined ? members[0]! : { ...members[0]!, bracket };
+}
+
+/**
+ * Exposure and focus brackets: the camera's own numbering or marking first, then the same second with a different compensation.
+ * The files sharing a stem (R574: the RAW and the JPEG of one shot) enter and leave a run together, and the series is judged per
+ * shot; the runs hold the files, so `min_files` still counts files.
+ */
 function bracketRuns(part: readonly MediaFile[], group: ResolvedGroup): MediaFile[][] {
   const gap = group.max_gap_s ?? BRACKET_GAP_S;
-  return splitRuns(part, (run, next) => bracketJoins(run, next, gap));
+  const shots = new Map<MediaFile, MediaFile[]>();
+  for (const members of Map.groupBy(part, (f) => stemKey(f.relpath)).values()) shots.set(shotOf(members), members);
+  return splitRuns([...shots.keys()], (run, next) => bracketJoins(run, next, gap)).map((run) => run.flatMap((shot) => shots.get(shot)!));
 }
 
 /** The runs of one camera's files (all the files when `same_camera` is off) in capture order, before `min_files` is applied. */

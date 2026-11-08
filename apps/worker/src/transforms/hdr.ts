@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { RAW_EXTENSIONS } from '@aim/core/layout';
 import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
 import { getExiftool } from '../dates.ts';
+import { messageOf } from '../errors.ts';
 import { largestPreview, PREVIEW_TAGS } from '../previews.ts';
 import type { ExtractedPreview } from '../previews.ts';
 import { SysError } from '../sys.ts';
@@ -218,8 +219,20 @@ function passThrough(group: readonly MediaFile[], reason: string, bar: Bar, ctx:
 /** The log line that records which pictures a merge used. */
 function usedLine(first: MediaFile, shots: readonly Shot[]): string {
   const previews = shots.filter((s) => s.from === 'preview').length;
-  const from = previews === 0 ? 'camera JPEGs' : `${shots.length - previews} camera JPEG${shots.length - previews === 1 ? '' : 's'} and ${previews} RAW preview${previews === 1 ? '' : 's'}`;
+  const jpegs = shots.length - previews;
+  const count = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? '' : 's'}`;
+  let from = 'camera JPEGs';
+  if (previews > 0) from = `${count(jpegs, 'camera JPEG')} and ${count(previews, 'RAW preview')}`;
   return `HDR merge: ${first.relpath} from ${shots.length} shots (${from})`;
+}
+
+/** Copies the first frame's metadata onto the merge; exiftool failing is a warning, and the good merge stays without the metadata. */
+async function copyMetadata(job: Job, first: MediaFile, out: string, ctx: ExportContext): Promise<void> {
+  try {
+    await job.deps.exiftoolWrite(out, copyArgs(first.path));
+  } catch (e) {
+    ctx.log('warn', `HDR merge: the metadata of ${first.relpath} could not be copied onto the merge, which has none of it: ${messageOf(e)}`);
+  }
 }
 
 /** Aligns and blends the shots into `out`; the reason when the bracket cannot be aligned (nothing is left at `out`), undefined when it is done. */
@@ -230,7 +243,7 @@ async function merge(job: Job, group: readonly MediaFile[], shots: readonly Shot
   advance(bar, ctx, ALIGN_SHARE);
   await runTool('enfuse', enfuseArgs(result.aligned, out, job.config), { ctx });
   if (!(await stat(out).catch(() => undefined))?.isFile()) throw new Error('enfuse wrote no picture');
-  await job.deps.exiftoolWrite(out, copyArgs(first.path));
+  await copyMetadata(job, first, out, ctx);
   ctx.log('info', usedLine(first, shots));
   return undefined;
 }

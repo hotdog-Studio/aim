@@ -210,6 +210,36 @@ describe('hdr transformer', () => {
     expect(ctx.logs.at(-1)).toBe('info: HDR merge: DCIM/100CANON/IMG_0001.JPG from 3 shots (camera JPEGs)');
   });
 
+  it('merges a RAW+JPEG bracket from the grouping to the merge: six files form one group, the three JPEGs are used and the RAWs are left (R574, R570)', async () => {
+    const jpegs = await bracket(3);
+    const raws = await Promise.all(jpegs.map((f) => rawOf(f)));
+    const groups = formGroups([...jpegs, ...raws], resolveGroup(hdrTransformer.groups!));
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toHaveLength(6);
+    const out = await run(make(), groups[0]!);
+    expect(out.slice(0, 3).map((f) => f.path)).toEqual(jpegs.map((f) => f.path));
+    expect(out).toHaveLength(4);
+    expect(out[3]).toMatchObject({ relpath: 'DCIM/100CANON/IMG_0001.hdr.jpg', variant: 'hdr' });
+    expect(out.some((f) => raws.some((r) => r.path === f.path))).toBe(false);
+    expect(calls[0]!.args.slice(calls[0]!.args.indexOf('16') + 1)).toEqual(jpegs.map((f) => f.path));
+    expect(previewsFrom).toEqual([]);
+  });
+
+  it('keeps the merge, without the first frame\'s metadata and with a warning, when exiftool cannot copy it', async () => {
+    deps.exiftoolWrite = async () => {
+      throw new Error('exiftool: Error reading the source file');
+    };
+    const group = await bracket(3);
+    const out = await run(make(), group);
+    expect(out).toHaveLength(4);
+    expect(out[3]).toMatchObject({ variant: 'hdr', relpath: 'DCIM/100CANON/IMG_0001.hdr.jpg' });
+    expect(await readFile(out[3]!.path!, 'utf8')).toBe('merged');
+    expect(ctx.logs).toEqual([
+      'warn: HDR merge: the metadata of DCIM/100CANON/IMG_0001.JPG could not be copied onto the merge, which has none of it: exiftool: Error reading the source file',
+      'info: HDR merge: DCIM/100CANON/IMG_0001.JPG from 3 shots (camera JPEGs)',
+    ]);
+  });
+
   it('puts the merge on the first file of the group, a RAW if that opens it, and dates it at that file', async () => {
     const jpegs = await bracket(3);
     const group = [await rawOf(jpegs[0]!), jpegs[0]!, jpegs[1]!, jpegs[2]!];

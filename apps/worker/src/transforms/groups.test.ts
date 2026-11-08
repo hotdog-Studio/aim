@@ -293,4 +293,56 @@ describe('formGroups by bracket', () => {
     expect(formGroups(files, resolved({ by: 'bracket' }))).toEqual([]);
     expect(names(formGroups(files, resolved({ by: 'bracket', min_files: 2 })))).toEqual([['1.JPG', '2.JPG']]);
   });
+
+  describe('a RAW+JPEG pair is one shot (R574)', () => {
+    /** A RAW and a JPEG of each stem, the JPEG repeating the RAW's bracket data unless `jpeg` says otherwise. */
+    const pairs = (data: MediaBracket[], at = 0, jpeg: (bracket: MediaBracket) => MediaBracket | undefined = (x) => x): MediaFile[] =>
+      data.flatMap((bracket, i) => {
+        const stem = `${D}/IMG_000${i + 1}`;
+        const second = at + (bracket.index === undefined ? 0 : i);
+        return [b(`${stem}.CR3`, second, bracket), shot(`${stem}.JPG`, second, { bracket: jpeg(bracket) })];
+      });
+    const six = ['IMG_0001.CR3', 'IMG_0001.JPG', 'IMG_0002.CR3', 'IMG_0002.JPG', 'IMG_0003.CR3', 'IMG_0003.JPG'];
+
+    it('forms one group of six files from three numbered shots', () => {
+      const files = pairs([1, 2, 3].map((index) => ({ kind: 'exposure' as const, index, ev: index * 2 - 4 })));
+      expect(names(formGroups(files, resolved({ by: 'bracket' })))).toEqual([six]);
+    });
+
+    it('forms one group of six files from three shots found by the fallback (the same second, different compensations)', () => {
+      const files = pairs([-2, 0, 2].map((ev) => ({ ev })));
+      expect(names(formGroups(files, resolved({ by: 'bracket' })))).toEqual([six]);
+    });
+
+    it('takes a pair whose JPEG alone has no tags, or only the RAW has them, as the shot the tagged file states', () => {
+      const files = pairs([-2, 0, 2].map((ev) => ({ kind: 'exposure' as const, ev })), 0, () => undefined);
+      expect(names(formGroups(files, resolved({ by: 'bracket' })))).toEqual([six]);
+    });
+
+    it('takes the first file\'s data for the shot: a JPEG that states another offset is no other shot', () => {
+      const files = pairs([-2, 0, 2].map((ev) => ({ ev })), 0, (x) => ({ ev: x.ev! + 2 }));
+      expect(names(formGroups(files, resolved({ by: 'bracket' })))).toEqual([six]);
+    });
+
+    it('still counts files for min_files: a pair counts twice, so two shots of RAW+JPEG are a group at min_files 4 and none at 5', () => {
+      const files = pairs([-2, 2].map((ev) => ({ ev })));
+      expect(names(formGroups(files, resolved({ by: 'bracket', min_files: 4 })))).toEqual([['IMG_0001.CR3', 'IMG_0001.JPG', 'IMG_0002.CR3', 'IMG_0002.JPG']]);
+      expect(formGroups(files, resolved({ by: 'bracket', min_files: 5 }))).toEqual([]);
+    });
+
+    it('does not join a repeated offset: a third pair with the second\'s compensation starts a series of its own', () => {
+      const files = pairs([-2, 0, 0].map((ev) => ({ ev })));
+      expect(names(formGroups(files, resolved({ by: 'bracket' })))).toEqual([six.slice(0, 4)]);
+    });
+
+    it('keeps the same stem in two folders two shots', () => {
+      const files = [
+        b('A/IMG_1.CR3', 0, { ev: -2 }),
+        b('A/IMG_1.JPG', 0, { ev: -2 }),
+        b('B/IMG_1.JPG', 0, { ev: 0 }),
+        b('B/IMG_2.JPG', 0, { ev: 2 }),
+      ];
+      expect(names(formGroups(files, resolved({ by: 'bracket', min_files: 4 })))).toEqual([['IMG_1.CR3', 'IMG_1.JPG', 'IMG_1.JPG', 'IMG_2.JPG']]);
+    });
+  });
 });

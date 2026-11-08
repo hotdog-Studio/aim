@@ -673,7 +673,7 @@ takes what an earlier one made.
   used are replaced by the merged file: their rows read "skipped, merged" with the merged file's name, and nothing of them is
   exported. A file of the run the transform had no use for (a RAW, a clip) is never replaced: it goes on as it was. A group
   that fails fails all its files, and their originals go on. An automatic gap is found per run: shots over a minute apart
-  never join, and each run's gap is 1.5 times its own median interval, so a slower pace needs the gap typed in.
+  never join, and each run's gap is 1.5 times its own median interval, so a slower pace needs the gap typed in. In a bracket group the RAW and the JPEG of one shot (the same folder and name) are one shot: they join or leave a series together, but "Fewest files" still counts files, so a three-shot RAW+JPEG bracket is six.
 - The work files live in `/config/work/<job>` and are removed when the job ends. Plan for room for
   the largest clip's output there.
 
@@ -1079,14 +1079,14 @@ whole bracket.
 | JPEG quality | 92 | 1 to 100, for the JPEG format only. |
 | Groups > Group by | Camera bracket | See Transforms above. |
 | Groups > Largest gap | 5 seconds | Only for shots a camera marks as a bracket but does not number. |
-| Groups > Fewest files | 3 | A bracket shorter than this is not a group at all. Set 2 to merge two-shot brackets. |
+| Groups > Fewest files | 3 | A bracket with fewer files than this is not a group at all. It counts files, so a RAW+JPEG pair counts twice: three shots of RAW+JPEG are six files, and a two-shot JPEG-only bracket needs 2 here. |
 | Groups > Same camera only | on | Two cameras shooting at once make two brackets, not one. |
 
 **Set "Applies to" to Photos.** A new instance applies to photos and videos, and a clip shot inside a bracket's time would split it.
 
 **How a bracket is found.** The camera's own data first: the bracketing tags the makers write (Canon, Nikon, Sony, Fujifilm and
 Olympus; see "Groups" in [plugins](plugins.md#groups)) number the shots, so a series ends where the numbering starts over or
-reaches its declared size. A file with no such tags falls back to "the same second and an exposure compensation the series does
+reaches its declared size. The RAW and the JPEG of one shot (the same folder and name) are one shot here: the first file's tags state it, so the pair does not look like a repeated exposure. A file with no such tags falls back to "the same second and an exposure compensation the series does
 not have yet", which is what many cameras' bracket shots look like. The tag names are best effort, so **shoot one bracket on each
 body you own and see whether it forms a group** before relying on it (the Linux lane proves only the fallback: ExifTool cannot
 write a maker's bracketing tags into a generated JPEG).
@@ -1112,6 +1112,8 @@ orientation tag, which turns it upright in viewers (the Linux lane checks this).
   originals are there to merge by hand.
 
 Because nothing is consumed in those cases, "Keep original" off does not discard them either.
+
+**The metadata copy** is the last step: if ExifTool cannot copy the first frame's metadata onto the merge, the job log gets a warning naming that frame and ExifTool's message, and the merge is kept without that metadata (it is a good picture).
 
 **Failures** are per bracket, like every grouped transform's: a shot that is gone from the card, or an `enfuse` that fails,
 fails all of the bracket's files; the originals go on and the job ends `partial`. A half-made merge is removed, as is one from a
