@@ -917,6 +917,54 @@ colours, and a metadata viewer (or `exiftool -a -G1 yourfile.jpg`) should show n
 the maker-note removal on a maker note built by hand (a Panasonic one), not on a file from a real body: run the check on a
 photo from each camera and phone you share from.
 
+### Metadata stamp
+
+One transform type, **Metadata stamp**, writes who took a photo and where into XMP, without touching the original. It uses
+exiftool, already in the image. By default it hands back an `.xmp` **sidecar** for each file; the exporters copy it beside the
+file under the file's name (`IMG_0001.xmp` for `IMG_0001.JPG`), whatever their "sidecars" option says, and Lightroom, darktable and
+Immich read it. Applies to photos and videos; an audio file passes through.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Artist | empty | The creator (XMP `Creator`). A layout template, so `{card}`, `{camera}` and the date tokens work. |
+| Copyright | empty | The rights notice (XMP `Rights`), also a template: `© {YYYY} Jane Doe` gives each photo its own year. |
+| Keywords | none | One per line, added to the keywords the file has (XMP `Subject`). Templates work: `{card}`, `{camera}`. |
+| Tag the job and the card | off | Adds the keywords `aim:job=<id>` and the card's nickname (its label when it has no nickname). |
+| GPX tracks folder | none | A folder under `AIM_ALLOWED_ROOTS` with `.gpx` files. A photo taken while a track covers it is geotagged. |
+| Longest gap to a track point (s) | 300 | A photo further than this from the nearest track point gets no position. |
+| Write | Sidecar | **Sidecar**: an `.xmp` beside each file. **Copy**: a stamped copy of each file (variant `stamped`). |
+
+A template that cannot be rendered for a file (`{YYYY}` on a file with no capture date) fails that file only. A file that
+would get no field at all passes through with no sidecar, and the job log says so once.
+
+**Sidecar or copy.** The sidecar never touches the file, and it is small: nothing is copied but a few hundred bytes. The
+exporters give it the file's name with `.xmp`, so a RAW and a JPEG of one shot (`DSC0001.ARW`, `DSC0001.JPG`) share one
+sidecar name: the first to be exported keeps it, and the other's is skipped with a warning naming the file. Stamp the JPEGs
+with **Copy** (or apply the stamp to the RAW only, with "Applies to" extensions) when you shoot RAW+JPEG. **Copy** writes the
+fields into a copy of the file (EXIF `Artist`, `Copyright` and the GPS IFD as well as the XMP), which is as large as the file and
+needs a format exiftool can write: JPEG, TIFF, DNG, HEIC and most RAW formats; another fails that file with exiftool's message.
+In both modes the original is read, never written, and the card is never touched.
+
+**A camera's own `.xmp`.** When the card holds `IMG_0001.xmp` for `IMG_0001.ARW` (Lightroom or the camera wrote it), the stamp
+is merged into a **copy** of it: the develop settings (`crs:`), the rating, the label and the keywords stay, the artist and
+copyright are replaced, and keywords are added (none twice). The merged file replaces the camera's under that name in the
+destination; the card's file is untouched. This is checked against exiftool's reading of the result and against a hand-made
+Lightroom-style file, not against Lightroom itself: open one stamped RAW in Lightroom (or darktable) and check that its edits
+are still there and the new keywords show.
+
+**Geotagging.** The capture time in a file has no time zone. AIM reads it in the server's zone (`TZ`, the process zone when it is
+not set), with the card's clock offset (the card's setting) already applied, and compares that instant with the track's, which is
+in UTC. A wrong `TZ`, or a camera clock set to another zone, shifts every photo by the difference: if photos land hours from where
+they were, the zone is the first thing to check. A photo between two track points both within the gap is placed on the line
+between them in proportion to the time; one with a single point within the gap takes that point; one beyond the gap on both sides
+gets no position. The tracks folder is read once per job; it takes every `.gpx` file in it (not its subfolders), up to 500 files
+of 64 MB each. A file that cannot be read is named in the job log and skipped. **A position from the track replaces one the
+file already has**, in the sidecar (which readers prefer) and in a copy: use a tracks folder only for cameras without GPS.
+
+**What to check on your own files.** Stamp one photo and read it back with `exiftool -a -G1 IMG_0001.xmp`: the creator, rights,
+keywords and, with a track, `GPSLatitude` and `GPSLongitude` should show; compare the position with a map for the time the photo
+was taken.
+
 ## Pro cameras: sidecars and proxies
 
 A pro camera writes more than the clip: a metadata file, a thumbnail, a GPS track, sometimes a low-resolution

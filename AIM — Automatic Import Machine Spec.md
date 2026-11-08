@@ -395,7 +395,7 @@ Ships in v1 alongside Folder and Immich. One exporter reaches every rclone backe
 
 A second plugin type runs *before* the exporters and turns files into other files. Exporters don't need to know about it.
 
-**In v1:** the transform stage, its interface and plugin loading ship, but no built-in transforms do. With none configured, files go straight from the importer to the exporters and the stage costs nothing. A drop-in `.mjs` transform in `/config/plugins/` works from day one. Video proxy / compatible MP4, HEIC/HEIF → JPEG, RAW/MPO → JPEG and the share copy are the first built-ins, shipped in Sprint 14 (see Candidate plugins). Sprint 14 adds the built-in transforms one release at a time: each is a `TransformerType` in `BUILTIN_TRANSFORMERS`, registered as built in the way the built-in exporters are, off until the user adds an instance, and runs its tools through the worker's streaming runner, which stops them when the job is cancelled.
+**In v1:** the transform stage, its interface and plugin loading ship, but no built-in transforms do. With none configured, files go straight from the importer to the exporters and the stage costs nothing. A drop-in `.mjs` transform in `/config/plugins/` works from day one. Video proxy / compatible MP4, HEIC/HEIF → JPEG, RAW/MPO → JPEG, the share copy and the metadata stamp are the first built-ins, shipped in Sprint 14 (see Candidate plugins). Sprint 14 adds the built-in transforms one release at a time: each is a `TransformerType` in `BUILTIN_TRANSFORMERS`, registered as built in the way the built-in exporters are, off until the user adds an instance, and runs its tools through the worker's streaming runner, which stops them when the job is cancelled.
 
 ```ts
 export interface TransformerType<C extends z.ZodType = z.ZodType> {
@@ -405,9 +405,9 @@ export interface TransformerType<C extends z.ZodType = z.ZodType> {
   validate?(config: z.infer<C>, settings: AppSettings): Problem[] | Promise<Problem[]>;
 }
 export interface Transformer {
-  // yield the original (kept / dropped) plus any derived files
+  // yield the original (kept / dropped) plus any derived files, and sidecars of the file: { path, role: 'sidecar' }
   // ctx.signal (an AbortSignal) aborts when the job is cancelled; ctx.progress(bytes) counts the stage's input
-  transform(files: MediaFile[], ctx: ExportContext): AsyncIterable<MediaFile>;
+  transform(files: MediaFile[], ctx: ExportContext): AsyncIterable<MediaFile | { path: string; role: 'sidecar' }>;
 }
 ```
 
@@ -448,7 +448,7 @@ Transforms:
 | Focus stacking | Merge a focus-bracketed macro set into one sharp image | `align_image_stack` and `enfuse` | Low |
 
 - **Multi-file merges.** Timelapse, HDR, panorama and focus stacking each need a group of files at once, but the stage calls `transform([file], ctx)` with one file at a time. They wait on a batch mode: a way to group files (by the bracket or burst data in EXIF, a time gap, or a folder) and hand the group to one call, and a rule for which file's row the merged result belongs to, since a derived file sits on its source's row today.
-- **Sidecar output.** A metadata stamp hands back `.xmp` files, which the stage would treat as derived media (a photo, by extension). It needs a way to return a sidecar for its source instead.
+- **Sidecar output.** A transform that has something to say about a file but no new picture (the metadata stamp's `.xmp`) yields `{ path, role: 'sidecar' }`. The stage records it on the real source as `MediaFile.derivedSidecars` (absolute work-dir paths), never as derived media, so it has no row, variant or export result and `keep_original` does not count it. The Folder and rclone exporters copy it beside the file under the file's stem whatever their `sidecars` option says, count it in the job's bytes and list it in an ASC MHL generation; it replaces a card sidecar of the same name. The Immich exporter sends a `.xmp` as the asset's `sidecarData`; the Immich (CLI) exporter cannot and says so once. A failed sidecar copy is a warning, never the file's failure.
 - **Extensions.** The HEIF, MPO and compatible-MP4 rows need `hif`, `mpo` and `avi` (and `3gp`, `mkv`) in `extensions`, or those files never reach the stage. They are in the default list since Sprint 13; a list saved before then gets them through the stored-default migration or the Settings button (see Scan).
 - **Pro footage and stills.** A proxy keeps its source's timecode, frame rate and audio channel count, or editing software will not relink it, and a camera-made proxy (`.LRV`, `.LRF`, Sony `SUB`, P2 `PROXY`, paired with its clip in Sprint 13 and named `cameraProxy` on it) is used instead of encoding one. HDR video (HLG, PQ, Dolby Vision from phones) and 10-bit HDR HEIF are tone-mapped to SDR, or the copies look washed out. Compatible MP4s get a constant frame rate: phones record a variable one, which drifts out of sync in editors. RAW video (`.braw`, `.r3d`, `.crm`, `.nev`, ProRes RAW) is left out: the image's ffmpeg cannot decode it, and the makers' decoders are SDKs. The share copy converts to sRGB before it removes metadata, or Display P3 and Adobe RGB photos look dull. The metadata stamp writes the IPTC Core fields press agencies read.
 

@@ -6,7 +6,7 @@ notifier sends messages about jobs and cards. A source finds the cards to import
 camera, a folder, a remote. The built-ins are plugins too: the `folder`, `immich`, `immich-cli` and
 `rclone` exporters, the `ntfy`, `gotify` and `webhook` notifiers, and the `block` (card reader),
 `ptp` (camera) and `drop` (watched folder) sources, and the `video` (video proxy and compatible MP4) and
-`heif` (HEIC/HEIF to JPEG), `preview-jpeg` (RAW/MPO to JPEG) and `share` (share copy) transforms. More built-in transforms arrive one release at a
+`heif` (HEIC/HEIF to JPEG), `preview-jpeg` (RAW/MPO to JPEG), `share` (share copy) and `metadata` (metadata stamp) transforms. More built-in transforms arrive one release at a
 time (Sprint 14).
 
 A drop-in is one ES module file, `.mjs`, whose default export is a plugin type. This guide covers
@@ -94,7 +94,8 @@ interface TransformerType<C extends z.ZodType = z.ZodType> {
   validate?(config: z.infer<C>, settings: AppSettings): Problems | Promise<Problems>; // see Transforms
 }
 interface Transformer {
-  transform(files: MediaFile[], ctx: ExportContext): AsyncIterable<MediaFile>;
+  // yields the original, derived files, and sidecars of the file: { path, role: 'sidecar' } (Sidecar outputs)
+  transform(files: MediaFile[], ctx: ExportContext): AsyncIterable<MediaFile | { path: string; role: 'sidecar' }>;
 }
 
 interface NotifierType<C extends z.ZodType = z.ZodType> {
@@ -171,6 +172,8 @@ interface MediaFile {
   cameraProxy?: string;  // the one of `sidecars` the camera made as a low-resolution copy of this clip
   support?: true;        // a file of the card that is neither media nor a sidecar (MEDIAPRO.XML, LASTCLIP.TXT):
                          // only an exporter whose config has `copy_all_files: true` is ever given one
+  derivedSidecars?: string[]; // sidecars a transform made for it (absolute paths in the work dir); every exporter that
+                         // copies files copies them beside it under its stem, whatever its `sidecars` option says
   derivedFrom?: string;  // a derived file's source relpath
   variant?: string;      // a derived file's variant, such as 'proxy'
 }
@@ -314,9 +317,11 @@ an earlier one derived.
 - Yielding a file with the input's `relpath` and `path` means "the original". The stage keeps or
   drops it by the instance's `keep_original`; the plugin does not.
 - Any other yielded file is a derived file. It needs a `path`.
+- A transform can also yield a sidecar of the file it was given: `{ path, role: 'sidecar' }` (see
+  "Sidecar outputs" below). It is not a derived file.
 - A derived file keeps its own `size`, read from disk, and its kind follows its own extension.
-- It has no `sidecars`, `cameraProxy`, `sourcePath`, `checksum` or `sha1`, even when the plugin copied
-  them from its source.
+- It has no `sidecars`, `derivedSidecars`, `cameraProxy`, `sourcePath`, `checksum` or `sha1`, even when
+  the plugin copied them from its source.
 - `derivedFrom` defaults to the source's `relpath`.
 - A derived file without a `relpath`, or with the source's, gets the source's `relpath` with the
   derived file's extension. With the same extension in any case, it is the source's `relpath`.
@@ -351,14 +356,45 @@ an earlier one derived.
   stores `<variant>:`.
 - The job's CSV export has a `variant` column, with one line per file and variant.
 
+#### Sidecar outputs
+
+A transform that has something to say about a file, but no new picture to make, yields a sidecar instead of a
+derived file (the metadata stamp's `.xmp` is the built-in case):
+
+```js
+yield file;                                         // the original, as always
+yield { path: xmpInWorkDir, role: 'sidecar' };      // a sidecar of `file`
+```
+
+- `path` is a file that exists; one that does not fails the source file (`ENOENT`). Nothing but `path` and
+  `role` is read.
+- The stage records the path on the real source file's `derivedSidecars`, once the transform finished the
+  file without a throw: a file that failed keeps none of the sidecars it yielded. The sidecar is never
+  media: it has no row of its own, no variant, no export result and no place in `keep_original`'s count, so
+  with `keep_original` off and only sidecars yielded the original stays.
+- A sidecar yielded for a derived file (a stamp placed after a proxy) belongs to that derived file.
+- The Folder and rclone exporters copy every `derivedSidecars` entry beside the file they copy, named with the
+  file's stem (`DSC04512.xmp` for `DSC04512.ARW`, whatever a layout renames it to, `_1` included), whatever
+  their `sidecars` option says, and count them in the job's bytes. The Folder exporter's ASC MHL generation
+  lists them and verifies them like an essential sidecar. A failed copy is a warning in the job log; the file
+  is still `done`. A name a different file already holds is never overwritten.
+- A sidecar replaces a card sidecar of the same name (compared without case): the stage takes that card file
+  out of the source's `sidecars`, so the copy set holds one file under that name.
+- The Immich exporter sends a `.xmp` as the asset's `sidecarData`. Immich takes one XMP sidecar per asset;
+  other kinds are not sent (said once in the job log). The Immich (CLI) exporter cannot send sidecars and says so
+  once.
+- Name the sidecar `<stem>.<ext>` and put it in a work-dir folder of its own, as for a derived file, so two
+  files with one stem do not write one path.
+
 #### Built-in transforms
 
-AIM ships four built-in transforms so far: `video` (Video proxy / compatible MP4; its settings are in
+AIM ships five built-in transforms so far: `video` (Video proxy / compatible MP4; its settings are in
 [operations](operations.md#video-proxy-and-compatible-mp4)), `heif` (HEIC/HEIF to JPEG; its settings are
 in [operations](operations.md#heic-and-heif-to-jpeg)), `preview-jpeg` (RAW/MPO to JPEG; in
 [operations](operations.md#raw-and-mpo-to-jpeg)) and `share` (Share copy; in
-[operations](operations.md#share-copy)). Their code, `apps/worker/src/transforms/video.ts`,
-`heif.ts`, `preview-jpeg.ts` and `share.ts`, is the model for the next. Sprint 14 adds the others one
+[operations](operations.md#share-copy)) and `metadata` (Metadata stamp; in
+[operations](operations.md#metadata-stamp)). Their code, `apps/worker/src/transforms/video.ts`,
+`heif.ts`, `preview-jpeg.ts`, `share.ts` and `metadata.ts`, is the model for the next. Sprint 14 adds the others one
 release at a time, each off until you add an instance in Settings and each keeping the originals by
 default. A built-in is a
 `TransformerType` listed in `BUILTIN_TRANSFORMERS` (`apps/worker/src/transforms/index.ts`), which the
@@ -743,11 +779,14 @@ instance and checks that:
   (`[a-z0-9_-]+`) or none;
 - a file that cannot be read (`breakFile`) makes it throw, which the stage records as that file's
   failure, while the other files still work;
-- once the job is cancelled (`ctx.cancel()` after the first yield) it yields no further derived file;
+- once the job is cancelled (`ctx.cancel()` after the first yield) it yields no further derived file or sidecar;
   it may throw instead;
+- every `{ path, role: 'sidecar' }` it yields has a `path` that exists on disk, is never also yielded as a
+  file, and has no other field; a fixture that sets `expect: { sidecars: true }` must be seen to yield at
+  least one;
 - it creates `ctx.workDir` itself when that folder does not exist, and puts its output there;
-- run twice over the same work dir, it gives the same derived paths: files are overwritten, never
-  written beside the old ones as `_1`.
+- run twice over the same work dir, it gives the same derived and sidecar paths: files are overwritten,
+  never written beside the old ones as `_1`.
 
 The example of this guide, `copy-variant` ("Examples"), is run through the suite by
 `apps/worker/src/transforms/docs-copy-variant.contract.test.ts`, which loads the code block from this
