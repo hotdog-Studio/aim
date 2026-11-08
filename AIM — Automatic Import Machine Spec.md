@@ -310,18 +310,22 @@ export interface ExporterType<C extends z.ZodType = z.ZodType> {
   takes?: readonly MediaKind[];      // the kinds it receives; absent = ['photo', 'video']
   supportsTest?: boolean;
   create(instanceId: string, config: z.infer<C>): Exporter;
+  validate?(config: z.infer<C>, settings: AppSettings): SourceConfigProblem[] | Promise<SourceConfigProblem[]>; // on save (optional)
 }
 
 export interface Exporter {
-  validate(): Promise<string[]>;                       // on save + before each job
+  validate(ctx?: Pick<ExportContext, 'bytesTotal'>): Promise<string[]>; // at job start, and again at the instance's turn
   test?(): Promise<TestResult>;                        // "Test connection" button
   export(files: MediaFile[], ctx: ExportContext): AsyncIterable<FileResult>;
+  afterJob?(ctx: ExportContext, results: FileResult[]): Promise<void>; // once per job, not for a cancelled one
 }
 ```
 
+- The type's `validate?` hook is the save-time check (the settings form's problems, by field `path`), called by `POST /settings/validate` after the config passed its schema, like a transform's or a source's. The instance's `validate()` runs only at job start (Folder's free-space check needs the job's bytes).
+
 - `MediaFile`: `path, relpath, size, mtime, taken_at, camera, kind (photo|video|audio), checksum?`. Also `sidecars?` (relpaths of the files that belong to it, which may be in other folders of the card) and `cameraProxy?` (the one of them the camera made as a low-resolution copy).
-- `takes`: the importer never hands an instance a kind its type does not take and owes no result for it. Folder and rclone take all three kinds; Immich and Immich (CLI) take photos and videos; a drop-in that says nothing takes photos and videos only. A file no instance of the job takes is `skipped` / `not_taken` and does not fail or partial the job: a card of recorder takes imported to Immich alone ends `success` with every take skipped.
-- `ExportContext`: `job_id`, `volume`, `cancelled()`, `progress(bytes, current_file)`, `log`, and `render(template, file)` for the shared token engine.
+- `takes`: the importer never hands an instance a kind its type does not take and owes no result for it. Folder, rclone, Webhook and Script take all three kinds; Immich and Immich (CLI) take photos and videos; a drop-in that says nothing takes photos and videos only. A file no instance of the job takes is `skipped` / `not_taken` and does not fail or partial the job: a card of recorder takes imported to Immich alone ends `success` with every take skipped.
+- `ExportContext`: `job_id`, `volume`, `cancelled()`, `progress(bytes, current_file)`, `log`, and `render(template, file)` for the shared token engine. Also `signal`, `host`, `appVersion` and `earlierResults(file)`: what the instances that ran before this one in the job reported for the file (`{ exporter_id, status, location?, verified?, error? }`, in the order they ran, never the instance's own, a derived file's apart from its source's), for an exporter that describes the job's destinations.
 - `FileResult`: `file, status (done|skipped|failed), location, error`. `location` is the final path or remote ID shown in the job detail.
 - Exporters yield results as they go, so progress and `export_results` rows stream. Batching is internal (Immich chunks 100 files per CLI call).
 
@@ -391,6 +395,13 @@ Ships in v1 alongside Folder and Immich. One exporter reaches every rclone backe
 - Docker: copy the binary from the official image rather than Debian's older package: `COPY --from=rclone/rclone:<pinned tag> /usr/local/bin/rclone /usr/local/bin/rclone`.
 - Tests: integration runs against a `local` remote and an in-process `rclone serve sftp` remote; no cloud credentials needed in CI.
 
+**Built-in: Webhook and Script** (`webhook`, `script`; Sprint 15)
+
+The escape hatch for anything AIM does not export to. Both take all three kinds, make no copy of their own, run once per job with every file, and share one job manifest (`schema_version: 1`, snake_case, ISO-8601 times): the job (`id`, `volume_id`, `card`, `nickname?`, `started_at`, `host`, `app_version`, `idempotency_key`) and per file (and per derived variant) its `relpath`, `size`, `mtime`, `taken_at?`, `kind`, `variant?`, `derived_from?`, `hashes` (`xxh128?`, `sha1?`) and `locations`, what the instances before it reported (`ExportContext.earlierResults`). Their jobs turn `wantSha1` on, as any exporter without a local copy does. The idempotency key is the hex SHA-256 of the job id and the sorted `relpath[/variant]` list.
+
+- Webhook: `url`, `token` (secret, sent as a bearer), `secret` (secret, signs the body: `X-AIM-Signature: sha256=<HMAC-SHA256 hex>`) and `timeout_s` (5–300, default 30). It POSTs the manifest with an `Idempotency-Key`. A 2xx marks every file `done` at the URL; a 208 or 409 marks them `skipped`, which is how a receiver answers a key it has seen and how the contract's second export is met; anything else, or no answer, fails them with the status line or the error. No retries, no redirects. `test()` posts a sample manifest (job 0, `test: true`) and shows the status.
+- Script: `script` (a file under `<config>/scripts/`; an absolute path, `..` and a symlink out of the folder are refused on save by the type's `validate`, at job start and by `test()`) and `timeout_s` (10–3600, default 600). It runs through `sys.ts` (never a shell), a `.mjs`, `.cjs` or `.js` under the worker's Node and anything else directly, with the manifest on stdin and the key in `AIM_IDEMPOTENCY_KEY`. Exit 0 marks every file `done`; a script may print one `{ relpath, status, location?, error? }` line per file to report `skipped` or `failed`; files it names no verdict for get the exit code's, a non-zero one with the last stderr lines. A timeout or a cancel kills the process tree. `test()` checks the file and runs nothing.
+
 **Transform plugins**
 
 A second plugin type runs *before* the exporters and turns files into other files. Exporters don't need to know about it.
@@ -425,7 +436,6 @@ Exporters:
 
 | Plugin | What it does | Priority |
 | --- | --- | --- |
-| Webhook / script | POST the job manifest JSON, or run a user script with it; the escape hatch for anything else | High |
 | Jellyfin home videos | Folder copy of videos, then a call to Jellyfin's library refresh API | Medium |
 | PhotoPrism | Upload via its API, then trigger an index | Medium |
 | Nextcloud | WebDAV upload into a user's Photos folder (rclone covers the plain copy) | Low |

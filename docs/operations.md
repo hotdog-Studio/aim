@@ -213,6 +213,111 @@ Set `TZ` to an IANA zone name such as `Europe/London`. When it is unset, AIM use
   When another process answered on that port, the message adds
   `; the port is held by another process (pid N)`. rclone's own error output, if any, follows.
 
+## Webhook and script
+
+Two exporters tell something else that a job's files arrived. Both send the same job manifest, take photos, videos and audio, make
+no copy of their own, and have a Test button. Neither moves a file: put them after the Folder or rclone instance in the order, so
+the manifest lists where that instance put each file.
+
+- A webhook or script instance makes the Folder exporter compute SHA-1 as it copies, as an Immich instance does, and the manifest
+  lists it. It costs one extra hash per copied file.
+- Both run once per job, with every file of the job, and report every file alike unless a script says otherwise.
+
+### The job manifest
+
+One JSON document, `schema_version` 1. Keys are snake_case and times are ISO 8601. A change of shape bumps `schema_version`.
+
+```json
+{
+  "schema_version": 1,
+  "job": {
+    "id": 42,
+    "volume_id": "7A3B-91C2",
+    "card": "Camera A",
+    "nickname": "Camera A",
+    "started_at": "2026-11-08T09:30:00.000Z",
+    "host": "aim",
+    "app_version": "1.15.0",
+    "idempotency_key": "9f2c…"
+  },
+  "files": [
+    {
+      "relpath": "DCIM/100MSDCF/DSC00001.JPG",
+      "size": 8453120,
+      "mtime": "2026-11-08T09:12:44.000Z",
+      "taken_at": "2026-11-08T10:12:41",
+      "kind": "photo",
+      "hashes": { "xxh128": "…", "sha1": "…" },
+      "locations": [
+        { "exporter_id": "nas", "status": "done", "location": "/photos/2026/2026-11-08/DSC00001.JPG", "verified": true }
+      ]
+    }
+  ]
+}
+```
+
+- `card` is the nickname, else the label, else the volume id. `nickname` is there only when the card has one.
+- There is one entry for each file and for each file a transform derived from it. A derived file has `variant` (`proxy`, say) and
+  `derived_from` (its source's `relpath`); its `relpath` may equal its source's when the format is the same.
+- `taken_at` is the capture time as the camera wrote it, with no time zone. A file with none has no `taken_at`. `hashes` holds
+  what AIM has computed: `xxh128` once the Folder exporter copied the file, `sha1` too (see above).
+- `locations` lists, in the order they ran, what the exporter instances before this one reported for the file: their id, the
+  `status` (`done`, `skipped` or `failed`) and the `location` and `verified` they gave. It is empty for the first instance in the
+  order, and it never lists the webhook or script itself.
+- The Test button sends a sample of the same shape: job 0, `"test": true` at the top level, two sample files.
+
+### Webhook
+
+- The manifest is POSTed as `application/json` to `url` (http or https, no user name or password in it) with these headers:
+  - `Idempotency-Key`: the hex SHA-256 of the job id, a newline and the job's files sorted as `relpath` (`relpath/variant` for a
+    derived file) and joined by newlines. The same job and the same files give the same key; it is also `job.idempotency_key`.
+  - `Authorization: Bearer <token>`, when a bearer token is set.
+  - `X-AIM-Signature: sha256=<hex>`, when a signing secret is set: the HMAC-SHA256 of the exact request body with that secret.
+    Verify it over the raw bytes before parsing.
+- The answer decides every file at once:
+  - Any 2xx but 208: every file is `done`, with the URL (without its query string) as the location.
+  - 208 or 409: every file is `skipped`, at the same location. **Answer 208 or 409 when you have seen the `Idempotency-Key`
+    already.** The key is the same only for the same job and the same files, so it protects a request AIM sends twice. A Retry
+    is a new job with a new key: a receiver that must never act twice on a file also keys on the file itself (`relpath`,
+    `size`, `mtime`, `hashes`).
+  - Anything else: every file fails with `HTTP <status> <status text>`, such as `HTTP 500 Internal Server Error`.
+  - No answer within `timeout_s` (5 to 300, default 30), or a network failure: every file fails with the reason
+    (`request timed out after 30 s`).
+- A redirect is not followed: it fails the files with its status (`HTTP 302 Found`), so the body and signature never go to an
+  address nobody set. Put the final address in `url`.
+- There are no retries and `Retry-After` is not read. A failed job's files are retried with Retry failed on the job page.
+- The token and the secret never appear in the job log, in a file's error or in a Test result. The address does appear in the
+  location, minus its query string; keep a secret that a URL carries in the query, not the path.
+- The Test button posts the sample manifest and shows the status line; 2xx, 208 and 409 count as working.
+
+### Script
+
+- Put executables in `/config/scripts/` (the `scripts` folder beside `aim.db` on the config volume; create it in the volume you
+  mount at `/config`). AIM reads the folder when a job runs, so a script can be added or edited while AIM is running. `script` is
+  the file's name, or its path below that folder (`team/notify.sh`). An absolute path, a path with `..` and a symlink in the
+  folder that leads out of it are refused: when Settings are saved (`The script must be a file in /config/scripts…`), when the
+  job starts and by the Test button.
+- A file ending in `.mjs`, `.cjs` or `.js` is run under AIM's own Node (`node <file>`) and needs no execute bit. Any other file is
+  run directly, so it needs the execute bit and a `#!` line (`chmod +x`), and the interpreter it names must be in the image: it
+  has `sh` and `node`, not Python. Nothing is run through a shell, and the script gets no arguments.
+- It runs in `/config/scripts` as its working directory, once per job, with:
+  - the manifest on **stdin**, as one JSON document. Read it to the end;
+  - the job's idempotency key in `AIM_IDEMPOTENCY_KEY` (the webhook's `Idempotency-Key`). **A script owns its idempotency:** AIM
+    may run it again for the same job and files, and a Retry of failed files is a new job that sends them again. Remember the keys
+    (or the files) you have handled and answer `skipped` for a repeat.
+- Exit 0 marks every file `done`, with `script:<name>` as its location. A non-zero exit fails every file with
+  `exit <code>: <the last 10 lines of stderr>`.
+- A script that wants to say more prints one JSON object per file on stdout, one per line:
+  `{ "relpath": "DCIM/100MSDCF/DSC00001.JPG", "status": "done", "location": "https://…" }`. `status` is `done`, `skipped` or
+  `failed`; `location` is what the job page shows; `error` is the reason for a `failed` line. A line may add `variant` to name
+  a derived file; without it the line covers every entry with that `relpath`. Lines that are not such an object (chatter, progress,
+  a JSON line with no `relpath` or an unknown `status`) are ignored. A file that no line names gets the exit code's verdict, so a
+  script that prints lines for the files it handled and then exits non-zero fails only the rest.
+- `timeout_s` (10 to 3600, default 600) bounds the run. A script that outlives it is killed with everything it started, and the
+  files fail with `script timed out after N s` and the last stderr lines. Cancelling the job kills it the same way.
+- The Test button checks that the file is there, is a file and, for a script that runs directly, is executable. It runs nothing.
+- Scripts run with the worker's privileges and environment, in the container. Only put there what you would run yourself.
+
 ## Notifications and health
 
 ### Delivery

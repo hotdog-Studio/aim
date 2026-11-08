@@ -3,8 +3,8 @@
 AIM has four kinds of plugin. An exporter copies the files of an import to a destination. A
 transform runs before the exporters and makes other files from them, such as a video proxy. A
 notifier sends messages about jobs and cards. A source finds the cards to import: a card reader, a
-camera, a folder, a remote. The built-ins are plugins too: the `folder`, `immich`, `immich-cli` and
-`rclone` exporters, the `ntfy`, `gotify` and `webhook` notifiers, and the `block` (card reader),
+camera, a folder, a remote. The built-ins are plugins too: the `folder`, `immich`, `immich-cli`,
+`rclone`, `webhook` and `script` exporters, the `ntfy`, `gotify` and `webhook` notifiers, and the `block` (card reader),
 `ptp` (camera) and `drop` (watched folder) sources, and the ten transforms `video` (video proxy and compatible MP4),
 `heif` (HEIC/HEIF to JPEG), `preview-jpeg` (RAW/MPO to JPEG), `share` (share copy), `metadata` (metadata stamp), `dng` (DNG
 conversion), `timelapse`, `hdr` (HDR merge), `panorama` and `focus-stack` (focus stacking), described under
@@ -78,6 +78,7 @@ interface ExporterType<C extends z.ZodType = z.ZodType> {
   takes?: readonly ('photo' | 'video' | 'audio')[]; // the kinds it receives; absent = photo and video
   supportsTest?: boolean;
   create(instanceId: string, config: z.infer<C>): Exporter;
+  validate?(config: z.infer<C>, settings: AppSettings): Problems | Promise<Problems>; // on save, see Exporters
 }
 interface Exporter {
   validate(ctx?: Pick<ExportContext, 'bytesTotal'>): Promise<string[]>;
@@ -202,10 +203,12 @@ interface ExportContext {
   log(level: 'info' | 'warn' | 'error', line: string): void;
   render(template: string, file: MediaFile): string;
   tokenContext(file: MediaFile): TokenContext;
+  earlierResults(file: MediaFile): readonly EarlierResult[]; // what the instances before this one reported for it
   tz?: string;
   host: string;          // the machine's host name
   appVersion: string;    // AIM's version ("dev" when the worker has none)
 }
+interface EarlierResult { exporter_id: string; status: 'done' | 'skipped' | 'failed'; location?: string; verified?: boolean; error?: string }
 
 interface NotifyMessage {
   event: NotifyEvent;    // { name, at, job?, volume?, message? }
@@ -257,13 +260,18 @@ The Settings form for an instance is generated from the input JSON Schema of `co
   sees a `.wav`. Declare `audio` to receive it. The importer never hands an instance a kind its type
   does not take and owes no result for it. A file that no instance of the job takes is listed as
   `skipped` with the reason `not_taken`: it is counted, never a failure, and the job can still be
-  `success`. Built in: Folder and rclone take all three kinds; Immich and Immich (CLI) take photos and
-  videos.
+  `success`. Built in: Folder, rclone, Webhook and Script take all three kinds; Immich and Immich (CLI)
+  take photos and videos.
+- `validate(config, settings)` on the type is optional and runs when Settings are saved, once the
+  config has passed its schema: it returns `{ path, message }` problems, `path` relative to the
+  config (the Script exporter refuses a script outside `/config/scripts` there, at `script`). It
+  is the same hook transforms and sources have, and may be async. The instance's own `validate()`
+  still runs at job start.
 - An exporter instance gets one `export(files, ctx)` call per job, with the job's files (on a
   retry, only the ones it failed) and the files transforms derived from them. Instances run one
   after another, in their `order`.
 - Every exporter instance's `validate()` runs before the first file is copied, not when Settings are
-  saved. An instance that runs after another is validated again at its turn, since the first may
+  saved (the type's `validate` hook above is the save-time check). An instance that runs after another is validated again at its turn, since the first may
   have filled a shared disk. `validate()` can therefore run twice per job.
 - `validate()` returns problems as strings. Any problem, or a throw from `validate()` or `create()`,
   skips the instance for this job and fails its files with the problems joined by `; `. The other
@@ -296,7 +304,16 @@ The Settings form for an instance is generated from the input JSON Schema of `co
   exporters after it then read that copy: the `path` of the file in each result that did not fail.
   The job's phase shows `copying` rather than `uploading`.
 - `wantSha1` asks the built-in Folder exporter to compute SHA-1 as it copies, for an Immich
-  exporter after it. A drop-in can ignore it.
+  exporter after it. A drop-in can ignore it. It is on for any job with an instance whose type does
+  not make a local copy, so a Webhook, Script or Manifest instance makes the Folder copy compute
+  SHA-1 too; the job manifest lists it as `hashes.sha1`.
+- `ctx.earlierResults(file)` answers what the instances that ran before this one in the job
+  reported for `file`: `{ exporter_id, status, location?, verified?, error? }`, in the order they ran
+  (empty for the first instance, and never this instance's own). A derived file has its own, apart
+  from its source's, with the variant left off the `location`. An exporter that describes where the
+  job's files went reads them: the Webhook and Script exporters list them in the job manifest, so
+  put such an instance last in the order. A test context from `makeTestContext()` answers `[]`
+  unless you pass `earlierResults` (a function of the file, or a Map by `fileRowId`).
 - `ctx.log(level, line)` writes to the job log.
 - `ctx.render(template, file)` renders a layout template with the same tokens as the Folder exporter
   (`{YYYY}/{date}/{filename}`), and `ctx.tokenContext(file)` gives the values behind them.

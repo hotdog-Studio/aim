@@ -199,6 +199,27 @@ the `rclone.conf` you already have.
   from an SFTP, FTP, SMB or WebDAV server, a HyperDeck's FTP or a cloud camera-upload folder. See
   [docs/operations.md](docs/operations.md#rclone-remote-as-a-source).
 
+### Webhook
+
+The `Webhook` exporter posts the job's manifest (the card, and per file its path, size, times, hashes
+and where the exporters before it put it) as JSON to a URL, to start a workflow or tell another
+system the card arrived.
+
+- It signs the body with an optional secret (`X-AIM-Signature`) and can send a bearer token. Each
+  request carries an `Idempotency-Key`; answer 208 or 409 to one you have seen, and AIM marks the
+  files skipped. Any other non-2xx answer fails them.
+- Put it after the Folder instance so the manifest lists the copy's path. Details are in
+  [docs/operations.md](docs/operations.md#webhook-and-script).
+
+### Script
+
+The `Script` exporter runs an executable from `/config/scripts` once per job, with the same manifest on
+its standard input. A `.mjs` script runs under AIM's Node; anything else needs the execute bit.
+
+- Exit 0 marks every file done; a script can print one JSON line per file to skip or fail it. A
+  non-zero exit fails the files with the last lines of stderr. Details are in
+  [docs/operations.md](docs/operations.md#webhook-and-script).
+
 ## Cameras in PTP/MTP mode
 
 AIM reads cameras, and phones in file-transfer mode, over USB with `gphoto2`, which the image
