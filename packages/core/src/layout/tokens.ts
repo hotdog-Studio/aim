@@ -181,6 +181,22 @@ function applyFilter(value: string, filter: string, arg: string | undefined): st
   }
 }
 
+/**
+ * Where the folders of a `{card_path}` value break: "/" in a plain render, the resolver's separator (U+0001) while a
+ * path is built (`CARD_PATH_SEPARATOR` in `resolve.ts`). Captured, so the breaks survive the split.
+ */
+const FOLDER_BREAK_RE = /([\u0001/])/;
+
+/**
+ * A filter on `{card_path}` applies to each folder of the path, so `slug` keeps them separate levels; `default` tests the
+ * whole value (an empty path), as for any token (R528). Undefined for an unknown filter.
+ */
+function filterCardPath(value: string, filter: string, arg: string | undefined): string | undefined {
+  if (filter === 'default') return applyFilter(value, filter, arg);
+  const parts = value.split(FOLDER_BREAK_RE).map((part, i) => (i % 2 === 1 ? part : applyFilter(part, filter, arg)));
+  return parts.includes(undefined) ? undefined : parts.join('');
+}
+
 // One pass over a template: `{{` and `}}` escapes, or any brace-delimited run.
 // The run's body is then checked against TOKEN_BODY_RE (`name`, `name|filter`,
 // `name|filter:arg`); a run that fails it is a malformed token.
@@ -227,7 +243,7 @@ export function renderTemplate(
       throw new LayoutError(r.error, r.error === 'no_date' ? `Token {${token.name}} needs a capture date` : `Unknown token {${token.name}}`);
     }
     if (token.filter === undefined) return r.value;
-    const filtered = applyFilter(r.value, token.filter, token.arg);
+    const filtered = token.name === 'card_path' ? filterCardPath(r.value, token.filter, token.arg) : applyFilter(r.value, token.filter, token.arg);
     if (filtered !== undefined) return filtered;
     if (lenient) return match;
     throw new LayoutError('bad_template', `Unknown filter "${token.filter}"`);

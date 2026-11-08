@@ -163,6 +163,16 @@ describe('{card_path}', () => {
     expect(renderTemplate('{card_path}', { ...ctx, cardPath: 'a\\b' })).toBe('a/b');
   });
 
+  it('applies a filter to each folder of the path, so slug keeps them apart and default tests the whole path (R528)', () => {
+    const at = { ...ctx, cardPath: 'DCIM/100 Mix/Sub Dir' };
+    expect(renderTemplate('{card_path|slug}', at)).toBe('dcim/100-mix/sub-dir');
+    expect(renderTemplate('{card_path|lower}', at)).toBe('dcim/100 mix/sub dir');
+    expect(renderTemplate('{card_path|upper}', at)).toBe('DCIM/100 MIX/SUB DIR');
+    expect(renderTemplate('{card_path|default:root}', at)).toBe('DCIM/100 Mix/Sub Dir');
+    expect(renderTemplate('[{card_path|slug}]', ctx)).toBe('[]');
+    expect(renderTemplate('{card_path|nope}', { ...ctx, cardPath: 'A/B' }, { lenient: true })).toBe('{card_path|nope}');
+  });
+
   it('cardDirOf is the folder of a relpath, empty at the root', () => {
     expect(cardDirOf('PRIVATE/M4ROOT/CLIP/C0001.MP4')).toBe('PRIVATE/M4ROOT/CLIP');
     expect(cardDirOf('LASTCLIP.TXT')).toBe('');

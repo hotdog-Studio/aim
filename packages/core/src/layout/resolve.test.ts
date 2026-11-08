@@ -334,6 +334,24 @@ describe('{card_path} in another template', () => {
   });
 });
 
+describe('a filter on {card_path} (R528)', () => {
+  it('slugs each folder on its own, so the card’s folders stay separate levels', () => {
+    const l = layout({ folder_template: '{card_path|slug}' });
+    expect(resolvePath('/import', l, { ...ctx, cardPath: 'DCIM/100 MSDCF/Sub Dir' }, 'ARW')).toBe('/import/dcim/100-msdcf/sub-dir/DSC04512.ARW');
+  });
+
+  it('leaves a folder that slugs to nothing out, as an empty level is left out', () => {
+    const l = layout({ folder_template: '{card_path|slug}' });
+    expect(resolvePath('/import', l, { ...ctx, cardPath: 'DCIM/___/A' }, 'ARW')).toBe('/import/dcim/a/DSC04512.ARW');
+  });
+
+  it('applies default to the whole path: the root of the card takes the fallback as one folder', () => {
+    const l = layout({ folder_template: '{card_path|default:Root}' });
+    expect(resolvePath('/import', l, { ...ctx, cardPath: '' }, 'ARW')).toBe('/import/Root/DSC04512.ARW');
+    expect(resolvePath('/import', l, { ...ctx, cardPath: 'DCIM/100A' }, 'ARW')).toBe('/import/DCIM/100A/DSC04512.ARW');
+  });
+});
+
 describe('cardRootFor', () => {
   const mirror = layout({ preset: 'card_mirror', folder_template: LAYOUT_PRESETS.card_mirror.folderTemplate });
 
