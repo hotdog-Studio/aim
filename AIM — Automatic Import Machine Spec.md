@@ -395,7 +395,7 @@ Ships in v1 alongside Folder and Immich. One exporter reaches every rclone backe
 
 A second plugin type runs *before* the exporters and turns files into other files. Exporters don't need to know about it.
 
-**In v1:** the transform stage, its interface and plugin loading ship, but no built-in transforms do. With none configured, files go straight from the importer to the exporters and the stage costs nothing. A drop-in `.mjs` transform in `/config/plugins/` works from day one. Video proxy / compatible MP4 and HEIC/HEIF → JPEG are the first built-ins, shipped in Sprint 14 (see Candidate plugins). Sprint 14 adds the built-in transforms one release at a time: each is a `TransformerType` in `BUILTIN_TRANSFORMERS`, registered as built in the way the built-in exporters are, off until the user adds an instance, and runs its tools through the worker's streaming runner, which stops them when the job is cancelled.
+**In v1:** the transform stage, its interface and plugin loading ship, but no built-in transforms do. With none configured, files go straight from the importer to the exporters and the stage costs nothing. A drop-in `.mjs` transform in `/config/plugins/` works from day one. Video proxy / compatible MP4, HEIC/HEIF → JPEG and RAW/MPO → JPEG are the first built-ins, shipped in Sprint 14 (see Candidate plugins). Sprint 14 adds the built-in transforms one release at a time: each is a `TransformerType` in `BUILTIN_TRANSFORMERS`, registered as built in the way the built-in exporters are, off until the user adds an instance, and runs its tools through the worker's streaming runner, which stops them when the job is cancelled.
 
 ```ts
 export interface TransformerType<C extends z.ZodType = z.ZodType> {

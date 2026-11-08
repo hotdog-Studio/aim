@@ -338,7 +338,8 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
 - Audio has no thumbnail, and that is not an error: audio files are left out of the step, with no warning
   and out of N and M, and the job page shows a plain "audio" tile for them.
 - A RAW file, or a photo the image library cannot decode, uses its embedded `PreviewImage`, else
-  its `ThumbnailImage`. The RAW types are `dng cr2 cr3 nef arw raf orf rw2` and, since 1.13.0,
+  its `ThumbnailImage` (the RAW/MPO to JPEG transform reads the same embedded images, see
+  [below](#raw-and-mpo-to-jpeg)). The RAW types are `dng cr2 cr3 nef arw raf orf rw2` and, since 1.13.0,
   `gpr iiq 3fr fff pef nrw srw rwl x3f`.
 - Cinema video (`mxf braw r3d crm nev`) and `360` files get a frame from ffmpeg when it can read
   them. A codec it cannot decode (BRAW and R3D, for one) leaves the tile plain and one warning in
@@ -795,6 +796,72 @@ Making the thumbnailer use `heif-convert` where it is installed is a possible la
 differ, so put one HEIC from your phone and one 10-bit `.HIF` from your Canon or Sony body through the transform: the JPEG
 should open upright, show the right date and camera, and a `.hif` tagged HDR should be left alone. The folder
 `test/fixtures/media/` holds a README that says where to put them for the lane's test to run them.
+
+### RAW and MPO to JPEG
+
+One transform type, **RAW/MPO to JPEG**, hands on the JPEG a camera already holds. It is not a RAW decoder: it does not
+develop the sensor data, so there is no white balance, lens correction or noise reduction of yours in the result. A RAW file
+carries the camera's own rendering as an embedded JPEG, and an `.mpo` (a 3D photo from a Nintendo 3DS or a Fujifilm W3) is two
+JPEGs in one file. The transform needs only exiftool and sharp, which the image already has.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Smallest preview, long edge in pixels | 1600 | A RAW whose largest embedded preview is shorter than this passes through as it is. |
+| Keep both eyes of a 3D photo | off | An `.mpo` gives its left eye as a JPEG; with this on, its right eye is added as a second file. |
+
+**A RAW** (any of the RAW types AIM imports: `dng cr2 cr3 nef arw raf orf rw2 gpr iiq 3fr fff pef nrw srw rwl x3f`) gives one
+JPEG with the variant `jpeg`, named `<name>.jpg`. AIM lists the JPEGs the file embeds (`JpgFromRaw`, `PreviewImage`,
+`OtherImage`, `ThumbnailImage`) with their sizes in bytes, takes the largest one that decodes, and measures it. The
+thumbnailer reads the same embedded images. The capture time, camera make and model, exposure, GPS position, copyright and
+XMP are copied from the RAW with exiftool, so the date folder, the camera name and Immich's timeline come out the same as for
+the original; the RAW's embedded images are not copied into the JPEG.
+
+**Orientation.** A camera's preview carries no turn of its own; the RAW's `Orientation` says how it was held. AIM applies it
+to the pixels and sets the JPEG's `Orientation` to 1, so the picture is upright in every viewer. A preview that is already
+upright is copied byte for byte. One that needs turning or mirroring is encoded again once, at JPEG quality 95, keeping its
+colour profile.
+
+**A preview too small is not used.** When the largest embedded preview is shorter than the setting on its long edge, or the
+file embeds no JPEG at all, the RAW passes through: the original goes on to the exporters, there is no JPEG, and the job log
+says so once, naming the camera. That is not a failure. Lower the setting to take whatever preview a camera embeds.
+
+What exiftool reports for these makers (a guide, not a guarantee: bodies and firmware differ, and `Smallest preview` is the
+guard):
+
+| Maker | RAW types | Usually embedded |
+| --- | --- | --- |
+| Sony | `ARW` | `PreviewImage` of 1616x1080 on most bodies (full size on some); a `ThumbnailImage`. |
+| Canon | `CR2`, `CR3` | `JpgFromRaw` or `PreviewImage`, full size on most bodies. |
+| Nikon | `NEF` | `JpgFromRaw`, full size on most bodies; a smaller `PreviewImage`. |
+| Fujifilm | `RAF` | `PreviewImage` of about 1920 px or full size. |
+| Olympus, OM System | `ORF` | `PreviewImage` of about 1600 px. |
+| Panasonic | `RW2` | `JpgFromRaw`. |
+| Pentax | `PEF`, `DNG` | `JpgFromRaw`. |
+| Leica, Hasselblad, Phase One | `DNG`, `3FR`, `IIQ` | Varies by body and firmware. |
+
+With the default of 1600, a Sony 1616x1080 preview is used (its long edge is 1616) and an Olympus 1600 px one just passes. If
+you want full-size pictures from a body that embeds only a screen-size preview, develop the RAW in your own software; this
+transform will not.
+
+**A 3D photo** (`.mpo`) is found by reading the JPEG segments of the file, not the index that the MPO format keeps, which
+cameras write inconsistently. The left eye is the first image, copied exactly as it lies in the file with its own EXIF
+(variant `jpeg`, `<name>.jpg`). With **Keep both eyes** on, the second image is added as variant `jpeg-right`, named
+`<name>.right.jpg`, with the left eye's metadata copied onto it. The first image still carries the camera's index of the two
+images, which means nothing in a file of its own; viewers ignore it. A file with one image gives the left eye only, with one
+line in the job log. The preview-size setting does not apply to an MPO.
+
+**Naming and layout.** A JPEG made from `DSC00001.ARW` is `DSC00001.jpg`, and a JPEG made from `IMG_0001.DNG` is
+`IMG_0001.jpg`. A card that holds both `DSC00001.ARW` and a camera JPEG named `DSC00001.JPG` (RAW+JPEG) would put the two
+JPEGs at one destination: use a layout such as `{YYYY}/{date}/{variant|default:originals}/{filename}`, and tick only Photos
+under "Applies to". Keep original stays on unless you want the exporters to get the JPEG alone.
+
+**Failures** are per file, like every transform's: a RAW exiftool cannot open fails that file, the original still goes on and
+the job ends `partial`; the new JPEG is removed when anything goes wrong.
+
+**What to check on your own files.** The tests prove the transform on a DNG built with a large `PreviewImage` and on an MPO
+built from bytes, not on a real body's file. Put one RAW from each camera you own, and a 3D photo if you take them, through the
+transform: the JPEG should open upright, show the right date and camera, and be as large as the table says. The folder
+`test/fixtures/media/` holds a README that says where to put them for the test that runs them.
 
 ## Pro cameras: sidecars and proxies
 
