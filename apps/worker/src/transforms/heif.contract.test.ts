@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll } from 'vitest';
+import { afterAll, beforeAll, expect, it } from 'vitest';
 import type { MediaFile } from '@aim/core/plugins';
 import { TINY_JPEG } from '../../../../test/helpers/media.ts';
 import { describeTransformer } from '../../test/contract/describeTransformer.ts';
@@ -51,3 +51,17 @@ async function setup(): Promise<TransformerFixture> {
 }
 
 describeTransformer('heif', setup);
+
+// A direct case in this file (the contract's own cases live inside describeTransformer): the fixture is what the contract assumes.
+it('sets up two HEIF photos the transform applies to, each on disk', async () => {
+  const fixture = await setup();
+  try {
+    expect(fixture.files.map((f) => [path.extname(f.relpath), f.kind])).toEqual([
+      ['.HEIC', 'photo'],
+      ['.HIF', 'photo'],
+    ]);
+    expect((await Promise.all(fixture.files.map((f) => stat(f.path)))).every((s) => s.size > 0)).toBe(true);
+  } finally {
+    await fixture.teardown();
+  }
+});
