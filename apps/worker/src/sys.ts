@@ -27,14 +27,23 @@ export interface RunOptions {
 
 const DEFAULT_MAX_BUFFER = 16 * 1024 * 1024;
 
-/** A failed system command. `code` is null when killed by a signal, a timeout, or never spawned. */
+/**
+ * Why a command failed, for the callers that must tell the cases apart without reading the message (ledger 94): it ran and
+ * exited non-zero (`exit`), it ran out of time (`timeout`), the caller's signal stopped it (`aborted`), or it could not be started
+ * or was killed by a signal that was not ours (`failed`).
+ */
+export type SysErrorKind = 'exit' | 'timeout' | 'aborted' | 'failed';
+
+/** A failed system command. `code` is null when killed by a signal, a timeout, or never spawned; `kind` says which of those it was. */
 export class SysError extends Error {
   cmd: string;
   args: string[];
   code: number | null;
   stderr: string;
+  kind: SysErrorKind;
 
-  constructor(cmd: string, args: string[], code: number | null, stderr: string, reason?: string) {
+  /** `reason` replaces the head of the message; `kind` defaults to `exit` for a code and `failed` for none. */
+  constructor(cmd: string, args: string[], code: number | null, stderr: string, reason?: string, kind?: SysErrorKind) {
     const base = `${cmd} ${args.join(' ')}`;
     const trimmed = stderr.trim();
     const head = reason ?? `${base} exited with code ${code}`;
@@ -44,6 +53,7 @@ export class SysError extends Error {
     this.args = args;
     this.code = code;
     this.stderr = stderr;
+    this.kind = kind ?? (code === null ? 'failed' : 'exit');
   }
 }
 
@@ -73,12 +83,15 @@ async function realRun(cmd: string, args: string[], opts: RunOptions = {}): Prom
         }
         const text = stderr || (exitCode === null ? error.message : '');
         let reason: string | undefined;
+        let kind: SysErrorKind = 'exit';
         if (exitCode === null && error.killed && opts.timeoutMs !== undefined) {
           reason = `${cmd} ${args.join(' ')} timed out after ${opts.timeoutMs}ms`;
+          kind = 'timeout';
         } else if (exitCode === null) {
           reason = `${cmd} ${args.join(' ')} failed`;
+          kind = 'failed';
         }
-        reject(new SysError(cmd, args, exitCode, text, reason));
+        reject(new SysError(cmd, args, exitCode, text, reason, kind));
       },
     );
   });
@@ -269,10 +282,10 @@ class LineSplitter {
  */
 async function realStream(cmd: string, args: string[], opts: StreamOptions = {}): Promise<StreamResult> {
   const base = `${cmd} ${args.join(' ')}`;
-  if (opts.signal?.aborted) throw new SysError(cmd, args, null, '', `${base} aborted`);
+  if (opts.signal?.aborted) throw new SysError(cmd, args, null, '', `${base} aborted`, 'aborted');
   if (!(await commandExists(cmd))) throw new Error(`${cmd} not found`);
   // The signal may have aborted while the lookup ran; a listener added now would never hear it.
-  if (opts.signal?.aborted) throw new SysError(cmd, args, null, '', `${base} aborted`);
+  if (opts.signal?.aborted) throw new SysError(cmd, args, null, '', `${base} aborted`, 'aborted');
   return new Promise((resolve, reject) => {
     const tail: string[] = [];
     const keep = opts.stderrTailLines ?? DEFAULT_STDERR_TAIL;
@@ -323,17 +336,17 @@ async function realStream(cmd: string, args: string[], opts: StreamOptions = {})
 
     child.on('error', (e) => {
       settle();
-      reject(new SysError(cmd, args, null, e.message, `${base} failed`));
+      reject(new SysError(cmd, args, null, e.message, `${base} failed`, 'failed'));
     });
     child.on('close', (code) => {
       settle();
       out.flush();
       err.flush();
       const stderr = tail.join('\n');
-      if (why === 'aborted') reject(new SysError(cmd, args, null, stderr, `${base} aborted`));
-      else if (why === 'timeout') reject(new SysError(cmd, args, null, stderr, `${base} timed out after ${opts.timeoutMs}ms`));
+      if (why === 'aborted') reject(new SysError(cmd, args, null, stderr, `${base} aborted`, 'aborted'));
+      else if (why === 'timeout') reject(new SysError(cmd, args, null, stderr, `${base} timed out after ${opts.timeoutMs}ms`, 'timeout'));
       else if (code === 0 || (code !== null && opts.allowNonZero)) resolve({ code: code ?? 0, stderrTail: [...tail] });
-      else reject(new SysError(cmd, args, code, stderr, code === null ? `${base} failed` : undefined));
+      else reject(new SysError(cmd, args, code, stderr, code === null ? `${base} failed` : undefined, code === null ? 'failed' : 'exit'));
     });
   });
 }

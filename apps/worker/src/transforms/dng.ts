@@ -3,8 +3,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
 import { RAW_EXTENSIONS } from '@aim/core/layout';
-import { SysError } from '../sys.ts';
-import { runTool } from './tools.ts';
+import { runTool, ToolError } from './tools.ts';
 import { derivedPath } from './paths.ts';
 import { onceKey, sayOnce } from './say-once.ts';
 
@@ -68,12 +67,12 @@ const EXIT_UNCONVERTIBLE = 7;
  * What dnglab said when it refused the camera, or undefined when the failure is anything else (a missing binary, a missing
  * file, a crash, a damaged file of a camera it knows). For a camera with no decoder dnglab exits 7 and prints
  * `No decoder found, model 'X', make: 'Y', mode: ''` on stderr. Exit 7 alone is not enough: dnglab puts `Unsupported file:`
- * in front of any conversion error, so a refusal is exit 7 AND `No decoder found` in the stderr tail the tool runner carries
- * in the error's message; everything else fails the file.
+ * in front of any conversion error, so a refusal is exit 7 AND `No decoder found` in the stderr tail; everything else fails the
+ * file. Both are read from the `ToolError`'s own fields (`kind`, `code`, `stderr`, ledger 313), not from its sentence or its cause.
  */
 export function unsupportedMessage(error: unknown): string | undefined {
-  if (!(error instanceof Error) || !(error.cause instanceof SysError) || error.cause.code !== EXIT_UNCONVERTIBLE) return undefined;
-  const found = NO_DECODER.exec(error.message);
+  if (!(error instanceof ToolError) || error.kind !== 'exit' || error.code !== EXIT_UNCONVERTIBLE) return undefined;
+  const found = NO_DECODER.exec(error.stderr);
   return found === null ? undefined : found[0].trim();
 }
 

@@ -103,8 +103,8 @@ export interface ExporterType<C extends z.ZodType = z.ZodType> { pluginKind: 'ex
  * records it on that file's `derivedSidecars`; it is never exported as a file of its own. `path` must exist when it is yielded.
  */
 export interface SidecarOutput { path: string; role: 'sidecar' }
-/** Whether a transform's output is a sidecar (`role: 'sidecar'`) rather than a file. */
-export const isSidecarOutput = (out: MediaFile | SidecarOutput): out is SidecarOutput => (out as { role?: unknown }).role === 'sidecar';
+/** Whether a transform's output is a sidecar (`role: 'sidecar'`) rather than a file. Takes any object, so a partial file (a plugin's output as the contract suite sees it) needs no cast. */
+export const isSidecarOutput = (out: object): out is SidecarOutput => (out as { role?: unknown }).role === 'sidecar';
 export interface Transformer { transform(files: MediaFile[], ctx: ExportContext): AsyncIterable<MediaFile | SidecarOutput> }
 /**
  * The group settings a transform type starts from (R538): each field is the default of an instance that leaves it out of its own

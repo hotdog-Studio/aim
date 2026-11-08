@@ -3,7 +3,7 @@ import { setStreamRunner, SysError } from '../sys.ts';
 import type { StreamOptions, StreamResult } from '../sys.ts';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
-import { bytesReporter, ffmpegLines, ffmpegProgress, runTool, STDERR_TAIL_LINES } from './tools.ts';
+import { bytesReporter, ffmpegLines, ffmpegProgress, runTool, STDERR_TAIL_LINES, ToolError } from './tools.ts';
 import type { CancelScheduler } from './tools.ts';
 
 interface Call { cmd: string; args: string[]; opts: StreamOptions }
@@ -192,10 +192,34 @@ describe('runTool', () => {
 
   it('says a timeout in the tool\'s words', async () => {
     fake(async () => {
-      throw new SysError('exiftool', ['x'], null, 'partial', 'exiftool x timed out after 50ms');
+      throw new SysError('exiftool', ['x'], null, 'partial', 'exiftool x timed out after 50ms', 'timeout');
     });
     const error = (await runTool('exiftool', ['x'], { ctx, timeoutMs: 50 }).catch((e: unknown) => e)) as Error;
     expect(error.message).toBe('exiftool timed out after 50ms: partial');
+  });
+
+  it('knows a timeout by the SysError\'s kind, not by its words (ledger 94)', async () => {
+    fake(async () => {
+      throw new SysError('exiftool', ['x'], null, '', 'exiftool x timed out after 50ms but this one only says so', 'failed');
+    });
+    const error = (await runTool('exiftool', ['x'], { ctx, timeoutMs: 50 }).catch((e: unknown) => e)) as Error;
+    expect(error.message).toBe('exiftool could not run');
+  });
+
+  it('carries the reason, the exit code and the stderr tail as fields, so a caller reads them instead of the sentence (ledger 94, 313)', async () => {
+    fake(async () => {
+      throw new SysError('dnglab', ['convert'], 7, 'first\nNo decoder found, model \'X\'');
+    });
+    const exited = (await runTool('dnglab', ['convert'], { ctx }).catch((e: unknown) => e)) as ToolError;
+    expect(exited).toBeInstanceOf(ToolError);
+    expect(exited).toMatchObject({ tool: 'dnglab', kind: 'exit', code: 7, stderr: 'first\nNo decoder found, model \'X\'' });
+    expect(exited.cause).toBeInstanceOf(SysError);
+
+    fake(async () => {
+      throw new SysError('dnglab', ['convert'], null, '', 'dnglab convert timed out after 9ms', 'timeout');
+    });
+    const slow = (await runTool('dnglab', ['convert'], { ctx, timeoutMs: 9 }).catch((e: unknown) => e)) as ToolError;
+    expect(slow).toMatchObject({ kind: 'timeout', code: null, message: 'dnglab timed out after 9ms' });
   });
 
   it('passes a "not found" error through as it is', async () => {

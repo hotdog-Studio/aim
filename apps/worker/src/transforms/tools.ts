@@ -1,5 +1,6 @@
 import type { ExportContext } from '@aim/core/plugins';
 import { stream, SysError } from '../sys.ts';
+import type { SysErrorKind } from '../sys.ts';
 
 /**
  * What every built-in transform runs its tools through (ffmpeg, exiftool, heif-convert, ...): `sys.ts`'s
@@ -71,13 +72,39 @@ export async function runTool(tool: string, args: string[], opts: RunToolOptions
   }
 }
 
+/**
+ * A tool that ran and failed, in its own words, with what a caller must not have to parse out of them (ledger 94, 313): why it
+ * failed (`kind`: an exit, a timeout, ...), its exit `code` and the tail of its `stderr`. The original SysError is its `cause`.
+ */
+export class ToolError extends Error {
+  tool: string;
+  kind: SysErrorKind;
+  code: number | null;
+  stderr: string;
+
+  constructor(message: string, fields: { tool: string; kind: SysErrorKind; code: number | null; stderr: string }, cause: unknown) {
+    super(message, { cause });
+    this.name = 'ToolError';
+    this.tool = fields.tool;
+    this.kind = fields.kind;
+    this.code = fields.code;
+    this.stderr = fields.stderr;
+  }
+}
+
+/** The phrase for each way a command fails, after the tool's name. A cancel never gets here (the caller says "cancelled"). */
+function reasonOf(error: SysError, timeoutMs: number | undefined): string {
+  if (error.kind === 'exit') return `exited with code ${error.code}`;
+  return error.kind === 'timeout' ? `timed out after ${timeoutMs}ms` : 'could not run';
+}
+
 /** A failed run in the tool's own words; anything but a SysError (a missing binary) is as it came. */
 function failure(tool: string, error: unknown, timeoutMs: number | undefined): unknown {
   if (!(error instanceof SysError)) return error;
-  let reason = `exited with code ${error.code}`;
-  if (error.code === null) reason = error.message.includes('timed out after') ? `timed out after ${timeoutMs}ms` : 'could not run';
+  const reason = reasonOf(error, timeoutMs);
   const tail = error.stderr.trim();
-  return new Error(tail === '' ? `${tool} ${reason}` : `${tool} ${reason}: ${tail}`, { cause: error });
+  const message = tail === '' ? `${tool} ${reason}` : `${tool} ${reason}: ${tail}`;
+  return new ToolError(message, { tool, kind: error.kind, code: error.code, stderr: error.stderr }, error);
 }
 
 /** What `-progress pipe:1` says in one line. */

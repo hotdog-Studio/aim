@@ -332,7 +332,7 @@ describe('focus-stack transformer', () => {
 
   it('treats an alignment that ran out of time as one that failed', async () => {
     tools = async (call) => {
-      throw new SysError(call.cmd, call.args, null, '', 'align_image_stack timed out after 1200000ms');
+      throw new SysError(call.cmd, call.args, null, '', 'align_image_stack timed out after 1200000ms', 'timeout');
     };
     const out = await run(make(), await bracket(3));
     expect(out).toHaveLength(0);

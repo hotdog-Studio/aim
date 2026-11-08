@@ -8,6 +8,7 @@ import type { TestExportContext } from '../../test/helpers/context.ts';
 import { setStreamRunner, SysError } from '../sys.ts';
 import type { StreamOptions, StreamResult } from '../sys.ts';
 import { dnglabArgs, DngConfigSchema, dngTransformer, isDngInput, unsupportedMessage } from './dng.ts';
+import { ToolError } from './tools.ts';
 
 /** What dnglab 0.8.0 prints on stderr for a camera it has no decoder for (exit 7), colours and all. */
 const NO_DECODER_STDERR = [
@@ -56,7 +57,7 @@ describe('the arguments', () => {
 
   it('finds dnglab\'s refusal only when it exited 7 and said "No decoder found"', () => {
     const failed = (code: number | null, stderr: string): Error =>
-      new Error(`dnglab exited with code ${code}: ${stderr}`, { cause: new SysError('dnglab', [], code, stderr) });
+      new ToolError(`dnglab exited with code ${code}: ${stderr}`, { tool: 'dnglab', kind: code === null ? 'failed' : 'exit', code, stderr }, new SysError('dnglab', [], code, stderr));
     expect(unsupportedMessage(failed(7, NO_DECODER_STDERR))).toBe("No decoder found, model 'Z 9', make: 'NIKON CORPORATION', mode: ''");
     // dnglab's "Unsupported file:" wrapper fronts any conversion error, a damaged file of a known camera included.
     expect(unsupportedMessage(failed(7, 'Error: Unsupported file: Error: I/O error: unexpected end of file'))).toBeUndefined();
@@ -67,6 +68,15 @@ describe('the arguments', () => {
     expect(unsupportedMessage(new Error('dnglab not found'))).toBeUndefined();
     expect(unsupportedMessage(new Error(`dnglab exited with code 7: ${NO_DECODER_STDERR}`))).toBeUndefined();
     expect(unsupportedMessage('No decoder found')).toBeUndefined();
+  });
+
+  it('reads the exit code and the stderr from the tool error\'s fields, not from its sentence or its cause (ledger 313)', () => {
+    const fields = (code: number | null, stderr: string) => ({ tool: 'dnglab', kind: code === null ? ('failed' as const) : ('exit' as const), code, stderr });
+    // A message that says nothing and no cause at all: the fields alone decide.
+    expect(unsupportedMessage(new ToolError('dnglab exited with code 7', fields(7, NO_DECODER_STDERR), undefined))).toBe("No decoder found, model 'Z 9', make: 'NIKON CORPORATION', mode: ''");
+    // A sentence and a cause that say it, fields that do not: not a refusal.
+    const said = new ToolError(`dnglab exited with code 7: ${NO_DECODER_STDERR}`, fields(7, 'Error: I/O error'), new SysError('dnglab', [], 7, NO_DECODER_STDERR));
+    expect(unsupportedMessage(said)).toBeUndefined();
   });
 });
 

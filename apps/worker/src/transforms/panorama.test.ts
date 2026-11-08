@@ -629,12 +629,12 @@ describe('a sequence the tools fail on is still a failure', () => {
 
   it('fails the group when a tool runs out of time, and when pano_modify does', async () => {
     tools = async (call) => {
-      if (call.cmd === 'cpfind') throw new SysError(call.cmd, call.args, null, '', 'cpfind timed out after 1200000ms');
+      if (call.cmd === 'cpfind') throw new SysError(call.cmd, call.args, null, '', 'cpfind timed out after 1200000ms', 'timeout');
       return fakeTools(call);
     };
     expect((await failing(await sequence(3))).error.message).toMatch(/cpfind timed out after 1200000ms/);
     tools = async (call) => {
-      if (call.cmd === 'pano_modify') throw new SysError(call.cmd, call.args, null, '', 'pano_modify timed out after 1200000ms');
+      if (call.cmd === 'pano_modify') throw new SysError(call.cmd, call.args, null, '', 'pano_modify timed out after 1200000ms', 'timeout');
       return fakeTools(call);
     };
     expect((await failing(await sequence(3))).error.message).toMatch(/pano_modify timed out after 1200000ms/);

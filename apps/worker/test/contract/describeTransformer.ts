@@ -46,10 +46,10 @@ async function outputsOf(transformer: Transformer, sources: MediaFile[], fixture
 }
 
 /** The files among the outputs (the original and the derived ones), the sidecars left out. */
-const filesAmong = (outputs: Output[]): Array<Partial<MediaFile>> => outputs.filter((out): out is Partial<MediaFile> => !isSidecarOutput(out as MediaFile | SidecarOutput));
+const filesAmong = (outputs: Output[]): Array<Partial<MediaFile>> => outputs.filter((out): out is Partial<MediaFile> => !isSidecarOutput(out));
 
 /** The sidecars among the outputs. */
-const sidecarsAmong = (outputs: Output[]): SidecarOutput[] => outputs.filter((out): out is SidecarOutput => isSidecarOutput(out as MediaFile | SidecarOutput));
+const sidecarsAmong = (outputs: Output[]): SidecarOutput[] => outputs.filter((out): out is SidecarOutput => isSidecarOutput(out));
 
 /** The derived files and the sidecars of one pass over every file, sorted by path. */
 async function derivedPaths(transformer: Transformer, fixture: TransformerFixture): Promise<string[]> {
@@ -57,7 +57,7 @@ async function derivedPaths(transformer: Transformer, fixture: TransformerFixtur
   for (const sources of callsOf(fixture)) {
     // Sequential on purpose: the stage runs one unit at a time, and two runs must see the work dir the first left.
     for (const out of await outputsOf(transformer, sources, fixture)) {
-      if (isSidecarOutput(out as MediaFile | SidecarOutput) || !isAnyOriginal(out, sources)) paths.push(String(out.path));
+      if (isSidecarOutput(out) || !isAnyOriginal(out, sources)) paths.push(String(out.path));
     }
   }
   return paths.sort((a, b) => a.localeCompare(b));
@@ -160,7 +160,7 @@ export function describeTransformer(name: string, setup: () => Promise<Transform
       const lateDerived: Output[] = [];
       try {
         for await (const out of transformer.transform(sources.map((s) => structuredClone(s)), fixture.ctx)) {
-          if (cancelled && (isSidecarOutput(out as MediaFile | SidecarOutput) || !isAnyOriginal(out, sources))) lateDerived.push(out);
+          if (cancelled && (isSidecarOutput(out) || !isAnyOriginal(out, sources))) lateDerived.push(out);
           fixture.ctx.cancel();
           cancelled = true;
         }

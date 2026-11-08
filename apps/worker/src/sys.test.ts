@@ -31,6 +31,7 @@ describe('run', () => {
     expect(e.stderr).toContain('boom');
     expect(e.message).toContain('exited with code 3');
     expect(e.message).toContain('boom');
+    expect(e.kind).toBe('exit');
   });
 
   it('resolves non-zero with allowNonZero', async () => {
@@ -76,12 +77,14 @@ describe('run', () => {
     expect(err).toBeInstanceOf(SysError);
     expect(err.code).toBeNull();
     expect(err.message).toContain('timed out');
+    expect(err.kind).toBe('timeout');
   });
 
   it('rejects with SysError when the command is missing', async () => {
     const err = await run('definitely-not-here', []).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(SysError);
     expect((err as SysError).code).toBeNull();
+    expect((err as SysError).kind).toBe('failed');
   });
 });
 
@@ -143,6 +146,7 @@ describe('stream', () => {
     expect(err.stderr).toBe('one\ntwo');
     expect(err.message).toContain('exited with code 4');
     expect(err.message).toContain('two');
+    expect(err.kind).toBe('exit');
   });
 
   it('resolves a non-zero exit with allowNonZero', async () => {
@@ -155,6 +159,7 @@ describe('stream', () => {
     expect(err).toBeInstanceOf(SysError);
     expect(err.code).toBeNull();
     expect(err.message).toContain('timed out after 300ms');
+    expect(err.kind).toBe('timeout');
   });
 
   it('kills the child when the signal aborts, keeping what it said on stderr', async () => {
@@ -167,6 +172,7 @@ describe('stream', () => {
     expect(err.code).toBeNull();
     expect(err.message).toContain('aborted');
     expect(err.stderr).toBe('working');
+    expect(err.kind).toBe('aborted');
   });
 
   describe.skipIf(process.platform === 'win32')('and what the tool started (R576)', () => {
@@ -300,6 +306,13 @@ describe('stream', () => {
     const err = (await stream(node, ['-e', 'console.log(1)'], { signal: AbortSignal.abort() }).catch((e: unknown) => e)) as SysError;
     expect(err).toBeInstanceOf(SysError);
     expect(err.message).toContain('aborted');
+    expect(err.kind).toBe('aborted');
+  });
+
+  it('gives a SysError built by hand a kind from its code: an exit for a number, a failure for none (ledger 94)', () => {
+    expect(new SysError('x', [], 2, '').kind).toBe('exit');
+    expect(new SysError('x', [], null, '', 'x went away').kind).toBe('failed');
+    expect(new SysError('x', [], null, '', 'x timed out after 5ms', 'timeout').kind).toBe('timeout');
   });
 
   it('starts no child when the signal aborts while the command is being looked up', async () => {
