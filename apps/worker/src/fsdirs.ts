@@ -37,9 +37,10 @@ function isWithin(abs: string, base: string): boolean {
 /**
  * `p` resolved through symlinks: the path itself when it exists, else its nearest existing parent's
  * real path with the missing rest appended (a file a plugin is about to create has no real path yet).
- * A path nothing can resolve stays as `path.resolve` makes it.
+ * A path that cannot be resolved for any other reason (a symlink loop, no permission) has no real
+ * path: undefined, which `underAllowedRoots` reads as outside (fail closed).
  */
-function realPathOf(p: string): string {
+function realPathOf(p: string): string | undefined {
   const abs = path.resolve(p);
   const missing: string[] = [];
   for (let at = abs; ; at = path.dirname(at)) {
@@ -47,7 +48,8 @@ function realPathOf(p: string): string {
       return path.join(realpathSync.native(at), ...missing);
     } catch (e) {
       const parent = path.dirname(at);
-      if (!isMissing(e) || parent === at) return abs;
+      if (!isMissing(e)) return undefined;
+      if (parent === at) return abs;
       missing.unshift(path.basename(at));
     }
   }
@@ -61,7 +63,11 @@ function realPathOf(p: string): string {
  */
 export function underAllowedRoots(abs: string, roots: string[]): boolean {
   const real = realPathOf(abs);
-  return roots.some((root) => isWithin(real, realPathOf(root)));
+  if (real === undefined) return false;
+  return roots.some((root) => {
+    const base = realPathOf(root);
+    return base !== undefined && isWithin(real, base);
+  });
 }
 
 const isMissing = (e: unknown): boolean => {

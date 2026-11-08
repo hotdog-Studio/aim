@@ -151,6 +151,8 @@ async function realStream(cmd: string, args: string[], opts: StreamOptions = {})
   const base = `${cmd} ${args.join(' ')}`;
   if (opts.signal?.aborted) throw new SysError(cmd, args, null, '', `${base} aborted`);
   if (!(await commandExists(cmd))) throw new Error(`${cmd} not found`);
+  // The signal may have aborted while the lookup ran; a listener added now would never hear it.
+  if (opts.signal?.aborted) throw new SysError(cmd, args, null, '', `${base} aborted`);
   return new Promise((resolve, reject) => {
     const tail: string[] = [];
     const keep = opts.stderrTailLines ?? DEFAULT_STDERR_TAIL;

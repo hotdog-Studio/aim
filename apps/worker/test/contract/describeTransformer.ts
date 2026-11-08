@@ -86,9 +86,10 @@ export function describeTransformer(name: string, setup: () => Promise<Transform
       }
     });
 
-    it('throws for a file it cannot read, and still handles the others', async () => {
+    it('throws for a file it cannot read, and still handles the others', async (t) => {
       const { breakFile, files } = fixture;
-      if (breakFile === undefined) return;
+      // A fixture without `breakFile` is shown as skipped, never as a silent pass.
+      if (breakFile === undefined) return t.skip();
       const [first, broken] = [files[0]!, files[1]!];
       await breakFile(broken);
       await expect(outputsOf(transformer, broken, fixture)).rejects.toThrow();

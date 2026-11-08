@@ -1,8 +1,25 @@
+import { realpathSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ForbiddenError, listDirs, underAllowedRoots } from './fsdirs.ts';
+
+// Passes through to the real realpath; a test makes it fail for one path to stand in for ELOOP or EACCES.
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, realpathSync: Object.assign(vi.fn(actual.realpathSync), { native: vi.fn(actual.realpathSync.native) }) };
+});
+
+const actualFs = await vi.importActual<typeof import('node:fs')>('node:fs');
+
+/** Makes resolving any path that contains `part` fail with `code`. */
+function failResolving(part: string, code: string): void {
+  vi.mocked(realpathSync.native).mockImplementation(((p: string) => {
+    if (p.includes(part)) throw Object.assign(new Error(`${code}: cannot resolve`), { code });
+    return actualFs.realpathSync.native(p);
+  }) as typeof realpathSync.native);
+}
 
 let base: string;
 let root: string;
@@ -19,6 +36,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.mocked(realpathSync.native).mockReset();
   await rm(base, { recursive: true, force: true });
 });
 
@@ -63,6 +81,24 @@ describe('underAllowedRoots', () => {
     expect(underAllowedRoots(path.join(root, 'escape', 'b.cube'), [root])).toBe(false);
     expect(underAllowedRoots(path.join(root, 'escape', 'not-there.cube'), [root])).toBe(false);
     expect(underAllowedRoots(path.join(root, 'alias', 'a.cube'), [root])).toBe(true);
+  });
+
+  it('refuses a path it cannot resolve for a reason other than a missing file (a symlink loop, no permission), instead of trusting its spelling', () => {
+    const inside = path.join(root, 'luts', 'a.cube');
+    expect(underAllowedRoots(inside, [root])).toBe(true);
+    for (const code of ['ELOOP', 'EACCES']) {
+      failResolving('luts', code);
+      expect(underAllowedRoots(inside, [root]), code).toBe(false);
+      expect(underAllowedRoots(path.join(root, 'luts', 'later', 'new.cube'), [root]), code).toBe(false);
+      // The other paths still resolve.
+      expect(underAllowedRoots(path.join(root, 'other.cube'), [root])).toBe(true);
+    }
+  });
+
+  it('does not count a root it cannot resolve, and still passes a path below another root', () => {
+    failResolving('outside', 'EACCES');
+    expect(underAllowedRoots(path.join(root, 'luts', 'a.cube'), [outside, root])).toBe(true);
+    expect(underAllowedRoots(path.join(root, 'luts', 'a.cube'), [outside])).toBe(false);
   });
 
   it('judges a root that is itself a symlink by where it leads', async (ctx) => {

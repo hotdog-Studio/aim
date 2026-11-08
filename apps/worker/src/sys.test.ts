@@ -1,3 +1,6 @@
+import { access, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { commandExists, run, setRunner, setStreamRunner, stream, SysError } from './sys.ts';
 
@@ -168,6 +171,25 @@ describe('stream', () => {
     const err = (await stream(node, ['-e', 'console.log(1)'], { signal: AbortSignal.abort() }).catch((e: unknown) => e)) as SysError;
     expect(err).toBeInstanceOf(SysError);
     expect(err.message).toContain('aborted');
+  });
+
+  it('starts no child when the signal aborts while the command is being looked up', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'aim-stream-race-'));
+    const marker = path.join(dir, 'ran');
+    try {
+      const controller = new AbortController();
+      const running = stream(node, ['-e', `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "x")`], { signal: controller.signal });
+      // `stream` is parked on the PATH lookup; the abort lands before it resumes.
+      controller.abort();
+      const err = (await running.catch((e: unknown) => e)) as SysError;
+      expect(err).toBeInstanceOf(SysError);
+      expect(err.message).toContain('aborted');
+      // A child that had been started would have written its marker by now.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      await expect(access(marker)).rejects.toThrow();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('says "<cmd> not found" for a command that is not on the PATH', async () => {
