@@ -519,6 +519,10 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
   past results: each file on the index gets a row for every exporter whose results for it in a job
   were all `done` or `skipped`. A file on the index with no such row counts as imported for every
   exporter.
+- Migration `0010` rewrites the volume IDs of rclone cards whose remote name has a `-` from
+  `rclone-a-b-folder` to `rclone-a~b-folder` in `volumes`, `jobs`, `imported_files`,
+  `imported_file_exporters` and `notifications`, using the remotes of the configured rclone
+  sources. A card seen under both forms is merged into the `~` one.
 - The worker migrates the database at start.
 - Until it has, `/api/health` answers 503 with `"status": "migrating"`, so the image's Docker health
   check fails.
@@ -542,8 +546,9 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
   exported to that destination. This applies when the transform's "Keep original" is off. The job log says so with one line
   per transform, `Transform "<name>" (<id>): retry over 1 of 3 members — the merge is not re-made; the original is exported`
   (when a smaller group does form among the retried files, the line ends "the merge is re-made over the members present").
-  The retry does not export the other members. They were not remembered as imported, because a merged member is remembered
-  only once the merge landed, so the next import of the card offers them again.
+  The retry does not export the other members, and it records them as imported although their content landed at no
+  destination, because the merge never did. The warning line in the job log is the signal; Forget history on the card
+  brings the members back.
 - A camera with two card slots can hold two different files with the same path and size (identical
   ones are skipped as duplicates, see [Cameras with two card slots](#cameras-with-two-card-slots)). A
   retry of both re-reads each from its own slot. A retry of only one of them may read the other slot's
@@ -733,16 +738,17 @@ what it copied, the proof of copy that post-production and insurers ask for. It 
 - A generation lists the files this job put in the destination and verified: each clip, each
   support file and every sidecar the instance copied, with its path relative to `<root>`, its size,
   its modified time and its `xxh128`, as the file is on disk. An optional sidecar is copied without
-  verification, so its `xxh128` is the destination's own hash, taken when the generation is written. A file the instance found already in
-  place (a retry) is listed too. The creator info names AIM, its version, the host name and the job
-  (`AIM job 42`).
+  verification, so its `xxh128` is the destination's own hash, taken when the generation is written.
+  A file the instance found already in place (a retry) is listed too. The creator info names AIM,
+  its version, the host name and the job (`AIM job 42`).
 - A file that failed is left out, and the job log says so: `ASC MHL: DCIM/A.ARW is left out of the
   generation: checksum mismatch`. So is a file whose name XML cannot hold (a control character,
   U+FFFE, U+FFFF) and a file whose size, modified time (outside the years 0000 to 9999) or hash the
   writer refuses, each left out with its own log line: the rest is still recorded. When every file
-  failed, no generation is written and the log warns. A cancelled job writes none, and a cancel stops the
-  reading of the files for the generation within a few files; while it reads, the job's current file
-  shows `ASC MHL: <file>`. A generation that cannot be written is a warning in the job log and never fails the job.
+  failed, no generation is written and the log warns. A cancelled job writes none, and a cancel
+  stops the reading of the files for the generation within a few files; while it reads, the job's
+  current file shows `ASC MHL: <file>`. A generation that cannot be written is a warning in the job
+  log and never fails the job.
 - To check a destination with the reference tool (`pip install ascmhl`), run
   `ascmhl-debug verify <root>`. In release 1.2 `verify` is on that second command; `ascmhl` has
   `create`, `diff`, `info` and `flatten`. It hashes every file under `<root>` and reports a changed
@@ -779,8 +785,8 @@ takes what an earlier one made.
   original still goes on to the exporters, and the job ends `partial`.
 - **Progress and cancel.** While a job is `transforming`, its bar counts the bytes of the files going
   into the stage, advancing as ffmpeg encodes (a photo converter counts a photo when it is done).
-  With several transform instances over the same files the bar describes the instance that is
-  running, so it can fill up once per instance. Cancelling a job stops ffmpeg or heif-convert and
+  With several transform instances the bar counts each instance's input once, so it reaches 100 % with the last
+  instance, not the first. Cancelling a job stops ffmpeg or heif-convert and
   removes the half-written file.
 - **Groups.** A few transforms work on several files at once (the timelapse, the HDR merge, the panorama and the focus stack).
   For those the instance has a "Groups" box in Settings: "Group by" (Consecutive shots, Bracketed shots or One card folder),
@@ -798,10 +804,15 @@ takes what an earlier one made.
   - **Fewest files** counts files: a smaller group dissolves and its files go on as they were. In a bracket group the RAW and
     the JPEG of one shot (the same folder and name) are one shot, and they join or leave a series together, but they count as
     two files, so a three-shot RAW+JPEG bracket is six.
-  - **Same camera only** keeps cameras apart. A camera JPEG with no make and model counts as a camera of its own, so it is split
-    from its RAWs; turn the option off to keep such a pair together.
+  - **Same camera only** keeps cameras apart. A picture with no make and model that shares its folder and name with a RAW
+    that has them (a camera JPEG stripped of its metadata beside its RAW) takes the RAW's camera, so the pair stays one
+    shot. A stray picture with no make and model and no RAW of its name counts as a camera of its own and is split from
+    the rest; turn the option off to keep it with them.
 - The work files live in `/config/work/<job>` and are removed when the job ends. Plan for room for
-  the largest clip's output there.
+  the largest clip's output there. Inside it each transform instance has a folder, and in that a folder for the source
+  extension, written as the card spells it when it is all upper case (`JPG`, `CR3`, `360`). Any other spelling gets an
+  `@` and a mask of its letters' case (`jpg@lll`, `Jpg@ull`), so `IMG_1.JPG` and `IMG_1.jpg` never share a work folder
+  on a file system that ignores case, and a file with no extension is `@none`, which no extension can be.
 
 ### Video proxy and compatible MP4
 
@@ -824,7 +835,7 @@ which phones record, gets a constant one at its nominal rate (29.97 and 30 are t
 MP4 cannot carry, such as a GoPro's telemetry track, are left out.
 
 **Names.** The new file keeps the clip's name with `.mp4`. A clip that is already an `.mp4` (a GoPro,
-DJI, Sony or phone clip) therefore gets a proxy with the same relative path as its original, and so
+DJI, Sony or phone clip) therefore gets a derived MP4 with the same relative path as its original, and so
 does a copied camera proxy. A layout without `{variant}` would put both at one destination, the second
 as `_1`: use a template such as `{YYYY}/{date}/{variant|default:originals}/{filename}` so the
 proxies get a folder of their own.
@@ -834,9 +845,10 @@ Motion-JPEG `.AVI`, `.3GP`. It keeps the full resolution and writes a constant f
 variable one drifts out of sync in editors. What is already H.264 is repackaged without
 re-encoding: 8-bit 4:2:0 H.264 at a constant rate goes into the MP4 as it is, and AAC audio is copied
 too. An `.MTS` with AC-3 audio keeps its video untouched and has its audio transcoded to AAC. Anything
-else (10-bit or HDR video, a variable rate, Motion-JPEG) is encoded to 8-bit H.264. Interlaced AVCHD can report a nominal frame rate that differs from its average; AIM then counts it as variable-rate and re-encodes it instead of copying the video. A compatible MP4
-of a clip that is already a compatible MP4 is a copy; apply the instance to the extensions that need it
-(`mts`, `avi`, `3gp`, `mkv`).
+else (10-bit or HDR video, a variable rate, Motion-JPEG) is encoded to 8-bit H.264. Interlaced AVCHD can report a nominal
+frame rate that differs from its average; AIM then counts it as variable-rate and re-encodes it instead of copying the
+video. A compatible MP4 of a clip that is already a compatible MP4 is a copy; apply the instance to the extensions that
+need it (`mts`, `avi`, `3gp`, `mkv`).
 
 **Quality.** The numbers are x264's CRF (lower is cleaner), the AAC bitrate is per channel, and
 "high" also uses the slower x264 preset.
@@ -1056,9 +1068,9 @@ photo from each camera and phone you share from.
 One transform type, **Metadata stamp**, writes who took a photo and where into XMP, without touching the original. It uses
 exiftool, already in the image. By default it hands back an `.xmp` **sidecar** for each file; the exporters copy it beside the
 file under the file's stem (`IMG_0001.xmp` for `IMG_0001.JPG`), whatever their "sidecars" option says. Lightroom and Immich read
-a sidecar by that name. darktable names its own sidecars with the whole file name (`IMG_0001.CR3.xmp`), so it may not take
-`IMG_0001.xmp` for the sidecar of a RAW; check that on your own files before relying on it (see below). Applies to photos and
-videos; an audio file passes through.
+a sidecar by that name. darktable names its own sidecars with the whole file name (`IMG_0001.CR3.xmp`); choose **Full** under
+"Sidecar name" to write that form. Whether darktable then reads the stamp is the owner's check on real files (see below).
+Applies to photos and videos; an audio file passes through.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -1069,7 +1081,8 @@ videos; an audio file passes through.
 | GPX tracks folder | none | A folder under `AIM_ALLOWED_ROOTS` with `.gpx` files. A photo taken while a track covers it is geotagged. |
 | Let a track replace the camera’s position | off | Off: a file that already has a GPS position (a phone, a camera with GPS) keeps it, and the track geotags only the others. On: the track’s position replaces it. |
 | Longest gap to a track point (s) | 300 | A photo further than this from the nearest track point gets no position. |
-| Write | Sidecar | **Sidecar**: an `.xmp` beside each file. **Copy**: a stamped copy of each file (variant `stamped`). |
+| Write | Sidecar | **Sidecar**: an `.xmp` beside each file. **Copy**: a stamped copy of each file (variant `stamped`, or `<variant>-stamped` for a derived file such as a share copy). |
+| Sidecar name | Stem | **Stem**: `IMG_0001.xmp` for `IMG_0001.CR3`. **Full**: `IMG_0001.CR3.xmp`, the `<file>.<ext>.xmp` form darktable writes. |
 
 A template that cannot be rendered for a file (`{YYYY}` on a file with no capture date) fails that file only. A file that
 would get no field at all passes through with no sidecar, and the job log says so once.
@@ -1077,7 +1090,8 @@ would get no field at all passes through with no sidecar, and the job log says s
 **Sidecar or copy.** The sidecar never touches the file, and it is small: nothing is copied but a few hundred bytes. The
 exporters give it the file's name with `.xmp`, so a RAW and a JPEG of one shot (`DSC0001.ARW`, `DSC0001.JPG`) share one
 sidecar name: the first to be exported keeps it, and the other's is left out with a line in the job log (information, not a warning). Stamp the JPEGs
-with **Copy** (or apply the stamp to the RAW only, with "Applies to" extensions) when you shoot RAW+JPEG. **Copy** writes the
+with **Copy** (or apply the stamp to the RAW only, with "Applies to" extensions) when you shoot RAW+JPEG. With **Full** a RAW and
+a JPEG of one shot get two sidecars (`DSC0001.ARW.xmp`, `DSC0001.JPG.xmp`) instead of fighting over `DSC0001.xmp`. **Copy** writes the
 fields into a copy of the file (EXIF `Artist`, `Copyright` and the GPS IFD as well as the XMP), which is as large as the file and
 needs a format exiftool can write: JPEG, TIFF, DNG, HEIC and most RAW formats; another fails that file with exiftool's message.
 In both modes the original is read, never written, and the card is never touched.
@@ -1087,10 +1101,11 @@ is merged into a **copy** of it: the develop settings (`crs:`), the rating, the 
 copyright are replaced, and keywords are added (none twice). The merged file replaces the camera's under that name in the
 destination; the card's file is untouched. This is checked against exiftool's reading of the result and against a hand-made
 Lightroom-style file, not against Lightroom itself: open one stamped RAW in Lightroom and check that its edits are still there
-and the new keywords show. In darktable, which looks for `IMG_0001.CR3.xmp` first, check whether it picks up the stem-named
-sidecar at all; if it does not, rename a copy to the `<file>.<ext>.xmp` form.
+and the new keywords show. The stamp starts from whichever of the two names the card holds, `IMG_0001.xmp` or
+`IMG_0001.ARW.xmp`, whatever the Sidecar name setting; with **Full** the camera's own `IMG_0001.xmp` is still copied beside
+the file, next to the stamped `IMG_0001.ARW.xmp`.
 
-**Several instances and derived files.** Two stamp instances on one file make one sidecar between them: the later one starts from the earlier one's, so both instances' fields are kept, and only its `.xmp` is copied. A stamp placed after a transform that makes a same-format copy (the share copy, a HEIC conversion) stamps the copy as well as the original, each with a sidecar or copy of its own. Text that comes from the files (`{camera}`, a card name) has control characters and line breaks turned into spaces before it is written. **Copy** of a video writes the XMP fields only (artist, rights, keywords, position): MP4 and MOV have no EXIF block.
+**Several instances and derived files.** Two stamp instances on one file make one sidecar between them: the later one starts from the earlier one's, so both instances' fields are kept, and only its `.xmp` is copied. A stamp placed after a transform that makes a same-format copy (the share copy, a HEIC conversion) stamps the copy as well as the original, each with a sidecar or copy of its own (the copy's variant is `share-stamped` and so on). Text that comes from the files (`{camera}`, a card name) has control characters and line breaks turned into spaces before it is written. **Copy** of a video writes the XMP fields only (artist, rights, keywords, position): MP4 and MOV have no EXIF block.
 
 **Geotagging.** The capture time in a file has no time zone. AIM reads it in the server's zone (`TZ`, the process zone when it is
 not set), with the card's clock offset (the card's setting) already applied, and compares that instant with the track's, which is
@@ -1102,7 +1117,8 @@ of 64 MB each. A file that cannot be read is named in the job log and skipped. *
 
 **What to check on your own files.** Stamp one photo and read it back with `exiftool -a -G1 IMG_0001.xmp`: the creator, rights,
 keywords and, with a track, `GPSLatitude` and `GPSLongitude` should show; compare the position with a map for the time the photo
-was taken.
+was taken. If you use darktable, choose **Full** under "Sidecar name" and check that it shows the stamped creator and
+keywords on one RAW.
 
 ### DNG conversion
 
@@ -1224,6 +1240,10 @@ not have yet", which is what many cameras' bracket shots look like. Third- and h
 body you own and see whether it forms a group** before relying on it (the Linux lane proves the fallback and the fractional stops only: ExifTool cannot
 write a maker's bracketing tags into a generated JPEG).
 
+A bracket is judged shot by shot and its length is bounded by the time between neighbouring shots, not by its total span,
+so an ordinary shot taken within the gap of a bracket that carries an exposure compensation the series does not have yet
+joins it. A repeated compensation (the usual 0) never does. Set a smaller "Largest gap" to keep strays out.
+
 **RAW+JPEG and RAW.** `enfuse` reads JPEG, TIFF and PNG, never RAW, so each shot contributes one such picture: the camera's
 JPEG of a RAW+JPEG pair, or, for a RAW with no JPEG beside it, the largest JPEG embedded in the RAW (the same extraction as the
 RAW/MPO to JPEG transform; its size is whatever the maker embeds, see that section). The job log says which were used, for
@@ -1292,7 +1312,7 @@ bytes per step:
 
 **Enable it per card, and set "Applies to" to Photos.** A new instance applies to photos and videos, and a clip shot inside a
 sequence would stop it being stitched. A sequence is nothing but "shots at most 3 seconds apart", so on a card of ordinary
-burst shooting every burst is a "panorama" that will fail (see below): use a rule that selects the instance for the cards on
+burst shooting every burst is a "panorama" that is left as it is, with a warning in the job log for each (see below): use a rule that selects the instance for the cards on
 which you shoot panoramas, as for any transform, or shorten the gap. Shoot panoramas with a pause of more than the gap
 before and after, so a neighbouring sequence is not pulled in.
 
@@ -1310,17 +1330,20 @@ upright is stored sideways and tagged "rotate 90 CW"; the Linux lane stitches su
 panorama's pixels are already upright and its orientation tag is written as 1. Copying the first picture's tag instead would turn
 it a second time. (The HDR merge is the opposite: its tools do not turn pictures, so it keeps the tag.)
 
-**When a sequence fails: "too few control points".** The panorama needs control points that join every picture to its
-neighbours: `cpfind` looks for the same details in the overlap, and a sequence it cannot join fails. Typical causes are too little
+**When the pictures do not form a panorama.** The panorama needs control points that join every picture to its
+neighbours: `cpfind` looks for the same details in the overlap, and a sequence it cannot join is not a panorama. Typical causes are too little
 overlap (aim for 30 to 50 %), a featureless scene (sky, water, a plain wall), shots that are not a sequence at all (two bursts
-inside the gap), or a moving crowd. A sequence in which only some of the pictures are joined fails too, as does one with fewer
-than 3 control points in all; a half-joined panorama would put the other pictures wherever the optimiser left them. Line constraints in the project (control points of type `t1` and up, or with both ends on one picture) are not counted: the minimum of 3 and the "every picture joined" test count only points that join two pictures. The message
-in the job log is `too few control points to join the pictures (0 control points, 1 of 3 pictures joined)` followed by what
-`cpclean` said, such as `Skipped step 2 because of unconnected image pairs`. **A failed sequence fails all of its files for
-this instance**, as every grouped transform does (the job ends `partial`); the originals go on to the exporters as they were. If
-the sequence passes `cpclean` but a later step fails, that tool's own words are in the message
-(`autooptimiser exited with code 1: Panorama have to have control points to optimise positions`), and a missing tool is
-`pto_gen not found` and so on.
+inside the gap), or a moving crowd. A sequence in which only some of the pictures are joined is not a panorama either, nor is one with fewer
+than 3 control points in all; a half-joined panorama would put the other pictures wherever the optimiser left them. Line constraints in the project (control points of type `t1` and up, or with both ends on one picture) are not counted: the minimum of 3 and the "every picture joined" test count only points that join two pictures. **Such a sequence is not a failure.** Its
+pictures go on to the exporters untouched, no panorama is made, the job does not end `partial`, and the job log carries one
+warning: `Panorama: DCIM/100CANON/IMG_0001.JPG and 2 more are left as they are, they do not form a panorama: too few control points to join the pictures (0 control points, 1 of 3 pictures joined): Panorama should contain at least 3 control point`.
+The same happens when fewer than two pictures are left once Hugin has positioned them, and when `pano_modify` cannot work out
+the canvas or the crop.
+
+**What still fails the sequence** (the job ends `partial`; the originals go on as they were): a tool that crashes or runs out
+of time, `autooptimiser` or `hugin_executor` exiting with an error (`hugin_executor exited with code 1: enblend: error: …`), a
+stitch that writes no picture, a picture that is gone, and a missing tool (`pto_gen not found`). A failed sequence fails all of
+its files for this instance, as every grouped transform does.
 
 **What is left as it is** (the originals go on, no failure, the job log says why): fewer than two different pictures once a
 RAW+JPEG pair counts as one, and a sequence in which a file gives no picture Hugin reads (a RAW with no embedded JPEG, a video,
@@ -1388,6 +1411,10 @@ blurred frame in it. A bracket the camera calls an exposure bracket is never sta
 bracket on each body you own and see which way it forms a group before relying on it. The Linux lane proves the consecutive-shots
 way on generated frames one second apart; ExifTool cannot write a maker's bracketing tags into a generated JPEG, so the makers'
 tags stay your check.
+
+A focus bracket's shots carry nothing that says where one bracket ends and the next begins, so two focus brackets shot
+less than the gap apart (5 seconds unless you set it) are one run and make one stack. Set "Largest gap" larger than the
+spacing inside a bracket and smaller than the pause between two brackets.
 
 **RAW+JPEG and RAW.** As for the HDR merge: each shot contributes one picture, the camera's JPEG of a RAW+JPEG pair or, for a
 RAW with no JPEG beside it, the largest JPEG embedded in the RAW. The job log says which were used, for example `Focus stack:
@@ -1517,7 +1544,8 @@ preset in Settings for a Folder instance.
   essential audio files only) or turn it on under another preset. The support files are copied only by a layout that
   holds `{card_path}`, the Card mirror or a template of your own with it: under a date layout they are not copied (the
   sidecars still are), and the job log says so once for the instance (`<name>: support files are copied only by a
-  card-mirror layout; N skipped`). The files are listed as `ignored` with the reason `support` as always.
+  card-mirror layout; N skipped`) — in the first job that finds the files; N counts only the support files the card
+  has not shown before, so a second import of the unchanged card adds no such line. The files are listed as `ignored` with the reason `support` as always.
 - Turning `copy_all_files` on later fetches sidecars only for clips imported from then on: a clip already imported to
   that instance without its sidecars is not imported again, so it never gets them (the same as turning `sidecars` on).
   Support files are different: the instance has no record of them yet, so the next import of the card copies them.
@@ -1681,8 +1709,8 @@ need no entry. An address another camera instance already lists is refused when 
 - A file whose content is identical to a file already imported from the same camera body is
   `skipped` with the reason `duplicate`, at every destination: it is copied nowhere, never as a
   `_1` copy, and its row on the Files tab says which file it is identical to ("Identical to
-  `DCIM/100A/IMG_0001.JPG` in this job", or "Identical to `DCIM/100A/IMG_0001.JPG (job 12)`,
-  already imported"). It counts as skipped and moves no bytes. The first of a pair by path is the one
+  `DCIM/100A/IMG_0001.JPG`" when no earlier job is named, or "Identical to
+  `DCIM/100A/IMG_0001.JPG (job 12)`, already imported" when one is). It counts as skipped and moves no bytes. The first of a pair by path is the one
   imported.
 - Content is compared by its XXH128 hash, and only between files of the same size, so a card with
   no twins costs no extra read. A camera over USB is read once: the hash is taken from the copy in
@@ -1703,6 +1731,8 @@ need no entry. An address another camera instance already lists is refused when 
   one failed, the next import of the card (or of the other slot's card) treats the copy as a new file.
 - Later imports skip the files of a card already imported, as before: they share one dedupe key, so
   an exporter that has either copy counts as having both.
+- A camera's already-imported check is by name and size, so a file re-shot on the same camera with the
+  same name and size counts as imported; Forget history on the card imports it again.
 
 ## Pro media
 
@@ -2075,9 +2105,12 @@ the check records.
 - `cards`: `folders` (the default) makes each top-level folder of the path a card, volume ID
   `rclone-<remote>-<folder name>`; a `-` in the remote's name is written `~` there
   (`rclone-my~nas-Trip`), so remote `a-b` with folder `c` and remote `a` with folder `b-c` are two
-  cards and not one. A remote with no `-` in its name keeps the ID it had. One with a `-` gets new
-  IDs once, so AIM sees its folders as never imported (a destination that already holds a file skips
-  it). Files lying directly in the path and hidden folders are not cards. `whole` makes the path
+  cards and not one. A remote with no `-` in its name keeps the ID it had. One with a `-` had its IDs
+  written with `-` by releases before 1.14; the upgrade rewrites the stored IDs of the remotes your
+  rclone sources name to this form, history included, so nothing is offered twice. An ID that two of
+  your remotes could have written (remotes `a-b` and `a` both set up), and one whose remote has no
+  source any more, keeps its old form and shows as a new card once (a destination that already
+  holds a file skips it). Files lying directly in the path and hidden folders are not cards. `whole` makes the path
   itself one card, named for its last folder (`root` for the remote
   itself), holding every file below it.
 - `settle_s`: how long a folder has to stay as it is before it is offered. Default 60 s, 1 to

@@ -330,7 +330,7 @@ These are read at every start, and nothing in the UI changes them.
 | `AIM_USERNAME`, `AIM_PASSWORD` | unset | With both set and a password of 8 characters or more, that user is created, or its password reset, at every start, and `/setup` is closed. A shorter password changes nothing and is logged. |
 | `AIM_AUTH` | on | `off` turns login off: every request runs as an anonymous user. |
 | `AIM_PUBLIC_URL` | unset | The address AIM is reached at, such as `https://aim.example.com`. Notifications link to the job there (the `{job_url}` token). |
-| `AIM_ALLOWED_ROOTS` | `/import` | The folders the Settings directory picker offers, separated by `:`. |
+| `AIM_ALLOWED_ROOTS` | `/import` | The folders the Settings directory picker offers, separated by `:`. A path is checked on its real path, so a folder that is a symlink needs its target listed too. The picker says "Cannot access <folder>" for a folder AIM may not read, and "Path is outside the allowed roots" for one that is not under a root. |
 | `AIM_PTP` | unset | `1` keeps cameras on even when `AIM_FAKE_DEVICES` is set. Otherwise cameras are polled when `gphoto2` is installed, as in the image, and `AIM_FAKE_DEVICES` is unset (and the `ptp` source instance is enabled, as it is by default). |
 | `AIM_ALLOW_LOOP` | unset | `1` treats loop devices as cards, for importing from a disk image attached with `losetup`. |
 | `AIM_DROP_DIR` | unset | The drop folder inside the container, such as `/drop`: each folder in it is a card, imported in place. Unset turns the drop source off. Mount it read-only. |

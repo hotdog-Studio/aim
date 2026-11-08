@@ -290,7 +290,7 @@ convert a RAW of each camera you own before the next import.
 *Owner note, arm64.* CI builds amd64 only, so the pinned arm64 hash is not exercised by a build there. It was checked once
 when the pin was made: `docker build --platform linux/arm64 --target dnglab .` (under emulation) printed
 `dnglab_0.8.0-1_arm64.deb: OK`. A Raspberry Pi or an Apple-silicon host builds the arm64 package; if a hash is ever wrong, the
-build stops at that line, and the fix is the checksum, not turning the check off. The dnglab README (its note on malformed input)
+build stops at that line, and the fix is the checksum, not turning the check off. The [dnglab README](https://github.com/dnglab/dnglab/blob/main/README.md) (its note on malformed input)
 recommends not using dnglab where malformed files could do harm or where panics and aborts are unacceptable; AIM runs it on a
 card's files inside the container as a child of the worker, and a crash fails that one file.
 
@@ -406,8 +406,8 @@ of the ffmpeg libraries, so `--no-install-recommends` cannot leave them out.
 
 `libheif-examples` is the opposite: libheif, the HEVC decoder (libde265) and the encoder (x265) are already
 there as ffmpeg dependencies, so the HEIC/HEIF transform's `heif-convert` added one package, 174 KiB
-unpacked and about 80 KB compressed, so the image stayed at 344 MB compressed. That was measured by
-building the image with and without the package and comparing `docker image inspect` sizes and
+unpacked and about 80 KB compressed, so the image stayed at 344 MB compressed. That was measured on
+2026-11-08 by building the image with and without the package and comparing `docker image inspect` sizes and
 `dpkg-query` lists. The worker row reads 114 MB where the 2026-10-30 table said 113 MB: the worker layer
 holds no libheif, so that difference comes from other changes to the worker since then.
 
