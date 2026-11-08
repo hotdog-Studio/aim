@@ -31,6 +31,7 @@ import { dedupeKey, loadImportedHashes, loadImportedIndex, loadListedIgnored, sc
 import type { ScannedFile } from './scan.ts';
 import { UploadSession } from './sources/upload.ts';
 import { runTransforms } from './transforms/stage.ts';
+import type { MergedMember } from './transforms/stage.ts';
 import { NOT_RECEIVED } from './uploads/upload.ts';
 
 export type { ImportDeps } from './importer/state.ts';
@@ -56,6 +57,7 @@ export function buildMediaFile(s: ScannedFile, d: FileDates, localPath: string, 
   if (d.camera !== undefined) file.camera = d.camera;
   if (d.make !== undefined) file.make = d.make;
   if (d.body !== undefined) file.body = d.body;
+  if (d.bracket !== undefined) file.bracket = d.bracket;
   if (s.sidecars.length > 0) file.sidecars = [...s.sidecars];
   if (s.cameraProxy !== undefined) file.cameraProxy = s.cameraProxy;
   if (s.support !== undefined) file.support = true;
@@ -458,6 +460,26 @@ async function datesPhase(st: JobState, card: MountedCard): Promise<void> {
 }
 
 /**
+ * The group members a merge replaced (R538, `keep_original` off) are settled before the export: `skipped` / `merged`, their row
+ * naming the merged file, which sits on the group's first file's row. They are exported nowhere, so no instance owes them a result.
+ */
+function settleMerged(st: JobState, dated: Array<PendingFile & { media: MediaFile }>, merged: MergedMember[]): void {
+  const byMedia = new Map(dated.map((p) => [p.media, p]));
+  const byRow = new Map(dated.map((p) => [p.rowId, p]));
+  st.deps.db.transaction((tx) => {
+    for (const { member, row, into } of merged) {
+      const p = byMedia.get(member);
+      const twin = byRow.get(row);
+      if (p === undefined || twin === undefined) continue;
+      p.final = 'skipped';
+      p.merged = { twin };
+      tx.update(jobFiles).set({ status: 'skipped', reason: 'merged', error: into }).where(eq(jobFiles.id, p.rowId)).run();
+    }
+  });
+  st.log('info', `${merged.length} ${merged.length === 1 ? 'file was' : 'files were'} merged into a file of their group and are not exported on their own`);
+}
+
+/**
  * The card's transforms, in `order`, over the dated files; a derived file rides its source's row
  * (R127). A file a transform failed for goes on as it was and makes the job `partial`; an instance
  * that cannot run also raises a `system.error` (R126). With no transform, nothing runs.
@@ -479,11 +501,12 @@ async function transformPhase(st: JobState, card: MountedCard): Promise<void> {
   if (outcome.files !== files) {
     const byRow = Map.groupBy(outcome.files, (f) => f.fileRowId);
     for (const p of dated) p.outputs = byRow.get(p.rowId) ?? [];
+    if (outcome.merged !== undefined) settleMerged(st, dated, outcome.merged);
     // The live byte total now counts what the exporters get, derived files included.
     const extra = sidecarCounter(st, card);
     // A duplicate moves nothing.
     const bytesOfRow = (p: PendingFile): number => (p.outputs === undefined ? p.scanned.size : bytesOf(p.outputs)) + extra(p);
-    const bytes = st.pending.reduce((sum, p) => sum + (p.duplicate === undefined ? bytesOfRow(p) : 0), 0);
+    const bytes = st.pending.reduce((sum, p) => sum + (p.duplicate === undefined && p.merged === undefined ? bytesOfRow(p) : 0), 0);
     st.progress.totals(countedFiles(st.pending).length, bytes);
   }
   const nameOf = (id: string): string => transforms.find((t) => t.id === id)?.name ?? id;

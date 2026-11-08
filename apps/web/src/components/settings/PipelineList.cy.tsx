@@ -34,7 +34,27 @@ const heic = plugin({
   displayName: 'HEIC to JPEG',
   schema: { type: 'object', properties: { quality: { default: 90, type: 'integer', minimum: 1, maximum: 100 } } },
 });
-const plugins = [folder, immich, heic];
+const timelapse = plugin({
+  kind: 'transformer',
+  typeId: 'timelapse',
+  displayName: 'Timelapse',
+  groups: { by: 'sequence', min_files: 24 },
+  schema: { type: 'object', properties: { fps: { default: 24, type: 'integer', minimum: 1, maximum: 120 } } },
+});
+const merge = plugin({ kind: 'transformer', typeId: 'merge', displayName: 'Merge', groups: true });
+const plugins = [folder, immich, heic, timelapse, merge];
+
+const lapse: TransformInstance = {
+  id: 'lapse',
+  type: 'timelapse',
+  name: 'Timelapse',
+  enabled: true,
+  order: 0,
+  config: {},
+  apply_to: { kinds: ['photo'] },
+  keep_original: true,
+};
+const merging: TransformInstance = { ...lapse, id: 'merging', type: 'merge', name: 'Merging' };
 
 const nas: ExporterInstance = { id: 'nas', type: 'folder', name: 'NAS', enabled: true, order: 0, config: { root: '/mnt/nas' } };
 const photos: ExporterInstance = {
@@ -237,6 +257,54 @@ describe('<PipelineList>', () => {
     cy.get('@change').its(last('exporters.0.config')).should('deep.equal', { root: '/mnt/backup' });
     cy.get(row('NAS')).contains('label', 'Name').find('input').type(' 2');
     cy.get('@change').its(last('exporters.0.name')).should('equal', 'NAS 2');
+  });
+
+  it('shows no group fields for a transform that takes none', () => {
+    mount({ transforms: [jpg] });
+    cy.get(row('JPG copies')).should('not.contain.text', 'Group by');
+  });
+
+  it('shows the group fields of a grouped transform with the type’s defaults, the gap automatic', () => {
+    mount({ transforms: [lapse] });
+    cy.get(row('Timelapse')).contains('legend', 'Groups');
+    cy.get(row('Timelapse')).contains('label', 'Group by').find('select').should('have.value', 'sequence');
+    cy.get(row('Timelapse')).contains('label', 'Largest gap').find('input').should('have.value', '').and('have.attr', 'placeholder', 'auto');
+    cy.get(row('Timelapse')).should('contain.text', 'Empty is automatic: 1.5 times the median interval between shots.');
+    cy.get(row('Timelapse')).contains('label', 'Fewest files').find('input').should('have.value', '').and('have.attr', 'placeholder', '24');
+    cy.get(row('Timelapse')).contains('label', 'Same camera only').find('input').should('be.checked');
+  });
+
+  it('shows the plan’s 2 second gap for a type with groups: true', () => {
+    mount({ transforms: [merging] });
+    cy.get(row('Merging')).contains('label', 'Largest gap').find('input').should('have.attr', 'placeholder', '2');
+    cy.get(row('Merging')).contains('label', 'Fewest files').find('input').should('have.attr', 'placeholder', '3');
+  });
+
+  it('sets the group settings one by one, and an emptied field leaves its key out again', () => {
+    mount({ transforms: [lapse] });
+    cy.get(row('Timelapse')).contains('label', 'Largest gap').find('input').type('4.5');
+    cy.get('@change').its(last('transforms.0.group')).should('deep.equal', { max_gap_s: 4.5 });
+    cy.get(row('Timelapse')).contains('label', 'Fewest files').find('input').type('10');
+    cy.get('@change').its(last('transforms.0.group')).should('deep.equal', { max_gap_s: 4.5, min_files: 10 });
+    cy.get(row('Timelapse')).contains('label', 'Group by').find('select').select('folder');
+    cy.get('@change').its(last('transforms.0.group')).should('deep.equal', { max_gap_s: 4.5, min_files: 10, by: 'folder' });
+    cy.get(row('Timelapse')).contains('label', 'Same camera only').find('input').uncheck();
+    cy.get('@change').its(last('transforms.0.group.same_camera')).should('equal', false);
+    // A folder group has no gap.
+    cy.get(row('Timelapse')).should('not.contain.text', 'Largest gap');
+  });
+
+  it('drops the group key altogether when its last setting is emptied', () => {
+    mount({ transforms: [lapse] });
+    cy.get(row('Timelapse')).contains('label', 'Fewest files').find('input').type('10');
+    cy.get('@change').its(last('transforms.0.group')).should('deep.equal', { min_files: 10 });
+    cy.get(row('Timelapse')).contains('label', 'Fewest files').find('input').clear();
+    cy.get('@change').its(last('transforms.0')).should('not.have.property', 'group');
+  });
+
+  it('shows a group field’s validation error under it', () => {
+    mount({ transforms: [lapse] }, { errors: [{ path: 'transforms.0.group.min_files', message: 'Too small' }] });
+    cy.get(row('Timelapse')).contains('label', 'Fewest files').parent().should('contain.text', 'Too small');
   });
 
   it("edits a transform's filter", () => {

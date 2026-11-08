@@ -14,6 +14,7 @@ import {
   inPipelineOrder,
   instanceId,
   issuesOf,
+  mergedGroup,
   moved,
   newExporter,
   newNotifier,
@@ -21,6 +22,7 @@ import {
   newTransform,
   notifierClaims,
   passwordProblems,
+  patchedTransform,
   pipelineClaims,
   pluginFor,
   removedAt,
@@ -260,6 +262,33 @@ describe('errors', () => {
     expect(sectionOf('general.inbox_eventsx')).toBe('general');
     expect(sectionOf('version')).toBeUndefined();
     expect(sectionOf('')).toBeUndefined();
+  });
+
+  it('claims the group fields of a transform whose type takes groups, and of no other (R538)', () => {
+    const grouped = { ...plugin('transformer', 'timelapse', 'Timelapse', z.object({})), groups: { by: 'sequence', min_files: 24 } } satisfies PluginDescription;
+    const instance = { ...doc().transforms[0]!, type: 'timelapse' };
+    const claims = pipelineClaims({ transforms: [instance], exporters: [] }, [grouped]).map((c) => c.path);
+    expect(claims).toEqual(expect.arrayContaining(['by', 'max_gap_s', 'min_files', 'same_camera'].map((k) => `transforms.0.group.${k}`)));
+    const plain = pipelineClaims(doc(), plugins).map((c) => c.path);
+    expect(plain.some((p) => p.includes('.group.'))).toBe(false);
+  });
+
+  it('sets and unsets group settings one key at a time, none left meaning none (R538)', () => {
+    expect(mergedGroup(undefined, { by: 'folder' })).toEqual({ by: 'folder' });
+    expect(mergedGroup({ by: 'folder', min_files: 5 }, { max_gap_s: 3 })).toEqual({ by: 'folder', min_files: 5, max_gap_s: 3 });
+    expect(mergedGroup({ by: 'folder', min_files: 5 }, { min_files: undefined })).toEqual({ by: 'folder' });
+    expect(mergedGroup({ max_gap_s: 3 }, { max_gap_s: undefined })).toBeUndefined();
+    expect(mergedGroup({ same_camera: false }, { same_camera: true })).toEqual({ same_camera: true });
+  });
+
+  it('applies a patch to a transform and drops an unset group key, so a saved document never carries one', () => {
+    const base = newTransform(heic, []);
+    const grouped = patchedTransform(base, { group: { by: 'bracket' } });
+    expect(grouped.group).toEqual({ by: 'bracket' });
+    const cleared = patchedTransform(grouped, { group: undefined });
+    expect('group' in cleared).toBe(false);
+    expect(patchedTransform(grouped, { keep_original: false })).toEqual({ ...grouped, keep_original: false });
+    expect(newTransform(heic, [])).not.toHaveProperty('group');
   });
 
   it('turns schema issues into dotted field errors', () => {

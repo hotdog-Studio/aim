@@ -47,6 +47,30 @@ test('parseExtensions normalises', () => {
   expect([...parseExtensions('JPG, .arw mp4')]).toEqual(['jpg', 'arw', 'mp4']);
 });
 
+describe("a transform instance's group settings (R538)", () => {
+  const base = { id: 't', type: 'timelapse', name: 'T' };
+  it('has none unless the document gives them, and every field is optional', () => {
+    expect(TransformInstanceSchema.parse(base).group).toBeUndefined();
+    expect(TransformInstanceSchema.parse({ ...base, group: {} }).group).toEqual({});
+    expect(TransformInstanceSchema.parse({ ...base, group: { by: 'bracket', max_gap_s: 1.5, min_files: 2, same_camera: false } }).group).toEqual({
+      by: 'bracket',
+      max_gap_s: 1.5,
+      min_files: 2,
+      same_camera: false,
+    });
+  });
+  it.each([
+    [{ by: 'burst' }],
+    [{ max_gap_s: 0 }],
+    [{ max_gap_s: -1 }],
+    [{ min_files: 1 }],
+    [{ min_files: 2.5 }],
+    [{ same_camera: 'yes' }],
+  ])('refuses %j', (group) => {
+    expect(TransformInstanceSchema.safeParse({ ...base, group }).success).toBe(false);
+  });
+});
+
 describe('hardening', () => {
   it('apply_to defaults are fresh per parse', () => {
     const base = { id: 't', type: 'convert', name: 'T' };

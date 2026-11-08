@@ -1,5 +1,6 @@
 import type { WallClock } from '@aim/core/layout';
 import { wallClockFromEpoch } from '@aim/core/layout';
+import type { MediaBracket } from '@aim/core/plugins';
 import { ExifTool } from 'exiftool-vendored';
 import type { ExifDateTime, Tags } from 'exiftool-vendored';
 import pLimit from 'p-limit';
@@ -15,6 +16,8 @@ export interface FileDates {
    * Identical content from one body is a duplicate, across jobs too.
    */
   body?: string;
+  /** What the capture says about bracketing (Task 109): see `MediaBracket`; absent when the file says nothing. */
+  bracket?: MediaBracket;
   suspicious: boolean;
 }
 
@@ -125,6 +128,72 @@ function serialOf(tags: Tags): string | undefined {
   return undefined;
 }
 
+// --- Bracketing (Task 109) -------------------------------------------------------------------------------
+// The makers' tags are read from the one exiftool read the dates already make. The names are the ones exiftool documents
+// per maker (Canon's AEB/Bracket tags, Nikon's ExposureBracketValue, Sony's ReleaseMode and Sequence* tags, Fujifilm's
+// AutoBracketing and SequenceNumber, Olympus's focus bracketing); they are best effort and the owner's check on real files
+// confirms them. A group by bracket falls back to "same second, different exposure compensation" for a file that says nothing.
+
+/** Tags whose value says the shot is part of a bracket unless it reads off. */
+const BRACKET_MODE_TAGS = ['BracketMode', 'BracketingMode', 'AutoBracketing', 'AutoExposureBracketing', 'FocusBracketing'] as const;
+/** Tags that hold many modes (a drive mode, a release mode): only a value that says "bracket" counts. */
+const BRACKET_WORD_TAGS = ['ReleaseMode', 'ReleaseMode2', 'DriveMode'] as const;
+/** The bracket's offset for this shot, in EV; a camera writes it for every shot, 0 for the middle one. */
+const BRACKET_VALUE_TAGS = ['AEBBracketValue', 'ExposureBracketValue', 'AEBracketValue', 'BracketValue'] as const;
+
+const tagOf = (tags: Tags, name: string): unknown => (tags as Record<string, unknown>)[name];
+const numberOf = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+/** The first number inside a value (`5 files`, `On (shot 2)`, 3). */
+const firstNumber = (v: unknown): number | undefined => {
+  if (typeof v === 'number') return numberOf(v);
+  const found = typeof v === 'string' ? /\d{1,6}/.exec(v) : null;
+  return found === null ? undefined : Number(found[0]);
+};
+const isOff = (v: unknown): boolean => v === undefined || v === null || v === false || v === 0 || (typeof v === 'string' && /^\s*(off|none|no|0)?\s*$/i.test(v));
+
+/** The tag that says the shot is bracketed, with its value; undefined when none does. */
+function bracketMode(tags: Tags): { name: string; value: unknown } | undefined {
+  for (const name of BRACKET_MODE_TAGS) {
+    const value = tagOf(tags, name);
+    if (!isOff(value)) return { name, value };
+  }
+  for (const name of BRACKET_WORD_TAGS) {
+    const value = tagOf(tags, name);
+    if (typeof value === 'string' && /bracket/i.test(value)) return { name, value };
+  }
+  return undefined;
+}
+
+/** The shot's place in its series, from the maker's numbering. */
+function bracketIndex(tags: Tags, mode: { name: string; value: unknown }): number | undefined {
+  if (mode.name === 'AutoExposureBracketing') {
+    const numbered = /shot\s*(\d{1,3})/i.exec(String(mode.value))?.[1];
+    return numbered === undefined ? undefined : Number(numbered);
+  }
+  const shot = numberOf(tagOf(tags, 'BracketShotNumber'));
+  if (shot !== undefined && shot > 0) return shot;
+  return numberOf(tagOf(tags, 'SequenceImageNumber')) ?? numberOf(tagOf(tags, 'SequenceNumber'));
+}
+
+/** What the file says about bracketing: the maker's tags when it has them, else the exposure compensation alone (the fallback's input). */
+export function bracketOf(tags: Tags): MediaBracket | undefined {
+  const bracket: MediaBracket = {};
+  const mode = bracketMode(tags);
+  const offsets = BRACKET_VALUE_TAGS.map((name) => numberOf(tagOf(tags, name)));
+  const marked = mode !== undefined || offsets.some((v) => v !== undefined);
+  if (marked) {
+    const focus = mode !== undefined && (mode.name.startsWith('Focus') || /focus/i.test(String(mode.value)));
+    bracket.kind = focus ? 'focus' : 'exposure';
+    const index = mode === undefined ? undefined : bracketIndex(tags, mode);
+    if (index !== undefined) bracket.index = index;
+    const size = mode === undefined ? undefined : firstNumber(tagOf(tags, 'SequenceLength'));
+    if (size !== undefined && size > 1) bracket.size = size;
+  }
+  const ev = offsets.find((v) => v !== undefined) ?? numberOf(tags.ExposureCompensation);
+  if (ev !== undefined) bracket.ev = ev;
+  return Object.keys(bracket).length === 0 ? undefined : bracket;
+}
+
 /** Capture dates and camera info per file, in input order. A file exiftool cannot read falls back to mtime. */
 export async function readDates(
   files: Array<{ path: string; mtime: number }>,
@@ -144,10 +213,12 @@ export async function readDates(
         const camera = text(tags.Model);
         const make = text(tags.Make);
         const body = serialOf(tags);
+        const bracket = bracketOf(tags);
         const extra = {
           ...(camera === undefined ? {} : { camera }),
           ...(make === undefined ? {} : { make }),
           ...(body === undefined ? {} : { body }),
+          ...(bracket === undefined ? {} : { bracket }),
         };
         const dt = exifDate(tags);
         if (dt !== undefined) {

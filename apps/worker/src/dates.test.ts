@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { Tags } from 'exiftool-vendored';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { writeTinyJpeg, writeTinyM4a, writeTinyMp4, writeTinyWav } from '../../../test/helpers/media.ts';
-import { applyOffset, endExiftool, getExiftool, isSuspiciousDate, readDates, wallClockFromExif } from './dates.ts';
+import { applyOffset, bracketOf, endExiftool, getExiftool, isSuspiciousDate, readDates, wallClockFromExif } from './dates.ts';
 
 let dir: string;
 beforeEach(async () => {
@@ -296,6 +296,60 @@ describe('endExiftool', () => {
     const [r] = await readDates([{ path: p, mtime: MTIME_2024 }], { clockOffsetMs: 0 });
     expect(r?.source).toBe('exif');
     expect(r?.taken?.hour).toBe(14);
+  });
+});
+
+describe('bracketOf (Task 109)', () => {
+  const tags = (t: Record<string, unknown>): Tags => t as unknown as Tags;
+  const bracketRead = async (t: Record<string, unknown>) => {
+    const [r] = await readDates([{ path: 'x', mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'UTC', read: async () => tags(t) });
+    return r?.bracket;
+  };
+
+  it('is absent when the file says nothing about bracketing or exposure compensation', () => {
+    expect(bracketOf(tags({ Make: 'Canon', Model: 'EOS R5' }))).toBeUndefined();
+  });
+
+  it('keeps only the exposure compensation of a photo that is not bracketed (the fallback’s input)', () => {
+    expect(bracketOf(tags({ ExposureCompensation: -0.7 }))).toEqual({ ev: -0.7 });
+    expect(bracketOf(tags({ BracketMode: 'Off', ExposureCompensation: 0 }))).toEqual({ ev: 0 });
+  });
+
+  it('reads Canon’s bracket mode, shot number and offset', () => {
+    expect(bracketOf(tags({ BracketMode: 'AEB', BracketShotNumber: 2, AEBBracketValue: 0, ExposureCompensation: 0 }))).toEqual({ kind: 'exposure', index: 2, ev: 0 });
+    expect(bracketOf(tags({ AutoExposureBracketing: 'On (shot 3)', AEBBracketValue: 2 }))).toEqual({ kind: 'exposure', index: 3, ev: 2 });
+    expect(bracketOf(tags({ AutoExposureBracketing: 'Off', AEBBracketValue: 0 }))).toEqual({ kind: 'exposure', ev: 0 });
+  });
+
+  it('reads Nikon’s offset as a marked exposure bracket', () => {
+    expect(bracketOf(tags({ ExposureBracketValue: -1.3 }))).toEqual({ kind: 'exposure', ev: -1.3 });
+  });
+
+  it('reads Sony’s bracketing release mode with its sequence number and length', () => {
+    expect(bracketOf(tags({ ReleaseMode: 'Continuous Bracketing', SequenceImageNumber: 1, SequenceLength: '3 files' }))).toEqual({
+      kind: 'exposure',
+      index: 1,
+      size: 3,
+    });
+    expect(bracketOf(tags({ ReleaseMode: 'Continuous', SequenceImageNumber: 1, SequenceLength: 'Continuous' }))).toBeUndefined();
+  });
+
+  it('reads Fujifilm’s auto bracketing with its sequence number', () => {
+    expect(bracketOf(tags({ AutoBracketing: 'On', SequenceNumber: 2, ExposureCompensation: 1 }))).toEqual({ kind: 'exposure', index: 2, ev: 1 });
+    expect(bracketOf(tags({ AutoBracketing: 'Off', SequenceNumber: 2 }))).toBeUndefined();
+  });
+
+  it('calls a focus bracket a focus bracket (Olympus)', () => {
+    expect(bracketOf(tags({ FocusBracketing: 'On', SequenceLength: 8 }))).toEqual({ kind: 'focus', size: 8 });
+  });
+
+  it('puts the bracket on the dates a read returns, and nothing when the file has none', async () => {
+    expect(await bracketRead({ DateTimeOriginal: '2026:10:23 14:30:12', BracketMode: 'AEB', BracketShotNumber: 1, AEBBracketValue: -2 })).toEqual({
+      kind: 'exposure',
+      index: 1,
+      ev: -2,
+    });
+    expect(await bracketRead({ DateTimeOriginal: '2026:10:23 14:30:12' })).toBeUndefined();
   });
 });
 

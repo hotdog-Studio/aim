@@ -178,6 +178,17 @@ describe('PluginRegistry', () => {
     expect(reg.describe().find((d) => d.kind === 'exporter')).not.toHaveProperty('capabilities');
   });
 
+  it('describes a grouped transform type with its group defaults, and any other type without (R538)', () => {
+    const reg = new PluginRegistry();
+    reg.register(sampleTransformer);
+    reg.register({ ...sampleTransformer, typeId: 'grouped-true', groups: true });
+    reg.register({ ...sampleTransformer, typeId: 'grouped-object', groups: { by: 'sequence', min_files: 24 } });
+    const byId = new Map(reg.describe().map((d) => [d.typeId, d]));
+    expect(byId.get('tsample')).not.toHaveProperty('groups');
+    expect(byId.get('grouped-true')?.groups).toBe(true);
+    expect(byId.get('grouped-object')?.groups).toEqual({ by: 'sequence', min_files: 24 });
+  });
+
   it('refuses a second source type with the same id and validates a source config', async () => {
     const reg = new PluginRegistry();
     reg.register(sampleSource, true);

@@ -75,6 +75,7 @@ export class PluginRegistry {
           t.pluginKind === 'notifier' || (t.pluginKind === 'exporter' && t.supportsTest === true),
         builtin: this.builtins.has(t),
         ...(t.pluginKind === 'source' ? { capabilities: t.capabilities } : {}),
+        ...(t.pluginKind === 'transformer' && t.groups !== undefined ? { groups: t.groups } : {}),
       });
     }
     return described;

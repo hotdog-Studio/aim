@@ -1,11 +1,12 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { extOf, mediaKindOf } from '@aim/core/media';
-import { isSidecarOutput } from '@aim/core/plugins';
-import type { ExportContext, MediaFile, Transformer } from '@aim/core/plugins';
+import { isSidecarOutput, resolveGroup } from '@aim/core/plugins';
+import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
 import type { TransformInstance } from '@aim/core/settings';
 import { invalidSettings, messageOf } from '../errors.ts';
 import type { PluginRegistry } from '../plugins/registry.ts';
+import { formGroups } from './groups.ts';
 
 /** A file one instance could not transform: it flows on to the exporters as it was. */
 export interface TransformFailure {
@@ -23,10 +24,21 @@ export interface BrokenTransform {
   error: string;
 }
 
+/** A group member whose original a grouped transform replaced (`keep_original` off): it settles `skipped` / `merged`, naming `into`. */
+export interface MergedMember {
+  member: MediaFile;
+  /** The row of the group's first file, which the merged file sits on. */
+  row: number;
+  /** The merged file as the Jobs page names it: its relpath and, in brackets, its variant. */
+  into: string;
+}
+
 export interface TransformOutcome {
   files: MediaFile[];
   failures: TransformFailure[];
   broken: BrokenTransform[];
+  /** Set only when a group's merge dropped members (R538); the importer settles those rows before export. */
+  merged?: MergedMember[];
 }
 
 /** The extension of the bytes: a derived file's own path (a relpath its plugin set may say otherwise), else the relpath. */
@@ -46,8 +58,9 @@ export function appliesTo(instance: TransformInstance, file: MediaFile): boolean
 /**
  * Runs the enabled `instances` in order over `files`, each on the files it applies to, a later
  * one taking what an earlier one derived. Each file goes to its own `transform([file], ctx)` call
- * (R125), so a throw is that file's failure and its original flows on. With nothing to do,
- * `files` itself comes back and the work dir is never touched.
+ * (R125), so a throw is that file's failure and its original flows on; a type that takes groups
+ * (R538) gets one call per group of the files its instance applies to, and a throw fails the
+ * whole group. With nothing to do, `files` itself comes back and the work dir is never touched.
  */
 export async function runTransforms(
   instances: TransformInstance[],
@@ -63,6 +76,22 @@ export async function runTransforms(
   return outcome;
 }
 
+/** What one instance's pass over the files shares between its units (a file, or a group). */
+interface InstanceRun {
+  instance: TransformInstance;
+  transformer: Transformer;
+  outcome: TransformOutcome;
+  ctx: ExportContext;
+  /** What each unit's first file derived. */
+  derived: Map<MediaFile, MediaFile[]>;
+  /** The group members a merge replaced: they leave the files when `keep_original` is off. */
+  dropped: Set<MediaFile>;
+  /** The variant of a derived file that named none. */
+  fallback: string;
+  warned: boolean;
+  grouped: boolean;
+}
+
 /** The files after one instance: each source it derived files from is followed by them, or replaced (`keep_original` off). */
 async function runInstance(
   instance: TransformInstance,
@@ -73,39 +102,86 @@ async function runInstance(
   const { files } = outcome;
   const input = files.filter((f) => appliesTo(instance, f));
   if (input.length === 0) return files;
-  const fail = (file: MediaFile, error: string): void => {
-    outcome.failures.push({ relpath: file.relpath, variant: file.variant, instance: instance.id, error });
-  };
   const transformer = transformerFor(instance, registry);
   if (typeof transformer === 'string') {
     outcome.broken.push({ instance: instance.id, error: transformer });
-    for (const file of input) fail(file, transformer);
+    for (const file of input) failFile(outcome, instance, file, transformer);
     return files;
   }
-  const derived = new Map<MediaFile, MediaFile[]>();
-  const fallback = variantOfId(instance.id);
-  let warned = false;
-  for (const file of input) {
+  const groups = registry.transformers.get(instance.type)?.groups;
+  const run: InstanceRun = {
+    instance,
+    transformer,
+    outcome,
+    ctx,
+    derived: new Map(),
+    dropped: new Set(),
+    fallback: variantOfId(instance.id),
+    warned: false,
+    grouped: groups !== undefined,
+  };
+  for (const unit of unitsOf(input, groups, instance)) {
     if (ctx.cancelled()) break;
-    ctx.progress(0, file.relpath);
-    try {
-      const made = await transformFile(transformer, file, ctx);
-      if (nameUnnamed(made, fallback) && !warned) {
-        warned = true;
-        ctx.log('warn', `Transform "${instance.name}" (${instance.id}) gave a derived file no variant; using "${fallback}"`);
-      }
-      derived.set(file, made);
-    } catch (e) {
-      // Under a cancel, a throw (an aborted ffmpeg, a pulled card) is the cancel itself, not the file's failure.
-      if (ctx.cancelled()) break;
-      fail(file, messageOf(e));
-    }
+    if (!(await runUnit(run, unit))) break;
   }
   return files.flatMap((f) => {
-    const made = derived.get(f) ?? [];
+    if (run.dropped.has(f)) return [];
+    const made = run.derived.get(f) ?? [];
     if (made.length === 0) return [f];
     return instance.keep_original ? [f, ...made] : made;
   });
+}
+
+/**
+ * What the transform is called with, one call each: a file, or for a grouped type a group (R538). A group is formed from
+ * originals alone: a file an earlier instance derived is never a member.
+ */
+function unitsOf(input: MediaFile[], groups: TransformerType['groups'], instance: TransformInstance): MediaFile[][] {
+  if (groups === undefined) return input.map((f) => [f]);
+  return formGroups(input.filter((f) => f.derivedFrom === undefined), resolveGroup(groups, instance.group));
+}
+
+function failFile(outcome: TransformOutcome, instance: TransformInstance, file: MediaFile, error: string): void {
+  outcome.failures.push({ relpath: file.relpath, variant: file.variant, instance: instance.id, error });
+}
+
+/** The job-log line that lists a group (its first and last file in capture order). */
+const groupLine = (instance: TransformInstance, unit: readonly MediaFile[]): string =>
+  `Transform "${instance.name}" (${instance.id}): group of ${unit.length}, ${unit[0]!.relpath} to ${unit.at(-1)!.relpath}`;
+
+/**
+ * One unit: a file for a single-file type, a group for a grouped one. What it derived goes on the unit's first file (the merged
+ * file sits on the first file's row); a throw fails every file of the unit and their originals flow on. False when the job was cancelled.
+ */
+async function runUnit(run: InstanceRun, unit: MediaFile[]): Promise<boolean> {
+  const { ctx, instance } = run;
+  const first = unit[0]!;
+  ctx.progress(0, first.relpath);
+  if (run.grouped) ctx.log('info', groupLine(instance, unit));
+  try {
+    const made = await transformFiles(run.transformer, unit, ctx);
+    if (nameUnnamed(made, run.fallback) && !run.warned) {
+      run.warned = true;
+      ctx.log('warn', `Transform "${instance.name}" (${instance.id}) gave a derived file no variant; using "${run.fallback}"`);
+    }
+    run.derived.set(first, made);
+    if (run.grouped && !instance.keep_original && made.length > 0) dropMembers(run, unit, made[0]!);
+  } catch (e) {
+    // Under a cancel, a throw (an aborted ffmpeg, a pulled card) is the cancel itself, not the file's failure.
+    if (ctx.cancelled()) return false;
+    for (const file of unit) failFile(run.outcome, instance, file, messageOf(e));
+  }
+  return true;
+}
+
+/** The members after the first are replaced by the merged file `into`: they leave the files and are recorded for the importer. */
+function dropMembers(run: InstanceRun, unit: readonly MediaFile[], into: MediaFile): void {
+  const name = into.variant === undefined ? into.relpath : `${into.relpath} (${into.variant})`;
+  const merged = (run.outcome.merged ??= []);
+  for (const member of unit.slice(1)) {
+    run.dropped.add(member);
+    merged.push({ member, row: unit[0]!.fileRowId, into: name });
+  }
 }
 
 /**
@@ -153,26 +229,27 @@ function transformerFor(instance: TransformInstance, registry: PluginRegistry): 
 }
 
 /**
- * The files derived from `source`. Its input is read-only to the plugin, which gets a deep copy
- * (sidecars and capture time included), so nothing it writes there reaches the original; what it
- * hands back at the source's relpath and path is the original itself, which the stage keeps or
- * drops by `keep_original` (R125). Any other output is a derived file, even under the same relpath
- * (a derived file differs by path). A `{ path, role: 'sidecar' }` output is no file (R537): it is
- * recorded on the real `source` once the plugin has finished without a throw, so a failed file
- * keeps none of them.
+ * The files derived from `sources`: one file, or a group (R538). Its input is read-only to the plugin, which gets deep copies
+ * (sidecars and capture time included), so nothing it writes there reaches the originals; what it hands back at a member's
+ * relpath and path is that original itself, which the stage keeps or drops by `keep_original` (R125). Any other output is a
+ * derived file, even under the same relpath (a derived file differs by path), and sits on the first source's row. A
+ * `{ path, role: 'sidecar' }` output is no file (R537): it is recorded on the real first source once the plugin has finished
+ * without a throw, so a failed unit keeps none of them.
  */
-async function transformFile(transformer: Transformer, source: MediaFile, ctx: ExportContext): Promise<MediaFile[]> {
+async function transformFiles(transformer: Transformer, sources: readonly MediaFile[], ctx: ExportContext): Promise<MediaFile[]> {
+  const first = sources[0]!;
   const derived: MediaFile[] = [];
   const sidecars: string[] = [];
-  for await (const out of transformer.transform([structuredClone(source)], ctx)) {
+  const isOriginal = (out: Partial<MediaFile>): boolean => sources.some((s) => out.relpath === s.relpath && out.path === s.path);
+  for await (const out of transformer.transform(sources.map((s) => structuredClone(s)), ctx)) {
     if (isSidecarOutput(out)) {
       sidecars.push(await sidecarPath(out));
       continue;
     }
-    if (out.relpath === source.relpath && out.path === source.path) continue;
-    derived.push(await adopt(out, source));
+    if (isOriginal(out)) continue;
+    derived.push(await adopt(out, first));
   }
-  for (const sidecar of sidecars) attachSidecar(source, sidecar);
+  for (const sidecar of sidecars) attachSidecar(first, sidecar);
   return derived;
 }
 

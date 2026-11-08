@@ -14,9 +14,10 @@ export type FileStatus = (typeof FILE_STATUSES)[number];
  * of the job takes the file's kind (Immich takes no audio, R474): listed and counted as skipped, never a failure. `support`: a
  * file under a camera folder that is neither media nor a sidecar (MEDIAPRO.XML, LASTCLIP.TXT): listed as ignored, and copied
  * only by an exporter with `copy_all_files`. `duplicate`: the file's content is identical to a file already imported from the same camera body, in
- * this job or an earlier one (a dual-slot camera's mirrored copy); it is copied nowhere and its row names the twin.
+ * this job or an earlier one (a dual-slot camera's mirrored copy); it is copied nowhere and its row names the twin. `merged`: a grouped
+ * transform (a timelapse) replaced the file with a merged one on its group's first file's row (`keep_original` off); its row names that file.
  */
-export const FILE_REASONS = ['already_imported', 'at_destination', 'file_type', 'hidden', 'sidecar', 'support', 'read_error', 'not_received', 'not_taken', 'duplicate'] as const;
+export const FILE_REASONS = ['already_imported', 'at_destination', 'file_type', 'hidden', 'sidecar', 'support', 'read_error', 'not_received', 'not_taken', 'duplicate', 'merged'] as const;
 export type FileReason = (typeof FILE_REASONS)[number];
 
 export type DeviceState = 'detected' | 'not_camera' | 'ignored' | 'waiting' | 'importing' | 'done' | 'error';

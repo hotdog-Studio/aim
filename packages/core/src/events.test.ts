@@ -26,6 +26,9 @@ describe('FILE_REASONS', () => {
   it('has a reason for a file identical to one already imported from the same camera body', () => {
     expect(FILE_REASONS).toContain('duplicate');
   });
+  it('has a reason for a group member a merged file replaced', () => {
+    expect(FILE_REASONS).toContain('merged');
+  });
 });
 
 describe('request schemas', () => {

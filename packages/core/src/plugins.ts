@@ -2,7 +2,8 @@ import type { z } from 'zod';
 import type { WallClock, TokenContext } from './layout/tokens.ts';
 import type { MediaKind } from './media.ts';
 import type { NotifyEvent } from './notifications.ts';
-import type { AppSettings } from './settings.ts';
+import { GroupSettingsSchema } from './settings.ts';
+import type { AppSettings, GroupSettings } from './settings.ts';
 
 /**
  * `sourcePath`: where the file was read from before any exporter moved `path` (the card path, or
@@ -18,8 +19,13 @@ import type { AppSettings } from './settings.ts';
  * `derivedSidecars`: files a transform made for this file (a metadata stamp's `.xmp`), as absolute paths in the job's work dir (R537).
  * Every exporter that copies files copies them beside the file under its stem, whatever its `sidecars` option says, and one replaces a
  * card sidecar of the same name; the stage sets them on the file the transform was given, never on a derived file of their own.
+ * `bracket`: what the capture tells about bracketing (Task 109), read with the dates. `kind`, `index` (the shot's place in the series,
+ * as the maker numbers it) and `size` (the series' length) come from the maker's bracketing tags and are present only when the camera
+ * says the shot is bracketed; `ev` is the exposure compensation (the bracket's offset for the shot), kept for any photo that has one,
+ * which is what the "same second, different exposure compensation" fallback of `by: 'bracket'` groups on.
  */
-export interface MediaFile { path: string; sourcePath?: string; relpath: string; size: number; mtime: number; taken_at?: string; taken?: WallClock; camera?: string; make?: string; body?: string; kind: MediaKind; checksum?: string; sha1?: string; fileRowId: number; sidecars?: string[]; derivedSidecars?: string[]; cameraProxy?: string; support?: true; derivedFrom?: string; variant?: string }
+export interface MediaBracket { kind?: 'exposure' | 'focus'; index?: number; size?: number; ev?: number }
+export interface MediaFile { path: string; sourcePath?: string; relpath: string; size: number; mtime: number; taken_at?: string; taken?: WallClock; camera?: string; make?: string; body?: string; kind: MediaKind; checksum?: string; sha1?: string; fileRowId: number; sidecars?: string[]; derivedSidecars?: string[]; cameraProxy?: string; support?: true; derivedFrom?: string; variant?: string; bracket?: MediaBracket }
 export interface FileResult { file: MediaFile; status: 'done' | 'skipped' | 'failed'; location?: string; verified?: boolean; error?: string }
 /**
  * A `failed` result whose `error` starts with this was caused by reading the source (the card),
@@ -83,7 +89,33 @@ export interface SidecarOutput { path: string; role: 'sidecar' }
 /** Whether a transform's output is a sidecar (`role: 'sidecar'`) rather than a file. */
 export const isSidecarOutput = (out: MediaFile | SidecarOutput): out is SidecarOutput => (out as { role?: unknown }).role === 'sidecar';
 export interface Transformer { transform(files: MediaFile[], ctx: ExportContext): AsyncIterable<MediaFile | SidecarOutput> }
+/**
+ * The group settings a transform type starts from (R538): each field is the default of an instance that leaves it out of its own
+ * `group`. A type with no `max_gap_s` here forms its sequences with the automatic gap (see `resolveGroup`).
+ */
+export type GroupDefaults = GroupSettings;
+/** A grouped transform's settings once every layer is applied. `max_gap_s` undefined is the automatic gap: 1.5 times the median interval of the run. */
+export interface ResolvedGroup { by: NonNullable<GroupSettings['by']>; max_gap_s?: number; min_files: number; same_camera: boolean }
+/** What a grouped type with `groups: true` starts from (the plan's values; an object `groups` that names no gap forms its sequences with the automatic one). */
+const GROUP_FALLBACK = { by: 'sequence', max_gap_s: 2, min_files: 3, same_camera: true } as const;
+/** An instance's `group` settings over its type's `groups` over the plan's, field by field (R538). */
+export function resolveGroup(groups: true | GroupDefaults, instance?: GroupSettings): ResolvedGroup {
+  const type: GroupDefaults = groups === true ? GROUP_FALLBACK : groups;
+  const max_gap_s = instance?.max_gap_s ?? type.max_gap_s;
+  return {
+    by: instance?.by ?? type.by ?? GROUP_FALLBACK.by,
+    ...(max_gap_s === undefined ? {} : { max_gap_s }),
+    min_files: instance?.min_files ?? type.min_files ?? GROUP_FALLBACK.min_files,
+    same_camera: instance?.same_camera ?? type.same_camera ?? GROUP_FALLBACK.same_camera,
+  };
+}
 export interface TransformerType<C extends z.ZodType = z.ZodType> { pluginKind: 'transformer'; typeId: string; displayName: string; config: C; create(instanceId: string, config: z.infer<C>): Transformer;
+  /**
+   * Optional (R538): the type takes groups of files. `true` or an object of defaults; the stage then forms groups of the files an
+   * instance applies to (the instance's `group` settings over these) and calls `transform(group, ctx)` once per group, not per file.
+   * A file in no group is not transformed; it flows on as it was.
+   */
+  groups?: true | GroupDefaults;
   /**
    * Optional (R533): problems with a config that passed its schema, judged against the settings being saved (a built-in
    * transform's path option is checked against the allowed roots). Called by `POST /settings/validate` for every instance
@@ -138,8 +170,8 @@ export type PluginType = ExporterType | TransformerType | NotifierType | SourceT
 export type PluginKind = 'exporter' | 'transformer' | 'notifier' | 'source';
 /** A plugin file that failed to load, or a type whose config schema cannot be described. */
 export interface PluginLoadError { file: string; error: string }
-/** A plugin type as the worker's `GET /plugins` describes it; `schema` is its config's input JSON Schema, secret fields marked `secret: true`; `capabilities` is a source type's (absent for the other kinds). */
-export interface PluginDescription { kind: PluginKind; typeId: string; displayName: string; schema: Record<string, unknown>; producesLocalCopy: boolean; supportsTest: boolean; builtin: boolean; capabilities?: SourceCapabilities }
+/** A plugin type as the worker's `GET /plugins` describes it; `schema` is its config's input JSON Schema, secret fields marked `secret: true`; `capabilities` is a source type's (absent for the other kinds); `groups` a transform type's, when it takes groups (R538). */
+export interface PluginDescription { kind: PluginKind; typeId: string; displayName: string; schema: Record<string, unknown>; producesLocalCopy: boolean; supportsTest: boolean; builtin: boolean; capabilities?: SourceCapabilities; groups?: true | GroupDefaults }
 
 function isPluginOfKind(x: unknown, kind: string): boolean {
   if (typeof x !== 'object' || x === null || Array.isArray(x)) return false;
@@ -154,7 +186,12 @@ function isPluginOfKind(x: unknown, kind: string): boolean {
 export function isExporterType(x: unknown): x is ExporterType { return isPluginOfKind(x, 'exporter'); }
 /** A transformer type may also have a `validate` hook, a function when present. */
 export function isTransformerType(x: unknown): x is TransformerType {
-  return isPluginOfKind(x, 'transformer') && hasOptionalFunction(x, 'validate');
+  return isPluginOfKind(x, 'transformer') && hasOptionalFunction(x, 'validate') && hasValidGroups(x);
+}
+/** `groups` is absent, `true`, or an object that is a valid `group` (R538); a drop-in's wrong `groups` fails the type at load. */
+function hasValidGroups(x: unknown): boolean {
+  const groups = (x as Record<string, unknown>).groups;
+  return groups === undefined || groups === true || GroupSettingsSchema.safeParse(groups).success;
 }
 function hasOptionalFunction(x: unknown, key: string): boolean {
   const value = (x as Record<string, unknown>)[key];

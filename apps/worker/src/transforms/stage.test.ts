@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { exportResults, importedFiles, jobFiles, jobLog, jobs } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import type { NotifyEvent } from '@aim/core/notifications';
-import type { ExporterType, MediaFile, TransformerType } from '@aim/core/plugins';
+import type { ExporterType, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
 import { TransformInstanceSchema } from '@aim/core/settings';
 import type { TransformInstance } from '@aim/core/settings';
 import { copyCard, fixtureCard } from '../../../../test/helpers/cards.ts';
@@ -623,6 +623,288 @@ describe('runTransforms', () => {
   });
 });
 
+describe('grouped transforms (R538)', () => {
+  let ctx: TestExportContext;
+  let dir: string;
+  /** Each `transform` call of the merge types: the relpaths of the files it was given. */
+  let calls: string[][];
+  let registry: PluginRegistry;
+
+  /**
+   * A grouped type: yields every file it was given, then one `<first stem>.merged.jpg` in the work dir holding the files'
+   * contents joined, the `merged` variant, as a timelapse or a pano would; `throws` fails the whole group after the originals.
+   */
+  const merge = (typeId: string, groups: TransformerType['groups'], mode: 'merge' | 'throws' | 'sidecar' = 'merge'): TransformerType => ({
+    pluginKind: 'transformer',
+    typeId,
+    displayName: typeId,
+    config: z.object({}),
+    groups,
+    create: () => ({
+      transform: async function* (files, c) {
+        calls.push(files.map((f) => f.relpath));
+        await mkdir(c.workDir, { recursive: true });
+        yield* files;
+        if (mode === 'throws') throw new Error('merge failed');
+        const out = path.join(c.workDir, `${path.parse(files[0]!.path).name}.merged.jpg`);
+        await writeFile(out, (await Promise.all(files.map((f) => readFile(f.path, 'utf8')))).join('+'));
+        yield { path: out, relpath: files[0]!.relpath, variant: 'merged' } as MediaFile;
+        if (mode === 'sidecar') {
+          const xmp = path.join(c.workDir, `${path.parse(files[0]!.path).name}.merged.xmp`);
+          await writeFile(xmp, '<x:xmpmeta/>');
+          yield { path: xmp, role: 'sidecar' };
+        }
+      },
+    }),
+  });
+
+  /** A grouped type with the transform a test spells out. */
+  const custom = (typeId: string, transform: Transformer['transform']): TransformerType => ({ ...merge(typeId, true), create: () => ({ transform }) });
+
+  /** A photo captured `at` seconds after 14:30:00, on disk with its name (without the extension) as contents. */
+  async function photo(name: string, at: number | undefined, patch: Partial<MediaFile> = {}): Promise<MediaFile> {
+    const file = path.join(dir, name);
+    await writeFile(file, name.split('.')[0]!);
+    const taken = at === undefined ? undefined : { year: 2026, month: 10, day: 23, hour: 14, minute: 30 + Math.floor(at / 60), second: at % 60 };
+    return {
+      path: file,
+      relpath: `${DCIM}/${name}`,
+      size: name.length,
+      mtime: 1_761_229_801_000,
+      kind: 'photo',
+      fileRowId: Number(/\d+/.exec(name)?.[0] ?? 0),
+      ...(taken === undefined ? {} : { taken, taken_at: '2026-10-23T14:30:00' }),
+      camera: 'ILCE-7M4',
+      make: 'Sony',
+      ...patch,
+    };
+  }
+
+  /** Photos P<from>.., `every` seconds apart. */
+  const run = (n: number, every = 1, from = 1): Promise<MediaFile[]> =>
+    Promise.all(Array.from({ length: n }, (_, i) => photo(`P${from + i}.JPG`, (from + i - 1) * every)));
+
+  /** A run hours later, so it is a group of its own. */
+  const later = async (n: number, from: number): Promise<MediaFile[]> =>
+    (await run(n, 1, from)).map((f) => ({ ...f, taken: { ...f.taken!, hour: 18 } }));
+
+  const grouped = (patch: Record<string, unknown> = {}): TransformInstance => transform({ id: 'tl', type: 'merge', name: 'Merge', ...patch });
+  const rel = (...ns: number[]): string[] => ns.map((n) => `${DCIM}/P${n}.JPG`);
+
+  beforeAll(() => {
+    registry = new PluginRegistry();
+    registry.register(merge('merge', true));
+    registry.register(merge('merge-auto', { by: 'sequence', min_files: 4 }));
+    registry.register(merge('merge-throws', true, 'throws'));
+    registry.register(merge('merge-sidecar', true, 'sidecar'));
+    registry.register(custom('merge-nothing', async function* (f) { yield* f; }));
+    registry.register(
+      custom('merge-first-throws', async function* (f) {
+        yield* f;
+        if (f[0]!.relpath.endsWith('P1.JPG')) throw new Error('only the first');
+      }),
+    );
+    registry.register(
+      custom('merge-meddler', async function* (f) {
+        for (const file of f) file.taken!.year = 1999;
+        yield* [];
+      }),
+    );
+    registry.register(
+      custom('merge-cancel', async function* (f, c) {
+        calls.push(f.map((x) => x.relpath));
+        (c as TestExportContext).cancel();
+        yield* [];
+        throw new Error('This operation was aborted');
+      }),
+    );
+    registry.register({
+      pluginKind: 'transformer',
+      typeId: 'single',
+      displayName: 'Single',
+      config: z.object({}),
+      create: () => ({
+        transform: async function* (files, c) {
+          calls.push(files.map((f) => f.relpath));
+          yield* files;
+          await mkdir(c.workDir, { recursive: true });
+          const out = path.join(c.workDir, `${path.parse(files[0]!.path).name}.single.jpg`);
+          await writeFile(out, 'single');
+          yield { path: out, relpath: files[0]!.relpath, variant: 'single' } as MediaFile;
+        },
+      }),
+    });
+  });
+
+  beforeEach(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'aim-stage-groups-'));
+    ctx = makeTestContext();
+    ctx.workDir = path.join(ctx.workDir, 'job');
+    calls = [];
+  });
+
+  afterEach(async () => {
+    await ctx.cleanup();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('calls the transform once per group with the group in capture order, and puts the merged file on the first file’s row', async () => {
+    // Listed out of order: capture time orders the group, not the input.
+    const files = await run(4);
+    const out = await runTransforms([grouped()], registry, [files[2]!, files[0]!, files[3]!, files[1]!], ctx);
+
+    expect(calls).toEqual([rel(1, 2, 3, 4)]);
+    expect(out.failures).toEqual([]);
+    const merged = out.files.filter((f) => f.variant === 'merged');
+    expect(merged).toHaveLength(1);
+    expect(merged[0]).toMatchObject({
+      path: path.join(ctx.workDir, 'P1.merged.jpg'),
+      relpath: `${DCIM}/P1.JPG`,
+      derivedFrom: `${DCIM}/P1.JPG`,
+      fileRowId: 1,
+      variant: 'merged',
+      taken: files[0]!.taken,
+      kind: 'photo',
+    });
+    expect(await readFile(merged[0]!.path, 'utf8')).toBe('P1+P2+P3+P4');
+    // keep_original is on: every member goes on, the merged file follows the first.
+    expect(out.files.map((f) => path.basename(f.path))).toEqual(['P3.JPG', 'P1.JPG', 'P1.merged.jpg', 'P4.JPG', 'P2.JPG']);
+    expect(out.merged).toBeUndefined();
+  });
+
+  it('drops the members the merge replaces when keep_original is off, and names them with the merged file', async () => {
+    const files = await run(4);
+    const out = await runTransforms([grouped({ keep_original: false })], registry, files, ctx);
+
+    expect(out.files.map((f) => [path.basename(f.path), f.fileRowId])).toEqual([['P1.merged.jpg', 1]]);
+    expect(out.merged).toEqual(files.slice(1).map((member) => ({ member, row: 1, into: `${DCIM}/P1.JPG (merged)` })));
+  });
+
+  it('keeps every member when keep_original is off but the group made nothing', async () => {
+    const files = await run(3);
+    const out = await runTransforms([grouped({ type: 'merge-nothing', keep_original: false })], registry, files, ctx);
+    expect(out.files).toEqual(files);
+    expect(out.merged).toBeUndefined();
+  });
+
+  it('fails every member of a group whose transform throws, and lets their originals flow on', async () => {
+    const files = await run(3);
+    const out = await runTransforms([grouped({ type: 'merge-throws', keep_original: false })], registry, files, ctx);
+
+    expect(out.failures).toEqual(files.map((f) => ({ relpath: f.relpath, variant: undefined, instance: 'tl', error: 'merge failed' })));
+    expect(out.files).toEqual(files);
+    expect(out.merged).toBeUndefined();
+  });
+
+  it('fails only the group that threw: another group of the same instance still goes through', async () => {
+    const files = [...(await run(3)), ...(await later(3, 101))];
+    const out = await runTransforms([grouped({ type: 'merge-first-throws' })], registry, files, ctx);
+    expect(out.failures.map((f) => f.relpath)).toEqual(rel(1, 2, 3));
+    expect(out.files).toEqual(files);
+  });
+
+  it('passes files in no group through: a group below min_files dissolves and the transform is not called for it', async () => {
+    const out = await runTransforms([grouped()], registry, [...(await run(2)), ...(await later(3, 101))], ctx);
+    expect(calls).toEqual([rel(101, 102, 103)]);
+    expect(out.files.map((f) => path.basename(f.path))).toEqual(['P1.JPG', 'P2.JPG', 'P101.JPG', 'P101.merged.jpg', 'P102.JPG', 'P103.JPG']);
+  });
+
+  it('takes the type’s defaults, then the instance’s group settings over them', async () => {
+    const files = await run(3);
+    // merge-auto asks for 4 files: three do not form a group; the instance asks for 3.
+    await runTransforms([grouped({ type: 'merge-auto' })], registry, files, ctx);
+    expect(calls).toEqual([]);
+    await runTransforms([grouped({ type: 'merge-auto', group: { min_files: 3 } })], registry, files, ctx);
+    expect(calls).toEqual([rel(1, 2, 3)]);
+  });
+
+  it('forms its groups by sequence, folder and bracket as the instance says', async () => {
+    const at = (n: number, patch: Partial<MediaFile>): Promise<MediaFile> => photo(`B${n}.JPG`, 0, { relpath: `DCIM/101/B${n}.JPG`, ...patch });
+    const bracketed = await Promise.all([1, 2, 3].map((n) => at(n, { bracket: { kind: 'exposure', index: n, ev: n - 2 } })));
+    const far = await photo('F1.JPG', 4000, { relpath: 'DCIM/101/F1.JPG' });
+    const all = [...bracketed, far];
+    const group = async (settings: Record<string, unknown>): Promise<string[][]> => {
+      calls = [];
+      await runTransforms([grouped({ group: settings })], registry, all, ctx);
+      return calls;
+    };
+    expect(await group({ by: 'bracket' })).toEqual([bracketed.map((f) => f.relpath)]);
+    expect(await group({ by: 'folder', min_files: 4 })).toEqual([all.map((f) => f.relpath)]);
+    expect(await group({ by: 'sequence', max_gap_s: 5 })).toEqual([bracketed.map((f) => f.relpath)]);
+  });
+
+  it('forms an automatic gap from the median interval when no gap is set anywhere', async () => {
+    const files = [...(await run(30, 10)), ...(await later(30, 31))];
+    await runTransforms([grouped({ type: 'merge-auto', group: { min_files: 24 } })], registry, files, ctx);
+    expect(calls.map((c) => c.length)).toEqual([30, 30]);
+  });
+
+  it('keeps cameras apart with same_camera on, and merges across them when it is off', async () => {
+    const files = await Promise.all([1, 2, 3, 4, 5, 6].map((n) => photo(`P${n}.JPG`, n - 1, { camera: n % 2 === 1 ? 'A' : 'B' })));
+    await runTransforms([grouped()], registry, files, ctx);
+    expect(calls).toEqual([rel(1, 3, 5), rel(2, 4, 6)]);
+    calls = [];
+    await runTransforms([grouped({ group: { same_camera: false } })], registry, files, ctx);
+    expect(calls).toEqual([rel(1, 2, 3, 4, 5, 6)]);
+  });
+
+  it('never puts a derived file in a group: only what the instance applies to and no earlier instance made', async () => {
+    const files = await run(3);
+    const out = await runTransforms(
+      [transform({ id: 'one', type: 'single', name: 'Single', apply_to: { kinds: ['photo'] } }), grouped()],
+      registry,
+      files,
+      ctx,
+    );
+    // The single-file type ran once per file; the grouped one got the three originals, not the three `single` copies.
+    expect(calls).toEqual([rel(1), rel(2), rel(3), rel(1, 2, 3)]);
+    expect(out.files.filter((f) => f.variant === 'single')).toHaveLength(3);
+    expect(out.files.filter((f) => f.variant === 'merged')).toHaveLength(1);
+  });
+
+  it('leaves a single-file type exactly as it was: one call per file, whatever group settings its instance carries', async () => {
+    const files = await run(4);
+    const out = await runTransforms([transform({ id: 'one', type: 'single', name: 'Single', group: { by: 'folder', min_files: 2 } })], registry, files, ctx);
+    expect(calls).toEqual(files.map((f) => [f.relpath]));
+    expect(out.files.filter((f) => f.variant === 'single')).toHaveLength(4);
+  });
+
+  it('hands the plugin copies of the group’s files, and reports progress at the first file', async () => {
+    const files = await run(3);
+    const before = structuredClone(files);
+    await runTransforms([grouped({ type: 'merge-meddler' })], registry, files, ctx);
+    expect(files).toEqual(before);
+    expect(ctx.progressCalls).toEqual([[0, `${DCIM}/P1.JPG`]]);
+  });
+
+  it('lists each group in the job log', async () => {
+    await runTransforms([grouped()], registry, await run(3), ctx);
+    expect(ctx.logs).toEqual([`info: Transform "Merge" (tl): group of 3, ${DCIM}/P1.JPG to ${DCIM}/P3.JPG`]);
+  });
+
+  it('attaches a sidecar the group’s transform yields to the first file', async () => {
+    const files = await run(3);
+    const out = await runTransforms([grouped({ type: 'merge-sidecar' })], registry, files, ctx);
+    expect(out.failures).toEqual([]);
+    expect(files[0]!.derivedSidecars).toEqual([path.join(ctx.workDir, 'P1.merged.xmp')]);
+    expect(files[1]!.derivedSidecars).toBeUndefined();
+  });
+
+  it('records no failure for a group whose transform aborts once the job is cancelled, and stops before the next group', async () => {
+    const files = [...(await run(3)), ...(await later(3, 101))];
+    const out = await runTransforms([grouped({ type: 'merge-cancel' })], registry, files, ctx);
+    expect(out.failures).toEqual([]);
+    expect(calls).toHaveLength(1);
+    expect(out.files).toEqual(files);
+  });
+
+  it('breaks the instance for an unknown type exactly as for a single-file one, failing every file it applies to', async () => {
+    const out = await runTransforms([grouped({ type: 'no-such-type' })], registry, await run(3), ctx);
+    expect(out.broken).toEqual([{ instance: 'tl', error: 'Unknown transformer type "no-such-type"' }]);
+    expect(out.failures).toHaveLength(3);
+  });
+});
+
 const BASIC_ORIGINALS = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.ARW', 'DSC00003.JPG', 'MOV00004.MP4'].map(
   (name) => `originals/${name}`,
 );
@@ -630,7 +912,7 @@ const BASIC_ORIGINALS = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.ARW', 'DSC000
 describe('transforms through the worker', { timeout: 30_000 }, () => {
   const CARDS = [
     'proxy', 'dropped', 'flaky', 'ghost', 'clash', 'refused', 'phase', 'nameless', 'still', 'cased', 'spaced',
-    'proxied-flaky', 'stills', 'cut', 'again', 'stamped',
+    'proxied-flaky', 'stills', 'cut', 'again', 'stamped', 'merged', 'merged-kept', 'merge-fails',
   ];
   let worker: TestWorker;
   /** What the recorder instance was given: each file as it reached it, and its row's status once reported. */
@@ -710,6 +992,25 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
       },
     }),
   };
+
+  /** A grouped type: one `merged` JPEG per card folder of three or more files, holding the files' bytes joined; `fail` throws after it. */
+  const merger = (typeId: string, fail = false): TransformerType => ({
+    pluginKind: 'transformer',
+    typeId,
+    displayName: typeId,
+    config: z.object({}),
+    groups: { by: 'folder', min_files: 3 },
+    create: () => ({
+      transform: async function* (files, ctx) {
+        yield* files;
+        if (fail) throw new Error('merge failed');
+        await mkdir(ctx.workDir, { recursive: true });
+        const out = path.join(ctx.workDir, 'merged.jpg');
+        await writeFile(out, Buffer.concat(await Promise.all(files.map((f) => readFile(f.path)))));
+        yield { path: out, relpath: files[0]!.relpath, variant: 'merged' } as MediaFile;
+      },
+    }),
+  });
 
   /** Writes two JPEG stills of each file, both the `still` variant, under relpaths of their own. */
   const twoStills: TransformerType = {
@@ -848,6 +1149,8 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     worker.plugins.register(derivedRecorder);
     worker.plugins.register(cutter);
     worker.plugins.register(sidecarMaker('stamp'));
+    worker.plugins.register(merger('merger'));
+    worker.plugins.register(merger('merger-fails', true));
     await worker.waitFor(
       (s) => CARDS.every((n) => s.devices.some((d) => d.id === `fake-${n}` && d.state === 'waiting')),
       15_000,
@@ -1168,5 +1471,58 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     // The stored byte figures count rows, as for derived media: the sidecars add none to either.
     expect(job.bytes_done).toBe(job.bytes_total);
     expect(filesOf(job.id).some((f) => f.relpath?.endsWith('.xmp'))).toBe(false);
+  });
+
+  const mergerInstance = (patch: Record<string, unknown> = {}): Record<string, unknown> => ({
+    id: 'merge',
+    type: 'merger',
+    name: 'Merge',
+    apply_to: { kinds: ['photo'], extensions: ['jpg'] },
+    ...patch,
+  });
+  const rowOf = (jobId: number, relpath: string) => filesOf(jobId).find((f) => f.relpath === relpath)!;
+
+  it('exports a merged file on the first file’s row and settles the members it replaced as skipped / merged (R538)', async () => {
+    const root = path.join(worker.configDir, 'nas-merged');
+    configure([nas(root)], [mergerInstance({ keep_original: false })]);
+    const job = await importCard('fake-merged');
+
+    expect(job).toMatchObject({ status: 'success', message: null, files_failed: 0 });
+    // The merge sits where the first JPEG would, under its variant; the RAW and the clip are not in the group.
+    expect(await tree(root)).toEqual(['merged/DSC00001.JPG', 'originals/DSC00003.ARW', 'originals/MOV00004.MP4']);
+    const first = rowOf(job.id, `${DCIM}/DSC00001.JPG`);
+    expect(first.status).toBe('imported');
+    expect(resultsOf(job.id, first.id)).toEqual([['nas', 'done', `merged:${path.join(root, 'merged', 'DSC00001.JPG')}`]]);
+    for (const name of ['DSC00002.JPG', 'DSC00003.JPG']) {
+      const member = rowOf(job.id, `${DCIM}/${name}`);
+      expect([member.status, member.reason, member.error]).toEqual(['skipped', 'merged', `${DCIM}/DSC00001.JPG (merged)`]);
+      expect(resultsOf(job.id, member.id)).toEqual([]);
+    }
+    expect(job.files_skipped).toBeGreaterThanOrEqual(2);
+    expect(logOf(job.id).some((l) => l.includes(`group of 3, ${DCIM}/DSC00001.JPG to ${DCIM}/DSC00003.JPG`))).toBe(true);
+    // The merged members count as imported in the dedupe index once the first file's row landed: a second job has nothing new.
+    const again = await importCard('fake-merged');
+    expect(again).toMatchObject({ status: 'success', files_done: 0 });
+  });
+
+  it('keeps every original beside the merged file when keep_original is on', async () => {
+    const root = path.join(worker.configDir, 'nas-merged-kept');
+    configure([nas(root)], [mergerInstance()]);
+    const job = await importCard('fake-merged-kept');
+
+    expect(job).toMatchObject({ status: 'success', files_done: 5, files_failed: 0 });
+    expect(await tree(root)).toEqual(['merged/DSC00001.JPG', ...BASIC_ORIGINALS]);
+    expect(filesOf(job.id).some((f) => f.reason === 'merged')).toBe(false);
+  });
+
+  it('fails every member of a group whose merge throws, ends partial, and still exports the originals', async () => {
+    const root = path.join(worker.configDir, 'nas-merge-fails');
+    configure([nas(root)], [mergerInstance({ type: 'merger-fails', keep_original: false })]);
+    const job = await importCard('fake-merge-fails');
+
+    expect(job.status).toBe('partial');
+    expect(await tree(root)).toEqual(BASIC_ORIGINALS);
+    expect(logOf(job.id).filter((l) => l.includes('failed for') && l.includes('merge failed'))).toHaveLength(3);
+    expect(filesOf(job.id).some((f) => f.reason === 'merged')).toBe(false);
   });
 });

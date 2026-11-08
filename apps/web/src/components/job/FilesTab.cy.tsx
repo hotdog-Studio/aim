@@ -514,6 +514,18 @@ describe('<FilesTab>', () => {
     cy.get('#file-11 p.font-mono').should('not.exist');
   });
 
+  it('says in its details which merged file replaced a group member, and shows no failure for it', () => {
+    const member = file({ id: 12, relpath: 'DCIM/100A/IMG_0002.JPG', status: 'skipped', reason: 'merged', error: 'DCIM/100A/IMG_0001.timelapse.mp4 (timelapse)', previous_job_id: null });
+    cy.intercept(FILES, { body: page([member]) });
+    cy.intercept({ method: 'GET', pathname: '/api/jobs/1/files/12' }, { body: member }).as('member');
+    mountTab();
+    cy.get('#file-12').contains('merged');
+    cy.get('#file-12').contains('See details…').click();
+    cy.wait('@member');
+    cy.get('#file-12').should('contain.text', 'Merged into DCIM/100A/IMG_0001.timelapse.mp4 (timelapse)');
+    cy.get('#file-12 p.font-mono').should('not.exist');
+  });
+
   it('shows a failed detail fetch inline', () => {
     cy.intercept(FILES, { body: page([file()]) });
     cy.intercept({ method: 'GET', pathname: '/api/jobs/1/files/7' }, { statusCode: 404, body: { error: 'File not found' } });

@@ -46,6 +46,23 @@ const bothKinds = (): MediaKind[] => ['photo', 'video'];
 // The kinds a transform can be limited to: every MediaKind (a typo or a kind dropped from MediaKind fails to compile).
 const KINDS = ['photo', 'video', 'audio'] as const satisfies readonly MediaKind[];
 
+/** How a grouped transform (Task 109, R538) forms its groups: consecutive shots, the camera's bracketing data, or one card folder. */
+export const GROUP_BY = ['sequence', 'bracket', 'folder'] as const;
+export type GroupBy = (typeof GROUP_BY)[number];
+
+/**
+ * A grouped transform's `group` settings (R538). Every field is optional and falls back to the transform type's own defaults, then
+ * to `resolveGroup`'s: `by` sequence, `min_files` 3, `same_camera` on. `max_gap_s` (the largest gap between neighbours, in seconds)
+ * absent means auto, 1.5 times the median interval of the run, unless the type declares a gap.
+ */
+export const GroupSettingsSchema = z.object({
+  by: z.enum(GROUP_BY).optional(),
+  max_gap_s: z.number().positive().optional(),
+  min_files: z.number().int().min(2).optional(),
+  same_camera: z.boolean().optional(),
+});
+export type GroupSettings = z.infer<typeof GroupSettingsSchema>;
+
 export const TransformInstanceSchema = ExporterInstanceSchema.extend({
   // Function defaults: zod clones a value default only shallowly, so a literal
   // here would share one `kinds` array between every parsed instance.
@@ -54,6 +71,8 @@ export const TransformInstanceSchema = ExporterInstanceSchema.extend({
     extensions: z.array(z.string()).optional(),
   }).default(() => ({ kinds: bothKinds() })),
   keep_original: z.boolean().default(true),
+  /** Only for a transform type that takes groups (`TransformerType.groups`); the web shows these fields for such a type alone. */
+  group: GroupSettingsSchema.optional(),
 });
 
 export const NotifierInstanceSchema = z.object({

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
-import { isExporterType, isTransformerType, isNotifierType, isSourceType, takesOf, BusyError, CAMERA_BUSY_MESSAGE, DEFAULT_TAKES } from './plugins.ts';
+import { isExporterType, isTransformerType, isNotifierType, isSourceType, takesOf, resolveGroup, BusyError, CAMERA_BUSY_MESSAGE, DEFAULT_TAKES } from './plugins.ts';
 
 const exporter = { pluginKind: 'exporter', typeId: 'x', displayName: 'X', config: z.object({}), create() { return {}; } };
 
@@ -35,6 +35,15 @@ describe('plugin type guards', () => {
     expect(isTransformerType({ ...transformer, validate: () => [] })).toBe(true);
     expect(isTransformerType({ ...transformer, validate: async () => [] })).toBe(true);
     expect(isTransformerType({ ...transformer, validate: 'yes' })).toBe(false);
+  });
+  it('accepts a transformer type whose groups is true or valid defaults (R538), and refuses any other value', () => {
+    const transformer = { ...exporter, pluginKind: 'transformer' };
+    expect(isTransformerType({ ...transformer, groups: true })).toBe(true);
+    expect(isTransformerType({ ...transformer, groups: { by: 'sequence', min_files: 24 } })).toBe(true);
+    expect(isTransformerType({ ...transformer, groups: {} })).toBe(true);
+    for (const groups of [false, 'yes', 1, null, { by: 'burst' }, { max_gap_s: 0 }, { min_files: 1 }]) {
+      expect(isTransformerType({ ...transformer, groups })).toBe(false);
+    }
   });
   it('does not throw on null, primitives or arrays', () => {
     for (const v of [null, undefined, 1, 'a', true, [], [exporter]]) {
@@ -85,5 +94,24 @@ describe('isSourceType', () => {
   });
   it('does not throw on null, primitives or arrays', () => {
     for (const v of [null, undefined, 1, 'a', true, [], [source]]) expect(isSourceType(v)).toBe(false);
+  });
+});
+
+describe('resolveGroup (R538)', () => {
+  it("gives a type with groups: true the plan's values, a 2 s gap included", () => {
+    expect(resolveGroup(true)).toEqual({ by: 'sequence', max_gap_s: 2, min_files: 3, same_camera: true });
+  });
+  it('leaves the gap automatic for a type that names none, and takes the rest from the plan', () => {
+    expect(resolveGroup({ by: 'sequence', min_files: 24 })).toEqual({ by: 'sequence', min_files: 24, same_camera: true });
+    expect(resolveGroup({})).toEqual({ by: 'sequence', min_files: 3, same_camera: true });
+  });
+  it("lets the instance's fields override the type's one by one", () => {
+    expect(resolveGroup({ by: 'sequence', max_gap_s: 5, min_files: 24 }, { min_files: 10, same_camera: false })).toEqual({
+      by: 'sequence',
+      max_gap_s: 5,
+      min_files: 10,
+      same_camera: false,
+    });
+    expect(resolveGroup(true, { by: 'folder', max_gap_s: 9 })).toEqual({ by: 'folder', max_gap_s: 9, min_files: 3, same_camera: true });
   });
 });

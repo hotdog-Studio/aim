@@ -99,6 +99,11 @@ export interface PendingFile {
    * `twin` is the file of this job it is identical to; the duplicate enters the dedupe index only if that one landed.
    */
   duplicate?: { readonly of: string; readonly job?: number; readonly twin?: PendingFile };
+  /**
+   * Set when a grouped transform replaced the file with a merged one on the group's first file's row (`twin`): the row is
+   * `skipped` / `merged` and nothing of it is exported. It enters the dedupe index once the first file's row landed.
+   */
+  merged?: { readonly twin: PendingFile };
 }
 
 /** What the mounting phase established. */

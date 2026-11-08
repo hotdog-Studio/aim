@@ -131,7 +131,7 @@ function FileDetail({ file, exporters }: Readonly<{ file: JobFileItem; exporters
           </tbody>
         </table>
       )}
-      {file.error && file.reason !== 'duplicate' && <p className={`font-mono whitespace-pre-wrap ${ERROR}`}>{file.error}</p>}
+      {file.error && file.reason !== 'duplicate' && file.reason !== 'merged' && <p className={`font-mono whitespace-pre-wrap ${ERROR}`}>{file.error}</p>}
     </div>
   );
 }
@@ -144,6 +144,9 @@ function duplicateText(item: JobFileItem): string {
   const twin = item.error ?? 'another file';
   return item.previous_job_id === null ? `Identical to ${twin} in this job` : `Identical to ${twin}, already imported`;
 }
+
+/** Why a group member has no copy of its own: a grouped transform (a timelapse) replaced it with a merged file, which its row names. */
+const mergedText = (item: JobFileItem): string => `Merged into ${item.error ?? 'a file of its group'}`;
 
 /**
  * One file on one line: path, size, state and reason. "See details…" expands under it and
@@ -195,6 +198,7 @@ export function FileRow({ item, exporters }: Readonly<{ item: JobFileItem; expor
           )}
           {item.reason === 'not_taken' && <p>No exporter of this job takes this kind of file.</p>}
           {item.reason === 'duplicate' && <p>{duplicateText(item)}</p>}
+          {item.reason === 'merged' && <p>{mergedText(item)}</p>}
           {detail && <FileDetail file={detail} exporters={exporters} />}
           {!detail && !error && <p className={MUTED}>Loading…</p>}
           {error && (

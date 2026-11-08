@@ -1,14 +1,17 @@
 import type { ReactElement } from 'react';
+import { resolveGroup } from '@aim/core/plugins';
 import type { PluginDescription, TestResult } from '@aim/core/plugins';
-import type { ExporterInstance, TransformInstance } from '@aim/core/settings';
+import type { ExporterInstance, GroupSettings, TransformInstance } from '@aim/core/settings';
 import { useDraftText } from '../../hooks/useDraftText.ts';
 import { api } from '../../lib/api.ts';
 import type { FieldError } from '../../lib/api.ts';
 import { layoutSchemaSplit } from '../../lib/layout-editor.ts';
+import { mergedGroup, patchedTransform } from '../../lib/settings-form.ts';
 import { linesOf, messagesAt, textOf } from '../../lib/schema-form.ts';
 import { Checkbox } from '../ui/Checkbox.tsx';
 import { Field } from '../ui/Field.tsx';
 import { FIELD_ERROR } from '../ui/text.ts';
+import { GroupFields } from './GroupFields.tsx';
 import { LayoutEditor } from './LayoutEditor.tsx';
 import { SchemaForm } from './SchemaForm.tsx';
 import type { Widgets } from './SchemaForm.tsx';
@@ -36,15 +39,25 @@ const KINDS = [
   { kind: 'audio', label: 'Audio' },
 ] as const;
 
-type TransformPatch = Partial<Pick<TransformInstance, 'apply_to' | 'keep_original'>>;
+type TransformPatch = Partial<Pick<TransformInstance, 'apply_to' | 'keep_original' | 'group'>>;
 
-/** A transform's filter (spec "Transform plugins"): the kinds and extensions it applies to, and whether originals are kept. */
+/**
+ * A transform's filter (spec "Transform plugins"): the kinds and extensions it applies to, and whether originals are kept; for a
+ * type that takes groups (R538) also how its groups form, with the type's own defaults shown for what is left unset.
+ */
 function TransformFilter({
   instance,
+  plugin,
   prefix,
   errors,
   onPatch,
-}: Readonly<{ instance: TransformInstance; prefix: string; errors: readonly FieldError[]; onPatch(patch: TransformPatch): void }>): ReactElement {
+}: Readonly<{
+  instance: TransformInstance;
+  plugin: PluginDescription;
+  prefix: string;
+  errors: readonly FieldError[];
+  onPatch(patch: TransformPatch): void;
+}>): ReactElement {
   const { kinds, extensions } = instance.apply_to;
   const typed = useDraftText(textOf(extensions ?? []));
   const kindsError = messagesAt(errors, `${prefix}.apply_to.kinds`);
@@ -92,6 +105,15 @@ function TransformFilter({
         error={messagesAt(errors, `${prefix}.keep_original`, false)}
         onChange={(on) => onPatch({ keep_original: on })}
       />
+      {plugin.groups !== undefined && (
+        <GroupFields
+          group={instance.group}
+          defaults={resolveGroup(plugin.groups)}
+          prefix={prefix}
+          errors={errors}
+          onPatch={(patch: GroupSettings) => onPatch({ group: mergedGroup(instance.group, patch) })}
+        />
+      )}
     </>
   );
 }
@@ -138,7 +160,13 @@ export function ExporterInstanceForm<T extends ExporterInstance>({
         onChange={setConfig}
       />
       {list === 'transforms' && isTransform(instance) && (
-        <TransformFilter instance={instance} prefix={prefix} errors={errors} onPatch={(patch) => onChange({ ...instance, ...patch })} />
+        <TransformFilter
+          instance={instance}
+          plugin={plugin}
+          prefix={prefix}
+          errors={errors}
+          onPatch={(patch) => onChange(patchedTransform(instance, patch))}
+        />
       )}
       {list === 'exporters' && plugin.supportsTest && <TestButton run={test} subject={instance.config} />}
     </div>

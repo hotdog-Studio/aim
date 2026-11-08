@@ -145,12 +145,12 @@ function movedExtraBytes(st: JobState): number {
 }
 
 /**
- * A duplicate of a file of this job enters the dedupe index only when that file landed (imported, or found at every destination):
- * if the twin failed, the duplicate's content is nowhere, and the next import of its card must treat it as a new file.
+ * A duplicate of a file of this job, or a member a merge replaced, enters the dedupe index only when that file landed (imported, or
+ * found at every destination): if the twin failed, the content is nowhere, and the next import of its card must treat it as a new file.
  */
 function indexDuplicates(st: JobState): void {
   for (const p of st.pending) {
-    const twin = p.duplicate?.twin;
+    const twin = p.duplicate?.twin ?? p.merged?.twin;
     if (twin !== undefined && (twin.final === 'imported' || twin.final === 'skipped')) indexImported(st, p);
   }
 }

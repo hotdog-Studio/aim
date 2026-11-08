@@ -5,6 +5,7 @@ import type {
   AppSettings,
   ExporterInstance,
   GeneralSettings,
+  GroupSettings,
   NotifierInstance,
   SourceInstance,
   TransformInstance,
@@ -139,6 +140,22 @@ export function newTransform(plugin: PluginDescription, list: readonly Transform
   return { ...newExporter(plugin, list), apply_to: { kinds: ['photo', 'video'] }, keep_original: true };
 }
 
+/**
+ * A transform's group settings with `patch` applied (R538): a key patched to undefined is unset (the type's default applies),
+ * and no key left means no group settings at all.
+ */
+export function mergedGroup(group: GroupSettings | undefined, patch: GroupSettings): GroupSettings | undefined {
+  const next = Object.fromEntries(Object.entries({ ...group, ...patch }).filter(([, v]) => v !== undefined)) as GroupSettings;
+  return Object.keys(next).length === 0 ? undefined : next;
+}
+
+/** A transform with `patch` applied; a patched `group` of undefined removes the key, so a saved document never carries `group: undefined`. */
+export function patchedTransform<T extends TransformInstance>(instance: T, patch: Partial<TransformInstance>): T {
+  const next: T = { ...instance, ...patch };
+  if (next.group === undefined) delete next.group;
+  return next;
+}
+
 /** A new enabled notifier with the default events, title and body. */
 export function newNotifier(plugin: PluginDescription): NotifierInstance {
   return {
@@ -215,6 +232,9 @@ function instanceClaims(prefix: string, plugin: PluginDescription | undefined, r
   return plugin ? [...own, ...schemaClaims(plugin.schema, `${prefix}.config`, registered)] : own;
 }
 
+/** The group settings a transform type that takes groups shows (R538). */
+const GROUP_KEYS = ['by', 'max_gap_s', 'min_files', 'same_camera'] as const;
+
 /** The fields the pipeline shows, transforms then exporters. */
 export function pipelineClaims(lists: PipelineLists, plugins: readonly PluginDescription[], registered: readonly string[] = []): Claim[] {
   const transforms = lists.transforms.flatMap((t, i) => [
@@ -222,6 +242,10 @@ export function pipelineClaims(lists: PipelineLists, plugins: readonly PluginDes
     { path: `transforms.${i}.apply_to.kinds`, nested: true },
     { path: `transforms.${i}.apply_to.extensions`, nested: true },
     { path: `transforms.${i}.keep_original`, nested: false },
+    // The group fields are shown for a type that takes groups, and for it alone.
+    ...(pluginFor(plugins, KIND_OF.transforms, t.type)?.groups === undefined
+      ? []
+      : GROUP_KEYS.map((key) => ({ path: `transforms.${i}.group.${key}`, nested: false }))),
   ]);
   const exporters = lists.exporters.flatMap((e, i) =>
     instanceClaims(`exporters.${i}`, pluginFor(plugins, KIND_OF.exporters, e.type), registered),
