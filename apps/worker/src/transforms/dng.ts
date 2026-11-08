@@ -6,6 +6,7 @@ import { RAW_EXTENSIONS } from '@aim/core/layout';
 import { SysError } from '../sys.ts';
 import { runTool } from './tools.ts';
 import { derivedPath } from './paths.ts';
+import { onceKey, sayOnce } from './say-once.ts';
 
 /**
  * The built-in DNG conversion (Task 108): an Adobe DNG copy of each camera RAW, made by `dnglab convert` (a static Rust
@@ -86,15 +87,9 @@ interface Job {
   said: Set<string>;
 }
 
-function sayOnce(job: Job, ctx: ExportContext, key: string, line: string): void {
-  if (job.said.has(key)) return;
-  job.said.add(key);
-  ctx.log('info', line);
-}
-
-/** The file stays as it is: the original flows on, no failure, dnglab's message in the log (once per job). */
+/** The file stays as it is: the original flows on, no failure, dnglab's message in the log (once per job and per message, so each refused camera is named once). */
 function passThrough(job: Job, file: MediaFile, said: string, ctx: ExportContext): undefined {
-  sayOnce(job, ctx, 'unsupported', `dnglab cannot convert ${file.relpath}, the original goes on unconverted: ${said}`);
+  sayOnce(job, ctx, onceKey('unsupported', said),`dnglab cannot convert ${file.relpath}, the original goes on unconverted: ${said}`);
   ctx.progress(file.size, file.relpath);
   return undefined;
 }

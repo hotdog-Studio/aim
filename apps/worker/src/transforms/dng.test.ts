@@ -266,6 +266,18 @@ describe('dng transformer: a camera dnglab does not support', () => {
     ]);
   });
 
+  it('says each refused camera once, keyed by dnglab\'s model message (ledger 309)', async () => {
+    const other = NO_DECODER_STDERR.replaceAll("model 'Z 9', make: 'NIKON CORPORATION'", "model 'GFX100', make: 'FUJIFILM'");
+    convert = (call) => Promise.reject(new SysError('dnglab', call.args, 7, call.args.at(-2)!.includes('FUJI') ? other : NO_DECODER_STDERR));
+    const transformer = make();
+    for (const relpath of ['DCIM/100NIKON/DSC_0001.NEF', 'DCIM/100NIKON/DSC_0002.NEF', 'DCIM/100FUJI/FUJI0001.RAF', 'DCIM/100FUJI/FUJI0002.RAF']) {
+      await run(transformer, await photo(relpath));
+    }
+    expect(ctx.logs).toHaveLength(2);
+    expect(ctx.logs[0]).toContain("model 'Z 9'");
+    expect(ctx.logs[1]).toContain("model 'GFX100'");
+  });
+
   it('leaves no output behind, even one dnglab started', async () => {
     convert = async (call) => {
       await writeFile(call.args.at(-1)!, 'half');

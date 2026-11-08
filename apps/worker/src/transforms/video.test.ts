@@ -7,21 +7,9 @@ import { setStreamRunner, SysError } from '../sys.ts';
 import type { StreamOptions, StreamResult } from '../sys.ts';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
-import {
-  canCopyVideo,
-  createVideoTransformer,
-  ffmpegArgs,
-  filterPathOf,
-  HDR_CHAIN,
-  HDR_FALLBACK_CHAIN,
-  isRawVideo,
-  parseProbe,
-  QUALITIES,
-  RENDER_NODE,
-  videoTransformer,
-  VideoConfigSchema,
-} from './video.ts';
-import type { ArgsInput, VideoInfo } from './video.ts';
+import { createVideoTransformer, videoTransformer, VideoConfigSchema } from './video.ts';
+import { canCopyVideo, ffmpegArgs, filterPathOf, HDR_CHAIN, HDR_FALLBACK_CHAIN, isRawVideo, parseProbe, QUALITIES, RENDER_NODE } from './video-args.ts';
+import type { ArgsInput, VideoInfo } from './video-args.ts';
 
 /** One ffprobe answer: an H.264 1080p30 clip with stereo AAC, changed by `over`. */
 function probeJson(over: { video?: Record<string, unknown>; audio?: Record<string, unknown> | null; format?: Record<string, unknown>; extra?: unknown[] } = {}): string {
@@ -158,6 +146,17 @@ describe('ffmpegArgs: HDR', () => {
     const args = argsFor(hlg, { zscale: false });
     expect(args[args.indexOf('-vf') + 1]).toBe(String.raw`scale=-2:min(ih\,1080),${HDR_FALLBACK_CHAIN}`);
     expect(args.join(' ')).not.toContain('zscale');
+  });
+
+  it('tone-maps before the GPU upload when a hardware encoder is in use, and still tags the result (ledger 190)', () => {
+    const vaapi = argsFor(hlg, { hardware: 'vaapi' });
+    expect(vaapi[vaapi.indexOf('-vf') + 1]).toBe(String.raw`scale=-2:min(ih\,1080),${HDR_CHAIN},format=nv12,hwupload`);
+    expect(vaapi).toContain('h264_vaapi');
+    const qsv = argsFor(hlg, { hardware: 'qsv', zscale: false });
+    expect(qsv[qsv.indexOf('-vf') + 1]).toBe(String.raw`scale=-2:min(ih\,1080),${HDR_FALLBACK_CHAIN},format=nv12`);
+    for (const args of [vaapi, qsv]) {
+      expect(args.slice(args.indexOf('-colorspace'), args.indexOf('-colorspace') + 6)).toEqual(['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709']);
+    }
   });
 
   it('leaves the conversion to the LUT when one is set', () => {
@@ -579,6 +578,27 @@ describe('video transformer: the config checks (R533)', () => {
     await writeFile(lut, 'LUT_3D_SIZE 2');
     expect(() => make({ lut })).toThrow('lut: Must be under AIM_ALLOWED_ROOTS');
     expect(() => make({ max_height: 100 })).toThrow('max_height: Must be at least 240');
+  });
+
+  it('does not need the LUT file at create(): the file is checked at save time and again once per job (ledger 191)', async () => {
+    expect(() => make({ lut: path.join(roots, 'luts', 'later.cube') })).not.toThrow();
+  });
+
+  it('fails a clip with a plain sentence, before ffmpeg runs, when the LUT was deleted after the instance was saved (ledger 190)', async () => {
+    const lut = path.join(roots, 'luts', 'slog3.cube');
+    await writeFile(lut, 'LUT_3D_SIZE 2');
+    const transformer = make({ lut });
+    await rm(lut);
+    await expect(run(transformer, await clip('DCIM/100/C0001.MP4'))).rejects.toThrow(`The LUT ${lut} cannot be used: file not found`);
+    expect(encodes()).toHaveLength(0);
+  });
+
+  it('does not look for the LUT when a compatible clip is only repackaged', async () => {
+    const lut = path.join(roots, 'luts', 'slog3.cube');
+    await writeFile(lut, 'LUT_3D_SIZE 2');
+    const transformer = make({ lut, preset: 'compatible' });
+    await rm(lut);
+    expect(await run(transformer, await clip('AVCHD/00001.MTS'))).toHaveLength(2);
   });
 
   it('puts a LUT that passes into the filter chain', async () => {

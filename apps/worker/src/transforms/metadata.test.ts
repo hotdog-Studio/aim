@@ -567,6 +567,33 @@ describe('write: copy', () => {
     expect(tags['GPS:GPSLongitudeRef']).toBe('E');
   });
 
+  it('keeps the source’s variant in the copy’s, so a stamped share copy is still a share copy (ledger 299)', async () => {
+    const original = await photo();
+    const small = path.join(dir, 'work', 'share', 'IMG_0001.JPG');
+    await mkdir(path.dirname(small), { recursive: true });
+    await writeFile(small, await srgbJpeg(32, 24));
+    const derived: MediaFile = { ...original, path: small, size: (await stat(small)).size, variant: 'share', derivedFrom: original.relpath };
+    const [, copy] = filesOf(await run(derived, { write: 'copy', artist: 'Jane' }));
+    expect(copy).toMatchObject({ variant: 'share-stamped', derivedFrom: original.relpath });
+    expect(copy!.path).toContain(`${path.sep}share${path.sep}`);
+    const [, plain] = filesOf(await run(original, { write: 'copy', artist: 'Jane' }));
+    expect(plain!.variant).toBe('stamped');
+  });
+
+  it('lets a track replace the camera’s own position in the copy when gpx_overwrite is on, and keeps it when off (ledger 299)', async () => {
+    const tracks = await gpxDir('day.gpx', [['2026-10-23T14:30:00Z', 51, -1, 100], ['2026-10-23T14:31:00Z', 52, 1, 200]]);
+    const file = await photo();
+    await writeTags(file.path, ['-GPSLatitude=10', '-GPSLatitudeRef=N', '-GPSLongitude=20', '-GPSLongitudeRef=E']);
+    const [, kept] = filesOf(await run(file, { gpx_dir: tracks, write: 'copy', artist: 'Jane' }));
+    expect((await tagsOf(kept!.path))['GPS:GPSLatitude']).toBe(10);
+    const [, replaced] = filesOf(await run(file, { gpx_dir: tracks, write: 'copy', gpx_overwrite: true }));
+    const tags = await tagsOf(replaced!.path);
+    // 12 s into a 60 s leg.
+    expect(tags['GPS:GPSLatitude']).toBeCloseTo(51.2, 5);
+    expect(tags['GPS:GPSLongitude']).toBeCloseTo(0.6, 5);
+    expect(tags['GPS:GPSLongitudeRef']).toBe('W');
+  });
+
   it('writes to the copy only: exiftool is given the work-dir path, never the original', async () => {
     const calls: string[] = [];
     const type = createMetadataTransformer({ exiftoolWrite: (f) => Promise.resolve(void calls.push(f)) });

@@ -154,8 +154,9 @@ describe.skipIf(!HAS_HUGIN)('the panorama against the real Hugin chain', { timeo
       for await (const out of transformer.transform(files.map((f) => structuredClone(f)), ctx)) made.push(out);
     })();
     await expect(attempt).rejects.toThrow(/^too few control points to join the pictures \(\d+ control points?, \d of 3 pictures joined\)/);
-    // The message carries what cpclean printed about the unconnected pictures (its "at least 3 control point" line goes to stderr, which a run that succeeds does not keep).
-    await expect(attempt).rejects.toThrow(/: .*unconnected image/);
+    // The message carries what cpclean printed about the unconnected pictures: stdout's "unconnected image pairs" or stderr's
+    // "at least 3 control point", which `onStderr` keeps although cpclean exits 0 (ledger 111).
+    await expect(attempt).rejects.toThrow(/: .*(unconnected image|at least 3 control point)/);
     expect(made).toEqual([]);
     expect((await Promise.all(paths.map((p) => stat(p)))).every((s) => s.size > 0)).toBe(true);
     const work = path.join(ctx.workDir, 'panorama-lane', 'DCIM', '100CANON', 'JPG', 'original');

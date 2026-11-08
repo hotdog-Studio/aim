@@ -31,7 +31,7 @@ afterAll(async () => {
   await Promise.all([...contexts.map((c) => c.cleanup()), endExiftool()]);
 });
 
-async function derive(name: string, config: Record<string, unknown>): Promise<{ made: Array<Partial<MediaFile>>; source: MediaFile }> {
+async function derive(name: string, config: Record<string, unknown>): Promise<{ made: Array<Partial<MediaFile>>; source: MediaFile; ctx: TestExportContext }> {
   const ctx = makeTestContext();
   contexts.push(ctx);
   const file = path.join(OWNER_DIR, name);
@@ -39,7 +39,7 @@ async function derive(name: string, config: Record<string, unknown>): Promise<{ 
   const transformer = previewJpegTransformer.create('lane', previewJpegTransformer.config.parse(config));
   const made: Array<Partial<MediaFile>> = [];
   for await (const out of transformer.transform([structuredClone(source)], ctx)) made.push(out);
-  return { made, source };
+  return { made, source, ctx };
 }
 
 const datesOf = async (file: string) => (await readDates([{ path: file, mtime: 0 }], { clockOffsetMs: 0 }))[0]!;
@@ -47,10 +47,11 @@ const datesOf = async (file: string) => (await readDates([{ path: file, mtime: 0
 describe.skipIf(RAWS.length === 0)('the owner\'s RAW files', () => {
   it.each(RAWS)('%s gives its largest embedded preview as an upright JPEG with its capture time, or passes through', async (name) => {
     const source = path.join(OWNER_DIR, name);
-    const { made } = await derive(name, {});
+    const { made, ctx } = await derive(name, {});
     if (made.length === 1) {
-      // Too small a preview (or none) for the default 1600 px: the original only, and the job log said why.
+      // Too small a preview (or none) for the default 1600 px: the original only, and the job log said why (ledger 255).
       expect(made[0]!.path).toBe(source);
+      expect(ctx.logs).toEqual([expect.stringMatching(/^info: .*(no embedded JPEG preview in |the largest embedded preview of ).*pass through unconverted$/)]);
       return;
     }
     const jpeg = made[1]!;

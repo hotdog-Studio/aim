@@ -6,6 +6,7 @@ import type { ExportContext, MediaFile, Transformer, TransformerType } from '@ai
 import { onePerStem } from './frames.ts';
 import { bytesReporter, ffmpegLines, runTool } from './tools.ts';
 import { derivedPath } from './paths.ts';
+import { onceKey, sayOnce } from './say-once.ts';
 
 /**
  * The built-in timelapse (Task 109): one H.264 MP4 from a run of interval shots, made by ffmpeg's concat demuxer. It is the first
@@ -101,12 +102,6 @@ interface Job {
   said: Set<string>;
 }
 
-function sayOnce(job: Job, ctx: ExportContext, key: string, line: string): void {
-  if (job.said.has(key)) return;
-  job.said.add(key);
-  ctx.log('info', line);
-}
-
 /** The merged file's relpath: the first file's folder and stem, `.timelapse.mp4` (the exporters and layouts name it by this). */
 const relpathOf = (first: MediaFile): string => `${stemKeyOf(first.relpath)}.timelapse.mp4`;
 const stemKeyOf = (relpath: string): string => relpath.slice(0, relpath.length - path.posix.extname(relpath).length);
@@ -131,7 +126,7 @@ async function derive(job: Job, group: readonly MediaFile[], ctx: ExportContext)
   const frames = framesOf(group);
   const first = group[0]!;
   if (frames.length < job.config.min_frames) {
-    sayOnce(job, ctx, 'few', `Timelapse: a run of ${frames.length} decodable frame${frames.length === 1 ? '' : 's'} (${first.relpath}…) is under ${job.config.min_frames}, left as it is`);
+    sayOnce(job, ctx, onceKey('few'),`Timelapse: a run of ${frames.length} decodable frame${frames.length === 1 ? '' : 's'} (${first.relpath}…) is under ${job.config.min_frames}, left as it is`);
     for (const file of group) ctx.progress(file.size, file.relpath);
     return undefined;
   }
@@ -141,6 +136,9 @@ async function derive(job: Job, group: readonly MediaFile[], ctx: ExportContext)
   await mkdir(path.dirname(out), { recursive: true });
   await rm(out, { force: true });
   await encode(job, frames, out.replace(/\.mp4$/, '.txt'), out, ctx);
+  // The stage counts every file of the group as input: what the video is not made of (a RAW, a clip, a picture ffmpeg cannot decode) is counted here (ledger 328).
+  const used = new Set<MediaFile>(frames);
+  for (const file of group) if (!used.has(file)) ctx.progress(file.size, file.relpath);
   const { size } = await stat(out);
   const start = frames[0]!;
   return { ...first, path: out, relpath: relpathOf(first), size, kind: 'video', variant: TIMELAPSE_VARIANT, taken: start.taken, taken_at: start.taken_at };

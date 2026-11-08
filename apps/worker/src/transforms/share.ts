@@ -6,6 +6,7 @@ import { RAW_EXTENSIONS } from '@aim/core/layout';
 import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
 import { getExiftool } from '../dates.ts';
 import { derivedPath } from './paths.ts';
+import { onceKey, sayOnce } from './say-once.ts';
 
 /**
  * The built-in share-copy transform (Task 106): a smaller sRGB JPEG of each photo, upright, with the place taken out, to send
@@ -135,12 +136,6 @@ interface Job {
   said: Set<string>;
 }
 
-function sayOnce(job: Job, ctx: ExportContext, key: string, line: string): void {
-  if (job.said.has(key)) return;
-  job.said.add(key);
-  ctx.log('info', line);
-}
-
 /** A cancel is a throw (the stage counts it as the cancel, not as a failure). */
 function checkCancelled(ctx: ExportContext): void {
   if (ctx.cancelled()) throw new Error('share cancelled');
@@ -201,7 +196,7 @@ async function decodeCopy(job: Job, file: MediaFile, buf: Buffer, ctx: ExportCon
   try {
     return await renderCopy(buf, job.config);
   } catch (error) {
-    sayOnce(job, ctx, 'decode', `${file.relpath} cannot be decoded for a share copy (${error instanceof Error ? error.message : String(error)}); it passes through`);
+    sayOnce(job, ctx, onceKey('decode'),`${file.relpath} cannot be decoded for a share copy (${error instanceof Error ? error.message : String(error)}); it passes through`);
     return undefined;
   }
 }
@@ -223,13 +218,13 @@ async function makeCopy(job: Job, file: MediaFile, buf: Buffer, out: string, ctx
 async function derive(job: Job, file: MediaFile, ctx: ExportContext): Promise<MediaFile | undefined> {
   const rule = unreadRule(file);
   if (rule !== undefined) {
-    sayOnce(job, ctx, rule.key, rule.line);
+    sayOnce(job, ctx, onceKey(rule.key), rule.line);
     return passThrough(file, ctx);
   }
   const buf = await readFile(file.path);
   const probed = await probe(buf);
   if (!probed.taken) {
-    sayOnce(job, ctx, 'probe', `${file.relpath} is not copied: ${probed.why}`);
+    sayOnce(job, ctx, onceKey('probe'),`${file.relpath} is not copied: ${probed.why}`);
     return passThrough(file, ctx);
   }
   const out = derivedPath(ctx, SHARE_TYPE, job.instanceId, file, '.jpg');

@@ -1,6 +1,8 @@
-import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { resolveGroup } from '@aim/core/plugins';
@@ -13,6 +15,9 @@ import { endExiftool, getExiftool, readDates } from '../dates.ts';
 import { commandExists } from '../sys.ts';
 import { focusStackTransformer } from './focus-stack.ts';
 import { formGroups } from './groups.ts';
+import { alignArgs } from './merge-common.ts';
+
+const execFileAsync = promisify(execFile);
 
 /**
  * The focus stack against the real `align_image_stack -m` (Hugin 2022) and `enfuse` (4.2), the image's own. It runs where both are
@@ -92,6 +97,27 @@ async function bandSharpness(made: MadeFocusBracket, k: number, stack?: { file: 
   return { band: k, own, soft, stack: stacked };
 }
 
+/** A picture's grey samples at 190 pixels wide, as numbers (a 16-bit TIFF gives two bytes a sample). */
+async function greySamples(file: string): Promise<number[]> {
+  const { data, info } = await sharp(file).resize({ width: 190 }).greyscale().raw().toBuffer({ resolveWithObject: true });
+  const wide = data.length / (info.width * info.height * info.channels) === 2;
+  return Array.from({ length: data.length / (wide ? 2 : 1) }, (_, i) => (wide ? data.readUInt16LE(i * 2) / 257 : data[i]!));
+}
+
+/**
+ * How far the last frame of `made` is from the first once `align_image_stack` has lined them up, with or without `-m`: the mean
+ * absolute grey difference of the two aligned pictures. The frames differ in what is in focus, which is the same in both runs; what
+ * differs is how well the geometry matches, which is what `-m` is for.
+ */
+async function alignedDifference(made: MadeFocusBracket, magnification: boolean): Promise<number> {
+  const work = path.join(dir, `aligned-${magnification ? 'm' : 'plain'}`);
+  await mkdir(work, { recursive: true });
+  await execFileAsync('align_image_stack', alignArgs(path.join(work, 'a-'), made.files, magnification));
+  const aligned = (await readdir(work)).filter((n) => /^a-\d{4}\.tif$/.test(n)).sort((a, b) => a.localeCompare(b));
+  const [first, last] = await Promise.all([greySamples(path.join(work, aligned[0]!)), greySamples(path.join(work, aligned.at(-1)!))]);
+  return first.reduce((sum, v, i) => sum + Math.abs(v - last[i]!), 0) / first.length;
+}
+
 const tagsOf = async (file: string, ...args: string[]): Promise<Record<string, unknown>> =>
   (await getExiftool().read(file, { readArgs: ['-n', ...args] })) as unknown as Record<string, unknown>;
 
@@ -128,8 +154,9 @@ describe.skipIf(!HAS_HUGIN)('the focus stack against the real align_image_stack 
     const origin = { x: main.origins[0]!.x + BRACKET_FRAME.width - meta.width!, y: main.origins[0]!.y };
     const measured = await Promise.all(main.centres.map((_, k) => bandSharpness(main, k, { file: stacked!.path!, origin })));
     for (const m of measured) {
-      // Close to the sharpest input, and far from the blurred one: a stack that averaged the frames would sit in between.
-      expect(m.stack!, JSON.stringify(measured)).toBeGreaterThan(0.5 * m.own);
+      // Nearly as sharp as the sharpest input (it is that frame's pixels, resampled once by the alignment), and far from the blurred
+      // one: a stack that averaged the frames would sit in between, at about half of the input.
+      expect(m.stack!, JSON.stringify(measured)).toBeGreaterThan(0.75 * m.own);
       expect(m.stack!, JSON.stringify(measured)).toBeGreaterThan(20 * m.soft);
     }
   });
@@ -144,6 +171,12 @@ describe.skipIf(!HAS_HUGIN)('the focus stack against the real align_image_stack 
     const origin = { x: breathing.origins[0]!.x + 12, y: breathing.origins[0]!.y };
     const measured = await Promise.all(breathing.centres.map((_, k) => bandSharpness(breathing, k, { file: stacked!.path!, origin })));
     for (const m of measured) expect(m.stack!, JSON.stringify(measured)).toBeGreaterThan(20 * m.soft);
+  });
+
+  it('needs -m for that: align_image_stack without it lines the same breathing bracket up worse (ledger 407)', async () => {
+    const breathing = await makeFocusBracket(path.join(dir, 'breathing-compared'), { breathing: 0.012 });
+    const [withM, without] = [await alignedDifference(breathing, true), await alignedDifference(breathing, false)];
+    expect(withM, JSON.stringify({ withM, without })).toBeLessThan(without);
   });
 
   it('stacks to a 16-bit TIFF on request', async () => {

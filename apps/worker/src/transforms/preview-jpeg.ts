@@ -7,7 +7,9 @@ import type { ExportContext, MediaFile, Transformer, TransformerType } from '@ai
 import { getExiftool } from '../dates.ts';
 import { jpegImages, largestPreview, orientationOf, PREVIEW_TAGS, UPRIGHT } from '../previews.ts';
 import type { PreviewSource } from '../previews.ts';
+import { exclude, STALE_SIZE_TAGS } from './copy-tags.ts';
 import { derivedPath } from './paths.ts';
+import { onceKey, sayOnce } from './say-once.ts';
 
 /**
  * The built-in RAW and MPO transform (Task 105). Not a RAW decoder: a RAW file already holds the camera's own JPEG
@@ -47,18 +49,17 @@ export const isMpo = (relpath: string): boolean => extOf(relpath) === 'mpo';
 
 // --- The arguments ---------------------------------------------------------------------------------------
 
-/** `-x <tag>` for each: the embedded previews exiftool must not copy across (the JPEG already is the picture, and a RAW's thumbnail is not upright). */
-const exclude = (tags: readonly string[]): string[] => tags.flatMap((tag) => ['-x', tag]);
-
 /**
  * exiftool's arguments to give the preview the RAW's metadata (EXIF with the capture time and camera, XMP, maker notes where
- * a JPEG can hold them): everything but the embedded images, then `Orientation` 1 after the copy, because the pixels are
- * upright (the RAW's turn, or failing that the preview's own, was applied to them) and the tag would turn them again. The preview's own ICC profile stays (the RAW's is not copied over it).
+ * a JPEG can hold them): everything but the embedded images (the JPEG already is the picture, and a RAW's thumbnail is not upright)
+ * and the pixel size the RAW states (the preview is a different size; ledger 255), then `Orientation` 1 after the copy, because the
+ * pixels are upright (the RAW's turn, or failing that the preview's own, was applied to them) and the tag would turn them again.
+ * The preview's own ICC profile stays (the RAW's is not copied over it).
  */
-export const rawCopyArgs = (src: string): string[] => ['-TagsFromFile', src, '-all:all', ...exclude(PREVIEW_TAGS), '-Orientation#=1', '-overwrite_original'];
+export const rawCopyArgs = (src: string): string[] => ['-TagsFromFile', src, '-all:all', ...exclude(PREVIEW_TAGS), ...exclude(STALE_SIZE_TAGS), '-Orientation#=1', '-overwrite_original'];
 
-/** exiftool's arguments to give the right eye the left eye's metadata, its own thumbnail kept. */
-export const eyeCopyArgs = (left: string): string[] => ['-TagsFromFile', left, '-all:all', ...exclude(PREVIEW_TAGS), '-overwrite_original'];
+/** exiftool's arguments to give the right eye the left eye's metadata, its own thumbnail and its own pixel size kept. */
+export const eyeCopyArgs = (left: string): string[] => ['-TagsFromFile', left, '-all:all', ...exclude(PREVIEW_TAGS), ...exclude(STALE_SIZE_TAGS), '-overwrite_original'];
 
 // --- The transformer -------------------------------------------------------------------------------------
 
@@ -85,12 +86,6 @@ interface Job {
   deps: PreviewJpegDeps;
   /** The log lines already said this job. */
   said: Set<string>;
-}
-
-function sayOnce(job: Job, ctx: ExportContext, key: string, line: string): void {
-  if (job.said.has(key)) return;
-  job.said.add(key);
-  ctx.log('info', line);
 }
 
 /** The camera a log line names. */
@@ -139,12 +134,12 @@ async function convertRaw(job: Job, file: MediaFile, out: string, ctx: ExportCon
   try {
     const found = await largestPreview(file.path, temp, job.deps.previews);
     if (found === undefined) {
-      sayOnce(job, ctx, 'none', `${cameraOf(file)}: no embedded JPEG preview in ${file.relpath}; RAW files without one pass through unconverted`);
+      sayOnce(job, ctx, onceKey('none', cameraOf(file)), `${cameraOf(file)}: no embedded JPEG preview in ${file.relpath}; RAW files without one pass through unconverted`);
       return false;
     }
     if (Math.max(found.width, found.height) < job.config.min_long_edge) {
       const edge = `${found.width}x${found.height} (${found.tag})`;
-      sayOnce(job, ctx, 'short', `${cameraOf(file)}: the largest embedded preview of ${file.relpath} is ${edge}, under ${job.config.min_long_edge} px on its long edge; such RAW files pass through unconverted`);
+      sayOnce(job, ctx, onceKey('short', cameraOf(file)), `${cameraOf(file)}: the largest embedded preview of ${file.relpath} is ${edge}, under ${job.config.min_long_edge} px on its long edge; such RAW files pass through unconverted`);
       return false;
     }
     checkCancelled(ctx);
@@ -209,7 +204,7 @@ async function* deriveMpo(job: Job, file: MediaFile, ctx: ExportContext): AsyncG
   const data = await readFile(file.path);
   const [leftSpan, rightSpan] = jpegImages(data);
   if (leftSpan === undefined) {
-    sayOnce(job, ctx, 'mpo-none', `${file.relpath} holds no whole JPEG image; it passes through unconverted`);
+    sayOnce(job, ctx, onceKey('mpo-none'),`${file.relpath} holds no whole JPEG image; it passes through unconverted`);
     passThrough(file, ctx);
     return;
   }
@@ -219,7 +214,7 @@ async function* deriveMpo(job: Job, file: MediaFile, ctx: ExportContext): AsyncG
   yield { ...file, path: left, size: leftSpan.end - leftSpan.start, variant: 'jpeg' };
   if (!job.config.both_eyes) return;
   if (rightSpan === undefined) {
-    sayOnce(job, ctx, 'mpo-one', `${file.relpath} holds one image only; there is no right eye to add`);
+    sayOnce(job, ctx, onceKey('mpo-one'),`${file.relpath} holds one image only; there is no right eye to add`);
     return;
   }
   checkCancelled(ctx);

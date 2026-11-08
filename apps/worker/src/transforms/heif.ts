@@ -3,8 +3,10 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
 import { getExiftool } from '../dates.ts';
-import { runTool } from './tools.ts';
+import { exclude, STALE_SIZE_TAGS } from './copy-tags.ts';
 import { derivedPath } from './paths.ts';
+import { onceKey, sayOnce } from './say-once.ts';
+import { runTool } from './tools.ts';
 
 /**
  * The built-in HEIC/HEIF transform (Task 104): a JPEG copy of each phone `.heic`, `.heif` and Canon or Sony `.hif` still.
@@ -48,10 +50,12 @@ export const heifConvertArgs = (src: string, out: string, quality: number): stri
 
 /**
  * exiftool's arguments to give the JPEG the source's metadata: everything (EXIF with the capture time, camera and
- * `OffsetTime*`, XMP, maker notes) and the ICC profile, whatever heif-convert carried over itself; then `Orientation` 1,
- * after the copy so the copy does not bring the source's turn back. `-overwrite_original` leaves no `_original` file.
+ * `OffsetTime*`, XMP, maker notes) but the pixel size, and the ICC profile, whatever heif-convert carried over itself; then
+ * `Orientation` 1, after the copy so the copy does not bring the source's turn back. The size tags (`ExifImageWidth`/`Height`,
+ * `PixelX`/`YDimension`) stay the JPEG's own: a HEIC's are the unrotated grid and the JPEG's pixels are upright (ledger 227).
+ * `-overwrite_original` leaves no `_original` file.
  */
-export const exiftoolCopyArgs = (src: string): string[] => ['-TagsFromFile', src, '-all:all', '-icc_profile', '-Orientation#=1', '-overwrite_original'];
+export const exiftoolCopyArgs = (src: string): string[] => ['-TagsFromFile', src, '-all:all', ...exclude(STALE_SIZE_TAGS), '-icc_profile', '-Orientation#=1', '-overwrite_original'];
 
 /**
  * Which of the `image:` lines of `heif-info` (the file's top-level images, in the order heif-convert numbers its output
@@ -92,12 +96,6 @@ interface Job {
   said: Set<string>;
 }
 
-function sayOnce(job: Job, ctx: ExportContext, key: string, line: string): void {
-  if (job.said.has(key)) return;
-  job.said.add(key);
-  ctx.log('info', line);
-}
-
 /** A tool's stdout lines, for the answers that are read whole (heif-info's listing). */
 async function linesOf(tool: string, args: string[], ctx: ExportContext): Promise<string[]> {
   const lines: string[] = [];
@@ -109,14 +107,15 @@ async function linesOf(tool: string, args: string[], ctx: ExportContext): Promis
  * The JPEG heif-convert made in `scratch`. A file with one image gives `image.jpg`; one with several (a collection)
  * gives `image-1.jpg`, `image-2.jpg` ... and no `image.jpg`: the primary one is taken, found through `heif-info`.
  */
-async function chooseImage(file: MediaFile, scratch: string, ctx: ExportContext): Promise<string> {
+async function chooseImage(job: Job, file: MediaFile, scratch: string, ctx: ExportContext): Promise<string> {
   const names = await readdir(scratch);
   if (names.includes(`${SCRATCH_NAME}.jpg`)) return path.join(scratch, `${SCRATCH_NAME}.jpg`);
   const numbered = names.map((n) => NUMBERED.exec(n)?.[1]).filter((n): n is string => n !== undefined).map(Number).sort((a, b) => a - b);
   if (numbered.length === 0) throw new Error('heif-convert wrote no image');
   const primary = numbered.length > 1 ? primaryPosition(await linesOf('heif-info', [file.path], ctx)) : 1;
   const wanted = primary !== undefined && numbered.includes(primary) ? primary : numbered[0]!;
-  ctx.log('info', `${file.relpath} holds ${numbered.length} images; converting the primary one (${wanted})`);
+  // One line per job (ledger 228): a phone's burst of multi-image files would otherwise say it for every file.
+  sayOnce(job, ctx, onceKey('images'), `${file.relpath} holds ${numbered.length} images; converting the primary one (${wanted}), as for every such file of the job`);
   return path.join(scratch, `${SCRATCH_NAME}-${wanted}.jpg`);
 }
 
@@ -127,7 +126,7 @@ async function convert(job: Job, deps: HeifDeps, file: MediaFile, out: string, c
   await mkdir(scratch, { recursive: true });
   try {
     await runTool('heif-convert', heifConvertArgs(file.path, path.join(scratch, `${SCRATCH_NAME}.jpg`), job.config.quality), { ctx });
-    await rename(await chooseImage(file, scratch, ctx), out);
+    await rename(await chooseImage(job, file, scratch, ctx), out);
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
@@ -136,7 +135,7 @@ async function convert(job: Job, deps: HeifDeps, file: MediaFile, out: string, c
 
 /** The HDR file is left as it is: the original flows on, no failure, one log line per job. */
 function passThroughHdr(job: Job, file: MediaFile, ctx: ExportContext): undefined {
-  sayOnce(job, ctx, 'hdr', `10-bit HDR HEIF (PQ or HLG) passes through unconverted, it cannot be tone-mapped to SDR here: ${file.relpath}`);
+  sayOnce(job, ctx, onceKey('hdr'),`10-bit HDR HEIF (PQ or HLG) passes through unconverted, it cannot be tone-mapped to SDR here: ${file.relpath}`);
   ctx.progress(file.size, file.relpath);
   return undefined;
 }

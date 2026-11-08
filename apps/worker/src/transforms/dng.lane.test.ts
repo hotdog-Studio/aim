@@ -90,6 +90,8 @@ describe.skipIf(!HAS_DNGLAB)('the DNG transform against the real dnglab', { time
     const { made, ctx } = await derive(source);
     expect(made).toHaveLength(1);
     expect(ctx.logs).toEqual([]);
+    // The transform makes the work folder before it runs dnglab, so no folder is the proof that dnglab never ran (ledger 309).
+    expect(existsSync(path.join(ctx.workDir, 'dng-lane'))).toBe(false);
   });
 });
 

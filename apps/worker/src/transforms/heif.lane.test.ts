@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { MediaFile } from '@aim/core/plugins';
-import { makeHeics } from '../../../../test/helpers/transform-media.ts';
+import { LANE_PLACE_SIGNED, makeHeics } from '../../../../test/helpers/transform-media.ts';
 import type { HeicName } from '../../../../test/helpers/transform-media.ts';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
@@ -110,13 +110,13 @@ describe.skipIf(!HAS_HEIF)('the HEIC/HEIF transform against the real libheif', {
       },
     );
 
-    it('copies the GPS position and the exposure across', async () => {
+    it('copies the GPS position (south and west, with its Ref letters) and the exposure across', async () => {
       const [source, copy] = [await tagsOf(heics.plain), await tagsOf(await deriveOne('plain'))];
-      expect(source).toMatchObject({ ExposureTime: 0.004, FNumber: 2.8, ISO: 400 });
-      expect(source.GPSLatitude).toBeCloseTo(52.52, 3);
-      expect(copy).toMatchObject({ ExposureTime: 0.004, FNumber: 2.8, ISO: 400 });
-      expect(copy.GPSLatitude).toBeCloseTo(52.52, 3);
-      expect(copy.GPSLongitude).toBeCloseTo(13.405, 3);
+      expect(source).toMatchObject({ ExposureTime: 0.004, FNumber: 2.8, ISO: 400, GPSLatitudeRef: 'S', GPSLongitudeRef: 'W' });
+      expect(source.GPSLatitude).toBeCloseTo(LANE_PLACE_SIGNED.latitude, 3);
+      expect(copy).toMatchObject({ ExposureTime: 0.004, FNumber: 2.8, ISO: 400, GPSLatitudeRef: 'S', GPSLongitudeRef: 'W' });
+      expect(copy.GPSLatitude).toBeCloseTo(LANE_PLACE_SIGNED.latitude, 3);
+      expect(copy.GPSLongitude).toBeCloseTo(LANE_PLACE_SIGNED.longitude, 3);
     });
 
     it('copies the UTC offset, the copyright and the XMP across', async () => {

@@ -29,6 +29,8 @@ export interface RunToolOptions {
   env?: Record<string, string | undefined>;
   /** Each line the tool writes to stdout (for ffmpeg, `-progress pipe:1`; see `ffmpegLines`). */
   onProgress?: (line: string) => void;
+  /** Each line the tool writes to stderr, as it comes (a tool that says what it found there even when it exits 0, such as Hugin's `cpclean`). */
+  onStderr?: (line: string) => void;
   /** The poll interval of the `cancelled()` fallback; `CANCEL_POLL_MS` by default. */
   pollEveryMs?: number;
   schedule?: CancelScheduler;
@@ -59,6 +61,7 @@ export async function runTool(tool: string, args: string[], opts: RunToolOptions
       cwd: opts.cwd,
       env: opts.env,
       onStdoutLine: opts.onProgress,
+      onStderrLine: opts.onStderr,
       stderrTailLines: STDERR_TAIL_LINES,
     });
   } catch (e) {
@@ -128,7 +131,8 @@ export function ffmpegLines(report: (progress: FfmpegProgress) => void): (line: 
  * Turns ffmpeg's out-time into `ctx.progress(delta, current)` calls (R532): the share of the source's
  * `sourceSize` that `outTimeMs` is of `durationMs`, reported as bytes as it grows. A time that goes
  * back or repeats reports nothing, `progress=end` counts what is left, and the total never passes
- * `sourceSize`. Without a duration only the end reports.
+ * `sourceSize`. Without a duration (a clip ffprobe gave none for) the bytes ffmpeg has written so far (`total_size`) stand in:
+ * not the source's share, but it moves, and `progress=end` still counts what is left (ledger 190).
  */
 export function bytesReporter(
   ctx: Pick<ExportContext, 'progress'>,
@@ -141,7 +145,8 @@ export function bytesReporter(
   return (progress) => {
     let target = reported;
     if (progress.done) target = total;
-    else if (progress.outTimeMs !== undefined && durationMs > 0) target = Math.round(total * Math.min(1, progress.outTimeMs / durationMs));
+    else if (durationMs > 0 && progress.outTimeMs !== undefined) target = Math.round(total * Math.min(1, progress.outTimeMs / durationMs));
+    else if (durationMs <= 0 && progress.totalSize !== undefined) target = progress.totalSize;
     target = Math.min(total, target);
     if (target <= reported) return;
     ctx.progress(target - reported, current);

@@ -243,6 +243,20 @@ describe('timelapse transformer', () => {
     expect(ctx.progressCalls.length).toBeGreaterThan(1);
   });
 
+  it('also counts the members that are no frame, so the whole group\'s input size is reached (ledger 328)', async () => {
+    const group = await frames(30);
+    const raw: MediaFile = { ...group[0]!, relpath: 'DCIM/100CANON/IMG_0001.CR3', path: path.join(dir, 'raw.cr3'), size: 5000, fileRowId: 98 };
+    const clip: MediaFile = { ...group[1]!, relpath: 'DCIM/100CANON/MVI_0001.MP4', path: path.join(dir, 'clip.mp4'), size: 7000, kind: 'video', fileRowId: 99 };
+    await Promise.all([writeFile(raw.path, 'raw'), writeFile(clip.path, 'clip')]);
+    encode = async (call) => {
+      call.opts.onStdoutLine?.('progress=end');
+      return writeMp4(call);
+    };
+    await run(make(), [raw, clip, ...group]);
+    expect(ctx.progressCalls.reduce((sum, [bytes]) => sum + bytes, 0)).toBe(12_000 + group.reduce((sum, f) => sum + f.size, 0));
+    expect(ctx.progressCalls.filter(([, current]) => current === raw.relpath || current === clip.relpath).map(([bytes]) => bytes)).toEqual([5000, 7000]);
+  });
+
   it('keeps two instances, two folders and two variants of one stem apart', async () => {
     const a = await frames(30);
     const b = a.map((f) => ({ ...f, relpath: f.relpath.replace('100CANON', '101CANON') }));

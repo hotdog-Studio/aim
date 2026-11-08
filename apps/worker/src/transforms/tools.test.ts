@@ -107,6 +107,24 @@ describe('bytesReporter', () => {
     expect(ctx.progressCalls).toEqual([[800, undefined]]);
   });
 
+  it('goes by the output size so far when the clip has no duration, never past the source size (ledger 190)', () => {
+    const report = bytesReporter(ctx, 800, 0, 'A.MTS');
+    report({ outTimeMs: 100, done: false });
+    report({ totalSize: 300, done: false });
+    report({ totalSize: 300, done: false });
+    report({ totalSize: 500, done: false });
+    report({ totalSize: 5000, done: false });
+    report({ done: true });
+    expect(ctx.progressCalls).toEqual([[300, 'A.MTS'], [200, 'A.MTS'], [300, 'A.MTS']]);
+    expect(ctx.progressCalls.reduce((sum, [bytes]) => sum + bytes, 0)).toBe(800);
+  });
+
+  it('keeps going by the out time, not the output size, when the clip has a duration', () => {
+    const report = bytesReporter(ctx, 1000, 10_000);
+    report({ totalSize: 900, done: false });
+    expect(ctx.progressCalls).toEqual([]);
+  });
+
   it('reports nothing for an empty source', () => {
     const report = bytesReporter(ctx, 0, 1000);
     report({ outTimeMs: 500, done: false });
@@ -145,6 +163,17 @@ describe('runTool', () => {
     });
     await runTool('ffmpeg', [], { ctx, onProgress: ffmpegLines(bytesReporter(ctx, 400, 4000, 'A.MP4')) });
     expect(ctx.progressCalls).toEqual([[200, 'A.MP4'], [200, 'A.MP4']]);
+  });
+
+  it('hands every stderr line to onStderr as the tool writes it (ledger 111)', async () => {
+    fake(async (opts) => {
+      opts.onStderrLine?.('Panorama should contain at least 3 control point');
+      opts.onStderrLine?.('second');
+      return ok;
+    });
+    const lines: string[] = [];
+    await runTool('cpclean', [], { ctx, onStderr: (l) => lines.push(l) });
+    expect(lines).toEqual(['Panorama should contain at least 3 control point', 'second']);
   });
 
   it('fails with the tool, its exit code and the last stderr lines', async () => {

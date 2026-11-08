@@ -138,6 +138,10 @@ describe('the arguments', () => {
       '-x', 'PreviewImage',
       '-x', 'OtherImage',
       '-x', 'ThumbnailImage',
+      '-x', 'ExifImageWidth',
+      '-x', 'ExifImageHeight',
+      '-x', 'PixelXDimension',
+      '-x', 'PixelYDimension',
       '-Orientation#=1',
       '-overwrite_original',
     ]);
@@ -148,6 +152,7 @@ describe('the arguments', () => {
     const args = eyeCopyArgs('/work/L.jpg');
     expect(args.slice(0, 3)).toEqual(['-TagsFromFile', '/work/L.jpg', '-all:all']);
     expect(args.join(' ')).not.toContain('Orientation');
+    expect(args).toEqual(expect.arrayContaining(['ExifImageWidth', 'PixelYDimension']));
   });
 
   it('knows the RAW extensions and .mpo in any case', () => {
@@ -224,6 +229,17 @@ describe('a RAW, with fake previews', () => {
     expect(ctx.progressCalls).toEqual([[a.size, a.relpath], [b.size, b.relpath]]);
   });
 
+  it('says each camera\'s line once: a second camera is not silenced by the first (ledger 254)', async () => {
+    const small = await solid(1280, 720);
+    const transformer = fakeTransformer({ PreviewImage: small }, fakes);
+    for (const [name, camera] of [['A', 'ILCE-7M3'], ['B', 'ILCE-7M3'], ['C', 'ILCE-9'], ['D', 'ILCE-9']] as const) {
+      await run(transformer, await fileAt(`DCIM/DSC0000${name}.ARW`, 'photo', { camera }));
+    }
+    expect(ctx.logs).toHaveLength(2);
+    expect(ctx.logs[0]).toContain('ILCE-7M3');
+    expect(ctx.logs[1]).toContain('ILCE-9');
+  });
+
   it('names the make when the camera is unknown, and says so when both are', async () => {
     const small = await solid(800, 600);
     await run(fakeTransformer({ PreviewImage: small }, fakes), await fileAt('A/ONE.ARW', 'photo', { make: 'SONY' }));
@@ -249,7 +265,7 @@ describe('a RAW, with fake previews', () => {
   it('passes a RAW without a JPEG preview through, with one line', async () => {
     const transformer = fakeTransformer({}, fakes);
     expect(await run(transformer, await fileAt('A/ONE.RW2', 'photo', { camera: 'DC-S5' }))).toHaveLength(1);
-    expect(await run(transformer, await fileAt('A/TWO.RW2'))).toHaveLength(1);
+    expect(await run(transformer, await fileAt('A/TWO.RW2', 'photo', { camera: 'DC-S5' }))).toHaveLength(1);
     expect(ctx.logs).toHaveLength(1);
     expect(ctx.logs[0]).toContain('DC-S5');
     expect(ctx.logs[0]).toContain('no embedded JPEG preview');

@@ -204,6 +204,18 @@ describe('a Display P3 photo from a phone', () => {
     expect(kept['Panasonic:City']).toBe('Rio');
   });
 
+  it('drops a position a maker keeps in its own XMP namespace (a DJI drone’s GpsLatitude) unless remove_location is off (ledger 276)', async () => {
+    const file = await photoAt('DCIM/DJI_0001.JPG', await srgbJpeg());
+    // Vendor namespaces are covered by the bare `GPS*` name, whatever the group; QuickTime's `GPSCoordinates` is too, but exiftool
+    // cannot write a QuickTime tag into a still, so a video's place is not reachable by this transform in the first place.
+    await writeTags(file.path, ['-XMP-drone-dji:GpsLatitude=+51.5', '-XMP-drone-dji:GpsLongtitude=-0.1']);
+    expect(Object.keys(await tagsOf(file.path)).filter((k) => k.startsWith('XMP-drone-dji:'))).toHaveLength(2);
+    const removed = await tagsOf((await copyOf(file)).path!);
+    expect(Object.keys(removed).filter((k) => /drone-dji|GPS/i.test(k))).toEqual([]);
+    const kept = await tagsOf((await copyOf(file, { remove_location: false })).path!);
+    expect(Object.keys(kept).filter((k) => k.startsWith('XMP-drone-dji:'))).toHaveLength(2);
+  });
+
   it('leaves the original untouched', async () => {
     const file = await phonePhoto(await p3Jpeg());
     const before = await readFile(file.path);
@@ -373,11 +385,14 @@ describe('what it leaves alone', () => {
   });
 
   it('passes a picture sharp reads the header of but cannot decode through, with one line per job', async () => {
-    // An AVIF cut short: its header boxes are whole (sharp reads the size) but the coded picture is not (libheif cannot decode it).
+    // An AVIF whose coded picture is overwritten (the payload of its `mdat` box set to 0xFF, ledger 276): the header boxes are
+    // whole (sharp reads the format and the size) but libheif cannot decode the picture. Corrupting the data on purpose, rather
+    // than cutting the file short, does not depend on how a libheif version treats a truncated file.
     const noisy = await sharp({ create: { width: 256, height: 256, channels: 3, background: '#808080', noise: { type: 'gaussian', mean: 128, sigma: 60 } } })
       .avif({ quality: 80, effort: 0 })
       .toBuffer();
-    const cut = noisy.subarray(0, noisy.length - Math.floor(noisy.length / 3));
+    const cut = Buffer.from(noisy);
+    cut.fill(0xff, noisy.indexOf('mdat') + 'mdat'.length);
     expect((await sharp(cut, { failOn: 'none' }).metadata()).format).toBe('heif');
     const transformer = share();
     const first = await photoAt('Shots/a.avif', cut);
@@ -385,7 +400,7 @@ describe('what it leaves alone', () => {
     const out = [...(await run(transformer, first)), ...(await run(transformer, second))];
     expect(out.map((f) => f.path)).toEqual([first.path, second.path]);
     expect(ctx.logs.filter((l) => /cannot be decoded/.test(l))).toHaveLength(1);
-    await expect(stat(path.join(ctx.workDir, 'share-share-1', 'Shots', 'avif', 'original', 'a.jpg'))).rejects.toThrow();
+    await expect(stat(path.join(ctx.workDir, 'share-share-1', 'Shots', 'avif@llll', 'original', 'a.jpg'))).rejects.toThrow();
   });
 
   it('fails the file, not a pass-through, when writing the copy fails (a full disk)', async () => {

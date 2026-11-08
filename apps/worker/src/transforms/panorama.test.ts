@@ -473,7 +473,8 @@ describe('a sequence Hugin cannot join', () => {
   it('fails the group with Hugin\'s words when cpfind finds no control points, handing back nothing and leaving no work files', async () => {
     world.pairs = [];
     // What the real cpclean prints for frames that share nothing (Hugin 2022.0, lane run): statistics and the unconnected pairs on
-    // stdout, "at least 3 control point" on stderr, which `runTool` keeps only for a run that fails.
+    // stdout, "at least 3 control point" on stderr, which `runTool` hands over as it is written (ledger 111), so Hugin's own
+    // refusal is the reason quoted.
     world.cpcleanSays = [
       'Step 1: Do image pair control point checking...',
       'Skipping whole panorama checking because of unconnected image groups',
@@ -485,7 +486,7 @@ describe('a sequence Hugin cannot join', () => {
     ];
     world.cpcleanErr = ['Panorama should contain at least 3 control point'];
     const { handed, error } = await failing(await sequence(3));
-    expect(error.message).toBe('too few control points to join the pictures (0 control points, 1 of 3 pictures joined): Skipped step 2 because of unconnected image pairs');
+    expect(error.message).toBe('too few control points to join the pictures (0 control points, 1 of 3 pictures joined): Panorama should contain at least 3 control point');
     expect(handed).toEqual([]);
     expect(calls.map((c) => c.cmd)).toEqual(['pto_gen', 'cpfind', 'cpclean']);
     await expect(readdir(outputDirOf())).resolves.toEqual([]);

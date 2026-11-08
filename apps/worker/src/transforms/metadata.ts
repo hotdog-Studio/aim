@@ -10,6 +10,7 @@ import { instantOf } from '../exporters/immich.ts';
 import { existingSource, sidecarSources } from '../exporters/sidecar-paths.ts';
 import { allowedRoots, underAllowedRoots } from '../fsdirs.ts';
 import { derivedPath } from './paths.ts';
+import { onceKey, sayOnce } from './say-once.ts';
 
 /**
  * The built-in metadata stamp (Task 107): the photographer's name, copyright and keywords, the card's nickname and the job's id,
@@ -282,12 +283,6 @@ interface Job {
   track?: Promise<TrackPoint[]>;
 }
 
-function sayOnce(job: Job, ctx: ExportContext, level: 'info' | 'warn', key: string, line: string): void {
-  if (job.said.has(key)) return;
-  job.said.add(key);
-  ctx.log(level, line);
-}
-
 /** The problems with a config that passed the schema; used by the save-time hook and again by `create()` (R533). */
 function configProblems(config: MetadataConfig): SourceConfigProblem[] {
   const dir = config.gpx_dir?.trim() ?? '';
@@ -357,7 +352,7 @@ async function fixFor(job: Job, file: MediaFile, ctx: ExportContext): Promise<Fi
   if ((job.config.gpx_dir?.trim() ?? '') === '') return undefined;
   const instant = capturedAt(file, ctx);
   if (instant === undefined) {
-    sayOnce(job, ctx, 'info', 'no-date', `${file.relpath} has no capture time, so it is not geotagged (this line is said once per job)`);
+    sayOnce(job, ctx, onceKey('no-date'),`${file.relpath} has no capture time, so it is not geotagged (this line is said once per job)`);
     return undefined;
   }
   return locate(await trackOf(job, ctx), instant, job.config.max_gap_s);
@@ -372,7 +367,7 @@ async function ownOrTrackFix(job: Job, file: MediaFile, ctx: ExportContext): Pro
   if (fix === undefined || job.config.gpx_overwrite) return fix;
   const seed = job.config.write === 'copy' ? undefined : await seedXmp(file, derivedPath(ctx, METADATA_TYPE, job.instanceId, file, '.xmp'));
   if (!(await job.deps.hasPosition(seed === undefined ? [file.path] : [file.path, seed]))) return fix;
-  sayOnce(job, ctx, 'info', 'own-position', 'A file that already has a GPS position keeps it; the track geotags only the others (turn on "Let a track replace the camera’s position" to change that)');
+  sayOnce(job, ctx, onceKey('own-position'),'A file that already has a GPS position keeps it; the track geotags only the others (turn on "Let a track replace the camera’s position" to change that)');
   return undefined;
 }
 
@@ -436,7 +431,7 @@ async function makeSidecar(job: Job, file: MediaFile, stamp: Stamp, ctx: ExportC
   return { path: out, role: 'sidecar' };
 }
 
-/** A stamped copy of `file` (variant `stamped`); the original is only read. */
+/** A stamped copy of `file` (variant `stamped`, or `<variant>-stamped` for a derived file); the original is only read. */
 async function makeCopy(job: Job, file: MediaFile, stamp: Stamp, ctx: ExportContext): Promise<MediaFile> {
   const out = derivedPath(ctx, METADATA_TYPE, job.instanceId, file, path.extname(file.relpath));
   await mkdir(path.dirname(out), { recursive: true });
@@ -448,8 +443,11 @@ async function makeCopy(job: Job, file: MediaFile, stamp: Stamp, ctx: ExportCont
     await job.deps.exiftoolWrite(out, stampArgs(stamp, file.kind === 'photo'));
     checkCancelled(ctx);
   });
-  return { ...file, path: out, size: (await stat(out)).size, variant: 'stamped' };
+  return { ...file, path: out, size: (await stat(out)).size, variant: stampedVariant(file) };
 }
+
+/** `stamped`, behind the source's own variant when it has one (`share-stamped`): a stamped copy of a derived file must not read as a stamped original (ledger 299). */
+const stampedVariant = (file: MediaFile): string => (file.variant === undefined ? 'stamped' : `${file.variant}-stamped`);
 
 /** The original first, then its sidecar or its stamped copy: a failure after the original still leaves the original flowing on. */
 async function* transformOne(job: Job, file: MediaFile, ctx: ExportContext): AsyncGenerator<MediaFile | SidecarOutput> {
@@ -457,7 +455,7 @@ async function* transformOne(job: Job, file: MediaFile, ctx: ExportContext): Asy
   if ((file.kind !== 'photo' && file.kind !== 'video') || ctx.cancelled()) return;
   const stamp = await stampOf(job, file, ctx);
   if (stampArgs(stamp, false).length === 0) {
-    sayOnce(job, ctx, 'info', 'nothing', 'The metadata stamp has nothing to write for a file (no artist, copyright, keywords, tags or position); such files pass through');
+    sayOnce(job, ctx, onceKey('nothing'),'The metadata stamp has nothing to write for a file (no artist, copyright, keywords, tags or position); such files pass through');
   } else {
     yield job.config.write === 'copy' ? await makeCopy(job, file, stamp, ctx) : await makeSidecar(job, file, stamp, ctx);
   }

@@ -37,9 +37,10 @@ export type PanoramaConfig = z.infer<typeof PanoramaConfigSchema>;
 const LABELS: Labels = { label: 'Panorama', noun: 'panorama', unit: 'pictures' };
 
 /**
- * The lines of `cpclean`'s stdout worth quoting when it could not join the pictures ("Skipped step 2 because of unconnected image
- * pairs"; its "Panorama should contain at least 3 control point" goes to stderr, which a run that succeeds does not keep). Its
- * other lines ("Removed 2 control points in step 1") are statistics, not a reason.
+ * The lines of `cpclean`'s output worth quoting when it could not join the pictures: "Skipped step 2 because of unconnected image
+ * pairs" on stdout and "Panorama should contain at least 3 control point" on stderr (`runTool`'s `onStderr` hands it over as it is
+ * written, so it is kept although cpclean exits 0; ledger 111). Its other lines ("Removed 2 control points in step 1") are
+ * statistics, not a reason.
  */
 const SAID = /unconnected|too few|at least/i;
 
@@ -215,11 +216,13 @@ interface ToolOptions {
   timeoutMs?: number;
   /** Each line the tool writes to stdout. */
   onProgress?: (line: string) => void;
+  /** Each line the tool writes to stderr. */
+  onStderr?: (line: string) => void;
 }
 
 /** One Hugin tool, run to completion (it throws when the tool fails, is missing, or the job is cancelled). */
 const tool = (chain: Chain, name: string, args: string[], opts: ToolOptions = {}): Promise<void> =>
-  runTool(name, args, { ctx: chain.ctx, timeoutMs: opts.timeoutMs ?? STEP_TIMEOUT_MS, onProgress: opts.onProgress });
+  runTool(name, args, { ctx: chain.ctx, timeoutMs: opts.timeoutMs ?? STEP_TIMEOUT_MS, onProgress: opts.onProgress, onStderr: opts.onStderr });
 
 /** Announces step `n` (the job's current-file text), runs `work`, and moves the bar to the end of the step's sixth. */
 async function step(chain: Chain, n: number, label: string, work: () => Promise<void>): Promise<void> {
@@ -267,7 +270,7 @@ async function runChain(chain: Chain, pictures: readonly Shot[]): Promise<string
   await step(chain, 1, 'project', () => tool(chain, 'pto_gen', ptoGenArgs(project(1), pictures.map((p) => p.image))));
   await step(chain, 2, 'control points', () => tool(chain, 'cpfind', cpfindArgs(project(1), project(2))));
   await step(chain, 3, 'cleaning control points', async () => {
-    await tool(chain, 'cpclean', cpcleanArgs(project(2), project(3)), { onProgress: guard });
+    await tool(chain, 'cpclean', cpcleanArgs(project(2), project(3)), { onProgress: guard, onStderr: guard });
     await requireJoined(chain, pictures.length, said);
   });
   await step(chain, 4, 'positions', () => tool(chain, 'autooptimiser', optimiseArgs(project(3), project(4))));

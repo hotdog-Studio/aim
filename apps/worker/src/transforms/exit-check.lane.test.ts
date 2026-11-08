@@ -9,6 +9,7 @@ import type { JobRow } from '@aim/core/db';
 import type { Transformer, TransformerType } from '@aim/core/plugins';
 import {
   HEICS,
+  LANE_PLACE,
   makeBracket,
   makeClip,
   makeFocusBracket,
@@ -31,22 +32,31 @@ import { commandExists } from '../sys.ts';
  * without them. Nothing is committed: the card is generated in the worker's fake-device folder.
  *
  * What the card holds, and what keeps the sets apart (every group transform sees every photo, so a set that looks like another's
- * kind must not be mistaken for it):
+ * kind must not be mistaken for it). Each set is retimed into an hour of its own (the bracket 11:00, the panorama 12:00, the focus
+ * bracket 13:00, the interval frames 15:00, the PNG the next morning), so no gap, camera or extension of one set can ever reach
+ * another; the instances' extensions and gaps below are a second line of defence, not the only one (ledger 130):
  * - videos: an HEVC clip, an AVCHD `.MTS` and a Motion-JPEG `.AVI` -> a `proxy` each.
  * - a 3DS-style MPO -> a `jpeg` (its left eye); an iPhone-style HEIC -> a `jpeg`.
  * - a PNG (the only `.png`) that the share copy and the metadata stamp are limited to -> `share` and `stamped`.
  * - a bracket of three exposures, one second, Canon, named `.jpeg`: the only files with an exposure compensation -> `hdr`. The
  *   lane cannot make a RAW, so this is the JPEG bracket alone (the lone-RAW path is not exercised here).
  * - an overlapping sequence of three frames one second apart (Canon, `.JPG`) -> `panorama`; the instance takes `.JPG` only and a
- *   gap of one second, so the bracket (`.jpeg`) and the interval frames (two seconds apart) are never part of its groups.
- * - a focus bracket of four frames (OM-1, `.jpeg`) -> `stacked`; the instance takes `.jpeg` only and needs four files, so the
- *   three-file bracket (one second, gap 0) is never one of its groups.
- * - thirty interval frames two seconds apart (Nikon, hours later than the rest) -> `timelapse`; no other set has 24 files.
+ *   gap of one second.
+ * - a focus bracket of four frames (OM-1, `.jpeg`) -> `stacked`; the instance takes `.jpeg` only and needs four files.
+ * - thirty interval frames two seconds apart (Nikon) -> `timelapse`; no other set has 24 files.
  * - no RAW: the dng transform runs with nothing to convert and must make no `dng` variant (its pass-through).
  */
 const NEEDED = ['ffmpeg', 'heif-convert', 'heif-enc', 'dnglab', 'align_image_stack', 'enfuse', 'enblend', 'pto_gen'] as const;
 const MISSING = (await Promise.all(NEEDED.map(async (tool) => ((await commandExists(tool)) ? undefined : tool)))).filter((tool) => tool !== undefined);
 const READY = MISSING.length === 0;
+
+/**
+ * The names `scripts/smoke.mjs` checks for the tools above (ledger 130: derived, not a second list). A tool that stands for or
+ * brings others is spelled out: ffprobe ships with ffmpeg; `pano_modify` stands for hugin-tools (pto_gen, cpfind, cpclean,
+ * autooptimiser and hugin_executor are in the same package); `heif-enc` only builds the lane's HEICs and is not in the image.
+ */
+const SMOKE_BY_TOOL: Readonly<Record<string, readonly string[]>> = { ffmpeg: ['ffmpeg', 'ffprobe'], pto_gen: ['pano_modify'], 'heif-enc': [] };
+const SMOKE_NAMES = NEEDED.flatMap((tool) => SMOKE_BY_TOOL[tool] ?? [tool]);
 
 const ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
 const CARD = 'exitcard';
@@ -58,6 +68,11 @@ const stamp = (hour: number, minute: number, second: number, day = 1): string =>
   `2026:05:${String(day).padStart(2, '0')} ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:${String(second).padStart(2, '0')}`;
 
 const RENAMED_FRAME = /^IMG_/;
+
+/** Gives file `i` of a set the capture time `hour`:00:`secondOf(i)`, so each set sits in an hour of its own. */
+async function retime(files: readonly string[], hour: number, secondOf: (i: number) => number): Promise<void> {
+  await Promise.all(files.map((file, i) => getExiftool().write(file, { DateTimeOriginal: stamp(hour, 0, secondOf(i)) }, { writeArgs: ['-overwrite_original'] })));
+}
 
 /** The card, under `<fakeDir>/exitcard/DCIM`; returns nothing, the worker's first poll sees it. */
 async function buildCard(fakeDir: string): Promise<void> {
@@ -74,13 +89,19 @@ async function buildCard(fakeDir: string): Promise<void> {
     makeHeic(heic!, HEICS.plain),
     (async () => {
       const files = await makeBracket(bracket!, { startAt: 1, second: 30 });
-      await Promise.all(files.map((file) => rename(file, file.replace(/\.JPG$/, '.jpeg'))));
+      const renamed = files.map((file) => file.replace(/\.JPG$/, '.jpeg'));
+      await Promise.all(files.map((file, i) => rename(file, renamed[i]!)));
+      // The three exposures keep one shared second: the fallback that forms a bracket needs it.
+      await retime(renamed, 11, () => 30);
     })(),
-    makePanorama(pano!, { frames: 3, startAt: 11 }),
+    (async () => {
+      const made = await makePanorama(pano!, { frames: 3, startAt: 11 });
+      await retime(made.files, 12, (i) => i);
+    })(),
     (async () => {
       const png = path.join(photos!, 'SHARE_0001.png');
       await writeFile(png, scenePng(8));
-      await exiftool.write(png, { Make: 'Fujifilm', Model: 'X-T5', DateTimeOriginal: stamp(9, 0, 0, 2), GPSLatitude: 52.52, GPSLongitude: 13.405 }, write);
+      await exiftool.write(png, { Make: 'Fujifilm', Model: 'X-T5', DateTimeOriginal: stamp(9, 0, 0, 2), ...LANE_PLACE }, write);
     })(),
     (async () => {
       const frames = await makeFrames(interval!, 30, { width: 160, height: 120 });
@@ -94,7 +115,9 @@ async function buildCard(fakeDir: string): Promise<void> {
     })(),
     (async () => {
       const made = await makeFocusBracket(focus!, { frames: 4 });
-      await Promise.all(made.files.map((file) => rename(file, file.replace(/\.JPG$/, '.jpeg'))));
+      const renamed = made.files.map((file) => file.replace(/\.JPG$/, '.jpeg'));
+      await Promise.all(made.files.map((file, i) => rename(file, renamed[i]!)));
+      await retime(renamed, 13, (i) => 7 + i);
     })(),
   ]);
 }
@@ -186,8 +209,11 @@ describe.skipIf(!READY)(
     }, JOB_MS);
 
     afterAll(async () => {
-      await worker?.stop();
-      await endExiftool();
+      try {
+        await worker?.stop();
+      } finally {
+        await endExiftool();
+      }
     });
 
     const logOf = (): string =>
@@ -231,10 +257,12 @@ describe.skipIf(!READY)(
       expect(sizes).toHaveLength(EXPECTED.length);
     });
 
-    it('makes no DNG without a RAW, the dng transform passing the card through', () => {
-      const dng = results().filter((r) => r.location?.startsWith('dng:'));
-      expect(dng).toEqual([]);
-      expect(logOf()).not.toMatch(/Transform "DNG"/);
+    it('makes no DNG without a RAW, the dng transform running over the card and passing it through', () => {
+      // It ran (the timing wrapper saw its calls: a transform that never started would also "make no DNG"), found no RAW and said
+      // nothing: no `dng` variant, no dnglab line, no failure of its own (ledger 130).
+      expect(spent.has('dng')).toBe(true);
+      expect(results().filter((r) => r.location?.startsWith('dng:'))).toEqual([]);
+      expect(logOf()).not.toMatch(/dnglab|Transform "DNG"/);
     });
 
     it('reports the time each transform took', () => {
@@ -246,10 +274,7 @@ describe.skipIf(!READY)(
     it('has a smoke check for every tool the image holds for a transform', () => {
       const smoke = readFileSync(path.join(ROOT, 'scripts', 'smoke.mjs'), 'utf8');
       const checked = new Set([...smoke.matchAll(/^\s{2}\['([a-z_-]{1,30})', \[/gm)].map((m) => m[1]));
-      // pano_modify stands for hugin-tools (pto_gen, cpfind, cpclean, autooptimiser, hugin_executor ship in the same package).
-      for (const tool of ['ffmpeg', 'ffprobe', 'heif-convert', 'align_image_stack', 'enfuse', 'pano_modify', 'enblend', 'dnglab']) {
-        expect(checked.has(tool), `scripts/smoke.mjs has no check for ${tool}`).toBe(true);
-      }
+      for (const tool of SMOKE_NAMES) expect(checked.has(tool), `scripts/smoke.mjs has no check for ${tool}`).toBe(true);
     });
   },
 );

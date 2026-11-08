@@ -49,12 +49,35 @@ describe('derivedPath', () => {
     expect(derivedPath(ctx, 'preview-jpeg', 'a', { relpath: 'A.RW2' }, '.right.jpg')).toBe(under('preview-jpeg-a', 'RW2', 'original', 'A.right.jpg'));
   });
 
-  it('uses "noext" for a source without an extension and never climbs out of the work dir', () => {
-    expect(derivedPath(ctx, 'metadata', 'a', { relpath: '../../x/./README' }, '.xmp')).toBe(under('metadata-a', 'x', 'noext', 'original', 'README.xmp'));
+  it('uses "@none" for a source without an extension and never climbs out of the work dir', () => {
+    expect(derivedPath(ctx, 'metadata', 'a', { relpath: '../../x/./README' }, '.xmp')).toBe(under('metadata-a', 'x', '@none', 'original', 'README.xmp'));
+  });
+
+  it('keeps a file without an extension apart from one whose extension is "noext" (ledger 205)', () => {
+    const bare = derivedPath(ctx, 'metadata', 'a', { relpath: 'D/README' }, '.xmp');
+    const named = derivedPath(ctx, 'metadata', 'a', { relpath: 'D/README.noext' }, '.xmp');
+    const upper = derivedPath(ctx, 'metadata', 'a', { relpath: 'D/README.NOEXT' }, '.xmp');
+    expect(new Set([bare, named, upper].map((p) => p.toLowerCase())).size).toBe(3);
+    expect(path.basename(path.dirname(path.dirname(bare)))).toBe('@none');
   });
 
   it('falls back to a stem of "file" for an empty relpath', () => {
-    expect(derivedPath(ctx, 'dng', 'a', { relpath: '' }, '.dng')).toBe(under('dng-a', 'noext', 'original', 'file.dng'));
+    expect(derivedPath(ctx, 'dng', 'a', { relpath: '' }, '.dng')).toBe(under('dng-a', '@none', 'original', 'file.dng'));
+  });
+
+  it('keeps IMG_1.JPG and IMG_1.jpg apart on a file system that ignores case, and writes an upper-case extension as it is (ledger 270)', () => {
+    const upper = derivedPath(ctx, 'video', 'a', { relpath: 'D/IMG_1.JPG' }, '.mp4');
+    const lower = derivedPath(ctx, 'video', 'a', { relpath: 'D/IMG_1.jpg' }, '.mp4');
+    const mixed = derivedPath(ctx, 'video', 'a', { relpath: 'D/IMG_1.Jpg' }, '.mp4');
+    const other = derivedPath(ctx, 'video', 'a', { relpath: 'D/IMG_1.jPg' }, '.mp4');
+    expect(new Set([upper, lower, mixed, other].map((p) => p.toLowerCase())).size).toBe(4);
+    expect(upper).toBe(under('video-a', 'D', 'JPG', 'original', 'IMG_1.mp4'));
+    expect(lower).toBe(under('video-a', 'D', 'jpg@lll', 'original', 'IMG_1.mp4'));
+  });
+
+  it('leaves an extension of digits alone and masks only its letters', () => {
+    expect(derivedPath(ctx, 'video', 'a', { relpath: 'D/CLIP.360' }, '.mp4')).toBe(under('video-a', 'D', '360', 'original', 'CLIP.mp4'));
+    expect(derivedPath(ctx, 'video', 'a', { relpath: 'D/CLIP.3gp' }, '.mp4')).toBe(under('video-a', 'D', '3gp@ll', 'original', 'CLIP.mp4'));
   });
 });
 

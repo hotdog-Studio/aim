@@ -15,11 +15,15 @@ describe('the arguments', () => {
     expect(heifConvertArgs('/card/IMG_1.HEIC', '/work/image.jpg', 85)).toEqual(['-q', '85', '/card/IMG_1.HEIC', '/work/image.jpg']);
   });
 
-  it('builds exiftool\'s copy: everything and the ICC profile from the source, then Orientation 1', () => {
+  it('builds exiftool\'s copy: everything but the pixel size, and the ICC profile, from the source, then Orientation 1 (ledger 227)', () => {
     expect(exiftoolCopyArgs('/card/IMG_1.HEIC')).toEqual([
       '-TagsFromFile',
       '/card/IMG_1.HEIC',
       '-all:all',
+      '-x', 'ExifImageWidth',
+      '-x', 'ExifImageHeight',
+      '-x', 'PixelXDimension',
+      '-x', 'PixelYDimension',
       '-icc_profile',
       '-Orientation#=1',
       '-overwrite_original',
@@ -333,6 +337,15 @@ describe('heif transformer: a file with several images', () => {
     expect(await readFile(jpeg!.path!, 'utf8')).toBe('second');
     expect(calls.filter((c) => c.cmd === 'heif-info')).toHaveLength(1);
     expect(ctx.logs).toEqual([expect.stringContaining('holds 2 images; converting the primary one (2)')]);
+  });
+
+  it('says it once per job, not once per file (ledger 228)', async () => {
+    several('image: 320x240 (id=1)\nimage: 320x240 (id=2), primary');
+    const transformer = make();
+    await run(transformer, await photo('DCIM/100/IMG_1.HEIC'));
+    await run(transformer, await photo('DCIM/100/IMG_2.HEIC'));
+    expect(ctx.logs).toHaveLength(1);
+    expect(calls.filter((c) => c.cmd === 'heif-info')).toHaveLength(2);
   });
 
   it('takes the first image when heif-info names none', async () => {
