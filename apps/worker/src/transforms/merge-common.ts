@@ -6,10 +6,9 @@ import { getExiftool } from '../dates.ts';
 import { messageOf } from '../errors.ts';
 import { largestPreview, PREVIEW_TAGS } from '../previews.ts';
 import type { ExtractedPreview } from '../previews.ts';
-import { SysError } from '../sys.ts';
 import { extOf, onePerStem, stemKey } from './frames.ts';
 import { derivedPath } from './paths.ts';
-import { runTool } from './tools.ts';
+import { runTool, ToolError } from './tools.ts';
 
 /**
  * What the three transforms that merge a group of pictures into one share (the HDR merge, Task 110; the panorama, Task 111; the
@@ -202,8 +201,8 @@ export async function copyMetadata(deps: MergeDeps, labels: Labels, first: Media
 
 /** A tool that ran and failed (or ran out of time) gives its own message; a missing binary or any other error is undefined: that fails the group. */
 export function toolSaid(error: unknown): string | undefined {
-  if (!(error instanceof Error) || !(error.cause instanceof SysError)) return undefined;
-  return error.cause.code !== null || error.message.includes('timed out') ? error.message : undefined;
+  if (!(error instanceof ToolError)) return undefined;
+  return error.kind === 'exit' || error.kind === 'timeout' ? error.message : undefined;
 }
 
 /** What the align-and-blend transforms differ in: their names and the two tools' arguments. */

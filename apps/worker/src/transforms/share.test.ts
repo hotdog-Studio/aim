@@ -378,6 +378,21 @@ describe('what it leaves alone', () => {
     expect(ctx.progressCalls).toHaveLength(2);
   });
 
+  it('says each reason a file is not copied once, so a second reason is not silenced by the first (ledger 254)', async () => {
+    const transformer = share();
+    const gif = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#808080' } }).gif().toBuffer();
+    const files = [
+      await photoAt('DCIM/IMG_0001.JPG', 'this is text, not a picture'),
+      await photoAt('DCIM/IMG_0002.JPG', 'more text, not a picture'),
+      await photoAt('DCIM/IMG_0003.GIF', gif),
+      await photoAt('DCIM/IMG_0004.GIF', gif),
+    ];
+    for (const file of files) await run(transformer, file);
+    const lines = ctx.logs.filter((l) => l.includes('is not copied:'));
+    expect(lines).toHaveLength(2);
+    expect(lines.some((l) => l.includes('gif'))).toBe(true);
+  });
+
   it('takes a PNG named .jpg for what it is (the content decides, not the name)', async () => {
     const file = await photoAt('DCIM/IMG_0005.JPG', await png(800, 600));
     const made = await copyOf(file, { long_edge: 400 });

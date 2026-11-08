@@ -6,6 +6,8 @@ import type { MediaFile } from '@aim/core/plugins';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
 import { SysError } from '../sys.ts';
+import type { SysErrorKind } from '../sys.ts';
+import { ToolError } from './tools.ts';
 import {
   advance,
   alignArgs,
@@ -145,11 +147,17 @@ describe('the metadata', () => {
 
 describe('what a tool said', () => {
   it('gives the message of a tool that exited non-zero or timed out, and nothing for a missing tool or another error', () => {
-    const failed = new Error('align_image_stack exited with code 1', { cause: new SysError('align_image_stack', [], 1, 'x') });
-    const timedOut = new Error('align_image_stack timed out after 5s', { cause: new SysError('align_image_stack', [], null, '') });
-    const missing = new Error('align_image_stack not found', { cause: new SysError('align_image_stack', [], null, '') });
+    const tool = (message: string, kind: SysErrorKind, code: number | null): ToolError =>
+      new ToolError(message, { tool: 'align_image_stack', kind, code, stderr: '' }, new SysError('align_image_stack', [], code, '', undefined, kind));
+    const failed = tool('align_image_stack exited with code 1', 'exit', 1);
+    const timedOut = tool('align_image_stack timed out after 5s', 'timeout', null);
+    // A message that SAYS "timed out" but whose kind is another one is not a timeout (ledger 94).
+    const misleading = tool('align_image_stack could not run: it timed out waiting for a lock', 'failed', null);
+    const missing = new Error('align_image_stack not found');
     expect(toolSaid(failed)).toBe('align_image_stack exited with code 1');
     expect(toolSaid(timedOut)).toBe('align_image_stack timed out after 5s');
+    expect(toolSaid(misleading)).toBeUndefined();
+    expect(toolSaid(tool('align_image_stack aborted', 'aborted', null))).toBeUndefined();
     expect(toolSaid(missing)).toBeUndefined();
     expect(toolSaid(new Error('boom'))).toBeUndefined();
     expect(toolSaid('boom')).toBeUndefined();

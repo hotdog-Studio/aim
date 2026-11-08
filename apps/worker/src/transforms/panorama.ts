@@ -3,12 +3,11 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
-import { SysError } from '../sys.ts';
 import { stemKey } from './frames.ts';
 import { advance, barOf, copyArgs as mergedCopyArgs, copyMetadata, mergeDeps, mergeInto, passThrough, relpathWith, shotsOf, usedLine, yieldMerge } from './merge-common.ts';
 import type { Bar, Labels, MergeDeps, MergeRun, Merged, Shot } from './merge-common.ts';
 import { derivedPath } from './paths.ts';
-import { runTool } from './tools.ts';
+import { runTool, ToolError } from './tools.ts';
 
 /**
  * The built-in panorama (Task 111): one wide picture from a sequence of overlapping shots, made with Hugin's command-line chain:
@@ -281,7 +280,7 @@ async function framing(chain: Chain, args: string[]): Promise<void> {
   try {
     await tool(chain, 'pano_modify', args);
   } catch (e) {
-    const exited = e instanceof Error && e.cause instanceof SysError && e.cause.code !== null && !chain.ctx.cancelled();
+    const exited = e instanceof ToolError && e.kind === 'exit' && !chain.ctx.cancelled();
     if (exited) throw new NotAPanorama(e.message, { cause: e });
     throw e;
   }

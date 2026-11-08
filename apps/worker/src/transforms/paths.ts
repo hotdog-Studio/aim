@@ -45,5 +45,5 @@ function extensionSegment(ext: string): string {
  */
 export function derivedPath(ctx: Pick<ExportContext, 'workDir'>, typeId: string, instanceId: string, file: Pick<MediaFile, 'relpath' | 'variant'>, ext: string): string {
   const { folders, stem, ext: sourceExt } = splitRelpath(file.relpath);
-  return path.join(ctx.workDir, `${typeId}-${slug(instanceId)}`, ...folders.map(slug), extensionSegment(sourceExt),slug(file.variant ?? '') || 'original', `${stem}${ext}`);
+  return path.join(ctx.workDir, `${typeId}-${slug(instanceId)}`, ...folders.map(slug), extensionSegment(sourceExt), slug(file.variant ?? '') || 'original', `${stem}${ext}`);
 }

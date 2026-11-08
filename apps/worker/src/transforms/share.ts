@@ -196,7 +196,8 @@ async function decodeCopy(job: Job, file: MediaFile, buf: Buffer, ctx: ExportCon
   try {
     return await renderCopy(buf, job.config);
   } catch (error) {
-    sayOnce(job, ctx, onceKey('decode'), `${file.relpath} cannot be decoded for a share copy (${error instanceof Error ? error.message : String(error)}); it passes through`);
+    const why = error instanceof Error ? error.message : String(error);
+    sayOnce(job, ctx, onceKey('decode', why), `${file.relpath} cannot be decoded for a share copy (${why}); it passes through`);
     return undefined;
   }
 }
@@ -224,7 +225,7 @@ async function derive(job: Job, file: MediaFile, ctx: ExportContext): Promise<Me
   const buf = await readFile(file.path);
   const probed = await probe(buf);
   if (!probed.taken) {
-    sayOnce(job, ctx, onceKey('probe'), `${file.relpath} is not copied: ${probed.why}`);
+    sayOnce(job, ctx, onceKey('probe', probed.why),`${file.relpath} is not copied: ${probed.why}`);
     return passThrough(file, ctx);
   }
   const out = derivedPath(ctx, SHARE_TYPE, job.instanceId, file, '.jpg');

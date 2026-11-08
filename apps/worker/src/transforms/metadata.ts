@@ -16,8 +16,9 @@ import { onceKey, sayOnce } from './say-once.ts';
  * The built-in metadata stamp (Task 107): the photographer's name, copyright and keywords, the card's nickname and the job's id,
  * and a position from a GPX track, written as IPTC Core in XMP. By default it hands back an `.xmp` sidecar for each file (the
  * stage records it as the file's sidecar, R537; named `<stem>.xmp`, or `<file>.<ext>.xmp` as darktable does with `sidecar_naming:
- * full`, R602) and writes nothing to the file itself; `write: copy` stamps a copy instead (variant `stamped`). A camera's own `.xmp` is copied first and the stamp merged into the copy, so what Lightroom keeps in it
- * survives. The original is never written to. What it writes is in `docs/operations.md`.
+ * full`, R602) and writes nothing to the file itself; `write: copy` stamps a copy instead (variant `stamped`, or
+ * `<variant>-stamped` for a derived file). A camera's own `.xmp` is copied first and the stamp merged into the copy, so what
+ * Lightroom keeps in it survives. The original is never written to. What it writes is in `docs/operations.md`.
  */
 
 export const METADATA_TYPE = 'metadata';
@@ -64,7 +65,7 @@ export const MetadataConfigSchema = z.object({
   write: z
     .enum(['sidecar', 'copy'])
     .default('sidecar')
-    .meta({ title: 'Write', description: 'Sidecar: an .xmp beside each file, nothing written to the file. Copy: a stamped copy of each file (variant "stamped").' }),
+    .meta({ title: 'Write', description: 'Sidecar: an .xmp beside each file, nothing written to the file. Copy: a stamped copy of each file (variant "stamped", or "share-stamped" and so on for a derived file).' }),
   sidecar_naming: z
     .enum(['stem', 'full'])
     .default('stem')
