@@ -11,13 +11,15 @@ import { WARNING } from '../ui/text.ts';
  * Runs a plugin's test and shows the last result inline: `ok` or `failed` with the message, and
  * a warning under it in amber. A refused or unanswered test is shown as a failure. `subject` is
  * what the test ran on (the instance's config): the result shows only while it is unchanged, so
- * an edit since never sits beside a result that is not about it.
+ * an edit since never sits beside a result that is not about it. `onResult` is handed every answer as it arrives (a refused or
+ * unanswered test as the failure shown), for a form that uses what the test fetched, such as `options` (R597).
  */
 export function TestButton({
   run,
   label = 'Test',
   subject,
-}: Readonly<{ run(): Promise<TestResult>; label?: string; subject?: unknown }>): ReactElement {
+  onResult,
+}: Readonly<{ run(): Promise<TestResult>; label?: string; subject?: unknown; onResult?(result: TestResult): void }>): ReactElement {
   const [busy, setBusy] = useState(false);
   const [last, setLast] = useState<{ of: unknown; result: TestResult }>();
 
@@ -25,13 +27,15 @@ export function TestButton({
     const of = subject;
     setBusy(true);
     setLast(undefined);
+    let result: TestResult;
     try {
-      setLast({ of, result: await run() });
+      result = await run();
     } catch (err) {
-      setLast({ of, result: { ok: false, message: errorMessages(err).join(' ') } });
-    } finally {
-      setBusy(false);
+      result = { ok: false, message: errorMessages(err).join(' ') };
     }
+    setLast({ of, result });
+    setBusy(false);
+    onResult?.(result);
   }
 
   const result = last !== undefined && sameJson(last.of, subject) ? last.result : undefined;

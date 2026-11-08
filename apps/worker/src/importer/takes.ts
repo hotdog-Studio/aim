@@ -36,7 +36,17 @@ export const instancesLeavingSupport = (instances: readonly ExporterInstance[], 
  * unknown takes the default kinds, so it still fails as it did, with its own message, for a photo.
  */
 export function instancesTaking(instances: readonly ExporterInstance[], plugins: PluginRegistry, kind: MediaKind): string[] {
-  return instances.filter((i) => takesOf(plugins.exporters.get(i.type)).includes(kind)).map((i) => i.id);
+  return instances.filter((i) => instanceTakes(i, plugins).includes(kind)).map((i) => i.id);
+}
+
+/**
+ * The kinds one instance receives: its type's `takes`, given the instance's config as the type parses it (R597). An instance whose
+ * config does not parse gets no config to answer from, so it takes the default kinds and fails with its own message.
+ */
+function instanceTakes(instance: ExporterInstance, plugins: PluginRegistry): readonly MediaKind[] {
+  const type = plugins.exporters.get(instance.type);
+  const parsed = type?.config.safeParse(instance.config);
+  return takesOf(type, parsed?.success === true ? parsed.data : undefined);
 }
 
 /**

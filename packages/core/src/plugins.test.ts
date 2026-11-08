@@ -14,6 +14,20 @@ describe('takesOf', () => {
   it('falls back to the default for a drop-in whose takes is no list', () => {
     expect(takesOf({ takes: 'audio' as unknown as [] })).toEqual(['photo', 'video']);
   });
+  it('calls a takes function with the instance config (R597)', () => {
+    const type = { takes: (config: { photos: boolean }) => (config.photos ? ['photo', 'video'] : ['video']) };
+    expect([takesOf(type, { photos: false }), takesOf(type, { photos: true })]).toEqual([['video'], ['photo', 'video']]);
+  });
+  it('takes the default for a takes function when there is no parsed config, or when it answers no list or throws', () => {
+    const answers = (takes: unknown): unknown => takesOf({ takes }, {});
+    expect([
+      takesOf({ takes: () => ['audio'] }),
+      answers(() => 'audio'),
+      answers(() => {
+        throw new Error('boom');
+      }),
+    ]).toEqual([DEFAULT_TAKES, DEFAULT_TAKES, DEFAULT_TAKES]);
+  });
 });
 
 describe('plugin type guards', () => {

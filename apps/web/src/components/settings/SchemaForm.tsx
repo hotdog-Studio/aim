@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, ReactElement } from 'react';
+import type { TestOption } from '@aim/core/plugins';
 import { isMasked } from '@aim/core/secrets';
 import { useDraftText } from '../../hooks/useDraftText.ts';
 import { api, errorMessages } from '../../lib/api.ts';
@@ -12,6 +13,7 @@ import {
   optionsFrom,
   optionsUrl,
   propertiesOf,
+  testOptionsKey,
   textOf,
   valueFromText,
   widgetOf,
@@ -41,6 +43,9 @@ export type Widget = (props: WidgetProps) => ReactElement;
 /** Custom widgets by the name a property's `widget` meta gives (Task 41 registers `dir`). */
 export type Widgets = Readonly<Record<string, Widget>>;
 
+/** The lists a Test answered with (`TestResult.options`), by key. */
+export type TestLists = Readonly<Record<string, readonly TestOption[]>>;
+
 export interface SchemaFormProps {
   schema: Record<string, unknown>;
   value: Record<string, unknown>;
@@ -49,6 +54,8 @@ export interface SchemaFormProps {
   /** The dotted path of `value` in the settings document, e.g. `exporters.0.config`. */
   pathPrefix: string;
   widgets?: Widgets;
+  /** The lists the instance's last Test answered with (`TestResult.options`), by key: what a `test:<key>` options field is a select over. */
+  testOptions?: TestLists;
 }
 
 const NO_WIDGETS: Widgets = {};
@@ -253,6 +260,34 @@ function OptionsSelect({ value, label, help, error, onChange, source }: Readonly
   );
 }
 
+const TEST_LIST_HINT = 'Press Test to load the list';
+
+/**
+ * A field whose choices come from the instance's last Test (`options: 'test:<key>'`, R597): a select of that list, storing the
+ * choice's value and showing its label; a stored value the list lacks stays offered. Until a Test has answered with the list
+ * (or when it is empty) it is a text input holding the stored value, with the hint to press Test.
+ */
+function TestOptionsSelect({
+  choices,
+  ...field
+}: Readonly<FieldProps & { choices: readonly TestOption[] | undefined }>): ReactElement {
+  if (choices === undefined || choices.length === 0) return <TextInput {...field} control="text" help={field.help ?? TEST_LIST_HINT} />;
+  const current = textOf(field.value);
+  return (
+    <Field label={field.label} help={field.help} error={field.error}>
+      <select className="w-full" value={current} onChange={(e) => field.onChange(e.target.value === '' ? undefined : e.target.value)}>
+        <option value="">Choose…</option>
+        {current !== '' && !choices.some((c) => c.value === current) && <option value={current}>{current}</option>}
+        {choices.map((c) => (
+          <option key={c.value} value={c.value}>
+            {c.label}
+          </option>
+        ))}
+      </select>
+    </Field>
+  );
+}
+
 /** A value no control edits (a record, a list of objects, a secret that is not text), shown as JSON. */
 function ReadOnly({ value, label, help, error }: Readonly<FieldProps>): ReactElement {
   return (
@@ -278,6 +313,7 @@ function SchemaField({
   errors,
   widgets,
   registered,
+  testOptions,
   onChange,
 }: Readonly<{
   name: string;
@@ -287,6 +323,7 @@ function SchemaField({
   errors: readonly FieldError[];
   widgets: Widgets;
   registered: readonly string[];
+  testOptions?: TestLists;
   onChange(next: unknown): void;
 }>): ReactElement {
   const control = widgetOf(prop, registered);
@@ -309,6 +346,8 @@ function SchemaField({
       return <SecretInput {...field} />;
     case 'options':
       return <OptionsSelect {...field} source={prop['options'] as string} />;
+    case 'testOptions':
+      return <TestOptionsSelect {...field} choices={testOptions?.[testOptionsKey(prop)!]} />;
     case 'enum':
       return <EnumSelect {...field} />;
     case 'checkbox':
@@ -325,6 +364,7 @@ function SchemaField({
             errors={errors}
             pathPrefix={path}
             widgets={widgets}
+            testOptions={testOptions}
           />
           {field.error && <p className={FIELD_ERROR}>{field.error}</p>}
         </fieldset>
@@ -343,7 +383,15 @@ function SchemaField({
  * whole config: an emptied text or number field removes its key so the default applies, other
  * keys (undeclared ones too) pass through untouched.
  */
-export function SchemaForm({ schema, value, onChange, errors, pathPrefix, widgets = NO_WIDGETS }: Readonly<SchemaFormProps>): ReactElement {
+export function SchemaForm({
+  schema,
+  value,
+  onChange,
+  errors,
+  pathPrefix,
+  widgets = NO_WIDGETS,
+  testOptions,
+}: Readonly<SchemaFormProps>): ReactElement {
   const registered = Object.keys(widgets);
   return (
     <div className="grid gap-x-3 gap-y-2 sm:grid-cols-2">
@@ -359,6 +407,7 @@ export function SchemaForm({ schema, value, onChange, errors, pathPrefix, widget
               errors={errors}
               widgets={widgets}
               registered={registered}
+              testOptions={testOptions}
               onChange={(next) => onChange(withValue(value, key, next))}
             />
           </div>

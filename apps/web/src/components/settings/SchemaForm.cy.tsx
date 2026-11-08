@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { TestOption } from '@aim/core/plugins';
 import type { FieldError } from '../../lib/api.ts';
 import { SchemaForm } from './SchemaForm.tsx';
 import type { Widgets } from './SchemaForm.tsx';
@@ -18,6 +19,21 @@ const immich = {
 };
 
 const rclone = { type: 'object', properties: { remote: { type: 'string', options: 'rclone/remotes' } } };
+
+/** A media-server config in little: `library` is picked from the list a Test fetched (R597). */
+const server = {
+  type: 'object',
+  properties: {
+    url: { type: 'string' },
+    library: { type: 'string', options: 'test:libraries', title: 'Library', description: 'Press Test to load the list' },
+  },
+};
+const LIBRARIES: Record<string, TestOption[]> = {
+  libraries: [
+    { value: 'a1b2', label: 'Home videos' },
+    { value: 'c3d4', label: 'Photos' },
+  ],
+};
 
 const folder = {
   type: 'object',
@@ -42,8 +58,16 @@ function Harness({
   initial,
   errors = [],
   widgets,
+  testOptions,
   onChange,
-}: Readonly<{ schema: Config; initial: Config; errors?: FieldError[]; widgets?: Widgets; onChange(v: Config): void }>) {
+}: Readonly<{
+  schema: Config;
+  initial: Config;
+  errors?: FieldError[];
+  widgets?: Widgets;
+  testOptions?: Record<string, TestOption[]>;
+  onChange(v: Config): void;
+}>) {
   const [value, setValue] = useState(initial);
   return (
     <SchemaForm
@@ -52,6 +76,7 @@ function Harness({
       errors={errors}
       pathPrefix="exporters.0.config"
       widgets={widgets}
+      testOptions={testOptions}
       onChange={(next) => {
         setValue(next);
         onChange(next);
@@ -82,7 +107,11 @@ function ReadBackHarness({ initial, readBack, onChange }: Readonly<{ initial: Co
   );
 }
 
-function mount(schema: Config, initial: Config, more: { errors?: FieldError[]; widgets?: Widgets } = {}): void {
+function mount(
+  schema: Config,
+  initial: Config,
+  more: { errors?: FieldError[]; widgets?: Widgets; testOptions?: Record<string, TestOption[]> } = {},
+): void {
   cy.mount(<Harness schema={schema} initial={initial} onChange={cy.stub().as('change')} {...more} />);
 }
 
@@ -210,6 +239,43 @@ describe('<SchemaForm>', () => {
     cy.contains('label', 'Remote').find('select').select('nas-sftp');
     cy.get('@change').its('lastCall.args.0').should('deep.equal', { remote: 'nas-sftp' });
     cy.get('@remotes.all').should('have.length', 1);
+  });
+
+  it('shows a test: options field as a text input with its hint until a Test has answered, keeping the stored value (R597)', () => {
+    mount(server, { library: 'a1b2' });
+    cy.contains('label', 'Library').find('input').should('have.value', 'a1b2');
+    cy.contains('label', 'Library').find('select').should('not.exist');
+    cy.contains('Press Test to load the list').should('be.visible');
+    cy.contains('label', 'Library').find('input').clear();
+    cy.contains('label', 'Library').find('input').type('z9');
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { library: 'z9' });
+  });
+
+  it('shows a test: options field as a select of the Test list once it has one, storing the id and showing the name (R597)', () => {
+    mount(server, {}, { testOptions: LIBRARIES });
+    cy.contains('label', 'Library').find('input').should('not.exist');
+    cy.contains('label', 'Library')
+      .find('option')
+      .then(($options) => [...$options].map((o) => [o.value, o.textContent]))
+      .should('deep.equal', [['', 'Choose…'], ['a1b2', 'Home videos'], ['c3d4', 'Photos']]);
+    cy.contains('label', 'Library').find('select').select('Photos');
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', { library: 'c3d4' });
+    cy.contains('label', 'Library').find('select').select('Choose…');
+    cy.get('@change').its('lastCall.args.0').should('deep.equal', {});
+  });
+
+  it('keeps a stored library the Test list does not hold, offered beside the list (R597)', () => {
+    mount(server, { library: 'gone' }, { testOptions: LIBRARIES });
+    cy.contains('label', 'Library').find('select').should('have.value', 'gone');
+    cy.contains('label', 'Library')
+      .find('option')
+      .then(($options) => [...$options].map((o) => o.value))
+      .should('deep.equal', ['', 'gone', 'a1b2', 'c3d4']);
+  });
+
+  it('stays a text input when the Test list is empty or holds another key', () => {
+    mount(server, { library: 'a1b2' }, { testOptions: { libraries: [], other: LIBRARIES.libraries! } });
+    cy.contains('label', 'Library').find('input').should('have.value', 'a1b2');
   });
 
   it('says so inline when the options cannot be loaded', () => {

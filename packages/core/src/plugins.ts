@@ -32,7 +32,13 @@ export interface FileResult { file: MediaFile; status: 'done' | 'skipped' | 'fai
  * not by the destination: the importer records the file as `failed` / `read_error`.
  */
 export const READ_ERROR_PREFIX = 'read error: ';
-export interface TestResult { ok: boolean; message: string; warning?: string }
+/** One choice of a list a Test answers with: `value` is what the config stores, `label` what the form shows. */
+export interface TestOption { value: string; label: string }
+/**
+ * What a Test answers. `options` (R597) are lists the Test fetched for the form, by key: a config field marked
+ * `.meta({ options: 'test:<key>' })` is a select over `options[<key>]` once a Test has answered, and a text input until then.
+ */
+export interface TestResult { ok: boolean; message: string; warning?: string; options?: Record<string, TestOption[]> }
 /**
  * What an instance that ran earlier in the job reported for one file (R591): its instance id, the status and where it put the file.
  * An exporter that describes the job's destinations (the webhook, the script, the manifest) reads these through `ExportContext.earlierResults`.
@@ -80,17 +86,33 @@ export interface Exporter {
 }
 /** The media kinds an exporter type with no `takes` receives (R474): photos and videos, as before audio existed. */
 export const DEFAULT_TAKES: readonly MediaKind[] = ['photo', 'video'];
-/** The kinds `type` receives: its `takes`, else `DEFAULT_TAKES` (an unknown type, or one whose `takes` is no list, takes the default). */
-export function takesOf(type: object | undefined): readonly MediaKind[] {
+/**
+ * The kinds `type` receives: its `takes` (a function is called with the instance's parsed `config`, R597), else `DEFAULT_TAKES`.
+ * An unknown type, a `takes` that is no list, a function with no `config` to call it with, and one that throws all take the default.
+ */
+export function takesOf(type: object | undefined, config?: unknown): readonly MediaKind[] {
   const takes = (type as { takes?: unknown } | undefined)?.takes;
-  return Array.isArray(takes) ? (takes as MediaKind[]) : DEFAULT_TAKES;
+  if (typeof takes !== 'function') return Array.isArray(takes) ? (takes as MediaKind[]) : DEFAULT_TAKES;
+  if (config === undefined) return DEFAULT_TAKES;
+  try {
+    const kinds: unknown = takes(config);
+    return Array.isArray(kinds) ? (kinds as MediaKind[]) : DEFAULT_TAKES;
+  } catch {
+    return DEFAULT_TAKES;
+  }
 }
+/**
+ * A `takes` that depends on the instance's config. Declared as a method so a type with a specific config still goes in a list of
+ * `ExporterType` (the way `create` does): the importer only ever calls it with the config the type's own schema parsed.
+ */
+export type TakesFunction<Config> = { takes(config: Config): readonly MediaKind[] }['takes'];
 export interface ExporterType<C extends z.ZodType = z.ZodType> { pluginKind: 'exporter'; typeId: string; displayName: string; config: C; producesLocalCopy?: boolean;
   /**
    * The media kinds the type's instances receive; absent means `DEFAULT_TAKES`. The importer never hands an instance a
    * kind it does not take and owes no result for it; a file no instance of the job takes is skipped as `not_taken`.
+   * It may be a function of the instance's parsed config (R597): a media-server instance takes photos only when its `photos` is on.
    */
-  takes?: readonly MediaKind[];
+  takes?: readonly MediaKind[] | TakesFunction<z.infer<C>>;
   supportsTest?: boolean;
   /** A sentence the Settings page shows under each instance's header (R596): how to use the type well, such as where it belongs in the order. */
   hint?: string;

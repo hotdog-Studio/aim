@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { ReactElement } from 'react';
 import { resolveGroup } from '@aim/core/plugins';
 import type { PluginDescription, TestResult } from '@aim/core/plugins';
@@ -14,7 +15,7 @@ import { FIELD_ERROR, HINT } from '../ui/text.ts';
 import { GroupFields } from './GroupFields.tsx';
 import { LayoutEditor } from './LayoutEditor.tsx';
 import { SchemaForm } from './SchemaForm.tsx';
-import type { Widgets } from './SchemaForm.tsx';
+import type { TestLists, Widgets } from './SchemaForm.tsx';
 import { TestButton } from './TestButton.tsx';
 
 /** The pipeline lists an instance can sit in; its error paths start `<list>.<index>`. */
@@ -127,7 +128,9 @@ function TransformFilter({
  * A folder-like type (one whose schema has `folder_template`) edits the layout keys it declares,
  * and its roots when it declares `root`, in the LayoutEditor; a SchemaForm of the remaining
  * fields follows. Both emit the whole config, so neither drops the other's keys. `widgets`
- * carries the custom widgets (such as `dir`) down to SchemaForm.
+ * carries the custom widgets (such as `dir`) down to SchemaForm. The form holds the lists the instance's last Test answered with
+ * (`TestResult.options`, R597): a field marked `options: 'test:<key>'` is a select over them. A later Test that answers with no
+ * lists (a failure) leaves the last ones in place, and an edit to the config does not drop them.
  */
 export function ExporterInstanceForm<T extends ExporterInstance>({
   list,
@@ -139,7 +142,8 @@ export function ExporterInstanceForm<T extends ExporterInstance>({
   onChange,
 }: Readonly<ExporterInstanceFormProps<T>>): ReactElement {
   const prefix = `${list}.${index}`;
-  const test = (): Promise<TestResult> =>
+  const [tested, setTested] = useState<TestLists>();
+  const test =(): Promise<TestResult> =>
     api<TestResult>('/api/exporters/test', {
       method: 'POST',
       json: { id: instance.id, type: instance.type, config: instance.config },
@@ -158,6 +162,7 @@ export function ExporterInstanceForm<T extends ExporterInstance>({
         errors={errors}
         pathPrefix={`${prefix}.config`}
         widgets={widgets}
+        testOptions={tested}
         onChange={setConfig}
       />
       {list === 'transforms' && isTransform(instance) && (
@@ -169,7 +174,9 @@ export function ExporterInstanceForm<T extends ExporterInstance>({
           onPatch={(patch) => onChange(patchedTransform(instance, patch))}
         />
       )}
-      {list === 'exporters' && plugin.supportsTest && <TestButton run={test} subject={instance.config} />}
+      {list === 'exporters' && plugin.supportsTest && (
+        <TestButton run={test} subject={instance.config} onResult={(result) => setTested((lists) => result.options ?? lists)} />
+      )}
     </div>
   );
 }

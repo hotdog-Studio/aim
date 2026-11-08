@@ -1,0 +1,47 @@
+import type { ExporterInstance } from '@aim/core/settings';
+import type { ExporterType } from '@aim/core/plugins';
+import { z } from 'zod';
+import { PluginRegistry } from '../plugins/registry.ts';
+import type { ScannedFile } from '../scan.ts';
+import { instancesTaking, skipUntaken } from './takes.ts';
+
+/** A type whose takes depends on its config, as the media-server exporter's does (R597). */
+const byConfig: ExporterType<z.ZodObject<{ photos: z.ZodDefault<z.ZodBoolean> }>> = {
+  pluginKind: 'exporter',
+  typeId: 'by-config',
+  displayName: 'By config',
+  config: z.object({ photos: z.boolean().default(false) }),
+  takes: (config) => (config.photos ? ['photo', 'video'] : ['video']),
+  create: () => ({ validate: async () => [], export: async function* () {} }),
+};
+const fixed: ExporterType = { ...byConfig, typeId: 'fixed', config: z.object({}), takes: ['photo', 'video', 'audio'] } as unknown as ExporterType;
+
+const registry = new PluginRegistry();
+registry.register(byConfig as unknown as ExporterType);
+registry.register(fixed);
+
+const instance = (id: string, type: string, config: Record<string, unknown> = {}): ExporterInstance => ({ id, type, name: id, enabled: true, order: 0, config });
+const scanned = (kind: ScannedFile['kind']): ScannedFile =>
+  ({ relpath: `DCIM/X.${kind}`, kind, classification: { status: 'pending' } }) as unknown as ScannedFile;
+
+describe('instancesTaking with a takes function (R597)', () => {
+  it("passes each instance's parsed config: photos off takes videos only, photos on takes both", () => {
+    const instances = [instance('videos', 'by-config'), instance('both', 'by-config', { photos: true }), instance('nas', 'fixed')];
+    expect([
+      instancesTaking(instances, registry, 'photo'),
+      instancesTaking(instances, registry, 'video'),
+      instancesTaking(instances, registry, 'audio'),
+    ]).toEqual([['both', 'nas'], ['videos', 'both', 'nas'], ['nas']]);
+  });
+
+  it('gives an instance whose config does not parse the default kinds, so it still fails with its own message', () => {
+    expect(instancesTaking([instance('bad', 'by-config', { photos: 'sometimes' })], registry, 'photo')).toEqual(['bad']);
+  });
+
+  it('skips a photo as not_taken when the only instance has photos off, and keeps it when another takes it', () => {
+    const photo = scanned('photo');
+    const [only] = skipUntaken([photo], [instance('videos', 'by-config')], registry);
+    const [shared] = skipUntaken([photo], [instance('videos', 'by-config'), instance('both', 'by-config', { photos: true })], registry);
+    expect([only!.classification, shared!.classification]).toEqual([{ status: 'skipped', reason: 'not_taken' }, { status: 'pending' }]);
+  });
+});

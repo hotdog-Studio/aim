@@ -9,6 +9,7 @@ export type Control =
   | 'secret'
   | 'widget'
   | 'options'
+  | 'testOptions'
   | 'enum'
   | 'checkbox'
   | 'integer'
@@ -53,6 +54,9 @@ export function isPathKey(key: string): boolean {
   return /^(root|path)$|_(root|path|template)$/.test(key);
 }
 
+/** What an `options` meta starts with when the list comes from a Test, not from the API. */
+const TEST_PREFIX = 'test:';
+
 /** The JSON type of a property: the first non-null one of a list, `object` for a schema with properties. */
 export function typeOf(prop: JsonSchema): string | undefined {
   const type = prop['type'];
@@ -65,7 +69,7 @@ export function typeOf(prop: JsonSchema): string | undefined {
  * The control for a property, in this order: a secret string is a password input (a secret of
  * another type is shown read-only); a `widget` meta names a custom control when it is in
  * `registered`, else the property falls through to its plain input; `options` is a select
- * filled from the API; `enum` a select; then by type. What has no control (a record, a list of
+ * filled from the API, except `test:<key>`, a select over the list the last Test answered with (R597); `enum` a select; then by type. What has no control (a record, a list of
  * objects) is shown as read-only JSON.
  */
 export function widgetOf(prop: JsonSchema, registered: readonly string[] = []): Control {
@@ -73,6 +77,7 @@ export function widgetOf(prop: JsonSchema, registered: readonly string[] = []): 
   if (prop['secret'] === true) return type === 'string' ? 'secret' : 'json';
   const widget = prop['widget'];
   if (typeof widget === 'string' && registered.includes(widget)) return 'widget';
+  if (testOptionsKey(prop) !== undefined) return 'testOptions';
   if (typeof prop['options'] === 'string') return 'options';
   if (Array.isArray(prop['enum'])) return 'enum';
   switch (type) {
@@ -137,6 +142,12 @@ export function textOf(value: unknown): string {
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   if (Array.isArray(value)) return value.map(textOf).join('\n');
   return value === undefined || value === null ? '' : JSON.stringify(value);
+}
+
+/** The key of the list a `test:<key>` options source reads from the last Test's `options`; undefined for any other property. */
+export function testOptionsKey(prop: JsonSchema): string | undefined {
+  const source = prop['options'];
+  return typeof source === 'string' && source.startsWith(TEST_PREFIX) && source.length > TEST_PREFIX.length ? source.slice(TEST_PREFIX.length) : undefined;
 }
 
 /** The API URL of an `options` source (`rclone/remotes` → `/api/rclone/remotes`); undefined for anything but plain path segments. */

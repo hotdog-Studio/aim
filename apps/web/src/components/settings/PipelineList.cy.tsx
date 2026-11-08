@@ -37,6 +37,20 @@ const manifest = plugin({
   hint: HINT_TEXT,
   schema: { type: 'object', properties: { root: { default: '/import', type: 'string' } } },
 });
+const mediaServer = plugin({
+  kind: 'exporter',
+  typeId: 'media_server',
+  displayName: 'Media server (Jellyfin, Emby, Plex)',
+  producesLocalCopy: true,
+  supportsTest: true,
+  schema: {
+    type: 'object',
+    properties: {
+      url: { type: 'string' },
+      library: { type: 'string', options: 'test:libraries', title: 'Library', description: 'Press Test to load the list' },
+    },
+  },
+});
 const heic = plugin({
   kind: 'transformer',
   typeId: 'heic',
@@ -51,7 +65,7 @@ const timelapse = plugin({
   schema: { type: 'object', properties: { fps: { default: 24, type: 'integer', minimum: 1, maximum: 120 } } },
 });
 const merge = plugin({ kind: 'transformer', typeId: 'merge', displayName: 'Merge', groups: true });
-const plugins = [folder, immich, manifest, heic, timelapse, merge];
+const plugins = [folder, immich, manifest, mediaServer, heic, timelapse, merge];
 
 const lapse: TransformInstance = {
   id: 'lapse',
@@ -75,6 +89,14 @@ const photos: ExporterInstance = {
   config: { url: 'http://immich.lan', api_key: '••••1a2b' },
 };
 const tally: ExporterInstance = { id: 'tally', type: 'manifest', name: 'Tally', enabled: true, order: 2, config: { root: '/mnt/nas' } };
+const jelly: ExporterInstance = {
+  id: 'jelly',
+  type: 'media_server',
+  name: 'Jellyfin',
+  enabled: true,
+  order: 3,
+  config: { url: 'http://jellyfin.lan:8096', library: 'c3d4' },
+};
 const jpg: TransformInstance = {
   id: 'jpg',
   type: 'heic',
@@ -232,6 +254,38 @@ describe('<PipelineList>', () => {
     cy.wait('@pluginTest').its('request.body').should('deep.equal', { id: 'photos', type: 'immich', config: photos.config });
     cy.get(row('Photos')).contains('[data-tone=ok]', 'ok').should('be.visible');
     cy.get(row('Photos')).should('contain.text', 'Connected to Immich v1.135');
+  });
+
+  it('fills a test: options field from the Test that answered with options, a text input before it (R597)', () => {
+    const libraries = [
+      { value: 'a1b2', label: 'Home videos' },
+      { value: 'c3d4', label: 'Photos' },
+    ];
+    cy.intercept('POST', '/api/exporters/test', { body: { ok: true, message: 'Jellyfin 10.10.3, 2 libraries', options: { libraries } } }).as('pluginTest');
+    mount({ exporters: [jelly] });
+    cy.get(row('Jellyfin')).contains('label', 'Library').find('input').should('have.value', 'c3d4');
+    cy.get(row('Jellyfin')).contains('button', 'Test').click();
+    cy.wait('@pluginTest');
+    cy.get(row('Jellyfin')).contains('label', 'Library').find('select').should('have.value', 'c3d4');
+    cy.get(row('Jellyfin')).contains('label', 'Library').find('select').select('Home videos');
+    cy.get('@change').its(last('exporters.0.config')).should('deep.equal', { url: 'http://jellyfin.lan:8096', library: 'a1b2' });
+    // The list outlives the edit that hides the Test's own message.
+    cy.get(row('Jellyfin')).contains('label', 'Library').find('select').should('have.value', 'a1b2');
+    cy.get(row('Jellyfin')).should('not.contain.text', 'Jellyfin 10.10.3, 2 libraries');
+  });
+
+  it('keeps the last list when a later Test fails without one (R597)', () => {
+    const libraries = [{ value: 'c3d4', label: 'Photos' }];
+    cy.intercept('POST', '/api/exporters/test', { body: { ok: true, message: 'ok', options: { libraries } } }).as('first');
+    mount({ exporters: [jelly] });
+    cy.get(row('Jellyfin')).contains('button', 'Test').click();
+    cy.wait('@first');
+    cy.get(row('Jellyfin')).contains('label', 'Library').find('select').should('exist');
+    cy.intercept('POST', '/api/exporters/test', { body: { ok: false, message: 'Jellyfin refused the API key (HTTP 401)' } }).as('second');
+    cy.get(row('Jellyfin')).contains('button', 'Test').click();
+    cy.wait('@second');
+    cy.get(row('Jellyfin')).should('contain.text', 'Jellyfin refused the API key (HTTP 401)');
+    cy.get(row('Jellyfin')).contains('label', 'Library').find('select').should('exist');
   });
 
   it('removes an instance only after the inline confirm, keeping the orders dense', () => {
