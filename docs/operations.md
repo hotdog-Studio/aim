@@ -684,12 +684,18 @@ channel count (a mono recorder stays mono, a 5.1 clip stays 5.1). A clip with a 
 which phones record, gets a constant one at its nominal rate (29.97 and 30 are told apart). Streams an
 MP4 cannot carry, such as a GoPro's telemetry track, are left out.
 
+**Names.** The new file keeps the clip's name with `.mp4`. A clip that is already an `.mp4` (a GoPro,
+DJI, Sony or phone clip) therefore gets a proxy with the same relative path as its original, and so
+does a copied camera proxy. A layout without `{variant}` would put both at one destination, the second
+as `_1`: use a template such as `{YYYY}/{date}/{variant|default:originals}/{filename}` so the
+proxies get a folder of their own.
+
 **Compatible** (variant `mp4`) is for files browsers will not play: AVCHD `.MTS`, the 3DS's
 Motion-JPEG `.AVI`, `.3GP`. It keeps the full resolution and writes a constant frame rate, because a
 variable one drifts out of sync in editors. What is already H.264 is repackaged without
 re-encoding: 8-bit 4:2:0 H.264 at a constant rate goes into the MP4 as it is, and AAC audio is copied
 too. An `.MTS` with AC-3 audio keeps its video untouched and has its audio transcoded to AAC. Anything
-else (10-bit or HDR video, a variable rate, Motion-JPEG) is encoded to 8-bit H.264. A compatible MP4
+else (10-bit or HDR video, a variable rate, Motion-JPEG) is encoded to 8-bit H.264. Interlaced AVCHD can report a nominal frame rate that differs from its average; AIM then counts it as variable-rate and re-encodes it instead of copying the video. A compatible MP4
 of a clip that is already a compatible MP4 is a copy; apply the instance to the extensions that need it
 (`mts`, `avi`, `3gp`, `mkv`).
 
@@ -711,7 +717,8 @@ correctly in ffmpeg, so its colours can be wrong.
 
 **RAW video** (`.braw`, `.r3d`, `.crm`, `.nev`, ProRes RAW) cannot be decoded by the image's ffmpeg,
 and the makers' decoders are SDKs. Such a clip passes through untouched, with one log line per job;
-it is not a failure, and its original goes on to the exporters as usual.
+it is not a failure, and its original goes on to the exporters as usual. The RAW check comes first,
+so a RAW clip that has a camera-made proxy passes through too: no proxy is copied for it.
 
 **The camera proxy.** With the proxy preset and Use the camera proxy on, a clip whose card has a
 camera-made proxy (a GoPro `.LRV`, a DJI `.LRF`, Sony's `SUB` folder, P2's `PROXY`; see
@@ -729,6 +736,7 @@ needs the render node `/dev/dri/renderD128` inside the container. The shipped co
 `devices: ["/dev/dri:/dev/dri"]`) and, where it restricts devices by cgroup, the rule `c 226:* rmw`.
 When the render node or the encoder is missing, the job falls back to software with one log line
 saying why.
+
 **LUT.** The file must be a `.cube` under `AIM_ALLOWED_ROOTS` and exist; Settings refuses it
 otherwise when you save, and the transform checks again when the job starts.
 
