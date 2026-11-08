@@ -142,7 +142,11 @@ const BRACKET_WORD_TAGS = ['ReleaseMode', 'ReleaseMode2', 'DriveMode'] as const;
 const BRACKET_VALUE_TAGS = ['AEBBracketValue', 'ExposureBracketValue', 'AEBracketValue', 'BracketValue'] as const;
 
 const tagOf = (tags: Tags, name: string): unknown => (tags as Record<string, unknown>)[name];
-const numberOf = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+/** A number, or a signed decimal in a string: exiftool-vendored hands a positive compensation over as `'+2'` (Task 110, found in the Linux lane). */
+const numberOf = (v: unknown): number | undefined => {
+  const n = typeof v === 'string' && /^\s{0,3}[+-]?\d{1,6}(\.\d{1,6})?\s{0,3}$/.test(v) ? Number(v) : v;
+  return typeof n === 'number' && Number.isFinite(n) ? n : undefined;
+};
 /** The first number inside a value (`5 files`, `On (shot 2)`, 3). */
 const firstNumber = (v: unknown): number | undefined => {
   if (typeof v === 'number') return numberOf(v);

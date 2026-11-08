@@ -42,6 +42,9 @@ const TOOLS = [
   ['rclone', ['version'], 'rclone v'],
   // libheif 1.15's tools have no --version (they print usage and exit 0): ask for the HEVC decoder the transform needs.
   ['heif-convert', ['--list-decoders'], 'libde265'],
+  // The HDR merge's tools (Hugin's align_image_stack has no --version; -h prints its usage and exits 0).
+  ['align_image_stack', ['-h'], 'align_image_stack: align overlapping images'],
+  ['enfuse', ['--version'], 'enfuse '],
   // `dnglab --version` prints "dnglab x.y.z": the pinned release, not merely some dnglab.
   ['dnglab', ['--version'], `dnglab ${DNGLAB_VERSION}`],
 ];

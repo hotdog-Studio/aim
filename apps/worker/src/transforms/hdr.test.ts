@@ -1,0 +1,409 @@
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { MediaFile, Transformer } from '@aim/core/plugins';
+import { resolveGroup } from '@aim/core/plugins';
+import { makeTestContext } from '../../test/helpers/context.ts';
+import type { TestExportContext } from '../../test/helpers/context.ts';
+import { setStreamRunner, SysError } from '../sys.ts';
+import type { StreamOptions, StreamResult } from '../sys.ts';
+import { formGroups } from './groups.ts';
+import { alignArgs, copyArgs, createHdrTransformer, enfuseArgs, HdrConfigSchema, hdrTransformer } from './hdr.ts';
+import type { HdrDeps } from './hdr.ts';
+
+const config = (given: Record<string, unknown> = {}) => HdrConfigSchema.parse(given);
+
+describe('the settings', () => {
+  it('defaults to JPEG at quality 92', () => {
+    expect(config()).toEqual({ format: 'jpeg', quality: 92 });
+  });
+
+  it('refuses another format and a quality out of range', () => {
+    for (const bad of [{ format: 'png' }, { quality: 0 }, { quality: 101 }, { quality: 90.5 }]) {
+      expect(HdrConfigSchema.safeParse(bad).success).toBe(false);
+    }
+  });
+
+  it('is the built-in "hdr" type, grouped by bracket from three files (R538)', () => {
+    expect(hdrTransformer).toMatchObject({ typeId: 'hdr', displayName: 'HDR merge', pluginKind: 'transformer', groups: { by: 'bracket', min_files: 3 } });
+    expect(resolveGroup(hdrTransformer.groups!)).toEqual({ by: 'bracket', min_files: 3, same_camera: true });
+  });
+});
+
+describe('the arguments', () => {
+  it('aligns to TIFFs with a prefix, cropped to the common area, 16 control points per cell', () => {
+    expect(alignArgs('/w/aligned-', ['/c/a.jpg', '/c/b.jpg'])).toEqual(['-a', '/w/aligned-', '-C', '-c', '16', '/c/a.jpg', '/c/b.jpg']);
+  });
+
+  it('blends by exposure into a JPEG at the instance quality', () => {
+    expect(enfuseArgs(['/w/a.tif', '/w/b.tif'], '/o/x.hdr.jpg', config({ quality: 85 }))).toEqual([
+      '-o', '/o/x.hdr.jpg', '--exposure-weight=1', '--saturation-weight=0.2', '--contrast-weight=0', '--compression=85', '/w/a.tif', '/w/b.tif',
+    ]);
+  });
+
+  it('blends into a 16-bit Deflate TIFF for the tiff format', () => {
+    expect(enfuseArgs(['/w/a.tif'], '/o/x.hdr.tif', config({ format: 'tiff' }))).toEqual([
+      '-o', '/o/x.hdr.tif', '--exposure-weight=1', '--saturation-weight=0.2', '--contrast-weight=0', '--depth=16', '--compression=deflate', '/w/a.tif',
+    ]);
+  });
+
+  it('copies the first frame\'s metadata but not its embedded images or pixel dimensions, and keeps its orientation', () => {
+    const args = copyArgs('/c/a.jpg');
+    expect(args.slice(0, 3)).toEqual(['-TagsFromFile', '/c/a.jpg', '-all:all']);
+    expect(args).toEqual(expect.arrayContaining(['-x', 'ThumbnailImage', '-x', 'JpgFromRaw', '-x', 'ExifImageWidth', '-x', 'ExifImageHeight', '-overwrite_original']));
+    expect(args.join(' ')).not.toMatch(/Orientation/);
+  });
+});
+
+// --- The transformer, with fake tools --------------------------------------------------------------------
+
+interface Call {
+  cmd: string;
+  args: string[];
+  opts: StreamOptions;
+}
+
+let dir: string;
+let ctx: TestExportContext;
+let calls: Call[];
+let tools: (call: Call) => Promise<StreamResult>;
+let written: Array<{ file: string; args: string[] }>;
+let previewsFrom: string[];
+let deps: Partial<HdrDeps>;
+const ok: StreamResult = { code: 0, stderrTail: [] };
+
+/** The fake tools: align_image_stack writes one `aligned-000N.tif` per picture, enfuse writes the output named after `-o`. */
+async function fakeTools(call: Call): Promise<StreamResult> {
+  if (call.cmd === 'align_image_stack') {
+    const prefix = call.args[call.args.indexOf('-a') + 1]!;
+    const inputs = call.args.slice(call.args.indexOf('16') + 1);
+    await Promise.all(inputs.map((_, i) => writeFile(`${prefix}${String(i).padStart(4, '0')}.tif`, `aligned ${i}`)));
+  } else if (call.cmd === 'enfuse') {
+    await writeFile(call.args[call.args.indexOf('-o') + 1]!, 'merged');
+  }
+  return ok;
+}
+
+const tag = (i: number): string => String(i + 1).padStart(4, '0');
+
+/** `n` JPEGs of one bracket in DCIM/100CANON on disk, one second apart-less (the same second), as the dates phase leaves them. */
+async function bracket(n: number, patch: Partial<MediaFile> = {}, ext = 'JPG'): Promise<MediaFile[]> {
+  return Promise.all(
+    Array.from({ length: n }, async (_, i) => {
+      const relpath = `DCIM/100CANON/IMG_${tag(i)}.${ext}`;
+      const file = path.join(dir, 'card', ...relpath.split('/'));
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, `shot ${i}`);
+      return {
+        path: file,
+        relpath,
+        size: (await stat(file)).size,
+        mtime: 0,
+        kind: 'photo' as const,
+        fileRowId: 1 + i,
+        taken: { year: 2026, month: 5, day: 1, hour: 10, minute: 0, second: 7 },
+        taken_at: '2026-05-01T10:00:07',
+        camera: 'EOS R5',
+        make: 'Canon',
+        bracket: { kind: 'exposure' as const, ev: i - 1 },
+        ...patch,
+      };
+    }),
+  );
+}
+
+/** The RAW file of the same shot as the JPEG `jpeg`. */
+async function rawOf(jpeg: MediaFile, ext = 'CR3'): Promise<MediaFile> {
+  const relpath = jpeg.relpath.replace(/\.JPG$/, `.${ext}`);
+  const file = jpeg.path.replace(/\.JPG$/, `.${ext}`);
+  await writeFile(file, `raw of ${jpeg.relpath}`);
+  return { ...jpeg, relpath, path: file, size: (await stat(file)).size, fileRowId: jpeg.fileRowId + 100 };
+}
+
+async function run(transformer: Transformer, group: MediaFile[]): Promise<Array<Partial<MediaFile>>> {
+  const out: Array<Partial<MediaFile>> = [];
+  for await (const made of transformer.transform(group.map((f) => structuredClone(f)), ctx)) out.push(made);
+  return out;
+}
+
+const make = (given: Record<string, unknown> = {}, instance = 'hdr-1'): Transformer => createHdrTransformer(deps).create(instance, config(given));
+
+const workOf = (...parts: string[]): string => path.join(ctx.workDir, 'hdr-hdr-1', ...parts);
+
+beforeEach(async () => {
+  dir = await mkdtemp(path.join(os.tmpdir(), 'aim-hdr-'));
+  ctx = makeTestContext();
+  calls = [];
+  written = [];
+  previewsFrom = [];
+  tools = fakeTools;
+  deps = {
+    exiftoolWrite: async (file, args) => {
+      written.push({ file, args });
+    },
+    preview: async (src, dest) => {
+      previewsFrom.push(src);
+      await writeFile(dest, `preview of ${path.basename(src)}`);
+      return { tag: 'JpgFromRaw', width: 6000, height: 4000 };
+    },
+  };
+  setStreamRunner(async (cmd, args, opts = {}) => {
+    const call = { cmd, args, opts };
+    calls.push(call);
+    return tools(call);
+  });
+});
+
+afterEach(async () => {
+  setStreamRunner(null);
+  await Promise.all([rm(dir, { recursive: true, force: true }), ctx.cleanup()]);
+});
+
+describe('hdr transformer', () => {
+  it('aligns the three shots and blends them: every original first, then one picture named after the first, dated at it', async () => {
+    const group = await bracket(3);
+    const out = await run(make(), group);
+    expect(out.slice(0, 3).map((f) => f.path)).toEqual(group.map((f) => f.path));
+    expect(out).toHaveLength(4);
+    const merged = out[3]!;
+    expect(merged).toMatchObject({ relpath: 'DCIM/100CANON/IMG_0001.hdr.jpg', variant: 'hdr', kind: 'photo', taken: group[0]!.taken, taken_at: group[0]!.taken_at });
+    expect(merged.path).toBe(workOf('DCIM', '100CANON', 'JPG', 'original', 'IMG_0001.hdr.jpg'));
+    expect(await readFile(merged.path!, 'utf8')).toBe('merged');
+    expect(merged.size).toBe('merged'.length);
+  });
+
+  it('runs align_image_stack on the shots in order, then enfuse on what it aligned, in a scratch folder removed after', async () => {
+    const group = await bracket(3);
+    const out = (await run(make(), group)).at(-1)!;
+    expect(calls.map((c) => c.cmd)).toEqual(['align_image_stack', 'enfuse']);
+    const scratch = `${out.path}.work`;
+    expect(calls[0]!.args).toEqual(alignArgs(path.join(scratch, 'aligned-'), group.map((f) => f.path)));
+    const aligned = [0, 1, 2].map((i) => path.join(scratch, `aligned-000${i}.tif`));
+    expect(calls[1]!.args).toEqual(enfuseArgs(aligned, out.path!, config()));
+    await expect(stat(scratch)).rejects.toThrow();
+  });
+
+  it('gives the TIFF format a .hdr.tif of its own name and the 16-bit arguments', async () => {
+    const group = await bracket(3);
+    const merged = (await run(make({ format: 'tiff' }), group)).at(-1)!;
+    expect(merged.relpath).toBe('DCIM/100CANON/IMG_0001.hdr.tif');
+    expect(path.basename(merged.path!)).toBe('IMG_0001.hdr.tif');
+    expect(calls[1]!.args).toContain('--depth=16');
+  });
+
+  it('copies the first shot\'s metadata onto the merge', async () => {
+    const group = await bracket(3);
+    const merged = (await run(make(), group)).at(-1)!;
+    expect(written).toEqual([{ file: merged.path, args: copyArgs(group[0]!.path) }]);
+  });
+
+  it('takes one picture per stem: the JPEG of a RAW+JPEG pair, the RAW left out, and says so in the log', async () => {
+    const jpegs = await bracket(3);
+    const pairs = [jpegs[0]!, await rawOf(jpegs[0]!), jpegs[1]!, await rawOf(jpegs[1]!), jpegs[2]!, await rawOf(jpegs[2]!)];
+    const out = await run(make(), pairs);
+    // Only the pictures it used are handed back (R570): the RAWs beside them are left as they are by the stage.
+    expect(out.slice(0, 3).map((f) => f.path)).toEqual(jpegs.map((f) => f.path));
+    expect(out).toHaveLength(4);
+    expect(calls[0]!.args.slice(calls[0]!.args.indexOf('16') + 1)).toEqual(jpegs.map((f) => f.path));
+    expect(previewsFrom).toEqual([]);
+    expect(ctx.logs.at(-1)).toBe('info: HDR merge: DCIM/100CANON/IMG_0001.JPG from 3 shots (camera JPEGs)');
+  });
+
+  it('puts the merge on the first file of the group, a RAW if that opens it, and dates it at that file', async () => {
+    const jpegs = await bracket(3);
+    const group = [await rawOf(jpegs[0]!), jpegs[0]!, jpegs[1]!, jpegs[2]!];
+    const out = await run(make(), group);
+    const merged = out.at(-1)!;
+    // The JPEG of the first pair was used, not its RAW; the merge is still the first file's (the RAW's) and named after it.
+    expect(out.slice(0, -1).map((f) => f.path)).toEqual(jpegs.map((f) => f.path));
+    expect(merged.relpath).toBe('DCIM/100CANON/IMG_0001.hdr.jpg');
+    expect(merged.path).toBe(workOf('DCIM', '100CANON', 'CR3', 'original', 'IMG_0001.hdr.jpg'));
+    expect(written[0]!.args[1]).toBe(group[0]!.path);
+  });
+
+  it('takes the largest embedded preview of a RAW with no JPEG beside it, and records which it used', async () => {
+    const jpegs = await bracket(3);
+    const lone = await rawOf(jpegs[1]!);
+    const out = await run(make(), [jpegs[0]!, lone, jpegs[2]!]);
+    expect(out.slice(0, 3).map((f) => f.path)).toEqual([jpegs[0]!.path, lone.path, jpegs[2]!.path]);
+    expect(previewsFrom).toEqual([lone.path]);
+    const inputs = calls[0]!.args.slice(calls[0]!.args.indexOf('16') + 1);
+    expect(inputs).toEqual([jpegs[0]!.path, expect.stringMatching(/preview-1\.jpg$/), jpegs[2]!.path]);
+    expect(ctx.logs.at(-1)).toBe('info: HDR merge: DCIM/100CANON/IMG_0001.JPG from 3 shots (2 camera JPEGs and 1 RAW preview)');
+  });
+
+  it('leaves the bracket alone, handing nothing back, when a RAW has no embedded JPEG', async () => {
+    deps.preview = async () => undefined;
+    const jpegs = await bracket(3);
+    const lone = await rawOf(jpegs[1]!);
+    const group = [jpegs[0]!, lone, jpegs[2]!];
+    const out = await run(make(), group);
+    expect(out).toHaveLength(0);
+    expect(calls).toEqual([]);
+    expect(ctx.logs).toEqual([expect.stringMatching(/^info: HDR merge: DCIM\/100CANON\/IMG_0001\.JPG and 2 more are left as they are: DCIM\/100CANON\/IMG_0002\.CR3 gives no picture/)]);
+    expect(ctx.progressCalls.reduce((sum, [bytes]) => sum + bytes, 0)).toBe(group.reduce((sum, f) => sum + f.size, 0));
+    await expect(readdir(workOf('DCIM', '100CANON', 'JPG', 'original'))).resolves.toEqual([]);
+  });
+
+  it('leaves a bracket the camera says is bigger than what is here, an incomplete one, alone', async () => {
+    const group = await bracket(3, { bracket: { kind: 'exposure', size: 5 } });
+    const out = await run(make(), group);
+    expect(out).toHaveLength(0);
+    expect(calls).toEqual([]);
+    expect(ctx.logs).toEqual(["info: HDR merge: DCIM/100CANON/IMG_0001.JPG and 2 more are left as they are: the camera's bracket has 5 shots and 3 are here"]);
+  });
+
+  it('leaves one shot alone, a RAW+JPEG pair being one shot', async () => {
+    const [jpeg] = await bracket(1);
+    const out = await run(make(), [jpeg!, await rawOf(jpeg!)]);
+    expect(out).toHaveLength(0);
+    expect(calls).toEqual([]);
+    expect(ctx.logs[0]).toMatch(/a bracket needs at least two shots/);
+  });
+
+  it('merges two shots when the group settings allowed a two-shot group', async () => {
+    const out = await run(make(), await bracket(2));
+    expect(out).toHaveLength(3);
+    expect(out[2]!.variant).toBe('hdr');
+  });
+
+  it('forms the brackets by the same second and exposure compensation when the files carry nothing else (R538)', async () => {
+    const group = await bracket(3);
+    const stray = (await bracket(1)).map((f) => ({ ...f, relpath: 'DCIM/100CANON/IMG_0099.JPG', taken: { ...f.taken!, second: 30 } }));
+    const groups = formGroups([...group, ...stray], resolveGroup(hdrTransformer.groups!));
+    expect(groups.map((g) => g.length)).toEqual([3]);
+  });
+
+  it('leaves the bracket alone and shows the tool\'s own words when align_image_stack cannot align it', async () => {
+    tools = async (call) => {
+      throw new SysError(call.cmd, call.args, 1, 'Error: could not find any control points');
+    };
+    const group = await bracket(3);
+    const out = await run(make(), group);
+    expect(out).toHaveLength(0);
+    expect(calls.map((c) => c.cmd)).toEqual(['align_image_stack']);
+    expect(ctx.logs).toHaveLength(1);
+    expect(ctx.logs[0]).toMatch(/left as they are: align_image_stack exited with code 1: Error: could not find any control points/);
+    await expect(readdir(workOf('DCIM', '100CANON', 'JPG', 'original'))).resolves.toEqual([]);
+  });
+
+  it('treats an alignment that ran out of time as one that failed', async () => {
+    tools = async (call) => {
+      throw new SysError(call.cmd, call.args, null, '', 'align_image_stack timed out after 1200000ms');
+    };
+    const out = await run(make(), await bracket(3));
+    expect(out).toHaveLength(0);
+    expect(ctx.logs[0]).toMatch(/align_image_stack timed out after 1200000ms/);
+  });
+
+  it('gives align_image_stack a time limit', async () => {
+    await run(make(), await bracket(3));
+    expect(calls[0]!.opts.timeoutMs).toBe(20 * 60 * 1000);
+  });
+
+  it('leaves the bracket alone when align_image_stack writes fewer pictures than it was given', async () => {
+    tools = async (call) => {
+      if (call.cmd === 'align_image_stack') await writeFile(`${call.args[1]!}0000.tif`, 'one');
+      return ok;
+    };
+    const out = await run(make(), await bracket(3));
+    expect(out).toHaveLength(0);
+    expect(ctx.logs[0]).toMatch(/align_image_stack wrote 1 aligned pictures for 3/);
+    expect(calls.map((c) => c.cmd)).toEqual(['align_image_stack']);
+  });
+
+  it('fails the bracket when enfuse fails, removing what it left and handing nothing back', async () => {
+    tools = async (call) => {
+      if (call.cmd === 'enfuse') {
+        await writeFile(call.args[call.args.indexOf('-o') + 1]!, 'half');
+        throw new SysError('enfuse', call.args, 1, 'enfuse: error: unsupported image');
+      }
+      return fakeTools(call);
+    };
+    const out: Array<Partial<MediaFile>> = [];
+    await expect(
+      (async () => {
+        for await (const made of make().transform((await bracket(3)).map((f) => structuredClone(f)), ctx)) out.push(made);
+      })(),
+    ).rejects.toThrow(/enfuse exited with code 1: enfuse: error: unsupported image/);
+    expect(out).toHaveLength(0);
+    await expect(readdir(workOf('DCIM', '100CANON', 'JPG', 'original'))).resolves.toEqual([]);
+  });
+
+  it('fails the bracket when a tool is missing, saying so', async () => {
+    tools = async (call) => {
+      throw new Error(`${call.cmd} not found`);
+    };
+    await expect(run(make(), await bracket(3))).rejects.toThrow('align_image_stack not found');
+    await expect(readdir(workOf('DCIM', '100CANON', 'JPG', 'original'))).resolves.toEqual([]);
+  });
+
+  it('fails the bracket when a shot is gone, without running a tool', async () => {
+    const group = await bracket(3);
+    await rm(group[1]!.path);
+    await expect(run(make(), group)).rejects.toThrow(/ENOENT/);
+    expect(calls).toEqual([]);
+  });
+
+  it('yields no merge after a cancel, and leaves nothing behind', async () => {
+    tools = async (call) => {
+      await fakeTools(call);
+      ctx.cancel();
+      throw new SysError(call.cmd, call.args, null, '', `${call.cmd} aborted`);
+    };
+    const out: Array<Partial<MediaFile>> = [];
+    await expect(
+      (async () => {
+        for await (const made of make().transform((await bracket(3)).map((f) => structuredClone(f)), ctx)) out.push(made);
+      })(),
+    ).rejects.toThrow(/cancelled/);
+    expect(out).toHaveLength(0);
+    await expect(readdir(workOf('DCIM', '100CANON', 'JPG', 'original'))).resolves.toEqual([]);
+  });
+
+  it('hands back no merge, and removes it, when the job is cancelled as the merge finishes', async () => {
+    tools = async (call) => {
+      await fakeTools(call);
+      if (call.cmd === 'enfuse') ctx.cancel();
+      return ok;
+    };
+    const out = await run(make(), await bracket(3));
+    expect(out.every((f) => f.variant === undefined)).toBe(true);
+    await expect(readdir(workOf('DCIM', '100CANON', 'JPG', 'original'))).resolves.toEqual([]);
+  });
+
+  it('makes nothing when the job was cancelled before it started', async () => {
+    ctx.cancel();
+    expect(await run(make(), await bracket(3))).toHaveLength(0);
+    expect(calls).toEqual([]);
+  });
+
+  it('reports the bracket\'s bytes as the work goes, summing to its size', async () => {
+    const group = await bracket(3);
+    await run(make(), group);
+    expect(ctx.progressCalls.reduce((sum, [bytes]) => sum + bytes, 0)).toBe(group.reduce((sum, f) => sum + f.size, 0));
+    expect(ctx.progressCalls.length).toBeGreaterThan(1);
+    expect(ctx.progressCalls.every(([, current]) => current === group[0]!.relpath)).toBe(true);
+  });
+
+  it('keeps two instances, two folders and two variants of one stem apart', async () => {
+    const a = await bracket(3);
+    const b = a.map((f) => ({ ...f, relpath: f.relpath.replace('100CANON', '101CANON') }));
+    const c = a.map((f) => ({ ...f, variant: 'stamped' }));
+    const paths = [
+      (await run(make(), a)).at(-1)!.path,
+      (await run(make(), b)).at(-1)!.path,
+      (await run(make({}, 'hdr-2'), a)).at(-1)!.path,
+      (await run(make(), c)).at(-1)!.path,
+    ];
+    expect(new Set(paths).size).toBe(4);
+  });
+
+  it('overwrites its merge when run again, never suffixing it', async () => {
+    const group = await bracket(3);
+    const first = (await run(make(), group)).at(-1)!.path;
+    const second = (await run(make(), group)).at(-1)!.path;
+    expect(second).toBe(first);
+  });
+});

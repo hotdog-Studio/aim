@@ -554,3 +554,56 @@ export async function writeMpo(file: string): Promise<MadeMpo> {
   await writeFile(file, mpo.file);
   return mpo;
 }
+
+// --- Exposure brackets (Task 110) -----------------------------------------------------------------------------
+// One scene shot at several exposures, the frames of an HDR merge (and, with the stops left alone, of the other bracket
+// transforms): a fractal (ffmpeg's `mandelbrot` source, full of detail for Hugin to find control points in, which a flat test
+// pattern is not), cropped a few pixels differently per frame as a hand-held bracket drifts, and brightened or darkened by
+// gamma. exiftool writes the camera tags and the exposure compensation; the makers' own bracketing tags (Canon's
+// `AEBBracketValue`, Nikon's `ExposureBracketValue`) cannot be written into a JPEG that has no maker note (exiftool accepts
+// the command and writes nothing), so the lane's brackets are formed by the fallback of Task 109's grouping: the same second
+// and an exposure compensation the series lacks.
+
+/** How a lane bracket is made. */
+export interface BracketSpec {
+  /** The exposure of each frame in stops, in shooting order; -2, 0, +2 by default. */
+  stops?: readonly number[];
+  /** The first frame's number: `IMG_0001.JPG` by default. */
+  startAt?: number;
+  /** The second of `DateTimeOriginal` (`2026:05:01 10:00:<second>`) all frames share; 7 by default. */
+  second?: number;
+  /** EXIF `Orientation` as a number (6 = rotate 90 CW) written to every frame; none by default. */
+  orientation?: number;
+}
+
+/** The size of each bracket frame: a window of the 800x600 scene. */
+export const BRACKET_FRAME = { width: 760, height: 560 } as const;
+
+/** Gamma that brightens (above 1) or darkens (below 1) a frame by `stops`. */
+const gammaOf = (stops: number): number => 2 ** (stops / 2);
+
+/**
+ * A bracket in `dir`: `IMG_000N.JPG` per stop, the same scene, each window a few pixels off the last, each frame's
+ * `ExposureCompensation` its stop, all with one `DateTimeOriginal` second and the same Make and Model. Returns the paths in
+ * shooting order.
+ */
+export async function makeBracket(dir: string, spec: BracketSpec = {}): Promise<string[]> {
+  const stops = spec.stops ?? [-2, 0, 2];
+  const startAt = spec.startAt ?? 1;
+  await mkdir(dir, { recursive: true });
+  const scene = path.join(dir, `scene-${startAt}.png`);
+  await ffmpeg(['-f', 'lavfi', '-i', 'mandelbrot=size=800x600:rate=1', '-frames:v', '1', scene]);
+  const files = await Promise.all(
+    stops.map(async (stop, i) => {
+      const file = path.join(dir, `IMG_${String(startAt + i).padStart(4, '0')}.JPG`);
+      const { width, height } = BRACKET_FRAME;
+      await ffmpeg(['-i', scene, '-vf', `crop=${width}:${height}:${10 + i * 4}:${12 - i * 3},eq=gamma=${gammaOf(stop).toFixed(4)}`, '-q:v', '2', file]);
+      const orientation = spec.orientation === undefined ? {} : { 'Orientation#': spec.orientation };
+      const taken = `2026:05:01 10:00:${String(spec.second ?? 7).padStart(2, '0')}`;
+      await getExiftool().write(file, { Make: 'Canon', Model: 'EOS R5', DateTimeOriginal: taken, ExposureCompensation: stop, ...orientation }, { writeArgs: ['-overwrite_original'] });
+      return file;
+    }),
+  );
+  await rm(scene, { force: true });
+  return files;
+}

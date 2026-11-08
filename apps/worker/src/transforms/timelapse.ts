@@ -3,6 +3,7 @@ import { access, mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
+import { onePerStem } from './frames.ts';
 import { bytesReporter, ffmpegLines, runTool } from './tools.ts';
 
 /**
@@ -31,22 +32,8 @@ export type TimelapseConfig = z.infer<typeof TimelapseConfigSchema>;
 /** The formats ffmpeg decodes as a frame. */
 const FRAME_EXTENSIONS: ReadonlySet<string> = new Set(['jpg', 'jpeg', 'png', 'tif', 'tiff', 'bmp', 'webp']);
 
-const extOf = (relpath: string): string => path.posix.extname(relpath).slice(1).toLowerCase();
-
-/** The key of a frame's stem: its folder and name without the extension, so a RAW+JPEG pair is one picture. */
-const stemKey = (relpath: string): string => relpath.slice(0, relpath.length - path.posix.extname(relpath).length).toLowerCase();
-
-/** The group's frames in order: photos ffmpeg can decode, one per stem. */
-export function framesOf(files: readonly MediaFile[]): MediaFile[] {
-  const seen = new Set<string>();
-  return files.filter((f) => {
-    if (f.kind !== 'photo' || !FRAME_EXTENSIONS.has(extOf(f.relpath))) return false;
-    const key = stemKey(f.relpath);
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
+/** The group's frames in order: photos ffmpeg can decode, one per stem (the JPEG of a RAW+JPEG pair; the helper is `frames.ts`'s, shared with the HDR merge). */
+export const framesOf = (files: readonly MediaFile[]): MediaFile[] => onePerStem(files, FRAME_EXTENSIONS);
 
 // --- The arguments ---------------------------------------------------------------------------------------
 

@@ -315,6 +315,13 @@ describe('bracketOf (Task 109)', () => {
     expect(bracketOf(tags({ BracketMode: 'Off', ExposureCompensation: 0 }))).toEqual({ ev: 0 });
   });
 
+  it('reads a positive exposure compensation or offset that arrives as a signed string ("+2")', () => {
+    expect(bracketOf(tags({ ExposureCompensation: '+2' }))).toEqual({ ev: 2 });
+    expect(bracketOf(tags({ ExposureCompensation: '-1.5' }))).toEqual({ ev: -1.5 });
+    expect(bracketOf(tags({ AEBBracketValue: '+1.3' }))).toEqual({ kind: 'exposure', ev: 1.3 });
+    expect(bracketOf(tags({ ExposureCompensation: 'a lot' }))).toBeUndefined();
+  });
+
   it('reads Canon’s bracket mode, shot number and offset', () => {
     expect(bracketOf(tags({ BracketMode: 'AEB', BracketShotNumber: 2, AEBBracketValue: 0, ExposureCompensation: 0 }))).toEqual({ kind: 'exposure', index: 2, ev: 0 });
     expect(bracketOf(tags({ AutoExposureBracketing: 'On (shot 3)', AEBBracketValue: 2 }))).toEqual({ kind: 'exposure', index: 3, ev: 2 });
