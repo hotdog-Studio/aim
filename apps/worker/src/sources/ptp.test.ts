@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eq } from 'drizzle-orm';
-import { importedFiles, jobs, migrateDb, notifications, openDb, settings, volumes } from '@aim/core/db';
+import { importedFiles, jobFiles, jobs, migrateDb, notifications, openDb, settings, volumes } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import type { DeviceView } from '@aim/core/events';
 import { BusyError } from '@aim/core/plugins';
@@ -1582,7 +1582,7 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX)'
     }
   }, 60_000);
 
-  it('imports both slots of a backup-mode pair with identical bytes, and indexes their one key once (R158)', async () => {
+  it('imports one of a backup-mode pair with identical bytes and skips the other slot as a duplicate, indexing their one key once (R158, decision 5)', async () => {
     const cameraDir = path.join(tmp, 'mirrored-camera');
     const slot = (store: string): string => path.join(cameraDir, store, 'DCIM', '100NIKON', 'DSC_0001.JPG');
     await mkdir(path.dirname(slot('store_00010001')), { recursive: true });
@@ -1596,14 +1596,18 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX)'
       const nas = path.join(worker.configDir, 'nas');
       configure(worker, nas);
 
-      // Not deduped inside the job: both slots export, the second under `_1`.
+      // Identical content inside the job is one shot (decision 5): the first slot's file lands, the second is a duplicate, never a `_1` copy.
       const job = await importCard(worker, SERIAL_ID);
-      expect(job).toMatchObject({ status: 'success', files_done: 2 });
+      expect(job).toMatchObject({ status: 'success', files_done: 1, files_skipped: 1 });
+      const rows = worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, job.id)).all();
+      expect(rows.map((r) => [r.status, r.reason, r.error]).sort()).toEqual([
+        ['imported', null, null],
+        ['skipped', 'duplicate', 'DCIM/100NIKON/DSC_0001.JPG'],
+      ]);
       const copies = await filesByName(nas);
-      expect(new Set(copies.keys())).toEqual(new Set(['DSC_0001.JPG', 'DSC_0001_1.JPG']));
+      expect([...copies.keys()]).toEqual(['DSC_0001.JPG']);
       const original = await readFile(slot('store_00010001'), 'base64');
-      const landed = await Promise.all([...copies.values()].map((p) => readFile(p, 'base64')));
-      expect(landed).toEqual([original, original]);
+      expect(await readFile([...copies.values()][0]!, 'base64')).toBe(original);
       // The store is not in the key (relpath, KB × 1024, mtime 0): the pair leaves one index row…
       const indexed = worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, SERIAL_ID)).all();
       expect(indexed.map((r) => r.relpath)).toEqual(['DCIM/100NIKON/DSC_0001.JPG']);
