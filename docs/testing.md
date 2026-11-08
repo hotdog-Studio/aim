@@ -78,13 +78,16 @@ and hooks out of SonarQube's coverage.
   `apps/worker/test/helpers/rclone.ts` (`serveSftp`, `writeRcloneConf`, `startRcloneFixture`), and both run for real in
   `preflight:linux`.
 - The ASC MHL writer's reference-tool cases (`ascmhl.test.ts`, "the reference ascmhl tool") skip on Windows and
-  wherever `ascmhl-debug` is not on `PATH`. They run the PyPI package `ascmhl` (the reference implementation, pinned in
-  `scripts/preflight-linux.mjs`) over the writer's output after one, two and three generations: `ascmhl-debug verify`
+  wherever `ascmhl-debug` is not on `PATH`. They run the PyPI package `ascmhl` (the reference implementation, pinned with
+  its dependencies and their hashes in `scripts/ascmhl-requirements.txt`) over the writer's output after one, two and
+  three generations: `ascmhl-debug verify`
   must pass, a changed or an unlisted file must fail it, and `ascmhl create` must be able to continue the chain. The
   package has no `ascmhl verify` command; `verify` and `xsd-schema-check` are on the `ascmhl-debug` entry point. Every
   other case in that file, including the validation against the vendored XSD (libxml2 through `xmllint-wasm`), runs on
   Windows too. To run the reference cases on a Linux box: `python3 -m venv /opt/ascmhl`, `/opt/ascmhl/bin/pip install
-  ascmhl==1.2` and put `/opt/ascmhl/bin` on `PATH`. Jenkins has no `ascmhl`, so `preflight:linux` is their only gate.
+  --require-hashes -r scripts/ascmhl-requirements.txt` and put `/opt/ascmhl/bin` on `PATH`. The lane installs with
+  `--require-hashes`, so a changed upstream file fails it instead of floating in; the file's header says how to
+  regenerate it. Jenkins has no `ascmhl`, so `preflight:linux` is their only gate.
 - The loop-device suite skips everywhere except inside its own container (see
   [Loop devices](#loop-devices-preflightloop)).
 

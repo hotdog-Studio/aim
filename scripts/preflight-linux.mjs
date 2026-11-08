@@ -12,13 +12,22 @@
 //   PREFLIGHT_IMAGE=node:24-bookworm corepack pnpm preflight:linux
 import { spawn } from 'node:child_process';
 import console from 'node:console';
+import { readFileSync } from 'node:fs';
 import process from 'node:process';
 
 const image = process.env.PREFLIGHT_IMAGE ?? 'node:24-bookworm-slim';
 
-// The reference ASC MHL tool (PyPI `ascmhl`), pinned to the release whose schemas are vendored under
-// apps/worker/test/fixtures/ascmhl/ (see its README). Installed in the container only.
-const ASCMHL_VERSION = '1.2';
+// The reference ASC MHL tool (PyPI `ascmhl`) and its dependencies are pinned, with hashes, in
+// scripts/ascmhl-requirements.txt (R506), whose top pin is the release whose schemas are vendored under
+// apps/worker/test/fixtures/ascmhl/ (see its README). Installed in the container only, with
+// `pip install --require-hashes`; the version is read from that file so the lane can check what it installed.
+const ASCMHL_VERSION = /^ascmhl==(\d[\w.]{0,15}) /m.exec(
+  readFileSync(new URL('ascmhl-requirements.txt', import.meta.url), 'utf8'),
+)?.[1];
+if (ASCMHL_VERSION === undefined) {
+  console.error('scripts/ascmhl-requirements.txt has no `ascmhl==<version>` pin');
+  process.exit(1);
+}
 
 // perl: exiftool-vendored runs the Perl exiftool on Linux and slim ships perl-base only.
 // rclone: the rcd and rclone exporter integration tests skip without it, so they run against
@@ -27,6 +36,8 @@ const ASCMHL_VERSION = '1.2';
 // python3 + a venv at /opt/ascmhl: the ASC MHL writer's tests run the reference tool's `ascmhl-debug verify`
 // (the PyPI package has no `ascmhl verify`; the command is on its debug entry point) and skip without it.
 // Debian's python3 is externally managed, so the package goes into a venv and its entry points are linked into PATH.
+// The venv installs from the hashed requirements file in the archive (`--require-hashes`: a package whose hash changed
+// upstream fails the lane instead of floating in), then the lane checks the version it got.
 // CYPRESS_INSTALL_BINARY=0: no component tests run here, so skip the binary download
 // (typecheck only needs the npm package's types).
 const inContainer = [
@@ -41,7 +52,8 @@ const inContainer = [
   'chmod 755 /usr/local/bin/rclone',
   'rclone version | head -n 1',
   'python3 -m venv /opt/ascmhl',
-  `/opt/ascmhl/bin/pip install -q --disable-pip-version-check ascmhl==${ASCMHL_VERSION}`,
+  '/opt/ascmhl/bin/pip install -q --disable-pip-version-check --require-hashes -r scripts/ascmhl-requirements.txt',
+  `/opt/ascmhl/bin/pip show ascmhl | grep -qx 'Version: ${ASCMHL_VERSION}'`,
   'ln -s /opt/ascmhl/bin/ascmhl /opt/ascmhl/bin/ascmhl-debug /usr/local/bin/',
   'ascmhl --version',
   // The writer's reference cases skip without `ascmhl-debug`: fail the lane loudly instead of skipping them.
