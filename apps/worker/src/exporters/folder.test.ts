@@ -525,6 +525,77 @@ describe('export', () => {
       expect(ctx.logs).toEqual([]);
     });
 
+    describe('sidecars a transform made (R537)', () => {
+      /** A stamp's `.xmp` in a work dir, and the photo it belongs to on the card. */
+      async function stamped(xmp = '<stamp/>', extra: Partial<MediaFile> = {}, bytes = 'raw'): Promise<MediaFile> {
+        const made = path.join(dir, 'work', 'DSC04512.xmp');
+        await mkdir(path.dirname(made), { recursive: true });
+        await writeFile(made, xmp);
+        await utimes(made, MTIME / 1000, MTIME / 1000);
+        return cardFile(ARW, bytes, { derivedSidecars: [made], ...extra });
+      }
+
+      it('copies it beside the file under the file’s stem with the sidecars option off, keeping its time', async () => {
+        const [result] = await runExport({ sidecars: false }, [await stamped()]);
+        expect(result).toMatchObject({ status: 'done', location: dated('DSC04512.ARW') });
+        expect(await text(dated('DSC04512.xmp'))).toBe('<stamp/>');
+        expect(Math.round((await stat(dated('DSC04512.xmp'))).mtimeMs)).toBe(MTIME);
+      });
+
+      it('follows a layout that renames the file, and the _n a taken name gave it', async () => {
+        await runExport(renamed, [await stamped('<first/>')]);
+        const second = await stamped('<second/>', {}, 'raw, another photo');
+        const [result] = await runExport(renamed, [second]);
+        expect(result).toMatchObject({ status: 'done', location: dated('20261023_DSC04512_1.ARW') });
+        expect([await text(dated('20261023_DSC04512.xmp')), await text(dated('20261023_DSC04512_1.xmp'))]).toEqual(['<first/>', '<second/>']);
+      });
+
+      it('replaces the card sidecar of that name: only the stamp lands under it', async () => {
+        const card_xmp = await cardFile('DCIM/100MSDCF/DSC04512.xmp', '<camera/>');
+        // What the stage leaves: the card sidecar is gone from `sidecars`, the stamp is in `derivedSidecars`.
+        const file = await stamped('<merged/>');
+        const [result] = await runExport({ sidecars: true }, [{ ...file, sidecars: [] }]);
+        expect(result).toMatchObject({ status: 'done' });
+        expect(await text(dated('DSC04512.xmp'))).toBe('<merged/>');
+        expect(await text(card_xmp.path)).toBe('<camera/>');
+      });
+
+      it('copies it with the other sidecars when the option is on', async () => {
+        const thm = await cardFile('DCIM/100MSDCF/DSC04512.THM', 'thumb');
+        await runExport({ sidecars: true }, [await stamped('<stamp/>', { sidecars: [thm.relpath] })]);
+        expect([await text(dated('DSC04512.xmp')), await text(dated('DSC04512.THM'))]).toEqual(['<stamp/>', 'thumb']);
+      });
+
+      it('leaves one that is already there as it is when the file is imported again, without a warning', async () => {
+        const file = await stamped();
+        await runExport({}, [file]);
+        const ctx = context();
+        const [again] = await runExport({}, [file], ctx);
+        expect(again).toMatchObject({ status: 'skipped' });
+        expect(await text(dated('DSC04512.xmp'))).toBe('<stamp/>');
+        expect(ctx.logs.filter((l) => l.startsWith('warn: '))).toEqual([]);
+      });
+
+      it('warns and leaves the file done when the stamp is gone', async () => {
+        const gone = await stamped();
+        await rm(gone.derivedSidecars![0]!);
+        const ctx = context();
+        const [lost] = await runExport({}, [gone], ctx);
+        expect(lost).toMatchObject({ status: 'done' });
+        expect(ctx.logs.filter((l) => l.startsWith('warn: '))).toEqual([expect.stringContaining('DSC04512.xmp')]);
+      });
+
+      it('warns, leaves the file done and overwrites nothing when another file holds the stamp’s name', async () => {
+        await mkdir(dated(), { recursive: true });
+        await writeFile(dated('DSC04512.xmp'), 'somebody else');
+        const ctx = context();
+        const [kept] = await runExport({}, [await stamped('<stamp/>')], ctx);
+        expect(kept).toMatchObject({ status: 'done', location: dated('DSC04512.ARW') });
+        expect(await text(dated('DSC04512.xmp'))).toBe('somebody else');
+        expect(ctx.logs.filter((l) => l.startsWith('warn: '))).toHaveLength(1);
+      });
+    });
+
     describe('pro sidecars, in other folders and under names of their own (Task 95)', () => {
       const P2 = 'CONTENTS/VIDEO/0001AB.MXF';
       const P2_SIDECARS = [
@@ -1260,6 +1331,17 @@ describe('asc_mhl: one ASC MHL generation per job (Task 97b)', () => {
     expect(await generation(root, 1)).toEqual([
       { relpath: '2026/2026-10-23/DSC04512.ARW', size: 9, mtime: MTIME, xxh128: (await hashFile(dest)).xxh128 },
     ]);
+  });
+
+  it('lists a sidecar a transform made beside the file, as it is on disk (R537)', async () => {
+    const made = path.join(dir, 'work', 'DSC04512.xmp');
+    await mkdir(path.dirname(made), { recursive: true });
+    await writeFile(made, '<stamp/>');
+    const file = await cardFile(ARW, 'raw bytes', { derivedSidecars: [made] });
+    await runJob({ asc_mhl: true }, [file]);
+    const entries = await generation(root, 1);
+    expect(entries.map((e) => e.relpath).sort(byName)).toEqual(['2026/2026-10-23/DSC04512.ARW', '2026/2026-10-23/DSC04512.xmp']);
+    expect(entries.find((e) => e.relpath.endsWith('.xmp'))).toMatchObject({ size: 8, xxh128: (await hashFile(dated('DSC04512.xmp'))).xxh128 });
   });
 
   it('names the generation NNNN_<folder>_<UTC time>.mhl and keeps a chain file beside it', async () => {

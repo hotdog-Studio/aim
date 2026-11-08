@@ -13,6 +13,8 @@ export interface ImmichUpload {
   fileCreatedAt?: string;
   fileModifiedAt?: string;
   visibility?: string;
+  /** The `sidecarData` part, when the request had one: its file name and text. */
+  sidecar?: { filename: string; text: string };
 }
 
 export interface ImmichState {
@@ -75,6 +77,7 @@ async function readUpload(request: Request): Promise<ImmichUpload | undefined> {
   const form = await request.formData();
   const data = form.get('assetData');
   if (!(data instanceof Blob)) return undefined;
+  const sidecar = form.get('sidecarData');
   return {
     checksum: request.headers.get('x-immich-checksum'),
     sha1: sha1Of(await data.arrayBuffer()),
@@ -82,6 +85,7 @@ async function readUpload(request: Request): Promise<ImmichUpload | undefined> {
     fileCreatedAt: text(form, 'fileCreatedAt'),
     fileModifiedAt: text(form, 'fileModifiedAt'),
     visibility: text(form, 'visibility'),
+    sidecar: sidecar instanceof File ? { filename: sidecar.name, text: await sidecar.text() } : undefined,
   };
 }
 

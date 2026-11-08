@@ -369,7 +369,34 @@ class RcloneExport {
         ),
       ),
     );
+    // What a transform made for the file follows it whatever the option says (R537); a failure is a warning, never the clip's.
+    await Promise.all((file.derivedSidecars ?? []).map((from) => this.copyDerivedSidecar(file, from, remote, suffix)));
     return lost.find((message) => message !== undefined);
+  }
+
+  /** A sidecar a transform made (R537), from the work dir to beside the clip under the clip's stem; its failure is a warning. */
+  private async copyDerivedSidecar(file: MediaFile, from: string, remote: string, suffix: string): Promise<void> {
+    try {
+      if (this.isStopped()) return;
+      const source = await existingSource([from]);
+      if (source === undefined) throw new SidecarProblem('not found in the work folder');
+      const named = path.posix.join(path.posix.dirname(remote), sidecarName(file.relpath, path.basename(from), path.posix.basename(remote), suffix));
+      const dstRemote = await this.sidecarRemote(named, source.size, false, 0);
+      if (dstRemote !== undefined) await this.copySidecarFile(source.path, dstRemote);
+    } catch (err) {
+      this.ctx.log('warn', `Sidecar ${path.basename(from)} made by a transform not copied: ${err instanceof SidecarProblem ? err.message : rcError(err)}`);
+    }
+  }
+
+  /** One local file to `dstRemote`, waited for; a failed job is a `SidecarProblem`. */
+  private async copySidecarFile(from: string, dstRemote: string): Promise<void> {
+    const id = await this.rcd.copyFile(path.dirname(from), path.basename(from), this.dstFs, dstRemote, {
+      CheckSum: this.cfg.checksum,
+      IgnoreChecksum: !this.cfg.checksum,
+      Transfers: this.cfg.transfers,
+    });
+    const status = await this.waitJob(id, 0);
+    if (!status.success) throw new SidecarProblem(status.error || COPY_FAILED);
   }
 
   /**
@@ -387,13 +414,7 @@ class RcloneExport {
     // An essential file whose name another file of a different size holds takes the next free `_n`, as the clip does (M9).
     const dstRemote = await this.sidecarRemote(named, from.size, isEssentialSidecar(relpath), 0);
     if (dstRemote === undefined) return;
-    const id = await this.rcd.copyFile(path.dirname(from.path), path.basename(from.path), this.dstFs, dstRemote, {
-      CheckSum: this.cfg.checksum,
-      IgnoreChecksum: !this.cfg.checksum,
-      Transfers: this.cfg.transfers,
-    });
-    const status = await this.waitJob(id, 0);
-    if (!status.success) throw new SidecarProblem(status.error || COPY_FAILED);
+    await this.copySidecarFile(from.path, dstRemote);
   }
 
   /**

@@ -15,8 +15,11 @@ import type { AppSettings } from './settings.ts';
  * exporter with `copy_all_files` is given one, and it lands at its folder on the card (`{card_path}`).
  * `body`: the camera body the file came from, its EXIF serial number, when it carries one; the importer skips a file whose
  * content is identical to one already imported from the same body, or from the same job.
+ * `derivedSidecars`: files a transform made for this file (a metadata stamp's `.xmp`), as absolute paths in the job's work dir (R537).
+ * Every exporter that copies files copies them beside the file under its stem, whatever its `sidecars` option says, and one replaces a
+ * card sidecar of the same name; the stage sets them on the file the transform was given, never on a derived file of their own.
  */
-export interface MediaFile { path: string; sourcePath?: string; relpath: string; size: number; mtime: number; taken_at?: string; taken?: WallClock; camera?: string; make?: string; body?: string; kind: MediaKind; checksum?: string; sha1?: string; fileRowId: number; sidecars?: string[]; cameraProxy?: string; support?: true; derivedFrom?: string; variant?: string }
+export interface MediaFile { path: string; sourcePath?: string; relpath: string; size: number; mtime: number; taken_at?: string; taken?: WallClock; camera?: string; make?: string; body?: string; kind: MediaKind; checksum?: string; sha1?: string; fileRowId: number; sidecars?: string[]; derivedSidecars?: string[]; cameraProxy?: string; support?: true; derivedFrom?: string; variant?: string }
 export interface FileResult { file: MediaFile; status: 'done' | 'skipped' | 'failed'; location?: string; verified?: boolean; error?: string }
 /**
  * A `failed` result whose `error` starts with this was caused by reading the source (the card),
@@ -72,7 +75,14 @@ export interface ExporterType<C extends z.ZodType = z.ZodType> { pluginKind: 'ex
    */
   takes?: readonly MediaKind[];
   supportsTest?: boolean; create(instanceId: string, config: z.infer<C>): Exporter }
-export interface Transformer { transform(files: MediaFile[], ctx: ExportContext): AsyncIterable<MediaFile> }
+/**
+ * What a transform yields besides files (R537): `{ path, role: 'sidecar' }` is a sidecar of the file it was given, not media. The stage
+ * records it on that file's `derivedSidecars`; it is never exported as a file of its own. `path` must exist when it is yielded.
+ */
+export interface SidecarOutput { path: string; role: 'sidecar' }
+/** Whether a transform's output is a sidecar (`role: 'sidecar'`) rather than a file. */
+export const isSidecarOutput = (out: MediaFile | SidecarOutput): out is SidecarOutput => (out as { role?: unknown }).role === 'sidecar';
+export interface Transformer { transform(files: MediaFile[], ctx: ExportContext): AsyncIterable<MediaFile | SidecarOutput> }
 export interface TransformerType<C extends z.ZodType = z.ZodType> { pluginKind: 'transformer'; typeId: string; displayName: string; config: C; create(instanceId: string, config: z.infer<C>): Transformer;
   /**
    * Optional (R533): problems with a config that passed its schema, judged against the settings being saved (a built-in

@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs';
 import { hostname } from 'node:os';
 import path from 'node:path';
 import { exportResults } from '@aim/core/db';
@@ -57,8 +58,8 @@ function exportable(st: JobState, instanceId?: string): Exportable[] {
 /** Each row's files: its original, unless a transform dropped it, and the files derived from it. */
 const itemsOf = (files: Exportable[]): Item[] => files.flatMap((p) => outputsOf(p).map((file) => ({ p, file })));
 
-/** The size of the files the exporters get, derived ones included. */
-export const bytesOf = (files: MediaFile[]): number => files.reduce((sum, f) => sum + f.size, 0);
+/** The size of the files the exporters get, derived ones and the sidecars transforms made for them included (R537; the live total only: a job's stored byte figures count rows, as for derived media). */
+export const bytesOf = (files: MediaFile[]): number => files.reduce((sum, f) => sum + f.size, 0) + derivedBytes(files);
 
 /**
  * What an instance does about sidecars: undefined when its exporter has no such option (Immich copies none), else
@@ -76,8 +77,28 @@ function sidecarBytes(st: JobState, sidecars: readonly string[] | undefined, opt
   return (sidecars ?? []).reduce((sum, relpath) => sum + (option || isEssentialSidecar(relpath) ? (st.sidecarSources.get(relpath)?.size ?? 0) : 0), 0);
 }
 
+/**
+ * The sizes of the sidecars transforms made for `files` (R537), in the work dir. Every exporter that copies sidecars at all copies
+ * these whatever its option says; a file that is gone counts nothing (its copy will warn).
+ */
+function derivedBytes(files: readonly MediaFile[]): number {
+  return files.reduce(
+    (sum, file) =>
+      sum +
+      (file.derivedSidecars ?? []).reduce((inner, from) => {
+        try {
+          return inner + statSync(from).size;
+        } catch {
+          return inner;
+        }
+      }, 0),
+    0,
+  );
+}
+
 /** A file's size with its sidecars' as an instance with this option copies them (the sidecars are on the original only). */
-const fileBytes = (st: JobState, file: MediaFile, option: boolean | undefined): number => file.size + sidecarBytes(st, file.sidecars, option);
+const fileBytes = (st: JobState, file: MediaFile, option: boolean | undefined): number =>
+  file.size + sidecarBytes(st, file.sidecars, option) + (option === undefined ? 0 : derivedBytes([file]));
 
 const itemBytes = (st: JobState, items: Item[], option: boolean | undefined): number =>
   items.reduce((sum, i) => sum + fileBytes(st, i.file, option), 0);

@@ -1,7 +1,8 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
+import { isSidecarOutput } from '@aim/core/plugins';
+import type { MediaFile, SidecarOutput, Transformer, TransformerType } from '@aim/core/plugins';
 import type { TestExportContext } from '../helpers/context.ts';
 
 export interface TransformerFixture {
@@ -13,7 +14,12 @@ export interface TransformerFixture {
   teardown(): Promise<void>;
   /** Makes a file unreadable (the usual fixture removes it from disk). */
   breakFile?(f: MediaFile): Promise<void>;
+  /** What the transform must be seen to do on these files: `sidecars` it yields at least one `{ path, role: 'sidecar' }` (R537). */
+  expect?: { sidecars?: true };
 }
+
+/** What a transform yields: a file (the original or a derived one) or a sidecar of its source. */
+type Output = Partial<MediaFile> | SidecarOutput;
 
 /** What the stage compares to tell the original from a derived file (`stage.ts`): relpath and path, never identity. */
 const isOriginal = (out: Partial<MediaFile>, source: MediaFile): boolean => out.relpath === source.relpath && out.path === source.path;
@@ -22,19 +28,25 @@ const isOriginal = (out: Partial<MediaFile>, source: MediaFile): boolean => out.
 const VARIANT_TOKEN = /^[a-z0-9_-]+$/;
 
 /** The outputs of the transform for one file, as the stage calls it: a one-element array holding a deep copy. */
-async function outputsOf(transformer: Transformer, source: MediaFile, fixture: TransformerFixture): Promise<Array<Partial<MediaFile>>> {
-  const outputs: Array<Partial<MediaFile>> = [];
+async function outputsOf(transformer: Transformer, source: MediaFile, fixture: TransformerFixture): Promise<Output[]> {
+  const outputs: Output[] = [];
   for await (const out of transformer.transform([structuredClone(source)], fixture.ctx)) outputs.push(out);
   return outputs;
 }
 
-/** The derived files of one pass over every file, sorted by path. */
+/** The files among the outputs (the original and the derived ones), the sidecars left out. */
+const filesAmong = (outputs: Output[]): Array<Partial<MediaFile>> => outputs.filter((out): out is Partial<MediaFile> => !isSidecarOutput(out as MediaFile | SidecarOutput));
+
+/** The sidecars among the outputs. */
+const sidecarsAmong = (outputs: Output[]): SidecarOutput[] => outputs.filter((out): out is SidecarOutput => isSidecarOutput(out as MediaFile | SidecarOutput));
+
+/** The derived files and the sidecars of one pass over every file, sorted by path. */
 async function derivedPaths(transformer: Transformer, fixture: TransformerFixture): Promise<string[]> {
   const paths: string[] = [];
   for (const source of fixture.files) {
     // Sequential on purpose: the stage runs one file at a time, and two runs must see the work dir the first left.
     for (const out of await outputsOf(transformer, source, fixture)) {
-      if (!isOriginal(out, source)) paths.push(String(out.path));
+      if (isSidecarOutput(out as MediaFile | SidecarOutput) || !isOriginal(out, source)) paths.push(String(out.path));
     }
   }
   return paths.sort((a, b) => a.localeCompare(b));
@@ -68,7 +80,7 @@ export function describeTransformer(name: string, setup: () => Promise<Transform
     it('yields the original exactly once for each file it is given', async () => {
       expect(fixture.files.length).toBeGreaterThanOrEqual(2);
       for (const source of fixture.files) {
-        const outputs = await outputsOf(transformer, source, fixture);
+        const outputs = filesAmong(await outputsOf(transformer, source, fixture));
         expect(outputs.filter((out) => isOriginal(out, source))).toHaveLength(1);
       }
     });
@@ -76,7 +88,7 @@ export function describeTransformer(name: string, setup: () => Promise<Transform
     it('gives every derived file a path that exists and a variant that is a lower-case token or none', async () => {
       const derived: Array<Partial<MediaFile>> = [];
       for (const source of fixture.files) {
-        const outputs = await outputsOf(transformer, source, fixture);
+        const outputs = filesAmong(await outputsOf(transformer, source, fixture));
         derived.push(...outputs.filter((out) => !isOriginal(out, source)));
       }
       for (const out of derived) {
@@ -86,6 +98,23 @@ export function describeTransformer(name: string, setup: () => Promise<Transform
       }
     });
 
+    it('gives every sidecar output a path that exists, and never also yields that path as a file (R537)', async () => {
+      let seen = 0;
+      for (const source of fixture.files) {
+        const outputs = await outputsOf(transformer, source, fixture);
+        const files = new Set(filesAmong(outputs).map((out) => out.path));
+        for (const sidecar of sidecarsAmong(outputs)) {
+          seen++;
+          expect(typeof sidecar.path).toBe('string');
+          expect((await stat(sidecar.path)).isFile()).toBe(true);
+          expect(files.has(sidecar.path)).toBe(false);
+          expect(Object.keys(sidecar).sort((a, b) => a.localeCompare(b))).toEqual(['path', 'role']);
+        }
+      }
+      // A transform that declares sidecars must be seen to make one; any other may make none.
+      if (fixture.expect?.sidecars === true) expect(seen).toBeGreaterThan(0);
+    });
+
     it('throws for a file it cannot read, and still handles the others', async (t) => {
       const { breakFile, files } = fixture;
       // A fixture without `breakFile` is shown as skipped, never as a silent pass.
@@ -93,17 +122,17 @@ export function describeTransformer(name: string, setup: () => Promise<Transform
       const [first, broken] = [files[0]!, files[1]!];
       await breakFile(broken);
       await expect(outputsOf(transformer, broken, fixture)).rejects.toThrow();
-      const outputs = await outputsOf(transformer, first, fixture);
+      const outputs = filesAmong(await outputsOf(transformer, first, fixture));
       expect(outputs.filter((out) => isOriginal(out, first))).toHaveLength(1);
     });
 
-    it('yields no derived file after the job was cancelled, and may throw instead', async () => {
+    it('yields no derived file or sidecar after the job was cancelled, and may throw instead', async () => {
       const source = fixture.files[0]!;
       let cancelled = false;
-      const lateDerived: Array<Partial<MediaFile>> = [];
+      const lateDerived: Output[] = [];
       try {
         for await (const out of transformer.transform([structuredClone(source)], fixture.ctx)) {
-          if (cancelled && !isOriginal(out, source)) lateDerived.push(out);
+          if (cancelled && (isSidecarOutput(out as MediaFile | SidecarOutput) || !isOriginal(out, source))) lateDerived.push(out);
           fixture.ctx.cancel();
           cancelled = true;
         }

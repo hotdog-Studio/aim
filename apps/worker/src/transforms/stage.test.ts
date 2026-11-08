@@ -18,6 +18,7 @@ import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
 import { tree } from '../../test/helpers/tree.ts';
 import { runImport } from '../importer.ts';
+import { bytesOf } from '../importer/export.ts';
 import { CancelToken } from '../jobs.ts';
 import { loadDropIns } from '../plugins/load.ts';
 import { PluginRegistry } from '../plugins/registry.ts';
@@ -89,6 +90,36 @@ describe('appliesTo', () => {
     expect(appliesTo(transform({ apply_to: { kinds: ['photo', 'video'], extensions: ['mp4'] } }), still)).toBe(false);
   });
 });
+
+/**
+ * A transform that writes `<stem>.xmp` in the work dir and yields it as the file's sidecar (R537), after the original. `missing`
+ * yields a sidecar that was never written, `throws` fails after yielding one, `with-still` also derives a still.
+ */
+function sidecarMaker(typeId: string, mode: 'plain' | 'missing' | 'throws' | 'with-still' = 'plain'): TransformerType {
+  return {
+    pluginKind: 'transformer',
+    typeId,
+    displayName: typeId,
+    config: z.object({}),
+    create: () => ({
+      transform: async function* (files, c) {
+        await mkdir(c.workDir, { recursive: true });
+        for (const f of files) {
+          yield f;
+          const xmp = path.join(c.workDir, `${path.parse(f.path).name}.xmp`);
+          if (mode !== 'missing') await writeFile(xmp, '<x:xmpmeta/>');
+          yield { path: xmp, role: 'sidecar' };
+          if (mode === 'throws') throw new Error('stamp failed');
+          if (mode === 'with-still') {
+            const out = path.join(c.workDir, `${path.parse(f.path).name}.still.jpg`);
+            await writeFile(out, 'jpg');
+            yield { variant: 'still', relpath: f.relpath, path: out } as MediaFile;
+          }
+        }
+      },
+    }),
+  };
+}
 
 describe('runTransforms', () => {
   const CONTENTS: Record<string, string> = { 'A.JPG': 'jpeg a', 'B.JPG': 'jpeg bb', 'C.MP4': 'mp4 clip c' };
@@ -196,6 +227,10 @@ describe('runTransforms', () => {
         },
       }),
     });
+    registry.register(sidecarMaker('stamp'));
+    registry.register(sidecarMaker('stamp-missing', 'missing'));
+    registry.register(sidecarMaker('stamp-throws', 'throws'));
+    registry.register(sidecarMaker('stamp-and-still', 'with-still'));
   });
 
   beforeEach(async () => {
@@ -477,6 +512,105 @@ describe('runTransforms', () => {
       ['C.proxy.flaky.mp4', 'flaky', `${DCIM}/C.MP4`, 3],
     ]);
   });
+
+  describe('a sidecar output (R537)', () => {
+    const stamp = (patch: Record<string, unknown> = {}): TransformInstance =>
+      transform({ id: 'stamp', type: 'stamp', name: 'Stamp', apply_to: { kinds: ['photo'] }, ...patch });
+
+    it("records the sidecar on its source's derivedSidecars and nowhere as media", async () => {
+      const files = cardFiles();
+      const out = await runTransforms([stamp()], registry, files, ctx);
+      expect(out.failures).toEqual([]);
+      // The same three files, the same objects: no derived `.xmp` photo, and no `variant` named after the instance.
+      expect(out.files).toHaveLength(3);
+      out.files.forEach((f, i) => expect(f).toBe(files[i]));
+      expect(files[0]!.derivedSidecars).toEqual([path.join(workDir, 'A.xmp')]);
+      expect(files[1]!.derivedSidecars).toEqual([path.join(workDir, 'B.xmp')]);
+      expect(files[2]!.derivedSidecars).toBeUndefined();
+      expect(out.files.some((f) => f.derivedFrom !== undefined || f.variant !== undefined)).toBe(false);
+    });
+
+    it('counts the bytes of a sidecar in the files the exporters get', async () => {
+      const files = cardFiles();
+      expect(bytesOf(files)).toBe(files.reduce((sum, f) => sum + f.size, 0));
+      await runTransforms([stamp()], registry, files, ctx);
+      // Two photos stamped with `<x:xmpmeta/>`, 12 bytes each.
+      expect(bytesOf(files)).toBe(files.reduce((sum, f) => sum + f.size, 0) + 24);
+    });
+
+    it('keeps the original with keep_original off when only sidecars came back', async () => {
+      const files = cardFiles();
+      const out = await runTransforms([stamp({ keep_original: false })], registry, files, ctx);
+      expect(out.files).toHaveLength(3);
+      expect(out.files[0]).toBe(files[0]);
+      expect(files[0]!.derivedSidecars).toHaveLength(1);
+    });
+
+    it('drops the original with keep_original off when a derived file also came back, and still sidecars the original', async () => {
+      const files = cardFiles();
+      const out = await runTransforms(
+        [stamp({ id: 'both', type: 'stamp-and-still', keep_original: false })],
+        registry,
+        files,
+        ctx,
+      );
+      expect(out.files.map((f) => path.basename(f.path))).toEqual(['A.still.jpg', 'B.still.jpg', 'C.MP4']);
+      expect(files[0]!.derivedSidecars).toEqual([path.join(workDir, 'A.xmp')]);
+      // The still is media; the sidecar is not, and the still has none of its own.
+      expect(out.files[0]!.derivedSidecars).toBeUndefined();
+    });
+
+    it('replaces a same-named card sidecar, whatever the case, and leaves the others', async () => {
+      const files = cardFiles();
+      files[0]!.sidecars = [`${DCIM}/a.XMP`, `${DCIM}/A.THM`];
+      files[1]!.sidecars = [`${DCIM}/B.THM`];
+      await runTransforms([stamp()], registry, files, ctx);
+      expect(files[0]!.sidecars).toEqual([`${DCIM}/A.THM`]);
+      expect(files[0]!.derivedSidecars).toEqual([path.join(workDir, 'A.xmp')]);
+      expect(files[1]!.sidecars).toEqual([`${DCIM}/B.THM`]);
+    });
+
+    it('does not list a sidecar twice when the transform runs again over the same file', async () => {
+      const files = cardFiles();
+      await runTransforms([stamp()], registry, files, ctx);
+      await runTransforms([stamp()], registry, files, ctx);
+      expect(files[0]!.derivedSidecars).toEqual([path.join(workDir, 'A.xmp')]);
+    });
+
+    it('fails the file whose sidecar does not exist, attaching nothing, and carries on with the others', async () => {
+      const files = cardFiles();
+      const out = await runTransforms([stamp({ id: 'gone', type: 'stamp-missing' })], registry, files, ctx);
+      expect(out.failures.map((f) => [f.relpath, f.instance])).toEqual([
+        [`${DCIM}/A.JPG`, 'gone'],
+        [`${DCIM}/B.JPG`, 'gone'],
+      ]);
+      expect(out.failures[0]!.error).toMatch(/ENOENT|no such file/i);
+      expect(files.every((f) => f.derivedSidecars === undefined)).toBe(true);
+      expect(out.files).toHaveLength(3);
+    });
+
+    it('attaches nothing from a file whose transform failed after yielding a sidecar', async () => {
+      const files = cardFiles();
+      const out = await runTransforms([stamp({ id: 'late', type: 'stamp-throws' })], registry, files, ctx);
+      expect(out.failures.map((f) => f.error)).toEqual(['stamp failed', 'stamp failed']);
+      expect(files[0]!.derivedSidecars).toBeUndefined();
+    });
+
+    it('attaches the stamp of a later instance to the derived file it was given, and to the original it was given', async () => {
+      const files = cardFiles();
+      const out = await runTransforms(
+        [transform({ id: 'still', type: 'still', name: 'Still', apply_to: { kinds: ['video'] } }), stamp()],
+        registry,
+        files,
+        ctx,
+      );
+      const still = out.files.find((f) => f.variant === 'still')!;
+      expect(still.derivedSidecars).toEqual([path.join(workDir, 'C.still.xmp')]);
+      expect(files[0]!.derivedSidecars).toEqual([path.join(workDir, 'A.xmp')]);
+      // The clip itself is not a photo: the stamp never saw it.
+      expect(files[2]!.derivedSidecars).toBeUndefined();
+    });
+  });
 });
 
 const BASIC_ORIGINALS = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.ARW', 'DSC00003.JPG', 'MOV00004.MP4'].map(
@@ -486,7 +620,7 @@ const BASIC_ORIGINALS = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.ARW', 'DSC000
 describe('transforms through the worker', { timeout: 30_000 }, () => {
   const CARDS = [
     'proxy', 'dropped', 'flaky', 'ghost', 'clash', 'refused', 'phase', 'nameless', 'still', 'cased', 'spaced',
-    'proxied-flaky', 'stills', 'cut', 'again',
+    'proxied-flaky', 'stills', 'cut', 'again', 'stamped',
   ];
   let worker: TestWorker;
   /** What the recorder instance was given: each file as it reached it, and its row's status once reported. */
@@ -703,6 +837,7 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     worker.plugins.register(reverseCopier);
     worker.plugins.register(derivedRecorder);
     worker.plugins.register(cutter);
+    worker.plugins.register(sidecarMaker('stamp'));
     await worker.waitFor(
       (s) => CARDS.every((n) => s.devices.some((d) => d.id === `fake-${n}` && d.state === 'waiting')),
       15_000,
@@ -1006,5 +1141,22 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
       ['nas', 'done', `proxy:${blocker}`],
     ]);
     expect(await readFile(blocker, 'utf8')).toBe(await readFile(original, 'utf8'));
+  });
+  it('lands the sidecar a transform made beside each photo, counts its bytes, and exports it as no file of its own (R537)', async () => {
+    const root = path.join(worker.configDir, 'nas-stamped');
+    configure(
+      [nas(root)],
+      [{ id: 'stamp', type: 'stamp', name: 'Stamp', apply_to: { kinds: ['photo'], extensions: ['jpg'] } }],
+    );
+    const job = await importCard('fake-stamped');
+
+    expect(job).toMatchObject({ status: 'success', message: null, files_done: 5, files_failed: 0 });
+    expect(await tree(root)).toEqual(
+      [...BASIC_ORIGINALS, 'originals/DSC00001.xmp', 'originals/DSC00002.xmp', 'originals/DSC00003.xmp'].sort((a, b) => a.localeCompare(b)),
+    );
+    expect(await readFile(path.join(root, 'originals', 'DSC00001.xmp'), 'utf8')).toBe('<x:xmpmeta/>');
+    // The stored byte figures count rows, as for derived media: the sidecars add none to either.
+    expect(job.bytes_done).toBe(job.bytes_total);
+    expect(filesOf(job.id).some((f) => f.relpath?.endsWith('.xmp'))).toBe(false);
   });
 });

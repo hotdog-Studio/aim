@@ -266,6 +266,10 @@ async function* chunkResults(cfg: ImmichConfig, chunk: MediaFile[], album: strin
 }
 
 async function* exportFiles(cfg: ImmichConfig, files: MediaFile[], ctx: ExportContext): AsyncGenerator<FileResult> {
+  // `immich upload` takes files only (R537): the sidecars a transform made are not sent; the API exporter sends them as `sidecarData`.
+  if (files.some((file) => (file.derivedSidecars ?? []).length > 0)) {
+    ctx.log('info', 'Sidecars made by a transform (a metadata stamp) are not sent by the Immich (CLI) exporter; the Immich exporter sends them with the asset');
+  }
   for (const [album, group] of byAlbum(cfg.album_template, files, ctx)) {
     for (let at = 0; at < group.length; at += CHUNK) {
       if (ctx.cancelled()) return;

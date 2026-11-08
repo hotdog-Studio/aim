@@ -204,6 +204,41 @@ describe('export', () => {
     expect(ctx.progressCalls).toHaveLength(2);
   });
 
+  describe('sidecars a transform made (R537)', () => {
+    async function stamped(file: MediaFile, name: string, text: string): Promise<MediaFile> {
+      const made = path.join(dir, 'work', name);
+      await mkdir(path.dirname(made), { recursive: true });
+      await writeFile(made, text);
+      return { ...file, derivedSidecars: [made] };
+    }
+
+    it('sends the .xmp as the asset’s sidecarData, and a file without one as before', async () => {
+      const [withXmp, plain] = await cardFiles(2);
+      const results = await run([await stamped(withXmp!, 'DSC00001.xmp', '<x:xmpmeta>stamp</x:xmpmeta>'), plain!]);
+      expect([...results.values()].map((r) => r.status)).toEqual(['done', 'done']);
+      expect(uploadOf('DSC00001.JPG')!.sidecar).toEqual({ filename: 'DSC00001.xmp', text: '<x:xmpmeta>stamp</x:xmpmeta>' });
+      expect(uploadOf('DSC00002.JPG')!.sidecar).toBeUndefined();
+      expect(ctx.logs).toEqual([]);
+    });
+
+    it('uploads the file without it, and warns, when the sidecar cannot be read', async () => {
+      const [file] = await cardFiles(1);
+      const gone = { ...file!, derivedSidecars: [path.join(dir, 'work', 'missing.xmp')] };
+      const [result] = (await run([gone])).values();
+      expect(result!.status).toBe('done');
+      expect(uploadOf('DSC00001.JPG')!.sidecar).toBeUndefined();
+      expect(ctx.logs.filter((l) => l.startsWith('warn: '))).toEqual([expect.stringContaining('missing.xmp')]);
+    });
+
+    it('sends only an .xmp, and says once that it takes no other sidecar', async () => {
+      const files = await cardFiles(2);
+      const withOther = files.map((f, i) => ({ ...f, derivedSidecars: [path.join(dir, 'work', `DSC0000${i + 1}.json`)] }));
+      await run(withOther);
+      expect(state.uploads.map((u) => u.sidecar)).toEqual([undefined, undefined]);
+      expect(ctx.logs.filter((l) => l.includes('XMP'))).toHaveLength(1);
+    });
+  });
+
   it('leaves the xxh128 of the read it hashed with on the file, for the dedupe index, and keeps one the file already had', async () => {
     const [fresh, known] = await cardFiles(2);
     known!.checksum = 'a'.repeat(32);

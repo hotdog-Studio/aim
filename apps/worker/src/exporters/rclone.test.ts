@@ -689,6 +689,59 @@ describe('sidecars through a stand-in rcd (R477)', () => {
     ]);
   });
 
+  describe('sidecars a transform made (R537)', () => {
+    /** A stamp's `.xmp` in a work dir beside the clip's folder, for a clip at the card's `C0001`. */
+    async function stamped(extra: Partial<MediaFile> = {}): Promise<MediaFile> {
+      const made = path.join(cardDir, 'work', 'C0001.xmp');
+      await mkdir(path.dirname(made), { recursive: true });
+      await writeFile(made, '<stamp/>');
+      return sonyClip({ sidecars: [], derivedSidecars: [made], ...extra });
+    }
+
+    it('copies it beside the clip under the clip’s stem with the sidecars option off', async () => {
+      const clip = await stamped();
+      const fake = installed().serve(clip);
+      const [result] = await runExport({ sidecars: false }, [clip]);
+      expect(result?.status).toBe('done');
+      expect(fake.copyFile.mock.calls.slice(1).map((c) => [path.relative(cardDir, c[0]).split(path.sep).join('/'), c[1], c[3]])).toEqual([
+        ['work', 'C0001.xmp', `${DATED}/C0001.xmp`],
+      ]);
+    });
+
+    it('follows a layout that renames the clip', async () => {
+      const clip = await stamped();
+      const fake = installed().serve(clip);
+      await runExport({ filename_template: '{YYYY}{MM}{DD}_{stem}.{ext}' }, [clip]);
+      expect(sidecarJobs(fake).map((j) => j[2])).toEqual([`${DATED}/20261023_C0001.xmp`]);
+    });
+
+    it('copies it with the card’s own sidecars when the option is on, and leaves one already there alone', async () => {
+      const clip = await stamped({ sidecars: SONY });
+      const fake = installed().serve(clip);
+      fake.objects.set(at(DST_FS, `${DATED}/C0001.xmp`), 8);
+      await runExport({ sidecars: true }, [clip]);
+      expect(sidecarJobs(fake).map((j) => j[2])).toEqual([`${DATED}/C0001M01.XML`, `${DATED}/C0001S03.MP4`]);
+    });
+
+    it('warns and leaves the clip done when the stamp is gone', async () => {
+      const clip = await stamped();
+      await rm(clip.derivedSidecars![0]!);
+      installed().serve(clip);
+      const ctx = context();
+      const [result] = await runExport({}, [clip], ctx);
+      expect([result?.status, ctx.logs.filter((l) => l.startsWith('warn: Sidecar') && l.includes('C0001.xmp')).length]).toEqual(['done', 1]);
+    });
+
+    it('does not overwrite a different file under its name', async () => {
+      const clip = await stamped();
+      const fake = installed().serve(clip);
+      fake.objects.set(at(DST_FS, `${DATED}/C0001.xmp`), 99);
+      const ctx = context();
+      const [result] = await runExport({}, [clip], ctx);
+      expect([result?.status, sidecarJobs(fake), ctx.logs.filter((l) => l.includes('C0001.xmp')).length]).toEqual(['done', [], 1]);
+    });
+  });
+
   it('puts each sidecar at its own folder on the card when the layout keeps the card’s tree (the Card mirror preset)', async () => {
     const clip = await sonyClip();
     const fake = installed().serve(clip);

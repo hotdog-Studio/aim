@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { STATUS_CODES } from 'node:http';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -346,6 +347,8 @@ class ImmichExport {
   private readonly opts: RequestOpts;
   private readonly cfg: ImmichConfig;
   private readonly ctx: ExportContext;
+  /** Whether the sidecars of a kind Immich takes none of were already said. */
+  private saidOther = false;
 
   constructor(cfg: ImmichConfig, ctx: ExportContext) {
     this.cfg = cfg;
@@ -471,7 +474,8 @@ class ImmichExport {
     if (this.stopped()) return failure(file, CANCELLED);
     const { body, signal, readError, release } = uploadBody(file);
     const opts = { ...this.opts, signal: AbortSignal.any([this.abort.signal, signal]) };
-    const sent = await uploadAsset({ xImmichChecksum: sha1, assetMediaCreateDto: this.dto(file, body) }, opts).then(
+    const sidecarData = await this.sidecarOf(file);
+    const sent = await uploadAsset({ xImmichChecksum: sha1, assetMediaCreateDto: this.dto(file, body, sidecarData) }, opts).then(
       (res) => ({ res }),
       (err: unknown) => ({ err }),
     );
@@ -486,10 +490,32 @@ class ImmichExport {
     return this.landed(file, sent.res.id, sent.res.status === AssetMediaStatus.Duplicate ? 'skipped' : 'done');
   }
 
-  private dto(file: MediaFile, assetData: Blob): AssetMediaCreateDto {
+  /**
+   * The `.xmp` a transform made for `file` (R537), sent as the asset's `sidecarData` so Immich reads the stamp's fields. Immich takes one
+   * XMP sidecar per asset: another kind is left out (said once), and one that cannot be read is a warning, the file going up without it.
+   */
+  private async sidecarOf(file: MediaFile): Promise<File | undefined> {
+    const made = file.derivedSidecars ?? [];
+    const xmp = made.find((p) => path.extname(p).toLowerCase() === '.xmp');
+    if (made.length > (xmp === undefined ? 0 : 1) && !this.saidOther) {
+      this.saidOther = true;
+      this.ctx.log('info', 'Immich takes one XMP sidecar per asset: the sidecars a transform made of another kind are not sent');
+    }
+    if (xmp === undefined) return undefined;
+    try {
+      return new File([await readFile(xmp)], path.basename(xmp));
+    } catch (err) {
+      this.ctx.log('warn', `${file.relpath}: the sidecar ${path.basename(xmp)} could not be read, so it was not sent: ${messageOf(err)}`);
+      return undefined;
+    }
+  }
+
+  /** A key set to undefined would be sent as the text "undefined", so `sidecarData` is only present when there is a sidecar. */
+  private dto(file: MediaFile, assetData: Blob, sidecarData?: Blob): AssetMediaCreateDto {
     const { imported } = this.ctx.tokenContext(file);
     return {
       assetData,
+      ...(sidecarData === undefined ? {} : { sidecarData }),
       filename: path.posix.basename(file.relpath),
       fileCreatedAt: fileCreatedAt(file, this.ctx.tz, imported).toISOString(),
       fileModifiedAt: fileModifiedAt(file, this.ctx.tz, imported).toISOString(),

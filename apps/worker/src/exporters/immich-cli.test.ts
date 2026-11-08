@@ -212,6 +212,17 @@ describe('export', () => {
     expect(results.every((r) => r.status === 'done')).toBe(true);
   });
 
+  it('says once that it sends no sidecar a transform made, and uploads the files as it does', async () => {
+    const calls = stubCli();
+    const files = cardFiles(2).map((f) => ({ ...f, derivedSidecars: [`/work/${path.posix.basename(f.relpath, '.JPG')}.xmp`] }));
+
+    const results = await exportAll(files);
+
+    expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+    expect(pathsOf(calls[0]!.args)).toEqual(files.map((f) => f.path));
+    expect(ctx.logs).toEqual([expect.stringMatching(/^info: Sidecars .*the Immich exporter/)]);
+  });
+
   it('gives every file of a chunk a result, even two that name one path', async () => {
     stubCli();
     const files = cardFiles(2);

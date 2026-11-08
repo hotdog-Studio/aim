@@ -1,6 +1,7 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { extOf, mediaKindOf } from '@aim/core/media';
+import { isSidecarOutput } from '@aim/core/plugins';
 import type { ExportContext, MediaFile, Transformer } from '@aim/core/plugins';
 import type { TransformInstance } from '@aim/core/settings';
 import { invalidSettings, messageOf } from '../errors.ts';
@@ -156,15 +157,45 @@ function transformerFor(instance: TransformInstance, registry: PluginRegistry): 
  * (sidecars and capture time included), so nothing it writes there reaches the original; what it
  * hands back at the source's relpath and path is the original itself, which the stage keeps or
  * drops by `keep_original` (R125). Any other output is a derived file, even under the same relpath
- * (a derived file differs by path).
+ * (a derived file differs by path). A `{ path, role: 'sidecar' }` output is no file (R537): it is
+ * recorded on the real `source` once the plugin has finished without a throw, so a failed file
+ * keeps none of them.
  */
 async function transformFile(transformer: Transformer, source: MediaFile, ctx: ExportContext): Promise<MediaFile[]> {
   const derived: MediaFile[] = [];
+  const sidecars: string[] = [];
   for await (const out of transformer.transform([structuredClone(source)], ctx)) {
+    if (isSidecarOutput(out)) {
+      sidecars.push(await sidecarPath(out));
+      continue;
+    }
     if (out.relpath === source.relpath && out.path === source.path) continue;
     derived.push(await adopt(out, source));
   }
+  for (const sidecar of sidecars) attachSidecar(source, sidecar);
   return derived;
+}
+
+/** The path of a sidecar output, which must be a file that exists (drop-ins are plain JavaScript: any field may be missing). */
+async function sidecarPath(out: { path?: unknown }): Promise<string> {
+  if (typeof out.path !== 'string' || out.path === '') throw new TypeError('A sidecar has no path');
+  const st = await stat(out.path);
+  if (!st.isFile()) throw new Error(`The sidecar ${out.path} is not a file`);
+  return out.path;
+}
+
+/**
+ * Records `sidecar` as one the exporters copy beside `source` (R537). It replaces a card sidecar of the same name (whatever the
+ * case), so the copy set holds one file under that name, and a sidecar already recorded at that path (the transform ran again).
+ */
+function attachSidecar(source: MediaFile, sidecar: string): void {
+  const name = path.basename(sidecar).toLowerCase();
+  if (source.sidecars !== undefined) {
+    source.sidecars = source.sidecars.filter((relpath) => path.posix.basename(relpath).toLowerCase() !== name);
+    if (source.sidecars.length === 0) delete source.sidecars;
+  }
+  const kept = (source.derivedSidecars ?? []).filter((p) => p !== sidecar);
+  source.derivedSidecars = [...kept, sidecar];
 }
 
 /**
@@ -197,6 +228,7 @@ async function adopt(out: Partial<MediaFile>, source: MediaFile): Promise<MediaF
   // Exporters copy a file's sidecars beside it, from beside its path or its `sourcePath`; the
   // source's belong beside the source.
   delete file.sidecars;
+  delete file.derivedSidecars;
   delete file.cameraProxy;
   delete file.sourcePath;
   // A hash a plugin hands over is its source's (no plugin knows one for the file it just made);

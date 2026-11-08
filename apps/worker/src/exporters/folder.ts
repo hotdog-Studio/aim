@@ -563,8 +563,29 @@ class FolderExport {
    */
   private async copySidecars(at: SidecarCopy, again = false): Promise<string | undefined> {
     const wanted = (at.file.sidecars ?? []).filter((relpath) => isEssentialSidecar(relpath) || (copiesSidecars(this.cfg) && !again));
-    const lost = await Promise.all(wanted.map((relpath) => this.copySidecar(relpath, at, again)));
+    const lost = await Promise.all([
+      ...wanted.map((relpath) => this.copySidecar(relpath, at, again)),
+      // What a transform made for the file always follows it, whatever the option says (R537); it never fails the clip.
+      ...(at.file.derivedSidecars ?? []).map((from) => this.copyDerivedSidecar(from, at, again)),
+    ]);
     return lost.find((message) => message !== undefined);
+  }
+
+  /**
+   * A sidecar a transform made (R537) lands beside the clip's copy under the clip's stem (`sidecarName`: `DSC.xmp` of `DSC.ARW`,
+   * whatever the layout renamed the clip to). It is read from the work dir, verified like an essential file, and a failure is a
+   * warning that leaves the clip done: the stamp is a bonus, the clip is what was imported.
+   */
+  private async copyDerivedSidecar(from: string, at: SidecarCopy, again: boolean): Promise<undefined> {
+    const to = path.join(path.dirname(at.dest), sidecarName(at.file.relpath, path.basename(from), path.basename(at.dest), at.suffix));
+    try {
+      const how: SidecarHow = { place: at.place, verify: this.cfg.verify !== 'off', again, essential: false };
+      const landedAt = await copySidecarFrom(from, to, how);
+      this.sidecarCopies?.set(landedAt, at.file);
+    } catch (err) {
+      this.ctx.log('warn', `Sidecar ${path.basename(from)} made by a transform not copied: ${messageOf(err)}`);
+    }
+    return undefined;
   }
 
   /**
