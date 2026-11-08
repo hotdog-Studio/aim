@@ -103,6 +103,7 @@ export function makeExportContext(args: ExportContextArgs): ExportContext {
     bytesTotal: args.bytesTotal,
     wantSha1: args.wantSha1,
     cancelled: () => args.token.cancelled,
+    signal: args.token.signal,
     progress: (bytes, currentFile) => args.onProgress(bytes, currentFile),
     log: jobLogger(args.db, args.bus, args.jobId),
     render: (template, file) => renderTemplate(template, tokenContext(file)),

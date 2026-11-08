@@ -39,6 +39,11 @@ export interface ExportContext {
   host: string;
   /** AIM's version (the worker's `APP_VERSION`, `dev` when unset). */
   appVersion: string;
+  /**
+   * Set by the worker: aborts when the job is cancelled (R531), so a plugin can pass it to a child process or a request.
+   * A context a drop-in builds for itself may omit it; `cancelled()` always answers.
+   */
+  signal?: AbortSignal;
 }
 export interface Exporter {
   validate(ctx?: Pick<ExportContext, 'bytesTotal'>): Promise<string[]>;
@@ -66,7 +71,13 @@ export interface ExporterType<C extends z.ZodType = z.ZodType> { pluginKind: 'ex
   takes?: readonly MediaKind[];
   supportsTest?: boolean; create(instanceId: string, config: z.infer<C>): Exporter }
 export interface Transformer { transform(files: MediaFile[], ctx: ExportContext): AsyncIterable<MediaFile> }
-export interface TransformerType<C extends z.ZodType = z.ZodType> { pluginKind: 'transformer'; typeId: string; displayName: string; config: C; create(instanceId: string, config: z.infer<C>): Transformer }
+export interface TransformerType<C extends z.ZodType = z.ZodType> { pluginKind: 'transformer'; typeId: string; displayName: string; config: C; create(instanceId: string, config: z.infer<C>): Transformer;
+  /**
+   * Optional (R533): problems with a config that passed its schema, judged against the settings being saved (a built-in
+   * transform's path option is checked against the allowed roots). Called by `POST /settings/validate` for every instance
+   * of the type; empty when all is well. May answer asynchronously.
+   */
+  validate?(config: z.infer<C>, settings: AppSettings): SourceConfigProblem[] | Promise<SourceConfigProblem[]> }
 export interface NotifyMessage { event: NotifyEvent; title: string; body: string; url?: string; priority: 'default' | 'high' }
 export interface Notifier { validate(): Promise<string[]>; test(): Promise<TestResult>; send(msg: NotifyMessage): Promise<void> }
 export interface NotifierType<C extends z.ZodType = z.ZodType> { pluginKind: 'notifier'; typeId: string; displayName: string; config: C; create(instanceId: string, config: z.infer<C>): Notifier }
@@ -107,9 +118,9 @@ export interface SourceType<C extends z.ZodType = z.ZodType> {
   /**
    * Optional: problems with a config that passed its schema, judged against the settings being
    * saved (the drop folder checks its `dir` against the exporter roots). Called by
-   * `POST /settings/validate` for every instance of the type; empty when all is well.
+   * `POST /settings/validate` for every instance of the type; empty when all is well. May answer asynchronously (R533).
    */
-  validate?(config: z.infer<C>, settings: AppSettings): SourceConfigProblem[];
+  validate?(config: z.infer<C>, settings: AppSettings): SourceConfigProblem[] | Promise<SourceConfigProblem[]>;
 }
 export type PluginType = ExporterType | TransformerType | NotifierType | SourceType;
 export type PluginKind = 'exporter' | 'transformer' | 'notifier' | 'source';
@@ -129,7 +140,14 @@ function isPluginOfKind(x: unknown, kind: string): boolean {
     && typeof o.create === 'function';
 }
 export function isExporterType(x: unknown): x is ExporterType { return isPluginOfKind(x, 'exporter'); }
-export function isTransformerType(x: unknown): x is TransformerType { return isPluginOfKind(x, 'transformer'); }
+/** A transformer type may also have a `validate` hook, a function when present. */
+export function isTransformerType(x: unknown): x is TransformerType {
+  return isPluginOfKind(x, 'transformer') && hasOptionalFunction(x, 'validate');
+}
+function hasOptionalFunction(x: unknown, key: string): boolean {
+  const value = (x as Record<string, unknown>)[key];
+  return value === undefined || typeof value === 'function';
+}
 export function isNotifierType(x: unknown): x is NotifierType { return isPluginOfKind(x, 'notifier'); }
 const CAPABILITY_KEYS = ['mounts', 'camera', 'cameraFolders', 'removable'] as const;
 /** A source type also declares its four capabilities, each a boolean. */
@@ -137,8 +155,7 @@ export function isSourceType(x: unknown): x is SourceType {
   if (!isPluginOfKind(x, 'source')) return false;
   const capabilities = (x as { capabilities?: unknown }).capabilities;
   if (typeof capabilities !== 'object' || capabilities === null) return false;
-  const validate = (x as { validate?: unknown }).validate;
-  if (validate !== undefined && typeof validate !== 'function') return false;
+  if (!hasOptionalFunction(x, 'validate')) return false;
   return CAPABILITY_KEYS.every((key) => typeof (capabilities as Record<string, unknown>)[key] === 'boolean');
 }
 

@@ -30,6 +30,12 @@ describe('plugin type guards', () => {
     expect(isNotifierType({ ...exporter, pluginKind: 'notifier' })).toBe(true);
     expect(isTransformerType({ ...exporter, pluginKind: 'transformer' })).toBe(true);
   });
+  it('accepts a transformer type with a validate hook, sync or async, and refuses one whose validate is not a function', () => {
+    const transformer = { ...exporter, pluginKind: 'transformer' };
+    expect(isTransformerType({ ...transformer, validate: () => [] })).toBe(true);
+    expect(isTransformerType({ ...transformer, validate: async () => [] })).toBe(true);
+    expect(isTransformerType({ ...transformer, validate: 'yes' })).toBe(false);
+  });
   it('does not throw on null, primitives or arrays', () => {
     for (const v of [null, undefined, 1, 'a', true, [], [exporter]]) {
       expect(isExporterType(v)).toBe(false);

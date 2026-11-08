@@ -5,11 +5,12 @@ transform runs before the exporters and makes other files from them, such as a v
 notifier sends messages about jobs and cards. A source finds the cards to import: a card reader, a
 camera, a folder, a remote. The built-ins are plugins too: the `folder`, `immich`, `immich-cli` and
 `rclone` exporters, the `ntfy`, `gotify` and `webhook` notifiers, and the `block` (card reader),
-`ptp` (camera) and `drop` (watched folder) sources. AIM ships no built-in transform.
+`ptp` (camera) and `drop` (watched folder) sources. AIM's built-in transforms arrive one release at
+a time (Sprint 14); until one ships, the transform list is empty and only drop-ins fill it.
 
 A drop-in is one ES module file, `.mjs`, whose default export is a plugin type. This guide covers
-where drop-ins go, the shapes AIM expects, how AIM runs each kind, and how to test an exporter with
-the contract suite every exporter passes. Installing AIM is in [deploy.md](deploy.md), and running it
+where drop-ins go, the shapes AIM expects, how AIM runs each kind, and how to test an exporter or a
+transform with the contract suite every one passes. Installing AIM is in [deploy.md](deploy.md), and running it
 in [operations.md](operations.md).
 
 ## Adding an exporter (checklist)
@@ -89,6 +90,7 @@ interface TransformerType<C extends z.ZodType = z.ZodType> {
   displayName: string;
   config: C;
   create(instanceId: string, config: z.infer<C>): Transformer;
+  validate?(config: z.infer<C>, settings: AppSettings): Problems | Promise<Problems>; // see Transforms
 }
 interface Transformer {
   transform(files: MediaFile[], ctx: ExportContext): AsyncIterable<MediaFile>;
@@ -114,8 +116,9 @@ interface SourceType<C extends z.ZodType = z.ZodType> {
   config: C;
   capabilities: SourceCapabilities;
   create(instanceId: string, config: z.infer<C>, deps: SourceDeps): Source;
-  validate?(config: z.infer<C>, settings: AppSettings): Array<{ path: string; message: string }>;
+  validate?(config: z.infer<C>, settings: AppSettings): Problems | Promise<Problems>;
 }
+type Problems = Array<{ path: string; message: string }>;
 interface SourceCapabilities {
   mounts: boolean;        // AIM mounts and unmounts its cards
   camera: boolean;        // one job at a time; the camera is released after every job
@@ -186,6 +189,7 @@ interface ExportContext {
   bytesTotal: number;
   wantSha1: boolean;
   cancelled(): boolean;
+  signal?: AbortSignal;  // aborts when the job is cancelled; AIM always sets it, a context you build yourself may omit it
   progress(bytes: number, currentFile?: string): void;
   log(level: 'info' | 'warn' | 'error', line: string): void;
   render(template: string, file: MediaFile): string;
@@ -318,6 +322,19 @@ an earlier one derived.
 - A `variant` outside that set fails the source file, `invalid variant "<variant>"`.
 - `ctx.workDir` exists only for camera imports, where it holds the downloaded files and their
   sidecars. A transform that needs temporary files creates it. It is removed when the job ends.
+- `ctx.signal` is an `AbortSignal` that aborts when the job is cancelled. Pass it to a child process
+  or a request so the work stops at once; `ctx.cancelled()` always answers too, and a context you
+  build yourself in a test may have no `signal`. A transform that starts a tool should stop it on a
+  cancel and may throw: a throw after the job was cancelled is not counted as a failure. Remove a
+  half-written output yourself.
+- `ctx.progress(bytes, currentFile)` counts the stage's input while the job is `transforming`. Report
+  byte deltas proportional to the size of the source you work on as the work advances (half the clip
+  encoded, half its size reported), so the total never passes the source's size. The job's progress
+  bar, rate and ETA follow from it; the exporters' own totals take over when the stage ends.
+- `validate(config, settings)` is optional, as for a source type (see Sources): it runs when Settings
+  are saved, after the config passed its schema, with the whole settings document, and may be
+  `async`. It returns `{ path, message }` problems, `path` relative to the config. A built-in
+  transform uses it to refuse a path option (a LUT file, a GPX folder) outside `AIM_ALLOWED_ROOTS`.
 - A transform that throws fails that file only. The original goes on to the exporters unchanged,
   and the job ends `partial` at best.
 - The job log names the failure, with the variant for a derived file:
@@ -329,6 +346,22 @@ an earlier one derived.
 - A derived file's export results store their location as `<variant>:<location>`. A failed one
   stores `<variant>:`.
 - The job's CSV export has a `variant` column, with one line per file and variant.
+
+#### Built-in transforms
+
+AIM ships no built-in transform yet. Sprint 14 adds them one release at a time, each off until you
+add an instance in Settings and each keeping the originals by default. A built-in is a
+`TransformerType` listed in `BUILTIN_TRANSFORMERS` (`apps/worker/src/transforms/index.ts`), which the
+worker registers as built in the way it does `BUILTIN_EXPORTERS`; Settings shows it beside the
+drop-ins, marked built-in. It is written like a drop-in, and passes the same contract suite
+([Testing a transform](#testing-a-transform-describetransformer)).
+
+The built-ins run their tools (ffmpeg, exiftool, and the others as they arrive) through
+`apps/worker/src/transforms/tools.ts` and `sys.ts`, never a shell. `runTool(tool, args, { ctx, … })`
+stops the child when the job is cancelled (`ctx.signal`, or a poll of `ctx.cancelled()` without one),
+reads ffmpeg's `-progress pipe:1` output into byte deltas for `ctx.progress`, and fails with
+`<tool> exited with code N` and the tool's last 20 stderr lines, or `<tool> not found` when the
+binary is missing.
 
 ### Notifiers
 
@@ -390,8 +423,9 @@ The rules:
   passed its schema. `settings` is the whole settings document being saved (`exporters`, `sources`,
   …), so a type can check its config against the rest. It returns problems as `{ path, message }` with `path` relative to the config
   (`dir`, or `''` for the whole config); Settings shows them under the field. The built-in `drop`
-  type uses it to refuse a folder that overlaps a folder exporter's root. A throw, or an answer that
-  is not a list of such problems, is reported as `Could not be checked: <reason>`.
+  type uses it to refuse a folder that overlaps a folder exporter's root. It may be an `async`
+  function: AIM awaits it. A throw or a rejection, or an answer that is not a list of such problems,
+  is reported as `Could not be checked: <reason>`.
 - A source cannot start background work of its own: a drop-in's `start()` and `stop()` are never
   called. Do your work in `poll()` and the session.
 - `AIM_FAKE_DEVICES` (fake cards under a directory, for development and tests) and `AIM_PTP=1`
@@ -545,10 +579,11 @@ export default {
     async *transform(files, ctx) {
       await mkdir(ctx.workDir, { recursive: true });
       for (const file of files) {
+        yield file; // the original
+        if (ctx.cancelled()) return; // a cancelled job derives nothing more
         const { name, ext } = path.parse(file.path);
         const copy = path.join(ctx.workDir, `${name}.copy${ext}`);
         await copyFile(file.path, copy);
-        yield file; // the original
         yield { path: copy, relpath: file.relpath, variant: 'copy' };
       }
     },
@@ -682,3 +717,82 @@ can meet an unreadable file, a `breakFile()`. A built-in exporter's contract tes
 `apps/worker/src/exporters/folder.contract.test.ts` does. For a plugin kept in a repository of its
 own, copy `describeExporter.ts` and `apps/worker/test/helpers/context.ts` into its Vitest tests.
 How the rest of AIM's suites run is in [testing.md](testing.md).
+
+## Testing a transform: `describeTransformer`
+
+`describeTransformer(name, setup)` in `apps/worker/test/contract/describeTransformer.ts` is the
+contract every transform passes, the built-ins included. It calls the transform the way the stage
+does: once per file, with a one-element array holding a copy of the file. For each case it calls
+`setup()` for a fresh fixture, parses the fixture's `config` with the type's schema, creates an
+instance and checks that:
+
+- the transform yields the original, compared by `relpath` and `path` as the stage does, exactly once
+  for each file it is given;
+- every derived file has a `path` that exists on disk, and a `variant` that is a lower-case token
+  (`[a-z0-9_-]+`) or none;
+- a file that cannot be read (`breakFile`) makes it throw, which the stage records as that file's
+  failure, while the other files still work;
+- once the job is cancelled (`ctx.cancel()` after the first yield) it yields no further derived file;
+  it may throw instead;
+- it creates `ctx.workDir` itself when that folder does not exist, and puts its output there;
+- run twice over the same work dir, it gives the same derived paths: files are overwritten, never
+  written beside the old ones as `_1`.
+
+The example of this guide, `copy-variant` ("Examples"), is run through the suite by
+`apps/worker/src/transforms/docs-copy-variant.contract.test.ts`, which loads the code block from this
+file as a drop-in; the check after the first yield, `if (ctx.cancelled()) return`, is there because
+of the cancel case.
+
+To run it against a drop-in, put the plugin in a folder of its own under the worker (see
+[Testing an exporter](#testing-an-exporter-describeexporter) for the layout and the `loadDropIns`
+loader) and write `apps/worker/src/plugins/my-transform.contract.test.ts`:
+
+```ts
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { MediaFile } from '@aim/core/plugins';
+import { describeTransformer } from '../../test/contract/describeTransformer.ts';
+import type { TransformerFixture } from '../../test/contract/describeTransformer.ts';
+import { makeTestContext } from '../../test/helpers/context.ts';
+import { loadDropIns } from './load.ts';
+import { PluginRegistry } from './registry.ts';
+
+const PLUGINS = fileURLToPath(new URL('../../test/my-plugins', import.meta.url));
+
+async function setup(): Promise<TransformerFixture> {
+  const reg = new PluginRegistry();
+  await loadDropIns(PLUGINS, reg);
+  const type = reg.transformers.get('copy-variant');
+  if (type === undefined) throw new Error(`the plugin did not load: ${JSON.stringify(reg.errors)}`);
+  const card = await mkdtemp(path.join(tmpdir(), 'card-'));
+  const files: MediaFile[] = await Promise.all(
+    ['A.JPG', 'B.JPG'].map(async (name, i) => {
+      const relpath = `DCIM/100TEST/${name}`;
+      const file = path.join(card, ...relpath.split('/'));
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, Buffer.alloc(100 + i, i));
+      return { path: file, relpath, size: (await stat(file)).size, mtime: 0, kind: 'photo', fileRowId: i + 1 };
+    }),
+  );
+  const ctx = makeTestContext();
+  return {
+    type,
+    config: {},
+    files,
+    ctx,
+    teardown: async () => {
+      await Promise.all([rm(card, { recursive: true, force: true }), ctx.cleanup()]);
+    },
+    breakFile: (f) => rm(f.path, { force: true }),
+  };
+}
+
+describeTransformer('copy-variant', setup);
+```
+
+`setup()` must give at least two readable files the transform applies to, a context from
+`makeTestContext()` (which counts progress calls, adds `cancel()` and a `signal` that `cancel()`
+aborts), a `teardown()` that removes what it made and, if the transform can meet an unreadable file,
+a `breakFile()`. A built-in transform's contract test sits beside it, as the exporters' do.

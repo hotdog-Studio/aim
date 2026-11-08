@@ -92,16 +92,17 @@ export class PluginRegistry {
   }
 
   /**
-   * Issues from the type's config schema, paths relative to the config object. A source type's own
-   * `validate` hook is asked too, once the config passed its schema and when the settings being
-   * saved are given (R491); one that throws is a problem of the config as a whole, never an error.
+   * Issues from the type's config schema, paths relative to the config object. A source or
+   * transformer type's own `validate` hook is asked too, once the config passed its schema and when
+   * the settings being saved are given (R491, R533), and awaited when it answers asynchronously; one
+   * that throws or rejects is a problem of the config as a whole, never an error.
    */
-  validateInstanceConfig(
+  async validateInstanceConfig(
     kind: PluginKind,
     typeId: string,
     config: Record<string, unknown>,
     settings?: AppSettings,
-  ): Array<{ path: string; message: string }> | 'unknown_type' {
+  ): Promise<Array<{ path: string; message: string }> | 'unknown_type'> {
     const t = this.get(kind, typeId);
     if (!t) return 'unknown_type';
     const result = t.config.safeParse(config);
@@ -111,9 +112,9 @@ export class PluginRegistry {
         message: i.message,
       }));
     }
-    if (t.pluginKind !== 'source' || t.validate === undefined || settings === undefined) return [];
+    if ((t.pluginKind !== 'source' && t.pluginKind !== 'transformer') || t.validate === undefined || settings === undefined) return [];
     try {
-      return problemsOf(t.validate(result.data, settings));
+      return problemsOf(await t.validate(result.data, settings));
     } catch (err) {
       return [{ path: '', message: `Could not be checked: ${messageOf(err)}` }];
     }

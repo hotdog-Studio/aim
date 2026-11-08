@@ -20,6 +20,7 @@ export interface TestContextOptions {
 }
 
 export type TestExportContext = ExportContext & {
+  /** Cancels the job: `cancelled()` turns true and `signal` aborts (R531). */
   cancel(): void;
   progressCalls: Array<[number, string | undefined]>;
   /** `level: line`, in call order. */
@@ -43,6 +44,7 @@ export function makeTestContext(opts: TestContextOptions = {}): TestExportContex
   const progressCalls: Array<[number, string | undefined]> = [];
   const logs: string[] = [];
   let cancelledNow = false;
+  const abort = new AbortController();
 
   const seqOf = (file: MediaFile): number => {
     let seq = seqs.get(file);
@@ -65,6 +67,7 @@ export function makeTestContext(opts: TestContextOptions = {}): TestExportContex
       cancelledNow || (opts.cancelAfter !== undefined && progressCalls.length >= opts.cancelAfter),
     progress: (bytes, currentFile) => {
       progressCalls.push([bytes, currentFile]);
+      if (opts.cancelAfter !== undefined && progressCalls.length >= opts.cancelAfter) abort.abort();
     },
     log: (level, line) => {
       logs.push(`${level}: ${line}`);
@@ -74,8 +77,10 @@ export function makeTestContext(opts: TestContextOptions = {}): TestExportContex
     tz,
     host: opts.host ?? 'test-host',
     appVersion: opts.appVersion ?? '0.0.0-test',
+    signal: abort.signal,
     cancel: () => {
       cancelledNow = true;
+      abort.abort();
     },
     progressCalls,
     logs,

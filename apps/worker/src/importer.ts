@@ -467,10 +467,12 @@ async function transformPhase(st: JobState, card: MountedCard): Promise<void> {
   if (transforms.length === 0 || dated.length === 0) return;
   setPhase(st, 'transforming');
   const files = dated.map((p) => p.media);
-  const ctx = jobContext(st, card, bytesOf(files), (_bytes, current) => {
-    if (current !== undefined) st.progress.current(current);
-  });
+  // R532: the phase counts the stage's input bytes, a transform reporting deltas proportional to its source's size.
+  const inputBytes = bytesOf(files);
+  st.progress.beginTransforms(inputBytes);
+  const ctx = jobContext(st, card, inputBytes, (bytes, current) => st.progress.transformed(bytes, current));
   const outcome = await runTransforms(transforms, st.deps.plugins, files, ctx);
+  st.progress.endTransforms();
   if (outcome.files !== files) {
     const byRow = Map.groupBy(outcome.files, (f) => f.fileRowId);
     for (const p of dated) p.outputs = byRow.get(p.rowId) ?? [];

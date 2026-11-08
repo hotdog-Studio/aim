@@ -114,6 +114,39 @@ describe('JobProgress', () => {
     expect(view.bytes_done).toBeUndefined();
   });
 
+  it('counts a transform\'s byte deltas against the stage\'s input like a download, with rate and ETA from the phase start (R532)', () => {
+    const { progress, view, tick } = setup();
+    progress.totals(2, 5000);
+    progress.phase('transforming');
+    progress.beginTransforms(1000);
+    expect(view).toMatchObject({ phase: 'transforming', bytes_total: 1000, bytes_done: 0, eta_s: null });
+    tick(1000);
+    progress.transformed(100, 'DCIM/A.MP4');
+    expect(view).toMatchObject({ bytes_done: 100, current_file: 'DCIM/A.MP4', rate_bps: 100, eta_s: 9 });
+    tick(1000);
+    progress.transformed(400, 'DCIM/A.MP4');
+    expect(view).toMatchObject({ bytes_done: 500, rate_bps: 250, eta_s: 2 });
+    // Never past the total, whatever a transform reports.
+    tick(1000);
+    progress.transformed(900, 'DCIM/B.MP4');
+    expect(view).toMatchObject({ bytes_done: 1000, eta_s: 0 });
+  });
+
+  it('gives the copying phase its own totals back when the transforms are done', () => {
+    const { progress, view, tick } = setup();
+    progress.totals(2, 5000);
+    progress.phase('transforming');
+    progress.beginTransforms(1000);
+    tick(1000);
+    progress.transformed(1000, 'A.MP4');
+    progress.endTransforms();
+    expect(view).toMatchObject({ bytes_total: 5000, bytes_done: 0, rate_bps: 0, eta_s: null });
+    // A transform phase that comes later (a retry never does, but the tally must start clean) counts from zero.
+    progress.beginTransforms(300);
+    progress.transformed(100, 'B.MP4');
+    expect(view).toMatchObject({ bytes_total: 300, bytes_done: 100 });
+  });
+
   it('ignores updates for an unknown instance', () => {
     const { progress, view } = setup();
     progress.totals(1, 100);

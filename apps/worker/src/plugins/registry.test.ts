@@ -1,11 +1,20 @@
 import { z } from 'zod';
 import { describe, expect, it, vi } from 'vitest';
 import type { NotifyEvent } from '@aim/core/notifications';
-import type { ExporterType, NotifierType, SourceType } from '@aim/core/plugins';
+import type { ExporterType, NotifierType, SourceType, TransformerType } from '@aim/core/plugins';
 import { AppSettingsSchema } from '@aim/core/settings';
 import { fileURLToPath } from 'node:url';
+import { BUILTIN_TRANSFORMERS } from '../transforms/index.ts';
 import { PluginRegistry } from './registry.ts';
 import { builtinRegistry, loadDropIns, reportLoadErrors } from './load.ts';
+
+const sampleTransformer: TransformerType = {
+  pluginKind: 'transformer',
+  typeId: 'tsample',
+  displayName: 'Sample transformer',
+  config: z.object({ lut: z.string() }),
+  create: () => ({ transform: async function* () {} }),
+};
 
 const sampleExporter: ExporterType = {
   pluginKind: 'exporter',
@@ -47,19 +56,19 @@ describe('PluginRegistry', () => {
     expect(reg.errors).toEqual([]);
   });
 
-  it('reports an unknown type', () => {
+  it('reports an unknown type', async () => {
     const reg = new PluginRegistry();
-    expect(reg.validateInstanceConfig('exporter', 'nope', {})).toBe('unknown_type');
+    expect(await reg.validateInstanceConfig('exporter', 'nope', {})).toBe('unknown_type');
     reg.register(sampleExporter);
-    expect(reg.validateInstanceConfig('notifier', 'sample', {})).toBe('unknown_type');
+    expect(await reg.validateInstanceConfig('notifier', 'sample', {})).toBe('unknown_type');
   });
 
-  it('validates an instance config against the type schema', () => {
+  it('validates an instance config against the type schema', async () => {
     const reg = new PluginRegistry();
     reg.register(sampleExporter);
     expect(reg.exporters.get('sample')).toBe(sampleExporter);
-    expect(reg.validateInstanceConfig('exporter', 'sample', { path: '/import/a' })).toEqual([]);
-    const errors = reg.validateInstanceConfig('exporter', 'sample', { path: '', depth: 1.5 });
+    expect(await reg.validateInstanceConfig('exporter', 'sample', { path: '/import/a' })).toEqual([]);
+    const errors = await reg.validateInstanceConfig('exporter', 'sample', { path: '', depth: 1.5 });
     expect(errors).not.toBe('unknown_type');
     expect((errors as Array<{ path: string }>).map((e) => e.path).sort()).toEqual([
       'depth',
@@ -169,49 +178,73 @@ describe('PluginRegistry', () => {
     expect(reg.describe().find((d) => d.kind === 'exporter')).not.toHaveProperty('capabilities');
   });
 
-  it('refuses a second source type with the same id and validates a source config', () => {
+  it('refuses a second source type with the same id and validates a source config', async () => {
     const reg = new PluginRegistry();
     reg.register(sampleSource, true);
     reg.register(sampleSource, false, 'second.mjs');
     expect(reg.errors).toEqual([{ file: 'second.mjs', error: 'Duplicate plugin type id "sample"' }]);
     expect(reg.isBuiltin(sampleSource)).toBe(true);
-    expect(reg.validateInstanceConfig('source', 'sample', { dir: '/a' })).toEqual([]);
-    expect(reg.validateInstanceConfig('source', 'sample', { dir: '' })).toEqual([expect.objectContaining({ path: 'dir' })]);
-    expect(reg.validateInstanceConfig('source', 'gone', {})).toBe('unknown_type');
+    expect(await reg.validateInstanceConfig('source', 'sample', { dir: '/a' })).toEqual([]);
+    expect(await reg.validateInstanceConfig('source', 'sample', { dir: '' })).toEqual([expect.objectContaining({ path: 'dir' })]);
+    expect(await reg.validateInstanceConfig('source', 'gone', {})).toBe('unknown_type');
   });
 
-  it('asks a source type to validate a config that passed its schema, with the settings being saved (R491)', () => {
+  it('asks a source type to validate a config that passed its schema, with the settings being saved (R491)', async () => {
     const reg = new PluginRegistry();
     const validate = vi.fn((config: { dir: string }) => [{ path: 'dir', message: `no ${config.dir}` }]);
     reg.register({ ...sampleSource, validate });
     const settings = AppSettingsSchema.parse({});
-    expect(reg.validateInstanceConfig('source', 'sample', { dir: '/a' }, settings)).toEqual([{ path: 'dir', message: 'no /a' }]);
+    expect(await reg.validateInstanceConfig('source', 'sample', { dir: '/a' }, settings)).toEqual([{ path: 'dir', message: 'no /a' }]);
     expect(validate).toHaveBeenCalledWith({ dir: '/a' }, settings);
   });
 
-  it('does not ask a source type to validate a config its schema refused, or without settings', () => {
+  it('does not ask a source type to validate a config its schema refused, or without settings', async () => {
     const reg = new PluginRegistry();
     const validate = vi.fn(() => [{ path: 'dir', message: 'never' }]);
     reg.register({ ...sampleSource, validate });
-    expect(reg.validateInstanceConfig('source', 'sample', { dir: '' }, AppSettingsSchema.parse({}))).toEqual([expect.objectContaining({ path: 'dir', message: expect.not.stringMatching(/never/) })]);
-    expect(reg.validateInstanceConfig('source', 'sample', { dir: '/a' })).toEqual([]);
+    expect(await reg.validateInstanceConfig('source', 'sample', { dir: '' }, AppSettingsSchema.parse({}))).toEqual([expect.objectContaining({ path: 'dir', message: expect.not.stringMatching(/never/) })]);
+    expect(await reg.validateInstanceConfig('source', 'sample', { dir: '/a' })).toEqual([]);
     expect(validate).not.toHaveBeenCalled();
   });
 
-  it('reports a source type whose validate throws as a config problem instead of throwing', () => {
+  it('reports a source type whose validate throws as a config problem instead of throwing', async () => {
     const reg = new PluginRegistry();
     reg.register({ ...sampleSource, validate: () => { throw new Error('boom'); } });
-    expect(reg.validateInstanceConfig('source', 'sample', { dir: '/a' }, AppSettingsSchema.parse({}))).toEqual([{ path: '', message: 'Could not be checked: boom' }]);
+    expect(await reg.validateInstanceConfig('source', 'sample', { dir: '/a' }, AppSettingsSchema.parse({}))).toEqual([{ path: '', message: 'Could not be checked: boom' }]);
   });
 
-  it('reports a source type whose validate answers badly as a config problem, never a malformed list', () => {
+  it('reports a source type whose validate answers badly as a config problem, never a malformed list', async () => {
     const answers: unknown[] = ['no problems', { path: 'dir', message: 'x' }, [{ message: 1 }], [{ path: 'dir' }], [null], [{ path: 'dir', message: 'ok' }, 'text']];
     const bad = [{ path: '', message: 'Could not be checked: validate answered badly' }];
     for (const answer of answers) {
       const reg = new PluginRegistry();
       reg.register({ ...sampleSource, validate: (() => answer) as never });
-      expect(reg.validateInstanceConfig('source', 'sample', { dir: '/a' }, AppSettingsSchema.parse({}))).toEqual(bad);
+      expect(await reg.validateInstanceConfig('source', 'sample', { dir: '/a' }, AppSettingsSchema.parse({}))).toEqual(bad);
     }
+  });
+
+  it('asks a transformer type to validate a config that passed its schema, awaiting an async hook (R533)', async () => {
+    const reg = new PluginRegistry();
+    const validate = vi.fn(async (config: { lut: string }) => [{ path: 'lut', message: `outside ${config.lut}` }]);
+    reg.register({ ...sampleTransformer, validate });
+    const settings = AppSettingsSchema.parse({});
+    expect(await reg.validateInstanceConfig('transformer', 'tsample', { lut: '/x' }, settings)).toEqual([{ path: 'lut', message: 'outside /x' }]);
+    expect(validate).toHaveBeenCalledWith({ lut: '/x' }, settings);
+    // The schema first, and the hook only with settings.
+    expect(await reg.validateInstanceConfig('transformer', 'tsample', { lut: 1 }, settings)).toEqual([expect.objectContaining({ path: 'lut' })]);
+    expect(await reg.validateInstanceConfig('transformer', 'tsample', { lut: '/x' })).toEqual([]);
+    expect(validate).toHaveBeenCalledTimes(1);
+  });
+
+  it('awaits an async source hook, and reports a rejected hook as a config problem instead of throwing', async () => {
+    const reg = new PluginRegistry();
+    const rejecting = { ...sampleSource, typeId: 'rejects', validate: () => Promise.reject(new Error('late boom')) };
+    const async_ = { ...sampleSource, typeId: 'async', validate: async () => [{ path: 'dir', message: 'later' }] };
+    reg.register(rejecting);
+    reg.register(async_);
+    const settings = AppSettingsSchema.parse({});
+    expect(await reg.validateInstanceConfig('source', 'async', { dir: '/a' }, settings)).toEqual([{ path: 'dir', message: 'later' }]);
+    expect(await reg.validateInstanceConfig('source', 'rejects', { dir: '/a' }, settings)).toEqual([{ path: '', message: 'Could not be checked: late boom' }]);
   });
 
   it('exposes a type by kind and id through get', () => {
@@ -292,6 +325,21 @@ describe('builtinRegistry', () => {
       cards: { enum: ['folders', 'whole'], default: 'folders' },
       settle_s: { type: 'integer', minimum: 1, maximum: 3600, default: 60 },
     });
+  });
+
+  it('registers the built-in transformers as it does the exporters: builtin, described, no errors (none ship until Task 103)', () => {
+    expect(builtinRegistry().transformers.size).toBe(BUILTIN_TRANSFORMERS.length);
+    const stub: TransformerType = { ...sampleTransformer, typeId: 'stub-builtin', displayName: 'Stub' };
+    const reg = builtinRegistry({}, [stub]);
+    expect(reg.transformers.get('stub-builtin')).toBe(stub);
+    expect(reg.isBuiltin(stub)).toBe(true);
+    expect(reg.describe().find((d) => d.kind === 'transformer' && d.typeId === 'stub-builtin')).toMatchObject({
+      displayName: 'Stub',
+      builtin: true,
+      producesLocalCopy: false,
+      supportsTest: false,
+    });
+    expect(reg.errors).toEqual([]);
   });
 
   it('registers the folder exporter as a built-in and describes it without errors', () => {

@@ -178,23 +178,18 @@ function volumeChanges(patch: VolumePatch, rules: CardRules | null): Partial<Vol
  * set is the instance's (Settings reports it), not the card's. An instance whose type no plugin
  * provides cannot be checked, so its override is refused.
  */
-function overrideErrors(rules: CardRules, app: AppSettings, plugins: PluginRegistry): FieldError[] {
-  const errors: FieldError[] = [];
-  for (const [id, override] of Object.entries(rules.exporter_overrides ?? {})) {
+async function overrideErrors(rules: CardRules, app: AppSettings, plugins: PluginRegistry): Promise<FieldError[]> {
+  const checks = Object.entries(rules.exporter_overrides ?? {}).map(async ([id, override]): Promise<FieldError[]> => {
     const instance = app.exporters.find((e) => e.id === id);
-    if (instance === undefined) continue; // validateRules names it
+    if (instance === undefined) return []; // validateRules names it
     const at = `rules.exporter_overrides.${id}`;
-    const result = plugins.validateInstanceConfig('exporter', instance.type, { ...instance.config, ...override });
-    if (result === 'unknown_type') {
-      errors.push({ path: at, message: `Unknown exporter type "${instance.type}"` });
-      continue;
-    }
-    for (const issue of result) {
-      const [key = ''] = issue.path.split('.');
-      if (Object.hasOwn(override, key)) errors.push({ path: `${at}.${issue.path}`, message: issue.message });
-    }
-  }
-  return errors;
+    const result = await plugins.validateInstanceConfig('exporter', instance.type, { ...instance.config, ...override });
+    if (result === 'unknown_type') return [{ path: at, message: `Unknown exporter type "${instance.type}"` }];
+    return result
+      .filter((issue) => Object.hasOwn(override, issue.path.split('.')[0] ?? ''))
+      .map((issue) => ({ path: `${at}.${issue.path}`, message: issue.message }));
+  });
+  return (await Promise.all(checks)).flat();
 }
 
 interface SampleBase {
@@ -369,7 +364,7 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
         const app = settings.get();
         const errors = [
           ...validateRules(rules, app).map((message) => ({ path: 'rules', message })),
-          ...overrideErrors(rules, app, deps.plugins),
+          ...(await overrideErrors(rules, app, deps.plugins)),
         ];
         if (errors.length > 0) throw new ValidationError(errors);
       }

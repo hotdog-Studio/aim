@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { commandExists, run, setRunner, SysError } from './sys.ts';
+import { commandExists, run, setRunner, setStreamRunner, stream, SysError } from './sys.ts';
 
 const node = process.execPath;
 
-afterEach(() => setRunner(null));
+afterEach(() => {
+  setRunner(null);
+  setStreamRunner(null);
+});
 
 describe('run', () => {
   it('captures stdout and exit code 0', async () => {
@@ -100,5 +103,102 @@ describe('commandExists', () => {
   });
   it('is false for unknown commands', async () => {
     expect(await commandExists('definitely-not-here')).toBe(false);
+  });
+});
+
+describe('stream', () => {
+  const lines = async (script: string, opts: Parameters<typeof stream>[2] = {}) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const result = await stream(node, ['-e', script], { ...opts, onStdoutLine: (l) => out.push(l), onStderrLine: (l) => err.push(l) });
+    return { out, err, result };
+  };
+
+  it('hands over stdout and stderr line by line, the last line without a newline too', async () => {
+    const { out, err, result } = await lines('process.stdout.write("a\\nb\\r\\nc\\rd"); process.stderr.write("e1\\ne2")');
+    expect(out).toEqual(['a', 'b', 'c', 'd']);
+    expect(err).toEqual(['e1', 'e2']);
+    expect(result).toEqual({ code: 0, stderrTail: ['e1', 'e2'] });
+  });
+
+  it('keeps a line that arrives in pieces whole', async () => {
+    const script = 'process.stdout.write("hel"); setTimeout(() => process.stdout.write("lo\\nwor"), 50); setTimeout(() => process.stdout.write("ld\\n"), 100)';
+    expect((await lines(script)).out).toEqual(['hello', 'world']);
+  });
+
+  it('keeps only the last stderrTailLines non-empty stderr lines', async () => {
+    const { result } = await lines('for (let i = 1; i <= 7; i++) console.error(i === 4 ? "" : "line" + i)', { stderrTailLines: 3 });
+    expect(result.stderrTail).toEqual(['line5', 'line6', 'line7']);
+  });
+
+  it('rejects with a SysError carrying the exit code and the stderr tail', async () => {
+    const err = (await stream(node, ['-e', 'console.error("one"); console.error("two"); process.exit(4)']).catch((e: unknown) => e)) as SysError;
+    expect(err).toBeInstanceOf(SysError);
+    expect(err.code).toBe(4);
+    expect(err.stderr).toBe('one\ntwo');
+    expect(err.message).toContain('exited with code 4');
+    expect(err.message).toContain('two');
+  });
+
+  it('resolves a non-zero exit with allowNonZero', async () => {
+    const { result } = await lines('process.exit(2)', { allowNonZero: true });
+    expect(result).toEqual({ code: 2, stderrTail: [] });
+  });
+
+  it('kills the child on a timeout and says so', async () => {
+    const err = (await stream(node, ['-e', 'setTimeout(() => {}, 10000)'], { timeoutMs: 300 }).catch((e: unknown) => e)) as SysError;
+    expect(err).toBeInstanceOf(SysError);
+    expect(err.code).toBeNull();
+    expect(err.message).toContain('timed out after 300ms');
+  });
+
+  it('kills the child when the signal aborts, keeping what it said on stderr', async () => {
+    const controller = new AbortController();
+    const err = (await stream(node, ['-e', 'console.error("working"); setTimeout(() => {}, 10000)'], {
+      signal: controller.signal,
+      onStderrLine: () => controller.abort(),
+    }).catch((e: unknown) => e)) as SysError;
+    expect(err).toBeInstanceOf(SysError);
+    expect(err.code).toBeNull();
+    expect(err.message).toContain('aborted');
+    expect(err.stderr).toBe('working');
+  });
+
+  it('does not start a child for a signal that already aborted', async () => {
+    const err = (await stream(node, ['-e', 'console.log(1)'], { signal: AbortSignal.abort() }).catch((e: unknown) => e)) as SysError;
+    expect(err).toBeInstanceOf(SysError);
+    expect(err.message).toContain('aborted');
+  });
+
+  it('says "<cmd> not found" for a command that is not on the PATH', async () => {
+    const err = await stream('definitely-not-here', []).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toBeInstanceOf(SysError);
+    expect((err as Error).message).toBe('definitely-not-here not found');
+  });
+
+  it('never uses a shell, and overlays env and cwd', async () => {
+    const dir = process.cwd();
+    const { out } = await lines('console.log(process.argv[1], process.env.AIM_T102, process.cwd())', { env: { AIM_T102: 'x' }, cwd: dir });
+    expect(out).toEqual([`undefined x ${dir}`]);
+    const seen: string[] = [];
+    await stream(node, ['-e', 'console.log(process.argv[1])', 'a;echo b'], { onStdoutLine: (l) => seen.push(l) });
+    expect(seen).toEqual(['a;echo b']);
+  });
+});
+
+describe('setStreamRunner', () => {
+  it('invokes the stub instead of spawn and null restores', async () => {
+    setStreamRunner(async (cmd, args, opts) => {
+      opts?.onStdoutLine?.(`${cmd} ${args.join(' ')}`);
+      return { code: 0, stderrTail: [] };
+    });
+    const seen: string[] = [];
+    await stream('ffmpeg', ['-version'], { onStdoutLine: (l) => seen.push(l) });
+    expect(seen).toEqual(['ffmpeg -version']);
+    setStreamRunner(null);
+    const real: string[] = [];
+    await stream(node, ['-e', 'console.log(1)'], { onStdoutLine: (l) => real.push(l) });
+    expect(real).toEqual(['1']);
   });
 });

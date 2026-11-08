@@ -72,8 +72,8 @@ describe('the drop-in source example in docs/plugins.md', () => {
 
   it('asks for a folder, with the directory picker, and refuses an empty one', async () => {
     const reg = await load();
-    expect(reg.validateInstanceConfig('source', 'folder-cards', { dir: cards })).toEqual([]);
-    expect(reg.validateInstanceConfig('source', 'folder-cards', { dir: '' })).toEqual([expect.objectContaining({ path: 'dir' })]);
+    expect(await reg.validateInstanceConfig('source', 'folder-cards', { dir: cards })).toEqual([]);
+    expect(await reg.validateInstanceConfig('source', 'folder-cards', { dir: '' })).toEqual([expect.objectContaining({ path: 'dir' })]);
     expect(reg.describe().find((d) => d.typeId === 'folder-cards')?.schema.properties).toMatchObject({ dir: { widget: 'dir' } });
   });
 

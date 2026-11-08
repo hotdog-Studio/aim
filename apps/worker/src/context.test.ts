@@ -138,8 +138,12 @@ describe('makeExportContext', () => {
       appVersion: '1.13.0',
     });
     expect(ctx.cancelled()).toBe(false);
+    // The job's cancel signal is the context's (R531): a plugin can hand it to a child process.
+    expect(ctx.signal).toBe(token.signal);
+    expect(ctx.signal?.aborted).toBe(false);
     token.cancel();
     expect(ctx.cancelled()).toBe(true);
+    expect(ctx.signal?.aborted).toBe(true);
     ctx.progress(512, 'DCIM/A.JPG');
     expect(progress).toEqual([[512, 'DCIM/A.JPG']]);
     ctx.log('info', 'hello');

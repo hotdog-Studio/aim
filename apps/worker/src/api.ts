@@ -104,28 +104,23 @@ function authorized(header: string | undefined, expected: Buffer): boolean {
  * folder exporter root inside the drop folder, or holding it, is refused at its field
  * (spec: Drop source, Edges).
  */
-function validateSettings(body: unknown, deps: ApiDeps): FieldError[] {
+async function validateSettings(body: unknown, deps: ApiDeps): Promise<FieldError[]> {
   const parsed = AppSettingsSchema.safeParse(body);
   if (!parsed.success) return fieldErrors(parsed.error.issues);
   const stored = deps.settings.get();
-  const errors: FieldError[] = [];
-  for (const { list, kind } of INSTANCE_LISTS) {
-    parsed.data[list].forEach((instance, i) => {
-      const result = deps.validateInstanceConfig(kind, instance.type, instance.config, parsed.data);
+  // A type's `validate` hook may be asynchronous (R533): every instance is checked at once, the errors kept in list order.
+  const checks = INSTANCE_LISTS.flatMap(({ list, kind }) =>
+    parsed.data[list].map(async (instance, i): Promise<FieldError[]> => {
+      const result = await deps.validateInstanceConfig(kind, instance.type, instance.config, parsed.data);
       if (result === 'unknown_type') {
-        if (stored[list].some((s) => s.id === instance.id && s.type === instance.type)) return;
-        errors.push({
-          path: `${list}.${i}.type`,
-          message: `Unknown ${kind} type "${instance.type}"`,
-        });
-        return;
+        if (stored[list].some((s) => s.id === instance.id && s.type === instance.type)) return [];
+        return [{ path: `${list}.${i}.type`, message: `Unknown ${kind} type "${instance.type}"` }];
       }
       const prefix = `${list}.${i}.config`;
-      for (const e of result) {
-        errors.push({ path: e.path ? `${prefix}.${e.path}` : prefix, message: e.message });
-      }
-    });
-  }
+      return result.map((e) => ({ path: e.path ? `${prefix}.${e.path}` : prefix, message: e.message }));
+    }),
+  );
+  const errors = (await Promise.all(checks)).flat();
   const overlaps = deps.dropDir === undefined ? [] : dropRootProblems(parsed.data, deps.dropDir);
   return [...errors, ...overlaps.map(({ path, message }) => ({ path, message }))];
 }
@@ -320,7 +315,7 @@ export function buildApi(deps: ApiDeps): FastifyInstance {
   });
 
   app.post('/settings/validate', async (request) => ({
-    errors: validateSettings(request.body, deps),
+    errors: await validateSettings(request.body, deps),
   }));
 
   app.get('/plugins', async () => ({ plugins: deps.plugins(), errors: deps.pluginErrors() }));

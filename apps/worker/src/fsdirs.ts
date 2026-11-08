@@ -1,4 +1,5 @@
 import { readdir } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
 import type { Dirent } from 'node:fs';
 import path from 'node:path';
 import { ForbiddenError, NotFoundError } from './errors.ts';
@@ -26,12 +27,41 @@ export function allowedRoots(env: NodeJS.ProcessEnv): string[] {
   return roots.length > 0 ? roots : [...DEFAULT_ROOTS];
 }
 
-/** Whether the absolute path `abs` is `root` itself or lies below it. */
-function isWithin(abs: string, root: string): boolean {
-  const base = path.resolve(root);
+/** Whether the absolute path `abs` is `base` itself or lies below it. */
+function isWithin(abs: string, base: string): boolean {
   // A filesystem root already ends in a separator.
   const prefix = base.endsWith(path.sep) ? base : base + path.sep;
   return abs === base || abs.startsWith(prefix);
+}
+
+/**
+ * `p` resolved through symlinks: the path itself when it exists, else its nearest existing parent's
+ * real path with the missing rest appended (a file a plugin is about to create has no real path yet).
+ * A path nothing can resolve stays as `path.resolve` makes it.
+ */
+function realPathOf(p: string): string {
+  const abs = path.resolve(p);
+  const missing: string[] = [];
+  for (let at = abs; ; at = path.dirname(at)) {
+    try {
+      return path.join(realpathSync.native(at), ...missing);
+    } catch (e) {
+      const parent = path.dirname(at);
+      if (!isMissing(e) || parent === at) return abs;
+      missing.unshift(path.basename(at));
+    }
+  }
+}
+
+/**
+ * Whether the absolute path `abs` is one of `roots` or lies below one, judged on real paths: a
+ * symlink inside a root that leads out of it does not pass, and `..` cannot climb out. `abs` need
+ * not exist yet. A built-in transform's path option is checked with this (R533), as the
+ * directory picker is.
+ */
+export function underAllowedRoots(abs: string, roots: string[]): boolean {
+  const real = realPathOf(abs);
+  return roots.some((root) => isWithin(real, realPathOf(root)));
 }
 
 const isMissing = (e: unknown): boolean => {
@@ -58,7 +88,7 @@ export async function listDirs(p: string | undefined, roots: string[]): Promise<
     return { path: '', dirs: roots.map((r) => ({ name: r, path: r })), free_bytes: 0, is_mountpoint: false, roots };
   }
   const abs = path.resolve(p);
-  if (!roots.some((root) => isWithin(abs, root))) throw new ForbiddenError('Path is outside the allowed roots');
+  if (!underAllowedRoots(abs, roots)) throw new ForbiddenError('Path is outside the allowed roots');
   const dirs = (await entriesOf(abs))
     .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
     .map((e) => e.name)

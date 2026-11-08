@@ -26,6 +26,8 @@ export class JobProgress {
   private startedAt: number | undefined;
   private phaseStartedAt = 0;
   private downloadedBytes = 0;
+  private transformedBytes = 0;
+  private totalBeforeTransforms = 0;
 
   constructor(push: (patch: Partial<JobView>) => void, clock: () => number) {
     this.push = push;
@@ -51,12 +53,43 @@ export class JobProgress {
    */
   received(bytes: number, current: string): void {
     this.downloadedBytes += bytes;
+    this.pushPhaseBytes(this.downloadedBytes, current);
+  }
+
+  /**
+   * The `transforming` phase starts: its total is the stage's input, `bytes` (R532), and its tally
+   * starts at zero. The totals the exporters count come back with `endTransforms()`.
+   */
+  beginTransforms(bytes: number): void {
+    this.totalBeforeTransforms = this.bytesTotal;
+    this.bytesTotal = bytes;
+    this.transformedBytes = 0;
+    this.push({ bytes_total: bytes, bytes_done: 0, rate_bps: 0, eta_s: null });
+  }
+
+  /**
+   * A transform got `bytes` further, proportional to the size of the source it works on, `current`
+   * that file (R532). Counted like a download: `bytes_done` is the sum so far, capped at the total,
+   * rate and ETA from the phase's start.
+   */
+  transformed(bytes: number, current?: string): void {
+    this.transformedBytes += bytes;
+    this.pushPhaseBytes(this.transformedBytes, current);
+  }
+
+  /** The transforms are done: the job's totals are the exporters' again, and the byte counter starts over for them. */
+  endTransforms(): void {
+    this.bytesTotal = this.totalBeforeTransforms;
+    this.push({ bytes_total: this.bytesTotal, bytes_done: 0, rate_bps: 0, eta_s: null });
+  }
+
+  private pushPhaseBytes(moved: number, current: string | undefined): void {
     const elapsed = (this.clock() - this.phaseStartedAt) / 1000;
-    const rate = elapsed > 0 ? Math.round(this.downloadedBytes / elapsed) : 0;
-    const left = Math.max(0, this.bytesTotal - this.downloadedBytes);
+    const rate = elapsed > 0 ? Math.round(moved / elapsed) : 0;
+    const left = Math.max(0, this.bytesTotal - moved);
     this.push({
-      bytes_done: Math.min(this.bytesTotal, this.downloadedBytes),
-      current_file: current,
+      bytes_done: Math.min(this.bytesTotal, moved),
+      ...(current === undefined ? {} : { current_file: current }),
       rate_bps: rate,
       eta_s: rate > 0 ? Math.round(left / rate) : null,
     });
@@ -120,7 +153,7 @@ export class JobProgress {
     this.emit(current === undefined ? {} : { current_file: current });
   }
 
-  /** The file a transform is working on; transforms move no counted bytes. */
+  /** The file a transform is working on, when it reports no bytes of its own (`transformed` does both). */
   current(file: string): void {
     this.push({ current_file: file });
   }
