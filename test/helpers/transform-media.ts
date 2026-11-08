@@ -111,6 +111,37 @@ export async function makeClips(dir: string): Promise<Record<ClipName, string>> 
   return Object.fromEntries(made) as Record<ClipName, string>;
 }
 
+/**
+ * `count` numbered JPEG frames (`IMG_0001.JPG`...) of a moving test pattern, `width` x `height`, in `dir` (made with the lane's
+ * ffmpeg in one run; `ext` names them): the frames of a timelapse. Returns their paths in order.
+ */
+export async function makeFrames(dir: string, count: number, size = { width: 640, height: 480 }, ext = 'JPG'): Promise<string[]> {
+  await mkdir(dir, { recursive: true });
+  await ffmpeg(['-f', 'lavfi', '-i', `testsrc2=size=${size.width}x${size.height}:rate=1`, '-frames:v', String(count), '-start_number', '1', path.join(dir, `IMG_%04d.${ext}`)]);
+  return Array.from({ length: count }, (_, i) => path.join(dir, `IMG_${String(i + 1).padStart(4, '0')}.${ext}`));
+}
+
+/** What a decoded video stream shows: its codec, size, pixel format, rate and the number of frames actually decoded. */
+export interface VideoFacts {
+  codec_name: string;
+  width: number;
+  height: number;
+  pix_fmt: string;
+  r_frame_rate: string;
+  nb_read_frames: number;
+}
+
+/** The first video stream of a file, with every frame counted by decoding it. */
+export async function videoFacts(file: string): Promise<VideoFacts> {
+  const { stdout } = await execFileAsync(
+    'ffprobe',
+    ['-v', 'error', '-count_frames', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,width,height,pix_fmt,r_frame_rate,nb_read_frames', '-of', 'json', file],
+    { maxBuffer: MAX_BUFFER },
+  );
+  const stream = (JSON.parse(stdout) as { streams: Array<Record<string, string | number>> }).streams[0]!;
+  return { ...stream, nb_read_frames: Number(stream.nb_read_frames) } as unknown as VideoFacts;
+}
+
 /** A `.cube` that changes nothing (a 2x2x2 identity table). */
 export async function writeIdentityLut(file: string): Promise<void> {
   const rows = [0, 1].flatMap((b) => [0, 1].flatMap((g) => [0, 1].map((r) => `${r} ${g} ${b}`)));
