@@ -46,24 +46,48 @@ export async function readCapped(res: Response): Promise<string> {
 /** `ms` as the seconds the operator set, `30 s`. */
 const secondsOf = (ms: number): string => `${ms / 1000} s`;
 
+/** `PostOptions` plus the body: a string (so a signature over it covers the very bytes sent), absent for a GET or a bodyless POST. */
+export interface RequestOptions extends PostOptions {
+  body?: string;
+}
+
 /**
- * Posts `body` (a string, so a signature over it covers the very bytes sent) and answers whatever came back (R590): a 4xx or 5xx is
- * an answer, not a throw. A redirect is not followed (it would resend the body, and its signature, to an address nobody configured).
- * A network failure, a timeout and an abort throw a plain Error whose message names the cause and never the address or a header
- * value, since the address may carry a secret and a header is a token. No retry, and no `Retry-After`: a failure is the file's, and
- * Retry runs it again.
+ * Sends a request and answers whatever came back (R590): a 4xx or 5xx is an answer, not a throw. A redirect is not followed (it
+ * would resend the body, and its signature or token, to an address nobody configured). A network failure, a timeout and an abort
+ * throw a plain Error whose message names the cause and never the address or a header value, since the address may carry a secret
+ * and a header is a token. No retry, and no `Retry-After`: a failure is the file's, and Retry runs it again.
  */
-export async function postJson(url: string, body: string, opts: PostOptions): Promise<HttpAnswer> {
+export async function httpRequest(method: 'GET' | 'POST', url: string, opts: RequestOptions): Promise<HttpAnswer> {
   const headers = headersOf(opts.headers ?? {});
   const timeout = AbortSignal.timeout(opts.timeoutMs);
   const signal = opts.signal === undefined ? timeout : AbortSignal.any([timeout, opts.signal]);
   try {
-    const res = await fetch(url, { method: 'POST', headers, body, redirect: 'manual', signal });
+    const res = await fetch(url, { method, headers, body: opts.body, redirect: 'manual', signal });
     const text = await readCapped(res);
     return { status: res.status, statusText: res.statusText, headers: res.headers, text };
   } catch (e) {
     if (timeout.aborted) throw new Error(`request timed out after ${secondsOf(opts.timeoutMs)}`);
     if (opts.signal?.aborted === true) throw new Error('request aborted');
     throw new Error(messageOf(e));
+  }
+}
+
+/** Posts `body` (a string, so a signature over it covers the very bytes sent); see `httpRequest` for what comes back and what throws. */
+export function postJson(url: string, body: string, opts: PostOptions): Promise<HttpAnswer> {
+  return httpRequest('POST', url, { ...opts, body });
+}
+
+/** An answer whose body was read as JSON: `json` is undefined when the text is not JSON (an HTML error page, an empty body). */
+export interface JsonAnswer extends HttpAnswer {
+  json?: unknown;
+}
+
+/** Gets `url` and parses the answer's body as JSON when it is; see `httpRequest` for what comes back and what throws. */
+export async function getJson(url: string, opts: PostOptions): Promise<JsonAnswer> {
+  const answer = await httpRequest('GET', url, opts);
+  try {
+    return { ...answer, json: JSON.parse(answer.text) as unknown };
+  } catch {
+    return answer;
   }
 }

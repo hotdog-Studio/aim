@@ -1,6 +1,6 @@
 import { delay, http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
-import { postJson, readCapped } from './http.ts';
+import { getJson, httpRequest, postJson, readCapped } from './http.ts';
 
 const URL_ = 'http://receiver.test/in';
 const server = setupServer();
@@ -105,5 +105,54 @@ describe('postJson', () => {
   it('names a header fetch refuses and never its value', async () => {
     const err = (await postJson(URL_, '{}', { headers: { Authorization: 'Bearer bad\nsecret-value' }, timeoutMs: 5_000 }).catch((e: unknown) => e)) as Error;
     expect(err.message).toBe('Header "Authorization" has an invalid value');
+  });
+});
+
+describe('getJson and httpRequest', () => {
+  it('gets with the headers and no body, and answers the parsed JSON beside the status and text', async () => {
+    let seen: { method: string; body: string; token: string | null } | undefined;
+    server.use(
+      http.get(URL_, async ({ request }) => {
+        seen = { method: request.method, body: await request.text(), token: request.headers.get('x-emby-token') };
+        return HttpResponse.json([{ Name: 'Home videos' }], { status: 200, statusText: 'OK' });
+      }),
+    );
+
+    const res = await getJson(URL_, { headers: { 'X-Emby-Token': 'k' }, timeoutMs: 5_000 });
+
+    expect(seen).toEqual({ method: 'GET', body: '', token: 'k' });
+    expect([res.status, res.statusText, res.json]).toEqual([200, 'OK', [{ Name: 'Home videos' }]]);
+    expect(res.text).toBe('[{"Name":"Home videos"}]');
+  });
+
+  it('has no JSON for an answer that is not JSON, and does not throw for a non-2xx one', async () => {
+    server.use(http.get(URL_, () => new HttpResponse('<html>no</html>', { status: 401, statusText: 'Unauthorized' })));
+    const res = await getJson(URL_, { timeoutMs: 5_000 });
+    expect([res.status, res.statusText, res.json]).toEqual([401, 'Unauthorized', undefined]);
+  });
+
+  it('does not follow a redirect, and times out and aborts as postJson does', async () => {
+    server.use(http.get(URL_, () => new HttpResponse(null, { status: 302, headers: { location: 'http://elsewhere.test/' } })));
+    expect((await getJson(URL_, { timeoutMs: 5_000 })).status).toBe(302);
+    server.use(http.get(URL_, () => delay('infinite')));
+    const slow = (await getJson(URL_, { timeoutMs: 50 }).catch((e: unknown) => e)) as Error;
+    expect(slow.message).toBe('request timed out after 0.05 s');
+    const aborted = (await getJson(URL_, { timeoutMs: 5_000, signal: AbortSignal.abort() }).catch((e: unknown) => e)) as Error;
+    expect(aborted.message).toBe('request aborted');
+  });
+
+  it('sends a POST with no body at all when none is given', async () => {
+    let seen: { method: string; body: string } | undefined;
+    server.use(
+      http.post(URL_, async ({ request }) => {
+        seen = { method: request.method, body: await request.text() };
+        return new HttpResponse(null, { status: 204, statusText: 'No Content' });
+      }),
+    );
+
+    const res = await httpRequest('POST', URL_, { timeoutMs: 5_000 });
+
+    expect([res.status, res.text]).toEqual([204, '']);
+    expect(seen).toEqual({ method: 'POST', body: '' });
   });
 });
