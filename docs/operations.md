@@ -553,9 +553,10 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
   per transform, `Transform "<name>" (<id>): retry over 1 of 3 members — the merge is not re-made; the original is exported`
   (when a smaller group does form among the retried files, the line ends "the merge is re-made over the members present").
   AIM finds the group through the first file recorded on its members' rows; when a RAW and the JPEG of one shot both
-  failed, the retry covers both and the log carries that one line. The retry does not export the other members, and it
-  records them as imported although their content landed at no destination, because the merge never did. The warning
-  line in the job log is the signal; Forget history on the card brings the members back.
+  failed, the retry covers both and the log carries that one line. The retry does not export the other members. When the
+  retried first file lands, it records them as imported although their content went nowhere in this retry, because the
+  merge itself never landed in that job. The warning line in the job log is the signal; Forget history on the card
+  brings the members back.
 - A camera with two card slots can hold two different files with the same path and size (identical
   ones are skipped as duplicates, see [Cameras with two card slots](#cameras-with-two-card-slots)). A
   retry of both re-reads each from its own slot. A retry of only one of them may read the other slot's
@@ -816,8 +817,9 @@ takes what an earlier one made.
     shot. A stray picture with no make and model and no RAW of its name counts as a camera of its own and is split from
     the rest; turn the option off to keep it with them.
 - The work files live in `/config/work/<job>` and are removed when the job ends. Plan for room for
-  the largest clip's output there. Inside it each transform instance has a folder, and in that a folder for the source
-  extension, written as the card spells it when it is all upper case (`JPG`, `CR3`, `360`). Any other spelling gets an
+  the largest clip's output there. Inside it each transform instance has a folder; in that the file's own folders follow,
+  then a folder for the source extension, then one for the variant. The extension folder is written as the card spells
+  it when it is all upper case (`JPG`, `CR3`, `360`). Any other spelling gets an
   `@` and a mask of its letters' case (`jpg@lll`, `Jpg@ull`), so `IMG_1.JPG` and `IMG_1.jpg` never share a work folder
   on a file system that ignores case, and a file with no extension is `@none`, which no extension can be.
 
@@ -1096,9 +1098,10 @@ would get no field at all passes through with no sidecar, and the job log says s
 
 **Sidecar or copy.** The sidecar never touches the file, and it is small: nothing is copied but a few hundred bytes. The
 exporters give it the file's name with `.xmp`, so a RAW and a JPEG of one shot (`DSC0001.ARW`, `DSC0001.JPG`) share one
-sidecar name: the first to be exported keeps it, and the other's is left out with a line in the job log (information, not a warning). Stamp the JPEGs
-with **Copy** (or apply the stamp to the RAW only, with "Applies to" extensions) when you shoot RAW+JPEG. With **Full** a RAW and
-a JPEG of one shot get two sidecars (`DSC0001.ARW.xmp`, `DSC0001.JPG.xmp`) instead of fighting over `DSC0001.xmp`. **Copy** writes the
+sidecar name: the first to be exported keeps it, and the other's is left out with a line in the job log (information, not
+a warning). Stamp the JPEGs with **Copy** (or apply the stamp to the RAW only, with "Applies to" extensions) when you
+shoot RAW+JPEG. With **Full** a RAW and a JPEG of one shot get two sidecars (`DSC0001.ARW.xmp`, `DSC0001.JPG.xmp`)
+instead of fighting over `DSC0001.xmp`. **Copy** writes the
 fields into a copy of the file (EXIF `Artist`, `Copyright` and the GPS IFD as well as the XMP), which is as large as the file and
 needs a format exiftool can write: JPEG, TIFF, DNG, HEIC and most RAW formats; another fails that file with exiftool's message.
 In both modes the original is read, never written, and the card is never touched.
@@ -1248,8 +1251,8 @@ body you own and see whether it forms a group** before relying on it (the Linux 
 write a maker's bracketing tags into a generated JPEG).
 
 A bracket is judged shot by shot and its length is bounded by the time between neighbouring shots, not by its total span,
-so an ordinary shot taken within the gap of a bracket that carries an exposure compensation the series does not have yet
-joins it. A repeated compensation (the usual 0) never does. Set a smaller "Largest gap" to keep strays out.
+so an ordinary shot taken within the gap of a bracket joins it when the shot carries an exposure compensation the series
+does not have yet. A repeated compensation (the usual 0) never does. Set a smaller "Largest gap" to keep strays out.
 
 **RAW+JPEG and RAW.** `enfuse` reads JPEG, TIFF and PNG, never RAW, so each shot contributes one such picture: the camera's
 JPEG of a RAW+JPEG pair, or, for a RAW with no JPEG beside it, the largest JPEG embedded in the RAW (the same extraction as the
@@ -1319,8 +1322,8 @@ bytes per step:
 
 **Enable it per card, and set "Applies to" to Photos.** A new instance applies to photos and videos, and a clip shot inside a
 sequence would stop it being stitched. A sequence is nothing but "shots at most 3 seconds apart", so on a card of ordinary
-burst shooting every burst is a "panorama" that is left as it is, with a warning in the job log for each (see below): use a rule that selects the instance for the cards on
-which you shoot panoramas, as for any transform, or shorten the gap. Shoot panoramas with a pause of more than the gap
+burst shooting every burst is a "panorama" that is left as it is, with a warning in the job log for each (see below): use
+a rule that selects the instance for the cards on which you shoot panoramas, as for any transform, or shorten the gap. Shoot panoramas with a pause of more than the gap
 before and after, so a neighbouring sequence is not pulled in.
 
 **RAW+JPEG and RAW.** Hugin reads JPEG, TIFF and PNG, never RAW, so each shot contributes one such picture: the camera's JPEG
@@ -1338,14 +1341,17 @@ panorama's pixels are already upright and its orientation tag is written as 1. C
 it a second time. (The HDR merge is the opposite: its tools do not turn pictures, so it keeps the tag.)
 
 **When the pictures do not form a panorama.** The panorama needs control points that join every picture to its
-neighbours: `cpfind` looks for the same details in the overlap, and a sequence it cannot join is not a panorama. Typical causes are too little
-overlap (aim for 30 to 50 %), a featureless scene (sky, water, a plain wall), shots that are not a sequence at all (two bursts
-inside the gap), or a moving crowd. A sequence in which only some of the pictures are joined is not a panorama either, nor is one with fewer
-than 3 control points in all; a half-joined panorama would put the other pictures wherever the optimiser left them. Line constraints in the project (control points of type `t1` and up, or with both ends on one picture) are not counted: the minimum of 3 and the "every picture joined" test count only points that join two pictures. **Such a sequence is not a failure.** Its
-pictures go on to the exporters untouched, no panorama is made, the job does not end `partial`, and the job log carries one
-warning: `Panorama: DCIM/100CANON/IMG_0001.JPG and 2 more are left as they are, they do not form a panorama: too few control points to join the pictures (0 control points, 1 of 3 pictures joined): Panorama should contain at least 3 control point`.
-The same happens when fewer than two pictures are left once Hugin has positioned them, and when `pano_modify` cannot work out
-the canvas or the crop.
+neighbours: `cpfind` looks for the same details in the overlap, and a sequence it cannot join is not a panorama. Typical
+causes are too little overlap (aim for 30 to 50 %), a featureless scene (sky, water, a plain wall), shots that are not a
+sequence at all (two bursts inside the gap), or a moving crowd. A sequence in which only some of the pictures are joined
+is not a panorama either, nor is one with fewer than 3 control points in all; a half-joined panorama would put the other
+pictures wherever the optimiser left them. Line constraints in the project (control points of type `t1` and up, or with
+both ends on one picture) are not counted: the minimum of 3 and the "every picture joined" test count only points that
+join two pictures. **Such a sequence is not a failure.** Its pictures go on to the exporters untouched, no panorama is
+made, the job does not end `partial`, and the job log carries one warning:
+`Panorama: DCIM/100CANON/IMG_0001.JPG and 2 more are left as they are, they do not form a panorama: too few control points to join the pictures (0 control points, 1 of 3 pictures joined): Panorama should contain at least 3 control point`.
+The same happens when fewer than two pictures are left once Hugin has positioned them, and when `pano_modify` cannot work
+out the canvas or the crop.
 
 **What still fails the sequence** (the job ends `partial`; the originals go on as they were): a tool that crashes or runs out
 of time, `autooptimiser` or `hugin_executor` exiting with an error (`hugin_executor exited with code 1: enblend: error: …`), a
@@ -1552,7 +1558,8 @@ preset in Settings for a Folder instance.
   holds `{card_path}`, the Card mirror or a template of your own with it: under a date layout they are not copied (the
   sidecars still are), and the job log says so once for the instance (`<name>: support files are copied only by a
   card-mirror layout; N skipped`) — in the first job that finds the files; N counts only the support files the card
-  has not shown before, so a second import of the unchanged card adds no such line. The files are listed as `ignored` with the reason `support` as always.
+  has not shown before, so a second import of the unchanged card adds no such line. The files are listed as `ignored`
+  with the reason `support` as always.
 - Turning `copy_all_files` on later fetches sidecars only for clips imported from then on: a clip already imported to
   that instance without its sidecars is not imported again, so it never gets them (the same as turning `sidecars` on).
   Support files are different: the instance has no record of them yet, so the next import of the card copies them.
@@ -1717,8 +1724,8 @@ need no entry. An address another camera instance already lists is refused when 
   `skipped` with the reason `duplicate`, at every destination: it is copied nowhere, never as a
   `_1` copy, and its row on the Files tab says which file it is identical to ("Identical to
   `DCIM/100A/IMG_0001.JPG`" when no earlier job is named, or "Identical to
-  `DCIM/100A/IMG_0001.JPG (job 12)`, already imported" when one is). It counts as skipped and moves no bytes. The first of a pair by path is the one
-  imported.
+  `DCIM/100A/IMG_0001.JPG (job 12)`, already imported" when one is). It counts as skipped and moves no bytes. The first
+  of a pair by path is the one imported.
 - Content is compared by its XXH128 hash, and only between files of the same size, so a card with
   no twins costs no extra read. A camera over USB is read once: the hash is taken from the copy in
   the work dir. From a card reader the pair is read once more from the card.
@@ -2115,9 +2122,10 @@ the check records.
   cards and not one. A remote with no `-` in its name keeps the ID it had. One with a `-` had its IDs
   written with `-` by releases before 1.14; the upgrade rewrites the stored IDs of the remotes your
   rclone sources name to this form, history included, so nothing is offered twice. An ID that two of
-  your remotes could have written (remotes `a-b` and `a` both set up), and one whose remote has no
-  source any more, keeps its old form and shows as a new card once (a destination that already
-  holds a file skips it). Files lying directly in the path and hidden folders are not cards. `whole` makes the path
+  your remotes could have written (remotes `a-b` and `a` both set up) keeps its old form and shows as a new card
+  once (a destination that already holds a file skips it). An ID whose remote has no source any more keeps its
+  old form and is not listed again unless the remote is added back. Files lying directly in the path and hidden
+  folders are not cards. `whole` makes the path
   itself one card, named for its last folder (`root` for the remote
   itself), holding every file below it.
 - `settle_s`: how long a folder has to stay as it is before it is offered. Default 60 s, 1 to

@@ -256,7 +256,8 @@ const GENERATOR_REVISION = 1;
 
 /**
  * The files whose text decides the bytes a card is written with: the helpers that make a JPEG, a WAVE or a clip. A change
- * to one of them changes every card's hash, so a card built by the old helper is rebuilt.
+ * to one of them changes every card's hash, so a card built by the old helper is rebuilt. The writers in this file are not
+ * hashed: a change to them is announced by `GENERATOR_REVISION`.
  */
 export const GENERATOR_SOURCES: readonly URL[] = [new URL('../helpers/media.ts', import.meta.url)];
 
@@ -292,10 +293,29 @@ async function isCurrent(root: string, name: string): Promise<boolean> {
   return built === cardSpecHash(name);
 }
 
+/** How old a leftover of a run must be before another run clears it, so a run still building is never in its way. */
+const LEFTOVER_AGE_MS = 60 * 60 * 1000;
+
+/** Removes the entries of `dir` that `leftover` names and that are older than `LEFTOVER_AGE_MS`: what a crashed run left. */
+async function clearLeftovers(dir: string, leftover: (entry: string) => boolean): Promise<void> {
+  const entries = (await readdir(dir).catch(() => [] as string[])).filter(leftover);
+  await Promise.all(
+    entries.map(async (entry) => {
+      const full = path.join(dir, entry);
+      const modified = await stat(full).then(
+        (s) => s.mtimeMs,
+        () => undefined,
+      );
+      if (modified !== undefined && Date.now() - modified > LEFTOVER_AGE_MS) await rm(full, { recursive: true, force: true });
+    }),
+  );
+}
+
 /** Writes the marker to a file of its own and renames it into place, so a reader sees the whole hash or none. */
 async function writeMarker(root: string, name: string): Promise<void> {
   const marker = markerOf(root, name);
   await mkdir(path.dirname(marker), { recursive: true });
+  await clearLeftovers(path.dirname(marker), (e) => e.startsWith(`${name}.`) && e.endsWith('.tmp'));
   const temp = `${marker}.${randomUUID()}.tmp`;
   await writeFile(temp, cardSpecHash(name));
   await rename(temp, marker);
@@ -304,10 +324,19 @@ async function writeMarker(root: string, name: string): Promise<void> {
 async function buildInto(root: string, name: string): Promise<boolean> {
   const final = path.join(root, name);
   if (await isCurrent(root, name)) return false;
+  // What a run that was cut off left behind. mkdtemp's suffix is six letters or digits, so another card's name never matches.
+  const prefix = `.build-${name}-`;
+  await clearLeftovers(root, (e) => e.startsWith(prefix) && /^[A-Za-z0-9]{6}$/.test(e.slice(prefix.length)));
   // A directory of this run's own, so two runs building the same card never write into one another's files.
-  const staging = await mkdtemp(path.join(root, `.build-${name}-`));
+  const staging = await mkdtemp(path.join(root, prefix));
   try {
     await buildCard(name, staging);
+  } catch (e) {
+    // A card that cannot be built is an error even when an out-of-date one is still in place: the suite must not run on it.
+    await rm(staging, { recursive: true, force: true });
+    throw e;
+  }
+  try {
     // A card out of date (its spec changed since it was built) is replaced by the one just built.
     await rm(final, { recursive: true, force: true });
     await rename(staging, final);

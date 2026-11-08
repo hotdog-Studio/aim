@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -128,5 +128,36 @@ describe('ensureCards', () => {
     expect(await contents()).toBe('two');
     expect((await readdir(root)).sort()).toEqual(['.cards-spec', NAME]);
     expect(await ensureCards(root, [NAME])).toEqual([]);
+  });
+
+  it('throws when a stale card cannot be rebuilt, keeps the stale one and leaves no staging directory', async () => {
+    await ensureCards(root, [NAME]);
+    // A size smaller than the JPEG itself cannot be padded to: the build fails after the old card was found out of date.
+    CARDS[NAME] = { purpose: 'a test card', files: [{ path: 'DCIM/100X/A.JPG', mtime: MTIME, jpeg: { size: 1 } }] };
+
+    await expect(ensureCards(root, [NAME])).rejects.toThrow();
+
+    expect(await contents()).toBe('one');
+    expect((await readdir(root)).sort()).toEqual(['.cards-spec', NAME]);
+  });
+
+  it('clears the old staging directories and temp markers of a run that was cut off, and nothing else', async () => {
+    const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    const leftover = async (dir: string): Promise<void> => {
+      await mkdir(dir, { recursive: true });
+      await utimes(dir, old, old);
+    };
+    await leftover(path.join(root, `.build-${NAME}-abc123`));
+    await mkdir(path.join(root, `.build-${NAME}-fresh1`));
+    await leftover(path.join(root, `.build-${NAME}-extra-abc123`));
+    await mkdir(path.join(root, '.cards-spec'));
+    const staleTemp = path.join(root, '.cards-spec', `${NAME}.old.tmp`);
+    await writeFile(staleTemp, 'x');
+    await utimes(staleTemp, old, old);
+
+    await ensureCards(root, [NAME]);
+
+    expect((await readdir(root)).sort()).toEqual([`.build-${NAME}-extra-abc123`, `.build-${NAME}-fresh1`, '.cards-spec', NAME]);
+    expect(await readdir(path.join(root, '.cards-spec'))).toEqual([NAME]);
   });
 });

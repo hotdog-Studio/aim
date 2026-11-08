@@ -290,8 +290,8 @@ convert a RAW of each camera you own before the next import.
 *Owner note, arm64.* CI builds amd64 only, so the pinned arm64 hash is not exercised by a build there. It was checked once
 when the pin was made: `docker build --platform linux/arm64 --target dnglab .` (under emulation) printed
 `dnglab_0.8.0-1_arm64.deb: OK`. A Raspberry Pi or an Apple-silicon host builds the arm64 package; if a hash is ever wrong, the
-build stops at that line, and the fix is the checksum, not turning the check off. The [dnglab README](https://github.com/dnglab/dnglab/blob/main/README.md) (its note on malformed input)
-recommends not using dnglab where malformed files could do harm or where panics and aborts are unacceptable; AIM runs it on a
+build stops at that line, and the fix is the checksum, not turning the check off. The
+[dnglab README](https://github.com/dnglab/dnglab/blob/main/README.md) (its note on malformed input) recommends not using dnglab where malformed files could do harm or where panics and aborts are unacceptable; AIM runs it on a
 card's files inside the container as a child of the worker, and a crash fails that one file.
 
 ## Immich
