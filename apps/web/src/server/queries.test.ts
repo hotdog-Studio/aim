@@ -734,7 +734,7 @@ describe('jobFilesCsv', () => {
   it("prefixes a cell a spreadsheet would read as a formula with '", () => {
     const file = (o: Partial<JobFileItem>): JobFileItem => ({
       id: 1, job_id: 1, relpath: null, size: 5, mtime: null, taken_at: null, camera: null, thumb: 0, checksum: null,
-      status: 'imported', reason: null, previous_job_id: null, error: null, results: [], ...o,
+      status: 'imported', reason: null, previous_job_id: null, error: null, support: null, results: [], ...o,
     });
     const result = { job_id: 1, file_rowid: 1, exporter_id: 'nas', status: 'done', verified: 1, error: null };
     const csv = jobFilesCsv(

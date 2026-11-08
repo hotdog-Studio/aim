@@ -365,7 +365,7 @@ describe('the card-mirror layout through the worker', () => {
     configure(worker, [folder('dates', nas, { copy_all_files: true })]);
     const job = await importCard(worker, 'fake-p2-dates');
     const beside = ['0001AB.BMP', '0001AB.MP4', '0001AB.MXF', '0001AB.XML', '0001AB00.MXF', '0001AB01.MXF'].map((n) => `2026/2026-10-23/${n}`);
-    const lines = worker.db.select().from(jobLog).where(eq(jobLog.job_id, job.id)).all().map((l) => l.line);
+    const lines = worker.db.select().from(jobLog).where(eq(jobLog.job_id, job.id)).all().map((l) => l.line ?? '');
     expect(await tree(nas)).toEqual(beside);
     expect(lines.filter((l) => l.includes('support files are copied only by a card-mirror layout'))).toEqual([
       'dates: support files are copied only by a card-mirror layout; 1 skipped',

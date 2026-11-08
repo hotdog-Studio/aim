@@ -182,10 +182,21 @@ function applyFilter(value: string, filter: string, arg: string | undefined): st
 }
 
 /**
- * Where the folders of a `{card_path}` value break: "/" in a plain render, the resolver's separator (U+0001) while a
- * path is built (`CARD_PATH_SEPARATOR` in `resolve.ts`). Captured, so the breaks survive the split.
+ * A `{card_path}` value cut at each break between its folders: "/" in a plain render, the resolver's separator (U+0001)
+ * while a path is built (`CARD_PATH_SEPARATOR` in `resolve.ts`). The folders and the breaks, alternating, folders first.
  */
-const FOLDER_BREAK_RE = /([\u0001/])/;
+function foldersAndBreaks(value: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value.charAt(i);
+    if (ch !== '/' && ch !== '\u0001') continue;
+    parts.push(value.slice(start, i), ch);
+    start = i + 1;
+  }
+  parts.push(value.slice(start));
+  return parts;
+}
 
 /**
  * A filter on `{card_path}` applies to each folder of the path, so `slug` keeps them separate levels; `default` tests the
@@ -193,7 +204,7 @@ const FOLDER_BREAK_RE = /([\u0001/])/;
  */
 function filterCardPath(value: string, filter: string, arg: string | undefined): string | undefined {
   if (filter === 'default') return applyFilter(value, filter, arg);
-  const parts = value.split(FOLDER_BREAK_RE).map((part, i) => (i % 2 === 1 ? part : applyFilter(part, filter, arg)));
+  const parts = foldersAndBreaks(value).map((part, i) => (i % 2 === 1 ? part : applyFilter(part, filter, arg)));
   return parts.includes(undefined) ? undefined : parts.join('');
 }
 

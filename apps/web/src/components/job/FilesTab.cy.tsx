@@ -28,6 +28,7 @@ const file = (o: Partial<JobFileItem> = {}): JobFileItem => ({
   reason: null,
   previous_job_id: null,
   error: null,
+  support: null,
   results: [],
   ...o,
 });
