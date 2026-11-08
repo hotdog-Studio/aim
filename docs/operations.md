@@ -811,15 +811,18 @@ JPEGs in one file. The transform needs only exiftool and sharp, which the image 
 
 **A RAW** (any of the RAW types AIM imports: `dng cr2 cr3 nef arw raf orf rw2 gpr iiq 3fr fff pef nrw srw rwl x3f`) gives one
 JPEG with the variant `jpeg`, named `<name>.jpg`. AIM lists the JPEGs the file embeds (`JpgFromRaw`, `PreviewImage`,
-`OtherImage`, `ThumbnailImage`) with their sizes in bytes, takes the largest one that decodes, and measures it. The
+`OtherImage`, `ThumbnailImage`) with their sizes in bytes, takes the largest one that decodes (bytes decide, not pixels;
+equal sizes go by that order of tags), and measures it. The
 thumbnailer reads the same embedded images. The capture time, camera make and model, exposure, GPS position, copyright and
 XMP are copied from the RAW with exiftool, so the date folder, the camera name and Immich's timeline come out the same as for
 the original; the RAW's embedded images are not copied into the JPEG.
 
-**Orientation.** A camera's preview carries no turn of its own; the RAW's `Orientation` says how it was held. AIM applies it
-to the pixels and sets the JPEG's `Orientation` to 1, so the picture is upright in every viewer. A preview that is already
-upright is copied byte for byte. One that needs turning or mirroring is encoded again once, at JPEG quality 95, keeping its
-colour profile.
+**Orientation.** The RAW's `Orientation` tag says how the camera was held, and AIM applies it to the pixels of the preview
+and sets the JPEG's `Orientation` to 1, so the picture is upright in every viewer. Only when the RAW has no `Orientation`
+does AIM use the one the preview carries itself, if it has one; when both have one, the RAW's wins. Cameras differ in whether
+the embedded preview is stored turned already, which no test here can tell, so the first portrait shot from each body is an
+owner check. A preview that needs no turn is copied byte for byte; one that needs turning or mirroring is encoded again once,
+at JPEG quality 95, keeping its colour profile.
 
 **A preview too small is not used.** When the largest embedded preview is shorter than the setting on its long edge, or the
 file embeds no JPEG at all, the RAW passes through: the original goes on to the exporters, there is no JPEG, and the job log
