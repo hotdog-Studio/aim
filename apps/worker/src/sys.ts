@@ -156,8 +156,7 @@ function readProc(): Map<number, number> | undefined {
 
 const REAL_TABLE: ProcessTable = {
   proc: readProc,
-  // `ps` is looked up on the PATH like every tool here; the cwd is explicit (Sonar S4036) and does not matter to it.
-  ps: () => execFileSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', cwd: path.parse(process.cwd()).root }),
+  ps: () => execFileSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8' }),
 };
 
 let processTable: ProcessTable = REAL_TABLE;
@@ -211,7 +210,7 @@ const unionOf = (a: readonly number[], b: readonly number[]): number[] => [...ne
  * the child alone is.
  *
  * Two limits of signalling by pid (R582). A process started after a snapshot is missed by the signal sent on it: the SIGKILL timer
- * therefore takes the snapshot again when it fires (the tool is still alive then, or `close` would have cleared the timer) and
+ * therefore takes the snapshot again when it fires (the tool is usually alive then; `close` waits for the stdio pipes, so a dead tool whose grandchild holds one still reaches the timer, where `descendantsOf` finds nothing and the first snapshot stays in the union) and
  * signals the union, which catches what a surviving descendant started during the grace; what is started after that second
  * snapshot, or by a descendant that has already died (its child is re-parented and no longer found below the tool), is not found.
  * And a pid in `known` whose process exits during the 2 s grace can be handed to an unrelated process before the SIGKILL reaches

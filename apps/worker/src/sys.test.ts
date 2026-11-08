@@ -358,7 +358,7 @@ describe('descendantsOf and where the process table comes from (R582)', () => {
     expect(descendantsOf(20)).toEqual([]);
   });
 
-  it('finds nothing when neither answers, so only the process group is signalled', () => {
+  it('finds nothing (an empty table) when neither /proc nor ps answers', () => {
     setProcessTable({
       proc: () => undefined,
       ps: () => {
