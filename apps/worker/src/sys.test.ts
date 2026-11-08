@@ -235,17 +235,17 @@ describe('stream', () => {
       expect(err.message).toContain('aborted');
       expect(grandchild).toBeGreaterThan(1);
       expect(await goneWithin(grandchild)).toBe(true);
-    });
+    }, 15_000); // two cold Node starts and the kill under the lane's load
 
     it.each(Object.keys(tools))('ends a child the tool started, %s, when the tool times out', async (where) => {
       let grandchild = 0;
-      const err = await withGrandchild(tools[where]!, { timeoutMs: 800 }, (pid) => {
+      const err = await withGrandchild(tools[where]!, { timeoutMs: 3_000 }, (pid) => {
         grandchild = pid;
       });
-      expect(err.message).toContain('timed out after 800ms');
+      expect(err.message).toContain('timed out after 3000ms');
       expect(grandchild).toBeGreaterThan(1);
       expect(await goneWithin(grandchild)).toBe(true);
-    });
+    }, 15_000);
   });
 
   it('does not start a child for a signal that already aborted', async () => {
