@@ -204,7 +204,7 @@ async function* deriveMpo(job: Job, file: MediaFile, ctx: ExportContext): AsyncG
   const data = await readFile(file.path);
   const [leftSpan, rightSpan] = jpegImages(data);
   if (leftSpan === undefined) {
-    sayOnce(job, ctx, onceKey('mpo-none'),`${file.relpath} holds no whole JPEG image; it passes through unconverted`);
+    sayOnce(job, ctx, onceKey('mpo-none'), `${file.relpath} holds no whole JPEG image; it passes through unconverted`);
     passThrough(file, ctx);
     return;
   }
@@ -214,7 +214,7 @@ async function* deriveMpo(job: Job, file: MediaFile, ctx: ExportContext): AsyncG
   yield { ...file, path: left, size: leftSpan.end - leftSpan.start, variant: 'jpeg' };
   if (!job.config.both_eyes) return;
   if (rightSpan === undefined) {
-    sayOnce(job, ctx, onceKey('mpo-one'),`${file.relpath} holds one image only; there is no right eye to add`);
+    sayOnce(job, ctx, onceKey('mpo-one'), `${file.relpath} holds one image only; there is no right eye to add`);
     return;
   }
   checkCancelled(ctx);

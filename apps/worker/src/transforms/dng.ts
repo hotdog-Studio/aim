@@ -89,7 +89,7 @@ interface Job {
 
 /** The file stays as it is: the original flows on, no failure, dnglab's message in the log (once per job and per message, so each refused camera is named once). */
 function passThrough(job: Job, file: MediaFile, said: string, ctx: ExportContext): undefined {
-  sayOnce(job, ctx, onceKey('unsupported', said),`dnglab cannot convert ${file.relpath}, the original goes on unconverted: ${said}`);
+  sayOnce(job, ctx, onceKey('unsupported', said), `dnglab cannot convert ${file.relpath}, the original goes on unconverted: ${said}`);
   ctx.progress(file.size, file.relpath);
   return undefined;
 }

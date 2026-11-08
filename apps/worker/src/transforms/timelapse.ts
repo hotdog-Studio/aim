@@ -126,7 +126,7 @@ async function derive(job: Job, group: readonly MediaFile[], ctx: ExportContext)
   const frames = framesOf(group);
   const first = group[0]!;
   if (frames.length < job.config.min_frames) {
-    sayOnce(job, ctx, onceKey('few'),`Timelapse: a run of ${frames.length} decodable frame${frames.length === 1 ? '' : 's'} (${first.relpath}…) is under ${job.config.min_frames}, left as it is`);
+    sayOnce(job, ctx, onceKey('few'), `Timelapse: a run of ${frames.length} decodable frame${frames.length === 1 ? '' : 's'} (${first.relpath}…) is under ${job.config.min_frames}, left as it is`);
     for (const file of group) ctx.progress(file.size, file.relpath);
     return undefined;
   }

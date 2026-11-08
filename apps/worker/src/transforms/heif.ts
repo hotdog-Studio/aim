@@ -135,7 +135,7 @@ async function convert(job: Job, deps: HeifDeps, file: MediaFile, out: string, c
 
 /** The HDR file is left as it is: the original flows on, no failure, one log line per job. */
 function passThroughHdr(job: Job, file: MediaFile, ctx: ExportContext): undefined {
-  sayOnce(job, ctx, onceKey('hdr'),`10-bit HDR HEIF (PQ or HLG) passes through unconverted, it cannot be tone-mapped to SDR here: ${file.relpath}`);
+  sayOnce(job, ctx, onceKey('hdr'), `10-bit HDR HEIF (PQ or HLG) passes through unconverted, it cannot be tone-mapped to SDR here: ${file.relpath}`);
   ctx.progress(file.size, file.relpath);
   return undefined;
 }
