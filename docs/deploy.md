@@ -344,13 +344,16 @@ import packages fail to load. How to write them is in [plugins.md](plugins.md).
 
 Photos are thumbnailed with sharp's prebuilt libvips, which cannot decode HEIC. For a HEIC file AIM
 falls back to the preview embedded in its EXIF data. When that preview is itself HEVC-encoded, as
-on many iPhone photos, the thumbnail is a plain tile. The import is unaffected. Videos are
-thumbnailed with `ffmpeg`, which the image includes.
+on many iPhone photos, the thumbnail is a plain tile. The import is unaffected, and the HEIC/HEIF to
+JPEG transform, once you add an instance under Settings > Transforms, converts the photo itself
+with `heif-convert` (see [operations.md](operations.md#heic-and-heif-to-jpeg)); the thumbnailer does
+not use it yet. Videos are thumbnailed with `ffmpeg`, which the image includes.
 
 ## What is in the image
 
 `node:24-bookworm-slim` plus `util-linux` (lsblk, blkid, mount), `exfatprogs`, `perl` (for
-exiftool), `ffmpeg`, `gphoto2`, `tini`, `ca-certificates` (rclone's TLS), rclone and the Immich CLI.
+exiftool), `ffmpeg`, `libheif-examples` (`heif-convert`, for the HEIC/HEIF transform), `gphoto2`,
+`tini`, `ca-certificates` (rclone's TLS), rclone and the Immich CLI.
 `/app/web` holds the Next standalone server, and `/app/worker` holds the bundled worker
 (`dist/main.mjs`, its migrations) and its production `node_modules`.
 
@@ -359,14 +362,14 @@ The build stage also carries a compiler toolchain (`python3`, `make`, `g++`) as 
 built from source when that download fails. No compiler or build tool ships in the runtime image; a
 fallback build leaves only the compiled module there.
 
-Measured on 2026-10-30 (amd64): a 344 MB download (compressed) and about 1.05 GB unpacked. Docker
+Measured on 2026-11-08 (amd64): a 344 MB download (compressed) and about 1.05 GB unpacked. Docker
 Desktop's containerd store reports the two together as 1.39 GB. The unpacked layers:
 
 | Layer | Size |
 | --- | --- |
-| Debian packages above | 542 MB |
+| Debian packages above (`libheif-examples`: 0.2 MB of it) | 542 MB |
 | `node:24-bookworm-slim` | 250 MB |
-| worker (`node_modules` 108 MB: exiftool's Perl distribution 22 MB, libvips 18 MB, drizzle-orm 17 MB, better-sqlite3 13 MB) | 113 MB |
+| worker (`node_modules` 108 MB: exiftool's Perl distribution 22 MB, libvips 18 MB, drizzle-orm 17 MB, better-sqlite3 13 MB) | 114 MB |
 | rclone | 84 MB |
 | web (Next standalone) | 51 MB |
 | Immich CLI | 8 MB |
@@ -374,3 +377,8 @@ Desktop's containerd store reports the two together as 1.39 GB. The unpacked lay
 `ffmpeg` dominates. Debian's package depends on about 200 libraries, including Mesa with LLVM
 (114 MB on its own), Intel's media SDK and the flite speech synthesiser. These are hard dependencies
 of the ffmpeg libraries, so `--no-install-recommends` cannot leave them out.
+
+`libheif-examples` is the opposite: libheif, the HEVC decoder (libde265) and the encoder (x265) are already
+there as ffmpeg dependencies, so the HEIC/HEIF transform's `heif-convert` added one package, 174 KiB
+unpacked and about 80 KB compressed, and the image stayed at 344 MB compressed. Task 104 re-measured
+it with `docker build` and `docker history aim`.

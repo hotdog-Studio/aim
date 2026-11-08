@@ -343,7 +343,10 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
 - Cinema video (`mxf braw r3d crm nev`) and `360` files get a frame from ffmpeg when it can read
   them. A codec it cannot decode (BRAW and R3D, for one) leaves the tile plain and one warning in
   the log.
-- HEIC photos may show a plain tile; see [deploy.md](deploy.md#thumbnails).
+- HEIC photos may show a plain tile, because the image's libvips cannot decode HEVC; see
+  [deploy.md](deploy.md#thumbnails). The HEIC/HEIF to JPEG transform
+  ([below](#heic-and-heif-to-jpeg)) converts the photo itself on import; thumbnails still come from
+  the original file.
 - A video thumbnail is one frame at 1 second, made by `ffmpeg`, which the image includes.
 - "Clear thumbnails" in Settings, under "Account and storage", deletes every thumbnail. Jobs that
   already ran get no new ones.
@@ -658,9 +661,10 @@ takes what an earlier one made.
 - **Failures are per file.** A file a transform cannot handle is reported in the job log, the
   original still goes on to the exporters, and the job ends `partial`.
 - **Progress and cancel.** While a job is `transforming`, its bar counts the bytes of the files going
-  into the stage, advancing as ffmpeg encodes. With several transform instances over the same files
-  the bar describes the instance that is running, so it can fill up once per instance. Cancelling a
-  job stops ffmpeg and removes the half-written file.
+  into the stage, advancing as ffmpeg encodes (a photo converter counts a photo when it is done).
+  With several transform instances over the same files the bar describes the instance that is
+  running, so it can fill up once per instance. Cancelling a job stops ffmpeg or heif-convert and
+  removes the half-written file.
 - The work files live in `/config/work/<job>` and are removed when the job ends. Plan for room for
   the largest clip's output there.
 
@@ -739,6 +743,58 @@ saying why.
 
 **LUT.** The file must be a `.cube` under `AIM_ALLOWED_ROOTS` and exist; Settings refuses it
 otherwise when you save, and the transform checks again when the job starts.
+
+### HEIC and HEIF to JPEG
+
+One transform type, **HEIC/HEIF to JPEG**, makes a JPEG copy of each phone `.heic` and `.heif` photo and each Canon or
+Sony `.hif` still, for software and browsers that cannot open HEVC pictures. It needs `heif-convert`, which the image
+gets from Debian's `libheif-examples` (sharp's libvips cannot decode HEVC), and exiftool, which the image already has.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| JPEG quality | 90 | 1 (smallest) to 100 (cleanest). 90 is visually lossless for a phone photo. |
+
+The copy has the variant `jpeg` and keeps the photo's name with `.jpg` (`IMG_0001.HEIC` gives `IMG_0001.jpg`). Only
+`.heic`, `.heif` and `.hif` files are converted, in any letter case; every other file reaches the exporters as it was.
+Tick only Photos under "Applies to". Keep original stays on unless you want the exporters to get the JPEG alone. A card
+that holds both `IMG_0001.HEIC` and `IMG_0001.JPG` would put the JPEG copy and the camera's own JPEG at one destination: use a
+layout such as `{YYYY}/{date}/{variant|default:originals}/{filename}` so the copies get a folder of their own.
+
+**What the JPEG keeps.** The capture time, the camera make and model, the UTC offset (`OffsetTime*`), the exposure, the GPS
+position, the copyright, the XMP and the ICC profile are copied from the HEIC with exiftool, so the date folder, the camera
+name and Immich's timeline come out the same as for the original. Maker notes come across too.
+
+**Orientation is applied once.** A phone writes a portrait as a picture plus a rotation property, and also the same turn in
+its EXIF data. `heif-convert` applies the property, so the JPEG's pixels are upright, but it leaves the EXIF turn in the
+JPEG, and a viewer would turn the picture a second time. AIM sets the JPEG's `Orientation` to 1 after the copy. The HEIF
+standard says a viewer takes the rotation from the property and ignores the EXIF turn, so a HEIC with an EXIF turn and no
+rotation property (the lane's encoder makes one; phones do not) comes out as a standards-following viewer shows it, unturned.
+
+**10-bit and HDR.** Canon and Sony `.hif` files, and some phones, store 10 bits. A 10-bit file in an ordinary (SDR) colour
+description converts like any other: `heif-convert` writes an 8-bit JPEG. A file whose colour description says PQ (HDR10) or
+HLG passes through: the original goes on to the exporters, there is no JPEG, and the job log says so once. That is not a
+failure.
+
+> Why HDR passes through rather than being tone-mapped (Task 104's choice, from files made with `heif-enc -b 10` and tagged
+> as PQ and HLG in the Linux lane). `heif-convert` does not tone-map: its JPEG of a PQ file and of an HLG file hold the very
+> same pixels, so neither transfer curve is applied, and the picture would look flat and dull as an 8-bit JPEG. Nothing
+> else in the image can do the job: ffmpeg cannot open HEIC, and sharp cannot decode HEVC. A copy that looks wrong is worse than
+> none, and the original is always kept. When the image gains a decoder that can tone-map, HDR files can be converted and
+> this paragraph changes.
+
+**A file with several images** (a collection, not a Live Photo) gets one JPEG, of the primary image; the job log says so.
+
+**Failures** are per file, like every transform's: `heif-convert` missing or unable to decode the file fails that file, the
+original still goes on and the job ends `partial`. The new JPEG is removed when anything goes wrong, and Cancel stops
+`heif-convert`.
+
+**Thumbnails** are not changed by this transform: the Thumbnails section still says a HEVC HEIC may show a plain tile.
+Making the thumbnailer use `heif-convert` where it is installed is a possible later change.
+
+**What to check on your own files.** The lane proves all of this on files `heif-enc` makes. Real phone and camera files
+differ, so put one HEIC from your phone and one 10-bit `.HIF` from your Canon or Sony body through the transform: the JPEG
+should open upright, show the right date and camera, and a `.hif` tagged HDR should be left alone. The folder
+`test/fixtures/media/` holds a README that says where to put them for the lane's test to run them.
 
 ## Pro cameras: sidecars and proxies
 
@@ -1172,6 +1228,8 @@ the check records.
   you picked it. A HEIC may arrive as a JPEG unless Settings, Photos, Transfer to Mac or PC is set
   to Keep Originals. The hash check does not look at the time, so both are fine, and EXIF capture
   dates still date the photos. A file with no capture date in it is dated by that pick time.
+- A HEIC that does arrive can be converted to a JPEG on import by the HEIC/HEIF to JPEG transform;
+  see [HEIC and HEIF to JPEG](#heic-and-heif-to-jpeg).
 
 ### "Go on without the rest"
 

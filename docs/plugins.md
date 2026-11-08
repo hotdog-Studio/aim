@@ -5,8 +5,8 @@ transform runs before the exporters and makes other files from them, such as a v
 notifier sends messages about jobs and cards. A source finds the cards to import: a card reader, a
 camera, a folder, a remote. The built-ins are plugins too: the `folder`, `immich`, `immich-cli` and
 `rclone` exporters, the `ntfy`, `gotify` and `webhook` notifiers, and the `block` (card reader),
-`ptp` (camera) and `drop` (watched folder) sources, and the `video` transform (video proxy and
-compatible MP4). More built-in transforms arrive one release at a time (Sprint 14).
+`ptp` (camera) and `drop` (watched folder) sources, and the `video` (video proxy and compatible MP4) and
+`heif` (HEIC/HEIF to JPEG) transforms. More built-in transforms arrive one release at a time (Sprint 14).
 
 A drop-in is one ES module file, `.mjs`, whose default export is a plugin type. This guide covers
 where drop-ins go, the shapes AIM expects, how AIM runs each kind, and how to test an exporter or a
@@ -352,9 +352,10 @@ an earlier one derived.
 
 #### Built-in transforms
 
-AIM ships one built-in transform so far, `video` (Video proxy / compatible MP4; its settings are in
-[operations](operations.md#video-proxy-and-compatible-mp4), its code in
-`apps/worker/src/transforms/video.ts` is the model for the next). Sprint 14 adds the others one
+AIM ships two built-in transforms so far: `video` (Video proxy / compatible MP4; its settings are in
+[operations](operations.md#video-proxy-and-compatible-mp4)) and `heif` (HEIC/HEIF to JPEG; its settings are
+in [operations](operations.md#heic-and-heif-to-jpeg)). Their code, `apps/worker/src/transforms/video.ts`
+and `heif.ts`, is the model for the next. Sprint 14 adds the others one
 release at a time, each off until you add an instance in Settings and each keeping the originals by
 default. A built-in is a
 `TransformerType` listed in `BUILTIN_TRANSFORMERS` (`apps/worker/src/transforms/index.ts`), which the
@@ -362,7 +363,8 @@ worker registers as built in the way it does `BUILTIN_EXPORTERS`; Settings shows
 drop-ins, marked built-in. It is written like a drop-in, and passes the same contract suite
 ([Testing a transform](#testing-a-transform-describetransformer)).
 
-The built-ins run their tools (ffmpeg, exiftool, and the others as they arrive) through
+The built-ins run their tools (ffmpeg, heif-convert, and the others as they arrive; exiftool through the
+worker's shared `getExiftool()`) through
 `apps/worker/src/transforms/tools.ts` and `sys.ts`, never a shell. `runTool(tool, args, { ctx, … })`
 stops the child when the job is cancelled (`ctx.signal`, or a poll of `ctx.cancelled()` without one),
 reads ffmpeg's `-progress pipe:1` output into byte deltas for `ctx.progress`, and fails with
