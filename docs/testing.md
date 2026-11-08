@@ -88,6 +88,14 @@ and hooks out of SonarQube's coverage.
   --require-hashes -r scripts/ascmhl-requirements.txt` and put `/opt/ascmhl/bin` on `PATH`. The lane installs with
   `--require-hashes`, so a changed upstream file fails it instead of floating in; the file's header says how to
   regenerate it. Jenkins has no `ascmhl`, so `preflight:linux` is their only gate.
+- The transforms' lane suites skip where their tools are missing (`ffmpeg`, `heif-convert`/`heif-enc`, `dnglab`, Hugin's
+  `align_image_stack`, `pto_gen` and friends, `enfuse`, `enblend`; the media they use is generated into a temp folder, never
+  committed, R535). `apps/worker/src/transforms/exit-check.lane.test.ts` is the Sprint 14 exit check: it builds one card
+  (an HEVC clip, an AVCHD clip, a Motion-JPEG AVI, a 3DS MPO, an iPhone-style HEIC, an exposure bracket, an overlapping
+  sequence, a focus bracket, 30 interval frames and a PNG), enables all ten built-in transforms once, runs one job through a
+  real worker and asserts each variant comes out exactly once with every original kept. Its title says which tools are
+  missing when the whole block skips, and it prints the time each transform took. The lane has no RAW (no tool can make one),
+  so the dng transform runs with nothing to convert and the HDR runs on the JPEG bracket alone.
 - The loop-device suite skips everywhere except inside its own container (see
   [Loop devices](#loop-devices-preflightloop)).
 
