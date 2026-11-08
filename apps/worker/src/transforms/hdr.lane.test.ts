@@ -89,6 +89,17 @@ describe.skipIf(!HAS_HUGIN)('the HDR merge against the real align_image_stack an
     expect(blended).toBeLessThan(bright);
   });
 
+  it('groups and merges a third-stop bracket: exiftool reads -2/3 and +2/3 back as the strings "-2/3" and "+2/3" (R579)', async () => {
+    const paths = await makeBracket(path.join(dir, 'thirds'), { stops: [-2 / 3, 0, 2 / 3] });
+    const files = await group(paths);
+    // The real read-back: the camera-less fallback (the same second, different compensations) has an offset for every frame.
+    expect(files.map((f) => f.bracket?.ev)).toEqual([expect.closeTo(-2 / 3, 3), 0, expect.closeTo(2 / 3, 3)]);
+    const groups = formGroups(files, resolveGroup(hdrTransformer.groups!));
+    expect(groups.map((g) => g.map((f) => f.relpath))).toEqual([files.map((f) => f.relpath)]);
+    const { merged } = await merge(groups[0]!);
+    expect(merged).toMatchObject({ relpath: 'DCIM/100CANON/IMG_0001.hdr.jpg', variant: 'hdr', kind: 'photo' });
+  });
+
   it('merges to a 16-bit TIFF on request', async () => {
     const files = await group(await makeBracket(path.join(dir, 'tiff')));
     const { merged } = await merge(files, { format: 'tiff' });

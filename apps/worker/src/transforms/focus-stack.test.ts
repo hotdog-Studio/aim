@@ -297,6 +297,21 @@ describe('focus-stack transformer', () => {
     expect(ctx.logs).toEqual(['info: Focus stack: DCIM/100OLYMP/P0001.JPG and 2 more are left as they are: it is an exposure bracket (for the HDR merge), not a focus bracket']);
   });
 
+  it('leaves a mixed group alone: one exposure shot among focus shots (a sequence group) says it is not a focus bracket', async () => {
+    const group = await bracket(4);
+    group[2] = { ...group[2]!, bracket: { kind: 'exposure', ev: -1 } };
+    const out = await run(make(), group);
+    expect(out).toHaveLength(0);
+    expect(calls).toEqual([]);
+    expect(ctx.logs).toEqual(['info: Focus stack: DCIM/100OLYMP/P0001.JPG and 3 more are left as they are: it is an exposure bracket (for the HDR merge), not a focus bracket']);
+  });
+
+  it('stacks shots that carry no bracket kind (a sequence group of unmarked shots)', async () => {
+    const out = await run(make(), await bracket(3, { bracket: undefined }));
+    expect(out).toHaveLength(4);
+    expect(out[3]!.variant).toBe('stacked');
+  });
+
   it('stacks two shots when the group settings allowed a two-shot group', async () => {
     const out = await run(make(), await bracket(2));
     expect(out).toHaveLength(3);

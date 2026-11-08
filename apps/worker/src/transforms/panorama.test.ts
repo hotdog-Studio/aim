@@ -110,6 +110,11 @@ describe('reading a project', () => {
     expect(readProject(pto.split('\n').filter((line) => !line.startsWith('c ')).join('\n'))).toMatchObject({ controlPoints: 0, joined: 1 });
   });
 
+  it('leaves line constraints out: a typed point (t1 and up) or one with both ends on one picture joins nothing and counts for nothing', () => {
+    const lines = ['c n0 N0 x1 y2 X3 Y4 t2', 'c n1 N1 x1 y2 X3 Y4 t0', 'c n0 N2 x1 y2 X3 Y4 t1', 'c n1 N2 x1 y2 X3 Y4'];
+    expect(readProject([...pto.split('\n').filter((line) => !line.startsWith('c ')), ...lines].join('\n'))).toMatchObject({ images: 3, controlPoints: 1, joined: 2 });
+  });
+
   it('has no canvas when the project has no panorama line, and ignores control points to pictures it does not have', () => {
     const facts = readProject('i w1 h1\nc n0 N9 x0');
     expect(facts.canvas).toBeUndefined();
@@ -497,6 +502,22 @@ describe('a sequence Hugin cannot join', () => {
     world.pairs = [[0, 1]];
     const { error } = await failing(await sequence(3));
     expect(error.message).toMatch(/^too few control points to join the pictures \(2 control points, 2 of 3 pictures joined\)$/);
+    expect(calls.map((c) => c.cmd)).not.toContain('autooptimiser');
+  });
+
+  it('does not count line constraints toward the 3 control points (two real points and a few line points on one picture are 2)', async () => {
+    world.pairs = [[0, 1]];
+    tools = async (call) => {
+      const result = await fakeTools(call);
+      if (call.cmd === 'cpclean') {
+        const file = outputOf(call.args);
+        await writeFile(file, `${await readFile(file, 'utf8')}\nc n0 N0 x1 y2 X3 Y4 t2\nc n1 N1 x1 y2 X3 Y4 t1\nc n0 N1 x1 y2 X3 Y4 t3`);
+      }
+      return result;
+    };
+    const { error, handed } = await failing(await sequence(2));
+    expect(error.message).toBe('too few control points to join the pictures (2 control points, 2 of 2 pictures joined)');
+    expect(handed).toEqual([]);
     expect(calls.map((c) => c.cmd)).not.toContain('autooptimiser');
   });
 

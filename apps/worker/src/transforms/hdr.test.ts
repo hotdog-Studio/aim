@@ -284,6 +284,28 @@ describe('hdr transformer', () => {
     expect(ctx.logs).toEqual(["info: HDR merge: DCIM/100CANON/IMG_0001.JPG and 2 more are left as they are: the camera's bracket has 5 shots and 3 are here"]);
   });
 
+  it('leaves a focus bracket alone: blending the exposures of focus steps is not an HDR (R578)', async () => {
+    const group = await bracket(3, { bracket: { kind: 'focus' } });
+    const out = await run(make(), group);
+    expect(out).toHaveLength(0);
+    expect(calls).toEqual([]);
+    expect(ctx.logs).toEqual(['info: HDR merge: DCIM/100CANON/IMG_0001.JPG and 2 more are left as they are: it is a focus bracket (for the focus stack), not an exposure bracket']);
+  });
+
+  it('leaves a group alone when one of its files says it is a focus bracket, a mixed group too', async () => {
+    const group = await bracket(3);
+    group[1] = { ...group[1]!, bracket: { kind: 'focus', index: 2 } };
+    expect(await run(make(), group)).toHaveLength(0);
+    expect(calls).toEqual([]);
+    expect(ctx.logs[0]).toMatch(/not an exposure bracket$/);
+  });
+
+  it('merges shots that carry no bracket kind (a sequence group of unmarked shots)', async () => {
+    const out = await run(make(), await bracket(3, { bracket: undefined }));
+    expect(out).toHaveLength(4);
+    expect(out[3]!.variant).toBe('hdr');
+  });
+
   it('leaves one shot alone, a RAW+JPEG pair being one shot', async () => {
     const [jpeg] = await bracket(1);
     const out = await run(make(), [jpeg!, await rawOf(jpeg!)]);

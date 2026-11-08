@@ -1,13 +1,12 @@
-import { access, mkdir, readFile, rename, rm, stat } from 'node:fs/promises';
+import { readFile, rename, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
-import { RAW_EXTENSIONS } from '@aim/core/layout';
 import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
-import { getExiftool } from '../dates.ts';
 import { messageOf } from '../errors.ts';
-import { largestPreview, PREVIEW_TAGS } from '../previews.ts';
-import type { ExtractedPreview } from '../previews.ts';
-import { extOf, onePerStem, stemKey } from './frames.ts';
+import { stemKey } from './frames.ts';
+import { advance, barOf, copyArgs as mergedCopyArgs, copyMetadata, mergeDeps, mergeInto, passThrough, relpathWith, shotsOf, usedLine, yieldMerge } from './merge-common.ts';
+import type { Bar, Labels, MergeDeps, MergeRun, Merged, Shot } from './merge-common.ts';
+import { derivedPath } from './paths.ts';
 import { runTool } from './tools.ts';
 
 /**
@@ -35,8 +34,7 @@ export const PanoramaConfigSchema = z.object({
 });
 export type PanoramaConfig = z.infer<typeof PanoramaConfigSchema>;
 
-/** The pictures `pto_gen` and `enblend` read (vigra decodes these; Hugin reads no RAW). */
-const IMAGE_EXTENSIONS: ReadonlySet<string> = new Set(['jpg', 'jpeg', 'png', 'tif', 'tiff']);
+const LABELS: Labels = { label: 'Panorama', noun: 'panorama', unit: 'pictures' };
 
 /**
  * The lines of `cpclean`'s stdout worth quoting when it could not join the pictures ("Skipped step 2 because of unconnected image
@@ -53,8 +51,6 @@ export const STITCH_TIMEOUT_MS = 60 * 60 * 1000;
 export const STEPS = 6;
 /** The fewest control points Hugin's own `cpclean` accepts for a panorama ("Panorama should contain at least 3 control point"). */
 const MIN_CONTROL_POINTS = 3;
-
-const isRaw = (relpath: string): boolean => RAW_EXTENSIONS.has(extOf(relpath));
 
 // --- The arguments ---------------------------------------------------------------------------------------
 
@@ -93,18 +89,7 @@ export const stitchArgs = (project: string, prefix: string): string[] => ['--sti
  * them (proven in the Linux lane with a portrait sequence), so the panorama's pixels are upright and the orientation is written
  * as 1: copying the first picture's tag would turn a panorama that is already upright.
  */
-export const copyArgs = (src: string): string[] => [
-  '-TagsFromFile',
-  src,
-  '-all:all',
-  ...PREVIEW_TAGS.flatMap((tag) => ['-x', tag]),
-  '-x',
-  'ExifImageWidth',
-  '-x',
-  'ExifImageHeight',
-  '-Orientation#=1',
-  '-overwrite_original',
-];
+export const copyArgs = (src: string): string[] => mergedCopyArgs(src, 1);
 
 /**
  * The tags `pto_gen` needs from a picture cut out of a RAW (it has none of its own): the lens (which gives the field of view) and
@@ -135,7 +120,7 @@ export interface ProjectFacts {
   canvas?: { width: number; height: number };
   /** How many pictures (`i` lines) the project holds. */
   images: number;
-  /** How many control points (`c` lines). */
+  /** How many control points (`c` lines that join two pictures; line constraints do not count). */
   controlPoints: number;
   /** The most pictures that are joined (directly or through others) by control points. */
   joined: number;
@@ -150,6 +135,17 @@ function numberAfter(tokens: readonly string[], key: string): number | undefined
 /** The index in `n12` / `N3` (a control point's two pictures), or undefined. */
 const indexOf = (token: string | undefined, key: string): number | undefined =>
   token !== undefined && token.startsWith(key) && /^\d{1,6}$/.test(token.slice(1)) ? Number(token.slice(1)) : undefined;
+
+/**
+ * The two pictures a control point joins, or undefined when the `c` line is no joint: a line constraint (type `t1` and up: vertical,
+ * horizontal and the like, which `autooptimiser` or the user adds) has both ends on ONE picture and says nothing about how two
+ * pictures overlap, so it counts toward neither the minimum of control points nor the pictures joined. A line without a type is a normal point.
+ */
+function jointOf(tokens: readonly string[]): readonly [number, number] | undefined {
+  const [a, b] = [indexOf(tokens[1], 'n'), indexOf(tokens[2], 'N')];
+  if (a === undefined || b === undefined || a === b) return undefined;
+  return (numberAfter(tokens, 't') ?? 0) === 0 ? [a, b] : undefined;
+}
 
 /** The size of the biggest group of pictures that control points join (union-find over the `c` lines). */
 function largestJoined(images: number, pairs: ReadonlyArray<readonly [number, number]>): number {
@@ -177,8 +173,8 @@ export function readProject(text: string): ProjectFacts {
       const [width, height] = [numberAfter(tokens, 'w'), numberAfter(tokens, 'h')];
       if (width !== undefined && height !== undefined) canvas = { width, height };
     } else if (tokens[0] === 'c') {
-      const [a, b] = [indexOf(tokens[1], 'n'), indexOf(tokens[2], 'N')];
-      if (a !== undefined && b !== undefined) pairs.push([a, b]);
+      const pair = jointOf(tokens);
+      if (pair !== undefined) pairs.push(pair);
     }
   }
   return { canvas, images, controlPoints: pairs.length, joined: largestJoined(images, pairs) };
@@ -193,112 +189,13 @@ export function cappedCanvas(canvas: { width: number; height: number }, maxWidth
 // --- The transformer -------------------------------------------------------------------------------------
 
 /** The things tests replace: a RAW's embedded preview and the exiftool write. */
-export interface PanoramaDeps {
-  preview(src: string, dest: string): Promise<ExtractedPreview | undefined>;
-  /** The worker's exiftool writing `args` to `file`. */
-  exiftoolWrite(file: string, args: string[]): Promise<void>;
-}
-
-const defaultDeps: PanoramaDeps = {
-  preview: (src, dest) => largestPreview(src, dest),
-  async exiftoolWrite(file, args) {
-    // A RAW carries tags a JPEG cannot hold: those are warnings that must not fail the panorama.
-    await getExiftool().write(file, {}, { writeArgs: args, ignoreMinorErrors: true });
-  },
-};
+export type PanoramaDeps = MergeDeps;
 
 /** What one transformer instance, which lives for one job, shares between its sequences. */
 interface Job {
   instanceId: string;
   config: PanoramaConfig;
   deps: PanoramaDeps;
-}
-
-/** A path segment safe inside the work dir. */
-const slug = (text: string): string => text.replaceAll(/[^\w.-]+/g, '_');
-
-/**
- * Where the panorama goes: `<workDir>/panorama-<instance>/<the first file's folders>/<EXT>/<variant or original>/<stem>.panorama.jpg`
- * (R564), the same every run (overwritten). The first file of the sequence names it.
- */
-function outputPath(first: MediaFile, ctx: ExportContext, job: Job): string {
-  const parts = first.relpath.split('/').filter((p) => p !== '' && p !== '.' && p !== '..');
-  const { name: stem, ext } = path.parse(parts.pop() ?? 'image');
-  const folder = path.join(ctx.workDir, `${PANORAMA_TYPE}-${slug(job.instanceId)}`, ...parts.map(slug), slug(ext.slice(1)) || 'noext', slug(first.variant ?? '') || 'original');
-  return path.join(folder, `${stem}.panorama.jpg`);
-}
-
-/** The panorama's relpath: the first file's folder and stem, `.panorama.jpg`. */
-const relpathOf = (first: MediaFile): string => `${first.relpath.slice(0, first.relpath.length - path.posix.extname(first.relpath).length)}.panorama.jpg`;
-
-/**
- * Whether a path can be written into a Hugin project: the project holds picture names as `n"<name>"` lines, so a double quote or a
- * line break in a name or a folder (the work folder is named after the first picture) would corrupt it. Spaces and every other
- * character are fine (proven in the Linux lane).
- */
-const fitsProject = (file: string): boolean => !/["\r\n]/.test(file);
-
-/** The folder the intermediates live in, beside the output and removed after. */
-const scratchOf = (out: string): string => `${out}.work`;
-
-/** One picture of the sequence as a file Hugin reads. */
-interface Picture {
-  /** The member of the group the pixels come from (R570: the files a panorama yields are the ones it used). */
-  member: MediaFile;
-  image: string;
-  /** Cut out of a RAW (its embedded JPEG) rather than a camera JPEG, PNG or TIFF. */
-  fromPreview: boolean;
-}
-
-/** The picture of a stem with no JPEG of its own: the largest embedded in its RAW, given the RAW's lens and orientation; undefined when there is none. */
-async function previewPicture(job: Job, members: readonly MediaFile[], scratch: string, at: number, ctx: ExportContext): Promise<Picture | undefined> {
-  const raw = members.find((f) => f.kind === 'photo' && isRaw(f.relpath));
-  if (raw === undefined) return undefined;
-  const image = path.join(scratch, `preview-${at}.jpg`);
-  if ((await job.deps.preview(raw.path, image)) === undefined) return undefined;
-  try {
-    await job.deps.exiftoolWrite(image, lensArgs(raw.path));
-  } catch (e) {
-    ctx.log('warn', `Panorama: the lens and orientation of ${raw.relpath} could not be copied onto its preview, so Hugin may place it wrongly: ${messageOf(e)}`);
-  }
-  return { member: raw, image, fromPreview: true };
-}
-
-/** The sequence's pictures in order, one per stem (R539), or the relpaths of the files that give none. */
-async function picturesOf(job: Job, group: readonly MediaFile[], scratch: string, ctx: ExportContext): Promise<{ pictures: Picture[]; unusable: string[] }> {
-  const jpegs = new Map(onePerStem(group, IMAGE_EXTENSIONS).map((f) => [stemKey(f.relpath), f]));
-  const stems = [...Map.groupBy(group, (f) => stemKey(f.relpath))];
-  // One stem after the other: each RAW's extraction runs exiftool, and the pictures keep the sequence's order.
-  const found = await stems.reduce<Promise<Array<Picture | string>>>(async (done, [stem, members], at) => {
-    const so = await done;
-    if (ctx.cancelled()) throw new Error('panorama cancelled');
-    const jpeg = jpegs.get(stem);
-    const picture = jpeg === undefined ? await previewPicture(job, members, scratch, at, ctx) : { member: jpeg, image: jpeg.path, fromPreview: false };
-    return [...so, picture ?? members[0]!.relpath];
-  }, Promise.resolve([]));
-  return { pictures: found.filter((p) => typeof p !== 'string'), unusable: found.filter((p) => typeof p === 'string') };
-}
-
-/** Counts what a sequence has spent against its bytes: the stage counts all its files, so the whole group's size is reported by the end. */
-interface Bar {
-  total: number;
-  reported: number;
-  /** What the job shows as the current file: the step, then the first file. */
-  current: string;
-}
-
-function advance(bar: Bar, ctx: ExportContext, share: number): void {
-  const target = Math.min(bar.total, Math.round(bar.total * share));
-  if (target <= bar.reported) return;
-  ctx.progress(target - bar.reported, bar.current);
-  bar.reported = target;
-}
-
-/** The sequence stays as it is: the originals flow on, no failure, the reason in the log, the bar moves by the files' size. */
-function passThrough(group: readonly MediaFile[], reason: string, bar: Bar, ctx: ExportContext): undefined {
-  ctx.log('info', `Panorama: ${group[0]!.relpath} and ${group.length - 1} more are left as they are: ${reason}`);
-  advance(bar, ctx, 1);
-  return undefined;
 }
 
 /** One run of the chain: what it works on and where. */
@@ -360,7 +257,7 @@ async function frame(chain: Chain): Promise<void> {
 }
 
 /** Runs the six steps over the pictures; the stitched JPEG is left at `<scratch>/pano.jpg`. */
-async function runChain(chain: Chain, pictures: readonly Picture[]): Promise<string> {
+async function runChain(chain: Chain, pictures: readonly Shot[]): Promise<string> {
   const said: string[] = [];
   const guard = (line: string): void => {
     if (SAID.test(line)) said.push(line.trim());
@@ -379,88 +276,53 @@ async function runChain(chain: Chain, pictures: readonly Picture[]): Promise<str
   return `${prefix}.jpg`;
 }
 
-/** The log line that records which pictures a panorama used. */
-function usedLine(first: MediaFile, pictures: readonly Picture[]): string {
-  const previews = pictures.filter((p) => p.fromPreview).length;
-  const jpegs = pictures.length - previews;
-  const count = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? '' : 's'}`;
-  let from = 'camera JPEGs';
-  if (previews > 0) from = `${count(jpegs, 'camera JPEG')} and ${count(previews, 'RAW preview')}`;
-  return `Panorama: ${first.relpath} from ${pictures.length} pictures (${from})`;
-}
+/**
+ * Whether a path can be written into a Hugin project: the project holds picture names as `n"<name>"` lines, so a double quote or a
+ * line break in a name or a folder (the work folder is named after the first picture) would corrupt it. Spaces and every other
+ * character are fine (proven in the Linux lane).
+ */
+const fitsProject = (file: string): boolean => !/["\r\n]/.test(file);
 
-/** Copies the first picture's metadata onto the panorama; exiftool failing is a warning, and the good panorama stays without the metadata. */
-async function copyMetadata(job: Job, first: MediaFile, out: string, ctx: ExportContext): Promise<void> {
+/** Gives a picture cut out of a RAW the RAW's lens and orientation (it has none of its own); exiftool failing is a warning. */
+async function lensOnto(job: Job, raw: MediaFile, image: string, ctx: ExportContext): Promise<void> {
   try {
-    await job.deps.exiftoolWrite(out, copyArgs(first.path));
+    await job.deps.exiftoolWrite(image, lensArgs(raw.path));
   } catch (e) {
-    ctx.log('warn', `Panorama: the metadata of ${first.relpath} could not be copied onto the panorama, which has none of it: ${messageOf(e)}`);
+    ctx.log('warn', `Panorama: the lens and orientation of ${raw.relpath} could not be copied onto its preview, so Hugin may place it wrongly: ${messageOf(e)}`);
   }
 }
 
-/** What a stitch made: the picture, and the members of the group it used (R570). */
-interface Stitched {
-  file: MediaFile;
-  used: MediaFile[];
+/** Runs the chain over the sequence's pictures into `run.out`; the work `mergeInto` runs in its scratch folder. */
+async function stitch(job: Job, run: MergeRun, scratch: string): Promise<MediaFile[] | undefined> {
+  const { group, out, bar, ctx } = run;
+  const first = group[0]!;
+  const { shots, unusable } = await shotsOf({ deps: job.deps, labels: LABELS, ctx, prepare: (raw, image) => lensOnto(job, raw, image, ctx) }, group, scratch);
+  if (unusable.length > 0) return passThrough(LABELS, group, `${unusable.join(', ')} gives no picture Hugin reads (a RAW with no embedded JPEG, a video, or a format it cannot decode)`, bar, ctx);
+  const stitched = await runChain({ job, first, scratch, bar, ctx }, shots);
+  if (!(await stat(stitched).catch(() => undefined))?.isFile()) throw new Error('hugin_executor wrote no picture');
+  await rename(stitched, out);
+  await copyMetadata(job.deps, LABELS, first, out, ctx, 1);
+  ctx.log('info', usedLine(LABELS, first, shots));
+  return shots.map((shot) => shot.member);
 }
 
 /** Stitches the sequence; undefined when it passes through. A throw fails the sequence (the half-made output and the scratch folder are removed). */
-async function derive(job: Job, group: readonly MediaFile[], ctx: ExportContext): Promise<Stitched | undefined> {
+async function derive(job: Job, group: readonly MediaFile[], ctx: ExportContext): Promise<Merged | undefined> {
   const first = group[0]!;
-  const bar: Bar = { total: group.reduce((sum, f) => sum + f.size, 0), reported: 0, current: first.relpath };
+  const bar = barOf(group);
   // A RAW+JPEG pair is one picture: fewer than two stems is no sequence.
-  if (new Set(group.map((f) => stemKey(f.relpath))).size < 2) return passThrough(group, 'a panorama needs at least two different pictures', bar, ctx);
-  const out = outputPath(first, ctx, job);
-  const scratch = scratchOf(out);
-  if (![...group.map((f) => f.path), out].every(fitsProject)) return passThrough(group, 'a double quote or a line break in a name cannot be written into a Hugin project (panoramas do not support such names)', bar, ctx);
-  // The tools skip nothing quietly, but a picture that is gone should fail the sequence with the file's name, not a tool's message.
-  await Promise.all(group.map((f) => access(f.path)));
-  await rm(scratch, { recursive: true, force: true });
-  await mkdir(scratch, { recursive: true });
-  await rm(out, { force: true });
-  let made = false;
-  let used: MediaFile[] = [];
-  try {
-    const { pictures, unusable } = await picturesOf(job, group, scratch, ctx);
-    if (unusable.length > 0) return passThrough(group, `${unusable.join(', ')} gives no picture Hugin reads (a RAW with no embedded JPEG, a video, or a format it cannot decode)`, bar, ctx);
-    const stitched = await runChain({ job, first, scratch, bar, ctx }, pictures);
-    if (!(await stat(stitched).catch(() => undefined))?.isFile()) throw new Error('hugin_executor wrote no picture');
-    await rename(stitched, out);
-    await copyMetadata(job, first, out, ctx);
-    ctx.log('info', usedLine(first, pictures));
-    used = pictures.map((p) => p.member);
-    made = true;
-  } finally {
-    // A cancel or a failure leaves no half-made picture to be offered to the exporters; the intermediates always go.
-    await rm(scratch, { recursive: true, force: true });
-    if (!made) await rm(out, { force: true });
-  }
-  advance(bar, ctx, 1);
-  const { size } = await stat(out);
-  const file: MediaFile = { ...first, path: out, relpath: relpathOf(first), size, kind: 'photo', variant: PANORAMA_VARIANT, taken: first.taken, taken_at: first.taken_at };
-  return { file, used };
-}
-
-/**
- * What the sequence gives back: the members the stitch used, then the panorama. The stage keeps or drops exactly those by
- * `keep_original` (R570); a member not handed back is left as it is. A throw before that leaves every original flowing on.
- */
-async function* transformGroup(job: Job, group: MediaFile[], ctx: ExportContext): AsyncGenerator<MediaFile> {
-  if (group.length === 0 || ctx.cancelled()) return;
-  const stitched = await derive(job, group, ctx);
-  if (stitched === undefined) return;
-  yield* stitched.used;
-  if (ctx.cancelled()) {
-    await rm(stitched.file.path, { force: true });
-    return;
-  }
-  yield stitched.file;
+  if (new Set(group.map((f) => stemKey(f.relpath))).size < 2) return passThrough(LABELS, group, 'a panorama needs at least two different pictures', bar, ctx);
+  // `<workDir>/panorama-<instance>/<folders>/<EXT>/<variant or original>/<stem>.panorama.jpg`, the same every run (overwritten; R564).
+  const out = derivedPath(ctx, PANORAMA_TYPE, job.instanceId, first, '.panorama.jpg');
+  if (![...group.map((f) => f.path), out].every(fitsProject)) return passThrough(LABELS, group, 'a double quote or a line break in a name cannot be written into a Hugin project (panoramas do not support such names)', bar, ctx);
+  const run: MergeRun = { group, out, relpath: relpathWith(first, '.panorama.jpg'), variant: PANORAMA_VARIANT, bar, ctx };
+  return mergeInto(run, (scratch) => stitch(job, run, scratch));
 }
 
 function makeTransformer(instanceId: string, config: PanoramaConfig, deps: PanoramaDeps): Transformer {
   const job: Job = { instanceId, config, deps };
   return {
-    transform: (files, ctx) => transformGroup(job, files, ctx),
+    transform: (files, ctx) => yieldMerge(files, ctx, () => derive(job, files, ctx)),
   };
 }
 
@@ -468,7 +330,7 @@ export type PanoramaTransformerType = TransformerType<typeof PanoramaConfigSchem
 
 /** The panorama; `overrides` replace what a unit test cannot have (a RAW with an embedded preview, exiftool on a stub file). */
 export function createPanoramaTransformer(overrides: Partial<PanoramaDeps> = {}): PanoramaTransformerType {
-  const deps: PanoramaDeps = { ...defaultDeps, ...overrides };
+  const deps = mergeDeps(overrides);
   return {
     pluginKind: 'transformer',
     typeId: PANORAMA_TYPE,
