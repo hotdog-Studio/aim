@@ -30,6 +30,10 @@ describe('plugin type guards', () => {
     expect(isExporterType({ ...exporter, validate: async () => [] })).toBe(true);
     expect(isExporterType({ ...exporter, validate: 'yes' })).toBe(false);
   });
+  it('accepts an exporter type with a hint, and refuses one whose hint is not a string (R596)', () => {
+    expect(isExporterType({ ...exporter, hint: 'Put this last' })).toBe(true);
+    expect(isExporterType({ ...exporter, hint: 42 })).toBe(false);
+  });
   it('checks pluginKind per guard', () => {
     expect(isTransformerType(exporter)).toBe(false);
     expect(isNotifierType({ ...exporter, pluginKind: 'notifier' })).toBe(true);

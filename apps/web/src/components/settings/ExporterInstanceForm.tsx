@@ -10,7 +10,7 @@ import { mergedGroup, patchedTransform } from '../../lib/settings-form.ts';
 import { linesOf, messagesAt, textOf } from '../../lib/schema-form.ts';
 import { Checkbox } from '../ui/Checkbox.tsx';
 import { Field } from '../ui/Field.tsx';
-import { FIELD_ERROR } from '../ui/text.ts';
+import { FIELD_ERROR, HINT } from '../ui/text.ts';
 import { GroupFields } from './GroupFields.tsx';
 import { LayoutEditor } from './LayoutEditor.tsx';
 import { SchemaForm } from './SchemaForm.tsx';
@@ -119,7 +119,7 @@ function TransformFilter({
 }
 
 /**
- * One pipeline instance's settings: its config, generated from the type's JSON Schema; for a
+ * One pipeline instance's settings: the type's hint when it has one (R596), its config, generated from the type's JSON Schema; for a
  * transform, the filter; and a Test button when the type supports one, which tests the config as
  * held here (masked secrets included) under the instance's id, so the server restores the saved
  * secrets (R66).
@@ -148,6 +148,7 @@ export function ExporterInstanceForm<T extends ExporterInstance>({
   const setConfig = (config: Record<string, unknown>): void => onChange({ ...instance, config });
   return (
     <div className="space-y-2">
+      {plugin.hint && <p className={HINT}>{plugin.hint}</p>}
       {layout && (
         <LayoutEditor value={instance.config} errors={errors} pathPrefix={`${prefix}.config`} fields={layout.fields} onChange={setConfig} />
       )}

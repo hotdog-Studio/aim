@@ -28,6 +28,15 @@ const immich = plugin({
   builtin: false,
   schema: { type: 'object', properties: { url: { type: 'string' }, api_key: { type: 'string', secret: true } } },
 });
+const HINT_TEXT = "Put this instance last in the order so it can list every earlier destination's results";
+const manifest = plugin({
+  kind: 'exporter',
+  typeId: 'manifest',
+  displayName: 'Manifest',
+  supportsTest: true,
+  hint: HINT_TEXT,
+  schema: { type: 'object', properties: { root: { default: '/import', type: 'string' } } },
+});
 const heic = plugin({
   kind: 'transformer',
   typeId: 'heic',
@@ -42,7 +51,7 @@ const timelapse = plugin({
   schema: { type: 'object', properties: { fps: { default: 24, type: 'integer', minimum: 1, maximum: 120 } } },
 });
 const merge = plugin({ kind: 'transformer', typeId: 'merge', displayName: 'Merge', groups: true });
-const plugins = [folder, immich, heic, timelapse, merge];
+const plugins = [folder, immich, manifest, heic, timelapse, merge];
 
 const lapse: TransformInstance = {
   id: 'lapse',
@@ -65,6 +74,7 @@ const photos: ExporterInstance = {
   order: 1,
   config: { url: 'http://immich.lan', api_key: '••••1a2b' },
 };
+const tally: ExporterInstance = { id: 'tally', type: 'manifest', name: 'Tally', enabled: true, order: 2, config: { root: '/mnt/nas' } };
 const jpg: TransformInstance = {
   id: 'jpg',
   type: 'heic',
@@ -186,6 +196,16 @@ describe('<PipelineList>', () => {
         expect(exporters[2]!.id).to.match(/^immich-[0-9a-f]{6}$/);
       });
     cy.get('li[aria-label="Immich"]').should('exist');
+  });
+
+  it('shows a type’s hint as help text under the instance’s header, and nothing for a type with no hint (R596)', () => {
+    mount({ exporters: [nas, tally] });
+    cy.get(row('Tally')).contains('p', HINT_TEXT).should('be.visible').then(($hint) => {
+      const name = $hint.closest('li').find('input').first()[0]!;
+      expect($hint[0]!.getBoundingClientRect().top, 'the hint below the header').to.be.greaterThan(name.getBoundingClientRect().bottom);
+    });
+    cy.get(row('NAS')).should('not.contain.text', 'Put this instance last');
+    cy.get(row('NAS')).find('p').should('not.exist');
   });
 
   it('lets a transform apply to audio, which it does not by default', () => {

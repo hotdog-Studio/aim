@@ -91,7 +91,10 @@ export interface ExporterType<C extends z.ZodType = z.ZodType> { pluginKind: 'ex
    * kind it does not take and owes no result for it; a file no instance of the job takes is skipped as `not_taken`.
    */
   takes?: readonly MediaKind[];
-  supportsTest?: boolean; create(instanceId: string, config: z.infer<C>): Exporter;
+  supportsTest?: boolean;
+  /** A sentence the Settings page shows under each instance's header (R596): how to use the type well, such as where it belongs in the order. */
+  hint?: string;
+  create(instanceId: string, config: z.infer<C>): Exporter;
   /**
    * Optional (R588): problems with a config that passed its schema, judged against the settings being saved (the script exporter's
    * script must be under the scripts folder). Called by `POST /settings/validate` for every instance of the type; empty when all is
@@ -193,7 +196,7 @@ export type PluginKind = 'exporter' | 'transformer' | 'notifier' | 'source';
 /** A plugin file that failed to load, or a type whose config schema cannot be described. */
 export interface PluginLoadError { file: string; error: string }
 /** A plugin type as the worker's `GET /plugins` describes it; `schema` is its config's input JSON Schema, secret fields marked `secret: true`; `capabilities` is a source type's (absent for the other kinds); `groups` a transform type's, when it takes groups (R538). */
-export interface PluginDescription { kind: PluginKind; typeId: string; displayName: string; schema: Record<string, unknown>; producesLocalCopy: boolean; supportsTest: boolean; builtin: boolean; capabilities?: SourceCapabilities; groups?: true | GroupDefaults }
+export interface PluginDescription { kind: PluginKind; typeId: string; displayName: string; schema: Record<string, unknown>; producesLocalCopy: boolean; supportsTest: boolean; builtin: boolean; hint?: string; capabilities?: SourceCapabilities; groups?: true | GroupDefaults }
 
 function isPluginOfKind(x: unknown, kind: string): boolean {
   if (typeof x !== 'object' || x === null || Array.isArray(x)) return false;
@@ -205,8 +208,8 @@ function isPluginOfKind(x: unknown, kind: string): boolean {
     && typeof config === 'object' && config !== null && typeof config.safeParse === 'function'
     && typeof o.create === 'function';
 }
-/** An exporter type may also have a `validate` hook, a function when present (R588). */
-export function isExporterType(x: unknown): x is ExporterType { return isPluginOfKind(x, 'exporter') && hasOptionalFunction(x, 'validate'); }
+/** An exporter type may also have a `validate` hook, a function when present (R588), and a `hint`, a string when present (R596). */
+export function isExporterType(x: unknown): x is ExporterType { return isPluginOfKind(x, 'exporter') && hasOptionalFunction(x, 'validate') && hasOptionalString(x, 'hint'); }
 /** A transformer type may also have a `validate` hook, a function when present. */
 export function isTransformerType(x: unknown): x is TransformerType {
   return isPluginOfKind(x, 'transformer') && hasOptionalFunction(x, 'validate') && hasValidGroups(x);
@@ -215,6 +218,10 @@ export function isTransformerType(x: unknown): x is TransformerType {
 function hasValidGroups(x: unknown): boolean {
   const groups = (x as Record<string, unknown>).groups;
   return groups === undefined || groups === true || GroupSettingsSchema.safeParse(groups).success;
+}
+function hasOptionalString(x: unknown, key: string): boolean {
+  const value = (x as Record<string, unknown>)[key];
+  return value === undefined || typeof value === 'string';
 }
 function hasOptionalFunction(x: unknown, key: string): boolean {
   const value = (x as Record<string, unknown>)[key];

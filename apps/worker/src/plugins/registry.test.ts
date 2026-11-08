@@ -77,6 +77,17 @@ describe('PluginRegistry', () => {
     for (const e of errors as Array<{ message: string }>) expect(e.message).toBeTruthy();
   });
 
+  it('describes an exporter type\'s hint, and leaves it out for one that has none and for other kinds (R596)', () => {
+    const reg = new PluginRegistry();
+    reg.register({ ...sampleExporter, hint: 'Put this last' }, true);
+    reg.register({ ...sampleExporter, typeId: 'plain' }, true);
+    reg.register(sampleNotifier);
+    const described = reg.describe();
+    expect(described.find((d) => d.typeId === 'sample' && d.kind === 'exporter')?.hint).toBe('Put this last');
+    expect(described.find((d) => d.typeId === 'plain')).not.toHaveProperty('hint');
+    expect(described.find((d) => d.kind === 'notifier')).not.toHaveProperty('hint');
+  });
+
   it('describes registered types with an input JSON schema', () => {
     const reg = new PluginRegistry();
     reg.register(sampleExporter, true);
@@ -333,10 +344,17 @@ describe('loadDropIns', () => {
 });
 
 describe('builtinRegistry', () => {
-  it('registers the webhook and the script as built-in exporters with a Test button, after rclone (Task 113)', () => {
+  it('registers the webhook, the script and the manifest as built-in exporters with a Test button, after rclone (Tasks 113, 114)', () => {
     const exporters = builtinRegistry().describe().filter((d) => d.kind === 'exporter');
-    expect(exporters.map((d) => d.typeId)).toEqual(['folder', 'immich', 'immich-cli', 'rclone', 'webhook', 'script']);
-    expect(exporters.slice(4).map((d) => [d.builtin, d.supportsTest, d.producesLocalCopy])).toEqual([[true, true, false], [true, true, false]]);
+    expect(exporters.map((d) => d.typeId)).toEqual(['folder', 'immich', 'immich-cli', 'rclone', 'webhook', 'script', 'manifest']);
+    expect(exporters.slice(4).map((d) => [d.builtin, d.supportsTest, d.producesLocalCopy])).toEqual([[true, true, false], [true, true, false], [true, true, false]]);
+  });
+
+  it('describes the manifest with its hint and no other built-in exporter with one (R596)', () => {
+    const exporters = builtinRegistry().describe().filter((d) => d.kind === 'exporter');
+    expect(exporters.filter((d) => d.hint !== undefined).map((d) => [d.typeId, d.hint])).toEqual([
+      ['manifest', "Put this instance last in the order so it can list every earlier destination's results"],
+    ]);
   });
 
   it('registers the card reader, the camera, the drop folder and an rclone remote as built-in sources with their capabilities', () => {
