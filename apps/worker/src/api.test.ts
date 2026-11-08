@@ -12,6 +12,8 @@ import type { UploadCheck } from '@aim/core/upload';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { parseContentRange } from './api.ts';
+import { setCommandExists, setRcdProvider } from './exporters/rclone.ts';
+import type { RcClient } from './rclone/flags.ts';
 import { ChunkRangeError } from './errors.ts';
 import { DirSession } from './sources/dir-session.ts';
 
@@ -438,6 +440,23 @@ describe('settings routes', () => {
     expect(await res.json()).toEqual({
       errors: [{ path: 'sources.0.config.dir', message: `exporter NAS root ${root} overlaps the drop folder ${inside}` }],
     });
+  });
+
+  it("POST /settings/validate refuses an rclone source whose remote rclone.conf lacks, at its remote field, through the source's async hook (R496)", async () => {
+    worker = await startWorker();
+    setCommandExists(() => Promise.resolve(true));
+    setRcdProvider(() => ({ ensure: async () => undefined, listRemotes: async () => ['sftp'] }) as unknown as RcClient);
+    try {
+      const rclone = (id: string, remote: string) => ({ id, type: 'rclone', name: id, config: { remote } });
+      const res = await worker.post('/settings/validate', { sources: [rclone('nas', 'sftp'), rclone('lost', 'gone')] });
+      expect(await res.json()).toEqual({ errors: [{ path: 'sources.1.config.remote', message: 'Unknown rclone remote "gone"' }] });
+      setCommandExists(() => Promise.resolve(false));
+      const missing = await worker.post('/settings/validate', { sources: [rclone('lost', 'gone')] });
+      expect(await missing.json()).toEqual({ errors: [] });
+    } finally {
+      setCommandExists(null);
+      setRcdProvider(null);
+    }
   });
 
   it('POST /settings/validate checks no root against a drop folder while none is set', async () => {

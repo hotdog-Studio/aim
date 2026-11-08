@@ -4,13 +4,15 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from '
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { DeviceInfo, Materialized, SourceFile, SourceSession } from '@aim/core/plugins';
+import { AppSettingsSchema } from '@aim/core/settings';
+import { PluginRegistry } from '../plugins/registry.ts';
 import { startRcloneFixture } from '../../test/helpers/rclone.ts';
 import type { RcloneFixture } from '../../test/helpers/rclone.ts';
 import { NO_RCD, NOT_INSTALLED, setCommandExists, setRcdProvider } from '../exporters/rclone.ts';
 import type { RcClient } from '../rclone/flags.ts';
 import type { ListItem } from '../rclone/rcd.ts';
 import { commandExists } from '../sys.ts';
-import { RCLONE_CAPABILITIES, RcloneSource, RcloneSourceConfigSchema, rcloneSourceType } from './rclone.ts';
+import { RCLONE_CAPABILITIES, RcloneSource, RcloneSourceConfigSchema, rcloneSourceType, unknownRemoteProblems } from './rclone.ts';
 import type { RcloneSourceConfig, RcloneSourceDeps, Timer } from './rclone.ts';
 
 const MOD = '2026-10-23T14:30:12.000000000Z';
@@ -268,6 +270,65 @@ describe('the rclone source type', () => {
 
   it('fills the remote select from rclone/remotes', () => {
     expect(RcloneSourceConfigSchema.shape.remote.meta()).toMatchObject({ options: 'rclone/remotes' });
+  });
+});
+
+describe('the rclone source type checks its remote when settings are saved (R496)', () => {
+  const settings = AppSettingsSchema.parse({});
+  const checked = (remote: string) => rcloneSourceType.validate!(RcloneSourceConfigSchema.parse({ remote }), settings);
+
+  beforeEach(() => {
+    setCommandExists(() => Promise.resolve(true));
+    setRcdProvider(() => fake);
+  });
+
+  it('answers a problem on the remote field for a name rclone.conf does not have', async () => {
+    expect(await checked('nope')).toEqual([{ path: 'remote', message: 'Unknown rclone remote "nope"' }]);
+  });
+
+  it('answers nothing for a remote it has', async () => {
+    expect(await checked('sftp')).toEqual([]);
+  });
+
+  it('starts rcd before it asks for the remotes', async () => {
+    await checked('sftp');
+    expect(fake.ensure.mock.invocationCallOrder[0]).toBeLessThan(fake.listRemotes.mock.invocationCallOrder[0]!);
+  });
+
+  it('answers nothing when rclone is not installed: a save never fails because the tool is missing', async () => {
+    setCommandExists(() => Promise.resolve(false));
+    expect(await checked('nope')).toEqual([]);
+    expect(fake.listRemotes).not.toHaveBeenCalled();
+  });
+
+  it('answers nothing when no rcd is set up in this process', async () => {
+    setRcdProvider(null);
+    expect(await checked('nope')).toEqual([]);
+  });
+
+  it('answers nothing when rcd cannot start', async () => {
+    fake.ensure.mockRejectedValueOnce(new Error('rclone rcd could not start: spawn rclone ENOENT'));
+    expect(await checked('nope')).toEqual([]);
+  });
+
+  it('answers nothing when the remote list cannot be read', async () => {
+    fake.listRemotes.mockRejectedValueOnce(new Error('rc call failed'));
+    expect(await checked('nope')).toEqual([]);
+  });
+
+  it('answers nothing when rcd does not answer within its bound', async () => {
+    fake.listRemotes.mockImplementation(() => new Promise<never>(() => undefined));
+    const problems = unknownRemoteProblems('nope', timers.schedule, 20);
+    await timers.expire('the remote list');
+    expect(await problems).toEqual([]);
+  });
+
+  it('is asked by the settings check with the instance config, like any source hook', async () => {
+    const reg = new PluginRegistry();
+    reg.register(rcloneSourceType, true);
+    expect(await reg.validateInstanceConfig('source', 'rclone', { remote: 'nope' }, settings)).toEqual([
+      { path: 'remote', message: 'Unknown rclone remote "nope"' },
+    ]);
   });
 });
 

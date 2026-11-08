@@ -2,9 +2,9 @@ import { createHash } from 'node:crypto';
 import { mkdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
-import type { DeviceInfo, Materialized, Source, SourceCapabilities, SourceFile, SourceSession, SourceType } from '@aim/core/plugins';
+import type { DeviceInfo, Materialized, Source, SourceCapabilities, SourceConfigProblem, SourceFile, SourceSession, SourceType } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
-import { NO_RCD, NOT_INSTALLED, REMOTE_NAME, installedRcd, rcloneInstalled } from '../exporters/rclone.ts';
+import { NO_RCD, NOT_INSTALLED, REMOTE_NAME, installedRcd, rcloneInstalled, unknownRemote } from '../exporters/rclone.ts';
 import type { RcClient } from '../rclone/flags.ts';
 import type { ListItem } from '../rclone/rcd.ts';
 import { compareCodeUnits } from './walk.ts';
@@ -558,6 +558,32 @@ class RcloneSession implements SourceSession {
   }
 }
 
+/** How long a save waits for rclone's answer about the remote before it lets the save through (R496). */
+const VALIDATE_TIMEOUT_MS = 10_000;
+
+/**
+ * The save-time check of the remote (R496): a name `rclone.conf` lacks is a problem on the `remote` field, as the first poll would
+ * report it. Anything else (rclone not installed, rcd not started, no answer in time) is no problem here: a save never fails
+ * because the tool is missing or slow, and the first poll says so as it does today.
+ */
+export async function unknownRemoteProblems(
+  remote: string,
+  timer: Timer = realTimer,
+  ms = VALIDATE_TIMEOUT_MS,
+): Promise<SourceConfigProblem[]> {
+  try {
+    const check = async (): Promise<string | undefined> => {
+      if (!(await rcloneInstalled())) return undefined;
+      const rcd = installedRcd();
+      return rcd === undefined ? undefined : unknownRemote(rcd, remote);
+    };
+    const message = await bounded(check(), ms, 'the remote list', timer);
+    return message === undefined ? [] : [{ path: 'remote', message }];
+  } catch {
+    return [];
+  }
+}
+
 /** The built-in source type `rclone`: registered by `builtinSourceTypes`. */
 export const rcloneSourceType: SourceType<typeof RcloneSourceConfigSchema> = {
   pluginKind: 'source',
@@ -566,4 +592,5 @@ export const rcloneSourceType: SourceType<typeof RcloneSourceConfigSchema> = {
   config: RcloneSourceConfigSchema,
   capabilities: RCLONE_CAPABILITIES,
   create: (instanceId, config, deps) => new RcloneSource({ config, instance: instanceId, log: deps.log }),
+  validate: (config) => unknownRemoteProblems(config.remote),
 };

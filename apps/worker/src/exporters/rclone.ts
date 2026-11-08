@@ -150,7 +150,7 @@ const flagProblems = (flags: string[]): string[] =>
   flags.filter((f) => !isAllowedFlag(f)).map((f) => `${FLAG_NOT_ALLOWED}: ${f}`);
 
 /** Starts rcd; why `remote` cannot be used when rclone.conf has no remote of that name. */
-async function unknownRemote(rcd: RcClient, remote: string): Promise<string | undefined> {
+export async function unknownRemote(rcd: RcClient, remote: string): Promise<string | undefined> {
   await rcd.ensure();
   const remotes = await rcd.listRemotes();
   return remotes.includes(remote) ? undefined : `Unknown rclone remote "${remote}"`;
