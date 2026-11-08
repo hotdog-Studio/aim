@@ -205,8 +205,10 @@ async function planFor(files: MediaFile[], targets: Targets, ctx: ExportContext)
     files: all,
   };
   if (fresh.length > 0) return { listed, manifest };
-  const missing: string[] = [];
-  for (const file of pathsOf(targets)) if (!(await exists(file))) missing.push(file);
+  // The stats are independent of one another, and Promise.all keeps the paths in order.
+  const paths = pathsOf(targets);
+  const present = await Promise.all(paths.map(exists));
+  const missing = paths.filter((_file, i) => !present[i]);
   return missing.length > 0 ? { listed, manifest, only: missing } : { listed };
 }
 

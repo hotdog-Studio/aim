@@ -28,11 +28,12 @@ const unescaped = (cell: string): string => (cell.startsWith("'") && FORMULA_STA
 
 /** `text` with each of `chars` as `%XX`, and `%` itself, so `decoded` gets it back. */
 const escaped = (text: string, chars: string): string =>
-  text.replaceAll(new RegExp(`[%${chars}]`, 'g'), (c) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`);
-const decoded = (text: string): string => text.replaceAll(/%([0-9A-F]{2})/g, (_m, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+  text.replaceAll(new RegExp(`[%${chars}]`, 'g'), (c) => `%${c.codePointAt(0)!.toString(16).toUpperCase().padStart(2, '0')}`);
+const decoded = (text: string): string => text.replaceAll(/%([0-9A-F]{2})/g, (_m, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16)));
 
 function locationText(l: ManifestLocation): string {
-  const verified = l.verified === undefined ? '' : `:${l.verified ? 'verified' : 'unverified'}`;
+  const flag = l.verified ? 'verified' : 'unverified';
+  const verified = l.verified === undefined ? '' : `:${flag}`;
   const where = l.location === undefined ? '' : `@${escaped(l.location, ';')}`;
   return `${escaped(l.exporter_id, '=;')}=${l.status}${verified}${where}`;
 }

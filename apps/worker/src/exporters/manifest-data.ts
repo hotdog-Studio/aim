@@ -50,11 +50,21 @@ export interface JobManifest {
 const nameOf = (file: Pick<MediaFile, 'relpath' | 'variant'>): string => (file.variant === undefined ? file.relpath : `${file.relpath}/${file.variant}`);
 
 /**
+ * UTF-16 code-unit order, the order of a plain `.sort()`. Not `localeCompare`: the idempotency key must give the same bytes under every
+ * locale and ICU build.
+ */
+function compareCodeUnits(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+/**
  * The hex SHA-256 of `<job id>\n` and the sorted `relpath[/variant]` list joined by `\n` (R593): the same job and file list give the
  * same key, however the files are ordered, so a receiver can answer a repeat with 208 or 409.
  */
 export function idempotencyKey(jobId: number, files: ReadonlyArray<Pick<MediaFile, 'relpath' | 'variant'>>): string {
-  const names = files.map(nameOf).sort();
+  const names = files.map(nameOf).sort(compareCodeUnits);
   return createHash('sha256').update(`${jobId}\n${names.join('\n')}`).digest('hex');
 }
 

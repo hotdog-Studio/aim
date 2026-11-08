@@ -124,7 +124,7 @@ async function toolCheck(tool, args, expected) {
 
 /** Every tool a transform needs, one after the other: each one's container is quick and the first failure is the report. */
 async function checkTools() {
-  for (const [tool, args, expected] of TOOLS) await toolCheck(tool, args, expected);
+  for (const [tool, args, expected] of TOOLS) await toolCheck(tool, args, expected); // NOSONAR one container at a time by design: ordered log lines, and the first failure is the report
 }
 
 /** A Next HTML page (a 404) runs to kilobytes of markup; its head says enough. */

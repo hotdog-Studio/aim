@@ -60,19 +60,22 @@ const RENAME_RETRY_CODES = new Set(['EACCES', 'EPERM', 'EBUSY']);
 const sleepFor = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Renames, retrying a denied rename with a growing wait: the bind-mount race of the e2e stack on Windows. */
-async function renameWithRetry(deps: TestHookDeps, from: string, to: string): Promise<void> {
+function renameWithRetry(deps: TestHookDeps, from: string, to: string): Promise<void> {
   const move = deps.rename ?? rename;
   const sleep = deps.sleep ?? sleepFor;
-  for (const wait of RENAME_BACKOFF_MS) {
+  // One attempt, then (on a denied rename with a wait left) the next after its wait: a recursion, since each retry needs the one before.
+  const attempt = async (n: number): Promise<void> => {
     try {
-      return await move(from, to);
+      await move(from, to);
     } catch (err) {
+      const wait = RENAME_BACKOFF_MS[n];
       const code = (err as NodeJS.ErrnoException).code;
-      if (code === undefined || !RENAME_RETRY_CODES.has(code)) throw err;
+      if (wait === undefined || code === undefined || !RENAME_RETRY_CODES.has(code)) throw err;
+      await sleep(wait);
+      await attempt(n + 1);
     }
-    await sleep(wait);
-  }
-  await move(from, to);
+  };
+  return attempt(0);
 }
 
 /** The reason `/test/reset` fails the jobs it finds running with. */
