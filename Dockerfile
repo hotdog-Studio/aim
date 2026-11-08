@@ -16,7 +16,7 @@ FROM node:24-bookworm-slim AS deps
 WORKDIR /app
 # better-sqlite3, sharp and @node-rs/argon2 install prebuilt linux binaries. The toolchain below is the
 # fallback for better-sqlite3 only: its postinstall downloads a prebuilt from GitHub release assets and
-# compiles from source when that fails (R554). Only this stage has it; the runtime image does not.
+# compiles from source when that fails (R554). Only the build stages have it; the runtime image does not.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates python3 make g++ \
  && rm -rf /var/lib/apt/lists/*
@@ -39,7 +39,13 @@ RUN pnpm --filter @aim/web build
 RUN pnpm --filter @aim/worker build
 # --legacy: pnpm 10's deploy otherwise wants inject-workspace-packages, which would stop dev
 # from seeing @aim/core edits live. --prod leaves tsup, msw and the other dev tools behind.
-RUN pnpm --filter @aim/worker deploy --prod --legacy /out/worker
+# The deploy re-runs better-sqlite3's install; when its prebuilt download fails, node-gyp compiles here
+# (R554). Keep only the compiled module, as the prebuilt path would: the objects, makefiles and the
+# static sqlite3.a (about 18 MB) must not ship in the runtime layer.
+RUN pnpm --filter @aim/worker deploy --prod --legacy /out/worker \
+ && find /out/worker/node_modules/.pnpm -path '*/better-sqlite3/build/*' -type f \
+      ! -path '*/build/Release/better_sqlite3.node' -delete \
+ && find /out/worker/node_modules/.pnpm -path '*/better-sqlite3/build/*' -depth -type d -empty -delete
 
 # ── runtime ──────────────────────────────────────────────────────────────────────────────────────
 FROM node:24-bookworm-slim
