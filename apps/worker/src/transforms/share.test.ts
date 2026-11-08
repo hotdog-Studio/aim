@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { MediaFile, Transformer } from '@aim/core/plugins';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
-import { p3Jpeg, PHONE_TAGS, png, quadrantJpeg, srgbJpeg, tagsOf, writeTags } from '../../test/helpers/share-fixtures.ts';
+import { makerNoteJpeg, p3Jpeg, PHONE_TAGS, PLACE_KEYS, png, quadrantJpeg, srgbJpeg, tagsOf, writeTags } from '../../test/helpers/share-fixtures.ts';
 import { endExiftool } from '../dates.ts';
 import { createShareTransformer, isTakenFormat, shareCopyArgs, ShareConfigSchema, shareTransformer } from './share.ts';
 
@@ -54,6 +54,10 @@ async function copyOf(file: MediaFile, config: Record<string, unknown> = {}): Pr
 /** The names of the tags under the given group prefixes. */
 const tagNames = (tags: Record<string, unknown>, ...groups: string[]): string[] =>
   Object.keys(tags).filter((key) => groups.some((g) => key.startsWith(`${g}:`)));
+
+/** Keys of `tags` that name a place, under any group (the composite GPS values excluded: they are derived on reading). */
+const placeKeysOf = (tags: Record<string, unknown>): string[] =>
+  Object.keys(tags).filter((k) => /:(GPS|City|State|Province|Country|Location|ContentLocation|Sub-location)/i.test(k) && !k.startsWith('Composite:'));
 
 /** The photo with the phone's tags, then the copy of it. */
 async function phonePhoto(image: Buffer, relpath = 'DCIM/100APPLE/IMG_0001.JPG'): Promise<MediaFile> {
@@ -110,9 +114,16 @@ describe('shareCopyArgs', () => {
 
   it('with remove_location also excludes the GPS tags and the place names of IPTC and XMP, by bare name', () => {
     const excluded = shareCopyArgs('/card/IMG.JPG', true).flatMap((a, i, all) => (all[i - 1] === '-x' ? [a] : []));
-    for (const tag of ['GPS*', 'Location*', 'City', 'State', 'Country', 'Country-PrimaryLocationName', 'Sub-location']) {
+    for (const tag of ['GPS*', 'Location*', 'ContentLocation*', 'City', 'State', 'Country', 'Country-PrimaryLocationName', 'Sub-location', 'MakerNotes']) {
       expect(excluded).toContain(tag);
     }
+  });
+
+  it('copies the maker notes only when the place is kept', () => {
+    const excluded = (removeLocation: boolean): string[] =>
+      shareCopyArgs('/card/IMG.JPG', removeLocation).flatMap((a, i, all) => (all[i - 1] === '-x' ? [a] : []));
+    expect(excluded(true)).toContain('MakerNotes');
+    expect(excluded(false)).not.toContain('MakerNotes');
   });
 });
 
@@ -162,24 +173,35 @@ describe('a Display P3 photo from a phone', () => {
   it('loses the place from the XMP and the IPTC too, and keeps the rest of them', async () => {
     const file = await phonePhoto(await p3Jpeg());
     const tags = await tagsOf((await copyOf(file)).path!);
-    const placeKeys = Object.keys(tags).filter((k) => /:(GPS|City|State|Country|Location|Sub-location)/i.test(k) && !k.startsWith('Composite:'));
-    expect(placeKeys).toEqual([]);
-    expect(tags['IPTC:City']).toBeUndefined();
-    expect(tags['IPTC:Country-PrimaryLocationName']).toBeUndefined();
-    expect(tags['XMP-photoshop:City']).toBeUndefined();
-    expect(tags['XMP-photoshop:Country']).toBeUndefined();
+    // Every place tag the fixture writes is gone, whatever its group, and so is anything else that names a place.
+    expect(PLACE_KEYS.filter((k) => tags[k] !== undefined)).toEqual([]);
+    expect(placeKeysOf(tags)).toEqual([]);
     expect(tags['IPTC:Keywords']).toBe('holiday');
     expect(tags['XMP-dc:Subject']).toBe('holiday');
   });
 
-  it('keeps the place when remove_location is off', async () => {
+  it('keeps every one of those place tags when remove_location is off', async () => {
     const file = await phonePhoto(await p3Jpeg());
+    const source = await tagsOf(file.path);
+    expect(PLACE_KEYS.filter((k) => source[k] === undefined)).toEqual([]);
     const tags = await tagsOf((await copyOf(file, { remove_location: false })).path!);
+    expect(PLACE_KEYS.filter((k) => tags[k] === undefined)).toEqual([]);
     expect(tags['GPS:GPSLatitude']).toBeCloseTo(51.5074, 3);
     expect(tags['GPS:GPSLongitude']).toBeCloseTo(0.1278, 3);
     expect(tags['GPS:GPSLongitudeRef']).toBe('W');
+    expect(tags['IPTC:ContentLocationName']).toBe('Louvre');
     expect(tags['IPTC:City']).toBe('London');
     expect(tags['XMP-photoshop:City']).toBe('London');
+  });
+
+  it('drops the maker note (Panasonic keeps City, State, Country and Landmark there) unless remove_location is off', async () => {
+    const file = await photoAt('DCIM/P1000001.JPG', await makerNoteJpeg());
+    expect(Object.keys(await tagsOf(file.path)).filter((k) => k.startsWith('Panasonic:')).length).toBeGreaterThan(3);
+    const removed = await tagsOf((await copyOf(file)).path!);
+    expect(Object.keys(removed).filter((k) => k.startsWith('Panasonic:') || k.startsWith('MakerNotes:'))).toEqual([]);
+    expect(removed['IFD0:Make']).toBe('Panasonic');
+    const kept = await tagsOf((await copyOf(file, { remove_location: false })).path!);
+    expect(kept['Panasonic:City']).toBe('Rio');
   });
 
   it('leaves the original untouched', async () => {
@@ -323,7 +345,7 @@ describe('what it leaves alone', () => {
     expect(out.map((f) => f.relpath)).toEqual([first.relpath, second.relpath]);
     expect(out.map((f) => f.path)).toEqual([first.path, second.path]);
     expect(ctx.logs.filter((l) => /HEIC/i.test(l))).toHaveLength(1);
-    expect(ctx.logs.join('\n')).toMatch(/after the HEIC/i);
+    expect(ctx.logs.join('\n')).toMatch(/is not copied; the HEIC\/HEIF transform's JPEG of it is/);
     expect(ctx.progressCalls.map(([, relpath]) => relpath)).toEqual([first.relpath, second.relpath]);
   });
 
@@ -331,6 +353,7 @@ describe('what it leaves alone', () => {
     const out = await run(share(), await photoAt('DCIM/IMG_0001.CR2', 'raw bytes'));
     expect(out).toHaveLength(1);
     expect(ctx.logs.filter((l) => /RAW/.test(l))).toHaveLength(1);
+    expect(ctx.logs.join('\n')).toMatch(/is not copied; the RAW\/MPO transform's JPEG of it is/);
   });
 
   it('passes a file that is no image through with one line per job, whatever its name says', async () => {
@@ -347,6 +370,37 @@ describe('what it leaves alone', () => {
     const file = await photoAt('DCIM/IMG_0005.JPG', await png(800, 600));
     const made = await copyOf(file, { long_edge: 400 });
     expect((await sharp(await readFile(made.path!)).metadata()).width).toBe(400);
+  });
+
+  it('passes a picture sharp reads the header of but cannot decode through, with one line per job', async () => {
+    // An AVIF cut short: its header boxes are whole (sharp reads the size) but the coded picture is not (libheif cannot decode it).
+    const noisy = await sharp({ create: { width: 256, height: 256, channels: 3, background: '#808080', noise: { type: 'gaussian', mean: 128, sigma: 60 } } })
+      .avif({ quality: 80, effort: 0 })
+      .toBuffer();
+    const cut = noisy.subarray(0, noisy.length - Math.floor(noisy.length / 3));
+    expect((await sharp(cut, { failOn: 'none' }).metadata()).format).toBe('heif');
+    const transformer = share();
+    const first = await photoAt('Shots/a.avif', cut);
+    const second = await photoAt('Shots/b.avif', cut);
+    const out = [...(await run(transformer, first)), ...(await run(transformer, second))];
+    expect(out.map((f) => f.path)).toEqual([first.path, second.path]);
+    expect(ctx.logs.filter((l) => /cannot be decoded/.test(l))).toHaveLength(1);
+    await expect(stat(path.join(ctx.workDir, 'share-share-1', 'Shots', 'avif', 'a.jpg'))).rejects.toThrow();
+  });
+
+  it('fails the file, not a pass-through, when writing the copy fails (a full disk)', async () => {
+    const full = createShareTransformer({
+      writeFile: () => Promise.reject(Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })),
+    });
+    const file = await photoAt('DCIM/IMG_0020.JPG', await srgbJpeg());
+    const seen: Array<Partial<MediaFile>> = [];
+    await expect(
+      (async () => {
+        for await (const made of full.create('share-1', ShareConfigSchema.parse({})).transform([file], ctx)) seen.push(made);
+      })(),
+    ).rejects.toThrow('ENOSPC');
+    expect(seen.map((f) => f.path)).toEqual([file.path]);
+    expect(ctx.logs).toEqual([]);
   });
 
   it('passes a video through without reading it', async () => {

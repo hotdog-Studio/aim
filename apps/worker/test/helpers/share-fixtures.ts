@@ -46,6 +46,50 @@ export async function quadrantJpeg(): Promise<Buffer> {
   return (await quadrants({ r: 0, g: 0, b: 255 })).jpeg({ quality: 95 }).toBuffer();
 }
 
+/**
+ * A JPEG whose EXIF holds a Panasonic maker note with the camera's own place names (`Country`, `State`, `City`, `Landmark`:
+ * `UK`, `Rio`... as short inline ASCII). exiftool refuses to create a maker note in a file that has none, so the EXIF block is
+ * built by hand (little-endian TIFF: IFD0 with `Make` and the Exif pointer, the Exif IFD with one `MakerNote`) and inserted
+ * after the SOI of a plain sharp JPEG. Offsets are counted from the start of the TIFF header.
+ */
+export async function makerNoteJpeg(): Promise<Buffer> {
+  const entry = (tag: number, type: number, count: number, value: number | string): Buffer => {
+    const b = Buffer.alloc(12);
+    b.writeUInt16LE(tag, 0);
+    b.writeUInt16LE(type, 2);
+    b.writeUInt32LE(count, 4);
+    if (typeof value === 'number') b.writeUInt32LE(value, 8);
+    else b.write(value, 8, 'latin1');
+    return b;
+  };
+  const note = (tag: number, text: string): Buffer => entry(tag, 2, text.length + 1, text);
+  const noteIfd = Buffer.concat([
+    Buffer.from([4, 0]),
+    note(0x69, 'UK'),
+    note(0x6b, 'RJ'),
+    note(0x6d, 'Rio'),
+    note(0x6f, 'Zoo'),
+    Buffer.alloc(4),
+  ]);
+  const makerNote = Buffer.concat([Buffer.from('Panasonic\0\0\0', 'latin1'), noteIfd]);
+  const make = Buffer.from('Panasonic\0', 'latin1');
+  const exifIfdAt = 8 + 2 + 2 * 12 + 4 + make.length;
+  const header = Buffer.concat([Buffer.from('II*\0', 'latin1'), Buffer.from([8, 0, 0, 0])]);
+  const ifd0 = Buffer.concat([
+    Buffer.from([2, 0]),
+    entry(0x010f, 2, make.length, 8 + 2 + 2 * 12 + 4),
+    entry(0x8769, 4, 1, exifIfdAt),
+    Buffer.alloc(4),
+    make,
+  ]);
+  const exifIfd = Buffer.concat([Buffer.from([1, 0]), entry(0x927c, 7, makerNote.length, exifIfdAt + 2 + 12 + 4), Buffer.alloc(4), makerNote]);
+  const tiff = Buffer.concat([header, ifd0, exifIfd]);
+  const app1 = Buffer.concat([Buffer.from([0xff, 0xe1, 0, 0]), Buffer.from('Exif\0\0', 'latin1'), tiff]);
+  app1.writeUInt16BE(app1.length - 2, 2);
+  const jpeg = await srgbJpeg(64, 48);
+  return Buffer.concat([jpeg.subarray(0, 2), app1, jpeg.subarray(2)]);
+}
+
 /** A plain sRGB JPEG with no metadata. */
 export function srgbJpeg(width: number = PHOTO.width, height: number = PHOTO.height): Promise<Buffer> {
   return sharp({ create: { width, height, channels: 3, background: '#2563eb' } }).jpeg().toBuffer();
@@ -82,6 +126,37 @@ export const PHONE_TAGS = [
   '-XMP-photoshop:City=London',
   '-XMP-photoshop:Country=United Kingdom',
   '-XMP-dc:Subject=holiday',
+  '-IPTC:Province-State=Greater London',
+  '-IPTC:Country-PrimaryLocationCode=GBR',
+  '-IPTC:Sub-location=Westminster',
+  '-IPTC:ContentLocationName=Louvre',
+  '-IPTC:ContentLocationCode=FRA',
+  '-XMP-photoshop:State=Greater London',
+  '-XMP-iptcCore:Location=Westminster',
+  '-XMP-iptcCore:CountryCode=GB',
+  '-XMP-iptcExt:LocationShownCity=London',
+  '-XMP-iptcExt:LocationCreatedCity=Paris',
+] as const;
+
+/** The place tags `PHONE_TAGS` writes, as the `Group:Tag` keys `tagsOf` reads them back under. */
+export const PLACE_KEYS = [
+  'GPS:GPSLatitude',
+  'GPS:GPSLongitude',
+  'XMP-exif:GPSLatitude',
+  'IPTC:City',
+  'IPTC:Province-State',
+  'IPTC:Country-PrimaryLocationName',
+  'IPTC:Country-PrimaryLocationCode',
+  'IPTC:Sub-location',
+  'IPTC:ContentLocationName',
+  'IPTC:ContentLocationCode',
+  'XMP-photoshop:City',
+  'XMP-photoshop:State',
+  'XMP-photoshop:Country',
+  'XMP-iptcCore:Location',
+  'XMP-iptcCore:CountryCode',
+  'XMP-iptcExt:LocationShownCity',
+  'XMP-iptcExt:LocationCreatedCity',
 ] as const;
 
 /** Writes tags (exiftool arguments, e.g. `-Make=Acme`) into `file`. */

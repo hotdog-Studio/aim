@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, stat } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
 import { z } from 'zod';
@@ -69,7 +69,10 @@ const NEVER_COPIED = ['ICC_Profile', 'ThumbnailImage', 'PreviewImage', 'ExifImag
 /**
  * The place, by bare tag name so that every group that holds it is covered (exiftool's `-x GROUP:name` does not reach the GPS IFD,
  * and its MWG sync writes a city or country into IPTC and XMP from any of them): the GPS tags (`GPS*`), the city, region,
- * country and sub-location of IPTC and of XMP (`photoshop`, `iptcCore`), and `iptcExt`'s `LocationShown*` and `LocationCreated*`.
+ * country and sub-location of IPTC and of XMP (`photoshop`, `iptcCore`), IPTC's `ContentLocation*`, and `iptcExt`'s
+ * `LocationShown*` and `LocationCreated*`. The maker notes go whole (`MakerNotes`): a bare name does not reach inside the block,
+ * and some makers (Panasonic's City, Country, State and Landmark; some phones and drones) record the place there. Proven
+ * against the vendored exiftool on a Panasonic maker note (`-x MakerNotes`; `-MakerNotes:all=` also works but warns).
  */
 const LOCATION_TAGS = [
   'GPS*',
@@ -82,6 +85,8 @@ const LOCATION_TAGS = [
   'Country-PrimaryLocationCode',
   'Sub-location',
   'Location*',
+  'ContentLocation*',
+  'MakerNotes',
 ] as const;
 
 const exclude = (tags: readonly string[]): string[] => tags.flatMap((tag) => ['-x', tag]);
@@ -104,13 +109,16 @@ export const shareCopyArgs = (src: string, removeLocation: boolean): string[] =>
 
 // --- The transformer -------------------------------------------------------------------------------------
 
-/** The thing tests replace: the exiftool write. */
+/** The things tests replace: the exiftool write and the file write. */
 export interface ShareDeps {
   /** The worker's exiftool writing `args` to `file`. */
   exiftoolWrite(file: string, args: string[]): Promise<void>;
+  /** Writes the copy's bytes to `file`. */
+  writeFile(file: string, data: Buffer): Promise<void>;
 }
 
 const defaultDeps: ShareDeps = {
+  writeFile: (file, data) => writeFile(file, data),
   async exiftoolWrite(file, args) {
     // The source may carry tags a JPEG cannot hold (a PNG's or a TIFF's): those are warnings that must not fail the photo.
     await getExiftool().write(file, {}, { writeArgs: args, ignoreMinorErrors: true });
@@ -162,10 +170,10 @@ function passThrough(file: MediaFile, ctx: ExportContext): undefined {
 function unreadRule(file: MediaFile): { key: string; line: string } | undefined {
   const ext = extNameOf(file).toLowerCase();
   if (HEIF_EXTENSIONS.has(ext)) {
-    return { key: 'heif', line: `HEIC/HEIF files are not copied (${file.relpath}); put the share copy after the HEIC/HEIF transform to take its JPEGs` };
+    return { key: 'heif', line: `${file.relpath} is a HEIC/HEIF file and is not copied; the HEIC/HEIF transform's JPEG of it is, when the share copy is placed after that transform` };
   }
   if (RAW_EXTENSIONS.has(ext) || ext === 'mpo') {
-    return { key: 'raw', line: `RAW and MPO files are not copied (${file.relpath}); put the share copy after the RAW/MPO transform to take its JPEGs` };
+    return { key: 'raw', line: `${file.relpath} is a RAW or MPO file and is not copied; the RAW/MPO transform's JPEG of it is, when the share copy is placed after that transform` };
   }
   if (file.size > MAX_BYTES) {
     return { key: 'big', line: `${file.relpath} is too large to read whole for a share copy (${file.size} bytes); it passes through` };
@@ -174,18 +182,20 @@ function unreadRule(file: MediaFile): { key: string; line: string } | undefined 
 }
 
 /**
- * Turns `buf` into the share copy at `out`: upright, on white where it was transparent, in sRGB (the embedded profile
- * converted, then an sRGB one embedded), the long edge at most `long_edge`. sharp writes no other metadata.
+ * The share copy of `buf` as JPEG bytes: upright, on white where it was transparent, in sRGB (the embedded profile
+ * converted, then an sRGB one embedded), the long edge at most `long_edge`. sharp writes no other metadata. It makes bytes,
+ * not a file, so that what fails here is the decoding and nothing else: writing them is the caller's, and a full disk or a
+ * permission error there fails the file like any other write.
  */
-async function renderCopy(buf: Buffer, out: string, config: ShareConfig): Promise<void> {
-  await sharp(buf, { failOn: 'none' })
+function renderCopy(buf: Buffer, config: ShareConfig): Promise<Buffer> {
+  return sharp(buf, { failOn: 'none' })
     .rotate()
     .flatten({ background: '#ffffff' })
     .resize({ width: config.long_edge, height: config.long_edge, fit: 'inside', withoutEnlargement: true })
     .toColourspace('srgb')
     .withIccProfile('srgb')
     .jpeg({ quality: config.quality, mozjpeg: false })
-    .toFile(out);
+    .toBuffer();
 }
 
 /** What sharp reads `buf` as, or the reason it does not: a decode error leaves the file alone, it never fails it. */
@@ -193,20 +203,28 @@ async function probe(buf: Buffer): Promise<{ taken: true } | { taken: false; why
   try {
     const meta = await sharp(buf, { failOn: 'none' }).metadata();
     if (isTakenFormat(meta)) return { taken: true };
-    return { taken: false, why: `it is ${meta.format ?? 'of an unknown format'}${meta.compression === undefined ? '' : ` (${meta.compression})`}, which share copies do not take` };
+    const compression = meta.compression === undefined ? '' : ` (${meta.compression})`;
+    return { taken: false, why: `it is ${meta.format ?? 'of an unknown format'}${compression}, which share copies do not take` };
   } catch (error) {
     return { taken: false, why: `it is not an image that can be read (${error instanceof Error ? error.message : String(error)})` };
   }
 }
 
-/** Writes the copy at `out`; false, with `out` not made, when sharp cannot decode the picture. */
-async function makeCopy(job: Job, file: MediaFile, buf: Buffer, out: string, ctx: ExportContext): Promise<boolean> {
+/** The copy's bytes, or undefined, with one log line, when sharp cannot decode the picture (the file then passes through). */
+async function decodeCopy(job: Job, file: MediaFile, buf: Buffer, ctx: ExportContext): Promise<Buffer | undefined> {
   try {
-    await renderCopy(buf, out, job.config);
+    return await renderCopy(buf, job.config);
   } catch (error) {
     sayOnce(job, ctx, 'decode', `${file.relpath} cannot be decoded for a share copy (${error instanceof Error ? error.message : String(error)}); it passes through`);
-    return false;
+    return undefined;
   }
+}
+
+/** Writes the copy at `out`; false, with `out` not made, when sharp cannot decode the picture. A write that fails throws. */
+async function makeCopy(job: Job, file: MediaFile, buf: Buffer, out: string, ctx: ExportContext): Promise<boolean> {
+  const jpeg = await decodeCopy(job, file, buf, ctx);
+  if (jpeg === undefined) return false;
+  await job.deps.writeFile(out, jpeg);
   checkCancelled(ctx);
   if (!job.config.remove_all_metadata) {
     await job.deps.exiftoolWrite(out, shareCopyArgs(file.path, job.config.remove_location));
