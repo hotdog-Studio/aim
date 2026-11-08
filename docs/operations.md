@@ -983,8 +983,9 @@ know. The DNG is an extra file: it goes beside the camera's RAW, and the exporte
 **What is converted.** Every RAW type AIM imports except DNG: `cr2 cr3 nef arw raf orf rw2 gpr iiq 3fr fff pef nrw srw rwl x3f`.
 A file that is already a DNG, and every JPEG, video and sidecar, goes on as it is and no tool runs. A DNG made from
 `DSC00001.ARW` is `DSC00001.dng` with the variant `dng`; it sits beside `DSC00001.ARW` and a camera JPEG `DSC00001.JPG`
-without a clash, since the three names differ by extension. The capture time, camera make and model and the other tags dnglab
-understands are written into the DNG, so the date folders and the camera name come out the same.
+without a clash, since the three names differ by extension. dnglab is meant to carry the capture time, camera make and model and the other tags it
+understands into the DNG, which would keep the date folders and the camera name the same; the tests cannot show it on a real RAW
+(see "What to check on your own files" below), so confirm it with one of yours before relying on it.
 
 **Turning "Keep original" off discards the camera's own file.** Each transform instance has a "Keep original" setting. With it
 off, the exporters receive the DNG and the camera's RAW is not copied anywhere: AIM never writes to the card, so the RAW then
