@@ -14,6 +14,7 @@ import { spawn } from 'node:child_process';
 import console from 'node:console';
 import { readFileSync } from 'node:fs';
 import process from 'node:process';
+import { URL } from 'node:url';
 
 const image = process.env.PREFLIGHT_IMAGE ?? 'node:24-bookworm-slim';
 
