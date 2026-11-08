@@ -666,6 +666,12 @@ takes what an earlier one made.
   With several transform instances over the same files the bar describes the instance that is
   running, so it can fill up once per instance. Cancelling a job stops ffmpeg or heif-convert and
   removes the half-written file.
+- **Groups.** A few transforms work on several files at once (the timelapse). For those the instance has a "Groups" box in
+  Settings: how its groups form (consecutive shots, a camera's bracket, or one card folder), the largest gap between
+  shots, the fewest files a group needs and whether cameras are kept apart. The merged file is exported on the row of the
+  group's first file; the other members keep their originals when "Keep original" is on. With it off they are replaced by
+  the merged file: their rows read "skipped, merged" with the merged file's name, and nothing of them is exported. A group
+  that fails fails all its files, and their originals go on.
 - The work files live in `/config/work/<job>` and are removed when the job ends. Plan for room for
   the largest clip's output there.
 
@@ -1012,6 +1018,43 @@ and the Linux lane runs them with the real dnglab; they do not convert a RAW, be
 data. Put one RAW from each camera you own through the transform: the DNG should open in your editor looking like the RAW, show
 the same capture time and camera (`exiftool -a -G1 DSC00001.dng`), and compare in size as the settings say. The folder
 `test/fixtures/media/` holds a README that says where to put the files for the test that does this.
+
+### Timelapse
+
+One transform type, **Timelapse**, turns a run of interval shots into one H.264 MP4 with ffmpeg (in the image). It is the first
+transform that takes groups (see Transforms above): the files of a run are handed over together, and the video is exported on
+the row of the run's first picture, named `<first name>.timelapse.mp4` with the variant `timelapse`, dated at its first frame.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Frame rate | 24 | Frames per second of the video. A shot every 10 seconds at 24 fps is one second of video per 4 minutes. |
+| Largest height | 2160 | Frames taller than this are scaled down to it (never up); the width follows, both made even. |
+| Fewest frames | 24 | A run with fewer usable pictures than this is left as it is. |
+| Groups > Group by | Consecutive shots | See Transforms above. |
+| Groups > Largest gap | automatic | Empty is 1.5 times the median interval between the shots of the run, so a 10-second timelapse tolerates a 15-second gap, and a few stray shots minutes apart form no run. Type a number of seconds to fix it. |
+| Groups > Fewest files | 24 | A run shorter than this is not a group at all. The larger of the two minimums wins. |
+| Groups > Same camera only | on | Two cameras shooting at once make two timelapses, not one. |
+
+**Set "Applies to" to Photos.** A new instance applies to photos and videos; a video shot in the middle of the run would break
+its rhythm. Frames are the run's JPEG, PNG, TIFF, BMP and WebP files, one per name: of a RAW+JPEG pair the JPEG is the frame. A run
+of RAW files with no JPEGs has no frames (ffmpeg cannot decode RAW) and is left as it is; shoot RAW+JPEG, or make JPEGs with a
+RAW to JPEG transform and run the timelapse on those cards in a second pass. Frames are taken to be of one size and
+orientation (one camera, one framing): a mix is scaled to the first frame's size by ffmpeg, and ffmpeg 5.1 may ignore the camera's rotation flag, so a portrait
+frame can come out sideways (check yours, below). The video has no sound.
+
+**Capture time has one-second resolution.** A timelapse faster than one frame per second repeats seconds, which the automatic gap
+ignores; set the gap by hand for those. **Keep original** is on by default and should stay on until you have looked at a result:
+off, the frames are replaced for the exporters by the video (their rows read "skipped, merged") and the pictures exist only on the
+card.
+
+**Progress and failure.** The job's bar advances as ffmpeg works; a cancel stops it and removes the half-made video. A run ffmpeg cannot
+encode (a frame it cannot decode) fails all its files: the originals go on and the job ends `partial`. The list ffmpeg reads is
+`<work dir>/timelapse-<instance>/…/<name>.timelapse.txt`, removed when the encode ends.
+
+**What to check on your own files.** Run one timelapse card through it and play the video: the frame count should be the number of
+JPEGs in the run (`ffprobe -count_frames`), the orientation upright and the date on the Jobs page that of the first picture. Bracket
+grouping reads the makers' bracketing tags, which are best effort: shoot one bracket on each body you own and see whether it forms a
+group before relying on it.
 
 ## Pro cameras: sidecars and proxies
 

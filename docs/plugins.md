@@ -92,9 +92,12 @@ interface TransformerType<C extends z.ZodType = z.ZodType> {
   config: C;
   create(instanceId: string, config: z.infer<C>): Transformer;
   validate?(config: z.infer<C>, settings: AppSettings): Problems | Promise<Problems>; // see Transforms
+  groups?: true | GroupDefaults; // the type takes one group of files per call (Groups)
 }
+interface GroupDefaults { by?: 'sequence' | 'bracket' | 'folder'; max_gap_s?: number; min_files?: number; same_camera?: boolean }
 interface Transformer {
   // yields the original, derived files, and sidecars of the file: { path, role: 'sidecar' } (Sidecar outputs)
+  // files: one file; for a type with `groups`, one group of files in capture order (Groups)
   transform(files: MediaFile[], ctx: ExportContext): AsyncIterable<MediaFile | { path: string; role: 'sidecar' }>;
 }
 
@@ -311,7 +314,8 @@ A transform instance runs on the files its `apply_to` takes: `kinds` (`photo`, `
 when it lists any, `extensions`. Instances run in their order, and a later one also takes the files
 an earlier one derived.
 
-- The stage calls `transform([file], ctx)` once per file, with a one-element array.
+- The stage calls `transform([file], ctx)` once per file, with a one-element array. A type that declares `groups`
+  is called once per group of files instead (see "Groups" below).
 - The file object a transform receives is a deep copy. Changing it changes nothing; derive new
   files and yield them.
 - Yielding a file with the input's `relpath` and `path` means "the original". The stage keeps or
@@ -391,16 +395,58 @@ yield { path: xmpInWorkDir, role: 'sidecar' };      // a sidecar of `file`
   folders, its extension and its variant, `original` when it has none: a derived file of the same extension shares
   its source's relpath), so two files with one stem do not write one path.
 
+#### Groups
+
+A transform that needs several files at once (a timelapse, and the HDR, panorama and focus-stack merges to come) declares
+`groups: true`, or an object of defaults (`{ by: 'sequence', min_files: 24 }`). The stage then forms groups from the files the
+instance applies to and calls `transform(group, ctx)` once per group, with deep copies of the group's files in capture order.
+Nothing else about the contract changes: yield the originals, then the derived files.
+
+- **Which files.** Only originals take part: a file an earlier instance derived (`derivedFrom` set) never joins a group. Files are
+  ordered by capture time (the wall clock the dates phase read, one-second resolution), then relpath; a file with no capture time
+  goes last and joins no `sequence` or `bracket` group. A file is in at most one group. A file in no group is not transformed
+  and goes on as it was.
+- **The `group` settings** of an instance (every field optional, each falling back to the type's `groups` defaults, then to the
+  plan's values: `sequence`, 3 files, the same camera, and 2 seconds for a type that declared `groups: true`):
+
+  | Field | Meaning |
+  | --- | --- |
+  | `by: 'sequence'` | Consecutive shots whose gap to the neighbour is at most `max_gap_s`. |
+  | `by: 'bracket'` | A bracketed series. The camera's own data first: the makers' bracketing tags (read with the dates; Canon's `BracketMode`, `BracketShotNumber` and `AEBBracketValue`, Nikon's `ExposureBracketValue`, Sony's bracketing release mode with `SequenceImageNumber` and `SequenceLength`, Fujifilm's `AutoBracketing` and `SequenceNumber`, Olympus's focus bracketing) number the shots, so a series ends where the numbering starts over or reaches its size. A shot the camera marks but does not number joins the series before it while it is within `max_gap_s` (5 seconds for a type whose defaults name none) and has an offset the series lacks. A file with no such tags falls back to "the same second and a different exposure compensation". The tag names are best effort until checked on real files of each maker (the owner's check). |
+  | `by: 'folder'` | The files of one card folder, whatever their times. |
+  | `max_gap_s` | The largest gap between neighbours, in seconds. **Absent means automatic: 1.5 times the median interval between the shots of the run** (zero intervals, several shots in one second, are left out). A type whose `groups` is an object that names no gap is automatic; one with `groups: true` starts from 2 seconds. |
+  | `min_files` | A group of fewer files dissolves and its files pass through (at least 2). |
+  | `same_camera` | On by default: shots are grouped per camera (make and model); a mix of cameras never shares a group. |
+
+- **One row.** The merged file sits on the row of the group's **first** file, with that file's relpath as `derivedFrom`; it is
+  named like any derived file (its `relpath`, if you give one, else the first file's with your file's extension) and exported
+  with the location `<variant>:<location>`. The members' originals go on beside it when `keep_original` is on. With it off,
+  the members after the first are dropped for the merged file: their rows end `skipped` with the reason `merged` and the
+  merged file's name, which the Jobs page shows as "Merged into …". They are exported nowhere and are remembered as imported
+  once the first file's row landed, so the card is not offered again. If the transform yielded no derived file for the group
+  (a timelapse with too few frames), nothing is dropped.
+- **Failure.** A throw fails every file of the group for that instance (one entry in the job log for each); their originals go on.
+  A throw after the job was cancelled is the cancel, as ever. The job log lists each group:
+  `Transform "<name>" (<id>): group of 30, DCIM/…/IMG_0001.JPG to DCIM/…/IMG_0030.JPG`.
+- **Sidecar outputs** of a group call belong to the group's first file (the merged file's row).
+- **Progress.** `ctx.progress(bytes, current)` counts as ever; the stage reports the group's first file when it starts the group.
+  Report deltas proportional to the group's total size.
+- **Settings.** The web Settings page shows the group fields for a type that has `groups`, with the type's defaults as
+  placeholders; `GET /plugins` carries `groups` for it. `POST /settings/validate` validates the `group` object.
+- **Testing.** Give `describeTransformer` a fixture with `groups: true` and it calls `transform(files, ctx)` once over all the
+  fixture's files and expects at least one derived file ([below](#testing-a-transform-describetransformer)).
+
 #### Built-in transforms
 
-AIM ships six built-in transforms so far: `video` (Video proxy / compatible MP4; its settings are in
+AIM ships seven built-in transforms so far: `video` (Video proxy / compatible MP4; its settings are in
 [operations](operations.md#video-proxy-and-compatible-mp4)), `heif` (HEIC/HEIF to JPEG; its settings are
 in [operations](operations.md#heic-and-heif-to-jpeg)), `preview-jpeg` (RAW/MPO to JPEG; in
 [operations](operations.md#raw-and-mpo-to-jpeg)) and `share` (Share copy; in
 [operations](operations.md#share-copy)), `metadata` (Metadata stamp; in
 [operations](operations.md#metadata-stamp)) and `dng` (DNG conversion with dnglab; in
-[operations](operations.md#dng-conversion)). Their code, `apps/worker/src/transforms/video.ts`,
-`heif.ts`, `preview-jpeg.ts`, `share.ts`, `metadata.ts` and `dng.ts`, is the model for the next. Sprint 14 adds the others one
+[operations](operations.md#dng-conversion)) and `timelapse` (Timelapse, the first that takes groups; in
+[operations](operations.md#timelapse)). Their code, `apps/worker/src/transforms/video.ts`,
+`heif.ts`, `preview-jpeg.ts`, `share.ts`, `metadata.ts`, `dng.ts` and `timelapse.ts`, is the model for the next. Sprint 14 adds the others one
 release at a time, each off until you add an instance in Settings and each keeping the originals by
 default. A built-in is a
 `TransformerType` listed in `BUILTIN_TRANSFORMERS` (`apps/worker/src/transforms/index.ts`), which the
@@ -775,12 +821,14 @@ How the rest of AIM's suites run is in [testing.md](testing.md).
 
 `describeTransformer(name, setup)` in `apps/worker/test/contract/describeTransformer.ts` is the
 contract every transform passes, the built-ins included. It calls the transform the way the stage
-does: once per file, with a one-element array holding a copy of the file. For each case it calls
+does: once per file, with a one-element array holding a copy of the file, or, for a fixture with `groups: true`, once with copies
+of all its files. For each case it calls
 `setup()` for a fresh fixture, parses the fixture's `config` with the type's schema, creates an
 instance and checks that:
 
 - the transform yields the original, compared by `relpath` and `path` as the stage does, exactly once
   for each file it is given;
+- for a grouped fixture, it yields at least one derived file for the group;
 - every derived file has a `path` that exists on disk, and a `variant` that is a lower-case token
   (`[a-z0-9_-]+`) or none;
 - a file that cannot be read (`breakFile`) makes it throw, which the stage records as that file's
