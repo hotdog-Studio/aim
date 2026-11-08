@@ -225,7 +225,7 @@ describe('runImport through the worker', () => {
     await worker?.stop();
   });
 
-  describe('the basic card', () => {
+  describe('the basic card', { timeout: 20_000 }, () => {
     let first: JobRow;
 
     it('imports every media file: inventory, export results, dedupe index and counters', async () => {

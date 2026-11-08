@@ -51,7 +51,19 @@ export interface ImportDeps {
  * the original job, with the instances to run for it and the instances that already landed it.
  */
 export interface RetryPlan {
-  files: Array<{ fileRowId: number; relpath: string; size: number; mtime: number; instances: string[]; landed: string[] }>;
+  /**
+   * `merged` is set (R581) on a file that a grouped transform's merge sat on: the most members of one merge that an earlier job
+   * settled `skipped` / `merged` into it (`keep_original` off). Those rows are never retried, so the retry sees the first file alone.
+   */
+  files: Array<{
+    fileRowId: number;
+    relpath: string;
+    size: number;
+    mtime: number;
+    instances: string[];
+    landed: string[];
+    merged?: number;
+  }>;
 }
 
 /**
@@ -64,6 +76,8 @@ export interface RetriedFile {
   /** The instances that did or skipped it in the job retried or one it retries (R22). */
   readonly landed: readonly string[];
   readonly checksum?: string;
+  /** The members of its group an earlier job merged into it and settled `skipped` / `merged` (R581); unset when none. */
+  readonly merged?: number;
 }
 
 /** A file the scan found new: its inventory row and what the job learned about it. */

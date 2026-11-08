@@ -964,7 +964,7 @@ const BASIC_ORIGINALS = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.ARW', 'DSC000
 describe('transforms through the worker', { timeout: 30_000 }, () => {
   const CARDS = [
     'proxy', 'dropped', 'flaky', 'ghost', 'clash', 'refused', 'phase', 'nameless', 'still', 'cased', 'spaced',
-    'proxied-flaky', 'stills', 'cut', 'again', 'stamped', 'merged', 'merged-kept', 'merge-fails',
+    'proxied-flaky', 'stills', 'cut', 'again', 'stamped', 'merged', 'merged-kept', 'merge-fails', 'merge-retry',
   ];
   /** The card of the derived-chain case (R564), kept apart from the list above. */
   const CHAIN_CARDS = ['derived-chain'];
@@ -1615,6 +1615,47 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     expect(job).toMatchObject({ status: 'success', files_done: 5, files_failed: 0 });
     expect(await tree(root)).toEqual(['merged/DSC00001.JPG', ...BASIC_ORIGINALS]);
     expect(filesOf(job.id).some((f) => f.reason === 'merged')).toBe(false);
+  });
+
+  it('retries a failed merged first row over the first file alone: the members stay merged, the original lands, one warn says so (R581)', async () => {
+    const root = path.join(worker.configDir, 'nas-merge-retry');
+    // A different file where the merge goes, and a skip collision: the merged file fails at the destination.
+    const blocker = path.join(root, 'merged', 'DSC00001.JPG');
+    await mkdir(path.dirname(blocker), { recursive: true });
+    await writeFile(blocker, 'another file');
+    configure([nas(root, { collision: 'skip' })], [mergerInstance({ keep_original: false })]);
+    const first = await importCard('fake-merge-retry');
+
+    expect(first.status).toBe('partial');
+    const head = rowOf(first.id, `${DCIM}/DSC00001.JPG`);
+    expect(head.status).toBe('failed');
+    expect(await tree(root)).toEqual(['merged/DSC00001.JPG', 'originals/DSC00003.ARW', 'originals/MOV00004.MP4']);
+
+    await rm(blocker);
+    const res = await worker.post(`/jobs/${first.id}/retry`);
+    expect(res.status).toBe(202);
+    const { job_id: retryId } = (await res.json()) as { job_id: number };
+    await worker.queue.drain();
+    const retry = worker.db.select().from(jobs).where(eq(jobs.id, retryId)).get();
+
+    // Only the first row was retried; the merge is not re-made, so its original lands where the merged file failed.
+    expect(retry).toMatchObject({ retry_of: first.id, status: 'success', files_total: 1, files_done: 1 });
+    expect(await tree(root)).toEqual(['originals/DSC00001.JPG', 'originals/DSC00003.ARW', 'originals/MOV00004.MP4']);
+    expect(resultsOf(retryId, rowOf(retryId, `${DCIM}/DSC00001.JPG`).id)).toEqual([
+      ['nas', 'done', path.join(root, 'originals', 'DSC00001.JPG')],
+    ]);
+    // The members keep the merge they were settled against: they are not retried and not re-offered by the retry.
+    for (const name of ['DSC00002.JPG', 'DSC00003.JPG']) {
+      const member = rowOf(first.id, `${DCIM}/${name}`);
+      expect([member.status, member.reason, member.error]).toEqual(['skipped', 'merged', `${DCIM}/DSC00001.JPG (merged)`]);
+      expect(filesOf(retryId).some((f) => f.relpath === `${DCIM}/${name}`)).toBe(false);
+    }
+    const warns = logOf(retryId).filter((l) => l.startsWith('warn:') && l.includes('retry over'));
+    expect(warns).toEqual([
+      'warn: Transform "Merge" (merge): retry over 1 of 3 members — the merge is not re-made; the original is exported',
+    ]);
+    // The first job logged none: it ran over the whole group.
+    expect(logOf(first.id).some((l) => l.includes('retry over'))).toBe(false);
   });
 
   it('fails every member of a group whose merge throws, ends partial, and still exports the originals', async () => {

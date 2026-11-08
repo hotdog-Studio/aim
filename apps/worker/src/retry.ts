@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { exportResults, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { Db, ExportResultRow, JobFileRow } from '@aim/core/db';
@@ -116,6 +117,31 @@ function enabledInstanceIds(db: Db, jobId: number, app: AppSettings): string[] {
 }
 
 /**
+ * The members a merge settled `skipped` / `merged` into each retryable row, in `jobId` or a job it retries (R581). A merged
+ * member's row names the merged file (`<relpath> (<variant>)`), which sits on the group's first file's row and shares its
+ * path up to the extension (or is its relpath as is); the rows naming one merged file are one group's members, and the
+ * largest such group counts. A type that names its merged file otherwise is not found: the retry then logs no warn.
+ */
+function mergedMembers(db: Db, jobId: number, rows: JobFileRow[]): Map<number, number> {
+  const named = db
+    .select({ into: jobFiles.error })
+    .from(jobFiles)
+    .where(and(inArray(jobFiles.job_id, retryChain(db, jobId)), eq(jobFiles.reason, 'merged')))
+    .all();
+  const members = new Map<string, number>();
+  for (const { into } of named) if (into !== null) members.set(into, (members.get(into) ?? 0) + 1);
+  const counts = new Map<number, number>();
+  if (members.size === 0) return counts;
+  for (const row of rows) {
+    const relpath = row.relpath ?? '';
+    const stem = `${relpath.slice(0, relpath.length - path.posix.extname(relpath).length)}.`;
+    const most = Math.max(0, ...[...members].filter(([into]) => into.startsWith(stem)).map(([, n]) => n));
+    if (most > 0) counts.set(row.id, most);
+  }
+  return counts;
+}
+
+/**
  * What a retry of `jobId` re-runs: each retryable file with the instances that failed it, or
  * every instance now enabled for the card when none was recorded (the job never got to it), and
  * the instances that landed it (`landedInstances`). `app` defaults to the stored settings.
@@ -132,6 +158,7 @@ export function planRetry(db: Db, jobId: number, app?: AppSettings): RetryPlan {
     enabled ??= enabledInstanceIds(db, jobId, app ?? storedSettings(db));
     return [...enabled];
   };
+  const merged = mergedMembers(db, jobId, rows);
   return {
     files: rows.map((row) => ({
       fileRowId: row.id,
@@ -140,6 +167,7 @@ export function planRetry(db: Db, jobId: number, app?: AppSettings): RetryPlan {
       mtime: row.mtime ?? 0,
       instances: instancesOf(row),
       landed: landed.get(fileKey(row.relpath, row.size, row.mtime)) ?? [],
+      ...(merged.has(row.id) ? { merged: merged.get(row.id) } : {}),
     })),
   };
 }
@@ -301,7 +329,7 @@ export async function retryInventory(st: JobState, card: MountedCard, plan: Retr
         localPath: '',
         results: [],
         // A card read error on a file another instance landed is not the card's (R22).
-        retry: { instances, landed: f.landed, checksum: checksum ?? undefined },
+        retry: { instances, landed: f.landed, checksum: checksum ?? undefined, ...(f.merged === undefined ? {} : { merged: f.merged }) },
       };
       if (found === undefined) {
         // `instances` is never empty here: files no instance of this job retries were left out.

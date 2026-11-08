@@ -21,6 +21,7 @@ import { duplicatesPhase } from './importer/duplicates.ts';
 import { bytesOf, exportPhase, jobContext, sidecarCounter } from './importer/export.ts';
 import { finishPhase } from './importer/finish.ts';
 import { JobProgress } from './importer/progress.ts';
+import { shrunkGroupWarnings } from './importer/regroup.ts';
 import { countedFiles, isSupport, keepSidecarSources, listsSidecars, markReadError, notifyJob, setPhase, updateJob } from './importer/state.ts';
 import { instancesCopyingAll, instancesLeavingSupport, instancesTaking, skipUntaken } from './importer/takes.ts';
 import type { ImportDeps, JobState, MountedCard, PendingFile } from './importer/state.ts';
@@ -509,6 +510,7 @@ async function transformPhase(st: JobState, card: MountedCard): Promise<void> {
     const bytes = st.pending.reduce((sum, p) => sum + (p.duplicate === undefined && p.merged === undefined ? bytesOfRow(p) : 0), 0);
     st.progress.totals(countedFiles(st.pending).length, bytes);
   }
+  for (const line of shrunkGroupWarnings(st.deps.plugins, transforms, dated)) st.log('warn', line);
   const nameOf = (id: string): string => transforms.find((t) => t.id === id)?.name ?? id;
   for (const f of outcome.failures) {
     const file = f.variant === undefined ? f.relpath : `${f.relpath} (${f.variant})`;
