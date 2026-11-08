@@ -310,7 +310,8 @@ The Settings form for an instance is generated from the input JSON Schema of `co
 - `ctx.earlierResults(file)` answers what the instances that ran before this one in the job
   reported for `file`: `{ exporter_id, status, location?, verified?, error? }`, in the order they ran
   (empty for the first instance, and never this instance's own). A derived file has its own, apart
-  from its source's, with the variant left off the `location`. An exporter that describes where the
+  from its source's, with the variant left off the `location`. Ask with the very `MediaFile` object
+  `export()` was given (the match is by identity), not a copy of it. An exporter that describes where the
   job's files went reads them: the Webhook and Script exporters list them in the job manifest, so
   put such an instance last in the order. A test context from `makeTestContext()` answers `[]`
   unless you pass `earlierResults` (a function of the file, or a Map by `fileRowId`).

@@ -1,12 +1,48 @@
 import { delay, http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
-import { postJson } from './http.ts';
+import { postJson, readCapped } from './http.ts';
 
 const URL_ = 'http://receiver.test/in';
 const server = setupServer();
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
 afterEach(() => server.resetHandlers());
 afterAll(() => server.close());
+
+describe('readCapped', () => {
+  it('stops reading a body that never ends once it has the cap, and cancels the stream', async () => {
+    let pulls = 0;
+    let cancelled = false;
+    const chunk = new TextEncoder().encode('é'.repeat(8 * 1024));
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        controller.enqueue(chunk);
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+
+    const text = await readCapped(new Response(endless));
+
+    // 16 KiB a chunk: the fifth chunk passes the cap and the text is cut at the cap's byte, not past it.
+    expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(64 * 1024);
+    expect(text.length).toBeGreaterThan(30_000);
+    expect(pulls).toBeLessThan(20);
+    await vi.waitFor(() => expect(cancelled).toBe(true));
+  });
+
+  it('is empty for an answer with no body, and for a body that breaks off', async () => {
+    expect(await readCapped(new Response(null, { status: 204 }))).toBe('');
+    const broken = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('partial'));
+        controller.error(new Error('connection reset'));
+      },
+    });
+    expect(await readCapped(new Response(broken))).toBe('');
+  });
+});
 
 describe('postJson', () => {
   it('posts the body as it is, with the headers, and answers the status, headers and text', async () => {
@@ -23,6 +59,12 @@ describe('postJson', () => {
     expect(seen?.body).toBe('{"a":1}');
     expect([seen?.headers.get('content-type'), seen?.headers.get('x-one')]).toEqual(['application/json', '1']);
     expect([res.status, res.statusText, res.text, res.headers.get('x-receipt')]).toEqual([202, 'Accepted', 'thanks', 'r1']);
+  });
+
+  it('keeps at most 64 KiB of an answer\'s body', async () => {
+    server.use(http.post(URL_, () => new HttpResponse('x'.repeat(320 * 1024), { status: 200 })));
+    const res = await postJson(URL_, '{}', { timeoutMs: 5_000 });
+    expect(res.text).toHaveLength(64 * 1024);
   });
 
   it('does not throw for a non-2xx answer', async () => {

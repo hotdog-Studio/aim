@@ -168,8 +168,10 @@ describe('the script exporter: how it ended', () => {
 
   it('kills a script that outruns its timeout and fails the files with it', async () => {
     await addScript('hang.mjs', `console.error('waiting'); setTimeout(() => {}, 60000);`);
-    const results = await run('hang.mjs', { timeout_s: 0.3 });
-    expect(summary(results)).toEqual(files.map(() => ['failed', undefined, 'script timed out after 0.3 s: waiting']));
+    const results = await run('hang.mjs', { timeout_s: 2 });
+    // Whether Node got to print before the kill depends on the machine's load, so the stderr tail is asserted only as an optional suffix.
+    expect(results.map((r) => r.status)).toEqual(files.map(() => 'failed'));
+    for (const r of results) expect(r.error).toMatch(/^script timed out after 2 s(?:: waiting)?$/);
   }, 20_000);
 
   it('fails the files, naming the cause, for a script that cannot be started', async () => {

@@ -20,6 +20,29 @@ export interface PostOptions {
 /** How much of an answer's body is kept: a receiver's reason for a refusal is short, and a page is not wanted. */
 const MAX_TEXT = 64 * 1024;
 
+/**
+ * The answer's body as text, at most `MAX_TEXT` bytes: the stream is read until the cap and then cancelled, so a receiver that sends
+ * a large body costs no more memory than the cap. A body that breaks off gives what arrived; the status has decided anyway.
+ */
+export async function readCapped(res: Response): Promise<string> {
+  if (res.body === null) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (size < MAX_TEXT) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      size += value.byteLength;
+    }
+  } catch {
+    // The body broke off: keep what arrived.
+  }
+  void reader.cancel().catch(() => undefined);
+  return new TextDecoder().decode(Buffer.concat(chunks).subarray(0, MAX_TEXT));
+}
+
 /** `ms` as the seconds the operator set, `30 s`. */
 const secondsOf = (ms: number): string => `${ms / 1000} s`;
 
@@ -36,7 +59,7 @@ export async function postJson(url: string, body: string, opts: PostOptions): Pr
   const signal = opts.signal === undefined ? timeout : AbortSignal.any([timeout, opts.signal]);
   try {
     const res = await fetch(url, { method: 'POST', headers, body, redirect: 'manual', signal });
-    const text = (await res.text().catch(() => '')).slice(0, MAX_TEXT);
+    const text = await readCapped(res);
     return { status: res.status, statusText: res.statusText, headers: res.headers, text };
   } catch (e) {
     if (timeout.aborted) throw new Error(`request timed out after ${secondsOf(opts.timeoutMs)}`);

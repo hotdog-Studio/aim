@@ -181,6 +181,28 @@ describe('the webhook exporter: the receiver\'s answer', () => {
     expect(seen).toHaveLength(1);
   });
 
+  it('aborts a request in flight when the job is cancelled, and yields nothing for it', async () => {
+    let aborted = false;
+    server.use(
+      http.post(URL_, ({ request }) => {
+        posted.push({ body: '', headers: request.headers });
+        request.signal.addEventListener('abort', () => {
+          aborted = true;
+        });
+        return delay('infinite');
+      }),
+    );
+    const ctx = contextOf();
+    const running = run({}, ctx);
+
+    await vi.waitFor(() => expect(posted).toHaveLength(1));
+    ctx.cancel();
+
+    // The request ends at once (an unaborted one would wait for the 30 s timeout), and the importer owes the files a cancel, not a result.
+    expect(await running).toEqual([]);
+    await vi.waitFor(() => expect(aborted).toBe(true));
+  });
+
   it('sends nothing for no files', async () => {
     expect(await run({}, contextOf(), [])).toEqual([]);
     expect(posted).toHaveLength(0);
