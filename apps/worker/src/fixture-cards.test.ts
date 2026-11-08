@@ -1,8 +1,9 @@
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { CARDS, cardSpecHash, ensureCards, removeCards } from '../../../test/fixtures/cards.ts';
+import { CARDS, cardSpecHash, ensureCards, generatorHash, removeCards } from '../../../test/fixtures/cards.ts';
 import type { CardSpec } from '../../../test/fixtures/cards.ts';
 
 /**
@@ -81,5 +82,51 @@ describe('ensureCards', () => {
     const moved = cardSpecHash(NAME);
     CARDS[NAME] = { purpose: 'a test card', files: [{ path: 'DCIM/100X/A.TXT', mtime: MTIME, jpeg: { tail: 'x' } }] };
     expect(new Set([before, moved, cardSpecHash(NAME)]).size).toBe(3);
+  });
+
+  it('takes a change to the helpers that write the files for a change of spec', async () => {
+    const helper = path.join(root, 'media.ts');
+    await writeFile(helper, 'export const TINY = 1;\n');
+    const before = generatorHash([pathToFileURL(helper)]);
+    await writeFile(helper, 'export const TINY = 2;\n');
+    const after = generatorHash([pathToFileURL(helper)]);
+
+    expect(after).not.toBe(before);
+    expect(cardSpecHash(NAME, after)).not.toBe(cardSpecHash(NAME, before));
+    // The hash a card carries is built from the real helpers' text.
+    expect(cardSpecHash(NAME)).toBe(cardSpecHash(NAME, generatorHash()));
+    expect(cardSpecHash(NAME)).not.toBe(cardSpecHash(NAME, before));
+  });
+
+  it('does not take line endings for a change of the helpers', async () => {
+    const helper = path.join(root, 'media.ts');
+    await writeFile(helper, 'a\nb\n');
+    const lf = generatorHash([pathToFileURL(helper)]);
+    await writeFile(helper, 'a\r\nb\r\n');
+    expect(generatorHash([pathToFileURL(helper)])).toBe(lf);
+  });
+
+  it('builds a card once when two runs ask for it at the same time, and leaves no staging directory or temp marker', async () => {
+    const [first, second] = await Promise.all([ensureCards(root, [NAME]), ensureCards(root, [NAME])]);
+
+    // One run may find the other's card already in place and build nothing; neither may fail or leave a half-built card.
+    expect([...first, ...second]).toContain(NAME);
+    expect(await contents()).toBe('one');
+    expect(await readdir(path.join(root, NAME))).toEqual(['DCIM']);
+    expect((await readdir(root)).sort()).toEqual(['.cards-spec', NAME]);
+    expect(await readdir(path.join(root, '.cards-spec'))).toEqual([NAME]);
+    expect(await readFile(path.join(root, '.cards-spec', NAME), 'utf8')).toBe(cardSpecHash(NAME));
+    expect(await ensureCards(root, [NAME])).toEqual([]);
+  });
+
+  it('replaces an out-of-date card once when two runs find it at the same time', async () => {
+    await ensureCards(root, [NAME]);
+    CARDS[NAME] = spec('two');
+
+    await Promise.all([ensureCards(root, [NAME]), ensureCards(root, [NAME])]);
+
+    expect(await contents()).toBe('two');
+    expect((await readdir(root)).sort()).toEqual(['.cards-spec', NAME]);
+    expect(await ensureCards(root, [NAME])).toEqual([]);
   });
 });

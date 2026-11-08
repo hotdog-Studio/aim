@@ -101,6 +101,8 @@ and hooks out of SonarQube's coverage.
   real worker and asserts each variant comes out exactly once with every original kept. Its title says which tools are
   missing when the whole block skips, and it prints the time each transform took. The lane has no RAW (no tool can make one),
   so the dng transform runs with nothing to convert and the HDR runs on the JPEG bracket alone.
+  `test/helpers/heic-patch.ts` adds an item property (a rotation, a colour description, an ICC profile) to a finished HEIC,
+  which `heif-enc` cannot write.
 - The loop-device suite skips everywhere except inside its own container (see
   [Loop devices](#loop-devices-preflightloop)).
 
@@ -112,7 +114,7 @@ The worker tests and the end-to-end stack read fake camera cards from `test/fixt
 They are generated, not committed:
 
 ```sh
-node scripts/make-fixture-cards.mjs                    # build any card that is missing
+node scripts/make-fixture-cards.mjs                    # build any card that is missing or out of date
 node scripts/make-fixture-cards.mjs --force            # rebuild them all
 node scripts/make-fixture-cards.mjs --force basic big  # rebuild some
 ```
@@ -123,11 +125,14 @@ node scripts/make-fixture-cards.mjs --force basic big  # rebuild some
   each card is for (`basic`, `noexif`, `dupes`, `nodcim`, `second-camera`, `big`, `many`,
   `pair-sidecar`).
 - The worker project's Vitest `globalSetup` (`test/global-setup.ts`) builds any card that is
-  missing before its tests start, so a plain `corepack pnpm test` needs no extra step.
-- Each card records a hash of its definition in `test/fixtures/cards/.cards-spec/<name>` (outside the card, so the
-  card holds only its own files). A card that is missing, has no record, or was built from another definition is
-  rebuilt the next time the cards are ensured, so a checkout that kept old cards needs no manual step after a
-  definition changes. `--force` rebuilds whatever you name regardless, as a manual override.
+  missing or out of date before its tests start, so a plain `corepack pnpm test` needs no extra step.
+- Each card records a hash in `test/fixtures/cards/.cards-spec/<name>` (outside the card, so the card holds only its
+  own files). The hash covers the card's definition, the text of the helpers that write its files
+  (`test/helpers/media.ts`) and a revision number for the generator in `cards.ts`. A card that is missing, has no
+  record, or was built from another hash is rebuilt the next time the cards are ensured, so a checkout that kept old
+  cards needs no manual step after a definition or a helper changes. Two runs that build the same card at once each
+  build in a directory of their own and rename it into place. `--force` rebuilds whatever you name regardless, as a
+  manual override.
 
 ## Component tests
 

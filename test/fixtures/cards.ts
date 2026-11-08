@@ -1,5 +1,6 @@
-import { createHash } from 'node:crypto';
-import { appendFile, mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { appendFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { CARDS_ROOT } from '../helpers/cards.ts';
 import { TINY_CLIP, writeTinyJpeg, writeTinyWav } from '../helpers/media.ts';
@@ -213,10 +214,11 @@ async function writeJpeg(file: string, spec: NonNullable<FileSpec['jpeg']>): Pro
   const target = raw ? `${file}.jpg` : file;
   await writeTinyJpeg(target, spec.tags);
   if (spec.size !== undefined) {
-    // After the tags, so exiftool never rewrites the padded file; trailing bytes follow the EOI marker.
+    // After the tags, so exiftool never rewrites the padded file; the padding is appended to the finished file.
     await appendFile(target, Buffer.alloc(spec.size - (await stat(target)).size));
   }
-  // Bytes after the EOI marker that no reader looks at: an untagged file differs from the next without an exiftool run.
+  // Bytes appended to the finished file (a JPEG reader stops at its own end of data): an untagged file differs from the next
+  // without an exiftool run.
   if (spec.tail !== undefined) await appendFile(target, spec.tail);
   if (raw) await rename(target, file);
 }
@@ -253,13 +255,28 @@ const exists = (p: string): Promise<boolean> =>
 const GENERATOR_REVISION = 1;
 
 /**
- * A hash of everything a card is built from: its `FileSpec` list (paths, mtimes, tags, sizes, tails, bytes) and the generator
- * revision. A card built from another hash is out of date.
+ * The files whose text decides the bytes a card is written with: the helpers that make a JPEG, a WAVE or a clip. A change
+ * to one of them changes every card's hash, so a card built by the old helper is rebuilt.
  */
-export function cardSpecHash(name: string): string {
+export const GENERATOR_SOURCES: readonly URL[] = [new URL('../helpers/media.ts', import.meta.url)];
+
+/** A hash of the text of `sources`, line endings normalised so a checkout's autocrlf setting does not change it. */
+export function generatorHash(sources: readonly URL[] = GENERATOR_SOURCES): string {
+  const hash = createHash('sha256');
+  for (const source of sources) hash.update(readFileSync(source, 'utf8').replaceAll('\r\n', '\n')).update('\0');
+  return hash.digest('hex');
+}
+
+let generatorHashOfThisRun: string | undefined;
+
+/**
+ * A hash of everything a card is built from: its `FileSpec` list (paths, mtimes, tags, sizes, tails, bytes), the text of the
+ * helpers that write its files and the generator revision. A card built from another hash is out of date.
+ */
+export function cardSpecHash(name: string, generator: string = (generatorHashOfThisRun ??= generatorHash())): string {
   const card = CARDS[name];
   if (!card) throw new Error(`No fixture card "${name}"; known: ${Object.keys(CARDS).join(', ')}`);
-  return createHash('sha256').update(JSON.stringify([GENERATOR_REVISION, card.files])).digest('hex');
+  return createHash('sha256').update(JSON.stringify([GENERATOR_REVISION, generator, card.files])).digest('hex');
 }
 
 /**
@@ -275,13 +292,22 @@ async function isCurrent(root: string, name: string): Promise<boolean> {
   return built === cardSpecHash(name);
 }
 
+/** Writes the marker to a file of its own and renames it into place, so a reader sees the whole hash or none. */
+async function writeMarker(root: string, name: string): Promise<void> {
+  const marker = markerOf(root, name);
+  await mkdir(path.dirname(marker), { recursive: true });
+  const temp = `${marker}.${randomUUID()}.tmp`;
+  await writeFile(temp, cardSpecHash(name));
+  await rename(temp, marker);
+}
+
 async function buildInto(root: string, name: string): Promise<boolean> {
   const final = path.join(root, name);
   if (await isCurrent(root, name)) return false;
-  const staging = path.join(root, `.build-${name}`);
-  await rm(staging, { recursive: true, force: true });
-  await buildCard(name, staging);
+  // A directory of this run's own, so two runs building the same card never write into one another's files.
+  const staging = await mkdtemp(path.join(root, `.build-${name}-`));
   try {
+    await buildCard(name, staging);
     // A card out of date (its spec changed since it was built) is replaced by the one just built.
     await rm(final, { recursive: true, force: true });
     await rename(staging, final);
@@ -292,15 +318,14 @@ async function buildInto(root: string, name: string): Promise<boolean> {
     throw e;
   }
   // After the rename: a run cut off in between leaves no marker, and the next run builds the card again.
-  await mkdir(path.dirname(markerOf(root, name)), { recursive: true });
-  await writeFile(markerOf(root, name), cardSpecHash(name));
+  await writeMarker(root, name);
   return true;
 }
 
 /**
  * Builds the named cards that are missing, or were built from another spec than today's, under `root` and returns the
- * names it built. Each is built in `.build-<name>` and renamed into place, so a concurrent or interrupted run never
- * leaves a half-built card where a test would look.
+ * names it built. Each is built in a `.build-<name>-*` directory of its own and renamed into place, so a concurrent or
+ * interrupted run never leaves a half-built card where a test would look.
  */
 export async function ensureCards(root: string = CARDS_ROOT, names: string[] = Object.keys(CARDS)): Promise<string[]> {
   await mkdir(root, { recursive: true });

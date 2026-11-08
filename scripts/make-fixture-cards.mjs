@@ -21,7 +21,7 @@ try {
   if (unknown.length > 0) throw new Error(`Unknown card(s): ${unknown.join(', ')}; known: ${Object.keys(CARDS).join(', ')}`);
   if (force) await removeCards(CARDS_ROOT, names);
   const built = await ensureCards(CARDS_ROOT, names);
-  console.log(built.length > 0 ? `Built: ${built.join(', ')}` : 'Nothing to build: every card exists.');
+  console.log(built.length > 0 ? `Built: ${built.join(', ')}` : 'Nothing to build: every card is up to date.');
 } catch (e) {
   console.error(e instanceof Error ? e.message : e);
   process.exitCode = 1;

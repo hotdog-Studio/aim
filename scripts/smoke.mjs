@@ -123,8 +123,9 @@ async function toolCheck(tool, args, expected) {
 }
 
 /** Every tool a transform needs, one after the other: each one's container is quick and the first failure is the report. */
-const checkTools = () =>
-  TOOLS.reduce((done, [tool, args, expected]) => done.then(() => toolCheck(tool, args, expected)), Promise.resolve());
+async function checkTools() {
+  for (const [tool, args, expected] of TOOLS) await toolCheck(tool, args, expected);
+}
 
 /** A Next HTML page (a 404) runs to kilobytes of markup; its head says enough. */
 const shortened = (text) => (text.length > MAX_SHOWN ? text.slice(0, MAX_SHOWN) + '…' : text);
