@@ -362,8 +362,9 @@ The build stage also carries a compiler toolchain (`python3`, `make`, `g++`) as 
 built from source when that download fails. No compiler or build tool ships in the runtime image; a
 fallback build leaves only the compiled module there.
 
-Measured on 2026-11-08 (amd64): a 344 MB download (compressed) and about 1.05 GB unpacked. Docker
-Desktop's containerd store reports the two together as 1.39 GB. The unpacked layers:
+Measured on 2026-11-08 (amd64), on an image built with `libheif-examples`: a 344 MB download
+(compressed) and about 1.05 GB unpacked. Docker Desktop's containerd store reports the two together as
+1.39 GB. The unpacked layers, from `docker history`:
 
 | Layer | Size |
 | --- | --- |
@@ -380,5 +381,7 @@ of the ffmpeg libraries, so `--no-install-recommends` cannot leave them out.
 
 `libheif-examples` is the opposite: libheif, the HEVC decoder (libde265) and the encoder (x265) are already
 there as ffmpeg dependencies, so the HEIC/HEIF transform's `heif-convert` added one package, 174 KiB
-unpacked and about 80 KB compressed, and the image stayed at 344 MB compressed. Task 104 re-measured
-it with `docker build` and `docker history aim`.
+unpacked and about 80 KB compressed, so the image stays at 344 MB compressed. That was measured by
+building the image with and without the package and comparing `docker image inspect` sizes and
+`dpkg-query` lists. The worker row reads 114 MB where the 2026-10-30 table said 113 MB: the worker layer
+holds no libheif, so that difference comes from other changes to the worker since then.

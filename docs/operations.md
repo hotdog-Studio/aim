@@ -762,7 +762,7 @@ layout such as `{YYYY}/{date}/{variant|default:originals}/{filename}` so the cop
 
 **What the JPEG keeps.** The capture time, the camera make and model, the UTC offset (`OffsetTime*`), the exposure, the GPS
 position, the copyright, the XMP and the ICC profile are copied from the HEIC with exiftool, so the date folder, the camera
-name and Immich's timeline come out the same as for the original. Maker notes come across too.
+name and Immich's timeline come out the same as for the original.
 
 **Orientation is applied once.** A phone writes a portrait as a picture plus a rotation property, and also the same turn in
 its EXIF data. `heif-convert` applies the property, so the JPEG's pixels are upright, but it leaves the EXIF turn in the
