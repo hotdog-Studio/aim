@@ -61,7 +61,7 @@ export type UploadManifest = z.infer<typeof UploadManifestSchema>;
 export type ManifestFile = z.infer<typeof ManifestFileSchema>;
 
 /** The check call's answer: the files to send, those the card already has (with the job that imported them), those never imported, and the bytes to send. */
-export interface UploadCheck { send: number[]; skipped: Array<{ n: number; job_id: number }>; ignored: Array<{ n: number; reason: 'hidden' | 'file_type' }>; bytes_to_send: number }
+export interface UploadCheck { send: number[]; skipped: Array<{ n: number; job_id: number }>; ignored: Array<{ n: number; reason: 'hidden' | 'file_type' | 'sidecar' }>; bytes_to_send: number }
 /** What a resuming browser reads: the job's state and how much of each wanted file has arrived. */
 export interface UploadOffsets { job_id: number; status: JobStatus; phase: JobPhase; files: Array<{ n: number; offset: number; done: boolean; error?: string }> }
 

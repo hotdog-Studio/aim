@@ -157,6 +157,13 @@ describe('<UploadPanel>', () => {
     cy.contains('button', 'Start upload').should('be.disabled');
   });
 
+  it('names sidecars in the ignored hint when the check answered one (M12)', () => {
+    const aim = stubAim({ check: { ...CHECKED, ignored: [{ n: 3, reason: 'sidecar' }] } });
+    mountPanel(new UploadEngine({ fetch: aim.fetch }));
+    pickFour();
+    cy.contains('1 ignored: hidden files, types the import list leaves out, or sidecars that travel with a clip').should('be.visible');
+  });
+
   it('shows the checked counts, the ignored hint, the exporters line and an enabled Start', () => {
     const aim = stubAim();
     mountPanel(new UploadEngine({ fetch: aim.fetch }));

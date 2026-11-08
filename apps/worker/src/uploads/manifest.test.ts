@@ -45,6 +45,38 @@ describe('classifyManifest', () => {
     });
   });
 
+  it('answers a clip’s sidecar in the pick as a sidecar, not as a file to send (M12): a voice memo beside its photo, a camera proxy beside its clip', () => {
+    const at = 1_800_000_000_000;
+    const picked: ManifestFile[] = [
+      { n: 0, relpath: 'IMG_0005.JPG', size: 3, mtime: at, xxh128: 'e'.repeat(32) },
+      { n: 1, relpath: 'IMG_0005.wav', size: 7, mtime: at, xxh128: 'f'.repeat(32) },
+      { n: 2, relpath: 'PRIVATE/M4ROOT/CLIP/C0001.MP4', size: 11, mtime: at, xxh128: '1'.repeat(32) },
+      { n: 3, relpath: 'PRIVATE/M4ROOT/SUB/C0001S03.MP4', size: 2, mtime: at, xxh128: '2'.repeat(32) },
+    ];
+    expect(classifyManifest(db, VOLUME, picked, extensions, ['nas'])).toEqual({
+      send: [0, 2],
+      skipped: [],
+      ignored: [
+        { n: 1, reason: 'sidecar' },
+        { n: 3, reason: 'sidecar' },
+      ],
+      bytes_to_send: 14,
+    });
+  });
+
+  it('sends a voice memo whose photo is not in the pick: it is a take of its own, as the job’s scan would have it', () => {
+    const picked: ManifestFile[] = [{ n: 0, relpath: 'IMG_0005.wav', size: 7, mtime: 1_800_000_000_000, xxh128: 'f'.repeat(32) }];
+    expect(classifyManifest(db, VOLUME, picked, extensions, ['nas'])).toMatchObject({ send: [0], ignored: [], bytes_to_send: 7 });
+  });
+
+  it('leaves a plain sidecar file type (an .xmp) answered as a file type: an upload lists none (R254)', () => {
+    const picked: ManifestFile[] = [
+      { n: 0, relpath: 'IMG_0005.JPG', size: 3, mtime: 1_800_000_000_000, xxh128: 'e'.repeat(32) },
+      { n: 1, relpath: 'IMG_0005.xmp', size: 7, mtime: 1_800_000_000_000, xxh128: 'f'.repeat(32) },
+    ];
+    expect(classifyManifest(db, VOLUME, picked, extensions, ['nas'])).toMatchObject({ send: [0], ignored: [{ n: 1, reason: 'file_type' }] });
+  });
+
   it('sends the known hash too when an exporter in play has no record of it, and writes no row', () => {
     const check = classifyManifest(db, VOLUME, MANIFEST, extensions, ['nas', 'immich']);
     expect(check.send).toEqual([0, 3]);

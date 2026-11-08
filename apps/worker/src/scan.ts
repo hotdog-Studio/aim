@@ -272,12 +272,12 @@ function pairOf(f: ScannedFile, rules: readonly PairingRule[], parents: Readonly
 }
 
 /**
- * Marks the files the pairing table puts with a clip as sidecars; a pending clip lists them when `attach` (the
+ * Marks the files the pairing table puts with a clip as sidecars (the browser upload check pairs a pick the same way); a pending clip lists them when `attach` (the
  * sidecars setting) is on, and names the first proxy as its camera proxy. A file of a type that is also media with no
  * clip is left as it is: media. `outside` are entries beyond the camera roots that may still pair with a clip inside
  * them (a Blackmagic card keeps its `.sidecar` at the top level); the ones that did are returned.
  */
-function attachSidecars(files: ScannedFile[], extensions: Set<string>, attach: boolean, outside: ScannedFile[] = []): ScannedFile[] {
+export function attachSidecars(files: ScannedFile[], extensions: Set<string>, attach: boolean, outside: ScannedFile[] = []): ScannedFile[] {
   const parents = sidecarParents(files, extensions);
   const paired: ScannedFile[] = [];
   const strays = new Set(outside);

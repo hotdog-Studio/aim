@@ -2,6 +2,7 @@
 
 import { DEFAULT_EXTENSIONS } from '@aim/core/settings';
 import { UPLOAD_VOLUME_PREFIX } from '@aim/core/upload';
+import type { UploadCheck } from '@aim/core/upload';
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import type { ChangeEvent, ReactElement, RefObject } from 'react';
 import { formatBytes } from '../../lib/format.ts';
@@ -195,6 +196,13 @@ function Pickers({ onPick }: Readonly<{ onPick(files: File[]): void }>): ReactEl
   );
 }
 
+/** Why files are not sent: hidden ones, types the import list leaves out, and (M12) sidecars that travel with their clip. */
+function ignoredHint(ignored: UploadCheck['ignored']): string {
+  const sidecars = ignored.some((f) => f.reason === 'sidecar');
+  const why = sidecars ? 'hidden files, types the import list leaves out, or sidecars that travel with a clip' : 'hidden files, or types the import list leaves out';
+  return `${ignored.length} ignored: ${why}`;
+}
+
 /** What was picked, how far hashing is, and what the check found. */
 function Summary({ state }: Readonly<{ state: EngineState }>): ReactElement | null {
   const { picked, bytesPicked, hashed, phase, check } = state;
@@ -210,7 +218,7 @@ function Summary({ state }: Readonly<{ state: EngineState }>): ReactElement | nu
         </p>
       )}
       {checked && check.ignored.length > 0 && (
-        <p className={HINT}>{`${check.ignored.length} ignored: hidden files, or types the import list leaves out`}</p>
+        <p className={HINT}>{ignoredHint(check.ignored)}</p>
       )}
     </div>
   );
