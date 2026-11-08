@@ -6,7 +6,7 @@ notifier sends messages about jobs and cards. A source finds the cards to import
 camera, a folder, a remote. The built-ins are plugins too: the `folder`, `immich`, `immich-cli` and
 `rclone` exporters, the `ntfy`, `gotify` and `webhook` notifiers, and the `block` (card reader),
 `ptp` (camera) and `drop` (watched folder) sources, and the `video` (video proxy and compatible MP4) and
-`heif` (HEIC/HEIF to JPEG), `preview-jpeg` (RAW/MPO to JPEG), `share` (share copy) and `metadata` (metadata stamp) transforms. More built-in transforms arrive one release at a
+`heif` (HEIC/HEIF to JPEG), `preview-jpeg` (RAW/MPO to JPEG), `share` (share copy), `metadata` (metadata stamp) and `dng` (DNG conversion) transforms. More built-in transforms arrive one release at a
 time (Sprint 14).
 
 A drop-in is one ES module file, `.mjs`, whose default export is a plugin type. This guide covers
@@ -393,13 +393,14 @@ yield { path: xmpInWorkDir, role: 'sidecar' };      // a sidecar of `file`
 
 #### Built-in transforms
 
-AIM ships five built-in transforms so far: `video` (Video proxy / compatible MP4; its settings are in
+AIM ships six built-in transforms so far: `video` (Video proxy / compatible MP4; its settings are in
 [operations](operations.md#video-proxy-and-compatible-mp4)), `heif` (HEIC/HEIF to JPEG; its settings are
 in [operations](operations.md#heic-and-heif-to-jpeg)), `preview-jpeg` (RAW/MPO to JPEG; in
 [operations](operations.md#raw-and-mpo-to-jpeg)) and `share` (Share copy; in
-[operations](operations.md#share-copy)) and `metadata` (Metadata stamp; in
-[operations](operations.md#metadata-stamp)). Their code, `apps/worker/src/transforms/video.ts`,
-`heif.ts`, `preview-jpeg.ts`, `share.ts` and `metadata.ts`, is the model for the next. Sprint 14 adds the others one
+[operations](operations.md#share-copy)), `metadata` (Metadata stamp; in
+[operations](operations.md#metadata-stamp)) and `dng` (DNG conversion with dnglab; in
+[operations](operations.md#dng-conversion)). Their code, `apps/worker/src/transforms/video.ts`,
+`heif.ts`, `preview-jpeg.ts`, `share.ts`, `metadata.ts` and `dng.ts`, is the model for the next. Sprint 14 adds the others one
 release at a time, each off until you add an instance in Settings and each keeping the originals by
 default. A built-in is a
 `TransformerType` listed in `BUILTIN_TRANSFORMERS` (`apps/worker/src/transforms/index.ts`), which the

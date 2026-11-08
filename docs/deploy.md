@@ -270,6 +270,30 @@ To move to a newer rclone, set `ARG RCLONE_VERSION` to an exact `x.y.z` release,
 exporter's "Test" button before the next import. Pin a full version, never `latest`, so a rebuild
 cannot change rclone under you.
 
+## dnglab
+
+The DNG conversion transform runs [dnglab](https://github.com/dnglab/dnglab), which Debian does not package. The image
+carries release 0.8.0, downloaded while the image is built: a `dnglab` stage of the `Dockerfile` fetches the release's `.deb`
+for the build's architecture from GitHub, refuses it unless its SHA-256 matches, unpacks the one binary, and the runtime
+stage copies it to `/usr/local/bin/dnglab`. A changed or truncated download fails the build; nothing is trusted on the way.
+The release is pinned in three one-line `ARG`s at the top of the `Dockerfile`: `DNGLAB_VERSION` and the checksums of the
+amd64 and arm64 packages (`DNGLAB_SHA256_AMD64`, `DNGLAB_SHA256_ARM64`). `corepack pnpm preflight:linux` reads the same
+lines, downloads the same package, checks the same hash and runs AIM's DNG tests against that dnglab (`dnglab --version`
+must say the pinned release), and `scripts/smoke.mjs` runs `dnglab --version` in the built image.
+
+To move to a newer dnglab, take the release's two `dnglab_<version>-1_amd64.deb` and `..._arm64.deb` assets from its release
+page, compute `sha256sum` of each yourself, and change all
+three lines together; the file name is built as `dnglab_<version>-1_<arch>.deb`, so a release that changes the `-1` revision
+needs the `Dockerfile` and `scripts/preflight-linux.mjs` edited as well. Then run `corepack pnpm preflight:linux`, rebuild, and
+convert a RAW of each camera you own before the next import.
+
+*Owner note, arm64.* CI builds amd64 only, so the pinned arm64 hash is not exercised by a build there. It was checked once
+when the pin was made: `docker build --platform linux/arm64 --target dnglab .` (under emulation) printed
+`dnglab_0.8.0-1_arm64.deb: OK`. A Raspberry Pi or an Apple-silicon host builds the arm64 package; if a hash is ever wrong, the
+build stops at that line, and the fix is the checksum, not turning the check off. The dnglab authors advise against running
+the tool on untrusted files where a crash is unacceptable; AIM runs it on a card's files inside the container as a child of
+the worker, and a crash fails that one file.
+
 ## Immich
 
 If Immich runs on the same host, put both containers on a shared Docker network and use
@@ -353,7 +377,7 @@ not use it yet. Videos are thumbnailed with `ffmpeg`, which the image includes.
 
 `node:24-bookworm-slim` plus `util-linux` (lsblk, blkid, mount), `exfatprogs`, `perl` (for
 exiftool), `ffmpeg`, `libheif-examples` (`heif-convert`, for the HEIC/HEIF transform), `gphoto2`,
-`tini`, `ca-certificates` (rclone's TLS), rclone and the Immich CLI.
+`tini`, `ca-certificates` (rclone's TLS), rclone, dnglab (the DNG transform) and the Immich CLI.
 `/app/web` holds the Next standalone server, and `/app/worker` holds the bundled worker
 (`dist/main.mjs`, its migrations) and its production `node_modules`.
 
@@ -362,9 +386,9 @@ The build stage also carries a compiler toolchain (`python3`, `make`, `g++`) as 
 built from source when that download fails. No compiler or build tool ships in the runtime image; a
 fallback build leaves only the compiled module there.
 
-Measured on 2026-11-08 (amd64), on an image built with `libheif-examples`: a 344 MB download
-(compressed) and about 1.05 GB unpacked. Docker Desktop's containerd store reports the two together as
-1.39 GB. The unpacked layers, from `docker history`:
+Measured on 2026-11-08 (amd64), on an image built with `libheif-examples` and dnglab: a 349 MB download
+(compressed) and about 1.06 GB unpacked. Docker Desktop's containerd store reports the two together as
+1.41 GB. The unpacked layers, from `docker history`:
 
 | Layer | Size |
 | --- | --- |
@@ -372,6 +396,7 @@ Measured on 2026-11-08 (amd64), on an image built with `libheif-examples`: a 344
 | `node:24-bookworm-slim` | 250 MB |
 | worker (`node_modules` 108 MB: exiftool's Perl distribution 22 MB, libvips 18 MB, drizzle-orm 17 MB, better-sqlite3 13 MB) | 114 MB |
 | rclone | 84 MB |
+| dnglab | 13 MB |
 | web (Next standalone) | 51 MB |
 | Immich CLI | 8 MB |
 
@@ -381,7 +406,13 @@ of the ffmpeg libraries, so `--no-install-recommends` cannot leave them out.
 
 `libheif-examples` is the opposite: libheif, the HEVC decoder (libde265) and the encoder (x265) are already
 there as ffmpeg dependencies, so the HEIC/HEIF transform's `heif-convert` added one package, 174 KiB
-unpacked and about 80 KB compressed, so the image stays at 344 MB compressed. That was measured by
+unpacked and about 80 KB compressed, so the image stayed at 344 MB compressed. That was measured by
 building the image with and without the package and comparing `docker image inspect` sizes and
 `dpkg-query` lists. The worker row reads 114 MB where the 2026-10-30 table said 113 MB: the worker layer
 holds no libheif, so that difference comes from other changes to the worker since then.
+
+dnglab adds one static binary, 13.1 MB unpacked (its layer in `docker history`) and 4.9 MB
+compressed. The same method measured it on 2026-11-08: the image built with the `COPY` line and without it, the tree
+identical otherwise, gave 349,225,693 and 344,296,227 bytes by `docker image inspect` (4,929,466 bytes more), and `du -sx /`
+inside the two containers read 1009 and 997 MiB. Nothing else is added to the image, because the download stage that fetches
+it (it needs `curl`) is not part of the runtime image.

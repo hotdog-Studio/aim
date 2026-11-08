@@ -967,6 +967,51 @@ of 64 MB each. A file that cannot be read is named in the job log and skipped. *
 keywords and, with a track, `GPSLatitude` and `GPSLongitude` should show; compare the position with a map for the time the photo
 was taken.
 
+### DNG conversion
+
+One transform type, **DNG conversion**, makes an Adobe DNG from each camera RAW with [dnglab](https://github.com/dnglab/dnglab),
+a converter the image carries (its release and how it is pinned are in [deploy.md](deploy.md#dnglab)). A DNG is an open RAW
+format that Lightroom, darktable, RawTherapee and most editors read, including for cameras whose own format they do not yet
+know. The DNG is an extra file: it goes beside the camera's RAW, and the exporters copy both.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Compression | Lossless | **Lossless** stores the sensor values exactly, in less space. **None** stores them uncompressed: the largest files, the quickest to open. |
+| Embed the original RAW | off | Puts the camera's own file inside each DNG, so Adobe's DNG Converter can extract it again. It roughly doubles the DNG's size. |
+| Include a preview | on | Puts a JPEG preview in the DNG, for viewers that do not decode RAW. |
+
+**What is converted.** Every RAW type AIM imports except DNG: `cr2 cr3 nef arw raf orf rw2 gpr iiq 3fr fff pef nrw srw rwl x3f`.
+A file that is already a DNG, and every JPEG, video and sidecar, goes on as it is and no tool runs. A DNG made from
+`DSC00001.ARW` is `DSC00001.dng` with the variant `dng`; it sits beside `DSC00001.ARW` and a camera JPEG `DSC00001.JPG`
+without a clash, since the three names differ by extension. The capture time, camera make and model and the other tags dnglab
+understands are written into the DNG, so the date folders and the camera name come out the same.
+
+**Turning "Keep original" off discards the camera's own file.** Each transform instance has a "Keep original" setting. With it
+off, the exporters receive the DNG and the camera's RAW is not copied anywhere: AIM never writes to the card, so the RAW then
+exists only on the card until you format it, and nowhere in your library. A DNG is a conversion made by a program written
+without the camera makers' help, not the camera's file, and what dnglab does not understand (some maker-specific data, an
+in-camera setting) may not come across. Leave "Keep original" on unless you have compared DNGs from your cameras with their
+RAWs and want to give up the originals; **Embed the original RAW** is the middle way when you want one file that still holds
+the camera's own.
+
+**Which cameras.** The list is dnglab's: [SUPPORTED_CAMERAS.md](https://github.com/dnglab/dnglab/blob/main/SUPPORTED_CAMERAS.md)
+in its repository, or `docker exec aim dnglab cameras` for the release in your image. A camera dnglab cannot read, or a mode
+of a known camera it cannot read (its message names the model and the mode), is not a failure. The original goes on to the
+exporters, there is no DNG, and the job log says so once with dnglab's own words, for example
+`dnglab cannot convert DCIM/100NIKON/DSC_0001.NEF, the original goes on unconverted: No decoder found, model 'Z 9', make: 'NIKON CORPORATION', mode: ''`.
+Because the file is not converted, "Keep original" off does not discard it either: only the original is there to export.
+dnglab adds cameras with each release; moving the pin is in [deploy.md](deploy.md#dnglab).
+
+**Failures** are per file, like every transform's: a RAW dnglab cannot read (a truncated copy, a missing file) fails that file,
+the original still goes on and the job ends `partial`; a half-made DNG is removed, as is one from a cancelled job. If the
+binary is missing from the image, each RAW fails with "dnglab not found".
+
+**What to check on your own files.** The tests prove the command line, the pinned release and the refusal of an unsupported file,
+and the Linux lane runs them with the real dnglab; they do not convert a RAW, because no tool can make one with real sensor
+data. Put one RAW from each camera you own through the transform: the DNG should open in your editor looking like the RAW, show
+the same capture time and camera (`exiftool -a -G1 DSC00001.dng`), and compare in size as the settings say. The folder
+`test/fixtures/media/` holds a README that says where to put the files for the test that does this.
+
 ## Pro cameras: sidecars and proxies
 
 A pro camera writes more than the clip: a metadata file, a thumbnail, a GPS track, sometimes a low-resolution
