@@ -376,8 +376,8 @@ not use it yet. Videos are thumbnailed with `ffmpeg`, which the image includes.
 ## What is in the image
 
 `node:24-bookworm-slim` plus `util-linux` (lsblk, blkid, mount), `exfatprogs`, `perl` (for
-exiftool), `ffmpeg`, `libheif-examples` (`heif-convert`, for the HEIC/HEIF transform), `hugin-tools` and `enfuse`
-(`align_image_stack` and `enfuse`, for the HDR merge), `gphoto2`, `tini`, `ca-certificates` (rclone's TLS), rclone, dnglab (the DNG transform) and the Immich CLI.
+exiftool), `ffmpeg`, `libheif-examples` (`heif-convert`, for the HEIC/HEIF transform), `hugin-tools`, `enfuse` and `enblend`
+(`align_image_stack` and `enfuse` for the HDR merge; Hugin's command-line chain and `enblend` for the panorama), `gphoto2`, `tini`, `ca-certificates` (rclone's TLS), rclone, dnglab (the DNG transform) and the Immich CLI.
 `/app/web` holds the Next standalone server, and `/app/worker` holds the bundled worker
 (`dist/main.mjs`, its migrations) and its production `node_modules`.
 
@@ -386,13 +386,13 @@ The build stage also carries a compiler toolchain (`python3`, `make`, `g++`) as 
 built from source when that download fails. No compiler or build tool ships in the runtime image; a
 fallback build leaves only the compiled module there.
 
-Measured on 2026-11-08 (amd64), on an image built with `libheif-examples`, dnglab, `hugin-tools` and `enfuse`: a 413 MB
-download (compressed) and about 1.26 GB unpacked (`du -sx /` reads 1201 MiB). Docker Desktop's containerd store reports the
+Measured on 2026-11-08 (amd64), on an image built with `libheif-examples`, dnglab, `hugin-tools`, `enfuse` and `enblend`: a 413 MB
+download (compressed) and about 1.26 GB unpacked (`du -sx /` reads 1202 MiB). Docker Desktop's containerd store reports the
 two together as about 1.67 GB. The unpacked layers, from `docker history`:
 
 | Layer | Size |
 | --- | --- |
-| Debian packages above (`libheif-examples`: 0.2 MB of it; `hugin-tools` and `enfuse`: 201 MB of it) | 743 MB |
+| Debian packages above (`libheif-examples`: 0.2 MB of it; `hugin-tools`, `enfuse` and `enblend`: 203 MB of it) | 745 MB |
 | `node:24-bookworm-slim` | 250 MB |
 | worker (`node_modules` 108 MB: exiftool's Perl distribution 22 MB, libvips 18 MB, drizzle-orm 17 MB, better-sqlite3 13 MB) | 114 MB |
 | rclone | 84 MB |
@@ -425,3 +425,12 @@ out. Installing the two on top of the image's other packages adds 80 packages (t
 theme (20.9 MB), wxWidgets (17.8 MB), `hugin-data` (17.8 MB) and `hugin-tools` itself (16.7 MB). The Debian package names are
 `hugin-tools` and `enfuse`; there is no `enblend-enfuse` package in bookworm. `scripts/smoke.mjs` runs `align_image_stack -h` (it has no
 `--version`) and `enfuse --version` in the built image, and the Linux lane installs the same two packages and checks the same way.
+
+`enblend` (the panorama's blender, which `hugin_executor --stitching` runs) is a package of its own in bookworm, not pulled in by
+`hugin-tools` (which only recommends `libpano13-bin`), so the Dockerfile and the Linux lane install it by name. It shares every
+library with `enfuse` (the two come from one source), so it adds only its own files: 3.97 MB unpacked, 2.0 MB to download. Measured on
+2026-11-08 with the method above (the same Dockerfile built with and without `enblend` on the apt line, side tags `aim:t111-with` and
+`aim:t111-without`, removed after): 413,363,036 and 412,527,579 bytes by `docker image inspect` (835,457 bytes more), the apt layer
+745 and 743 MB in `docker history`, and `du -sx /` 1,231,268 and 1,229,036 KiB (1202.4 and 1200.2 MiB). The built image answers
+`enblend --version` (`enblend 4.2`) and `pano_modify -h`; `scripts/smoke.mjs` runs both (`hugin_executor` exits 255 for its help, so the
+smoke does not ask it), and the Linux lane also checks that `hugin_executor`, `pto_gen`, `cpfind`, `cpclean` and `autooptimiser` are there.

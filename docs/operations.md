@@ -1127,6 +1127,87 @@ shots in the work directory.
 highlights should both be open, nothing doubled at the edges (moving subjects ghost, as in every exposure fusion), the date and
 camera those of the first shot, and the picture upright.
 
+### Panorama
+
+One transform type, **Panorama**, stitches a sequence of overlapping shots into one wide picture with Hugin's command-line
+tools and `enblend`, all in the image. It is a grouped transform (see Transforms above): the shots of a sequence are handed over
+together, and the panorama is exported on the row of the sequence's first file, named `<first name>.panorama.jpg` with the
+variant `panorama`, dated at the first shot.
+
+The chain is the one Hugin's own assistant runs, one program per step, and the job's current-file text names the step
+(`Step 3 of 6 (cleaning control points): DCIM/100CANON/IMG_0001.JPG`) while the progress bar moves a sixth of the sequence's
+bytes per step:
+
+1. `pto_gen` makes a Hugin project from the pictures and their EXIF (the lens and the orientation);
+2. `cpfind --multirow` finds **control points**, the same details found in two neighbouring pictures;
+3. `cpclean` drops the control points that disagree with the rest;
+4. `autooptimiser -a -m -l -s` places the pictures, evens out their exposure, levels the horizon and picks the projection and size;
+5. `pano_modify` sets the canvas (`--canvas=AUTO`) and crops to the area every picture covers (`--crop=AUTO`), as a JPEG at your
+   quality;
+6. `hugin_executor --stitching` remaps the pictures and blends them with `enblend`.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| JPEG quality | 92 | 1 to 100. |
+| Widest canvas | 16000 | A panorama whose canvas Hugin would make wider is scaled down to this many pixels before the crop (the picture can be narrower still, by the crop), and the job log says so. At least 1000. |
+| Groups > Group by | Sequence | See Transforms above. |
+| Groups > Largest gap | 3 seconds | Shots further apart than this start a new sequence. |
+| Groups > Fewest files | 2 | A sequence with fewer files than this is not a group at all. It counts files, so a RAW+JPEG pair counts twice. |
+| Groups > Same camera only | on | Two cameras shooting at once make two sequences, not one. |
+
+**Enable it per card, and set "Applies to" to Photos.** A new instance applies to photos and videos, and a clip shot inside a
+sequence would stop it being stitched. A sequence is nothing but "shots at most 3 seconds apart", so on a card of ordinary
+burst shooting every burst is a "panorama" that will fail (see below): use a rule that selects the instance for the cards on
+which you shoot panoramas, as for any transform, or shorten the gap. Shoot panoramas with a pause of more than the gap
+before and after, so a neighbouring sequence is not pulled in.
+
+**RAW+JPEG and RAW.** Hugin reads JPEG, TIFF and PNG, never RAW, so each shot contributes one such picture: the camera's JPEG
+of a RAW+JPEG pair, or, for a RAW with no JPEG beside it, the largest JPEG embedded in the RAW (the same extraction as the
+RAW/MPO to JPEG transform; its size is whatever the maker embeds, see that section), given the RAW's lens and orientation tags so
+Hugin can place it. The job log says which were used, for example `Panorama: DCIM/100CANON/IMG_0001.CR3 from 5 pictures (4
+camera JPEGs and 1 RAW preview)`. **Only the files that were used count as merged:** with "Keep original" off, the pictures
+that went into the panorama are replaced by it, while a RAW beside a used JPEG is left as it is and goes on to the exporters.
+The panorama carries the metadata of the sequence's first file (a RAW's, if that opens the sequence), without the pixel
+dimensions and embedded thumbnails; if ExifTool cannot copy it, the job log gets a warning and the panorama is kept without it.
+
+**Orientation.** Hugin turns each picture upright by its EXIF orientation while it stitches (a sequence shot with the camera held
+upright is stored sideways and tagged "rotate 90 CW"; the Linux lane stitches such a sequence and checks the result), so the
+panorama's pixels are already upright and its orientation tag is written as 1. Copying the first picture's tag instead would turn
+it a second time. (The HDR merge is the opposite: its tools do not turn pictures, so it keeps the tag.)
+
+**When a sequence fails: "too few control points".** The panorama needs control points that join every picture to its
+neighbours: `cpfind` looks for the same details in the overlap, and a sequence it cannot join fails. Typical causes are too little
+overlap (aim for 30 to 50 %), a featureless scene (sky, water, a plain wall), shots that are not a sequence at all (two bursts
+inside the gap), or a moving crowd. A sequence in which only some of the pictures are joined fails too, as does one with fewer
+than 3 control points in all; a half-joined panorama would put the other pictures wherever the optimiser left them. The message
+in the job log is `too few control points to join the pictures (0 control points, 1 of 3 pictures joined)` followed by what
+`cpclean` said, such as `Skipped step 2 because of unconnected image pairs`. **A failed sequence fails all of its files for
+this instance**, as every grouped transform does (the job ends `partial`); the originals go on to the exporters as they were. If
+the sequence passes `cpclean` but a later step fails, that tool's own words are in the message
+(`autooptimiser exited with code 1: Panorama have to have control points to optimise positions`), and a missing tool is
+`pto_gen not found` and so on.
+
+**What is left as it is** (the originals go on, no failure, the job log says why): fewer than two different pictures once a
+RAW+JPEG pair counts as one, and a sequence in which a file gives no picture Hugin reads (a RAW with no embedded JPEG, a video,
+a format it cannot decode; the log names the file). Because nothing is consumed then, "Keep original" off does not discard them.
+
+**Time and memory.** Three small pictures take a few seconds. The time grows with the pixel count and the number of pictures:
+`cpfind` and the blend are the long parts. Nothing here is measured on a real card, so expect minutes for a dozen 24-megapixel
+pictures and plan the first run accordingly. Each of the first five steps is stopped after 20 minutes and the stitch after 60
+(the sequence then fails with "timed out"); a half-made panorama is removed, as is one from a cancelled job. **The canvas cap
+matters:** Hugin's own "optimal" canvas for a sequence it positioned badly can be hundreds of thousands of pixels wide (measured
+in a test container: 233,524 pixels, from a sequence whose frames were tagged with the wrong orientation), and cropping such a
+canvas used 6.6 GB of memory before it was stopped. The cap (16000 by default) is applied before the crop for that reason; lower
+it on a machine with little memory.
+
+**Work files.** The project files, the remapped pictures (as large as the canvas) and any extracted previews are in
+`<work dir>/panorama-<instance>/…/<name>.panorama.jpg.work`, removed when the sequence is done. Plan for room for one
+panorama's remapped pictures in the work directory.
+
+**What to check on your own files.** Put one panorama from each camera through it and look at the result: the seams should not
+show, straight lines should be straight (a wide panorama in the automatic projection curves the horizon), nothing doubled where
+something moved, the date and camera those of the first shot, and the picture upright.
+
 ## Pro cameras: sidecars and proxies
 
 A pro camera writes more than the clip: a metadata file, a thumbnail, a GPS track, sometimes a low-resolution
