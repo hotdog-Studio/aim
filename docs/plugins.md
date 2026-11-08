@@ -5,9 +5,10 @@ transform runs before the exporters and makes other files from them, such as a v
 notifier sends messages about jobs and cards. A source finds the cards to import: a card reader, a
 camera, a folder, a remote. The built-ins are plugins too: the `folder`, `immich`, `immich-cli` and
 `rclone` exporters, the `ntfy`, `gotify` and `webhook` notifiers, and the `block` (card reader),
-`ptp` (camera) and `drop` (watched folder) sources, and the `video` (video proxy and compatible MP4) and
-`heif` (HEIC/HEIF to JPEG), `preview-jpeg` (RAW/MPO to JPEG), `share` (share copy), `metadata` (metadata stamp) and `dng` (DNG conversion) transforms. More built-in transforms arrive one release at a
-time (Sprint 14).
+`ptp` (camera) and `drop` (watched folder) sources, and the ten transforms `video` (video proxy and compatible MP4),
+`heif` (HEIC/HEIF to JPEG), `preview-jpeg` (RAW/MPO to JPEG), `share` (share copy), `metadata` (metadata stamp), `dng` (DNG
+conversion), `timelapse`, `hdr` (HDR merge), `panorama` and `focus-stack` (focus stacking), described under
+[Built-in transforms](#built-in-transforms).
 
 A drop-in is one ES module file, `.mjs`, whose default export is a plugin type. This guide covers
 where drop-ins go, the shapes AIM expects, how AIM runs each kind, and how to test an exporter or a
@@ -413,11 +414,11 @@ consume, then the derived files (see "The merged file" below).
   | Field | Meaning |
   | --- | --- |
   | `by: 'sequence'` | Consecutive shots whose gap to the neighbour is at most `max_gap_s`. |
-  | `by: 'bracket'` | A bracketed series. The camera's own data first: the makers' bracketing tags (read with the dates; Canon's `BracketMode`, `BracketShotNumber` and `AEBBracketValue`, Nikon's `ExposureBracketValue`, Sony's bracketing release mode with `SequenceImageNumber` and `SequenceLength`, Fujifilm's `AutoBracketing` and `SequenceNumber`, Olympus's focus bracketing) number the shots, so a series ends where the numbering starts over or reaches its size. A shot the camera marks but does not number joins the series before it while it is within `max_gap_s` (5 seconds for a type whose defaults name none) and has an offset the series lacks. The files of one shot (the same folder and name, a RAW+JPEG pair) enter and leave a series together, and the first file's tags state the shot. A file with no such tags falls back to "the same second and a different exposure compensation". The tag names are best effort until checked on real files of each maker (the owner's check). |
+  | `by: 'bracket'` | A bracketed series. The camera's own data first: the makers' bracketing tags are read with the dates (Canon's `BracketMode`, `BracketShotNumber`, `AEBBracketValue` and `FocusBracketing`, Nikon's `ExposureBracketValue`, Sony's bracketing release mode with `SequenceImageNumber` and `SequenceLength`, Fujifilm's `AutoBracketing` and `SequenceNumber`, Olympus's drive mode when its value says bracket). Where they number the shots, a series ends where the numbering starts over or reaches its size. A shot the camera marks but does not number joins the series before it while it is within `max_gap_s` (the type's gap, else 5 seconds) and, for an exposure bracket, has an offset the series lacks; the shots of a focus bracket (Canon's `FocusBracketing`) have no offset to tell them apart, so they join on time alone: the same camera, within the gap. An offset-only maker (Nikon's `ExposureBracketValue`: non-zero on the outer shots, 0 on the middle one, no mode tag) marks its outer shots by their non-zero offsets, and the zero-offset shot within the gap joins when its offset is new to the series, in either shooting order; a zero offset alone marks nothing (Canon writes `AEBBracketValue` 0 on every photo), and a stray shot taken within the gap with a compensation the bracket lacks can join it. Fractional compensations (`+1/3`, `-2/3`, `+1/2`, as exiftool prints them) are read as numbers. The files of one shot (the same folder and name, a RAW+JPEG pair) enter and leave a series together, and the first file's tags state the shot. A file with no such tags falls back to "the same second and a different exposure compensation". A focus series without a marked tag needs `by: 'sequence'`. The tag names are best effort until checked on real files of each maker (the owner's check). |
   | `by: 'folder'` | The files of one card folder, whatever their times. |
-  | `max_gap_s` | The largest gap between neighbours, in seconds. **Absent means automatic, per run:** the shots are first cut wherever two neighbours are more than 60 seconds apart, then each candidate run's gap is 1.5 times its own median interval (zero intervals, several shots in one second, are left out), so a card of ordinary shots does not set the pace of a sequence on it, and a candidate under `min_files` dissolves. Limits: a sequence with an interval above 60 seconds needs the gap set by hand, and a burst of ordinary shots at a steady cadence for `min_files` frames or more still forms a run (set the gap, or enable the instance for the cards that need it). A type whose `groups` is an object that names no gap is automatic; one with `groups: true` starts from 2 seconds. |
-  | `min_files` | A group of fewer files dissolves and its files pass through (at least 2). It counts files: in a bracket group a RAW+JPEG pair is one shot but two files. A type with `groups: true` starts from 3, so a two-shot bracket needs `min_files: 2`. |
-  | `same_camera` | On by default: shots are grouped per camera (make and model); a mix of cameras never shares a group. |
+  | `max_gap_s` | The largest gap between neighbours, in seconds. **For `by: 'sequence'`, absent means automatic, per run:** the shots are first cut wherever two neighbours are more than 60 seconds apart, then each candidate run's gap is 1.5 times its own median interval (zero intervals, several shots in one second, are left out), so a card of ordinary shots does not set the pace of a sequence on it, and a candidate under `min_files` dissolves. Limits: a sequence with an interval above 60 seconds needs the gap set by hand, and a burst of ordinary shots at a steady cadence for `min_files` frames or more still forms a run (set the gap, or enable the instance for the cards that need it). A type whose `groups` is an object that names no gap is automatic; one with `groups: true` starts from 2 seconds. For `by: 'bracket'` an absent gap is the type's gap, else 5 seconds, and it applies only between marked shots the camera does not number (numbered shots follow the camera's numbering); `by: 'folder'` has no gap. |
+  | `min_files` | A group of fewer files dissolves and its files pass through (at least 2). It counts files: in a bracket group a RAW+JPEG pair is one shot but two files (a three-shot RAW+JPEG bracket is six). A type with `groups: true` starts from 3, so a two-shot bracket needs `min_files: 2`. |
+  | `same_camera` | On by default: shots are grouped per camera (make and model); a mix of cameras never shares a group. A camera JPEG with no make and model counts as a camera of its own, so it is split from its RAWs; turn this off to keep such a pair together. |
 
 - **The merged file, one row, and the consumed set.** The merged file sits on the row of the group's **first** file, with that
   file's relpath as `derivedFrom`; it is named like any derived file (its `relpath`, if you give one, else the first file's with
@@ -435,23 +436,22 @@ consume, then the derived files (see "The merged file" below).
 - **Sidecar outputs** of a group call belong to the group's first file (the merged file's row).
 - **Progress.** `ctx.progress(bytes, current)` counts as ever; the stage reports the group's first file when it starts the group.
   Report deltas proportional to the group's total size.
-- **Settings.** The web Settings page shows the group fields for a type that has `groups`, with the type's defaults as
-  placeholders; `GET /plugins` carries `groups` for it. `POST /settings/validate` validates the `group` object.
+- **Settings.** The web Settings page shows the group fields for a type that has `groups` ("Group by": Consecutive shots, Bracketed shots or One card folder; "Largest gap", hidden for a folder; "Fewest files"; "Same camera only"), with the type's defaults as
+  placeholders, and the gap's help and placeholder follow "Group by"; `GET /plugins` carries `groups` for it. `POST /settings/validate` validates the `group` object.
 - **Testing.** Give `describeTransformer` a fixture with `groups: true` and it calls `transform(files, ctx)` once over all the
   fixture's files and expects at least one derived file ([below](#testing-a-transform-describetransformer)).
 
 #### Built-in transforms
 
-AIM ships ten built-in transforms so far: `video` (Video proxy / compatible MP4; its settings are in
+AIM ships ten built-in transforms: `video` (Video proxy / compatible MP4; its settings are in
 [operations](operations.md#video-proxy-and-compatible-mp4)), `heif` (HEIC/HEIF to JPEG; its settings are
 in [operations](operations.md#heic-and-heif-to-jpeg)), `preview-jpeg` (RAW/MPO to JPEG; in
 [operations](operations.md#raw-and-mpo-to-jpeg)) and `share` (Share copy; in
 [operations](operations.md#share-copy)), `metadata` (Metadata stamp; in
 [operations](operations.md#metadata-stamp)) and `dng` (DNG conversion with dnglab; in
 [operations](operations.md#dng-conversion)), `timelapse` (Timelapse, the first that takes groups; in
-[operations](operations.md#timelapse)), `hdr` (HDR merge with `align_image_stack` and `enfuse`; in [operations](operations.md#hdr-merge)), `panorama` (Panorama with Hugin's command-line chain and `enblend`; in [operations](operations.md#panorama)) and `focus-stack` (Focus stacking with `align_image_stack -m` and `enfuse`; in [operations](operations.md#focus-stacking)). Their code, `apps/worker/src/transforms/video.ts`,
-`heif.ts`, `preview-jpeg.ts`, `share.ts`, `metadata.ts`, `dng.ts`, `timelapse.ts`, `hdr.ts`, `panorama.ts` and `focus-stack.ts`, is the model for the next. Sprint 14 adds the others one
-release at a time, each off until you add an instance in Settings and each keeping the originals by
+[operations](operations.md#timelapse)), `hdr` (HDR merge with `align_image_stack` and `enfuse`; it passes a focus bracket through, as that is the focus stack's; in [operations](operations.md#hdr-merge)), `panorama` (Panorama with Hugin's command-line chain and `enblend`; in [operations](operations.md#panorama)) and `focus-stack` (Focus stacking with `align_image_stack -m` and `enfuse`; it passes an exposure bracket through; in [operations](operations.md#focus-stacking)). Their code, `apps/worker/src/transforms/video.ts`,
+`heif.ts`, `preview-jpeg.ts`, `share.ts`, `metadata.ts`, `dng.ts`, `timelapse.ts`, `hdr.ts`, `panorama.ts` and `focus-stack.ts`, is the model for the next. Each is off until you add an instance in Settings and keeps the originals by
 default. A built-in is a
 `TransformerType` listed in `BUILTIN_TRANSFORMERS` (`apps/worker/src/transforms/index.ts`), which the
 worker registers as built in the way it does `BUILTIN_EXPORTERS`; Settings shows it beside the

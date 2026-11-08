@@ -428,6 +428,13 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
 - A read error on a file another exporter already has is not a card read error. That holds in a
   retry too, for an exporter that copied the file in the job retried or an earlier one: the file
   ends `failed` without a reason and can be retried again.
+- A Retry of a merged file that failed at a destination re-runs only the group's first file: its other members were settled
+  "skipped, merged" and are not retried, so no group forms, the merge is not made again and the first file's original is
+  exported to that destination. This applies when the transform's "Keep original" is off. The job log says so with one line
+  per transform, `Transform "<name>" (<id>): retry over 1 of 3 members — the merge is not re-made; the original is exported`
+  (when a smaller group does form among the retried files, the line ends "the merge is re-made over the members present").
+  The retry does not export the other members. They were not remembered as imported, because a merged member is remembered
+  only once the merge landed, so the next import of the card offers them again.
 - A camera with two card slots can hold two different files with the same path and size (identical
   ones are skipped as duplicates, see [Cameras with two card slots](#cameras-with-two-card-slots)). A
   retry of both re-reads each from its own slot. A retry of only one of them may read the other slot's
@@ -666,14 +673,24 @@ takes what an earlier one made.
   With several transform instances over the same files the bar describes the instance that is
   running, so it can fill up once per instance. Cancelling a job stops ffmpeg or heif-convert and
   removes the half-written file.
-- **Groups.** A few transforms work on several files at once (the timelapse, the HDR merge). For those the instance has a "Groups" box in
-  Settings: how its groups form (consecutive shots, a camera's bracket, or one card folder), the largest gap between
-  shots, the fewest files a group needs and whether cameras are kept apart. The merged file is exported on the row of the
+- **Groups.** A few transforms work on several files at once (the timelapse, the HDR merge, the panorama and the focus stack).
+  For those the instance has a "Groups" box in Settings: "Group by" (Consecutive shots, Bracketed shots or One card folder),
+  "Largest gap" (seconds), "Fewest files" and "Same camera only". The merged file is exported on the row of the
   group's first file; the other members keep their originals when "Keep original" is on. With it off, the files the merge
   used are replaced by the merged file: their rows read "skipped, merged" with the merged file's name, and nothing of them is
   exported. A file of the run the transform had no use for (a RAW, a clip) is never replaced: it goes on as it was. A group
-  that fails fails all its files, and their originals go on. An automatic gap is found per run: shots over a minute apart
-  never join, and each run's gap is 1.5 times its own median interval, so a slower pace needs the gap typed in. In a bracket group the RAW and the JPEG of one shot (the same folder and name) are one shot: they join or leave a series together, but "Fewest files" still counts files, so a three-shot RAW+JPEG bracket is six.
+  that fails fails all its files, and their originals go on.
+  - **Largest gap** follows "Group by", and the field's help and placeholder say which applies. For *Consecutive shots* an
+    empty gap is automatic: shots more than a minute apart never join, and each run's gap is 1.5 times its own median
+    interval, so a slower pace needs the gap typed in, and a steady burst of ordinary shots still forms a run (enable the
+    transform only where it is wanted). For *Bracketed shots* an empty gap is 5 seconds, between shots the camera marks as a
+    bracket but does not number; shots the camera numbers follow its numbering. *One card folder* has no gap, and the field is
+    hidden. A transform that names its own gap shows it as the placeholder.
+  - **Fewest files** counts files: a smaller group dissolves and its files go on as they were. In a bracket group the RAW and
+    the JPEG of one shot (the same folder and name) are one shot, and they join or leave a series together, but they count as
+    two files, so a three-shot RAW+JPEG bracket is six.
+  - **Same camera only** keeps cameras apart. A camera JPEG with no make and model counts as a camera of its own, so it is split
+    from its RAWs; turn the option off to keep such a pair together.
 - The work files live in `/config/work/<job>` and are removed when the job ends. Plan for room for
   the largest clip's output there.
 
@@ -929,8 +946,10 @@ photo from each camera and phone you share from.
 
 One transform type, **Metadata stamp**, writes who took a photo and where into XMP, without touching the original. It uses
 exiftool, already in the image. By default it hands back an `.xmp` **sidecar** for each file; the exporters copy it beside the
-file under the file's name (`IMG_0001.xmp` for `IMG_0001.JPG`), whatever their "sidecars" option says, and Lightroom, darktable and
-Immich read it. Applies to photos and videos; an audio file passes through.
+file under the file's stem (`IMG_0001.xmp` for `IMG_0001.JPG`), whatever their "sidecars" option says. Lightroom and Immich read
+a sidecar by that name. darktable names its own sidecars with the whole file name (`IMG_0001.CR3.xmp`), so it may not take
+`IMG_0001.xmp` for the sidecar of a RAW; check that on your own files before relying on it (see below). Applies to photos and
+videos; an audio file passes through.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -958,8 +977,9 @@ In both modes the original is read, never written, and the card is never touched
 is merged into a **copy** of it: the develop settings (`crs:`), the rating, the label and the keywords stay, the artist and
 copyright are replaced, and keywords are added (none twice). The merged file replaces the camera's under that name in the
 destination; the card's file is untouched. This is checked against exiftool's reading of the result and against a hand-made
-Lightroom-style file, not against Lightroom itself: open one stamped RAW in Lightroom (or darktable) and check that its edits
-are still there and the new keywords show.
+Lightroom-style file, not against Lightroom itself: open one stamped RAW in Lightroom and check that its edits are still there
+and the new keywords show. In darktable, which looks for `IMG_0001.CR3.xmp` first, check whether it picks up the stem-named
+sidecar at all; if it does not, rename a copy to the `<file>.<ext>.xmp` form.
 
 **Several instances and derived files.** Two stamp instances on one file make one sidecar between them: the later one starts from the earlier one's, so both instances' fields are kept, and only its `.xmp` is copied. A stamp placed after a transform that makes a same-format copy (the share copy, a HEIC conversion) stamps the copy as well as the original, each with a sidecar or copy of its own. Text that comes from the files (`{camera}`, a card name) has control characters and line breaks turned into spaces before it is written. **Copy** of a video writes the XMP fields only (artist, rights, keywords, position): MP4 and MOV have no EXIF block.
 
@@ -1077,18 +1097,21 @@ whole bracket.
 | --- | --- | --- |
 | Format | JPEG | JPEG (8-bit) or TIFF (16-bit, Deflate-compressed, large, for editing the merge further). A TIFF carries an extra alpha channel. |
 | JPEG quality | 92 | 1 to 100, for the JPEG format only. |
-| Groups > Group by | Camera bracket | See Transforms above. |
-| Groups > Largest gap | 5 seconds | Only for shots a camera marks as a bracket but does not number. |
+| Groups > Group by | Bracketed shots | See Transforms above. |
+| Groups > Largest gap | 5 seconds | Empty is 5 seconds, for shots a camera marks as a bracket but does not number; shots it numbers follow its numbering. |
 | Groups > Fewest files | 3 | A bracket with fewer files than this is not a group at all. It counts files, so a RAW+JPEG pair counts twice: three shots of RAW+JPEG are six files, and a two-shot JPEG-only bracket needs 2 here. |
 | Groups > Same camera only | on | Two cameras shooting at once make two brackets, not one. |
 
 **Set "Applies to" to Photos.** A new instance applies to photos and videos, and a clip shot inside a bracket's time would split it.
 
 **How a bracket is found.** The camera's own data first: the bracketing tags the makers write (Canon, Nikon, Sony, Fujifilm and
-Olympus; see "Groups" in [plugins](plugins.md#groups)) number the shots, so a series ends where the numbering starts over or
-reaches its declared size. The RAW and the JPEG of one shot (the same folder and name) are one shot here: the first file's tags state it, so the pair does not look like a repeated exposure. A file with no such tags falls back to "the same second and an exposure compensation the series does
-not have yet", which is what many cameras' bracket shots look like. The tag names are best effort, so **shoot one bracket on each
-body you own and see whether it forms a group** before relying on it (the Linux lane proves only the fallback: ExifTool cannot
+Olympus's drive mode when it says bracket; see "Groups" in [plugins](plugins.md#groups)) number the shots, so a series ends where
+the numbering starts over or reaches its declared size. A maker that writes only the offset (Nikon's `ExposureBracketValue` is 0
+on the middle shot and has no mode tag) is found by the offsets: the non-zero outer shots mark the bracket, and the zero-offset shot
+within the gap joins it, in either shooting order. A zero offset alone marks nothing, because Canon writes `AEBBracketValue` 0 on
+every photo; so a stray shot taken within the gap with a compensation the bracket lacks can join it. The RAW and the JPEG of one shot (the same folder and name) are one shot here: the first file's tags state it, so the pair does not look like a repeated exposure. A file with no such tags falls back to "the same second and an exposure compensation the series does
+not have yet", which is what many cameras' bracket shots look like. Third- and half-stop brackets work: exiftool reports `-2/3`, `+1/3` and `+1/2` as text, AIM reads them as numbers, and the Linux lane proves it with a -2/3, 0, +2/3 bracket written and read back by the real exiftool, then merged by the real tools. The tag names are best effort, so **shoot one bracket on each
+body you own and see whether it forms a group** before relying on it (the Linux lane proves the fallback and the fractional stops only: ExifTool cannot
 write a maker's bracketing tags into a generated JPEG).
 
 **RAW+JPEG and RAW.** `enfuse` reads JPEG, TIFF and PNG, never RAW, so each shot contributes one such picture: the camera's
@@ -1105,6 +1128,8 @@ orientation tag, which turns it upright in viewers (the Linux lane checks this).
 
 - the camera says the bracket had more shots than are here (an incomplete bracket: a card swapped mid-series, a missed file), or
   fewer than two different shots are left once a RAW+JPEG pair counts as one;
+- the shots are marked as a focus bracket (Canon's `FocusBracketing`): that is the Focus stacking transform's. The log line reads
+  `HDR merge: <first file> and N more are left as they are: it is a focus bracket (for the focus stack), not an exposure bracket`;
 - a shot gives no picture the tools can read (a RAW with no embedded JPEG, a HEIC or another format `enfuse` cannot decode); the
   log names the file;
 - `align_image_stack` cannot align the shots (it finds too few matching details in a featureless scene, say) or runs longer than
@@ -1150,7 +1175,7 @@ bytes per step:
 | --- | --- | --- |
 | JPEG quality | 92 | 1 to 100. |
 | Widest canvas | 16000 | A panorama whose canvas Hugin would make wider is scaled down to this many pixels before the crop (the picture can be narrower still, by the crop), and the job log says so. At least 1000. |
-| Groups > Group by | Sequence | See Transforms above. |
+| Groups > Group by | Consecutive shots | See Transforms above. |
 | Groups > Largest gap | 3 seconds | Shots further apart than this start a new sequence. |
 | Groups > Fewest files | 2 | A sequence with fewer files than this is not a group at all. It counts files, so a RAW+JPEG pair counts twice. |
 | Groups > Same camera only | on | Two cameras shooting at once make two sequences, not one. |
@@ -1179,7 +1204,7 @@ it a second time. (The HDR merge is the opposite: its tools do not turn pictures
 neighbours: `cpfind` looks for the same details in the overlap, and a sequence it cannot join fails. Typical causes are too little
 overlap (aim for 30 to 50 %), a featureless scene (sky, water, a plain wall), shots that are not a sequence at all (two bursts
 inside the gap), or a moving crowd. A sequence in which only some of the pictures are joined fails too, as does one with fewer
-than 3 control points in all; a half-joined panorama would put the other pictures wherever the optimiser left them. The message
+than 3 control points in all; a half-joined panorama would put the other pictures wherever the optimiser left them. Line constraints in the project (control points of type `t1` and up, or with both ends on one picture) are not counted: the minimum of 3 and the "every picture joined" test count only points that join two pictures. The message
 in the job log is `too few control points to join the pictures (0 control points, 1 of 3 pictures joined)` followed by what
 `cpclean` said, such as `Skipped step 2 because of unconnected image pairs`. **A failed sequence fails all of its files for
 this instance**, as every grouped transform does (the job ends `partial`); the originals go on to the exporters as they were. If
@@ -1233,22 +1258,23 @@ one exposure (lock it while shooting).
 | Format | JPEG | JPEG (8-bit) or TIFF (16-bit, Deflate-compressed, large, for editing the stack further). A TIFF carries an extra alpha channel. |
 | JPEG quality | 92 | 1 to 100, for the JPEG format only. |
 | Groups > Group by | Bracketed shots | Or "Consecutive shots" (see below). |
-| Groups > Largest gap | 5 seconds | For shots a camera marks as a bracket but does not number; for consecutive shots, the largest gap between neighbours (automatic when left empty). |
+| Groups > Largest gap | 5 seconds | For "Bracketed shots", empty is 5 seconds, between shots the camera marks as a bracket but does not number (Canon's `FocusBracketing` shots join on time alone within it); for "Consecutive shots", the largest gap between neighbours (automatic when left empty). |
 | Groups > Fewest files | 3 | A bracket with fewer files than this is not a group at all. It counts files, so a RAW+JPEG pair counts twice: three shots of RAW+JPEG are six files, and a two-shot JPEG-only stack needs 2 here. |
 | Groups > Same camera only | on | Two cameras shooting at once make two brackets, not one. |
 
 **Set "Applies to" to Photos.** A new instance applies to photos and videos, and a clip shot inside a bracket's time would split it.
 
 **How a focus bracket is found, and why you will probably group by "Consecutive shots".** "Bracketed shots" needs the camera to
-say, in the file, that the shot is part of a focus bracket. AIM reads Canon's `FocusBracketing` tag (`Enable` or `Disable`);
-Panasonic's `FocusBracket`, Olympus's `FocusBracketStepSize` and Nikon's `FocusShiftShooting` exist, but ExifTool does not say
+say, in the file, that the shot is part of a focus bracket. AIM reads Canon's `FocusBracketing` tag (`Enable` or `Disable`); shots it marks `Enable` are joined on time alone, because a Canon
+focus bracket leaves the exposure compensation at 0 on every shot: the same camera, within the gap (5 seconds unless you set one), with no offset test, and a
+numbered series follows the camera's numbering. Panasonic's `FocusBracket`, Olympus's `FocusBracketStepSize` and Nikon's `FocusShiftShooting` exist, but ExifTool does not say
 what their values mean, so AIM does not read them and does not guess. A file that says nothing falls back to "the same second
 and an exposure compensation the series does not have yet", and **a focus bracket never differs in exposure compensation**,
 so that fallback finds no focus bracket. For most cameras the way to stack is therefore to set the instance's Groups > Group by
 to **Consecutive shots**, with the largest gap a little more than the camera's interval between the shots of a bracket (focus
 bracketing fires a second or two apart; the automatic gap, 1.5 times the median interval, usually does the same). Consecutive
 shots are grouped whatever they are, so keep other photos out of the run: a stack made of a bracket and the shot after it has a
-blurred frame in it. A bracket the camera calls an exposure bracket is never stacked (it is left to the HDR merge). Shoot one
+blurred frame in it. A bracket the camera calls an exposure bracket is never stacked (it is left to the HDR merge), and the HDR merge likewise leaves a focus bracket to the stack. Shoot one
 bracket on each body you own and see which way it forms a group before relying on it. The Linux lane proves the consecutive-shots
 way on generated frames one second apart; ExifTool cannot write a maker's bracketing tags into a generated JPEG, so the makers'
 tags stay your check.

@@ -72,7 +72,12 @@ and hooks out of SonarQube's coverage.
 ### Tests that skip on some machines
 
 - POSIX-only tests (file modes, symlinks, mountpoints, the supervisor's signal handling, the fake
-  `gphoto2`) skip on Windows.
+  `gphoto2`) skip on Windows. So do the cases in `sys.test.ts` that start real processes and kill their tree
+  (`killTree`'s signals to the children and grandchildren); the cases that read the process table through its seam
+  (`/proc`, the `ps` fallback, neither) run on Windows too.
+- Tests that wait on a real filesystem event, a rescan or a password hash (the drop-folder cases in
+  `importer.e2e.test.ts`, `test-hooks.test.ts` and `shutdown.test.ts`, the argon2 cases in the web app's auth tests)
+  carry a 20 s test timeout as the test's own bound, never a longer poll, because a loaded machine runs them slowly.
 - The rclone integration suites skip when `rclone` is not on `PATH`: the exporter's, and the rclone source's real-remote
   cases (a `local` and an in-process `rclone serve sftp` remote). Both build their remotes with
   `apps/worker/test/helpers/rclone.ts` (`serveSftp`, `writeRcloneConf`, `startRcloneFixture`), and both run for real in
@@ -284,7 +289,7 @@ A preflight is a local run of what Jenkins will run, from the same commands.
   binary and fall back to a source build (a compiler toolchain) when that download fails.
 - `preflight:linux` tests the committed tree (`git archive HEAD`), not uncommitted changes. Jenkins
   has no rclone, so this is the only gate for the rclone suites. It has no `ascmhl` either; the lane installs it
-  (`python3`, `python3-venv`, `pip install ascmhl==<ASCMHL_VERSION>` into `/opt/ascmhl`, about 50 MB) beside rclone.
+  (`python3`, `python3-venv`, `pip install --require-hashes -r scripts/ascmhl-requirements.txt` into `/opt/ascmhl`, about 50 MB) beside rclone.
 - The scan needs `.env.sonar` at the repository root (it is gitignored), holding `SONAR_HOST_URL` and
   `SONAR_TOKEN`. `corepack pnpm sonar` alone scans the reports already on disk, so run
   `corepack pnpm test:ci` and `corepack pnpm lint:report` first: it reads `coverage/lcov.info` and

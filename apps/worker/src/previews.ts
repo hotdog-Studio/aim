@@ -44,7 +44,12 @@ export const UPRIGHT: ReadonlyMap<number, { flop: boolean; angle: number }> = ne
   [8, { flop: false, angle: 270 }],
 ]);
 
-/** The file's EXIF Orientation (1-8); its embedded preview is stored as the sensor saw it, with none of its own. */
+/**
+ * The file's own EXIF Orientation (1-8), the turn its embedded preview needs: a preview is stored as the sensor saw it and
+ * usually carries none. When the file states none, or its tags cannot be read, this is undefined and the caller leaves the
+ * preview's own orientation, if it has one, to apply (the thumbnailer through sharp's auto-orient, the RAW/MPO transform
+ * through the orientation it reads from the preview).
+ */
 export async function orientationOf(src: string): Promise<number | undefined> {
   try {
     const { Orientation } = await getExiftool().read(src, { readArgs: ['-fast'] });
