@@ -1302,11 +1302,15 @@ jobs, and a Folder destination that already holds a file with the same name, siz
   a listing at 60 s, a copy or its status at 30 s. The error then reads
   `rclone did not answer ... within ... s`. A listing that really needs longer (a very large remote
   on a slow link) never succeeds, so narrow `path`.
-- Behind those bounds the Dashboard allows any source's poll 90 s in all. A source that takes longer
-  fails its poll like one that throws (one `system.error`, its cards kept), and the other sources'
-  cards no longer wait for it.
-- A copy whose start rcd did not answer in time may still have begun; it is stopped, so no copy is
-  left writing into the work dir after its file was reported failed.
+- Behind those bounds AIM allows any source's poll 90 s in all. A source that takes longer fails its
+  poll like one that throws (one `system.error`, its cards kept), and the other sources' cards no
+  longer wait for it. While that poll is still out the source is not polled again, so a hung source
+  costs the 90 s once, and the other sources are polled at their usual pace; it is polled again when
+  the old poll ends.
+- A copy whose start rcd did not answer in time (as opposed to refusing it) is stopped at that moment,
+  by the stats group it was started in, and the source also stops a copy whose start is answered
+  after its own 30 s bound. A copy that rcd only begins after both is not caught. A copy's
+  stats group is forgotten when its job ends.
 
 ## Developing AIM
 
