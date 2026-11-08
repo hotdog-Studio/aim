@@ -458,7 +458,7 @@ worker registers as built in the way it does `BUILTIN_EXPORTERS`; Settings shows
 drop-ins, marked built-in. It is written like a drop-in, and passes the same contract suite
 ([Testing a transform](#testing-a-transform-describetransformer)).
 
-The built-ins run their tools (ffmpeg, heif-convert, and the others as they arrive; exiftool through the
+The built-ins run their tools (ffmpeg, heif-convert, dnglab, align_image_stack, enfuse and Hugin's chain; exiftool through the
 worker's shared `getExiftool()`) through
 `apps/worker/src/transforms/tools.ts` and `sys.ts`, never a shell. `runTool(tool, args, { ctx, … })`
 stops the child when the job is cancelled (`ctx.signal`, or a poll of `ctx.cancelled()` without one),

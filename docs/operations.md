@@ -1104,9 +1104,10 @@ whole bracket.
 
 **Set "Applies to" to Photos.** A new instance applies to photos and videos, and a clip shot inside a bracket's time would split it.
 
-**How a bracket is found.** The camera's own data first: the bracketing tags the makers write (Canon, Nikon, Sony, Fujifilm and
-Olympus's drive mode when it says bracket; see "Groups" in [plugins](plugins.md#groups)) number the shots, so a series ends where
-the numbering starts over or reaches its declared size. A maker that writes only the offset (Nikon's `ExposureBracketValue` is 0
+**How a bracket is found.** The camera's own data first: the bracketing tags the makers write mark the shots (Canon, Nikon, Sony, Fujifilm and
+Olympus's drive mode when it says bracket; see "Groups" in [plugins](plugins.md#groups)), and where they also number them (Canon's
+`BracketShotNumber`, Sony's `SequenceImageNumber`, Fujifilm's `SequenceNumber`) a series ends where the numbering starts over or
+reaches its declared size. A maker that writes only the offset (Nikon's `ExposureBracketValue` is 0
 on the middle shot and has no mode tag) is found by the offsets: the non-zero outer shots mark the bracket, and the zero-offset shot
 within the gap joins it, in either shooting order. A zero offset alone marks nothing, because Canon writes `AEBBracketValue` 0 on
 every photo; so a stray shot taken within the gap with a compensation the bracket lacks can join it. The RAW and the JPEG of one shot (the same folder and name) are one shot here: the first file's tags state it, so the pair does not look like a repeated exposure. A file with no such tags falls back to "the same second and an exposure compensation the series does
