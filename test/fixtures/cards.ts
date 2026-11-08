@@ -1,4 +1,5 @@
-import { appendFile, mkdir, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { appendFile, mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { CARDS_ROOT } from '../helpers/cards.ts';
 import { TINY_CLIP, writeTinyJpeg, writeTinyWav } from '../helpers/media.ts';
@@ -245,26 +246,60 @@ const exists = (p: string): Promise<boolean> =>
     () => false,
   );
 
+/**
+ * Bump when the code that writes a card's files changes in a way its spec does not show (a new way of padding a JPEG),
+ * so every checkout rebuilds its cards once.
+ */
+const GENERATOR_REVISION = 1;
+
+/**
+ * A hash of everything a card is built from: its `FileSpec` list (paths, mtimes, tags, sizes, tails, bytes) and the generator
+ * revision. A card built from another hash is out of date.
+ */
+export function cardSpecHash(name: string): string {
+  const card = CARDS[name];
+  if (!card) throw new Error(`No fixture card "${name}"; known: ${Object.keys(CARDS).join(', ')}`);
+  return createHash('sha256').update(JSON.stringify([GENERATOR_REVISION, card.files])).digest('hex');
+}
+
+/**
+ * Where the hash a card was built from is kept: beside the cards, not in them, because a card is copied, mirrored and
+ * compared as a whole and a file in it would show up in the importer's inventory.
+ */
+const markerOf = (root: string, name: string): string => path.join(root, '.cards-spec', name);
+
+/** Whether the card under `root` exists and was built from its current spec. A card with no marker (built before markers) is not. */
+async function isCurrent(root: string, name: string): Promise<boolean> {
+  if (!(await exists(path.join(root, name)))) return false;
+  const built = await readFile(markerOf(root, name), 'utf8').catch(() => undefined);
+  return built === cardSpecHash(name);
+}
+
 async function buildInto(root: string, name: string): Promise<boolean> {
   const final = path.join(root, name);
-  if (await exists(final)) return false;
+  if (await isCurrent(root, name)) return false;
   const staging = path.join(root, `.build-${name}`);
   await rm(staging, { recursive: true, force: true });
   await buildCard(name, staging);
   try {
+    // A card out of date (its spec changed since it was built) is replaced by the one just built.
+    await rm(final, { recursive: true, force: true });
     await rename(staging, final);
-    return true;
   } catch (e) {
     // A concurrent run may have won the rename; its card is as good as ours.
     await rm(staging, { recursive: true, force: true });
     if (await exists(final)) return false;
     throw e;
   }
+  // After the rename: a run cut off in between leaves no marker, and the next run builds the card again.
+  await mkdir(path.dirname(markerOf(root, name)), { recursive: true });
+  await writeFile(markerOf(root, name), cardSpecHash(name));
+  return true;
 }
 
 /**
- * Builds the named cards that are missing under `root` and returns the names it built. Each is
- * built in `.build-<name>` and renamed into place, so a concurrent or interrupted run never
+ * Builds the named cards that are missing, or were built from another spec than today's, under `root` and returns the
+ * names it built. Each is built in `.build-<name>` and renamed into place, so a concurrent or interrupted run never
  * leaves a half-built card where a test would look.
  */
 export async function ensureCards(root: string = CARDS_ROOT, names: string[] = Object.keys(CARDS)): Promise<string[]> {

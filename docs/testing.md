@@ -111,8 +111,10 @@ node scripts/make-fixture-cards.mjs --force basic big  # rebuild some
   `pair-sidecar`).
 - The worker project's Vitest `globalSetup` (`test/global-setup.ts`) builds any card that is
   missing before its tests start, so a plain `corepack pnpm test` needs no extra step.
-- A card that already exists is left as it is. After changing a definition, rebuild that card with
-  `--force`.
+- Each card records a hash of its definition in `test/fixtures/cards/.cards-spec/<name>` (outside the card, so the
+  card holds only its own files). A card that is missing, has no record, or was built from another definition is
+  rebuilt the next time the cards are ensured, so a checkout that kept old cards needs no manual step after a
+  definition changes. `--force` rebuilds whatever you name regardless, as a manual override.
 
 ## Component tests
 

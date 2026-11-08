@@ -3,7 +3,8 @@
 //
 //   node scripts/make-fixture-cards.mjs [--force] [name...]
 //
-// Cards that already exist are left alone unless --force removes and rebuilds them.
+// Cards that exist and were built from their current definition are left alone (a hash in test/fixtures/cards/.cards-spec);
+// --force removes and rebuilds the named ones regardless.
 import console from 'node:console';
 import process from 'node:process';
 import { endExiftool } from '../apps/worker/src/dates.ts';
