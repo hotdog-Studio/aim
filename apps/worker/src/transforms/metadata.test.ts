@@ -1,0 +1,501 @@
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isSidecarOutput } from '@aim/core/plugins';
+import type { MediaFile, SidecarOutput } from '@aim/core/plugins';
+import { makeTestContext } from '../../test/helpers/context.ts';
+import type { TestExportContext } from '../../test/helpers/context.ts';
+import { srgbJpeg, tagsOf } from '../../test/helpers/share-fixtures.ts';
+import { endExiftool } from '../dates.ts';
+import { builtinRegistry } from '../plugins/load.ts';
+import { MetadataConfigSchema, createMetadataTransformer, locate, metadataTransformer, parseGpx, stampArgs } from './metadata.ts';
+import type { MetadataConfig, TrackPoint } from './metadata.ts';
+
+afterAll(async () => {
+  await endExiftool();
+});
+
+const TAKEN = { year: 2026, month: 10, day: 23, hour: 14, minute: 30, second: 12 };
+const RELPATH = 'DCIM/100MSDCF/IMG_0001.JPG';
+
+let dir: string;
+let ctx: TestExportContext;
+
+beforeEach(async () => {
+  dir = await mkdtemp(path.join(os.tmpdir(), 'aim-metadata-'));
+  ctx = makeTestContext();
+  vi.stubEnv('AIM_ALLOWED_ROOTS', dir);
+});
+
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await Promise.all([rm(dir, { recursive: true, force: true }), ctx.cleanup()]);
+});
+
+/** A real JPEG on a pretend card, taken at TAKEN. */
+async function photo(relpath = RELPATH, extra: Partial<MediaFile> = {}): Promise<MediaFile> {
+  const file = path.join(dir, 'card', ...relpath.split('/'));
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, await srgbJpeg(64, 48));
+  return { path: file, relpath, size: (await stat(file)).size, mtime: 0, kind: 'photo', fileRowId: 1, taken: TAKEN, taken_at: '2026-10-23T14:30:12', camera: 'ILCE-7M4', make: 'Sony', ...extra };
+}
+
+type Out = MediaFile | SidecarOutput;
+
+/** What the transform yields for `file` under `config`, the way the stage calls it (a deep copy in a one-element array). */
+async function run(file: MediaFile, config: Partial<MetadataConfig> = {}, type = metadataTransformer): Promise<Out[]> {
+  const transformer = type.create('stamp', type.config.parse(config));
+  const outputs: Out[] = [];
+  for await (const out of transformer.transform([structuredClone(file)], ctx)) outputs.push(out);
+  return outputs;
+}
+
+const sidecarsOf = (outputs: Out[]): SidecarOutput[] => outputs.filter((o): o is SidecarOutput => isSidecarOutput(o));
+const filesOf = (outputs: Out[]): MediaFile[] => outputs.filter((o): o is MediaFile => !isSidecarOutput(o));
+const sha = async (file: string): Promise<string> => createHash('sha256').update(await readFile(file)).digest('hex');
+
+/** A GPX document with `points`, each `[time, lat, lon, ele?]`. */
+function gpx(points: Array<[string, number, number, number?]>): string {
+  const pts = points.map(([time, lat, lon, ele]) => `<trkpt lat="${lat}" lon="${lon}">${ele === undefined ? '' : `<ele>${ele}</ele>`}<time>${time}</time></trkpt>`);
+  return `<?xml version="1.0"?><gpx version="1.1" creator="test"><trk><name>t</name><trkseg>${pts.join('\n')}</trkseg></trk></gpx>`;
+}
+
+async function gpxDir(name: string, points: Array<[string, number, number, number?]>): Promise<string> {
+  const tracks = path.join(dir, 'tracks');
+  await mkdir(tracks, { recursive: true });
+  await writeFile(path.join(tracks, name), gpx(points));
+  return tracks;
+}
+
+describe('the config', () => {
+  it('defaults to a sidecar stamp with no fields, a 300 s gap and no tracks folder', () => {
+    expect(MetadataConfigSchema.parse({})).toEqual({ artist: '', copyright: '', keywords: [], job_tags: false, max_gap_s: 300, write: 'sidecar' });
+    expect(metadataTransformer).toMatchObject({ pluginKind: 'transformer', typeId: 'metadata', displayName: 'Metadata stamp' });
+  });
+
+  it('is a built-in whose form shows the keywords as lines and the tracks folder as a folder picker', () => {
+    const described = builtinRegistry().describe().find((d) => d.kind === 'transformer' && d.typeId === 'metadata');
+    expect(described?.builtin).toBe(true);
+    const properties = (described!.schema as { properties: Record<string, Record<string, unknown>> }).properties;
+    expect(properties.keywords).toMatchObject({ type: 'array', items: { type: 'string' } });
+    expect(properties.gpx_dir).toMatchObject({ widget: 'dir' });
+    expect(properties.write).toMatchObject({ enum: ['sidecar', 'copy'] });
+  });
+});
+
+describe('parseGpx', () => {
+  it('reads the position, the height and the instant of each timed track point', () => {
+    const points = parseGpx(gpx([['2026-10-23T14:30:00Z', 51.5, -0.12, 35.5], ['2026-10-23T14:31:00.500Z', 51.6, -0.13]]));
+    expect(points).toEqual([
+      { t: Date.UTC(2026, 9, 23, 14, 30, 0), lat: 51.5, lon: -0.12, ele: 35.5 },
+      { t: Date.UTC(2026, 9, 23, 14, 31, 0, 500), lat: 51.6, lon: -0.13 },
+    ]);
+  });
+
+  it('reads a time with a zone offset as the instant it is', () => {
+    const [point] = parseGpx(gpx([['2026-10-23T15:30:00+01:00', 1, 2]]));
+    expect(point!.t).toBe(Date.UTC(2026, 9, 23, 14, 30, 0));
+  });
+
+  it('skips a point with no time, no position or a position out of range, and a self-closing one', () => {
+    const xml = `<gpx><trk><trkseg>
+      <trkpt lat="1" lon="2"><ele>3</ele></trkpt>
+      <trkpt lat="x" lon="2"><time>2026-10-23T14:30:00Z</time></trkpt>
+      <trkpt lat="91" lon="2"><time>2026-10-23T14:30:00Z</time></trkpt>
+      <trkpt lat="1" lon="2"/>
+      <trkpt lat="3" lon="4"><time>nonsense</time></trkpt>
+      <trkpt lat='5' lon='6'><time>2026-10-23T14:30:00Z</time></trkpt>
+    </trkseg></trk></gpx>`;
+    expect(parseGpx(xml)).toEqual([{ t: Date.UTC(2026, 9, 23, 14, 30, 0), lat: 5, lon: 6 }]);
+  });
+
+  it('gives nothing for a document with no track points', () => {
+    expect(parseGpx('<gpx><wpt lat="1" lon="2"><time>2026-10-23T14:30:00Z</time></wpt></gpx>')).toEqual([]);
+  });
+});
+
+describe('locate', () => {
+  const at = (s: number): number => Date.UTC(2026, 9, 23, 14, 30, 0) + s * 1000;
+  const points: TrackPoint[] = [
+    { t: at(0), lat: 10, lon: 20, ele: 100 },
+    { t: at(100), lat: 12, lon: 24, ele: 200 },
+    { t: at(1000), lat: 50, lon: 60 },
+  ];
+
+  it('interpolates between the two points around the instant when both are within the gap', () => {
+    expect(locate(points, at(50), 300)).toEqual({ lat: 11, lon: 22, ele: 150 });
+    expect(locate(points, at(25), 300)).toEqual({ lat: 10.5, lon: 21, ele: 125 });
+  });
+
+  it('takes the point itself at its exact instant', () => {
+    expect(locate(points, at(100), 300)).toEqual({ lat: 12, lon: 24, ele: 200 });
+  });
+
+  it('takes the nearest point when only one side is within the gap', () => {
+    expect(locate(points, at(-200), 300)).toEqual({ lat: 10, lon: 20, ele: 100 });
+    expect(locate(points, at(1100), 300)).toEqual({ lat: 50, lon: 60 });
+    // 400 s after the second point and 600 s before the third: only the second is within 450 s.
+    expect(locate(points, at(500), 450)).toEqual({ lat: 12, lon: 24, ele: 200 });
+  });
+
+  it('gives no position beyond the gap on either side, or from no points', () => {
+    expect(locate(points, at(-301), 300)).toBeUndefined();
+    expect(locate(points, at(2000), 300)).toBeUndefined();
+    expect(locate(points, at(550), 300)).toBeUndefined();
+    expect(locate([], at(0), 300)).toBeUndefined();
+  });
+
+  it('leaves the height out when either neighbour has none', () => {
+    expect(locate(points, at(550), 600)).toEqual({ lat: 31, lon: 42 });
+  });
+});
+
+describe('stampArgs', () => {
+  const stamp = { artist: 'Jane Doe', copyright: '(c) 2026 Jane', keywords: ['alpha', 'aim:job=7'] };
+
+  it('writes XMP Creator, Rights and one removed-then-added Subject per keyword for a sidecar, then overwrite_original', () => {
+    expect(stampArgs(stamp, 'sidecar')).toEqual([
+      '-XMP-dc:Creator=Jane Doe',
+      '-XMP-dc:Rights=(c) 2026 Jane',
+      '-XMP-dc:Subject-=alpha',
+      '-XMP-dc:Subject+=alpha',
+      '-XMP-dc:Subject-=aim:job=7',
+      '-XMP-dc:Subject+=aim:job=7',
+      '-overwrite_original',
+    ]);
+  });
+
+  it('writes the position into XMP-exif for a sidecar, a negative one with its reference', () => {
+    expect(stampArgs({ ...stamp, artist: '', copyright: '', keywords: [], fix: { lat: -33.5, lon: 151.25, ele: -12.5 } }, 'sidecar')).toEqual([
+      '-XMP-exif:GPSLatitude=-33.5',
+      '-XMP-exif:GPSLongitude=151.25',
+      '-XMP-exif:GPSAltitude=12.5',
+      '-XMP-exif:GPSAltitudeRef#=1',
+      '-overwrite_original',
+    ]);
+  });
+
+  it('adds the EXIF Artist and Copyright and writes the EXIF GPS IFD, unsigned with its reference letters, for a copy', () => {
+    expect(stampArgs({ ...stamp, keywords: [], fix: { lat: -33.5, lon: 151.25, ele: 12 } }, 'copy')).toEqual([
+      '-XMP-dc:Creator=Jane Doe',
+      '-EXIF:Artist=Jane Doe',
+      '-XMP-dc:Rights=(c) 2026 Jane',
+      '-EXIF:Copyright=(c) 2026 Jane',
+      '-GPSLatitude=33.5',
+      '-GPSLatitudeRef=S',
+      '-GPSLongitude=151.25',
+      '-GPSLongitudeRef=E',
+      '-GPSAltitude=12',
+      '-GPSAltitudeRef#=0',
+      '-overwrite_original',
+    ]);
+  });
+
+  it('gives no arguments, not even overwrite_original, when there is nothing to write', () => {
+    expect(stampArgs({ artist: '', copyright: '', keywords: [] }, 'sidecar')).toEqual([]);
+  });
+});
+
+describe('a sidecar stamp', () => {
+  it('yields the original, then an .xmp sidecar in the work dir, and writes nothing to the original', async () => {
+    const file = await photo();
+    const before = await sha(file.path);
+    const outputs = await run(file, { artist: 'Jane Doe' });
+
+    expect(outputs).toHaveLength(2);
+    expect(outputs[0]).toMatchObject({ relpath: file.relpath, path: file.path });
+    const [sidecar] = sidecarsOf(outputs);
+    expect(sidecar).toEqual({ path: path.join(ctx.workDir, 'metadata-stamp', 'DCIM', '100MSDCF', 'JPG', 'IMG_0001.xmp'), role: 'sidecar' });
+    expect(filesOf(outputs)).toHaveLength(1);
+    expect(await sha(file.path)).toBe(before);
+    expect(ctx.progressCalls).toEqual([[file.size, file.relpath]]);
+  });
+
+  it('writes the artist, the copyright and the keywords, rendered per file, into the sidecar', async () => {
+    const file = await photo();
+    const [sidecar] = sidecarsOf(
+      await run(file, {
+        artist: 'Jane Doe ({card})',
+        copyright: '© {YYYY} Jane Doe',
+        keywords: ['{card}', 'camera {camera}', '', 'plain', 'plain'],
+      }),
+    );
+    const tags = await tagsOf(sidecar!.path);
+    expect(tags['XMP-dc:Creator']).toBe('Jane Doe (TEST)');
+    expect(tags['XMP-dc:Rights']).toBe('© 2026 Jane Doe');
+    expect(tags['XMP-dc:Subject']).toEqual(['TEST', 'camera ILCE-7M4', 'plain']);
+  });
+
+  it('adds the job id and the card’s nickname with job_tags, the label when the card has no nickname', async () => {
+    const file = await photo();
+    ctx.volume = { ...ctx.volume, nickname: 'Studio A' };
+    const [named] = sidecarsOf(await run(file, { job_tags: true, keywords: ['x'] }));
+    expect((await tagsOf(named!.path))['XMP-dc:Subject']).toEqual(['x', 'aim:job=1', 'Studio A']);
+
+    ctx.volume = { id: 'fake-test', label: 'TEST' };
+    const [labelled] = sidecarsOf(await run(file, { job_tags: true }));
+    expect((await tagsOf(labelled!.path))['XMP-dc:Subject']).toEqual(['aim:job=1', 'TEST']);
+  });
+
+  it('passes the arguments to exiftool for the sidecar file, once', async () => {
+    const calls: Array<[string, string[]]> = [];
+    const type = createMetadataTransformer({ exiftoolWrite: (f, args) => Promise.resolve(void calls.push([f, args])) });
+    const [sidecar] = sidecarsOf(await run(await photo(), { artist: 'Jane' }, type));
+    expect(calls).toEqual([[sidecar!.path, ['-XMP-dc:Creator=Jane', '-overwrite_original']]]);
+  });
+
+  it('overwrites a sidecar of an earlier run at the same path', async () => {
+    const file = await photo();
+    const [first] = sidecarsOf(await run(file, { artist: 'First' }));
+    const [second] = sidecarsOf(await run(file, { artist: 'Second' }));
+    expect(second!.path).toBe(first!.path);
+    expect((await tagsOf(second!.path))['XMP-dc:Creator']).toBe('Second');
+  });
+
+  it('keeps two instances’ sidecars, two folders’ and two source types’ apart', async () => {
+    const jpg = await photo('DCIM/100/IMG_1.JPG');
+    const other = await photo('DCIM/101/IMG_1.JPG');
+    const raw = await photo('DCIM/100/IMG_1.CR3', { kind: 'photo' });
+    const paths = [
+      ...sidecarsOf(await run(jpg, { artist: 'a' })),
+      ...sidecarsOf(await run(other, { artist: 'a' })),
+      ...sidecarsOf(await run(raw, { artist: 'a' })),
+    ].map((s) => path.relative(ctx.workDir, s.path).split(path.sep).join('/'));
+    expect(paths).toEqual(['metadata-stamp/DCIM/100/JPG/IMG_1.xmp', 'metadata-stamp/DCIM/101/JPG/IMG_1.xmp', 'metadata-stamp/DCIM/100/CR3/IMG_1.xmp']);
+    const second = metadataTransformer.create('other', MetadataConfigSchema.parse({ artist: 'a' }));
+    const out: Out[] = [];
+    for await (const o of second.transform([structuredClone(jpg)], ctx)) out.push(o);
+    expect(sidecarsOf(out)[0]!.path).toContain(`${path.sep}metadata-other${path.sep}`);
+  });
+
+  it('stamps a video too, and passes an audio file through', async () => {
+    const clip = await photo('PRIVATE/M4ROOT/CLIP/C0001.MP4', { kind: 'video' });
+    expect(sidecarsOf(await run(clip, { artist: 'Jane' }))).toHaveLength(1);
+    const audio = await photo('AUDIO/REC0001.WAV', { kind: 'audio' });
+    expect(await run(audio, { artist: 'Jane' })).toHaveLength(1);
+  });
+
+  it('passes a file through, saying so once, when there is nothing to write', async () => {
+    const a = await photo('DCIM/100/A.JPG');
+    const b = await photo('DCIM/100/B.JPG');
+    expect(await run(a, {})).toHaveLength(1);
+    expect(await run(b, {})).toHaveLength(1);
+    // One instance lives for one job: two `run` calls here are two instances, so the line is said per instance.
+    expect(ctx.logs.filter((l) => l.includes('nothing to write'))).toHaveLength(2);
+
+    const transformer = metadataTransformer.create('same', MetadataConfigSchema.parse({}));
+    for (const f of [a, b]) for await (const out of transformer.transform([f], ctx)) void out;
+    expect(ctx.logs.filter((l) => l.includes('nothing to write'))).toHaveLength(3);
+  });
+
+  it('fails the file whose exiftool write fails, leaving no half-made sidecar', async () => {
+    const type = createMetadataTransformer({ exiftoolWrite: () => Promise.reject(new Error('exiftool: boom')) });
+    const file = await photo();
+    await expect(run(file, { artist: 'Jane' }, type)).rejects.toThrow('boom');
+    expect(existsSync(path.join(ctx.workDir, 'metadata-stamp', 'DCIM', '100MSDCF', 'JPG', 'IMG_0001.xmp'))).toBe(false);
+  });
+
+  it('fails a template the file cannot render (a date token on an undated file)', async () => {
+    const file = await photo(RELPATH, { taken: undefined, taken_at: undefined });
+    await expect(run(file, { copyright: '© {YYYY}' })).rejects.toThrow(/capture date/);
+  });
+
+  it('makes nothing once the job is cancelled', async () => {
+    const file = await photo();
+    ctx.cancel();
+    expect(await run(file, { artist: 'Jane' })).toHaveLength(1);
+  });
+
+  it('removes the sidecar and throws when the job is cancelled while exiftool writes', async () => {
+    const type = createMetadataTransformer({
+      exiftoolWrite: () => {
+        ctx.cancel();
+        return Promise.resolve();
+      },
+    });
+    await expect(run(await photo(), { artist: 'Jane' }, type)).rejects.toThrow('cancelled');
+    expect(existsSync(path.join(ctx.workDir, 'metadata-stamp', 'DCIM', '100MSDCF', 'JPG', 'IMG_0001.xmp'))).toBe(false);
+  });
+});
+
+describe('a camera’s own .xmp', () => {
+  const CAMERA_XMP = `<?xpacket begin="\uFEFF" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" crs:Exposure2012="+0.65" crs:Contrast2012="12" xmp:Rating="4">
+<dc:creator><rdf:Seq><rdf:li>Camera maker</rdf:li></rdf:Seq></dc:creator>
+<dc:subject><rdf:Bag><rdf:li>existing</rdf:li></rdf:Bag></dc:subject>
+</rdf:Description></rdf:RDF></x:xmpmeta>
+<?xpacket end="w"?>
+`;
+
+  async function pair(): Promise<{ file: MediaFile; xmp: string }> {
+    const xmp = path.join(dir, 'card', 'DCIM', '100MSDCF', 'IMG_0001.xmp');
+    const file = await photo(RELPATH, { sidecars: ['DCIM/100MSDCF/IMG_0001.xmp'] });
+    await writeFile(xmp, CAMERA_XMP);
+    return { file, xmp };
+  }
+
+  it('is copied and the stamp merged into the copy: its develop settings, rating and keywords stay', async () => {
+    const { file, xmp } = await pair();
+    const [sidecar] = sidecarsOf(await run(file, { artist: 'Jane Doe', keywords: ['new', 'existing'] }));
+    const tags = await tagsOf(sidecar!.path);
+    expect(tags['XMP-crs:Exposure2012']).toBe('+0.65');
+    expect(tags['XMP-crs:Contrast2012']).toBe(12);
+    expect(tags['XMP-xmp:Rating']).toBe(4);
+    expect(tags['XMP-dc:Creator']).toBe('Jane Doe');
+    expect([...(tags['XMP-dc:Subject'] as string[])].sort((a, b) => a.localeCompare(b))).toEqual(['existing', 'new']);
+    expect(await readFile(xmp, 'utf8')).toBe(CAMERA_XMP);
+  });
+
+  it('is not used when it belongs to another stem, or cannot be found', async () => {
+    const { file } = await pair();
+    const other = { ...file, sidecars: ['DCIM/100MSDCF/IMG_0002.xmp'] };
+    const [stranger] = sidecarsOf(await run(other, { artist: 'Jane' }));
+    expect((await tagsOf(stranger!.path))['XMP-crs:Exposure2012']).toBeUndefined();
+    await rm(path.join(dir, 'card', 'DCIM', '100MSDCF', 'IMG_0001.xmp'));
+    const [gone] = sidecarsOf(await run(file, { artist: 'Jane' }));
+    expect((await tagsOf(gone!.path))['XMP-dc:Creator']).toBe('Jane');
+  });
+});
+
+describe('geotagging from a GPX track', () => {
+  const TRACK: Array<[string, number, number, number?]> = [
+    ['2026-10-23T14:30:00Z', 51, -1, 100],
+    ['2026-10-23T14:31:00Z', 52, 1, 200],
+  ];
+
+  it('geotags a photo inside the track, interpolated between the points around its capture time', async () => {
+    const tracks = await gpxDir('day.gpx', TRACK);
+    const [sidecar] = sidecarsOf(await run(await photo(), { gpx_dir: tracks }));
+    const tags = await tagsOf(sidecar!.path);
+    // 12 s into a 60 s leg.
+    expect(tags['XMP-exif:GPSLatitude']).toBeCloseTo(51.2, 5);
+    expect(tags['XMP-exif:GPSLongitude']).toBeCloseTo(-0.6, 5);
+    expect(tags['XMP-exif:GPSAltitude']).toBeCloseTo(120, 1);
+  });
+
+  it('leaves a photo outside the track alone: no position in the sidecar, and no sidecar when nothing else is stamped', async () => {
+    const tracks = await gpxDir('day.gpx', TRACK);
+    const late = await photo(RELPATH, { taken: { ...TAKEN, hour: 18 }, taken_at: '2026-10-23T18:30:12' });
+    expect(sidecarsOf(await run(late, { gpx_dir: tracks }))).toEqual([]);
+    const [stamped] = sidecarsOf(await run(late, { gpx_dir: tracks, artist: 'Jane' }));
+    const tags = await tagsOf(stamped!.path);
+    expect(Object.keys(tags).filter((k) => k.includes('GPS'))).toEqual([]);
+    expect(tags['XMP-dc:Creator']).toBe('Jane');
+  });
+
+  it('reads the capture clock in the context’s zone, with the card’s clock offset already in it', async () => {
+    const tracks = await gpxDir('day.gpx', [['2026-10-23T13:30:00Z', 40, 10], ['2026-10-23T13:31:00Z', 40, 10]]);
+    // 14:30:12 on the wall in Europe/London on 23 October (BST, UTC+1) is 13:30:12Z.
+    ctx.tz = 'Europe/London';
+    const [sidecar] = sidecarsOf(await run(await photo(), { gpx_dir: tracks }));
+    expect((await tagsOf(sidecar!.path))['XMP-exif:GPSLatitude']).toBeCloseTo(40, 5);
+    // The same wall clock in UTC is an hour from the track: outside the gap.
+    ctx.tz = 'UTC';
+    expect(sidecarsOf(await run(await photo(), { gpx_dir: tracks }))).toEqual([]);
+  });
+
+  it('takes the gap from max_gap_s', async () => {
+    const tracks = await gpxDir('day.gpx', [['2026-10-23T14:20:12Z', 5, 6], ['2026-10-23T14:20:13Z', 5, 6]]);
+    // The nearest point is 599 s before the photo.
+    expect(sidecarsOf(await run(await photo(), { gpx_dir: tracks, max_gap_s: 300 }))).toEqual([]);
+    expect(sidecarsOf(await run(await photo(), { gpx_dir: tracks, max_gap_s: 600 }))).toHaveLength(1);
+  });
+
+  it('reads every .gpx of the folder together, and says so once when a file or the folder cannot be read', async () => {
+    const tracks = await gpxDir('a.gpx', [['2026-10-23T14:00:00Z', 1, 1]]);
+    await writeFile(path.join(tracks, 'b.GPX'), gpx([['2026-10-23T14:30:10Z', 9, 9], ['2026-10-23T14:30:14Z', 9, 9]]));
+    await writeFile(path.join(tracks, 'notes.txt'), 'not a track');
+    const [sidecar] = sidecarsOf(await run(await photo(), { gpx_dir: tracks }));
+    expect((await tagsOf(sidecar!.path))['XMP-exif:GPSLatitude']).toBeCloseTo(9, 5);
+
+    const transformer = metadataTransformer.create('x', MetadataConfigSchema.parse({ gpx_dir: tracks, artist: 'Jane' }));
+    await rm(tracks, { recursive: true });
+    for (const name of ['A', 'B']) for await (const out of transformer.transform([await photo(`DCIM/100/${name}.JPG`)], ctx)) void out;
+    expect(ctx.logs.filter((l) => l.includes('could not be read'))).toHaveLength(1);
+  });
+
+  it('does not geotag a file with no capture time, saying so once', async () => {
+    const tracks = await gpxDir('day.gpx', TRACK);
+    const undated = await photo(RELPATH, { taken: undefined, taken_at: undefined });
+    const transformer = metadataTransformer.create('x', MetadataConfigSchema.parse({ gpx_dir: tracks, artist: 'Jane' }));
+    for (const f of [undated, { ...undated, relpath: 'DCIM/100MSDCF/IMG_0002.JPG' }]) for await (const out of transformer.transform([f], ctx)) void out;
+    expect(ctx.logs.filter((l) => l.includes('no capture time'))).toHaveLength(1);
+  });
+});
+
+describe('write: copy', () => {
+  it('stamps a copy as variant "stamped" and leaves the original’s bytes unchanged', async () => {
+    const file = await photo();
+    const before = await sha(file.path);
+    const tracks = await gpxDir('day.gpx', [['2026-10-23T14:30:00Z', -33, 151], ['2026-10-23T14:31:00Z', -34, 152]]);
+    const outputs = await run(file, { write: 'copy', artist: 'Jane Doe', copyright: '© {YYYY}', keywords: ['k1'], gpx_dir: tracks });
+
+    expect(sidecarsOf(outputs)).toEqual([]);
+    expect(outputs).toHaveLength(2);
+    const copy = filesOf(outputs)[1]!;
+    expect(copy).toMatchObject({ relpath: file.relpath, variant: 'stamped', kind: 'photo' });
+    expect(copy.path).toBe(path.join(ctx.workDir, 'metadata-stamp', 'DCIM', '100MSDCF', 'JPG', 'IMG_0001.JPG'));
+    expect(copy.size).toBe((await stat(copy.path)).size);
+    expect(await sha(file.path)).toBe(before);
+    const tags = await tagsOf(copy.path);
+    expect(tags['XMP-dc:Creator']).toBe('Jane Doe');
+    expect(tags['IFD0:Artist']).toBe('Jane Doe');
+    expect(tags['IFD0:Copyright']).toBe('© 2026');
+    expect(tags['XMP-dc:Subject']).toBe('k1');
+    // 12 s into the leg: south and east.
+    expect(tags['GPS:GPSLatitude']).toBeCloseTo(33.2, 5);
+    expect(tags['GPS:GPSLatitudeRef']).toBe('S');
+    expect(tags['GPS:GPSLongitudeRef']).toBe('E');
+  });
+
+  it('writes to the copy only: exiftool is given the work-dir path, never the original', async () => {
+    const calls: string[] = [];
+    const type = createMetadataTransformer({ exiftoolWrite: (f) => Promise.resolve(void calls.push(f)) });
+    const file = await photo();
+    await run(file, { write: 'copy', artist: 'Jane' }, type);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).not.toBe(file.path);
+    expect(calls[0]!.startsWith(ctx.workDir)).toBe(true);
+  });
+
+  it('removes a half-made copy when the write fails', async () => {
+    const type = createMetadataTransformer({ exiftoolWrite: () => Promise.reject(new Error('cannot write this format')) });
+    await expect(run(await photo(), { write: 'copy', artist: 'Jane' }, type)).rejects.toThrow('cannot write');
+    expect(existsSync(path.join(ctx.workDir, 'metadata-stamp', 'DCIM', '100MSDCF', 'JPG', 'IMG_0001.JPG'))).toBe(false);
+  });
+});
+
+describe('validate and create (R533)', () => {
+  const problems = (config: Record<string, unknown>) => metadataTransformer.validate!(MetadataConfigSchema.parse(config), {} as never);
+
+  it('accepts no tracks folder and an existing folder under the allowed roots', async () => {
+    vi.stubEnv('AIM_ALLOWED_ROOTS', dir);
+    const tracks = await gpxDir('day.gpx', []);
+    expect(await problems({})).toEqual([]);
+    expect(await problems({ gpx_dir: '' })).toEqual([]);
+    expect(await problems({ gpx_dir: tracks })).toEqual([]);
+    expect(() => metadataTransformer.create('x', MetadataConfigSchema.parse({ gpx_dir: tracks }))).not.toThrow();
+  });
+
+  it('rejects a folder outside AIM_ALLOWED_ROOTS, a relative or missing one, and a file', async () => {
+    const roots = path.join(dir, 'roots');
+    await mkdir(roots, { recursive: true });
+    vi.stubEnv('AIM_ALLOWED_ROOTS', roots);
+    const outside = await gpxDir('day.gpx', []);
+    expect(await problems({ gpx_dir: outside })).toEqual([{ path: 'gpx_dir', message: 'Must be under AIM_ALLOWED_ROOTS' }]);
+    expect(await problems({ gpx_dir: 'tracks' })).toEqual([{ path: 'gpx_dir', message: 'Must be an absolute path' }]);
+    expect(await problems({ gpx_dir: path.join(roots, 'nope') })).toEqual([{ path: 'gpx_dir', message: 'Folder not found' }]);
+    await writeFile(path.join(roots, 'file.gpx'), 'x');
+    expect(await problems({ gpx_dir: path.join(roots, 'file.gpx') })).toEqual([{ path: 'gpx_dir', message: 'Not a folder' }]);
+  });
+
+  it('refuses at create() with the same message', async () => {
+    vi.stubEnv('AIM_ALLOWED_ROOTS', path.join(dir, 'roots'));
+    const outside = await gpxDir('day.gpx', []);
+    expect(() => metadataTransformer.create('x', MetadataConfigSchema.parse({ gpx_dir: outside }))).toThrow('gpx_dir: Must be under AIM_ALLOWED_ROOTS');
+  });
+});

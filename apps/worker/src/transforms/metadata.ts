@@ -1,0 +1,445 @@
+import { statSync } from 'node:fs';
+import { access, constants, copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { z } from 'zod';
+import { wallClockFromIso } from '@aim/core/layout';
+import type { ExportContext, MediaFile, SidecarOutput, SourceConfigProblem, Transformer, TransformerType } from '@aim/core/plugins';
+import { messageOf } from '../errors.ts';
+import { getExiftool } from '../dates.ts';
+import { instantOf } from '../exporters/immich.ts';
+import { existingSource, sidecarSources } from '../exporters/sidecar-paths.ts';
+import { allowedRoots, underAllowedRoots } from '../fsdirs.ts';
+
+/**
+ * The built-in metadata stamp (Task 107): the photographer's name, copyright and keywords, the card's nickname and the job's id,
+ * and a position from a GPX track, written as IPTC Core in XMP. By default it hands back an `.xmp` sidecar for each file (the
+ * stage records it as the file's sidecar, R537) and writes nothing to the file itself; `write: copy` stamps a copy instead
+ * (variant `stamped`). A camera's own `.xmp` is copied first and the stamp merged into the copy, so what Lightroom keeps in it
+ * survives. The original is never written to. What it writes is in `docs/operations.md`.
+ */
+
+export const METADATA_TYPE = 'metadata';
+
+export const MetadataConfigSchema = z.object({
+  artist: z
+    .string()
+    .default('')
+    .meta({ title: 'Artist', description: 'The creator, written as XMP Creator. A layout template: {card}, {camera}, {YYYY} work here.' }),
+  copyright: z
+    .string()
+    .default('')
+    .meta({ title: 'Copyright', description: 'The rights notice, written as XMP Rights. A layout template: "© {YYYY} Jane Doe" gives the year of each photo.' }),
+  keywords: z
+    .array(z.string())
+    .default([])
+    .meta({ title: 'Keywords', description: 'One per line, added to the keywords the file has. Templates work: {card}, {camera}.' }),
+  job_tags: z
+    .boolean()
+    .default(false)
+    .meta({ title: 'Tag the job and the card', description: 'Adds the keywords aim:job=<id> and the card’s nickname.' }),
+  gpx_dir: z
+    .string()
+    .optional()
+    .meta({
+      widget: 'dir',
+      title: 'GPX tracks folder',
+      description:
+        'A folder under AIM_ALLOWED_ROOTS holding .gpx tracks. A photo taken within the time a track covers is geotagged. The capture time has no zone: it is read in the server’s time zone (TZ) with the card’s clock offset.',
+    }),
+  max_gap_s: z
+    .number()
+    .int()
+    .min(1)
+    .default(300)
+    .meta({ title: 'Longest gap to a track point (s)', description: 'A photo further than this from the nearest track point is left without a position.' }),
+  write: z
+    .enum(['sidecar', 'copy'])
+    .default('sidecar')
+    .meta({ title: 'Write', description: 'Sidecar: an .xmp beside each file, nothing written to the file. Copy: a stamped copy of each file (variant "stamped").' }),
+});
+export type MetadataConfig = z.infer<typeof MetadataConfigSchema>;
+
+// --- GPX tracks -----------------------------------------------------------------------------------------
+
+/** One track point: an instant (epoch ms), a position and, when the track has one, the height in metres. */
+export interface TrackPoint {
+  t: number;
+  lat: number;
+  lon: number;
+  ele?: number;
+}
+
+/** A position on the track. */
+export type Fix = Omit<TrackPoint, 't'>;
+
+const ATTRIBUTE_LAT = /\blat\s{0,4}=\s{0,4}["']([^"']{1,40})["']/;
+const ATTRIBUTE_LON = /\blon\s{0,4}=\s{0,4}["']([^"']{1,40})["']/;
+
+/** The text of the first `<name>…</name>` in `body`, or undefined. Scanned by index: a track has tens of thousands of points. */
+function textOf(body: string, name: string): string | undefined {
+  const open = body.indexOf(`<${name}>`);
+  if (open === -1) return undefined;
+  const close = body.indexOf(`</${name}>`, open);
+  return close === -1 ? undefined : body.slice(open + name.length + 2, close).trim();
+}
+
+/** One `<trkpt>`: its attributes (the text between `<trkpt` and `>`) and its body; undefined when it has no usable position and time. */
+function pointOf(attributes: string, body: string): TrackPoint | undefined {
+  const lat = Number(ATTRIBUTE_LAT.exec(attributes)?.[1]);
+  const lon = Number(ATTRIBUTE_LON.exec(attributes)?.[1]);
+  const time = textOf(body, 'time');
+  const t = time === undefined ? Number.NaN : Date.parse(time);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180 || !Number.isFinite(t)) return undefined;
+  const height = textOf(body, 'ele');
+  const ele = height === undefined ? Number.NaN : Number(height);
+  return Number.isFinite(ele) ? { t, lat, lon, ele } : { t, lat, lon };
+}
+
+/**
+ * The timed track points of a GPX document (`<trkpt lat lon><ele/><time/></trkpt>`), in file order. A point without a
+ * valid position or time is skipped, and so is a self-closing one. Not a general XML parser: a GPX file is regular enough.
+ */
+export function parseGpx(xml: string): TrackPoint[] {
+  const points: TrackPoint[] = [];
+  let at = xml.indexOf('<trkpt');
+  while (at !== -1) {
+    const tagEnd = xml.indexOf('>', at);
+    if (tagEnd === -1) break;
+    const selfClosing = xml[tagEnd - 1] === '/';
+    const end = selfClosing ? tagEnd : xml.indexOf('</trkpt>', tagEnd);
+    if (end === -1) break;
+    const point = selfClosing ? undefined : pointOf(xml.slice(at + 6, tagEnd), xml.slice(tagEnd + 1, end));
+    if (point !== undefined) points.push(point);
+    at = xml.indexOf('<trkpt', end);
+  }
+  return points;
+}
+
+/** The index of the first point at or after `t` in `points` (sorted by time); `points.length` when none. */
+function firstAtOrAfter(points: readonly TrackPoint[], t: number): number {
+  let low = 0;
+  let high = points.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (points[mid]!.t < t) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
+const round = (n: number, digits: number): number => Number(n.toFixed(digits));
+
+/** The point between `a` and `b` at `t`; the height only when both have one. */
+function between(a: TrackPoint, b: TrackPoint, t: number): Fix {
+  const f = b.t === a.t ? 0 : (t - a.t) / (b.t - a.t);
+  const mix = (x: number, y: number): number => x + (y - x) * f;
+  const fix: Fix = { lat: round(mix(a.lat, b.lat), 6), lon: round(mix(a.lon, b.lon), 6) };
+  if (a.ele !== undefined && b.ele !== undefined) fix.ele = round(mix(a.ele, b.ele), 1);
+  return fix;
+}
+
+const fixOf = (p: TrackPoint): Fix => (p.ele === undefined ? { lat: p.lat, lon: p.lon } : { lat: p.lat, lon: p.lon, ele: p.ele });
+
+/**
+ * Where the track was at `instant` (epoch ms): the two points around it when both are within `maxGapS` seconds, interpolated
+ * linearly; else the nearest point within `maxGapS`; else nothing. `points` are sorted by time.
+ */
+export function locate(points: readonly TrackPoint[], instant: number, maxGapS: number): Fix | undefined {
+  const gap = maxGapS * 1000;
+  const next = firstAtOrAfter(points, instant);
+  const after = points[next];
+  const before = points[next - 1];
+  const afterNear = after !== undefined && after.t - instant <= gap;
+  const beforeNear = before !== undefined && instant - before.t <= gap;
+  if (afterNear && beforeNear) return after.t === instant ? fixOf(after) : between(before, after, instant);
+  if (afterNear) return fixOf(after);
+  return beforeNear ? fixOf(before) : undefined;
+}
+
+/** Most `.gpx` files read, and the biggest one: a folder of a year's tracks stays loadable, a stray huge file does not. */
+const MAX_GPX_FILES = 500;
+const MAX_GPX_BYTES = 64 * 1024 * 1024;
+
+/** Every timed point of the `.gpx` files directly in `dir`, sorted by time; `skipped` names the files that could not be read. */
+async function loadTrack(dir: string): Promise<{ points: TrackPoint[]; skipped: string[] }> {
+  const names = (await readdir(dir)).filter((n) => n.toLowerCase().endsWith('.gpx')).sort((a, b) => a.localeCompare(b)).slice(0, MAX_GPX_FILES);
+  const skipped: string[] = [];
+  const read = await Promise.all(
+    names.map(async (name) => {
+      try {
+        const file = path.join(dir, name);
+        if ((await stat(file)).size > MAX_GPX_BYTES) throw new Error('over 64 MB');
+        return parseGpx(await readFile(file, 'utf8'));
+      } catch (error) {
+        skipped.push(`${name} (${messageOf(error)})`);
+        return [];
+      }
+    }),
+  );
+  return { points: read.flat().sort((a, b) => a.t - b.t), skipped };
+}
+
+// --- The fields --------------------------------------------------------------------------------------------
+
+/** What one file is stamped with. */
+export interface Stamp {
+  artist: string;
+  copyright: string;
+  keywords: string[];
+  fix?: Fix;
+}
+
+const refOf = (value: number, positive: string, negative: string): string => (value < 0 ? negative : positive);
+
+/** exiftool's arguments for the position in an XMP sidecar (`XMP-exif`; a negative latitude, longitude or height is written with its reference). */
+function xmpPosition(fix: Fix): string[] {
+  const args = [`-XMP-exif:GPSLatitude=${fix.lat}`, `-XMP-exif:GPSLongitude=${fix.lon}`];
+  if (fix.ele !== undefined) args.push(`-XMP-exif:GPSAltitude=${Math.abs(fix.ele)}`, `-XMP-exif:GPSAltitudeRef#=${fix.ele < 0 ? 1 : 0}`);
+  return args;
+}
+
+/** exiftool's arguments for the position in a stamped copy: the EXIF GPS IFD, whose values are unsigned with a reference letter. */
+function exifPosition(fix: Fix): string[] {
+  const args = [
+    `-GPSLatitude=${Math.abs(fix.lat)}`,
+    `-GPSLatitudeRef=${refOf(fix.lat, 'N', 'S')}`,
+    `-GPSLongitude=${Math.abs(fix.lon)}`,
+    `-GPSLongitudeRef=${refOf(fix.lon, 'E', 'W')}`,
+  ];
+  if (fix.ele !== undefined) args.push(`-GPSAltitude=${Math.abs(fix.ele)}`, `-GPSAltitudeRef#=${fix.ele < 0 ? 1 : 0}`);
+  return args;
+}
+
+/**
+ * exiftool's arguments to write `stamp`. XMP Creator, Rights and Subject (IPTC Core's creator, rights and keywords) always;
+ * keywords are added to those the file has (removed and added, so none repeats), the rest replace. For a copy the EXIF Artist and Copyright and the EXIF GPS
+ * IFD too, where readers of a JPEG look; for a sidecar the position goes in XMP-exif. `-overwrite_original` leaves no `_original`.
+ */
+export function stampArgs(stamp: Stamp, target: 'sidecar' | 'copy'): string[] {
+  const args: string[] = [];
+  if (stamp.artist !== '') args.push(`-XMP-dc:Creator=${stamp.artist}`, ...(target === 'copy' ? [`-EXIF:Artist=${stamp.artist}`] : []));
+  if (stamp.copyright !== '') args.push(`-XMP-dc:Rights=${stamp.copyright}`, ...(target === 'copy' ? [`-EXIF:Copyright=${stamp.copyright}`] : []));
+  // `-=` first: exiftool's `+=` would add a keyword the file already has a second time.
+  args.push(...stamp.keywords.flatMap((keyword) => [`-XMP-dc:Subject-=${keyword}`, `-XMP-dc:Subject+=${keyword}`]));
+  if (stamp.fix !== undefined) args.push(...(target === 'copy' ? exifPosition(stamp.fix) : xmpPosition(stamp.fix)));
+  return args.length === 0 ? args : [...args, '-overwrite_original'];
+}
+
+/** An empty XMP packet, the file exiftool writes a new sidecar into (it cannot create one from nothing). */
+const EMPTY_XMP = `<?xpacket begin="\uFEFF" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about=""/></rdf:RDF></x:xmpmeta>
+<?xpacket end="w"?>
+`;
+
+// --- The transformer ---------------------------------------------------------------------------------------
+
+/** The things tests replace: the exiftool write. */
+export interface MetadataDeps {
+  /** The worker's exiftool writing `args` to `file`. */
+  exiftoolWrite(file: string, args: string[]): Promise<void>;
+}
+
+const defaultDeps: MetadataDeps = {
+  async exiftoolWrite(file, args) {
+    // Minor errors (a tag the format cannot hold) are warnings that must not fail the photo; a real error still throws.
+    await getExiftool().write(file, {}, { writeArgs: args, ignoreMinorErrors: true });
+  },
+};
+
+/** What one transformer instance, which lives for one job, shares between its files. */
+interface Job {
+  instanceId: string;
+  config: MetadataConfig;
+  deps: MetadataDeps;
+  /** The log lines already said this job. */
+  said: Set<string>;
+  /** The GPX points of `gpx_dir`, read on the first file that needs them. */
+  track?: Promise<TrackPoint[]>;
+}
+
+function sayOnce(job: Job, ctx: ExportContext, level: 'info' | 'warn', key: string, line: string): void {
+  if (job.said.has(key)) return;
+  job.said.add(key);
+  ctx.log(level, line);
+}
+
+/** The problems with a config that passed the schema; used by the save-time hook and again by `create()` (R533). */
+function configProblems(config: MetadataConfig): SourceConfigProblem[] {
+  const dir = config.gpx_dir?.trim() ?? '';
+  if (dir === '') return [];
+  const problem = gpxDirProblem(dir);
+  return problem === undefined ? [] : [{ path: 'gpx_dir', message: problem }];
+}
+
+/** Why `dir` cannot be the tracks folder, or undefined. Synchronous so `create()` can check it too. */
+function gpxDirProblem(dir: string): string | undefined {
+  if (!path.isAbsolute(dir)) return 'Must be an absolute path';
+  if (!underAllowedRoots(path.resolve(dir), allowedRoots(process.env))) return 'Must be under AIM_ALLOWED_ROOTS';
+  try {
+    return statSync(dir).isDirectory() ? undefined : 'Not a folder';
+  } catch {
+    return 'Folder not found';
+  }
+}
+
+/** A path segment safe inside the work dir. */
+const slug = (text: string): string => text.replaceAll(/[^\w.-]+/g, '_');
+
+/**
+ * Where the output goes: `<workDir>/metadata-<instance>/<the source's folders>/<EXT>/<stem>.<ext>`: the same every run (overwritten),
+ * apart per instance, per folder and per source extension (`IMG.CR3` and `IMG.JPG` of one folder), the file keeping its stem so a
+ * sidecar carries it and editing software relinks.
+ */
+function outputPath(file: MediaFile, ctx: ExportContext, instanceId: string, ext: string): string {
+  const parts = file.relpath.split('/').filter((p) => p !== '' && p !== '.' && p !== '..');
+  const { name: stem, ext: sourceExt } = path.parse(parts.pop() ?? 'file');
+  return path.join(ctx.workDir, `${METADATA_TYPE}-${slug(instanceId)}`, ...parts.map(slug), slug(sourceExt.slice(1)) || 'noext', `${stem}${ext}`);
+}
+
+/** A cancel is a throw (the stage counts it as the cancel, not as a failure). */
+function checkCancelled(ctx: ExportContext): void {
+  if (ctx.cancelled()) throw new Error('metadata cancelled');
+}
+
+/** The keywords of `file`: the configured lines rendered, the job and card tags, without blanks or repeats. */
+function keywordsOf(job: Job, file: MediaFile, ctx: ExportContext): string[] {
+  const lines = job.config.keywords.map((line) => ctx.render(line, file).trim());
+  if (job.config.job_tags) {
+    lines.push(`aim:job=${ctx.jobId}`, (ctx.volume.nickname ?? ctx.volume.label ?? '').trim());
+  }
+  return [...new Set(lines.filter((line) => line !== ''))];
+}
+
+/** The capture instant of `file`: its wall clock (the card's clock offset already in it) read in the context's zone. */
+function capturedAt(file: MediaFile, ctx: ExportContext): number | undefined {
+  const taken = file.taken ?? (file.taken_at === undefined ? undefined : wallClockFromIso(file.taken_at));
+  return taken === undefined ? undefined : instantOf(taken, ctx.tz);
+}
+
+/** The points of `gpx_dir`, read once per job; an unreadable folder is said once and gives none. */
+function trackOf(job: Job, ctx: ExportContext): Promise<TrackPoint[]> {
+  job.track ??= (async () => {
+    try {
+      const { points, skipped } = await loadTrack(job.config.gpx_dir!.trim());
+      if (skipped.length > 0) ctx.log('warn', `GPX files not read: ${skipped.join('; ')}`);
+      if (points.length === 0) ctx.log('warn', `No timed track points in ${job.config.gpx_dir}: nothing is geotagged`);
+      return points;
+    } catch (error) {
+      ctx.log('warn', `The GPX folder ${job.config.gpx_dir} could not be read, so nothing is geotagged: ${messageOf(error)}`);
+      return [];
+    }
+  })();
+  return job.track;
+}
+
+/** Where the track was when `file` was taken, or undefined (no folder, no capture time, no point within the gap). */
+async function fixFor(job: Job, file: MediaFile, ctx: ExportContext): Promise<Fix | undefined> {
+  if ((job.config.gpx_dir?.trim() ?? '') === '') return undefined;
+  const instant = capturedAt(file, ctx);
+  if (instant === undefined) {
+    sayOnce(job, ctx, 'info', 'no-date', `${file.relpath} has no capture time, so it is not geotagged (this line is said once per job)`);
+    return undefined;
+  }
+  return locate(await trackOf(job, ctx), instant, job.config.max_gap_s);
+}
+
+/** What `file` is stamped with; nothing to write when every field is empty and no track covers it. */
+async function stampOf(job: Job, file: MediaFile, ctx: ExportContext): Promise<Stamp> {
+  return {
+    artist: ctx.render(job.config.artist, file).trim(),
+    copyright: ctx.render(job.config.copyright, file).trim(),
+    keywords: keywordsOf(job, file, ctx),
+    fix: await fixFor(job, file, ctx),
+  };
+}
+
+/** The `.xmp` the camera made for `file` (the one under its stem), found beside it or on the card, or undefined. */
+async function cameraXmp(file: MediaFile): Promise<string | undefined> {
+  const stem = path.posix.parse(file.relpath).name.toLowerCase();
+  const listed = (file.sidecars ?? []).find((relpath) => path.posix.extname(relpath).toLowerCase() === '.xmp' && path.posix.parse(relpath).name.toLowerCase() === stem);
+  if (listed === undefined) return undefined;
+  return (await existingSource(sidecarSources(file, listed)))?.path;
+}
+
+/** Runs `body`, removing `out` unless it returned true: a cancel or a failure leaves a half-made file that is never offered. */
+async function removingUnlessFinished(out: string, body: () => Promise<void>): Promise<void> {
+  let finished = false;
+  try {
+    await body();
+    finished = true;
+  } finally {
+    if (!finished) await rm(out, { force: true });
+  }
+}
+
+/** The sidecar of `file`: the camera's `.xmp` copied (or an empty packet) with the stamp written into it. */
+async function makeSidecar(job: Job, file: MediaFile, stamp: Stamp, ctx: ExportContext): Promise<SidecarOutput> {
+  // The sidecar never reads the file, but a file the card no longer has (a pulled card) is that file's failure, not a stamp for nothing.
+  await access(file.path, constants.R_OK);
+  const out = outputPath(file, ctx, job.instanceId, '.xmp');
+  await mkdir(path.dirname(out), { recursive: true });
+  await removingUnlessFinished(out, async () => {
+    const camera = await cameraXmp(file);
+    if (camera === undefined) await writeFile(out, EMPTY_XMP);
+    else await copyFile(camera, out);
+    checkCancelled(ctx);
+    await job.deps.exiftoolWrite(out, stampArgs(stamp, 'sidecar'));
+    checkCancelled(ctx);
+  });
+  return { path: out, role: 'sidecar' };
+}
+
+/** A stamped copy of `file` (variant `stamped`); the original is only read. */
+async function makeCopy(job: Job, file: MediaFile, stamp: Stamp, ctx: ExportContext): Promise<MediaFile> {
+  const out = outputPath(file, ctx, job.instanceId, path.extname(file.relpath));
+  await mkdir(path.dirname(out), { recursive: true });
+  await rm(out, { force: true });
+  await removingUnlessFinished(out, async () => {
+    await copyFile(file.path, out);
+    checkCancelled(ctx);
+    await job.deps.exiftoolWrite(out, stampArgs(stamp, 'copy'));
+    checkCancelled(ctx);
+  });
+  return { ...file, path: out, size: (await stat(out)).size, variant: 'stamped' };
+}
+
+/** The original first, then its sidecar or its stamped copy: a failure after the original still leaves the original flowing on. */
+async function* transformOne(job: Job, file: MediaFile, ctx: ExportContext): AsyncGenerator<MediaFile | SidecarOutput> {
+  yield file;
+  if ((file.kind !== 'photo' && file.kind !== 'video') || ctx.cancelled()) return;
+  const stamp = await stampOf(job, file, ctx);
+  if (stampArgs(stamp, 'sidecar').length === 0) {
+    sayOnce(job, ctx, 'info', 'nothing', 'The metadata stamp has nothing to write for a file (no artist, copyright, keywords, tags or position); such files pass through');
+  } else {
+    yield job.config.write === 'copy' ? await makeCopy(job, file, stamp, ctx) : await makeSidecar(job, file, stamp, ctx);
+  }
+  ctx.progress(file.size, file.relpath);
+}
+
+function makeTransformer(instanceId: string, config: MetadataConfig, deps: MetadataDeps): Transformer {
+  const problems = configProblems(config);
+  if (problems.length > 0) throw new Error(problems.map((p) => `${p.path}: ${p.message}`).join('; '));
+  const job: Job = { instanceId, config, deps, said: new Set() };
+  return {
+    async *transform(files, ctx) {
+      for (const file of files) yield* transformOne(job, file, ctx);
+    },
+  };
+}
+
+export type MetadataTransformerType = TransformerType<typeof MetadataConfigSchema>;
+
+/** The metadata stamp; `overrides` replace the exiftool write a unit test fakes. */
+export function createMetadataTransformer(overrides: Partial<MetadataDeps> = {}): MetadataTransformerType {
+  const deps: MetadataDeps = { ...defaultDeps, ...overrides };
+  return {
+    pluginKind: 'transformer',
+    typeId: METADATA_TYPE,
+    displayName: 'Metadata stamp',
+    config: MetadataConfigSchema,
+    validate: (config) => configProblems(config),
+    create: (instanceId, config) => makeTransformer(instanceId, config, deps),
+  };
+}
+
+export const metadataTransformer: MetadataTransformerType = createMetadataTransformer();
