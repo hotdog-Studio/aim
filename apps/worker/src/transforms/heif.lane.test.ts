@@ -110,6 +110,15 @@ describe.skipIf(!HAS_HEIF)('the HEIC/HEIF transform against the real libheif', {
       },
     );
 
+    it('copies the GPS position and the exposure across', async () => {
+      const [source, copy] = [await tagsOf(heics.plain), await tagsOf(await deriveOne('plain'))];
+      expect(source).toMatchObject({ ExposureTime: 0.004, FNumber: 2.8, ISO: 400 });
+      expect(source.GPSLatitude).toBeCloseTo(52.52, 3);
+      expect(copy).toMatchObject({ ExposureTime: 0.004, FNumber: 2.8, ISO: 400 });
+      expect(copy.GPSLatitude).toBeCloseTo(52.52, 3);
+      expect(copy.GPSLongitude).toBeCloseTo(13.405, 3);
+    });
+
     it('copies the UTC offset, the copyright and the XMP across', async () => {
       const tags = await tagsOf(await deriveOne('plain'));
       expect(tags).toMatchObject({ OffsetTimeOriginal: '+02:00', OffsetTime: '+02:00', Copyright: 'AIM lane', Title: 'Lane scene' });

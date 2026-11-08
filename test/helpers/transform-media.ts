@@ -343,6 +343,12 @@ export const CAMERA_TAGS = {
   OffsetTime: '+02:00',
   Copyright: 'AIM lane',
   'XMP-dc:Title': 'Lane scene',
+  // A position (north, east) and an exposure, to see them survive the copy.
+  GPSLatitude: 52.52,
+  GPSLongitude: 13.405,
+  ExposureTime: '1/250',
+  FNumber: 2.8,
+  ISO: 400,
 } as const;
 
 /** How a lane HEIC is made. */
