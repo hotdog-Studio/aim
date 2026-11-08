@@ -424,8 +424,10 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
 - A read error on a file another exporter already has is not a card read error. That holds in a
   retry too, for an exporter that copied the file in the job retried or an earlier one: the file
   ends `failed` without a reason and can be retried again.
-- A camera with two card slots can hold two files with the same path and size. A retry of both
-  re-reads each from its own slot. A retry of only one of them may read the other slot's copy.
+- A camera with two card slots can hold two different files with the same path and size (identical
+  ones are skipped as duplicates, see [Cameras with two card slots](#cameras-with-two-card-slots)). A
+  retry of both re-reads each from its own slot. A retry of only one of them may read the other slot's
+  copy.
 - A file is recorded per exporter as each exporter copies it or finds it already there. A card
   plugged in again runs a known file only for the job's exporters with no record of it, so an
   exporter added later, or one a manual import left out, gets the earlier files on the next insert.
@@ -886,13 +888,31 @@ need no entry. An address another camera instance already lists is refused when 
 
 ### Cameras with two card slots
 
-- A camera that writes to both slots (backup mode) lists each photo twice under the same path.
-- The first import downloads and exports both copies.
-- Immich keeps one asset: the second copy is `skipped` as a duplicate.
-- The folder and rclone exporters land the second copy as `_1`, identical or not, because a name
-  the same job has already written always takes `_n`.
-- Later imports skip both copies as already imported: they share one dedupe key, so an exporter
-  that has either copy counts as having both.
+- A camera that writes to both slots (backup mode) lists each photo twice, under the same name in
+  two folders or two storages.
+- A file whose content is identical to a file already imported from the same camera body is
+  `skipped` with the reason `duplicate`, at every destination: it is copied nowhere, never as a
+  `_1` copy, and its row on the Files tab says which file it is identical to ("Identical to
+  `DCIM/100A/IMG_0001.JPG` in this job", or "Identical to `DCIM/100A/IMG_0001.JPG (job 12)`,
+  already imported"). It counts as skipped and moves no bytes. The first of a pair by path is the one
+  imported.
+- Content is compared by its XXH128 hash, and only between files of the same size, so a card with
+  no twins costs no extra read. A camera over USB is read once: the hash is taken from the copy in
+  the work dir. From a card reader the pair is read once more from the card.
+- The camera body is the serial number in the file's EXIF (`SerialNumber`, `BodySerialNumber`,
+  `InternalSerialNumber` or `CameraSerialNumber`, the first present). A photo with a serial also
+  matches an earlier job's file of the same body, so two readers, one per slot, import the shot
+  once. A file with no serial (most video, and some cameras' photos) is compared only with the
+  other files of its own job, which is what a camera over USB gives you. Make and model do not
+  identify a body.
+- Two different files that render to the same name in a destination both land: the second takes
+  `_1`.
+- A checksum and a body are recorded for each file from this version on. Files imported by an
+  earlier version have none, so they match nothing until they are imported again. A copy sent to an
+  rclone or Immich destination alone is read once more at the end of the job so it can be found
+  later; Folder destinations already have the hash.
+- Later imports skip the files of a card already imported, as before: they share one dedupe key, so
+  an exporter that has either copy counts as having both.
 
 ## Pro media
 
@@ -949,12 +969,14 @@ check and what the device row should read.
   formatted APFS. The HFS+ drive mounts read-only as `hfsplus`. The APFS drive's row reads "APFS is not supported",
   not a mount error.
 - **A dual-slot body in backup mode.** Import the camera over USB (PTP) with a card in each slot, and look in the
-  Folder destination. Both cards import, and the second copy of each photo takes `_1`.
+  Folder destination. Each photo lands once; the second copy is `skipped` as a `duplicate` on the Files tab.
 
-The dual-slot check has two parts. A camera over USB lists each photo twice in one job, and the second copy always
-takes `_n` (see [Cameras with two card slots](#cameras-with-two-card-slots)). Two cards plugged into readers are two
-jobs, and a Folder destination that already holds a file with the same name, size and hash skips it
-([Destinations](#destinations)); what the folder holds after two cards is part of what the check records.
+The dual-slot check has two parts. A camera over USB lists each photo twice in one job, and the copy identical to
+one already listed is skipped (see [Cameras with two card slots](#cameras-with-two-card-slots)). Two cards plugged
+into readers are two jobs: a photo with a body serial in its EXIF is skipped as a duplicate of the other card's, and
+a file with no serial is not matched across jobs, so a Folder destination that already holds a file with the same
+name, size and hash skips it ([Destinations](#destinations)); what the folder holds after two cards is part of what
+the check records.
 
 ## Browser uploads
 
@@ -1299,6 +1321,9 @@ jobs, and a Folder destination that already holds a file with the same name, siz
   polling. The same error answers every poll for 30 s before the remote is asked again.
 - `rclone is not installed`: the binary is not on `PATH`. `Unknown rclone remote "<name>"`: the
   name is not in `rclone.conf`. `No rclone rcd is set up in this process`: the worker has no rcd.
+- Saving the settings checks the remote name: a source whose `remote` is not in `rclone.conf` is refused at that
+  field with `Unknown rclone remote "<name>"`. When `rclone` is not installed, rcd cannot start or rcd does not
+  answer within 10 s, the save goes through and the first poll reports it as above.
 - A remote that does not answer is cut off, not waited for: rcd start and the remote list at 30 s,
   a listing at 60 s, a copy or its status at 30 s. The error then reads
   `rclone did not answer ... within ... s`. A listing that really needs longer (a very large remote

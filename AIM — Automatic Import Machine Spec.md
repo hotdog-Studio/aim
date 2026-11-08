@@ -231,6 +231,7 @@ Each job runs scan, then diff, then dates, then export, then record, then unmoun
 **2. Diff (dedupe)**
 
 - Key = `(volume_id, relpath, size, mtime)`. Cameras reset counters, so `DSC_0001.JPG` repeats; size and mtime separate those.
+- **Identical content from one camera body is a duplicate (Decision 5, R545, R552).** A camera with two card slots in backup mode writes every shot twice. Once the dates are read and before any transform or exporter, the importer skips a file whose xxh128 equals that of a file already imported from the same body: `skipped` / `duplicate`, at every destination, copied nowhere, with no export result. The body is the EXIF serial (`SerialNumber`, `BodySerialNumber`, `InternalSerialNumber`, `CameraSerialNumber`, the first present); make and model do not identify one. Only files of equal size can match, so only they are read for the check (from the work dir for a camera download, from the card otherwise; a camera is never read twice): in one job any two files of equal size, whether or not they carry a serial, since one job is one camera, and across jobs a file with a serial against the `imported_files` rows of its body and size that hold a checksum (migration 0009 adds `checksum` and `body`, with an index on `(body, size)`; older rows hold none and match nothing). The first of a pair by relpath is kept; the row's `error` names the twin (`<relpath>`, or `<relpath> (job <id>)` for an earlier import, whose id is also the row's `previous_job_id`). A file with no checksum from any exporter gets one at the end of the job when it has a body. Two different files that render to one path both land, the second as `_1`. A retry and a known file re-run for new exporters are not checked.
 - A known file runs only for the job's exporter instances that have no record of it in `imported_file_exporters`. With none missing it counts as skipped. A key in `imported_files` with no per-instance row (indexed before migration 0003) counts for every instance. Never re-import a file to an instance that has it; a new instance gets it on the next insert.
 - An upload card checks the hash first: a manifest entry whose XXH128 matches a file this card imported before resolves to that file's key, and the per-instance rule above applies to it, whatever name or modified time the browser reports. Phones hand the browser fresh copies with new modified times, so the key alone would not catch a repeat.
 
@@ -246,6 +247,7 @@ Every file found on the volume gets a `job_files` row, including skipped and ign
 | failed | `not_received` | Upload: the browser never sent it within `upload_resume_window_s`; the next upload from that card sends it |
 | skipped | `already_imported` | Dedupe key matched an earlier job; links to that job |
 | skipped | `at_destination` | An identical file was already at the destination or on the server |
+| skipped | `duplicate` | Its content is identical to a file already imported from the same camera body, in this job or an earlier one (a dual-slot camera's second copy); copied nowhere. The Files tab says "Identical to <name> in this job" or "Identical to <name> (job <id>), already imported" |
 | skipped | `not_taken` | No exporter instance of the job takes this kind of file (Immich, for one, takes photos and videos but not audio); the Files tab says "No exporter of this job takes this kind of file." Listed and counted as skipped, never a failure; it stays out of the dedupe index, so an instance added later imports it |
 | ignored | `file_type` | Extension not in the import list (e.g. `.TXT`, `.CIF`) outside the camera folders, or in an upload; under a camera folder such a file is `support`, and so is any such file of a card with camera folders when "Only camera folders" is off (the whole tree), a top-level file beside a camera root (R522) and, in a drop folder, a file beside or inside a camera root below its top level (R522 amended) |
 | ignored | `support` | A file under a camera folder that is neither media nor a sidecar (`MEDIAPRO.XML`, `LASTCLIP.TXT`, an AVCHD index, a Canon `.CIF`, an orphan `.XML` or `.THM`). Copied only by an instance with `copy_all_files` and a `{card_path}` layout, which leaves the row `ignored`; not a photo, video or audio, no thumbnail, no catalogue row |
@@ -709,7 +711,7 @@ CREATE TABLE job_files (
   thumb INTEGER DEFAULT 0,       -- 1 when /config/thumbs/<job>/<rowid>.webp exists
   checksum TEXT,                 -- xxh128 of source, if verified
   status TEXT,                   -- imported | partial | failed | skipped | ignored | cancelled
-  reason TEXT,                   -- already_imported | at_destination | file_type | sidecar | support | hidden | read_error | not_received
+  reason TEXT,                   -- already_imported | at_destination | duplicate | file_type | sidecar | support | hidden | read_error | not_received | not_taken
   previous_job_id INTEGER,       -- for already_imported: the job that imported it
   error TEXT
 );
@@ -742,6 +744,8 @@ CREATE TABLE notifications (     -- what the Notifications page lists (migration
 CREATE TABLE imported_files (    -- dedupe index
   volume_id TEXT, relpath TEXT, size INTEGER, mtime INTEGER,
   job_id INTEGER, imported_at TEXT,
+  checksum TEXT,                 -- xxh128 hex, when known (migration 0009)
+  body TEXT,                     -- the EXIF serial of the camera body, when the file carried one (indexed with size)
   PRIMARY KEY (volume_id, relpath, size, mtime)
 );
 
