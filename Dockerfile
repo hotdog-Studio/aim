@@ -50,11 +50,12 @@ RUN pnpm --filter @aim/worker deploy --prod --legacy /out/worker \
 # ── runtime ──────────────────────────────────────────────────────────────────────────────────────
 FROM node:24-bookworm-slim
 # util-linux: lsblk, blkid, mount, umount. perl: exiftool (slim ships perl-base only).
-# ffmpeg: video thumbnails. gphoto2: PTP/MTP cameras. tini: PID 1, reaps and forwards signals.
+# ffmpeg: video thumbnails and the video transform. libheif-examples: heif-convert, the HEIC/HEIF transform (sharp's
+# libvips cannot decode HEVC). gphoto2: PTP/MTP cameras. tini: PID 1, reaps and forwards signals.
 # ca-certificates: rclone's TLS to cloud remotes (Node carries its own CA bundle, Go does not).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates util-linux exfatprogs perl ffmpeg gphoto2 tini \
+      ca-certificates util-linux exfatprogs perl ffmpeg libheif-examples gphoto2 tini \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=rclone /usr/local/bin/rclone /usr/local/bin/rclone
 # The immich-cli exporter's fallback runs `immich` from PATH. /config exists before the worker's

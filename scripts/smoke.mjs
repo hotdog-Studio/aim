@@ -5,12 +5,14 @@
 // transform mounted into /config/plugins (loaded at the worker's start, `zod` resolved through the
 // app's modules). Last, a browser upload's round trip (plan Task 81): one photo checked, created,
 // sent in one chunk through the web's streaming route, and imported. One line per step; the first
-// failure prints the last response and exits 1.
+// failure prints the last response and exits 1. First it runs each tool the image was given for a transform (R534,
+// `toolCheck`) in a container of its own, SMOKE_IMAGE (default `aim`).
 //
 //   docker compose -f docker-compose.e2e.yml -p aim-e2e up -d --wait
 //   node scripts/smoke.mjs                   # SMOKE_URL=http://127.0.0.1:8000 by default
 //
 // It needs a fresh stack: /setup answers 409 once ./e2e/config holds a user.
+import { execFile } from 'node:child_process';
 import console from 'node:console';
 import { randomBytes } from 'node:crypto';
 import { readFile, readdir, stat } from 'node:fs/promises';
@@ -18,14 +20,27 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { promisify } from 'node:util';
 
 const { AbortSignal, fetch } = globalThis;
+const execFileAsync = promisify(execFile);
 
 const ROOT = path.join(import.meta.dirname, '..');
 // pnpm makes hash-wasm resolvable from the worker, not from scripts/: it is loaded the worker's way.
 const { createXXHash128 } = createRequire(path.join(ROOT, 'apps', 'worker', 'package.json'))('hash-wasm');
 
 const BASE_URL = process.env.SMOKE_URL ?? 'http://127.0.0.1:8000';
+// The image whose tools toolCheck runs: the one the stack runs (the Jenkinsfile passes ${APP_IMAGE}).
+const IMAGE = process.env.SMOKE_IMAGE ?? 'aim';
+// What a tool in the image must answer, one per tool a transform needs (R534): a cold container starts in seconds.
+const TOOLS = [
+  ['ffmpeg', ['-version'], 'ffmpeg version'],
+  ['ffprobe', ['-version'], 'ffprobe version'],
+  ['rclone', ['version'], 'rclone v'],
+  // libheif 1.15's tools have no --version (they print usage and exit 0): ask for the HEVC decoder the transform needs.
+  ['heif-convert', ['--list-decoders'], 'libde265'],
+];
+const TOOL_TIMEOUT_MS = 60_000;
 const USER = { username: 'smoke', password: randomBytes(6).toString('hex') };
 const CARD = 'basic';
 const CLIP = 'MOV00004.MP4';
@@ -74,6 +89,30 @@ const since = (start) => `${((Date.now() - start) / 1000).toFixed(1)} s`;
 function check(condition, message) {
   if (!condition) throw new Error(message);
 }
+
+/**
+ * Runs `tool args` in a fresh container of the image and checks it exits 0 and says `expected`: proof the image ships the
+ * tool, which the Linux lane cannot give (it installs its own). An argument array, never a shell; no stack needed.
+ */
+async function toolCheck(tool, args, expected) {
+  const what = [tool, ...args].join(' ');
+  let output;
+  try {
+    const { stdout, stderr } = await execFileAsync('docker', ['run', '--rm', '--pull', 'never', '--entrypoint', tool, IMAGE, ...args], {
+      timeout: TOOL_TIMEOUT_MS,
+    });
+    output = stdout + stderr;
+  } catch (e) {
+    last = `docker run ${IMAGE} ${what} -> ${e.stderr || e.message}`;
+    throw new Error(`the image ${IMAGE} cannot run ${what}`, { cause: e });
+  }
+  check(output.includes(expected), `${what} in the image ${IMAGE} did not say "${expected}"`);
+  ok(`image: ${what} runs and says "${expected}"`);
+}
+
+/** Every tool a transform needs, one after the other: each one's container is quick and the first failure is the report. */
+const checkTools = () =>
+  TOOLS.reduce((done, [tool, args, expected]) => done.then(() => toolCheck(tool, args, expected)), Promise.resolve());
 
 /** A Next HTML page (a 404) runs to kilobytes of markup; its head says enough. */
 const shortened = (text) => (text.length > MAX_SHOWN ? text.slice(0, MAX_SHOWN) + '…' : text);
@@ -311,6 +350,7 @@ async function uploadPhoto() {
 }
 
 try {
+  await checkTools();
   await waitForHealth();
   await setUp();
   await logIn();

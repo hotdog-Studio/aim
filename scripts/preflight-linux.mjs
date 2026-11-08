@@ -40,6 +40,8 @@ if (ASCMHL_VERSION === undefined) {
 // The venv installs from the hashed requirements file in the archive (`--require-hashes`: a package whose hash changed
 // upstream fails the lane instead of floating in), then the lane checks the version it got.
 // ffmpeg (Debian bookworm's 5.1, the image's own): the video transform's lane generates clips and runs it for real (R534).
+// libheif-examples (Debian bookworm's libheif 1.15, the image's own): heif-convert, which the HEIC/HEIF transform runs, and
+// heif-enc, which its lane uses to make the HEIC files it converts (R534, R535).
 // make g++ (python3 is above): the toolchain node-gyp falls back to when better-sqlite3's prebuilt download fails (R554).
 // CYPRESS_INSTALL_BINARY=0: no component tests run here, so skip the binary download
 // (typecheck only needs the npm package's types).
@@ -47,7 +49,7 @@ const inContainer = [
   'set -eu',
   'mkdir -p /w && cd /w && tar -xf -',
   'apt-get update -qq >/dev/null',
-  'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends perl ca-certificates curl unzip git python3 python3-venv ffmpeg make g++ >/dev/null',
+  'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends perl ca-certificates curl unzip git python3 python3-venv ffmpeg libheif-examples make g++ >/dev/null',
   'RCLONE_VERSION=$(sed -n "s/^ARG RCLONE_VERSION=//p" Dockerfile)',
   'test -n "$RCLONE_VERSION"',
   'curl -fsSL -o /tmp/rclone.zip "https://downloads.rclone.org/v$RCLONE_VERSION/rclone-v$RCLONE_VERSION-linux-$(dpkg --print-architecture).zip"',
@@ -57,6 +59,11 @@ const inContainer = [
   // The video lane skips without ffmpeg: fail the lane loudly instead.
   'ffmpeg -version | head -n 1',
   'ffprobe -version >/dev/null',
+  // The HEIC lane skips without heif-convert and heif-enc: fail the lane loudly instead. libheif 1.15's tools have no
+  // --version (they print their usage and exit 0), so ask what the lane relies on: an HEVC decoder and encoder.
+  'dpkg-query -W libheif-examples',
+  'heif-convert --list-decoders | grep -q libde265',
+  'heif-enc --list-encoders | grep -q x265',
   'python3 -m venv /opt/ascmhl',
   '/opt/ascmhl/bin/pip install -q --disable-pip-version-check --require-hashes -r scripts/ascmhl-requirements.txt',
   `/opt/ascmhl/bin/pip show ascmhl | grep -qx 'Version: ${ASCMHL_VERSION}'`,

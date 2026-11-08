@@ -58,7 +58,7 @@ async function up() {
 async function smoke() {
   const { code, url } = await up();
   const smoked =
-    code === 0 ? await exitCode(process.execPath, ['scripts/smoke.mjs'], { env: { SMOKE_URL: url } }) : code;
+    code === 0 ? await exitCode(process.execPath, ['scripts/smoke.mjs'], { env: { SMOKE_URL: url, SMOKE_IMAGE: IMAGE } }) : code;
   await exitCode('docker', LOGS, { toFile: path.join(RESULTS, 'e2e-smoke-stack.log') });
   return smoked;
 }

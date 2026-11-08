@@ -1,11 +1,14 @@
 import { execFile } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { crc32, deflateSync } from 'node:zlib';
+// The worker's own instance, so the caller's endExiftool() also stops what this helper started.
+import { getExiftool } from '../../apps/worker/src/dates.ts';
 
 /**
- * Media for the transforms' Linux lane, made by the lane's own ffmpeg (R535): nothing here is committed as a binary.
- * Task 130 collects the generators of the other transforms beside these.
+ * Media for the transforms' Linux lane, made by the lane's own tools, ffmpeg and heif-enc (R535): nothing here is
+ * committed as a binary. Task 130 collects the generators of the other transforms beside these.
  */
 const execFileAsync = promisify(execFile);
 
@@ -112,4 +115,298 @@ export async function writeIdentityLut(file: string): Promise<void> {
   const rows = [0, 1].flatMap((b) => [0, 1].flatMap((g) => [0, 1].map((r) => `${r} ${g} ${b}`)));
   await mkdir(path.dirname(file), { recursive: true });
   await writeFile(file, ['LUT_3D_SIZE 2', ...rows, ''].join('\n'));
+}
+
+// --- HEIC and HEIF (Task 104) ------------------------------------------------------------------------------
+// Made by the lane's own `heif-enc` (libheif-examples) over a PNG written here, then given what heif-enc 1.15 cannot
+// write by patching the primary image's item properties (a rotation, a colour description) and by exiftool (EXIF, XMP).
+
+/** The scene every lane HEIC shows: red on the left, blue top right, green bottom right, so a wrong turn is visible. */
+export const SCENE = { width: 320, height: 240 } as const;
+type Rgb = readonly [number, number, number];
+const RED: Rgb = [220, 30, 30];
+const BLUE: Rgb = [30, 30, 220];
+const GREEN: Rgb = [30, 200, 30];
+
+/** The scene's colour at a pixel, 8-bit. */
+export const sceneColour = (x: number, y: number): Rgb => {
+  if (x < SCENE.width / 2) return RED;
+  return y < SCENE.height / 2 ? BLUE : GREEN;
+};
+
+function pngChunk(type: string, body: Buffer): Buffer {
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(body.length, 0);
+  head.write(type, 4, 'latin1');
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), body])), 0);
+  return Buffer.concat([head, body, crc]);
+}
+
+/** The scene as an RGB PNG of 8 or 16 bits per sample (heif-enc makes a 10-bit HEIC of a 16-bit one). */
+export function scenePng(depth: 8 | 16): Buffer {
+  const bytes = depth / 8;
+  const { width, height } = SCENE;
+  const stride = 1 + width * 3 * bytes;
+  const rows = Buffer.alloc(height * stride);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      for (const [c, sample] of sceneColour(x, y).entries()) {
+        const at = y * stride + 1 + (x * 3 + c) * bytes;
+        if (depth === 8) rows[at] = sample;
+        else rows.writeUInt16BE(sample * 257, at);
+      }
+    }
+  }
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = depth;
+  header[9] = 2; // truecolour
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', header),
+    pngChunk('IDAT', deflateSync(rows)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+/** One ISO base media box: where it starts, its type and where it ends. */
+interface Box {
+  start: number;
+  type: string;
+  end: number;
+}
+
+/** The boxes lying side by side between `from` and `to`. */
+function boxesIn(buf: Buffer, from: number, to: number): Box[] {
+  const boxes: Box[] = [];
+  for (let at = from; at + 8 <= to; ) {
+    const size = buf.readUInt32BE(at);
+    if (size < 8) throw new Error(`HEIC: a box of size ${size} at ${at}`);
+    boxes.push({ start: at, type: buf.toString('latin1', at + 4, at + 8), end: at + size });
+    at += size;
+  }
+  return boxes;
+}
+
+function boxNamed(boxes: Box[], type: string): Box {
+  const found = boxes.find((b) => b.type === type);
+  if (found === undefined) throw new Error(`HEIC: no ${type} box`);
+  return found;
+}
+
+const u32 = (value: number): Buffer => {
+  const out = Buffer.alloc(4);
+  out.writeUInt32BE(value, 0);
+  return out;
+};
+const u16 = (value: number): Buffer => {
+  const out = Buffer.alloc(2);
+  out.writeUInt16BE(value, 0);
+  return out;
+};
+
+/** A box of `type` holding `payload`. */
+const boxOf = (type: string, ...payload: Buffer[]): Buffer => {
+  const body = Buffer.concat(payload);
+  return Buffer.concat([u32(8 + body.length), Buffer.from(type, 'latin1'), body]);
+};
+
+/** The `irot` property: the image is shown turned `quarterTurns` quarter turns anticlockwise. */
+export const irotProperty = (quarterTurns: 1 | 2 | 3): Buffer => boxOf('irot', Buffer.from([quarterTurns]));
+
+/** The `colr` property with an `nclx` colour description (H.273 code points). */
+export const nclxProperty = (colour: Colour): Buffer =>
+  boxOf('colr', Buffer.from('nclx', 'latin1'), u16(colour.primaries), u16(colour.transfer), u16(colour.matrix), Buffer.from([0x80]));
+
+/** The `colr` property holding an ICC profile. */
+export const iccProperty = (profile: Buffer): Buffer => boxOf('colr', Buffer.from('prof', 'latin1'), profile);
+
+/** Where the ipma box keeps the property associations of `itemId`: the count's position and where the entry ends. */
+function ipmaEntry(buf: Buffer, ipma: Box, itemId: number): { countAt: number; end: number; wide: boolean } {
+  const version = buf[ipma.start + 8]!;
+  const wide = (buf.readUIntBE(ipma.start + 9, 3) & 1) === 1;
+  const idSize = version === 0 ? 2 : 4;
+  const entries = buf.readUInt32BE(ipma.start + 12);
+  let at = ipma.start + 16;
+  for (let i = 0; i < entries; i++) {
+    const id = idSize === 2 ? buf.readUInt16BE(at) : buf.readUInt32BE(at);
+    const next = at + idSize + 1 + buf[at + idSize]! * (wide ? 2 : 1);
+    if (id === itemId) return { countAt: at + idSize, end: next, wide };
+    at = next;
+  }
+  throw new Error(`HEIC: item ${itemId} has no property associations`);
+}
+
+/** Adds `delta` to every absolute offset an `iloc` box holds: the file after the grown `meta` box moved by it. */
+function shiftOffsets(buf: Buffer, iloc: Box, delta: number): void {
+  const version = buf[iloc.start + 8]!;
+  const sizes = buf.readUInt16BE(iloc.start + 12);
+  const [offsetSize, lengthSize, baseSize] = [sizes >> 12, (sizes >> 8) & 15, (sizes >> 4) & 15];
+  const indexSize = version === 0 ? 0 : sizes & 15;
+  const idSize = version < 2 ? 2 : 4;
+  let at = iloc.start + 14;
+  const items = version < 2 ? buf.readUInt16BE(at) : buf.readUInt32BE(at);
+  at += idSize;
+  for (let i = 0; i < items; i++) {
+    at += idSize;
+    const absolute = version === 0 || (buf.readUInt16BE(at) & 15) === 0;
+    at += version === 0 ? 2 : 4; // the construction method (versions 1 and 2) and the data reference index
+    const baseAt = at;
+    at += baseSize;
+    const extents = buf.readUInt16BE(at);
+    at += 2;
+    for (let e = 0; e < extents; e++) {
+      at += indexSize;
+      if (absolute && baseSize === 0) buf.writeUIntBE(buf.readUIntBE(at, offsetSize) + delta, at, offsetSize);
+      at += offsetSize + lengthSize;
+    }
+    if (absolute && baseSize > 0) buf.writeUIntBE(buf.readUIntBE(baseAt, baseSize) + delta, baseAt, baseSize);
+  }
+}
+
+/**
+ * The HEIC with one more item property (`property`, a whole box) on its primary image. Every size that holds the
+ * change grows with it and the `iloc` offsets that moved are shifted, so libheif and ExifTool read it as if the
+ * encoder had written it. heif-enc 1.15 cannot write a rotation or a colour description; phones and cameras do.
+ */
+export function withProperty(heic: Buffer, property: Buffer, essential: boolean): Buffer {
+  const meta = boxNamed(boxesIn(heic, 0, heic.length), 'meta');
+  const children = boxesIn(heic, meta.start + 12, meta.end); // a full box: four bytes of version and flags
+  const pitm = boxNamed(children, 'pitm');
+  const primary = heic[pitm.start + 8] === 0 ? heic.readUInt16BE(pitm.start + 12) : heic.readUInt32BE(pitm.start + 12);
+  const iprp = boxNamed(children, 'iprp');
+  const inner = boxesIn(heic, iprp.start + 8, iprp.end);
+  const ipco = boxNamed(inner, 'ipco');
+  const ipma = boxNamed(inner, 'ipma');
+  if (ipco.end !== ipma.start) throw new Error('HEIC: ipma does not follow ipco');
+  const index = boxesIn(heic, ipco.start + 8, ipco.end).length + 1;
+  const entry = ipmaEntry(heic, ipma, primary);
+  const flag = essential ? 1 : 0;
+  const association = entry.wide ? u16((flag << 15) | index) : Buffer.from([(flag << 7) | index]);
+  const grown = Buffer.concat([
+    heic.subarray(0, ipco.end),
+    property,
+    heic.subarray(ipma.start, entry.end),
+    association,
+    heic.subarray(entry.end),
+  ]);
+  const delta = property.length + association.length;
+  grown[entry.countAt + property.length] = grown[entry.countAt + property.length]! + 1;
+  grown.writeUInt32BE(ipco.end - ipco.start + property.length, ipco.start);
+  grown.writeUInt32BE(ipma.end - ipma.start + association.length, ipma.start + property.length);
+  grown.writeUInt32BE(iprp.end - iprp.start + delta, iprp.start);
+  grown.writeUInt32BE(meta.end - meta.start + delta, meta.start);
+  shiftOffsets(grown, boxNamed(children, 'iloc'), delta);
+  return grown;
+}
+
+/** An ICC profile of a header and one tag (a copyright): ExifTool reads it and a copy can be told by it. */
+export function tinyIccProfile(): Buffer {
+  const profile = Buffer.alloc(156);
+  profile.writeUInt32BE(profile.length, 0);
+  profile.writeUInt32BE(0x02400000, 8); // version 2.4
+  profile.write('mntr', 12, 'latin1'); // device class: display
+  profile.write('RGB ', 16, 'latin1');
+  profile.write('XYZ ', 20, 'latin1');
+  profile.write('acsp', 36, 'latin1');
+  profile.writeUInt32BE(0x0000f6d6, 68); // the D50 illuminant
+  profile.writeUInt32BE(0x00010000, 72);
+  profile.writeUInt32BE(0x0000d32d, 76);
+  // One tag, the copyright: a `text` element at 144.
+  profile.writeUInt32BE(1, 128);
+  profile.write('cprt', 132, 'latin1');
+  profile.writeUInt32BE(144, 136);
+  profile.writeUInt32BE(12, 140);
+  profile.write('text', 144, 'latin1');
+  profile.write('AIM', 152, 'latin1');
+  return profile;
+}
+
+/** The colour description of a 10-bit file: H.273 colour primaries, transfer characteristics and matrix coefficients. */
+export interface Colour {
+  primaries: number;
+  transfer: number;
+  matrix: number;
+}
+export const SDR_COLOUR: Colour = { primaries: 1, transfer: 13, matrix: 6 };
+export const PQ_COLOUR: Colour = { primaries: 9, transfer: 16, matrix: 9 };
+export const HLG_COLOUR: Colour = { primaries: 9, transfer: 18, matrix: 9 };
+
+/** The camera tags of the lane's HEICs, the ones a derived JPEG must keep. */
+export const CAMERA_TAGS = {
+  Make: 'Canon',
+  Model: 'EOS R5',
+  DateTimeOriginal: '2026:10:23 14:05:06',
+  OffsetTimeOriginal: '+02:00',
+  OffsetTime: '+02:00',
+  Copyright: 'AIM lane',
+  'XMP-dc:Title': 'Lane scene',
+} as const;
+
+/** How a lane HEIC is made. */
+export interface HeicSpec {
+  file: string;
+  /** 10 makes a 10-bit file (from a 16-bit PNG); 8 by default. */
+  bits?: 8 | 10;
+  /** A thumbnail image the encoder codes with HEVC too (the file's embedded preview). */
+  thumbnail?: boolean;
+  /** Two images in the one file (an image collection); the first is the primary. */
+  images?: 2;
+  /** The primary image is shown turned this many quarter turns anticlockwise (the `irot` property). */
+  quarterTurns?: 1 | 2 | 3;
+  colour?: Colour;
+  icc?: boolean;
+  /** EXIF `Orientation` as a number (6 = rotate 90 CW), written with the other tags. */
+  orientation?: number;
+  /** No camera tags at all (a file that carries no EXIF). */
+  bare?: boolean;
+}
+
+export const HEIC_NAMES = ['plain', 'exifRotated', 'rotated', 'preview', 'tenBit', 'pq', 'hlg', 'icc', 'collection', 'bare'] as const;
+export type HeicName = (typeof HEIC_NAMES)[number];
+
+/** The lane's HEICs; what each one is for is in the HEIC lane test. */
+export const HEICS: Record<HeicName, HeicSpec> = {
+  plain: { file: 'plain.heic' },
+  // The encoder keeps EXIF Orientation 6 and writes no rotation property: the pixels are as drawn.
+  exifRotated: { file: 'exif-rotated.HEIC', orientation: 6 },
+  // What a phone writes for a portrait: the rotation property and the same turn in EXIF.
+  rotated: { file: 'rotated.heic', quarterTurns: 1, orientation: 8 },
+  preview: { file: 'preview.heic', thumbnail: true },
+  tenBit: { file: 'ten-bit.hif', bits: 10, colour: SDR_COLOUR },
+  pq: { file: 'pq.HIF', bits: 10, colour: PQ_COLOUR },
+  hlg: { file: 'hlg.hif', bits: 10, colour: HLG_COLOUR },
+  icc: { file: 'icc.heif', icc: true },
+  collection: { file: 'collection.heic', images: 2 },
+  bare: { file: 'bare.heic', bare: true },
+};
+
+/** Makes one HEIC in `dir` and returns its path. */
+export async function makeHeic(dir: string, spec: HeicSpec): Promise<string> {
+  await mkdir(dir, { recursive: true });
+  const out = path.join(dir, spec.file);
+  const png = path.join(dir, `${spec.file}.png`);
+  await writeFile(png, scenePng(spec.bits === 10 ? 16 : 8));
+  const sources = spec.images === 2 ? [png, png] : [png];
+  const bits = spec.bits === 10 ? ['-b', '10'] : [];
+  await execFileAsync('heif-enc', ['-q', '90', ...bits, ...(spec.thumbnail ? ['-t', '128'] : []), ...sources, '-o', out], { maxBuffer: MAX_BUFFER });
+  await rm(png, { force: true });
+  let heic: Buffer = await readFile(out);
+  if (spec.quarterTurns !== undefined) heic = withProperty(heic, irotProperty(spec.quarterTurns), true);
+  if (spec.colour !== undefined) heic = withProperty(heic, nclxProperty(spec.colour), false);
+  if (spec.icc === true) heic = withProperty(heic, iccProperty(tinyIccProfile()), false);
+  await writeFile(out, heic);
+  if (spec.bare !== true) {
+    const orientation = spec.orientation === undefined ? {} : { 'Orientation#': spec.orientation };
+    await getExiftool().write(out, { ...CAMERA_TAGS, ...orientation }, { writeArgs: ['-overwrite_original'] });
+  }
+  return out;
+}
+
+/** Makes every lane HEIC in `dir` (in parallel), by name. */
+export async function makeHeics(dir: string): Promise<Record<HeicName, string>> {
+  const made = await Promise.all(HEIC_NAMES.map(async (name) => [name, await makeHeic(dir, HEICS[name])] as const));
+  return Object.fromEntries(made) as Record<HeicName, string>;
 }

@@ -223,7 +223,7 @@ node {
         // here, before `up`, since Docker would make a missing bind source owned by root (R290).
         sh 'mkdir -p e2e/drop'
         runGated("${e2eCompose} up -d --wait")
-        withEnv(["SMOKE_URL=${stackUrl}"]) {
+        withEnv(["SMOKE_URL=${stackUrl}", "SMOKE_IMAGE=${env.APP_IMAGE}"]) {
             runGated('node scripts/smoke.mjs')
         }
         // Before the reset below takes it away (archived by the Report stage).
