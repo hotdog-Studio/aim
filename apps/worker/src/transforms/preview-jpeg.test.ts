@@ -134,8 +134,8 @@ describe('the arguments', () => {
       '-TagsFromFile',
       '/card/DSC_1.ARW',
       '-all:all',
-      '-x', 'PreviewImage',
       '-x', 'JpgFromRaw',
+      '-x', 'PreviewImage',
       '-x', 'OtherImage',
       '-x', 'ThumbnailImage',
       '-Orientation#=1',
@@ -266,6 +266,29 @@ describe('a RAW, with fake previews', () => {
       });
     }
     expect(await readdir(path.join(ctx.workDir, 'preview-jpeg-prev-1', 'O', 'ARW'))).toHaveLength(8); // no .preview temp files
+  });
+
+  it("applies a preview's own Orientation when the RAW has none, and writes Orientation 1", async () => {
+    const plain = await quadrantJpeg();
+    const preview = await sharp(plain).withMetadata({ orientation: 6 }).jpeg({ quality: 95 }).toBuffer();
+    const file = await fileAt('A/ONE.ARW');
+    const [, jpeg] = await run(fakeTransformer({ PreviewImage: preview }, { ...fakes, orientation: undefined }, { min_long_edge: 1 }), file);
+    const expected = await sharp(preview).rotate().png().toBuffer();
+    const got = await readFile(jpeg!.path!);
+    expect(await sizeOf(jpeg!.path!)).toEqual({ width: 300, height: 400 });
+    expect(await redCorner(got)).toBe(await redCorner(expected));
+    expect(fakes.writes[0]!.args).toContain('-Orientation#=1');
+  });
+
+  it("lets the RAW's Orientation win over the preview's own: a RAW saying 1 copies the preview as it is", async () => {
+    const plain = await quadrantJpeg();
+    const preview = await sharp(plain).withMetadata({ orientation: 6 }).jpeg({ quality: 95 }).toBuffer();
+    const file = await fileAt('A/ONE.ARW');
+    const [, jpeg] = await run(fakeTransformer({ PreviewImage: preview }, { ...fakes, orientation: 1 }, { min_long_edge: 1 }), file);
+    expect(await readFile(jpeg!.path!)).toEqual(preview);
+    const [, turned] = await run(fakeTransformer({ PreviewImage: preview }, { ...fakes, orientation: 3 }, { min_long_edge: 1 }), file);
+    expect(await sizeOf(turned!.path!)).toEqual({ width: 400, height: 300 });
+    expect(await redCorner(await readFile(turned!.path!))).toBe('bottom-right'); // 180 degrees by the RAW's 3, not 90 by the preview's 6
   });
 
   it('copies an upright preview as it is and encodes a turned one again', async () => {
@@ -407,6 +430,20 @@ describe('an MPO', () => {
     ).rejects.toThrow('exiftool exploded');
     expect(seen.map((m) => m.variant)).toEqual([undefined, 'jpeg']);
     expect(await readdir(path.join(ctx.workDir, 'preview-jpeg-prev-1', 'DCIM', '100_FUJI', 'MPO'))).toEqual(['DSCF0001.jpg']);
+  });
+
+  it('writes no left eye for a job cancelled before it is written', async () => {
+    let asked = 0;
+    const later = { ...ctx, cancelled: () => ++asked > 1 }; // the transform's first check passes, the left eye's does not
+    const transformer = fakeTransformer({}, fakes);
+    const seen: Array<Partial<MediaFile>> = [];
+    await expect(
+      (async () => {
+        for await (const made of transformer.transform([structuredClone(file)], later)) seen.push(made);
+      })(),
+    ).rejects.toThrow('cancelled');
+    expect(seen).toHaveLength(1);
+    await expect(stat(path.join(ctx.workDir, 'preview-jpeg-prev-1', 'DCIM', '100_FUJI', 'MPO', 'DSCF0001.jpg'))).rejects.toThrow();
   });
 
   it('takes no min_long_edge into account: an MPO is already a JPEG', async () => {

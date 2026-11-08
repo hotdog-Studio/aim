@@ -109,6 +109,16 @@ describe('largestPreview', () => {
     expect((await sharp(dest).metadata()).width).toBe(4000);
   });
 
+  it('decides by bytes, not pixels: a noisy small JPEG beats a bigger solid one', async () => {
+    const noise = Buffer.alloc(400 * 300 * 3);
+    for (let i = 0; i < noise.length; i++) noise[i] = (i * 2654435761) >>> 24;
+    const noisy = await sharp(noise, { raw: { width: 400, height: 300, channels: 3 } }).jpeg({ quality: 100 }).toBuffer();
+    const solidBig = await solid(4000, 3000);
+    expect(noisy.length).toBeGreaterThan(solidBig.length); // fewer pixels, more bytes
+    const dest = path.join(dir, 'p.jpg');
+    expect(await largestPreview('/x.nef', dest, fakeSource({ JpgFromRaw: solidBig, PreviewImage: noisy }))).toEqual({ tag: 'PreviewImage', width: 400, height: 300 });
+  });
+
   it('goes to the next biggest when the biggest is no JPEG that decodes', async () => {
     const source = fakeSource({ JpgFromRaw: Buffer.alloc(900_000, 7), PreviewImage: await solid(1620, 1080) });
     const dest = path.join(dir, 'p.jpg');

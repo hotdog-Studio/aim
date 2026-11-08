@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { RAW_EXTENSIONS } from '@aim/core/layout';
 import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
 import { getExiftool } from '../dates.ts';
-import { jpegImages, largestPreview, orientationOf, UPRIGHT } from '../previews.ts';
+import { jpegImages, largestPreview, orientationOf, PREVIEW_TAGS, UPRIGHT } from '../previews.ts';
 import type { PreviewSource } from '../previews.ts';
 
 /**
@@ -46,19 +46,18 @@ export const isMpo = (relpath: string): boolean => extOf(relpath) === 'mpo';
 
 // --- The arguments ---------------------------------------------------------------------------------------
 
-/** The binary previews exiftool must not copy across: the JPEG already is the picture, and a RAW's thumbnail is not upright. */
-const BINARY_TAGS = ['PreviewImage', 'JpgFromRaw', 'OtherImage', 'ThumbnailImage'] as const;
+/** `-x <tag>` for each: the embedded previews exiftool must not copy across (the JPEG already is the picture, and a RAW's thumbnail is not upright). */
 const exclude = (tags: readonly string[]): string[] => tags.flatMap((tag) => ['-x', tag]);
 
 /**
  * exiftool's arguments to give the preview the RAW's metadata (EXIF with the capture time and camera, XMP, maker notes where
  * a JPEG can hold them): everything but the embedded images, then `Orientation` 1 after the copy, because the pixels are
- * upright and the RAW's turn would turn them again. The preview's own ICC profile stays (the RAW's is not copied over it).
+ * upright (the RAW's turn, or failing that the preview's own, was applied to them) and the tag would turn them again. The preview's own ICC profile stays (the RAW's is not copied over it).
  */
-export const rawCopyArgs = (src: string): string[] => ['-TagsFromFile', src, '-all:all', ...exclude(BINARY_TAGS), '-Orientation#=1', '-overwrite_original'];
+export const rawCopyArgs = (src: string): string[] => ['-TagsFromFile', src, '-all:all', ...exclude(PREVIEW_TAGS), '-Orientation#=1', '-overwrite_original'];
 
 /** exiftool's arguments to give the right eye the left eye's metadata, its own thumbnail kept. */
-export const eyeCopyArgs = (left: string): string[] => ['-TagsFromFile', left, '-all:all', ...exclude(BINARY_TAGS), '-overwrite_original'];
+export const eyeCopyArgs = (left: string): string[] => ['-TagsFromFile', left, '-all:all', ...exclude(PREVIEW_TAGS), '-overwrite_original'];
 
 // --- The transformer -------------------------------------------------------------------------------------
 
@@ -121,6 +120,15 @@ function passThrough(file: MediaFile, ctx: ExportContext): undefined {
   return undefined;
 }
 
+/** The turn the preview JPEG at `file` carries in its own EXIF (1-8); undefined when it has none or cannot be read. */
+async function ownOrientation(file: string): Promise<number | undefined> {
+  try {
+    return (await sharp(await readFile(file), { failOn: 'none' }).metadata()).orientation;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Writes the preview at `from` to `out` upright by the RAW's `orientation`: copied as it is when it already is, else encoded again. */
 async function writeUpright(from: string, out: string, orientation: number | undefined): Promise<void> {
   const turn = UPRIGHT.get(orientation ?? 1);
@@ -153,7 +161,8 @@ async function convertRaw(job: Job, file: MediaFile, out: string, ctx: ExportCon
       return false;
     }
     checkCancelled(ctx);
-    await writeUpright(temp, out, await job.deps.orientationOf(file.path));
+    // The RAW's turn wins; a RAW with none leaves the preview's own, if it has one, to apply.
+    await writeUpright(temp, out, (await job.deps.orientationOf(file.path)) ?? (await ownOrientation(temp)));
     checkCancelled(ctx);
     await job.deps.exiftoolWrite(out, rawCopyArgs(file.path));
     return true;
@@ -194,6 +203,19 @@ async function writeRightEye(job: Job, image: Buffer, left: string, out: string)
   }
 }
 
+/** Writes the left eye `image` to `out`; nothing is left at `out` when that fails or the job is cancelled first. */
+async function writeLeftEye(image: Buffer, out: string, ctx: ExportContext): Promise<void> {
+  checkCancelled(ctx);
+  let finished = false;
+  try {
+    await mkdir(path.dirname(out), { recursive: true });
+    await writeFile(out, image);
+    finished = true;
+  } finally {
+    if (!finished) await rm(out, { force: true });
+  }
+}
+
 /** The eyes of an MPO: the left as it is, then (with `both_eyes`) the right. */
 async function* deriveMpo(job: Job, file: MediaFile, ctx: ExportContext): AsyncGenerator<MediaFile> {
   if (file.size > MPO_MAX_BYTES) throw new Error(`${file.relpath} is too large for an MPO (${file.size} bytes)`);
@@ -205,8 +227,7 @@ async function* deriveMpo(job: Job, file: MediaFile, ctx: ExportContext): AsyncG
     return;
   }
   const left = outputPath(file, ctx, job.instanceId, '.jpg');
-  await mkdir(path.dirname(left), { recursive: true });
-  await writeFile(left, data.subarray(leftSpan.start, leftSpan.end));
+  await writeLeftEye(data.subarray(leftSpan.start, leftSpan.end), left, ctx);
   ctx.progress(file.size, file.relpath);
   yield { ...file, path: left, size: leftSpan.end - leftSpan.start, variant: 'jpeg' };
   if (!job.config.both_eyes) return;
