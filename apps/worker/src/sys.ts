@@ -156,7 +156,9 @@ function readProc(): Map<number, number> | undefined {
 
 const REAL_TABLE: ProcessTable = {
   proc: readProc,
-  ps: () => execFileSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8' }),
+  // A fixed path, never a PATH lookup (Sonar S4036): procps' home on Debian (merged-usr links `/bin` to `/usr/bin`) and on
+  // macOS; where it is absent the call throws and the fallback finds nothing, like any other failure of it.
+  ps: () => execFileSync('/bin/ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8' }),
 };
 
 let processTable: ProcessTable = REAL_TABLE;

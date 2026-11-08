@@ -18,7 +18,9 @@ interface ShrunkGroup {
 function warning(instance: TransformInstance, shrunk: ShrunkGroup[]): string {
   const { actual, expected } = shrunk[0]!;
   const outcome = actual === 1 ? 'the merge is not re-made; the original is exported' : 'the merge is re-made over the members present';
-  const more = shrunk.length === 1 ? '' : ` (${shrunk.length - 1} more ${shrunk.length === 2 ? 'group' : 'groups'} the same)`;
+  const others = shrunk.length - 1;
+  const noun = others === 1 ? 'group' : 'groups';
+  const more = others === 0 ? '' : ` (${others} more ${noun} the same)`;
   return `Transform "${instance.name}" (${instance.id}): retry over ${actual} of ${expected} members — ${outcome}${more}`;
 }
 
