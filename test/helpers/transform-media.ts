@@ -47,7 +47,12 @@ export async function videoPacketSizes(file: string): Promise<number[]> {
     ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=size', '-of', 'csv=p=0', file],
     { maxBuffer: MAX_BUFFER },
   );
-  return stdout.split('\n').filter((l) => l.trim() !== '').map(Number);
+  // A transport stream prints `size,` and blank lines between packets: keep the leading digits of the lines that have any.
+  return stdout
+    .split('\n')
+    .map((line) => /^\d+/.exec(line.trim())?.[0])
+    .filter((digits) => digits !== undefined)
+    .map(Number);
 }
 
 /** A 1280x720 test pattern of `rate` fps and a sine tone, `seconds` long. */

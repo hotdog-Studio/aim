@@ -117,9 +117,14 @@ describe.skipIf(!HAS_FFMPEG)('the video transform against the real ffmpeg', { ti
     });
 
     it('copies the video of an AVCHD .MTS and transcodes its AC-3 audio to AAC', async () => {
-      const { mp4 } = await derive('avchd', compatible);
+      const { mp4, path: out } = await derive('avchd', compatible);
       expect(videoOf(mp4)).toMatchObject({ codec_name: 'h264', height: 720, r_frame_rate: '25/1' });
       expect(audioOf(mp4)).toMatchObject({ codec_name: 'aac', channels: 2 });
+      // Copied, not re-encoded: the same frames at the same sizes (the MP4 container drops a few bytes of stream headers).
+      const [copied, source] = [await videoPacketSizes(out), await videoPacketSizes(clips.avchd)];
+      expect(copied).toHaveLength(source.length);
+      const total = (sizes: number[]): number => sizes.reduce((sum, size) => sum + size, 0);
+      expect(total(copied) / total(source)).toBeCloseTo(1, 2);
     });
 
     it('turns the 3DS Motion-JPEG AVI into a full-size H.264 MP4 with its mono sound', async () => {

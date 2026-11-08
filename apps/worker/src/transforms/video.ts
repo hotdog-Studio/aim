@@ -365,13 +365,14 @@ function lutProblem(lut: string): string | undefined {
 const slug = (text: string): string => text.replaceAll(/[^\w.-]+/g, '_');
 
 /**
- * Where the output goes: `<workDir>/video-<instance>/<the source's folders>/<stem>.mp4`. The same every run (overwritten, never
- * suffixed), apart per instance (a proxy and a compatible MP4 of one clip both exist) and per folder (two cards' `0001.MP4`).
+ * Where the output goes: `<workDir>/video-<instance>/<the source's folders>/<EXT>/<stem>.mp4`. The same every run (overwritten,
+ * never suffixed), apart per instance (a proxy and a compatible MP4 of one clip both exist), per folder (two cards' `0001.MP4`)
+ * and per source extension (`CLIP.MOV` and `CLIP.AVI` in one folder), while the file keeps the clip's stem for relinking.
  */
 function outputPath(file: MediaFile, ctx: ExportContext, instanceId: string): string {
   const parts = file.relpath.split('/').filter((p) => p !== '' && p !== '.' && p !== '..');
-  const stem = path.parse(parts.pop() ?? 'clip').name;
-  return path.join(ctx.workDir, `video-${slug(instanceId)}`, ...parts.map(slug), `${stem}.mp4`);
+  const { name: stem, ext } = path.parse(parts.pop() ?? 'clip');
+  return path.join(ctx.workDir, `video-${slug(instanceId)}`, ...parts.map(slug), slug(ext.slice(1)) || 'noext', `${stem}.mp4`);
 }
 
 /** A tool's stdout, joined: for the answers that are read whole (ffprobe's JSON, ffmpeg's lists). */
@@ -401,104 +402,132 @@ const ENCODERS: Record<'vaapi' | 'qsv', string> = { vaapi: 'h264_vaapi', qsv: 'h
 /** The derived MP4 as the stage takes it (it fills in the relpath, kind and capture time from the source). */
 const derivedFrom = (source: MediaFile, out: string, size: number, variant: string): MediaFile => ({ ...source, path: out, size, variant });
 
-function makeTransformer(instanceId: string, given: VideoConfig, deps: VideoDeps): Transformer {
+/** What one transformer instance, which lives for one job, shares between its files. */
+interface Job {
+  instanceId: string;
+  config: VideoConfig;
+  compatible: boolean;
+  variant: string;
+  /** The log lines already said this job. */
+  said: Set<string>;
+  /** The hardware encoder to use (`off` after a fallback) and whether this ffmpeg has `zscale`: each asked once. */
+  hardware: (ctx: ExportContext) => Promise<Hardware>;
+  zscale: (ctx: ExportContext) => Promise<boolean>;
+}
+
+/** Says `line` once for the job. */
+function sayOnce(job: Job, ctx: ExportContext, level: 'info' | 'warn', key: string, line: string): void {
+  if (job.said.has(key)) return;
+  job.said.add(key);
+  ctx.log(level, line);
+}
+
+/** Why the GPU encoder cannot be used, or undefined. */
+async function whyNoHardware(deps: VideoDeps, encoder: string, ctx: ExportContext): Promise<string | undefined> {
+  if (!(await deps.renderNodeExists())) return `${RENDER_NODE} is not there (map /dev/dri into the container)`;
+  const encoders = await capture('ffmpeg', ['-hide_banner', '-encoders'], ctx);
+  return new RegExp(String.raw`\b${encoder}\b`).test(encoders) ? undefined : `this ffmpeg has no ${encoder}`;
+}
+
+/** The hardware encoder for this job: the configured one, or `off` after one log line saying why not. */
+async function chooseHardware(job: Job, deps: VideoDeps, ctx: ExportContext): Promise<Hardware> {
+  const { hardware } = job.config;
+  if (hardware === 'off') return 'off';
+  const reason = await whyNoHardware(deps, ENCODERS[hardware], ctx);
+  if (reason === undefined) return hardware;
+  sayOnce(job, ctx, 'warn', 'hardware', `Hardware encoding (${hardware}) is not available: ${reason}; encoding in software`);
+  return 'off';
+}
+
+/** A job for one instance; a config that fails the save-time checks throws (R533), as `create()` must. */
+function newJob(instanceId: string, given: VideoConfig, deps: VideoDeps): Job {
   const config = normalised(given);
   const problems = configProblems(config);
   if (problems.length > 0) throw new Error(problems.map((p) => `${p.path}: ${p.message}`).join('; '));
   const compatible = config.preset === 'compatible';
-  const variant = compatible ? 'mp4' : 'proxy';
-  const said = new Set<string>();
-  /** Says `line` once for the job: this instance lives for one. */
-  const sayOnce = (ctx: ExportContext, level: 'info' | 'warn', key: string, line: string): void => {
-    if (said.has(key)) return;
-    said.add(key);
-    ctx.log(level, line);
+  const job: Job = {
+    instanceId,
+    config,
+    compatible,
+    variant: compatible ? 'mp4' : 'proxy',
+    said: new Set(),
+    hardware: once((ctx) => chooseHardware(job, deps, ctx)),
+    zscale: once(async (ctx) => /\bzscale\b/.test(await capture('ffmpeg', ['-hide_banner', '-filters'], ctx))),
   };
+  return job;
+}
 
-  const hasZscale = once(async (ctx) => /\bzscale\b/.test(await capture('ffmpeg', ['-hide_banner', '-filters'], ctx)));
+/** The clip is left as it is: the original flows on, no failure. */
+function passThrough(job: Job, file: MediaFile, ctx: ExportContext): undefined {
+  sayOnce(job, ctx, 'info', 'raw', `RAW video passes through untouched (ffmpeg cannot decode it): ${file.relpath}`);
+  ctx.progress(file.size, file.relpath);
+  return undefined;
+}
 
-  const whyNoHardware = async (encoder: string, ctx: ExportContext): Promise<string | undefined> => {
-    if (!(await deps.renderNodeExists())) return `${RENDER_NODE} is not there (map /dev/dri into the container)`;
-    const encoders = await capture('ffmpeg', ['-hide_banner', '-encoders'], ctx);
-    return new RegExp(String.raw`\b${encoder}\b`).test(encoders) ? undefined : `this ffmpeg has no ${encoder}`;
-  };
-  /** The hardware encoder for this job: the configured one, or `off` after one log line saying why not. */
-  const hardwareOf = once(async (ctx): Promise<Hardware> => {
-    if (config.hardware === 'off') return 'off';
-    const reason = await whyNoHardware(ENCODERS[config.hardware], ctx);
-    if (reason === undefined) return config.hardware;
-    sayOnce(ctx, 'warn', 'hardware', `Hardware encoding (${config.hardware}) is not available: ${reason}; encoding in software`);
-    return 'off';
-  });
-
-  /** The clip is left as it is: the original flows on, no failure. */
-  const passThrough = (file: MediaFile, ctx: ExportContext): undefined => {
-    sayOnce(ctx, 'info', 'raw', `RAW video passes through untouched (ffmpeg cannot decode it): ${file.relpath}`);
-    ctx.progress(file.size, file.relpath);
-    return undefined;
-  };
-
-  /** Copies the camera's own proxy as `out`; false when it is not on disk (the clip is encoded then). */
-  const copyCameraProxy = async (file: MediaFile, out: string, ctx: ExportContext): Promise<boolean> => {
-    if (file.cameraProxy === undefined) return false;
-    const found = await existingSource(sidecarSources(file, file.cameraProxy));
-    if (found === undefined) {
-      ctx.log('info', `The camera proxy ${file.cameraProxy} of ${file.relpath} is not on disk; encoding a proxy`);
-      return false;
-    }
-    try {
-      await copyFile(found.path, out);
-    } catch (e) {
-      await rm(out, { force: true });
-      throw e;
-    }
-    ctx.progress(file.size, file.relpath);
-    return true;
-  };
-
-  const encode = async (file: MediaFile, out: string, info: VideoInfo, ctx: ExportContext): Promise<void> => {
-    const encoding = !(compatible && canCopyVideo(info));
-    const hardware = encoding ? await hardwareOf(ctx) : 'off';
-    const tonemap = info.video.hdr && config.lut === undefined;
-    const zscale = tonemap ? await hasZscale(ctx) : true;
-    if (!zscale) sayOnce(ctx, 'warn', 'zscale', 'This ffmpeg has no zscale; HDR clips are converted to Rec.709 without a tone curve (colorspace filter)');
-    const args = ffmpegArgs({ src: file.path, out, config, info, hardware, zscale });
-    let finished = false;
-    try {
-      await runTool('ffmpeg', args, { ctx, onProgress: ffmpegLines(bytesReporter(ctx, file.size, info.durationMs, file.relpath)) });
-      finished = true;
-    } finally {
-      // A cancel or a failure leaves a half-written file; it is never offered to the exporters.
-      if (!finished) await rm(out, { force: true });
-    }
-  };
-
-  /** The derived MP4 of `file`, or undefined when it is left alone. */
-  const derive = async (file: MediaFile, ctx: ExportContext): Promise<MediaFile | undefined> => {
-    if (rawExtension(file.relpath)) return passThrough(file, ctx);
-    const out = outputPath(file, ctx, instanceId);
-    await mkdir(path.dirname(out), { recursive: true });
-    if (!compatible && config.use_camera_proxy && (await copyCameraProxy(file, out, ctx))) {
-      return derivedFrom(file, out, (await stat(out)).size, variant);
-    }
-    const info = await probeClip(file, ctx);
-    if (isRawVideo(info)) return passThrough(file, ctx);
-    await encode(file, out, info, ctx);
-    return derivedFrom(file, out, (await stat(out)).size, variant);
-  };
-
-  /** The original first, then its MP4: a failure after the original still leaves the original flowing on. */
-  async function* one(file: MediaFile, ctx: ExportContext): AsyncGenerator<MediaFile> {
-    yield file;
-    // Only a video is encoded: the default "applies to" of a new instance takes photos too.
-    if (file.kind !== 'video' || ctx.cancelled()) return;
-    const made = await derive(file, ctx);
-    if (made !== undefined) yield made;
+/** Copies the camera's own proxy as `out`; false when it is not on disk (the clip is encoded then). */
+async function copyCameraProxy(file: MediaFile, out: string, ctx: ExportContext): Promise<boolean> {
+  if (file.cameraProxy === undefined) return false;
+  const found = await existingSource(sidecarSources(file, file.cameraProxy));
+  if (found === undefined) {
+    ctx.log('info', `The camera proxy ${file.cameraProxy} of ${file.relpath} is not on disk; encoding a proxy`);
+    return false;
   }
+  try {
+    await copyFile(found.path, out);
+  } catch (e) {
+    await rm(out, { force: true });
+    throw e;
+  }
+  ctx.progress(file.size, file.relpath);
+  return true;
+}
 
+async function encode(job: Job, file: MediaFile, out: string, info: VideoInfo, ctx: ExportContext): Promise<void> {
+  const { config } = job;
+  const encoding = !(job.compatible && canCopyVideo(info));
+  const hardware = encoding ? await job.hardware(ctx) : 'off';
+  const tonemap = info.video.hdr && config.lut === undefined;
+  const zscale = tonemap ? await job.zscale(ctx) : true;
+  if (!zscale) sayOnce(job, ctx, 'warn', 'zscale', 'This ffmpeg has no zscale; HDR clips are converted to Rec.709 without a tone curve (colorspace filter)');
+  const args = ffmpegArgs({ src: file.path, out, config, info, hardware, zscale });
+  let finished = false;
+  try {
+    await runTool('ffmpeg', args, { ctx, onProgress: ffmpegLines(bytesReporter(ctx, file.size, info.durationMs, file.relpath)) });
+    finished = true;
+  } finally {
+    // A cancel or a failure leaves a half-written file; it is never offered to the exporters.
+    if (!finished) await rm(out, { force: true });
+  }
+}
+
+/** The derived MP4 of `file`, or undefined when it is left alone. */
+async function derive(job: Job, file: MediaFile, ctx: ExportContext): Promise<MediaFile | undefined> {
+  if (rawExtension(file.relpath)) return passThrough(job, file, ctx);
+  const out = outputPath(file, ctx, job.instanceId);
+  await mkdir(path.dirname(out), { recursive: true });
+  const copied = !job.compatible && job.config.use_camera_proxy && (await copyCameraProxy(file, out, ctx));
+  if (!copied) {
+    const info = await probeClip(file, ctx);
+    if (isRawVideo(info)) return passThrough(job, file, ctx);
+    await encode(job, file, out, info, ctx);
+  }
+  return derivedFrom(file, out, (await stat(out)).size, job.variant);
+}
+
+/** The original first, then its MP4: a failure after the original still leaves the original flowing on. */
+async function* transformOne(job: Job, file: MediaFile, ctx: ExportContext): AsyncGenerator<MediaFile> {
+  yield file;
+  // Only a video is encoded: the default "applies to" of a new instance takes photos too.
+  if (file.kind !== 'video' || ctx.cancelled()) return;
+  const made = await derive(job, file, ctx);
+  if (made !== undefined) yield made;
+}
+
+function makeTransformer(instanceId: string, given: VideoConfig, deps: VideoDeps): Transformer {
+  const job = newJob(instanceId, given, deps);
   return {
     async *transform(files, ctx) {
-      for (const file of files) yield* one(file, ctx);
+      for (const file of files) yield* transformOne(job, file, ctx);
     },
   };
 }

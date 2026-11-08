@@ -313,7 +313,7 @@ describe('video transformer', () => {
     const [original, proxy] = await run(make(), file);
     expect(original!.path).toBe(file.path);
     expect(proxy).toMatchObject({ relpath: file.relpath, variant: 'proxy', kind: 'video' });
-    expect(proxy!.path).toBe(path.join(ctx.workDir, 'video-video-1', 'DCIM', '100', 'C0001.mp4'));
+    expect(proxy!.path).toBe(path.join(ctx.workDir, 'video-video-1', 'DCIM', '100', 'MP4', 'C0001.mp4'));
     expect((await stat(proxy!.path!)).size).toBe(proxy!.size);
     expect(encodes()).toHaveLength(1);
     expect(encodes()[0]!.args.at(-1)).toBe(proxy!.path);
@@ -335,6 +335,19 @@ describe('video transformer', () => {
       (await run(other, a))[1]!.path,
     ];
     expect(new Set(paths).size).toBe(3);
+  });
+
+  it('keeps two sources with one stem in one folder apart, each holding its own bytes', async () => {
+    const mov = await clip('DCIM/100/CLIP.MOV', 'video', 'the mov bytes');
+    const avi = await clip('DCIM/100/CLIP.AVI', 'video', 'the avi bytes');
+    const transformer = make();
+    const first = (await run(transformer, mov))[1]!;
+    const second = (await run(transformer, avi))[1]!;
+    expect(first.path).not.toBe(second.path);
+    expect(path.basename(first.path!)).toBe('CLIP.mp4');
+    expect(path.basename(second.path!)).toBe('CLIP.mp4');
+    expect(await readFile(first.path!, 'utf8')).toBe('the mov bytes');
+    expect(await readFile(second.path!, 'utf8')).toBe('the avi bytes');
   });
 
   it('reports the clip\'s bytes as the encode advances', async () => {
@@ -372,7 +385,7 @@ describe('video transformer', () => {
       throw new SysError('ffmpeg', call.args, 1, 'Invalid data found');
     };
     const file = await clip('DCIM/100/C0001.MP4');
-    const target = path.join(ctx.workDir, 'video-video-1', 'DCIM', '100', 'C0001.mp4');
+    const target = path.join(ctx.workDir, 'video-video-1', 'DCIM', '100', 'MP4', 'C0001.mp4');
     await expect(run(make(), file)).rejects.toThrow('ffmpeg exited with code 1: Invalid data found');
     await expect(stat(target)).rejects.toThrow();
   });
