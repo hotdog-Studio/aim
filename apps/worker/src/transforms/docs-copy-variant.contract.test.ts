@@ -1,8 +1,9 @@
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expect } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { MediaFile } from '@aim/core/plugins';
 import { TINY_JPEG } from '../../../../test/helpers/media.ts';
 import { describeTransformer } from '../../test/contract/describeTransformer.ts';
@@ -58,3 +59,16 @@ async function setup(): Promise<TransformerFixture> {
 }
 
 describeTransformer('copy-variant (docs/plugins.md)', setup);
+
+describe('the docs example fixture', () => {
+  it("loads the guide's block as the copy-variant type, builds two files, and its teardown removes them", async () => {
+    const fixture = await setup();
+    expect(fixture.type.typeId).toBe('copy-variant');
+    expect(fixture.files.length).toBeGreaterThanOrEqual(2);
+    const places = [...fixture.files.map((f) => f.path), fixture.ctx.workDir];
+    expect(places.map((p) => existsSync(p))).toEqual(places.map(() => true));
+
+    await fixture.teardown();
+    expect(places.map((p) => existsSync(p))).toEqual(places.map(() => false));
+  });
+});
