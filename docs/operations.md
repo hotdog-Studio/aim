@@ -931,6 +931,7 @@ Immich read it. Applies to photos and videos; an audio file passes through.
 | Keywords | none | One per line, added to the keywords the file has (XMP `Subject`). Templates work: `{card}`, `{camera}`. |
 | Tag the job and the card | off | Adds the keywords `aim:job=<id>` and the card's nickname (its label when it has no nickname). |
 | GPX tracks folder | none | A folder under `AIM_ALLOWED_ROOTS` with `.gpx` files. A photo taken while a track covers it is geotagged. |
+| Let a track replace the camera’s position | off | Off: a file that already has a GPS position (a phone, a camera with GPS) keeps it, and the track geotags only the others. On: the track’s position replaces it. |
 | Longest gap to a track point (s) | 300 | A photo further than this from the nearest track point gets no position. |
 | Write | Sidecar | **Sidecar**: an `.xmp` beside each file. **Copy**: a stamped copy of each file (variant `stamped`). |
 
@@ -939,7 +940,7 @@ would get no field at all passes through with no sidecar, and the job log says s
 
 **Sidecar or copy.** The sidecar never touches the file, and it is small: nothing is copied but a few hundred bytes. The
 exporters give it the file's name with `.xmp`, so a RAW and a JPEG of one shot (`DSC0001.ARW`, `DSC0001.JPG`) share one
-sidecar name: the first to be exported keeps it, and the other's is skipped with a warning naming the file. Stamp the JPEGs
+sidecar name: the first to be exported keeps it, and the other's is left out with a line in the job log (information, not a warning). Stamp the JPEGs
 with **Copy** (or apply the stamp to the RAW only, with "Applies to" extensions) when you shoot RAW+JPEG. **Copy** writes the
 fields into a copy of the file (EXIF `Artist`, `Copyright` and the GPS IFD as well as the XMP), which is as large as the file and
 needs a format exiftool can write: JPEG, TIFF, DNG, HEIC and most RAW formats; another fails that file with exiftool's message.
@@ -952,14 +953,15 @@ destination; the card's file is untouched. This is checked against exiftool's re
 Lightroom-style file, not against Lightroom itself: open one stamped RAW in Lightroom (or darktable) and check that its edits
 are still there and the new keywords show.
 
+**Several instances and derived files.** Two stamp instances on one file make one sidecar between them: the later one starts from the earlier one's, so both instances' fields are kept, and only its `.xmp` is copied. A stamp placed after a transform that makes a same-format copy (the share copy, a HEIC conversion) stamps the copy as well as the original, each with a sidecar or copy of its own. Text that comes from the files (`{camera}`, a card name) has control characters and line breaks turned into spaces before it is written. **Copy** of a video writes the XMP fields only (artist, rights, keywords, position): MP4 and MOV have no EXIF block.
+
 **Geotagging.** The capture time in a file has no time zone. AIM reads it in the server's zone (`TZ`, the process zone when it is
 not set), with the card's clock offset (the card's setting) already applied, and compares that instant with the track's, which is
 in UTC. A wrong `TZ`, or a camera clock set to another zone, shifts every photo by the difference: if photos land hours from where
 they were, the zone is the first thing to check. A photo between two track points both within the gap is placed on the line
 between them in proportion to the time; one with a single point within the gap takes that point; one beyond the gap on both sides
 gets no position. The tracks folder is read once per job; it takes every `.gpx` file in it (not its subfolders), up to 500 files
-of 64 MB each. A file that cannot be read is named in the job log and skipped. **A position from the track replaces one the
-file already has**, in the sidecar (which readers prefer) and in a copy: use a tracks folder only for cameras without GPS.
+of 64 MB each. A file that cannot be read is named in the job log and skipped. **A file that already has a position keeps it** (its own GPS tags, or the GPS in the `.xmp` the sidecar starts from); the track geotags only the others, and the job log says so once. Turn on "Let a track replace the camera's position" to have the track win. The file is read only when a track covers its time.
 
 **What to check on your own files.** Stamp one photo and read it back with `exiftool -a -G1 IMG_0001.xmp`: the creator, rights,
 keywords and, with a track, `GPSLatitude` and `GPSLongitude` should show; compare the position with a map for the time the photo

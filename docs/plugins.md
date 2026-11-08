@@ -377,14 +377,19 @@ yield { path: xmpInWorkDir, role: 'sidecar' };      // a sidecar of `file`
   file's stem (`DSC04512.xmp` for `DSC04512.ARW`, whatever a layout renames it to, `_1` included), whatever
   their `sidecars` option says, and count them in the job's bytes. The Folder exporter's ASC MHL generation
   lists them and verifies them like an essential sidecar. A failed copy is a warning in the job log; the file
-  is still `done`. A name a different file already holds is never overwritten.
+  is still `done`. A name a different file already holds is never overwritten. When two files of one job
+  would place sidecars under one name (a RAW and a JPEG of one shot), the first keeps it and the other is
+  left out with an information line.
 - A sidecar replaces a card sidecar of the same name (compared without case): the stage takes that card file
-  out of the source's `sidecars`, so the copy set holds one file under that name.
+  out of the source's `sidecars`, so the copy set holds one file under that name. It also replaces a sidecar of
+  that name an earlier instance made (the last wins); the file a transform is given lists the earlier ones in
+  `derivedSidecars`, so a later instance can start from them.
 - The Immich exporter sends a `.xmp` as the asset's `sidecarData`. Immich takes one XMP sidecar per asset;
   other kinds are not sent (said once in the job log). The Immich (CLI) exporter cannot send sidecars and says so
   once.
-- Name the sidecar `<stem>.<ext>` and put it in a work-dir folder of its own, as for a derived file, so two
-  files with one stem do not write one path.
+- Name the sidecar `<stem>.<ext>` and put it in a work-dir folder of its own, as for a derived file (the source's
+  folders, its extension and its variant, `original` when it has none: a derived file of the same extension shares
+  its source's relpath), so two files with one stem do not write one path.
 
 #### Built-in transforms
 
