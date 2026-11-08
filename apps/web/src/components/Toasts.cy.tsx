@@ -539,6 +539,9 @@ describe('<Toasts>', () => {
       infoTimers(2);
       cy.tick(3_100);
       cy.get(TOAST).should('have.length', 1).and('contain.text', 'Card 2 imported');
+      // The first toast's spent clock is cleared by the render that drops it: that effect has run (and no clock was
+      // cleared and started anew, which would move the second toast's 8 s) before the clock moves on (R572).
+      infoTimers(2, 1);
       cy.tick(5_000);
       cy.get(TOAST).should('not.exist');
     });
