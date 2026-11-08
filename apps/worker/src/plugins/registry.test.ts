@@ -333,6 +333,12 @@ describe('loadDropIns', () => {
 });
 
 describe('builtinRegistry', () => {
+  it('registers the webhook and the script as built-in exporters with a Test button, after rclone (Task 113)', () => {
+    const exporters = builtinRegistry().describe().filter((d) => d.kind === 'exporter');
+    expect(exporters.map((d) => d.typeId)).toEqual(['folder', 'immich', 'immich-cli', 'rclone', 'webhook', 'script']);
+    expect(exporters.slice(4).map((d) => [d.builtin, d.supportsTest, d.producesLocalCopy])).toEqual([[true, true, false], [true, true, false]]);
+  });
+
   it('registers the card reader, the camera, the drop folder and an rclone remote as built-in sources with their capabilities', () => {
     const reg = builtinRegistry();
     const sources = reg.describe().filter((d) => d.kind === 'source');

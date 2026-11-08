@@ -36,7 +36,7 @@ export function joinUrl(base: string, segment: string): string {
  * `entries` as fetch headers. A name or value fetch refuses fails naming the header only: fetch's
  * own error repeats the value, which may be a token, into the notification log.
  */
-function headersOf(entries: Readonly<Record<string, string>>): Headers {
+export function headersOf(entries: Readonly<Record<string, string>>): Headers {
   const headers = new Headers();
   for (const [name, value] of Object.entries(entries)) {
     try {
