@@ -679,11 +679,18 @@ describe('sidecars through a stand-in rcd (R477)', () => {
   const sidecarJobs = (fake: FakeRc): string[][] =>
     fake.copyFile.mock.calls.slice(1).map((c) => [path.relative(cardDir, c[0]).split(path.sep).join('/'), c[1], c[3]]);
 
+  /**
+   * Where the copy jobs after the first land, in name order: a clip's sidecars are copied concurrently (`Promise.all`
+   * in the exporter, each after its own stat of the card and probes of the remote), so the order their jobs are issued
+   * in is not fixed (R573).
+   */
+  const landedAt = (fake: FakeRc): string[] => sidecarJobs(fake).map((j) => j[2]).sort((a, b) => (a < b ? -1 : 1));
+
   it('copies each sidecar from its own folder to beside the clip, under its own name, when the option is on', async () => {
     const clip = await sonyClip();
     const fake = installed().serve(clip);
     await runExport({ sidecars: true }, [clip]);
-    expect(sidecarJobs(fake)).toEqual([
+    expect(sidecarJobs(fake).sort((a, b) => (a[2] < b[2] ? -1 : 1))).toEqual([
       ['PRIVATE/M4ROOT/CLIP', 'C0001M01.XML', `${DATED}/C0001M01.XML`],
       ['PRIVATE/M4ROOT/SUB', 'C0001S03.MP4', `${DATED}/C0001S03.MP4`],
     ]);
@@ -712,7 +719,7 @@ describe('sidecars through a stand-in rcd (R477)', () => {
       const clip = await stamped();
       const fake = installed().serve(clip);
       await runExport({ filename_template: '{YYYY}{MM}{DD}_{stem}.{ext}' }, [clip]);
-      expect(sidecarJobs(fake).map((j) => j[2])).toEqual([`${DATED}/20261023_C0001.xmp`]);
+      expect(landedAt(fake)).toEqual([`${DATED}/20261023_C0001.xmp`]);
     });
 
     it('copies it with the card’s own sidecars when the option is on, and leaves one already there alone', async () => {
@@ -720,7 +727,7 @@ describe('sidecars through a stand-in rcd (R477)', () => {
       const fake = installed().serve(clip);
       fake.objects.set(at(DST_FS, `${DATED}/C0001.xmp`), 8);
       await runExport({ sidecars: true }, [clip]);
-      expect(sidecarJobs(fake).map((j) => j[2])).toEqual([`${DATED}/C0001M01.XML`, `${DATED}/C0001S03.MP4`]);
+      expect(landedAt(fake)).toEqual([`${DATED}/C0001M01.XML`, `${DATED}/C0001S03.MP4`]);
     });
 
     it('places the first sidecar of a name and leaves a second file’s out with an info line, not a warning', async () => {
@@ -730,7 +737,7 @@ describe('sidecars through a stand-in rcd (R477)', () => {
       const ctx = context();
       const results = await runExport({}, [first, second], ctx);
       expect(results.map((r) => r.status)).toEqual(['done', 'done']);
-      expect(sidecarJobs(fake).map((j) => j[2]).filter((r) => r.endsWith('.xmp'))).toEqual([`${DATED}/C0001.xmp`]);
+      expect(landedAt(fake).filter((r) => r.endsWith('.xmp'))).toEqual([`${DATED}/C0001.xmp`]);
       expect(ctx.logs.filter((l) => l.startsWith('warn: '))).toEqual([]);
       expect(ctx.logs.filter((l) => l.startsWith('info: Sidecar C0001.xmp'))).toHaveLength(1);
     });
@@ -769,7 +776,7 @@ describe('sidecars through a stand-in rcd (R477)', () => {
     const fake = installed().serve(clip);
     const mirror = { preset: 'card_mirror', folder_template: '{import_date} {card}/{card_path}', sidecars: true };
     await runExport(mirror, [clip]);
-    const landed = sidecarJobs(fake).map((j) => j[2]);
+    const landed = landedAt(fake);
     expect(landed.map((l) => l.split('/').slice(-4).join('/'))).toEqual(['PRIVATE/M4ROOT/CLIP/C0001M01.XML', 'PRIVATE/M4ROOT/SUB/C0001S03.MP4']);
     // Both under the one folder of this card and import, whose name the clip's own copy shares.
     expect(new Set(landed.map((l) => l.split('/')[0])).size).toBe(1);
@@ -780,7 +787,7 @@ describe('sidecars through a stand-in rcd (R477)', () => {
     const raw = await onCard('DCIM/100A/DSC1.ARW', { kind: 'photo', sidecars: ['DCIM/100A/DSC1.xmp'] });
     const fake = installed().serve(raw);
     await runExport({ folder_template: '{YYYY}/{card_path}', raw_subfolder: 'RAW', sidecars: true }, [raw]);
-    expect(sidecarJobs(fake).map((j) => j[2])).toEqual(['2026/DCIM/100A/RAW/DSC1.xmp']);
+    expect(landedAt(fake)).toEqual(['2026/DCIM/100A/RAW/DSC1.xmp']);
   });
 
   it('copies none when the option is off (the default)', async () => {
@@ -803,7 +810,7 @@ describe('sidecars through a stand-in rcd (R477)', () => {
     const fake = installed().serve(clip);
     fake.objects.set(at(DST_FS, `${DATED}/C0001.MP4`), 5);
     await runExport({ sidecars: true }, [clip]);
-    expect(sidecarJobs(fake).map((j) => j[2])).toEqual([`${DATED}/C0001M01_1.XML`, `${DATED}/C0001S03_1.MP4`]);
+    expect(landedAt(fake)).toEqual([`${DATED}/C0001M01_1.XML`, `${DATED}/C0001S03_1.MP4`]);
   });
 
   it('copies sidecars only after the clip is done: a failed clip leaves them where they are', async () => {
@@ -848,7 +855,7 @@ describe('sidecars through a stand-in rcd (R477)', () => {
     fake.objects.set(at(DST_FS, `${DATED}/C0001M01.XML`), 7);
     const ctx = context();
     await runExport({ sidecars: true }, [clip], ctx);
-    expect([sidecarJobs(fake).map((j) => j[2]), ctx.logs.filter((l) => l.includes('C0001M01.XML')).length]).toEqual([[`${DATED}/C0001S03.MP4`], 1]);
+    expect([landedAt(fake), ctx.logs.filter((l) => l.includes('C0001M01.XML')).length]).toEqual([[`${DATED}/C0001S03.MP4`], 1]);
   });
 
   it('reads a sidecar from the card first, and beside the copy an earlier exporter moved only when the card has none', async () => {
@@ -904,7 +911,7 @@ describe('sidecars through a stand-in rcd (R477)', () => {
       const clip = await p2Clip();
       const fake = installed().serve(clip);
       await runExport({}, [clip]);
-      expect(sidecarJobs(fake).map((j) => j[2])).toEqual([`${DATED}/0001AB00.MXF`, `${DATED}/0001AB01.MXF`]);
+      expect(landedAt(fake)).toEqual([`${DATED}/0001AB00.MXF`, `${DATED}/0001AB01.MXF`]);
     });
 
     it('copies a channel whose name another file of a different size holds under the next free _n (M9), and a retry leaves it', async () => {
@@ -912,7 +919,7 @@ describe('sidecars through a stand-in rcd (R477)', () => {
       const fake = installed().serve(clip);
       fake.objects.set(at(DST_FS, `${DATED}/0001AB00.MXF`), 7);
       const [result] = await runExport({}, [clip]);
-      expect([result?.status, sidecarJobs(fake).map((j) => j[2])]).toEqual(['done', [`${DATED}/0001AB00_1.MXF`, `${DATED}/0001AB01.MXF`]]);
+      expect([result?.status, landedAt(fake)]).toEqual(['done', [`${DATED}/0001AB00_1.MXF`, `${DATED}/0001AB01.MXF`]]);
       // The retry: the clip, the channel under _1 and the other channel are there already.
       fake.objects.set(at(DST_FS, `${DATED}/0001AB.MXF`), clip.size);
       fake.objects.set(at(DST_FS, `${DATED}/0001AB00_1.MXF`), 100);
