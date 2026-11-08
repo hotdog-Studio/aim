@@ -608,6 +608,81 @@ export async function makeBracket(dir: string, spec: BracketSpec = {}): Promise<
   return files;
 }
 
+// --- Focus brackets (Task 112) ---------------------------------------------------------------------------------
+// One textured scene shot with the focus moved a step each time: a fractal (ffmpeg's `mandelbrot` source, which Hugin finds
+// control points in; its smooth colour fields have nothing to lose when out of focus) overlaid with a fine sinusoidal pattern, a few
+// pixels per cycle, so every band has detail that a blur removes and that survives the resampling of the alignment (per-pixel noise
+// does not: measured). Frame i is sharp in the i-th vertical band of the scene and Gaussian-blurred towards both
+// sides, the way a focus plane falls off (a hard edge between sharp and blurred would make a seam no real frame has), then cropped
+// a few pixels differently per frame as a hand-held series drifts. A stack of them is sharp in every band. The frames are one
+// second apart and say nothing about bracketing (ExifTool cannot write a maker's focus tags into a generated JPEG), so the lane
+// groups them by `sequence`.
+
+/** How a lane focus bracket is made. */
+export interface FocusBracketSpec {
+  /** How many frames, and so how many sharp bands; 3 by default. */
+  frames?: number;
+  /** The first frame's number: `P0001.JPG` by default. */
+  startAt?: number;
+  /** The blur (a Gaussian sigma in pixels) of the parts out of focus; 6 by default. */
+  sigma?: number;
+  /** EXIF `Orientation` as a number (6 = rotate 90 CW) written to every frame; none by default. */
+  orientation?: number;
+  /** Focus breathing: each frame is this much (a fraction, 0.012 = 1.2 %) more magnified than the one before; none by default. */
+  breathing?: number;
+}
+
+/** The scene every focus frame is a window of: a little larger than a frame (`BRACKET_FRAME`), so a hand-held drift stays inside it. */
+export const FOCUS_SCENE = { width: 800, height: 600 } as const;
+/** How wide a band is fully sharp, either side of its centre, and how far the sharpness then falls off (scene pixels). */
+export const FOCUS_SHARP_HALF = 80;
+const FOCUS_FALLOFF = 120;
+
+/** What `makeFocusBracket` made: the frames in shooting order, where each is sharpest, and where its window starts in the scene. */
+export interface MadeFocusBracket {
+  files: string[];
+  /** The scene x of the middle of the band frame i is sharp in: fully sharp within `FOCUS_SHARP_HALF` pixels either side. */
+  centres: number[];
+  /** Where frame i's window starts in the scene: its picture pixel (px, py) is the scene's (origin.x + px, origin.y + py). */
+  origins: Array<{ x: number; y: number }>;
+}
+
+/**
+ * A focus bracket in `dir`: `P000N.JPG` per frame, the same scene, frame i sharp around band i, each window a few pixels off the
+ * last, one `DateTimeOriginal` second apart, the same Make and Model.
+ */
+export async function makeFocusBracket(dir: string, spec: FocusBracketSpec = {}): Promise<MadeFocusBracket> {
+  const frames = spec.frames ?? 3;
+  const startAt = spec.startAt ?? 1;
+  const sigma = spec.sigma ?? 6;
+  await mkdir(dir, { recursive: true });
+  const scene = path.join(dir, `scene-${startAt}.png`);
+  const { width: sceneWidth, height: sceneHeight } = FOCUS_SCENE;
+  const texture = '128+70*sin(X*0.8+Y*0.35)*sin(Y*0.7-X*0.2)';
+  const sceneGraph = `[0:v]format=gbrp[fractal];nullsrc=s=${sceneWidth}x${sceneHeight},format=gbrp,geq=r='${texture}':g='${texture}':b='${texture}'[pattern];[fractal][pattern]blend=all_expr='A+(B-128)*0.6'`;
+  await ffmpeg(['-f', 'lavfi', '-i', `mandelbrot=size=${sceneWidth}x${sceneHeight}:rate=1:start_scale=0.004`, '-filter_complex', sceneGraph, '-frames:v', '1', scene]);
+  const centres = Array.from({ length: frames }, (_, i) => Math.floor((sceneWidth * (2 * i + 1)) / (2 * frames)));
+  const origins = centres.map((_, i) => ({ x: 10 + i * 4, y: 12 - i * 3 }));
+  const files = await Promise.all(
+    centres.map(async (centre, i) => {
+      const file = path.join(dir, `P${String(startAt + i).padStart(4, '0')}.JPG`);
+      const { width, height } = BRACKET_FRAME;
+      // The sharpness at scene column X: 1 within FOCUS_SHARP_HALF of the band's centre, falling to 0 over FOCUS_FALLOFF.
+      const falloff = `255*clip((${FOCUS_SHARP_HALF + FOCUS_FALLOFF}-abs(X-${centre}))/${FOCUS_FALLOFF},0,1)`;
+      // The scene twice (sharp and blurred), merged by that mask, then the frame's window cut out.
+      const zoom = spec.breathing === undefined ? '' : `scale=iw*${(1 + spec.breathing * i).toFixed(4)}:ih*${(1 + spec.breathing * i).toFixed(4)}:flags=bicubic,`;
+      const graph = `[0:v]format=gbrp,split=2[sharp][soft];[soft]gblur=sigma=${sigma}[blur];nullsrc=s=${sceneWidth}x${sceneHeight},format=gbrp,geq=r='${falloff}':g='${falloff}':b='${falloff}'[mask];[blur][sharp][mask]maskedmerge,${zoom}crop=${width}:${height}:${origins[i]!.x}:${origins[i]!.y}`;
+      await ffmpeg(['-i', scene, '-filter_complex', graph, '-frames:v', '1', '-q:v', '2', file]);
+      const taken = `2026:05:01 10:00:${String(7 + i).padStart(2, '0')}`;
+      const orientation = spec.orientation === undefined ? {} : { 'Orientation#': spec.orientation };
+      await getExiftool().write(file, { Make: 'OM Digital Solutions', Model: 'OM-1', DateTimeOriginal: taken, ...orientation }, { writeArgs: ['-overwrite_original'] });
+      return file;
+    }),
+  );
+  await rm(scene, { force: true });
+  return { files, centres, origins };
+}
+
 // --- Panorama sequences (Task 111) ----------------------------------------------------------------------------
 // One wide scene cut into overlapping frames, as a camera panned across it would take them: a fractal again (ffmpeg's
 // `mandelbrot`, detail everywhere for `cpfind`), each frame a window of it with 40 % overlap on its neighbour. A portrait
