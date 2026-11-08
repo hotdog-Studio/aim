@@ -618,8 +618,9 @@ what it copied, the proof of copy that post-production and insurers ask for. It 
   generation: checksum mismatch`. So is a file whose name XML cannot hold (a control character,
   U+FFFE, U+FFFF) and a file whose size, modified time (outside the years 0000 to 9999) or hash the
   writer refuses, each left out with its own log line: the rest is still recorded. When every file
-  failed, no generation is written and the log warns. A cancelled job writes none. A generation that
-  cannot be written is a warning in the job log and never fails the job.
+  failed, no generation is written and the log warns. A cancelled job writes none, and a cancel stops the
+  reading of the files for the generation within a few files; while it reads, the job's current file
+  shows `ASC MHL: <file>`. A generation that cannot be written is a warning in the job log and never fails the job.
 - To check a destination with the reference tool (`pip install ascmhl`), run
   `ascmhl-debug verify <root>`. In release 1.2 `verify` is on that second command; `ascmhl` has
   `create`, `diff`, `info` and `flatten`. It hashes every file under `<root>` and reports a changed
@@ -672,7 +673,10 @@ was: an importable one (a lone proxy) is imported, any other is `ignored` as a `
   XML, `ICON` and `PROXY` stay optional. Nothing else in the table is essential. Their sizes count in the job's
   bytes and in the free-space check of every destination that copies them. An essential file that cannot be copied
   (no room, a failed read-back, gone from the card) makes the clip `failed` for that destination, with the reason as
-  the error, so the job is `partial` and Retry copies the file; a failed optional sidecar is a warning only. In a
+  the error, so the job is `partial` and Retry copies the file; a failed optional sidecar is a warning only. When the
+  channel's name in the destination is held by another file of a different size (another card's, an earlier import), the
+  channel takes the next free `_n` (`0001AB00_1.MXF`, Folder and rclone alike) instead of failing the clip; an optional
+  sidecar in that place is a warning that names the file that holds the name. In a
   browser upload, which lists no sidecars, an essential file stays a file of its own and imports as a video.
 - Copying: the Folder and rclone exporters copy the others when their `sidecars` option is on. Each lands beside the
   clip's copy. A sidecar with the clip's own name (`.xmp`, `.XML`, `.THM`, `.SRT`, `.AAE`, `.sidecar`, a P2
@@ -686,8 +690,10 @@ was: an importable one (a lone proxy) is imported, any other is `ignored` as a `
   [card mirror](#the-card-mirror-a-cards-whole-tree) to be read as P2 again.
 - A camera job downloads a clip's sidecars from their folders along with it (see
   [Importing from a camera](#importing-from-a-camera)).
-- Browser uploads: the picker does not pair files, so the check call may say "send" for a file the scan then keeps as
-  a sidecar; the bytes arrive and go unused.
+- Browser uploads: the check call pairs the pick the way the job's scan does, so a voice memo or a camera proxy whose
+  clip is in the pick is answered as a sidecar (the panel's "ignored" hint names sidecars) and is not sent. A `.wav`
+  picked without its photo is a recording of its own and is sent; a plain sidecar type such as `.xmp` is a type the
+  import list leaves out, as before.
 
 ## The card mirror: a card's whole tree
 
@@ -705,30 +711,44 @@ preset in Settings for a Folder instance.
   `MEDIAPRO.XML`, P2's `LASTCLIP.TXT`, an AVCHD card's playlists and index, a Canon `.CIF`), which the other layouts
   leave out, and the regular files at the card's root beside the camera folders (P2's `LASTCLIP.TXT`, which sits
   next to `CONTENTS`). A spanned clip (P2, XF-AVC, AVCHD, GoPro chapters, RED segments) stays together. A hidden
-  file, a folder outside the camera folders and a card with no camera folder at its root are not copied. A card
-  copied into a subfolder of a drop folder does not get the files beside its camera folders.
+  file and a card with no camera folder at its root are not copied, and with **Only camera folders** on (the default)
+  neither is a folder outside the camera folders.
+- With **Only camera folders** off (in Settings, or in the card's rules on the Cards page), the whole card is the tree:
+  every file that is not hidden is copied at its own place, so the mirror is complete even for a camera whose files
+  sit outside the camera folders (Sony's `MP_ROOT` and `AVF_INFO`). A drop folder or an upload is not affected: the
+  setting applies to a card with camera folders.
+- A card copied into a subfolder of a drop card (`holiday/Trip/DCIM/…`) is a card of its own: the subfolder holding
+  its camera folders counts as the card's top level, so the regular files beside the camera folders
+  (`holiday/Trip/NOTES.TXT`) and the files inside them are copied like a card's. A folder with no camera folder in it
+  is not a card, and a file in a folder beside the camera folders (`holiday/Trip/other/…`) is not copied. This holds for
+  a drop folder only.
 - The **Copy every file of the card** option (`copy_all_files`) is what copies the sidecars and the support files.
   Choosing the preset turns it on; you can turn it off (the preset then keeps the tree for the clips and their
-  essential audio files only) or turn it on under another preset. A support file under a date layout lands in the
-  folder a photo of its modified date would, then at its folders on the card (`2026/2026-10-23/XDROOT/MEDIAPRO.XML`; a file at the card's root has no folder to add),
-  under the card's own name.
+  essential audio files only) or turn it on under another preset. The support files are copied only by a layout that
+  holds `{card_path}`, the Card mirror or a template of your own with it: under a date layout they are not copied (the
+  sidecars still are), and the job log says so once for the instance (`<name>: support files are copied only by a
+  card-mirror layout; N skipped`). The files are listed as `ignored` with the reason `support` as always.
 - Turning `copy_all_files` on later fetches sidecars only for clips imported from then on: a clip already imported to
   that instance without its sidecars is not imported again, so it never gets them (the same as turning `sidecars` on).
   Support files are different: the instance has no record of them yet, so the next import of the card copies them.
-- Under a template with a date token, a support file with no usable date (a modified time before 1990) lands in the
-  unknown-date folder, as a media file with no date does. If the template holds `{card_path}` too, the file goes there
-  without its folders on the card, as media does; under a date template without `{card_path}` its folders on the
-  card still follow (`Unsorted/XDROOT/MEDIAPRO.XML`).
+- Under a template with a date token and `{card_path}`, a support file with no usable date (a modified time before
+  1990) lands in the unknown-date folder, as a media file with no date does, without its folders on the card.
+- A filter on `{card_path}` applies to each folder of the path: `{card_path|slug}` keeps the card's folders as separate
+  levels, and `{card_path|default:Root}` supplies a folder only at the card's root, where the path is empty.
+- Under a template of your own with `{card_path}` and a RAW subfolder, a RAW clip's sidecars follow it into the RAW
+  folder, and under the kind folders a video clip's go in `Videos/`, beside the clip.
 - A card read error on a support file is `failed` / `read_error` like a media file's and is not retried; a copy that
   fails for another reason (a checksum mismatch, a full disk) is `failed` / `support` and Retry copies it.
 - The preset ignores `videos_root`, `audio_root`, `split_kind` and the RAW subfolder, and Settings hides them while it
   is chosen: the tree is copied whole under `root`.
 - A second import of the same card copies nothing, support files included. Another Folder instance of the same job
-  with a date layout (and `copy_all_files` off) receives no support file.
+  with a date layout receives no support file, whatever its `copy_all_files` says.
 - A support file is verified (`verify`), counts in the manifest (`write_manifest`) and in the job's bytes and the
   destination's free-space check like a clip. The job's Files tab lists it as `ignored` with the reason `support`, and
-  it is never a photo, video or audio, a thumbnail or a catalogue entry. If its copy fails, the job is `partial` and
-  Retry copies it.
+  it is never a photo, video or audio, a thumbnail or a catalogue entry (nor a sample file in the layout preview, nor a
+  verified file in the job's counts). If its copy fails, the job is `partial` and Retry copies it. A job that copied
+  the whole card ends with the bytes it moved equal to its total: the sidecars and support files that landed are in
+  the bytes done as well as the clips; a file that failed or was found at the destination leaves its bytes out.
 - rclone also takes the preset: a clip and its sidecars land in the card's tree, but rclone has no
   `copy_all_files`, so it copies no support file.
 
@@ -904,9 +924,10 @@ on; the sections it links to hold the detail: [Pro cameras](#pro-cameras-sidecar
   files** (`sidecars`) is on; a P2 clip's audio channels are always copied.
 - **The whole card**: the **Card mirror** preset, with **Copy every file of the card** (`copy_all_files`), copies the camera
   folders' tree and the regular files at the card's top level, each file at its own place, so the maker's own software
-  can read the copy. A file in a folder outside the camera folders is not copied, and a hidden file is not either.
-  rclone takes the preset but not `copy_all_files`. A support file under a date layout, and what the layouts do with it,
-  are under [the card mirror](#the-card-mirror-a-cards-whole-tree).
+  can read the copy. A file in a folder outside the camera folders is not copied while "Only camera folders" is on, and
+  a hidden file never is. rclone takes the preset but not `copy_all_files`. The support files are copied only under a
+  layout that holds `{card_path}`, and what the options do with them, are under
+  [the card mirror](#the-card-mirror-a-cards-whole-tree).
 - **Proof of copy**: a Folder destination with `asc_mhl` on writes ASC MHL generations. See
   [Destinations](#destinations).
 - **Default types**: `mxf braw r3d crm nev` and the other pro types import by default. A list saved under the earlier
@@ -1055,6 +1076,10 @@ jobs, and a Folder destination that already holds a file with the same name, siz
 - Files placed directly in the drop folder are a card of their own, `drop-`, labelled with the drop
   folder's name (`drop` for `/drop`). It covers only those files, never the folders beside them,
   which stay their own cards, and it shows while at least one of those files is not hidden.
+- A card copied into a subfolder of a drop card (`holiday/Trip/DCIM/…`) is read as a card of its own: the subfolder
+  holding the camera folders counts as the card's top level, so the card mirror copies the regular files beside them
+  and inside them (`holiday/Trip/NOTES.TXT`), as it does for a card in a reader. The drop card's other subfolders are
+  not part of it.
 - Hidden entries at the top, such as Syncthing's `.stfolder` and `.stversions`, are never cards.
   Nor is a symlink at the top, even one to a folder, and one alone does not bring the `drop-` card.
 - Renaming a folder makes a new card with an empty history: its next job treats every file in it as
@@ -1127,9 +1152,9 @@ jobs, and a Folder destination that already holds a file with the same name, siz
   noticed up to a rescan late.
 - Files that land while a job runs wait for the next rescan.
 - A drop-folder job lists only the files it acted on: the new ones, those that failed, and those it
-  ignored, each ignored file once per card. The files it skipped as already imported, and the
-  ignored files an earlier job of the card listed, have no rows, so a camera roll of 20,000 photos
-  is not listed again on every burst. Forget history on a drop card starts that count over: the
+  ignored or that no exporter takes (`skipped`, `not_taken`), each of those once per card. The files it skipped as
+  already imported, and the ignored or untaken files an earlier job of the card listed, have no rows, so a camera
+  roll of 20,000 photos is not listed again on every burst. Forget history on a drop card starts that count over: the
   next job lists the folder's ignored files again, as the card's first job did, and the job after
   it lists them no more.
 - Skipped counts the files already imported and the ignored files listed before, which have no
