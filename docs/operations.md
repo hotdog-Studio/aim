@@ -637,6 +637,101 @@ what it copied, the proof of copy that post-production and insurers ask for. It 
   the reference tool accepts that. Two instances or jobs that write into one root add their
   generations one at a time.
 
+## Transforms
+
+A transform runs before the exporters and turns a file into another file. AIM ships transforms as
+built-ins, each off until you add an instance under Settings > Transforms. Settings shows one
+ordered pipeline: the transforms in the order you list them, then the exporters. A later transform
+takes what an earlier one made.
+
+- **Applies to.** Each instance has an "Applies to" filter (Photos, Videos, Audio and an optional
+  list of extensions). A new instance applies to photos and videos, so tick only Videos for the video
+  transform; it ignores a photo that reaches it anyway.
+- **Keep original.** On by default: the original goes on to the exporters beside the new file. Turn
+  it off and the new file replaces the original for the exporters (the card is never touched either
+  way).
+- **Where the new file lands.** A derived file keeps its source's name and capture time and gets a
+  variant: `proxy`, `mp4` and so on. The folder and rclone layouts render it as `{variant}`, so
+  `{YYYY}/{date}/{variant|default:originals}/{filename}` puts originals and proxies in separate
+  folders. The job's Files tab and CSV list each variant on its clip's row, and its results are
+  stored as `<variant>:<location>`.
+- **Failures are per file.** A file a transform cannot handle is reported in the job log, the
+  original still goes on to the exporters, and the job ends `partial`.
+- **Progress and cancel.** While a job is `transforming`, its bar counts the bytes of the files going
+  into the stage, advancing as ffmpeg encodes. With several transform instances over the same files
+  the bar describes the instance that is running, so it can fill up once per instance. Cancelling a
+  job stops ffmpeg and removes the half-written file.
+- The work files live in `/config/work/<job>` and are removed when the job ends. Plan for room for
+  the largest clip's output there.
+
+### Video proxy and compatible MP4
+
+One transform type, **Video proxy / compatible MP4**, with two presets. It needs ffmpeg, which is in
+the image.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Preset | Proxy | Proxy: a small copy for scrubbing and editing. Compatible: a full-resolution MP4 of a file browsers will not play. |
+| Proxy height | 1080 | Proxy only, at least 240. A clip that is already smaller is never scaled up. |
+| Quality | Balanced | Small, balanced or high; see below. |
+| LUT | none | A `.cube` file under `AIM_ALLOWED_ROOTS`, applied before scaling, for log footage. |
+| Use the camera proxy | on | Proxy only: copy the camera's own proxy instead of encoding one. |
+| Hardware encoding | off | `vaapi` or `qsv`; see below. |
+
+**Proxy** (variant `proxy`) is an H.264 and AAC MP4 scaled to the proxy height. It keeps what editing
+software relinks on: the file's name (with `.mp4`), its timecode, its frame rate and its audio
+channel count (a mono recorder stays mono, a 5.1 clip stays 5.1). A clip with a variable frame rate,
+which phones record, gets a constant one at its nominal rate (29.97 and 30 are told apart). Streams an
+MP4 cannot carry, such as a GoPro's telemetry track, are left out.
+
+**Compatible** (variant `mp4`) is for files browsers will not play: AVCHD `.MTS`, the 3DS's
+Motion-JPEG `.AVI`, `.3GP`. It keeps the full resolution and writes a constant frame rate, because a
+variable one drifts out of sync in editors. What is already H.264 is repackaged without
+re-encoding: 8-bit 4:2:0 H.264 at a constant rate goes into the MP4 as it is, and AAC audio is copied
+too. An `.MTS` with AC-3 audio keeps its video untouched and has its audio transcoded to AAC. Anything
+else (10-bit or HDR video, a variable rate, Motion-JPEG) is encoded to 8-bit H.264. A compatible MP4
+of a clip that is already a compatible MP4 is a copy; apply the instance to the extensions that need it
+(`mts`, `avi`, `3gp`, `mkv`).
+
+**Quality.** The numbers are x264's CRF (lower is cleaner), the AAC bitrate is per channel, and
+"high" also uses the slower x264 preset.
+
+| Quality | Proxy CRF | Compatible CRF | AAC (stereo) | x264 preset |
+| --- | --- | --- | --- | --- |
+| Small | 28 | 23 | 96 kbit/s | medium |
+| Balanced | 23 | 18 | 128 kbit/s | medium |
+| High | 18 | 15 | 192 kbit/s | slow |
+
+**HDR.** HLG, PQ (HDR10) and Dolby Vision clips (a phone's HDR video) are tone-mapped to SDR Rec.709
+with ffmpeg's `zscale` and `tonemap` filters, or the copies look washed out. If the image's ffmpeg had
+no `zscale`, the clip would be converted with the `colorspace` filter instead (no tone curve, so
+highlights clip) and the job log would say so once. With a LUT set, the LUT is the conversion and
+nothing is tone-mapped. A Dolby Vision profile 5 clip (no HDR10 or HLG base layer) may not decode
+correctly in ffmpeg, so its colours can be wrong.
+
+**RAW video** (`.braw`, `.r3d`, `.crm`, `.nev`, ProRes RAW) cannot be decoded by the image's ffmpeg,
+and the makers' decoders are SDKs. Such a clip passes through untouched, with one log line per job;
+it is not a failure, and its original goes on to the exporters as usual.
+
+**The camera proxy.** With the proxy preset and Use the camera proxy on, a clip whose card has a
+camera-made proxy (a GoPro `.LRV`, a DJI `.LRF`, Sony's `SUB` folder, P2's `PROXY`; see
+[Pro cameras](#pro-cameras-sidecars-and-proxies)) gets that file copied as `<name>.mp4` instead of
+being encoded. The proxy height, quality and LUT do not apply to it. A proxy that is not on disk is
+logged once and the clip is encoded as usual. The compatible preset never uses it.
+
+**Timecode.** A timecode found in the clip (on a stream or the container) is written to the MP4's
+timecode track.
+
+**Hardware encoding.** `vaapi` (Intel and AMD GPUs) and `qsv` (Intel Quick Sync) move the encode to
+the GPU; decoding and the filters stay in software, so every codec, LUT and HDR clip works. It
+needs the render node `/dev/dri/renderD128` inside the container. The shipped compose file maps
+`/dev:/dev` under `privileged`, which has it; a hardened container needs `--device /dev/dri` (or
+`devices: ["/dev/dri:/dev/dri"]`) and, where it restricts devices by cgroup, the rule `c 226:* rmw`.
+When the render node or the encoder is missing, the job falls back to software with one log line
+saying why.
+**LUT.** The file must be a `.cube` under `AIM_ALLOWED_ROOTS` and exist; Settings refuses it
+otherwise when you save, and the transform checks again when the job starts.
+
 ## Pro cameras: sidecars and proxies
 
 A pro camera writes more than the clip: a metadata file, a thumbnail, a GPS track, sometimes a low-resolution

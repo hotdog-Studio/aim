@@ -5,8 +5,8 @@ transform runs before the exporters and makes other files from them, such as a v
 notifier sends messages about jobs and cards. A source finds the cards to import: a card reader, a
 camera, a folder, a remote. The built-ins are plugins too: the `folder`, `immich`, `immich-cli` and
 `rclone` exporters, the `ntfy`, `gotify` and `webhook` notifiers, and the `block` (card reader),
-`ptp` (camera) and `drop` (watched folder) sources. AIM's built-in transforms arrive one release at
-a time (Sprint 14); until one ships, the transform list is empty and only drop-ins fill it.
+`ptp` (camera) and `drop` (watched folder) sources, and the `video` transform (video proxy and
+compatible MP4). More built-in transforms arrive one release at a time (Sprint 14).
 
 A drop-in is one ES module file, `.mjs`, whose default export is a plugin type. This guide covers
 where drop-ins go, the shapes AIM expects, how AIM runs each kind, and how to test an exporter or a
@@ -352,8 +352,11 @@ an earlier one derived.
 
 #### Built-in transforms
 
-AIM ships no built-in transform yet. Sprint 14 adds them one release at a time, each off until you
-add an instance in Settings and each keeping the originals by default. A built-in is a
+AIM ships one built-in transform so far, `video` (Video proxy / compatible MP4; its settings are in
+[operations](operations.md#video-proxy-and-compatible-mp4), its code in
+`apps/worker/src/transforms/video.ts` is the model for the next). Sprint 14 adds the others one
+release at a time, each off until you add an instance in Settings and each keeping the originals by
+default. A built-in is a
 `TransformerType` listed in `BUILTIN_TRANSFORMERS` (`apps/worker/src/transforms/index.ts`), which the
 worker registers as built in the way it does `BUILTIN_EXPORTERS`; Settings shows it beside the
 drop-ins, marked built-in. It is written like a drop-in, and passes the same contract suite
