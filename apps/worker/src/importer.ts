@@ -118,7 +118,8 @@ function inventoryRow(jobId: number, s: ScannedFile) {
     case 'pending':
       return { ...base, status: 'pending' };
     case 'ignored':
-      return { ...base, status: 'ignored', reason: c.reason };
+      // A support file carries its marker from the start, so a crash recovery never takes it for a photo (M7).
+      return { ...base, status: 'ignored', reason: c.reason, ...(s.support === undefined ? {} : { support: 1 }) };
     case 'skipped':
       return {
         ...base,

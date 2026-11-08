@@ -436,7 +436,12 @@ describe('worker commands', () => {
 
     it('renders the year_date layout over the last successful job’s files', async () => {
       await plug(worker, 'preview');
-      await jobEnds(worker, await startImport(worker, 'preview', ['nas']), 'success');
+      const job = await jobEnds(worker, await startImport(worker, 'preview', ['nas']), 'success');
+      // A support file that did not end ignored (a partial copy) is still no sample file (511).
+      worker.db
+        .insert(jobFiles)
+        .values({ job_id: job.id, relpath: 'MP_ROOT/LASTCLIP.TXT', size: 4, mtime: 0, status: 'partial', reason: 'support', support: 1 })
+        .run();
       const res = await worker.post('/layout/preview', { layout: YEAR_DATE });
       expect(res.status).toBe(200);
       const { paths, tree } = await json<{ paths: string[]; tree: TreeNode }>(res);

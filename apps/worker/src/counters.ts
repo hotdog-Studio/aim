@@ -64,9 +64,13 @@ function tally(c: Counts, row: JobFileRow, support: boolean): void {
   if (hasSuspiciousDate(row.taken_at)) c.suspicious++;
 }
 
-/** Landed files with at least one verified copy. */
-function verifiedFiles(rows: JobFileRow[], results: ExportResultRow[]): number {
-  const landedIds = new Set(rows.filter(landed).map((r) => r.id));
+/** A support file's row: the marker written with the inventory (M7), the reason it settles with, or an id the run names. */
+const isSupportRow = (row: JobFileRow, supportRows: ReadonlySet<number>): boolean =>
+  row.support === 1 || row.reason === 'support' || supportRows.has(row.id);
+
+/** Landed media files with at least one verified copy: a support file is no media (511). */
+function verifiedFiles(rows: JobFileRow[], results: ExportResultRow[], supportRows: ReadonlySet<number>): number {
+  const landedIds = new Set(rows.filter((r) => landed(r) && !isSupportRow(r, supportRows)).map((r) => r.id));
   const verified = new Set<number>();
   for (const r of results) {
     if (r.verified === 1 && r.status !== 'failed' && r.file_rowid !== null && landedIds.has(r.file_rowid)) {
@@ -77,8 +81,8 @@ function verifiedFiles(rows: JobFileRow[], results: ExportResultRow[]): number {
 }
 
 /**
- * `supportRows`: the ids of the rows of the job's support files that the run knows (a read error on one leaves the reason
- * `read_error`, like media's, so only the run's own entry says what it is); a row with the reason `support` is one too.
+ * A support file's row is told by its `support` marker (written with the inventory, so a crash recovery needs no run state;
+ * null on a row of an older job), by the reason `support`, or by `supportRows`: the ids of the rows the run knows for one.
  */
 export function countsFromRows(rows: JobFileRow[], results: ExportResultRow[], supportRows: ReadonlySet<number> = new Set()): Counts {
   const c: Counts = {
@@ -97,8 +101,8 @@ export function countsFromRows(rows: JobFileRow[], results: ExportResultRow[], s
     verified: 0,
     suspicious: 0,
   };
-  for (const row of rows) tally(c, row, row.reason === 'support' || supportRows.has(row.id));
-  c.verified = verifiedFiles(rows, results);
+  for (const row of rows) tally(c, row, isSupportRow(row, supportRows));
+  c.verified = verifiedFiles(rows, results, supportRows);
   return c;
 }
 

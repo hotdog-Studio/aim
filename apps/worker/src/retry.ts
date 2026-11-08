@@ -217,17 +217,19 @@ function unlisted(f: PlannedFile): ScannedFile {
 }
 
 /**
- * The new job's row: pending, or failed when not on the card. Only the checksum is carried over
+ * The new job's row: pending, or failed when not on the card (`found` is its listed file). Only the checksum is carried over
  * (the copy still verifies against it); dates and camera are read again (R28).
  */
-function copiedRow(jobId: number, f: PlannedFile, checksum: string | null, onCard: boolean) {
+function copiedRow(jobId: number, f: PlannedFile, checksum: string | null, found: ScannedFile | undefined) {
   return {
     job_id: jobId,
     relpath: f.relpath,
     size: f.size,
     mtime: f.mtime,
     checksum,
-    ...(onCard ? { status: 'pending' } : { status: 'failed', error: MISSING_FROM_CARD }),
+    ...(found === undefined ? { status: 'failed', error: MISSING_FROM_CARD } : { status: 'pending' }),
+    // A support file a retry re-runs keeps its marker, so a crash during the retry never takes it for a photo (M7).
+    ...(found?.support === undefined ? {} : { support: 1 }),
   };
 }
 
@@ -281,7 +283,7 @@ export async function retryInventory(st: JobState, card: MountedCard, plan: Retr
         .where(eq(jobFiles.id, f.fileRowId))
         .get();
       const checksum = from?.checksum ?? null;
-      const row = copiedRow(st.job.id, f, checksum, found !== undefined);
+      const row = copiedRow(st.job.id, f, checksum, found);
       const rowId = tx.insert(jobFiles).values(row).returning({ id: jobFiles.id }).get().id;
       const p: PendingFile = {
         scanned: found ?? unlisted(f),

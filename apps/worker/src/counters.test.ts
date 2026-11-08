@@ -18,6 +18,7 @@ function row(relpath: string, status: string, extra: Partial<JobFileRow> = {}): 
     reason: null,
     previous_job_id: null,
     error: null,
+    support: null,
     ...extra,
   };
 }
@@ -101,6 +102,23 @@ describe('countsFromRows', () => {
     const counts = countsFromRows(rows, [], new Set([lost.id]));
     expect([counts.photos, counts.failed, counts.suspicious]).toEqual([1, 1, 0]);
     expect(countsFromRows(rows, []).photos).toBe(2);
+  });
+
+  it('leaves out of the tallies a row marked support in the database, whatever its reason or status (M7: the crash path has no run state)', () => {
+    const lost = row('XDROOT/MEDIAPRO.XML', 'failed', { reason: 'read_error', taken_at: null, support: 1 });
+    const waiting = row('XDROOT/INDEX.BIN', 'cancelled', { support: 1 });
+    const rows = [row('DCIM/100/A.JPG', 'imported'), lost, waiting];
+    const counts = countsFromRows(rows, []);
+    expect([counts.photos, counts.failed, counts.cancelled, counts.suspicious, counts.bytes]).toEqual([1, 1, 1, 0, 100]);
+  });
+
+  it('does not count a verified support file in verified (511)', () => {
+    const media = row('DCIM/100/A.JPG', 'imported');
+    const support = row('XDROOT/INDEX.BIN', 'partial', { support: 1 });
+    const named = row('XDROOT/LAST.TXT', 'partial', { reason: 'support' });
+    const results = [result(media.id, 'nas', 'done'), result(support.id, 'nas', 'done'), result(named.id, 'nas', 'done')];
+    expect(countsFromRows([media, support, named], results).verified).toBe(1);
+    expect(countsFromRows([media, support], results, new Set([support.id])).verified).toBe(1);
   });
 
   it('is all zeros for an empty job', () => {

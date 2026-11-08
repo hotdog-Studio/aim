@@ -1,7 +1,7 @@
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
-import { and, desc, eq, ne } from 'drizzle-orm';
+import { and, desc, eq, isNull, ne, or } from 'drizzle-orm';
 import { importedFileExporters, importedFiles, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { Db, JobFileRow, VolumeRow } from '@aim/core/db';
 import { ImportCommandSchema, LayoutPreviewBodySchema, MarkReadBodySchema, PluginTestBodySchema } from '@aim/core/events';
@@ -222,7 +222,7 @@ function sampleOf(row: JobFileRow, base: SampleBase, seq: number): TokenContext 
   };
 }
 
-/** The last successful job's first media files (ignored ones left out) as token contexts, else SAMPLE_FILES. */
+/** The last successful job's first media files (ignored ones and support files left out, 511) as token contexts, else SAMPLE_FILES. */
 function previewSamples(db: Db, tz: string | undefined): TokenContext[] {
   const job = db
     .select({ id: jobs.id, volumeId: jobs.volume_id })
@@ -235,7 +235,7 @@ function previewSamples(db: Db, tz: string | undefined): TokenContext[] {
   const rows = db
     .select()
     .from(jobFiles)
-    .where(and(eq(jobFiles.job_id, job.id), ne(jobFiles.status, 'ignored')))
+    .where(and(eq(jobFiles.job_id, job.id), ne(jobFiles.status, 'ignored'), or(isNull(jobFiles.support), ne(jobFiles.support, 1)), or(isNull(jobFiles.reason), ne(jobFiles.reason, 'support'))))
     .orderBy(jobFiles.id)
     .limit(PREVIEW_SAMPLES)
     .all();

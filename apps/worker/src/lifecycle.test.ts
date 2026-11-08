@@ -75,6 +75,21 @@ describe('failUnfinished with ids (the forced shutdown path)', () => {
   });
 });
 
+describe('failUnfinished and a card-mirror job (M7)', () => {
+  it('tallies a support file by the marker its inventory row carries, not as a photo: the crash path has no run state', () => {
+    const db = memoryDb();
+    const jobId = db.insert(jobs).values({ volume_id: 'v1', status: 'running' }).returning({ id: jobs.id }).get().id;
+    db.insert(jobFiles).values({ job_id: jobId, relpath: 'DCIM/A.JPG', status: 'imported', size: 10, taken_at: '2026-10-23T14:30:01' }).run();
+    // Still pending at the crash: the reason `support` is written only when the file settles.
+    db.insert(jobFiles).values({ job_id: jobId, relpath: 'MP_ROOT/INDEX.BIN', status: 'pending', size: 20, support: 1 }).run();
+    db.insert(jobFiles).values({ job_id: jobId, relpath: 'MP_ROOT/LAST.TXT', status: 'failed', reason: 'read_error', size: 30, support: 1 }).run();
+
+    failUnfinished(db, 'interrupted', NOW, [jobId]);
+
+    expect(db.select().from(jobs).where(eq(jobs.id, jobId)).get()).toMatchObject({ photos: 1, videos: 0, audio: 0, files_failed: 1, bytes_done: 10 });
+  });
+});
+
 describe('pruneJobLog', () => {
   it('drops log lines of jobs older than 90 days and keeps every jobs row', () => {
     const db = memoryDb();

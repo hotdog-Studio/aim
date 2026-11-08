@@ -57,6 +57,13 @@
       "when": 1794053074829,
       "tag": "0007_jobs_audio",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1794128406657,
+      "tag": "0008_job_files_support",
+      "breakpoints": true
     }
   ]
 }
