@@ -1260,11 +1260,12 @@ describe('a copy whose start was not answered, through the shared rcd (239)', ()
   /** A SharedRcd over `fake`, which also stops and counts starts like the child's owner. */
   function sharedOver(fake: FakeRc) {
     const stopGroup = vi.fn<(group: string) => Promise<void>>(async () => undefined);
+    const deleteStats = vi.fn<(group: string) => Promise<void>>(async () => undefined);
     const shared = new SharedRcd({
       configPath: '/config/rclone/rclone.conf',
       flags: () => ({ flags: [] }),
       log: () => {},
-      build: () => Object.assign(fake, { starts: 1, stop: async () => undefined, stopGroup }),
+      build: () => Object.assign(fake, { starts: 1, stop: async () => undefined, stopGroup, deleteStats }),
     });
     setRcdProvider(() => shared);
     return { shared, stopGroup };

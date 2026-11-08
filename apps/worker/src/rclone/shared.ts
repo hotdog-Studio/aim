@@ -3,11 +3,11 @@ import { messageOf } from '../errors.ts';
 import { SysError } from '../sys.ts';
 import { isAllowedFlag } from './flags.ts';
 import type { RcClient } from './flags.ts';
-import { Rcd } from './rcd.ts';
+import { Rcd, RcloneError } from './rcd.ts';
 import type { CoreStats, FsInfo, JobStatus, ListItem, RcdOptions, StatItem } from './rcd.ts';
 
 /** An rcd the worker owns: the rc calls the exporter makes, `stop()`, and how many children it spawned. */
-export type ManagedRcd = RcClient & Pick<Rcd, 'stop' | 'starts' | 'stopGroup'>;
+export type ManagedRcd = RcClient & Pick<Rcd, 'stop' | 'starts' | 'stopGroup' | 'deleteStats'>;
 
 export interface SharedRcdOptions {
   /** `<configDir>/rclone/rclone.conf`. */
@@ -131,6 +131,9 @@ const groupOfJob = (id: number): string => `aim/${id}`;
 /** What `jobStatus` answers, without asking, for a job whose rcd has since been replaced or restarted. */
 const RESTARTED: JobStatus = { finished: true, success: false, error: 'rclone restarted' };
 
+/** A start rcd did not answer within the call bound (the request may still have made a job); not a refused or failed one. */
+const unanswered = (err: unknown): boolean => err instanceof RcloneError && err.status === 0 && err.message.includes('did not answer');
+
 /** The façade job id in a `job/<id>` stats group, or undefined for any other group. */
 function jobOfGroup(group: string | undefined): number | undefined {
   const match = group === undefined ? null : /^job\/(\d+)$/.exec(group);
@@ -191,18 +194,30 @@ export class SharedRcd implements RcClient {
     try {
       rcloneId = await rcd.copyFile(srcFs, srcRemote, dstFs, dstRemote, config, group);
     } catch (err) {
-      this.abandon(rcd, group);
+      if (unanswered(err)) this.abandon(rcd, group);
       throw err;
     }
     this.jobs.set(id, { rcd, start, rcloneId, group });
     return id;
   }
 
-  /** Best effort and not waited for: `job/stopgroup` on a start that failed, whose job rcd may have made all the same. */
+  /**
+   * Best effort and not waited for: `job/stopgroup` on a start rcd did not answer in time, whose job it
+   * may have made all the same, then the group's stats are forgotten. A job rcd makes only after this
+   * is not caught; the source stops a late id, the exporter has no such hook.
+   */
   private abandon(rcd: ManagedRcd, group: string): void {
-    rcd.stopGroup(group).catch((err: unknown) => {
-      this.opts.log(`rclone: the copy in group ${group} could not be stopped after its start failed: ${messageOf(err)}`);
-    });
+    rcd
+      .stopGroup(group)
+      .catch((err: unknown) => {
+        this.opts.log(`rclone: the copy in group ${group} could not be stopped after its start was not answered: ${messageOf(err)}`);
+      })
+      .finally(() => this.forgetStats(rcd, group));
+  }
+
+  /** The stats group of a copy that is over: rclone keeps a group a caller named until it is told to forget it. Best effort. */
+  private forgetStats(rcd: ManagedRcd, group: string): void {
+    rcd.deleteStats(group).catch(() => undefined);
   }
 
   /**
@@ -214,7 +229,10 @@ export class SharedRcd implements RcClient {
       const job = await this.live(id);
       if (job === undefined) return { ...RESTARTED };
       const status = await job.rcd.jobStatus(job.rcloneId);
-      if (status.finished) this.jobs.delete(id);
+      if (status.finished) {
+        this.jobs.delete(id);
+        this.forgetStats(job.rcd, job.group);
+      }
       return status;
     });
   }

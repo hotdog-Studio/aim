@@ -1043,7 +1043,6 @@ describe('DropSource in continuous mode (a folder that keeps receiving files)', 
     });
   });
 
-
   it('leaves a folder without continuous mode settling by the folder fingerprint, with no note', async () => {
     await put({ 'cam1/A.JPG': 'abc' });
     const src = make();

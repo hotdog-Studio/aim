@@ -328,6 +328,11 @@ export class Rcd {
     await this.call('job/stop', { jobid: id });
   }
 
+  /** `core/stats-delete`: forgets a stats group, which rclone keeps for a group a caller named (a job's own `job/<id>` it drops itself). */
+  async deleteStats(group: string): Promise<void> {
+    await this.call('core/stats-delete', { group });
+  }
+
   /** `job/stopgroup`: cancels every job of the stats group, one whose id the caller never learned included. */
   async stopGroup(group: string): Promise<void> {
     await this.call('job/stopgroup', { group });

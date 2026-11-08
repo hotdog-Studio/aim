@@ -2654,15 +2654,33 @@ describe('a source whose poll never returns (R494, R528)', () => {
     };
   }
 
-  function hanging(dir: string): Source & { hang: boolean } {
+  /** A source whose poll hangs while `hang` is set; `release()` settles the hung polls, and `polls` counts the calls made. */
+  function hanging(dir: string) {
     const inner = new FakeSource(dir);
+    const waiting: Array<() => void> = [];
     const src = {
       kind: 'fake',
       hang: false,
-      poll: (): Promise<DeviceInfo[]> => (src.hang ? new Promise<DeviceInfo[]>(() => {}) : inner.poll()),
+      polls: 0,
+      release: (): void => {
+        for (const settle of waiting.splice(0)) settle();
+      },
+      poll: (): Promise<DeviceInfo[]> => {
+        src.polls++;
+        if (!src.hang) return inner.poll();
+        return new Promise<DeviceInfo[]>((resolve) => waiting.push(() => resolve([])));
+      },
       open: (d: DeviceInfo): Promise<SourceSession> => inner.open(d),
     };
     return src;
+  }
+
+  /** A tick whose hung source's bound is fired once it has been armed. */
+  async function tickFiring(dm: DeviceManager, clock: ReturnType<typeof fakeTimer>, what: string): Promise<void> {
+    const ticking = dm.tick();
+    await new Promise((resolve) => setImmediate(resolve));
+    clock.fire(what);
+    await ticking;
   }
 
   it('bounds each poll at 90 s, which is longer than the rclone source\'s 60 s listing bound', async () => {
@@ -2707,13 +2725,65 @@ describe('a source whose poll never returns (R494, R528)', () => {
     const stuck = hanging(path.join(root, 'cards'));
     stuck.hang = true;
     const dm = make([declared(stuck, { name: 'Studio NAS' })], { timer: clock.timer });
-    for (let i = 0; i < 3; i++) {
-      const ticking = dm.tick();
-      await new Promise((resolve) => setImmediate(resolve));
-      clock.fire('the poll of Studio NAS (fake)');
-      await ticking;
-    }
+    await tickFiring(dm, clock, 'the poll of Studio NAS (fake)');
+    await dm.tick();
+    await dm.tick();
     expect(notified.filter((n) => n.name === 'system.error')).toHaveLength(1);
+  });
+
+  it('polls a hung source once and skips it while that poll is out: no second wait, no second call, no second bound', async () => {
+    const clock = fakeTimer();
+    const stuck = hanging(path.join(root, 'cards'));
+    stuck.hang = true;
+    const dm = make([declared(stuck, { name: 'Studio NAS' })], { timer: clock.timer });
+    await tickFiring(dm, clock, 'the poll of Studio NAS (fake)');
+    await dm.tick();
+    await dm.tick();
+    expect([stuck.polls, clock.scheduled.length]).toEqual([1, 1]);
+  });
+
+  it('keeps the other source at its own cadence, its cards fresh, while one hangs', async () => {
+    await card('basic');
+    const clock = fakeTimer();
+    const stuck = hanging(path.join(root, 'nas'));
+    const other = new FakeSource(path.join(root, 'cards'));
+    const polled = vi.spyOn(other, 'poll');
+    const dm = make([declared(stuck, { name: 'Studio NAS' }), other], { timer: clock.timer });
+    await dm.tick();
+    stuck.hang = true;
+    await tickFiring(dm, clock, 'the poll of Studio NAS (fake)');
+    await dm.tick();
+    await dm.tick();
+    expect([polled.mock.calls.length, dm.get('fake-basic') !== undefined]).toEqual([4, true]);
+  });
+
+  it('polls the source again once the hung poll has settled, and ends the streak when that poll answers', async () => {
+    const clock = fakeTimer();
+    const stuck = hanging(path.join(root, 'cards'));
+    stuck.hang = true;
+    const dm = make([declared(stuck, { name: 'Studio NAS' })], { timer: clock.timer });
+    await tickFiring(dm, clock, 'the poll of Studio NAS (fake)');
+    stuck.release();
+    await new Promise((resolve) => setImmediate(resolve));
+    stuck.hang = false;
+    await dm.tick();
+    stuck.hang = true;
+    await tickFiring(dm, clock, 'the poll of Studio NAS (fake)');
+    expect([stuck.polls, notified.filter((n) => n.name === 'system.error').length]).toEqual([3, 2]);
+  });
+
+  it('keeps a retired hung source out of the record, so one that is added again is polled', async () => {
+    const clock = fakeTimer();
+    const stuck = hanging(path.join(root, 'cards'));
+    stuck.hang = true;
+    let list: Array<Source | SourceEntry> = [declared(stuck, { name: 'Studio NAS' })];
+    const dm = make(undefined, { timer: clock.timer, sources: () => list });
+    await tickFiring(dm, clock, 'the poll of Studio NAS (fake)');
+    list = [];
+    await dm.tick();
+    list = [declared(stuck, { name: 'Studio NAS' })];
+    await tickFiring(dm, clock, 'the poll of Studio NAS (fake)');
+    expect(stuck.polls).toBe(2);
   });
 
   it('drops a failing source from the streak when it is retired, so one that comes back and fails is a first failure again (196)', async () => {

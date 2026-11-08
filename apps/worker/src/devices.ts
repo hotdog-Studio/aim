@@ -129,6 +129,12 @@ export class DeviceManager {
   /** The entry made for each bare source, so one source is one entry for the life of the manager. */
   private readonly bare = new WeakMap<Source, SourceEntry>();
   private readonly failingSources = new Set<Source>();
+  /**
+   * The polls that outlived `POLL_DEADLINE_MS` and have not settled yet, by source: a source is not
+   * polled again while its last poll is still out, so a hung one costs the deadline once and not on
+   * every tick, and its calls do not pile up (R494).
+   */
+  private readonly pendingPolls = new Map<Source, Promise<void>>();
   private readonly deps: DeviceManagerDeps;
   private readonly now: () => number;
   private readonly log: (level: LogLevel, line: string) => void;
@@ -217,6 +223,7 @@ export class DeviceManager {
     const entries = this.entries();
     // A source that failed and was then retired (its instance removed or rebuilt) is not kept in the set (196).
     for (const source of this.failingSources) if (!entries.some((e) => e.source === source)) this.failingSources.delete(source);
+    for (const source of this.pendingPolls.keys()) if (!entries.some((e) => e.source === source)) this.pendingPolls.delete(source);
     // In turn by design (R494), so S9382 (await in a loop) is waived: block and PTP both touch USB, and `present` fills in order.
     for (const entry of entries) await this.pollSource(entry, present); // NOSONAR
 
@@ -302,6 +309,11 @@ export class DeviceManager {
    */
   private async pollSource(entry: SourceEntry, present: Map<string, PolledDevice>): Promise<void> {
     const { source } = entry;
+    // Its last poll is still out: still failing, its cards kept, and no second call or error (R494).
+    if (this.pendingPolls.has(source)) {
+      this.keepCards(entry, present);
+      return;
+    }
     let infos: DeviceInfo[];
     try {
       this.tellSessions(entry);
@@ -312,10 +324,7 @@ export class DeviceManager {
         this.log('error', `device poll failed (${source.kind}): ${messageOf(e)}`);
         this.deps.notify?.({ name: 'system.error', at: isoAt(this.now()), message: `Source "${entry.name}" (${source.kind}) failed to poll: ${messageOf(e)}` });
       }
-      // Keep what this source reported before; a failed poll is not a removal.
-      for (const [key, d] of this.devices) {
-        if (d.entry.source === source) present.set(key, { info: d.info, entry });
-      }
+      this.keepCards(entry, present);
       return;
     }
     this.failingSources.delete(source);
@@ -326,15 +335,34 @@ export class DeviceManager {
     }
   }
 
+  /** What this source reported before; a failed poll is not a removal. */
+  private keepCards(entry: SourceEntry, present: Map<string, PolledDevice>): void {
+    for (const [key, d] of this.devices) {
+      if (d.entry.source === entry.source) present.set(key, { info: d.info, entry });
+    }
+  }
+
   /**
    * `poll`, or a rejection once `POLL_DEADLINE_MS` has passed: a source whose poll hangs fails like one
    * whose poll throws (R494). The poll going on in the background settles into nothing.
    */
   private withinDeadline(poll: Promise<DeviceInfo[]>, entry: SourceEntry): Promise<DeviceInfo[]> {
     let cancel: (() => void) | undefined;
+    const settled = poll.then(
+      () => undefined,
+      () => undefined,
+    );
     const late = new Promise<never>((_, reject) => {
       cancel = this.pollTimer(
-        () => reject(new Error(`the source did not answer within ${POLL_DEADLINE_MS / 1000} s`)),
+        () => {
+          // The poll goes on in the background: the source is left alone until it settles.
+          const { source } = entry;
+          this.pendingPolls.set(source, settled);
+          void settled.then(() => {
+            if (this.pendingPolls.get(source) === settled) this.pendingPolls.delete(source);
+          });
+          reject(new Error(`the source did not answer within ${POLL_DEADLINE_MS / 1000} s`));
+        },
         POLL_DEADLINE_MS,
         `the poll of ${entry.name} (${entry.source.kind})`,
       );

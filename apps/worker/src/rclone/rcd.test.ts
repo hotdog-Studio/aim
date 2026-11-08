@@ -627,6 +627,12 @@ describe('Rcd rc methods', () => {
     expect(h.lastBody('operations/copyfile')).toMatchObject({ _async: true, _group: 'aim/4' });
   });
 
+  it('deleteStats() posts { group } to core/stats-delete', async () => {
+    const h = harness({ route: answering({ 'core/stats-delete': {} }) });
+    expect(await h.rcd.deleteStats('aim/4')).toBeUndefined();
+    expect(h.lastBody('core/stats-delete')).toEqual({ group: 'aim/4' });
+  });
+
   it('stopGroup() posts { group } to job/stopgroup', async () => {
     const h = harness({ route: answering({ 'job/stopgroup': {} }) });
     expect(await h.rcd.stopGroup('aim/4')).toBeUndefined();
@@ -801,6 +807,19 @@ describe.skipIf(!(await commandExists('rclone')))('Rcd against a real rclone rcd
       await rcd.stopGroup('aim/grouped');
       const status = await waitForJob(rcd, id);
       expect(status).toMatchObject({ finished: true, success: false });
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'deleteStats() forgets the stats of a finished copy group (rclone keeps a group a caller named)',
+    async () => {
+      await fs.writeFile(path.join(src, 'kept.bin'), randomBytes(MiB));
+      const id = await rcd.copyFile(src, 'kept.bin', dst, 'kept.bin', undefined, 'aim/kept');
+      await waitForJob(rcd, id);
+      expect((await rcd.stats('aim/kept')).bytes).toBe(MiB);
+      await rcd.deleteStats('aim/kept');
+      expect((await rcd.stats('aim/kept')).bytes ?? 0).toBe(0);
     },
     TIMEOUT,
   );
