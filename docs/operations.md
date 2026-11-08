@@ -369,6 +369,46 @@ and the manifest lists it.
   write). A Retry writes it again.
 - The Test button checks the folder the same way a job does and writes and removes a small probe file in it.
 
+## Media servers
+
+The `Media server` exporter copies a job's files into a folder the way the Folder exporter does, then asks a Jellyfin, Emby or Plex
+server to rescan that library so the new files show up without waiting for the server's own schedule. Use it for home videos: it
+takes **videos only** by default, and photos too when **Photos too** is on (a photo no other instance takes is then listed as
+`skipped`, reason `not_taken`). It has a Test button.
+
+- **Server**, **URL** and **API key** say which server answers and how to reach it. Jellyfin and Emby: make a key in the
+  Dashboard (Advanced, API Keys). Plex: the key is your `X-Plex-Token`. The key is a secret like the Immich one: Settings shows
+  only its last four characters, and AIM sends it in a request header and nowhere else (never in the address, the job log or an
+  error). AIM does not follow a redirect from the server, since it would carry the key to another address.
+- **Library** is picked from the server's own list. Fill in the server, address and key, press **Test**, and the field turns into a
+  select of the libraries by name (it stores the library's id: the item id on Jellyfin and Emby, the section key on Plex). Until a
+  Test has answered, the field is a text box holding what is saved. A new instance can be tested before it has a library: the Test
+  lists them and warns that none is chosen. An instance with none chosen copies nothing and reports "Choose a library" at job
+  start. A library the server does not have makes the Test fail, and still lists the ones it has.
+- **Folder, layout and the rest** are the Folder exporter's settings (root, videos root, folder and file name templates, collision,
+  verify, free space), and the copy is the Folder exporter's: the same results, the same skipping of a file already there, the same
+  location on the job page. This type leaves out the Folder exporter's manifest, ASC MHL and "copy every file of the card" options.
+  Point the folder at a path the media server reads, and add that folder to the library on the server.
+- **The rescan** runs once the job's files are copied.
+  - Jellyfin and Emby: `POST /Items/<library id>/Refresh?Recursive=true` (with `MetadataRefreshMode=Default` and
+    `ImageRefreshMode=Default`, so new files get their metadata and nothing existing is replaced), one call for the whole job.
+  - Plex: a partial scan, `GET /library/sections/<key>/refresh?path=<folder>`, one call for each distinct folder the job wrote to.
+    The server reads the path as **it** sees it, so the folder must be reachable at the same path from the Plex server (the same
+    mount point, or a path Plex maps to it), or Plex finds nothing there. A layout that files by date makes one folder per day, so a
+    card that spans many days makes many calls, one after the other.
+  - The rescan runs when the job has at least one file at the destination, copied now or already there (a second export that skips
+    every file still asks, which is cheap and makes a Retry heal a rescan that failed the first time), and not when every file
+    failed.
+- **A failed rescan does not fail the job.** The files stay `done`, the job's status does not change and nobody is notified; the job
+  log gets one warning, `Jellyfin rescan of <library> failed: HTTP 401 Unauthorized` (or `Plex`, `Emby`, with the reason: a refused
+  key, another status, a timeout after 30 seconds, an unreachable server). Plex stops at the first folder that fails. The server
+  scans on its own schedule anyway, and **Retry** on the job asks again.
+- **Test** checks the folder like a job does, then asks the server for its libraries with the key and for its version, and answers
+  for example `Jellyfin 10.10.3, 3 libraries; Writable, 412 GB free`. A refused key reads `Jellyfin refused the API key (HTTP 401
+  Unauthorized)` (never the key), and a server that does not answer reads `Cannot reach Jellyfin: <reason>`. Each request in a Test
+  gives up after 8 seconds.
+- It is not part of the health strip.
+
 ## Notifications and health
 
 ### Delivery

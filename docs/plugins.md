@@ -4,7 +4,7 @@ AIM has four kinds of plugin. An exporter copies the files of an import to a des
 transform runs before the exporters and makes other files from them, such as a video proxy. A
 notifier sends messages about jobs and cards. A source finds the cards to import: a card reader, a
 camera, a folder, a remote. The built-ins are plugins too: the `folder`, `immich`, `immich-cli`,
-`rclone`, `webhook`, `script` and `manifest` exporters, the `ntfy`, `gotify` and `webhook` notifiers, and the `block` (card reader),
+`rclone`, `webhook`, `script`, `manifest` and `media_server` exporters, the `ntfy`, `gotify` and `webhook` notifiers, and the `block` (card reader),
 `ptp` (camera) and `drop` (watched folder) sources, and the ten transforms `video` (video proxy and compatible MP4),
 `heif` (HEIC/HEIF to JPEG), `preview-jpeg` (RAW/MPO to JPEG), `share` (share copy), `metadata` (metadata stamp), `dng` (DNG
 conversion), `timelapse`, `hdr` (HDR merge), `panorama` and `focus-stack` (focus stacking), described under
@@ -75,7 +75,8 @@ interface ExporterType<C extends z.ZodType = z.ZodType> {
   displayName: string;
   config: C;
   producesLocalCopy?: boolean;
-  takes?: readonly ('photo' | 'video' | 'audio')[]; // the kinds it receives; absent = photo and video
+  takes?: readonly ('photo' | 'video' | 'audio')[]
+    | ((config: z.infer<C>) => readonly ('photo' | 'video' | 'audio')[]); // the kinds it receives; absent = photo and video
   supportsTest?: boolean;
   hint?: string; // a sentence Settings shows under each instance's name, see Exporters
   create(instanceId: string, config: z.infer<C>): Exporter;
@@ -190,7 +191,12 @@ interface FileResult {
   verified?: boolean;
   error?: string;
 }
-interface TestResult { ok: boolean; message: string; warning?: string }
+interface TestResult {
+  ok: boolean;
+  message: string;
+  warning?: string;
+  options?: Record<string, Array<{ value: string; label: string }>>; // lists for the form, see Settings forms
+}
 
 interface ExportContext {
   jobId: number;
@@ -247,6 +253,15 @@ The Settings form for an instance is generated from the input JSON Schema of `co
   four characters, and saving that masked value keeps the stored secret.
 - `.meta({ widget: 'dir' })` adds a directory picker over `AIM_ALLOWED_ROOTS`.
 - `.meta({ options: 'rclone/remotes' })` makes a select filled with the remotes in `rclone.conf`.
+- `.meta({ options: 'test:<key>' })` makes a select filled from the instance's last Test: the form
+  holds the `options[<key>]` list of the most recent `TestResult` that had one, each entry's `value`
+  is what the config stores and its `label` what the select shows. Until a Test has answered with
+  the list (or when it is empty) the field is a text input holding the stored value, with the field's
+  `description` as help (the media-server exporter's says "Press Test to load the list"). A later
+  Test that fails without a list leaves the last one in place, and a stored value the list does not
+  hold stays offered. Only exporter instances have a Test button here, so the form is for exporters.
+  The built-in `media_server` type's `library` is such a field: its `test()` lists the server's
+  libraries as `options: { libraries: [{ value: '<id>', label: '<name>' }] }`.
 - An enum is a select, a boolean a checkbox, a number or integer a number input, a string a text
   input, an array of strings one entry per line, and a nested object a group of fields. Anything else
   shows as read-only JSON. The built-in camera source's `network_cameras` is such an array
@@ -262,7 +277,10 @@ The Settings form for an instance is generated from the input JSON Schema of `co
   does not take and owes no result for it. A file that no instance of the job takes is listed as
   `skipped` with the reason `not_taken`: it is counted, never a failure, and the job can still be
   `success`. Built in: Folder, rclone, Webhook, Script and Manifest take all three kinds; Immich and Immich (CLI)
-  take photos and videos.
+  take photos and videos. `takes` may also be a function of the instance's parsed config, which the importer
+  calls for each instance (one that throws, or answers no list, takes photos and videos): the Media server
+  type takes videos, and photos too when its `photos` is on. A kind the config leaves out is
+  `skipped` as `not_taken` unless another instance takes it.
 - `hint` on the type is optional: one sentence Settings shows as small help text under each instance's
   name, for what the config form cannot say. The built-in Manifest type uses it to ask for a place last in the
   order. It reaches the page as `hint` in `GET /plugins`.
@@ -293,7 +311,7 @@ The Settings form for an instance is generated from the input JSON Schema of `co
 - `afterJob(ctx, results)` is optional. AIM calls it once per job, after `export()` ended and every
   result is recorded, with every `FileResult` the exporter reported (including `failed` and
   `skipped` ones). Use it for something that describes the whole job; the built-in Folder exporter
-  writes its ASC MHL generation there. It is not called for a cancelled job, nor for an instance
+  writes its ASC MHL generation there and the Media server exporter asks its server to rescan. It is not called for a cancelled job, nor for an instance
   that took no file of the job. A throw is a warning in the job log
   (`Exporter "<name>" (<id>) could not finish the job: <error>`) and never fails the job or its
   files. `ctx.host` and `ctx.appVersion` are there for what it signs.

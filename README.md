@@ -228,6 +228,15 @@ before it put it) to a folder as JSON, CSV or both, one file per job, for a reco
 - Put it last in the order so it can list every earlier destination's results. A second export of a job skips what its manifest
   already lists. Details are in [docs/operations.md](docs/operations.md#manifest).
 
+### Media server
+
+The `Media server` exporter copies a job's files into a folder like the Folder exporter, then asks a Jellyfin, Emby or Plex server to
+rescan the library so the files show up at once. It takes videos only (home videos) unless **Photos too** is on.
+
+- Enter the server, its address and an API key (Plex: your `X-Plex-Token`), press **Test**, and pick the library from the list the
+  Test loads. A rescan that fails is a warning in the job log; the files stay copied and the job succeeds. Plex scans the folders the
+  job wrote, so it must see them at the same path. Details are in [docs/operations.md](docs/operations.md#media-servers).
+
 ## Cameras in PTP/MTP mode
 
 AIM reads cameras, and phones in file-transfer mode, over USB with `gphoto2`, which the image

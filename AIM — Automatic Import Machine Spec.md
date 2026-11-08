@@ -307,7 +307,7 @@ export interface ExporterType<C extends z.ZodType = z.ZodType> {
   displayName: string;               // 'Folder', 'Immich'
   config: C;                         // zod schema -> validation + UI form (z.toJSONSchema)
   producesLocalCopy?: boolean;
-  takes?: readonly MediaKind[];      // the kinds it receives; absent = ['photo', 'video']
+  takes?: readonly MediaKind[] | ((config: z.infer<C>) => readonly MediaKind[]);  // the kinds it receives; absent = ['photo', 'video']
   supportsTest?: boolean;
   hint?: string;                     // a sentence Settings shows under each instance's name
   create(instanceId: string, config: z.infer<C>): Exporter;
@@ -325,7 +325,7 @@ export interface Exporter {
 - The type's `validate?` hook is the save-time check (the settings form's problems, by field `path`), called by `POST /settings/validate` after the config passed its schema, like a transform's or a source's. The instance's `validate()` runs only at job start (Folder's free-space check needs the job's bytes).
 
 - `MediaFile`: `path, relpath, size, mtime, taken_at, camera, kind (photo|video|audio), checksum?`. Also `sidecars?` (relpaths of the files that belong to it, which may be in other folders of the card) and `cameraProxy?` (the one of them the camera made as a low-resolution copy).
-- `takes`: the importer never hands an instance a kind its type does not take and owes no result for it. Folder, rclone, Webhook, Script and Manifest take all three kinds; Immich and Immich (CLI) take photos and videos; a drop-in that says nothing takes photos and videos only. A file no instance of the job takes is `skipped` / `not_taken` and does not fail or partial the job: a card of recorder takes imported to Immich alone ends `success` with every take skipped.
+- `takes`: the importer never hands an instance a kind its type does not take and owes no result for it. Folder, rclone, Webhook, Script and Manifest take all three kinds; Immich and Immich (CLI) take photos and videos; a drop-in that says nothing takes photos and videos only. `takes` may be a function of the instance's parsed config (R597): Media server takes videos, and photos when its `photos` is on. A file no instance of the job takes is `skipped` / `not_taken` and does not fail or partial the job: a card of recorder takes imported to Immich alone ends `success` with every take skipped.
 - `ExportContext`: `job_id`, `volume`, `cancelled()`, `progress(bytes, current_file)`, `log`, and `render(template, file)` for the shared token engine. Also `signal`, `host`, `appVersion` and `earlierResults(file)`: what the instances that ran before this one in the job reported for the file (`{ exporter_id, status, location?, verified?, error? }`, in the order they ran, never the instance's own, a derived file's apart from its source's), for an exporter that describes the job's destinations.
 - `FileResult`: `file, status (done|skipped|failed), location, error`. `location` is the final path or remote ID shown in the job detail.
 - Exporters yield results as they go, so progress and `export_results` rows stream. Batching is internal (Immich chunks 100 files per CLI call).
@@ -411,6 +411,15 @@ Writes the job manifest above to a folder, one file per job, for a record or a s
 - It writes `<root>/<name>.json` (the manifest, indented by two spaces) and/or `<root>/<name>.csv` (header `job_id,relpath,size,mtime,taken_at,kind,variant,derived_from,xxh128,sha1,locations`, one row per entry, RFC 4180; `locations` is `exporter=status[:verified|:unverified][@location]` joined by `;`, with `%`, `;` and `=` in a value written `%XX`; a text cell that begins with `=`, `+`, `-`, `@`, a tab or a carriage return gets one leading `'` inside its quoted field against spreadsheet formula injection, R614, and the reader strips it), each through a `.part` file renamed into place. Every file is `done` with the JSON path as its location (the CSV's for `csv`). Progress is per landed file (R607).
 - A second export of a job's files finds the manifest already at the rendered path and trusts the file on disk, not memory: when its job id is this job's, every file it lists is `skipped` with the manifest's path as location and nothing is rewritten; a file it does not list is added to it, earlier entries kept, and is `done`. A manifest of another job at the path is replaced, and a file that is no manifest is overwritten. The contract fixture omits `breakFile`: a manifest has no per-file failure path. A root that is outside the allowed roots, missing or not a folder, or a write that fails, fails every file with the reason. `test()` checks the root and writes and removes a probe file.
 
+**Built-in: Media server** (`media_server`; Sprint 15)
+
+Jellyfin, Emby and Plex in one type, for home videos. It composes the Folder exporter (`folderExporter.create(id, <the Folder fields of its config>)`) for the copy, so every result is the Folder's and the location is the destination path, and asks the server to rescan in `afterJob`. `producesLocalCopy: true`, `supportsTest: true`. `takes` is a function of the config (R597): `['video']`, and `['photo', 'video']` when `photos` is on; a photo no other instance takes is `skipped` / `not_taken`.
+
+- Config: the Folder exporter's fields without `write_manifest`, `asc_mhl` and `copy_all_files` (the layout editor and the layout check are the Folder's), plus `server` (`jellyfin`, `emby` or `plex`), `url` (http or https), `api_key` (secret), `library` (the VirtualFolder's `ItemId` on Jellyfin and Emby, the section `key` on Plex; empty until picked) and `photos` (default false). `library` is `.meta({ options: 'test:libraries' })`: `TestResult.options?: Record<string, Array<{ value, label }>>` carries the list from `test()` and SchemaForm renders the field as a select over the instance's last Test result, a text input with the hint "Press Test to load the list" until there is one (R597). `validate()` stays offline (the Folder's checks and a library chosen).
+- The key goes in a request header, never in the address, a log or an error: `X-Emby-Token` (Jellyfin also gets `Authorization: MediaBrowser Token="…"`) or `X-Plex-Token`, with `Accept: application/json`. Redirects are not followed.
+- Rescan, once the job's files are copied, when at least one file is `done` or `skipped` (a second export rescans, cheaply, so a Retry heals a lost rescan; a job where every file failed asks nothing): Jellyfin and Emby `POST /Items/{library}/Refresh?Recursive=true&MetadataRefreshMode=Default&ImageRefreshMode=Default&ReplaceAllMetadata=false&ReplaceAllImages=false`, one call for the job; Plex `GET /library/sections/{key}/refresh?path=<folder>`, one call per distinct folder the job wrote, one after the other, the first failure ending them. A failed rescan (a non-2xx answer, a timeout of 30 s, a network error, a cancel) is ONE `warn` job-log line, `<Server> rescan of <library> failed: <reason>`: the files stay `done`, the job's status does not change and nobody is notified.
+- `test()` runs the Folder's checks first, then lists the libraries (`GET /Library/VirtualFolders` on Jellyfin and Emby, `GET /library/sections` on Plex) and reads the version (`GET /System/Info/Public`, Plex `GET /identity`), each call bounded at 8 s: `ok` with `Jellyfin 10.10.3, 3 libraries; <the Folder's message>` and the list in `options`; a refused key is `ok: false` with `refused the API key (HTTP 401 …)`; a chosen library the server lacks is `ok: false` and still lists; no library chosen yet is `ok` with a warning.
+
 **Transform plugins**
 
 A second plugin type runs *before* the exporters and turns files into other files. Exporters don't need to know about it.
@@ -445,7 +454,6 @@ Exporters:
 
 | Plugin | What it does | Priority |
 | --- | --- | --- |
-| Jellyfin home videos | Folder copy of videos, then a call to Jellyfin's library refresh API | Medium |
 | PhotoPrism | Upload via its API, then trigger an index | Medium |
 | Nextcloud | WebDAV upload into a user's Photos folder (rclone covers the plain copy) | Low |
 | S3 native | `@aws-sdk/client-s3` multipart with checksum metadata; only if rclone's progress isn't good enough | Low |
