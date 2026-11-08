@@ -132,6 +132,26 @@ describe('JobProgress', () => {
     expect(view).toMatchObject({ bytes_done: 1000, eta_s: 0 });
   });
 
+  it('counts the input once for every instance that applies, so the bar is not full after the first of several (96)', () => {
+    const { progress, view, tick } = setup();
+    progress.totals(2, 5000);
+    progress.phase('transforming');
+    progress.beginTransforms(1000, 3);
+    expect(view).toMatchObject({ bytes_total: 3000, bytes_done: 0 });
+    tick(1000);
+    // The first instance's pass over the 1000 input bytes.
+    progress.transformed(600, 'A.MP4');
+    progress.transformed(400, 'B.MP4');
+    expect(view).toMatchObject({ bytes_total: 3000, bytes_done: 1000, eta_s: 2 });
+    progress.transformed(2000, 'A.MP4');
+    expect(view).toMatchObject({ bytes_done: 3000, eta_s: 0 });
+    progress.endTransforms();
+    expect(view).toMatchObject({ bytes_total: 5000, bytes_done: 0 });
+    // No instance counted is one pass, as before.
+    progress.beginTransforms(1000, 0);
+    expect(view).toMatchObject({ bytes_total: 1000 });
+  });
+
   it('gives the copying phase its own totals back when the transforms are done', () => {
     const { progress, view, tick } = setup();
     progress.totals(2, 5000);

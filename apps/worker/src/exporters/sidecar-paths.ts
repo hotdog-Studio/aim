@@ -7,6 +7,9 @@ import path from 'node:path';
  * keeps its XML in CLIP and its proxy in PROXY, Sony its proxy in SUB).
  */
 
+/** The most `_n` names tried for an essential sidecar before it is given up as taken (M9). */
+export const SIDECAR_SUFFIXES = 99;
+
 const stemOf = (name: string): string => name.slice(0, name.length - path.posix.extname(name).length);
 
 /** The last segment of a path in either separator. */
@@ -46,21 +49,18 @@ export interface ClipPaths {
   path: string;
   /** Where the clip was read from before an exporter moved `path` (`MediaFile.sourcePath`). */
   sourcePath?: string;
-  /** The `_n` the copy at `path` got because its name was taken, when the caller knows it. */
-  suffix?: string;
 }
 
 /** The `_n` that ends a copy's stem (`withSuffix`), guessed from the name alone: for a copy whose maker renamed the clip. */
 const trailingSuffix = (name: string): string => /_\d+$/.exec(stemOf(nameOf(name)))?.[0] ?? '';
 
 /**
- * The `_n` the clip's name at `clip.path` carries because it was taken (482). The caller's `suffix` when it knows. An unmoved
+ * The `_n` the clip's name at `clip.path` carries because it was taken (482). An unmoved
  * clip is the card's own file, which collided with nothing: a `_001` in its own name is its name. A copy that kept the clip's
  * name as its stem is exact (`collisionSuffix`); only a copy whose stem no longer starts with the clip's (a layout renamed it)
  * leaves the name to be read, so a trailing `_n` is taken for the suffix.
  */
 function knownSuffix(clip: ClipPaths, moved: boolean): string {
-  if (clip.suffix !== undefined) return clip.suffix;
   if (!moved) return '';
   const base = stemOf(path.posix.basename(clip.relpath));
   const kept = stemOf(nameOf(clip.path)).startsWith(base) ? collisionSuffix(clip.relpath, clip.path) : undefined;

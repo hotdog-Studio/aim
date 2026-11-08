@@ -189,6 +189,10 @@ export function failureText(results: ExportResultRow[]): string | null {
 }
 
 /** A support file (R482): it rides the pipeline like a media file, but is no photo, video or audio of the job. */
+/** The job-log line for an instance that copies every file but whose layout is no card mirror: `n` support files it leaves (decision 2). */
+export const leftSupportLine = (instanceName: string, n: number): string =>
+  `${instanceName}: support files are copied only by a card-mirror layout; ${n} skipped`;
+
 export const isSupport = (p: PendingFile): boolean => p.scanned.support !== undefined;
 
 /** The files the job counts as its own (`files_total`): the support files are copied along and counted in the bytes only. */

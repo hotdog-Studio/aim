@@ -6,8 +6,8 @@ import type { RcClient } from './flags.ts';
 import { Rcd, RcloneError } from './rcd.ts';
 import type { CoreStats, FsInfo, JobStatus, ListItem, RcdOptions, StatItem } from './rcd.ts';
 
-/** An rcd the worker owns: the rc calls the exporter makes, `stop()`, and how many children it spawned. */
-export type ManagedRcd = RcClient & Pick<Rcd, 'stop' | 'starts' | 'stopGroup' | 'deleteStats'>;
+/** An rcd the worker owns: the rc calls the exporter makes (a copy with its stats group, which only the façade names), `stop()`, and how many children it spawned. */
+export type ManagedRcd = Omit<RcClient, 'copyFile'> & Pick<Rcd, 'copyFile' | 'stop' | 'starts' | 'stopGroup' | 'deleteStats'>;
 
 export interface SharedRcdOptions {
   /** `<configDir>/rclone/rclone.conf`. */

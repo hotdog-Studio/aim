@@ -13,7 +13,7 @@ import type { JobStatus, StatItem } from '../rclone/rcd.ts';
 import { isEssentialSidecar } from '../scan-pairing.ts';
 import { commandExists, SysError } from '../sys.ts';
 import { DestinationClaims } from './claims.ts';
-import { collisionSuffix, existingSource, sidecarName, sidecarSources } from './sidecar-paths.ts';
+import { SIDECAR_SUFFIXES, collisionSuffix, existingSource, sidecarName, sidecarSources } from './sidecar-paths.ts';
 import { withSuffix } from './folder.ts';
 
 /**
@@ -77,8 +77,6 @@ export const NO_RCD = 'No rclone rcd is set up in this process';
 const CANCELLED = 'Cancelled';
 const COPY_FAILED = 'rclone copy failed';
 const PATH_MISSING = 'Path does not exist yet';
-/** The most `_n` names tried for an essential sidecar before it is given up as taken (M9). */
-const SIDECAR_SUFFIXES = 99;
 /** `job/status` is polled at once, then after 50, 100, 200 and 400 ms, then every 500 ms. */
 const FIRST_POLL_MS = 50;
 const POLL_MS = 500;

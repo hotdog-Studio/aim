@@ -22,7 +22,7 @@ import { bytesOf, exportPhase, jobContext, sidecarCounter } from './importer/exp
 import { finishPhase } from './importer/finish.ts';
 import { JobProgress } from './importer/progress.ts';
 import { shrunkGroupWarnings } from './importer/regroup.ts';
-import { countedFiles, isSupport, keepSidecarSources, listsSidecars, markReadError, notifyJob, setPhase, updateJob } from './importer/state.ts';
+import { countedFiles, isSupport, keepSidecarSources, leftSupportLine, listsSidecars, markReadError, notifyJob, setPhase, updateJob } from './importer/state.ts';
 import { instancesCopyingAll, instancesLeavingSupport, instancesTaking, skipUntaken } from './importer/takes.ts';
 import type { ImportDeps, JobState, MountedCard, PendingFile } from './importer/state.ts';
 import type { CancelToken, QueuedJob } from './jobs.ts';
@@ -31,7 +31,7 @@ import { planRetry, retryInstances, retryInventory } from './retry.ts';
 import { dedupeKey, loadImportedHashes, loadImportedIndex, loadListedIgnored, scanVolume } from './scan.ts';
 import type { ScannedFile } from './scan.ts';
 import { UploadSession } from './sources/upload.ts';
-import { runTransforms } from './transforms/stage.ts';
+import { appliesTo, runTransforms } from './transforms/stage.ts';
 import type { MergedMember } from './transforms/stage.ts';
 import { NOT_RECEIVED } from './uploads/upload.ts';
 
@@ -233,17 +233,27 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
   }
   keepSidecarSources(st, scanned);
   st.log('info', scanSummary(scanned, pending));
-  logLeftSupport(st, card, scanned);
+  logLeftSupport(st, card, scanned, index.keys);
   return pending;
 }
 
-/** One line per instance that copies every file but whose layout is no card mirror: the support files it leaves (decision 2). */
-function logLeftSupport(st: JobState, card: MountedCard, scanned: readonly ScannedFile[]): void {
-  const left = scanned.filter((s) => s.support !== undefined).length;
+/**
+ * One line per instance that copies every file but whose layout is no card mirror: the support files it leaves (decision 2).
+ * Only the ones this card has not shown before count: a support file an earlier job already listed, or one some instance
+ * has recorded, was said once, so a re-scan of an unchanged card adds no line (134).
+ */
+function logLeftSupport(st: JobState, card: MountedCard, scanned: readonly ScannedFile[], known: ReadonlyMap<string, unknown>): void {
+  const leaving = instancesLeavingSupport(card.instances, st.deps.plugins);
+  const support = scanned.filter((s) => s.support !== undefined);
+  if (leaving.length === 0 || support.length === 0) return;
+  const { volumeId, id } = st.job;
+  const listedEarlier = loadListedIgnored(st.deps.db, volumeId, id);
+  const left = support.filter((s) => {
+    const key = dedupeKey(volumeId, s.relpath, s.size, s.mtime);
+    return !listedEarlier.has(key) && !known.has(key);
+  }).length;
   if (left === 0) return;
-  for (const instance of instancesLeavingSupport(card.instances, st.deps.plugins)) {
-    st.log('info', `${instance.name}: support files are copied only by a card-mirror layout; ${left} skipped`);
-  }
+  for (const instance of leaving) st.log('info', leftSupportLine(instance.name, left));
 }
 
 async function scanPhase(st: JobState, card: MountedCard): Promise<void> {
@@ -493,9 +503,10 @@ async function transformPhase(st: JobState, card: MountedCard): Promise<void> {
   if (transforms.length === 0 || dated.length === 0) return;
   setPhase(st, 'transforming');
   const files = dated.map((p) => p.media);
-  // R532: the phase counts the stage's input bytes, a transform reporting deltas proportional to its source's size.
+  // R532: a transform reports deltas proportional to its source's size, so the phase counts the stage's input bytes once for
+  // every instance that has a file to work on (96); a later instance that only takes an earlier one's output is not counted.
   const inputBytes = bytesOf(files);
-  st.progress.beginTransforms(inputBytes);
+  st.progress.beginTransforms(inputBytes, transforms.filter((t) => t.enabled && files.some((f) => appliesTo(t, f))).length);
   const ctx = jobContext(st, card, inputBytes, (bytes, current) => st.progress.transformed(bytes, current));
   const outcome = await runTransforms(transforms, st.deps.plugins, files, ctx);
   st.progress.endTransforms();

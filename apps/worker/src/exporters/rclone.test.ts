@@ -17,6 +17,7 @@ import type { RcClient } from '../rclone/flags.ts';
 import { Rcd, RcloneError } from '../rclone/rcd.ts';
 import type { FsInfo, ListItem } from '../rclone/rcd.ts';
 import { SharedRcd, rcloneFlags } from '../rclone/shared.ts';
+import type { ManagedRcd } from '../rclone/shared.ts';
 import { commandExists, SysError } from '../sys.ts';
 import { BUILTIN_EXPORTERS } from './index.ts';
 import { RcloneConfigSchema, destFor, rcloneExporter, setCommandExists, setRcdProvider } from './rclone.ts';
@@ -97,7 +98,7 @@ class FakeRc implements RcClient {
     const ModTime = this.modTimes.get(at(fs, remote)) ?? MTIME_RFC3339;
     return size === undefined ? null : { Size: size, ModTime, IsDir: false };
   });
-  readonly copyFile = vi.fn<RcClient['copyFile']>(async (srcFs, srcRemote, dstFs, dstRemote) => {
+  readonly copyFile = vi.fn<ManagedRcd['copyFile']>(async (srcFs, srcRemote, dstFs, dstRemote) => {
     const id = this.nextId++;
     const size = this.sizes.get(at(srcFs, srcRemote)) ?? 0;
     const unfinished = this.polls(dstRemote);

@@ -1,4 +1,14 @@
+import { expectTypeOf } from 'vitest';
 import { RCLONE_FLAG_ALLOWLIST, isAllowedFlag, isDeniedFlag } from './flags.ts';
+import type { RcClient } from './flags.ts';
+import type { SharedRcd } from './shared.ts';
+
+describe('RcClient', () => {
+  it('starts a copy with the five arguments the shared rcd takes, and no stats group it would drop (123)', () => {
+    expectTypeOf<Parameters<RcClient['copyFile']>>().toEqualTypeOf<[string, string, string, string, Record<string, unknown>?]>();
+    expectTypeOf<SharedRcd['copyFile']>().toEqualTypeOf<RcClient['copyFile']>();
+  });
+});
 
 describe('isAllowedFlag', () => {
   it('refuses the backend options that send a backend through a proxy (R115)', () => {

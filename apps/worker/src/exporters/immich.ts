@@ -574,11 +574,13 @@ async function* exportFiles(cfg: ImmichConfig, files: MediaFile[], ctx: ExportCo
   }
 }
 
-export const immichExporter: ExporterType<typeof ImmichConfigSchema> = {
+export const immichExporter: ExporterType<typeof ImmichConfigSchema> & { sendsDerivedXmp: true } = {
   pluginKind: 'exporter',
   typeId: 'immich',
   displayName: 'Immich',
   config: ImmichConfigSchema,
+  // It copies no sidecar files, but sends a transform's `.xmp` as the asset's `sidecarData`: the live byte total counts that file (291).
+  sendsDerivedXmp: true,
   // Immich holds photos and videos; an audio recorder's take is not an asset it can show (R474).
   takes: ['photo', 'video'],
   supportsTest: true,

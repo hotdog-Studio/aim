@@ -1,4 +1,4 @@
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -524,6 +524,22 @@ describe('worker commands', () => {
       }
       const missing = await worker.get(`/fs/dirs?path=${encodeURIComponent(path.join(roots, 'missing'))}`);
       expect(missing.status).toBe(404);
+    });
+
+    // A mode-000 folder reads as readable to root and does not exist as such on Windows: the Linux lane runs it as the node user (110).
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('answers 403 "Cannot access <folder>" for a folder it may not read or pass through', async () => {
+      const locked = path.join(roots, 'locked');
+      await mkdir(path.join(locked, 'inner'), { recursive: true });
+      await chmod(locked, 0o000);
+      try {
+        for (const p of [locked, path.join(locked, 'inner')]) {
+          const res = await worker.get(`/fs/dirs?path=${encodeURIComponent(p)}`);
+          expect(res.status, p).toBe(403);
+          expect(await res.json(), p).toEqual({ error: `Cannot access ${path.resolve(p)}` });
+        }
+      } finally {
+        await chmod(locked, 0o755);
+      }
     });
   });
 

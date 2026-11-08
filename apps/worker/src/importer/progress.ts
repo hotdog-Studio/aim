@@ -57,14 +57,16 @@ export class JobProgress {
   }
 
   /**
-   * The `transforming` phase starts: its total is the stage's input, `bytes` (R532), and its tally
-   * starts at zero. The totals the exporters count come back with `endTransforms()`.
+   * The `transforming` phase starts. Each of the `instances` that apply reports its own pass over the
+   * stage's input, `bytes` (R532), so the phase's total is `bytes` times `instances` and its tally
+   * starts at zero: the bar reaches 100 % with the last instance, not the first (96). The totals the
+   * exporters count come back with `endTransforms()`.
    */
-  beginTransforms(bytes: number): void {
+  beginTransforms(bytes: number, instances = 1): void {
     this.totalBeforeTransforms = this.bytesTotal;
-    this.bytesTotal = bytes;
+    this.bytesTotal = bytes * Math.max(1, instances);
     this.transformedBytes = 0;
-    this.push({ bytes_total: bytes, bytes_done: 0, rate_bps: 0, eta_s: null });
+    this.push({ bytes_total: this.bytesTotal, bytes_done: 0, rate_bps: 0, eta_s: null });
   }
 
   /**

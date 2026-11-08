@@ -3,11 +3,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { exportResults, importedFiles, jobFiles, jobs, volumes } from '@aim/core/db';
+import { exportResults, importedFiles, jobFiles, jobs, migrateDb, openDb, volumes } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import type { StateSnapshot } from '@aim/core/events';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import type { ExporterType, FileResult, MediaFile, Source, SourceFile, SourceSession } from '@aim/core/plugins';
+import { defaultSettings } from '@aim/core/settings';
 import { uploadVolumeId } from '@aim/core/upload';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
@@ -509,5 +510,46 @@ describe('retry on a camera whose two slots hold one relpath (R163)', () => {
 
     expect(jobOf(worker, retryId)).toMatchObject({ status: 'success', files_total: 2, files_done: 2 });
     expect(read).toEqual(SLOTS);
+  });
+});
+
+describe('the members a retry finds for a merged first row (E-1)', () => {
+  /** A job whose failed rows are `failed` and whose merged rows name `into`, planned against the database alone. */
+  function planned(failed: string[], merged: Array<{ relpath: string; into: string }>): Array<[string, number | undefined]> {
+    const db = openDb(':memory:');
+    try {
+      migrateDb(db);
+      db.insert(volumes).values({ id: 'v1' }).run();
+      const job = db.insert(jobs).values({ volume_id: 'v1', status: 'partial' }).returning({ id: jobs.id }).get();
+      for (const relpath of failed) {
+        const row = db.insert(jobFiles).values({ job_id: job.id, relpath, size: 1, mtime: 1, status: 'failed' }).returning({ id: jobFiles.id }).get();
+        db.insert(exportResults).values({ job_id: job.id, file_rowid: row.id, exporter_id: 'nas', status: 'failed', error: 'x' }).run();
+      }
+      for (const { relpath, into } of merged) {
+        db.insert(jobFiles).values({ job_id: job.id, relpath, size: 1, mtime: 1, status: 'skipped', reason: 'merged', error: into }).run();
+      }
+      return planRetry(db, job.id, defaultSettings()).files.map((f) => [f.relpath, f.merged]);
+    } finally {
+      db.sqlite.close();
+    }
+  }
+
+  it('gives the group to the row whose relpath is the merged file, not to the RAW that shares its stem', () => {
+    const members = [
+      { relpath: 'D/IMG_0002.JPG', into: 'D/IMG_0001.JPG (hdr)' },
+      { relpath: 'D/IMG_0003.JPG', into: 'D/IMG_0001.JPG (hdr)' },
+    ];
+    expect(planned(['D/IMG_0001.ARW', 'D/IMG_0001.JPG'], members)).toEqual([
+      ['D/IMG_0001.ARW', undefined],
+      ['D/IMG_0001.JPG', 2],
+    ]);
+  });
+
+  it('still finds a first file whose format the merged file does not have, by the path up to the extension', () => {
+    const members = [
+      { relpath: 'D/IMG_0002.CR3', into: 'D/IMG_0001.jpg (hdr)' },
+      { relpath: 'D/IMG_0003.CR3', into: 'D/IMG_0001.jpg (hdr)' },
+    ];
+    expect(planned(['D/IMG_0001.CR3'], members)).toEqual([['D/IMG_0001.CR3', 2]]);
   });
 });

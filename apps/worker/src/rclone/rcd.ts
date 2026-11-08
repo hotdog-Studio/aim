@@ -318,7 +318,11 @@ export class Rcd {
     return this.call('job/status', { jobid: id });
   }
 
-  /** `core/stats`, for one stats group (an async job's is `job/<id>`) or summed over all. */
+  /**
+   * `core/stats`, for one stats group or summed over all. A copy's group is the `_group` it was started in
+   * (`copyFile`'s `group`); `job/<id>` is the name SharedRcd's façade gives a copy's job id, which it
+   * translates for the child that issued it, not a group of this class (141).
+   */
   stats(group?: string): Promise<CoreStats> {
     return this.call('core/stats', { group });
   }

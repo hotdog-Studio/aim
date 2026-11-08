@@ -16,7 +16,7 @@ import { isEssentialSidecar } from '../scan-pairing.ts';
 import { DestinationClaims } from './claims.ts';
 import { writeProofs } from './folder-ascmhl.ts';
 import type { ProofFile } from './folder-ascmhl.ts';
-import { collisionSuffix, firstPresent, sidecarName, sidecarSources } from './sidecar-paths.ts';
+import { SIDECAR_SUFFIXES, collisionSuffix, firstPresent, sidecarName, sidecarSources } from './sidecar-paths.ts';
 
 // The templates' syntax is checked here, so Settings and a card's override refuse one that cannot render.
 export const FolderConfigSchema = FolderLayoutSchema.extend({
@@ -251,9 +251,6 @@ interface SidecarHow {
   /** An essential file (a P2 audio channel) takes the next free `_n` when its name is held by a file of another size (M9). */
   readonly essential: boolean;
 }
-
-/** The most `_n` names tried for an essential sidecar before it is given up as taken. */
-const SIDECAR_SUFFIXES = 99;
 
 /** Where a sidecar of `size` bytes goes, and whether it is there already (a retry finds a copy that landed). */
 type SidecarTarget = { path: string; present: boolean };

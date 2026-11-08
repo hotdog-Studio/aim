@@ -403,7 +403,7 @@ describe('the card-mirror layout through the worker', () => {
     expect(planRetry(worker.db, job.id).files).toEqual([]);
   });
 
-  it('copies no support file under a date layout even with the option on, logs one line for it, and lists the file as ignored (decision 2, R521 amended)', async () => {
+  it('copies no support file under a date layout even with the option on, logs one line for it once, and lists the file as ignored (decision 2, R521 amended)', async () => {
     const nas = root('dates-copy-all');
     configure(worker, [folder('dates', nas, { copy_all_files: true })]);
     const job = await importCard(worker, 'fake-p2-dates');
@@ -414,6 +414,11 @@ describe('the card-mirror layout through the worker', () => {
       'dates: support files are copied only by a card-mirror layout; 1 skipped',
     ]);
     expect(statusByPath(worker, job.id)['LASTCLIP.TXT']).toBe('ignored/support');
+    // Said once (134): a second scan of the unchanged card finds the file already listed and logs no line, but still lists it.
+    const second = await importCard(worker, 'fake-p2-dates');
+    const again = worker.db.select().from(jobLog).where(eq(jobLog.job_id, second.id)).all().map((l) => l.line ?? '');
+    expect(again.filter((l) => l.includes('card-mirror layout'))).toEqual([]);
+    expect(statusByPath(worker, second.id)['LASTCLIP.TXT']).toBe('ignored/support');
   });
 
   it('gives the support file to the mirror instance of a job and not to its date-layout copy-all instance (decision 2)', async () => {

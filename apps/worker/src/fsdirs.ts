@@ -34,26 +34,35 @@ function isWithin(abs: string, base: string): boolean {
   return abs === base || abs.startsWith(prefix);
 }
 
+/** `p` resolved through symlinks, or why it was not: `denied` when a folder on the way refuses us (EACCES, EPERM). */
+interface Resolved {
+  real?: string;
+  denied?: boolean;
+}
+
 /**
  * `p` resolved through symlinks: the path itself when it exists, else its nearest existing parent's
  * real path with the missing rest appended (a file a plugin is about to create has no real path yet).
  * A path that cannot be resolved for any other reason (a symlink loop, no permission) has no real
- * path: undefined, which `underAllowedRoots` reads as outside (fail closed).
+ * path, which `underAllowedRoots` reads as outside (fail closed); `denied` tells the directory picker
+ * that permission was the reason, so it says "Cannot access" and not "outside the allowed roots".
  */
-function realPathOf(p: string): string | undefined {
+function resolveReal(p: string): Resolved {
   const abs = path.resolve(p);
   const missing: string[] = [];
   for (let at = abs; ; at = path.dirname(at)) {
     try {
-      return path.join(realpathSync.native(at), ...missing);
+      return { real: path.join(realpathSync.native(at), ...missing) };
     } catch (e) {
       const parent = path.dirname(at);
-      if (!isMissing(e)) return undefined;
-      if (parent === at) return abs;
+      if (!isMissing(e)) return { denied: isDenied(e) };
+      if (parent === at) return { real: abs };
       missing.unshift(path.basename(at));
     }
   }
 }
+
+const realPathOf = (p: string): string | undefined => resolveReal(p).real;
 
 /**
  * Whether the absolute path `abs` is one of `roots` or lies below one, judged on real paths: a
@@ -70,16 +79,16 @@ export function underAllowedRoots(abs: string, roots: string[]): boolean {
   });
 }
 
-const isMissing = (e: unknown): boolean => {
-  const code = (e as NodeJS.ErrnoException | undefined)?.code;
-  return code === 'ENOENT' || code === 'ENOTDIR';
-};
+const codeOf = (e: unknown): string | undefined => (e as NodeJS.ErrnoException | undefined)?.code;
+const isMissing = (e: unknown): boolean => codeOf(e) === 'ENOENT' || codeOf(e) === 'ENOTDIR';
+const isDenied = (e: unknown): boolean => codeOf(e) === 'EACCES' || codeOf(e) === 'EPERM';
 
 async function entriesOf(dir: string): Promise<Dirent[]> {
   try {
     return await readdir(dir, { withFileTypes: true });
   } catch (e) {
     if (isMissing(e)) throw new NotFoundError(`No such folder: ${dir}`);
+    if (isDenied(e)) throw new ForbiddenError(`Cannot access ${dir}`);
     throw e;
   }
 }
@@ -94,7 +103,13 @@ export async function listDirs(p: string | undefined, roots: string[]): Promise<
     return { path: '', dirs: roots.map((r) => ({ name: r, path: r })), free_bytes: 0, is_mountpoint: false, roots };
   }
   const abs = path.resolve(p);
-  if (!underAllowedRoots(abs, roots)) throw new ForbiddenError('Path is outside the allowed roots');
+  if (!underAllowedRoots(abs, roots)) {
+    // A folder that refuses us is not "outside": say so when the path as written lies under a root.
+    if (resolveReal(abs).denied === true && roots.some((root) => isWithin(abs, path.resolve(root)))) {
+      throw new ForbiddenError(`Cannot access ${abs}`);
+    }
+    throw new ForbiddenError('Path is outside the allowed roots');
+  }
   const dirs = (await entriesOf(abs))
     .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
     .map((e) => e.name)

@@ -30,6 +30,8 @@ describe.skipIf(!(await commandExists('rclone')))('the importer and an rclone ca
   let tmp: string;
   let sftp: Awaited<ReturnType<typeof serveSftp>>;
   let worker: TestWorker | undefined;
+  /** The one job both cases read: the card is offered and imported once for the suite, not once per case (125). */
+  let job: Awaited<ReturnType<TestWorker['finishedJob']>>;
 
   beforeAll(async () => {
     tmp = await mkdtemp(path.join(tmpdir(), 'aim-rclone-importer-'));
@@ -38,16 +40,15 @@ describe.skipIf(!(await commandExists('rclone')))('the importer and an rclone ca
     await writeFile(path.join(served, 'Trip', 'IMG_0001.JPG'), TINY_JPEG);
     await writeFile(path.join(served, 'Trip', 'sub', 'IMG_0002.JPG'), Buffer.concat([TINY_JPEG, Buffer.from([0])]));
     sftp = await serveSftp(served, path.join(tmp, 'serve.conf'));
-  });
+    worker = await start();
+    await worker.waitFor((st) => st.devices.some((d) => d.id === CARD), OFFERED_MS);
+    job = await worker.finishedJob(CARD);
+  }, TIMEOUT);
 
   afterAll(async () => {
-    await sftp.stop();
-    await rm(tmp, { recursive: true, force: true });
-  });
-
-  afterEach(async () => {
     await worker?.stop();
-    worker = undefined;
+    await sftp?.stop();
+    await rm(tmp, { recursive: true, force: true });
   });
 
   /** A worker whose settings hold one rclone source over the served tree and a folder exporter; auto-import on. */
@@ -72,43 +73,29 @@ describe.skipIf(!(await commandExists('rclone')))('the importer and an rclone ca
     });
   }
 
-  it(
-    'offers the settled card, downloads its files into the work dir and exports them',
-    async () => {
-      const w = await start();
-      worker = w;
-      await w.waitFor((s) => s.devices.some((d) => d.id === CARD), OFFERED_MS);
-      const job = await w.finishedJob(CARD);
-      const exported = await filesByName(path.join(w.configDir, 'nas'));
-      const bytes = await Promise.all([...exported.values()].map((file) => readFile(file)));
-      expect({
-        status: job.status,
-        done: job.files_done,
-        total: job.files_total,
-        exported: exported.size,
-        identical: bytes.filter((b) => b.equals(TINY_JPEG)).length,
-      }).toEqual({ status: 'success', done: 2, total: 2, exported: 2, identical: 1 });
-    },
-    TIMEOUT,
-  );
+  it('offers the settled card, downloads its files into the work dir and exports them', async () => {
+    const w = worker!;
+    const exported = await filesByName(path.join(w.configDir, 'nas'));
+    const bytes = await Promise.all([...exported.values()].map((file) => readFile(file)));
+    expect({
+      status: job.status,
+      done: job.files_done,
+      total: job.files_total,
+      exported: exported.size,
+      identical: bytes.filter((b) => b.equals(TINY_JPEG)).length,
+    }).toEqual({ status: 'success', done: 2, total: 2, exported: 2, identical: 1 });
+  });
 
-  it(
-    'records the card as a volume and its files as imported rows of the job',
-    async () => {
-      const w = await start();
-      worker = w;
-      await w.waitFor((s) => s.devices.some((d) => d.id === CARD), OFFERED_MS);
-      const job = await w.finishedJob(CARD);
-      const rows = w.db.select().from(jobFiles).where(eq(jobFiles.job_id, job.id)).all();
-      const volume = w.db.select().from(volumes).where(eq(volumes.id, CARD)).get();
-      expect({ volume: volume?.label, rows: rows.map((r) => [r.relpath, r.status]).sort() }).toEqual({
-        volume: 'Trip',
-        rows: [
-          ['IMG_0001.JPG', 'imported'],
-          ['sub/IMG_0002.JPG', 'imported'],
-        ],
-      });
-    },
-    TIMEOUT,
-  );
+  it('records the card as a volume and its files as imported rows of the job', () => {
+    const w = worker!;
+    const rows = w.db.select().from(jobFiles).where(eq(jobFiles.job_id, job.id)).all();
+    const volume = w.db.select().from(volumes).where(eq(volumes.id, CARD)).get();
+    expect({ volume: volume?.label, rows: rows.map((r) => [r.relpath, r.status]).sort() }).toEqual({
+      volume: 'Trip',
+      rows: [
+        ['IMG_0001.JPG', 'imported'],
+        ['sub/IMG_0002.JPG', 'imported'],
+      ],
+    });
+  });
 });

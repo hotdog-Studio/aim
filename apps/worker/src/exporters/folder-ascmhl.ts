@@ -1,5 +1,6 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
+import pLimit from 'p-limit';
 import type { ExportContext } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 import { hashFile } from '../hash.ts';
@@ -67,19 +68,24 @@ async function entryOf(ctx: ExportContext, file: ProofFile): Promise<AscMhlEntry
   }
 }
 
-/** Files read at a time for the generation: small chunks, so a cancel is seen between them (546). */
-const CHUNK = 4;
+/** Files read at a time for the generation: a few, so a cancel is seen at the next file (546). */
+const READ_CONCURRENCY = 4;
 
 /**
- * The entries of `files` (`undefined` for each left out), a chunk at a time and in order: a cancelled job reads no
- * further, and the job's current file says that it is writing the generation, not what it copied last.
+ * The entries of `files` in their order (`undefined` for each left out), read by a pool of `READ_CONCURRENCY`: a cancelled job
+ * starts no further file, and the job's current file says that it is writing the generation, not what it copied last.
  */
-async function entriesOf(ctx: ExportContext, files: readonly ProofFile[], from = 0, found: Array<AscMhlEntry | undefined> = []): Promise<Array<AscMhlEntry | undefined>> {
-  const chunk = files.slice(from, from + CHUNK);
-  if (chunk.length === 0 || ctx.cancelled()) return found;
-  ctx.progress(0, `ASC MHL: ${chunk[0]!.name}`);
-  found.push(...(await Promise.all(chunk.map((file) => entryOf(ctx, file)))));
-  return entriesOf(ctx, files, from + CHUNK, found);
+async function entriesOf(ctx: ExportContext, files: readonly ProofFile[]): Promise<Array<AscMhlEntry | undefined>> {
+  const limit = pLimit(READ_CONCURRENCY);
+  return Promise.all(
+    files.map((file) =>
+      limit(async () => {
+        if (ctx.cancelled()) return undefined;
+        ctx.progress(0, `ASC MHL: ${file.name}`);
+        return entryOf(ctx, file);
+      }),
+    ),
+  );
 }
 
 /** One generation in `root` from the files that could be read; none, and nothing is written. A cancelled job writes none. */

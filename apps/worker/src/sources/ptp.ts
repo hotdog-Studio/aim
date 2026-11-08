@@ -91,13 +91,13 @@ const IPV6_HOST = /^\[[\dA-Fa-f:.]+\]$/;
 const PORT_SUFFIX = /^:(\d{1,5})$/;
 
 /**
- * The addresses in the `network_cameras` text: separated by commas or line breaks, trimmed, blanks
- * dropped, an address given twice (in any case) kept once.
+ * The addresses in the `network_cameras` text, or in the entries of its list: split on commas and line
+ * breaks, trimmed, blanks dropped, an address given twice (in any case) kept once.
  */
-export function parseNetworkCameras(text: string): string[] {
+export function parseNetworkCameras(input: string | readonly string[]): string[] {
   const seen = new Set<string>();
   const addresses: string[] = [];
-  for (const entry of text.split(ADDRESS_SEPARATOR)) {
+  for (const entry of (typeof input === 'string' ? [input] : input).flatMap((e) => e.split(ADDRESS_SEPARATOR))) {
     const address = entry.trim();
     if (address === '' || seen.has(address.toLowerCase())) continue;
     seen.add(address.toLowerCase());
@@ -121,8 +121,8 @@ function isNetworkAddress(entry: string): boolean {
   return port >= 1 && port <= 65_535;
 }
 
-/** A stored `network_cameras` is a list; one saved as text (commas or line breaks) before R480 still reads as the list it was. */
-const addressList = (value: unknown): unknown => (typeof value === 'string' ? parseNetworkCameras(value) : value);
+/** A stored `network_cameras` is a list; one saved as text (commas or line breaks) before R480 is the list of that one entry, which the parse below splits. */
+const addressList = (value: unknown): unknown => (typeof value === 'string' ? [value] : value);
 
 /**
  * The camera source's config. `network_cameras` is a list of strings, which the Settings form draws as
@@ -136,17 +136,19 @@ export const PtpConfigSchema = z.object({
       addressList,
       z
         .array(z.string())
-        .check((ctx) => {
-          const wrong = parseNetworkCameras(ctx.value.join('\n')).find((address) => !isNetworkAddress(address));
+        .transform((entries, ctx) => {
+          // Parsed once: the list that is checked is the list that is kept.
+          const addresses = parseNetworkCameras(entries);
+          const wrong = addresses.find((address) => !isNetworkAddress(address));
           if (wrong !== undefined) {
             ctx.issues.push({
               code: 'custom',
-              input: ctx.value,
+              input: entries,
               message: `"${wrong}" is not an address: use host or host:port, one per line or separated by commas`,
             });
           }
+          return addresses;
         })
-        .transform((entries) => parseNetworkCameras(entries.join('\n')))
         .default([]),
     )
     .meta({
@@ -169,7 +171,7 @@ export const PtpConfigSchema = z.object({
 /** The addresses a stored `network_cameras` holds, whether it is the list or the text of before R480. */
 const addressesOf = (stored: unknown): string[] => {
   if (typeof stored === 'string') return parseNetworkCameras(stored);
-  return Array.isArray(stored) ? parseNetworkCameras(stored.filter((a): a is string => typeof a === 'string').join('\n')) : [];
+  return Array.isArray(stored) ? parseNetworkCameras(stored.filter((a): a is string => typeof a === 'string')) : [];
 };
 
 /**
@@ -293,7 +295,7 @@ export class PtpSource implements Source, ManagerHooks {
     this.run = deps.run;
     this.batchSize = deps.batchSize ?? DEFAULT_BATCH_SIZE;
     this.now = deps.now ?? Date.now;
-    this.networkPorts = parseNetworkCameras((deps.networkCameras ?? []).join('\n')).map((a) => NETWORK_PORT_PREFIX + a);
+    this.networkPorts = parseNetworkCameras(deps.networkCameras ?? []).map((a) => NETWORK_PORT_PREFIX + a);
   }
 
   async poll(): Promise<DeviceInfo[]> {

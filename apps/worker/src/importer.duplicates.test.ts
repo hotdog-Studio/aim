@@ -1,10 +1,12 @@
+import fs from 'node:fs';
 import { cp, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { and, eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Readable } from 'node:stream';
+import { and, desc as newest, eq } from 'drizzle-orm';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { exportResults, importedFileExporters, importedFiles, jobFiles, jobs, settings } from '@aim/core/db';
+import { exportResults, importedFileExporters, importedFiles, jobFiles, jobLog, jobs, settings } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import type { ExporterType, MediaFile, Source, SourceFile, SourceSession } from '@aim/core/plugins';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
@@ -110,6 +112,8 @@ const CARDS = [
   'known',
   'fail-a',
   'fail-b',
+  'unreadable',
+  'cancelled',
 ] as const;
 
 describe('identical dual-slot content is skipped as a duplicate', () => {
@@ -150,6 +154,16 @@ describe('identical dual-slot content is skipped as a duplicate', () => {
           { relpath: IMG('200A', 1), copyOf: `fail-a/${IMG('100A', 1)}` },
         ]);
         await writeCard(fakeDir, 'fail-b', [{ relpath: IMG('100B', 1), copyOf: `fail-a/${IMG('100A', 1)}` }]);
+        // A pair whose second file cannot be read for the comparison (158).
+        await writeCard(fakeDir, 'unreadable', [
+          { relpath: IMG('100A', 1), tags: { ...BODY_A, ...desc('unrd') } },
+          { relpath: IMG('200A', 1), copyOf: `unreadable/${IMG('100A', 1)}` },
+        ]);
+        // Four identical files: the job is cancelled while the first two are being read (158).
+        await writeCard(fakeDir, 'cancelled', [
+          { relpath: IMG('100A', 1), tags: { ...BODY_A, ...desc('cncl') } },
+          ...[2, 3, 4].map((n) => ({ relpath: IMG(`${n}00A`, 1), copyOf: `cancelled/${IMG('100A', 1)}` })),
+        ]);
         await writeCard(fakeDir, 'known', [{ relpath: IMG('100A', 1), tags: { ...BODY_A, ...desc('knwn'), DateTimeOriginal: '2026:10:22 10:00:00' } }]);
       },
     });
@@ -348,6 +362,57 @@ describe('identical dual-slot content is skipped as a duplicate', () => {
       expect(copy.reason).toBe('duplicate');
       expect(copy.error).toMatch(/^DCIM\/(100A|100B)\/IMG_0001\.JPG \(job \d+\)$/);
       expect(copy.previous_job_id).not.toBeNull();
+    });
+  });
+
+  describe('the comparison of files it cannot read or is stopped in the middle of (158)', () => {
+    /** Makes every read stream of a file whose path holds `part` fail with EIO, and calls `onRead` with the path first. */
+    function failReads(part: string, onRead: (file: string) => void) {
+      const open = fs.createReadStream;
+      return vi.spyOn(fs, 'createReadStream').mockImplementation((file, options) => {
+        if (!String(file).includes(part)) return open(file, options);
+        onRead(String(file));
+        return new Readable({
+          read() {
+            this.destroy(Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' }));
+          },
+        }) as fs.ReadStream;
+      });
+    }
+
+    it('warns that it could not compare a file it cannot read, and skips neither it nor its twin', async () => {
+      configure(worker, [folder('nas', root('unreadable-nas'), 0)]);
+      const spy = failReads('200A', () => {});
+      let job: JobRow;
+      try {
+        job = await importCard(worker, 'fake-unreadable');
+      } finally {
+        spy.mockRestore();
+      }
+      const lines = worker.db.select().from(jobLog).where(eq(jobLog.job_id, job.id)).all().map((l) => l.line ?? '');
+      expect(lines.filter((l) => l.includes('Could not compare'))).toEqual([`Could not compare ${IMG('200A', 1)} with other files: EIO: i/o error, read`]);
+      expect(filesOf(worker, job.id).map(stateOf)).not.toContain('skipped/duplicate');
+      expect(stateOf(rowOf(worker, job.id, IMG('100A', 1)))).toBe('imported');
+    });
+
+    it('reads no further file once the job is cancelled, skips none as a duplicate and ends cancelled', async () => {
+      configure(worker, [folder('nas', root('cancelled-nas'), 0)]);
+      const reads: string[] = [];
+      const spy = failReads('cancelled', (file) => {
+        reads.push(file);
+        const running = worker.db.select({ id: jobs.id }).from(jobs).orderBy(newest(jobs.id)).get()!;
+        void worker.queue.cancel(running.id);
+      });
+      let job: JobRow;
+      try {
+        job = await importCard(worker, 'fake-cancelled');
+      } finally {
+        spy.mockRestore();
+      }
+      // Two reads run at once; the rest start after the cancel and are not read (the copy's own reads never began).
+      expect(reads.length).toBeLessThanOrEqual(2);
+      expect(job.status).toBe('cancelled');
+      expect(filesOf(worker, job.id).map(stateOf)).not.toContain('skipped/duplicate');
     });
   });
 

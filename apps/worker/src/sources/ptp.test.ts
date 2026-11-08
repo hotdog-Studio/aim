@@ -1404,6 +1404,13 @@ function recordRealRuns(calls: string[][], onCall: (args: string[]) => void = ()
   return recorder;
 }
 
+/** The files a recorded run fetched from the camera: `<folder>#<index>` per `--get-file`, the store in the folder. */
+function fetchedFiles(calls: string[][]): string[] {
+  return calls
+    .filter((call) => call.includes('--get-file'))
+    .flatMap((call) => call.flatMap((a, i) => (call[i - 1] === '--get-file' ? [`${call[call.indexOf('--folder') + 1]}#${a}`] : [])));
+}
+
 /** A folder exporter at `root`; auto-import off, so jobs here are started by hand. */
 function configure(worker: TestWorker, root: string, sources?: unknown[]): void {
   const doc = {
@@ -1562,6 +1569,8 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX)'
     await writeTinyJpeg(slot('store_00010001'), { DateTimeOriginal: '2026:10:23 10:00:00', Model: 'Slot one' });
     await writeTinyJpeg(slot('store_00020001'), { DateTimeOriginal: '2026:10:23 10:00:00', Model: 'Slot two, other bytes' });
     const restore = setEnv({ GPHOTO2_FIXTURE_DIR: cameraDir });
+    const calls: string[][] = [];
+    setRunner(recordRealRuns(calls));
     const worker = await startWorker({ env: { AIM_PTP: '1' } });
     try {
       await worker.waitFor((s) => s.devices.some((d) => d.id === SERIAL_ID && d.state === 'waiting'), 15_000);
@@ -1570,6 +1579,10 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX)'
 
       const job = await importCard(worker, SERIAL_ID);
       expect(job).toMatchObject({ status: 'success', files_done: 2 });
+      // Each slot's file is fetched from the camera exactly once (200): by store folder and index, one fetch apiece.
+      const fetched = fetchedFiles(calls);
+      expect(fetched.map((f) => /store_0001|store_0002/.exec(f)?.[0]).sort()).toEqual(['store_0001', 'store_0002']);
+      expect(new Set(fetched).size).toBe(2);
       const copies = await filesByName(nas);
       expect(new Set(copies.keys())).toEqual(new Set(['DSC_0001.JPG', 'DSC_0001_1.JPG']));
       const landed = await Promise.all([...copies.values()].map((p) => readFile(p, 'base64')));
@@ -1578,6 +1591,7 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX)'
       expect(new Set(landed)).toEqual(new Set(originals));
     } finally {
       await worker.stop();
+      setRunner(null);
       restore();
     }
   }, 60_000);
@@ -1590,6 +1604,8 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX)'
     await writeTinyJpeg(slot('store_00010001'), { DateTimeOriginal: '2026:10:23 10:00:00' });
     await copyFile(slot('store_00010001'), slot('store_00020001'));
     const restore = setEnv({ GPHOTO2_FIXTURE_DIR: cameraDir });
+    const calls: string[][] = [];
+    setRunner(recordRealRuns(calls));
     const worker = await startWorker({ env: { AIM_PTP: '1' } });
     try {
       await worker.waitFor((s) => s.devices.some((d) => d.id === SERIAL_ID && d.state === 'waiting'), 15_000);
@@ -1599,6 +1615,10 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX)'
       // Identical content inside the job is one shot (decision 5): the first slot's file lands, the second is a duplicate, never a `_1` copy.
       const job = await importCard(worker, SERIAL_ID);
       expect(job).toMatchObject({ status: 'success', files_done: 1, files_skipped: 1 });
+      // Each slot's file came off the camera once: the duplicate check hashed the work dir's copies, it did not fetch them again (200).
+      const fetched = fetchedFiles(calls);
+      expect(fetched.map((f) => /store_0001|store_0002/.exec(f)?.[0]).sort()).toEqual(['store_0001', 'store_0002']);
+      expect(new Set(fetched).size).toBe(2);
       const rows = worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, job.id)).all();
       expect(rows.map((r) => [r.status, r.reason, r.error]).sort()).toEqual([
         ['imported', null, null],
@@ -1614,8 +1634,11 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX)'
       // …which skips both on the next import.
       const again = await importCard(worker, SERIAL_ID);
       expect(again).toMatchObject({ status: 'success', files_total: 0, files_skipped: 2 });
+      // The second import fetched nothing.
+      expect(fetchedFiles(calls)).toHaveLength(2);
     } finally {
       await worker.stop();
+      setRunner(null);
       restore();
     }
   }, 60_000);

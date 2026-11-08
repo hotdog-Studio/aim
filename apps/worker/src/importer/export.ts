@@ -77,31 +77,51 @@ function sidecarBytes(st: JobState, sidecars: readonly string[] | undefined, opt
   return (sidecars ?? []).reduce((sum, relpath) => sum + (option || isEssentialSidecar(relpath) ? (st.sidecarSources.get(relpath)?.size ?? 0) : 0), 0);
 }
 
+const sizeOf = (from: string): number => {
+  try {
+    return statSync(from).size;
+  } catch {
+    return 0;
+  }
+};
+
 /**
  * The sizes of the sidecars transforms made for `files` (R537), in the work dir. Every exporter that copies sidecars at all copies
- * these whatever its option says; a file that is gone counts nothing (its copy will warn).
+ * these whatever its option says; one that sends the first `.xmp` as the asset's sidecar data (`xmpOnly`, Immich) counts that
+ * one alone. A file that is gone counts nothing (its copy will warn).
  */
-function derivedBytes(files: readonly MediaFile[]): number {
-  return files.reduce(
-    (sum, file) =>
-      sum +
-      (file.derivedSidecars ?? []).reduce((inner, from) => {
-        try {
-          return inner + statSync(from).size;
-        } catch {
-          return inner;
-        }
-      }, 0),
-    0,
-  );
+function derivedBytes(files: readonly MediaFile[], xmpOnly = false): number {
+  return files.reduce((sum, file) => {
+    const made = file.derivedSidecars ?? [];
+    const sent = xmpOnly ? made.filter((p) => path.extname(p).toLowerCase() === '.xmp').slice(0, 1) : made;
+    return sum + sent.reduce((inner, from) => inner + sizeOf(from), 0);
+  }, 0);
 }
 
-/** A file's size with its sidecars' as an instance with this option copies them (the sidecars are on the original only). */
-const fileBytes = (st: JobState, file: MediaFile, option: boolean | undefined): number =>
-  file.size + sidecarBytes(st, file.sidecars, option) + (option === undefined ? 0 : derivedBytes([file]));
+/**
+ * What an instance counts of a file's sidecars: its `sidecars` option (`option`, undefined when the exporter has none), and
+ * whether it sends the derived `.xmp` as sidecar data though it has no such option (291).
+ */
+interface SidecarCount {
+  readonly option: boolean | undefined;
+  readonly xmpOnly: boolean;
+}
 
-const itemBytes = (st: JobState, items: Item[], option: boolean | undefined): number =>
-  items.reduce((sum, i) => sum + fileBytes(st, i.file, option), 0);
+/** Exporter types that send a transform's `.xmp` with the asset (Immich's `sidecarData`) though they copy no sidecar files. */
+const sendsDerivedXmp = (st: JobState, instance: ExporterInstance): boolean =>
+  (st.deps.plugins.exporters.get(instance.type) as { sendsDerivedXmp?: unknown } | undefined)?.sendsDerivedXmp === true;
+
+const sidecarCount = (st: JobState, instance: ExporterInstance): SidecarCount => {
+  const option = sidecarOption(st, instance);
+  return { option, xmpOnly: option === undefined && sendsDerivedXmp(st, instance) };
+};
+
+/** A file's size with its sidecars' as an instance with this count copies or sends them (the sidecars are on the original only). */
+const fileBytes = (st: JobState, file: MediaFile, { option, xmpOnly }: SidecarCount): number =>
+  file.size + sidecarBytes(st, file.sidecars, option) + (option === undefined && !xmpOnly ? 0 : derivedBytes([file], xmpOnly));
+
+const itemBytes = (st: JobState, items: Item[], count: SidecarCount): number =>
+  items.reduce((sum, i) => sum + fileBytes(st, i.file, count), 0);
 
 /**
  * The bytes of `p`'s sidecars the job moves, for its totals (`bytes_total`, the live total): the optional ones count
@@ -136,7 +156,7 @@ export async function exportPhase(st: JobState, card: MountedCard): Promise<void
     owing.map(async (instance): Promise<Prepared> => ({
       instance,
       // Computed after the transforms, so the free-space check counts the derived files (R127).
-      ready: await prepare(st, card, instance, itemBytes(st, itemsOf(exportable(st, instance.id)), sidecarOption(st, instance))),
+      ready: await prepare(st, card, instance, itemBytes(st, itemsOf(exportable(st, instance.id)), sidecarCount(st, instance))),
     })),
   );
   if (!st.token.cancelled) failIfNoneCanRun(st, prepared);
@@ -224,7 +244,7 @@ async function runInstance(st: JobState, card: MountedCard, { instance, ready }:
   if (thrown !== undefined) st.log('error', `Exporter "${instance.name}" (${instance.id}) stopped: ${thrown}`);
   const unreported = items.filter((i) => !reported.has(i.file));
   recordFailures(st, card, instance, unreported, thrown ?? 'No result from exporter');
-  st.progress.writeOff(instance.id, itemBytes(st, unreported, sidecarOption(st, instance)));
+  st.progress.writeOff(instance.id, itemBytes(st, unreported, sidecarCount(st, instance)));
   await finishJob(st, instance, ready, results);
   const failed = items.some(({ p }) => p.results.some((r) => r.exporter_id === instance.id && r.status === 'failed'));
   st.progress.status(instance.id, failed ? 'failed' : 'done');
@@ -418,7 +438,7 @@ function recordResult(
     file.path = r.file.path;
     file.checksum ??= r.file.checksum;
   }
-  st.progress.reported(instance.id, fileBytes(st, file, sidecarOption(st, instance)), r.status !== 'failed');
+  st.progress.reported(instance.id, fileBytes(st, file, sidecarCount(st, instance)), r.status !== 'failed');
   if (isCardReadError(item, instance.id, r)) markReadError(st, p, r.error ?? READ_ERROR_PREFIX);
   else settleIfComplete(st, card, p);
 }
@@ -466,7 +486,7 @@ function recordFailures(
 function reportUnusable(st: JobState, instance: ExporterInstance, items: Item[], error: string): void {
   st.log('error', `Exporter "${instance.name}" (${instance.id}) skipped: ${error}`);
   notifyJob(st, 'system.error', `Exporter "${instance.name}" (${instance.id}): ${error}`);
-  st.progress.writeOff(instance.id, itemBytes(st, items, sidecarOption(st, instance)));
+  st.progress.writeOff(instance.id, itemBytes(st, items, sidecarCount(st, instance)));
   st.progress.status(instance.id, 'failed');
 }
 

@@ -102,12 +102,6 @@ describe('sidecarSources', () => {
     expect([plain[1], collided[1]]).toEqual([path.resolve('out', 'C0001S03.MP4'), path.resolve('out', 'C0001S03_2.MP4')]);
   });
 
-  it('takes the suffix the caller knows over any reading of the names (482)', () => {
-    const source = path.join(card, 'CLIP', 'C0001.MP4');
-    const from = sidecarSources({ ...clip('CLIP/C0001.MP4', { path: path.resolve('out', 'RENAMED.MP4'), sourcePath: source }), suffix: '_7' }, 'SUB/C0001S03.MP4');
-    expect(from[1]).toBe(path.resolve('out', 'C0001S03_7.MP4'));
-  });
-
   it('looks beside a renamed copy under its stem for a same-folder, same-stem sidecar (R17)', () => {
     const moved = path.resolve('prev', 'RENAMED_1.ARW');
     expect(sidecarSources(clip('DCIM/100/DSC.ARW', { path: moved }), 'DCIM/100/DSC.xmp')[0]).toBe(path.resolve('prev', 'RENAMED_1.xmp'));

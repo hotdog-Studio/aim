@@ -9,7 +9,7 @@ import { isUploadVolume } from '@aim/core/upload';
 import { parseRules } from './devices.ts';
 import type { DeviceManager } from './devices.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
-import { keepSidecarSources, listsSidecars } from './importer/state.ts';
+import { keepSidecarSources, leftSupportLine, listsSidecars } from './importer/state.ts';
 import { instancesCopyingAll, instancesLeavingSupport } from './importer/takes.ts';
 import type { JobState, MountedCard, PendingFile, RetryPlan } from './importer/state.ts';
 import type { JobQueue } from './jobs.ts';
@@ -116,11 +116,17 @@ function enabledInstanceIds(db: Db, jobId: number, app: AppSettings): string[] {
   return resolveSettings(app, parseRules(row?.rules)).exporters.map((i) => i.id);
 }
 
+/** A merged file as a member's row names it, `<relpath> (<variant>)`, without the variant. */
+const mergedRelpath = (into: string): string => into.replace(/ \([a-z0-9_-]+\)$/, '');
+
 /**
  * The members a merge settled `skipped` / `merged` into each retryable row, in `jobId` or a job it retries (R581). A merged
- * member's row names the merged file (`<relpath> (<variant>)`), which sits on the group's first file's row and shares its
- * path up to the extension (or is its relpath as is); the rows naming one merged file are one group's members, and the
- * largest such group counts. A type that names its merged file otherwise is not found: the retry then logs no warn.
+ * member's row names the merged file (`<relpath> (<variant>)`), which sits on the group's first file's row: its relpath as is when
+ * the merged file has the first file's format, else the first file's path with the merged file's extension. A row whose relpath
+ * is a merged file's own is its first file; only when no retryable row is, does the path up to the extension find it (a RAW first
+ * file merged into a JPEG), and then a row that shares just that stem (the RAW's JPEG pair) is no match when another row is
+ * the exact one. The rows naming one merged file are one group's members, and the largest such group counts. A type that names
+ * its merged file otherwise is not found: the retry then logs no warn.
  */
 function mergedMembers(db: Db, jobId: number, rows: JobFileRow[]): Map<number, number> {
   const named = db
@@ -132,10 +138,15 @@ function mergedMembers(db: Db, jobId: number, rows: JobFileRow[]): Map<number, n
   for (const { into } of named) if (into !== null) members.set(into, (members.get(into) ?? 0) + 1);
   const counts = new Map<number, number>();
   if (members.size === 0) return counts;
+  const relpaths = new Set(rows.map((row) => row.relpath));
   for (const row of rows) {
     const relpath = row.relpath ?? '';
     const stem = `${relpath.slice(0, relpath.length - path.posix.extname(relpath).length)}.`;
-    const most = Math.max(0, ...[...members].filter(([into]) => into.startsWith(stem)).map(([, n]) => n));
+    const groups = [...members].filter(([into]) => {
+      const merged = mergedRelpath(into);
+      return merged === relpath || (merged.startsWith(stem) && !relpaths.has(merged));
+    });
+    const most = Math.max(0, ...groups.map(([, n]) => n));
     if (most > 0) counts.set(row.id, most);
   }
   return counts;
@@ -345,7 +356,7 @@ export async function retryInventory(st: JobState, card: MountedCard, plan: Retr
   st.log('info', `Retrying ${pending.length} files: ${missing} missing from card`);
   for (const instance of instancesLeavingSupport(card.instances, st.deps.plugins)) {
     const n = left.get(instance.id) ?? 0;
-    if (n > 0) st.log('info', `${instance.name}: support files are copied only by a card-mirror layout; ${n} skipped`);
+    if (n > 0) st.log('info', leftSupportLine(instance.name, n));
   }
   return pending;
 }

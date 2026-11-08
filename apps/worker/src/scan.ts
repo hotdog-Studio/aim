@@ -6,6 +6,8 @@ import type { MediaKind } from '@aim/core/media';
 import type { SourceFile, SourceSession } from '@aim/core/plugins';
 import { RULES_BY_EXT, pairedExtensions, stemKey } from './scan-pairing.ts';
 import type { PairingRule } from './scan-pairing.ts';
+import { isTopLevel, markAllSupport } from './scan-support.ts';
+import type { CardShape } from './scan-support.ts';
 import { compareCodeUnits, isHiddenPath } from './sources/walk.ts';
 
 export type Classification =
@@ -313,58 +315,6 @@ function dueInstances(f: SourceFile, copying: readonly string[], opts: ClassifyO
   return copying.filter((id) => exporters?.has(id) !== true);
 }
 
-/** A file at the volume's top level, beside its folders. */
-const isTopLevel = (f: SourceFile): boolean => !f.relpath.includes('/');
-
-/**
- * Whether the volume has a camera root at its top level (a folder of `CAMERA_ROOTS`, or a RED `.RDM` folder): only then are
- * its top-level files part of the card (R522), like a P2 card's `LASTCLIP.TXT` beside `CONTENTS`.
- */
-const hasTopLevelRoot = (files: readonly SourceFile[]): boolean => files.some((f) => !isTopLevel(f) && isCameraPath(f.relpath));
-
-/**
- * The folder holding the camera root that `relpath` lies under, below the volume's top level: a card copied into a drop
- * folder's subfolder (`holiday/DCIM/…`) has `holiday` for its top level (decision 4). Undefined when no folder above the file
- * holds a root, and for a file under a root at the volume's own top level.
- */
-function nestedCardBase(relpath: string): string | undefined {
-  const segments = relpath.split('/');
-  for (let at = 1; at < segments.length - 1; at++) {
-    if (isCameraPath(segments.slice(at).join('/'))) return segments.slice(0, at).join('/');
-  }
-  return undefined;
-}
-
-/** The folder a file is in (`.` is not used: a top-level file has none). */
-const folderOfPath = (relpath: string): string => relpath.slice(0, Math.max(relpath.lastIndexOf('/'), 0));
-
-/**
- * What puts a file in its card, so an unclaimed one is support: the camera roots, the volume's top-level files when it has a
- * root there (R522), and for a drop folder the files under, and beside, a root below its top level (decision 4).
- */
-function cardMembership(files: readonly ScannedFile[], nested: boolean): (f: ScannedFile) => boolean {
-  const topLevel = hasTopLevelRoot(files);
-  const bases = new Set(nested ? files.flatMap((f) => nestedCardBase(f.relpath) ?? []) : []);
-  return (f) =>
-    isCameraPath(f.relpath) ||
-    (topLevel && isTopLevel(f)) ||
-    (nested && (nestedCardBase(f.relpath) !== undefined || bases.has(folderOfPath(f.relpath))));
-}
-
-/**
- * Marks the files that belong to the card (`inCard`) that nothing else claimed (still `ignored` / `file_type` after the
- * sidecars were attached: not media, not a sidecar, not hidden) as support (R482). They stay `ignored`; `support.due` says
- * which of the instances that copy every file (`copying`) still lack them.
- */
-function markSupport(files: ScannedFile[], copying: readonly string[], opts: ClassifyOptions, inCard: (f: ScannedFile) => boolean): void {
-  for (const f of files) {
-    const c = f.classification;
-    if (c.status !== 'ignored' || c.reason !== 'file_type' || !inCard(f)) continue;
-    f.classification = { status: 'ignored', reason: 'support' };
-    f.support = { due: dueInstances(f, copying, opts) };
-  }
-}
-
 /**
  * A top-level file outside the camera roots whose extension some pairing rule matches: it is kept aside, and joins the
  * scan only if it turns out to belong to a clip inside them (a Blackmagic card's `.sidecar`, whose name no root holds).
@@ -387,31 +337,6 @@ function keepAside(f: SourceFile, opts: ClassifyOptions, aside: Aside): void {
   const entry = scanEntry(f, opts);
   aside.topLevel.push(entry);
   if (couldPairInside(f)) aside.outside.push(entry);
-}
-
-/** How a scan decides what is part of the card. */
-interface CardShape {
-  /** With "Only camera folders" off, every file of the card is (decision 3). */
-  wholeTree: boolean;
-  /** A drop folder: a subfolder holding a camera root is a card of its own (decision 4). */
-  nested: boolean;
-}
-
-/**
- * The support pass over a finished scan: the files in the camera roots, and, when the volume has a camera root at its
- * top level, the top-level files beside them; with `wholeTree` every file. Returns the aside entries that turned out to be
- * support (they join the scan).
- */
-function markAllSupport(files: ScannedFile[], topLevel: ScannedFile[], copying: readonly string[], opts: ClassifyOptions, shape: CardShape): ScannedFile[] {
-  if (shape.wholeTree) {
-    markSupport(files, copying, opts, () => true);
-    return [];
-  }
-  const inCard = cardMembership(files, shape.nested);
-  markSupport(files, copying, opts, inCard);
-  if (!hasTopLevelRoot(files)) return [];
-  markSupport(topLevel, copying, opts, () => true);
-  return topLevel.filter((f) => f.support !== undefined);
 }
 
 /** The listing reports the card root itself (`.`) as unreadable: nothing on the card can be trusted. */
@@ -460,7 +385,8 @@ export async function scanVolume(
   }
   files.sort((a, b) => compareCodeUnits(a.relpath, b.relpath));
   const joined = attachSidecars(files, opts.extensions, opts.sidecars, aside.outside);
-  const asSupport = opts.supportInstances === undefined ? [] : markAllSupport(files, aside.topLevel, opts.supportInstances, entryOpts, shape);
+  const copying = opts.supportInstances;
+  const asSupport = copying === undefined ? [] : markAllSupport(files, aside.topLevel, (f) => dueInstances(f, copying, entryOpts), shape);
   const extra = [...joined, ...asSupport];
   return extra.length === 0 ? files : [...files, ...extra].sort((a, b) => compareCodeUnits(a.relpath, b.relpath));
 }
