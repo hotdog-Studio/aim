@@ -256,6 +256,13 @@ describe('timelapse transformer', () => {
     await expect(stat(out.replace(/\.mp4$/, '.txt'))).rejects.toThrow();
   });
 
+  it('fails the run when a frame is gone, without running ffmpeg (the concat demuxer would skip it)', async () => {
+    const group = await frames(30);
+    await rm(group[7]!.path);
+    await expect(run(make(), group)).rejects.toThrow(/ENOENT/);
+    expect(calls).toEqual([]);
+  });
+
   it('yields no video after the job was cancelled, and leaves nothing behind', async () => {
     encode = async (call) => {
       await writeFile(call.args.at(-1)!, 'half');

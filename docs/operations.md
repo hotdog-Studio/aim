@@ -1047,8 +1047,9 @@ ignores; set the gap by hand for those. **Keep original** is on by default and s
 off, the frames are replaced for the exporters by the video (their rows read "skipped, merged") and the pictures exist only on the
 card.
 
-**Progress and failure.** The job's bar advances as ffmpeg works; a cancel stops it and removes the half-made video. A run ffmpeg cannot
-encode (a frame it cannot decode) fails all its files: the originals go on and the job ends `partial`. The list ffmpeg reads is
+**Progress and failure.** The job's bar advances as ffmpeg works; a cancel stops it and removes the half-made video. A run with a
+picture missing or unreadable, or one ffmpeg cannot encode, fails all its files: the originals go on and the job ends `partial`
+(a corrupt picture that still opens may be skipped by ffmpeg, so check the frame count as below). The list ffmpeg reads is
 `<work dir>/timelapse-<instance>/…/<name>.timelapse.txt`, removed when the encode ends.
 
 **What to check on your own files.** Run one timelapse card through it and play the video: the frame count should be the number of

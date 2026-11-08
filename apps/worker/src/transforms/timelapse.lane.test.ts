@@ -95,7 +95,7 @@ describe.skipIf(!HAS_FFMPEG)('the timelapse transform against the real ffmpeg', 
     expect(ctx.logs.some((l) => l.includes('left as it is'))).toBe(true);
   });
 
-  it('fails with ffmpeg\'s message when a frame cannot be read, and leaves no half-written video', async () => {
+  it('fails when a frame is gone, and leaves no video (ffmpeg\'s concat demuxer alone would skip it and exit 0)', async () => {
     const paths = await makeFrames(path.join(dir, 'broken'), 30);
     const frames = await group(paths);
     await rm(paths[3]!, { force: true });
@@ -106,7 +106,7 @@ describe.skipIf(!HAS_FFMPEG)('the timelapse transform against the real ffmpeg', 
       (async () => {
         for await (const out of transformer.transform(frames, ctx)) void out;
       })(),
-    ).rejects.toThrow(/ffmpeg/);
+    ).rejects.toThrow(/ENOENT|no such file/i);
     await expect(stat(path.join(ctx.workDir, 'timelapse-lane', 'DCIM', '100CANON', 'JPG', 'original', 'IMG_0001.timelapse.mp4'))).rejects.toThrow();
   });
 });

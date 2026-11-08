@@ -1,4 +1,4 @@
-import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
+import { access, mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
@@ -159,6 +159,8 @@ async function derive(job: Job, group: readonly MediaFile[], ctx: ExportContext)
     for (const file of group) ctx.progress(file.size, file.relpath);
     return undefined;
   }
+  // ffmpeg's concat demuxer skips a missing entry and exits 0 (proven in the Linux lane): a run with a frame gone fails here instead.
+  await Promise.all(frames.map((f) => access(f.path)));
   const out = outputPath(first, ctx, job.instanceId);
   await mkdir(path.dirname(out), { recursive: true });
   await rm(out, { force: true });
