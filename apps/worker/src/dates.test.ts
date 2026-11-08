@@ -298,3 +298,48 @@ describe('endExiftool', () => {
     expect(r?.taken?.hour).toBe(14);
   });
 });
+
+describe('readDates body', () => {
+  const tagsRead = (tags: Record<string, unknown>) => async (): Promise<Tags> => tags as unknown as Tags;
+  const bodyOf = async (tags: Record<string, unknown>): Promise<string | undefined> => {
+    const [r] = await readDates([{ path: 'x', mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'UTC', read: tagsRead(tags) });
+    return r?.body;
+  };
+
+  it('is the serial number the file carries', async () => {
+    expect(await bodyOf({ Make: 'SONY', Model: 'ILCE-9M3', SerialNumber: '3012345' })).toBe('3012345');
+  });
+
+  it('takes the first serial tag present, in the order SerialNumber, BodySerialNumber, InternalSerialNumber, CameraSerialNumber', async () => {
+    const all = { CameraSerialNumber: 'd', InternalSerialNumber: 'c', BodySerialNumber: 'b', SerialNumber: 'a' };
+    expect(await bodyOf(all)).toBe('a');
+    expect(await bodyOf({ ...all, SerialNumber: undefined })).toBe('b');
+    expect(await bodyOf({ ...all, SerialNumber: undefined, BodySerialNumber: undefined })).toBe('c');
+    expect(await bodyOf({ ...all, SerialNumber: undefined, BodySerialNumber: undefined, InternalSerialNumber: undefined })).toBe('d');
+  });
+
+  it('reads a serial exiftool returned as a number, and ignores a blank one', async () => {
+    expect(await bodyOf({ SerialNumber: 4012345 })).toBe('4012345');
+    expect(await bodyOf({ SerialNumber: '  ', BodySerialNumber: 'b' })).toBe('b');
+    expect(await bodyOf({ SerialNumber: '   ' })).toBeUndefined();
+  });
+
+  it('is absent when the file carries a make and model but no serial (they do not identify a body)', async () => {
+    expect(await bodyOf({ Make: 'DJI', Model: 'DJI Mini 4' })).toBeUndefined();
+  });
+
+  it('is absent when the file carries nothing', async () => {
+    expect(await bodyOf({})).toBeUndefined();
+  });
+
+  it('is absent when the reader rejects', async () => {
+    const read = (): Promise<Tags> => Promise.reject(new Error('boom'));
+    const [r] = await readDates([{ path: 'x', mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'UTC', read });
+    expect(r?.body).toBeUndefined();
+  });
+
+  it('is read for a file with no capture date as well (it takes its mtime)', async () => {
+    const [r] = await readDates([{ path: 'x', mtime: MTIME_2024 }], { clockOffsetMs: 0, tz: 'UTC', read: tagsRead({ SerialNumber: '9' }) });
+    expect(r).toMatchObject({ source: 'mtime', body: '9' });
+  });
+});

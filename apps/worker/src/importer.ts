@@ -17,6 +17,7 @@ import type { FileDates } from './dates.ts';
 import { parseRules } from './devices.ts';
 import { messageOf } from './errors.ts';
 import { freeBytes } from './fsutil.ts';
+import { duplicatesPhase } from './importer/duplicates.ts';
 import { bytesOf, exportPhase, jobContext, sidecarCounter } from './importer/export.ts';
 import { finishPhase } from './importer/finish.ts';
 import { JobProgress } from './importer/progress.ts';
@@ -54,6 +55,7 @@ export function buildMediaFile(s: ScannedFile, d: FileDates, localPath: string, 
   }
   if (d.camera !== undefined) file.camera = d.camera;
   if (d.make !== undefined) file.make = d.make;
+  if (d.body !== undefined) file.body = d.body;
   if (s.sidecars.length > 0) file.sidecars = [...s.sidecars];
   if (s.cameraProxy !== undefined) file.cameraProxy = s.cameraProxy;
   if (s.support !== undefined) file.support = true;
@@ -479,7 +481,9 @@ async function transformPhase(st: JobState, card: MountedCard): Promise<void> {
     for (const p of dated) p.outputs = byRow.get(p.rowId) ?? [];
     // The live byte total now counts what the exporters get, derived files included.
     const extra = sidecarCounter(st, card);
-    const bytes = st.pending.reduce((sum, p) => sum + (p.outputs === undefined ? p.scanned.size : bytesOf(p.outputs)) + extra(p), 0);
+    // A duplicate moves nothing.
+    const bytesOfRow = (p: PendingFile): number => (p.outputs === undefined ? p.scanned.size : bytesOf(p.outputs)) + extra(p);
+    const bytes = st.pending.reduce((sum, p) => sum + (p.duplicate === undefined ? bytesOfRow(p) : 0), 0);
     st.progress.totals(countedFiles(st.pending).length, bytes);
   }
   const nameOf = (id: string): string => transforms.find((t) => t.id === id)?.name ?? id;
@@ -495,6 +499,7 @@ const PHASES: ReadonlyArray<(st: JobState, card: MountedCard) => Promise<void>> 
   scanPhase,
   downloadPhase,
   datesPhase,
+  duplicatesPhase,
   transformPhase,
   exportPhase,
 ];

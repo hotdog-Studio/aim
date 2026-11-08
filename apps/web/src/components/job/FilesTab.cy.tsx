@@ -497,6 +497,23 @@ describe('<FilesTab>', () => {
     cy.get('#file-9').should('contain.text', 'No exporter of this job takes this kind of file.').and('not.contain.text', 'Immich');
   });
 
+  it('says in its details which file a duplicate is identical to, in this job or an earlier one', () => {
+    const inJob = file({ id: 10, relpath: 'DCIM/200A/IMG_0001.JPG', status: 'skipped', reason: 'duplicate', error: 'DCIM/100A/IMG_0001.JPG', previous_job_id: null });
+    const earlier = file({ id: 11, relpath: 'DCIM/100B/IMG_0001.JPG', status: 'skipped', reason: 'duplicate', error: 'DCIM/100A/IMG_0001.JPG (job 3)', previous_job_id: 3 });
+    cy.intercept(FILES, { body: page([inJob, earlier]) });
+    cy.intercept({ method: 'GET', pathname: '/api/jobs/1/files/10' }, { body: inJob }).as('inJob');
+    cy.intercept({ method: 'GET', pathname: '/api/jobs/1/files/11' }, { body: earlier }).as('earlier');
+    mountTab();
+    cy.get('#file-10').contains('See details…').click();
+    cy.wait('@inJob');
+    cy.get('#file-10').should('contain.text', 'Identical to DCIM/100A/IMG_0001.JPG in this job').and('not.contain.text', 'already imported');
+    cy.get('#file-11').contains('See details…').click();
+    cy.wait('@earlier');
+    cy.get('#file-11').should('contain.text', 'Identical to DCIM/100A/IMG_0001.JPG (job 3), already imported');
+    // The twin's name is no error: the detail does not show it in the failure style.
+    cy.get('#file-11 p.font-mono').should('not.exist');
+  });
+
   it('shows a failed detail fetch inline', () => {
     cy.intercept(FILES, { body: page([file()]) });
     cy.intercept({ method: 'GET', pathname: '/api/jobs/1/files/7' }, { statusCode: 404, body: { error: 'File not found' } });

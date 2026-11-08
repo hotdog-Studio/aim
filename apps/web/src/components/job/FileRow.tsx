@@ -131,9 +131,18 @@ function FileDetail({ file, exporters }: Readonly<{ file: JobFileItem; exporters
           </tbody>
         </table>
       )}
-      {file.error && <p className={`font-mono whitespace-pre-wrap ${ERROR}`}>{file.error}</p>}
+      {file.error && file.reason !== 'duplicate' && <p className={`font-mono whitespace-pre-wrap ${ERROR}`}>{file.error}</p>}
     </div>
   );
+}
+
+/**
+ * Why a duplicate was skipped: its row's `error` names the file it is identical to, with the job (`<path> (job 12)`) when an
+ * earlier job imported that one, which `previous_job_id` also tells.
+ */
+function duplicateText(item: JobFileItem): string {
+  const twin = item.error ?? 'another file';
+  return item.previous_job_id === null ? `Identical to ${twin} in this job` : `Identical to ${twin}, already imported`;
 }
 
 /**
@@ -185,6 +194,7 @@ export function FileRow({ item, exporters }: Readonly<{ item: JobFileItem; expor
             </p>
           )}
           {item.reason === 'not_taken' && <p>No exporter of this job takes this kind of file.</p>}
+          {item.reason === 'duplicate' && <p>{duplicateText(item)}</p>}
           {detail && <FileDetail file={detail} exporters={exporters} />}
           {!detail && !error && <p className={MUTED}>Loading…</p>}
           {error && (

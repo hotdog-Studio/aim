@@ -92,6 +92,10 @@ export interface PendingFile {
   readonly only?: readonly string[];
   /** The instances whose exporter type takes the file's kind (R474); undefined = every instance takes it. */
   readonly takers?: readonly string[];
+  /** The file's xxh128 when the duplicate check had to read it (a same-size candidate); recorded in the dedupe index. */
+  hash?: string;
+  /** Set when the file's content is identical to one already imported from the same camera body: it is skipped, never copied. */
+  duplicate?: { readonly of: string; readonly job?: number };
 }
 
 /** What the mounting phase established. */
@@ -190,12 +194,21 @@ export function settleFile(st: JobState, p: PendingFile, status: FinalFileStatus
     .update(jobFiles)
     .set({
       ...rowStatus(p, status),
-      checksum: p.media?.checksum ?? null,
+      checksum: p.media?.checksum ?? p.hash ?? null,
       error: failureText(p.results) ?? fallback ?? null,
     })
     .where(eq(jobFiles.id, p.rowId))
     .run();
   if (status !== 'imported' && status !== 'skipped') return;
+  indexImported(st, p);
+  if (status === 'imported' && !isSupport(p)) st.progress.fileImported();
+}
+
+/**
+ * The file's key in the dedupe index, with the xxh128 and the camera body it is known by (Decision 5): the checksum an
+ * exporter or the duplicate check produced, else none (the finish may add it); a support file has no body.
+ */
+export function indexImported(st: JobState, p: PendingFile): void {
   st.deps.db
     .insert(importedFiles)
     .values({
@@ -205,10 +218,11 @@ export function settleFile(st: JobState, p: PendingFile, status: FinalFileStatus
       mtime: p.scanned.mtime,
       job_id: st.job.id,
       imported_at: st.now().toISOString(),
+      checksum: p.media?.checksum ?? p.hash ?? null,
+      body: isSupport(p) ? null : (p.media?.body ?? null),
     })
     .onConflictDoNothing()
     .run();
-  if (status === 'imported' && !isSupport(p)) st.progress.fileImported();
 }
 
 /**

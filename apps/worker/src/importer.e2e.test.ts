@@ -195,6 +195,8 @@ describe('drop folder', () => {
   async function addSecondVideo(folder: string): Promise<void> {
     const file = path.join(folder, 'REC002.MP4');
     await copyFile(SECOND_VIDEO, file);
+    // A `free` box after the movie: a clip of other content than the first, which the fixture clips all share (Decision 5).
+    await appendFile(file, Buffer.concat([Buffer.from([0, 0, 0, 14]), Buffer.from('freesecond')]));
     await utimes(file, SECOND_VIDEO_AT, SECOND_VIDEO_AT);
   }
 

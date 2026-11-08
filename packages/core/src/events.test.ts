@@ -23,6 +23,9 @@ describe('FILE_REASONS', () => {
   it('has a reason for a file no exporter instance takes the kind of', () => {
     expect(FILE_REASONS).toContain('not_taken');
   });
+  it('has a reason for a file identical to one already imported from the same camera body', () => {
+    expect(FILE_REASONS).toContain('duplicate');
+  });
 });
 
 describe('request schemas', () => {

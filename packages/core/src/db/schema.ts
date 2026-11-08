@@ -160,10 +160,15 @@ export const importedFiles = sqliteTable(
     mtime: integer('mtime').notNull(),
     job_id: integer('job_id'),
     imported_at: text('imported_at'),
+    /** The file's xxh128 (hex) when known; null on a row from before migration 0009, which never matches a duplicate. */
+    checksum: text('checksum'),
+    /** The camera body: the file's EXIF serial number when it carried one; null otherwise (make and model do not identify a body). */
+    body: text('body'),
   },
   (t) => [
     primaryKey({ columns: [t.volume_id, t.relpath, t.size, t.mtime] }),
     index('ix_imported_files_volume').on(t.volume_id),
+    index('ix_imported_files_body_size').on(t.body, t.size),
   ],
 );
 

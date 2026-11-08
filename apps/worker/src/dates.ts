@@ -9,6 +9,12 @@ export interface FileDates {
   source: 'exif' | 'mtime';
   camera?: string;
   make?: string;
+  /**
+   * The camera body (Decision 5, R552): the serial number the file carries, the first of `SerialNumber`, `BodySerialNumber`,
+   * `InternalSerialNumber` and `CameraSerialNumber`; absent when it has none (make and model do not identify a body).
+   * Identical content from one body is a duplicate, across jobs too.
+   */
+  body?: string;
   suspicious: boolean;
 }
 
@@ -104,6 +110,21 @@ function takenWallClock(dt: ExifDateTime, tags: Tags, tz?: string): WallClock {
 
 const text = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined);
 
+/** The serial tags, the first present winning: an EXIF body serial, a maker note's, an internal one, a camera's. */
+const SERIAL_TAGS = ['SerialNumber', 'BodySerialNumber', 'InternalSerialNumber', 'CameraSerialNumber'] as const;
+
+/** A serial exiftool may hand back as a number (an all-digit one) or a string. */
+const serialText = (v: unknown): string | undefined => (typeof v === 'number' && Number.isFinite(v) ? String(v) : text(v));
+
+/** The first serial tag that holds a value. */
+function serialOf(tags: Tags): string | undefined {
+  for (const name of SERIAL_TAGS) {
+    const serial = serialText((tags as Record<string, unknown>)[name]);
+    if (serial !== undefined) return serial;
+  }
+  return undefined;
+}
+
 /** Capture dates and camera info per file, in input order. A file exiftool cannot read falls back to mtime. */
 export async function readDates(
   files: Array<{ path: string; mtime: number }>,
@@ -122,7 +143,12 @@ export async function readDates(
         }
         const camera = text(tags.Model);
         const make = text(tags.Make);
-        const extra = { ...(camera === undefined ? {} : { camera }), ...(make === undefined ? {} : { make }) };
+        const body = serialOf(tags);
+        const extra = {
+          ...(camera === undefined ? {} : { camera }),
+          ...(make === undefined ? {} : { make }),
+          ...(body === undefined ? {} : { body }),
+        };
         const dt = exifDate(tags);
         if (dt !== undefined) {
           const taken = applyOffset(takenWallClock(dt, tags, opts.tz), opts.clockOffsetMs);

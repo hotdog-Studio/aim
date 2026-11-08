@@ -46,7 +46,8 @@ const dji = (n: number): FileSpec => ({
 const bigFile = (n: number): FileSpec => ({
   path: `DCIM/100BIG/BIG_${String(n).padStart(4, '0')}.JPG`,
   mtime: OCT_23,
-  jpeg: { tags: { DateTimeOriginal: '2026:10:23 10:00:00' }, size: 2 * MIB },
+  // Told apart by content (the padding fixes the size): the importer skips a file identical to another of its job (Decision 5).
+  jpeg: { tags: { DateTimeOriginal: '2026:10:23 10:00:00', ImageDescription: `big ${n}` }, size: 2 * MIB },
 });
 
 /** Untagged, so no exiftool run: the mtime dates it. */
@@ -99,7 +100,8 @@ export const CARDS: Record<string, CardSpec> = {
   'pair-sidecar': {
     purpose: 'A RAW+JPEG pair with an XMP sidecar: pairing and sidecar handling.',
     files: [
-      { path: 'DCIM/100MSDCF/DSC.ARW', mtime: OCT_23, jpeg: { tags: sonyTags(1) } },
+      // Not byte-identical to its JPEG: the importer skips a file identical to another of its job (Decision 5).
+      { path: 'DCIM/100MSDCF/DSC.ARW', mtime: OCT_23, jpeg: { tags: { ...sonyTags(1), ImageDescription: 'raw' } } },
       { path: 'DCIM/100MSDCF/DSC.JPG', mtime: OCT_23, jpeg: { tags: sonyTags(1) } },
       { path: 'DCIM/100MSDCF/DSC.xmp', mtime: OCT_23, bytes: '<x:xmpmeta xmlns:x="adobe:ns:meta/"/>' },
     ],

@@ -1,5 +1,6 @@
-import { eq } from 'drizzle-orm';
-import { exportResults, jobFiles, jobs } from '@aim/core/db';
+import { and, eq, isNull } from 'drizzle-orm';
+import pLimit from 'p-limit';
+import { exportResults, importedFiles, jobFiles, jobs } from '@aim/core/db';
 import type { JobFileRow } from '@aim/core/db';
 import type { JobStatus } from '@aim/core/events';
 import type { NotifyEventName } from '@aim/core/notifications';
@@ -7,10 +8,11 @@ import type { MediaFile } from '@aim/core/plugins';
 import { counterColumns, countsFromRows, fileStatusFrom, finalStatus } from '../counters.ts';
 import type { Counts } from '../counters.ts';
 import { messageOf } from '../errors.ts';
+import { hashFile } from '../hash.ts';
 import { cancelOutcome } from '../jobs.ts';
 import { sidecarCounter } from './export.ts';
 import { countedFiles, instanceIdsFor, isSupport, notifyJob, resultsOwed, setPhase, settleFile, updateJob } from './state.ts';
-import type { JobState } from './state.ts';
+import type { JobState, PendingFile } from './state.ts';
 
 interface Outcome {
   status: JobStatus;
@@ -25,6 +27,53 @@ function settleRemaining(st: JobState): void {
     const status = fileStatusFrom(p.results, instanceIdsFor(st.card, p), cancelled, resultsOwed(p));
     settleFile(st, p, status, status === 'failed' ? st.fatal : undefined);
   }
+}
+
+/** A file in the dedupe index whose camera body is known but that no exporter hashed and the duplicate check did not read. */
+const lacksChecksum = (p: PendingFile): boolean =>
+  (p.final === 'imported' || p.final === 'skipped') &&
+  !isSupport(p) &&
+  p.media?.body !== undefined &&
+  p.media.checksum === undefined &&
+  p.hash === undefined;
+
+/** Reads the file once for its xxh128 and writes it to the file's two rows; an unreadable file is left without one. */
+async function recordChecksum(st: JobState, p: PendingFile & { media: NonNullable<PendingFile['media']> }): Promise<void> {
+  if (st.token.cancelled) return;
+  try {
+    st.deps.queue.updateView(st.job.id, { current_file: p.scanned.relpath });
+    const hash = (await hashFile(p.media.path, { signal: st.token.signal })).xxh128;
+    p.hash = hash;
+    const { db } = st.deps;
+    db.update(importedFiles)
+      .set({ checksum: hash })
+      .where(
+        and(
+          eq(importedFiles.volume_id, st.job.volumeId),
+          eq(importedFiles.relpath, p.scanned.relpath),
+          eq(importedFiles.size, p.scanned.size),
+          eq(importedFiles.mtime, p.scanned.mtime),
+          isNull(importedFiles.checksum),
+        ),
+      )
+      .run();
+    db.update(jobFiles).set({ checksum: hash }).where(and(eq(jobFiles.id, p.rowId), isNull(jobFiles.checksum))).run();
+  } catch (e) {
+    if (!st.token.cancelled) st.log('warn', `Could not read ${p.scanned.relpath} for its checksum: ${messageOf(e)}`);
+  }
+}
+
+/**
+ * The checksum a later job compares a file of the same camera body against (Decision 5): an exporter that hashes (Folder)
+ * or the duplicate check has given most files theirs; the rest (an rclone or Immich copy) are read once here, with a
+ * body known. Never for a file without one, which no earlier job could match.
+ */
+async function recordChecksums(st: JobState): Promise<void> {
+  const files = st.pending.filter(lacksChecksum).filter((p): p is PendingFile & { media: NonNullable<PendingFile['media']> } => p.media !== undefined);
+  if (files.length === 0 || st.token.cancelled) return;
+  st.log('info', `Reading ${files.length} ${files.length === 1 ? 'file' : 'files'} once more for the checksum that finds a copy of it later`);
+  const limit = pLimit(2);
+  await Promise.all(files.map((p) => limit(() => recordChecksum(st, p))));
 }
 
 async function runAfterExport(st: JobState): Promise<void> {
@@ -135,6 +184,7 @@ export async function finishPhase(st: JobState): Promise<JobStatus> {
   if (ended !== undefined) return keepEnd(st, ended);
   setPhase(st, 'finishing');
   const { rows, counts } = settledCounts(st);
+  await recordChecksums(st);
   const outcome = outcomeOf(st, counts);
   // R120: every file has settled, so the outcome is fixed before the after-export step; a cancel
   // or a pulled card while it runs stops it and leaves the job as its files determined.

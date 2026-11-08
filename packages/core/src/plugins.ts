@@ -13,8 +13,10 @@ import type { AppSettings } from './settings.ts';
  * clip, so a proxy transform can use it instead of encoding one. Derived files have none of these.
  * `support`: a file of the card that is neither media nor a sidecar (Sony's MEDIAPRO.XML, P2's LASTCLIP.TXT); only an
  * exporter with `copy_all_files` is given one, and it lands at its folder on the card (`{card_path}`).
+ * `body`: the camera body the file came from, its EXIF serial number, when it carries one; the importer skips a file whose
+ * content is identical to one already imported from the same body, or from the same job.
  */
-export interface MediaFile { path: string; sourcePath?: string; relpath: string; size: number; mtime: number; taken_at?: string; taken?: WallClock; camera?: string; make?: string; kind: MediaKind; checksum?: string; sha1?: string; fileRowId: number; sidecars?: string[]; cameraProxy?: string; support?: true; derivedFrom?: string; variant?: string }
+export interface MediaFile { path: string; sourcePath?: string; relpath: string; size: number; mtime: number; taken_at?: string; taken?: WallClock; camera?: string; make?: string; body?: string; kind: MediaKind; checksum?: string; sha1?: string; fileRowId: number; sidecars?: string[]; cameraProxy?: string; support?: true; derivedFrom?: string; variant?: string }
 export interface FileResult { file: MediaFile; status: 'done' | 'skipped' | 'failed'; location?: string; verified?: boolean; error?: string }
 /**
  * A `failed` result whose `error` starts with this was caused by reading the source (the card),

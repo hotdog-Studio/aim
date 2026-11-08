@@ -1,0 +1,376 @@
+import { cp, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { and, eq } from 'drizzle-orm';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { exportResults, importedFileExporters, importedFiles, jobFiles, jobs, settings } from '@aim/core/db';
+import type { JobRow } from '@aim/core/db';
+import type { ExporterType, MediaFile, Source, SourceFile, SourceSession } from '@aim/core/plugins';
+import { writeTinyJpeg } from '../../../test/helpers/media.ts';
+import { startWorker } from '../test/harness.ts';
+import { declared } from '../test/helpers/entries.ts';
+import type { TestWorker } from '../test/harness.ts';
+import { walkDir } from './sources/walk.ts';
+
+/**
+ * Identical dual-slot content is skipped (Decision 5, R545): a file whose xxh128 matches a file already imported from the
+ * same camera body, in this job or an earlier one, is `skipped` / `duplicate` at every destination, never a `_1` copy.
+ */
+
+const OCT_23 = '2026:10:23 10:00:00';
+// The serial goes in as XMP-aux:SerialNumber (the tag the tiny JPEG takes); exiftool hands an all-digit one back as a number.
+const BODY_A = { Make: 'SONY', Model: 'ILCE-9M3', 'XMP-aux:SerialNumber': '3012345', DateTimeOriginal: OCT_23 };
+const BODY_B = { Make: 'SONY', Model: 'ILCE-9M3', 'XMP-aux:SerialNumber': '3099999', DateTimeOriginal: OCT_23 };
+/** A tag that tells the scenarios' files apart, so two scenarios never hold byte-identical files of one body. */
+const desc = (d: string): { ImageDescription: string } => ({ ImageDescription: d });
+const BODY_A_ID = '3012345';
+
+interface Instance {
+  id: string;
+  type: string;
+  name: string;
+  order: number;
+  config: Record<string, unknown>;
+}
+
+const folder = (id: string, root: string, order = 0): Instance => ({ id, type: 'folder', name: id, order, config: { root } });
+
+function configure(worker: TestWorker, exporters: Instance[]): void {
+  const doc = { version: 1, general: { auto_import: false }, exporters: exporters.map((e) => ({ enabled: true, ...e })), notifiers: [] };
+  worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
+  worker.settings.reload();
+}
+
+async function importCard(worker: TestWorker, volumeId: string): Promise<JobRow> {
+  const id = await worker.queue.enqueue(volumeId, 'manual', {});
+  await worker.queue.drain();
+  return worker.db.select().from(jobs).where(eq(jobs.id, id)).get()!;
+}
+
+const filesOf = (worker: TestWorker, jobId: number) => worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
+const rowOf = (worker: TestWorker, jobId: number, relpath: string) => filesOf(worker, jobId).find((f) => f.relpath === relpath)!;
+const stateOf = (f: { status: string | null; reason: string | null }): string => (f.reason ? `${f.status}/${f.reason}` : String(f.status));
+
+async function tree(root: string): Promise<string[]> {
+  const entries = await readdir(root, { recursive: true, withFileTypes: true }).catch(() => []);
+  return entries
+    .filter((e) => e.isFile())
+    .map((e) => path.relative(root, path.join(e.parentPath, e.name)).split(path.sep).join('/'))
+    .sort();
+}
+
+/** An exporter that copies nothing and hashes nothing, as a remote or Immich one reports no xxh128. */
+const nohash: ExporterType = {
+  pluginKind: 'exporter',
+  typeId: 'nohash',
+  displayName: 'nohash',
+  config: z.object({}),
+  create: () => ({
+    validate: async () => [],
+    export: async function* (files: MediaFile[]) {
+      for (const f of files) yield { file: f, status: 'done' as const, location: `remote/${path.posix.basename(f.relpath)}` };
+    },
+  }),
+};
+
+const IMG = (dir: string, n = 1): string => `DCIM/${dir}/IMG_000${n}.JPG`;
+
+interface CardFile {
+  relpath: string;
+  tags?: Record<string, string | number>;
+  /** A byte-for-byte copy (mtime too) of this file, `<card>/<relpath>` under the same dir. */
+  copyOf?: string;
+}
+
+/** Writes the files of the card `name` in order, so a copy follows the file it copies. */
+async function writeCard(fakeDir: string, name: string, files: CardFile[]): Promise<void> {
+  for (const f of files) {
+    const target = path.join(fakeDir, name, ...f.relpath.split('/'));
+    await mkdir(path.dirname(target), { recursive: true });
+    if (f.copyOf === undefined) await writeTinyJpeg(target, f.tags);
+    else await cp(path.join(fakeDir, ...f.copyOf.split('/')), target, { preserveTimestamps: true });
+  }
+}
+
+const CARDS = [
+  'dual',
+  'sizes',
+  'slot-a',
+  'slot-b',
+  'slot-c',
+  'blank-a',
+  'blank-b',
+  'blank-pair',
+  'model-a',
+  'model-b',
+  'tap-a',
+  'tap-b',
+  'known',
+] as const;
+
+describe('identical dual-slot content is skipped as a duplicate', () => {
+  let worker: TestWorker;
+  const root = (name: string): string => path.join(worker.configDir, name);
+
+  beforeAll(async () => {
+    worker = await startWorker({
+      prepare: async (fakeDir) => {
+        // One card holding both slots' folders: the mirrored shot is byte-identical, the other shot is its own.
+        await writeCard(fakeDir, 'dual', [
+          { relpath: IMG('100A', 1), tags: { ...BODY_A, ...desc('dual') } },
+          { relpath: IMG('200A', 1), copyOf: `dual/${IMG('100A', 1)}` },
+          { relpath: IMG('100A', 2), tags: { ...BODY_A, ...desc('dual'), DateTimeOriginal: '2026:10:23 10:00:02' } },
+        ]);
+        // Same size, different content, rendering to one path: both land, the second as _1 (Review Focus 2).
+        await writeCard(fakeDir, 'sizes', [
+          { relpath: IMG('100A', 1), tags: { ...BODY_A, ...desc('sz-a') } },
+          { relpath: IMG('200A', 1), tags: { ...BODY_A, ...desc('sz-b') } },
+        ]);
+        // The two slots read as two cards, one after the other.
+        await writeCard(fakeDir, 'slot-a', [{ relpath: IMG('100A', 1), tags: { ...BODY_A, ...desc('sl-a') } }]);
+        await writeCard(fakeDir, 'slot-b', [{ relpath: IMG('100B', 1), copyOf: `slot-a/${IMG('100A', 1)}` }]);
+        // Same body and size as slot-a's, other content.
+        await writeCard(fakeDir, 'slot-c', [{ relpath: IMG('100C', 1), tags: { ...BODY_A, ...desc('sl-c') } }]);
+        // No EXIF at all: no body.
+        await writeCard(fakeDir, 'blank-a', [{ relpath: IMG('100A', 1) }]);
+        await writeCard(fakeDir, 'blank-b', [{ relpath: IMG('100B', 1) }]);
+        await writeCard(fakeDir, 'blank-pair', [{ relpath: IMG('100A', 1) }, { relpath: IMG('200A', 1), copyOf: `blank-pair/${IMG('100A', 1)}` }]);
+        // A make and model without a serial identify no body.
+        await writeCard(fakeDir, 'model-a', [{ relpath: IMG('100A', 1), tags: { Make: 'SONY', Model: 'ILCE-7M4', DateTimeOriginal: OCT_23 } }]);
+        await writeCard(fakeDir, 'model-b', [{ relpath: IMG('100B', 1), copyOf: `model-a/${IMG('100A', 1)}` }]);
+        await writeCard(fakeDir, 'tap-a', [{ relpath: IMG('100A', 1), tags: { ...BODY_B, ...desc('tap') } }]);
+        await writeCard(fakeDir, 'tap-b', [{ relpath: IMG('100B', 1), copyOf: `tap-a/${IMG('100A', 1)}` }]);
+        await writeCard(fakeDir, 'known', [{ relpath: IMG('100A', 1), tags: { ...BODY_A, ...desc('knwn'), DateTimeOriginal: '2026:10:22 10:00:00' } }]);
+      },
+    });
+    worker.plugins.register(nohash);
+    await worker.waitFor((s) => CARDS.every((n) => s.devices.some((d) => d.id === `fake-${n}` && d.state === 'waiting')), 15_000);
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+  });
+
+  describe('two slots in one job', () => {
+    let job: JobRow;
+
+    beforeAll(async () => {
+      configure(worker, [folder('nas', root('dual-nas'), 0), folder('usb', root('dual-usb'), 1)]);
+      job = await importCard(worker, 'fake-dual');
+    });
+
+    it('imports the first of the pair by relpath and skips the other as a duplicate, naming it', () => {
+      expect(job.status).toBe('success');
+      expect(stateOf(rowOf(worker, job.id, IMG('100A', 1)))).toBe('imported');
+      const twin = rowOf(worker, job.id, IMG('200A', 1));
+      expect(stateOf(twin)).toBe('skipped/duplicate');
+      expect(twin.error).toBe(IMG('100A', 1));
+      expect(twin.previous_job_id).toBeNull();
+      expect(twin.checksum).toMatch(/^[0-9a-f]{32}$/);
+    });
+
+    it('copies it to no destination: one file in each, never a _1 copy', async () => {
+      const expected = ['2026/2026-10-23/IMG_0001.JPG', '2026/2026-10-23/IMG_0002.JPG'];
+      expect(await tree(root('dual-nas'))).toEqual(expected);
+      expect(await tree(root('dual-usb'))).toEqual(expected);
+    });
+
+    it('gives the skipped file no export result, and counts it as skipped, not imported', () => {
+      const twin = rowOf(worker, job.id, IMG('200A', 1));
+      expect(worker.db.select().from(exportResults).where(eq(exportResults.file_rowid, twin.id)).all()).toEqual([]);
+      expect(job).toMatchObject({ files_total: 3, files_done: 2, files_skipped: 1, files_failed: 0, files_partial: 0 });
+    });
+
+    it('moves no bytes for it: the job ends with every byte it planned', () => {
+      const landed = filesOf(worker, job.id).filter((f) => f.status === 'imported');
+      expect(job.bytes_done).toBe(landed.reduce((sum, f) => sum + (f.size ?? 0), 0));
+      expect(job.bytes_total).toBe(job.bytes_done);
+    });
+
+    it('indexes both with the checksum and the body, so a later job finds either', () => {
+      const rows = worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, 'fake-dual')).all();
+      expect(rows).toHaveLength(3);
+      for (const r of rows) {
+        expect(r.body).toBe(BODY_A_ID);
+        expect(r.checksum).toMatch(/^[0-9a-f]{32}$/);
+      }
+      const both = rows.filter((r) => r.relpath === IMG('100A', 1) || r.relpath === IMG('200A', 1));
+      expect(new Set(both.map((r) => r.checksum)).size).toBe(1);
+    });
+
+    it('leaves the skipped file out of the per-instance index, as a file at every instance', () => {
+      const twin = rowOf(worker, job.id, IMG('200A', 1));
+      expect(
+        worker.db.select().from(importedFileExporters).where(and(eq(importedFileExporters.volume_id, 'fake-dual'), eq(importedFileExporters.relpath, twin.relpath!))).all(),
+      ).toEqual([]);
+    });
+
+    it('is not imported again by the next job: the card lists it as already imported', async () => {
+      const again = await importCard(worker, 'fake-dual');
+      expect(again).toMatchObject({ files_done: 0, files_skipped: 3 });
+      expect(stateOf(rowOf(worker, again.id, IMG('200A', 1)))).toBe('skipped/already_imported');
+    });
+  });
+
+  describe('different content of the same size', () => {
+    it('lands both, the second as _1', async () => {
+      configure(worker, [folder('nas', root('sizes-nas'))]);
+      const job = await importCard(worker, 'fake-sizes');
+      expect(job).toMatchObject({ status: 'success', files_done: 2, files_skipped: 0 });
+      expect(await tree(root('sizes-nas'))).toEqual(['2026/2026-10-23/IMG_0001.JPG', '2026/2026-10-23/IMG_0001_1.JPG']);
+    });
+  });
+
+  describe('a second job, from the other slot', () => {
+    let first: JobRow;
+    let second: JobRow;
+
+    beforeAll(async () => {
+      configure(worker, [folder('nas', root('slots-nas'))]);
+      first = await importCard(worker, 'fake-slot-a');
+      second = await importCard(worker, 'fake-slot-b');
+    });
+
+    it('skips the file as a duplicate of the earlier import, naming the file and the job', () => {
+      expect(first).toMatchObject({ status: 'success', files_done: 1 });
+      expect(second).toMatchObject({ status: 'success', files_done: 0, files_skipped: 1 });
+      const row = rowOf(worker, second.id, IMG('100B', 1));
+      expect(stateOf(row)).toBe('skipped/duplicate');
+      expect(row.error).toBe(`${IMG('100A', 1)} (job ${first.id})`);
+      expect(row.previous_job_id).toBe(first.id);
+    });
+
+    it('copies nothing the second time', async () => {
+      expect(await tree(root('slots-nas'))).toEqual(['2026/2026-10-23/IMG_0001.JPG']);
+    });
+
+    it('keeps a file of the same body and size but other content', async () => {
+      const job = await importCard(worker, 'fake-slot-c');
+      expect(job).toMatchObject({ status: 'success', files_done: 1, files_skipped: 0 });
+      expect(await tree(root('slots-nas'))).toEqual(['2026/2026-10-23/IMG_0001.JPG', '2026/2026-10-23/IMG_0001_1.JPG']);
+    });
+  });
+
+  describe('files with no body', () => {
+    it('are not matched across jobs', async () => {
+      // Another root for the second job: the same file at one destination would be found there, which is another skip.
+      configure(worker, [folder('nas', root('blank-nas-a'))]);
+      const first = await importCard(worker, 'fake-blank-a');
+      configure(worker, [folder('nas', root('blank-nas-b'))]);
+      const second = await importCard(worker, 'fake-blank-b');
+      expect([first.files_done, second.files_done, second.files_skipped]).toEqual([1, 1, 0]);
+      expect(await tree(root('blank-nas-b'))).toHaveLength(1);
+      expect(worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, 'fake-blank-a')).all()[0]).toMatchObject({ body: null });
+    });
+
+    it('are not matched across jobs by a make and model alone (R552)', async () => {
+      configure(worker, [folder('nas', root('model-nas-a'))]);
+      const first = await importCard(worker, 'fake-model-a');
+      configure(worker, [folder('nas', root('model-nas-b'))]);
+      const second = await importCard(worker, 'fake-model-b');
+      expect([first.files_done, second.files_done, second.files_skipped]).toEqual([1, 1, 0]);
+      expect(worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, 'fake-model-a')).all()[0]).toMatchObject({ body: null });
+    });
+
+    it('are matched inside one job, where one camera wrote them', async () => {
+      configure(worker, [folder('nas', root('pair-nas'))]);
+      const job = await importCard(worker, 'fake-blank-pair');
+      expect(job).toMatchObject({ files_done: 1, files_skipped: 1 });
+      expect(rowOf(worker, job.id, IMG('200A', 1))).toMatchObject({ status: 'skipped', reason: 'duplicate', error: IMG('100A', 1) });
+    });
+  });
+
+  describe('an exporter that reports no checksum', () => {
+    it('still lets a later job find the file: the finish reads it once for the index', async () => {
+      configure(worker, [{ id: 'remote', type: 'nohash', name: 'remote', order: 0, config: {} }]);
+      const first = await importCard(worker, 'fake-tap-a');
+      expect(first).toMatchObject({ status: 'success', files_done: 1 });
+      const row = worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, 'fake-tap-a')).all()[0]!;
+      expect(row.checksum).toMatch(/^[0-9a-f]{32}$/);
+      expect(rowOf(worker, first.id, IMG('100A', 1)).checksum).toBe(row.checksum);
+
+      const second = await importCard(worker, 'fake-tap-b');
+      expect(second).toMatchObject({ files_done: 0, files_skipped: 1 });
+      expect(rowOf(worker, second.id, IMG('100B', 1))).toMatchObject({ reason: 'duplicate', previous_job_id: first.id });
+    });
+  });
+
+  describe('a known file run for a new exporter', () => {
+    it('is not its own duplicate', async () => {
+      configure(worker, [folder('nas', root('known-nas'), 0)]);
+      const first = await importCard(worker, 'fake-known');
+      expect(first.files_done).toBe(1);
+      configure(worker, [folder('nas', root('known-nas'), 0), folder('usb', root('known-usb'), 1)]);
+      const second = await importCard(worker, 'fake-known');
+      expect(stateOf(rowOf(worker, second.id, IMG('100A', 1)))).toBe('imported');
+      expect(await tree(root('known-usb'))).toEqual(['2026/2026-10-22/IMG_0001.JPG']);
+    });
+  });
+});
+
+/** A camera that downloads (`materialize` copies into the work dir), listing a mirrored pair. */
+class DownloadSource implements Source {
+  kind = 'fake' as const;
+  readonly downloads: string[] = [];
+  private readonly dir: string;
+
+  constructor(dir: string) {
+    this.dir = dir;
+  }
+
+  async poll() {
+    return [{ id: 'cam-dual', sourceKind: 'fake' as const, sourceInstance: 'fake', label: 'dual' }];
+  }
+
+  async open(): Promise<SourceSession> {
+    const { dir, downloads } = this;
+    return {
+      volumeId: 'cam-dual',
+      hasCameraFolders: async () => true,
+      list: async function* () {
+        for await (const f of walkDir(dir, { skipHidden: false })) yield f;
+      },
+      materialize: async (file: SourceFile, workDir: string) => {
+        downloads.push(file.relpath);
+        const local = path.join(workDir, ...file.relpath.split('/'));
+        await mkdir(path.dirname(local), { recursive: true });
+        await cp(path.join(dir, ...file.relpath.split('/')), local, { preserveTimestamps: true });
+        return local;
+      },
+      close: async () => {},
+    };
+  }
+}
+
+describe('a camera that downloads', () => {
+  let worker: TestWorker;
+  let cards: string;
+  let cam: DownloadSource;
+
+  beforeAll(async () => {
+    cards = await mkdtemp(path.join(tmpdir(), 'aim-dup-cam-'));
+    const dir = path.join(cards, 'cam');
+    await writeCard(cards, 'cam', [
+      { relpath: IMG('100A', 1), tags: { ...BODY_A, ...desc('cam') } },
+      { relpath: IMG('200A', 1), copyOf: `cam/${IMG('100A', 1)}` },
+    ]);
+    cam = new DownloadSource(dir);
+    worker = await startWorker({ sources: [declared(cam)] });
+    await worker.waitFor((s) => s.devices.some((d) => d.id === 'cam-dual' && d.state === 'waiting'), 15_000);
+    configure(worker, [folder('nas', path.join(worker.configDir, 'nas'))]);
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+    await rm(cards, { recursive: true, force: true });
+  });
+
+  it('hashes the pair from the work dir, asking the camera for each file once, and skips the mirrored one', async () => {
+    const job = await importCard(worker, 'cam-dual');
+    expect(cam.downloads).toEqual([IMG('100A', 1), IMG('200A', 1)]);
+    expect(job).toMatchObject({ status: 'success', files_done: 1, files_skipped: 1 });
+    expect(stateOf(rowOf(worker, job.id, IMG('200A', 1)))).toBe('skipped/duplicate');
+    expect(await tree(path.join(worker.configDir, 'nas'))).toEqual(['2026/2026-10-23/IMG_0001.JPG']);
+  });
+});
