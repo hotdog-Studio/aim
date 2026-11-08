@@ -269,7 +269,8 @@ describe('<PipelineList>', () => {
     cy.get(row('Timelapse')).contains('legend', 'Groups');
     cy.get(row('Timelapse')).contains('label', 'Group by').find('select').should('have.value', 'sequence');
     cy.get(row('Timelapse')).contains('label', 'Largest gap').find('input').should('have.value', '').and('have.attr', 'placeholder', 'auto');
-    cy.get(row('Timelapse')).should('contain.text', 'Empty is automatic: each run of shots under a minute apart gets 1.5 times its own median interval.');
+    cy.get(row('Timelapse')).should('contain.text', 'Empty is automatic: 1.5× the run’s median interval, after a 60 s split.').and('contain.text', 'set the gap by hand');
+    cy.get(row('Timelapse')).contains('label', 'Largest gap').find('input').should('have.attr', 'min', '0.1');
     cy.get(row('Timelapse')).contains('label', 'Fewest files').find('input').should('have.value', '').and('have.attr', 'placeholder', '24');
     cy.get(row('Timelapse')).contains('label', 'Same camera only').find('input').should('be.checked');
   });
@@ -278,6 +279,21 @@ describe('<PipelineList>', () => {
     mount({ transforms: [merging] });
     cy.get(row('Merging')).contains('label', 'Largest gap').find('input').should('have.attr', 'placeholder', '2');
     cy.get(row('Merging')).contains('label', 'Fewest files').find('input').should('have.attr', 'placeholder', '3');
+  });
+
+  it('says what an empty gap means for the way the groups form (R578): 5 seconds for a bracket, automatic for consecutive shots, nothing for a folder', () => {
+    mount({ transforms: [{ ...lapse, group: { by: 'bracket' } }] });
+    cy.get(row('Timelapse')).contains('label', 'Largest gap').find('input').should('have.attr', 'placeholder', '5');
+    cy.get(row('Timelapse')).should('contain.text', 'Empty is 5 seconds between marked shots the camera does not number.').and('not.contain.text', 'automatic');
+    mount({ transforms: [{ ...lapse, group: { by: 'sequence' } }] });
+    cy.get(row('Timelapse')).contains('label', 'Largest gap').find('input').should('have.attr', 'placeholder', 'auto');
+    mount({ transforms: [{ ...lapse, group: { by: 'folder' } }] });
+    cy.get(row('Timelapse')).should('not.contain.text', 'Largest gap').and('not.contain.text', 'Empty is');
+  });
+
+  it('shows a gap error the settings still hold under Group by when the groups are by folder and the gap field is hidden', () => {
+    mount({ transforms: [{ ...lapse, group: { by: 'folder', max_gap_s: 0 } }] }, { errors: [{ path: 'transforms.0.group.max_gap_s', message: 'Must be positive' }] });
+    cy.get(row('Timelapse')).contains('label', 'Group by').parent().should('contain.text', 'Must be positive');
   });
 
   it('sets the group settings one by one, and an emptied field leaves its key out again', () => {
