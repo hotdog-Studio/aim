@@ -294,6 +294,26 @@ build stops at that line, and the fix is the checksum, not turning the check off
 [dnglab README](https://github.com/dnglab/dnglab/blob/main/README.md) (its note on malformed input) recommends not using dnglab where malformed files could do harm or where panics and aborts are unacceptable; AIM runs it on a
 card's files inside the container as a child of the worker, and a crash fails that one file.
 
+## restic
+
+The Restic exporter runs [restic](https://restic.net), a static Go binary. The image carries release 0.19.1, copied from the
+project's own image: a `restic` stage of the `Dockerfile` is `FROM restic/restic:0.19.1` and the runtime stage copies its
+`/usr/bin/restic` to `/usr/local/bin/restic`, as it does for rclone. The release is pinned in three one-line `ARG`s at the top of the
+`Dockerfile`: `RESTIC_VERSION` and the SHA-256 of the linux amd64 and arm64 `.bz2` on the release page (`RESTIC_SHA256_AMD64`,
+`RESTIC_SHA256_ARM64`). The image build does not use the hashes; `corepack pnpm preflight:linux` does: it reads the same lines,
+downloads `restic_<version>_linux_<arch>.bz2` from GitHub, checks the hash, unpacks it with `bzip2` and runs AIM's restic tests
+against that binary (`restic version` must say the pinned release), and `scripts/smoke.mjs` runs `restic version` in the built image.
+The project builds the image's binary and the release's `.bz2` with the same release script (its image build file says so), so the
+lane tests the release the image ships, though not the very file: the image copies its binary and does not check the hash.
+
+To move to a newer restic, take the two `restic_<version>_linux_amd64.bz2` and `..._arm64.bz2` lines from the release's `SHA256SUMS`,
+and change all three lines together. Then run `corepack pnpm preflight:linux`, rebuild, and press Test on a Restic exporter.
+
+The image has no `ssh` client, so the exporter refuses a `sftp:` repository; reach an SFTP server through an `rclone:`
+repository and an rclone `sftp` remote instead. `s3:` and `b2:` repositories read their credentials (`AWS_ACCESS_KEY_ID`,
+`B2_ACCOUNT_ID` and the like) from the worker's environment, which is the container's `environment:` in Compose. restic keeps its
+cache in `/config/restic-cache`.
+
 ## Immich
 
 If Immich runs on the same host, put both containers on a shared Docker network and use
@@ -377,7 +397,7 @@ not use it yet. Videos are thumbnailed with `ffmpeg`, which the image includes.
 
 `node:24-bookworm-slim` plus `util-linux` (lsblk, blkid, mount), `exfatprogs`, `perl` (for
 exiftool), `ffmpeg`, `libheif-examples` (`heif-convert`, for the HEIC/HEIF transform), `hugin-tools`, `enfuse` and `enblend`
-(`align_image_stack` and `enfuse` for the HDR merge; Hugin's command-line chain and `enblend` for the panorama), `gphoto2`, `tini`, `ca-certificates` (rclone's TLS), rclone, dnglab (the DNG transform) and the Immich CLI.
+(`align_image_stack` and `enfuse` for the HDR merge; Hugin's command-line chain and `enblend` for the panorama), `gphoto2`, `tini`, `ca-certificates` (rclone's TLS), rclone, restic (the Restic exporter), dnglab (the DNG transform) and the Immich CLI.
 `/app/web` holds the Next standalone server, and `/app/worker` holds the bundled worker
 (`dist/main.mjs`, its migrations) and its production `node_modules`.
 
@@ -397,6 +417,7 @@ two together as about 1.67 GB. The unpacked layers, from `docker history`:
 | worker (`node_modules` 108 MB: exiftool's Perl distribution 22 MB, libvips 18 MB, drizzle-orm 17 MB, better-sqlite3 13 MB) | 114 MB |
 | rclone | 84 MB |
 | dnglab | 13 MB |
+| restic | TBD-RESTIC-LAYER MB |
 | web (Next standalone) | 51 MB |
 | Immich CLI | 8 MB |
 
@@ -416,6 +437,11 @@ compressed. The same method measured it on 2026-11-08: the image built with the 
 identical otherwise, gave 349,225,693 and 344,296,227 bytes by `docker image inspect` (4,929,466 bytes more), and `du -sx /`
 inside the two containers read 1009 and 997 MiB. Nothing else is added to the image, because the download stage that fetches
 it (it needs `curl`) is not part of the runtime image.
+
+restic adds one static binary and nothing else: the `restic` stage that supplies it is not part of the runtime image. The release's
+amd64 `.bz2` is 10.1 MB; the layer and the growth in the image are TBD-RESTIC-GROWTH (to be filled from the gate's image build with
+the method above: the image built with the `COPY` line and without it, compared by `docker image inspect` and `docker history`; the
+task's author could not build the image).
 
 `hugin-tools` and `enfuse` (the HDR merge) are the largest addition since ffmpeg: Debian's `hugin-tools` depends on the GTK 3, wxWidgets,
 Python 3.11 and Exiv2 libraries even though only its command-line programs are used, and `--no-install-recommends` cannot leave them

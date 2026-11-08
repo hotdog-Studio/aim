@@ -1,0 +1,425 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type { FileResult, MediaFile } from '@aim/core/plugins';
+import { READ_ERROR_PREFIX } from '@aim/core/plugins';
+import { AppSettingsSchema } from '@aim/core/settings';
+import { makeTestContext } from '../../test/helpers/context.ts';
+import type { TestExportContext } from '../../test/helpers/context.ts';
+import { setRunner, setStreamRunner, SysError } from '../sys.ts';
+import type { RunOptions, RunResult, StreamOptions, StreamResult } from '../sys.ts';
+import { BUILTIN_EXPORTERS } from './index.ts';
+import { NOT_INSTALLED, ResticConfigSchema, SFTP_REFUSED, USERINFO_REFUSED, backupArgs, locationProblem, resticEnv, resticExporter, scrub, setCommandExists, tagsOf } from './restic.ts';
+import type { ResticConfig } from './restic.ts';
+
+const MTIME = Date.UTC(2026, 9, 23, 14, 30, 12);
+const SNAPSHOT = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+const PASSWORD = 'correct horse battery staple';
+
+let dir: string;
+let files: MediaFile[];
+const contexts: TestExportContext[] = [];
+
+beforeEach(async () => {
+  dir = await mkdtemp(path.join(tmpdir(), 'aim-restic-'));
+  files = [];
+  for (const n of [1, 2, 3]) {
+    const file = path.join(dir, `DSC0000${n}.JPG`);
+    await writeFile(file, Buffer.alloc(n * 100, n));
+    files.push({ path: file, relpath: `DCIM/100MSDCF/DSC0000${n}.JPG`, size: n * 100, mtime: MTIME, kind: 'photo', fileRowId: n });
+  }
+  setCommandExists(async () => true);
+  vi.stubEnv('AIM_ALLOWED_ROOTS', dir);
+});
+afterEach(async () => {
+  setRunner(null);
+  setStreamRunner(null);
+  setCommandExists(null);
+  vi.unstubAllEnvs();
+  await Promise.all(contexts.splice(0).map((c) => c.cleanup()));
+  await rm(dir, { recursive: true, force: true });
+});
+
+const contextOf = (opts: Parameters<typeof makeTestContext>[0] = {}): TestExportContext => {
+  const ctx = makeTestContext(opts);
+  contexts.push(ctx);
+  return ctx;
+};
+const configOf = (extra: Partial<ResticConfig> = {}): ResticConfig =>
+  ResticConfigSchema.parse({ repository: path.join(dir, 'repo'), password: PASSWORD, ...extra });
+const json = (message: Record<string, unknown>): string => JSON.stringify(message);
+const verbose = (file: MediaFile, action: string): string => json({ message_type: 'verbose_status', action, item: file.path, data_size: file.size });
+const summary = (): string => json({ message_type: 'summary', files_new: 3, snapshot_id: SNAPSHOT });
+
+interface StreamCall {
+  cmd: string;
+  args: string[];
+  opts: StreamOptions;
+}
+interface Script {
+  stdout?: string[];
+  stderr?: string[];
+  code?: number;
+  tail?: string[];
+  throws?: Error;
+}
+
+/** Replaces the streaming runner with one that prints `script`'s lines to the callbacks and ends as it says; the calls are kept. */
+function scriptBackup(script: Script): StreamCall[] {
+  const calls: StreamCall[] = [];
+  setStreamRunner(async (cmd, args, opts = {}): Promise<StreamResult> => {
+    calls.push({ cmd, args, opts });
+    if (script.throws !== undefined) throw script.throws;
+    for (const line of script.stdout ?? []) opts.onStdoutLine?.(line);
+    for (const line of script.stderr ?? []) opts.onStderrLine?.(line);
+    return { code: script.code ?? 0, stderrTail: script.tail ?? [] };
+  });
+  return calls;
+}
+
+interface RunCall {
+  args: string[];
+  opts: RunOptions;
+}
+/** Replaces the runner: each call answers the next entry of `answers` (`code`, `stderr`, or an error to throw). */
+function scriptRuns(answers: Array<Partial<RunResult> | Error>): RunCall[] {
+  const calls: RunCall[] = [];
+  setRunner(async (_cmd, args, opts = {}): Promise<RunResult> => {
+    calls.push({ args, opts });
+    const answer = answers[calls.length - 1] ?? { code: 0 };
+    if (answer instanceof Error) throw answer;
+    return { stdout: '', stderr: '', code: 0, ...answer };
+  });
+  return calls;
+}
+
+async function exportFiles(config: ResticConfig, list: MediaFile[] = files, ctx: TestExportContext = contextOf()): Promise<FileResult[]> {
+  const results: FileResult[] = [];
+  for await (const r of resticExporter.create('t', config).export(list, ctx)) results.push(r);
+  return results;
+}
+const statuses = (results: FileResult[]): string[] => results.map((r) => r.status);
+
+describe('restic config', () => {
+  it('accepts a folder, the four backends and nothing else', () => {
+    const ok = ['/import/restic', '/mnt/backup repo', 's3:s3.amazonaws.com/bucket', 'b2:bucket:path', 'rest:https://host:8000/repo', 'rclone:remote:path/in/it'];
+    for (const repository of ok) expect(ResticConfigSchema.safeParse({ repository, password: 'x' }).success, repository).toBe(true);
+    const bad = ['', 'relative/path', 'azure:container:path', 'gs:bucket:/', 'rclone:remote', 'rclone:remote:', 's3:', 'sftp:', 'sftp:host:/srv/restic'];
+    for (const repository of bad) expect(ResticConfigSchema.safeParse({ repository, password: 'x' }).success, repository).toBe(false);
+  });
+
+  it('refuses sftp: with the reason, and a URL that carries credentials (R627, R628)', () => {
+    const message = (repository: string): string | undefined =>
+      ResticConfigSchema.safeParse({ repository, password: 'x' }).error?.issues.map((issue) => issue.message).join('; ');
+    expect(message('sftp:user@host:/srv/restic')).toBe(SFTP_REFUSED);
+    expect(message('sftp:host:/srv/restic')).toContain('use an rclone: repository over an rclone sftp remote');
+    expect(message('rest:https://user:pass@host:8000/repo')).toBe(USERINFO_REFUSED);
+    expect(message('rest:https://user@host/repo')).toBe(USERINFO_REFUSED);
+    expect(message('s3:https://key:secret@host/bucket')).toBe(USERINFO_REFUSED);
+    expect(message('rest:https://host:8000/repo')).toBeUndefined();
+    expect(locationProblem('sftp:host:/x')).toBe(SFTP_REFUSED);
+    expect(locationProblem('rest:https://u:p@host/r')).toBe(USERINFO_REFUSED);
+  });
+
+  it('takes an optional REST user and a secret REST password', () => {
+    const parsed = ResticConfigSchema.parse({ repository: 'rest:https://host/r', password: 'x', rest_user: 'bob', rest_password: 'pw' });
+    expect([parsed.rest_user, parsed.rest_password]).toEqual(['bob', 'pw']);
+    const schema = ResticConfigSchema.toJSONSchema({ io: 'input' }) as { properties: Record<string, { secret?: boolean }> };
+    expect(schema.properties.rest_password?.secret).toBe(true);
+    expect(schema.properties.rest_user?.secret).toBeUndefined();
+  });
+
+  it('needs a password and defaults the tags and the init switch', () => {
+    expect(ResticConfigSchema.safeParse({ repository: '/import/r' }).success).toBe(false);
+    const parsed = ResticConfigSchema.parse({ repository: '/import/r', password: 'x' });
+    expect(parsed.tags).toEqual(['job-{job}', '{card}']);
+    expect(parsed.init_if_missing).toBe(false);
+  });
+
+  it('marks the password secret and refuses a tag with an unknown token', () => {
+    const schema = ResticConfigSchema.toJSONSchema({ io: 'input' }) as { properties: Record<string, { secret?: boolean }> };
+    expect(schema.properties.password?.secret).toBe(true);
+    expect(schema.properties.repository?.secret).toBeUndefined();
+    expect(ResticConfigSchema.safeParse({ repository: '/import/r', password: 'x', tags: ['{nope}'] }).success).toBe(false);
+  });
+
+  it('is a built-in that takes photos, videos and audio and keeps no local copy', () => {
+    expect(BUILTIN_EXPORTERS).toContain(resticExporter);
+    expect(resticExporter.typeId).toBe('restic');
+    expect(resticExporter.takes).toEqual(['photo', 'video', 'audio']);
+    expect(resticExporter.producesLocalCopy).toBeUndefined();
+    expect(resticExporter.supportsTest).toBe(true);
+  });
+});
+
+describe('restic environment and arguments', () => {
+  it('puts the repository and password in the environment and unsets inherited RESTIC_ and RCLONE_ settings', () => {
+    const env = resticEnv(configOf(), {
+      PATH: '/usr/bin',
+      RESTIC_PASSWORD_FILE: '/etc/pw',
+      RESTIC_REPOSITORY: '/elsewhere',
+      RCLONE_DRY_RUN: 'true',
+      RCLONE_CONFIG_PASS: 'kept',
+      RCLONE_PASSWORD_COMMAND: 'kept',
+      AWS_ACCESS_KEY_ID: 'inherited',
+      AIM_CONFIG_DIR: '/cfg',
+    });
+    expect(env.RESTIC_PASSWORD).toBe(PASSWORD);
+    expect(env.RESTIC_REPOSITORY).toBe(path.join(dir, 'repo'));
+    expect(env.RESTIC_CACHE_DIR).toBe(path.join('/cfg', 'restic-cache'));
+    expect(env).toHaveProperty('RESTIC_PASSWORD_FILE', undefined);
+    expect(env).toHaveProperty('RCLONE_DRY_RUN', undefined);
+    expect(env).not.toHaveProperty('RCLONE_CONFIG_PASS');
+    expect(env).not.toHaveProperty('RCLONE_PASSWORD_COMMAND');
+    expect(env).not.toHaveProperty('AWS_ACCESS_KEY_ID');
+    expect(env).not.toHaveProperty('RCLONE_CONFIG');
+  });
+
+  it('hands the REST user and password over in the environment only, and leaves them out when unset or empty', () => {
+    const repository = 'rest:https://host/r';
+    const env = resticEnv(configOf({ repository, rest_user: 'bob', rest_password: 'rest pw' }), { RESTIC_REST_PASSWORD: 'inherited' });
+    expect([env.RESTIC_REST_USERNAME, env.RESTIC_REST_PASSWORD]).toEqual(['bob', 'rest pw']);
+    expect(resticEnv(configOf({ repository }), { RESTIC_REST_PASSWORD: 'inherited' })).toHaveProperty('RESTIC_REST_PASSWORD', undefined);
+    const empty = resticEnv(configOf({ repository, rest_user: '', rest_password: '' }), {});
+    expect(empty).not.toHaveProperty('RESTIC_REST_USERNAME');
+    expect(empty).not.toHaveProperty('RESTIC_REST_PASSWORD');
+  });
+
+  it('points an rclone: repository at the worker\'s rclone.conf', () => {
+    const env = resticEnv(configOf({ repository: 'rclone:nas:photos' }), { AIM_CONFIG_DIR: '/cfg' });
+    expect(env.RCLONE_CONFIG).toBe(path.join('/cfg', 'rclone', 'rclone.conf'));
+  });
+
+  it('groups a card\'s snapshots by host, ignores inodes and lists the files on stdin', () => {
+    expect(backupArgs('CARD-1', ['a', 'b'])).toEqual([
+      'backup', '--json', '--verbose=2', '--host', 'CARD-1', '--group-by', 'host', '--ignore-inode', '--tag', 'a', '--tag', 'b', '--files-from-raw', '-',
+    ]);
+  });
+
+  it('renders the tags with the first file, drops commas and empties, and keeps each once', () => {
+    const ctx = contextOf({ jobId: 7 });
+    expect(tagsOf(configOf(), files, ctx)).toEqual(['job-7', 'TEST']);
+    expect(tagsOf(configOf({ tags: ['{card}', '{card}', 'a,b', '{job}'] }), files, ctx)).toEqual(['TEST', 'a_b', '7']);
+    expect(tagsOf(configOf(), [], ctx)).toEqual([]);
+  });
+
+  it('scrubs the password and URL credentials from anything shown', () => {
+    const config = configOf();
+    expect(scrub(`Fatal: ${PASSWORD} for rest:https://user:pw@host/r`, config)).toBe('Fatal: *** for rest:https://***@host/r');
+    expect(scrub('401 for bob with rest pw', { password: PASSWORD, rest_password: 'rest pw' })).toBe('401 for bob with ***');
+  });
+});
+
+describe('restic backup', () => {
+  it('turns new files into done and locates each by the short snapshot id and the path', async () => {
+    const calls = scriptBackup({ stdout: [...files.map((f) => verbose(f, 'new')), json({ message_type: 'verbose_status', action: 'new', item: dir }), summary()] });
+    const results = await exportFiles(configOf());
+    expect(statuses(results)).toEqual(['done', 'done', 'done']);
+    expect(results.map((r) => r.location)).toEqual(files.map((f) => `01234567:${f.path}`));
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.cmd).toBe('restic');
+    expect(calls[0]!.opts.stdin).toBe(files.map((f) => f.path).join('\0'));
+    expect(calls[0]!.opts.env?.RESTIC_PASSWORD).toBe(PASSWORD);
+    expect(calls[0]!.args.join(' ')).not.toContain(PASSWORD);
+    expect(calls[0]!.args).toContain('--host');
+    expect(calls[0]!.args[calls[0]!.args.indexOf('--host') + 1]).toBe('fake-test');
+  });
+
+  it('skips the unchanged files of a second export and keeps a modified one done, at the new snapshot', async () => {
+    scriptBackup({ stdout: [verbose(files[0]!, 'unchanged'), verbose(files[1]!, 'modified'), verbose(files[2]!, 'unchanged'), summary()] });
+    const results = await exportFiles(configOf());
+    expect(statuses(results)).toEqual(['skipped', 'done', 'skipped']);
+    for (const r of results) expect(r.location).toMatch(/^01234567:/);
+  });
+
+  it('fails a file restic could not read, and the rest of the job still settles (exit 3)', async () => {
+    const error = json({ message_type: 'error', error: { message: 'open x: permission denied' }, during: 'archival', item: files[1]!.path });
+    scriptBackup({ stdout: [verbose(files[0]!, 'new'), verbose(files[2]!, 'new'), summary()], stderr: [error], code: 3 });
+    const results = await exportFiles(configOf());
+    expect(statuses(results)).toEqual(['done', 'failed', 'done']);
+    expect(results[1]!.error).toBe(`${READ_ERROR_PREFIX}open x: permission denied`);
+  });
+
+  it('fails every file with restic\'s last lines when there is no snapshot', async () => {
+    scriptBackup({ stdout: files.map((f) => verbose(f, 'new')), code: 1, tail: ['Fatal: unable to create lock in backend'] });
+    const results = await exportFiles(configOf());
+    expect(statuses(results)).toEqual(['failed', 'failed', 'failed']);
+    expect(results[0]!.error).toBe('restic backup failed (exit 1): Fatal: unable to create lock in backend');
+  });
+
+  it('fails a file restic said nothing about, and a job whose exit 0 made no snapshot', async () => {
+    scriptBackup({ stdout: [verbose(files[0]!, 'new'), verbose(files[1]!, 'new'), summary()] });
+    const missing = await exportFiles(configOf());
+    expect(statuses(missing)).toEqual(['done', 'done', 'failed']);
+    expect(missing[2]!.error).toBe('restic did not report this file');
+    scriptBackup({ stdout: files.map((f) => verbose(f, 'new')) });
+    const none = await exportFiles(configOf());
+    expect(none.every((r) => r.status === 'failed' && r.error === 'restic made no snapshot')).toBe(true);
+  });
+
+  it('does not send a file that cannot be read, and fails it as a read error', async () => {
+    const gone = files[1]!;
+    await rm(gone.path);
+    const calls = scriptBackup({ stdout: [verbose(files[0]!, 'new'), verbose(files[2]!, 'new'), summary()] });
+    const results = await exportFiles(configOf());
+    expect(statuses(results)).toEqual(['done', 'failed', 'done']);
+    expect(results[1]!.error).toMatch(new RegExp(`^${READ_ERROR_PREFIX}`));
+    expect(calls[0]!.opts.stdin).toBe([files[0]!.path, files[2]!.path].join('\0'));
+  });
+
+  it('runs nothing for a job whose files are all unreadable, and for no files', async () => {
+    await Promise.all(files.map((f) => rm(f.path)));
+    const calls = scriptBackup({ stdout: [summary()] });
+    expect(statuses(await exportFiles(configOf()))).toEqual(['failed', 'failed', 'failed']);
+    expect(await exportFiles(configOf(), [])).toEqual([]);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('reports restic\'s bytes as deltas that never pass the total, then tops up to the settled files', async () => {
+    const status = (bytes: number): string => json({ message_type: 'status', bytes_done: bytes, current_files: [files[0]!.path] });
+    scriptBackup({ stdout: [status(100), status(100), status(250), status(9000), ...files.map((f) => verbose(f, 'unchanged')), summary()] });
+    const ctx = contextOf();
+    await exportFiles(configOf(), files, ctx);
+    expect(ctx.progressCalls).toEqual([[100, files[0]!.relpath], [150, files[0]!.relpath], [350, files[0]!.relpath]]);
+    expect(ctx.progressCalls.reduce((sum, [bytes]) => sum + bytes, 0)).toBe(600);
+  });
+
+  it('reports the bytes of the settled files when restic printed no status', async () => {
+    scriptBackup({ stdout: [...files.map((f) => verbose(f, 'new')), summary()] });
+    const ctx = contextOf();
+    await exportFiles(configOf(), files, ctx);
+    expect(ctx.progressCalls.reduce((sum, [bytes]) => sum + bytes, 0)).toBe(600);
+  });
+
+  it('ignores lines that are not restic messages', async () => {
+    scriptBackup({ stdout: ['open repository', '{broken', '[]', 'null', json({ message_type: 'something_new' }), ...files.map((f) => verbose(f, 'new')), summary()] });
+    expect(statuses(await exportFiles(configOf()))).toEqual(['done', 'done', 'done']);
+  });
+
+  it('says restic is not installed, without running it', async () => {
+    setCommandExists(async () => false);
+    const calls = scriptBackup({});
+    const results = await exportFiles(configOf());
+    expect(results.every((r) => r.status === 'failed' && r.error === NOT_INSTALLED)).toBe(true);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('yields nothing when the job is cancelled while restic runs (the abort ends the child), and a failed start fails the files with the scrubbed reason', async () => {
+    const ctx = contextOf();
+    setStreamRunner(async (cmd, args, opts) => {
+      expect(opts?.signal).toBe(ctx.signal);
+      ctx.cancel();
+      throw new SysError(cmd, args, null, '', 'restic backup aborted', 'aborted');
+    });
+    expect(await exportFiles(configOf(), files, ctx)).toEqual([]);
+    scriptBackup({ throws: new Error(`boom ${PASSWORD}`) });
+    const failed = await exportFiles(configOf());
+    expect(failed.map((r) => r.error)).toEqual(Array(3).fill('boom ***'));
+  });
+
+  it('stops after the first result once the job is cancelled', async () => {
+    scriptBackup({ stdout: [...files.map((f) => verbose(f, 'new')), summary()] });
+    const ctx = contextOf();
+    const seen: FileResult[] = [];
+    for await (const r of resticExporter.create('t', configOf()).export(files, ctx)) {
+      seen.push(r);
+      ctx.cancel();
+    }
+    expect(seen).toHaveLength(1);
+  });
+});
+
+describe('restic validate() and test()', () => {
+  it('opens the repository with restic cat config, credentials in the environment only', async () => {
+    const calls = scriptRuns([{ code: 0 }]);
+    expect(await resticExporter.create('t', configOf()).validate()).toEqual([]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.args).toEqual(['cat', 'config']);
+    expect(calls[0]!.opts.timeoutMs).toBe(30_000);
+    expect(calls[0]!.opts.allowNonZero).toBe(true);
+    expect(calls[0]!.opts.env?.RESTIC_PASSWORD).toBe(PASSWORD);
+    expect(calls[0]!.args.join(' ')).not.toContain(PASSWORD);
+  });
+
+  it('fails a wrong password (exit 12, or its message) without echoing the password', async () => {
+    scriptRuns([{ code: 12, stderr: `Fatal: wrong password or no key found (${PASSWORD})` }]);
+    const problems = await resticExporter.create('t', configOf()).validate();
+    expect(problems).toEqual(['Wrong password for the repository']);
+    scriptRuns([{ code: 1, stderr: `Fatal: wrong password or no key found (${PASSWORD})` }]);
+    expect(await resticExporter.create('t', configOf()).validate()).toEqual(['Wrong password for the repository']);
+    scriptRuns([{ code: 1, stderr: `Fatal: unable to open repository at rest:https://u:${PASSWORD}@h/r: no route` }]);
+    const other = await resticExporter.create('t', configOf()).validate();
+    expect(other[0]).toBe('Could not open the repository: Fatal: unable to open repository at rest:https://***@h/r: no route');
+    expect(other.join()).not.toContain(PASSWORD);
+  });
+
+  it('reports a missing repository, and creates one only with init_if_missing', async () => {
+    const missing = { code: 10, stderr: 'Fatal: repository does not exist: unable to open config file' };
+    const without = scriptRuns([missing]);
+    const problems = await resticExporter.create('t', configOf()).validate();
+    expect(problems[0]).toMatch(/^There is no repository at that location/);
+    expect(without).toHaveLength(1);
+    const withInit = scriptRuns([missing, { code: 0 }]);
+    const config = configOf({ init_if_missing: true });
+    expect(await resticExporter.create('t', config).validate()).toEqual([]);
+    expect(withInit.map((c) => c.args)).toEqual([['cat', 'config'], ['init']]);
+    expect(withInit[1]!.opts.env?.RESTIC_PASSWORD).toBe(PASSWORD);
+  });
+
+  it('recognises a missing repository by its message when the exit code is the old 1', async () => {
+    scriptRuns([{ code: 1, stderr: 'Fatal: repository does not exist: unable to open config file: stat /x/config: no such file or directory\nIs there a repository at the following location?\n/x' }, { code: 1, stderr: 'Fatal: create repository at /x failed: permission denied' }]);
+    const problems = await resticExporter.create('t', configOf({ init_if_missing: true })).validate();
+    expect(problems).toEqual(['Could not create the repository: Fatal: create repository at /x failed: permission denied']);
+  });
+
+  it('says so when the Test created the repository, and when it only opened it', async () => {
+    scriptRuns([{ code: 10 }, { code: 0 }]);
+    const created = await resticExporter.create('t', configOf({ init_if_missing: true })).test!();
+    expect(created).toEqual({ ok: true, message: 'There was no repository there, so a new one was created.' });
+    scriptRuns([{ code: 0 }]);
+    expect(await resticExporter.create('t', configOf()).test!()).toEqual({ ok: true, message: 'Opened the repository.' });
+    scriptRuns([{ code: 12 }]);
+    expect(await resticExporter.create('t', configOf()).test!()).toEqual({ ok: false, message: 'Wrong password for the repository' });
+  });
+
+  it('reports a repository that does not answer in time and a restic that cannot start', async () => {
+    scriptRuns([new SysError('restic', ['cat', 'config'], null, '', 'restic cat config timed out after 30000ms', 'timeout')]);
+    expect(await resticExporter.create('t', configOf()).validate()).toEqual(['Could not open the repository: timed out after 30 s']);
+    scriptRuns([new Error('spawn restic ENOENT')]);
+    expect(await resticExporter.create('t', configOf()).validate()).toEqual(['Could not open the repository: spawn restic ENOENT']);
+  });
+
+  it('says restic is not installed, without running it', async () => {
+    setCommandExists(async () => false);
+    const calls = scriptRuns([]);
+    expect(await resticExporter.create('t', configOf()).validate()).toEqual([NOT_INSTALLED]);
+    expect(await resticExporter.create('t', configOf()).test!()).toEqual({ ok: false, message: NOT_INSTALLED });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('refuses a local repository outside the allowed roots before running anything (save time and job start)', async () => {
+    vi.stubEnv('AIM_ALLOWED_ROOTS', path.join(dir, 'allowed'));
+    const calls = scriptRuns([]);
+    const config = configOf({ repository: path.join(dir, 'elsewhere') });
+    expect(locationProblem(config.repository)).toBe('A local repository must be under AIM_ALLOWED_ROOTS');
+    expect(await resticExporter.validate!(config, AppSettingsSchema.parse({}))).toEqual([{ path: 'repository', message: 'A local repository must be under AIM_ALLOWED_ROOTS' }]);
+    expect(await resticExporter.create('t', config).validate()).toEqual(['A local repository must be under AIM_ALLOWED_ROOTS']);
+    expect(await resticExporter.create('t', config).test!()).toEqual({ ok: false, message: 'A local repository must be under AIM_ALLOWED_ROOTS' });
+    const inside = configOf({ repository: path.join(dir, 'allowed', 'repo') });
+    expect(await resticExporter.validate!(inside, AppSettingsSchema.parse({}))).toEqual([]);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('refuses an sftp: repository at save time, job start and Test even when the config skipped the schema (R627)', async () => {
+    const calls = scriptRuns([]);
+    const config = { ...configOf(), repository: 'sftp:host:/srv/restic' };
+    expect(await resticExporter.validate!(config, AppSettingsSchema.parse({}))).toEqual([{ path: 'repository', message: SFTP_REFUSED }]);
+    expect(await resticExporter.create('t', config).validate()).toEqual([SFTP_REFUSED]);
+    expect(await resticExporter.create('t', config).test!()).toEqual({ ok: false, message: SFTP_REFUSED });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('has nothing to check for a remote repository at save time', async () => {
+    expect(await resticExporter.validate!(configOf({ repository: 's3:s3.amazonaws.com/b' }), AppSettingsSchema.parse({}))).toEqual([]);
+  });
+});

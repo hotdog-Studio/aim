@@ -47,6 +47,9 @@ if (ASCMHL_VERSION === undefined) {
 // dnglab: the DNG transform's lane suite runs the release the image ships (R541, R534): the version and the .deb's SHA-256 come from the
 // archived Dockerfile's `ARG DNGLAB_VERSION=` and `ARG DNGLAB_SHA256_<ARCH>=` lines, the .deb from the project's release page, checked
 // with `sha256sum -c` before dpkg-deb unpacks the binary. The lane runs on whichever architecture Docker gives it.
+// restic: the Restic exporter's lane suite runs the release the image ships (R598, R534): the version and the .bz2's SHA-256 come from the
+// archived Dockerfile's `ARG RESTIC_VERSION=` and `ARG RESTIC_SHA256_<ARCH>=` lines, the binary from the project's release page, checked with
+// `sha256sum -c` before bzip2 unpacks it (bzip2 is on the apt line above for that). The lane runs on whichever architecture Docker gives it.
 // make g++ (python3 is above): the toolchain node-gyp falls back to when better-sqlite3's prebuilt download fails (R554).
 // CYPRESS_INSTALL_BINARY=0: no component tests run here, so skip the binary download
 // (typecheck only needs the npm package's types).
@@ -54,7 +57,7 @@ const inContainer = [
   'set -eu',
   'mkdir -p /w && cd /w && tar -xf -',
   'apt-get update -qq >/dev/null',
-  'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends perl ca-certificates curl unzip git python3 python3-venv ffmpeg libheif-examples hugin-tools enfuse enblend make g++ >/dev/null',
+  'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends perl ca-certificates curl unzip git python3 python3-venv ffmpeg libheif-examples hugin-tools enfuse enblend bzip2 make g++ >/dev/null',
   'RCLONE_VERSION=$(sed -n "s/^ARG RCLONE_VERSION=//p" Dockerfile)',
   'test -n "$RCLONE_VERSION"',
   'curl -fsSL -o /tmp/rclone.zip "https://downloads.rclone.org/v$RCLONE_VERSION/rclone-v$RCLONE_VERSION-linux-$(dpkg --print-architecture).zip"',
@@ -72,6 +75,17 @@ const inContainer = [
   'install -m 755 /tmp/dnglab/usr/bin/dnglab /usr/local/bin/dnglab',
   // The DNG lane skips without dnglab: fail the lane loudly instead, on the pinned version.
   'dnglab --version | grep -qx "dnglab $DNGLAB_VERSION"',
+  // restic, by the Dockerfile's pin (the same release the image copies from restic/restic). A version or hash that is not there fails the lane.
+  'RESTIC_VERSION=$(sed -n "s/^ARG RESTIC_VERSION=//p" Dockerfile)',
+  'RESTIC_ARCH=$(dpkg --print-architecture)',
+  'RESTIC_SHA256=$(sed -n "s/^ARG RESTIC_SHA256_$(echo $RESTIC_ARCH | tr a-z A-Z)=//p" Dockerfile)',
+  'test -n "$RESTIC_VERSION" && test -n "$RESTIC_SHA256"',
+  'curl -fsSL -o /tmp/restic.bz2 "https://github.com/restic/restic/releases/download/v$RESTIC_VERSION/restic_${RESTIC_VERSION}_linux_$RESTIC_ARCH.bz2"',
+  'echo "$RESTIC_SHA256  /tmp/restic.bz2" | sha256sum -c -',
+  'bzip2 -dc /tmp/restic.bz2 > /usr/local/bin/restic',
+  'chmod 755 /usr/local/bin/restic',
+  // The restic lane skips without restic: fail the lane loudly instead, on the pinned version.
+  'restic version | grep -q "^restic $RESTIC_VERSION "',
   // The video lane skips without ffmpeg: fail the lane loudly instead.
   'ffmpeg -version | head -n 1',
   'ffprobe -version >/dev/null',

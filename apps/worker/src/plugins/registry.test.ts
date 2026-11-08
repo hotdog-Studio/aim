@@ -344,10 +344,10 @@ describe('loadDropIns', () => {
 });
 
 describe('builtinRegistry', () => {
-  it('registers the webhook, the script, the manifest and the media server as built-in exporters with a Test button, after rclone (Tasks 113, 114, 115)', () => {
+  it('registers the webhook, the script, the manifest, the media server and restic as built-in exporters with a Test button, after rclone (Tasks 113, 114, 115, 117)', () => {
     const exporters = builtinRegistry().describe().filter((d) => d.kind === 'exporter');
-    expect(exporters.map((d) => d.typeId)).toEqual(['folder', 'immich', 'immich-cli', 'rclone', 'webhook', 'script', 'manifest', 'media_server']);
-    expect(exporters.slice(4).map((d) => [d.builtin, d.supportsTest, d.producesLocalCopy])).toEqual([[true, true, false], [true, true, false], [true, true, false], [true, true, true]]);
+    expect(exporters.map((d) => d.typeId)).toEqual(['folder', 'immich', 'immich-cli', 'rclone', 'webhook', 'script', 'manifest', 'media_server', 'restic']);
+    expect(exporters.slice(4).map((d) => [d.builtin, d.supportsTest, d.producesLocalCopy])).toEqual([[true, true, false], [true, true, false], [true, true, false], [true, true, true], [true, true, false]]);
   });
 
   it('describes the manifest with its hint and no other built-in exporter with one (R596)', () => {

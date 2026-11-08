@@ -46,7 +46,8 @@ import { commandExists } from '../sys.ts';
  * - thirty interval frames two seconds apart (Nikon) -> `timelapse`; no other set has 24 files.
  * - no RAW: the dng transform runs with nothing to convert and must make no `dng` variant (its pass-through).
  */
-const NEEDED = ['ffmpeg', 'heif-convert', 'heif-enc', 'dnglab', 'align_image_stack', 'enfuse', 'enblend', 'pto_gen'] as const;
+// restic is the Restic exporter's tool, not a transform's: it is listed so the smoke check below also holds for every tool the image carries (R534, R598).
+const NEEDED = ['ffmpeg', 'heif-convert', 'heif-enc', 'dnglab', 'align_image_stack', 'enfuse', 'enblend', 'pto_gen', 'restic'] as const;
 const MISSING = (await Promise.all(NEEDED.map(async (tool) => ((await commandExists(tool)) ? undefined : tool)))).filter((tool) => tool !== undefined);
 const READY = MISSING.length === 0;
 

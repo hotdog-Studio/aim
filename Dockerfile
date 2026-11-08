@@ -17,7 +17,18 @@ ARG DNGLAB_VERSION=0.8.0
 ARG DNGLAB_SHA256_AMD64=8d21eebdf827a45e6ca10229c68f241830f37826cbbf9a1ee17cced27d60d1c1
 ARG DNGLAB_SHA256_ARM64=5cf649d521aadebf7922b503dce3f5ea77334bf89ed4cc53f1031f119cbc57f6
 
+# The restic release the image ships (the Restic exporter): the official static build, taken from the project's own image. Pinned
+# the same way as dnglab (R541, R598), each on one line because scripts/preflight-linux.mjs reads them with sed: the release, and the
+# SHA-256 of its linux amd64 and arm64 .bz2 on the release page (SHA256SUMS), which the lane downloads and checks before it runs the
+# suites. The image copies the binary from restic/restic:<release>. Bump all three together on purpose (docs/deploy.md has the commands).
+ARG RESTIC_VERSION=0.19.1
+ARG RESTIC_SHA256_AMD64=f415415624dcc452f2a02b8c33641791a8c6d6d3b65bbb3543fcf9a25151585c
+ARG RESTIC_SHA256_ARM64=a5f64aaab53d51e311fa3829124c5b703f2d14cf187d8640b6be3b2b49376465
+
 FROM rclone/rclone:${RCLONE_VERSION} AS rclone
+
+# ── restic: the project's image holds the static binary at /usr/bin/restic ──
+FROM restic/restic:${RESTIC_VERSION} AS restic
 
 # ── dnglab: download the release's .deb for this architecture, refuse it unless its SHA-256 matches, unpack the binary ──
 FROM debian:bookworm-slim AS dnglab
@@ -88,6 +99,7 @@ RUN apt-get update \
       ca-certificates util-linux exfatprogs perl ffmpeg libheif-examples hugin-tools enfuse enblend gphoto2 tini \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=rclone /usr/local/bin/rclone /usr/local/bin/rclone
+COPY --from=restic /usr/bin/restic /usr/local/bin/restic
 COPY --from=dnglab /out/usr/bin/dnglab /usr/local/bin/dnglab
 # The immich-cli exporter's fallback runs `immich` from PATH. /config exists before the worker's
 # first start, so a web request that comes first (no volume mounted) finds no schema and answers

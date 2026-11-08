@@ -35,6 +35,9 @@ const IMAGE = process.env.SMOKE_IMAGE ?? 'aim';
 // The dnglab release the image was built to ship: the Dockerfile's one pin (R541), so a bump cannot leave this behind.
 const DNGLAB_VERSION = /^ARG DNGLAB_VERSION=(\d{1,3}\.\d{1,3}\.\d{1,3})$/m.exec(await readFile(path.join(ROOT, 'Dockerfile'), 'utf8'))?.[1];
 if (DNGLAB_VERSION === undefined) throw new Error('the Dockerfile has no `ARG DNGLAB_VERSION=x.y.z` line');
+// The restic release the image was built to ship: the Dockerfile's one pin (R541, R598), read like the dnglab one.
+const RESTIC_VERSION = /^ARG RESTIC_VERSION=(\d{1,3}\.\d{1,3}\.\d{1,3})$/m.exec(await readFile(path.join(ROOT, 'Dockerfile'), 'utf8'))?.[1];
+if (RESTIC_VERSION === undefined) throw new Error('the Dockerfile has no `ARG RESTIC_VERSION=x.y.z` line');
 // What a tool in the image must answer, one per tool a transform needs (R534): a cold container starts in seconds.
 const TOOLS = [
   ['ffmpeg', ['-version'], 'ffmpeg version'],
@@ -51,6 +54,8 @@ const TOOLS = [
   ['enblend', ['--version'], 'enblend '],
   // `dnglab --version` prints "dnglab x.y.z": the pinned release, not merely some dnglab.
   ['dnglab', ['--version'], `dnglab ${DNGLAB_VERSION}`],
+  // `restic version` prints "restic x.y.z compiled with go...": the pinned release, not merely some restic (the Restic exporter, R598).
+  ['restic', ['version'], `restic ${RESTIC_VERSION} `],
 ];
 const TOOL_TIMEOUT_MS = 60_000;
 const USER = { username: 'smoke', password: randomBytes(6).toString('hex') };

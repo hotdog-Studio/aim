@@ -1,0 +1,161 @@
+import { execFile } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { FileResult, MediaFile } from '@aim/core/plugins';
+import { makeTestContext } from '../../test/helpers/context.ts';
+import type { TestExportContext } from '../../test/helpers/context.ts';
+import { commandExists } from '../sys.ts';
+import { ResticConfigSchema, resticEnv, resticExporter } from './restic.ts';
+import type { ResticConfig } from './restic.ts';
+
+/**
+ * The Restic exporter against the real restic, the release the Dockerfile pins (R598, R534). It runs where restic is
+ * (preflight:linux installs the pinned release and fails loudly without it) and is skipped on a box without it: local
+ * repositories in temp folders, nothing remote. What it proves that the unit tests cannot is restic's own words: the
+ * `verbose_status` and `summary` lines of the pinned version, the exit codes of `cat config`, and that a second job
+ * of the same card finds the first one's snapshot as its parent (`--host`, `--group-by host`, `--ignore-inode`).
+ */
+const HAS_RESTIC = await commandExists('restic');
+
+const execFileAsync = promisify(execFile);
+const ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
+const MTIME = Date.UTC(2026, 9, 23, 14, 30, 12);
+const PASSWORD = 'lane password';
+/** The release the Dockerfile pins: the one line the image, the lane and the smoke all read. */
+const PINNED = /^ARG RESTIC_VERSION=(\d{1,3}\.\d{1,3}\.\d{1,3})$/m.exec(readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8'))?.[1];
+
+let dir: string;
+let counter = 0;
+const contexts: TestExportContext[] = [];
+
+/** Three photos of distinct contents in a fresh card folder. */
+async function makeFiles(): Promise<MediaFile[]> {
+  const card = await mkdtemp(path.join(dir, 'card-'));
+  const files: MediaFile[] = [];
+  for (const [i, name] of ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.JPG'].entries()) {
+    const file = path.join(card, 'DCIM', '100MSDCF', name);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, Buffer.alloc(1000 * (i + 1), i + 1));
+    await utimes(file, MTIME / 1000, MTIME / 1000);
+    files.push({ path: file, relpath: `DCIM/100MSDCF/${name}`, size: 1000 * (i + 1), mtime: MTIME, kind: 'photo', fileRowId: i + 1 });
+  }
+  return files;
+}
+
+const configOf = (repository: string, extra: Partial<ResticConfig> = {}): ResticConfig => ResticConfigSchema.parse({ repository, password: PASSWORD, ...extra });
+const newRepository = (): string => path.join(dir, `repo-${++counter}`);
+
+async function exportJob(config: ResticConfig, files: MediaFile[], jobId = 1): Promise<FileResult[]> {
+  const ctx = makeTestContext({ jobId });
+  contexts.push(ctx);
+  const results: FileResult[] = [];
+  for await (const r of resticExporter.create('lane', config).export(files, ctx)) results.push(r);
+  return results;
+}
+
+/** `restic <args>` on the repository, its stdout. */
+async function restic(config: ResticConfig, args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync('restic', args, { env: { ...process.env, ...resticEnv(config) } as NodeJS.ProcessEnv });
+  return stdout;
+}
+
+interface Snapshot {
+  id: string;
+  hostname: string;
+  tags: string[];
+  paths: string[];
+}
+const snapshotsOf = async (config: ResticConfig): Promise<Snapshot[]> => JSON.parse(await restic(config, ['snapshots', '--json'])) as Snapshot[];
+const statusesOf = (results: FileResult[]): string[] => results.map((r) => r.status);
+
+describe.skipIf(!HAS_RESTIC)('the Restic exporter against the real restic', { timeout: 60_000 }, () => {
+  beforeAll(async () => {
+    dir = await mkdtemp(path.join(os.tmpdir(), 'aim-restic-lane-'));
+    process.env.AIM_ALLOWED_ROOTS = dir;
+  });
+
+  afterAll(async () => {
+    delete process.env.AIM_ALLOWED_ROOTS;
+    await Promise.all([rm(dir, { recursive: true, force: true }), ...contexts.map((c) => c.cleanup())]);
+  });
+
+  it('is the release the Dockerfile pins', async () => {
+    expect(PINNED).toBeDefined();
+    const { stdout } = await execFileAsync('restic', ['version']);
+    expect(stdout.startsWith(`restic ${PINNED} `)).toBe(true);
+  });
+
+  it('makes one snapshot of the job with every file done, then skips every file of the same job at a new snapshot', async () => {
+    const config = configOf(newRepository(), { init_if_missing: true });
+    const files = await makeFiles();
+    expect(await resticExporter.create('lane', config).validate()).toEqual([]);
+    const first = await exportJob(config, files);
+    expect(statusesOf(first)).toEqual(['done', 'done', 'done']);
+    expect(await snapshotsOf(config)).toHaveLength(1);
+    const again = await exportJob(config, files);
+    expect(statusesOf(again)).toEqual(['skipped', 'skipped', 'skipped']);
+    const snapshots = await snapshotsOf(config);
+    expect(snapshots).toHaveLength(2);
+    expect(first[0]!.location).toBe(`${snapshots[0]!.id.slice(0, 8)}:${files[0]!.path}`);
+    expect(again[0]!.location).toBe(`${snapshots[1]!.id.slice(0, 8)}:${files[0]!.path}`);
+    await restic(config, ['check']);
+  });
+
+  it('tags the snapshot with the job and the card, under the card\'s host name', async () => {
+    const config = configOf(newRepository(), { init_if_missing: true, tags: ['job-{job}', '{card}', 'extra'] });
+    await exportJob(config, await makeFiles(), 42);
+    const [snapshot] = await snapshotsOf(config);
+    expect(snapshot!.hostname).toBe('fake-test');
+    expect([...snapshot!.tags].sort((a, b) => a.localeCompare(b))).toEqual(['TEST', 'extra', 'job-42']);
+  });
+
+  it('finds the card\'s earlier snapshot as the parent in a later job with other files, and settles a changed file as done', async () => {
+    const config = configOf(newRepository(), { init_if_missing: true });
+    const files = await makeFiles();
+    expect(statusesOf(await exportJob(config, files.slice(0, 2)))).toEqual(['done', 'done']);
+    expect(statusesOf(await exportJob(config, files, 2))).toEqual(['skipped', 'skipped', 'done']);
+    await writeFile(files[1]!.path, Buffer.alloc(1234, 9));
+    const changed: MediaFile[] = [{ ...files[1]!, size: 1234 }, files[2]!];
+    expect(statusesOf(await exportJob(config, changed, 3))).toEqual(['done', 'skipped']);
+  });
+
+  it('fails a file that is not there as a read error and still snapshots the rest', async () => {
+    const config = configOf(newRepository(), { init_if_missing: true });
+    const files = await makeFiles();
+    await rm(files[1]!.path);
+    const results = await exportJob(config, files);
+    expect(statusesOf(results)).toEqual(['done', 'failed', 'done']);
+    expect(results[1]!.error).toBeTruthy();
+  });
+
+  it('fails validate() and test() for a wrong password, and for a location with no repository', async () => {
+    const repository = newRepository();
+    const made = configOf(repository, { init_if_missing: true });
+    expect(await resticExporter.create('lane', made).validate()).toEqual([]);
+    const wrong = configOf(repository, { password: 'not the password' });
+    expect(await resticExporter.create('lane', wrong).validate()).toEqual(['Wrong password for the repository']);
+    expect(await resticExporter.create('lane', wrong).test!()).toEqual({ ok: false, message: 'Wrong password for the repository' });
+    const empty = configOf(newRepository());
+    const [problem] = await resticExporter.create('lane', empty).validate();
+    expect(problem).toMatch(/^There is no repository at that location/);
+  });
+
+  it('creates the repository on an empty folder only with init_if_missing, and the Test says so', async () => {
+    const repository = newRepository();
+    await mkdir(repository, { recursive: true });
+    const test = await resticExporter.create('lane', configOf(repository, { init_if_missing: true })).test!();
+    expect(test).toEqual({ ok: true, message: 'There was no repository there, so a new one was created.' });
+    expect(await resticExporter.create('lane', configOf(repository)).test!()).toEqual({ ok: true, message: 'Opened the repository.' });
+  });
+
+  it('refuses a local repository outside the allowed roots without touching it', async () => {
+    const outside = path.join(os.tmpdir(), `aim-restic-outside-${process.pid}`);
+    expect(await resticExporter.create('lane', configOf(outside, { init_if_missing: true })).validate()).toEqual(['A local repository must be under AIM_ALLOWED_ROOTS']);
+    expect(existsSync(outside)).toBe(false);
+  });
+});
