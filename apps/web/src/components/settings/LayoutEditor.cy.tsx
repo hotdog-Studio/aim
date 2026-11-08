@@ -100,7 +100,7 @@ const rcloneSchema = {
 
 /** The labels of the layout keys every folder-like type has (core's FolderLayoutSchema). */
 const LAYOUT_LABELS = [
-  'Preset', 'Folder template', 'Filename template', 'Videos in a separate tree', 'RAW subfolder', 'Copy sidecar files', 'Lowercase extensions',
+  'Preset', 'Folder template', 'Filename template', 'Photos, videos and audio in separate folders', 'RAW subfolder', 'Copy sidecar files', 'Lowercase extensions',
   'Date source', 'Unknown date folder',
 ];
 /** The labels of the folder exporter's own keys, which an rclone instance has none of. */
@@ -152,7 +152,7 @@ describe('<LayoutEditor>', () => {
     cy.contains('label', 'Unknown date folder').find('input').should('have.value', 'Unsorted');
     cy.contains('label', 'Collision').find('select').should('have.value', 'skip');
     cy.contains('label', 'Verify').find('select').should('have.value', 'stream');
-    for (const label of ['Videos in a separate tree', 'Copy sidecar files', 'Lowercase extensions', 'Write manifest']) {
+    for (const label of ['Photos, videos and audio in separate folders', 'Copy sidecar files', 'Lowercase extensions', 'Write manifest']) {
       cy.contains('label', label).find('input[type=checkbox]').should('not.be.checked');
     }
     cy.contains('label', 'Root').should('not.exist'); // showRoot is off
@@ -373,7 +373,7 @@ describe('<LayoutEditor>', () => {
 
   it('edits the options, an emptied folder name falling back to its default', () => {
     mount();
-    cy.contains('label', 'Videos in a separate tree').find('input').check();
+    cy.contains('label', 'Photos, videos and audio in separate folders').find('input').check();
     cy.contains('label', 'RAW subfolder').find('input').type('RAW');
     cy.contains('label', 'Copy sidecar files').find('input').check();
     cy.contains('label', 'Lowercase extensions').find('input').check();
@@ -436,7 +436,7 @@ describe('<LayoutEditor>', () => {
     cy.contains('label', 'Folder template').find('input').should('have.attr', 'aria-invalid', 'true');
     cy.contains('label', 'Folder template').parent().should('contain.text', 'Bad folder').and('not.contain.text', 'Bad name');
     cy.contains('label', 'Filename template').parent().should('contain.text', 'Bad name');
-    cy.contains('label', 'Videos in a separate tree').parent().should('contain.text', 'Bad split');
+    cy.contains('label', 'Photos, videos and audio in separate folders').parent().should('contain.text', 'Bad split');
     cy.contains('label', 'Verify').parent().should('contain.text', 'Bad verify');
     cy.contains('label', 'Collision').find('select').should('not.have.attr', 'aria-invalid');
     cy.contains('label', 'Root').find('input').should('have.attr', 'aria-invalid', 'true');
@@ -469,7 +469,7 @@ describe('<LayoutEditor>', () => {
 
   it('turns copy_all_files on with the Card mirror preset and hides what the mirror does not use, the option staying free afterwards', () => {
     mount({ preset: 'year_month', folder_template: '{YYYY}/{MM}', videos_root: '/mnt/videos', split_kind: true, raw_subfolder: 'RAW' }, { showRoot: true });
-    for (const label of ['Videos root', 'Audio root', 'Videos in a separate tree', 'RAW subfolder']) cy.get(field(label)).should('have.length', 1);
+    for (const label of ['Videos root', 'Audio root', 'Photos, videos and audio in separate folders', 'RAW subfolder']) cy.get(field(label)).should('have.length', 1);
     cy.contains('label', 'Copy every file of the card').find('input').should('not.be.checked');
     cy.contains('label', 'Preset').find('select').select('Card mirror');
     cy.contains('label', 'Folder template').find('input').should('have.value', '{import_date} {card}/{card_path}');
@@ -482,14 +482,14 @@ describe('<LayoutEditor>', () => {
       split_kind: true,
       raw_subfolder: 'RAW',
     });
-    for (const label of ['Videos root', 'Audio root', 'Videos in a separate tree', 'RAW subfolder']) cy.get(field(label)).should('not.exist');
+    for (const label of ['Videos root', 'Audio root', 'Photos, videos and audio in separate folders', 'RAW subfolder']) cy.get(field(label)).should('not.exist');
     cy.contains('The card’s folders are copied whole under one folder per import').should('be.visible');
     cy.get(field('Root')).should('have.length', 1); // the root itself stays
     // The option is the user's from here on: off stays off, under the mirror and under the next preset.
     cy.contains('label', 'Copy every file of the card').find('input').uncheck();
     cy.contains('label', 'Preset').find('select').select('Year / Month');
     cy.contains('label', 'Copy every file of the card').find('input').should('not.be.checked');
-    for (const label of ['Videos root', 'Audio root', 'Videos in a separate tree', 'RAW subfolder']) cy.get(field(label)).should('have.length', 1);
+    for (const label of ['Videos root', 'Audio root', 'Photos, videos and audio in separate folders', 'RAW subfolder']) cy.get(field(label)).should('have.length', 1);
     cy.contains('The card’s folders are copied whole').should('not.exist');
     cy.get('@change').its('lastCall.args.0').should('deep.equal', {
       preset: 'year_month',
@@ -583,7 +583,7 @@ describe('<LayoutEditor>', () => {
     cy.contains('label', 'Filename template').find('input').should('have.value', '{stem}_{seq}');
     cy.contains('label', 'RAW subfolder').find('input').should('have.value', 'RAW');
     cy.contains('label', 'Unknown date folder').find('input').should('have.value', 'No date');
-    for (const label of ['Videos in a separate tree', 'Copy sidecar files', 'Lowercase extensions', 'Write manifest']) {
+    for (const label of ['Photos, videos and audio in separate folders', 'Copy sidecar files', 'Lowercase extensions', 'Write manifest']) {
       cy.contains('label', label).find('input[type=checkbox]').should('be.checked');
     }
     cy.get('ul[id]').should('not.exist'); // the declared templates are checked, and they are fine

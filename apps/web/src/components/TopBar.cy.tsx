@@ -401,6 +401,35 @@ describe('<TopBar> on a phone', () => {
     });
   }
 
+  // 315: the username is bounded, so a long one is cut with an ellipsis and never pushes the nav to scroll.
+  describe('at 640 px (sm) with a very long username', () => {
+    const LONG = 'a-very-long-account-name-that-nobody-would-type@example.invalid';
+
+    beforeEach(() => {
+      cy.viewport(640, 740);
+      cy.mount(inColumn(<TopBar username={LONG} active="dashboard" />));
+    });
+
+    it('shows the username cut to at most 160 px with an ellipsis', () => {
+      cy.contains('header span', LONG).should(($name) => {
+        expect($name.is(':visible')).to.equal(true);
+        expect($name[0]!.getBoundingClientRect().width).to.be.at.most(160);
+        expect(getComputedStyle($name[0]!).textOverflow).to.equal('ellipsis');
+        expect($name[0]!.scrollWidth).to.be.greaterThan($name[0]!.clientWidth);
+      });
+    });
+
+    it("keeps the whole name in Log out's title", () => {
+      cy.get('header button').should('have.attr', 'title', `Log out ${LONG}`);
+    });
+
+    it('keeps the nav from scrolling', () => {
+      cy.get(NAV).should(($nav) => {
+        expect($nav[0]!.scrollWidth).to.be.at.most($nav[0]!.clientWidth);
+      });
+    });
+  });
+
   describe('at 1280 px', () => {
     it('shows the username beside the bell, as before', () => {
       cy.viewport(1280, 800);
@@ -613,6 +642,13 @@ describe('<TopBar> in the worst case of the e2e 08-mobile lane: a 328 px bar, on
         it('has every nav pill inside the nav, which needs no scrolling', () => {
           cy.get(NAV).should(($nav) => {
             expect($nav[0]!.scrollWidth).to.be.at.most($nav[0]!.clientWidth);
+          });
+        });
+
+        // Brand and right group are icons, so this is the same on any font stack: the phone row's tight gaps leave the nav room (305).
+        it('leaves the nav at least 240 px of the 328 px bar', () => {
+          cy.get(NAV).should(($nav) => {
+            expect(roomForNav($nav[0]!)).to.be.at.least(240);
           });
         });
 

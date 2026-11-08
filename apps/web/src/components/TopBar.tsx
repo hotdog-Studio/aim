@@ -127,7 +127,7 @@ export function TopBar({
 
   return (
     <header>
-      <div className="flex items-center gap-x-2 border-b border-zinc-200 py-1.5 sm:gap-x-4 dark:border-zinc-800">
+      <div className="flex items-center gap-x-1 border-b border-zinc-200 py-1.5 sm:gap-x-4 dark:border-zinc-800">
         <span className="inline-flex shrink-0 items-center gap-1.5 font-bold">
           <svg
             aria-hidden="true"
@@ -156,7 +156,7 @@ export function TopBar({
           ))}
         </nav>
         <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
-          {!loginDisabled && <span className="hidden text-zinc-600 sm:inline dark:text-zinc-400">{username}</span>}
+          {!loginDisabled && <span className="hidden max-w-40 truncate text-zinc-600 sm:inline dark:text-zinc-400">{username}</span>}
           {!loginDisabled && error && (
             <span role="alert" title={error} className="min-w-0 max-w-24 truncate text-red-700 sm:max-w-64 dark:text-red-400">
               {error}

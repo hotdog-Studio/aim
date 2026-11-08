@@ -197,7 +197,7 @@ function LayoutOptions({ value, fields, mirrored, errorAt, emit, set }: Readonly
     );
   return (
     <div className="grid gap-x-3 gap-y-2 sm:grid-cols-2">
-      {!mirrored && flag('split_kind', 'Videos in a separate tree', 'Adds Photos/, Videos/ or Audio/ after the folder template.')}
+      {!mirrored && flag('split_kind', 'Photos, videos and audio in separate folders', 'Adds Photos/, Videos/ or Audio/ after the folder template.')}
       {has('raw_subfolder') && !mirrored && (
         <Field label="RAW subfolder" help="RAW files go into this subfolder; empty keeps them beside the JPEGs" error={errorAt('raw_subfolder')}>
           <input
@@ -343,7 +343,7 @@ export function LayoutEditor({ value, onChange, errors, pathPrefix, fields }: Re
         )}
         {mirrored && (
           <p className={HINT}>
-            The card’s folders are copied whole under one folder per import, so the roots for videos and audio, “Videos in a separate tree” and the RAW subfolder do not apply.
+            The card’s folders are copied whole under one folder per import, so the roots for videos and audio, “Photos, videos and audio in separate folders” and the RAW subfolder do not apply.
           </p>
         )}
         <Field label="Folder template" error={errorAt('folder_template')}>
