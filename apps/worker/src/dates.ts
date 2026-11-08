@@ -149,9 +149,15 @@ const firstNumber = (v: unknown): number | undefined => {
   const found = typeof v === 'string' ? /\d{1,6}/.exec(v) : null;
   return found === null ? undefined : Number(found[0]);
 };
+/** The words a tag uses for "not bracketing", lower-cased and trimmed; a single-shot mode is `single` or `single <anything>`. */
+const OFF_WORDS = new Set(['', 'off', 'none', 'no', '0', 'disable', 'disabled', 'normal', 'single']);
 /** A tag value that says "not bracketing": empty, 0, off, none, no, disabled, normal, or a single-shot mode (`Single`, `Single Shot`). */
-const isOff = (v: unknown): boolean =>
-  v === undefined || v === null || v === false || v === 0 || (typeof v === 'string' && /^\s*(off|none|no|0|disabled?|normal|single\b[^\n]{0,20})?\s*$/i.test(v));
+const isOff = (v: unknown): boolean => {
+  if (v === undefined || v === null || v === false || v === 0) return true;
+  if (typeof v !== 'string') return false;
+  const word = v.trim().toLowerCase();
+  return OFF_WORDS.has(word) || (word.startsWith('single') && !/^single\w/.test(word));
+};
 
 /** The tag that says the shot is bracketed, with its value; undefined when none does. */
 function bracketMode(tags: Tags): { name: string; value: unknown } | undefined {
