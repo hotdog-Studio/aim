@@ -4,7 +4,7 @@ AIM has four kinds of plugin. An exporter copies the files of an import to a des
 transform runs before the exporters and makes other files from them, such as a video proxy. A
 notifier sends messages about jobs and cards. A source finds the cards to import: a card reader, a
 camera, a folder, a remote. The built-ins are plugins too: the `folder`, `immich`, `immich-cli`,
-`rclone`, `webhook`, `script`, `manifest` and `media_server` exporters, the `ntfy`, `gotify` and `webhook` notifiers, and the `block` (card reader),
+`rclone`, `webhook`, `script`, `manifest`, `media_server` and `restic` exporters, the `ntfy`, `gotify` and `webhook` notifiers, and the `block` (card reader),
 `ptp` (camera) and `drop` (watched folder) sources, and the ten transforms `video` (video proxy and compatible MP4),
 `heif` (HEIC/HEIF to JPEG), `preview-jpeg` (RAW/MPO to JPEG), `share` (share copy), `metadata` (metadata stamp), `dng` (DNG
 conversion), `timelapse`, `hdr` (HDR merge), `panorama` and `focus-stack` (focus stacking), described under
@@ -276,7 +276,7 @@ The Settings form for an instance is generated from the input JSON Schema of `co
   sees a `.wav`. Declare `audio` to receive it. The importer never hands an instance a kind its type
   does not take and owes no result for it. A file that no instance of the job takes is listed as
   `skipped` with the reason `not_taken`: it is counted, never a failure, and the job can still be
-  `success`. Built in: Folder, rclone, Webhook, Script and Manifest take all three kinds; Immich and Immich (CLI)
+  `success`. Built in: Folder, rclone, Webhook, Script, Manifest and Restic take all three kinds; Immich and Immich (CLI)
   take photos and videos. `takes` may also be a function of the instance's parsed config, which the importer
   calls for each instance (one that throws, or answers no list, takes photos and videos): the Media server
   type takes videos, and photos too when its `photos` is on. A kind the config leaves out is
@@ -328,7 +328,7 @@ The Settings form for an instance is generated from the input JSON Schema of `co
   The job's phase shows `copying` rather than `uploading`.
 - `wantSha1` asks the built-in Folder exporter to compute SHA-1 as it copies, for an Immich
   exporter after it. A drop-in can ignore it. It is on for any job with an instance whose type does
-  not make a local copy, so a Webhook, Script or Manifest instance makes the Folder copy compute
+  not make a local copy, so a Webhook, Script, Manifest or Restic instance makes the Folder copy compute
   SHA-1 too; the job manifest lists it as `hashes.sha1`.
 - `ctx.earlierResults(file)` answers what the instances that ran before this one in the job
   reported for `file`: `{ exporter_id, status, location?, verified?, error? }`, in the order they ran

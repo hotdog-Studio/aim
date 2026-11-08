@@ -103,6 +103,11 @@ and hooks out of SonarQube's coverage.
   so the dng transform runs with nothing to convert and the HDR runs on the JPEG bracket alone.
   `test/helpers/heic-patch.ts` adds an item property (a rotation, a colour description, an ICC profile) to a finished HEIC,
   which `heif-enc` cannot write.
+- The Restic exporter's suites skip where `restic` is missing: `apps/worker/src/exporters/restic.lane.test.ts` (a local repository in a
+  temp folder: one snapshot per job with every file `done`, a second job that skips them, the tags and the card as host, a
+  later job of other files finding the earlier snapshot as its parent, a wrong password, `init_if_missing`) and the exporter
+  contract in `restic.contract.test.ts`. `restic.test.ts` (arguments, JSON parsing, the environment, `validate()`) needs no
+  binary and runs everywhere. The lane installs the release the `Dockerfile` pins and fails loudly without it.
 - The loop-device suite skips everywhere except inside its own container (see
   [Loop devices](#loop-devices-preflightloop)).
 
@@ -286,7 +291,7 @@ A preflight is a local run of what Jenkins will run, from the same commands.
 | --- | --- | --- |
 | `corepack pnpm preflight` | The whole push pipeline passes here: lint, typecheck, `test:scripts`, `test:ci` with the coverage gate, the component suite, `preflight:image`, the ESLint report and the SonarQube scan with its quality gate. About 20 minutes. | Docker, and `.env.sonar` (below) |
 | `corepack pnpm preflight:image` | The image builds, the smoke test passes on it, and every push end-to-end spec passes against it. | Docker |
-| `corepack pnpm preflight:linux` | The committed tree passes lint, typecheck, `test:scripts` and `test:ci` on Linux as an unprivileged user, so the POSIX-only tests run, and so do the rclone suites, against the rclone release the `Dockerfile` pins, and the ASC MHL writer's cases against the reference `ascmhl` tool (a pinned PyPI release in a venv). | Docker |
+| `corepack pnpm preflight:linux` | The committed tree passes lint, typecheck, `test:scripts` and `test:ci` on Linux as an unprivileged user, so the POSIX-only tests run, and so do the rclone suites, against the rclone release the `Dockerfile` pins, the restic suites, against the restic release it pins (downloaded, checked against its SHA-256 and unpacked with `bzip2`), and the ASC MHL writer's cases against the reference `ascmhl` tool (a pinned PyPI release in a venv). | Docker |
 | `corepack pnpm preflight:loop` | The worker's real card path (`lsblk`, `blkid`, `mount -o ro`) works on exFAT, FAT32 and NTFS images attached as loop devices, including a card pulled mid-copy. | Docker that allows `--privileged` |
 | `corepack pnpm preflight:nightly` | The nightly job's two lanes pass: an import into a real Immich server, and a card plugged in as a loop device. | Docker that allows `--privileged` for the loop lane |
 

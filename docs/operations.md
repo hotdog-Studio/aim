@@ -411,6 +411,50 @@ takes **videos only** by default, and photos too when **Photos too** is on (a ph
   gives up after 8 seconds.
 - It is not part of the health strip.
 
+## Restic
+
+The `Restic` exporter backs a job's files up into a [restic](https://restic.net) repository: one snapshot per job, with every file
+of the job in it. It takes photos, videos and audio, keeps no copy of its own, and has a Test button. The image carries restic
+([deploy](deploy.md#restic)).
+
+- **Repository** is a folder (under `AIM_ALLOWED_ROOTS`, like the Manifest root), or `s3:`, `b2:`, `rest:` or
+  `rclone:<remote>:<path>`; a path that is none of them is refused at save. `sftp:` is refused too (at save, at job start and by
+  Test) because it needs an `ssh` client the image does not have: use an `rclone:` repository over an rclone `sftp` remote. A
+  repository address that carries `user:pass@` is refused as well: put a REST server's login in the **REST user** and **REST
+  password** fields. An `rclone:` repository uses the remote in
+  `/config/rclone/rclone.conf` through the image's rclone. `s3:` and `b2:` repositories take their credentials (`AWS_ACCESS_KEY_ID`,
+  `AWS_SECRET_ACCESS_KEY`, `B2_ACCOUNT_ID`, `B2_ACCOUNT_KEY`) from the container's environment.
+- **Password** is a secret like the Immich key: Settings shows only its last four characters. AIM hands it to restic in the
+  environment (`RESTIC_PASSWORD`), never in a command line, and it does not appear in the job log or in an error. Any `RESTIC_*` or
+  `RCLONE_*` variable the container itself has is removed for restic's calls (an encrypted `rclone.conf`'s `RCLONE_CONFIG_PASS`
+  stays), so a stray `RESTIC_PASSWORD_FILE` cannot change what a call does. There is no way to recover a lost password.
+- **REST user** and **REST password** (both optional) are for a `rest:` repository that asks for a login. The password is a secret
+  like the repository password; both go to restic in the environment (`RESTIC_REST_USERNAME`, `RESTIC_REST_PASSWORD`), never in a
+  command line or in the address.
+- **Tags** are templates rendered once per job, with the job's first file: the default `job-{job}` and `{card}` (the card's nickname,
+  else its label) tag a snapshot with the job number and the card's name. Commas become `_`.
+- **Create the repository if it does not exist** (off by default) runs `restic init` when the location holds no repository. With it
+  off, a location with no repository fails with "There is no repository at that location".
+- **Start and Test** open the repository with `restic cat config` (30 seconds): a wrong password reads "Wrong password for the
+  repository", a local folder outside the allowed roots is refused, and a missing restic reads "restic is not installed". The Test
+  says when it created the repository.
+- **Results.** The job's files go to restic in one `restic backup`, and the files settle when the snapshot is saved, since their
+  location names it. A new or modified file is `done`, an unchanged one `skipped`, each at `<snapshot id>:<path>` (the short
+  snapshot id and the path restic recorded). A file restic could not read is `failed` and the rest are still saved (the snapshot is
+  then incomplete, which restic reports as exit code 3). A failure of the whole backup (a locked repository, a full disk, a
+  connection that dropped) fails every file of the job with restic's last lines, and **Retry** runs it again.
+- **Every snapshot is made, even when nothing changed.** A second export of the same files makes a new snapshot that holds the same
+  files, and lists each as `skipped`; restic stores the data once.
+- **Paths and hosts.** restic records absolute paths. A card's files are backed up where they stand, at `/media/aim/<volume id>/…`:
+  the volume id is the filesystem's UUID, so the same card has the same paths from one mount to the next. The snapshot's *host* is
+  the card (its volume id), and restic compares a new snapshot with the card's latest one whatever files that one held, with inodes
+  ignored (FAT and exFAT inode numbers change between mounts), so a file still unchanged on the card is `skipped`. A drop folder
+  has its folder as the path. A camera (PTP), an rclone source and a browser upload are downloaded into the job's work folder
+  (`/config/work/<job>/…`), which is different for each job: those files are reported `done` each time, though restic still stores each
+  one's data only once. In the repository, `restic snapshots
+  --host <volume id>` lists a card's snapshots, and `--tag job-<n>` finds a job.
+- **restic's cache** is kept in `/config/restic-cache`.
+
 ## Notifications and health
 
 ### Delivery

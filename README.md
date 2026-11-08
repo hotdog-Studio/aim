@@ -237,6 +237,16 @@ rescan the library so the files show up at once. It takes videos only (home vide
   Test loads. A rescan that fails is a warning in the job log; the files stay copied and the job succeeds. Plex scans the folders the
   job wrote, so it must see them at the same path. Details are in [docs/operations.md](docs/operations.md#media-servers).
 
+### Restic
+
+The `Restic` exporter backs a job's files up into a [restic](https://restic.net) repository, one snapshot per job: a folder under
+`AIM_ALLOWED_ROOTS`, or an `s3:`, `b2:`, `rest:` or `rclone:<remote>:<path>` repository. The image carries restic.
+
+- Enter the repository and its password (a secret; it goes to restic in the environment, never on a command line), press **Test**,
+  and turn on **Create the repository if it does not exist** to make a new one. Snapshots are tagged with the job number and the
+  card's name, and grouped by card. Each file is `done` when restic stored it and `skipped` when it was already unchanged in the
+  card's last snapshot. Details are in [docs/operations.md](docs/operations.md#restic).
+
 ## Cameras in PTP/MTP mode
 
 AIM reads cameras, and phones in file-transfer mode, over USB with `gphoto2`, which the image
