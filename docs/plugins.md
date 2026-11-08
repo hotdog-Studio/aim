@@ -237,7 +237,10 @@ The Settings form for an instance is generated from the input JSON Schema of `co
 - `.meta({ options: 'rclone/remotes' })` makes a select filled with the remotes in `rclone.conf`.
 - An enum is a select, a boolean a checkbox, a number or integer a number input, a string a text
   input, an array of strings one entry per line, and a nested object a group of fields. Anything else
-  shows as read-only JSON.
+  shows as read-only JSON. The built-in camera source's `network_cameras` is such an array
+  (`z.array(z.string())`, one address per line); a value saved earlier as comma- or line-separated
+  text still parses to the same list, which a preprocess on the field does. The camera source also
+  has `reprobe_s`, an integer (60 to 3600, default 300) shown as a number input.
 
 ### Exporters
 

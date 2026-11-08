@@ -1187,6 +1187,11 @@ jobs, and a Folder destination that already holds a file with the same name, siz
   keeps showing its failure. Import ▾ imports the ready files, never one still changing.
 - Latency is one to two intervals plus the poll: a file sent just after a look is first seen at the
   next one and ready at the one after.
+- A job that ends other than in success (failed, cancelled, partial) leaves no file counted as ready
+  in the row's line: the files it was opened with read as ready again, as they are still to import.
+  A change to the folder that adds no file a job has not had (a file moved out of it, say) does not
+  offer the folder again: the log has one line saying its files changed but every one was already
+  imported, and no job starts.
 - **A stalled upload is read as finished.** A file that keeps the same size and modified time across
   two looks in a row is ready, however it got there: a camera that pauses, or a link that stalls,
   for longer than the interval leaves a visible, unchanged, partial file, and the next job imports
