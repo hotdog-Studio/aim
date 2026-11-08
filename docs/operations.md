@@ -666,7 +666,7 @@ takes what an earlier one made.
   With several transform instances over the same files the bar describes the instance that is
   running, so it can fill up once per instance. Cancelling a job stops ffmpeg or heif-convert and
   removes the half-written file.
-- **Groups.** A few transforms work on several files at once (the timelapse). For those the instance has a "Groups" box in
+- **Groups.** A few transforms work on several files at once (the timelapse, the HDR merge). For those the instance has a "Groups" box in
   Settings: how its groups form (consecutive shots, a camera's bracket, or one card folder), the largest gap between
   shots, the fewest files a group needs and whether cameras are kept apart. The merged file is exported on the row of the
   group's first file; the other members keep their originals when "Keep original" is on. With it off, the files the merge
@@ -1059,6 +1059,71 @@ picture missing or unreadable, or one ffmpeg cannot encode, fails all its files:
 JPEGs in the run (`ffprobe -count_frames`), the orientation upright and the date on the Jobs page that of the first picture. Bracket
 grouping reads the makers' bracketing tags, which are best effort: shoot one bracket on each body you own and see whether it forms a
 group before relying on it.
+
+### HDR merge
+
+One transform type, **HDR merge**, blends an exposure bracket (the same scene shot at several exposures) into one picture with
+`align_image_stack` and `enfuse`, both in the image. It is a grouped transform (see Transforms above): the shots of a bracket
+are handed over together, and the merge is exported on the row of the bracket's first file, named `<first name>.hdr.jpg` (or
+`.hdr.tif`) with the variant `hdr`, dated at the first shot.
+
+`align_image_stack` first lines up hand-held shots (it finds the same details in each and shifts them into register, then crops
+to the area every shot covers, so the merge is a few pixels smaller than a shot). `enfuse` then blends them by **exposure
+fusion**: for every part of the picture it keeps the shot in which that part is best exposed. There is no separate
+tone-mapping step and no 32-bit HDR file; the result looks like an ordinary photograph with the highlights and shadows of the
+whole bracket.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Format | JPEG | JPEG (8-bit) or TIFF (16-bit, Deflate-compressed, large, for editing the merge further). A TIFF carries an extra alpha channel. |
+| JPEG quality | 92 | 1 to 100, for the JPEG format only. |
+| Groups > Group by | Camera bracket | See Transforms above. |
+| Groups > Largest gap | 5 seconds | Only for shots a camera marks as a bracket but does not number. |
+| Groups > Fewest files | 3 | A bracket shorter than this is not a group at all. Set 2 to merge two-shot brackets. |
+| Groups > Same camera only | on | Two cameras shooting at once make two brackets, not one. |
+
+**Set "Applies to" to Photos.** A new instance applies to photos and videos, and a clip shot inside a bracket's time would split it.
+
+**How a bracket is found.** The camera's own data first: the bracketing tags the makers write (Canon, Nikon, Sony, Fujifilm and
+Olympus; see "Groups" in [plugins](plugins.md#groups)) number the shots, so a series ends where the numbering starts over or
+reaches its declared size. A file with no such tags falls back to "the same second and an exposure compensation the series does
+not have yet", which is what many cameras' bracket shots look like. The tag names are best effort, so **shoot one bracket on each
+body you own and see whether it forms a group** before relying on it (the Linux lane proves only the fallback: ExifTool cannot
+write a maker's bracketing tags into a generated JPEG).
+
+**RAW+JPEG and RAW.** `enfuse` reads JPEG, TIFF and PNG, never RAW, so each shot contributes one such picture: the camera's
+JPEG of a RAW+JPEG pair, or, for a RAW with no JPEG beside it, the largest JPEG embedded in the RAW (the same extraction as the
+RAW/MPO to JPEG transform; its size is whatever the maker embeds, see that section). The job log says which were used, for
+example `HDR merge: DCIM/100CANON/IMG_0001.CR3 from 3 shots (2 camera JPEGs and 1 RAW preview)`. **Only the files that were
+used count as merged:** with "Keep original" off, the JPEGs (or the RAWs whose previews were used) are replaced by the merge,
+while the RAW beside a used JPEG is left as it is and goes on to the exporters. The merge carries the metadata of the bracket's
+first file (a RAW's, if that is the file that opens the bracket), without the pixel dimensions and embedded thumbnails. Neither
+tool turns a picture by its EXIF orientation, so a portrait bracket is merged as the sensor saw it and keeps the first shot's
+orientation tag, which turns it upright in viewers (the Linux lane checks this).
+
+**What is left as it is.** The originals go on, there is no merge and no failure, and the job log says why, when:
+
+- the camera says the bracket had more shots than are here (an incomplete bracket: a card swapped mid-series, a missed file), or
+  fewer than two different shots are left once a RAW+JPEG pair counts as one;
+- a shot gives no picture the tools can read (a RAW with no embedded JPEG, a HEIC or another format `enfuse` cannot decode); the
+  log names the file;
+- `align_image_stack` cannot align the shots (it finds too few matching details in a featureless scene, say) or runs longer than
+  20 minutes; the log carries the tool's own words. A tripod bracket that does not align is therefore not merged unaligned; the
+  originals are there to merge by hand.
+
+Because nothing is consumed in those cases, "Keep original" off does not discard them either.
+
+**Failures** are per bracket, like every grouped transform's: a shot that is gone from the card, or an `enfuse` that fails,
+fails all of the bracket's files; the originals go on and the job ends `partial`. A half-made merge is removed, as is one from a
+cancelled job. If a tool is missing from the image, the bracket fails with "align_image_stack not found" or "enfuse not found".
+
+**Work files.** The intermediates (the aligned TIFFs, which are as large as the shots, and any extracted previews) are in
+`<work dir>/hdr-<instance>/…/<name>.hdr.<jpg|tif>.work`, removed when the bracket is done. Plan for room for one bracket's aligned
+shots in the work directory.
+
+**What to check on your own files.** Put one bracket from each camera through it and look at the result: the shadows and the
+highlights should both be open, nothing doubled at the edges (moving subjects ghost, as in every exposure fusion), the date and
+camera those of the first shot, and the picture upright.
 
 ## Pro cameras: sidecars and proxies
 

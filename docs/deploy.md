@@ -376,8 +376,8 @@ not use it yet. Videos are thumbnailed with `ffmpeg`, which the image includes.
 ## What is in the image
 
 `node:24-bookworm-slim` plus `util-linux` (lsblk, blkid, mount), `exfatprogs`, `perl` (for
-exiftool), `ffmpeg`, `libheif-examples` (`heif-convert`, for the HEIC/HEIF transform), `gphoto2`,
-`tini`, `ca-certificates` (rclone's TLS), rclone, dnglab (the DNG transform) and the Immich CLI.
+exiftool), `ffmpeg`, `libheif-examples` (`heif-convert`, for the HEIC/HEIF transform), `hugin-tools` and `enfuse`
+(`align_image_stack` and `enfuse`, for the HDR merge), `gphoto2`, `tini`, `ca-certificates` (rclone's TLS), rclone, dnglab (the DNG transform) and the Immich CLI.
 `/app/web` holds the Next standalone server, and `/app/worker` holds the bundled worker
 (`dist/main.mjs`, its migrations) and its production `node_modules`.
 
@@ -386,13 +386,13 @@ The build stage also carries a compiler toolchain (`python3`, `make`, `g++`) as 
 built from source when that download fails. No compiler or build tool ships in the runtime image; a
 fallback build leaves only the compiled module there.
 
-Measured on 2026-11-08 (amd64), on an image built with `libheif-examples` and dnglab: a 349 MB download
-(compressed) and about 1.06 GB unpacked. Docker Desktop's containerd store reports the two together as
-1.41 GB. The unpacked layers, from `docker history`:
+Measured on 2026-11-08 (amd64), on an image built with `libheif-examples`, dnglab, `hugin-tools` and `enfuse`: a 413 MB
+download (compressed) and about 1.26 GB unpacked (`du -sx /` reads 1201 MiB). Docker Desktop's containerd store reports the
+two together as about 1.67 GB. The unpacked layers, from `docker history`:
 
 | Layer | Size |
 | --- | --- |
-| Debian packages above (`libheif-examples`: 0.2 MB of it) | 542 MB |
+| Debian packages above (`libheif-examples`: 0.2 MB of it; `hugin-tools` and `enfuse`: 201 MB of it) | 743 MB |
 | `node:24-bookworm-slim` | 250 MB |
 | worker (`node_modules` 108 MB: exiftool's Perl distribution 22 MB, libvips 18 MB, drizzle-orm 17 MB, better-sqlite3 13 MB) | 114 MB |
 | rclone | 84 MB |
@@ -416,3 +416,12 @@ compressed. The same method measured it on 2026-11-08: the image built with the 
 identical otherwise, gave 349,225,693 and 344,296,227 bytes by `docker image inspect` (4,929,466 bytes more), and `du -sx /`
 inside the two containers read 1009 and 997 MiB. Nothing else is added to the image, because the download stage that fetches
 it (it needs `curl`) is not part of the runtime image.
+
+`hugin-tools` and `enfuse` (the HDR merge) are the largest addition since ffmpeg: Debian's `hugin-tools` depends on the GTK 3, wxWidgets,
+Python 3.11 and Exiv2 libraries even though only its command-line programs are used, and `--no-install-recommends` cannot leave them
+out. Installing the two on top of the image's other packages adds 80 packages (the apt layer in `docker history` goes from 542 MB to
+743 MB, `du -sx /` from 1009 to 1201 MiB), and the image goes from 349,225,440 to 412,526,264 bytes by `docker image inspect`
+(63.3 MB compressed; apt itself reports 55.2 MB to download). The biggest of them are GTK's shared files (26.5 MB), the Adwaita icon
+theme (20.9 MB), wxWidgets (17.8 MB), `hugin-data` (17.8 MB) and `hugin-tools` itself (16.7 MB). The Debian package names are
+`hugin-tools` and `enfuse`; there is no `enblend-enfuse` package in bookworm. `scripts/smoke.mjs` runs `align_image_stack -h` (it has no
+`--version`) and `enfuse --version` in the built image, and the Linux lane installs the same two packages and checks the same way.
