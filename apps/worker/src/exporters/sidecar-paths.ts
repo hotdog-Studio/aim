@@ -46,10 +46,25 @@ export interface ClipPaths {
   path: string;
   /** Where the clip was read from before an exporter moved `path` (`MediaFile.sourcePath`). */
   sourcePath?: string;
+  /** The `_n` the copy at `path` got because its name was taken, when the caller knows it. */
+  suffix?: string;
 }
 
-/** The `_n` that ends a copy's stem (`withSuffix`), or nothing. */
+/** The `_n` that ends a copy's stem (`withSuffix`), guessed from the name alone: for a copy whose maker renamed the clip. */
 const trailingSuffix = (name: string): string => /_\d+$/.exec(stemOf(nameOf(name)))?.[0] ?? '';
+
+/**
+ * The `_n` the clip's name at `clip.path` carries because it was taken (482). The caller's `suffix` when it knows. An unmoved
+ * clip is the card's own file, which collided with nothing: a `_001` in its own name is its name. A copy that kept the clip's
+ * name as its stem is exact (`collisionSuffix`); only a copy whose stem no longer starts with the clip's (a layout renamed it)
+ * leaves the name to be read, so a trailing `_n` is taken for the suffix.
+ */
+function knownSuffix(clip: ClipPaths, moved: boolean): string {
+  if (clip.suffix !== undefined) return clip.suffix;
+  if (!moved) return '';
+  const base = stemOf(path.posix.basename(clip.relpath));
+  return stemOf(nameOf(clip.path)).startsWith(base) ? collisionSuffix(clip.relpath, clip.path) : trailingSuffix(clip.path);
+}
 
 /**
  * The places to look for a sidecar, in order.
@@ -66,7 +81,7 @@ export function sidecarSources(clip: ClipPaths, sidecarRelpath: string): string[
   const moved = clip.path !== source;
   const sameFolder = path.posix.dirname(sidecarRelpath).toLowerCase() === path.posix.dirname(clip.relpath).toLowerCase();
   const beside = (): string =>
-    path.join(path.dirname(clip.path), sidecarName(clip.relpath, sidecarRelpath, path.basename(clip.path), trailingSuffix(clip.path)));
+    path.join(path.dirname(clip.path), sidecarName(clip.relpath, sidecarRelpath, path.basename(clip.path), knownSuffix(clip, moved)));
   const from = path.posix.relative(path.posix.dirname(clip.relpath), sidecarRelpath);
   const atSource = path.resolve(path.dirname(source), ...from.split('/'));
   const found: string[] = [];

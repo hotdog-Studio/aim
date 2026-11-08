@@ -29,7 +29,7 @@ export const FolderConfigSchema = FolderLayoutSchema.extend({
   collision: z.enum(['suffix', 'skip', 'overwrite']).default('suffix'),
   verify: z.enum(['off', 'stream', 'reread']).default('stream'),
   write_manifest: z.boolean().default(false),
-  // An ASC MHL generation in the destination's `ascmhl/` folder after each job, listing the files that landed and were verified. Turns `verify` on.
+  // An ASC MHL generation in the destination's `ascmhl/` folder after each job, listing the files that landed (the clips and support files verified; a sidecar copy as it is on disk). Turns `verify` on.
   asc_mhl: z.boolean().default(false),
   // Every file under the camera folders, not only the media and their sidecars: the card's support files too (R482). Implies `sidecars`.
   copy_all_files: z.boolean().default(false),
@@ -226,19 +226,60 @@ async function addManifestLine(dest: string, xxh128: string, replacing: boolean)
  * Copies the sidecar at `from` to `to` with its own time. `verify` (an essential file under a verifying exporter): the
  * copy is read back before it takes its name and must hash as the stream did, else it never reaches `to`.
  */
-async function copySidecarFrom(from: string, to: string, place: CopyOptions['place'], verify: boolean, again: boolean): Promise<void> {
+async function copySidecarFrom(from: string, to: string, how: SidecarHow): Promise<string> {
   const st = await fs.promises.stat(from);
+  const dest = await sidecarTarget(to, st.size, how);
   // A retry leaves a copy that landed the first time as it is.
-  if (again && (await statOrUndefined(to))?.size === st.size) return;
+  if (dest.present) return dest.path;
   // The sidecar's own folder on the card (a layout that keeps the card's tree) may not be there yet; made only now that
   // the source exists, so a sidecar found nowhere leaves no empty folder.
-  await fs.promises.mkdir(path.dirname(to), { recursive: true });
-  const check: CopyOptions['verify'] = verify
+  await fs.promises.mkdir(path.dirname(dest.path), { recursive: true });
+  const check: CopyOptions['verify'] = how.verify
     ? async (part, hashes) => {
         if ((await hashFile(part)).xxh128 !== hashes.xxh128) throw new ChecksumMismatchError();
       }
     : undefined;
-  await hashingCopy(from, to, { mtime: st.mtimeMs, place, verify: check });
+  await hashingCopy(from, dest.path, { mtime: st.mtimeMs, place: how.place, verify: check });
+  return dest.path;
+}
+
+/** How one sidecar is copied: how it takes its name, whether it is read back, and whether a retry is leaving what landed. */
+interface SidecarHow {
+  readonly place: CopyOptions['place'];
+  readonly verify: boolean;
+  readonly again: boolean;
+  /** An essential file (a P2 audio channel) takes the next free `_n` when its name is held by a file of another size (M9). */
+  readonly essential: boolean;
+}
+
+/** The most `_n` names tried for an essential sidecar before it is given up as taken. */
+const SIDECAR_SUFFIXES = 99;
+
+/** Where a sidecar of `size` bytes goes, and whether it is there already (a retry finds a copy that landed). */
+type SidecarTarget = { path: string; present: boolean };
+
+/**
+ * The name a sidecar takes (M9). A free name, or one a replacing copy overwrites, as it is. A name held by a file of another
+ * size: for an essential file the clip's `_n` fallback (`firstFreeSidecarName`), else an error naming the file. Held by a
+ * file of the same size, a retry leaves it, and a first copy is refused: it may be another card's.
+ */
+async function sidecarTarget(to: string, size: number, how: SidecarHow): Promise<SidecarTarget> {
+  const held = how.place === 'replace' ? undefined : await statOrUndefined(to);
+  if (held === undefined) return { path: to, present: false };
+  if (how.again && held.size === size) return { path: to, present: true };
+  if (held.size === size) throw new Error(`${path.basename(to)} is already there; not overwritten`);
+  if (!how.essential) throw new Error(`${path.basename(to)} already holds a different file`);
+  return firstFreeSidecarName(to, size, how.again, 1);
+}
+
+/** `_1`, `_2`, …: the first name that is free, or (a retry) holds the copy that landed there before. */
+async function firstFreeSidecarName(to: string, size: number, again: boolean, n: number): Promise<SidecarTarget> {
+  if (n > SIDECAR_SUFFIXES) throw new Error(`${path.basename(to)} and its _1 to _${SIDECAR_SUFFIXES} names already hold different files`);
+  const candidate = withSuffix(to, n);
+  const held = await statOrUndefined(candidate);
+  if (held === undefined) return { path: candidate, present: false };
+  if (again && held.size === size) return { path: candidate, present: true };
+  return firstFreeSidecarName(to, size, again, n + 1);
 }
 
 /** Fills in hashes the file does not carry yet; a known checksum is compared, never replaced. */
@@ -363,14 +404,14 @@ class FolderExport {
   }
 
   /** Native destination path: the layout is rendered under '/' and joined onto the configured root. */
-  private destination(file: MediaFile): { root: string; dest: string } {
+  private destination(file: MediaFile, ext = path.posix.extname(file.relpath)): { root: string; dest: string } {
     // A support file goes to `root`: it is no video or audio, whatever its extension looks like.
     const root = file.support === true ? this.cfg.root : rootFor(this.cfg, file.kind);
     const tokens = this.ctx.tokenContext(file);
     // A support file keeps the card's own name, in the folder a media file of its date would get, then its folders on the card.
     const rel = file.support === true
       ? resolveSupportPath('/', this.cfg, tokens)
-      : resolvePath('/', this.cfg, tokens, path.posix.extname(file.relpath));
+      : resolvePath('/', this.cfg, tokens, ext);
     return { root, dest: path.resolve(root, rel.slice(1)) };
   }
 
@@ -380,7 +421,8 @@ class FolderExport {
    */
   private sidecarFolder(at: SidecarCopy, relpath: string): string {
     if (!keepsCardTree(this.cfg)) return path.dirname(at.dest);
-    return path.dirname(this.destination({ ...at.file, relpath }).dest);
+    // The sidecar goes where its clip's kind and extension would put a file at its card path: a RAW clip's into the RAW subfolder (510).
+    return path.dirname(this.destination({ ...at.file, relpath }, path.posix.extname(at.file.relpath)).dest);
   }
 
   private checkRoot(root: string): Promise<string | undefined> {
@@ -537,9 +579,12 @@ class FolderExport {
     const clip = { relpath: at.file.relpath, path: at.src, sourcePath: at.file.sourcePath };
     const essential = isEssentialSidecar(relpath);
     try {
-      const verify = this.cfg.verify !== 'off' && essential;
-      await firstPresent(sidecarSources(clip, relpath), (from) => copySidecarFrom(from, to, at.place, verify, again));
-      this.sidecarCopies?.set(to, at.file);
+      const how: SidecarHow = { place: at.place, verify: this.cfg.verify !== 'off' && essential, again, essential };
+      let landedAt = to;
+      await firstPresent(sidecarSources(clip, relpath), async (from) => {
+        landedAt = await copySidecarFrom(from, to, how);
+      });
+      this.sidecarCopies?.set(landedAt, at.file);
       return undefined;
     } catch (err) {
       const message = `Sidecar ${relpath} not copied: ${messageOf(err)}`;

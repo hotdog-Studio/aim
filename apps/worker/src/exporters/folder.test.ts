@@ -50,6 +50,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  // A test that failed before it consumed a one-shot it queued on a pass-through spy must not leave it for the next test.
+  for (const spy of [vi.mocked(appendGeneration), vi.mocked(stat), vi.mocked(hashFile)]) spy.mockReset();
   await Promise.all(contexts.splice(0).map((c) => c.cleanup()));
   await rm(dir, { recursive: true, force: true });
 });
@@ -697,6 +699,45 @@ describe('export', () => {
         expect(result?.status).toBe('done');
       });
 
+      it('takes the next free _n for an essential channel whose name another file of a different size holds, and the clip is done (M9)', async () => {
+        const clip = await p2Card();
+        await mkdir(dated(), { recursive: true });
+        await writeFile(dated('0001AB00.MXF'), 'a channel of another card, of another length');
+        const [result] = await runExport({ sidecars: false }, [clip], context());
+        expect([result?.status, await text(dated('0001AB00.MXF')), await text(dated('0001AB00_1.MXF'))]).toEqual([
+          'done',
+          'a channel of another card, of another length',
+          'bytes of CONTENTS/AUDIO/0001AB00.MXF',
+        ]);
+      });
+
+      it('skips the names _1 and _2 when they are held too, and a retry leaves the fallback copy as it is (M9)', async () => {
+        const clip = await p2Card();
+        await mkdir(dated(), { recursive: true });
+        await Promise.all(['0001AB00.MXF', '0001AB00_1.MXF'].map((name) => writeFile(dated(name), `${name} of another card, longer than the channel`)));
+        const [first] = await runExport({ sidecars: false }, [clip], context());
+        const [again] = await runExport({ sidecars: false }, [{ ...clip, path: path.join(card, 'CONTENTS', 'VIDEO', '0001AB.MXF') }], context());
+        expect([first?.status, again?.status, (await readdir(dated())).sort((a, b) => a.localeCompare(b))]).toEqual([
+          'done',
+          'skipped',
+          ['0001AB.MXF', '0001AB00_1.MXF', '0001AB00_2.MXF', '0001AB00.MXF'],
+        ]);
+        expect(await text(dated('0001AB00_2.MXF'))).toBe('bytes of CONTENTS/AUDIO/0001AB00.MXF');
+      });
+
+      it('names the file that holds an optional sidecar’s name instead of the raw error, and leaves the clip done (M9)', async () => {
+        const clip = await p2Card();
+        await mkdir(dated(), { recursive: true });
+        await writeFile(dated('0001AB.XML'), 'another card’s clip metadata, of another length');
+        const ctx = context();
+        const [result] = await runExport({ sidecars: true }, [clip], ctx);
+        expect([result?.status, ctx.logs.filter((l) => l.includes('0001AB.XML')), await text(dated('0001AB.XML'))]).toEqual([
+          'done',
+          ['warn: Sidecar CONTENTS/CLIP/0001AB.XML not copied: 0001AB.XML already holds a different file'],
+          'another card’s clip metadata, of another length',
+        ]);
+      });
+
       it('fails the clip when an essential file is missing from the card', async () => {
         const clip = await p2Card();
         await rm(path.join(card, 'CONTENTS', 'AUDIO', '0001AB00.MXF'));
@@ -879,6 +920,24 @@ describe('card mirror and copy_all_files (Task 96)', () => {
         mirrored(ctx, clip, 'CONTENTS', 'VIDEO', '0001AB.MXF'),
         mirrored(ctx, clip, 'DCIM', '100A', 'DSC1.ARW'),
         false,
+      ]);
+    });
+
+    it('puts a RAW clip’s sidecars into the RAW subfolder and a video clip’s into the kind folder under a custom {card_path} template (510)', async () => {
+      const ctx = context();
+      const layout = { folder_template: '{YYYY}/{card_path}', sidecars: true, raw_subfolder: 'RAW', split_kind: true };
+      const xmp = await cardFile('DCIM/100A/DSC1.xmp', '<xmp/>');
+      const raw = await cardFile('DCIM/100A/DSC1.ARW', 'raw', { sidecars: [xmp.relpath] });
+      const xml = await cardFile('PRIVATE/M4ROOT/CLIP/C0001M01.XML', '<xml/>');
+      const video = await cardFile('PRIVATE/M4ROOT/CLIP/C0001.MP4', 'video', { kind: 'video', sidecars: [xml.relpath] });
+      await runExport(layout, [raw, video], ctx);
+      const entries = await readdir(root, { recursive: true, withFileTypes: true });
+      const copied = entries.filter((e) => e.isFile()).map((e) => path.relative(root, path.join(e.parentPath, e.name)).split(path.sep).join('/'));
+      expect(copied.sort((a, b) => a.localeCompare(b))).toEqual([
+        '2026/DCIM/100A/Photos/RAW/DSC1.ARW',
+        '2026/DCIM/100A/Photos/RAW/DSC1.xmp',
+        '2026/PRIVATE/M4ROOT/CLIP/Videos/C0001.MP4',
+        '2026/PRIVATE/M4ROOT/CLIP/Videos/C0001M01.XML',
       ]);
     });
 
@@ -1387,6 +1446,33 @@ describe('asc_mhl: one ASC MHL generation per job (Task 97b)', () => {
       c4s,
       listed: [['A.ARW'], ['B.ARW']],
     });
+  });
+
+  it('stops hashing between small chunks of files once the job is cancelled, writes no generation and reports what it is doing (546)', async () => {
+    const ctx = context();
+    await mkdir(root, { recursive: true });
+    const names = Array.from({ length: 12 }, (_, i) => `F${String(i).padStart(2, '0')}.ARW`);
+    await Promise.all(names.map((name) => writeFile(path.join(root, name), name)));
+    const { hashFile: hash } = await vi.importActual<typeof import('../hash.ts')>('../hash.ts');
+    let hashed = 0;
+    vi.mocked(hashFile).mockImplementation(async (...args) => {
+      hashed++;
+      if (hashed === 2) ctx.cancel();
+      return hash(...args);
+    });
+    await writeProofs(ctx, names.map((name) => ({ name, dest: path.join(root, name), root })), []);
+    expect([hashed < names.length, hashed >= 2, ctx.progressCalls.some(([, current]) => current?.startsWith('ASC MHL') === true), await generationNames(root)]).toEqual([
+      true,
+      true,
+      true,
+      [],
+    ]);
+  });
+
+  it('says it is writing the generation before it hashes the files that have no hash yet (546)', async () => {
+    const ctx = context();
+    await runJob({ asc_mhl: true }, [await cardFile(ARW, 'raw bytes')], ctx);
+    expect(ctx.logs.filter((l) => l.includes('ASC MHL: reading'))).toEqual(['info: ASC MHL: reading 1 file for the generation in ' + path.join(root)]);
   });
 
   it('leaves out a file whose time XML cannot hold, says so, and still records the rest (the generation validates)', async () => {

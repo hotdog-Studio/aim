@@ -469,14 +469,14 @@ describe('entryProblem', () => {
     ['a path inside the ascmhl folder', entry('ascmhl/x.mhl')],
   ];
 
-  it('is null for a good entry, odd names and the edges of the time range included', () => {
+  it('is undefined for a good entry, odd names and the edges of the time range included', () => {
     const good = [
       entry('A/a b&c.txt'),
       entry('Ünï/名前.mp4', HASH_B.toUpperCase(), 0),
       entry('first.txt', HASH_A, 6, -62_167_219_200_000),
       entry('last.txt', HASH_A, 6, Date.UTC(9999, 11, 31, 23, 59, 59, 999)),
     ];
-    expect(good.map(entryProblem)).toEqual([null, null, null, null]);
+    expect(good.map(entryProblem)).toEqual([undefined, undefined, undefined, undefined]);
   });
 
   it.each(REFUSED)('says why for %s', (_what, bad) => {
@@ -499,7 +499,7 @@ describe('entryProblem', () => {
         () => false,
         () => true,
       );
-      if ((entryProblem(candidate) !== null) !== threw) mismatches.push(what);
+      if ((entryProblem(candidate) !== undefined) !== threw) mismatches.push(what);
     }
     expect(mismatches).toEqual([]);
   });

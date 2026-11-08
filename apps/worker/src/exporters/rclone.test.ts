@@ -700,6 +700,14 @@ describe('sidecars through a stand-in rcd (R477)', () => {
     expect(new Set(landed.map((l) => l.split('/')[0])).size).toBe(1);
   });
 
+  it('puts a RAW clip’s sidecar into the RAW subfolder under a custom {card_path} template (510)', async () => {
+    await onCard('DCIM/100A/DSC1.xmp');
+    const raw = await onCard('DCIM/100A/DSC1.ARW', { kind: 'photo', sidecars: ['DCIM/100A/DSC1.xmp'] });
+    const fake = installed().serve(raw);
+    await runExport({ folder_template: '{YYYY}/{card_path}', raw_subfolder: 'RAW', sidecars: true }, [raw]);
+    expect(sidecarJobs(fake).map((j) => j[2])).toEqual(['2026/DCIM/100A/RAW/DSC1.xmp']);
+  });
+
   it('copies none when the option is off (the default)', async () => {
     const clip = await sonyClip();
     const fake = installed().serve(clip);
@@ -822,6 +830,21 @@ describe('sidecars through a stand-in rcd (R477)', () => {
       const fake = installed().serve(clip);
       await runExport({}, [clip]);
       expect(sidecarJobs(fake).map((j) => j[2])).toEqual([`${DATED}/0001AB00.MXF`, `${DATED}/0001AB01.MXF`]);
+    });
+
+    it('copies a channel whose name another file of a different size holds under the next free _n (M9), and a retry leaves it', async () => {
+      const clip = await p2Clip();
+      const fake = installed().serve(clip);
+      fake.objects.set(at(DST_FS, `${DATED}/0001AB00.MXF`), 7);
+      const [result] = await runExport({}, [clip]);
+      expect([result?.status, sidecarJobs(fake).map((j) => j[2])]).toEqual(['done', [`${DATED}/0001AB00_1.MXF`, `${DATED}/0001AB01.MXF`]]);
+      // The retry: the clip, the channel under _1 and the other channel are there already.
+      fake.objects.set(at(DST_FS, `${DATED}/0001AB.MXF`), clip.size);
+      fake.objects.set(at(DST_FS, `${DATED}/0001AB00_1.MXF`), 100);
+      fake.objects.set(at(DST_FS, `${DATED}/0001AB01.MXF`), 100);
+      fake.copyFile.mockClear();
+      const [again] = await runExport({}, [clip]);
+      expect([again?.status, fake.copiedTo()]).toEqual(['skipped', []]);
     });
 
     it('fails the clip for this instance when a channel cannot be copied, and a retry copies it (R520)', async () => {

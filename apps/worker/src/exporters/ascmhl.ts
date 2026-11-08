@@ -157,13 +157,13 @@ function hashElement(e: AscMhlEntry): string {
 }
 
 /**
- * Why the writer would refuse this entry (a path, size, time or hash it cannot hold), or null. A caller that leaves such
+ * Why the writer would refuse this entry (a path, size, time or hash it cannot hold), or undefined, as `pathProblem` is. A caller that leaves such
  * a file out and records the rest asks first; an entry that passes never makes `appendGeneration` throw for its own sake.
  */
-export function entryProblem(entry: AscMhlEntry): string | null {
+export function entryProblem(entry: AscMhlEntry): string | undefined {
   try {
     hashElement(entry);
-    return null;
+    return undefined;
   } catch (err) {
     return err instanceof Error ? err.message : String(err);
   }

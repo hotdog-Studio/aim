@@ -61,15 +61,32 @@ async function entryOf(ctx: ExportContext, file: ProofFile): Promise<AscMhlEntry
     const st = await stat(file.dest);
     const entry = { relpath, size: st.size, mtime: Math.round(st.mtimeMs), xxh128: file.xxh128 ?? (await hashFile(file.dest)).xxh128 };
     const problem = entryProblem(entry);
-    return problem === null ? entry : leaveOut(ctx, file, problem);
+    return problem === undefined ? entry : leaveOut(ctx, file, problem);
   } catch (err) {
     return leaveOut(ctx, file, messageOf(err));
   }
 }
 
-/** One generation in `root` from the files that could be read; none, and nothing is written. */
+/** Files read at a time for the generation: small chunks, so a cancel is seen between them (546). */
+const CHUNK = 4;
+
+/**
+ * The entries of `files` (`undefined` for each left out), a chunk at a time and in order: a cancelled job reads no
+ * further, and the job's current file says that it is writing the generation, not what it copied last.
+ */
+async function entriesOf(ctx: ExportContext, files: readonly ProofFile[], from = 0, found: Array<AscMhlEntry | undefined> = []): Promise<Array<AscMhlEntry | undefined>> {
+  const chunk = files.slice(from, from + CHUNK);
+  if (chunk.length === 0 || ctx.cancelled()) return found;
+  ctx.progress(0, `ASC MHL: ${chunk[0]!.name}`);
+  found.push(...(await Promise.all(chunk.map((file) => entryOf(ctx, file)))));
+  return entriesOf(ctx, files, from + CHUNK, found);
+}
+
+/** One generation in `root` from the files that could be read; none, and nothing is written. A cancelled job writes none. */
 async function writeGeneration(ctx: ExportContext, root: string, files: readonly ProofFile[], ignore: readonly string[]): Promise<void> {
-  const entries = (await Promise.all(files.map((file) => entryOf(ctx, file)))).filter((e) => e !== undefined);
+  ctx.log('info', `ASC MHL: reading ${files.length} ${files.length === 1 ? 'file' : 'files'} for the generation in ${root}`);
+  const entries = (await entriesOf(ctx, files)).filter((e) => e !== undefined);
+  if (ctx.cancelled()) return;
   const unique = [...new Map(entries.map((e) => [e.relpath, e])).values()];
   if (unique.length === 0) {
     ctx.log('warn', `ASC MHL: no file of this job could be recorded in ${root}; no generation written`);
@@ -82,7 +99,8 @@ async function writeGeneration(ctx: ExportContext, root: string, files: readonly
 
 /**
  * Appends one generation to the `ascmhl/` folder of each root `files` sit in (a card mirror's card folder, else the
- * instance's root): the files that landed and were verified, as they are on disk. `ignore`: files of the tree that
+ * instance's root): the files that landed in the destination, as they are on disk (the clips and support files that were
+ * verified; a sidecar copy is read from the destination, not verified against the card). `ignore`: files of the tree that
  * are not entries (AIM's own manifests), so the reference tool does not report them as new.
  */
 export async function writeProofs(ctx: ExportContext, files: readonly ProofFile[], ignore: readonly string[]): Promise<void> {

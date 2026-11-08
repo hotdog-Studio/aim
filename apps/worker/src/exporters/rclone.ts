@@ -77,6 +77,8 @@ export const NO_RCD = 'No rclone rcd is set up in this process';
 const CANCELLED = 'Cancelled';
 const COPY_FAILED = 'rclone copy failed';
 const PATH_MISSING = 'Path does not exist yet';
+/** The most `_n` names tried for an essential sidecar before it is given up as taken (M9). */
+const SIDECAR_SUFFIXES = 99;
 /** `job/status` is polled at once, then after 50, 100, 200 and 400 ms, then every 500 ms. */
 const FIRST_POLL_MS = 50;
 const POLL_MS = 500;
@@ -129,8 +131,9 @@ export function destFor(
   config: RcloneConfig,
   file: MediaFile,
   ctx: ExportContext,
+  ext = path.posix.extname(file.relpath),
 ): { dstFs: string; dstRemote: string } {
-  const rendered = resolvePath('/', config, ctx.tokenContext(file), path.posix.extname(file.relpath));
+  const rendered = resolvePath('/', config, ctx.tokenContext(file), ext);
   return { dstFs: fsOf(config), dstRemote: rendered.slice(1) };
 }
 
@@ -379,13 +382,11 @@ class RcloneExport {
     const from = await existingSource(sidecarSources(file, relpath));
     if (from === undefined) throw new SidecarProblem('not found on the card');
     // Beside the clip, unless the layout keeps the card's tree (`{card_path}`): then the sidecar lands at its own folder on the card.
-    const folder = keepsCardTree(this.cfg) ? path.posix.dirname(destFor(this.cfg, { ...file, relpath }, this.ctx).dstRemote) : path.posix.dirname(remote);
-    const dstRemote = path.posix.join(folder, sidecarName(file.relpath, relpath, path.posix.basename(remote), suffix));
-    const found = await this.rcd.stat(this.dstFs, dstRemote);
-    if (found !== null) {
-      if (found.IsDir || found.Size !== from.size) throw new SidecarProblem(`${dstRemote} already holds a different file`);
-      return;
-    }
+    const folder = keepsCardTree(this.cfg) ? path.posix.dirname(destFor(this.cfg, { ...file, relpath }, this.ctx, path.posix.extname(file.relpath)).dstRemote) : path.posix.dirname(remote);
+    const named = path.posix.join(folder, sidecarName(file.relpath, relpath, path.posix.basename(remote), suffix));
+    // An essential file whose name another file of a different size holds takes the next free `_n`, as the clip does (M9).
+    const dstRemote = await this.sidecarRemote(named, from.size, isEssentialSidecar(relpath), 0);
+    if (dstRemote === undefined) return;
     const id = await this.rcd.copyFile(path.dirname(from.path), path.basename(from.path), this.dstFs, dstRemote, {
       CheckSum: this.cfg.checksum,
       IgnoreChecksum: !this.cfg.checksum,
@@ -393,6 +394,21 @@ class RcloneExport {
     });
     const status = await this.waitJob(id, 0);
     if (!status.success) throw new SidecarProblem(status.error || COPY_FAILED);
+  }
+
+  /**
+   * Where a sidecar of `size` bytes goes: `remote` when it is free, or `undefined` when a file of that size is there already
+   * (left as it is). A name held by a file of another size (or a folder): for an `essential` file the next free `_n`
+   * (`n` counts the names tried), else a `SidecarProblem` naming the file.
+   */
+  private async sidecarRemote(remote: string, size: number, essential: boolean, n: number): Promise<string | undefined> {
+    const candidate = n === 0 ? remote : withSuffix(remote, n);
+    const found = await this.rcd.stat(this.dstFs, candidate);
+    if (found === null) return candidate;
+    if (!found.IsDir && found.Size === size) return undefined;
+    if (!essential) throw new SidecarProblem(`${candidate} already holds a different file`);
+    if (n >= SIDECAR_SUFFIXES) throw new SidecarProblem(`${remote} and its _1 to _${SIDECAR_SUFFIXES} names already hold different files`);
+    return this.sidecarRemote(remote, size, essential, n + 1);
   }
 
   /**
