@@ -54,12 +54,18 @@ describe('the arguments', () => {
     expect(['a/A.DNG', 'a/b.dng', 'a/c.jpg', 'a/d.heic', 'a/e.mp4', 'a/arw', 'a/f.arw.xmp'].map(isDngInput)).toEqual([false, false, false, false, false, false, false]);
   });
 
-  it('finds dnglab\'s refusal in an error message, and nothing in any other', () => {
-    const refused = new Error(`dnglab exited with code 7: ${NO_DECODER_STDERR}`);
-    expect(unsupportedMessage(refused)).toBe("No decoder found, model 'Z 9', make: 'NIKON CORPORATION', mode: ''");
-    expect(unsupportedMessage(new Error('dnglab exited with code 7: Error: Unsupported file: something else'))).toBe('Unsupported file: something else');
+  it('finds dnglab\'s refusal only when it exited 7 and said "No decoder found"', () => {
+    const failed = (code: number | null, stderr: string): Error =>
+      new Error(`dnglab exited with code ${code}: ${stderr}`, { cause: new SysError('dnglab', [], code, stderr) });
+    expect(unsupportedMessage(failed(7, NO_DECODER_STDERR))).toBe("No decoder found, model 'Z 9', make: 'NIKON CORPORATION', mode: ''");
+    // dnglab's "Unsupported file:" wrapper fronts any conversion error, a damaged file of a known camera included.
+    expect(unsupportedMessage(failed(7, 'Error: Unsupported file: Error: I/O error: unexpected end of file'))).toBeUndefined();
+    expect(unsupportedMessage(failed(5, 'Error: Not found: /card/A.ARW'))).toBeUndefined();
+    // The words without the exit code, a missing binary and a non-error are not refusals either.
+    expect(unsupportedMessage(failed(1, NO_DECODER_STDERR))).toBeUndefined();
+    expect(unsupportedMessage(failed(null, NO_DECODER_STDERR))).toBeUndefined();
     expect(unsupportedMessage(new Error('dnglab not found'))).toBeUndefined();
-    expect(unsupportedMessage(new Error('dnglab exited with code 5: Error: Not found: /card/A.ARW'))).toBeUndefined();
+    expect(unsupportedMessage(new Error(`dnglab exited with code 7: ${NO_DECODER_STDERR}`))).toBeUndefined();
     expect(unsupportedMessage('No decoder found')).toBeUndefined();
   });
 });
@@ -141,7 +147,7 @@ describe('dng transformer', () => {
     const [original, dng] = await run(make(), file);
     expect(original!.path).toBe(file.path);
     expect(dng).toMatchObject({ relpath: file.relpath, variant: 'dng' });
-    expect(dng!.path).toBe(path.join(ctx.workDir, 'dng-dng-1', 'DCIM', '100MSDCF', 'ARW', 'DSC00001.dng'));
+    expect(dng!.path).toBe(path.join(ctx.workDir, 'dng-dng-1', 'DCIM', '100MSDCF', 'ARW', 'original', 'DSC00001.dng'));
     expect((await stat(dng!.path!)).size).toBe(dng!.size);
   });
 
@@ -186,6 +192,18 @@ describe('dng transformer', () => {
     expect(paths.every((p) => path.basename(p!) === 'IMG_1.dng')).toBe(true);
   });
 
+  it('keeps a derived copy of a RAW apart from the original: one relpath, two inputs, two outputs', async () => {
+    const original = await photo('DCIM/100/IMG_1.ARW', 'original bytes');
+    const stamped = { ...(await photo('DCIM/100/stamped-IMG_1.ARW', 'stamped bytes')), relpath: original.relpath, variant: 'stamped' };
+    const out: Array<Partial<MediaFile>> = [];
+    for await (const made of make().transform([structuredClone(original), structuredClone(stamped)], ctx)) out.push(made);
+    const dngs = out.filter((m) => m.variant === 'dng');
+    expect(dngs).toHaveLength(2);
+    expect(dngs.map((m) => path.basename(path.dirname(m.path!)))).toEqual(['original', 'stamped']);
+    expect(new Set(dngs.map((m) => m.path)).size).toBe(2);
+    expect(await Promise.all(dngs.map((m) => stat(m.path!).then((st) => st.isFile())))).toEqual([true, true]);
+  });
+
   it('overwrites its output on a second run instead of suffixing it', async () => {
     const file = await photo('DCIM/100/IMG_1.ARW');
     const transformer = make();
@@ -196,7 +214,7 @@ describe('dng transformer', () => {
 
   it('clears an old output before dnglab runs, so a stale file is never taken for the new one', async () => {
     const file = await photo('DCIM/100/IMG_1.ARW');
-    const target = path.join(ctx.workDir, 'dng-dng-1', 'DCIM', '100', 'ARW', 'IMG_1.dng');
+    const target = path.join(ctx.workDir, 'dng-dng-1', 'DCIM', '100', 'ARW', 'original', 'IMG_1.dng');
     await mkdir(path.dirname(target), { recursive: true });
     await writeFile(target, 'old');
     convert = (call) => {
@@ -255,7 +273,7 @@ describe('dng transformer: a camera dnglab does not support', () => {
     };
     const file = await photo('DCIM/100NIKON/DSC_0001.NEF');
     await run(make(), file);
-    await expect(stat(path.join(ctx.workDir, 'dng-dng-1', 'DCIM', '100NIKON', 'NEF', 'DSC_0001.dng'))).rejects.toThrow();
+    await expect(stat(path.join(ctx.workDir, 'dng-dng-1', 'DCIM', '100NIKON', 'NEF', 'original', 'DSC_0001.dng'))).rejects.toThrow();
   });
 
   it('goes on converting the next file of a camera it does know', async () => {
@@ -271,7 +289,7 @@ describe('dng transformer: failures', () => {
     convert = () => Promise.reject(new Error('dnglab not found'));
     const file = await photo('DCIM/100/IMG_1.ARW');
     await expect(run(make(), file)).rejects.toThrow('dnglab not found');
-    await expect(stat(path.join(ctx.workDir, 'dng-dng-1', 'DCIM', '100', 'ARW', 'IMG_1.dng'))).rejects.toThrow();
+    await expect(stat(path.join(ctx.workDir, 'dng-dng-1', 'DCIM', '100', 'ARW', 'original', 'IMG_1.dng'))).rejects.toThrow();
     expect(ctx.logs).toEqual([]);
   });
 
@@ -282,8 +300,16 @@ describe('dng transformer: failures', () => {
     };
     const file = await photo('DCIM/100/IMG_1.ARW');
     await expect(run(make(), file)).rejects.toThrow('dnglab exited with code 1: Error: I/O error: unexpected end of file');
-    await expect(stat(path.join(ctx.workDir, 'dng-dng-1', 'DCIM', '100', 'ARW', 'IMG_1.dng'))).rejects.toThrow();
+    await expect(stat(path.join(ctx.workDir, 'dng-dng-1', 'DCIM', '100', 'ARW', 'original', 'IMG_1.dng'))).rejects.toThrow();
     expect(ctx.logs).toEqual([]);
+  });
+
+  it('fails a damaged file of a camera dnglab knows: exit 7 with the "Unsupported file" wrapper but no "No decoder found"', async () => {
+    convert = (call) => Promise.reject(new SysError('dnglab', call.args, 7, 'Error: Unsupported file: Error: I/O error: unexpected end of file'));
+    const file = await photo('DCIM/100/IMG_1.ARW');
+    await expect(run(make(), file)).rejects.toThrow('dnglab exited with code 7: Error: Unsupported file: Error: I/O error: unexpected end of file');
+    expect(ctx.logs).toEqual([]);
+    await expect(stat(path.join(ctx.workDir, 'dng-dng-1', 'DCIM', '100', 'ARW', 'original', 'IMG_1.dng'))).rejects.toThrow();
   });
 
   it('fails a file dnglab could not read (exit 5) rather than passing it through as unsupported', async () => {

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
 import { RAW_EXTENSIONS } from '@aim/core/layout';
+import { SysError } from '../sys.ts';
 import { runTool } from './tools.ts';
 
 /**
@@ -58,16 +59,19 @@ export const dnglabArgs = (src: string, out: string, config: DngConfig): string[
 
 /** dnglab's words for a camera it has no decoder for, ending with the model and make it found (bounded: S5852). */
 const NO_DECODER = /No decoder found[^\n]{0,200}/;
-const UNSUPPORTED_FILE = /Unsupported file[^\n]{0,200}/;
+/** dnglab's exit code for a file it could not convert: a refusal and any conversion error alike. */
+const EXIT_UNCONVERTIBLE = 7;
 
 /**
- * What dnglab said when it refused the camera, or undefined when the failure is anything else (a missing binary, a
- * crash, a read error). dnglab exits 7 and prints `No decoder found, model 'X', make: 'Y', mode: ''` on stderr; the
- * tool runner carries the last stderr lines in the error's message.
+ * What dnglab said when it refused the camera, or undefined when the failure is anything else (a missing binary, a missing
+ * file, a crash, a damaged file of a camera it knows). For a camera with no decoder dnglab exits 7 and prints
+ * `No decoder found, model 'X', make: 'Y', mode: ''` on stderr. Exit 7 alone is not enough: dnglab puts `Unsupported file:`
+ * in front of any conversion error, so a refusal is exit 7 AND `No decoder found` in the stderr tail the tool runner carries
+ * in the error's message; everything else fails the file.
  */
 export function unsupportedMessage(error: unknown): string | undefined {
-  if (!(error instanceof Error)) return undefined;
-  const found = NO_DECODER.exec(error.message) ?? UNSUPPORTED_FILE.exec(error.message);
+  if (!(error instanceof Error) || !(error.cause instanceof SysError) || error.cause.code !== EXIT_UNCONVERTIBLE) return undefined;
+  const found = NO_DECODER.exec(error.message);
   return found === null ? undefined : found[0].trim();
 }
 
@@ -91,14 +95,15 @@ function sayOnce(job: Job, ctx: ExportContext, key: string, line: string): void 
 const slug = (text: string): string => text.replaceAll(/[^\w.-]+/g, '_');
 
 /**
- * Where the DNG goes: `<workDir>/dng-<instance>/<the source's folders>/<EXT>/<stem>.dng`. The same every run (overwritten,
- * never suffixed), apart per instance, per folder (two cards' `DSC00001.ARW`) and per source extension (`A1.ARW` and
- * `A1.NEF` in one folder), while the file keeps the stem so editing software relinks.
+ * Where the DNG goes: `<workDir>/dng-<instance>/<the source's folders>/<EXT>/<variant or original>/<stem>.dng`. The same every
+ * run (overwritten, never suffixed), apart per instance, per folder (two cards' `DSC00001.ARW`), per source extension (`A1.ARW`
+ * and `A1.NEF` in one folder) and per variant (a derived RAW, such as a stamped copy, shares its source's relpath, R564),
+ * while the file keeps the stem so editing software relinks.
  */
 function outputPath(file: MediaFile, ctx: ExportContext, instanceId: string): string {
   const parts = file.relpath.split('/').filter((p) => p !== '' && p !== '.' && p !== '..');
   const { name: stem, ext } = path.parse(parts.pop() ?? 'image');
-  return path.join(ctx.workDir, `${DNG_TYPE}-${slug(instanceId)}`, ...parts.map(slug), slug(ext.slice(1)) || 'noext', `${stem}.dng`);
+  return path.join(ctx.workDir, `${DNG_TYPE}-${slug(instanceId)}`, ...parts.map(slug), slug(ext.slice(1)) || 'noext', slug(file.variant ?? '') || 'original', `${stem}.dng`);
 }
 
 /** The file stays as it is: the original flows on, no failure, dnglab's message in the log (once per job). */
