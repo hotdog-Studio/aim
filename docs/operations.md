@@ -1213,6 +1213,82 @@ panorama's remapped pictures in the work directory.
 show, straight lines should be straight (a wide panorama in the automatic projection curves the horizon), nothing doubled where
 something moved, the date and camera those of the first shot, and the picture upright.
 
+### Focus stacking
+
+One transform type, **Focus stacking**, merges a focus bracket (the same scene shot several times with the focus moved a step
+each time, as macro and landscape shooters do) into one picture that is sharp all through, with `align_image_stack` and
+`enfuse`, both in the image. It is the HDR merge's sibling (see "HDR merge" above for the rules they share) and a grouped
+transform: the shots of a bracket are handed over together, and the stack is exported on the row of the bracket's first file,
+named `<first name>.stacked.jpg` (or `.stacked.tif`) with the variant `stacked`, dated at the first shot.
+
+`align_image_stack` first lines the shots up with `-m`: a lens that moves its focus also changes the picture's size a little
+("focus breathing"), and `-m` corrects that magnification change as well as the shift between hand-held shots, then crops to
+the area every shot covers, so the stack is a few pixels smaller than a shot. `enfuse` then blends by **contrast** with **hard
+masks**: for every part of the picture it takes the shot in which that part is sharpest, whole, and does not average it with the
+others (an average of a sharp and a blurred shot is half blurred). Exposure and colour play no part, so the shots should share
+one exposure (lock it while shooting).
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Format | JPEG | JPEG (8-bit) or TIFF (16-bit, Deflate-compressed, large, for editing the stack further). A TIFF carries an extra alpha channel. |
+| JPEG quality | 92 | 1 to 100, for the JPEG format only. |
+| Groups > Group by | Bracketed shots | Or "Consecutive shots" (see below). |
+| Groups > Largest gap | 5 seconds | For shots a camera marks as a bracket but does not number; for consecutive shots, the largest gap between neighbours (automatic when left empty). |
+| Groups > Fewest files | 3 | A bracket with fewer files than this is not a group at all. It counts files, so a RAW+JPEG pair counts twice: three shots of RAW+JPEG are six files, and a two-shot JPEG-only stack needs 2 here. |
+| Groups > Same camera only | on | Two cameras shooting at once make two brackets, not one. |
+
+**Set "Applies to" to Photos.** A new instance applies to photos and videos, and a clip shot inside a bracket's time would split it.
+
+**How a focus bracket is found, and why you will probably group by "Consecutive shots".** "Bracketed shots" needs the camera to
+say, in the file, that the shot is part of a focus bracket. AIM reads Canon's `FocusBracketing` tag (`Enable` or `Disable`);
+Panasonic's `FocusBracket`, Olympus's `FocusBracketStepSize` and Nikon's `FocusShiftShooting` exist, but ExifTool does not say
+what their values mean, so AIM does not read them and does not guess. A file that says nothing falls back to "the same second
+and an exposure compensation the series does not have yet", and **a focus bracket never differs in exposure compensation**,
+so that fallback finds no focus bracket. For most cameras the way to stack is therefore to set the instance's Groups > Group by
+to **Consecutive shots**, with the largest gap a little more than the camera's interval between the shots of a bracket (focus
+bracketing fires a second or two apart; the automatic gap, 1.5 times the median interval, usually does the same). Consecutive
+shots are grouped whatever they are, so keep other photos out of the run: a stack made of a bracket and the shot after it has a
+blurred frame in it. A bracket the camera calls an exposure bracket is never stacked (it is left to the HDR merge). Shoot one
+bracket on each body you own and see which way it forms a group before relying on it. The Linux lane proves the consecutive-shots
+way on generated frames one second apart; ExifTool cannot write a maker's bracketing tags into a generated JPEG, so the makers'
+tags stay your check.
+
+**RAW+JPEG and RAW.** As for the HDR merge: each shot contributes one picture, the camera's JPEG of a RAW+JPEG pair or, for a
+RAW with no JPEG beside it, the largest JPEG embedded in the RAW. The job log says which were used, for example `Focus stack:
+DCIM/100OLYMP/P0001.ORF from 4 shots (4 camera JPEGs)`. **Only the files that were used count as stacked:** with "Keep original"
+off, those are replaced by the stack, while the RAW beside a used JPEG is left as it is and goes on to the exporters. The stack
+has the resolution and the JPEG quality of the pictures it was made from, not of the RAW. It carries the metadata of the
+bracket's first file (without the pixel dimensions and embedded thumbnails) and, as the HDR merge does, that file's orientation
+tag: neither tool turns a picture by its EXIF orientation.
+
+**What is left as it is.** The originals go on, there is no stack and no failure, and the job log says why, when:
+
+- the camera says the bracket had more shots than are here (a card swapped mid-series, a missed file), or fewer than two
+  different shots are left once a RAW+JPEG pair counts as one;
+- the shots are marked as an exposure bracket (use the HDR merge for those);
+- a shot gives no picture the tools can read (a RAW with no embedded JPEG, a HEIC or another format `enfuse` cannot decode);
+  the log names the file;
+- `align_image_stack` cannot align the shots (too few matching details in a featureless scene, say) or runs longer than 20
+  minutes; the log carries the tool's own words. A tripod bracket that does not align is not stacked unaligned; the originals
+  are there to stack by hand.
+
+Because nothing is consumed in those cases, "Keep original" off does not discard them either. The metadata copy is the last
+step: if ExifTool cannot copy the first frame's metadata onto the stack, the job log gets a warning and the stack is kept
+without it.
+
+**Failures** are per bracket, like every grouped transform's: a shot that is gone from the card, or an `enfuse` that fails,
+fails all of the bracket's files; the originals go on and the job ends `partial`. A half-made stack is removed, as is one from
+a cancelled job. If a tool is missing from the image, the bracket fails with "align_image_stack not found" or "enfuse not found".
+
+**Work files.** The intermediates (the aligned TIFFs, as large as the shots, and any extracted previews) are in
+`<work dir>/focus-stack-<instance>/…/<name>.stacked.<jpg|tif>.work`, removed when the bracket is done. Plan for room for one
+bracket's aligned shots in the work directory.
+
+**What to check on your own files.** Put one bracket from each camera through it and look at the result at full size: the whole
+subject should be sharp, with no halo or ghost where it meets a blurred background (the usual faults of a stack), the date and
+camera those of the first shot, and the picture upright. A subject that moved between the shots shows as a smear; a stack
+cannot fix that.
+
 ## Pro cameras: sidecars and proxies
 
 A pro camera writes more than the clip: a metadata file, a thumbnail, a GPS track, sometimes a low-resolution

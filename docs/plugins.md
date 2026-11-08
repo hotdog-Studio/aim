@@ -397,7 +397,7 @@ yield { path: xmpInWorkDir, role: 'sidecar' };      // a sidecar of `file`
 
 #### Groups
 
-A transform that needs several files at once (a timelapse, the HDR merge, the panorama, and the focus-stack merge to come) declares
+A transform that needs several files at once (a timelapse, the HDR merge, the panorama and the focus stack) declares
 `groups: true`, or an object of defaults (`{ by: 'sequence', min_files: 24 }`). The stage then forms groups from the files the
 instance applies to and calls `transform(group, ctx)` once per group, with deep copies of the group's files in capture order.
 Nothing else about the contract changes, except that you yield only the originals you used: yield the group's members you
@@ -442,15 +442,15 @@ consume, then the derived files (see "The merged file" below).
 
 #### Built-in transforms
 
-AIM ships nine built-in transforms so far: `video` (Video proxy / compatible MP4; its settings are in
+AIM ships ten built-in transforms so far: `video` (Video proxy / compatible MP4; its settings are in
 [operations](operations.md#video-proxy-and-compatible-mp4)), `heif` (HEIC/HEIF to JPEG; its settings are
 in [operations](operations.md#heic-and-heif-to-jpeg)), `preview-jpeg` (RAW/MPO to JPEG; in
 [operations](operations.md#raw-and-mpo-to-jpeg)) and `share` (Share copy; in
 [operations](operations.md#share-copy)), `metadata` (Metadata stamp; in
 [operations](operations.md#metadata-stamp)) and `dng` (DNG conversion with dnglab; in
 [operations](operations.md#dng-conversion)), `timelapse` (Timelapse, the first that takes groups; in
-[operations](operations.md#timelapse)), `hdr` (HDR merge with `align_image_stack` and `enfuse`; in [operations](operations.md#hdr-merge)) and `panorama` (Panorama with Hugin's command-line chain and `enblend`; in [operations](operations.md#panorama)). Their code, `apps/worker/src/transforms/video.ts`,
-`heif.ts`, `preview-jpeg.ts`, `share.ts`, `metadata.ts`, `dng.ts`, `timelapse.ts`, `hdr.ts` and `panorama.ts`, is the model for the next. Sprint 14 adds the others one
+[operations](operations.md#timelapse)), `hdr` (HDR merge with `align_image_stack` and `enfuse`; in [operations](operations.md#hdr-merge)), `panorama` (Panorama with Hugin's command-line chain and `enblend`; in [operations](operations.md#panorama)) and `focus-stack` (Focus stacking with `align_image_stack -m` and `enfuse`; in [operations](operations.md#focus-stacking)). Their code, `apps/worker/src/transforms/video.ts`,
+`heif.ts`, `preview-jpeg.ts`, `share.ts`, `metadata.ts`, `dng.ts`, `timelapse.ts`, `hdr.ts`, `panorama.ts` and `focus-stack.ts`, is the model for the next. Sprint 14 adds the others one
 release at a time, each off until you add an instance in Settings and each keeping the originals by
 default. A built-in is a
 `TransformerType` listed in `BUILTIN_TRANSFORMERS` (`apps/worker/src/transforms/index.ts`), which the
