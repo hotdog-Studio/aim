@@ -1,3 +1,4 @@
+import { keepsCardTree } from '@aim/core/layout';
 import type { MediaKind } from '@aim/core/media';
 import { takesOf } from '@aim/core/plugins';
 import type { ExporterInstance } from '@aim/core/settings';
@@ -11,12 +12,24 @@ export function exporterFlag(instance: ExporterInstance, plugins: PluginRegistry
   return typeof flag === 'boolean' ? flag : undefined;
 }
 
+/** Whether the instance's layout keeps the card's own tree (`{card_path}` in its folder template): a card-mirror layout. */
+function keepsTree(instance: ExporterInstance, plugins: PluginRegistry): boolean {
+  const parsed = plugins.exporters.get(instance.type)?.config.safeParse(instance.config);
+  const template = parsed?.success === true ? (parsed.data as Record<string, unknown>).folder_template : undefined;
+  return typeof template === 'string' && keepsCardTree({ folder_template: template });
+}
+
 /**
- * The ids of the `instances` that copy every file of a camera folder (`copy_all_files`, the Folder exporter's option):
- * the only ones that receive a card's support files (R482), whatever kinds they take.
+ * The ids of the `instances` that copy every file of a camera folder (`copy_all_files`, the Folder exporter's option) under
+ * a layout that holds `{card_path}`: the only ones that receive a card's support files (R482), whatever kinds they take.
+ * Under any other layout the files would have no place of their own, so they are not copied (R521 amended).
  */
 export const instancesCopyingAll = (instances: readonly ExporterInstance[], plugins: PluginRegistry): string[] =>
-  instances.filter((i) => exporterFlag(i, plugins, 'copy_all_files') === true).map((i) => i.id);
+  instances.filter((i) => exporterFlag(i, plugins, 'copy_all_files') === true && keepsTree(i, plugins)).map((i) => i.id);
+
+/** The instances that have `copy_all_files` on without a layout that keeps the card's tree: their support files are left alone. */
+export const instancesLeavingSupport = (instances: readonly ExporterInstance[], plugins: PluginRegistry): ExporterInstance[] =>
+  instances.filter((i) => exporterFlag(i, plugins, 'copy_all_files') === true && !keepsTree(i, plugins));
 
 /**
  * The ids of the `instances` whose exporter type takes `kind` (R474), in their order. An instance whose type is

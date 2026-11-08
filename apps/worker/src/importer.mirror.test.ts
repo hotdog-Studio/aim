@@ -1,16 +1,20 @@
 import fs from 'node:fs';
 import { Readable } from 'node:stream';
-import { cp, readFile, readdir, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { exportResults, importedFiles, jobFiles, jobs, settings } from '@aim/core/db';
+import { exportResults, importedFileExporters, importedFiles, jobFiles, jobLog, jobs, settings } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import { LAYOUT_PRESETS } from '@aim/core/layout';
-import type { ExporterType, MediaFile } from '@aim/core/plugins';
+import type { ExporterType, MediaFile, Source } from '@aim/core/plugins';
 import { z } from 'zod';
+import { writeTinyJpeg } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
+import { declared } from '../test/helpers/entries.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { planRetry, requestRetry } from './retry.ts';
+import { DirSession } from './sources/dir-session.ts';
 
 /**
  * The card-mirror layout (Task 96): a card's whole tree is offloaded byte for byte, the files that are neither media nor
@@ -57,8 +61,8 @@ const folder = (id: string, root: string, config: Record<string, unknown> = {}, 
 const mirror = (id: string, root: string, config: Record<string, unknown> = {}, order = 0): Instance =>
   folder(id, root, { preset: 'card_mirror', folder_template: LAYOUT_PRESETS.card_mirror.folderTemplate, copy_all_files: true, ...config }, order);
 
-function configure(worker: TestWorker, exporters: Instance[]): void {
-  const doc = { version: 1, general: { auto_import: false }, exporters: exporters.map((e) => ({ enabled: true, ...e })), notifiers: [] };
+function configure(worker: TestWorker, exporters: Instance[], general: Record<string, unknown> = {}): void {
+  const doc = { version: 1, general: { auto_import: false, ...general }, exporters: exporters.map((e) => ({ enabled: true, ...e })), notifiers: [] };
   worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
   worker.settings.reload();
 }
@@ -105,7 +109,24 @@ const sizeOf = async (root: string): Promise<number> => {
   return Object.values(files).reduce((sum, b64) => sum + Buffer.from(b64, 'base64').length, 0);
 };
 
-const CARDS = ['sony-xavc', 'sony-xavc-checked', 'p2', 'p2-grow', 'p2-lean', 'p2-dates', 'p2-retry', 'p2-read'];
+/** Files a Sony card holds outside its camera roots: `MP_ROOT`, `AVF_INFO` and a loose folder, at several depths. */
+async function outsideTheRoots(card: string): Promise<void> {
+  const files: Record<string, string> = {
+    'MP_ROOT/MEDIAPRO.XML': '<mp/>',
+    'MP_ROOT/100ANV01/INDEX.BIN': 'index',
+    'AVF_INFO/AVIN0001.INP': 'avin',
+    'NOTES/deep/readme.txt': 'read me',
+    'TOP.TXT': 'top',
+  };
+  await Promise.all(
+    Object.entries(files).map(async ([relpath, contents]) => {
+      await mkdir(path.dirname(path.join(card, relpath)), { recursive: true });
+      await writeFile(path.join(card, relpath), contents);
+    }),
+  );
+}
+
+const CARDS = ['sony-xavc', 'sony-xavc-checked', 'p2', 'p2-grow', 'p2-lean', 'p2-dates', 'p2-retry', 'p2-read', 'p2-both', 'sony-whole'];
 
 describe('the card-mirror layout through the worker', () => {
   let worker: TestWorker;
@@ -117,8 +138,10 @@ describe('the card-mirror layout through the worker', () => {
       fixtureCards: ['sony-xavc', 'p2'],
       prepare: async (fakeDir) => {
         await cp(path.join(fakeDir, 'sony-xavc'), path.join(fakeDir, 'sony-xavc-checked'), { recursive: true, preserveTimestamps: true });
+        await cp(path.join(fakeDir, 'sony-xavc'), path.join(fakeDir, 'sony-whole'), { recursive: true, preserveTimestamps: true });
+        await outsideTheRoots(path.join(fakeDir, 'sony-whole'));
         await Promise.all(
-          ['p2-grow', 'p2-lean', 'p2-dates', 'p2-retry', 'p2-read'].map((name) => cp(path.join(fakeDir, 'p2'), path.join(fakeDir, name), { recursive: true, preserveTimestamps: true })),
+          ['p2-grow', 'p2-lean', 'p2-dates', 'p2-retry', 'p2-read', 'p2-both'].map((name) => cp(path.join(fakeDir, 'p2'), path.join(fakeDir, name), { recursive: true, preserveTimestamps: true })),
         );
       },
     });
@@ -174,6 +197,10 @@ describe('the card-mirror layout through the worker', () => {
       });
       expect([job.files_total, job.files_done, job.files_ignored, job.videos, job.photos, job.audio]).toEqual([1, 1, 6, 1, 0, 0]);
       expect(job.bytes_total).toBe(await sizeOf(card('p2')));
+    });
+
+    it('finishes with bytes_done equal to bytes_total: the sidecars and the support file the run moved are counted (M8)', async () => {
+      expect([job.bytes_done, job.bytes_done === job.bytes_total]).toEqual([await sizeOf(card('p2')), true]);
     });
 
     it('indexes the support file like the media, once per instance that copied it', async () => {
@@ -234,6 +261,28 @@ describe('the card-mirror layout through the worker', () => {
       const support = filesOf(worker, job.id).find((f) => f.relpath === 'PRIVATE/M4ROOT/MEDIAPRO.XML')!;
       const thumbs = await readdir(path.join(worker.configDir, 'thumbs', String(job.id))).catch(() => [] as string[]);
       expect([support.status, support.reason, thumbs.includes(`${support.id}.webp`)]).toEqual(['ignored', 'support', false]);
+    });
+  });
+
+  describe('a card with files outside its camera roots (decision 3)', () => {
+    it('mirrors the whole card byte for byte with "Only camera folders" off: MP_ROOT, AVF_INFO and the loose files included', async () => {
+      const nas = root('mirror-whole');
+      configure(worker, [mirror('mirror', nas)], { require_dcim: false });
+      const job = await importCard(worker, 'fake-sony-whole');
+      expect(job.status).toBe('success');
+      expect(await snapshot(await mirrorFolder(nas))).toEqual(await snapshot(card('sony-whole')));
+      expect(statusByPath(worker, job.id)).toMatchObject({ 'MP_ROOT/MEDIAPRO.XML': 'ignored/support', 'NOTES/deep/readme.txt': 'ignored/support', 'TOP.TXT': 'ignored/support' });
+      expect(job.bytes_done).toBe(job.bytes_total);
+    });
+
+    it('mirrors only the camera roots and the top-level files with the option on, as before (R522)', async () => {
+      const nas = root('mirror-roots');
+      configure(worker, [mirror('mirror', nas)], { require_dcim: true });
+      worker.db.delete(importedFiles).where(eq(importedFiles.volume_id, 'fake-sony-whole')).run();
+      worker.db.delete(importedFileExporters).where(eq(importedFileExporters.volume_id, 'fake-sony-whole')).run();
+      await importCard(worker, 'fake-sony-whole');
+      const copied = await tree(await mirrorFolder(nas));
+      expect(copied.filter((p) => !p.startsWith('PRIVATE/') && !p.startsWith('DCIM/'))).toEqual(['TOP.TXT']);
     });
   });
 
@@ -311,11 +360,69 @@ describe('the card-mirror layout through the worker', () => {
     expect(planRetry(worker.db, job.id).files).toEqual([]);
   });
 
-  it('lands the support file under the folder of a date layout, at its card path, when the option is on (R521)', async () => {
+  it('copies no support file under a date layout even with the option on, logs one line for it, and lists the file as ignored (decision 2, R521 amended)', async () => {
     const nas = root('dates-copy-all');
     configure(worker, [folder('dates', nas, { copy_all_files: true })]);
-    await importCard(worker, 'fake-p2-dates');
+    const job = await importCard(worker, 'fake-p2-dates');
     const beside = ['0001AB.BMP', '0001AB.MP4', '0001AB.MXF', '0001AB.XML', '0001AB00.MXF', '0001AB01.MXF'].map((n) => `2026/2026-10-23/${n}`);
-    expect(await tree(nas)).toEqual([...beside, '2026/2026-10-23/LASTCLIP.TXT'].sort(byName));
+    const lines = worker.db.select().from(jobLog).where(eq(jobLog.job_id, job.id)).all().map((l) => l.line);
+    expect(await tree(nas)).toEqual(beside);
+    expect(lines.filter((l) => l.includes('support files are copied only by a card-mirror layout'))).toEqual([
+      'dates: support files are copied only by a card-mirror layout; 1 skipped',
+    ]);
+    expect(statusByPath(worker, job.id)['LASTCLIP.TXT']).toBe('ignored/support');
+  });
+
+  it('gives the support file to the mirror instance of a job and not to its date-layout copy-all instance (decision 2)', async () => {
+    const mirrored = root('both-mirror');
+    const dated = root('both-dates');
+    configure(worker, [mirror('mirror', mirrored), folder('dates', dated, { copy_all_files: true }, 1)]);
+    worker.db.delete(importedFiles).where(eq(importedFiles.volume_id, 'fake-p2-both')).run();
+    await importCard(worker, 'fake-p2-both');
+    expect([(await tree(await mirrorFolder(mirrored))).includes('LASTCLIP.TXT'), (await tree(dated)).some((p) => p.endsWith('LASTCLIP.TXT'))]).toEqual([true, false]);
+  });
+});
+
+describe('a card copied into a drop folder’s subfolder (decision 4, R522 amended)', () => {
+  let worker: TestWorker;
+  let folders: string;
+  const source: Source = {
+    kind: 'drop',
+    poll: async () => [
+      { id: 'drop-holiday', sourceKind: 'drop' as const, sourceInstance: 'drop', label: 'holiday', model: 'Drop folder', fstype: 'drop', revision: '1:1:1' },
+    ],
+    open: async (dev) => new DirSession(dev.id, path.join(folders, dev.label!), async () => {}, { kind: 'drop' }),
+  };
+
+  beforeAll(async () => {
+    folders = await mkdtemp(path.join(tmpdir(), 'aim-drop-mirror-'));
+    const card = path.join(folders, 'holiday', 'Trip');
+    await mkdir(path.join(card, 'DCIM', '100A'), { recursive: true });
+    await writeTinyJpeg(path.join(card, 'DCIM', '100A', 'IMG_0001.JPG'), { DateTimeOriginal: '2026:10:23 14:30:01' });
+    await writeFile(path.join(card, 'DCIM', '100A', 'notes.txt'), 'in the root');
+    await writeFile(path.join(card, 'CARDINFO.TXT'), 'beside the root');
+    await mkdir(path.join(card, 'other'));
+    await writeFile(path.join(card, 'other', 'deeper.txt'), 'not the card’s');
+    await writeFile(path.join(folders, 'holiday', 'loose.txt'), 'the drop subfolder’s own');
+    worker = await startWorker({ sources: [declared(source)] });
+    await worker.waitFor((s) => s.devices.some((d) => d.id === 'drop-holiday' && d.state === 'waiting'), 15_000);
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+    await rm(folders, { recursive: true, force: true });
+  });
+
+  it('copies the files beside and inside the root the card mirror copies, and none of the rest', async () => {
+    const nas = path.join(worker.configDir, 'nas-drop-mirror');
+    configure(worker, [mirror('mirror', nas)]);
+    const job = await importCard(worker, 'drop-holiday');
+    expect(job.status).toBe('success');
+    expect(await tree(await mirrorFolder(nas))).toEqual(['Trip/CARDINFO.TXT', 'Trip/DCIM/100A/IMG_0001.JPG', 'Trip/DCIM/100A/notes.txt']);
+    expect(statusByPath(worker, job.id)).toMatchObject({
+      'Trip/CARDINFO.TXT': 'ignored/support',
+      'Trip/DCIM/100A/notes.txt': 'ignored/support',
+      'Trip/other/deeper.txt': 'ignored/file_type',
+    });
   });
 });

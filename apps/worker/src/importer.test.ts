@@ -8,6 +8,7 @@ import { eq } from 'drizzle-orm';
 import { exportResults, importedFileExporters, importedFiles, jobFiles, jobLog, jobs, settings, volumes } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import type { JobView } from '@aim/core/events';
+import { LAYOUT_PRESETS } from '@aim/core/layout';
 import type { NotifyEvent } from '@aim/core/notifications';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import type {
@@ -1562,11 +1563,11 @@ describe('a drop folder job lists only the files it acted on (R245, R285)', () =
     const first = await importCard(worker, 'drop-support');
     expect(statusOf(worker, first.id)).toMatchObject({ 'GOPR0005.LRV': 'ignored' });
     const everything = path.join(worker.configDir, 'nas-everything');
-    await configure(worker, [folder('nas', path.join(worker.configDir, 'nas')), { ...folder('all', everything, 1), config: { root: everything, copy_all_files: true } }]);
+    await configure(worker, [folder('nas', path.join(worker.configDir, 'nas')), { ...folder('all', everything, 1), config: { root: everything, preset: 'card_mirror', folder_template: LAYOUT_PRESETS.card_mirror.folderTemplate, copy_all_files: true } }]);
 
     const second = await importCard(worker, 'drop-support');
     expect(logOf(worker, second.id)).toContain('info: Scanned 7 files: 0 new, 5 for new exporters, 0 already imported, 2 ignored, 1 support files to copy, 0 unreadable');
-    expect([statusOf(worker, second.id)['GOPR0005.LRV'], (await tree(everything)).includes('2026/2026-10-23/DCIM/100MSDCF/GOPR0005.LRV')]).toEqual(['ignored', true]);
+    expect([statusOf(worker, second.id)['GOPR0005.LRV'], (await tree(everything)).some((p) => p.endsWith(' support/DCIM/100MSDCF/GOPR0005.LRV'))]).toEqual(['ignored', true]);
   });
 
   it('never imports a renamed file again, moved into a subfolder or not (R345)', async () => {

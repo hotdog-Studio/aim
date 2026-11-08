@@ -315,14 +315,43 @@ const isTopLevel = (f: SourceFile): boolean => !f.relpath.includes('/');
 const hasTopLevelRoot = (files: readonly SourceFile[]): boolean => files.some((f) => !isTopLevel(f) && isCameraPath(f.relpath));
 
 /**
- * Marks the files under a camera root that nothing else claimed (still `ignored` / `file_type` after the sidecars were
- * attached: not media, not a sidecar, not hidden) as support (R482), and with `topLevel` the volume's own top-level files
- * too (R522). They stay `ignored`; `support.due` says which of the instances that copy every file (`copying`) still lack them.
+ * The folder holding the camera root that `relpath` lies under, below the volume's top level: a card copied into a drop
+ * folder's subfolder (`holiday/DCIM/…`) has `holiday` for its top level (decision 4). Undefined when no folder above the file
+ * holds a root, and for a file under a root at the volume's own top level.
  */
-function markSupport(files: ScannedFile[], copying: readonly string[], opts: ClassifyOptions, topLevel: boolean): void {
+function nestedCardBase(relpath: string): string | undefined {
+  const segments = relpath.split('/');
+  for (let at = 1; at < segments.length - 1; at++) {
+    if (isCameraPath(segments.slice(at).join('/'))) return segments.slice(0, at).join('/');
+  }
+  return undefined;
+}
+
+/** The folder a file is in (`.` is not used: a top-level file has none). */
+const folderOfPath = (relpath: string): string => relpath.slice(0, Math.max(relpath.lastIndexOf('/'), 0));
+
+/**
+ * What puts a file in its card, so an unclaimed one is support: the camera roots, the volume's top-level files when it has a
+ * root there (R522), and for a drop folder the files under, and beside, a root below its top level (decision 4).
+ */
+function cardMembership(files: readonly ScannedFile[], nested: boolean): (f: ScannedFile) => boolean {
+  const topLevel = hasTopLevelRoot(files);
+  const bases = new Set(nested ? files.flatMap((f) => nestedCardBase(f.relpath) ?? []) : []);
+  return (f) =>
+    isCameraPath(f.relpath) ||
+    (topLevel && isTopLevel(f)) ||
+    (nested && (nestedCardBase(f.relpath) !== undefined || bases.has(folderOfPath(f.relpath))));
+}
+
+/**
+ * Marks the files that belong to the card (`inCard`) that nothing else claimed (still `ignored` / `file_type` after the
+ * sidecars were attached: not media, not a sidecar, not hidden) as support (R482). They stay `ignored`; `support.due` says
+ * which of the instances that copy every file (`copying`) still lack them.
+ */
+function markSupport(files: ScannedFile[], copying: readonly string[], opts: ClassifyOptions, inCard: (f: ScannedFile) => boolean): void {
   for (const f of files) {
     const c = f.classification;
-    if (c.status !== 'ignored' || c.reason !== 'file_type' || !(isCameraPath(f.relpath) || (topLevel && isTopLevel(f)))) continue;
+    if (c.status !== 'ignored' || c.reason !== 'file_type' || !inCard(f)) continue;
     f.classification = { status: 'ignored', reason: 'support' };
     f.support = { due: dueInstances(f, copying, opts) };
   }
@@ -352,15 +381,28 @@ function keepAside(f: SourceFile, opts: ClassifyOptions, aside: Aside): void {
   if (couldPairInside(f)) aside.outside.push(entry);
 }
 
+/** How a scan decides what is part of the card. */
+interface CardShape {
+  /** With "Only camera folders" off, every file of the card is (decision 3). */
+  wholeTree: boolean;
+  /** A drop folder: a subfolder holding a camera root is a card of its own (decision 4). */
+  nested: boolean;
+}
+
 /**
  * The support pass over a finished scan: the files in the camera roots, and, when the volume has a camera root at its
- * top level, the top-level files beside them. Returns the aside entries that turned out to be support (they join the scan).
+ * top level, the top-level files beside them; with `wholeTree` every file. Returns the aside entries that turned out to be
+ * support (they join the scan).
  */
-function markAllSupport(files: ScannedFile[], topLevel: ScannedFile[], copying: readonly string[], opts: ClassifyOptions): ScannedFile[] {
-  const withTopLevel = hasTopLevelRoot(files);
-  markSupport(files, copying, opts, withTopLevel);
-  if (!withTopLevel) return [];
-  markSupport(topLevel, copying, opts, true);
+function markAllSupport(files: ScannedFile[], topLevel: ScannedFile[], copying: readonly string[], opts: ClassifyOptions, shape: CardShape): ScannedFile[] {
+  if (shape.wholeTree) {
+    markSupport(files, copying, opts, () => true);
+    return [];
+  }
+  const inCard = cardMembership(files, shape.nested);
+  markSupport(files, copying, opts, inCard);
+  if (!hasTopLevelRoot(files)) return [];
+  markSupport(topLevel, copying, opts, () => true);
   return topLevel.filter((f) => f.support !== undefined);
 }
 
@@ -391,12 +433,18 @@ export async function scanVolume(
      * sends one file at a time and has no camera folders), a file under a camera root that nothing claimed stays `file_type`.
      */
     supportInstances?: readonly string[];
+    /**
+     * The scan runs without the camera-folders rule on a card that has camera folders ("Only camera folders" is off):
+     * every non-hidden file nothing claimed is then a support file, so a card-mirror copy is byte-complete (decision 3).
+     */
+    wholeTree?: boolean;
   },
 ): Promise<ScannedFile[]> {
   const bySizeMtime = session.kind === 'drop' ? opts.bySizeMtime : undefined;
   const entryOpts = { ...opts, volumeId: session.volumeId, bySizeMtime };
   const files: ScannedFile[] = [];
   const aside: Aside = { outside: [], topLevel: [] };
+  const shape: CardShape = { wholeTree: opts.wholeTree === true && !opts.requireDcim, nested: session.kind === 'drop' };
   for await (const f of session.list()) {
     if (isRootFailure(f)) throw new Error(`Cannot read the card: ${f.readError}`);
     if (!opts.requireDcim || inCameraRoots(f)) files.push(scanEntry(f, entryOpts));
@@ -404,7 +452,7 @@ export async function scanVolume(
   }
   files.sort((a, b) => compareCodeUnits(a.relpath, b.relpath));
   const joined = attachSidecars(files, opts.extensions, opts.sidecars, aside.outside);
-  const asSupport = opts.supportInstances === undefined ? [] : markAllSupport(files, aside.topLevel, opts.supportInstances, entryOpts);
+  const asSupport = opts.supportInstances === undefined ? [] : markAllSupport(files, aside.topLevel, opts.supportInstances, entryOpts, shape);
   const extra = [...joined, ...asSupport];
   return extra.length === 0 ? files : [...files, ...extra].sort((a, b) => compareCodeUnits(a.relpath, b.relpath));
 }

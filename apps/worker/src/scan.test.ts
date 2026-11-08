@@ -15,7 +15,7 @@ import {
   scanVolume,
   sizeMtimeKey,
 } from './scan.ts';
-import type { ImportedEntry } from './scan.ts';
+import type { ImportedEntry, ScannedFile } from './scan.ts';
 
 const extensions = new Set(['jpg', 'arw', 'mp4']);
 const f = (relpath: string, size = 10, mtime = 100, readError?: string): SourceFile =>
@@ -730,5 +730,91 @@ describe('scanVolume over the fixture cards', () => {
       'Backup/2026/IMG_0001.JPG',
       'Backup/2026/IMG_0002.JPG',
     ]);
+  });
+});
+
+describe('the card as a whole under "Only camera folders" off (decision 3)', () => {
+  const marking = { ...base, supportInstances: ['mirror'] };
+  const supportOf = (files: ScannedFile[]): string[] => files.filter((x) => x.support !== undefined).map((x) => x.relpath);
+  const SONY = [
+    'PRIVATE/M4ROOT/CLIP/C0001.MP4',
+    'PRIVATE/M4ROOT/MEDIAPRO.XML',
+    'MP_ROOT/100ANV01/MAH00001.MP4',
+    'MP_ROOT/MEDIAPRO.XML',
+    'AVF_INFO/AVIN0001.INP',
+    'NOTES/readme.txt',
+    '.Trashes/x',
+    'AVF_INFO/._AVIN0001.INP',
+  ];
+
+  it('lists every non-hidden file outside the camera roots as support, at any depth, when the whole tree follows the option', async () => {
+    const out = await scanVolume(stub(SONY.map((r) => f(r))), { ...marking, requireDcim: false, wholeTree: true });
+    expect(supportOf(out)).toEqual(['AVF_INFO/AVIN0001.INP', 'MP_ROOT/MEDIAPRO.XML', 'NOTES/readme.txt', 'PRIVATE/M4ROOT/MEDIAPRO.XML']);
+  });
+
+  it('keeps hidden files hidden and media pending as before', async () => {
+    const out = await scanVolume(stub(SONY.map((r) => f(r))), { ...marking, requireDcim: false, wholeTree: true });
+    expect(out.find((x) => x.relpath === 'PRIVATE/M4ROOT/CLIP/C0001.MP4')?.classification.status).toBe('pending');
+    expect(out.find((x) => x.relpath === '.Trashes/x')?.classification).toEqual({ status: 'ignored', reason: 'hidden' });
+    expect(out.find((x) => x.relpath === 'AVF_INFO/._AVIN0001.INP')?.classification).toEqual({ status: 'ignored', reason: 'hidden' });
+  });
+
+  it('is due the instances that copy every file, like any support file', async () => {
+    const out = await scanVolume(stub([f('MP_ROOT/MEDIAPRO.XML')]), { ...marking, requireDcim: false, wholeTree: true });
+    expect(out[0]?.support).toEqual({ due: ['mirror'] });
+  });
+
+  it('changes nothing with the option on: the camera roots and the top-level files of a card with a root, as today (R522)', async () => {
+    const out = await scanVolume(stub(SONY.map((r) => f(r))), marking);
+    expect(supportOf(out)).toEqual(['PRIVATE/M4ROOT/MEDIAPRO.XML']);
+  });
+
+  it('changes nothing for a scan without the whole-tree flag, though the card is listed whole (a drop folder, a retry)', async () => {
+    const out = await scanVolume(stub(SONY.map((r) => f(r))), { ...marking, requireDcim: false });
+    expect(supportOf(out)).toEqual(['PRIVATE/M4ROOT/MEDIAPRO.XML']);
+  });
+});
+
+describe('a drop subfolder is a card root (decision 4, R522 amended)', () => {
+  const marking = { ...base, requireDcim: false, supportInstances: ['mirror'] };
+  const supportOf = (files: ScannedFile[]): string[] => files.filter((x) => x.support !== undefined).map((x) => x.relpath);
+  const HOLIDAY = [
+    'holiday/DCIM/100A/A.JPG',
+    'holiday/DCIM/100A/notes.txt',
+    'holiday/NOTES.TXT',
+    'holiday/._NOTES.TXT',
+    'holiday/sub/deeper.txt',
+    'loose.txt',
+    'plain/readme.txt',
+  ];
+
+  it('lists the files beside a camera root that sits below the drop folder’s top level, and the files under the root, as support', async () => {
+    const out = await scanVolume(stub(HOLIDAY.map((r) => f(r)), 'drop'), marking);
+    expect(supportOf(out)).toEqual(['holiday/DCIM/100A/notes.txt', 'holiday/NOTES.TXT']);
+  });
+
+  it('leaves a folder without a camera root, the drop folder’s own top level and deeper folders beside a root alone', async () => {
+    const out = await scanVolume(stub(HOLIDAY.map((r) => f(r)), 'drop'), marking);
+    const kinds = new Map(out.map((x) => [x.relpath, x.classification]));
+    expect([kinds.get('loose.txt'), kinds.get('plain/readme.txt'), kinds.get('holiday/sub/deeper.txt')]).toEqual([
+      { status: 'ignored', reason: 'file_type' },
+      { status: 'ignored', reason: 'file_type' },
+      { status: 'ignored', reason: 'file_type' },
+    ]);
+  });
+
+  it('counts the drop folder’s own top level as a card’s when it holds a root itself, as for a volume', async () => {
+    const out = await scanVolume(stub([f('DCIM/100A/A.JPG'), f('NOTES.TXT'), f('holiday/b.txt')], 'drop'), marking);
+    expect(supportOf(out)).toEqual(['NOTES.TXT']);
+  });
+
+  it('applies to a drop folder only: another source’s nested root is no card root', async () => {
+    const out = await scanVolume(stub(HOLIDAY.map((r) => f(r))), marking);
+    expect(supportOf(out)).toEqual([]);
+  });
+
+  it('marks the support files of two cards copied into two subfolders each against its own folder', async () => {
+    const out = await scanVolume(stub([f('a/DCIM/1/X.JPG'), f('a/N.TXT'), f('b/PRIVATE/M4ROOT/CLIP/C1.MP4'), f('b/MEDIAPRO.XML')], 'drop'), marking);
+    expect(supportOf(out)).toEqual(['a/N.TXT', 'b/MEDIAPRO.XML']);
   });
 });

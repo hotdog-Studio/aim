@@ -21,7 +21,7 @@ import { bytesOf, exportPhase, jobContext, sidecarCounter } from './importer/exp
 import { finishPhase } from './importer/finish.ts';
 import { JobProgress } from './importer/progress.ts';
 import { countedFiles, isSupport, keepSidecarSources, listsSidecars, markReadError, notifyJob, setPhase, updateJob } from './importer/state.ts';
-import { instancesCopyingAll, instancesTaking, skipUntaken } from './importer/takes.ts';
+import { instancesCopyingAll, instancesLeavingSupport, instancesTaking, skipUntaken } from './importer/takes.ts';
 import type { ImportDeps, JobState, MountedCard, PendingFile } from './importer/state.ts';
 import type { CancelToken, QueuedJob } from './jobs.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
@@ -196,6 +196,8 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
     // The files under the camera folders that are neither media nor sidecars are support files; the instances that copy
     // every file are the only ones that take them (R482). An upload has no camera folders and sends one file at a time.
     supportInstances: listsSidecars(card.session) ? instancesCopyingAll(card.instances, st.deps.plugins) : undefined,
+    // A card with camera folders scanned whole ("Only camera folders" off): everything on it is the card's, support files included.
+    wholeTree: card.cameraFolders && !card.resolved.general.require_dcim,
     imported: index.keys,
     bySizeMtime: index.bySizeMtime,
     // Only an upload's files carry a hash (their manifest's), so only an upload reads the card's hashes.
@@ -225,7 +227,17 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
   }
   keepSidecarSources(st, scanned);
   st.log('info', scanSummary(scanned, pending));
+  logLeftSupport(st, card, scanned);
   return pending;
+}
+
+/** One line per instance that copies every file but whose layout is no card mirror: the support files it leaves (decision 2). */
+function logLeftSupport(st: JobState, card: MountedCard, scanned: readonly ScannedFile[]): void {
+  const left = scanned.filter((s) => s.support !== undefined).length;
+  if (left === 0) return;
+  for (const instance of instancesLeavingSupport(card.instances, st.deps.plugins)) {
+    st.log('info', `${instance.name}: support files are copied only by a card-mirror layout; ${left} skipped`);
+  }
 }
 
 async function scanPhase(st: JobState, card: MountedCard): Promise<void> {

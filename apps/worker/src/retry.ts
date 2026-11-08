@@ -262,6 +262,7 @@ export async function retryInventory(st: JobState, card: MountedCard, plan: Retr
     sidecars: listsSidecars(card.session),
     // A support file a retry re-runs is still one: it stays `ignored` / `support` once it lands. No instance is due it here; the plan names them.
     supportInstances: listsSidecars(card.session) ? [] : undefined,
+    wholeTree: card.cameraFolders && !card.resolved.general.require_dcim,
     imported: loadImportedKeys(db, st.job.volumeId),
     instances: card.instances.map((i) => i.id),
   });

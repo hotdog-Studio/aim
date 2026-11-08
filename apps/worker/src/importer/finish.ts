@@ -8,6 +8,7 @@ import { counterColumns, countsFromRows, fileStatusFrom, finalStatus } from '../
 import type { Counts } from '../counters.ts';
 import { messageOf } from '../errors.ts';
 import { cancelOutcome } from '../jobs.ts';
+import { sidecarCounter } from './export.ts';
 import { countedFiles, instanceIdsFor, isSupport, notifyJob, resultsOwed, setPhase, settleFile, updateJob } from './state.ts';
 import type { JobState } from './state.ts';
 
@@ -81,9 +82,23 @@ const TERMINAL: ReadonlySet<JobStatus> = new Set(['success', 'partial', 'failed'
 const isTerminal = (status: string | null | undefined): status is JobStatus => TERMINAL.has(status as JobStatus);
 
 /**
+ * The bytes the run moved beyond its media files' own (M8): the sidecars of the files that landed, as the instances copy them,
+ * and the support files that landed. Only what landed counts, so a job that copied everything ends with `bytes_done` equal to
+ * `bytes_total`, and a file that failed or was found at the destination leaves its bytes out.
+ */
+function movedExtraBytes(st: JobState): number {
+  if (st.card === undefined) return 0;
+  const sidecarsOf = sidecarCounter(st, st.card);
+  return st.pending.reduce((sum, p) => {
+    if (p.final !== 'imported' && p.final !== 'partial') return sum;
+    return sum + (isSupport(p) ? p.scanned.size : sidecarsOf(p));
+  }, 0);
+}
+
+/**
  * Settles the files left and derives the counters from the rows, plus a drop folder's skipped
  * files that have none (R285): every write of the counters, and the summary line, goes through
- * here. The photo and video tallies count rows only.
+ * here. The photo and video tallies count rows only; the bytes add the sidecars and support files that landed.
  */
 function settledCounts(st: JobState): { rows: JobFileRow[]; counts: Counts } {
   settleRemaining(st);
@@ -92,6 +107,7 @@ function settledCounts(st: JobState): { rows: JobFileRow[]; counts: Counts } {
   const results = db.select().from(exportResults).where(eq(exportResults.job_id, st.job.id)).all();
   const counts = countsFromRows(rows, results, new Set(st.pending.filter((p) => isSupport(p)).map((p) => p.rowId)));
   counts.skipped += st.unlistedSkipped;
+  counts.bytes += movedExtraBytes(st);
   return { rows, counts };
 }
 
