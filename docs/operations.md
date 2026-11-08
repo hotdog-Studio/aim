@@ -887,18 +887,25 @@ profile is embedded. A transparent PNG is put on white.
 embedded thumbnail and preview and the stale pixel size: this keeps the capture time and its `OffsetTime`, the camera make and
 model, the lens and exposure, `Artist`, the copyright and the keywords and XMP. `Orientation` is set to 1 and `ColorSpace` to
 sRGB. With **Remove location** on, these are also left out: the GPS tags (`GPS*`, EXIF's position, altitude and direction, and
-XMP's copy of them), the city, state or province, country and country code (IPTC and XMP), the IPTC sub-location and XMP's
-`Location*` and `LocationShown*`/`LocationCreated*` structures. A camera's maker notes are copied as they are, and a few makers
-record a position there; turn on **Remove all metadata** when that matters. With **Remove all metadata** on, no EXIF, XMP or
-IPTC is written at all; the colour profile is the only thing left, and **Remove location** has nothing to do.
+XMP's copy of them), the city, state or province, country and country code (IPTC and XMP), the IPTC sub-location and content
+location (`ContentLocationName`, `ContentLocationCode`), XMP's `Location*` and its `LocationShown*`/`LocationCreated*`
+structures, and **the whole maker note**. Cameras keep private data there, and some record the place in it (Panasonic Lumix
+bodies write the city, state, country and landmark, and some phones and drones write a position), in a form the other exclusions
+cannot reach. The kept set above lives in the standard EXIF and is not affected; what is lost is the maker's own settings
+(focus points, picture style, lens details some makers keep there). Turn **Remove location** off and the maker note is copied
+as it is. **Free text is copied as written:** `ImageDescription`, `UserComment`, XMP `Description` and an IPTC caption can name
+a place in words, and AIM cannot tell; use **Remove all metadata** when you cannot be sure what the text says. With
+**Remove all metadata** on, no EXIF, XMP or IPTC is written at all; the colour profile is the only thing left, and
+**Remove location** has nothing to do.
 
 **What it takes.** JPEG, PNG, WebP, TIFF and AVIF, decided by what is in the file, not by its name. Everything else passes
 through: the original goes on to the exporters, there is no copy, and the job log says so once. That covers HEIC/HEIF, RAW
 (including DNG) and MPO files, a file sharp cannot decode, and a file over 1 GiB. None is a failure. A file that cannot be
-read at all fails that file only.
+read at all, or a copy that cannot be written (a full disk), fails that file only. An animated WebP or AVIF gives its first
+frame as a still picture.
 
-**Order.** The transforms run in the order you list them, and a later one takes what an earlier one made. Put the share copy **after** the HEIC/HEIF and the
-RAW/MPO transforms and it also takes their JPEGs (a derived `.jpg` is a photo like any other), so one pipeline gives a share
+**Order.** The transforms run in the order you list them, and a later one takes what an earlier one made. Put the share copy
+**after** the HEIC/HEIF and the RAW/MPO transforms and it also takes their JPEGs (a derived `.jpg` is a photo like any other), so one pipeline gives a share
 copy of an iPhone shot and of a RAW. Placed before them, it sees only the originals and passes those files through.
 
 **Naming and layout.** A share copy of `IMG_0001.JPG` is again `IMG_0001.jpg`, with the same name as the original, so a layout
@@ -906,7 +913,9 @@ such as `{YYYY}/{date}/{variant|default:originals}/{filename}` keeps them apart;
 original stays on unless you want the exporters to get the copy alone.
 
 **What to check on your own files.** Send one share copy of a phone photo to yourself: it should open upright with the right
-colours, and a metadata viewer (or `exiftool -a -G1 yourfile.jpg`) should show no GPS tags.
+colours, and a metadata viewer (or `exiftool -a -G1 yourfile.jpg`) should show no GPS tags and no place names. The tests prove
+the maker-note removal on a maker note built by hand (a Panasonic one), not on a file from a real body: run the check on a
+photo from each camera and phone you share from.
 
 ## Pro cameras: sidecars and proxies
 
