@@ -125,8 +125,15 @@ const KILL_GRACE_MS = 2000;
 /** Whether tools run in a process group of their own, which a kill can then signal as a whole (POSIX; Windows has no such groups). */
 const GROUPS = process.platform !== 'win32';
 
-/** The parent pid of every process from `/proc`, or undefined where there is none (macOS, BSD). */
-function parentsFromProc(): Map<number, number> | undefined {
+/** Where the process table comes from: `/proc`, else `ps`. A seam, so tests cover the `ps` fallback and the neither case without either. */
+export interface ProcessTable {
+  /** The parent pid of every process from `/proc`, or undefined where there is none (macOS, BSD). */
+  proc: () => Map<number, number> | undefined;
+  /** The text of `ps -A -o pid=,ppid=` (one "pid ppid" line per process); throws when `ps` cannot run. */
+  ps: () => string;
+}
+
+function readProc(): Map<number, number> | undefined {
   let entries: string[];
   try {
     entries = readdirSync('/proc');
@@ -147,11 +154,24 @@ function parentsFromProc(): Map<number, number> | undefined {
   return parents;
 }
 
+const REAL_TABLE: ProcessTable = {
+  proc: readProc,
+  // `ps` is looked up on the PATH like every tool here; the cwd is explicit (Sonar S4036) and does not matter to it.
+  ps: () => execFileSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', cwd: path.parse(process.cwd()).root }),
+};
+
+let processTable: ProcessTable = REAL_TABLE;
+
+/** Test seam: replace where the process table is read from; null restores `/proc` with the `ps` fallback. */
+export function setProcessTable(table: ProcessTable | null): void {
+  processTable = table ?? REAL_TABLE;
+}
+
 /** The parent pid of every process from `ps`; empty when it cannot run (only the process group is then signalled). */
 function parentsFromPs(): Map<number, number> {
   const parents = new Map<number, number>();
   try {
-    for (const line of execFileSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8' }).split('\n')) {
+    for (const line of processTable.ps().split('\n')) {
       const [pid, ppid] = line.trim().split(/\s+/).map(Number);
       if (pid !== undefined && ppid !== undefined && Number.isFinite(pid) && Number.isFinite(ppid)) parents.set(pid, ppid);
     }
@@ -161,10 +181,10 @@ function parentsFromPs(): Map<number, number> {
   return parents;
 }
 
-const parentsOfAll = (): Map<number, number> => parentsFromProc() ?? parentsFromPs();
+const parentsOfAll = (): Map<number, number> => processTable.proc() ?? parentsFromPs();
 
-/** Every process that descends from `root` right now (children, their children, ...), found by parent pid. */
-function descendantsOf(root: number): number[] {
+/** Every process that descends from `root` right now (children, their children, ...), found by parent pid. Exported for the tests. */
+export function descendantsOf(root: number): number[] {
   const parents = parentsOfAll();
   const found: number[] = [];
   const queue = [root];
@@ -179,6 +199,9 @@ function descendantsOf(root: number): number[] {
   return found;
 }
 
+/** The pids of both lists, each once. */
+const unionOf = (a: readonly number[], b: readonly number[]): number[] => [...new Set([...a, ...b])];
+
 /**
  * Signals the tool and everything it started. A tool such as Hugin's `hugin_executor` runs `nona` and `enblend` below it, and
  * killing only the process we spawned leaves them running (for minutes, at several GB, writing into a folder that is being
@@ -186,6 +209,13 @@ function descendantsOf(root: number): number[] {
  * because `hugin_executor` (wxWidgets) starts its tools through a shell in a group of its own, so the descendants found by parent
  * pid (`known`, taken before the tool is signalled, since its children are re-parented once it dies) are signalled too. On Windows
  * the child alone is.
+ *
+ * Two limits of signalling by pid (R582). A process started after a snapshot is missed by the signal sent on it: the SIGKILL timer
+ * therefore takes the snapshot again when it fires (the tool is still alive then, or `close` would have cleared the timer) and
+ * signals the union, which catches what a surviving descendant started during the grace; what is started after that second
+ * snapshot, or by a descendant that has already died (its child is re-parented and no longer found below the tool), is not found.
+ * And a pid in `known` whose process exits during the 2 s grace can be handed to an unrelated process before the SIGKILL reaches
+ * it; the window is those two seconds, and the kernel only reuses a pid after the counter wraps, which one cancel does not do.
  */
 function killTree(child: ChildProcess, signal: NodeJS.Signals, known: readonly number[]): void {
   if (!GROUPS || child.pid === undefined) {
@@ -265,9 +295,13 @@ async function realStream(cmd: string, args: string[], opts: StreamOptions = {})
     let known: number[] = [];
     const kill = (reason: 'aborted' | 'timeout'): void => {
       why ??= reason;
-      known = [...known, ...(GROUPS && child.pid !== undefined ? descendantsOf(child.pid) : [])];
+      known = unionOf(known, GROUPS && child.pid !== undefined ? descendantsOf(child.pid) : []);
       killTree(child, 'SIGTERM', known);
-      killTimer ??= setTimeout(() => killTree(child, 'SIGKILL', known), KILL_GRACE_MS);
+      killTimer ??= setTimeout(() => {
+        // What a surviving descendant started during the grace joins the first snapshot (R582).
+        known = unionOf(known, GROUPS && child.pid !== undefined ? descendantsOf(child.pid) : []);
+        killTree(child, 'SIGKILL', known);
+      }, KILL_GRACE_MS);
     };
     const onAbort = (): void => kill('aborted');
     opts.signal?.addEventListener('abort', onAbort, { once: true });

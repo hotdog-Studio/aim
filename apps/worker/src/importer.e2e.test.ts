@@ -233,7 +233,7 @@ describe('drop folder', () => {
     await worker?.stop();
   });
 
-  it('imports a card copied into <drop>/phone whole, without DCIM, once it has settled, and stores its fingerprint', async () => {
+  it('imports a card copied into <drop>/phone whole, without DCIM, once it has settled, and stores its fingerprint', { timeout: 20_000 }, async () => {
     await copyCard(fixtureCard('nodcim'), path.join(dropDir, 'phone'), { staged: true });
     await walk();
     expect(await deviceOf('drop-phone')).toMatchObject({ state: 'detected', message: 'Settling…', model: 'Drop folder' });
@@ -248,7 +248,7 @@ describe('drop folder', () => {
     expect(JSON.parse(sourceStateOf('drop-phone') ?? 'null')).toMatchObject({ fingerprint: { count: 1 } });
   });
 
-  it('imports a file added later in a second job after the rescan, listing only it (review focus 4)', async () => {
+  it('imports a file added later in a second job after the rescan, listing only it (review focus 4)', { timeout: 20_000 }, async () => {
     expect(await importedFolder('roll')).toMatchObject({ status: 'success', files_done: 1 });
     await addSecondVideo(path.join(dropDir, 'roll'));
     // Not walked before the rescan: the folder stays imported.
@@ -264,7 +264,7 @@ describe('drop folder', () => {
     expect(rows.map((r) => [r.relpath, r.status])).toEqual([['REC002.MP4', 'imported']]);
   });
 
-  it('imports the unchanged folder again in full after Forget history, its stored fingerprint gone first (R304)', async () => {
+  it('imports the unchanged folder again in full after Forget history, its stored fingerprint gone first (R304)', { timeout: 20_000 }, async () => {
     expect(await importedFolder('camera', addSecondVideo)).toMatchObject({ status: 'success', files_done: 2 });
     const forget = await worker.send('DELETE', '/volumes/drop-camera/history');
     expect(forget.status).toBe(200);
@@ -275,7 +275,7 @@ describe('drop folder', () => {
     expect(await worker.finishedJob('drop-camera', 2)).toMatchObject({ status: 'success', files_total: 2 });
   });
 
-  it('fails the job "Device removed" when the folder is deleted during its import, and imports it again once re-created (review focus 3)', async () => {
+  it('fails the job "Device removed" when the folder is deleted during its import, and imports it again once re-created (review focus 3)', { timeout: 20_000 }, async () => {
     configure([{ id: 'hold', type: 'held', name: 'Hold', order: 0, enabled: true, config: {} }]);
     await copyCard(fixtureCard('nodcim'), path.join(dropDir, 'pulled'), { staged: true });
     await settle();

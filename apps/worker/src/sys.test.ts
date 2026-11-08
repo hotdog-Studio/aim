@@ -2,14 +2,15 @@ import { readFileSync } from 'node:fs';
 import { access, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { commandExists, run, setRunner, setStreamRunner, stream, SysError } from './sys.ts';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { commandExists, descendantsOf, run, setProcessTable, setRunner, setStreamRunner, stream, SysError } from './sys.ts';
 
 const node = process.execPath;
 
 afterEach(() => {
   setRunner(null);
   setStreamRunner(null);
+  setProcessTable(null);
 });
 
 describe('run', () => {
@@ -246,6 +247,53 @@ describe('stream', () => {
       expect(grandchild).toBeGreaterThan(1);
       expect(await goneWithin(grandchild)).toBe(true);
     }, 15_000);
+
+    it('signals again, at SIGKILL, what a surviving descendant started during the grace (R582)', async () => {
+      // pids no process holds on any box this runs on: the fake process.kill below never lets a signal reach them.
+      const first = 4_100_001;
+      const later = 4_100_002;
+      let toolPid = 0;
+      let reads = 0;
+      setProcessTable({
+        // The first read (before SIGTERM) sees one descendant of the tool; the second (when SIGKILL is due) a grandchild below it too.
+        proc: () => {
+          reads += 1;
+          const table = new Map([[first, toolPid]]);
+          return reads === 1 ? table : table.set(later, first);
+        },
+        ps: () => {
+          throw new Error('the /proc reader answered');
+        },
+      });
+      const sent: Array<[number, string | number | undefined]> = [];
+      const realKill = process.kill.bind(process);
+      const spy = vi.spyOn(process, 'kill').mockImplementation((pid, sig) => {
+        if (pid !== first && pid !== later) return realKill(pid, sig);
+        sent.push([pid, sig]);
+        return true;
+      });
+      const controller = new AbortController();
+      try {
+        // A tool that ignores SIGTERM, so the SIGKILL timer fires (2 s) and the group kill is what ends it.
+        const err = (await stream(node, ['-e', 'process.on("SIGTERM", () => {}); console.log(process.pid); setTimeout(() => {}, 30000)'], {
+          signal: controller.signal,
+          onStdoutLine: (line) => {
+            toolPid = Number(line);
+            started.push(toolPid);
+            controller.abort();
+          },
+        }).catch((e: unknown) => e)) as SysError;
+        expect(err.message).toContain('aborted');
+      } finally {
+        spy.mockRestore();
+      }
+      expect(reads).toBe(2);
+      expect(sent).toEqual([
+        [first, 'SIGTERM'],
+        [first, 'SIGKILL'],
+        [later, 'SIGKILL'],
+      ]);
+    }, 15_000);
   });
 
   it('does not start a child for a signal that already aborted', async () => {
@@ -287,6 +335,42 @@ describe('stream', () => {
     const seen: string[] = [];
     await stream(node, ['-e', 'console.log(process.argv[1])', 'a;echo b'], { onStdoutLine: (l) => seen.push(l) });
     expect(seen).toEqual(['a;echo b']);
+  });
+});
+
+describe('descendantsOf and where the process table comes from (R582)', () => {
+  it('reads the table from /proc when it answers, and never runs ps then', () => {
+    setProcessTable({
+      proc: () => new Map([[11, 10], [12, 11], [20, 1]]),
+      ps: () => {
+        throw new Error('ps ran');
+      },
+    });
+    expect(descendantsOf(10)).toEqual([11, 12]);
+  });
+
+  it('falls back to the text of ps where there is no /proc: children, grandchildren, blank and odd lines skipped', () => {
+    setProcessTable({
+      proc: () => undefined,
+      ps: () => '    1     0\n   10     1\n   11    10\n   12    11\n   13    11\n   20     1\n\nnot a line\n   x  y\n',
+    });
+    expect(descendantsOf(10)).toEqual([11, 12, 13]);
+    expect(descendantsOf(20)).toEqual([]);
+  });
+
+  it('finds nothing when neither answers, so only the process group is signalled', () => {
+    setProcessTable({
+      proc: () => undefined,
+      ps: () => {
+        throw new Error('spawn ps ENOENT');
+      },
+    });
+    expect(descendantsOf(10)).toEqual([]);
+  });
+
+  it('terminates on a table that loops back on itself', () => {
+    setProcessTable({ proc: () => new Map([[11, 10], [10, 11]]), ps: () => '' });
+    expect(descendantsOf(10)).toEqual([11, 10]);
   });
 });
 

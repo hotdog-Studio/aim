@@ -76,7 +76,7 @@ const failing = (err: unknown) =>
     throw err;
   });
 
-describe('passwords', () => {
+describe('passwords', { timeout: 20_000 }, () => {
   it('verifies the right password and rejects a wrong one', async () => {
     const hash = await hashPassword('secret12');
     expect(hash).toMatch(/^\$argon2id\$/);

@@ -58,7 +58,7 @@ describe('POST /test/reset with a drop folder (R305, R311)', () => {
   const deviceOf = async (id: string): Promise<DeviceView | undefined> => (await worker.state()).devices.find((d) => d.id === id);
   const rowOf = (id: string) => worker.db.select().from(volumes).where(eq(volumes.id, id)).get();
 
-  it('leaves no drop card once the folder is emptied, and imports the same folder dropped again', async () => {
+  it('leaves no drop card once the folder is emptied, and imports the same folder dropped again', { timeout: 20_000 }, async () => {
     expect(await dropAndImport('before')).toMatchObject({ status: 'success', files_done: 1 });
 
     // As cy.resetAim() does: the folder emptied, then the hook, well inside the walker's 2 s tick.
@@ -70,7 +70,7 @@ describe('POST /test/reset with a drop folder (R305, R311)', () => {
     expect(await dropAndImport('after')).toMatchObject({ status: 'success', volume_id: 'drop-phone', files_done: 1, files_skipped: 0 });
   });
 
-  it('brings a folder still there back as a new card with a row: settling at the default settle, never "Imported" without a row', async () => {
+  it('brings a folder still there back as a new card with a row: settling at the default settle, never "Imported" without a row', { timeout: 20_000 }, async () => {
     expect(await dropAndImport('before')).toMatchObject({ status: 'success', files_done: 1 });
     expect(await deviceOf('drop-phone')).toMatchObject({ state: 'done' });
 

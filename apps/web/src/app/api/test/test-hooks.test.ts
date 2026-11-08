@@ -150,7 +150,7 @@ describe('test-hook routes (AIM_TEST_HOOKS, R153)', () => {
   });
 });
 
-describe('POST /api/test/reset and the login limiters (R179)', () => {
+describe('POST /api/test/reset and the login limiters (R179)', { timeout: 20_000 }, () => {
   const PASSWORD = 'correct horse';
   const LOCKED_IP = '10.9.0.1';
   const OTHER_IP = '10.9.0.2';

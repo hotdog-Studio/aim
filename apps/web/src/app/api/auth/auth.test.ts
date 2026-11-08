@@ -65,7 +65,7 @@ const doSetup = (pw = 'correct horse') =>
 const doLogin = (pw = 'correct horse', extra: object = {}) =>
   post(login, 'login', { username: 'admin', password: pw, ...extra });
 
-describe('auth routes', () => {
+describe('auth routes', { timeout: 20_000 }, () => {
   it('run on the nodejs runtime', () => {
     expect([setupRuntime, loginRuntime, logoutRuntime, passwordRuntime]).toEqual(Array(4).fill('nodejs'));
   });

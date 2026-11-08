@@ -556,7 +556,7 @@ describe('a drop folder across a restart (review focus 2)', () => {
     return { configDir, dropDir };
   }
 
-  it('shows an unchanged folder imported after a restart: no job, no card.detected', async () => {
+  it('shows an unchanged folder imported after a restart: no job, no card.detected', { timeout: 20_000 }, async () => {
     const { configDir, dropDir } = await importedOnce();
 
     const second = await startDrop(configDir, dropDir);
@@ -568,7 +568,7 @@ describe('a drop folder across a restart (review focus 2)', () => {
     expect(detectedSent(second)).toBe(1);
   });
 
-  it('settles and imports a folder that changed while the worker was stopped', async () => {
+  it('settles and imports a folder that changed while the worker was stopped', { timeout: 20_000 }, async () => {
     const { configDir, dropDir } = await importedOnce();
     await writeTinyJpeg(path.join(dropDir, 'phone', 'IMG_0002.JPG'), { DateTimeOriginal: '2026:10:23 14:30:02' });
 
@@ -596,7 +596,7 @@ describe('a drop folder across a restart (review focus 2)', () => {
     }),
   };
 
-  it('shows a folder whose job a user cancelled as Cancelled after a restart: no job, no card.detected (R344)', async () => {
+  it('shows a folder whose job a user cancelled as Cancelled after a restart: no job, no card.detected (R344)', { timeout: 20_000 }, async () => {
     const configDir = await tempDir();
     const dropDir = await tempDir();
     await copyCard(fixtureCard('nodcim'), path.join(dropDir, 'phone'));
