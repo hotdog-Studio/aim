@@ -1657,14 +1657,18 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
     // The first job logged none: it ran over the whole group.
     expect(logOf(first.id).some((l) => l.includes('retry over'))).toBe(false);
     // The dedupe index after the retry (E-2): the first file is in it under the retry's job, the files the first job landed under that
-    // job's. The members are not: their content went into a merged file that never landed, so a later import of the card offers them
-    // again as new files, not as already imported.
+    // job's, and the members under the retry's too, as a merge that landed first time indexes them once its first file did.
     const indexed = worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, 'fake-merge-retry')).all();
     expect(indexed.map((r) => [r.relpath, r.job_id]).sort()).toEqual([
       [`${DCIM}/DSC00001.JPG`, retryId],
+      [`${DCIM}/DSC00002.JPG`, retryId],
       [`${DCIM}/DSC00003.ARW`, first.id],
+      [`${DCIM}/DSC00003.JPG`, retryId],
       [`${DCIM}/MOV00004.MP4`, first.id],
     ]);
+    // So the card has nothing new for a later import.
+    const later = await importCard('fake-merge-retry');
+    expect(later).toMatchObject({ status: 'success', files_done: 0 });
   });
 
   it('fails every member of a group whose merge throws, ends partial, and still exports the originals', async () => {

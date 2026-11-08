@@ -63,6 +63,8 @@ export interface RetryPlan {
     instances: string[];
     landed: string[];
     merged?: number;
+    /** Those members' keys, which the retry indexes once the first file landed (as the first job would have). */
+    mergedFiles?: Array<{ relpath: string; size: number; mtime: number }>;
   }>;
 }
 
@@ -78,6 +80,8 @@ export interface RetriedFile {
   readonly checksum?: string;
   /** The members of its group an earlier job merged into it and settled `skipped` / `merged` (R581); unset when none. */
   readonly merged?: number;
+  /** Their dedupe keys: they enter the index when this file lands, as in the job that merged them (R581). */
+  readonly mergedFiles?: ReadonlyArray<{ relpath: string; size: number; mtime: number }>;
 }
 
 /** A file the scan found new: its inventory row and what the job learned about it. */
@@ -246,6 +250,24 @@ export function indexImported(st: JobState, p: PendingFile): void {
       imported_at: st.now().toISOString(),
       checksum: p.media?.checksum ?? p.hash ?? null,
       body: isSupport(p) ? null : (p.media?.body ?? null),
+    })
+    .onConflictDoNothing()
+    .run();
+}
+
+/** A merged member of a retried first file enters the dedupe index under its own key: its first file landed, as in the job that merged it. */
+export function indexMember(st: JobState, member: { relpath: string; size: number; mtime: number }): void {
+  st.deps.db
+    .insert(importedFiles)
+    .values({
+      volume_id: st.job.volumeId,
+      relpath: member.relpath,
+      size: member.size,
+      mtime: member.mtime,
+      job_id: st.job.id,
+      imported_at: st.now().toISOString(),
+      checksum: null,
+      body: null,
     })
     .onConflictDoNothing()
     .run();

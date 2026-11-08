@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { cp, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -530,6 +530,41 @@ describe('a camera listing both slots under one path', () => {
     expect(rows.find((f) => f.reason === 'duplicate')).toMatchObject({ relpath: IMG('100A', 1), error: IMG('100A', 1) });
     expect(await tree(path.join(worker.configDir, 'nas'))).toEqual(['2026/2026-10-23/IMG_0001.JPG']);
     expect(worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, 'cam-slots')).all()).toHaveLength(1);
+  });
+});
+
+describe('a camera whose two slots hold one name and size with different content (171, R613)', () => {
+  let worker: TestWorker;
+  let cards: string;
+  let cam: TwoSlotSource;
+
+  beforeAll(async () => {
+    cards = await mkdtemp(path.join(tmpdir(), 'aim-dup-twins-'));
+    // Equal-length descriptions: the files have one size, and one mtime like a PTP listing's, and other bytes.
+    await writeCard(cards, 'slot1', [{ relpath: IMG('100A', 1), tags: { ...BODY_A, ...desc('twin-1') } }]);
+    await writeCard(cards, 'slot2', [{ relpath: IMG('100A', 1), tags: { ...BODY_A, ...desc('twin-2') } }]);
+    const when = new Date('2026-10-23T10:00:00Z');
+    for (const slot of ['slot1', 'slot2']) await utimes(path.join(cards, slot, ...IMG('100A', 1).split('/')), when, when);
+    cam = new TwoSlotSource([path.join(cards, 'slot1'), path.join(cards, 'slot2')]);
+    worker = await startWorker({ sources: [declared(cam)] });
+    await worker.waitFor((s) => s.devices.some((d) => d.id === 'cam-slots' && d.state === 'waiting'), 15_000);
+    configure(worker, [folder('nas', path.join(worker.configDir, 'nas'))]);
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+    await rm(cards, { recursive: true, force: true });
+  });
+
+  it('does not dedupe the pair against each other: the duplicate check hashes them, finds them different, and both import', async () => {
+    const job = await importCard(worker, 'cam-slots');
+    expect(job).toMatchObject({ status: 'success', files_total: 2, files_done: 2, files_skipped: 0 });
+    expect(filesOf(worker, job.id).map(stateOf)).toEqual(['imported', 'imported']);
+    expect(await tree(path.join(worker.configDir, 'nas'))).toEqual(['2026/2026-10-23/IMG_0001.JPG', '2026/2026-10-23/IMG_0001_1.JPG']);
+    // Their one name-and-size key is indexed once, and it counts both as imported from then on.
+    expect(worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, 'cam-slots')).all()).toHaveLength(1);
+    const again = await importCard(worker, 'cam-slots');
+    expect(again).toMatchObject({ status: 'success', files_total: 0, files_skipped: 2 });
   });
 });
 

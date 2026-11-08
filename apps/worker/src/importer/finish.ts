@@ -11,7 +11,7 @@ import { messageOf } from '../errors.ts';
 import { hashFile } from '../hash.ts';
 import { cancelOutcome } from '../jobs.ts';
 import { sidecarCounter } from './export.ts';
-import { countedFiles, indexImported, instanceIdsFor, isSupport, notifyJob, resultsOwed, setPhase, settleFile, updateJob } from './state.ts';
+import { countedFiles, indexImported, indexMember, instanceIdsFor, isSupport, notifyJob, resultsOwed, setPhase, settleFile, updateJob } from './state.ts';
 import type { JobState, PendingFile } from './state.ts';
 
 interface Outcome {
@@ -152,6 +152,10 @@ function indexDuplicates(st: JobState): void {
   for (const p of st.pending) {
     const twin = p.duplicate?.twin ?? p.merged?.twin;
     if (twin !== undefined && (twin.final === 'imported' || twin.final === 'skipped')) indexImported(st, p);
+    // A retried merged first row that landed carries the members its job merged into it, which that job could not index (the first row failed).
+    if (p.retry?.mergedFiles !== undefined && (p.final === 'imported' || p.final === 'skipped')) {
+      for (const member of p.retry.mergedFiles) indexMember(st, member);
+    }
   }
 }
 

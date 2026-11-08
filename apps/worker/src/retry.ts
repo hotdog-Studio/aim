@@ -116,6 +116,13 @@ function enabledInstanceIds(db: Db, jobId: number, app: AppSettings): string[] {
   return resolveSettings(app, parseRules(row?.rules)).exporters.map((i) => i.id);
 }
 
+/** A merged member's dedupe key. */
+interface MemberKey {
+  relpath: string;
+  size: number;
+  mtime: number;
+}
+
 /** A merged file as a member's row names it, `<relpath> (<variant>)`, without the variant. */
 const mergedRelpath = (into: string): string => into.replace(/ \([a-z0-9_-]+\)$/, '');
 
@@ -128,15 +135,17 @@ const mergedRelpath = (into: string): string => into.replace(/ \([a-z0-9_-]+\)$/
  * the exact one. The rows naming one merged file are one group's members, and the largest such group counts. A type that names
  * its merged file otherwise is not found: the retry then logs no warn.
  */
-function mergedMembers(db: Db, jobId: number, rows: JobFileRow[]): Map<number, number> {
+function mergedMembers(db: Db, jobId: number, rows: JobFileRow[]): Map<number, { count: number; files: MemberKey[] }> {
   const named = db
-    .select({ into: jobFiles.error })
+    .select({ into: jobFiles.error, relpath: jobFiles.relpath, size: jobFiles.size, mtime: jobFiles.mtime })
     .from(jobFiles)
     .where(and(inArray(jobFiles.job_id, retryChain(db, jobId)), eq(jobFiles.reason, 'merged')))
     .all();
-  const members = new Map<string, number>();
-  for (const { into } of named) if (into !== null) members.set(into, (members.get(into) ?? 0) + 1);
-  const counts = new Map<number, number>();
+  const members = new Map<string, MemberKey[]>();
+  for (const { into, relpath, size, mtime } of named) {
+    if (into !== null) members.set(into, [...(members.get(into) ?? []), { relpath: relpath ?? '', size: size ?? 0, mtime: mtime ?? 0 }]);
+  }
+  const counts = new Map<number, { count: number; files: MemberKey[] }>();
   if (members.size === 0) return counts;
   const relpaths = new Set(rows.map((row) => row.relpath));
   for (const row of rows) {
@@ -146,8 +155,8 @@ function mergedMembers(db: Db, jobId: number, rows: JobFileRow[]): Map<number, n
       const merged = mergedRelpath(into);
       return merged === relpath || (merged.startsWith(stem) && !relpaths.has(merged));
     });
-    const most = Math.max(0, ...groups.map(([, n]) => n));
-    if (most > 0) counts.set(row.id, most);
+    const largest = groups.reduce<MemberKey[]>((best, [, files]) => (files.length > best.length ? files : best), []);
+    if (largest.length > 0) counts.set(row.id, { count: largest.length, files: largest });
   }
   return counts;
 }
@@ -178,7 +187,7 @@ export function planRetry(db: Db, jobId: number, app?: AppSettings): RetryPlan {
       mtime: row.mtime ?? 0,
       instances: instancesOf(row),
       landed: landed.get(fileKey(row.relpath, row.size, row.mtime)) ?? [],
-      ...(merged.has(row.id) ? { merged: merged.get(row.id) } : {}),
+      ...(merged.has(row.id) ? { merged: merged.get(row.id)!.count, mergedFiles: merged.get(row.id)!.files } : {}),
     })),
   };
 }
@@ -340,7 +349,7 @@ export async function retryInventory(st: JobState, card: MountedCard, plan: Retr
         localPath: '',
         results: [],
         // A card read error on a file another instance landed is not the card's (R22).
-        retry: { instances, landed: f.landed, checksum: checksum ?? undefined, ...(f.merged === undefined ? {} : { merged: f.merged }) },
+        retry: { instances, landed: f.landed, checksum: checksum ?? undefined, ...(f.merged === undefined ? {} : { merged: f.merged, mergedFiles: f.mergedFiles }) },
       };
       if (found === undefined) {
         // `instances` is never empty here: files no instance of this job retries were left out.
