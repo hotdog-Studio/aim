@@ -669,9 +669,11 @@ takes what an earlier one made.
 - **Groups.** A few transforms work on several files at once (the timelapse). For those the instance has a "Groups" box in
   Settings: how its groups form (consecutive shots, a camera's bracket, or one card folder), the largest gap between
   shots, the fewest files a group needs and whether cameras are kept apart. The merged file is exported on the row of the
-  group's first file; the other members keep their originals when "Keep original" is on. With it off they are replaced by
-  the merged file: their rows read "skipped, merged" with the merged file's name, and nothing of them is exported. A group
-  that fails fails all its files, and their originals go on.
+  group's first file; the other members keep their originals when "Keep original" is on. With it off, the files the merge
+  used are replaced by the merged file: their rows read "skipped, merged" with the merged file's name, and nothing of them is
+  exported. A file of the run the transform had no use for (a RAW, a clip) is never replaced: it goes on as it was. A group
+  that fails fails all its files, and their originals go on. An automatic gap is found per run: shots over a minute apart
+  never join, and each run's gap is 1.5 times its own median interval, so a slower pace needs the gap typed in.
 - The work files live in `/config/work/<job>` and are removed when the job ends. Plan for room for
   the largest clip's output there.
 
@@ -1031,13 +1033,14 @@ the row of the run's first picture, named `<first name>.timelapse.mp4` with the 
 | Largest height | 2160 | Frames taller than this are scaled down to it (never up); the width follows, both made even. |
 | Fewest frames | 24 | A run with fewer usable pictures than this is left as it is. |
 | Groups > Group by | Consecutive shots | See Transforms above. |
-| Groups > Largest gap | automatic | Empty is 1.5 times the median interval between the shots of the run, so a 10-second timelapse tolerates a 15-second gap, and a few stray shots minutes apart form no run. Type a number of seconds to fix it. |
+| Groups > Largest gap | automatic | Empty finds the gap for each run: shots more than 60 seconds apart are never one run, and a run's gap is 1.5 times its own median interval, so a 10-second timelapse tolerates a 15-second gap whatever else is on the card, and stray shots minutes apart form no run. An interval over 60 seconds needs the gap typed in. A burst of ordinary shots at a steady pace for 24 frames or more would also form a run: type a gap, or add the instance only for the cards that need it. |
 | Groups > Fewest files | 24 | A run shorter than this is not a group at all. The larger of the two minimums wins. |
 | Groups > Same camera only | on | Two cameras shooting at once make two timelapses, not one. |
 
 **Set "Applies to" to Photos.** A new instance applies to photos and videos; a video shot in the middle of the run would break
 its rhythm. Frames are the run's JPEG, PNG, TIFF, BMP and WebP files, one per name: of a RAW+JPEG pair the JPEG is the frame. A run
-of RAW files with no JPEGs has no frames (ffmpeg cannot decode RAW) and is left as it is; shoot RAW+JPEG, or make JPEGs with a
+of RAW files with no JPEGs has no frames (ffmpeg cannot decode RAW) and is left as it is; so are a RAW, a clip or a picture ffmpeg
+cannot decode inside a run, even with "Keep original" off (only the pictures the video is made of are replaced by it); shoot RAW+JPEG, or make JPEGs with a
 RAW to JPEG transform and run the timelapse on those cards in a second pass. Frames are taken to be of one size and
 orientation (one camera, one framing): a mix is scaled to the first frame's size by ffmpeg, and ffmpeg 5.1 may ignore the camera's rotation flag, so a portrait
 frame can come out sideways (check yours, below). The video has no sound.

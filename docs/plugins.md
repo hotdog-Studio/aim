@@ -400,7 +400,8 @@ yield { path: xmpInWorkDir, role: 'sidecar' };      // a sidecar of `file`
 A transform that needs several files at once (a timelapse, and the HDR, panorama and focus-stack merges to come) declares
 `groups: true`, or an object of defaults (`{ by: 'sequence', min_files: 24 }`). The stage then forms groups from the files the
 instance applies to and calls `transform(group, ctx)` once per group, with deep copies of the group's files in capture order.
-Nothing else about the contract changes: yield the originals, then the derived files.
+Nothing else about the contract changes, except that you yield only the originals you used: yield the group's members you
+consume, then the derived files (see "The merged file" below).
 
 - **Which files.** Only originals take part: a file an earlier instance derived (`derivedFrom` set) never joins a group. Files are
   ordered by capture time (the wall clock the dates phase read, one-second resolution), then relpath; a file with no capture time
@@ -414,14 +415,17 @@ Nothing else about the contract changes: yield the originals, then the derived f
   | `by: 'sequence'` | Consecutive shots whose gap to the neighbour is at most `max_gap_s`. |
   | `by: 'bracket'` | A bracketed series. The camera's own data first: the makers' bracketing tags (read with the dates; Canon's `BracketMode`, `BracketShotNumber` and `AEBBracketValue`, Nikon's `ExposureBracketValue`, Sony's bracketing release mode with `SequenceImageNumber` and `SequenceLength`, Fujifilm's `AutoBracketing` and `SequenceNumber`, Olympus's focus bracketing) number the shots, so a series ends where the numbering starts over or reaches its size. A shot the camera marks but does not number joins the series before it while it is within `max_gap_s` (5 seconds for a type whose defaults name none) and has an offset the series lacks. A file with no such tags falls back to "the same second and a different exposure compensation". The tag names are best effort until checked on real files of each maker (the owner's check). |
   | `by: 'folder'` | The files of one card folder, whatever their times. |
-  | `max_gap_s` | The largest gap between neighbours, in seconds. **Absent means automatic: 1.5 times the median interval between the shots of the run** (zero intervals, several shots in one second, are left out). A type whose `groups` is an object that names no gap is automatic; one with `groups: true` starts from 2 seconds. |
-  | `min_files` | A group of fewer files dissolves and its files pass through (at least 2). |
+  | `max_gap_s` | The largest gap between neighbours, in seconds. **Absent means automatic, per run:** the shots are first cut wherever two neighbours are more than 60 seconds apart, then each candidate run's gap is 1.5 times its own median interval (zero intervals, several shots in one second, are left out), so a card of ordinary shots does not set the pace of a sequence on it, and a candidate under `min_files` dissolves. Limits: a sequence with an interval above 60 seconds needs the gap set by hand, and a burst of ordinary shots at a steady cadence for `min_files` frames or more still forms a run (set the gap, or enable the instance for the cards that need it). A type whose `groups` is an object that names no gap is automatic; one with `groups: true` starts from 2 seconds. |
+  | `min_files` | A group of fewer files dissolves and its files pass through (at least 2). A type with `groups: true` starts from 3, so a two-shot bracket needs `min_files: 2`. |
   | `same_camera` | On by default: shots are grouped per camera (make and model); a mix of cameras never shares a group. |
 
-- **One row.** The merged file sits on the row of the group's **first** file, with that file's relpath as `derivedFrom`; it is
-  named like any derived file (its `relpath`, if you give one, else the first file's with your file's extension) and exported
-  with the location `<variant>:<location>`. The members' originals go on beside it when `keep_original` is on. With it off,
-  the members after the first are dropped for the merged file: their rows end `skipped` with the reason `merged` and the
+- **The merged file, one row, and the consumed set.** The merged file sits on the row of the group's **first** file, with that
+  file's relpath as `derivedFrom`; it is named like any derived file (its `relpath`, if you give one, else the first file's with
+  your file's extension) and exported with the location `<variant>:<location>`. **The members you yield back are the group's
+  consumed set; a member you do not yield is left as it is** (a RAW a timelapse has no use for, a clip, a picture it cannot
+  decode): the stage never drops it or marks it merged, whatever `keep_original` says. The consumed members' originals go on
+  beside the merged file when `keep_original` is on. With it off, the consumed members are dropped for the merged file (the first
+  one too, though its row carries the merge): the rows of those after the first end `skipped` with the reason `merged` and the
   merged file's name, which the Jobs page shows as "Merged into …". They are exported nowhere and are remembered as imported
   once the first file's row landed, so the card is not offered again. If the transform yielded no derived file for the group
   (a timelapse with too few frames), nothing is dropped.
@@ -828,7 +832,8 @@ instance and checks that:
 
 - the transform yields the original, compared by `relpath` and `path` as the stage does, exactly once
   for each file it is given;
-- for a grouped fixture, it yields at least one derived file for the group;
+- for a grouped fixture, it yields at least one derived file for the group, and hands back each original at most once, and at
+  least one (it may leave members out: the stage leaves those as they are);
 - every derived file has a `path` that exists on disk, and a `variant` that is a lower-case token
   (`[a-z0-9_-]+`) or none;
 - a file that cannot be read (`breakFile`) makes it throw, which the stage records as that file's
