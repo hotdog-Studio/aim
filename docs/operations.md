@@ -617,9 +617,9 @@ what it copied, the proof of copy that post-production and insurers ask for. It 
 - A file that failed is left out, and the job log says so: `ASC MHL: DCIM/A.ARW is left out of the
   generation: checksum mismatch`. So is a file whose name XML cannot hold (a control character,
   U+FFFE, U+FFFF) and a file whose size, modified time (outside the years 0000 to 9999) or hash the
-  writer refuses, each left out with its own log line: the rest is still recorded. When every file failed, no generation is written and
-  the log warns. A cancelled job writes none. A generation that cannot be written is a warning in
-  the job log and never fails the job.
+  writer refuses, each left out with its own log line: the rest is still recorded. When every file
+  failed, no generation is written and the log warns. A cancelled job writes none. A generation that
+  cannot be written is a warning in the job log and never fails the job.
 - To check a destination with the reference tool (`pip install ascmhl`), run
   `ascmhl-debug verify <root>`. In release 1.2 `verify` is on that second command; `ascmhl` has
   `create`, `diff`, `info` and `flatten`. It hashes every file under `<root>` and reports a changed

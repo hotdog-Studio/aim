@@ -1,7 +1,7 @@
 # The ASC MHL reference tool (PyPI `ascmhl`) and every package it needs, with hashes, for the Linux lane
-# (scripts/preflight-linux.mjs installs it with `pip install --require-hashes -r`, and reads the pinned
-# version from the first line below; R506). The pin is ascmhl 1.2, the release whose schemas are vendored
-# under apps/worker/test/fixtures/ascmhl/.
+# (scripts/preflight-linux.mjs installs it with `pip install --require-hashes -r`, and reads the
+# `ascmhl==` pin below to check the version it got; R506). The pin is ascmhl 1.2, the release whose
+# schemas are vendored under apps/worker/test/fixtures/ascmhl/.
 #
 # Regenerate when the pin moves (the lane's Debian bookworm python3 is 3.11), in an empty directory:
 #   echo 'ascmhl==<version>' > in.txt
