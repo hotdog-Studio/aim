@@ -1,0 +1,167 @@
+import { mkdir, rm, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { z } from 'zod';
+import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
+import { RAW_EXTENSIONS } from '@aim/core/layout';
+import { runTool } from './tools.ts';
+
+/**
+ * The built-in DNG conversion (Task 108): an Adobe DNG copy of each camera RAW, made by `dnglab convert` (a static Rust
+ * binary the image downloads at a pinned release and SHA-256, R541). The camera's own file is the original and flows on
+ * as it is; whether it is kept after the import is the instance's `keep_original`, and turning that off discards it
+ * (docs/operations.md says so plainly). A camera dnglab has no decoder for is not a failure: the original goes on alone
+ * and dnglab's own message is in the job log.
+ */
+
+export const DNG_TYPE = 'dng';
+
+export const DngConfigSchema = z.object({
+  compression: z
+    .enum(['lossless', 'none'])
+    .default('lossless')
+    .meta({ title: 'Compression', description: 'Lossless (smaller, exactly the same pixels) or none (largest, the fastest to open).' }),
+  embed_original: z
+    .boolean()
+    .default(false)
+    .meta({
+      title: 'Embed the original RAW',
+      description: 'Store the camera\'s own file inside each DNG. Roughly doubles its size; it lets Adobe\'s converter extract the original later.',
+    }),
+  preview: z.boolean().default(true).meta({ title: 'Include a preview', description: 'Put a JPEG preview in the DNG for viewers that do not decode RAW.' }),
+});
+export type DngConfig = z.infer<typeof DngConfigSchema>;
+
+/** The RAW extensions this transform converts: every camera format AIM knows but DNG itself, which passes through. */
+const DNG_INPUTS: ReadonlySet<string> = new Set([...RAW_EXTENSIONS].filter((ext) => ext !== 'dng'));
+
+export const isDngInput = (relpath: string): boolean => DNG_INPUTS.has(path.posix.extname(relpath).slice(1).toLowerCase());
+
+// --- The arguments ---------------------------------------------------------------------------------------
+
+/**
+ * `dnglab convert` with the instance's options: `--compression lossless|uncompressed` (the setting says `none`),
+ * `--embed-raw` and `--dng-preview` as the words `true` or `false` (dnglab embeds the RAW by default, AIM does not).
+ */
+export const dnglabArgs = (src: string, out: string, config: DngConfig): string[] => [
+  'convert',
+  '--compression',
+  config.compression === 'none' ? 'uncompressed' : 'lossless',
+  '--embed-raw',
+  String(config.embed_original),
+  '--dng-preview',
+  String(config.preview),
+  src,
+  out,
+];
+
+// --- dnglab's refusal ------------------------------------------------------------------------------------
+
+/** dnglab's words for a camera it has no decoder for, ending with the model and make it found (bounded: S5852). */
+const NO_DECODER = /No decoder found[^\n]{0,200}/;
+const UNSUPPORTED_FILE = /Unsupported file[^\n]{0,200}/;
+
+/**
+ * What dnglab said when it refused the camera, or undefined when the failure is anything else (a missing binary, a
+ * crash, a read error). dnglab exits 7 and prints `No decoder found, model 'X', make: 'Y', mode: ''` on stderr; the
+ * tool runner carries the last stderr lines in the error's message.
+ */
+export function unsupportedMessage(error: unknown): string | undefined {
+  if (!(error instanceof Error)) return undefined;
+  const found = NO_DECODER.exec(error.message) ?? UNSUPPORTED_FILE.exec(error.message);
+  return found === null ? undefined : found[0].trim();
+}
+
+// --- The transformer -------------------------------------------------------------------------------------
+
+/** What one transformer instance, which lives for one job, shares between its files. */
+interface Job {
+  instanceId: string;
+  config: DngConfig;
+  /** The log lines already said this job. */
+  said: Set<string>;
+}
+
+function sayOnce(job: Job, ctx: ExportContext, key: string, line: string): void {
+  if (job.said.has(key)) return;
+  job.said.add(key);
+  ctx.log('info', line);
+}
+
+/** A path segment safe inside the work dir. */
+const slug = (text: string): string => text.replaceAll(/[^\w.-]+/g, '_');
+
+/**
+ * Where the DNG goes: `<workDir>/dng-<instance>/<the source's folders>/<EXT>/<stem>.dng`. The same every run (overwritten,
+ * never suffixed), apart per instance, per folder (two cards' `DSC00001.ARW`) and per source extension (`A1.ARW` and
+ * `A1.NEF` in one folder), while the file keeps the stem so editing software relinks.
+ */
+function outputPath(file: MediaFile, ctx: ExportContext, instanceId: string): string {
+  const parts = file.relpath.split('/').filter((p) => p !== '' && p !== '.' && p !== '..');
+  const { name: stem, ext } = path.parse(parts.pop() ?? 'image');
+  return path.join(ctx.workDir, `${DNG_TYPE}-${slug(instanceId)}`, ...parts.map(slug), slug(ext.slice(1)) || 'noext', `${stem}.dng`);
+}
+
+/** The file stays as it is: the original flows on, no failure, dnglab's message in the log (once per job). */
+function passThrough(job: Job, file: MediaFile, said: string, ctx: ExportContext): undefined {
+  sayOnce(job, ctx, 'unsupported', `dnglab cannot convert ${file.relpath}, the original goes on unconverted: ${said}`);
+  ctx.progress(file.size, file.relpath);
+  return undefined;
+}
+
+/** Runs dnglab into `out`: undefined when it ran, or its message when it refused the camera. A cancel or any other failure throws. */
+async function convert(job: Job, file: MediaFile, out: string, ctx: ExportContext): Promise<string | undefined> {
+  try {
+    await runTool('dnglab', dnglabArgs(file.path, out, job.config), { ctx });
+  } catch (e) {
+    const said = ctx.cancelled() ? undefined : unsupportedMessage(e);
+    if (said === undefined) throw e;
+    return said;
+  }
+  return undefined;
+}
+
+/** The DNG of `file`, or undefined when dnglab does not know the camera. */
+async function derive(job: Job, file: MediaFile, ctx: ExportContext): Promise<MediaFile | undefined> {
+  const out = outputPath(file, ctx, job.instanceId);
+  await mkdir(path.dirname(out), { recursive: true });
+  await rm(out, { force: true });
+  let kept = false;
+  try {
+    const refused = await convert(job, file, out, ctx);
+    if (refused !== undefined) return passThrough(job, file, refused, ctx);
+    if (!(await stat(out).catch(() => undefined))?.isFile()) throw new Error('dnglab wrote no DNG');
+    kept = true;
+  } finally {
+    // A cancel, a refusal or a failure leaves nothing (or a half-made file) that must never be offered to the exporters.
+    if (!kept) await rm(out, { force: true });
+  }
+  ctx.progress(file.size, file.relpath);
+  return { ...file, path: out, size: (await stat(out)).size, variant: 'dng' };
+}
+
+/** The original first, then its DNG: a failure after the original still leaves the original flowing on. */
+async function* transformOne(job: Job, file: MediaFile, ctx: ExportContext): AsyncGenerator<MediaFile> {
+  yield file;
+  if (!isDngInput(file.relpath) || ctx.cancelled()) return;
+  const made = await derive(job, file, ctx);
+  if (made !== undefined) yield made;
+}
+
+function makeTransformer(instanceId: string, config: DngConfig): Transformer {
+  const job: Job = { instanceId, config, said: new Set() };
+  return {
+    async *transform(files, ctx) {
+      for (const file of files) yield* transformOne(job, file, ctx);
+    },
+  };
+}
+
+export type DngTransformerType = TransformerType<typeof DngConfigSchema>;
+
+export const dngTransformer: DngTransformerType = {
+  pluginKind: 'transformer',
+  typeId: DNG_TYPE,
+  displayName: 'DNG conversion',
+  config: DngConfigSchema,
+  create: (instanceId, config) => makeTransformer(instanceId, config),
+};

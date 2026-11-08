@@ -9,7 +9,34 @@
 # suites against the same release. Bump it on purpose (docs/deploy.md).
 ARG RCLONE_VERSION=1.75.2
 
+# The dnglab release the image ships (the DNG conversion transform): the project's own static build, which Debian does not
+# package. Pinned three ways, each on one line because scripts/preflight-linux.mjs reads them with sed (R541): the release,
+# and the SHA-256 of its amd64 and arm64 .deb. Bump all three together on purpose (docs/deploy.md has the commands); the
+# hashes are those of the files on the release page. CI builds amd64 only, so the arm64 hash is read from the page, not run.
+ARG DNGLAB_VERSION=0.8.0
+ARG DNGLAB_SHA256_AMD64=8d21eebdf827a45e6ca10229c68f241830f37826cbbf9a1ee17cced27d60d1c1
+ARG DNGLAB_SHA256_ARM64=5cf649d521aadebf7922b503dce3f5ea77334bf89ed4cc53f1031f119cbc57f6
+
 FROM rclone/rclone:${RCLONE_VERSION} AS rclone
+
+# ── dnglab: download the release's .deb for this architecture, refuse it unless its SHA-256 matches, unpack the binary ──
+FROM debian:bookworm-slim AS dnglab
+ARG DNGLAB_VERSION
+ARG DNGLAB_SHA256_AMD64
+ARG DNGLAB_SHA256_ARM64
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/*
+RUN arch="$(dpkg --print-architecture)" \
+ && case "$arch" in \
+      amd64) sha="$DNGLAB_SHA256_AMD64" ;; \
+      arm64) sha="$DNGLAB_SHA256_ARM64" ;; \
+      *) echo "dnglab publishes no .deb for $arch" >&2; exit 1 ;; \
+    esac \
+ && deb="dnglab_${DNGLAB_VERSION}-1_${arch}.deb" \
+ && curl -fsSL -o "/tmp/$deb" "https://github.com/dnglab/dnglab/releases/download/v${DNGLAB_VERSION}/$deb" \
+ && echo "$sha  /tmp/$deb" | sha256sum -c - \
+ && dpkg-deb -x "/tmp/$deb" /out
 
 # ── deps: the workspace's dependencies, cached until a manifest or the lockfile changes ──────────
 FROM node:24-bookworm-slim AS deps
@@ -58,6 +85,7 @@ RUN apt-get update \
       ca-certificates util-linux exfatprogs perl ffmpeg libheif-examples gphoto2 tini \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=rclone /usr/local/bin/rclone /usr/local/bin/rclone
+COPY --from=dnglab /out/usr/bin/dnglab /usr/local/bin/dnglab
 # The immich-cli exporter's fallback runs `immich` from PATH. /config exists before the worker's
 # first start, so a web request that comes first (no volume mounted) finds no schema and answers
 # 503 instead of failing to open the database.

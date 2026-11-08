@@ -42,6 +42,9 @@ if (ASCMHL_VERSION === undefined) {
 // ffmpeg (Debian bookworm's 5.1, the image's own): the video transform's lane generates clips and runs it for real (R534).
 // libheif-examples (Debian bookworm's libheif 1.15, the image's own): heif-convert, which the HEIC/HEIF transform runs, and
 // heif-enc, which its lane uses to make the HEIC files it converts (R534, R535).
+// dnglab: the DNG transform's lane suite runs the release the image ships (R541, R534): the version and the .deb's SHA-256 come from the
+// archived Dockerfile's `ARG DNGLAB_VERSION=` and `ARG DNGLAB_SHA256_<ARCH>=` lines, the .deb from the project's release page, checked
+// with `sha256sum -c` before dpkg-deb unpacks the binary. The lane runs on whichever architecture Docker gives it.
 // make g++ (python3 is above): the toolchain node-gyp falls back to when better-sqlite3's prebuilt download fails (R554).
 // CYPRESS_INSTALL_BINARY=0: no component tests run here, so skip the binary download
 // (typecheck only needs the npm package's types).
@@ -56,6 +59,17 @@ const inContainer = [
   'unzip -q -j -o /tmp/rclone.zip "*/rclone" -d /usr/local/bin',
   'chmod 755 /usr/local/bin/rclone',
   'rclone version | head -n 1',
+  // dnglab, by the Dockerfile's pin (the same download the image's `dnglab` stage makes). A version or hash that is not there fails the lane.
+  'DNGLAB_VERSION=$(sed -n "s/^ARG DNGLAB_VERSION=//p" Dockerfile)',
+  'DNGLAB_ARCH=$(dpkg --print-architecture)',
+  'DNGLAB_SHA256=$(sed -n "s/^ARG DNGLAB_SHA256_$(echo $DNGLAB_ARCH | tr a-z A-Z)=//p" Dockerfile)',
+  'test -n "$DNGLAB_VERSION" && test -n "$DNGLAB_SHA256"',
+  'curl -fsSL -o /tmp/dnglab.deb "https://github.com/dnglab/dnglab/releases/download/v$DNGLAB_VERSION/dnglab_$DNGLAB_VERSION-1_$DNGLAB_ARCH.deb"',
+  'echo "$DNGLAB_SHA256  /tmp/dnglab.deb" | sha256sum -c -',
+  'dpkg-deb -x /tmp/dnglab.deb /tmp/dnglab',
+  'install -m 755 /tmp/dnglab/usr/bin/dnglab /usr/local/bin/dnglab',
+  // The DNG lane skips without dnglab: fail the lane loudly instead, on the pinned version.
+  'dnglab --version | grep -qx "dnglab $DNGLAB_VERSION"',
   // The video lane skips without ffmpeg: fail the lane loudly instead.
   'ffmpeg -version | head -n 1',
   'ffprobe -version >/dev/null',

@@ -32,6 +32,9 @@ const { createXXHash128 } = createRequire(path.join(ROOT, 'apps', 'worker', 'pac
 const BASE_URL = process.env.SMOKE_URL ?? 'http://127.0.0.1:8000';
 // The image whose tools toolCheck runs: the one the stack runs (the Jenkinsfile passes ${APP_IMAGE}).
 const IMAGE = process.env.SMOKE_IMAGE ?? 'aim';
+// The dnglab release the image was built to ship: the Dockerfile's one pin (R541), so a bump cannot leave this behind.
+const DNGLAB_VERSION = /^ARG DNGLAB_VERSION=(\d{1,3}\.\d{1,3}\.\d{1,3})$/m.exec(await readFile(path.join(ROOT, 'Dockerfile'), 'utf8'))?.[1];
+if (DNGLAB_VERSION === undefined) throw new Error('the Dockerfile has no `ARG DNGLAB_VERSION=x.y.z` line');
 // What a tool in the image must answer, one per tool a transform needs (R534): a cold container starts in seconds.
 const TOOLS = [
   ['ffmpeg', ['-version'], 'ffmpeg version'],
@@ -39,6 +42,8 @@ const TOOLS = [
   ['rclone', ['version'], 'rclone v'],
   // libheif 1.15's tools have no --version (they print usage and exit 0): ask for the HEVC decoder the transform needs.
   ['heif-convert', ['--list-decoders'], 'libde265'],
+  // `dnglab --version` prints "dnglab x.y.z": the pinned release, not merely some dnglab.
+  ['dnglab', ['--version'], `dnglab ${DNGLAB_VERSION}`],
 ];
 const TOOL_TIMEOUT_MS = 60_000;
 const USER = { username: 'smoke', password: randomBytes(6).toString('hex') };
