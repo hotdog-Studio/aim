@@ -270,6 +270,8 @@ A preflight is a local run of what Jenkins will run, from the same commands.
 | `corepack pnpm preflight:loop` | The worker's real card path (`lsblk`, `blkid`, `mount -o ro`) works on exFAT, FAT32 and NTFS images attached as loop devices, including a card pulled mid-copy. | Docker that allows `--privileged` |
 | `corepack pnpm preflight:nightly` | The nightly job's two lanes pass: an import into a real Immich server, and a card plugged in as a loop device. | Docker that allows `--privileged` for the loop lane |
 
+- `preflight:image` and `preflight:linux` depend on GitHub's release assets for `better-sqlite3`'s prebuilt
+  binary and fall back to a source build (a compiler toolchain) when that download fails.
 - `preflight:linux` tests the committed tree (`git archive HEAD`), not uncommitted changes. Jenkins
   has no rclone, so this is the only gate for the rclone suites. It has no `ascmhl` either; the lane installs it
   (`python3`, `python3-venv`, `pip install ascmhl==<ASCMHL_VERSION>` into `/opt/ascmhl`, about 50 MB) beside rclone.

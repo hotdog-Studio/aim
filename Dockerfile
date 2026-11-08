@@ -14,7 +14,12 @@ FROM rclone/rclone:${RCLONE_VERSION} AS rclone
 # ── deps: the workspace's dependencies, cached until a manifest or the lockfile changes ──────────
 FROM node:24-bookworm-slim AS deps
 WORKDIR /app
-# No compiler: better-sqlite3, sharp and @node-rs/argon2 install prebuilt linux binaries.
+# better-sqlite3, sharp and @node-rs/argon2 install prebuilt linux binaries. The toolchain below is the
+# fallback for better-sqlite3 only: its postinstall downloads a prebuilt from GitHub release assets and
+# compiles from source when that fails (R554). Only this stage has it; the runtime image does not.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates python3 make g++ \
+ && rm -rf /var/lib/apt/lists/*
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
 COPY packages/core/package.json packages/core/
 COPY apps/worker/package.json apps/worker/

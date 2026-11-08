@@ -354,6 +354,10 @@ exiftool), `ffmpeg`, `gphoto2`, `tini`, `ca-certificates` (rclone's TLS), rclone
 `/app/web` holds the Next standalone server, and `/app/worker` holds the bundled worker
 (`dist/main.mjs`, its migrations) and its production `node_modules`.
 
+The build stage also carries a compiler toolchain (`python3`, `make`, `g++`) as a fallback for
+`better-sqlite3`, whose prebuilt binary is downloaded from GitHub release assets at install time and
+built from source when that download fails. The runtime image is unchanged.
+
 Measured on 2026-10-30 (amd64): a 344 MB download (compressed) and about 1.05 GB unpacked. Docker
 Desktop's containerd store reports the two together as 1.39 GB. The unpacked layers:
 
