@@ -53,7 +53,8 @@ export type GroupBy = (typeof GROUP_BY)[number];
 /**
  * A grouped transform's `group` settings (R538). Every field is optional and falls back to the transform type's own defaults, then
  * to `resolveGroup`'s: `by` sequence, `min_files` 3, `same_camera` on. `max_gap_s` (the largest gap between neighbours, in seconds)
- * absent means auto, 1.5 times the median interval of the run, unless the type declares a gap.
+ * absent means auto (R569): shots over 60 seconds apart are never one run, and each run's gap is 1.5 times its own median
+ * interval, unless the type declares a gap. A sequence slower than 60 seconds needs the gap set.
  */
 export const GroupSettingsSchema = z.object({
   by: z.enum(GROUP_BY).optional(),

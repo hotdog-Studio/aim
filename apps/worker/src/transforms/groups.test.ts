@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { MediaBracket, MediaFile } from '@aim/core/plugins';
 import { resolveGroup } from '@aim/core/plugins';
 import type { GroupSettings } from '@aim/core/settings';
-import { autoGapS, captureSeconds, formGroups, medianOf, orderFiles } from './groups.ts';
+import { AUTO_SPLIT_S, autoGapS, captureSeconds, formGroups, medianOf, orderFiles } from './groups.ts';
 
 /** A photo captured `at` seconds after 2026-05-01 10:00:00 (wall clock, no zone). */
 const shot = (relpath: string, at: number | undefined, patch: Partial<MediaFile> = {}): MediaFile => {
@@ -111,6 +111,35 @@ describe('formGroups by sequence', () => {
     expect(formGroups(slow, resolveGroup({ min_files: 3 }))).toHaveLength(1);
     const paused = at([...ten, ...ten.map((t) => t + 130)]);
     expect(formGroups(paused, resolveGroup({ min_files: 3 }))).toHaveLength(2);
+  });
+
+  it('finds a 30-frame 2 s sequence on a card of 200 ordinary shots minutes apart: one group of 30, nothing else (R569)', () => {
+    const ordinary = Array.from({ length: 200 }, (_, i) => shot(`${D}/O${String(i).padStart(3, '0')}.JPG`, i * 180));
+    const sequence = Array.from({ length: 30 }, (_, i) => shot(`${D}/S${String(i).padStart(3, '0')}.JPG`, 9000 + 7 + i * 2));
+    const groups = formGroups([...ordinary, ...sequence], resolveGroup({ min_files: 24 }));
+    expect(groups).toHaveLength(1);
+    expect(groups[0]!.map((f) => f.relpath)).toEqual(sequence.map((f) => f.relpath));
+  });
+
+  it('finds the sequence when the ordinary shots are faster than its interval: clusters of five shots 3 s apart, 10 minutes between (R569)', () => {
+    const ordinary = Array.from({ length: 40 }, (_, c) => Array.from({ length: 5 }, (_, i) => shot(`${D}/C${c}_${i}.JPG`, c * 600 + i * 3))).flat();
+    const sequence = Array.from({ length: 30 }, (_, i) => shot(`${D}/S${String(i).padStart(3, '0')}.JPG`, 100 + i * 10));
+    const groups = formGroups([...ordinary, ...sequence], resolveGroup({ min_files: 24 }));
+    expect(groups.map((g) => g.length)).toEqual([30]);
+    expect(groups[0]![0]!.relpath).toBe(`${D}/S000.JPG`);
+  });
+
+  it('never joins shots more than AUTO_SPLIT_S apart with an automatic gap, even at a steady slow pace; a set gap does', () => {
+    const slow = Array.from({ length: 30 }, (_, i) => shot(`${D}/L${String(i).padStart(3, '0')}.JPG`, i * (AUTO_SPLIT_S + 5)));
+    expect(formGroups(slow, resolveGroup({ min_files: 24 }))).toEqual([]);
+    expect(formGroups(slow, resolveGroup({ min_files: 24 }, { max_gap_s: AUTO_SPLIT_S + 10 }))).toHaveLength(1);
+  });
+
+  it('cuts a candidate run again at its own 1.5 x median: a 5 s run followed by a 12 s pause is two runs', () => {
+    const at = (times: number[], tag: string): MediaFile[] => times.map((t, i) => shot(`${D}/${tag}${String(i).padStart(3, '0')}.JPG`, t));
+    const fast = Array.from({ length: 30 }, (_, i) => i * 5);
+    const resumed = Array.from({ length: 30 }, (_, i) => 145 + 12 + i * 5);
+    expect(formGroups(at([...fast, ...resumed], 'F'), resolveGroup({ min_files: 24 })).map((g) => g.length)).toEqual([30, 30]);
   });
 
   it('keeps cameras apart when same_camera is on, each its own sequence', () => {

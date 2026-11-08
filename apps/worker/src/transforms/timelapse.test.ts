@@ -201,8 +201,20 @@ describe('timelapse transformer', () => {
     const pairs = jpegs.flatMap((f) => [f, { ...f, relpath: f.relpath.replace('.JPG', '.CR3'), path: f.path.replace('.JPG', '.CR3') }]);
     expect(framesOf(pairs)).toHaveLength(30);
     const raws = await frames(30, 10, 'CR3');
-    expect(await run(make(), raws)).toHaveLength(30);
+    // No frame, nothing yielded: the stage leaves every RAW as it is (R570).
+    expect(await run(make(), raws)).toEqual([]);
     expect(calls).toEqual([]);
+  });
+
+  it('yields only the frames it uses and the video: a RAW, a video or a picture it cannot decode is left to the stage (R570)', async () => {
+    const group = await frames(30);
+    const raw: MediaFile = { ...group[0]!, relpath: 'DCIM/100CANON/IMG_0001.CR3', path: path.join(dir, 'raw.cr3'), fileRowId: 98 };
+    const clip: MediaFile = { ...group[1]!, relpath: 'DCIM/100CANON/MVI_0001.MP4', path: path.join(dir, 'clip.mp4'), kind: 'video', fileRowId: 99 };
+    const heic: MediaFile = { ...group[2]!, relpath: 'DCIM/100CANON/IMG_0003.HEIC', path: path.join(dir, 'x.heic'), fileRowId: 97 };
+    const out = await run(make(), [raw, clip, heic, ...group]);
+    expect(out.slice(0, 30).map((f) => f.path)).toEqual(group.map((f) => f.path));
+    expect(out).toHaveLength(31);
+    expect(out.some((f) => [raw.path, clip.path, heic.path].includes(f.path!))).toBe(false);
   });
 
   it('forms no group of three stray shots in the first place (the stage’s default of 24 files)', async () => {

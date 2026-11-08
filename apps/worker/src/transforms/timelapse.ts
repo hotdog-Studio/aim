@@ -1,3 +1,4 @@
+import { constants } from 'node:fs';
 import { access, mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
@@ -7,7 +8,7 @@ import { bytesReporter, ffmpegLines, runTool } from './tools.ts';
 /**
  * The built-in timelapse (Task 109): one H.264 MP4 from a run of interval shots, made by ffmpeg's concat demuxer. It is the first
  * grouped transform (R538): the stage hands it one group of consecutive shots per call, the merged file sits on the group's first
- * file's row, and with `keep_original` off the frames are dropped for it. The group's gap is automatic (1.5 times the median
+ * file's row, and with `keep_original` off the frames it uses (and no other file of the run) are dropped for it. The group's gap is automatic (1.5 times the median
  * interval the card shows) unless the instance sets one, and a group needs 24 files (`min_files`, the type's default).
  *
  * Frames are the group's JPEG, PNG, TIFF, BMP or WebP files, one per stem (the JPEG of a RAW+JPEG pair); a RAW with no such
@@ -160,7 +161,7 @@ async function derive(job: Job, group: readonly MediaFile[], ctx: ExportContext)
     return undefined;
   }
   // ffmpeg's concat demuxer skips a missing entry and exits 0 (proven in the Linux lane): a run with a frame gone fails here instead.
-  await Promise.all(frames.map((f) => access(f.path)));
+  await Promise.all(frames.map((f) => access(f.path, constants.R_OK)));
   const out = outputPath(first, ctx, job.instanceId);
   await mkdir(path.dirname(out), { recursive: true });
   await rm(out, { force: true });
@@ -170,9 +171,13 @@ async function derive(job: Job, group: readonly MediaFile[], ctx: ExportContext)
   return { ...first, path: out, relpath: relpathOf(first), size, kind: 'video', variant: TIMELAPSE_VARIANT, taken: start.taken, taken_at: start.taken_at };
 }
 
-/** The group's originals first, then its timelapse: a failure after the originals still leaves them flowing on. */
+/**
+ * The group's frames first (the originals the video is made of: its consumed set, R570), then its timelapse; a failure after the
+ * frames still leaves them flowing on. A member that is no frame (a RAW, a video, a picture ffmpeg cannot decode) is not yielded:
+ * the stage leaves it as it is, whatever `keep_original` says.
+ */
 async function* transformGroup(job: Job, group: MediaFile[], ctx: ExportContext): AsyncGenerator<MediaFile> {
-  yield* group;
+  yield* framesOf(group);
   if (group.length === 0 || ctx.cancelled()) return;
   const made = await derive(job, group, ctx);
   if (made !== undefined) yield made;

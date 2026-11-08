@@ -149,7 +149,9 @@ const firstNumber = (v: unknown): number | undefined => {
   const found = typeof v === 'string' ? /\d{1,6}/.exec(v) : null;
   return found === null ? undefined : Number(found[0]);
 };
-const isOff = (v: unknown): boolean => v === undefined || v === null || v === false || v === 0 || (typeof v === 'string' && /^\s*(off|none|no|0)?\s*$/i.test(v));
+/** A tag value that says "not bracketing": empty, 0, off, none, no, disabled, normal, or a single-shot mode (`Single`, `Single Shot`). */
+const isOff = (v: unknown): boolean =>
+  v === undefined || v === null || v === false || v === 0 || (typeof v === 'string' && /^\s*(off|none|no|0|disabled?|normal|single\b[^\n]{0,20})?\s*$/i.test(v));
 
 /** The tag that says the shot is bracketed, with its value; undefined when none does. */
 function bracketMode(tags: Tags): { name: string; value: unknown } | undefined {
@@ -180,7 +182,8 @@ export function bracketOf(tags: Tags): MediaBracket | undefined {
   const bracket: MediaBracket = {};
   const mode = bracketMode(tags);
   const offsets = BRACKET_VALUE_TAGS.map((name) => numberOf(tagOf(tags, name)));
-  const marked = mode !== undefined || offsets.some((v) => v !== undefined);
+  // Canon writes AEBBracketValue 0 on every photo: an offset marks a bracket only when it is not 0 (a mode tag marks it either way).
+  const marked = mode !== undefined || offsets.some((v) => v !== undefined && v !== 0);
   if (marked) {
     const focus = mode !== undefined && (mode.name.startsWith('Focus') || /focus/i.test(String(mode.value)));
     bracket.kind = focus ? 'focus' : 'exposure';

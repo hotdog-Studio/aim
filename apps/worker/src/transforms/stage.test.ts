@@ -698,6 +698,16 @@ describe('grouped transforms (R538)', () => {
     registry.register(merge('merge-throws', true, 'throws'));
     registry.register(merge('merge-sidecar', true, 'sidecar'));
     registry.register(custom('merge-nothing', async function* (f) { yield* f; }));
+    // Uses only the JPEG members: it hands those back (its consumed set, R570) and leaves the others to the stage.
+    registry.register(
+      custom('merge-frames', async function* (f, c) {
+        await mkdir(c.workDir, { recursive: true });
+        yield* f.filter((x) => x.relpath.endsWith('.JPG'));
+        const out = path.join(c.workDir, 'frames.merged.jpg');
+        await writeFile(out, 'merged');
+        yield { path: out, relpath: f[0]!.relpath, variant: 'merged' } as MediaFile;
+      }),
+    );
     registry.register(
       custom('merge-first-throws', async function* (f) {
         yield* f;
@@ -778,6 +788,47 @@ describe('grouped transforms (R538)', () => {
 
     expect(out.files.map((f) => [path.basename(f.path), f.fileRowId])).toEqual([['P1.merged.jpg', 1]]);
     expect(out.merged).toEqual(files.slice(1).map((member) => ({ member, row: 1, into: `${DCIM}/P1.JPG (merged)` })));
+  });
+
+  /** A RAW sharing the first JPEG's second, a clip a second after the last JPEG, and JPEGs P1..P3: the RAW+JPEG pair and a video in one run. */
+  async function pairAndClip(rawName: string): Promise<{ raw: MediaFile; clip: MediaFile; jpegs: MediaFile[]; all: MediaFile[] }> {
+    const jpegs = await run(3);
+    const raw = await photo(rawName, 0, { fileRowId: 90 });
+    const clip = await photo('V1.MP4', 3, { kind: 'video', fileRowId: 91 });
+    return { raw, clip, jpegs, all: [raw, ...jpegs, clip] };
+  }
+
+  it('drops only the members the transform yielded under keep_original off: a RAW and a video it did not use flow on (R570)', async () => {
+    // P0.CR3 sorts before P1.JPG in the same second, so the RAW opens the group: the merged file sits on its row.
+    const { raw, clip, jpegs, all } = await pairAndClip('P0.CR3');
+    const out = await runTransforms([grouped({ type: 'merge-frames', keep_original: false })], registry, all, ctx);
+
+    expect(out.failures).toEqual([]);
+    expect(out.files.map((f) => path.basename(f.path))).toEqual(['P0.CR3', 'frames.merged.jpg', 'V1.MP4']);
+    expect(out.files[1]).toMatchObject({ fileRowId: raw.fileRowId, derivedFrom: raw.relpath, variant: 'merged' });
+    // The three JPEGs were consumed; the RAW (unyielded, though first) and the clip were not.
+    expect(out.merged!.map((m) => m.member)).toEqual(jpegs);
+    expect(out.merged!.map((m) => m.member)).not.toContain(raw);
+    expect(out.merged!.map((m) => m.member)).not.toContain(clip);
+  });
+
+  it('replaces the first member too when it is yielded, and still leaves the RAW and the clip', async () => {
+    const { raw, clip, jpegs, all } = await pairAndClip('Q0.CR3');
+    const out = await runTransforms([grouped({ type: 'merge-frames', keep_original: false })], registry, all, ctx);
+
+    // Q0.CR3 shares the first JPEG's second but sorts after it, so a JPEG opens the group and its row takes the merge.
+    expect(out.files.map((f) => path.basename(f.path))).toEqual(['Q0.CR3', 'frames.merged.jpg', 'V1.MP4']);
+    expect(out.files[1]).toMatchObject({ fileRowId: jpegs[0]!.fileRowId });
+    expect(out.merged!.map((m) => m.member)).toEqual(jpegs.slice(1));
+    expect(out.files).toContain(raw);
+    expect(out.files).toContain(clip);
+  });
+
+  it('keeps every member when keep_original is on, whichever the transform yielded', async () => {
+    const { all } = await pairAndClip('P0.CR3');
+    const out = await runTransforms([grouped({ type: 'merge-frames' })], registry, all, ctx);
+    expect(out.files.filter((f) => f.variant === undefined)).toHaveLength(all.length);
+    expect(out.merged).toBeUndefined();
   });
 
   it('keeps every member when keep_original is off but the group made nothing', async () => {

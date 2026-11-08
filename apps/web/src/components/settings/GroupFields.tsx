@@ -26,8 +26,8 @@ const numberFrom = (text: string): number | undefined => {
 
 /**
  * The group settings of a transform type that takes groups (R538): how its groups form. Every field is optional; an unset
- * one takes the type's default (`defaults`), shown as the placeholder, and an empty gap means automatic: 1.5 times the
- * median interval between shots, found per run, which suits a timelapse whose pace the card shows.
+ * one takes the type's default (`defaults`), shown as the placeholder, and an empty gap means automatic: each run of shots
+ * under a minute apart gets 1.5 times its own median interval, which suits a timelapse whose pace the card shows.
  */
 export function GroupFields({
   group,
@@ -62,7 +62,7 @@ export function GroupFields({
           label="Largest gap (seconds)"
           help={
             defaults.max_gap_s === undefined
-              ? 'Empty is automatic: 1.5 times the median interval between shots.'
+              ? 'Empty is automatic: each run of shots under a minute apart gets 1.5 times its own median interval. Set the gap for a slower pace.'
               : `Empty is ${defaults.max_gap_s} seconds.`
           }
           error={messagesAt(errors, `${prefix}.group.max_gap_s`)}

@@ -9,8 +9,13 @@ import type { MediaFile, ResolvedGroup } from '@aim/core/plugins';
 
 /** The largest gap between neighbours of a bracket the camera marks but does not number, when the settings name none and the type has none. */
 const BRACKET_GAP_S = 5;
-/** What an automatic gap is: this many times the median interval. */
+/** What an automatic gap is: this many times the median interval of the candidate run. */
 const AUTO_GAP_FACTOR = 1.5;
+/**
+ * The coarse bound of the automatic gap (R569): shots further apart than this (seconds) are never one candidate run, so the
+ * median that sets a run's gap is its own, not the card's. A sequence slower than this needs its gap set by hand.
+ */
+export const AUTO_SPLIT_S = 60;
 
 /** The capture wall clock as seconds, with no time zone involved; undefined for a file with no capture time. */
 export function captureSeconds(file: MediaFile): number | undefined {
@@ -40,7 +45,7 @@ export function medianOf(values: readonly number[]): number | undefined {
 }
 
 /**
- * The automatic gap of a run of capture times (R538): 1.5 times the median interval between neighbours. Zero intervals (several
+ * The automatic gap of a run of capture times (R538, R569): 1.5 times the median interval between neighbours. Zero intervals (several
  * shots in one second) are left out of the median; when there are no other intervals the gap is 0 and only shots of one second join.
  */
 export function autoGapS(times: ReadonlyArray<number | undefined>): number {
@@ -69,11 +74,21 @@ function secondsBetween(a: MediaFile, b: MediaFile): number | undefined {
   return ta === undefined || tb === undefined ? undefined : tb - ta;
 }
 
-/** Consecutive shots: a gap of at most `max_gap_s` (auto when absent) between neighbours. Files with no capture time join nothing. */
+/** Whether `next` follows the run's last file within `gap` seconds. */
+const within = (gap: number) => (run: readonly MediaFile[], next: MediaFile): boolean => (secondsBetween(run.at(-1)!, next) ?? Infinity) <= gap;
+
+/**
+ * Consecutive shots: a gap of at most `max_gap_s` between neighbours. With no `max_gap_s` the gap is automatic and per candidate
+ * run (R569): the files are first cut wherever two neighbours are more than `AUTO_SPLIT_S` apart, then each candidate's own
+ * median interval sets its 1.5 times gap and it is cut again at that. A candidate left under `min_files` dissolves (the caller
+ * filters). Files with no capture time join nothing.
+ */
 function sequenceRuns(part: readonly MediaFile[], group: ResolvedGroup): MediaFile[][] {
   const timed = part.filter((f) => captureSeconds(f) !== undefined);
-  const gap = group.max_gap_s ?? autoGapS(timed.map((f) => captureSeconds(f)));
-  return splitRuns(timed, (run, next) => (secondsBetween(run.at(-1)!, next) ?? Infinity) <= gap);
+  if (group.max_gap_s !== undefined) return splitRuns(timed, within(group.max_gap_s));
+  return splitRuns(timed, within(AUTO_SPLIT_S)).flatMap((candidate) =>
+    candidate.length < group.min_files ? [candidate] : splitRuns(candidate, within(autoGapS(candidate.map((f) => captureSeconds(f))))),
+  );
 }
 
 /** One card folder (the directory of the relpath), in capture order. */

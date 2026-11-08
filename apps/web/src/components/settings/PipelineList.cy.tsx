@@ -269,7 +269,7 @@ describe('<PipelineList>', () => {
     cy.get(row('Timelapse')).contains('legend', 'Groups');
     cy.get(row('Timelapse')).contains('label', 'Group by').find('select').should('have.value', 'sequence');
     cy.get(row('Timelapse')).contains('label', 'Largest gap').find('input').should('have.value', '').and('have.attr', 'placeholder', 'auto');
-    cy.get(row('Timelapse')).should('contain.text', 'Empty is automatic: 1.5 times the median interval between shots.');
+    cy.get(row('Timelapse')).should('contain.text', 'Empty is automatic: each run of shots under a minute apart gets 1.5 times its own median interval.');
     cy.get(row('Timelapse')).contains('label', 'Fewest files').find('input').should('have.value', '').and('have.attr', 'placeholder', '24');
     cy.get(row('Timelapse')).contains('label', 'Same camera only').find('input').should('be.checked');
   });

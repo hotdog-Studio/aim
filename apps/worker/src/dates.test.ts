@@ -318,7 +318,20 @@ describe('bracketOf (Task 109)', () => {
   it('reads Canon’s bracket mode, shot number and offset', () => {
     expect(bracketOf(tags({ BracketMode: 'AEB', BracketShotNumber: 2, AEBBracketValue: 0, ExposureCompensation: 0 }))).toEqual({ kind: 'exposure', index: 2, ev: 0 });
     expect(bracketOf(tags({ AutoExposureBracketing: 'On (shot 3)', AEBBracketValue: 2 }))).toEqual({ kind: 'exposure', index: 3, ev: 2 });
-    expect(bracketOf(tags({ AutoExposureBracketing: 'Off', AEBBracketValue: 0 }))).toEqual({ kind: 'exposure', ev: 0 });
+    expect(bracketOf(tags({ AutoExposureBracketing: 'Off', AEBBracketValue: 0 }))).toEqual({ ev: 0 });
+  });
+
+  it('does not mark every Canon shot as bracketed: AEBBracketValue 0 is on every photo, a non-zero one marks a bracket', () => {
+    expect(bracketOf(tags({ AEBBracketValue: 0, ExposureCompensation: 0 }))).toEqual({ ev: 0 });
+    expect(bracketOf(tags({ AEBBracketValue: -2 }))).toEqual({ kind: 'exposure', ev: -2 });
+    expect(bracketOf(tags({ BracketMode: 'AEB', AEBBracketValue: 0 }))).toEqual({ kind: 'exposure', ev: 0 });
+  });
+
+  it('reads Disabled, Single and similar strings as not bracketing', () => {
+    for (const BracketMode of ['Disabled', 'disable', 'Single', 'Single Shot', 'Normal', 'None', 'Off', '', 0]) {
+      expect(bracketOf(tags({ BracketMode, ExposureCompensation: 1 }))).toEqual({ ev: 1 });
+    }
+    expect(bracketOf(tags({ BracketMode: 'AEB' }))).toEqual({ kind: 'exposure' });
   });
 
   it('reads Nikon’s offset as a marked exposure bracket', () => {

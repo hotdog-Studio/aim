@@ -86,6 +86,8 @@ interface InstanceRun {
   derived: Map<MediaFile, MediaFile[]>;
   /** The group members a merge replaced: they leave the files when `keep_original` is off. */
   dropped: Set<MediaFile>;
+  /** The members a group call yielded back (R570): the group's consumed set. A member it did not yield is left as it is. */
+  consumed: Set<MediaFile>;
   /** The variant of a derived file that named none. */
   fallback: string;
   warned: boolean;
@@ -116,6 +118,7 @@ async function runInstance(
     ctx,
     derived: new Map(),
     dropped: new Set(),
+    consumed: new Set(),
     fallback: variantOfId(instance.id),
     warned: false,
     grouped: groups !== undefined,
@@ -128,7 +131,8 @@ async function runInstance(
     if (run.dropped.has(f)) return [];
     const made = run.derived.get(f) ?? [];
     if (made.length === 0) return [f];
-    return instance.keep_original ? [f, ...made] : made;
+    // A group's member the transform did not yield was not used: it stays whatever `keep_original` says (R570).
+    return instance.keep_original || (run.grouped && !run.consumed.has(f)) ? [f, ...made] : made;
   });
 }
 
@@ -159,7 +163,8 @@ async function runUnit(run: InstanceRun, unit: MediaFile[]): Promise<boolean> {
   ctx.progress(0, first.relpath);
   if (run.grouped) ctx.log('info', groupLine(instance, unit));
   try {
-    const made = await transformFiles(run.transformer, unit, ctx);
+    const { derived: made, yielded } = await transformFiles(run.transformer, unit, ctx);
+    for (const member of yielded) run.consumed.add(member);
     if (nameUnnamed(made, run.fallback) && !run.warned) {
       run.warned = true;
       ctx.log('warn', `Transform "${instance.name}" (${instance.id}) gave a derived file no variant; using "${run.fallback}"`);
@@ -174,11 +179,14 @@ async function runUnit(run: InstanceRun, unit: MediaFile[]): Promise<boolean> {
   return true;
 }
 
-/** The members after the first are replaced by the merged file `into`: they leave the files and are recorded for the importer. */
+/**
+ * The members after the first that the transform yielded back (its consumed set, R570) are replaced by the merged file `into`:
+ * they leave the files and are recorded for the importer. A member it did not yield (a RAW it had no use for) is not touched.
+ */
 function dropMembers(run: InstanceRun, unit: readonly MediaFile[], into: MediaFile): void {
   const name = into.variant === undefined ? into.relpath : `${into.relpath} (${into.variant})`;
   const merged = (run.outcome.merged ??= []);
-  for (const member of unit.slice(1)) {
+  for (const member of unit.slice(1).filter((m) => run.consumed.has(m))) {
     run.dropped.add(member);
     merged.push({ member, row: unit[0]!.fileRowId, into: name });
   }
@@ -234,23 +242,33 @@ function transformerFor(instance: TransformInstance, registry: PluginRegistry): 
  * relpath and path is that original itself, which the stage keeps or drops by `keep_original` (R125). Any other output is a
  * derived file, even under the same relpath (a derived file differs by path), and sits on the first source's row. A
  * `{ path, role: 'sidecar' }` output is no file (R537): it is recorded on the real first source once the plugin has finished
- * without a throw, so a failed unit keeps none of them.
+ * without a throw, so a failed unit keeps none of them. `yielded` is the sources the plugin handed back as originals: for a
+ * group, the members it consumed (R570); a member it did not hand back is left as it is.
  */
-async function transformFiles(transformer: Transformer, sources: readonly MediaFile[], ctx: ExportContext): Promise<MediaFile[]> {
+async function transformFiles(
+  transformer: Transformer,
+  sources: readonly MediaFile[],
+  ctx: ExportContext,
+): Promise<{ derived: MediaFile[]; yielded: Set<MediaFile> }> {
   const first = sources[0]!;
   const derived: MediaFile[] = [];
   const sidecars: string[] = [];
-  const isOriginal = (out: Partial<MediaFile>): boolean => sources.some((s) => out.relpath === s.relpath && out.path === s.path);
+  const yielded = new Set<MediaFile>();
+  const originalOf = (out: Partial<MediaFile>): MediaFile | undefined => sources.find((s) => out.relpath === s.relpath && out.path === s.path);
   for await (const out of transformer.transform(sources.map((s) => structuredClone(s)), ctx)) {
     if (isSidecarOutput(out)) {
       sidecars.push(await sidecarPath(out));
       continue;
     }
-    if (isOriginal(out)) continue;
+    const original = originalOf(out);
+    if (original !== undefined) {
+      yielded.add(original);
+      continue;
+    }
     derived.push(await adopt(out, first));
   }
   for (const sidecar of sidecars) attachSidecar(first, sidecar);
-  return derived;
+  return { derived, yielded };
 }
 
 /** The path of a sidecar output, which must be a file that exists (drop-ins are plain JavaScript: any field may be missing). */

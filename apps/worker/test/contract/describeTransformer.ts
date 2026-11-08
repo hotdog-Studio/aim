@@ -19,6 +19,7 @@ export interface TransformerFixture {
   /**
    * A grouped transform (R538): the suite calls `transform(files, ctx)` once over the whole fixture, as the stage does for one group,
    * instead of once per file, and expects at least one derived file (the merged one, which the stage puts on the first file's row).
+   * It may hand back only some of the originals, the members it consumed (R570): a member it leaves out is left as it is by the stage.
    */
   groups?: true;
 }
@@ -92,7 +93,14 @@ export function describeTransformer(name: string, setup: () => Promise<Transform
       expect(fixture.files.length).toBeGreaterThanOrEqual(2);
       for (const sources of callsOf(fixture)) {
         const outputs = filesAmong(await outputsOf(transformer, sources, fixture));
-        for (const source of sources) expect(outputs.filter((out) => isOriginal(out, source))).toHaveLength(1);
+        // A group call may leave members out (R570); none may be yielded twice, and one at least is handed back.
+        const times = sources.map((source) => outputs.filter((out) => isOriginal(out, source)).length);
+        if (fixture.groups === true) {
+          expect(Math.max(...times)).toBe(1);
+          expect(times.every((n) => n <= 1)).toBe(true);
+        } else {
+          expect(times).toEqual(sources.map(() => 1));
+        }
       }
     });
 
@@ -141,7 +149,9 @@ export function describeTransformer(name: string, setup: () => Promise<Transform
       // A group is one call: a file it cannot read fails the group, which the stage then fails for every member.
       await expect(outputsOf(transformer, fixture.groups === true ? files : [broken], fixture)).rejects.toThrow();
       const outputs = filesAmong(await outputsOf(transformer, [first], fixture));
-      expect(outputs.filter((out) => isOriginal(out, first))).toHaveLength(1);
+      const handedBack = outputs.filter((out) => isOriginal(out, first)).length;
+      if (fixture.groups === true) expect(handedBack).toBeLessThanOrEqual(1);
+      else expect(handedBack).toBe(1);
     });
 
     it('yields no derived file or sidecar after the job was cancelled, and may throw instead', async () => {

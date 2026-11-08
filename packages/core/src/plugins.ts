@@ -94,7 +94,7 @@ export interface Transformer { transform(files: MediaFile[], ctx: ExportContext)
  * `group`. A type with no `max_gap_s` here forms its sequences with the automatic gap (see `resolveGroup`).
  */
 export type GroupDefaults = GroupSettings;
-/** A grouped transform's settings once every layer is applied. `max_gap_s` undefined is the automatic gap: 1.5 times the median interval of the run. */
+/** A grouped transform's settings once every layer is applied. `max_gap_s` undefined is the automatic gap: shots are cut where neighbours are over 60 seconds apart, and each run's gap is 1.5 times its own median interval (R569). */
 export interface ResolvedGroup { by: NonNullable<GroupSettings['by']>; max_gap_s?: number; min_files: number; same_camera: boolean }
 /** What a grouped type with `groups: true` starts from (the plan's values; an object `groups` that names no gap forms its sequences with the automatic one). */
 const GROUP_FALLBACK = { by: 'sequence', max_gap_s: 2, min_files: 3, same_camera: true } as const;
