@@ -1,4 +1,18 @@
 import type { ExporterProgress, JobPhase, JobView } from '@aim/core/events';
+import type { MediaFile } from '@aim/core/plugins';
+import type { TransformInstance } from '@aim/core/settings';
+import { appliesTo } from '../transforms/stage.ts';
+
+/**
+ * What the enabled `instances` report between them (R532): each one's pass is the size of the files it applies to, so instances
+ * over disjoint files (photos for one, clips for another) add up to the input once, and ones over the same files to it per instance.
+ * A later instance that only takes an earlier one's derived file is not counted: the bar is capped at the total.
+ */
+export function transformPassBytes(instances: readonly TransformInstance[], files: readonly MediaFile[]): number {
+  return instances
+    .filter((instance) => instance.enabled)
+    .reduce((sum, instance) => sum + files.reduce((bytes, file) => (appliesTo(instance, file) ? bytes + file.size : bytes), 0), 0);
+}
 
 interface Tally {
   readonly entry: ExporterProgress;
@@ -57,14 +71,14 @@ export class JobProgress {
   }
 
   /**
-   * The `transforming` phase starts. Each of the `instances` that apply reports its own pass over the
-   * stage's input, `bytes` (R532), so the phase's total is `bytes` times `instances` and its tally
-   * starts at zero: the bar reaches 100 % with the last instance, not the first (96). The totals the
-   * exporters count come back with `endTransforms()`.
+   * The `transforming` phase starts. Each instance reports a pass over the files it applies to (R532), so
+   * its total is the sum of those passes, `transformPassBytes`, and its tally starts at zero: the bar
+   * reaches 100 % with the last instance, not the first (96). The totals the exporters count come back
+   * with `endTransforms()`.
    */
-  beginTransforms(bytes: number, instances = 1): void {
+  beginTransforms(bytes: number): void {
     this.totalBeforeTransforms = this.bytesTotal;
-    this.bytesTotal = bytes * Math.max(1, instances);
+    this.bytesTotal = bytes;
     this.transformedBytes = 0;
     this.push({ bytes_total: this.bytesTotal, bytes_done: 0, rate_bps: 0, eta_s: null });
   }

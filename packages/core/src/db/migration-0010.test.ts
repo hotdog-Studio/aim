@@ -27,6 +27,12 @@ function storeSettings(db: Db, sources: object[]): void {
   db.sqlite.prepare("insert into settings (key, value) values ('app', ?)").run(JSON.stringify({ version: 1, sources }));
 }
 
+/** Sets columns of a volume row. */
+function setVolume(db: Db, id: string, columns: Record<string, string | number>): void {
+  const names = Object.keys(columns);
+  db.sqlite.prepare(`update volumes set ${names.map((n) => `${n} = ?`).join(', ')} where id = ?`).run(...names.map((n) => columns[n]), id);
+}
+
 /** A volume with a job, an index row, a per-exporter row and a notification, all under `id`. */
 function seedCard(db: Db, id: string, jobId: number, extra: { nickname?: string } = {}): void {
   db.sqlite.prepare('insert into volumes (id, label, nickname, first_seen) values (?, ?, ?, ?)').run(id, 'Card', extra.nickname ?? null, '2026-11-01T10:00:00.000Z');
@@ -68,7 +74,7 @@ test('a 0009 database has the card ids of a configured rclone remote with a - re
 
     migrateDb(db);
 
-    expect(schemaVersion(db)).toBe(11);
+    expect(schemaVersion(db)).toBe(migrationTags().length);
     expect(idsOf(db)).toEqual({
       volumes: ['my-disk-1', 'ptp-NIKON-Z9-123', 'rclone-cam-card-2', 'rclone-my~nas-card-1', 'rclone-unknown-remote-card'],
       jobs: ['rclone-my~nas-card-1', 'rclone-cam-card-2', 'rclone-unknown-remote-card', 'my-disk-1', 'ptp-NIKON-Z9-123'],
@@ -135,6 +141,9 @@ test('a card seen under both forms is merged into the ~ one: its history is move
     storeSettings(db, [source('nas', 'my-nas')]);
     seedCard(db, 'rclone-my-nas-card-1', 1, { nickname: 'Studio' });
     seedCard(db, 'rclone-my~nas-card-1', 2);
+    // The old row was named, ruled, ignored and forgotten and first seen earlier; the new row is the newer sighting.
+    setVolume(db, 'rclone-my-nas-card-1', { rules: '{"x":1}', first_seen: '2026-10-01T00:00:00.000Z', history_floor: 1, ignored: 1, last_seen: '2026-10-02T00:00:00.000Z', label: 'Old label' });
+    setVolume(db, 'rclone-my~nas-card-1', { first_seen: '2026-11-03T00:00:00.000Z', history_floor: 2, last_seen: '2026-11-05T00:00:00.000Z', ignored: 0 });
     db.sqlite.prepare("insert into imported_files (volume_id, relpath, size, mtime, job_id) values ('rclone-my-nas-card-1', 'B.JPG', 6, 7, 1)").run();
 
     migrateDb(db);
@@ -146,10 +155,34 @@ test('a card seen under both forms is merged into the ~ one: its history is move
     ]);
     expect(db.sqlite.prepare('select relpath from imported_files order by relpath').all()).toEqual([{ relpath: 'A.JPG' }, { relpath: 'B.JPG' }]);
     expect(db.sqlite.prepare('select count(*) as n from imported_file_exporters').get()).toEqual({ n: 1 });
-    expect(db.sqlite.prepare("select nickname from volumes where id = 'rclone-my~nas-card-1'").get()).toEqual({ nickname: 'Studio' });
+    expect(db.sqlite.prepare("select nickname, rules, first_seen, history_floor, ignored, last_seen, label from volumes where id = 'rclone-my~nas-card-1'").get()).toEqual({
+      nickname: 'Studio',
+      rules: '{"x":1}',
+      first_seen: '2026-10-01T00:00:00.000Z',
+      history_floor: 2,
+      ignored: 1,
+      // The survivor's own, on purpose.
+      last_seen: '2026-11-05T00:00:00.000Z',
+      label: 'Card',
+    });
     expect(db.sqlite.pragma('foreign_key_check')).toEqual([]);
   } finally {
     db.sqlite.close();
+  }
+});
+
+test('sources that are not objects, or a settings value that is a scalar, do not stop the migration', () => {
+  for (const value of ['5', '"text"', '{"sources": 7}', '{"sources": [1, "rclone", null, {"type": "rclone", "config": 3}, {"type": "rclone", "config": {"remote": 4}}]}']) {
+    const db = openDb(':memory:');
+    try {
+      migrateDb(db, { migrationsFolder: firstMigrations(10, tmp) });
+      db.sqlite.prepare("insert into settings (key, value) values ('app', ?)").run(value);
+      seedCard(db, 'rclone-my-nas-card-1', 1);
+      migrateDb(db, { migrationsFolder: firstMigrations(11, tmp) });
+      expect(idsOf(db).volumes, value).toEqual(['rclone-my-nas-card-1']);
+    } finally {
+      db.sqlite.close();
+    }
   }
 });
 
@@ -168,7 +201,7 @@ test('a database with no settings row, or one that is not JSON, migrates and kee
     broken.sqlite.prepare("insert into settings (key, value) values ('app', 'not json')").run();
     seedCard(broken, 'rclone-my-nas-card-1', 1);
     migrateDb(broken);
-    expect(schemaVersion(broken)).toBe(11);
+    expect(schemaVersion(broken)).toBe(migrationTags().length);
     expect(idsOf(broken).volumes).toEqual(['rclone-my-nas-card-1']);
   } finally {
     broken.sqlite.close();

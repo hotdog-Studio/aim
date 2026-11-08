@@ -20,7 +20,7 @@ import { freeBytes } from './fsutil.ts';
 import { duplicatesPhase } from './importer/duplicates.ts';
 import { bytesOf, exportPhase, jobContext, sidecarCounter } from './importer/export.ts';
 import { finishPhase } from './importer/finish.ts';
-import { JobProgress } from './importer/progress.ts';
+import { JobProgress, transformPassBytes } from './importer/progress.ts';
 import { shrunkGroupWarnings } from './importer/regroup.ts';
 import { countedFiles, isSupport, keepSidecarSources, leftSupportLine, listsSidecars, markReadError, notifyJob, setPhase, updateJob } from './importer/state.ts';
 import { instancesCopyingAll, instancesLeavingSupport, instancesTaking, skipUntaken } from './importer/takes.ts';
@@ -31,7 +31,7 @@ import { planRetry, retryInstances, retryInventory } from './retry.ts';
 import { dedupeKey, loadImportedHashes, loadImportedIndex, loadListedIgnored, scanVolume } from './scan.ts';
 import type { ScannedFile } from './scan.ts';
 import { UploadSession } from './sources/upload.ts';
-import { appliesTo, runTransforms } from './transforms/stage.ts';
+import { runTransforms } from './transforms/stage.ts';
 import type { MergedMember } from './transforms/stage.ts';
 import { NOT_RECEIVED } from './uploads/upload.ts';
 
@@ -484,7 +484,7 @@ function settleMerged(st: JobState, dated: Array<PendingFile & { media: MediaFil
       if (p === undefined || twin === undefined) continue;
       p.final = 'skipped';
       p.merged = { twin };
-      tx.update(jobFiles).set({ status: 'skipped', reason: 'merged', error: into }).where(eq(jobFiles.id, p.rowId)).run();
+      tx.update(jobFiles).set({ status: 'skipped', reason: 'merged', error: into, merged_head: twin.scanned.relpath }).where(eq(jobFiles.id, p.rowId)).run();
     }
   });
   st.log('info', `${merged.length} ${merged.length === 1 ? 'file was' : 'files were'} merged into a file of their group and are not exported on their own`);
@@ -503,10 +503,10 @@ async function transformPhase(st: JobState, card: MountedCard): Promise<void> {
   if (transforms.length === 0 || dated.length === 0) return;
   setPhase(st, 'transforming');
   const files = dated.map((p) => p.media);
-  // R532: a transform reports deltas proportional to its source's size, so the phase counts the stage's input bytes once for
-  // every instance that has a file to work on (96); a later instance that only takes an earlier one's output is not counted.
+  // R532: a transform reports deltas proportional to its source's size, so the phase counts the sizes of the files each instance
+  // applies to, summed over the instances (96); the contexts' own total stays the stage's input.
   const inputBytes = bytesOf(files);
-  st.progress.beginTransforms(inputBytes, transforms.filter((t) => t.enabled && files.some((f) => appliesTo(t, f))).length);
+  st.progress.beginTransforms(transformPassBytes(transforms, files));
   const ctx = jobContext(st, card, inputBytes, (bytes, current) => st.progress.transformed(bytes, current));
   const outcome = await runTransforms(transforms, st.deps.plugins, files, ctx);
   st.progress.endTransforms();

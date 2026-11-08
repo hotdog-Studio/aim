@@ -19,6 +19,7 @@ function row(relpath: string, status: string, extra: Partial<JobFileRow> = {}): 
     previous_job_id: null,
     error: null,
     support: null,
+    merged_head: null,
     ...extra,
   };
 }

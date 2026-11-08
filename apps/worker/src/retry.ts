@@ -1,5 +1,4 @@
-import path from 'node:path';
-import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import { exportResults, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { Db, ExportResultRow, JobFileRow } from '@aim/core/db';
 import { extOf, mediaKindOf } from '@aim/core/media';
@@ -123,42 +122,36 @@ interface MemberKey {
   mtime: number;
 }
 
-/** A merged file as a member's row names it, `<relpath> (<variant>)`, without the variant. */
-const mergedRelpath = (into: string): string => into.replace(/ \([a-z0-9_-]+\)$/, '');
-
 /**
- * The members a merge settled `skipped` / `merged` into each retryable row, in `jobId` or a job it retries (R581). A merged
- * member's row names the merged file (`<relpath> (<variant>)`), which sits on the group's first file's row: its relpath as is when
- * the merged file has the first file's format, else the first file's path with the merged file's extension. A row whose relpath
- * is a merged file's own is its first file; only when no retryable row is, does the path up to the extension find it (a RAW first
- * file merged into a JPEG), and then a row that shares just that stem (the RAW's JPEG pair) is no match when another row is
- * the exact one. The rows naming one merged file are one group's members, and the largest such group counts. A type that names
- * its merged file otherwise is not found: the retry then logs no warn.
+ * The members a merge settled `skipped` / `merged` into each retryable row, in `jobId` or a job it retries (R581). A member's row
+ * records the relpath of its group's first file (`merged_head`), the file whose row the merged file sits on, so the first row is
+ * the retryable row with that very relpath: the merged file's own name (`IMG_1.hdr.jpg`) is not read for it, so a RAW that shares
+ * the first file's stem is no match. Of the merges one first file carried the largest counts, and its members' keys come with the
+ * count so a retry that lands the first file can index them. A member row from before migration 0011 has no head: not found, and
+ * the retry then logs no warn.
  */
 function mergedMembers(db: Db, jobId: number, rows: JobFileRow[]): Map<number, { count: number; files: MemberKey[] }> {
   const named = db
-    .select({ into: jobFiles.error, relpath: jobFiles.relpath, size: jobFiles.size, mtime: jobFiles.mtime })
+    .select({ head: jobFiles.merged_head, into: jobFiles.error, relpath: jobFiles.relpath, size: jobFiles.size, mtime: jobFiles.mtime })
     .from(jobFiles)
-    .where(and(inArray(jobFiles.job_id, retryChain(db, jobId)), eq(jobFiles.reason, 'merged')))
+    .where(and(inArray(jobFiles.job_id, retryChain(db, jobId)), eq(jobFiles.reason, 'merged'), isNotNull(jobFiles.merged_head)))
     .all();
-  const members = new Map<string, MemberKey[]>();
-  for (const { into, relpath, size, mtime } of named) {
-    if (into !== null) members.set(into, [...(members.get(into) ?? []), { relpath: relpath ?? '', size: size ?? 0, mtime: mtime ?? 0 }]);
+  const byHead = new Map<string, Map<string, MemberKey[]>>();
+  for (const { head, into, relpath, size, mtime } of named) {
+    const merges = byHead.get(head!) ?? new Map<string, MemberKey[]>();
+    const files = merges.get(into ?? '') ?? [];
+    files.push({ relpath: relpath ?? '', size: size ?? 0, mtime: mtime ?? 0 });
+    merges.set(into ?? '', files);
+    byHead.set(head!, merges);
   }
-  const counts = new Map<number, { count: number; files: MemberKey[] }>();
-  if (members.size === 0) return counts;
-  const relpaths = new Set(rows.map((row) => row.relpath));
+  const found = new Map<number, { count: number; files: MemberKey[] }>();
   for (const row of rows) {
-    const relpath = row.relpath ?? '';
-    const stem = `${relpath.slice(0, relpath.length - path.posix.extname(relpath).length)}.`;
-    const groups = [...members].filter(([into]) => {
-      const merged = mergedRelpath(into);
-      return merged === relpath || (merged.startsWith(stem) && !relpaths.has(merged));
-    });
-    const largest = groups.reduce<MemberKey[]>((best, [, files]) => (files.length > best.length ? files : best), []);
-    if (largest.length > 0) counts.set(row.id, { count: largest.length, files: largest });
+    const merges = byHead.get(row.relpath ?? '');
+    if (merges === undefined) continue;
+    const largest = [...merges.values()].reduce((best, files) => (files.length > best.length ? files : best), []);
+    found.set(row.id, { count: largest.length, files: largest });
   }
-  return counts;
+  return found;
 }
 
 /**

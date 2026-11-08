@@ -514,8 +514,16 @@ describe('retry on a camera whose two slots hold one relpath (R163)', () => {
 });
 
 describe('the members a retry finds for a merged first row (E-1)', () => {
-  /** A job whose failed rows are `failed` and whose merged rows name `into`, planned against the database alone. */
-  function planned(failed: string[], merged: Array<{ relpath: string; into: string }>): Array<[string, number | undefined]> {
+  interface Member {
+    relpath: string;
+    /** The merged file as the row names it, named as the shipped mergers name theirs (`IMG_1.hdr.jpg`). */
+    into: string;
+    /** The relpath of the group's first file the row records; null for a row from before migration 0011. */
+    head: string | null;
+  }
+
+  /** A job whose failed rows are `failed` and whose merged rows are `members`, planned against the database alone. */
+  function planned(failed: string[], members: Member[]): Array<[string, number | undefined, string[] | undefined]> {
     const db = openDb(':memory:');
     try {
       migrateDb(db);
@@ -525,31 +533,39 @@ describe('the members a retry finds for a merged first row (E-1)', () => {
         const row = db.insert(jobFiles).values({ job_id: job.id, relpath, size: 1, mtime: 1, status: 'failed' }).returning({ id: jobFiles.id }).get();
         db.insert(exportResults).values({ job_id: job.id, file_rowid: row.id, exporter_id: 'nas', status: 'failed', error: 'x' }).run();
       }
-      for (const { relpath, into } of merged) {
-        db.insert(jobFiles).values({ job_id: job.id, relpath, size: 1, mtime: 1, status: 'skipped', reason: 'merged', error: into }).run();
+      for (const { relpath, into, head } of members) {
+        db.insert(jobFiles).values({ job_id: job.id, relpath, size: 2, mtime: 3, status: 'skipped', reason: 'merged', error: into, merged_head: head }).run();
       }
-      return planRetry(db, job.id, defaultSettings()).files.map((f) => [f.relpath, f.merged]);
+      return planRetry(db, job.id, defaultSettings()).files.map((f) => [f.relpath, f.merged, f.mergedFiles?.map((m) => m.relpath)]);
     } finally {
       db.sqlite.close();
     }
   }
 
-  it('gives the group to the row whose relpath is the merged file, not to the RAW that shares its stem', () => {
-    const members = [
-      { relpath: 'D/IMG_0002.JPG', into: 'D/IMG_0001.JPG (hdr)' },
-      { relpath: 'D/IMG_0003.JPG', into: 'D/IMG_0001.JPG (hdr)' },
-    ];
-    expect(planned(['D/IMG_0001.ARW', 'D/IMG_0001.JPG'], members)).toEqual([
-      ['D/IMG_0001.ARW', undefined],
-      ['D/IMG_0001.JPG', 2],
+  const hdr = (relpath: string, head: string | null): Member => ({ relpath, into: 'D/IMG_0001.hdr.jpg (hdr)', head });
+
+  it('gives the group to the JPEG first file, not to the RAW of the same stem that failed too', () => {
+    expect(planned(['D/IMG_0001.ARW', 'D/IMG_0001.JPG'], [hdr('D/IMG_0002.JPG', 'D/IMG_0001.JPG'), hdr('D/IMG_0003.JPG', 'D/IMG_0001.JPG')])).toEqual([
+      ['D/IMG_0001.ARW', undefined, undefined],
+      ['D/IMG_0001.JPG', 2, ['D/IMG_0002.JPG', 'D/IMG_0003.JPG']],
     ]);
   });
 
-  it('still finds a first file whose format the merged file does not have, by the path up to the extension', () => {
+  it('gives it to a RAW first file, not to the JPEG that shares its stem', () => {
+    expect(planned(['D/IMG_0001.ARW', 'D/IMG_0001.JPG'], [hdr('D/IMG_0002.ARW', 'D/IMG_0001.ARW'), hdr('D/IMG_0003.ARW', 'D/IMG_0001.ARW')])).toEqual([
+      ['D/IMG_0001.ARW', 2, ['D/IMG_0002.ARW', 'D/IMG_0003.ARW']],
+      ['D/IMG_0001.JPG', undefined, undefined],
+    ]);
+  });
+
+  it('counts the largest of the merges one first file carried, and finds none for a member row from before migration 0011', () => {
     const members = [
-      { relpath: 'D/IMG_0002.CR3', into: 'D/IMG_0001.jpg (hdr)' },
-      { relpath: 'D/IMG_0003.CR3', into: 'D/IMG_0001.jpg (hdr)' },
+      hdr('D/IMG_0002.JPG', 'D/IMG_0001.JPG'),
+      { relpath: 'D/IMG_0002.JPG', into: 'D/IMG_0001.panorama.jpg (panorama)', head: 'D/IMG_0001.JPG' },
+      { relpath: 'D/IMG_0003.JPG', into: 'D/IMG_0001.panorama.jpg (panorama)', head: 'D/IMG_0001.JPG' },
     ];
-    expect(planned(['D/IMG_0001.CR3'], members)).toEqual([['D/IMG_0001.CR3', 2]]);
+    expect(planned(['D/IMG_0001.JPG'], members)).toEqual([['D/IMG_0001.JPG', 2, ['D/IMG_0002.JPG', 'D/IMG_0003.JPG']]]);
+    expect(planned(['D/IMG_0001.JPG'], [hdr('D/IMG_0002.JPG', null)])).toEqual([['D/IMG_0001.JPG', undefined, undefined]]);
   });
 });
+

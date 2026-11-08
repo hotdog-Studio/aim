@@ -1,5 +1,7 @@
 import type { JobView } from '@aim/core/events';
-import { JobProgress } from './progress.ts';
+import type { MediaFile } from '@aim/core/plugins';
+import type { TransformInstance } from '@aim/core/settings';
+import { JobProgress, transformPassBytes } from './progress.ts';
 
 function setup() {
   let now = 0;
@@ -16,6 +18,12 @@ function setup() {
     },
   };
 }
+
+/** A transform instance over the kinds given (both by default). */
+const instance = (id: string, kinds: Array<'photo' | 'video'> = ['photo', 'video'], enabled = true): TransformInstance =>
+  ({ id, type: 't', name: id, enabled, order: 0, apply_to: { kinds }, keep_original: true, config: {} }) as unknown as TransformInstance;
+const photo = (size: number): MediaFile => ({ relpath: `p${size}.jpg`, kind: 'photo', size }) as unknown as MediaFile;
+const clip = (size: number): MediaFile => ({ relpath: `c${size}.mp4`, kind: 'video', size }) as unknown as MediaFile;
 
 describe('JobProgress', () => {
   it('pushes phases and totals', () => {
@@ -132,11 +140,11 @@ describe('JobProgress', () => {
     expect(view).toMatchObject({ bytes_done: 1000, eta_s: 0 });
   });
 
-  it('counts the input once for every instance that applies, so the bar is not full after the first of several (96)', () => {
+  it('counts three instances over the same 1000 bytes as 3000, so the bar is not full after the first of several (96)', () => {
     const { progress, view, tick } = setup();
     progress.totals(2, 5000);
     progress.phase('transforming');
-    progress.beginTransforms(1000, 3);
+    progress.beginTransforms(transformPassBytes([instance('a'), instance('b'), instance('c')], [photo(600), photo(400)]));
     expect(view).toMatchObject({ bytes_total: 3000, bytes_done: 0 });
     tick(1000);
     // The first instance's pass over the 1000 input bytes.
@@ -147,9 +155,25 @@ describe('JobProgress', () => {
     expect(view).toMatchObject({ bytes_done: 3000, eta_s: 0 });
     progress.endTransforms();
     expect(view).toMatchObject({ bytes_total: 5000, bytes_done: 0 });
-    // No instance counted is one pass, as before.
-    progress.beginTransforms(1000, 0);
-    expect(view).toMatchObject({ bytes_total: 1000 });
+  });
+
+  it('adds the passes of instances over disjoint files up to the input once: the bar ends at 100 % and never past it (96)', () => {
+    const { progress, view } = setup();
+    const files = [photo(600), photo(400), clip(3000)];
+    const instances = [instance('photos', ['photo']), instance('clips', ['video']), instance('off', ['photo', 'video'], false)];
+    const total = transformPassBytes(instances, files);
+    expect(total).toBe(4000);
+    progress.totals(3, 9000);
+    progress.beginTransforms(total);
+    // Each instance reports the sizes of its own files; nothing is left for a disabled one.
+    progress.transformed(600, 'a.jpg');
+    progress.transformed(400, 'b.jpg');
+    expect(view).toMatchObject({ bytes_total: 4000, bytes_done: 1000 });
+    progress.transformed(3000, 'c.mp4');
+    expect(view).toMatchObject({ bytes_done: 4000 });
+    // Two instances over the same files count them twice, and an instance with no file counts none.
+    expect(transformPassBytes([instance('x'), instance('y')], files)).toBe(8000);
+    expect(transformPassBytes([instance('v', ['video'])], [photo(5)])).toBe(0);
   });
 
   it('gives the copying phase its own totals back when the transforms are done', () => {

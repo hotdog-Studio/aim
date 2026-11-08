@@ -94,6 +94,8 @@ export const jobFiles = sqliteTable(
     error: text('error'),
     // 1 on the row of a support file (R482), written with the inventory so a crash after the scan still knows it; null: unknown (an older row).
     support: integer('support'),
+    // On a group member a merge replaced (reason `merged`): the relpath of the group's first file, whose row the merged file sits on (R581). Null elsewhere, and on a row from before migration 0011.
+    merged_head: text('merged_head'),
   },
   // By relpath then job: the web finds an already-imported file's row in its importing job, so a
   // filename every card repeats is no walk through every job that imported one (relpath alone
