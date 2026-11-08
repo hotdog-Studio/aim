@@ -67,7 +67,7 @@ async function readHash(st: JobState, p: Dated): Promise<string | undefined> {
 }
 
 /** Skips the file: its row names the twin, its key enters the dedupe index with the checksum, and no exporter is given it. */
-function skipDuplicate(st: JobState, p: Dated, hash: string, twin: { of: string; job?: number }): void {
+function skipDuplicate(st: JobState, p: Dated, hash: string, twin: { of: string; job?: number; twin?: PendingFile }): void {
   p.duplicate = twin;
   p.final = 'skipped';
   p.hash ??= hash;
@@ -77,7 +77,8 @@ function skipDuplicate(st: JobState, p: Dated, hash: string, twin: { of: string;
     .set({ status: 'skipped', reason: 'duplicate', error: name, previous_job_id: twin.job ?? null, checksum: hash })
     .where(eq(jobFiles.id, p.rowId))
     .run();
-  indexImported(st, p);
+  // The twin of this job may still fail: the duplicate is indexed at the finish, once it landed. An earlier job's file did.
+  if (twin.twin === undefined) indexImported(st, p);
 }
 
 /** Hashes the candidates a few at a time (the reads share a disk); a cancel stops the rest. */
@@ -121,7 +122,7 @@ export async function duplicatesPhase(st: JobState, card: MountedCard): Promise<
     const key = `${groupKey(p)}\n${hash}`;
     const twin = seen.get(key);
     if (twin === undefined) seen.set(key, p);
-    else skipDuplicate(st, p, hash, { of: twin.scanned.relpath });
+    else skipDuplicate(st, p, hash, { of: twin.scanned.relpath, twin });
   }
   reportSkipped(st, card);
 }

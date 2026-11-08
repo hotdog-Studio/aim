@@ -94,8 +94,11 @@ export interface PendingFile {
   readonly takers?: readonly string[];
   /** The file's xxh128 when the duplicate check had to read it (a same-size candidate); recorded in the dedupe index. */
   hash?: string;
-  /** Set when the file's content is identical to one already imported from the same camera body: it is skipped, never copied. */
-  duplicate?: { readonly of: string; readonly job?: number };
+  /**
+   * Set when the file's content is identical to one already imported from the same camera body: it is skipped, never copied.
+   * `twin` is the file of this job it is identical to; the duplicate enters the dedupe index only if that one landed.
+   */
+  duplicate?: { readonly of: string; readonly job?: number; readonly twin?: PendingFile };
 }
 
 /** What the mounting phase established. */

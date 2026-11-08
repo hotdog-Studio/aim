@@ -11,7 +11,7 @@ import { messageOf } from '../errors.ts';
 import { hashFile } from '../hash.ts';
 import { cancelOutcome } from '../jobs.ts';
 import { sidecarCounter } from './export.ts';
-import { countedFiles, instanceIdsFor, isSupport, notifyJob, resultsOwed, setPhase, settleFile, updateJob } from './state.ts';
+import { countedFiles, indexImported, instanceIdsFor, isSupport, notifyJob, resultsOwed, setPhase, settleFile, updateJob } from './state.ts';
 import type { JobState, PendingFile } from './state.ts';
 
 interface Outcome {
@@ -145,12 +145,24 @@ function movedExtraBytes(st: JobState): number {
 }
 
 /**
+ * A duplicate of a file of this job enters the dedupe index only when that file landed (imported, or found at every destination):
+ * if the twin failed, the duplicate's content is nowhere, and the next import of its card must treat it as a new file.
+ */
+function indexDuplicates(st: JobState): void {
+  for (const p of st.pending) {
+    const twin = p.duplicate?.twin;
+    if (twin !== undefined && (twin.final === 'imported' || twin.final === 'skipped')) indexImported(st, p);
+  }
+}
+
+/**
  * Settles the files left and derives the counters from the rows, plus a drop folder's skipped
  * files that have none (R285): every write of the counters, and the summary line, goes through
  * here. The photo and video tallies count rows only; the bytes add the sidecars and support files that landed.
  */
 function settledCounts(st: JobState): { rows: JobFileRow[]; counts: Counts } {
   settleRemaining(st);
+  indexDuplicates(st);
   const { db } = st.deps;
   const rows = db.select().from(jobFiles).where(eq(jobFiles.job_id, st.job.id)).all();
   const results = db.select().from(exportResults).where(eq(exportResults.job_id, st.job.id)).all();

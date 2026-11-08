@@ -909,8 +909,10 @@ need no entry. An address another camera instance already lists is refused when 
   `_1`.
 - A checksum and a body are recorded for each file from this version on. Files imported by an
   earlier version have none, so they match nothing until they are imported again. A copy sent to an
-  rclone or Immich destination alone is read once more at the end of the job so it can be found
-  later; Folder destinations already have the hash.
+  rclone destination alone is read once more at the end of the job so it can be found later; Folder
+  and Immich destinations already have the hash.
+- A skipped copy counts as imported for later jobs only if the file it is identical to landed. If that
+  one failed, the next import of the card (or of the other slot's card) treats the copy as a new file.
 - Later imports skip the files of a card already imported, as before: they share one dedupe key, so
   an exporter that has either copy counts as having both.
 

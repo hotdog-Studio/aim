@@ -16,7 +16,7 @@ export interface FileSpec {
   path: string;
   mtime: Date;
   /** A tiny JPEG; `size` pads it with trailing zeros to exactly that many bytes. */
-  jpeg?: { tags?: Tags; size?: number };
+  jpeg?: { tags?: Tags; size?: number; tail?: string };
   /** A playable 2 s clip, so a real ffmpeg can thumbnail it (the image smoke test does). */
   mp4?: true;
   /** A tiny RIFF WAVE; `bext` adds a Broadcast Wave chunk with the recorder's origination date and time. */
@@ -50,11 +50,11 @@ const bigFile = (n: number): FileSpec => ({
   jpeg: { tags: { DateTimeOriginal: '2026:10:23 10:00:00', ImageDescription: `big ${n}` }, size: 2 * MIB },
 });
 
-/** Untagged, so no exiftool run: the mtime dates it. */
+/** Untagged, so no exiftool run: the mtime dates it. A tail tells the files apart (the importer skips a file identical to another of its job). */
 const manyFile = (n: number): FileSpec => ({
   path: `DCIM/100MANY/IMG_${String(n).padStart(4, '0')}.JPG`,
   mtime: OCT_23,
-  jpeg: {},
+  jpeg: { tail: `many ${n}` },
 });
 
 export const CARDS: Record<string, CardSpec> = {
@@ -198,8 +198,8 @@ export const CARDS: Record<string, CardSpec> = {
   'usb-stick': {
     purpose: 'A USB stick with photos and a clip under Backup/ and no camera folder: it stays not_camera.',
     files: [
-      { path: 'Backup/2026/IMG_0001.JPG', mtime: OCT_23, jpeg: {} },
-      { path: 'Backup/2026/IMG_0002.JPG', mtime: OCT_23, jpeg: {} },
+      { path: 'Backup/2026/IMG_0001.JPG', mtime: OCT_23, jpeg: { tail: 'usb 1' } },
+      { path: 'Backup/2026/IMG_0002.JPG', mtime: OCT_23, jpeg: { tail: 'usb 2' } },
       { path: 'Backup/2026/HOLIDAY.MP4', mtime: OCT_23, mp4: true },
     ],
   },
@@ -215,6 +215,8 @@ async function writeJpeg(file: string, spec: NonNullable<FileSpec['jpeg']>): Pro
     // After the tags, so exiftool never rewrites the padded file; trailing bytes follow the EOI marker.
     await appendFile(target, Buffer.alloc(spec.size - (await stat(target)).size));
   }
+  // Bytes after the EOI marker that no reader looks at: an untagged file differs from the next without an exiftool run.
+  if (spec.tail !== undefined) await appendFile(target, spec.tail);
   if (raw) await rename(target, file);
 }
 

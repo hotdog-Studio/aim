@@ -16,6 +16,7 @@ import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
 import { immichHandlers, immichState } from '../../test/msw/immich.ts';
 import type { ImmichState } from '../../test/msw/immich.ts';
+import { hashFile } from '../hash.ts';
 import { builtinRegistry } from '../plugins/load.ts';
 import {
   IMMICH_SDK_MAJOR,
@@ -201,6 +202,16 @@ describe('export', () => {
     }
     expect(ctx.progressCalls).toEqual(expect.arrayContaining(files.map((f) => [f.size, f.relpath])));
     expect(ctx.progressCalls).toHaveLength(2);
+  });
+
+  it('leaves the xxh128 of the read it hashed with on the file, for the dedupe index, and keeps one the file already had', async () => {
+    const [fresh, known] = await cardFiles(2);
+    known!.checksum = 'a'.repeat(32);
+
+    await run([fresh!, known!]);
+
+    expect(fresh!.checksum).toBe((await hashFile(fresh!.path)).xxh128);
+    expect(known!.checksum).toBe('a'.repeat(32));
   });
 
   it("keeps its own check result for a file that shares another file's relpath (R96)", async () => {

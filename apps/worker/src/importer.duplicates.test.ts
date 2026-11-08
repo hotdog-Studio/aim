@@ -1,4 +1,4 @@
-import { cp, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { and, eq } from 'drizzle-orm';
@@ -11,6 +11,7 @@ import { writeTinyJpeg } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
 import { declared } from '../test/helpers/entries.ts';
 import type { TestWorker } from '../test/harness.ts';
+import { planRetry, requestRetry } from './retry.ts';
 import { walkDir } from './sources/walk.ts';
 
 /**
@@ -34,7 +35,7 @@ interface Instance {
   config: Record<string, unknown>;
 }
 
-const folder = (id: string, root: string, order = 0): Instance => ({ id, type: 'folder', name: id, order, config: { root } });
+const folder = (id: string, root: string, order = 0, config: Record<string, unknown> = {}): Instance => ({ id, type: 'folder', name: id, order, config: { root, ...config } });
 
 function configure(worker: TestWorker, exporters: Instance[]): void {
   const doc = { version: 1, general: { auto_import: false }, exporters: exporters.map((e) => ({ enabled: true, ...e })), notifiers: [] };
@@ -107,6 +108,8 @@ const CARDS = [
   'tap-a',
   'tap-b',
   'known',
+  'fail-a',
+  'fail-b',
 ] as const;
 
 describe('identical dual-slot content is skipped as a duplicate', () => {
@@ -141,6 +144,12 @@ describe('identical dual-slot content is skipped as a duplicate', () => {
         await writeCard(fakeDir, 'model-b', [{ relpath: IMG('100B', 1), copyOf: `model-a/${IMG('100A', 1)}` }]);
         await writeCard(fakeDir, 'tap-a', [{ relpath: IMG('100A', 1), tags: { ...BODY_B, ...desc('tap') } }]);
         await writeCard(fakeDir, 'tap-b', [{ relpath: IMG('100B', 1), copyOf: `tap-a/${IMG('100A', 1)}` }]);
+        // The first of the pair will fail at its destination; the other slot's card holds the same shot.
+        await writeCard(fakeDir, 'fail-a', [
+          { relpath: IMG('100A', 1), tags: { ...BODY_A, ...desc('fail') } },
+          { relpath: IMG('200A', 1), copyOf: `fail-a/${IMG('100A', 1)}` },
+        ]);
+        await writeCard(fakeDir, 'fail-b', [{ relpath: IMG('100B', 1), copyOf: `fail-a/${IMG('100A', 1)}` }]);
         await writeCard(fakeDir, 'known', [{ relpath: IMG('100A', 1), tags: { ...BODY_A, ...desc('knwn'), DateTimeOriginal: '2026:10:22 10:00:00' } }]);
       },
     });
@@ -296,6 +305,52 @@ describe('identical dual-slot content is skipped as a duplicate', () => {
     });
   });
 
+  describe('when the file it is identical to does not land', () => {
+    const blocked = (): string => path.join(root('fail-nas'), '2026', '2026-10-23', 'IMG_0001.JPG');
+    let job: JobRow;
+
+    beforeAll(async () => {
+      // A different file holds the name, and the instance skips on collision: the first of the pair fails.
+      await mkdir(path.dirname(blocked()), { recursive: true });
+      await writeFile(blocked(), 'a different photo, same name');
+      configure(worker, [folder('nas', root('fail-nas'), 0, { collision: 'skip' })]);
+      job = await importCard(worker, 'fake-fail-a');
+    });
+
+    it('skips the copy in the job but leaves it out of the dedupe index, since its content landed nowhere', () => {
+      expect(job).toMatchObject({ status: 'failed', files_done: 0, files_failed: 1, files_skipped: 1 });
+      expect(stateOf(rowOf(worker, job.id, IMG('100A', 1)))).toBe('failed');
+      expect(stateOf(rowOf(worker, job.id, IMG('200A', 1)))).toBe('skipped/duplicate');
+      expect(worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, 'fake-fail-a')).all()).toEqual([]);
+    });
+
+    it('imports the shot from the other slot’s card instead of skipping it', async () => {
+      configure(worker, [folder('nas', root('fail-nas-b'))]);
+      const other = await importCard(worker, 'fake-fail-b');
+      expect(other).toMatchObject({ status: 'success', files_done: 1, files_skipped: 0 });
+      expect(await tree(root('fail-nas-b'))).toEqual(['2026/2026-10-23/IMG_0001.JPG']);
+    });
+
+    it('retries only the file that failed, never the skipped copy, and indexes the copy once the next import finds it', async () => {
+      await rm(blocked());
+      configure(worker, [folder('nas', root('fail-nas'), 0, { collision: 'skip' })]);
+      expect(planRetry(worker.db, job.id).files.map((f) => f.relpath)).toEqual([IMG('100A', 1)]);
+      const id = await requestRetry({ db: worker.db, devices: worker.devices, queue: worker.queue }, job.id);
+      await worker.queue.drain();
+      const retry = worker.db.select().from(jobs).where(eq(jobs.id, id)).get()!;
+      expect(retry).toMatchObject({ status: 'success', files_done: 1 });
+      expect(stateOf(rowOf(worker, job.id, IMG('200A', 1)))).toBe('skipped/duplicate');
+      expect(await tree(root('fail-nas'))).toEqual(['2026/2026-10-23/IMG_0001.JPG']);
+      // The next import of the card finds the copy new, and skips it as identical to a file an earlier job landed (the retry's, or the other card's).
+      const next = await importCard(worker, 'fake-fail-a');
+      expect(next).toMatchObject({ status: 'success', files_done: 0, files_skipped: 2 });
+      const copy = rowOf(worker, next.id, IMG('200A', 1));
+      expect(copy.reason).toBe('duplicate');
+      expect(copy.error).toMatch(/^DCIM\/(100A|100B)\/IMG_0001\.JPG \(job \d+\)$/);
+      expect(copy.previous_job_id).not.toBeNull();
+    });
+  });
+
   describe('a known file run for a new exporter', () => {
     it('is not its own duplicate', async () => {
       configure(worker, [folder('nas', root('known-nas'), 0)]);
@@ -342,6 +397,76 @@ class DownloadSource implements Source {
     };
   }
 }
+
+/** A camera over USB listing both slots' copies of a shot under one path, as a PTP camera does (the store stays in the local path). */
+class TwoSlotSource implements Source {
+  kind = 'fake' as const;
+  readonly downloads: string[] = [];
+  private readonly slots: string[];
+
+  constructor(slots: string[]) {
+    this.slots = slots;
+  }
+
+  async poll() {
+    return [{ id: 'cam-slots', sourceKind: 'fake' as const, sourceInstance: 'fake', label: 'slots' }];
+  }
+
+  async open(): Promise<SourceSession> {
+    const { slots, downloads } = this;
+    const taken = new Map<string, number>();
+    return {
+      volumeId: 'cam-slots',
+      hasCameraFolders: async () => true,
+      list: async function* () {
+        for (const dir of slots) for await (const f of walkDir(dir, { skipHidden: false })) yield f;
+      },
+      materialize: async (file: SourceFile, workDir: string) => {
+        downloads.push(file.relpath);
+        // The nth download of a path is the nth slot's file, as the listing gave them.
+        const slot = taken.get(file.relpath) ?? 0;
+        taken.set(file.relpath, slot + 1);
+        const local = path.join(workDir, `store${slot}`, ...file.relpath.split('/'));
+        await mkdir(path.dirname(local), { recursive: true });
+        await cp(path.join(slots[slot]!, ...file.relpath.split('/')), local, { preserveTimestamps: true });
+        return local;
+      },
+      close: async () => {},
+    };
+  }
+}
+
+describe('a camera listing both slots under one path', () => {
+  let worker: TestWorker;
+  let cards: string;
+  let cam: TwoSlotSource;
+
+  beforeAll(async () => {
+    cards = await mkdtemp(path.join(tmpdir(), 'aim-dup-slots-'));
+    await writeCard(cards, 'slot1', [{ relpath: IMG('100A', 1), tags: { ...BODY_A, ...desc('same') } }]);
+    await writeCard(cards, 'slot2', [{ relpath: IMG('100A', 1), copyOf: `slot1/${IMG('100A', 1)}` }]);
+    cam = new TwoSlotSource([path.join(cards, 'slot1'), path.join(cards, 'slot2')]);
+    worker = await startWorker({ sources: [declared(cam)] });
+    await worker.waitFor((s) => s.devices.some((d) => d.id === 'cam-slots' && d.state === 'waiting'), 15_000);
+    configure(worker, [folder('nas', path.join(worker.configDir, 'nas'))]);
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+    await rm(cards, { recursive: true, force: true });
+  });
+
+  it('imports the shot once and skips the second slot’s copy as a duplicate of the file at the same path', async () => {
+    const job = await importCard(worker, 'cam-slots');
+    expect(cam.downloads).toEqual([IMG('100A', 1), IMG('100A', 1)]);
+    expect(job).toMatchObject({ status: 'success', files_total: 2, files_done: 1, files_skipped: 1 });
+    const rows = filesOf(worker, job.id);
+    expect(rows.map((f) => stateOf(f)).sort()).toEqual(['imported', 'skipped/duplicate']);
+    expect(rows.find((f) => f.reason === 'duplicate')).toMatchObject({ relpath: IMG('100A', 1), error: IMG('100A', 1) });
+    expect(await tree(path.join(worker.configDir, 'nas'))).toEqual(['2026/2026-10-23/IMG_0001.JPG']);
+    expect(worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, 'cam-slots')).all()).toHaveLength(1);
+  });
+});
 
 describe('a camera that downloads', () => {
   let worker: TestWorker;
