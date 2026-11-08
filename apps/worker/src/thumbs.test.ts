@@ -374,7 +374,7 @@ describe('makeThumb for a RAW file', () => {
 });
 
 /**
- * UPRIGHT (thumbs.ts) is written for sharp applying `flop` before `rotate` whatever the call
+ * UPRIGHT (previews.ts) is written for sharp applying `flop` before `rotate` whatever the call
  * order, as observed with sharp 0.35.5. A sharp that honours the call order fails this first.
  */
 describe('sharp, as the UPRIGHT table relies on it', () => {

@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { crc32, deflateSync } from 'node:zlib';
 // The worker's own instance, so the caller's endExiftool() also stops what this helper started.
 import { getExiftool } from '../../apps/worker/src/dates.ts';
+import { TINY_JPEG } from './media.ts';
 
 /**
  * Media for the transforms' Linux lane, made by the lane's own tools, ffmpeg and heif-enc (R535): nothing here is
@@ -415,4 +416,110 @@ export async function makeHeic(dir: string, spec: HeicSpec): Promise<string> {
 export async function makeHeics(dir: string): Promise<Record<HeicName, string>> {
   const made = await Promise.all(HEIC_NAMES.map(async (name) => [name, await makeHeic(dir, HEICS[name])] as const));
   return Object.fromEntries(made) as Record<HeicName, string>;
+}
+
+// --- MPO and RAW (Task 105) ---------------------------------------------------------------------------------
+// An MPO is built from bytes alone: two copies of the 1x1 JPEG (told apart by a comment segment), the first carrying EXIF
+// with a thumbnail JPEG (a naive scan for the `ff d8` of a second image would stop in it) and a minimal MPF index.
+
+const u16le = (value: number): Buffer => {
+  const out = Buffer.alloc(2);
+  out.writeUInt16LE(value, 0);
+  return out;
+};
+const u32le = (value: number): Buffer => {
+  const out = Buffer.alloc(4);
+  out.writeUInt32LE(value, 0);
+  return out;
+};
+
+/** One JPEG marker segment: `ff`, the marker, and the length (which counts its own two bytes) before the payload. */
+const jpegSegment = (marker: number, payload: Buffer): Buffer => Buffer.concat([Buffer.from([0xff, marker]), u16(2 + payload.length), payload]);
+
+/**
+ * The 1x1 JPEG with a comment segment right after its SOI, so two of them differ in bytes, and the EOI marker `TINY_JPEG`
+ * leaves off (decoders accept that; a file holding two images cannot).
+ */
+const commentedJpeg = (comment: string): Buffer =>
+  Buffer.concat([TINY_JPEG.subarray(0, 2), jpegSegment(0xfe, Buffer.from(comment, 'latin1')), TINY_JPEG.subarray(2), Buffer.from([0xff, 0xd9])]);
+
+/** The EXIF payload (`Exif\0\0`, a little-endian TIFF): IFD0 with Make and Model, and IFD1 pointing at `thumbnail`. */
+function exifWithThumbnail(make: string, model: string, thumbnail: Buffer): Buffer {
+  const ascii = (text: string): Buffer => Buffer.from(`${text}\0`, 'latin1');
+  const [makeText, modelText] = [ascii(make), ascii(model)];
+  const ifd0 = 8;
+  const ifd0Size = 2 + 2 * 12 + 4;
+  const textAt = ifd0 + ifd0Size;
+  const ifd1 = textAt + makeText.length + modelText.length;
+  const ifd1Size = 2 + 3 * 12 + 4;
+  const thumbAt = ifd1 + ifd1Size;
+  const entry = (tag: number, type: number, count: number, value: number): Buffer => Buffer.concat([u16le(tag), u16le(type), u32le(count), u32le(value)]);
+  return Buffer.concat([
+    Buffer.from('Exif\0\0II*\0', 'latin1'),
+    u32le(ifd0),
+    u16le(2),
+    entry(0x010f, 2, makeText.length, textAt),
+    entry(0x0110, 2, modelText.length, textAt + makeText.length),
+    u32le(ifd1),
+    makeText,
+    modelText,
+    u16le(3),
+    entry(0x0103, 3, 1, 6), // Compression: JPEG
+    entry(0x0201, 4, 1, thumbAt), // JPEGInterchangeFormat
+    entry(0x0202, 4, 1, thumbnail.length), // JPEGInterchangeFormatLength
+    u32le(0),
+    thumbnail,
+  ]);
+}
+
+/** The MPF payload (`MPF\0`, a little-endian TIFF) listing two images; `second` is where the second starts, from its header. */
+function mpfIndex(firstSize: number, secondSize: number, second: number): Buffer {
+  const entry = (tag: number, type: number, count: number, value: Buffer): Buffer => Buffer.concat([u16le(tag), u16le(type), u32le(count), value]);
+  const indexAt = 8 + 2 + 3 * 12 + 4;
+  const image = (attribute: number, size: number, offset: number): Buffer => Buffer.concat([u32le(attribute), u32le(size), u32le(offset), u16le(0), u16le(0)]);
+  return Buffer.concat([
+    Buffer.from('MPF\0II*\0', 'latin1'),
+    u32le(8),
+    u16le(3),
+    entry(0xb000, 7, 4, Buffer.from('0100', 'latin1')),
+    entry(0xb001, 4, 1, u32le(2)),
+    entry(0xb002, 7, 32, u32le(indexAt)),
+    u32le(0),
+    image(0x20030000, firstSize, 0), // the representative, baseline image
+    image(0x00020000, secondSize, second),
+  ]);
+}
+
+/** A made MPO and its two images exactly as they lie in it. */
+export interface MadeMpo {
+  /** The whole file. */
+  file: Buffer;
+  left: Buffer;
+  right: Buffer;
+}
+
+/**
+ * Two 1x1 JPEGs back to back: the left eye with EXIF (Make `AIM Corp`, Model `3D-1`, and a thumbnail JPEG of its own) and an MPF
+ * index, the right eye with none. The left comes first, as in a camera's file.
+ */
+export function makeMpo(): MadeMpo {
+  const right = commentedJpeg('right');
+  const thumbnail = commentedJpeg('thumb');
+  const body = commentedJpeg('left').subarray(2); // everything after the SOI
+  const exif = jpegSegment(0xe1, exifWithThumbnail('AIM Corp', '3D-1', thumbnail));
+  const withIndex = (second: number): Buffer =>
+    Buffer.concat([Buffer.from([0xff, 0xd8]), exif, jpegSegment(0xe2, mpfIndex(0, right.length, second)), body]);
+  const sized = withIndex(0);
+  // The index counts from the MPF header (after `ff e2`, the length and `MPF\0`), which lies after SOI and the EXIF segment.
+  const mpfHeaderAt = 2 + exif.length + 4 + 4;
+  const left = withIndex(sized.length - mpfHeaderAt);
+  return { file: Buffer.concat([left, right]), left, right };
+}
+
+/** Writes an MPO named `file` and returns its two images. */
+export async function writeMpo(file: string): Promise<MadeMpo> {
+  const mpo = makeMpo();
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, mpo.file);
+  return mpo;
 }

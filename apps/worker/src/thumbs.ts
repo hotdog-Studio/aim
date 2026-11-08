@@ -10,8 +10,8 @@ import { thumbPath } from '@aim/core/media';
 import type { MediaKind } from '@aim/core/media';
 import type { Bus } from './bus.ts';
 import { jobLogger } from './context.ts';
-import { getExiftool } from './dates.ts';
 import { messageOf } from './errors.ts';
+import { extractPreview, orientationOf, UPRIGHT } from './previews.ts';
 import { commandExists, run } from './sys.ts';
 
 export interface ThumbInput {
@@ -44,23 +44,6 @@ export interface ThumbsDeps {
 const DEFAULT_SIZE = 160;
 const DEFAULT_CONCURRENCY = 2;
 const WEBP_QUALITY = 60;
-/**
- * EXIF orientation → whether to mirror the image left to right and the clockwise turn after it
- * that shows it upright. sharp mirrors first and then turns, whatever the call order (its typings
- * say otherwise). Observed with sharp 0.35.5; re-check on a sharp bump: thumbs.test.ts pins that
- * order ("sharp, as the UPRIGHT table relies on it") and checks this table against libvips' own
- * auto-orient.
- */
-const UPRIGHT: ReadonlyMap<number, { flop: boolean; angle: number }> = new Map([
-  [1, { flop: false, angle: 0 }],
-  [2, { flop: true, angle: 0 }],
-  [3, { flop: false, angle: 180 }],
-  [4, { flop: true, angle: 180 }],
-  [5, { flop: true, angle: 270 }],
-  [6, { flop: false, angle: 90 }],
-  [7, { flop: true, angle: 90 }],
-  [8, { flop: false, angle: 270 }],
-]);
 /**
  * ffmpeg at `-ss 1` answers in well under a second on healthy media. Well inside the SIGTERM
  * grace (30 s): the two runs in flight at a shutdown must not hold a landed job until the drain
@@ -140,26 +123,6 @@ async function fromImage(src: string, out: string, size: number): Promise<string
   }
 }
 
-/** The file's EXIF Orientation (1–8); its embedded preview is stored as the sensor saw it. */
-async function orientationOf(src: string): Promise<number | undefined> {
-  try {
-    const { Orientation } = await getExiftool().read(src, { readArgs: ['-fast'] });
-    return typeof Orientation === 'number' ? Orientation : undefined;
-  } catch {
-    return undefined; // unreadable tags: the preview's own orientation, if any, is used
-  }
-}
-
-async function extracted(tag: 'PreviewImage' | 'ThumbnailImage', src: string, dest: string): Promise<boolean> {
-  try {
-    await rm(dest, { force: true }); // exiftool will not write over an existing file
-    await getExiftool().extractBinaryTag(tag, src, dest);
-    return true;
-  } catch {
-    return false; // no such tag (exiftool reports "0 output files created"), or unreadable
-  }
-}
-
 /**
  * The camera's embedded JPEG, so no RAW (or HEVC) decoding is needed: `PreviewImage`, else (none,
  * or one sharp cannot decode) the smaller `ThumbnailImage`, turned upright by the file's own
@@ -170,7 +133,7 @@ async function fromPreview(src: string, out: string, size: number): Promise<void
   const temp = `${out}.preview`;
   let undecodable: unknown;
   const fromTag = async (tag: 'PreviewImage' | 'ThumbnailImage'): Promise<boolean> => {
-    if (!(await extracted(tag, src, temp))) return false;
+    if (!(await extractPreview(tag, src, temp))) return false;
     try {
       await writeWebp(await readFile(temp), out, size, await orientationOf(src));
       return true;
