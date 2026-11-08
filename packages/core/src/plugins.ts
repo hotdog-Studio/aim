@@ -33,6 +33,11 @@ export interface FileResult { file: MediaFile; status: 'done' | 'skipped' | 'fai
  */
 export const READ_ERROR_PREFIX = 'read error: ';
 export interface TestResult { ok: boolean; message: string; warning?: string }
+/**
+ * What an instance that ran earlier in the job reported for one file (R591): its instance id, the status and where it put the file.
+ * An exporter that describes the job's destinations (the webhook, the script, the manifest) reads these through `ExportContext.earlierResults`.
+ */
+export interface EarlierResult { exporter_id: string; status: 'done' | 'skipped' | 'failed'; location?: string; verified?: boolean; error?: string }
 export interface ExportContext {
   jobId: number; volume: { id: string; label?: string; nickname?: string }; workDir: string; bytesTotal: number; wantSha1: boolean;
   cancelled(): boolean; progress(bytes: number, currentFile?: string): void; log(level: 'info' | 'warn' | 'error', line: string): void;
@@ -55,6 +60,12 @@ export interface ExportContext {
    * A context a drop-in builds for itself may omit it; `cancelled()` always answers.
    */
   signal?: AbortSignal;
+  /**
+   * What the instances that ran before this one in the job reported for `file` (R591), in the order they ran; this instance's own
+   * results are not included. Empty for the first instance, and for a file no earlier instance took. A context a drop-in builds for
+   * itself may answer `[]`.
+   */
+  earlierResults(file: MediaFile): readonly EarlierResult[];
 }
 export interface Exporter {
   validate(ctx?: Pick<ExportContext, 'bytesTotal'>): Promise<string[]>;
@@ -80,7 +91,13 @@ export interface ExporterType<C extends z.ZodType = z.ZodType> { pluginKind: 'ex
    * kind it does not take and owes no result for it; a file no instance of the job takes is skipped as `not_taken`.
    */
   takes?: readonly MediaKind[];
-  supportsTest?: boolean; create(instanceId: string, config: z.infer<C>): Exporter }
+  supportsTest?: boolean; create(instanceId: string, config: z.infer<C>): Exporter;
+  /**
+   * Optional (R588): problems with a config that passed its schema, judged against the settings being saved (the script exporter's
+   * script must be under the scripts folder). Called by `POST /settings/validate` for every instance of the type; empty when all is
+   * well. May answer asynchronously.
+   */
+  validate?(config: z.infer<C>, settings: AppSettings): SourceConfigProblem[] | Promise<SourceConfigProblem[]> }
 /**
  * What a transform yields besides files (R537): `{ path, role: 'sidecar' }` is a sidecar of the file it was given, not media. The stage
  * records it on that file's `derivedSidecars`; it is never exported as a file of its own. `path` must exist when it is yielded.
@@ -188,7 +205,8 @@ function isPluginOfKind(x: unknown, kind: string): boolean {
     && typeof config === 'object' && config !== null && typeof config.safeParse === 'function'
     && typeof o.create === 'function';
 }
-export function isExporterType(x: unknown): x is ExporterType { return isPluginOfKind(x, 'exporter'); }
+/** An exporter type may also have a `validate` hook, a function when present (R588). */
+export function isExporterType(x: unknown): x is ExporterType { return isPluginOfKind(x, 'exporter') && hasOptionalFunction(x, 'validate'); }
 /** A transformer type may also have a `validate` hook, a function when present. */
 export function isTransformerType(x: unknown): x is TransformerType {
   return isPluginOfKind(x, 'transformer') && hasOptionalFunction(x, 'validate') && hasValidGroups(x);

@@ -25,6 +25,11 @@ describe('plugin type guards', () => {
     delete rest.create;
     expect(isExporterType(rest)).toBe(false);
   });
+  it('accepts an exporter type with a validate hook, sync or async, and refuses one whose validate is not a function (R588)', () => {
+    expect(isExporterType({ ...exporter, validate: () => [] })).toBe(true);
+    expect(isExporterType({ ...exporter, validate: async () => [] })).toBe(true);
+    expect(isExporterType({ ...exporter, validate: 'yes' })).toBe(false);
+  });
   it('checks pluginKind per guard', () => {
     expect(isTransformerType(exporter)).toBe(false);
     expect(isNotifierType({ ...exporter, pluginKind: 'notifier' })).toBe(true);

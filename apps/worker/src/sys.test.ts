@@ -328,6 +328,24 @@ describe('stream', () => {
     expect((err as Error).message).toBe('definitely-not-here not found');
   });
 
+  it('writes stdin to the child and closes it (R589); a string and bytes alike', async () => {
+    const echo = 'process.stdin.pipe(process.stdout)';
+    const text = await lines(echo, { stdin: '{"a":"é"}\nsecond' });
+    expect(text.out).toEqual(['{"a":"é"}', 'second']);
+    const bytes = await lines(echo, { stdin: new TextEncoder().encode('raw bytes\n') });
+    expect(bytes.out).toEqual(['raw bytes']);
+  });
+
+  it('gives a child that was given no stdin a closed one', async () => {
+    const { out } = await lines('process.stdin.on("end", () => console.log("closed")); process.stdin.resume()');
+    expect(out).toEqual(['closed']);
+  });
+
+  it('does not fail on a child that exits without reading a large stdin', async () => {
+    const { result } = await lines('process.exit(0)', { stdin: 'x'.repeat(4 * 1024 * 1024) });
+    expect(result.code).toBe(0);
+  });
+
   it('never uses a shell, and overlays env and cwd', async () => {
     const dir = process.cwd();
     const { out } = await lines('console.log(process.argv[1], process.env.AIM_T102, process.cwd())', { env: { AIM_T102: 'x' }, cwd: dir });

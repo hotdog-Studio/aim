@@ -1,5 +1,6 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import type { ChildProcess } from 'node:child_process';
+import type { ChildProcess, ChildProcessByStdio } from 'node:child_process';
+import type { Readable, Writable } from 'node:stream';
 import { readdirSync, readFileSync } from 'node:fs';
 import { access } from 'node:fs/promises';
 import path from 'node:path';
@@ -110,6 +111,8 @@ export interface StreamOptions {
   stderrTailLines?: number;
   /** Resolve with the exit code instead of rejecting on a non-zero one. */
   allowNonZero?: boolean;
+  /** Written to the child's stdin, which is then closed (R589); absent, the child's stdin is closed at once (`'ignore'`). */
+  stdin?: string | Uint8Array;
 }
 
 export interface StreamResult {
@@ -273,13 +276,18 @@ async function realStream(cmd: string, args: string[], opts: StreamOptions = {})
   return new Promise((resolve, reject) => {
     const tail: string[] = [];
     const keep = opts.stderrTailLines ?? DEFAULT_STDERR_TAIL;
-    const child = spawn(cmd, args, {
+    const child: ChildProcessByStdio<Writable | null, Readable, Readable> = spawn(cmd, args, {
       cwd: opts.cwd,
       env: { ...process.env, ...opts.env },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [opts.stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
       windowsHide: true,
       detached: GROUPS,
-    });
+    }) as ChildProcessByStdio<Writable | null, Readable, Readable>;
+    if (opts.stdin !== undefined) {
+      // A child that exits without reading its input closes the pipe (EPIPE): that is its exit code's business, not an error here.
+      child.stdin?.on('error', () => {});
+      child.stdin?.end(opts.stdin);
+    }
     const out = new LineSplitter((line) => opts.onStdoutLine?.(line));
     const err = new LineSplitter((line) => {
       if (line.trim() !== '') {

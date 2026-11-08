@@ -3,7 +3,7 @@ import { jobLog } from '@aim/core/db';
 import type { Db, VolumeRow } from '@aim/core/db';
 import { cardDirOf, renderTemplate, wallClockFromEpoch, wallClockFromIso } from '@aim/core/layout';
 import type { TokenContext, WallClock } from '@aim/core/layout';
-import type { ExportContext, MediaFile } from '@aim/core/plugins';
+import type { EarlierResult, ExportContext, MediaFile } from '@aim/core/plugins';
 import type { Bus, LogLevel } from './bus.ts';
 import type { CancelToken } from './jobs.ts';
 
@@ -80,6 +80,8 @@ export interface ExportContextArgs {
   /** AIM's version (`APP_VERSION`): the context's `appVersion`. */
   appVersion: string;
   seqOf: (file: MediaFile) => number;
+  /** What the instances that ran before this one reported for a file (R591): the context's `earlierResults`. */
+  earlierResults: (file: MediaFile) => readonly EarlierResult[];
   /** Per-chunk byte deltas from the exporter, with the file being moved. */
   onProgress: (bytes: number, current?: string) => void;
 }
@@ -108,6 +110,7 @@ export function makeExportContext(args: ExportContextArgs): ExportContext {
     log: jobLogger(args.db, args.bus, args.jobId),
     render: (template, file) => renderTemplate(template, tokenContext(file)),
     tokenContext,
+    earlierResults: args.earlierResults,
     tz: args.tz,
     host: args.host,
     appVersion: args.appVersion,

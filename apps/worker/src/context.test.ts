@@ -125,6 +125,7 @@ describe('makeExportContext', () => {
       host: 'ingest-01',
       appVersion: '1.13.0',
       seqOf: () => 3,
+      earlierResults: () => [{ exporter_id: 'nas', status: 'done', location: '/nas/A.JPG' }],
       onProgress: (bytes, current) => progress.push([bytes, current]),
     });
     expect(ctx).toMatchObject({
@@ -150,6 +151,7 @@ describe('makeExportContext', () => {
     expect(db.select().from(jobLog).all().map((r) => r.line)).toEqual(['hello']);
     expect(ctx.tokenContext(file)).toMatchObject({ job: 7, card: 'Card A', label: 'CARD_A', seq: 3, imported });
     expect(ctx.render('{card} {seq} {label}', file)).toBe('Card A 0003 CARD_A');
+    expect(ctx.earlierResults(file)).toEqual([{ exporter_id: 'nas', status: 'done', location: '/nas/A.JPG' }]);
     db.sqlite.close();
   });
 });

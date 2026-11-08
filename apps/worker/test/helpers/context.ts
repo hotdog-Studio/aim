@@ -3,7 +3,7 @@ import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { renderTemplate, wallClockFromEpoch } from '@aim/core/layout';
-import type { ExportContext, MediaFile } from '@aim/core/plugins';
+import type { EarlierResult, ExportContext, MediaFile } from '@aim/core/plugins';
 import { tokenContextFor } from '../../src/context.ts';
 
 export interface TestContextOptions {
@@ -17,6 +17,11 @@ export interface TestContextOptions {
   /** The context's `host` (`test-host` by default) and `appVersion` (`0.0.0-test`). */
   host?: string;
   appVersion?: string;
+  /**
+   * What `earlierResults(file)` answers (R591): a function of the file, or a Map by `fileRowId`. Absent, the file has no earlier
+   * results (the instance is the first of its job).
+   */
+  earlierResults?: ((file: MediaFile) => readonly EarlierResult[]) | ReadonlyMap<number, readonly EarlierResult[]>;
 }
 
 export type TestExportContext = ExportContext & {
@@ -28,6 +33,11 @@ export type TestExportContext = ExportContext & {
   /** Removes the temp `workDir`. */
   cleanup(): Promise<void>;
 };
+
+function earlierOf(source: TestContextOptions['earlierResults'], file: MediaFile): readonly EarlierResult[] {
+  if (source === undefined) return [];
+  return typeof source === 'function' ? source(file) : (source.get(file.fileRowId) ?? []);
+}
 
 /**
  * An ExportContext for exporter tests: volume `fake-test` (card `TEST`), a fresh
@@ -74,6 +84,7 @@ export function makeTestContext(opts: TestContextOptions = {}): TestExportContex
     },
     render: (template, file) => renderTemplate(template, tokenContext(file)),
     tokenContext,
+    earlierResults: (file) => earlierOf(opts.earlierResults, file),
     tz,
     host: opts.host ?? 'test-host',
     appVersion: opts.appVersion ?? '0.0.0-test',

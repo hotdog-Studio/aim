@@ -4,7 +4,7 @@ import path from 'node:path';
 import { exportResults } from '@aim/core/db';
 import type { ExportResultRow } from '@aim/core/db';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
-import type { ExportContext, Exporter, FileResult, MediaFile } from '@aim/core/plugins';
+import type { EarlierResult, ExportContext, Exporter, FileResult, MediaFile } from '@aim/core/plugins';
 import type { ExporterInstance } from '@aim/core/settings';
 import { makeExportContext } from '../context.ts';
 import { invalidSettings, messageOf } from '../errors.ts';
@@ -257,7 +257,7 @@ async function prepare(
   let ready: Ready;
   try {
     const exporter = type.create(instance.id, parsed.data);
-    const ctx = jobContext(st, card, bytesTotal, (bytes, current) => st.progress.bytes(instance.id, bytes, current));
+    const ctx = jobContext(st, card, bytesTotal, (bytes, current) => st.progress.bytes(instance.id, bytes, current), instance.id);
     ready = { exporter, ctx, local: type.producesLocalCopy === true };
   } catch (e) {
     return messageOf(e);
@@ -275,12 +275,48 @@ async function validationProblem({ exporter, ctx }: Ready): Promise<string | und
   }
 }
 
-/** The context a plugin gets in this job: an exporter instance, or the transform stage. */
+/**
+ * The file each recorded result row is about (a derived file shares its source's row, and its location carries the variant, so the
+ * row alone cannot tell them apart). Rows seeded by a retry are not here, and are not an earlier instance's result of this job.
+ */
+const rowFiles = new WeakMap<ExportResultRow, MediaFile>();
+
+/** A row's result as a later instance reads it: the location without the variant prefix the importer stores (R127, R143). */
+function earlierOf(row: ExportResultRow, file: MediaFile): EarlierResult[] {
+  // The columns are nullable in the schema only; the importer always writes both.
+  if (row.exporter_id === null || row.status === null) return [];
+  const prefix = file.variant === undefined ? '' : `${file.variant}:`;
+  const location = row.location?.slice(prefix.length) ?? '';
+  return [
+    {
+      exporter_id: row.exporter_id,
+      status: row.status as EarlierResult['status'],
+      ...(location === '' ? {} : { location }),
+      ...(row.verified === null ? {} : { verified: row.verified !== 0 }),
+      ...(row.error === null ? {} : { error: row.error }),
+    },
+  ];
+}
+
+/**
+ * `ExportContext.earlierResults` (R591): the results of the instances that ran before `instanceId` in this job for a file, from the
+ * rows the importer holds in memory. Instances run strictly in order, so every row but the instance's own is an earlier one.
+ */
+function earlierResultsFor(st: JobState, instanceId?: string): (file: MediaFile) => readonly EarlierResult[] {
+  const rows = new Map(st.pending.map((p) => [p.rowId, p]));
+  return (file) =>
+    (rows.get(file.fileRowId)?.results ?? [])
+      .filter((row) => row.exporter_id !== instanceId && rowFiles.get(row) === file)
+      .flatMap((row) => earlierOf(row, file));
+}
+
+/** The context a plugin gets in this job: an exporter instance (`instanceId`, whose own results `earlierResults` leaves out), or the transform stage. */
 export function jobContext(
   st: JobState,
   card: MountedCard,
   bytesTotal: number,
   onProgress: (bytes: number, current?: string) => void,
+  instanceId?: string,
 ): ExportContext {
   const seqs = new Map(st.pending.map((p) => [p.rowId, p.seq]));
   return makeExportContext({
@@ -298,6 +334,7 @@ export function jobContext(
     host: st.deps.host ?? hostname(),
     appVersion: st.deps.appVersion ?? 'dev',
     seqOf: (file) => seqs.get(file.fileRowId) ?? 0,
+    earlierResults: earlierResultsFor(st, instanceId),
     onProgress,
   });
 }
@@ -348,7 +385,7 @@ async function consume(
 function resultRow(st: JobState, item: Item, instanceId: string, r: Omit<FileResult, 'file'>): ExportResultRow {
   const { variant } = item.file;
   const location = variant === undefined ? r.location : `${variant}:${r.location ?? ''}`;
-  return {
+  const row: ExportResultRow = {
     job_id: st.job.id,
     file_rowid: item.p.rowId,
     exporter_id: instanceId,
@@ -357,6 +394,8 @@ function resultRow(st: JobState, item: Item, instanceId: string, r: Omit<FileRes
     verified: r.verified === undefined ? null : Number(r.verified),
     error: r.error ?? null,
   };
+  rowFiles.set(row, item.file);
+  return row;
 }
 
 function recordResult(

@@ -209,6 +209,26 @@ describe('PluginRegistry', () => {
     expect(validate).toHaveBeenCalledWith({ dir: '/a' }, settings);
   });
 
+  it('asks an exporter type to validate a config that passed its schema, with the settings being saved (R588)', async () => {
+    const reg = new PluginRegistry();
+    const validate = vi.fn((config: { path: string }) => [{ path: 'path', message: `no ${config.path}` }]);
+    reg.register({ ...sampleExporter, validate });
+    const settings = AppSettingsSchema.parse({});
+    expect(await reg.validateInstanceConfig('exporter', 'sample', { path: '/a' }, settings)).toEqual([{ path: 'path', message: 'no /a' }]);
+    expect(validate).toHaveBeenCalledWith({ path: '/a', depth: expect.anything() }, settings);
+    // Not asked without settings, nor for a config the schema refused; a throw is a problem of the config as a whole.
+    validate.mockClear();
+    expect(await reg.validateInstanceConfig('exporter', 'sample', { path: '/a' })).toEqual([]);
+    expect(await reg.validateInstanceConfig('exporter', 'sample', { path: '' }, settings)).toEqual([expect.objectContaining({ path: 'path' })]);
+    expect(validate).not.toHaveBeenCalled();
+    validate.mockImplementation(() => {
+      throw new Error('boom');
+    });
+    expect(await reg.validateInstanceConfig('exporter', 'sample', { path: '/a' }, settings)).toEqual([
+      { path: '', message: 'Could not be checked: boom' },
+    ]);
+  });
+
   it('does not ask a source type to validate a config its schema refused, or without settings', async () => {
     const reg = new PluginRegistry();
     const validate = vi.fn(() => [{ path: 'dir', message: 'never' }]);

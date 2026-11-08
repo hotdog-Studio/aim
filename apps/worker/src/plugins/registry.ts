@@ -93,8 +93,8 @@ export class PluginRegistry {
   }
 
   /**
-   * Issues from the type's config schema, paths relative to the config object. A source or
-   * transformer type's own `validate` hook is asked too, once the config passed its schema and when
+   * Issues from the type's config schema, paths relative to the config object. A source, exporter or
+   * transformer type's own `validate` hook is asked too (R588), once the config passed its schema and when
    * the settings being saved are given (R491, R533), and awaited when it answers asynchronously; one
    * that throws or rejects is a problem of the config as a whole, never an error.
    */
@@ -113,7 +113,7 @@ export class PluginRegistry {
         message: i.message,
       }));
     }
-    if ((t.pluginKind !== 'source' && t.pluginKind !== 'transformer') || t.validate === undefined || settings === undefined) return [];
+    if (t.pluginKind === 'notifier' || t.validate === undefined || settings === undefined) return [];
     try {
       return problemsOf(await t.validate(result.data, settings));
     } catch (err) {
