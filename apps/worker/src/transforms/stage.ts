@@ -61,17 +61,22 @@ export function appliesTo(instance: TransformInstance, file: MediaFile): boolean
  * (R125), so a throw is that file's failure and its original flows on; a type that takes groups
  * (R538) gets one call per group of the files its instance applies to, and a throw fails the
  * whole group. With nothing to do, `files` itself comes back and the work dir is never touched.
+ *
+ * `originalOnly` holds the `fileRowId`s of the files a retry exports as the originals they are (O10: a merged group's first file and
+ * its members): a type that takes groups forms none over them and so neither merges them again nor calls the plugin for them, as for a
+ * file the instance does not apply to; a type that takes single files still applies to them.
  */
 export async function runTransforms(
   instances: TransformInstance[],
   registry: PluginRegistry,
   files: MediaFile[],
   ctx: ExportContext,
+  originalOnly: ReadonlySet<number> = new Set(),
 ): Promise<TransformOutcome> {
   const outcome: TransformOutcome = { files, failures: [], broken: [] };
   for (const instance of instances) {
     if (ctx.cancelled()) break;
-    if (instance.enabled) outcome.files = await runInstance(instance, registry, outcome, ctx);
+    if (instance.enabled) outcome.files = await runInstance(instance, registry, outcome, ctx, originalOnly);
   }
   return outcome;
 }
@@ -100,6 +105,7 @@ async function runInstance(
   registry: PluginRegistry,
   outcome: TransformOutcome,
   ctx: ExportContext,
+  originalOnly: ReadonlySet<number>,
 ): Promise<MediaFile[]> {
   const { files } = outcome;
   const input = files.filter((f) => appliesTo(instance, f));
@@ -123,7 +129,7 @@ async function runInstance(
     warned: false,
     grouped: groups !== undefined,
   };
-  for (const unit of unitsOf(input, groups, instance)) {
+  for (const unit of unitsOf(input, groups, instance, originalOnly)) {
     if (ctx.cancelled()) break;
     if (!(await runUnit(run, unit))) break;
   }
@@ -138,11 +144,19 @@ async function runInstance(
 
 /**
  * What the transform is called with, one call each: a file, or for a grouped type a group (R538). A group is formed from
- * originals alone: a file an earlier instance derived is never a member.
+ * originals alone: a file an earlier instance derived is never a member, nor is one a retry exports as it is (`originalOnly`, O10).
  */
-function unitsOf(input: MediaFile[], groups: TransformerType['groups'], instance: TransformInstance): MediaFile[][] {
+function unitsOf(
+  input: MediaFile[],
+  groups: TransformerType['groups'],
+  instance: TransformInstance,
+  originalOnly: ReadonlySet<number>,
+): MediaFile[][] {
   if (groups === undefined) return input.map((f) => [f]);
-  return formGroups(input.filter((f) => f.derivedFrom === undefined), resolveGroup(groups, instance.group));
+  return formGroups(
+    input.filter((f) => f.derivedFrom === undefined && !originalOnly.has(f.fileRowId)),
+    resolveGroup(groups, instance.group),
+  );
 }
 
 function failFile(outcome: TransformOutcome, instance: TransformInstance, file: MediaFile, error: string): void {

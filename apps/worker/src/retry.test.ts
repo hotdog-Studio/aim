@@ -17,8 +17,7 @@ import type { TestWorker } from '../test/harness.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
 import { folderExporter } from './exporters/folder.ts';
 import type { FolderConfigSchema } from './exporters/folder.ts';
-import { indexMember } from './importer/state.ts';
-import type { JobState, RetryPlan } from './importer/state.ts';
+import type { RetryPlan } from './importer/state.ts';
 import { planRetry, requestRetry } from './retry.ts';
 
 const DCIM = 'DCIM/100MSDCF';
@@ -625,7 +624,7 @@ describe('retry on a camera whose two slots hold one relpath (R163)', () => {
   });
 });
 
-describe('the members a retry finds for a merged first row (E-1)', () => {
+describe('the members a retry plans for a merged first row (O10)', () => {
   interface Member {
     relpath: string;
     /** The merged file as the row names it, named as the shipped mergers name theirs (`IMG_1.hdr.jpg`). */
@@ -636,79 +635,143 @@ describe('the members a retry finds for a merged first row (E-1)', () => {
     checksum?: string;
   }
 
-  /** A job whose failed rows are `failed` and whose merged rows are `members`, planned against the database alone. */
-  function planFor(failed: string[], members: Member[]): RetryPlan['files'] {
+  /** A row the job failed: a relpath alone is 1 byte at mtime 1; a triple is its relpath, size and mtime. */
+  type Failed = string | [string, number, number];
+
+  interface Planned {
+    files: RetryPlan['files'];
+    /** The id of the member row (or the failed row) a relpath was inserted as. */
+    rowId: (relpath: string) => number;
+  }
+
+  /**
+   * A job whose failed rows are `failed` (each failed at the `nas` instance, plus a `landed` one that did `landed` for the first
+   * failed row) and whose merged rows are `members`, planned against the database alone.
+   */
+  function planFor(failed: Failed[], members: Member[], options: { landed?: boolean; later?: Failed[]; laterLanded?: string[] } = {}): Planned {
     const db = openDb(':memory:');
     try {
       migrateDb(db);
       db.insert(volumes).values({ id: 'v1' }).run();
+      const ids = new Map<string, number>();
       const job = db.insert(jobs).values({ volume_id: 'v1', status: 'partial' }).returning({ id: jobs.id }).get();
-      for (const relpath of failed) {
-        const row = db.insert(jobFiles).values({ job_id: job.id, relpath, size: 1, mtime: 1, status: 'failed' }).returning({ id: jobFiles.id }).get();
+      for (const [i, entry] of failed.entries()) {
+        const [relpath, size, mtime] = typeof entry === 'string' ? [entry, 1, 1] : entry;
+        const row = db.insert(jobFiles).values({ job_id: job.id, relpath, size, mtime, status: 'failed' }).returning({ id: jobFiles.id }).get();
+        ids.set(relpath, row.id);
         db.insert(exportResults).values({ job_id: job.id, file_rowid: row.id, exporter_id: 'nas', status: 'failed', error: 'x' }).run();
+        if (options.landed === true && i === 0) {
+          db.insert(exportResults).values({ job_id: job.id, file_rowid: row.id, exporter_id: 'cloud', status: 'done', location: 'merged:/cloud/x' }).run();
+        }
       }
       for (const { relpath, into, head, checksum } of members) {
-        db.insert(jobFiles).values({ job_id: job.id, relpath, size: 2, mtime: 3, status: 'skipped', reason: 'merged', error: into, merged_head: head, checksum }).run();
+        const row = db
+          .insert(jobFiles)
+          .values({ job_id: job.id, relpath, size: 2, mtime: 3, status: 'skipped', reason: 'merged', error: into, merged_head: head, checksum })
+          .returning({ id: jobFiles.id })
+          .get();
+        ids.set(relpath, row.id);
       }
-      return planRetry(db, job.id, defaultSettings()).files;
+      let target = job.id;
+      if (options.later !== undefined) {
+        // A retry of the job: the rows it kept, as that job's own (not merged) rows.
+        const retry = db.insert(jobs).values({ volume_id: 'v1', status: 'partial', retry_of: job.id }).returning({ id: jobs.id }).get();
+        for (const entry of options.later) {
+          const [relpath, size, mtime] = typeof entry === 'string' ? [entry, 1, 1] : entry;
+          const failedAgain = !(options.laterLanded ?? []).includes(relpath);
+          const row = db.insert(jobFiles).values({ job_id: retry.id, relpath, size, mtime, status: failedAgain ? 'failed' : 'imported' }).returning({ id: jobFiles.id }).get();
+          ids.set(`retry:${relpath}`, row.id);
+          db.insert(exportResults).values({ job_id: retry.id, file_rowid: row.id, exporter_id: 'nas', status: failedAgain ? 'failed' : 'done', error: failedAgain ? 'y' : null }).run();
+        }
+        target = retry.id;
+      }
+      return { files: planRetry(db, target, defaultSettings()).files, rowId: (relpath) => ids.get(relpath)! };
     } finally {
       db.sqlite.close();
     }
   }
 
-  function planned(failed: string[], members: Member[]): Array<[string, number | undefined, string[] | undefined]> {
-    return planFor(failed, members).map((f) => [f.relpath, f.merged, f.mergedFiles?.map((m) => m.relpath)]);
-  }
+  /** A plan as [relpath, members, memberOf]. */
+  const shape = (files: RetryPlan['files']): Array<[string, number | undefined, string | undefined]> => files.map((f) => [f.relpath, f.members, f.memberOf]);
 
   const hdr = (relpath: string, head: string | null): Member => ({ relpath, into: 'D/IMG_0001.hdr.jpg (hdr)', head });
 
-  it('gives the group to the JPEG first file, not to the RAW of the same stem that failed too', () => {
-    expect(planned(['D/IMG_0001.ARW', 'D/IMG_0001.JPG'], [hdr('D/IMG_0002.JPG', 'D/IMG_0001.JPG'), hdr('D/IMG_0003.JPG', 'D/IMG_0001.JPG')])).toEqual([
+  it('plans the members right after the JPEG first file, not after the RAW of the same stem that failed too', () => {
+    const { files } = planFor(['D/IMG_0001.ARW', 'D/IMG_0001.JPG'], [hdr('D/IMG_0002.JPG', 'D/IMG_0001.JPG'), hdr('D/IMG_0003.JPG', 'D/IMG_0001.JPG')]);
+    expect(shape(files)).toEqual([
       ['D/IMG_0001.ARW', undefined, undefined],
-      ['D/IMG_0001.JPG', 2, ['D/IMG_0002.JPG', 'D/IMG_0003.JPG']],
+      ['D/IMG_0001.JPG', 2, undefined],
+      ['D/IMG_0002.JPG', undefined, 'D/IMG_0001.JPG'],
+      ['D/IMG_0003.JPG', undefined, 'D/IMG_0001.JPG'],
     ]);
   });
 
-  it('gives it to a RAW first file, not to the JPEG that shares its stem', () => {
-    expect(planned(['D/IMG_0001.ARW', 'D/IMG_0001.JPG'], [hdr('D/IMG_0002.ARW', 'D/IMG_0001.ARW'), hdr('D/IMG_0003.ARW', 'D/IMG_0001.ARW')])).toEqual([
-      ['D/IMG_0001.ARW', 2, ['D/IMG_0002.ARW', 'D/IMG_0003.ARW']],
+  it('plans them after a RAW first file, not after the JPEG that shares its stem', () => {
+    const { files } = planFor(['D/IMG_0001.ARW', 'D/IMG_0001.JPG'], [hdr('D/IMG_0002.ARW', 'D/IMG_0001.ARW'), hdr('D/IMG_0003.ARW', 'D/IMG_0001.ARW')]);
+    expect(shape(files)).toEqual([
+      ['D/IMG_0001.ARW', 2, undefined],
+      ['D/IMG_0002.ARW', undefined, 'D/IMG_0001.ARW'],
+      ['D/IMG_0003.ARW', undefined, 'D/IMG_0001.ARW'],
       ['D/IMG_0001.JPG', undefined, undefined],
     ]);
   });
 
-  it('counts the largest of the merges one first file carried, and finds none for a member row from before migration 0011', () => {
+  it('plans a member as a file of its own: its row, its size and mtime, the first file’s instances, nothing landed', () => {
+    const planned = planFor(['D/IMG_0001.JPG'], [{ ...hdr('D/IMG_0002.JPG', 'D/IMG_0001.JPG'), checksum: 'abc123' }], { landed: true });
+    const [head, member] = planned.files;
+    expect(head).toMatchObject({ fileRowId: planned.rowId('D/IMG_0001.JPG'), size: 1, mtime: 1, instances: ['nas'], landed: ['cloud'] });
+    expect(head!.landedResults.map((r) => [r.exporter_id, r.status])).toEqual([['cloud', 'done']]);
+    // `fileRowId` is the member's own row, so the retry's row carries that row's checksum.
+    expect(member).toEqual({
+      fileRowId: planned.rowId('D/IMG_0002.JPG'),
+      relpath: 'D/IMG_0002.JPG',
+      size: 2,
+      mtime: 3,
+      instances: ['nas'],
+      landed: [],
+      landedResults: [],
+      memberOf: 'D/IMG_0001.JPG',
+    });
+    expect(member!.instances).not.toBe(head!.instances);
+  });
+
+  it('plans the members of every merge one first file carried, once each', () => {
     const members = [
       hdr('D/IMG_0002.JPG', 'D/IMG_0001.JPG'),
       { relpath: 'D/IMG_0002.JPG', into: 'D/IMG_0001.panorama.jpg (panorama)', head: 'D/IMG_0001.JPG' },
       { relpath: 'D/IMG_0003.JPG', into: 'D/IMG_0001.panorama.jpg (panorama)', head: 'D/IMG_0001.JPG' },
     ];
-    expect(planned(['D/IMG_0001.JPG'], members)).toEqual([['D/IMG_0001.JPG', 2, ['D/IMG_0002.JPG', 'D/IMG_0003.JPG']]]);
-    expect(planned(['D/IMG_0001.JPG'], [hdr('D/IMG_0002.JPG', null)])).toEqual([['D/IMG_0001.JPG', undefined, undefined]]);
-  });
-
-  it("carries a member row's checksum into the plan when it has one (M-7)", () => {
-    const members = [{ ...hdr('D/IMG_0002.JPG', 'D/IMG_0001.JPG'), checksum: 'abc123' }, hdr('D/IMG_0003.JPG', 'D/IMG_0001.JPG')];
-    expect(planFor(['D/IMG_0001.JPG'], members)[0]?.mergedFiles).toEqual([
-      { relpath: 'D/IMG_0002.JPG', size: 2, mtime: 3, checksum: 'abc123' },
-      { relpath: 'D/IMG_0003.JPG', size: 2, mtime: 3 },
+    expect(shape(planFor(['D/IMG_0001.JPG'], members).files)).toEqual([
+      ['D/IMG_0001.JPG', 2, undefined],
+      ['D/IMG_0002.JPG', undefined, 'D/IMG_0001.JPG'],
+      ['D/IMG_0003.JPG', undefined, 'D/IMG_0001.JPG'],
     ]);
   });
 
-  it('indexes a retried member with the checksum of its original row; none stays none (M-7)', () => {
-    const db = openDb(':memory:');
-    try {
-      migrateDb(db);
-      db.insert(volumes).values({ id: 'v1' }).run();
-      const job = db.insert(jobs).values({ volume_id: 'v1', status: 'partial' }).returning({ id: jobs.id }).get();
-      const st = { deps: { db }, job: { id: job.id, volumeId: 'v1' }, now: () => new Date('2026-11-09T10:00:00Z') } as unknown as JobState;
-      indexMember(st, { relpath: 'D/IMG_0002.JPG', size: 2, mtime: 3, checksum: 'abc123' });
-      indexMember(st, { relpath: 'D/IMG_0003.JPG', size: 2, mtime: 3 });
-      expect(db.select().from(importedFiles).all().map((r) => [r.relpath, r.checksum, r.job_id])).toEqual([
-        ['D/IMG_0002.JPG', 'abc123', job.id],
-        ['D/IMG_0003.JPG', null, job.id],
-      ]);
-    } finally {
-      db.sqlite.close();
-    }
+  it('finds no member for a row from before migration 0011: the first file is retried alone', () => {
+    expect(shape(planFor(['D/IMG_0001.JPG'], [hdr('D/IMG_0002.JPG', null)]).files)).toEqual([['D/IMG_0001.JPG', undefined, undefined]]);
+  });
+
+  it('does not plan a member twice when its own row is retryable: it stays the ordinary retried file, a member of the group', () => {
+    // The member's original was exported too and failed: its row has the member's size and mtime.
+    const { files } = planFor(['D/IMG_0001.JPG', ['D/IMG_0002.JPG', 2, 3]], [hdr('D/IMG_0002.JPG', 'D/IMG_0001.JPG'), hdr('D/IMG_0003.JPG', 'D/IMG_0001.JPG')]);
+    expect(shape(files)).toEqual([
+      ['D/IMG_0001.JPG', 2, undefined],
+      ['D/IMG_0003.JPG', undefined, 'D/IMG_0001.JPG'],
+      ['D/IMG_0002.JPG', undefined, 'D/IMG_0001.JPG'],
+    ]);
+  });
+
+  it('in a retry of a retry, plans the member the first retry did not settle and leaves the one it landed', () => {
+    const members = [hdr('D/IMG_0002.JPG', 'D/IMG_0001.JPG'), hdr('D/IMG_0003.JPG', 'D/IMG_0001.JPG')];
+    // The first retry exported the first file (failed again) and both members, of which IMG_0002 landed and IMG_0003 failed.
+    const { files } = planFor(['D/IMG_0001.JPG'], members, {
+      later: ['D/IMG_0001.JPG', ['D/IMG_0002.JPG', 2, 3], ['D/IMG_0003.JPG', 2, 3]],
+      laterLanded: ['D/IMG_0002.JPG'],
+    });
+    expect(shape(files)).toEqual([
+      ['D/IMG_0001.JPG', 1, undefined],
+      ['D/IMG_0003.JPG', undefined, 'D/IMG_0001.JPG'],
+    ]);
   });
 });

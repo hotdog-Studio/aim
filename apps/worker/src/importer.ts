@@ -21,7 +21,7 @@ import { duplicatesPhase } from './importer/duplicates.ts';
 import { bytesOf, exportPhase, jobContext, sidecarCounter } from './importer/export.ts';
 import { finishPhase } from './importer/finish.ts';
 import { JobProgress, transformPassBytes } from './importer/progress.ts';
-import { shrunkGroupWarnings } from './importer/regroup.ts';
+import { retriedGroupWarnings } from './importer/regroup.ts';
 import { countedFiles, isSupport, keepSidecarSources, leftSupportLine, listsSidecars, markReadError, notifyJob, setPhase, updateJob } from './importer/state.ts';
 import { instancesCopyingAll, instancesLeavingSupport, instancesTaking, skipUntaken } from './importer/takes.ts';
 import type { ImportDeps, JobState, MountedCard, PendingFile } from './importer/state.ts';
@@ -508,7 +508,9 @@ async function transformPhase(st: JobState, card: MountedCard): Promise<void> {
   const inputBytes = bytesOf(files);
   st.progress.beginTransforms(transformPassBytes(transforms, files));
   const ctx = jobContext(st, card, inputBytes, (bytes, current) => st.progress.transformed(bytes, current));
-  const outcome = await runTransforms(transforms, st.deps.plugins, files, ctx);
+  // O10: a retry of a merged group exports the originals, so no grouped transform makes the merge again over them.
+  const originalOnly = new Set(dated.filter((p) => p.retry?.originalOnly === true).map((p) => p.rowId));
+  const outcome = await runTransforms(transforms, st.deps.plugins, files, ctx, originalOnly);
   st.progress.endTransforms();
   if (outcome.files !== files) {
     const byRow = Map.groupBy(outcome.files, (f) => f.fileRowId);
@@ -521,7 +523,7 @@ async function transformPhase(st: JobState, card: MountedCard): Promise<void> {
     const bytes = st.pending.reduce((sum, p) => sum + (p.duplicate === undefined && p.merged === undefined ? bytesOfRow(p) : 0), 0);
     st.progress.totals(countedFiles(st.pending).length, bytes);
   }
-  for (const line of shrunkGroupWarnings(st.deps.plugins, transforms, dated)) st.log('warn', line);
+  for (const line of retriedGroupWarnings(st.deps.plugins, transforms, dated)) st.log('warn', line);
   const nameOf = (id: string): string => transforms.find((t) => t.id === id)?.name ?? id;
   for (const f of outcome.failures) {
     const file = f.variant === undefined ? f.relpath : `${f.relpath} (${f.variant})`;

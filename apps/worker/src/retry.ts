@@ -144,52 +144,103 @@ function enabledInstanceIds(db: Db, jobId: number, app: AppSettings): string[] {
   return resolveSettings(app, parseRules(row?.rules)).exporters.map((i) => i.id);
 }
 
-/** A merged member's dedupe key. */
-interface MemberKey {
+/** A row a merge settled `skipped` / `merged`: a member of the group whose first file's relpath it records (`merged_head`). */
+interface MemberRow {
+  id: number;
   relpath: string;
   size: number;
   mtime: number;
-  /** The checksum its original row holds, if it has one (M-7). */
-  checksum?: string;
 }
 
 /**
- * The members a merge settled `skipped` / `merged` into each retryable row, in `jobId` or a job it retries (R581). A member's row
- * records the relpath of its group's first file (`merged_head`), the file whose row the merged file sits on, so the first row is
- * the retryable row with that very relpath: the merged file's own name (`IMG_1.hdr.jpg`) is not read for it, so a RAW that shares
- * the first file's stem is no match. Of the merges one first file carried the largest counts, and its members' keys come with the
- * count so a retry that lands the first file can index them. A member row from before migration 0011 has no head: not found, and
- * the retry then logs no warn.
+ * The members a merge settled `skipped` / `merged` in `jobId` or a job it retries, by the relpath of their group's first file
+ * (`merged_head`), the file whose row the merged file sits on: the merged file's own name (`IMG_1.hdr.jpg`) is not read for it, so a
+ * RAW that shares the first file's stem is no match. A first file that carried two merges (an HDR, then a panorama) lists the members
+ * of both (O10), each once by its `fileKey`. A member row from before migration 0011 has no head: not found, and the retry is of the
+ * first file alone.
  */
-function mergedMembers(db: Db, jobId: number, rows: JobFileRow[]): Map<number, { count: number; files: MemberKey[] }> {
+function mergedMembers(db: Db, jobId: number): Map<string, MemberRow[]> {
   const named = db
-    .select({ head: jobFiles.merged_head, into: jobFiles.error, relpath: jobFiles.relpath, size: jobFiles.size, mtime: jobFiles.mtime, checksum: jobFiles.checksum })
+    .select({ head: jobFiles.merged_head, id: jobFiles.id, relpath: jobFiles.relpath, size: jobFiles.size, mtime: jobFiles.mtime })
     .from(jobFiles)
     .where(and(inArray(jobFiles.job_id, retryChain(db, jobId)), eq(jobFiles.reason, 'merged'), isNotNull(jobFiles.merged_head)))
+    .orderBy(jobFiles.id)
     .all();
-  const byHead = new Map<string, Map<string, MemberKey[]>>();
-  for (const { head, into, relpath, size, mtime, checksum } of named) {
+  const byHead = new Map<string, Map<string, MemberRow>>();
+  for (const { head, id, relpath, size, mtime } of named) {
     // `merged_head` is not null: the query above selects only rows that have one.
-    const merges = byHead.get(head!) ?? new Map<string, MemberKey[]>();
-    const files = merges.get(into ?? '') ?? [];
-    files.push({ relpath: relpath ?? '', size: size ?? 0, mtime: mtime ?? 0, ...(checksum === null ? {} : { checksum }) });
-    merges.set(into ?? '', files);
-    byHead.set(head!, merges);
+    const members = byHead.get(head!) ?? new Map<string, MemberRow>();
+    const key = fileKey(relpath, size, mtime);
+    if (!members.has(key)) members.set(key, { id, relpath: relpath ?? '', size: size ?? 0, mtime: mtime ?? 0 });
+    byHead.set(head!, members);
   }
-  const found = new Map<number, { count: number; files: MemberKey[] }>();
+  return new Map([...byHead].map(([head, members]) => [head, [...members.values()]]));
+}
+
+/** The keys of the files `jobId` or a job it retries holds as a row of their own (not as a merged member): a later retry already handled them. */
+function ownRowKeys(db: Db, jobId: number): Set<string> {
+  const rows = db
+    .select({ relpath: jobFiles.relpath, size: jobFiles.size, mtime: jobFiles.mtime })
+    .from(jobFiles)
+    .where(and(inArray(jobFiles.job_id, retryChain(db, jobId)), or(isNull(jobFiles.reason), ne(jobFiles.reason, 'merged'))))
+    .all();
+  return new Set(rows.map((r) => fileKey(r.relpath, r.size, r.mtime)));
+}
+
+/** What a retry does with the members of the merges a retryable first file carried (O10). */
+interface MemberPlan {
+  /** Members with no row to retry: planned as files of their own, right after their first file. */
+  planned: Map<number, MemberRow[]>;
+  /** Retryable rows that are members of a first file's merge: they stay the ordinary retried files, flagged as members. */
+  flagged: Map<number, string>;
+  /** Members per first file, the retryable ones included. */
+  counts: Map<number, number>;
+}
+
+/**
+ * O10: a Retry of a failed merged first row with `keep_original` off exports every member's original. For each retryable row that is
+ * the `merged_head` of merged members, each member becomes a planned file of its own, unless a row of its own is retryable already
+ * (a later retry of it failed, say: it stays that ordinary retried file) or was settled by a later retry (landed, not retryable):
+ * it is not planned twice. A member belongs to one first file even when two retryable rows share its relpath (a camera's two slots).
+ */
+function planMembers(db: Db, jobId: number, rows: JobFileRow[]): MemberPlan {
+  const plan: MemberPlan = { planned: new Map(), flagged: new Map(), counts: new Map() };
+  const byHead = mergedMembers(db, jobId);
+  if (byHead.size === 0) return plan;
+  const retryable = new Map(rows.map((r) => [fileKey(r.relpath, r.size, r.mtime), r]));
+  const own = ownRowKeys(db, jobId);
+  const claimed = new Set<string>();
   for (const row of rows) {
-    const merges = byHead.get(row.relpath ?? '');
-    if (merges === undefined) continue;
-    const largest = [...merges.values()].reduce((best, files) => (files.length > best.length ? files : best), []);
-    found.set(row.id, { count: largest.length, files: largest });
+    const planned: MemberRow[] = [];
+    let count = 0;
+    for (const member of byHead.get(row.relpath ?? '') ?? []) {
+      const key = fileKey(member.relpath, member.size, member.mtime);
+      if (claimed.has(key)) continue;
+      claimed.add(key);
+      const ordinary = retryable.get(key);
+      if (ordinary !== undefined) {
+        plan.flagged.set(ordinary.id, row.relpath ?? '');
+        count += 1;
+      } else if (!own.has(key)) {
+        planned.push(member);
+        count += 1;
+      }
+    }
+    if (planned.length > 0) plan.planned.set(row.id, planned);
+    if (count > 0) plan.counts.set(row.id, count);
   }
-  return found;
+  return plan;
 }
 
 /**
  * What a retry of `jobId` re-runs: each retryable file with the instances that failed it, or
  * every instance now enabled for the card when none was recorded (the job never got to it), and
  * the instances that landed it (`landedInstances`). `app` defaults to the stored settings.
+ *
+ * A retryable file that is the first file of a merge (`keep_original` off) is followed by the group's members, which that merge
+ * settled `skipped` / `merged` (O10): each is planned as a file of its own, with the first file's instances, its own row's checksum
+ * (`fileRowId` is that row's id), and `memberOf` naming the first file, which gets `members`. No merge is made again: a retry exports
+ * each member's original beside the first file's.
  */
 export function planRetry(db: Db, jobId: number, app?: AppSettings): RetryPlan {
   const rows = retryableRows(db, jobId);
@@ -200,22 +251,35 @@ export function planRetry(db: Db, jobId: number, app?: AppSettings): RetryPlan {
   let enabled: string[] | undefined;
   const instancesOf = (row: JobFileRow): string[] => {
     const recorded = failed.get(row.id);
-    if (recorded !== undefined) return recorded;
+    if (recorded !== undefined) return [...recorded];
     enabled ??= enabledInstanceIds(db, jobId, app ?? storedSettings(db));
     return [...enabled];
   };
-  const merged = mergedMembers(db, jobId, rows);
+  const members = planMembers(db, jobId, rows);
+  const plannedFile = (file: { id: number; relpath: string | null; size: number | null; mtime: number | null }, instances: string[]): PlannedFile => {
+    const key = fileKey(file.relpath, file.size, file.mtime);
+    return {
+      fileRowId: file.id,
+      relpath: file.relpath ?? '',
+      size: file.size ?? 0,
+      mtime: file.mtime ?? 0,
+      instances,
+      landed: landed.get(key) ?? [],
+      landedResults: results.get(key) ?? [],
+    };
+  };
   return {
-    files: rows.map((row) => ({
-      fileRowId: row.id,
-      relpath: row.relpath ?? '',
-      size: row.size ?? 0,
-      mtime: row.mtime ?? 0,
-      instances: instancesOf(row),
-      landed: landed.get(fileKey(row.relpath, row.size, row.mtime)) ?? [],
-      landedResults: results.get(fileKey(row.relpath, row.size, row.mtime)) ?? [],
-      ...(merged.has(row.id) ? { merged: merged.get(row.id)!.count, mergedFiles: merged.get(row.id)!.files } : {}),
-    })),
+    files: rows.flatMap((row) => {
+      const instances = instancesOf(row);
+      const count = members.counts.get(row.id);
+      const head: PlannedFile = {
+        ...plannedFile(row, instances),
+        ...(count === undefined ? {} : { members: count }),
+        ...(members.flagged.has(row.id) ? { memberOf: members.flagged.get(row.id)! } : {}),
+      };
+      const after = (members.planned.get(row.id) ?? []).map((m): PlannedFile => ({ ...plannedFile(m, [...instances]), memberOf: row.relpath ?? '' }));
+      return [head, ...after];
+    }),
   };
 }
 
@@ -376,7 +440,15 @@ export async function retryInventory(st: JobState, card: MountedCard, plan: Retr
         localPath: '',
         results: [],
         // A card read error on a file another instance landed is not the card's (R22).
-        retry: { instances, landed: f.landed, landedResults: f.landedResults, checksum: checksum ?? undefined, ...(f.merged === undefined ? {} : { merged: f.merged, mergedFiles: f.mergedFiles }) },
+        retry: {
+          instances,
+          landed: f.landed,
+          landedResults: f.landedResults,
+          checksum: checksum ?? undefined,
+          ...(f.members === undefined && f.memberOf === undefined ? {} : { originalOnly: true }),
+          ...(f.members === undefined ? {} : { members: f.members }),
+          ...(f.memberOf === undefined ? {} : { memberOf: f.memberOf }),
+        },
       };
       if (found === undefined) {
         // `instances` is never empty here: files no instance of this job retries were left out.

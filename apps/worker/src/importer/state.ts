@@ -58,10 +58,11 @@ export type LandedResult = Pick<ExportResultRow, 'exporter_id' | 'status' | 'loc
  */
 export interface RetryPlan {
   /**
-   * `merged` is set (R581) on a file that a grouped transform's merge sat on: the most members of one merge that an earlier job
-   * settled `skipped` / `merged` into it (`keep_original` off). Those rows are never retried, so the retry sees the first file alone.
+   * A merge's first file (`keep_original` off) carries `members`, and each of its members is a file of the plan of its own (O10),
+   * right after it, with `memberOf` naming the first file (R581's rule that the members stay merged and unexported is gone).
    */
   files: Array<{
+    /** The file's own row in the job that held it; a member's is the row the merge settled `skipped` / `merged`, which holds its checksum. */
     fileRowId: number;
     relpath: string;
     size: number;
@@ -70,9 +71,10 @@ export interface RetryPlan {
     landed: string[];
     /** What those instances reported, oldest job first (final review I-1): the retry's `earlierResults` start with them. */
     landedResults: LandedResult[];
-    merged?: number;
-    /** Those members' keys, which the retry indexes once the first file landed (as the first job would have). */
-    mergedFiles?: Array<{ relpath: string; size: number; mtime: number; checksum?: string }>;
+    /** Set on a first file whose merge settled members: how many of them this retry exports (planned members and retryable ones). */
+    members?: number;
+    /** Set on a member: the relpath of the first file whose merge settled it. */
+    memberOf?: string;
   }>;
 }
 
@@ -88,10 +90,15 @@ export interface RetriedFile {
   /** What they reported for it, oldest job first: the retry's exporters see these before this job's own results (`earlierResults`). */
   readonly landedResults: readonly LandedResult[];
   readonly checksum?: string;
-  /** The members of its group an earlier job merged into it and settled `skipped` / `merged` (R581); unset when none. */
-  readonly merged?: number;
-  /** Their dedupe keys: they enter the index when this file lands, as in the job that merged them (R581). */
-  readonly mergedFiles?: ReadonlyArray<{ relpath: string; size: number; mtime: number; checksum?: string }>;
+  /**
+   * Set on a merge's first file and on each of its members (O10): the file's original is exported and the merge is not made again,
+   * so a grouped transform takes none of them.
+   */
+  readonly originalOnly?: boolean;
+  /** On the first file: how many members it has in this retry (the merge's members that are retried with it). */
+  readonly members?: number;
+  /** On a member: the relpath of the first file whose merge settled it. */
+  readonly memberOf?: string;
 }
 
 /** A file the scan found new: its inventory row and what the job learned about it. */
@@ -260,25 +267,6 @@ export function indexImported(st: JobState, p: PendingFile): void {
       imported_at: st.now().toISOString(),
       checksum: p.media?.checksum ?? p.hash ?? null,
       body: isSupport(p) ? null : (p.media?.body ?? null),
-    })
-    .onConflictDoNothing()
-    .run();
-}
-
-/** A merged member of a retried first file enters the dedupe index under its own key: its first file landed, as in the job that merged it. */
-export function indexMember(st: JobState, member: { relpath: string; size: number; mtime: number; checksum?: string }): void {
-  st.deps.db
-    .insert(importedFiles)
-    .values({
-      volume_id: st.job.volumeId,
-      relpath: member.relpath,
-      size: member.size,
-      mtime: member.mtime,
-      job_id: st.job.id,
-      imported_at: st.now().toISOString(),
-      // The checksum its original row holds; the body is not kept on a job row, so the duplicate check by body finds the member only after a later job reads it.
-      checksum: member.checksum ?? null,
-      body: null,
     })
     .onConflictDoNothing()
     .run();

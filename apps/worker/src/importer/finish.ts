@@ -11,7 +11,7 @@ import { messageOf } from '../errors.ts';
 import { hashFile } from '../hash.ts';
 import { cancelOutcome } from '../jobs.ts';
 import { sidecarCounter } from './export.ts';
-import { countedFiles, indexImported, indexMember, instanceIdsFor, isSupport, notifyJob, resultsOwed, setPhase, settleFile, updateJob } from './state.ts';
+import { countedFiles, indexImported, instanceIdsFor, isSupport, notifyJob, recordInstanceHas, resultsOwed, setPhase, settleFile, updateJob } from './state.ts';
 import type { JobState, PendingFile } from './state.ts';
 
 interface Outcome {
@@ -152,10 +152,20 @@ function indexDuplicates(st: JobState): void {
   for (const p of st.pending) {
     const twin = p.duplicate?.twin ?? p.merged?.twin;
     if (twin !== undefined && (twin.final === 'imported' || twin.final === 'skipped')) indexImported(st, p);
-    // A retried merged first row that landed carries the members its job merged into it, which that job could not index (the first row failed).
-    if (p.retry?.mergedFiles !== undefined && (p.final === 'imported' || p.final === 'skipped')) {
-      for (const member of p.retry.mergedFiles) indexMember(st, member);
-    }
+  }
+}
+
+/**
+ * O10: a retried member's original landed at the instances that failed the merged file, while the others hold the member as part of
+ * the merge they landed. They have the file too (their per-instance record, GC7), or the next import would offer the member to them,
+ * though `keep_original` is off for it. The holders are the instances that landed the first file in the jobs retried.
+ */
+function recordMergeHolders(st: JobState): void {
+  const heads = new Map(st.pending.filter((p) => p.retry?.members !== undefined).map((p) => [p.scanned.relpath, p]));
+  for (const p of st.pending) {
+    const head = p.retry?.memberOf === undefined ? undefined : heads.get(p.retry.memberOf);
+    if (head === undefined || (p.final !== 'imported' && p.final !== 'skipped')) continue;
+    for (const id of head.retry!.landed) recordInstanceHas(st, p, id);
   }
 }
 
@@ -167,6 +177,7 @@ function indexDuplicates(st: JobState): void {
 function settledCounts(st: JobState): { rows: JobFileRow[]; counts: Counts } {
   settleRemaining(st);
   indexDuplicates(st);
+  recordMergeHolders(st);
   const { db } = st.deps;
   const rows = db.select().from(jobFiles).where(eq(jobFiles.job_id, st.job.id)).all();
   const results = db.select().from(exportResults).where(eq(exportResults.job_id, st.job.id)).all();
