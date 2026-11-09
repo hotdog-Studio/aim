@@ -74,7 +74,7 @@ function thrownFailure(sub: string, err: unknown, timeoutMs: number): string {
   if (!(err instanceof SysError)) return messageOf(err);
   const said = cliFailure(err.stderr, '');
   if (said !== undefined) return said;
-  const timedOut = timeoutMs > 0 && err.message.includes(' timed out after ');
+  const timedOut = timeoutMs > 0 && err.kind === 'timeout';
   return timedOut ? `${IMMICH} ${sub} timed out after ${timeoutMs}ms` : `${IMMICH} ${sub} failed`;
 }
 

@@ -5,7 +5,7 @@ import type { ExportContext, Exporter, ExporterType, FileResult, MediaFile, Sour
 import { messageOf } from '../errors.ts';
 import { underAllowedRoots } from '../fsdirs.ts';
 import { stream, SysError } from '../sys.ts';
-import { buildManifest } from './manifest-data.ts';
+import { buildManifest, nameOf } from './manifest-data.ts';
 import type { JobManifest } from './manifest-data.ts';
 
 /** How many of the script's last stderr lines a failure carries. */
@@ -60,8 +60,32 @@ async function resolveScript(script: string, env: NodeJS.ProcessEnv = process.en
   return { file };
 }
 
-/** The worker's variables a hook keeps (R609), by upper-cased name: where to find programs and temp space, the time zone and the locale. */
-const KEPT_ENV = new Set(['PATH', 'HOME', 'TMPDIR', 'TEMP', 'TMP', 'TZ', 'LANG', ...(process.platform === 'win32' ? ['SYSTEMROOT'] : [])]);
+/**
+ * The worker's variables a hook keeps (R609), by upper-cased name: where to find programs and temp space, the time zone and the
+ * locale, who runs it, the proxy and CA settings a hook's own HTTPS calls need, and AIM's public URL. Never the whole environment:
+ * `NODE_OPTIONS`, `AIM_PASSWORD` and `AIM_USERNAME` stay out.
+ */
+const KEPT_ENV = new Set([
+  'PATH',
+  'HOME',
+  'TMPDIR',
+  'TEMP',
+  'TMP',
+  'TZ',
+  'LANG',
+  'USER',
+  'LOGNAME',
+  'SHELL',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'NO_PROXY',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'NODE_EXTRA_CA_CERTS',
+  'CURL_CA_BUNDLE',
+  'AIM_PUBLIC_URL',
+  ...(process.platform === 'win32' ? ['SYSTEMROOT'] : []),
+]);
 
 /**
  * The environment of a hook (R609): the worker's own `env` reduced to `KEPT_ENV` and every `LC_*`, then `AIM_CONFIG_DIR`, the
@@ -121,11 +145,11 @@ class Verdicts {
   private readonly byName = new Map<string, ScriptLine>();
 
   add(line: ScriptLine): void {
-    this.byName.set(line.variant === undefined ? line.relpath : `${line.relpath}/${line.variant}`, line);
+    this.byName.set(nameOf(line), line);
   }
 
   of(file: MediaFile): ScriptLine | undefined {
-    return (file.variant === undefined ? undefined : this.byName.get(`${file.relpath}/${file.variant}`)) ?? this.byName.get(file.relpath);
+    return (file.variant === undefined ? undefined : this.byName.get(nameOf(file))) ?? this.byName.get(file.relpath);
   }
 }
 
@@ -134,12 +158,12 @@ type Ending = { ok: true } | { ok: false; error: string };
 
 function endingOf(e: unknown, timeoutS: number): Ending {
   if (!(e instanceof SysError)) return { ok: false, error: `could not run the script: ${messageOf(e)}` };
-  if (e.message.includes('timed out after')) {
+  if (e.kind === 'timeout') {
     const tail = e.stderr.trim();
     const reason = `script timed out after ${timeoutS} s`;
     return { ok: false, error: tail === '' ? reason : `${reason}: ${tail}` };
   }
-  if (e.message.includes(' aborted')) return { ok: false, error: 'script aborted' };
+  if (e.kind === 'aborted') return { ok: false, error: 'script aborted' };
   return { ok: false, error: `could not run the script: ${e.message}` };
 }
 

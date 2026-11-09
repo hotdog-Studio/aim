@@ -11,7 +11,11 @@ export interface HttpAnswer {
 
 export interface PostOptions {
   headers?: Readonly<Record<string, string>>;
-  /** The request, its answer's body included, is aborted after this long. */
+  /**
+   * The request is aborted after this long, headers and body read alike. A timeout while the headers are awaited throws
+   * `request timed out`; one that strikes while the capped body is being read ends the read with what arrived and the answer keeps
+   * its real status, so a slow body is no error (the job's cancel behaves the same way mid-body).
+   */
   timeoutMs: number;
   /** Aborts the request (the job's cancel). */
   signal?: AbortSignal;

@@ -225,7 +225,7 @@ async function derive(job: Job, file: MediaFile, ctx: ExportContext): Promise<Me
   const buf = await readFile(file.path);
   const probed = await probe(buf);
   if (!probed.taken) {
-    sayOnce(job, ctx, onceKey('probe', probed.why),`${file.relpath} is not copied: ${probed.why}`);
+    sayOnce(job, ctx, onceKey('probe', probed.why), `${file.relpath} is not copied: ${probed.why}`);
     return passThrough(file, ctx);
   }
   const out = derivedPath(ctx, SHARE_TYPE, job.instanceId, file, '.jpg');

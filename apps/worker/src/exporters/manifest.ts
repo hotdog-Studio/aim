@@ -9,7 +9,7 @@ import { messageOf } from '../errors.ts';
 import { allowedRoots, underAllowedRoots } from '../fsdirs.ts';
 import { partPathFor } from '../hash.ts';
 import { manifestToCsv, parseManifestCsv } from './manifest-csv.ts';
-import { buildManifest, idempotencyKey } from './manifest-data.ts';
+import { buildManifest, idempotencyKey, nameOf } from './manifest-data.ts';
 import type { JobManifest, ManifestFile } from './manifest-data.ts';
 
 /** `{job}` is the job's id; the date is the first file's capture date (its modification time when it has none). */
@@ -74,9 +74,6 @@ interface Stored {
   /** The job block of a JSON manifest; a CSV one has none. */
   job?: JobManifest['job'];
 }
-
-/** A file's name in a manifest: its relpath, then `/variant` for a derived file (as the idempotency key names it). */
-const nameOf = (file: Pick<ManifestFile, 'relpath' | 'variant'>): string => (file.variant === undefined ? file.relpath : `${file.relpath}/${file.variant}`);
 
 /** The roots policy of `root`, which needs no folder on disk: an absolute path under `AIM_ALLOWED_ROOTS`. */
 function rootPolicyProblem(root: string): string | undefined {

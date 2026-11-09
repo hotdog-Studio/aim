@@ -665,9 +665,16 @@ describe('test()', () => {
 
   it('is not ok with the time limit when server-info never answers', async () => {
     stubCli((call) =>
-      Promise.reject(new SysError(call.cmd, call.args, null, 'Command failed: immich server-info', 'immich server-info timed out after 30000ms')),
+      Promise.reject(new SysError(call.cmd, call.args, null, 'Command failed: immich server-info', 'immich server-info timed out after 30000ms', 'timeout')),
     );
     expect(await exporterWith().test!()).toEqual({ ok: false, message: 'immich server-info timed out after 30000ms' });
+  });
+
+  it('reads the time limit from the error kind, not from its message text', async () => {
+    stubCli((call) => Promise.reject(new SysError(call.cmd, call.args, null, 'Command failed: immich server-info', 'the clock ran out', 'timeout')));
+    expect(await exporterWith().test!()).toEqual({ ok: false, message: 'immich server-info timed out after 30000ms' });
+    stubCli((call) => Promise.reject(new SysError(call.cmd, call.args, null, 'Command failed: immich server-info', 'immich server-info timed out after 30000ms')));
+    expect(await exporterWith().test!()).toEqual({ ok: false, message: 'immich server-info failed' });
   });
 
   it("is not ok with 'failed', never execFile's Command failed, when a kill leaves nothing said", async () => {

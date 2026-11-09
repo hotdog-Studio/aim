@@ -7,6 +7,7 @@ import { AppSettingsSchema } from '@aim/core/settings';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
 import { PluginRegistry } from '../plugins/registry.ts';
+import { setStreamRunner, SysError } from '../sys.ts';
 import { idempotencyKey } from './manifest-data.ts';
 import type { JobManifest } from './manifest-data.ts';
 import { outsideProblem, scriptEnv, scriptExporter, scriptsDir } from './script.ts';
@@ -34,6 +35,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.unstubAllEnvs();
+  setStreamRunner(null);
   await Promise.all(contexts.splice(0).map((c) => c.cleanup()));
   await rm(configDir, { recursive: true, force: true });
 });
@@ -102,7 +104,8 @@ describe('the script exporter: what the script is given', () => {
     });
     expect(env.PATH ?? env.Path).toBeTruthy();
     expect(JSON.stringify(env)).not.toMatch(/hunter2|tok-123/);
-    const kept = 'PATH|HOME|TMPDIR|TEMP|TMP|TZ|LANG|LC_\\w+|SYSTEMROOT|AIM_CONFIG_DIR|AIM_IDEMPOTENCY_KEY|AIM_JOB_ID';
+    const kept =
+      'PATH|HOME|TMPDIR|TEMP|TMP|TZ|LANG|LC_\\w+|SYSTEMROOT|USER|LOGNAME|SHELL|HTTP_PROXY|HTTPS_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|CURL_CA_BUNDLE|AIM_PUBLIC_URL|AIM_CONFIG_DIR|AIM_IDEMPOTENCY_KEY|AIM_JOB_ID';
     // Windows itself puts its per-user variables into any process it starts, whatever env it was given.
     const system = process.platform === 'win32' ? '|HOMEDRIVE|HOMEPATH|LOGONSERVER|SYSTEMDRIVE|USERDOMAIN|USERNAME|USERPROFILE|WINDIR' : '';
     const allowed = new RegExp(`^(?:${kept}${system})$`, 'i');
@@ -123,6 +126,52 @@ describe('the script exporter: what the script is given', () => {
       AIM_JOB_ID: '9',
     });
     expect(scriptEnv({}, 'k', 1).AIM_CONFIG_DIR).toBe('/config');
+  });
+
+  it('keeps the user, the proxy, the CA and the public-URL variables (any case), and still unsets the secrets and NODE_OPTIONS', () => {
+    const env = scriptEnv(
+      {
+        HTTPS_PROXY: 'http://p:3128',
+        https_proxy: 'http://p:3128',
+        http_proxy: 'http://p:3128',
+        NO_PROXY: 'localhost',
+        USER: 'aim',
+        LOGNAME: 'aim',
+        SHELL: '/bin/sh',
+        SSL_CERT_FILE: '/ca.pem',
+        SSL_CERT_DIR: '/certs',
+        NODE_EXTRA_CA_CERTS: '/ca.pem',
+        CURL_CA_BUNDLE: '/ca.pem',
+        AIM_PUBLIC_URL: 'https://aim.example',
+        AIM_PASSWORD: 'x',
+        AIM_USERNAME: 'admin',
+        NODE_OPTIONS: '--x',
+      },
+      'key',
+      9,
+    );
+    // Only the names left out of the overlay stay inherited; `toEqual` would not tell an undefined entry from a missing one.
+    expect(Object.keys(env).sort()).toEqual(['AIM_CONFIG_DIR', 'AIM_IDEMPOTENCY_KEY', 'AIM_JOB_ID', 'AIM_PASSWORD', 'AIM_USERNAME', 'NODE_OPTIONS']);
+    expect(env.AIM_PASSWORD).toBeUndefined();
+  });
+
+  it('hands a running hook the proxy, user and public URL, and not the credentials', async () => {
+    vi.stubEnv('HTTPS_PROXY', 'http://p:3128');
+    vi.stubEnv('USER', 'aim');
+    vi.stubEnv('AIM_PUBLIC_URL', 'https://aim.example');
+    vi.stubEnv('AIM_PASSWORD', 'hunter2');
+    vi.stubEnv('AIM_USERNAME', 'admin');
+    vi.stubEnv('NODE_OPTIONS', '--no-warnings');
+    await addScript('env.mjs', `${PRELUDE}out('env.json', process.env);`);
+
+    await run('env.mjs');
+
+    const env = JSON.parse(await readFile(path.join(scripts, 'env.json'), 'utf8')) as Record<string, string>;
+    const upper = Object.fromEntries(Object.entries(env).map(([k, v]) => [k.toUpperCase(), v]));
+    expect(upper).toMatchObject({ HTTPS_PROXY: 'http://p:3128', USER: 'aim', AIM_PUBLIC_URL: 'https://aim.example' });
+    expect(Object.keys(upper)).not.toContain('AIM_PASSWORD');
+    expect(Object.keys(upper)).not.toContain('AIM_USERNAME');
+    expect(Object.keys(upper)).not.toContain('NODE_OPTIONS');
   });
 
   it('lists what the instances before it reported for each file', async () => {
@@ -173,6 +222,17 @@ describe('the script exporter: how it ended', () => {
     expect(results.map((r) => r.status)).toEqual(files.map(() => 'failed'));
     for (const r of results) expect(r.error).toMatch(/^script timed out after 2 s(?:: waiting)?$/);
   }, 20_000);
+
+  it('classifies a timeout and an abort by the error kind, not by its message text', async () => {
+    await addScript('ok.mjs', 'process.exit(0);');
+    setStreamRunner((cmd, args) => Promise.reject(new SysError(cmd, args, null, 'waiting', 'the clock ran out', 'timeout')));
+    expect((await run('ok.mjs', { timeout_s: 7 })).map((r) => r.error)).toEqual(files.map(() => 'script timed out after 7 s: waiting'));
+    setStreamRunner((cmd, args) => Promise.reject(new SysError(cmd, args, null, '', 'stopped by the caller', 'aborted')));
+    expect((await run('ok.mjs')).map((r) => r.error)).toEqual(files.map(() => 'script aborted'));
+    // The old text without the kind is just a failure.
+    setStreamRunner((cmd, args) => Promise.reject(new SysError(cmd, args, null, '', `${cmd} timed out after 5ms aborted`)));
+    expect((await run('ok.mjs')).every((r) => r.error?.startsWith('could not run the script: '))).toBe(true);
+  });
 
   it('fails the files, naming the cause, for a script that cannot be started', async () => {
     await addScript('ok.mjs', 'process.exit(0);');

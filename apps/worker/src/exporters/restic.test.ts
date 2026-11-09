@@ -213,6 +213,13 @@ describe('restic environment and arguments', () => {
     expect(tagsOf(configOf(), [], ctx)).toEqual([]);
   });
 
+  it('replaces only passwords of four characters or more, so a short one cannot mangle other words', () => {
+    expect(scrub('the password is ab and abide', { password: 'ab' })).toBe('the password is ab and abide');
+    expect(scrub('abc abc', { password: 'abc', rest_password: 'x' })).toBe('abc abc');
+    expect(scrub('401 for abcd and abcde', { password: 'abcd' })).toBe('401 for *** and ***e');
+    expect(scrub('rest:https://u:ab@h/r with ab', { password: 'long enough', rest_password: 'ab' })).toBe('rest:https://***@h/r with ab');
+  });
+
   it('scrubs the password and URL credentials from anything shown', () => {
     const config = configOf();
     expect(scrub(`Fatal: ${PASSWORD} for rest:https://user:pw@host/r`, config)).toBe('Fatal: *** for rest:https://***@host/r');

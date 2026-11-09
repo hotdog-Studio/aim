@@ -46,8 +46,8 @@ export interface JobManifest {
   files: ManifestFile[];
 }
 
-/** A file's name in the idempotency key and in a script's per-file lines: its relpath, then `/variant` for a derived file. */
-const nameOf = (file: Pick<MediaFile, 'relpath' | 'variant'>): string => (file.variant === undefined ? file.relpath : `${file.relpath}/${file.variant}`);
+/** A file's name in the idempotency key, in a manifest and in a script's per-file lines: its relpath, then `/variant` for a derived file. */
+export const nameOf = (file: Pick<MediaFile, 'relpath' | 'variant'>): string => (file.variant === undefined ? file.relpath : `${file.relpath}/${file.variant}`);
 
 /**
  * UTF-16 code-unit order, the order of a plain `.sort()`. Not `localeCompare`: the idempotency key must give the same bytes under every

@@ -1,5 +1,6 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
+import pLimit from 'p-limit';
 import { z } from 'zod';
 import { LayoutError, SAMPLE_FILES, malformedTokens, renderTemplate } from '@aim/core/layout';
 import type { ExportContext, Exporter, ExporterType, FileResult, MediaFile, SourceConfigProblem, TestResult } from '@aim/core/plugins';
@@ -15,6 +16,8 @@ const SHAPES = 'Use an absolute folder path, or s3:, b2:, rest: or rclone:<remot
 export const SFTP_REFUSED = 'sftp: repositories need an ssh client the image does not have — use an rclone: repository over an rclone sftp remote';
 export const USERINFO_REFUSED = 'put REST credentials in the REST user and password fields';
 /** `restic cat config` and `restic init` are short; a repository that does not answer in this time is not reachable. */
+/** Files `stat`ed at a time before the backup: a job can hold thousands, and queueing one `stat` per file at once would swamp the thread pool. */
+const STAT_CONCURRENCY = 16;
 const OPEN_TIMEOUT_MS = 30_000;
 const INIT_TIMEOUT_MS = 120_000;
 /** How many of restic's last stderr lines a failed backup carries. */
@@ -130,9 +133,12 @@ export function resticEnv(config: ResticConfig, env: NodeJS.ProcessEnv = process
   };
 }
 
-/** `text` without the passwords and without credentials in a URL (`rest:https://user:pass@host`), for anything that is shown. */
+/** A password shorter than this is not replaced in a shown text: a 1-3 character one would mangle unrelated words. URL credentials are always masked. */
+const MIN_SCRUBBED = 4;
+
+/** `text` without the passwords (of at least `MIN_SCRUBBED` characters) and without credentials in a URL (`rest:https://user:pass@host`), for anything that is shown. */
 export function scrub(text: string, config: Pick<ResticConfig, 'password' | 'rest_password'>): string {
-  const secrets = [config.password, config.rest_password].filter((secret): secret is string => secret !== undefined && secret !== '');
+  const secrets = [config.password, config.rest_password].filter((secret): secret is string => secret !== undefined && secret.length >= MIN_SCRUBBED);
   const bare = secrets.reduce((shown, secret) => shown.split(secret).join('***'), text);
   return bare.replace(/\/\/[^/@\s]*@/g, '//***@');
 }
@@ -389,7 +395,8 @@ function sentResults(config: ResticConfig, sent: readonly MediaFile[], log: Back
 
 /** One result per file, in the job's order; each settled file counts in the progress, so a job restic reported no status for still shows its bytes. */
 async function backupAll(config: ResticConfig, files: MediaFile[], ctx: ExportContext): Promise<FileResult[]> {
-  const unreadable = await Promise.all(files.map(readable));
+  const limit = pLimit(STAT_CONCURRENCY);
+  const unreadable = await Promise.all(files.map((file) => limit(() => readable(file))));
   const sent = files.filter((_file, i) => unreadable[i] === undefined);
   const byFile = new Map<MediaFile, FileResult>();
   files.forEach((file, i) => {
