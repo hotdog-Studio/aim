@@ -400,7 +400,8 @@ takes **videos only** by default, and photos too when **Photos too** is on (a ph
 `skipped`, reason `not_taken`). It has a Test button.
 
 - **Server**, **URL** and **API key** say which server answers and how to reach it. Jellyfin and Emby: make a key in the
-  Dashboard (Advanced, API Keys). Plex: the key is your `X-Plex-Token`. The key is a secret like the Immich one: Settings shows
+  Dashboard (Advanced, API Keys); Jellyfin 12 no longer accepts the `X-Emby-Token` header alone, so AIM sends the
+  `Authorization: MediaBrowser Token` header as well. Plex: the key is your `X-Plex-Token`. The key is a secret like the Immich one: Settings shows
   only its last four characters, and AIM sends it in a request header and nowhere else (never in the address, the job log or an
   error). AIM does not follow a redirect from the server, since it would carry the key to another address.
 - **Library** is picked from the server's own list. Fill in the server, address and key, press **Test**, and the field turns into a
@@ -418,12 +419,18 @@ takes **videos only** by default, and photos too when **Photos too** is on (a ph
   - Jellyfin and Emby: `POST /Items/<library id>/Refresh?Recursive=true` (with `MetadataRefreshMode=Default` and
     `ImageRefreshMode=Default`, so new files get their metadata and nothing existing is replaced), one call for the whole job.
   - Plex: a partial scan, `GET /library/sections/<key>/refresh?path=<folder>`, one call for each distinct folder the job wrote to.
-    The server reads the path as **it** sees it, so the folder must be reachable at the same path from the Plex server (the same
-    mount point, or a path Plex maps to it), or Plex finds nothing there. A layout that files by date makes one folder per day, so a
-    card that spans many days makes many calls, one after the other.
+    The server reads the path as **it** sees it, and AIM sends the path it wrote to. The folder must therefore be mounted at exactly
+    the same path inside the Plex server as inside AIM (for a Docker Plex, mount the same host folder at the same container path);
+    there is no path-mapping setting. If the paths differ, Plex answers the scan with success and indexes nothing, and AIM logs no
+    warning, so a rescan that "worked" but shows no new files points at the path. A layout that files by date makes one folder per
+    day, so a card that spans many days makes many calls, one after the other.
   - The rescan runs when the job has at least one file at the destination, copied now or already there (a second export that skips
     every file still asks, which is cheap and makes a Retry heal a rescan that failed the first time), and not when every file
     failed.
+  - A Jellyfin or Plex library that was created over an empty folder ignores the rescan (Jellyfin answers 204 and Plex 200, and
+    nothing is indexed) until the server has had one full scan. After the first import, press **Scan All Libraries** in the Jellyfin
+    Dashboard (Libraries), or **Scan Library Files** on the library in Plex, once; every rescan after that works. A library created
+    over a folder that already had files is not affected, nor is Emby.
 - **A failed rescan does not fail the job.** The files stay `done`, the job's status does not change and nobody is notified; the job
   log gets one warning, `Jellyfin rescan of <library> failed: HTTP 401 Unauthorized` (or `Plex`, `Emby`, with the reason: a refused
   key, another status, a timeout after 30 seconds, an unreachable server). Plex stops at the first folder that fails. The server
