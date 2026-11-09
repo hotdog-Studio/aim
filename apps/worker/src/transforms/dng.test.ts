@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MediaFile, Transformer } from '@aim/core/plugins';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
@@ -415,6 +415,41 @@ describe('dng transformer: the original\'s metadata', () => {
     expect(await cameraOf(file.path)).toMatchObject({ Make: 'SONY', Model: 'ZV-E10' });
     expect(dng!.size).toBe((await stat(dng!.path!)).size);
     expect(ctx.logs).toEqual([]);
+  });
+
+  it('takes the original\'s metadata but not its embedded preview images: the DNG keeps its own preview setting (R685)', async () => {
+    convert = dnglabOfSony;
+    const jpeg = path.join(dir, 'embedded.jpg');
+    await writeFile(jpeg, await sharp({ create: { width: 160, height: 120, channels: 3, background: '#ff0000' } }).jpeg().toBuffer());
+    const file = await rawOf('DCIM/100/IMG_1.CR2', { Make: 'Canon', LensModel: 'RF24-70mm F2.8 L IS USM' });
+    // A TIFF stand-in can carry a PreviewImage (under a .CR2/.dng name) but no ThumbnailImage, JpgFromRaw or OtherImage:
+    // those three are pinned by the argument list in the next case.
+    await getExiftool().write(file.path, {}, { writeArgs: [`-PreviewImage<=${jpeg}`, '-overwrite_original'] });
+    const original = (await getExiftool().read(file.path)) as unknown as Record<string, unknown>;
+    expect(original.PreviewImage).toBeDefined();
+    const [, dng] = await run(make(), file);
+    const tags = (await getExiftool().read(dng!.path!)) as unknown as Record<string, unknown>;
+    expect(tags).toMatchObject({ Make: 'Canon', LensModel: 'RF24-70mm F2.8 L IS USM' });
+    // The DNG stand-in's own image data reads as a small PreviewImage under the .dng name; the original's embedded JPEG is not it.
+    const bytesOf = (tag: unknown): number | undefined => (tag as { bytes?: number } | undefined)?.bytes;
+    expect(bytesOf(original.PreviewImage)).toBeGreaterThan(300);
+    expect(bytesOf(tags.PreviewImage)).not.toBe(bytesOf(original.PreviewImage));
+    expect(ctx.logs).toEqual([]);
+  });
+
+  it('asks exiftool for all the original\'s tags except its four embedded image tags', async () => {
+    convert = dnglabOfSony;
+    const file = await rawOf('DCIM/100/IMG_1.ARW', { Make: 'SONY' });
+    const write = vi.spyOn(getExiftool(), 'write');
+    try {
+      const [, dng] = await run(make(), file);
+      const copy = write.mock.calls.find((call) => call[0] === dng!.path && JSON.stringify(call[2]).includes('-TagsFromFile'));
+      expect(copy?.[2]).toMatchObject({
+        writeArgs: ['-TagsFromFile', file.path, '-all:all', '--PreviewImage', '--ThumbnailImage', '--JpgFromRaw', '--OtherImage', '-overwrite_original'],
+      });
+    } finally {
+      write.mockRestore();
+    }
   });
 
   it('carries every tag of the original, not only the camera\'s name: the lens, the exposure, the capture time, the artist', async () => {

@@ -110,7 +110,14 @@ async function convert(job: Job, file: MediaFile, out: string, ctx: ExportContex
 // --- The original's metadata ----------------------------------------------------------------------------
 
 /**
- * Copies every tag of the original into the DNG: `exiftool -TagsFromFile <original> -all:all`. The original is the source of
+ * The original's embedded images, which the copy leaves out (R685): the DNG's preview is the instance's own setting (dnglab makes
+ * it, or does not), and a RAW's thumbnail or full-size JPEG would only make the DNG larger. The maker notes stay.
+ */
+const IMAGE_TAGS = ['PreviewImage', 'ThumbnailImage', 'JpgFromRaw', 'OtherImage'] as const;
+
+/**
+ * Copies every tag of the original into the DNG, but not its embedded images: `exiftool -TagsFromFile <original> -all:all
+ * --PreviewImage --ThumbnailImage --JpgFromRaw --OtherImage`. The original is the source of
  * truth for the picture's metadata (the capture time, the camera's make and model as the camera spelt them, the lens, the exposure,
  * the position, the maker notes exiftool carries), whereas dnglab writes `Make` and `Model` from its own camera table (`Sony` for
  * a file that says `SONY`) and carries only what it understands. exiftool itself refuses the tags that are unsafe or structural
@@ -121,7 +128,7 @@ async function convert(job: Job, file: MediaFile, out: string, ctx: ExportContex
 async function copyMetadata(file: MediaFile, out: string, ctx: ExportContext): Promise<void> {
   if (ctx.cancelled()) throw new Error('dng cancelled');
   try {
-    await getExiftool().write(out, {}, { writeArgs: ['-TagsFromFile', file.path, '-all:all', '-overwrite_original'], ignoreMinorErrors: true });
+    await getExiftool().write(out, {}, { writeArgs: ['-TagsFromFile', file.path, '-all:all', ...IMAGE_TAGS.map((tag) => `--${tag}`), '-overwrite_original'], ignoreMinorErrors: true });
   } catch (e) {
     if (ctx.cancelled()) throw new Error('dng cancelled', { cause: e });
     const reason = e instanceof Error ? e.message : String(e);

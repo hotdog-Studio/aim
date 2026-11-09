@@ -1392,7 +1392,9 @@ DNG's make and model from its own camera table (`Sony` for a file that says `SON
 once dnglab has run AIM copies every tag of the original into the DNG with exiftool (`-TagsFromFile <original> -all:all`): the
 capture time, the camera's make and model as the camera wrote them, the lens, the exposure, the position and the maker notes
 exiftool can carry. The original is the source of truth, so every tool sees one camera and the same picture data in the RAW and
-its DNG. exiftool leaves out the tags that are unsafe or structural to copy, and the DNG's own tags (`UniqueCameraModel`,
+its DNG. It is the metadata that is copied, not the RAW's embedded images (its preview, thumbnail and full-size JPEG), so "Include
+a preview" alone decides whether the DNG has a preview. exiftool leaves out the tags that are unsafe or structural to copy, and
+the DNG's own tags (`UniqueCameraModel`,
 `DNGVersion`, the colour matrices) stay as dnglab wrote them, since the original holds none of them. If exiftool cannot read the
 original nothing is copied; if the copy fails the job log says so in one warning and the DNG goes on with dnglab's tags. The tests
 cannot show it on a real RAW (see "What to check on your own files" below), so confirm it with one of yours before relying on it.
