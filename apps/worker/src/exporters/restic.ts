@@ -16,10 +16,10 @@ const SHAPES = 'Use an absolute folder path, or s3:, b2:, rest: or rclone:<remot
 export const SFTP_REFUSED = 'sftp: repositories need an ssh client the image does not have — use an rclone: repository over an rclone sftp remote';
 export const USERINFO_REFUSED = 'put REST credentials in the REST user and password fields';
 /** `restic cat config` and `restic init` are short; a repository that does not answer in this time is not reachable. */
-/** Files `stat`ed at a time before the backup: a job can hold thousands, and queueing one `stat` per file at once would swamp the thread pool. */
-const STAT_CONCURRENCY = 16;
 const OPEN_TIMEOUT_MS = 30_000;
 const INIT_TIMEOUT_MS = 120_000;
+/** Files `stat`ed at a time before the backup: a job can hold thousands, and queueing one `stat` per file at once would swamp the thread pool. */
+const STAT_CONCURRENCY = 16;
 /** How many of restic's last stderr lines a failed backup carries. */
 const STDERR_LINES = 10;
 /** The short snapshot id restic itself shows. */

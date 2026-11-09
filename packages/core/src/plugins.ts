@@ -67,9 +67,10 @@ export interface ExportContext {
    */
   signal?: AbortSignal;
   /**
-   * What the instances that ran before this one in the job reported for `file` (R591), in the order they ran; this instance's own
-   * results are not included. Empty for the first instance, and for a file no earlier instance took. A context a drop-in builds for
-   * itself may answer `[]`.
+   * What the instances that ran before this one reported for `file` (R591), in the order they ran: in a Retry, first what the jobs it
+   * retries did or skipped for the file (oldest job first), then this job's earlier instances; this instance's own results are not
+   * included. Empty for the first instance of a job that retries nothing, and for a file no earlier instance took. A context a drop-in
+   * builds for itself may answer `[]`.
    */
   earlierResults(file: MediaFile): readonly EarlierResult[];
 }
