@@ -762,15 +762,45 @@ describe('the members a retry plans for a merged first row (O10)', () => {
     ]);
   });
 
-  it('in a retry of a retry, plans the member the first retry did not settle and leaves the one it landed', () => {
-    const members = [hdr('D/IMG_0002.JPG', 'D/IMG_0001.JPG'), hdr('D/IMG_0003.JPG', 'D/IMG_0001.JPG')];
+  const pair = [hdr('D/IMG_0002.JPG', 'D/IMG_0001.JPG'), hdr('D/IMG_0003.JPG', 'D/IMG_0001.JPG')];
+
+  it('in a retry of a retry, flags the member the first retry failed and leaves the one it landed', () => {
     // The first retry exported the first file (failed again) and both members, of which IMG_0002 landed and IMG_0003 failed.
-    const { files } = planFor(['D/IMG_0001.JPG'], members, {
+    const { files } = planFor(['D/IMG_0001.JPG'], pair, {
       later: ['D/IMG_0001.JPG', ['D/IMG_0002.JPG', 2, 3], ['D/IMG_0003.JPG', 2, 3]],
       laterLanded: ['D/IMG_0002.JPG'],
     });
     expect(shape(files)).toEqual([
       ['D/IMG_0001.JPG', 1, undefined],
+      ['D/IMG_0003.JPG', undefined, 'D/IMG_0001.JPG'],
+    ]);
+  });
+
+  it('in a retry of a retry, plans a member again when the first retry left no row for it', () => {
+    // The first retry ran for no instance of the members' (a card with fewer instances): only the first file got a row.
+    const { files } = planFor(['D/IMG_0001.JPG'], pair, { later: ['D/IMG_0001.JPG'] });
+    expect(shape(files)).toEqual([
+      ['D/IMG_0001.JPG', 2, undefined],
+      ['D/IMG_0002.JPG', undefined, 'D/IMG_0001.JPG'],
+      ['D/IMG_0003.JPG', undefined, 'D/IMG_0001.JPG'],
+    ]);
+  });
+
+  it('still marks a first file whose members all landed in the first retry: it is no group to form again (M-1)', () => {
+    const { files } = planFor(['D/IMG_0001.JPG'], pair, {
+      later: ['D/IMG_0001.JPG', ['D/IMG_0002.JPG', 2, 3], ['D/IMG_0003.JPG', 2, 3]],
+      laterLanded: ['D/IMG_0002.JPG', 'D/IMG_0003.JPG'],
+    });
+    expect(shape(files)).toEqual([['D/IMG_0001.JPG', 0, undefined]]);
+  });
+
+  it('still marks the members that failed in the first retry when the first file landed there (M-1)', () => {
+    const { files } = planFor(['D/IMG_0001.JPG'], pair, {
+      later: ['D/IMG_0001.JPG', ['D/IMG_0002.JPG', 2, 3], ['D/IMG_0003.JPG', 2, 3]],
+      laterLanded: ['D/IMG_0001.JPG'],
+    });
+    expect(shape(files)).toEqual([
+      ['D/IMG_0002.JPG', undefined, 'D/IMG_0001.JPG'],
       ['D/IMG_0003.JPG', undefined, 'D/IMG_0001.JPG'],
     ]);
   });

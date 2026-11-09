@@ -56,6 +56,8 @@ describe('retriedGroupWarnings (O10)', () => {
 
   it('is silent for a retry with no merged first file, a members-free first file, and for a single-file or disabled instance', () => {
     expect(retriedGroupWarnings(registry, [instance()], [retried('ONE/A.JPG'), retried('ONE/B.JPG')])).toEqual([]);
+    // A first file whose members a later retry settled has none left to report.
+    expect(retriedGroupWarnings(registry, [instance()], [retried('ONE/A.JPG', 0)])).toEqual([]);
     const alone = [retried('ONE/A.JPG', 2)];
     expect(retriedGroupWarnings(registry, [instance({ type: 'single' }), instance({ enabled: false })], alone)).toEqual([]);
   });

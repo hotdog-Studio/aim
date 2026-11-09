@@ -71,9 +71,9 @@ export interface RetryPlan {
     landed: string[];
     /** What those instances reported, oldest job first (final review I-1): the retry's `earlierResults` start with them. */
     landedResults: LandedResult[];
-    /** Set on a first file whose merge settled members: how many of them this retry exports (planned members and retryable ones). */
+    /** Set on a first file of a merge: how many of its members this retry exports (planned members and retryable ones); 0 when a later retry settled them all. */
     members?: number;
-    /** Set on a member: the relpath of the first file whose merge settled it. */
+    /** Set on a retryable member of a merge, and on the members planned: the relpath of the first file whose merge settled it. */
     memberOf?: string;
   }>;
 }
@@ -95,7 +95,7 @@ export interface RetriedFile {
    * so a grouped transform takes none of them.
    */
   readonly originalOnly?: boolean;
-  /** On the first file: how many members it has in this retry (the merge's members that are retried with it). */
+  /** On the first file: how many members it has in this retry (0: all settled). */
   readonly members?: number;
   /** On a member: the relpath of the first file whose merge settled it. */
   readonly memberOf?: string;

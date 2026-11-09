@@ -17,7 +17,9 @@ function warning(instance: TransformInstance, sizes: number[]): string {
  * O10: a retry of a merged group's first file exports every member's original (the members are retried files of their own), and
  * no grouped transform takes the first file or its members (`runTransforms`' `originalOnly`): the merge is not made again. This
  * names, per enabled grouped instance that applies to such a first file, the group's size (the first file and the members the plan
- * holds, those missing from the card included, which fail `missing from card` as any planned file does). One line per instance;
+ * holds, those missing from the card included, which fail `missing from card` as any planned file does). In a retry of a retry the
+ * count is the members planned and the ones retried as files of their own, so a merge of three whose third member already landed
+ * reads "group of 2". One line per instance;
  * more than one such first file adds how many more groups there were. Nothing is changed.
  */
 export function retriedGroupWarnings(
@@ -25,7 +27,8 @@ export function retriedGroupWarnings(
   instances: readonly TransformInstance[],
   retried: ReadonlyArray<PendingFile & { media: MediaFile }>,
 ): string[] {
-  const heads = retried.filter((p) => p.retry?.members !== undefined);
+  // `members` is 0 on a first file whose members a later retry settled: it is not regrouped either, but there is nothing to report.
+  const heads = retried.filter((p) => (p.retry?.members ?? 0) > 0);
   if (heads.length === 0) return [];
   return instances.flatMap((instance) => {
     if (!instance.enabled || registry.transformers.get(instance.type)?.groups === undefined) return [];

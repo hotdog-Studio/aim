@@ -156,15 +156,17 @@ function indexDuplicates(st: JobState): void {
 }
 
 /**
- * O10: a retried member's original landed at the instances that failed the merged file, while the others hold the member as part of
- * the merge they landed. They have the file too (their per-instance record, GC7), or the next import would offer the member to them,
- * though `keep_original` is off for it. The holders are the instances that landed the first file in the jobs retried.
+ * O10: a retried member's original is exported to the instances that failed the merged file, while the others hold the member as part
+ * of the merge they landed. They have the file too (their per-instance record, GC7), whatever became of the member in this retry:
+ * a member that failed is still inside the merged file they keep, and the next import must not offer it to them, though
+ * `keep_original` is off for it (it stays retryable for the instances that failed it). The holders are the instances that landed
+ * the first file in the jobs retried.
  */
 function recordMergeHolders(st: JobState): void {
   const heads = new Map(st.pending.filter((p) => p.retry?.members !== undefined).map((p) => [p.scanned.relpath, p]));
   for (const p of st.pending) {
     const head = p.retry?.memberOf === undefined ? undefined : heads.get(p.retry.memberOf);
-    if (head === undefined || (p.final !== 'imported' && p.final !== 'skipped')) continue;
+    if (head === undefined) continue;
     for (const id of head.retry!.landed) recordInstanceHas(st, p, id);
   }
 }

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { exportResults, importedFiles, jobFiles, jobLog, jobs } from '@aim/core/db';
+import { exportResults, importedFileExporters, importedFiles, jobFiles, jobLog, jobs } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import type { NotifyEvent } from '@aim/core/notifications';
 import type { ExporterType, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
@@ -986,7 +986,7 @@ const BASIC_ORIGINALS = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.ARW', 'DSC000
 describe('transforms through the worker', { timeout: 30_000 }, () => {
   const CARDS = [
     'proxy', 'dropped', 'flaky', 'ghost', 'clash', 'refused', 'phase', 'nameless', 'still', 'cased', 'spaced',
-    'proxied-flaky', 'stills', 'cut', 'again', 'stamped', 'merged', 'merged-kept', 'merge-fails', 'merge-retry', 'merge-gone',
+    'proxied-flaky', 'stills', 'cut', 'again', 'stamped', 'merged', 'merged-kept', 'merge-fails', 'merge-retry', 'merge-gone', 'merge-held',
   ];
   /** The card of the derived-chain case (R564), kept apart from the list above. */
   const CHAIN_CARDS = ['derived-chain'];
@@ -1713,10 +1713,65 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
       [`${DCIM}/DSC00003.JPG`, retryId],
       [`${DCIM}/MOV00004.MP4`, first.id],
     ]);
-    // So the card has nothing new for a later import.
+    // The instance that kept the merged file holds the members too: its per-instance record is written with the retry's (GC7).
+    const holders = (volume: string, name: string) =>
+      worker.db
+        .select()
+        .from(importedFileExporters)
+        .where(eq(importedFileExporters.volume_id, volume))
+        .all()
+        .filter((r) => r.relpath === `${DCIM}/${name}`)
+        .map((r) => [r.exporter_id, r.job_id])
+        .sort();
+    expect(holders('fake-merge-retry', 'DSC00002.JPG')).toEqual([['nas', retryId], ['other', retryId]]);
+    expect(holders('fake-merge-retry', 'DSC00003.JPG')).toEqual([['nas', retryId], ['other', retryId]]);
+    // So the card has nothing new for a later import, and the next import does not offer the members to `other`.
     const later = await importCard('fake-merge-retry');
-    // The instance that kept the merged file holds the members too: the next import does not offer them to it (GC7).
     expect(later).toMatchObject({ status: 'success', files_done: 0 });
+    expect(await tree(other)).toEqual(otherBefore);
+  });
+
+  it('records the holders of a member that failed in the retry: not offered to them again, retryable for the instance that failed it (O10)', async () => {
+    const root = path.join(worker.configDir, 'nas-merge-held');
+    const other = path.join(worker.configDir, 'other-merge-held');
+    // The merged file fails at `nas`, and so does the third JPEG's original in the retry.
+    const blockers = [path.join(root, 'merged', 'DSC00001.merged.jpg'), path.join(root, 'originals', 'DSC00003.JPG')];
+    await mkdir(path.dirname(blockers[0]!), { recursive: true });
+    await writeFile(blockers[0]!, 'another file');
+    configure([nas(root, { collision: 'skip' }), { ...nas(other), id: 'other', name: 'Other', order: 1 }], [mergerInstance({ keep_original: false })]);
+    const first = await importCard('fake-merge-held');
+    expect(rowOf(first.id, `${DCIM}/DSC00001.JPG`).status).toBe('partial');
+
+    await rm(blockers[0]!);
+    await mkdir(path.dirname(blockers[1]!), { recursive: true });
+    await writeFile(blockers[1]!, 'another file');
+    const res = await worker.post(`/jobs/${first.id}/retry`);
+    const { job_id: retryId } = (await res.json()) as { job_id: number };
+    await worker.queue.drain();
+
+    expect(worker.db.select().from(jobs).where(eq(jobs.id, retryId)).get()).toMatchObject({ status: 'partial', files_done: 2, files_failed: 1 });
+    const failed = rowOf(retryId, `${DCIM}/DSC00003.JPG`);
+    expect([failed.status, failed.reason]).toEqual(['failed', null]);
+    const exporters = (name: string) =>
+      worker.db
+        .select()
+        .from(importedFileExporters)
+        .where(eq(importedFileExporters.volume_id, 'fake-merge-held'))
+        .all()
+        .filter((r) => r.relpath === `${DCIM}/${name}`)
+        .map((r) => r.exporter_id)
+        .sort();
+    // `other` holds the failed member inside its merged file; `nas` has no record of it.
+    expect(exporters('DSC00003.JPG')).toEqual(['other']);
+    expect(exporters('DSC00002.JPG')).toEqual(['nas', 'other']);
+    // Not in the dedupe index (no copy), and retryable again for the instance that failed it.
+    const indexed = worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, 'fake-merge-held')).all();
+    expect(indexed.map((r) => r.relpath)).not.toContain(`${DCIM}/DSC00003.JPG`);
+    expect(planRetry(worker.db, retryId).files.map((f) => [f.relpath, f.instances, f.memberOf])).toEqual([[`${DCIM}/DSC00003.JPG`, ['nas'], `${DCIM}/DSC00001.JPG`]]);
+
+    // The next import offers the member to `nas` alone: `other` is not given a copy of an original it keeps merged.
+    const otherBefore = await tree(other);
+    await importCard('fake-merge-held');
     expect(await tree(other)).toEqual(otherBefore);
   });
 
