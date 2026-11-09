@@ -62,6 +62,29 @@ export function parseSummaryModel(out: string): string | undefined {
   return maker === undefined || model.toLowerCase().startsWith(maker.toLowerCase()) ? model : `${maker} ${model}`;
 }
 
+/** A company suffix the maker's line ends with (`Sony Corporation`, `Canon Inc.`, `Olympus Co., Ltd.`), which a camera's name leaves out. */
+const COMPANY_SUFFIXES = ['co., ltd.', 'co. ltd.', 'corporation', 'company', 'corp.', 'corp', 'inc.', 'inc', 'ltd.', 'ltd'];
+
+/** The maker's name without a trailing company suffix; the whole name when nothing else would be left. */
+function makerName(maker: string): string {
+  const lower = maker.toLowerCase();
+  const suffix = COMPANY_SUFFIXES.find((s) => lower.endsWith(` ${s}`));
+  return suffix === undefined ? maker : maker.slice(0, -(suffix.length + 1)).replace(/,$/, '').trim();
+}
+
+/**
+ * The camera's name for its card, from `gphoto2 --summary`: the maker without its company suffix, then the model
+ * (`Sony Corporation` + `ZV-E10` → `Sony ZV-E10`), the make left out when the model already starts with it. Just the
+ * model when the summary names no maker; undefined when it prints no model.
+ */
+export function parseSummaryLabel(out: string): string | undefined {
+  const model = summaryField(out, 'Model:');
+  if (model === undefined) return undefined;
+  const rawMaker = summaryField(out, 'Manufacturer:');
+  const maker = rawMaker === undefined ? undefined : makerName(rawMaker);
+  return maker === undefined || maker === '' || model.toLowerCase().startsWith(maker.toLowerCase()) ? model : `${maker} ${model}`;
+}
+
 /** A camera folder without its leading `/store_<hex>` segment and slash. */
 export function stripStore(folder: string): string {
   return folder.replace(/^\/store_[\da-f]+(?=\/|$)/i, '').replace(/^\//, '');

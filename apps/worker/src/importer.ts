@@ -89,6 +89,17 @@ function pickInstances(st: JobState, enabled: ExporterInstance[]): ExporterInsta
   return enabled.filter((i) => wanted.includes(i.id));
 }
 
+/**
+ * Over PTP/MTP "Only camera folders" applies only when the camera's store holds a known camera root (R662): a store without one
+ * (Sony's MTP view lists date folders) is read whole, as with the rule off. Only a rule that is on is asked about, so a camera
+ * with it off is not listed for this; a session that does not answer (a card in a reader) keeps the rule.
+ */
+async function ruleForStore(resolved: ResolvedSettings, session: SourceSession, cameraFolders: boolean): Promise<ResolvedSettings> {
+  if (!cameraFolders || !resolved.general.require_dcim || session.cameraRootsPresent === undefined) return resolved;
+  if (await session.cameraRootsPresent()) return resolved;
+  return { ...resolved, general: { ...resolved.general, require_dcim: false } };
+}
+
 async function mountPhase(st: JobState): Promise<MountedCard> {
   const { deps, job } = st;
   deps.devices.jobStarted(job.volumeId, job.id);
@@ -112,7 +123,7 @@ async function mountPhase(st: JobState): Promise<MountedCard> {
   const wantSha1 = instances.some((i) => deps.plugins.exporters.get(i.type)?.producesLocalCopy !== true);
   // Only a source that has camera folders is held to them: a drop folder, an upload or a drop-in source that says otherwise is scanned whole.
   const cameraFolders = deps.devices.get(job.volumeId)?.entry.capabilities.cameraFolders === true;
-  return { volume, resolved, session, cameraFolders, instances, wantSha1, retry };
+  return { volume, resolved: await ruleForStore(resolved, session, cameraFolders), session, cameraFolders, instances, wantSha1, retry };
 }
 
 /** One `job_files` row per listed file: the job's full inventory of the card. */

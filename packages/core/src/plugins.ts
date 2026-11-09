@@ -280,10 +280,13 @@ export type Materialized = { file: SourceFile; path: string } | { file: SourceFi
  *
  * `hasCameraFolders`: true when the card holds a known camera folder (a RED `.RDM` folder or a Blackmagic `.braw`
  * file at the top level too); asked only of a source whose type has `cameraFolders`.
+ * `cameraRootsPresent`: for a camera over PTP/MTP, whether its store holds a known camera root (R662). The camera-folders rule
+ * holds a scan to those folders only then, and a store without one (Sony's MTP view lists date folders) is read whole; a session
+ * that does not have it (a card in a reader, a fake card) keeps the rule always. A camera's `hasCameraFolders` answers true.
  * `kind`: set by the sources that are neither a mount nor a camera (they have no `cameraFolders`, so the scan
  * walks their whole volume), and the download phase is labelled `receiving` for an upload.
  */
-export interface SourceSession { volumeId: string; root?: string; kind?: 'drop' | 'upload'; hasCameraFolders(): Promise<boolean>; list(): AsyncIterable<SourceFile>; materialize(f: SourceFile, workDir: string): Promise<string>; materializeMany?(files: SourceFile[], workDir: string): AsyncIterable<Materialized>; close(): Promise<void> }
+export interface SourceSession { volumeId: string; root?: string; kind?: 'drop' | 'upload'; hasCameraFolders(): Promise<boolean>; cameraRootsPresent?(): Promise<boolean>; list(): AsyncIterable<SourceFile>; materialize(f: SourceFile, workDir: string): Promise<string>; materializeMany?(files: SourceFile[], workDir: string): AsyncIterable<Materialized>; close(): Promise<void> }
 /**
  * `kind`: the source's type id. `cleanup`: called at start-up, for a type with `mounts`, to undo what a dead
  * process left (stale mounts); it never throws, failures go to `log`. `forceUnmount`: for a type with `mounts`,

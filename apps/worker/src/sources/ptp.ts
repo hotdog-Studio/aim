@@ -21,6 +21,7 @@ import {
   isBusyError,
   parseAutoDetect,
   parseListFiles,
+  parseSummaryLabel,
   parseSummaryModel,
   parseSummarySerial,
 } from './gphoto2-parse.ts';
@@ -216,12 +217,23 @@ function ptpVolumeId(model: string, port: string, serial: string | null): string
   return model === '' ? `ptp-${port}` : `ptp-${model}-${port}`;
 }
 
-function ptpDevice(model: string, port: string, serial: string | null, instance: string): DeviceInfo {
+/** The camera as the manager lists it: `label` is the name its card shows (O1, R663), left out when no name is known. */
+function ptpDevice(model: string, port: string, serial: string | null, instance: string, label?: string): DeviceInfo {
   const device: DeviceInfo = { id: ptpVolumeId(model, port, serial), sourceKind: 'ptp', sourceInstance: instance, port };
-  return model === '' ? device : { ...device, model };
+  return { ...device, ...(model === '' ? {} : { model }), ...(label === undefined ? {} : { label }) };
 }
 
 const isNetworkPort = (port: string): boolean => port.startsWith(NETWORK_PORT_PREFIX);
+
+/**
+ * The name a camera's card shows instead of its `ptp-<serial>` id: what its `--summary` calls it (`Sony ZV-E10`), else for a
+ * USB camera the model `--auto-detect` printed; none for a network camera whose summary names nothing (its model is then
+ * a placeholder). The id, the model and the rules key stay as they are; a nickname still wins in the web.
+ */
+function cameraName(port: string, model: string, summaryLabel: string | undefined): string | undefined {
+  if (summaryLabel !== undefined) return summaryLabel;
+  return isNetworkPort(port) || model === '' ? undefined : model;
+}
 /** The address behind a `ptpip:` port. */
 const addressOf = (port: string): string => port.slice(NETWORK_PORT_PREFIX.length);
 
@@ -233,13 +245,15 @@ interface Probe {
   model: string;
   /** null: the camera reports no serial number. */
   serial: string | null;
+  /** The name its card shows (`cameraName`); undefined when none is known. */
+  label: string | undefined;
   /** An open or a listing found the camera busy, so a later poll asks again (R149). */
   stale: boolean;
   /** When the camera last answered a `--summary`; an idle network camera is asked again `reprobeMs` after it (R508). */
   at: number;
 }
 
-type Summary = { busy: true } | { busy: false; serial: string | null; model: string | undefined };
+type Summary = { busy: true } | { busy: false; serial: string | null; model: string | undefined; label: string | undefined };
 
 /** Cameras in PTP/MTP mode, through the gphoto2 CLI; their files are downloaded into the job's work dir. */
 export class PtpSource implements Source, ManagerHooks {
@@ -329,7 +343,7 @@ export class PtpSource implements Source, ManagerHooks {
     const known = this.probes.get(port);
     const probe = known?.model === model ? known : undefined;
     if (probe !== undefined && !probe.stale && !this.reprobeDue(port, probe)) {
-      return ptpDevice(model, port, probe.serial, this.instance);
+      return ptpDevice(model, port, probe.serial, this.instance, probe.label);
     }
     if (this.listedBusyRecently(model, port)) return this.heldDevice(model, port, probe, { busy: true });
     if (this.failedRecently(model, port)) return this.silentDevice(model, port, probe);
@@ -368,10 +382,13 @@ export class PtpSource implements Source, ManagerHooks {
     else this.idlePorts.delete(port);
   }
 
-  /** A camera listed as busy or unreachable: the ID it was last known by, and for a network camera its address as the name. */
+  /**
+   * A camera listed as busy or unreachable: the ID it was last known by, and for a network camera its address as the name; a USB
+   * camera keeps the name it was last known by, else the model `--auto-detect` printed.
+   */
   private heldDevice(model: string, port: string, probe: Probe | undefined, state: { busy: true } | { unreachable: true }): DeviceInfo {
-    const device = ptpDevice(model, port, probe?.serial ?? null, this.instance);
-    return { ...device, ...(isNetworkPort(port) ? { label: addressOf(port) } : {}), ...state };
+    const label = isNetworkPort(port) ? addressOf(port) : (probe?.label ?? cameraName(port, model, undefined));
+    return { ...ptpDevice(model, port, probe?.serial ?? null, this.instance, label), ...state };
   }
 
   /**
@@ -394,14 +411,15 @@ export class PtpSource implements Source, ManagerHooks {
       return this.heldDevice(model, port, probe, { busy: true });
     }
     probe.at = this.now();
-    return ptpDevice(model, port, probe.serial, this.instance);
+    return ptpDevice(model, port, probe.serial, this.instance, probe.label);
   }
 
   /** A camera that answered: a network camera is known by what its summary says, a USB one by what `--auto-detect` printed. */
   private answeredDevice(model: string, port: string, answer: Extract<Summary, { busy: false }>): DeviceInfo {
     const learned = isNetworkPort(port) ? (answer.model ?? NETWORK_MODEL) : model;
-    this.probes.set(port, { model: learned, serial: answer.serial, stale: false, at: this.now() });
-    return ptpDevice(learned, port, answer.serial, this.instance);
+    const label = cameraName(port, model, answer.label);
+    this.probes.set(port, { model: learned, serial: answer.serial, label, stale: false, at: this.now() });
+    return ptpDevice(learned, port, answer.serial, this.instance, label);
   }
 
   /** A `--summary` that failed (not busy): the next try waits (`failedRecently`); a network camera's streak is logged once. */
@@ -479,7 +497,7 @@ export class PtpSource implements Source, ManagerHooks {
     try {
       const timeoutMs = isNetworkPort(port) ? NETWORK_PROBE_TIMEOUT_MS : PROBE_TIMEOUT_MS;
       const { stdout } = await gphoto2(this.run, ['--port', port, '--summary'], { timeoutMs });
-      return { busy: false, serial: parseSummarySerial(stdout) ?? null, model: parseSummaryModel(stdout) };
+      return { busy: false, serial: parseSummarySerial(stdout) ?? null, model: parseSummaryModel(stdout), label: parseSummaryLabel(stdout) };
     } catch (e) {
       if (e instanceof SysError && isBusyError(e.stderr)) return { busy: true };
       throw e;
@@ -509,7 +527,7 @@ export class PtpSource implements Source, ManagerHooks {
       this.markStale(port);
       throw new BusyError();
     }
-    this.probes.set(port, { model, serial: answer.serial, stale: false, at: this.now() });
+    this.probes.set(port, { model, serial: answer.serial, label: cameraName(port, model, answer.label), stale: false, at: this.now() });
     // A camera first seen busy is listed by its fallback ID; importing under it would split its dedupe index.
     const id = ptpVolumeId(model, port, answer.serial);
     if (id !== dev.id) {
@@ -654,11 +672,32 @@ export class PtpSession implements SourceSession {
     this.onClose = deps.onClose;
   }
 
-  /** Any file under a known camera folder (`isCameraPath`; the store prefix is stripped before matching). */
+  /**
+   * Always true: a camera is never "No camera folders". Over PTP/MTP the rule applies only when the store holds a known
+   * camera root (`cameraRootsPresent`), and a Sony in MTP mode lists date folders and is read whole (R662). The listing is
+   * still made, so a camera that cannot list is released here (a busy one backs off), and the scan takes it once.
+   */
   async hasCameraFolders(): Promise<boolean> {
+    await this.check();
+    return true;
+  }
+
+  /**
+   * Whether the store holds a known camera root (`isCameraPath`; the store prefix is stripped before matching): the
+   * importer holds a scan to those folders only then ("Only camera folders"); a store without one is read whole. Answers from
+   * the gate's listing while it is fresh, else lists the camera.
+   */
+  async cameraRootsPresent(): Promise<boolean> {
+    const checked = this.checked;
+    const files = checked !== undefined && this.now() - checked.at <= LISTING_REUSE_MS ? checked.files : await this.check();
+    return files.some((f) => isCameraPath(f.relpath));
+  }
+
+  /** Lists the camera and keeps the listing for the scan right after (`list()` takes it once). */
+  private async check(): Promise<PtpFile[]> {
     const files = await this.listFiles();
     this.checked = { files, at: this.now() };
-    return files.some((f) => isCameraPath(f.relpath));
+    return files;
   }
 
   /** The camera's files; a scan right after the camera-folders check takes that check's listing (once). */

@@ -30,7 +30,8 @@ const PORT = 'usb:001,004';
 const MODEL = 'Nikon Z 6_2';
 const SERIAL_ID = 'ptp-6012345';
 const FALLBACK_ID = `ptp-${MODEL}-${PORT}`;
-const CAMERA: DeviceInfo = { id: SERIAL_ID, sourceKind: 'ptp', sourceInstance: 'ptp', port: PORT, model: MODEL };
+/** A USB camera is named by what `--summary` (or, before it answered, `--auto-detect`) says it is. */
+const CAMERA: DeviceInfo = { id: SERIAL_ID, sourceKind: 'ptp', sourceInstance: 'ptp', port: PORT, model: MODEL, label: MODEL };
 
 function fixture(name: string): string {
   const url = new URL(`../../../../test/fixtures/gphoto2/${name}.txt`, import.meta.url);
@@ -135,6 +136,59 @@ describe('PtpSource.poll', () => {
     expect(await source.poll()).toEqual([{ ...CAMERA, id: FALLBACK_ID }]);
     expect(await source.poll()).toEqual([{ ...CAMERA, id: FALLBACK_ID }]);
     expect(calls.filter((c) => c.args.includes('--summary'))).toHaveLength(1);
+  });
+
+  describe("a camera's card carries the camera's name (O1, R663)", () => {
+    const SONY_SUMMARY = 'Camera summary:\nManufacturer: Sony Corporation\nModel: ZV-E10\n  Serial Number: 3285283006605419\n';
+    const SONY_DETECT = `${'Model'.padEnd(31)}Port\n${'-'.repeat(58)}\n${'Sony Alpha-A6300 (Control)'.padEnd(31)}${PORT}\n`;
+    const detecting =
+      (summary: () => Answer) =>
+      (args: string[]): Answer => {
+        if (args[0] === '--auto-detect') return SONY_DETECT;
+        return args.includes('--summary') ? summary() : '';
+      };
+
+    it('labels the camera with the make and model its summary reports, the id staying ptp-<serial>', async () => {
+      const { runner } = recorder(detecting(() => SONY_SUMMARY));
+      const source = new PtpSource({ run: runner });
+      const expected = { id: 'ptp-3285283006605419', sourceKind: 'ptp', sourceInstance: 'ptp', port: PORT, model: 'Sony Alpha-A6300 (Control)', label: 'Sony ZV-E10' };
+
+      expect(await source.poll()).toEqual([expected]);
+      // The cached answer keeps the name on every later poll (the row is refreshed at each plug).
+      expect(await source.poll()).toEqual([expected]);
+    });
+
+    it('labels a camera from the Nikon fixture "Nikon Z 6_2" and one without a serial number likewise', async () => {
+      const { runner } = recorder(camera(() => fixture('summary-no-serial')));
+      expect(await new PtpSource({ run: runner }).poll()).toEqual([{ ...CAMERA, id: FALLBACK_ID, label: 'Nikon Z 6_2' }]);
+    });
+
+    it('falls back to the --auto-detect model when the summary names neither make nor model', async () => {
+      const { runner } = recorder(detecting(() => 'Camera summary:\n  Serial Number: 77\n'));
+      expect(await new PtpSource({ run: runner }).poll()).toEqual([
+        { id: 'ptp-77', sourceKind: 'ptp', sourceInstance: 'ptp', port: PORT, model: 'Sony Alpha-A6300 (Control)', label: 'Sony Alpha-A6300 (Control)' },
+      ]);
+    });
+
+    it('gives a network camera whose summary names no make or model no label: its id shows as today', async () => {
+      const { runner } = recorder(networkCamera(() => 'Camera summary:\n  Serial Number: 77\n'));
+      const [device] = await new PtpSource({ run: runner, networkCameras: [ADDRESS] }).poll();
+      expect(device).toEqual({ id: 'ptp-77', sourceKind: 'ptp', sourceInstance: 'ptp', port: NET_PORT, model: 'Network camera' });
+      expect('label' in device).toBe(false);
+    });
+
+    it('names a busy USB camera by its --auto-detect model', async () => {
+      const { runner } = recorder(camera(() => BUSY));
+      expect(await new PtpSource({ run: runner, now: () => 0 }).poll()).toEqual([{ ...CAMERA, id: FALLBACK_ID, busy: true, label: MODEL }]);
+    });
+
+    it('names an answering network camera by what its summary says, not by its address', async () => {
+      const { runner } = recorder(networkCamera(() => SONY_SUMMARY));
+      const source = new PtpSource({ run: runner, networkCameras: [ADDRESS] });
+      expect(await source.poll()).toEqual([
+        { id: 'ptp-3285283006605419', sourceKind: 'ptp', sourceInstance: 'ptp', port: NET_PORT, model: 'Sony ZV-E10', label: 'Sony ZV-E10' },
+      ]);
+    });
   });
 
   it('still lists a camera whose summary is busy, as busy, and asks again on the next poll', async () => {
@@ -1178,9 +1232,73 @@ describe('PtpSession', () => {
     ['/store_00010001/PRIVATE/AVCHD/BDMV/STREAM', true],
     ['/store_00010001/PRIVATE/OTHER', false],
     ['/store_00010001/MISC', false],
-  ])('asks for camera folders of a camera whose only media is in %s: %s', async (folder, expected) => {
+    ['/store_00010001/2025-11-09', false],
+  ])('finds a known camera root for a camera whose only media is in %s: %s', async (folder, expected) => {
     const { runner } = recorder(() => oneFileIn(folder));
-    expect(await session(runner).hasCameraFolders()).toBe(expected);
+    expect(await session(runner).cameraRootsPresent()).toBe(expected);
+  });
+
+  /** Sony's MTP view of its card: date folders under the store, no DCIM (the ZV-E10, 2026-11-09). */
+  const SONY_MTP = [
+    "There are 2 files in folder '/store_00010001/2025-11-09'.",
+    '#1     DSC03093.ARW               rd     24576 KB',
+    '#2     DSC03094.JPG               rd     8192 KB',
+    "There is 1 file in folder '/store_00010001/2025-11-10'.",
+    '#1     C0001.MP4                  rd     2048 KB',
+  ].join('\n');
+  /** A phone's: its camera folder, and folders whose pictures are not the camera's. */
+  const PHONE = [
+    "There is 1 file in folder '/store_00010001/DCIM/Camera'.",
+    '#1     IMG_0001.JPG               rd     2048 KB',
+    "There are 2 files in folder '/store_00010001/Download'.",
+    '#1     saved.jpg                  rd     100 KB',
+    '#2     meme.png                   rd     100 KB',
+    "There is 1 file in folder '/store_00010001/Pictures/Screenshots'.",
+    '#1     Screenshot_1.png           rd     100 KB',
+  ].join('\n');
+  const SCAN = { extensions: new Set(['jpg', 'png', 'arw', 'mp4']), sidecars: true, imported: new Map(), instances: ['nas'] };
+
+  it('answers hasCameraFolders true for every camera (it is never "No camera folders"), whatever its listing holds', async () => {
+    expect(await session(recorder(() => SONY_MTP).runner).hasCameraFolders()).toBe(true);
+    expect(await session(recorder(() => PHONE).runner).hasCameraFolders()).toBe(true);
+    expect(await session(recorder(() => oneFileIn('/store_00010001/MISC')).runner).hasCameraFolders()).toBe(true);
+    expect(await session(recorder(() => '').runner).hasCameraFolders()).toBe(true);
+  });
+
+  it("reads a camera whose store holds no known camera root whole: the date folders' files are all taken (Sony over MTP)", async () => {
+    const s = session(recorder(() => SONY_MTP).runner);
+    expect(await s.cameraRootsPresent()).toBe(false);
+    // The importer runs the scan with the rule off for it.
+    const scanned = await scanVolume(s, { ...SCAN, requireDcim: false, wholeTree: true });
+    expect(scanned.map((f) => [f.relpath, f.classification.status])).toEqual([
+      ['2025-11-09/DSC03093.ARW', 'pending'],
+      ['2025-11-09/DSC03094.JPG', 'pending'],
+      ['2025-11-10/C0001.MP4', 'pending'],
+    ]);
+  });
+
+  it('keeps the rule for a phone whose store holds DCIM: DCIM only, never Download or Screenshots', async () => {
+    const s = session(recorder(() => PHONE).runner);
+    expect(await s.cameraRootsPresent()).toBe(true);
+    const scanned = await scanVolume(s, { ...SCAN, requireDcim: true });
+    expect(scanned.map((f) => [f.relpath, f.classification.status])).toEqual([['DCIM/Camera/IMG_0001.JPG', 'pending']]);
+  });
+
+  it("answers the importer's roots question from the gate's listing within a minute, and takes a new one after it", async () => {
+    let clock = 0;
+    const { calls, runner } = recorder(() => SONY_MTP);
+    const s = new PtpSession({ volumeId: SERIAL_ID, port: PORT, run: runner, now: () => clock });
+
+    expect(await s.hasCameraFolders()).toBe(true);
+    clock += 30_000;
+    expect(await s.cameraRootsPresent()).toBe(false);
+    expect(calls).toHaveLength(1);
+    // The scan still takes that one listing, once.
+    expect((await collect(s.list())).map((f) => f.relpath)).toHaveLength(3);
+    expect(calls).toHaveLength(1);
+    clock += 60_001;
+    expect(await s.cameraRootsPresent()).toBe(false);
+    expect(calls).toHaveLength(2);
   });
 
   it('scans the media under /store_00010001/PRIVATE/M4ROOT/CLIP by its relpath without the store', async () => {

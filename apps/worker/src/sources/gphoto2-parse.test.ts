@@ -5,6 +5,7 @@ import {
   isBusyError,
   parseAutoDetect,
   parseListFiles,
+  parseSummaryLabel,
   parseSummaryModel,
   parseSummarySerial,
   stripStore,
@@ -75,6 +76,32 @@ describe('parseSummaryModel', () => {
 
   it('returns undefined when the summary prints no model', () => {
     expect(parseSummaryModel('Camera summary:\nManufacturer: Sony Corporation\n')).toBeUndefined();
+  });
+});
+
+describe('parseSummaryLabel', () => {
+  it("is the maker's name without its company suffix before a model that does not start with it", () => {
+    expect(parseSummaryLabel(fixture('summary'))).toBe('Nikon Z 6_2');
+    expect(parseSummaryLabel('Manufacturer: Sony Corporation\nModel: ZV-E10\n')).toBe('Sony ZV-E10');
+  });
+
+  it.each([
+    ['Canon Inc.', 'Canon'],
+    ['FUJIFILM Corp.', 'FUJIFILM'],
+    ['Olympus Co., Ltd.', 'Olympus'],
+    ['Eastman Kodak Company', 'Eastman Kodak'],
+    ['Panasonic', 'Panasonic'],
+  ])('drops the suffix of "%s"', (maker, name) => {
+    expect(parseSummaryLabel(`Manufacturer: ${maker}\nModel: X1\n`)).toBe(`${name} X1`);
+  });
+
+  it('does not repeat the make when the model already starts with it', () => {
+    expect(parseSummaryLabel('Manufacturer: Canon Inc.\nModel: Canon EOS R5\n')).toBe('Canon EOS R5');
+  });
+
+  it('is the model alone when the summary names no maker, and undefined without a model', () => {
+    expect(parseSummaryLabel('Model: ILCE-7M4\n')).toBe('ILCE-7M4');
+    expect(parseSummaryLabel('Camera summary:\nManufacturer: Sony Corporation\n')).toBeUndefined();
   });
 });
 
