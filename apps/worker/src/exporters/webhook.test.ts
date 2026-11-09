@@ -211,7 +211,7 @@ describe('the webhook exporter: the receiver\'s answer', () => {
 
 describe('the webhook exporter: its config, validate and Test button', () => {
   it('takes photos, videos and audio, makes no local copy, and has a Test button', () => {
-    expect(webhookExporter).toMatchObject({ pluginKind: 'exporter', typeId: 'webhook', displayName: 'Webhook', supportsTest: true, takes: ['photo', 'video', 'audio'] });
+    expect(webhookExporter).toMatchObject({ pluginKind: 'exporter', typeId: 'webhook', displayName: 'Webhook (job manifest)', supportsTest: true, takes: ['photo', 'video', 'audio'] });
     expect(webhookExporter.producesLocalCopy).toBeUndefined();
   });
 

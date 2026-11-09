@@ -276,7 +276,7 @@ The Settings form for an instance is generated from the input JSON Schema of `co
   sees a `.wav`. Declare `audio` to receive it. The importer never hands an instance a kind its type
   does not take and owes no result for it. A file that no instance of the job takes is listed as
   `skipped` with the reason `not_taken`: it is counted, never a failure, and the job can still be
-  `success`. Built in: Folder, rclone, Webhook, Script, Manifest and Restic take all three kinds; Immich and Immich (CLI)
+  `success`. Built in: Folder, rclone, Webhook (job manifest), Script, Manifest and Restic take all three kinds; Immich and Immich (CLI)
   take photos and videos. `takes` may also be a function of the instance's parsed config, which the importer
   calls for each instance (one that throws, or answers no list, takes photos and videos): the Media server
   type takes videos, and photos too when its `photos` is on. A kind the config leaves out is

@@ -102,7 +102,7 @@ async function testWebhook(config: WebhookConfig): Promise<TestResult> {
 export const webhookExporter: ExporterType<typeof WebhookConfigSchema> = {
   pluginKind: 'exporter',
   typeId: 'webhook',
-  displayName: 'Webhook',
+  displayName: 'Webhook (job manifest)',
   config: WebhookConfigSchema,
   takes: ['photo', 'video', 'audio'],
   supportsTest: true,

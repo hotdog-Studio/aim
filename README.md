@@ -201,7 +201,7 @@ the `rclone.conf` you already have.
 
 ### Webhook
 
-The `Webhook` exporter posts the job's manifest (the card, and per file its path, size, times, hashes
+The `Webhook (job manifest)` exporter posts the job's manifest (the card, and per file its path, size, times, hashes
 and where the exporters before it put it) as JSON to a URL, to start a workflow or tell another
 system the card arrived.
 
