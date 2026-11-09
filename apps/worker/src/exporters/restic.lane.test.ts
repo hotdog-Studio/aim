@@ -117,7 +117,8 @@ describe.skipIf(!HAS_RESTIC)('the Restic exporter against the real restic', { ti
     await exportJob(config, await makeFiles(), 42);
     const [snapshot] = await snapshotsOf(config);
     expect(snapshot!.hostname).toBe('fake-test');
-    expect([...snapshot!.tags].sort((a, b) => a.localeCompare(b))).toEqual(['TEST', 'extra', 'job-42']);
+    expect(snapshot!.tags).toHaveLength(3);
+    expect(snapshot!.tags).toEqual(expect.arrayContaining(['TEST', 'extra', 'job-42']));
   });
 
   it('finds the card\'s earlier snapshot as the parent in a later job with other files, and settles a changed file as done', async () => {

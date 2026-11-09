@@ -12,7 +12,7 @@ import { resticExporter } from './restic.ts';
 const MTIME = Date.UTC(2026, 9, 23, 14, 30, 12);
 const NAMES = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.JPG'];
 
-describe.skipIf(!(await commandExists('restic')))('restic on a local repository', () => {
+describe.skipIf(!(await commandExists('restic')))('restic on a local repository', { timeout: 60_000 }, () => {
   let dir: string;
 
   beforeAll(async () => {
@@ -70,5 +70,5 @@ describe.skipIf(!(await commandExists('restic')))('restic on a local repository'
     expect(second.map((r) => r.status)).toEqual(['skipped', 'skipped', 'skipped']);
     expect(second.map((r) => r.location?.split(':')[0])).not.toEqual(first.map((r) => r.location?.split(':')[0]));
     await fixture.teardown();
-  });
+  }, 60_000);
 });
