@@ -10,7 +10,7 @@ import type { DeviceManager } from './devices.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
 import { keepSidecarSources, leftSupportLine, listsSidecars } from './importer/state.ts';
 import { instancesCopyingAll, instancesLeavingSupport } from './importer/takes.ts';
-import type { JobState, MountedCard, PendingFile, RetryPlan } from './importer/state.ts';
+import type { JobState, LandedResult, MountedCard, PendingFile, RetryPlan } from './importer/state.ts';
 import type { JobQueue } from './jobs.ts';
 import { loadImportedKeys, scanVolume } from './scan.ts';
 import type { ScannedFile } from './scan.ts';
@@ -76,21 +76,50 @@ function retryChain(db: Db, jobId: number): number[] {
   return chain;
 }
 
-/**
- * Each file's landed instances (R22): those that did or skipped it in `jobId` or in a job it
- * retries, in the order they were recorded, keyed by `fileKey`.
- */
-export function landedInstances(db: Db, jobId: number): Map<string, string[]> {
-  const rows = db
-    .select({ relpath: jobFiles.relpath, size: jobFiles.size, mtime: jobFiles.mtime, instance: exportResults.exporter_id })
+/** The results of the instances that did or skipped a file in `jobId` or a job it retries, oldest first, with the file's key. */
+function landedRows(db: Db, jobId: number) {
+  return db
+    .select({
+      relpath: jobFiles.relpath,
+      size: jobFiles.size,
+      mtime: jobFiles.mtime,
+      exporter_id: exportResults.exporter_id,
+      status: exportResults.status,
+      location: exportResults.location,
+      verified: exportResults.verified,
+      error: exportResults.error,
+    })
     .from(exportResults)
     .innerJoin(jobFiles, eq(jobFiles.id, exportResults.file_rowid))
     .where(and(inArray(exportResults.job_id, retryChain(db, jobId)), ne(exportResults.status, 'failed')))
     .orderBy(sql`${exportResults}.rowid`)
     .all();
+}
+
+/**
+ * Each file's landed instances (R22): those that did or skipped it in `jobId` or in a job it
+ * retries, in the order they were recorded, keyed by `fileKey`.
+ */
+export function landedInstances(db: Db, jobId: number): Map<string, string[]> {
   const byFile = new Map<string, string[]>();
-  for (const { relpath, size, mtime, instance } of rows) {
-    if (instance !== null) addOnce(byFile, fileKey(relpath, size, mtime), instance);
+  for (const { relpath, size, mtime, exporter_id } of landedRows(db, jobId)) {
+    if (exporter_id !== null) addOnce(byFile, fileKey(relpath, size, mtime), exporter_id);
+  }
+  return byFile;
+}
+
+/**
+ * Each file's landed results (final review I-1): what those instances reported, oldest job first and in the order recorded, keyed by
+ * `fileKey`. A retry's exporters that describe the job's destinations (the webhook, the script, the manifest) read them through
+ * `ExportContext.earlierResults`, since the instances that landed the file ran in an earlier job of the chain. The location is as
+ * stored, with a derived file's variant prefix (R127), which `earlierResults` strips for the file it is asked about.
+ */
+export function landedResults(db: Db, jobId: number): Map<string, LandedResult[]> {
+  const byFile = new Map<string, LandedResult[]>();
+  for (const { relpath, size, mtime, ...result } of landedRows(db, jobId)) {
+    if (result.exporter_id === null) continue;
+    const key = fileKey(relpath, size, mtime);
+    byFile.set(key, [...(byFile.get(key) ?? []), result]);
   }
   return byFile;
 }
@@ -120,6 +149,8 @@ interface MemberKey {
   relpath: string;
   size: number;
   mtime: number;
+  /** The checksum its original row holds, if it has one (M-7). */
+  checksum?: string;
 }
 
 /**
@@ -132,15 +163,16 @@ interface MemberKey {
  */
 function mergedMembers(db: Db, jobId: number, rows: JobFileRow[]): Map<number, { count: number; files: MemberKey[] }> {
   const named = db
-    .select({ head: jobFiles.merged_head, into: jobFiles.error, relpath: jobFiles.relpath, size: jobFiles.size, mtime: jobFiles.mtime })
+    .select({ head: jobFiles.merged_head, into: jobFiles.error, relpath: jobFiles.relpath, size: jobFiles.size, mtime: jobFiles.mtime, checksum: jobFiles.checksum })
     .from(jobFiles)
     .where(and(inArray(jobFiles.job_id, retryChain(db, jobId)), eq(jobFiles.reason, 'merged'), isNotNull(jobFiles.merged_head)))
     .all();
   const byHead = new Map<string, Map<string, MemberKey[]>>();
-  for (const { head, into, relpath, size, mtime } of named) {
+  for (const { head, into, relpath, size, mtime, checksum } of named) {
+    // `merged_head` is not null: the query above selects only rows that have one.
     const merges = byHead.get(head!) ?? new Map<string, MemberKey[]>();
     const files = merges.get(into ?? '') ?? [];
-    files.push({ relpath: relpath ?? '', size: size ?? 0, mtime: mtime ?? 0 });
+    files.push({ relpath: relpath ?? '', size: size ?? 0, mtime: mtime ?? 0, ...(checksum === null ? {} : { checksum }) });
     merges.set(into ?? '', files);
     byHead.set(head!, merges);
   }
@@ -164,6 +196,7 @@ export function planRetry(db: Db, jobId: number, app?: AppSettings): RetryPlan {
   if (rows.length === 0) return { files: [] };
   const failed = failedInstances(db, jobId);
   const landed = landedInstances(db, jobId);
+  const results = landedResults(db, jobId);
   let enabled: string[] | undefined;
   const instancesOf = (row: JobFileRow): string[] => {
     const recorded = failed.get(row.id);
@@ -180,6 +213,7 @@ export function planRetry(db: Db, jobId: number, app?: AppSettings): RetryPlan {
       mtime: row.mtime ?? 0,
       instances: instancesOf(row),
       landed: landed.get(fileKey(row.relpath, row.size, row.mtime)) ?? [],
+      landedResults: results.get(fileKey(row.relpath, row.size, row.mtime)) ?? [],
       ...(merged.has(row.id) ? { merged: merged.get(row.id)!.count, mergedFiles: merged.get(row.id)!.files } : {}),
     })),
   };
@@ -342,7 +376,7 @@ export async function retryInventory(st: JobState, card: MountedCard, plan: Retr
         localPath: '',
         results: [],
         // A card read error on a file another instance landed is not the card's (R22).
-        retry: { instances, landed: f.landed, checksum: checksum ?? undefined, ...(f.merged === undefined ? {} : { merged: f.merged, mergedFiles: f.mergedFiles }) },
+        retry: { instances, landed: f.landed, landedResults: f.landedResults, checksum: checksum ?? undefined, ...(f.merged === undefined ? {} : { merged: f.merged, mergedFiles: f.mergedFiles }) },
       };
       if (found === undefined) {
         // `instances` is never empty here: files no instance of this job retries were left out.

@@ -22,7 +22,7 @@ import {
   settleIfComplete,
 } from './state.ts';
 import { exporterFlag } from './takes.ts';
-import type { JobState, MountedCard, PendingFile } from './state.ts';
+import type { JobState, LandedResult, MountedCard, PendingFile } from './state.ts';
 
 type Exportable = PendingFile & { media: MediaFile };
 
@@ -302,7 +302,7 @@ async function validationProblem({ exporter, ctx }: Ready): Promise<string | und
 const rowFiles = new WeakMap<ExportResultRow, MediaFile>();
 
 /** A row's result as a later instance reads it: the location without the variant prefix the importer stores (R127, R143). */
-function earlierOf(row: ExportResultRow, file: MediaFile): EarlierResult[] {
+function earlierOf(row: LandedResult, file: MediaFile): EarlierResult[] {
   // The columns are nullable in the schema only; the importer always writes both.
   if (row.exporter_id === null || row.status === null) return [];
   const prefix = file.variant === undefined ? '' : `${file.variant}:`;
@@ -319,15 +319,37 @@ function earlierOf(row: ExportResultRow, file: MediaFile): EarlierResult[] {
 }
 
 /**
- * `ExportContext.earlierResults` (R591): the results of the instances that ran before `instanceId` in this job for a file, from the
- * rows the importer holds in memory. Instances run strictly in order, so every row but the instance's own is an earlier one.
+ * The variants the job's files are derived as: a stored location that starts with one of them (`proxy:`) is that derived file's, so
+ * the original's results leave it out (R127). Only the current job's outputs are known, which is every variant a retry asks about.
+ */
+function variantsOf(st: JobState): string[] {
+  return [...new Set(st.pending.flatMap((p) => p.outputs ?? []).flatMap((f) => (f.variant === undefined ? [] : [f.variant])))];
+}
+
+/** Whether an earlier job's stored result is about `file`: the original's carries no variant prefix, a derived file's carries its own. */
+function isResultOf(row: LandedResult, file: MediaFile, variants: readonly string[]): boolean {
+  const location = row.location ?? '';
+  if (file.variant !== undefined) return location.startsWith(`${file.variant}:`);
+  return !variants.some((v) => location.startsWith(`${v}:`));
+}
+
+/**
+ * `ExportContext.earlierResults` (R591): the results of the instances that ran before `instanceId` for a file. In a Retry those start
+ * with what the chain's earlier jobs landed for it (final review I-1: the instances that landed it ran in a job this one retries),
+ * oldest job first; then the rows the importer holds in memory for this job. Instances run strictly in order, so every row but the
+ * instance's own is an earlier one.
  */
 function earlierResultsFor(st: JobState, instanceId?: string): (file: MediaFile) => readonly EarlierResult[] {
   const rows = new Map(st.pending.map((p) => [p.rowId, p]));
-  return (file) =>
-    (rows.get(file.fileRowId)?.results ?? [])
-      .filter((row) => row.exporter_id !== instanceId && rowFiles.get(row) === file)
-      .flatMap((row) => earlierOf(row, file));
+  let variants: string[] | undefined;
+  return (file) => {
+    const p = rows.get(file.fileRowId);
+    variants ??= variantsOf(st);
+    const known = variants;
+    const chain = (p?.retry?.landedResults ?? []).filter((row) => row.exporter_id !== instanceId && isResultOf(row, file, known));
+    const own = (p?.results ?? []).filter((row) => row.exporter_id !== instanceId && rowFiles.get(row) === file);
+    return [...chain, ...own].flatMap((row) => earlierOf(row, file));
+  };
 }
 
 /** The context a plugin gets in this job: an exporter instance (`instanceId`, whose own results `earlierResults` leaves out), or the transform stage. */

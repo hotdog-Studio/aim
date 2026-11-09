@@ -7,7 +7,7 @@ import { exportResults, importedFiles, jobFiles, jobs, migrateDb, openDb, volume
 import type { JobRow } from '@aim/core/db';
 import type { StateSnapshot } from '@aim/core/events';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
-import type { ExporterType, FileResult, MediaFile, Source, SourceFile, SourceSession } from '@aim/core/plugins';
+import type { EarlierResult, ExporterType, FileResult, MediaFile, Source, SourceFile, SourceSession } from '@aim/core/plugins';
 import { defaultSettings } from '@aim/core/settings';
 import { uploadVolumeId } from '@aim/core/upload';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
@@ -17,6 +17,8 @@ import type { TestWorker } from '../test/harness.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
 import { folderExporter } from './exporters/folder.ts';
 import type { FolderConfigSchema } from './exporters/folder.ts';
+import { indexMember } from './importer/state.ts';
+import type { JobState, RetryPlan } from './importer/state.ts';
 import { planRetry, requestRetry } from './retry.ts';
 
 const DCIM = 'DCIM/100MSDCF';
@@ -74,7 +76,9 @@ describe('retry failed files', () => {
   let worker: TestWorker;
   let deps: Parameters<typeof requestRetry>[0];
   /** Relpaths each instance fails while set; cleared after each first import. `misread`: backup's card read errors. */
-  const failing = { nas: new Set<string>(), backup: new Set<string>(), misread: new Set<string>() };
+  const failing = { nas: new Set<string>(), backup: new Set<string>(), probe: new Set<string>(), misread: new Set<string>() };
+  /** What the probe instance's `earlierResults` answered, per job and file. */
+  const probed: Array<{ jobId: number; relpath: string; earlier: readonly EarlierResult[] }> = [];
   const nasCalls: ExportCall[] = [];
   const backupCalls: ExportCall[] = [];
 
@@ -115,6 +119,25 @@ describe('retry failed files', () => {
       export: async function* (files: MediaFile[], ctx) {
         backupCalls.push({ jobId: ctx.jobId, files: files.map((f) => f.relpath) });
         for (const file of files) yield backupResult(file);
+      },
+    }),
+  };
+
+  /** An instance like the manifest: it reads `earlierResults` for each file (before its result), and fails the relpaths in `failing.probe`. */
+  const probe: ExporterType = {
+    pluginKind: 'exporter',
+    typeId: 'stub-probe',
+    displayName: 'Stub probe',
+    config: z.object({}),
+    create: () => ({
+      validate: async () => [],
+      export: async function* (files: MediaFile[], ctx) {
+        for (const file of files) {
+          probed.push({ jobId: ctx.jobId, relpath: file.relpath, earlier: ctx.earlierResults(file) });
+          yield failing.probe.has(file.relpath)
+            ? { file, status: 'failed', error: 'receiver down' }
+            : { file, status: 'done', location: `probe:${file.relpath}` };
+        }
       },
     }),
   };
@@ -161,17 +184,18 @@ describe('retry failed files', () => {
     worker = await startWorker({
       prepare: async (fakeDir) => {
         await writeCard(path.join(fakeDir, 'retry'));
-        for (const name of ['mixed', 'make', 'missing', 'gone', 'ignored', 'misread']) {
+        for (const name of ['mixed', 'make', 'missing', 'gone', 'ignored', 'misread', 'chain', 'chain2', 'chain3']) {
           await cp(path.join(fakeDir, 'retry'), path.join(fakeDir, name), { recursive: true, preserveTimestamps: true });
         }
       },
     });
     worker.plugins.register(spyFolder);
     worker.plugins.register(stubBackup);
+    worker.plugins.register(probe);
     deps = { db: worker.db, devices: worker.devices, queue: worker.queue };
     // No exporters are configured yet, so every card waits instead of importing itself.
     const waiting = (s: StateSnapshot, card: string) => s.devices.some((d) => d.id === `fake-${card}` && d.state === 'waiting');
-    const cards = ['retry', 'mixed', 'make', 'missing', 'gone', 'ignored', 'misread'];
+    const cards = ['retry', 'mixed', 'make', 'missing', 'gone', 'ignored', 'misread', 'chain', 'chain2', 'chain3'];
     await worker.waitFor((s) => cards.every((card) => waiting(s, card)), 15_000);
   }, 60_000);
 
@@ -196,6 +220,7 @@ describe('retry failed files', () => {
           mtime: rows.get(relpath)?.mtime,
           instances: ['backup'],
           landed: ['nas'],
+          landedResults: [expect.objectContaining({ exporter_id: 'nas', status: 'done' })],
         })),
       });
     });
@@ -255,6 +280,93 @@ describe('retry failed files', () => {
       const e = await rejectionOf(requestRetry(deps, retry.id));
       expect(e).toBeInstanceOf(ConflictError);
       expect(e).toHaveProperty('message', 'Nothing to retry');
+    });
+  });
+
+  describe("a Retry's exporters see what the chain's earlier jobs landed (final review I-1)", () => {
+    const [first, second] = FAILING as [string, string];
+    const sees = (jobId: number) => probed.filter((p) => p.jobId === jobId).map((p) => [p.relpath, p.earlier.map((e) => e.exporter_id)]);
+
+    /** Settings for `card`: nas, the backup and the probe in that order, those in `only` (all when unset) enabled. */
+    function configureChain(card: string, only?: string[]): void {
+      const on = (id: string): boolean => only === undefined || only.includes(id);
+      worker.writeSettings({
+        version: 1,
+        general: { auto_import: false },
+        exporters: [
+          { id: 'nas', type: 'spy-folder', name: 'NAS', order: 0, enabled: on('nas'), config: { root: path.join(worker.configDir, card) } },
+          { id: 'backup', type: 'stub-backup', name: 'Backup', order: 1, enabled: on('backup'), config: {} },
+          { id: 'probe', type: 'stub-probe', name: 'Probe', order: 2, enabled: on('probe'), config: {} },
+        ],
+      });
+    }
+
+    /** The first import of `card`: the probe fails the two files, the backup `backupFails` and the nas `nasFails`; the rest land. */
+    async function firstImport(card: string, backupFails: string[], nasFails: string[] = []): Promise<JobRow> {
+      configureChain(card);
+      for (const relpath of FAILING) failing.probe.add(relpath);
+      for (const relpath of backupFails) failing.backup.add(relpath);
+      for (const relpath of nasFails) failing.nas.add(relpath);
+      const id = await worker.queue.enqueue(`fake-${card}`, 'manual');
+      await worker.queue.drain();
+      failing.probe.clear();
+      failing.backup.clear();
+      failing.nas.clear();
+      return jobOf(worker, id)!;
+    }
+
+    /** What the nas reported for `relpath` in `jobId`, as `earlierResults` should answer it. */
+    function nasResult(jobId: number, relpath: string): EarlierResult {
+      const file = filesOf(worker, jobId).find((f) => f.relpath === relpath);
+      const row = resultsOf(worker, jobId).find((r) => r.file_rowid === file?.id && r.exporter_id === 'nas')!;
+      return { exporter_id: 'nas', status: 'done', location: row.location!, verified: row.verified !== 0 };
+    }
+
+    it("gives a Retry's only instance the Folder's location from the original job, verified", async () => {
+      const original = await firstImport('chain', []);
+      expect(original).toMatchObject({ status: 'partial', files_partial: 2 });
+      probed.length = 0;
+      const retry = await retried(original.id);
+      expect(retry).toMatchObject({ status: 'success', exporters: JSON.stringify(['probe']) });
+
+      const answers = probed.filter((p) => p.jobId === retry.id);
+      expect(answers.map((p) => p.relpath)).toEqual([first, second]);
+      for (const { relpath, earlier } of answers) {
+        const expected = nasResult(original.id, relpath);
+        expect(expected.verified).toBe(true);
+        expect(earlier).toEqual([expected, { exporter_id: 'backup', status: 'done', location: `backup:${relpath}` }]);
+      }
+    });
+
+    it("carries a retry of a retry's results from both jobs once each, oldest job first", async () => {
+      const original = await firstImport('chain2', FAILING);
+      // The first Retry lands the backup; the probe, retried with it, fails again.
+      for (const relpath of FAILING) failing.probe.add(relpath);
+      probed.length = 0;
+      const retry = await retried(original.id).finally(() => failing.probe.clear());
+      expect(retry).toMatchObject({ status: 'partial', exporters: JSON.stringify(['backup', 'probe']) });
+      // In the first Retry the backup ran just before the probe: the original's nas result, then its own job's backup.
+      expect(sees(retry.id)).toEqual([[first, ['nas', 'backup']], [second, ['nas', 'backup']]]);
+
+      probed.length = 0;
+      const again = await retried(retry.id);
+      expect(again).toMatchObject({ status: 'success', exporters: JSON.stringify(['probe']) });
+      const answers = probed.filter((p) => p.jobId === again.id);
+      expect(answers.map((p) => p.relpath)).toEqual([first, second]);
+      for (const { relpath, earlier } of answers) {
+        expect(earlier).toEqual([nasResult(original.id, relpath), { exporter_id: 'backup', status: 'done', location: `backup:${relpath}` }]);
+      }
+    });
+
+    it('answers nothing for a file no instance landed', async () => {
+      const original = await firstImport('chain3', FAILING, FAILING);
+      expect(original).toMatchObject({ files_total: 5 });
+      // Only the probe is still enabled: the nas and the backup, which failed these files, are not retried.
+      configureChain('chain3', ['probe']);
+      probed.length = 0;
+      const retry = await retried(original.id);
+      expect(retry).toMatchObject({ exporters: JSON.stringify(['probe']) });
+      expect(probed.filter((p) => p.jobId === retry.id).map((p) => [p.relpath, p.earlier])).toEqual([[first, []], [second, []]]);
     });
   });
 
@@ -520,10 +632,12 @@ describe('the members a retry finds for a merged first row (E-1)', () => {
     into: string;
     /** The relpath of the group's first file the row records; null for a row from before migration 0011. */
     head: string | null;
+    /** The checksum its row holds, when it has one. */
+    checksum?: string;
   }
 
   /** A job whose failed rows are `failed` and whose merged rows are `members`, planned against the database alone. */
-  function planned(failed: string[], members: Member[]): Array<[string, number | undefined, string[] | undefined]> {
+  function planFor(failed: string[], members: Member[]): RetryPlan['files'] {
     const db = openDb(':memory:');
     try {
       migrateDb(db);
@@ -533,13 +647,17 @@ describe('the members a retry finds for a merged first row (E-1)', () => {
         const row = db.insert(jobFiles).values({ job_id: job.id, relpath, size: 1, mtime: 1, status: 'failed' }).returning({ id: jobFiles.id }).get();
         db.insert(exportResults).values({ job_id: job.id, file_rowid: row.id, exporter_id: 'nas', status: 'failed', error: 'x' }).run();
       }
-      for (const { relpath, into, head } of members) {
-        db.insert(jobFiles).values({ job_id: job.id, relpath, size: 2, mtime: 3, status: 'skipped', reason: 'merged', error: into, merged_head: head }).run();
+      for (const { relpath, into, head, checksum } of members) {
+        db.insert(jobFiles).values({ job_id: job.id, relpath, size: 2, mtime: 3, status: 'skipped', reason: 'merged', error: into, merged_head: head, checksum }).run();
       }
-      return planRetry(db, job.id, defaultSettings()).files.map((f) => [f.relpath, f.merged, f.mergedFiles?.map((m) => m.relpath)]);
+      return planRetry(db, job.id, defaultSettings()).files;
     } finally {
       db.sqlite.close();
     }
+  }
+
+  function planned(failed: string[], members: Member[]): Array<[string, number | undefined, string[] | undefined]> {
+    return planFor(failed, members).map((f) => [f.relpath, f.merged, f.mergedFiles?.map((m) => m.relpath)]);
   }
 
   const hdr = (relpath: string, head: string | null): Member => ({ relpath, into: 'D/IMG_0001.hdr.jpg (hdr)', head });
@@ -567,5 +685,30 @@ describe('the members a retry finds for a merged first row (E-1)', () => {
     expect(planned(['D/IMG_0001.JPG'], members)).toEqual([['D/IMG_0001.JPG', 2, ['D/IMG_0002.JPG', 'D/IMG_0003.JPG']]]);
     expect(planned(['D/IMG_0001.JPG'], [hdr('D/IMG_0002.JPG', null)])).toEqual([['D/IMG_0001.JPG', undefined, undefined]]);
   });
-});
 
+  it("carries a member row's checksum into the plan when it has one (M-7)", () => {
+    const members = [{ ...hdr('D/IMG_0002.JPG', 'D/IMG_0001.JPG'), checksum: 'abc123' }, hdr('D/IMG_0003.JPG', 'D/IMG_0001.JPG')];
+    expect(planFor(['D/IMG_0001.JPG'], members)[0]?.mergedFiles).toEqual([
+      { relpath: 'D/IMG_0002.JPG', size: 2, mtime: 3, checksum: 'abc123' },
+      { relpath: 'D/IMG_0003.JPG', size: 2, mtime: 3 },
+    ]);
+  });
+
+  it('indexes a retried member with the checksum of its original row; none stays none (M-7)', () => {
+    const db = openDb(':memory:');
+    try {
+      migrateDb(db);
+      db.insert(volumes).values({ id: 'v1' }).run();
+      const job = db.insert(jobs).values({ volume_id: 'v1', status: 'partial' }).returning({ id: jobs.id }).get();
+      const st = { deps: { db }, job: { id: job.id, volumeId: 'v1' }, now: () => new Date('2026-11-09T10:00:00Z') } as unknown as JobState;
+      indexMember(st, { relpath: 'D/IMG_0002.JPG', size: 2, mtime: 3, checksum: 'abc123' });
+      indexMember(st, { relpath: 'D/IMG_0003.JPG', size: 2, mtime: 3 });
+      expect(db.select().from(importedFiles).all().map((r) => [r.relpath, r.checksum, r.job_id])).toEqual([
+        ['D/IMG_0002.JPG', 'abc123', job.id],
+        ['D/IMG_0003.JPG', null, job.id],
+      ]);
+    } finally {
+      db.sqlite.close();
+    }
+  });
+});

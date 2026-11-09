@@ -7,6 +7,7 @@ import type { EarlierResult, ExporterType, MediaFile, TransformerType } from '@a
 import { z } from 'zod';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
+import { requestRetry } from './retry.ts';
 
 /**
  * `ExportContext.earlierResults` (R591): an instance reads what the instances before it in the job reported for a file, never its
@@ -157,5 +158,37 @@ describe('earlierResults for a derived file', () => {
     const proxy = viewOf('second', 'DSC00001.JPG', 'proxy');
     expect(original?.earlier).toEqual([{ exporter_id: 'first', status: 'done', location: 'first://original/DSC00001.JPG', verified: true }]);
     expect(proxy?.earlier).toEqual([{ exporter_id: 'first', status: 'done', location: 'first://proxy/DSC00001.JPG', verified: true }]);
+  });
+});
+
+describe('earlierResults in a Retry (final review I-1)', () => {
+  it("shows the retried instance the chain's results for the original and for the derived file, each apart", async () => {
+    configure(
+      [
+        { id: 'first', type: 'probe-done', order: 0 },
+        { id: 'second', type: 'probe-failed', order: 1 },
+      ],
+      [{ id: 'proxies', type: 'proxies' }],
+    );
+    worker.db.delete(importedFileExporters).run();
+    worker.db.delete(importedFiles).run();
+    const original = await importCard('fake-basic');
+    expect(original.status).toBe('partial');
+
+    // The second instance works now (same id, a type that skips); only it is retried, and the transform derives the proxy again.
+    configure(
+      [
+        { id: 'first', type: 'probe-done', order: 0 },
+        { id: 'second', type: 'probe-skipped', order: 1 },
+      ],
+      [{ id: 'proxies', type: 'proxies' }],
+    );
+    seen.length = 0;
+    await requestRetry({ db: worker.db, devices: worker.devices, queue: worker.queue }, original.id);
+    await worker.queue.drain();
+
+    expect(viewOf('second', 'DSC00001.JPG')?.earlier).toEqual([{ exporter_id: 'first', status: 'done', location: 'first://original/DSC00001.JPG', verified: true }]);
+    expect(viewOf('second', 'DSC00001.JPG', 'proxy')?.earlier).toEqual([{ exporter_id: 'first', status: 'done', location: 'first://proxy/DSC00001.JPG', verified: true }]);
+    expect(seen.filter((s) => s.instance === 'first')).toEqual([]);
   });
 });

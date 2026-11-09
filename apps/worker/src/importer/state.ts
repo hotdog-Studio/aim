@@ -47,6 +47,12 @@ export interface ImportDeps {
 }
 
 /**
+ * An earlier job's result for a retried file, as its row stored it: the location still carries a derived file's variant prefix
+ * (`proxy:/photos/…`, R127).
+ */
+export type LandedResult = Pick<ExportResultRow, 'exporter_id' | 'status' | 'location' | 'verified' | 'error'>;
+
+/**
  * The files a retry re-runs (see `planRetry`): a file `partial`, or `failed` with no reason, in
  * the original job, with the instances to run for it and the instances that already landed it.
  */
@@ -62,9 +68,11 @@ export interface RetryPlan {
     mtime: number;
     instances: string[];
     landed: string[];
+    /** What those instances reported, oldest job first (final review I-1): the retry's `earlierResults` start with them. */
+    landedResults: LandedResult[];
     merged?: number;
     /** Those members' keys, which the retry indexes once the first file landed (as the first job would have). */
-    mergedFiles?: Array<{ relpath: string; size: number; mtime: number }>;
+    mergedFiles?: Array<{ relpath: string; size: number; mtime: number; checksum?: string }>;
   }>;
 }
 
@@ -77,11 +85,13 @@ export interface RetriedFile {
   readonly instances: readonly string[];
   /** The instances that did or skipped it in the job retried or one it retries (R22). */
   readonly landed: readonly string[];
+  /** What they reported for it, oldest job first: the retry's exporters see these before this job's own results (`earlierResults`). */
+  readonly landedResults: readonly LandedResult[];
   readonly checksum?: string;
   /** The members of its group an earlier job merged into it and settled `skipped` / `merged` (R581); unset when none. */
   readonly merged?: number;
   /** Their dedupe keys: they enter the index when this file lands, as in the job that merged them (R581). */
-  readonly mergedFiles?: ReadonlyArray<{ relpath: string; size: number; mtime: number }>;
+  readonly mergedFiles?: ReadonlyArray<{ relpath: string; size: number; mtime: number; checksum?: string }>;
 }
 
 /** A file the scan found new: its inventory row and what the job learned about it. */
@@ -256,7 +266,7 @@ export function indexImported(st: JobState, p: PendingFile): void {
 }
 
 /** A merged member of a retried first file enters the dedupe index under its own key: its first file landed, as in the job that merged it. */
-export function indexMember(st: JobState, member: { relpath: string; size: number; mtime: number }): void {
+export function indexMember(st: JobState, member: { relpath: string; size: number; mtime: number; checksum?: string }): void {
   st.deps.db
     .insert(importedFiles)
     .values({
@@ -266,7 +276,8 @@ export function indexMember(st: JobState, member: { relpath: string; size: numbe
       mtime: member.mtime,
       job_id: st.job.id,
       imported_at: st.now().toISOString(),
-      checksum: null,
+      // The checksum its original row holds; the body is not kept on a job row, so the duplicate check by body finds the member only after a later job reads it.
+      checksum: member.checksum ?? null,
       body: null,
     })
     .onConflictDoNothing()
