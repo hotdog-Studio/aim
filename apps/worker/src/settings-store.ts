@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { settings } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import { normaliseSettings, parseSettings, settingsFromEnvReport } from '@aim/core/settings';
@@ -8,9 +8,10 @@ const KEY = 'app';
 
 /**
  * Settings are one JSON document in the `settings` table; the web app is its
- * only writer. The worker reads it at start-up and on `reload()`. On the very
- * first run (no row) it seeds the row from AIM_* env vars; after that the
- * stored values win.
+ * only writer, apart from the worker's seed and its one write-back (a retired
+ * default extensions list, R661). The worker reads it at start-up and on
+ * `reload()`. On the very first run (no row) it seeds the row from AIM_* env
+ * vars; after that the stored values win.
  */
 export class SettingsStore {
   private current: AppSettings | undefined;
@@ -93,10 +94,28 @@ export class SettingsStore {
     return row ? this.parseStored(row.value) : doc;
   }
 
-  /** Parse the stored text, repairing it field by field and logging each repair. Never writes back. */
+  /**
+   * Parse the stored text, repairing it field by field and logging each repair. The repairs are not written back, with one
+   * exception (R661): a stored extensions list that was a retired default is replaced by the current one in the row, once, so the
+   * line that says so is logged once and not at every start and every Settings save.
+   */
   private parseStored(text: string): AppSettings {
-    const { settings: parsed, replaced } = normaliseSettings(text);
+    const { settings: parsed, replaced, migrated } = normaliseSettings(text);
     for (const line of replaced) this.log('settings: ' + line);
+    if (migrated !== undefined) this.writeBack(text, migrated);
     return parsed;
+  }
+
+  /**
+   * Replaces the row `was` by `migrated`, the same document with the extensions list migrated. Only while the row still holds
+   * `was` (the web may have saved since it was read: its save wins), and a failure here never fails the start: the migrated list is
+   * in use either way and the next read tries again.
+   */
+  private writeBack(was: string, migrated: string): void {
+    try {
+      this.db.update(settings).set({ value: migrated }).where(and(eq(settings.key, KEY), eq(settings.value, was))).run();
+    } catch (err) {
+      this.log(`settings: could not write the current default extensions back (${err instanceof Error ? err.message : String(err)})`);
+    }
   }
 }

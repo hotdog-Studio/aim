@@ -202,6 +202,12 @@ export interface NormalisedSettings {
   settings: AppSettings;
   /** One line per thing that was wrong with the document and what was used instead. */
   replaced: string[];
+  /**
+   * Set only when the stored list was a retired default and was replaced by the current one (R661): the stored document, as JSON
+   * text, with just that list changed, for whoever owns the row to write back so the migration happens once. Nothing else of the
+   * document is repaired in it.
+   */
+  migrated?: string;
 }
 
 const EXTENSIONS_MIGRATED = 'general.extensions was the earlier default list; using the current default';
@@ -212,7 +218,7 @@ const EXTENSIONS_MIGRATED = 'general.extensions was the earlier default list; us
  * field is replaced by its default and each invalid instance-list entry dropped, round by round.
  * Text that is not JSON, a document that is not an object, or one that cannot be repaired reads
  * as the defaults; no document at all (undefined) is the defaults with nothing to report.
- * `input` is never changed, and nothing is written back.
+ * `input` is never changed, and nothing is written back: a migrated extensions list is reported in `migrated` for the caller to store.
  */
 export function normaliseSettings(input: unknown): NormalisedSettings {
   if (input === undefined) return { settings: defaultSettings(), replaced: [] };
@@ -230,7 +236,10 @@ export function normaliseSettings(input: unknown): NormalisedSettings {
   const lifted = liftGeneralKeys(json);
   const migrated = migrateExtensions(lifted);
   const result = repair(structuredClone(migrated ?? lifted));
-  if (migrated) result.replaced.unshift(EXTENSIONS_MIGRATED);
+  if (migrated) {
+    result.replaced.unshift(EXTENSIONS_MIGRATED);
+    result.migrated = JSON.stringify(migrated);
+  }
   return result;
 }
 

@@ -1,7 +1,7 @@
 import { readFile, rename, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
-import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
+import type { ExportContext, MediaFile, ResolvedGroup, Transformer, TransformerType } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 import { stemKey } from './frames.ts';
 import { advance, barOf, copyArgs as mergedCopyArgs, copyMetadata, mergeDeps, mergeInto, passThrough, relpathWith, shotsOf, usedLine, yieldMerge } from './merge-common.ts';
@@ -54,7 +54,10 @@ export const STITCH_TIMEOUT_MS = 60 * 60 * 1000;
 export const STEPS = 6;
 /** The fewest control points Hugin's own `cpclean` accepts for a panorama ("Panorama should contain at least 3 control point"). */
 const MIN_CONTROL_POINTS = 3;
-/** The fewest pictures a panorama has: the type's group default (`min_files` 2) and what the optimised project must still hold. */
+/**
+ * The fewest pictures a panorama has, the floor of what the optimised project must still hold: the instance's `group.min_files`
+ * (the type's default is 2) counts when it asks for more, never when it asks for less.
+ */
 const MIN_PICTURES = 2;
 
 // --- The arguments ---------------------------------------------------------------------------------------
@@ -201,6 +204,8 @@ interface Job {
   instanceId: string;
   config: PanoramaConfig;
   deps: PanoramaDeps;
+  /** The fewest pictures the optimised project must hold: the instance's `group.min_files`, never below `MIN_PICTURES`. */
+  minPictures: number;
 }
 
 /** One run of the chain: what it works on and where. */
@@ -266,10 +271,11 @@ async function requireJoined(chain: Chain, pictures: number, said: string[]): Pr
   throw new NotAPanorama(hugin === undefined ? message : `${message}: ${hugin}`);
 }
 
-/** Declines the sequence when the optimised project holds fewer pictures than a panorama needs (the `min_files` of the type's group defaults). */
+/** Declines the sequence when the optimised project holds fewer pictures than a panorama needs (the instance's `min_files`, at least 2). */
 async function requireOptimised(chain: Chain): Promise<void> {
   const { images } = readProject(await readFile(projectAfter(chain, 4), 'utf8'));
-  if (images < MIN_PICTURES) throw new NotAPanorama(`only ${images} picture${images === 1 ? ' is' : 's are'} left in the optimised project (a panorama needs at least ${MIN_PICTURES})`);
+  const needed = chain.job.minPictures;
+  if (images < needed) throw new NotAPanorama(`only ${images} picture${images === 1 ? ' is' : 's are'} left in the optimised project (a panorama needs at least ${needed})`);
 }
 
 /**
@@ -372,14 +378,20 @@ async function derive(job: Job, group: readonly MediaFile[], ctx: ExportContext)
   return mergeInto(run, (scratch) => stitch(job, run, scratch));
 }
 
-function makeTransformer(instanceId: string, config: PanoramaConfig, deps: PanoramaDeps): Transformer {
-  const job: Job = { instanceId, config, deps };
+function makeTransformer(instanceId: string, config: PanoramaConfig, deps: PanoramaDeps, group?: ResolvedGroup): Transformer {
+  const job: Job = { instanceId, config, deps, minPictures: Math.max(MIN_PICTURES, group?.min_files ?? MIN_PICTURES) };
   return {
     transform: (files, ctx) => yieldMerge(files, ctx, () => derive(job, files, ctx)),
   };
 }
 
-export type PanoramaTransformerType = TransformerType<typeof PanoramaConfigSchema>;
+/**
+ * The panorama type. Its `create` takes the instance's resolved group settings as a third argument (the stage passes it to a
+ * type that takes groups): the instance's `min_files` is also the fewest pictures the optimised project must hold.
+ */
+export type PanoramaTransformerType = Omit<TransformerType<typeof PanoramaConfigSchema>, 'create'> & {
+  create(instanceId: string, config: PanoramaConfig, group?: ResolvedGroup): Transformer;
+};
 
 /** The panorama; `overrides` replace what a unit test cannot have (a RAW with an embedded preview, exiftool on a stub file). */
 export function createPanoramaTransformer(overrides: Partial<PanoramaDeps> = {}): PanoramaTransformerType {
@@ -390,7 +402,7 @@ export function createPanoramaTransformer(overrides: Partial<PanoramaDeps> = {})
     displayName: 'Panorama',
     config: PanoramaConfigSchema,
     groups: { by: 'sequence', max_gap_s: 3, min_files: 2 },
-    create: (instanceId, config) => makeTransformer(instanceId, config, deps),
+    create: (instanceId, config, group) => makeTransformer(instanceId, config, deps, group),
   };
 }
 

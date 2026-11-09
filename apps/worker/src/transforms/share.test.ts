@@ -8,7 +8,7 @@ import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
 import { makerNoteJpeg, p3Jpeg, PHONE_TAGS, PLACE_KEYS, png, quadrantJpeg, srgbJpeg, tagsOf, writeTags } from '../../test/helpers/share-fixtures.ts';
 import { endExiftool } from '../dates.ts';
-import { createShareTransformer, isTakenFormat, shareCopyArgs, ShareConfigSchema, shareTransformer } from './share.ts';
+import { createShareTransformer, isTakenFormat, reasonKey, shareCopyArgs, ShareConfigSchema, shareTransformer } from './share.ts';
 
 let dir: string;
 let ctx: TestExportContext;
@@ -391,6 +391,33 @@ describe('what it leaves alone', () => {
     const lines = ctx.logs.filter((l) => l.includes('is not copied:'));
     expect(lines).toHaveLength(2);
     expect(lines.some((l) => l.includes('gif'))).toBe(true);
+  });
+
+  it('says one line per class of reason, not per file: corrupt pictures sharp words differently share it, and the line keeps the first message (deferred 19)', async () => {
+    const transformer = share();
+    const jpeg = await srgbJpeg();
+    // Both are corrupt headers, but libjpeg's words differ ("Bogus DQT index" after four bytes, "contains no image" after twenty).
+    const cutShort = jpeg.subarray(0, 4);
+    const headerOnly = jpeg.subarray(0, 20);
+    const first = await photoAt('DCIM/IMG_0001.JPG', cutShort);
+    const second = await photoAt('DCIM/IMG_0002.JPG', headerOnly);
+    const text = await photoAt('DCIM/IMG_0003.JPG', 'this is text, not a picture');
+    const moreText = await photoAt('DCIM/IMG_0004.JPG', Buffer.alloc(64, 7));
+    for (const file of [first, second, text, moreText]) expect(await run(transformer, file)).toHaveLength(1);
+    const lines = ctx.logs.filter((l) => l.includes('is not copied:'));
+    // Two classes (corrupt, unsupported), one line each; the corrupt line is the first file's, with sharp's own words.
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(/^info: DCIM\/IMG_0001\.JPG is not copied: it is not an image that can be read \(.*corrupt/);
+    expect(lines[1]).toMatch(/^info: DCIM\/IMG_0003\.JPG is not copied: .*unsupported/);
+  });
+
+  it('keys a reason by its class: unsupported, corrupt, too-large, else other', () => {
+    expect(reasonKey('Input buffer contains unsupported image format')).toBe('unsupported');
+    expect(reasonKey('Input buffer has corrupt header: VipsJpeg: premature end of JPEG image')).toBe('corrupt');
+    expect(reasonKey('VipsJpeg: Bogus marker length')).toBe('corrupt');
+    expect(reasonKey('Input image exceeds pixel limit')).toBe('too-large');
+    expect(reasonKey('Input Buffer is empty')).toBe('other');
+    expect(reasonKey('')).toBe('other');
   });
 
   it('takes a PNG named .jpg for what it is (the content decides, not the name)', async () => {

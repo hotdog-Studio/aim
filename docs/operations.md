@@ -681,12 +681,17 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
   log.
 - Whenever the worker loads the settings, a stored field that fails its check is replaced by its
   default, and an instance that fails its check is dropped. Each gets a
-  `settings: replaced <field> (<reason>) with default` line. Nothing is written back.
+  `settings: replaced <field> (<reason>) with default` line. Nothing is written back, with one exception (the next item).
 - Types are added to the default `extensions` from time to time (1.13.0 added the pro video, RAW,
   3DS and HEIF types). A stored list that is exactly the previous default was never a choice, so
-  the worker and Settings read it as the current default, and the worker logs
-  `settings: general.extensions was the earlier default list; using the current default` at each
-  load. The next save of Settings stores the new list. A list you edited is never touched; Settings
+  the worker and Settings read it as the current default. The worker also rewrites the stored
+  document once, changing nothing but that list, and logs
+  `settings: general.extensions was the earlier default list; using the current default` that one
+  time; the row then holds the current default, so neither a later start nor a save of Settings
+  (which makes the worker reload) logs it again. The rewrite is skipped if Settings saved in the
+  meantime, and a failed rewrite is logged (`settings: could not write the current default
+  extensions back (<reason>)`) without stopping the start; the next load tries again. This is the
+  one thing the worker writes into the settings besides the first-run seed. A list you edited is never touched; Settings
   says "Your list leaves out types AIM now imports by default: …" under the Extensions field, and
   its "Add them" button appends those types to the field (press Save to keep them). A card's own
   `extensions` override (Cards, rules) is not migrated and has no such hint.
@@ -1532,7 +1537,7 @@ bytes per step:
 | Widest canvas | 16000 | A panorama whose canvas Hugin would make wider is scaled down to this many pixels before the crop (the picture can be narrower still, by the crop), and the job log says so. At least 1000. |
 | Groups > Group by | Consecutive shots | See Transforms above. |
 | Groups > Largest gap | 3 seconds | Shots further apart than this start a new sequence. |
-| Groups > Fewest files | 2 | A sequence with fewer files than this is not a group at all. It counts files, so a RAW+JPEG pair counts twice. |
+| Groups > Fewest files | 2 | A sequence with fewer files than this is not a group at all. It counts files, so a RAW+JPEG pair counts twice. It is also the fewest pictures the optimised project must still hold: when Hugin drops pictures and fewer are left, the sequence is left as it is. |
 | Groups > Same camera only | on | Two cameras shooting at once make two sequences, not one. |
 
 **Enable it per card, and set "Applies to" to Photos.** A new instance applies to photos and videos, and a clip shot inside a
@@ -1565,8 +1570,8 @@ both ends on one picture) are not counted: the minimum of 3 and the "every pictu
 join two pictures. **Such a sequence is not a failure.** Its pictures go on to the exporters untouched, no panorama is
 made, the job does not end `partial`, and the job log carries one warning:
 `Panorama: DCIM/100CANON/IMG_0001.JPG and 2 more are left as they are, they do not form a panorama: too few control points to join the pictures (0 control points, 1 of 3 pictures joined): Panorama should contain at least 3 control point`.
-The same happens when fewer than two pictures are left once Hugin has positioned them, and when `pano_modify` cannot work
-out the canvas or the crop.
+The same happens when fewer pictures are left once Hugin has positioned them than the instance's **Groups > Fewest files** (2
+unless you changed it, and never below 2), and when `pano_modify` cannot work out the canvas or the crop.
 
 **What still fails the sequence** (the job ends `partial`; the originals go on as they were): a tool that crashes or runs out
 of time, `autooptimiser` or `hugin_executor` exiting with an error (`hugin_executor exited with code 1: enblend: error: …`), a

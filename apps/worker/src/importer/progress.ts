@@ -1,17 +1,28 @@
 import type { ExporterProgress, JobPhase, JobView } from '@aim/core/events';
 import type { MediaFile } from '@aim/core/plugins';
 import type { TransformInstance } from '@aim/core/settings';
-import { appliesTo } from '../transforms/stage.ts';
+import type { PluginRegistry } from '../plugins/registry.ts';
+import { filesTransformed } from '../transforms/stage.ts';
 
 /**
  * What the enabled `instances` report between them (R532): each one's pass is the size of the files it applies to, so instances
  * over disjoint files (photos for one, clips for another) add up to the input once, and ones over the same files to it per instance.
- * A later instance that only takes an earlier one's derived file is not counted: the bar is capped at the total.
+ * A later instance that only takes an earlier one's derived file is not counted: the bar is capped at the total. A type that takes
+ * groups counts only the files its groups form over (132b M-5): not the `originalOnly` files of a retry, a lone shot, or a group
+ * that dissolves below `min_files`, none of which is transformed; a single-file type counts every file it applies to.
  */
-export function transformPassBytes(instances: readonly TransformInstance[], files: readonly MediaFile[]): number {
-  return instances
-    .filter((instance) => instance.enabled)
-    .reduce((sum, instance) => sum + files.reduce((bytes, file) => (appliesTo(instance, file) ? bytes + file.size : bytes), 0), 0);
+export function transformPassBytes(
+  instances: readonly TransformInstance[],
+  files: readonly MediaFile[],
+  registry: PluginRegistry,
+  originalOnly: ReadonlySet<number> = new Set(),
+): number {
+  let bytes = 0;
+  for (const instance of instances) {
+    if (!instance.enabled) continue;
+    for (const file of filesTransformed(instance, registry, files, originalOnly)) bytes += file.size;
+  }
+  return bytes;
 }
 
 interface Tally {

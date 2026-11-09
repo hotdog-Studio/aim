@@ -1,6 +1,7 @@
 import type { JobView } from '@aim/core/events';
 import type { MediaFile } from '@aim/core/plugins';
 import type { TransformInstance } from '@aim/core/settings';
+import type { PluginRegistry } from '../plugins/registry.ts';
 import { JobProgress, transformPassBytes } from './progress.ts';
 
 function setup() {
@@ -22,6 +23,10 @@ function setup() {
 /** A transform instance over the kinds given (both by default). */
 const instance = (id: string, kinds: Array<'photo' | 'video'> = ['photo', 'video'], enabled = true): TransformInstance =>
   ({ id, type: 't', name: id, enabled, order: 0, apply_to: { kinds }, keep_original: true, config: {} }) as unknown as TransformInstance;
+/** A registry that knows the transform types named: `groups` for a grouped type, none for a single-file one. */
+const registryOf = (types: Record<string, unknown> = {}): PluginRegistry =>
+  ({ transformers: new Map(Object.entries(types).map(([id, groups]) => [id, { groups }])) }) as unknown as PluginRegistry;
+const NO_TYPES = registryOf();
 const photo = (size: number): MediaFile => ({ relpath: `p${size}.jpg`, kind: 'photo', size }) as unknown as MediaFile;
 const clip = (size: number): MediaFile => ({ relpath: `c${size}.mp4`, kind: 'video', size }) as unknown as MediaFile;
 
@@ -144,7 +149,7 @@ describe('JobProgress', () => {
     const { progress, view, tick } = setup();
     progress.totals(2, 5000);
     progress.phase('transforming');
-    progress.beginTransforms(transformPassBytes([instance('a'), instance('b'), instance('c')], [photo(600), photo(400)]));
+    progress.beginTransforms(transformPassBytes([instance('a'), instance('b'), instance('c')], [photo(600), photo(400)], NO_TYPES));
     expect(view).toMatchObject({ bytes_total: 3000, bytes_done: 0 });
     tick(1000);
     // The first instance's pass over the 1000 input bytes.
@@ -161,7 +166,7 @@ describe('JobProgress', () => {
     const { progress, view } = setup();
     const files = [photo(600), photo(400), clip(3000)];
     const instances = [instance('photos', ['photo']), instance('clips', ['video']), instance('off', ['photo', 'video'], false)];
-    const total = transformPassBytes(instances, files);
+    const total = transformPassBytes(instances, files, NO_TYPES);
     expect(total).toBe(4000);
     progress.totals(3, 9000);
     progress.beginTransforms(total);
@@ -172,8 +177,48 @@ describe('JobProgress', () => {
     progress.transformed(3000, 'c.mp4');
     expect(view).toMatchObject({ bytes_done: 4000 });
     // Two instances over the same files count them twice, and an instance with no file counts none.
-    expect(transformPassBytes([instance('x'), instance('y')], files)).toBe(8000);
-    expect(transformPassBytes([instance('v', ['video'])], [photo(5)])).toBe(0);
+    expect(transformPassBytes([instance('x'), instance('y')], files, NO_TYPES)).toBe(8000);
+    expect(transformPassBytes([instance('v', ['video'])], [photo(5)], NO_TYPES)).toBe(0);
+  });
+
+  describe('for a grouped type, only the files a group takes (132b M-5)', () => {
+    const grouped = (id: string, group?: Record<string, unknown>): TransformInstance =>
+      ({ ...instance(id), type: 'pano', group }) as unknown as TransformInstance;
+    const single = (id: string): TransformInstance => ({ ...instance(id), type: 'single' }) as unknown as TransformInstance;
+    /** A photo taken `second` seconds past noon, 100 bytes unless said otherwise. */
+    const shot = (row: number, second: number, size = 100): MediaFile =>
+      ({ relpath: `DCIM/S${row}.jpg`, kind: 'photo', size, fileRowId: row, taken: { year: 2026, month: 3, day: 14, hour: 12, minute: 0, second } }) as unknown as MediaFile;
+    const registry = registryOf({ pano: { by: 'sequence', max_gap_s: 3, min_files: 2 }, single: undefined });
+    // 1-3 are one sequence; 4 is 38 s from it; 5-6 are a pair 60 s further on.
+    const files = [shot(1, 0), shot(2, 1), shot(3, 2), shot(4, 40, 1000), shot(5, 100, 10), shot(6, 101, 10)];
+
+    it('leaves out a lone shot, and the groups that dissolve below the instance\'s min_files', () => {
+      // Type default min_files 2: the sequence (300) and the pair (20) form; the lone shot (1000) does not.
+      expect(transformPassBytes([grouped('p')], files, registry)).toBe(320);
+      // The instance asks for 3: the pair dissolves too.
+      expect(transformPassBytes([grouped('p', { min_files: 3 })], files, registry)).toBe(300);
+      // Nothing forms: nothing is transformed.
+      expect(transformPassBytes([grouped('p', { min_files: 7 })], files, registry)).toBe(0);
+    });
+
+    it('leaves out the files a retry exports as originals, for a grouped type only: a single-file type still transforms them', () => {
+      const originalOnly = new Set([1, 2, 3]);
+      // 1-3 are out of grouping; 5-6 still form a pair.
+      expect(transformPassBytes([grouped('p')], files, registry, originalOnly)).toBe(20);
+      expect(transformPassBytes([single('s')], files, registry, originalOnly)).toBe(1320);
+      // Together: each instance counts what it will actually work on.
+      expect(transformPassBytes([grouped('p'), single('s')], files, registry, originalOnly)).toBe(20 + 1320);
+    });
+
+    it('keeps the other files of a retry in their group, and counts nothing for a disabled instance', () => {
+      // 1 is original-only, so 2-3 are the group.
+      const off = { ...grouped('off'), enabled: false } as TransformInstance;
+      expect(transformPassBytes([grouped('p'), off], files, registry, new Set([1]))).toBe(200 + 20);
+    });
+
+    it('counts the files of an instance whose type is not registered, as before: it cannot be told to be grouped', () => {
+      expect(transformPassBytes([grouped('p')], files, NO_TYPES)).toBe(1320);
+    });
   });
 
   it('gives the copying phase its own totals back when the transforms are done', () => {

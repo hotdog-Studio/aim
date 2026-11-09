@@ -179,25 +179,48 @@ function renderCopy(buf: Buffer, config: ShareConfig): Promise<Buffer> {
     .toBuffer();
 }
 
-/** What sharp reads `buf` as, or the reason it does not: a decode error leaves the file alone, it never fails it. */
-async function probe(buf: Buffer): Promise<{ taken: true } | { taken: false; why: string }> {
+/**
+ * The classes sharp's error messages fall into, in the order they are tried: the first whose pattern matches names the reason. A
+ * message carries details that differ per file (libjpeg's "Bogus DQT index 15", a size), so the once-line is keyed on the class and
+ * a job logs one line per class, with the first file's own message in its text (deferred 19).
+ */
+const REASON_CLASSES: ReadonlyArray<readonly [string, RegExp]> = [
+  ['unsupported', /unsupported/i],
+  ['too-large', /exceeds|too large|pixel limit/i],
+  ['corrupt', /corrupt|premature|truncated|bogus|invalid/i],
+];
+
+/** The short, stable key of a sharp error message: `unsupported`, `too-large`, `corrupt`, else `other`. */
+export function reasonKey(message: string): string {
+  return REASON_CLASSES.find(([, pattern]) => pattern.test(message))?.[0] ?? 'other';
+}
+
+const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** What sharp reads `buf` as, or the reason it does not (`why` for the log, `key` for saying it once): a decode error leaves the file alone, it never fails it. */
+async function probe(buf: Buffer): Promise<{ taken: true } | { taken: false; why: string; key: string }> {
   try {
     const meta = await sharp(buf, { failOn: 'none' }).metadata();
     if (isTakenFormat(meta)) return { taken: true };
     const compression = meta.compression === undefined ? '' : ` (${meta.compression})`;
-    return { taken: false, why: `it is ${meta.format ?? 'of an unknown format'}${compression}, which share copies do not take` };
+    return {
+      taken: false,
+      why: `it is ${meta.format ?? 'of an unknown format'}${compression}, which share copies do not take`,
+      key: `format:${meta.format ?? 'unknown'}${compression}`,
+    };
   } catch (error) {
-    return { taken: false, why: `it is not an image that can be read (${error instanceof Error ? error.message : String(error)})` };
+    const message = errorText(error);
+    return { taken: false, why: `it is not an image that can be read (${message})`, key: `unreadable:${reasonKey(message)}` };
   }
 }
 
-/** The copy's bytes, or undefined, with one log line, when sharp cannot decode the picture (the file then passes through). */
+/** The copy's bytes, or undefined, with one log line per class of reason, when sharp cannot decode the picture (the file then passes through). */
 async function decodeCopy(job: Job, file: MediaFile, buf: Buffer, ctx: ExportContext): Promise<Buffer | undefined> {
   try {
     return await renderCopy(buf, job.config);
   } catch (error) {
-    const why = error instanceof Error ? error.message : String(error);
-    sayOnce(job, ctx, onceKey('decode', why), `${file.relpath} cannot be decoded for a share copy (${why}); it passes through`);
+    const why = errorText(error);
+    sayOnce(job, ctx, onceKey('decode', reasonKey(why)), `${file.relpath} cannot be decoded for a share copy (${why}); it passes through`);
     return undefined;
   }
 }
@@ -225,7 +248,7 @@ async function derive(job: Job, file: MediaFile, ctx: ExportContext): Promise<Me
   const buf = await readFile(file.path);
   const probed = await probe(buf);
   if (!probed.taken) {
-    sayOnce(job, ctx, onceKey('probe', probed.why), `${file.relpath} is not copied: ${probed.why}`);
+    sayOnce(job, ctx, onceKey('probe', probed.key), `${file.relpath} is not copied: ${probed.why}`);
     return passThrough(file, ctx);
   }
   const out = derivedPath(ctx, SHARE_TYPE, job.instanceId, file, '.jpg');

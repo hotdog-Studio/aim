@@ -307,11 +307,26 @@ describe('the stored extension list (Task 93)', () => {
     expect(parseSettings(stored(OLD_DEFAULT_EXTENSIONS)).general.extensions).toBe(DEFAULT_EXTENSIONS);
   });
 
+  it('reports the migration with the document to store in its place: the stored one with only the list replaced (R661)', () => {
+    const doc = { ...stored(OLD_DEFAULT_EXTENSIONS), mystery: { kept: 1 }, exporters: [{ id: 'bad', name: 'x' }] };
+    const { migrated } = normaliseSettings(JSON.stringify(doc));
+    expect(typeof migrated).toBe('string');
+    // The rest of the stored document is not normalised away: an unknown key and an invalid instance are still there for whoever reads the row.
+    expect(JSON.parse(migrated!)).toEqual({ ...doc, general: { extensions: DEFAULT_EXTENSIONS, auto_import: false } });
+    // The replacement is what a later read sees as current: it migrates nothing again.
+    expect('migrated' in normaliseSettings(migrated)).toBe(false);
+    expect(normaliseSettings(migrated).replaced).toEqual([expect.stringContaining('replaced exporters.0')]);
+    // A parsed object and a legacy flat document are reported too.
+    expect(JSON.parse(normaliseSettings(stored(OLD_DEFAULT_EXTENSIONS)).migrated!).general.extensions).toBe(DEFAULT_EXTENSIONS);
+    expect(JSON.parse(normaliseSettings({ extensions: OLD_DEFAULT_EXTENSIONS }).migrated!).general.extensions).toBe(DEFAULT_EXTENSIONS);
+  });
+
   it('leaves a customised list alone, including the old default with a type added or removed', () => {
     for (const list of [`${OLD_DEFAULT_EXTENSIONS},mxf`, 'jpg,dng', OLD_DEFAULT_EXTENSIONS.replace('insp', ''), '']) {
-      const { settings, replaced } = normaliseSettings(stored(list));
-      expect(settings.general.extensions).toBe(list);
-      expect(replaced).toEqual([]);
+      const result = normaliseSettings(stored(list));
+      expect(result.settings.general.extensions).toBe(list);
+      expect(result.replaced).toEqual([]);
+      expect('migrated' in result).toBe(false);
     }
   });
 

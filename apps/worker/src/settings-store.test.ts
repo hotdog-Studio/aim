@@ -103,7 +103,7 @@ describe('SettingsStore', () => {
     expect(rowText()).toBe(text);
   });
 
-  it('reads a stored earlier default extension list as the new default, logs it once and leaves the row alone', () => {
+  it('reads a stored earlier default extension list as the new default, logs it once and rewrites the row to the current default (R661)', () => {
     const text = JSON.stringify({ version: 1, general: { extensions: OLD_DEFAULT_EXTENSIONS, auto_import: false } });
     writeRow(text);
     const store = new SettingsStore(db, {}, { log });
@@ -111,7 +111,52 @@ describe('SettingsStore', () => {
     expect(s.general.extensions).toBe(DEFAULT_EXTENSIONS);
     expect(s.general.auto_import).toBe(false);
     expect(lines).toEqual(['settings: general.extensions was the earlier default list; using the current default']);
-    expect(rowText()).toBe(text);
+    // The one worker write of the document besides the seed: the same document with only the list replaced.
+    expect(JSON.parse(rowText()!)).toEqual({ version: 1, general: { extensions: DEFAULT_EXTENSIONS, auto_import: false } });
+  });
+
+  it('logs the earlier-default line once: a reload (after every Settings save) and a later start read the current default and say nothing', () => {
+    writeRow({ version: 1, general: { extensions: OLD_DEFAULT_EXTENSIONS } });
+    new SettingsStore(db, {}, { log }).load();
+    expect(lines).toHaveLength(1);
+    const store = new SettingsStore(db, {}, { log });
+    store.load();
+    store.reload();
+    store.reload();
+    expect(lines).toHaveLength(1);
+    expect(store.get().general.extensions).toBe(DEFAULT_EXTENSIONS);
+  });
+
+  it('writes back only the migration: another repair, an unknown key and an invalid instance stay in the row as stored', () => {
+    const stored = { version: 1, general: { extensions: OLD_DEFAULT_EXTENSIONS, poll_interval_s: 99 }, mystery: 1, exporters: [{ id: 'bad', name: 'x' }] };
+    writeRow(stored);
+    const store = new SettingsStore(db, {}, { log });
+    expect(store.load().general.poll_interval_s).toBe(3);
+    expect(JSON.parse(rowText()!)).toEqual({ ...stored, general: { ...stored.general, extensions: DEFAULT_EXTENSIONS } });
+    // The next read still repairs the rest, and says so, but the extensions line is not among it.
+    lines.length = 0;
+    store.reload();
+    expect(lines.filter((l) => l.includes('earlier default'))).toEqual([]);
+    expect(lines.filter((l) => l.includes('replaced'))).toHaveLength(2);
+  });
+
+  it('does not overwrite a document the web saved between the read and the write-back', () => {
+    const stale = JSON.stringify({ version: 1, general: { extensions: OLD_DEFAULT_EXTENSIONS } });
+    const saved = JSON.stringify({ version: 1, general: { extensions: 'jpg', auto_import: false } });
+    writeRow(saved);
+    const store = new SettingsStore(db, {}, { log });
+    expect(store['parseStored'](stale).general.extensions).toBe(DEFAULT_EXTENSIONS);
+    expect(rowText()).toBe(saved);
+  });
+
+  it('still starts when the write-back fails (a locked or read-only database): the migrated list is used and the failure is logged', () => {
+    writeRow({ version: 1, general: { extensions: OLD_DEFAULT_EXTENSIONS } });
+    db.sqlite.exec("CREATE TRIGGER refuse_update BEFORE UPDATE ON settings BEGIN SELECT RAISE(ABORT, 'database is locked'); END");
+    const store = new SettingsStore(db, {}, { log });
+    expect(store.load().general.extensions).toBe(DEFAULT_EXTENSIONS);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain('earlier default list');
+    expect(lines[1]).toMatch(/^settings: could not write the current default extensions back \(.*database is locked/);
   });
 
   it('keeps a customised extension list and logs nothing', () => {

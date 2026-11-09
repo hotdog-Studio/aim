@@ -2,12 +2,14 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { MediaFile, Transformer } from '@aim/core/plugins';
+import type { MediaFile, ResolvedGroup, Transformer } from '@aim/core/plugins';
 import { resolveGroup } from '@aim/core/plugins';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
 import { setStreamRunner, SysError } from '../sys.ts';
 import type { StreamOptions, StreamResult } from '../sys.ts';
+import { TransformInstanceSchema } from '@aim/core/settings';
+import { PluginRegistry } from '../plugins/registry.ts';
 import { formGroups } from './groups.ts';
 import {
   canvasArgs,
@@ -28,6 +30,7 @@ import {
   stitchArgs,
 } from './panorama.ts';
 import type { PanoramaDeps } from './panorama.ts';
+import { runTransforms } from './stage.ts';
 
 const config = (given: Record<string, unknown> = {}) => PanoramaConfigSchema.parse(given);
 
@@ -230,7 +233,8 @@ async function run(transformer: Transformer, group: MediaFile[]): Promise<Array<
   return out;
 }
 
-const make = (given: Record<string, unknown> = {}, instance = 'pano-1'): Transformer => createPanoramaTransformer(deps).create(instance, config(given));
+const make = (given: Record<string, unknown> = {}, instance = 'pano-1', group?: ResolvedGroup): Transformer =>
+  createPanoramaTransformer(deps).create(instance, config(given), group);
 
 const workOf = (...parts: string[]): string => path.join(ctx.workDir, 'panorama-pano-1', ...parts);
 const outputDirOf = (): string => workOf('DCIM', '100CANON', 'JPG', 'original');
@@ -541,6 +545,61 @@ describe('pictures that do not form a panorama pass through (R599)', () => {
     await declined(await sequence(3));
     expect(ctx.logs).toEqual([warning(2, 'only 1 picture is left in the optimised project (a panorama needs at least 2)')]);
     expect(calls.map((c) => c.cmd)).not.toContain('pano_modify');
+  });
+
+  it('reads the instance\'s min_files as the fewest pictures the optimised project must hold (deferred 16), never below 2', async () => {
+    const five = await sequence(5);
+    world.pairs = [[0, 1], [1, 2], [2, 3], [3, 4]];
+    // The optimiser leaves three of the five pictures.
+    tools = async (call) => {
+      if (call.cmd !== 'autooptimiser') return fakeTools(call);
+      await writeFile(outputOf(call.args), ['p f1 w1276 h464 v124 k0', ...['a', 'b', 'c'].map((n) => `i w800 h600 f0 n"${n}.JPG"`)].join('\n'));
+      return ok;
+    };
+    const min = (min_files: number): ResolvedGroup => ({ by: 'sequence', max_gap_s: 3, min_files, same_camera: true });
+
+    // The instance asks for 4: three left is not a panorama of its kind.
+    expect(await run(make({}, 'pano-1', min(4)), five)).toEqual([]);
+    expect(ctx.logs).toEqual([warning(4, 'only 3 pictures are left in the optimised project (a panorama needs at least 4)')]);
+    expect(calls.map((c) => c.cmd)).not.toContain('pano_modify');
+
+    // Asking for 3, or for nothing (the type's default 2), three left stitch.
+    for (const group of [min(3), undefined]) {
+      ctx.logs.length = 0;
+      expect((await run(make({}, 'pano-1', group), five)).at(-1)!.variant).toBe('panorama');
+      expect(ctx.logs.filter((l) => l.startsWith('warn:'))).toEqual([]);
+    }
+    // A min_files below the floor of 2 (a hand-written settings file) is still 2: one picture is no panorama.
+    tools = async (call) => {
+      if (call.cmd !== 'autooptimiser') return fakeTools(call);
+      await writeFile(outputOf(call.args), 'p f1 w1276 h464 v124 k0\ni w800 h600 f0 n"only.JPG"');
+      return ok;
+    };
+    ctx.logs.length = 0;
+    expect(await run(make({}, 'pano-1', min(1)), five)).toEqual([]);
+    expect(ctx.logs).toEqual([warning(4, 'only 1 picture is left in the optimised project (a panorama needs at least 2)')]);
+  });
+
+  it('is given the instance\'s group settings by the stage: min_files 4 declines a sequence the optimiser cuts to three', async () => {
+    const registry = new PluginRegistry();
+    registry.register(createPanoramaTransformer(deps));
+    const five = await sequence(5);
+    world.pairs = [[0, 1], [1, 2], [2, 3], [3, 4]];
+    tools = async (call) => {
+      if (call.cmd !== 'autooptimiser') return fakeTools(call);
+      await writeFile(outputOf(call.args), ['p f1 w1276 h464 v124 k0', ...['a', 'b', 'c'].map((n) => `i w800 h600 f0 n"${n}.JPG"`)].join('\n'));
+      return ok;
+    };
+    const instance = (group: Record<string, unknown>) => TransformInstanceSchema.parse({ id: 'pano-1', type: 'panorama', name: 'Panorama', group });
+
+    const strict = await runTransforms([instance({ min_files: 4 })], registry, five, ctx);
+    expect(strict.files).toEqual(five);
+    expect(strict.failures).toEqual([]);
+    expect(ctx.logs.filter((l) => l.startsWith('warn:'))).toEqual([warning(4, 'only 3 pictures are left in the optimised project (a panorama needs at least 4)')]);
+
+    ctx.logs.length = 0;
+    const lenient = await runTransforms([instance({ min_files: 3 })], registry, five, ctx);
+    expect(lenient.files.map((f) => f.variant)).toEqual([undefined, 'panorama', undefined, undefined, undefined, undefined]);
   });
 
   it('lets the pictures through when pano_modify cannot frame them: a canvas that fails, a canvas with no size, a crop that fails', async () => {
