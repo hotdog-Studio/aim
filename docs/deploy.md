@@ -379,15 +379,19 @@ point there.
 
 When AIM's host reaches the network only through a forward proxy, set these in the compose `environment`:
 
-- `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` (list the hosts to reach directly, such as your NAS and Immich if they are local).
+- `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`. Set `NO_PROXY=127.0.0.1,localhost` at least, and add your NAS, Immich and
+  media-server hosts when they are on the local network. With `NODE_USE_ENV_PROXY=1` Node does not exempt loopback, so without
+  those two names AIM's own calls (the web app to the worker on 127.0.0.1, the worker to rclone's daemon) go to the proxy and the
+  app breaks.
 - `NODE_USE_ENV_PROXY=1`. Node's `fetch` ignores the three variables above without it. The worker's own requests (the webhook
-  exporter, the media-server and Immich calls) and node hooks (`.mjs` scripts) then use the proxy. Tools that read the variables
-  themselves, such as curl, need nothing more.
+  exporter, the media-server and Immich calls, the Immich CLI fallback, which inherits the variable) and node hooks (`.mjs`,
+  `.js` and `.cjs` scripts, which run under the worker's own Node) then use the proxy. Tools that read the variables themselves,
+  such as curl, need nothing more.
 - `NODE_EXTRA_CA_CERTS=/path/to/ca.pem` (a file mounted into the container) when the proxy or a server you reach uses a private
   CA.
 
-AIM passes the proxy variables, `NODE_USE_ENV_PROXY` and the CA variables on to script hooks; nothing else the container was
-started with. The image does not set `NODE_USE_ENV_PROXY` itself.
+AIM passes the proxy variables, `NODE_USE_ENV_PROXY` and the CA variables on to script hooks, with the rest of the curated list in
+[docs/operations.md](operations.md#script). The image does not set `NODE_USE_ENV_PROXY` itself.
 
 ## Drop-in plugins
 
