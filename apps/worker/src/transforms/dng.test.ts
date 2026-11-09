@@ -1,10 +1,12 @@
 import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import sharp from 'sharp';
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { MediaFile, Transformer } from '@aim/core/plugins';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
+import { endExiftool, getExiftool } from '../dates.ts';
 import { setStreamRunner, SysError } from '../sys.ts';
 import type { StreamOptions, StreamResult } from '../sys.ts';
 import { dnglabArgs, DngConfigSchema, dngTransformer, isDngInput, unsupportedMessage } from './dng.ts';
@@ -117,7 +119,7 @@ async function writeDng(call: Call): Promise<StreamResult> {
   return ok;
 }
 
-async function photo(relpath: string, content = 'raw-bytes'): Promise<MediaFile> {
+async function photo(relpath: string, content: string | Uint8Array = 'raw-bytes'): Promise<MediaFile> {
   const file = path.join(dir, 'card', ...relpath.split('/'));
   await mkdir(path.dirname(file), { recursive: true });
   await writeFile(file, content);
@@ -144,6 +146,10 @@ beforeEach(async () => {
     calls.push(call);
     return convert(call);
   });
+});
+
+afterAll(async () => {
+  await endExiftool();
 });
 
 afterEach(async () => {
@@ -372,5 +378,92 @@ describe('dng transformer: failures', () => {
     ctx.cancel();
     expect(await run(make(), file)).toHaveLength(1);
     expect(calls).toEqual([]);
+  });
+});
+
+// --- The camera's name, written by the real exiftool -----------------------------------------------------------
+
+/** A one-pixel TIFF: the stand-in for a RAW (exiftool reads and writes it under an `.ARW` name) and for the DNG dnglab writes. */
+const tiny = (): Promise<Buffer> => sharp({ create: { width: 1, height: 1, channels: 3, background: '#000' } }).tiff().toBuffer();
+
+/** A RAW stand-in named `relpath` whose Make and Model are what the camera wrote (none when `tags` is empty). */
+async function rawOf(relpath: string, tags: Record<string, string>): Promise<MediaFile> {
+  const file = await photo(relpath, await tiny());
+  if (Object.keys(tags).length > 0) await getExiftool().write(file.path, tags, { writeArgs: ['-overwrite_original'] });
+  return { ...file, size: (await stat(file.path)).size };
+}
+
+/** dnglab as it behaves on a Sony: a real TIFF under the DNG name carrying dnglab's own make, model and UniqueCameraModel. */
+async function dnglabOfSony(call: Call): Promise<StreamResult> {
+  const out = call.args.at(-1)!;
+  await writeFile(out, await tiny());
+  await getExiftool().write(out, { Make: 'Sony', Model: 'ZV-E10', UniqueCameraModel: 'Sony ZV-E10' }, { writeArgs: ['-overwrite_original'] });
+  return ok;
+}
+
+const cameraOf = async (file: string) => {
+  const tags = (await getExiftool().read(file)) as unknown as Record<string, unknown>;
+  return { Make: tags.Make, Model: tags.Model, UniqueCameraModel: tags.UniqueCameraModel };
+};
+
+describe('dng transformer: the camera\'s name', () => {
+  it('writes the original\'s Make and Model into the DNG, so SONY stays SONY, and leaves dnglab\'s UniqueCameraModel', async () => {
+    convert = dnglabOfSony;
+    const file = await rawOf('DCIM/100MSDCF/DSC00001.ARW', { Make: 'SONY', Model: 'ZV-E10' });
+    const [, dng] = await run(make(), file);
+    expect(await cameraOf(dng!.path!)).toEqual({ Make: 'SONY', Model: 'ZV-E10', UniqueCameraModel: 'Sony ZV-E10' });
+    expect(await cameraOf(file.path)).toMatchObject({ Make: 'SONY', Model: 'ZV-E10' });
+    expect(dng!.size).toBe((await stat(dng!.path!)).size);
+    expect(ctx.logs).toEqual([]);
+  });
+
+  it('copies the strings as they are: a make with a space and a model with punctuation', async () => {
+    convert = dnglabOfSony;
+    const file = await rawOf('DCIM/100/IMG_1.CR2', { Make: 'Canon Inc.', Model: 'Canon EOS R5 (mark II)' });
+    const [, dng] = await run(make(), file);
+    expect(await cameraOf(dng!.path!)).toMatchObject({ Make: 'Canon Inc.', Model: 'Canon EOS R5 (mark II)' });
+  });
+
+  it('writes nothing when the original has no Make and no Model: dnglab\'s stay', async () => {
+    convert = dnglabOfSony;
+    const [, dng] = await run(make(), await rawOf('DCIM/100/IMG_1.ARW', {}));
+    expect(await cameraOf(dng!.path!)).toMatchObject({ Make: 'Sony', Model: 'ZV-E10' });
+    expect(ctx.logs).toEqual([]);
+  });
+
+  it('copies the one tag the original has, and only that one', async () => {
+    convert = dnglabOfSony;
+    const [, dng] = await run(make(), await rawOf('DCIM/100/IMG_1.ARW', { Make: 'SONY' }));
+    expect(await cameraOf(dng!.path!)).toMatchObject({ Make: 'SONY', Model: 'ZV-E10' });
+  });
+
+  it('warns once, naming the file and the reason, and still offers the DNG when the write fails', async () => {
+    // The default fake dnglab writes bytes that are not a TIFF, so exiftool cannot rewrite them.
+    const file = await rawOf('DCIM/100/IMG_1.ARW', { Make: 'SONY', Model: 'ZV-E10' });
+    const [original, dng] = await run(make(), file);
+    expect(original!.path).toBe(file.path);
+    expect(dng).toMatchObject({ variant: 'dng', relpath: file.relpath });
+    expect((await stat(dng!.path!)).size).toBe(dng!.size);
+    expect(ctx.logs).toHaveLength(1);
+    expect(ctx.logs[0]).toMatch(/^warn: .*DCIM\/100\/IMG_1\.ARW.*keeps dnglab's make and model.*Format error/);
+  });
+
+  it('warns once per file, not once per job', async () => {
+    const transformer = make();
+    await run(transformer, await rawOf('A/ONE.ARW', { Make: 'SONY' }));
+    await run(transformer, await rawOf('A/TWO.ARW', { Make: 'SONY' }));
+    expect(ctx.logs.filter((line) => line.startsWith('warn:'))).toHaveLength(2);
+  });
+
+  it('is a cancel when the job was cancelled after dnglab ran: nothing is offered and nothing is left', async () => {
+    convert = async (call) => {
+      await dnglabOfSony(call);
+      ctx.cancel();
+      return ok;
+    };
+    const file = await rawOf('DCIM/100/IMG_1.ARW', { Make: 'SONY', Model: 'ZV-E10' });
+    await expect(run(make(), file)).rejects.toThrow('dng cancelled');
+    await expect(stat(path.join(ctx.workDir, 'dng-dng-1', 'DCIM', '100', 'ARW', 'original', 'IMG_1.dng'))).rejects.toThrow();
+    expect(ctx.logs).toEqual([]);
   });
 });
