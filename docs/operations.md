@@ -330,7 +330,7 @@ Settings lists this exporter as "Webhook (job manifest)", because the generic we
 - The Test button checks that the file is there, is a file and, for a script that runs directly, is executable. It runs nothing.
 - A script runs as the worker's user in the container, so only put there what you would run yourself. It does not get the
   worker's environment: it sees `PATH`, `HOME`, `TMPDIR`/`TEMP`/`TMP`, `TZ`, `LANG` and every `LC_*` the worker has,
-  `USER`, `LOGNAME` and `SHELL`, the proxy settings (`HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, in either case, and
+  `USER`, `LOGNAME` and `SHELL`, `SYSTEMROOT` (Windows only), the proxy settings (`HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, in either case, and
   `NODE_USE_ENV_PROXY`), the certificate settings (`SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `CURL_CA_BUNDLE` and
   `REQUESTS_CA_BUNDLE`) and AIM's `AIM_PUBLIC_URL` when it is set (a link to `<url>/jobs/<AIM_JOB_ID>` takes you to the job).
   AIM adds `AIM_CONFIG_DIR`, `AIM_IDEMPOTENCY_KEY` and `AIM_JOB_ID` (the job's number). It still never sees `AIM_PASSWORD`,
@@ -724,8 +724,8 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
   first file or its members (a transform of single files still is). The job log says so with one line per such transform,
   `Transform "<name>" (<id>): retry of a merged group of 3 — the merge is not re-made; the 3 originals are exported`, where
   the number is the first file and its members; with more groups it ends "(2 more groups the same)". AIM finds the members
-  through the first file recorded on their rows; when a RAW and the JPEG of one shot both failed, the retry covers both
-  and the line is for the file that carried the merge. A member that is no longer on the card fails "missing from card" for
+  through the first file recorded on their rows; when a RAW and the JPEG of one shot both failed, the retry exports both
+  originals and the line is for the file that carried the merge. A member that is no longer on the card fails "missing from card" for
   each of those instances and stays retryable, like any file of a retry. Each member is recorded as imported when its own
   copy lands, so nothing is recorded without a copy and a member that failed is offered again by the next import of the
   card; the instances that kept the merged file are not offered the members.
