@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs';
 import { copyFile, cp, mkdir, mkdtemp, readFile, rm, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -16,6 +17,7 @@ import { declared } from '../test/helpers/entries.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
 import { folderExporter } from './exporters/folder.ts';
+import { hashFile } from './hash.ts';
 import type { FolderConfigSchema } from './exporters/folder.ts';
 import type { RetryPlan } from './importer/state.ts';
 import { planRetry, requestRetry } from './retry.ts';
@@ -23,6 +25,8 @@ import { planRetry, requestRetry } from './retry.ts';
 const DCIM = 'DCIM/100MSDCF';
 const NAMES = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.JPG', 'DSC00004.JPG', 'DSC00005.JPG'];
 const relpathOf = (name: string): string => `${DCIM}/${name}`;
+/** The serial the 'body' card's files carry. */
+const BODY_SERIAL = '4242';
 /** The files the backup instance fails on a first import. */
 const FAILING = [relpathOf('DSC00002.JPG'), relpathOf('DSC00004.JPG')];
 
@@ -31,7 +35,7 @@ interface ExportCall {
   files: string[];
 }
 
-async function writeCard(cardDir: string): Promise<void> {
+async function writeCard(cardDir: string, more: Record<string, string> = {}): Promise<void> {
   const dir = path.join(cardDir, ...DCIM.split('/'));
   await mkdir(dir, { recursive: true });
   for (const [i, name] of NAMES.entries()) {
@@ -39,6 +43,7 @@ async function writeCard(cardDir: string): Promise<void> {
       DateTimeOriginal: `2026:10:23 14:30:0${i + 1}`,
       Make: 'SONY',
       Model: 'ILCE-7M4',
+      ...more,
     });
   }
 }
@@ -183,6 +188,9 @@ describe('retry failed files', () => {
     worker = await startWorker({
       prepare: async (fakeDir) => {
         await writeCard(path.join(fakeDir, 'retry'));
+        // The camera body's serial, which a retried file's dates read brings back (R635).
+        await writeCard(path.join(fakeDir, 'body'), { SerialNumber: BODY_SERIAL });
+        await cp(path.join(fakeDir, 'body'), path.join(fakeDir, 'bodygone'), { recursive: true, preserveTimestamps: true });
         for (const name of ['mixed', 'make', 'missing', 'gone', 'ignored', 'misread', 'chain', 'chain2', 'chain3']) {
           await cp(path.join(fakeDir, 'retry'), path.join(fakeDir, name), { recursive: true, preserveTimestamps: true });
         }
@@ -194,7 +202,7 @@ describe('retry failed files', () => {
     deps = { db: worker.db, devices: worker.devices, queue: worker.queue };
     // No exporters are configured yet, so every card waits instead of importing itself.
     const waiting = (s: StateSnapshot, card: string) => s.devices.some((d) => d.id === `fake-${card}` && d.state === 'waiting');
-    const cards = ['retry', 'mixed', 'make', 'missing', 'gone', 'ignored', 'misread', 'chain', 'chain2', 'chain3'];
+    const cards = ['retry', 'mixed', 'make', 'missing', 'gone', 'ignored', 'misread', 'chain', 'chain2', 'chain3', 'body', 'bodygone'];
     await worker.waitFor((s) => cards.every((card) => waiting(s, card)), 15_000);
   }, 60_000);
 
@@ -404,6 +412,55 @@ describe('retry failed files', () => {
     expect(backupCalls).toEqual([{ jobId: job.id, files: FAILING }]);
     expect(resultsOf(worker, job.id).map((r) => r.exporter_id)).toEqual(['nas', 'backup', 'backup']);
     expect(dedupeOf(worker, 'fake-mixed')).toHaveLength(5);
+  });
+
+  describe("the camera body a Retry indexes for the members of a merged group (R635)", () => {
+    const [head, kept, gone] = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.JPG'].map(relpathOf) as [string, string, string];
+
+    /**
+     * What a merge with "Keep original" off leaves behind when the merged file failed at `nas`: the first file `failed` with its
+     * result, the other files settled `skipped` / `merged` with the first file's relpath and a checksum, no body (a job row has none).
+     */
+    async function seedMergedGroup(card: string): Promise<number> {
+      const stat = (relpath: string) => {
+        const info = statSync(onCard(worker, card, relpath));
+        return { size: info.size, mtime: Math.round(info.mtimeMs) };
+      };
+      const job = worker.db.insert(jobs).values({ volume_id: `fake-${card}`, trigger: 'manual', status: 'partial', exporters: JSON.stringify(['nas']) }).returning({ id: jobs.id }).get();
+      const row = worker.db.insert(jobFiles).values({ job_id: job.id, relpath: head, ...stat(head), status: 'failed' }).returning({ id: jobFiles.id }).get();
+      worker.db.insert(exportResults).values({ job_id: job.id, file_rowid: row.id, exporter_id: 'nas', status: 'failed', error: 'nas offline' }).run();
+      for (const relpath of [kept, gone]) {
+        // The checksum the merge's first import recorded for the member: the retried copy verifies against it.
+        const { xxh128 } = await hashFile(onCard(worker, card, relpath));
+        worker.db
+          .insert(jobFiles)
+          .values({ job_id: job.id, relpath, ...stat(relpath), status: 'skipped', reason: 'merged', error: 'DCIM/100MSDCF/DSC00001.hdr.jpg (hdr)', merged_head: head, checksum: xxh128 })
+          .run();
+      }
+      return job.id;
+    }
+
+    it('are indexed with the body the card still holds: the retried member is read again like any retried file', async () => {
+      configure('body');
+      const original = await seedMergedGroup('body');
+      const job = await retried(original);
+      expect(job).toMatchObject({ status: 'success', files_total: 3, files_done: 3 });
+      expect(filesOf(worker, job.id).map((r) => [r.relpath, r.status])).toEqual([[head, 'imported'], [kept, 'imported'], [gone, 'imported']]);
+      expect(dedupeOf(worker, 'fake-body').map((r) => [r.relpath, r.body])).toEqual([[head, BODY_SERIAL], [kept, BODY_SERIAL], [gone, BODY_SERIAL]]);
+      // The member's checksum is the one its merged row held (the copy verifies against it).
+      const carried = filesOf(worker, original).filter((r) => r.reason === 'merged').map((r) => r.checksum);
+      expect(filesOf(worker, job.id).map((r) => r.checksum).slice(1)).toEqual(carried);
+    });
+
+    it('are not indexed at all when the card no longer holds them: nothing is left to read a body from', async () => {
+      configure('bodygone');
+      const original = await seedMergedGroup('bodygone');
+      await rm(onCard(worker, 'bodygone', gone));
+      const job = await retried(original);
+      expect(job).toMatchObject({ status: 'partial', files_total: 3, files_done: 2, files_failed: 1 });
+      expect(filesOf(worker, job.id).find((r) => r.relpath === gone)).toMatchObject({ status: 'failed', error: 'missing from card' });
+      expect(dedupeOf(worker, 'fake-bodygone').map((r) => [r.relpath, r.body])).toEqual([[head, BODY_SERIAL], [kept, BODY_SERIAL]]);
+    });
   });
 
   it('reads the dates of a retried file again, so a {make} layout files it where the original job did', async () => {
@@ -621,6 +678,62 @@ describe('retry on a camera whose two slots hold one relpath (R163)', () => {
 
     expect(jobOf(worker, retryId)).toMatchObject({ status: 'success', files_total: 2, files_done: 2 });
     expect(read).toEqual(SLOTS);
+  });
+});
+
+describe("a retry chain's landed results (R636)", () => {
+  const FILE = { relpath: 'D/IMG_0001.JPG', size: 5, mtime: 7 };
+
+  /**
+   * A chain of three jobs for one file, planned from the last: the first job's nas result and webhook result, a retry that the
+   * webhook answers again with the same location and the backup lands, and a last job whose probe failed (the one retried now).
+   */
+  function planChain(): { landed: RetryPlan['files'][number]['landedResults']; queries: number } {
+    const db = openDb(':memory:');
+    try {
+      migrateDb(db);
+      db.insert(volumes).values({ id: 'v1' }).run();
+      const rowIn = (jobId: number) => db.insert(jobFiles).values({ job_id: jobId, ...FILE, status: 'failed' }).returning({ id: jobFiles.id }).get().id;
+      const resultIn = (jobId: number, file: number, exporter_id: string, status: string, location: string | null) =>
+        db.insert(exportResults).values({ job_id: jobId, file_rowid: file, exporter_id, status, location, verified: status === 'done' ? 1 : null }).run();
+      const first = db.insert(jobs).values({ volume_id: 'v1', status: 'partial' }).returning({ id: jobs.id }).get().id;
+      const a = rowIn(first);
+      resultIn(first, a, 'nas', 'done', '/nas/IMG_0001.JPG');
+      resultIn(first, a, 'hook', 'done', 'https://hook.example/jobs');
+      resultIn(first, a, 'backup', 'failed', null);
+      const second = db.insert(jobs).values({ volume_id: 'v1', status: 'partial', retry_of: first }).returning({ id: jobs.id }).get().id;
+      const b = rowIn(second);
+      resultIn(second, b, 'hook', 'skipped', 'https://hook.example/jobs');
+      resultIn(second, b, 'backup', 'done', 'backup:IMG_0001.JPG');
+      resultIn(second, b, 'probe', 'failed', null);
+      const third = db.insert(jobs).values({ volume_id: 'v1', status: 'partial', retry_of: second }).returning({ id: jobs.id }).get().id;
+      const c = rowIn(third);
+      resultIn(third, c, 'probe', 'failed', null);
+      const prepared: string[] = [];
+      const prepare = db.sqlite.prepare.bind(db.sqlite) as (sql: string) => unknown;
+      vi.spyOn(db.sqlite, 'prepare').mockImplementation(((sql: string) => {
+        prepared.push(sql);
+        return prepare(sql);
+      }) as typeof db.sqlite.prepare);
+      const [planned] = planRetry(db, third, defaultSettings()).files;
+      // The query that joins the results to their file rows is the chain's landed rows.
+      return { landed: planned!.landedResults, queries: prepared.filter((sql) => /from "export_results" inner join "job_files"/.test(sql)).length };
+    } finally {
+      db.sqlite.close();
+    }
+  }
+
+  it('lists a result once when the chain holds it twice: one exporter at one location, in the place of the first', () => {
+    const { landed } = planChain();
+    expect(landed.map((r) => [r.exporter_id, r.status, r.location])).toEqual([
+      ['nas', 'done', '/nas/IMG_0001.JPG'],
+      ['hook', 'done', 'https://hook.example/jobs'],
+      ['backup', 'done', 'backup:IMG_0001.JPG'],
+    ]);
+  });
+
+  it('reads the chain’s results with one query, not one for the instances and another for the results', () => {
+    expect(planChain().queries).toBe(1);
   });
 });
 

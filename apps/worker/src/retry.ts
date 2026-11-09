@@ -96,13 +96,16 @@ function landedRows(db: Db, jobId: number) {
     .all();
 }
 
+type LandedRows = ReturnType<typeof landedRows>;
+
 /**
  * Each file's landed instances (R22): those that did or skipped it in `jobId` or in a job it
- * retries, in the order they were recorded, keyed by `fileKey`.
+ * retries, in the order they were recorded, keyed by `fileKey`. `rows` are the chain's `landedRows`
+ * when the caller already holds them (`planRetry` reads them once for the instances and the results).
  */
-export function landedInstances(db: Db, jobId: number): Map<string, string[]> {
+export function landedInstances(db: Db, jobId: number, rows: LandedRows = landedRows(db, jobId)): Map<string, string[]> {
   const byFile = new Map<string, string[]>();
-  for (const { relpath, size, mtime, exporter_id } of landedRows(db, jobId)) {
+  for (const { relpath, size, mtime, exporter_id } of rows) {
     if (exporter_id !== null) addOnce(byFile, fileKey(relpath, size, mtime), exporter_id);
   }
   return byFile;
@@ -113,15 +116,21 @@ export function landedInstances(db: Db, jobId: number): Map<string, string[]> {
  * `fileKey`. A retry's exporters that describe the job's destinations (the webhook, the script, the manifest) read them through
  * `ExportContext.earlierResults`, since the instances that landed the file ran in an earlier job of the chain. The location is as
  * stored, with a derived file's variant prefix (R127), which `earlierResults` strips for the file it is asked about.
+ *
+ * A destination the chain reports twice (an instance that answered the same location again in a later retry: a webhook's URL, the
+ * manifest's path) appears once, where the oldest job put it (R636): the key is the exporter and the location as stored.
  */
-export function landedResults(db: Db, jobId: number): Map<string, LandedResult[]> {
-  const byFile = new Map<string, LandedResult[]>();
-  for (const { relpath, size, mtime, ...result } of landedRows(db, jobId)) {
+export function landedResults(db: Db, jobId: number, rows: LandedRows = landedRows(db, jobId)): Map<string, LandedResult[]> {
+  const byFile = new Map<string, Map<string, LandedResult>>();
+  for (const { relpath, size, mtime, ...result } of rows) {
     if (result.exporter_id === null) continue;
     const key = fileKey(relpath, size, mtime);
-    byFile.set(key, [...(byFile.get(key) ?? []), result]);
+    const results = byFile.get(key) ?? new Map<string, LandedResult>();
+    const once = `${result.exporter_id}\0${result.location ?? ''}`;
+    if (!results.has(once)) results.set(once, result);
+    byFile.set(key, results);
   }
-  return byFile;
+  return new Map([...byFile].map(([key, results]) => [key, [...results.values()]]));
 }
 
 /** The settings as stored, parsed (and repaired) the way the worker's store does it. */
@@ -276,7 +285,9 @@ export function planRetry(db: Db, jobId: number, app?: AppSettings): RetryPlan {
   const rows = retryableRows(db, jobId);
   if (rows.length === 0) return { files: [] };
   const failed = failedInstances(db, jobId);
-  const landed = { instances: landedInstances(db, jobId), results: landedResults(db, jobId) };
+  // One query for the instances and the results alike (R636).
+  const landedAll = landedRows(db, jobId);
+  const landed = { instances: landedInstances(db, jobId, landedAll), results: landedResults(db, jobId, landedAll) };
   let enabled: string[] | undefined;
   const instancesOf = (row: JobFileRow): string[] => {
     const recorded = failed.get(row.id);
