@@ -649,8 +649,20 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
 - Emptying a number field saves its default. A number field holding text the browser cannot read
   counts as empty.
 - A Test result disappears once the instance's settings are edited.
-- Two saves that land within about a second of each other can overwrite each other. The later one
-  wins.
+- The stored document has a revision, a counter in the settings row that goes up by one with every
+  save. `GET /api/settings` answers it beside the document, and a save from the Settings page sends
+  back the revision its document was built on. A save whose revision is behind the stored one (the
+  document was changed meanwhile from another tab, the Dashboard's auto-import toggle or the API)
+  answers 409 `{ "error": "stale", "settings": …, "revision": … }` with the current document, as
+  `GET` would show it, and writes nothing. The write itself checks the revision too, so two saves
+  that land within the same moment cannot both win: the second one is told it is stale.
+- On a 409 the Settings page reloads every section from the answer and keeps your unsaved edits
+  wherever the key did not change on the server; a key the server changed shows the server's value.
+  The section you saved says "Settings changed elsewhere; reloaded", the save did not happen, and
+  the section stays unsaved so you can look and save again.
+- A save without a `revision` (the Dashboard's toggle, scripts) is not checked: it writes the
+  document it sends, over whatever is stored. It still raises the revision, so an open Settings
+  page finds out on its next save.
 - The layout preview of an rclone instance starts at `/<path>`, its path under the remote. A folder
   instance's starts at its `root`, `/import` while unset.
 - The Settings page still renders when the worker's state cannot be read.
@@ -699,6 +711,9 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
   each merged member's row, and a Retry uses it to find the members of a merged first row and export their originals. It
   runs at the first start of the worker and needs no backfill. Member rows from before `0011` have no head, so a Retry of
   them finds no members: it retries the first file alone and logs no warning.
+- Migration `0012` adds `settings.revision`, the counter a Settings save is checked against (see
+  Saving Settings). The existing row starts at revision 0. It runs at the first start of the worker
+  and needs no backfill.
 - The worker migrates the database at start.
 - Until it has, `/api/health` answers 503 with `"status": "migrating"`, so the image's Docker health
   check fails.
