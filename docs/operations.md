@@ -701,7 +701,8 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
 - Types are added to the default `extensions` from time to time (1.13.0 added the pro video, RAW,
   3DS and HEIF types). A stored list that is exactly the previous default was never a choice, so
   the worker and Settings read it as the current default. The worker also rewrites the stored
-  document once, changing nothing but that list, and logs
+  document once, in its current (normalised) shape with that list replaced (a row an older release wrote with its settings flat is
+  moved under `general` by the same write; nothing else is repaired or dropped), and logs
   `settings: general.extensions was the earlier default list; using the current default` that one
   time; the row then holds the current default, so neither a later start nor a save of Settings
   (which makes the worker reload) logs it again. The rewrite is skipped if Settings saved in the

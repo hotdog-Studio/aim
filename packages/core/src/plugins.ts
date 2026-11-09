@@ -169,7 +169,12 @@ export function resolveGroup(groups: true | GroupDefaults, instance?: GroupSetti
     same_camera: instance?.same_camera ?? type.same_camera ?? GROUP_FALLBACK.same_camera,
   };
 }
-export interface TransformerType<C extends z.ZodType = z.ZodType> { pluginKind: 'transformer'; typeId: string; displayName: string; config: C; create(instanceId: string, config: z.infer<C>): Transformer;
+export interface TransformerType<C extends z.ZodType = z.ZodType> { pluginKind: 'transformer'; typeId: string; displayName: string; config: C;
+  /**
+   * `group` is the instance's resolved group settings (`resolveGroup`), given only to a type that has `groups`: a type may read the
+   * instance's own `min_files` or gap. A type that ignores it, as most do, is unaffected.
+   */
+  create(instanceId: string, config: z.infer<C>, group?: ResolvedGroup): Transformer;
   /**
    * Optional (R538): the type takes groups of files. `true` or an object of defaults; the stage then forms groups of the files an
    * instance applies to (the instance's `group` settings over these) and calls `transform(group, ctx)` once per group, not per file.

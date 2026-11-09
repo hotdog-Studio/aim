@@ -96,7 +96,7 @@ interface TransformerType<C extends z.ZodType = z.ZodType> {
   typeId: string;
   displayName: string;
   config: C;
-  create(instanceId: string, config: z.infer<C>): Transformer;
+  create(instanceId: string, config: z.infer<C>, group?: ResolvedGroup): Transformer; // `group`: see Groups
   validate?(config: z.infer<C>, settings: AppSettings): Problems | Promise<Problems>; // see Transforms
   groups?: true | GroupDefaults; // the type takes one group of files per call (Groups)
 }
@@ -483,6 +483,10 @@ consume, then the derived files (see "The merged file" below).
 - **Failure.** A throw fails every file of the group for that instance (one entry in the job log for each); their originals go on.
   A throw after the job was cancelled is the cancel, as ever. The job log lists each group:
   `Transform "<name>" (<id>): group of 30, DCIM/…/IMG_0001.JPG to DCIM/…/IMG_0030.JPG`.
+- **The instance's group settings.** A type with `groups` is also given the instance's resolved group settings (its `group` over the
+  type's defaults over AIM's: `{ by, max_gap_s?, min_files, same_camera }`) as the optional third argument of `create(instanceId, config, group)`,
+  so a type can read what its instance asked for (the built-in panorama uses `min_files` as the fewest pictures its optimised project
+  must hold). A `create` that takes two parameters simply ignores it.
 - **Sidecar outputs** of a group call belong to the group's first file (the merged file's row).
 - **Progress.** `ctx.progress(bytes, current)` counts as ever; the stage reports the group's first file when it starts the group.
   Report deltas proportional to the group's total size.

@@ -140,6 +140,33 @@ describe('SettingsStore', () => {
     expect(lines.filter((l) => l.includes('replaced'))).toHaveLength(2);
   });
 
+  it('bumps the settings revision by one with the write-back, so a Settings tab open on the old document cannot save over it', () => {
+    const revisionOf = () => db.select().from(settings).where(eq(settings.key, 'app')).get()!.revision;
+    writeRow({ version: 1, general: { extensions: OLD_DEFAULT_EXTENSIONS } });
+    db.update(settings).set({ revision: 4 }).where(eq(settings.key, 'app')).run();
+    const store = new SettingsStore(db, {}, { log });
+    store.load();
+    expect(revisionOf()).toBe(5);
+    // Nothing to migrate any more: a reload and a later start leave it alone.
+    store.reload();
+    new SettingsStore(db, {}, { log }).load();
+    expect(revisionOf()).toBe(5);
+  });
+
+  it('rewrites a legacy flat row in its normalised shape: the general keys move under general with the list replaced', () => {
+    writeRow({ extensions: OLD_DEFAULT_EXTENSIONS, auto_import: false });
+    new SettingsStore(db, {}, { log }).load();
+    expect(JSON.parse(rowText()!)).toEqual({ general: { extensions: DEFAULT_EXTENSIONS, auto_import: false } });
+  });
+
+  it('leaves the revision alone when nothing was migrated, and for a customised list', () => {
+    const revisionOf = () => db.select().from(settings).where(eq(settings.key, 'app')).get()!.revision;
+    writeRow({ version: 1, general: { extensions: 'jpg,dng', poll_interval_s: 99 } });
+    db.update(settings).set({ revision: 2 }).where(eq(settings.key, 'app')).run();
+    new SettingsStore(db, {}, { log }).load();
+    expect(revisionOf()).toBe(2);
+  });
+
   it('does not overwrite a document the web saved between the read and the write-back', () => {
     const stale = JSON.stringify({ version: 1, general: { extensions: OLD_DEFAULT_EXTENSIONS } });
     const saved = JSON.stringify({ version: 1, general: { extensions: 'jpg', auto_import: false } });

@@ -2,7 +2,7 @@ import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { extOf, mediaKindOf } from '@aim/core/media';
 import { isSidecarOutput, resolveGroup } from '@aim/core/plugins';
-import type { ExportContext, MediaFile, ResolvedGroup, Transformer, TransformerType } from '@aim/core/plugins';
+import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
 import type { TransformInstance } from '@aim/core/settings';
 import { invalidSettings, messageOf } from '../errors.ts';
 import type { PluginRegistry } from '../plugins/registry.ts';
@@ -254,13 +254,6 @@ function variantOf(out: Partial<MediaFile>): string | undefined {
   return variant;
 }
 
-/**
- * `create` as a type that takes groups may declare it: the instance's resolved group settings come as a third argument (a built-in
- * reads them, the panorama its `min_files`; a drop-in's two-parameter `create` simply ignores it). Core's `TransformerType.create` is
- * the two-argument shape every type satisfies.
- */
-type GroupAwareType = { create(instanceId: string, config: unknown, group?: ResolvedGroup): Transformer };
-
 /** The instance's transformer, or what keeps it from running. */
 function transformerFor(instance: TransformInstance, registry: PluginRegistry): Transformer | string {
   const type = registry.transformers.get(instance.type);
@@ -269,7 +262,7 @@ function transformerFor(instance: TransformInstance, registry: PluginRegistry): 
   if (!parsed.success) return invalidSettings(parsed.error.issues);
   try {
     const group = type.groups === undefined ? undefined : resolveGroup(type.groups, instance.group);
-    return (type as GroupAwareType).create(instance.id, parsed.data, group);
+    return type.create(instance.id, parsed.data, group);
   } catch (e) {
     return messageOf(e);
   }

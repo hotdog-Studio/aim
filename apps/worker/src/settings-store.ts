@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { settings } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import { normaliseSettings, parseSettings, settingsFromEnvReport } from '@aim/core/settings';
@@ -107,13 +107,14 @@ export class SettingsStore {
   }
 
   /**
-   * Replaces the row `was` by `migrated`, the same document with the extensions list migrated. Only while the row still holds
+   * Replaces the row `was` by `migrated`, the stored document in its normalised shape with the extensions list migrated, and bumps the
+   * row's `revision` like any save, so a Settings page open on the old document is refused its save. Only while the row still holds
    * `was` (the web may have saved since it was read: its save wins), and a failure here never fails the start: the migrated list is
    * in use either way and the next read tries again.
    */
   private writeBack(was: string, migrated: string): void {
     try {
-      this.db.update(settings).set({ value: migrated }).where(and(eq(settings.key, KEY), eq(settings.value, was))).run();
+      this.db.update(settings).set({ value: migrated, revision: sql`${settings.revision} + 1` }).where(and(eq(settings.key, KEY), eq(settings.value, was))).run();
     } catch (err) {
       this.log(`settings: could not write the current default extensions back (${err instanceof Error ? err.message : String(err)})`);
     }

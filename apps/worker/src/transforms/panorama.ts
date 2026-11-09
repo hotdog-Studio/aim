@@ -385,13 +385,7 @@ function makeTransformer(instanceId: string, config: PanoramaConfig, deps: Panor
   };
 }
 
-/**
- * The panorama type. Its `create` takes the instance's resolved group settings as a third argument (the stage passes it to a
- * type that takes groups): the instance's `min_files` is also the fewest pictures the optimised project must hold.
- */
-export type PanoramaTransformerType = Omit<TransformerType<typeof PanoramaConfigSchema>, 'create'> & {
-  create(instanceId: string, config: PanoramaConfig, group?: ResolvedGroup): Transformer;
-};
+export type PanoramaTransformerType = TransformerType<typeof PanoramaConfigSchema>;
 
 /** The panorama; `overrides` replace what a unit test cannot have (a RAW with an embedded preview, exiftool on a stub file). */
 export function createPanoramaTransformer(overrides: Partial<PanoramaDeps> = {}): PanoramaTransformerType {
