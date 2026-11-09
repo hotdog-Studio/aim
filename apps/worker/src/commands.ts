@@ -419,10 +419,11 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
           tx.delete(volumes).where(eq(volumes.id, id)).run();
           return deleted;
         });
-        // An upload card is registered only while its upload runs, which `isBusy` refused above; the
-        // call keeps the registry and the table agreeing should that ever change.
+        // `unregister` is a no-op today: an upload card is registered only while its upload runs, which
+        // `isBusy` refused above. It stays so the registry's memory entry goes with the row should that
+        // ever change. No `forgetDrop`: a drop card in the device map was refused as present, and the
+        // fingerprint lived in the row just deleted.
         deps.uploads.unregister(id);
-        devices.forgetDrop(id);
         return { deleted: { files } };
       }),
 
