@@ -144,15 +144,22 @@ function outsideOf(folders: readonly string[], paths: readonly string[]): string
 
 /**
  * Before the first scan of a job: one GET of the sections, and one warning when a folder the job wrote lies outside the library's
- * own folders. The scans still run (the server may map paths AIM cannot see). A refused or unreachable list throws like a failed
- * scan, so it ends in the rescan's one warning; an answer that is no section list gives nothing to check against, so it is no warning.
+ * own folders. The scans still run (the server may map paths AIM cannot see). The check is advice and the scan is the job's duty, so
+ * a refused, unreachable or timed-out list is its own one warning, `Plex library list failed, the folder check was skipped: <reason>`,
+ * and the scans go on; only the job's cancel passes through, to end the rescan as it ends a scan. An answer that is no section list
+ * gives nothing to check against, so it is no warning.
  */
 async function warnOutsideLibrary(config: MediaServerConfig, ctx: ExportContext, folders: readonly string[]): Promise<void> {
-  const answer = await getJson(urlOf(config, 'library/sections'), { headers: headersOf(config), timeoutMs: RESCAN_TIMEOUT_MS, signal: ctx.signal });
-  if (!isSuccess(answer)) throw new Error(failure(answer));
-  const paths = plexSections(answer.json)?.find((l) => l.value === config.library)?.paths ?? [];
-  const outside = outsideOf(folders, paths);
-  if (outside !== undefined) ctx.log('warn', outsideSentence(outside, paths));
+  try {
+    const answer = await getJson(urlOf(config, 'library/sections'), { headers: headersOf(config), timeoutMs: RESCAN_TIMEOUT_MS, signal: ctx.signal });
+    if (!isSuccess(answer)) throw new Error(failure(answer));
+    const paths = plexSections(answer.json)?.find((l) => l.value === config.library)?.paths ?? [];
+    const outside = outsideOf(folders, paths);
+    if (outside !== undefined) ctx.log('warn', outsideSentence(outside, paths));
+  } catch (e) {
+    if (ctx.signal?.aborted === true) throw e;
+    ctx.log('warn', `${NAMES[config.server]} library list failed, the folder check was skipped: ${messageOf(e)}`);
+  }
 }
 
 /**

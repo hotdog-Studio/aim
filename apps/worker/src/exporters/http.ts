@@ -1,3 +1,4 @@
+import type { ReadableStreamReadResult } from 'node:stream/web';
 import { messageOf } from '../errors.ts';
 import { headersOf } from '../notifiers/http.ts';
 
@@ -28,7 +29,7 @@ const MAX_TEXT = 64 * 1024;
  * One read of the body that also ends when `timeout` strikes. A stream the transport hands over does not always error on the abort
  * (a stalled body can sit in `read()` for good), so the timeout is raced against the read rather than waited for.
  */
-function readUntil(reader: ReadableStreamDefaultReader<Uint8Array>, timeout?: AbortSignal): Promise<Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>['read']>>> {
+function readUntil(reader: ReadableStreamDefaultReader<Uint8Array>, timeout?: AbortSignal): Promise<ReadableStreamReadResult<Uint8Array>> {
   if (timeout === undefined) return reader.read();
   if (timeout.aborted) return Promise.reject(timeout.reason);
   return new Promise((resolve, reject) => {

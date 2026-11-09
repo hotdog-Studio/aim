@@ -436,14 +436,24 @@ describe('Plex', () => {
       expect(ctx.logs).toEqual([]);
     });
 
-    it('logs a library list the server refuses as the one rescan warning, and scans nothing', async () => {
+    it('logs a library list the server refuses as its own warning, and the partial scans still run', async () => {
       const { exporter } = await made(plex);
       const fake = plexIndexing(['/data/photos']);
       server.use(http.get(`${plex.base}/library/sections`, () => new HttpResponse(null, { status: 500, statusText: 'Internal Server Error' })));
-      const results = await runJob(exporter, await clips([0]));
-      expect(statuses(results)).toEqual(['done']);
-      expect(ctx.logs).toEqual(['warn: Plex rescan of 7 failed: HTTP 500 Internal Server Error']);
-      expect(fake.rescans()).toEqual([]);
+      const results = await runJob(exporter, await clips([0, 1]));
+      expect(statuses(results)).toEqual(['done', 'done']);
+      expect(ctx.logs).toEqual(['warn: Plex library list failed, the folder check was skipped: HTTP 500 Internal Server Error']);
+      expect(fake.rescans()).toHaveLength(2);
+    });
+
+    it('logs a list that cannot be reached and a scan that fails as two lines, one from each', async () => {
+      const { exporter } = await made(plex);
+      plexIndexing(['/data/photos'], { rescanStatus: 503 });
+      server.use(http.get(`${plex.base}/library/sections`, () => HttpResponse.error()));
+      await runJob(exporter, await clips([0]));
+      expect(ctx.logs).toHaveLength(2);
+      expect(ctx.logs[0]).toMatch(/^warn: Plex library list failed, the folder check was skipped: /);
+      expect(ctx.logs[1]).toBe('warn: Plex rescan of 7 failed: HTTP 503 Service Unavailable');
     });
 
     it('scans without a word when the list is not one it can read, since the check cannot be made', async () => {
@@ -493,12 +503,17 @@ describe.each(FLAVOURS)('$name, when the rescan fails', (flavour) => {
     expect(ctx.logs.join('\n')).not.toContain(KEY);
   });
 
+  /** Plex lists its sections before the first scan (the folder check): a server that fails every call fails that listing too, with its own line. */
+  const rescanLines = (): string[] => ctx.logs.filter((l) => !l.includes('library list failed'));
+  const listingLines = (): string[] => ctx.logs.filter((l) => l.includes('library list failed'));
+
   it('logs the refusal of a key the server no longer accepts as that warning too', async () => {
     server.use(...flavour.fake({ key: 'rotated' }).handlers);
     const { exporter } = await made(flavour);
     const results = await runJob(exporter, await clips([0]));
     expect(statuses(results)).toEqual(['done']);
-    expect(ctx.logs).toEqual([`warn: ${flavour.name} rescan of ${flavour.library} failed: HTTP 401 Unauthorized`]);
+    expect(rescanLines()).toEqual([`warn: ${flavour.name} rescan of ${flavour.library} failed: HTTP 401 Unauthorized`]);
+    expect(listingLines()).toHaveLength(flavour.server === 'plex' ? 1 : 0);
   });
 
   it('logs a server that cannot be reached as that warning, without the address', async () => {
@@ -506,16 +521,18 @@ describe.each(FLAVOURS)('$name, when the rescan fails', (flavour) => {
     const { exporter } = await made(flavour);
     const results = await runJob(exporter, await clips([0]));
     expect(statuses(results)).toEqual(['done']);
-    expect(ctx.logs).toHaveLength(1);
-    expect(ctx.logs[0]).toMatch(new RegExp(`^warn: ${flavour.name} rescan of ${flavour.library} failed: `));
-    expect(ctx.logs[0]).not.toContain('.test');
+    expect(rescanLines()).toHaveLength(1);
+    expect(rescanLines()[0]).toMatch(new RegExp(`^warn: ${flavour.name} rescan of ${flavour.library} failed: `));
+    expect(ctx.logs.join(' ')).not.toContain('.test');
+    expect(listingLines()).toHaveLength(flavour.server === 'plex' ? 1 : 0);
   });
 
   it('logs a redirect as a failure rather than following it to another address', async () => {
     server.use(http.all(`${flavour.base}/*`, () => new Response(null, { status: 302, statusText: 'Found', headers: { location: 'http://elsewhere.test/' } })));
     const { exporter } = await made(flavour);
     await runJob(exporter, await clips([0]));
-    expect(ctx.logs).toEqual([`warn: ${flavour.name} rescan of ${flavour.library} failed: HTTP 302 Found`]);
+    expect(rescanLines()).toEqual([`warn: ${flavour.name} rescan of ${flavour.library} failed: HTTP 302 Found`]);
+    expect(listingLines()).toHaveLength(flavour.server === 'plex' ? 1 : 0);
   });
 
   it('gives up on a server that never answers when the job is cancelled', async () => {
