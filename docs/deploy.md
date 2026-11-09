@@ -375,6 +375,20 @@ location /api/uploads {
 Set `AIM_PUBLIC_URL` to the address people use (`https://aim.example.com`) so notification links
 point there.
 
+## Behind a proxy for AIM's own requests
+
+When AIM's host reaches the network only through a forward proxy, set these in the compose `environment`:
+
+- `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` (list the hosts to reach directly, such as your NAS and Immich if they are local).
+- `NODE_USE_ENV_PROXY=1`. Node's `fetch` ignores the three variables above without it. The worker's own requests (the webhook
+  exporter, the media-server and Immich calls) and node hooks (`.mjs` scripts) then use the proxy. Tools that read the variables
+  themselves, such as curl, need nothing more.
+- `NODE_EXTRA_CA_CERTS=/path/to/ca.pem` (a file mounted into the container) when the proxy or a server you reach uses a private
+  CA.
+
+AIM passes the proxy variables, `NODE_USE_ENV_PROXY` and the CA variables on to script hooks; nothing else the container was
+started with. The image does not set `NODE_USE_ENV_PROXY` itself.
+
 ## Drop-in plugins
 
 Drop-in exporters, transforms, notifiers and sources go in `./config/plugins` (`/config/plugins` in the

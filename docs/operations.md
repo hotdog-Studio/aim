@@ -269,6 +269,8 @@ One JSON document, `schema_version` 1. Keys are snake_case and times are ISO 860
 
 ### Webhook
 
+Settings lists this exporter as "Webhook (job manifest)", because the generic webhook notifier is the other Webhook.
+
 - The manifest is POSTed as `application/json` to `url` (http or https, no user name or password in it) with these headers:
   - `Idempotency-Key`: the hex SHA-256 of the job id, a newline and the job's files sorted as `relpath` (`relpath/variant` for a
     derived file) and joined by newlines. The same job and the same files give the same key; it is also `job.idempotency_key`.
@@ -279,7 +281,7 @@ One JSON document, `schema_version` 1. Keys are snake_case and times are ISO 860
     convention that expects a timestamp will find none).
 - The answer decides every file at once:
   - Any 2xx but 208: every file is `done`, with the URL (without its query string) as the location. The location is the URL as a
-    browser normalises it (lower-case host, default port dropped, path percent-encoding normalised).
+    browser normalises it (lower-case host, default port dropped, dot segments resolved; percent-escapes are left as written).
   - 208 or 409: every file is `skipped`, at the same location. **Answer 208 or 409 when you have seen the `Idempotency-Key`
     already.** The key is the same only for the same job and the same files, so it protects a request AIM sends twice. A Retry
     is a new job with a new key: a receiver that must never act twice on a file also keys on the file itself (`relpath`,
@@ -292,6 +294,8 @@ One JSON document, `schema_version` 1. Keys are snake_case and times are ISO 860
     (`request timed out after 30 s`).
 - A redirect is not followed: it fails the files with its status (`HTTP 302 Found`), so the body and signature never go to an
   address nobody set. Put the final address in `url`.
+- Behind a proxy, the webhook needs `NODE_USE_ENV_PROXY=1` on the container: Node's `fetch`, which the worker uses for it, follows
+  `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` only then (see [Behind a proxy](deploy.md#behind-a-proxy-for-aims-own-requests)).
 - There are no retries and `Retry-After` is not read. A failed job's files are retried with Retry failed on the job page.
 - The token and the secret never appear in the job log, in a file's error or in a Test result. The address does appear in the
   location, minus its query string; keep a secret that a URL carries in the query, not the path.
@@ -326,12 +330,17 @@ One JSON document, `schema_version` 1. Keys are snake_case and times are ISO 860
 - The Test button checks that the file is there, is a file and, for a script that runs directly, is executable. It runs nothing.
 - A script runs as the worker's user in the container, so only put there what you would run yourself. It does not get the
   worker's environment: it sees `PATH`, `HOME`, `TMPDIR`/`TEMP`/`TMP`, `TZ`, `LANG` and every `LC_*` the worker has,
-  `USER`, `LOGNAME` and `SHELL`, the proxy settings (`HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, in either case), the certificate
-  settings (`SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS` and `CURL_CA_BUNDLE`) and AIM's `AIM_PUBLIC_URL` when it is set (a
-  link to `<url>/jobs/<AIM_JOB_ID>` takes you to the job), so a hook behind a proxy or a private CA, or one that needs a user name,
-  works where the worker does. AIM adds `AIM_CONFIG_DIR`, `AIM_IDEMPOTENCY_KEY` and `AIM_JOB_ID` (the job's number). It still never
-  sees `AIM_PASSWORD`, `AIM_USERNAME` or `NODE_OPTIONS`, nor any other variable the container was started with. A script that
-  needs a secret reads it from a file in the scripts folder.
+  `USER`, `LOGNAME` and `SHELL`, the proxy settings (`HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, in either case, and
+  `NODE_USE_ENV_PROXY`), the certificate settings (`SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `CURL_CA_BUNDLE` and
+  `REQUESTS_CA_BUNDLE`) and AIM's `AIM_PUBLIC_URL` when it is set (a link to `<url>/jobs/<AIM_JOB_ID>` takes you to the job).
+  AIM adds `AIM_CONFIG_DIR`, `AIM_IDEMPOTENCY_KEY` and `AIM_JOB_ID` (the job's number). It still never sees `AIM_PASSWORD`,
+  `AIM_USERNAME` or `NODE_OPTIONS`, nor any other variable the container was started with. A script that needs a secret reads
+  it from a file in the scripts folder.
+- Behind a proxy, what a hook does depends on the tool. curl and similar tools follow the proxy variables and the CA settings
+  they are handed, and need nothing more. Node's `fetch` follows `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` only when
+  `NODE_USE_ENV_PROXY=1` is set on the container (AIM then passes it to a node hook), or when the hook calls
+  `http.setGlobalProxyFromEnv()` first (Node 24.5 or later). The image has no Python, so `REQUESTS_CA_BUNDLE` matters only to a
+  hook that brings its own interpreter. See [Behind a proxy](deploy.md#behind-a-proxy-for-aims-own-requests).
 
 ## Manifest
 

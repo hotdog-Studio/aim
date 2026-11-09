@@ -79,10 +79,12 @@ const KEPT_ENV = new Set([
   'HTTP_PROXY',
   'HTTPS_PROXY',
   'NO_PROXY',
+  'NODE_USE_ENV_PROXY',
   'SSL_CERT_FILE',
   'SSL_CERT_DIR',
   'NODE_EXTRA_CA_CERTS',
   'CURL_CA_BUNDLE',
+  'REQUESTS_CA_BUNDLE',
   'AIM_PUBLIC_URL',
   ...(process.platform === 'win32' ? ['SYSTEMROOT'] : []),
 ]);

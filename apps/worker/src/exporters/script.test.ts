@@ -105,7 +105,7 @@ describe('the script exporter: what the script is given', () => {
     expect(env.PATH ?? env.Path).toBeTruthy();
     expect(JSON.stringify(env)).not.toMatch(/hunter2|tok-123/);
     const kept =
-      'PATH|HOME|TMPDIR|TEMP|TMP|TZ|LANG|LC_\\w+|SYSTEMROOT|USER|LOGNAME|SHELL|HTTP_PROXY|HTTPS_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|CURL_CA_BUNDLE|AIM_PUBLIC_URL|AIM_CONFIG_DIR|AIM_IDEMPOTENCY_KEY|AIM_JOB_ID';
+      'PATH|HOME|TMPDIR|TEMP|TMP|TZ|LANG|LC_\\w+|SYSTEMROOT|USER|LOGNAME|SHELL|HTTP_PROXY|HTTPS_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|CURL_CA_BUNDLE|REQUESTS_CA_BUNDLE|NODE_USE_ENV_PROXY|AIM_PUBLIC_URL|AIM_CONFIG_DIR|AIM_IDEMPOTENCY_KEY|AIM_JOB_ID';
     // Windows itself puts its per-user variables into any process it starts, whatever env it was given.
     const system = process.platform === 'win32' ? '|HOMEDRIVE|HOMEPATH|LOGONSERVER|SYSTEMDRIVE|USERDOMAIN|USERNAME|USERPROFILE|WINDIR' : '';
     const allowed = new RegExp(`^(?:${kept}${system})$`, 'i');
@@ -142,6 +142,8 @@ describe('the script exporter: what the script is given', () => {
         SSL_CERT_DIR: '/certs',
         NODE_EXTRA_CA_CERTS: '/ca.pem',
         CURL_CA_BUNDLE: '/ca.pem',
+        REQUESTS_CA_BUNDLE: '/ca.pem',
+        NODE_USE_ENV_PROXY: '1',
         AIM_PUBLIC_URL: 'https://aim.example',
         AIM_PASSWORD: 'x',
         AIM_USERNAME: 'admin',
@@ -157,6 +159,8 @@ describe('the script exporter: what the script is given', () => {
 
   it('hands a running hook the proxy, user and public URL, and not the credentials', async () => {
     vi.stubEnv('HTTPS_PROXY', 'http://p:3128');
+    vi.stubEnv('NODE_USE_ENV_PROXY', '1');
+    vi.stubEnv('REQUESTS_CA_BUNDLE', '/ca.pem');
     vi.stubEnv('USER', 'aim');
     vi.stubEnv('AIM_PUBLIC_URL', 'https://aim.example');
     vi.stubEnv('AIM_PASSWORD', 'hunter2');
@@ -168,7 +172,13 @@ describe('the script exporter: what the script is given', () => {
 
     const env = JSON.parse(await readFile(path.join(scripts, 'env.json'), 'utf8')) as Record<string, string>;
     const upper = Object.fromEntries(Object.entries(env).map(([k, v]) => [k.toUpperCase(), v]));
-    expect(upper).toMatchObject({ HTTPS_PROXY: 'http://p:3128', USER: 'aim', AIM_PUBLIC_URL: 'https://aim.example' });
+    expect(upper).toMatchObject({
+      HTTPS_PROXY: 'http://p:3128',
+      NODE_USE_ENV_PROXY: '1',
+      REQUESTS_CA_BUNDLE: '/ca.pem',
+      USER: 'aim',
+      AIM_PUBLIC_URL: 'https://aim.example',
+    });
     expect(Object.keys(upper)).not.toContain('AIM_PASSWORD');
     expect(Object.keys(upper)).not.toContain('AIM_USERNAME');
     expect(Object.keys(upper)).not.toContain('NODE_OPTIONS');
