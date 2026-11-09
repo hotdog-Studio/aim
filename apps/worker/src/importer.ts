@@ -519,9 +519,9 @@ async function transformPhase(st: JobState, card: MountedCard): Promise<void> {
   const inputBytes = bytesOf(files);
   // O10: a retry of a merged group exports the originals, so no grouped transform makes the merge again over them.
   const originalOnly = new Set(dated.filter((p) => p.retry?.originalOnly === true).map((p) => p.rowId));
-  const outcome = await runTransforms(transforms, st.deps.plugins, files, ctx, originalOnly);
   st.progress.beginTransforms(transformPassBytes(transforms, files, st.deps.plugins, originalOnly));
   const ctx = jobContext(st, card, inputBytes, (bytes, current) => st.progress.transformed(bytes, current));
+  const outcome = await runTransforms(transforms, st.deps.plugins, files, ctx, originalOnly);
   st.progress.endTransforms();
   if (outcome.files !== files) {
     const byRow = Map.groupBy(outcome.files, (f) => f.fileRowId);
