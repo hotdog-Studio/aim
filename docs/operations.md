@@ -2067,7 +2067,7 @@ the check records.
 ### Phones and HEIC
 
 - On a phone, "Choose photos…" opens the phone's own picker. The panel asks you to "Keep this page
-  open and your phone awake until the upload finishes.", and the page holds a screen wake lock
+  open and your device awake until the upload finishes.", and the page holds a screen wake lock
   while it uploads, where the browser has one.
 - The iOS Photos app gives the browser a fresh copy of each shot, so its modified time is the time
   you picked it. A HEIC may arrive as a JPEG unless Settings, Photos, Transfer to Mac or PC is set
