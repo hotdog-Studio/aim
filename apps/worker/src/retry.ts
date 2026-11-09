@@ -228,6 +228,7 @@ function planMembers(db: Db, jobId: number, rows: JobFileRow[]): MemberPlan {
   plan.flagged = flagMembers(rows, byHead);
   const retryable = new Set(rows.map(rowKey));
   const own = ownRowKeys(db, jobId);
+  // A camera's second slot shares the first file's relpath: its row counts 0 members (it has no merge of its own), which only marks it.
   const handled = new Set<string>();
   for (const row of rows) {
     const head = row.relpath ?? '';

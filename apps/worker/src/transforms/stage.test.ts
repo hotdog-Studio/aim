@@ -1771,8 +1771,9 @@ describe('transforms through the worker', { timeout: 30_000 }, () => {
 
     // The next import offers the member to `nas` alone: `other` is not given a copy of an original it keeps merged.
     const otherBefore = await tree(other);
-    await importCard('fake-merge-held');
+    const later = await importCard('fake-merge-held');
     expect(await tree(other)).toEqual(otherBefore);
+    expect(resultsOf(later.id, rowOf(later.id, `${DCIM}/DSC00003.JPG`).id).map((r) => r[0])).toEqual(['nas']);
   });
 
   it('fails a member that left the card as missing from card, leaves it out of the dedupe index, and keeps it retryable (O10, R29)', async () => {
