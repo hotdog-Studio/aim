@@ -184,24 +184,41 @@ interface Plan {
   only?: readonly string[];
 }
 
+/** A location as it is compared: the fields a reader sees, whichever format the stored entry was read from. */
+const locationKey = (l: ManifestFile['locations'][number]): string => JSON.stringify([l.exporter_id, l.status, l.location ?? null, l.verified ?? null]);
+const sameLocations = (a: ManifestFile['locations'], b: ManifestFile['locations']): boolean => a.length === b.length && a.every((l, i) => locationKey(l) === locationKey(b[i]!));
+
+/**
+ * A listed entry with the destinations this call knows for the file (deferred 33): the entry's own identity, hashes and times stay as
+ * the first write made them, its `locations` become what the instances before this one report now, which may be more than the first
+ * write knew. A call that knows of none (this instance ran first, or the file is no longer carried) leaves the entry alone.
+ */
+function refreshed(entry: ManifestFile, now: ManifestFile | undefined): ManifestFile {
+  if (now === undefined || now.locations.length === 0 || sameLocations(entry.locations, now.locations)) return entry;
+  return { ...entry, locations: now.locations };
+}
+
 /**
  * What to write for `files`: the manifest of the job as it stands, with an entry for each file it does not list yet, and the
- * entries it already has kept as they were. A manifest of the job that lists every file is left alone, except that a missing
- * second file of "both" is written from it (a crash between the two renames).
+ * entries it already has kept as they were, except that their `locations` are refreshed from this call (`refreshed`). A manifest of
+ * the job that lists every file with the locations this call knows is left alone, except that a missing second file of "both" is
+ * written from it (a crash between the two renames).
  */
 async function planFor(files: MediaFile[], targets: Targets, ctx: ExportContext): Promise<Plan> {
   const built = buildManifest(files, ctx);
   const stored = await findStored(targets, ctx.jobId);
   if (stored === undefined) return { listed: new Set(), manifest: built };
   const listed = new Set(stored.files.map(nameOf));
+  const now = new Map(built.files.map((f) => [nameOf(f), f]));
+  const kept = stored.files.map((f) => refreshed(f, now.get(nameOf(f))));
   const fresh = built.files.filter((f) => !listed.has(nameOf(f)));
-  const all = [...stored.files, ...fresh];
+  const all = [...kept, ...fresh];
   const manifest: JobManifest = {
     ...built,
     job: { ...(stored.job ?? built.job), idempotency_key: idempotencyKey(ctx.jobId, all) },
     files: all,
   };
-  if (fresh.length > 0) return { listed, manifest };
+  if (fresh.length > 0 || kept.some((f, i) => f !== stored.files[i])) return { listed, manifest };
   // The stats are independent of one another, and Promise.all keeps the paths in order.
   const paths = pathsOf(targets);
   const present = await Promise.all(paths.map(exists));
@@ -272,6 +289,8 @@ export const manifestExporter: ExporterType<typeof ManifestConfigSchema> = {
   hint: "Put this instance last in the order so it can list every earlier destination's results",
   config: ManifestConfigSchema,
   takes: ['photo', 'video', 'audio'],
+  // The manifest lists each file's `hashes.sha1` when it has one (R657).
+  wantsSha1: true,
   supportsTest: true,
   validate: problemsOf,
   create: (_instanceId, config): Exporter => ({

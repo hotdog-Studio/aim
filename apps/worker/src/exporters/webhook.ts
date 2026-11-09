@@ -105,6 +105,8 @@ export const webhookExporter: ExporterType<typeof WebhookConfigSchema> = {
   displayName: 'Webhook (job manifest)',
   config: WebhookConfigSchema,
   takes: ['photo', 'video', 'audio'],
+  // The posted manifest lists each file's `hashes.sha1` when it has one (R657).
+  wantsSha1: true,
   supportsTest: true,
   create: (_instanceId, config): Exporter => ({
     validate: () => Promise.resolve([]),

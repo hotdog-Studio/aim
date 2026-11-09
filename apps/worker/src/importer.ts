@@ -120,7 +120,8 @@ async function mountPhase(st: JobState): Promise<MountedCard> {
   if (retry?.files.length === 0) throw new Error('Nothing to retry');
   if (instances.length === 0) throw new Error('No exporters enabled');
   const session = await deps.devices.openSession(job.volumeId);
-  const wantSha1 = instances.some((i) => deps.plugins.exporters.get(i.type)?.producesLocalCopy !== true);
+  // SHA-1 only when an enabled instance's type reads it (R657); the Folder exporter hashes it beside the xxh128 over bytes it streams anyway.
+  const wantSha1 = instances.some((i) => deps.plugins.exporters.get(i.type)?.wantsSha1 === true);
   // Only a source that has camera folders is held to them: a drop folder, an upload or a drop-in source that says otherwise is scanned whole.
   const cameraFolders = deps.devices.get(job.volumeId)?.entry.capabilities.cameraFolders === true;
   return { volume, resolved: await ruleForStore(resolved, session, cameraFolders), session, cameraFolders, instances, wantSha1, retry };

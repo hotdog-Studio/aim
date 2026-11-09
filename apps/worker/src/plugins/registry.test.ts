@@ -350,6 +350,13 @@ describe('builtinRegistry', () => {
     expect(exporters.slice(4).map((d) => [d.builtin, d.supportsTest, d.producesLocalCopy])).toEqual([[true, true, false], [true, true, false], [true, true, false], [true, true, true], [true, true, false]]);
   });
 
+  it('declares wantsSha1 on the built-in exporters that read a SHA-1, and sendsDerivedXmp on Immich alone (R657, deferred 22)', () => {
+    const { exporters } = builtinRegistry();
+    const declaring = (flag: 'wantsSha1' | 'sendsDerivedXmp'): string[] => [...exporters.values()].filter((t) => t[flag] === true).map((t) => t.typeId);
+    expect(declaring('wantsSha1')).toEqual(['immich', 'webhook', 'script', 'manifest']);
+    expect(declaring('sendsDerivedXmp')).toEqual(['immich']);
+  });
+
   it('describes the manifest with its hint and no other built-in exporter with one (R596)', () => {
     const exporters = builtinRegistry().describe().filter((d) => d.kind === 'exporter');
     expect(exporters.filter((d) => d.hint !== undefined).map((d) => [d.typeId, d.hint])).toEqual([

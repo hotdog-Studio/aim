@@ -239,6 +239,8 @@ export const scriptExporter: ExporterType<typeof ScriptConfigSchema> = {
   displayName: 'Script',
   config: ScriptConfigSchema,
   takes: ['photo', 'video', 'audio'],
+  // The manifest on the script's stdin lists each file's `hashes.sha1` when it has one (R657).
+  wantsSha1: true,
   supportsTest: true,
   validate: problemsOf,
   create: (_instanceId, config): Exporter => ({

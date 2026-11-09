@@ -20,7 +20,7 @@ let worker: TestWorker;
 /** The `bytesTotal` each probe instance's export context carried. */
 const totals = new Map<string, number>();
 
-function probe(typeId: string, extra: object = {}): ExporterType<z.ZodObject<Record<string, never>>> {
+function probe(typeId: string, extra: Partial<Pick<ExporterType, 'sendsDerivedXmp'>> = {}): ExporterType<z.ZodObject<Record<string, never>>> {
   return {
     pluginKind: 'exporter',
     typeId,

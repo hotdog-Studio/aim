@@ -109,7 +109,7 @@ interface SidecarCount {
 
 /** Exporter types that send a transform's `.xmp` with the asset (Immich's `sidecarData`) though they copy no sidecar files. */
 const sendsDerivedXmp = (st: JobState, instance: ExporterInstance): boolean =>
-  (st.deps.plugins.exporters.get(instance.type) as { sendsDerivedXmp?: unknown } | undefined)?.sendsDerivedXmp === true;
+  st.deps.plugins.exporters.get(instance.type)?.sendsDerivedXmp === true;
 
 const sidecarCount = (st: JobState, instance: ExporterInstance): SidecarCount => {
   const option = sidecarOption(st, instance);

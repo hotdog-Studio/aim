@@ -185,6 +185,33 @@ describe('the manifest exporter: a second export', () => {
     expect(parseManifestCsv(await readFile(at(`${NAME}.csv`), 'utf8'))?.files).toEqual(manifest.files);
   });
 
+  it("refreshes a listed entry's locations from this call's earlier results and keeps the rest of it, still skipping the file (deferred 33)", async () => {
+    const first = fileOf(1, { checksum: 'a'.repeat(32) });
+    await run({ format: 'both' }, contextOf(), [first, files[1]!]);
+    const nas: EarlierResult = { exporter_id: 'nas', status: 'done', location: '/nas/DSC00001.JPG', verified: true };
+    // This time the file carries no checksum and a destination has reported: the entry's own hashes stay, its locations are the new ones.
+    const results = await run({ format: 'both' }, contextOf({ earlierResults: new Map([[1, [nas]]]) }), [files[0]!, files[1]!]);
+
+    expect(results.map((r) => [r.status, r.location])).toEqual([['skipped', at(`${NAME}.json`)], ['skipped', at(`${NAME}.json`)]]);
+    const manifest = await jsonOf();
+    expect(manifest.files.map((f) => f.locations)).toEqual([[nas], []]);
+    expect(manifest.files[0]?.hashes).toEqual({ xxh128: 'a'.repeat(32) });
+    // Both formats carry it: the CSV reads back to the same entries.
+    expect(parseManifestCsv(await readFile(at(`${NAME}.csv`), 'utf8'))?.files).toEqual(manifest.files);
+  });
+
+  it("keeps a listed entry's locations when this call knows of none, and rewrites nothing when they are the same", async () => {
+    const nas: EarlierResult = { exporter_id: 'nas', status: 'done', location: '/nas/DSC00001.JPG' };
+    const earlier = new Map([[1, [nas]]]);
+    await run({}, contextOf({ earlierResults: earlier }), files);
+    const written = (await stat(at(`${NAME}.json`))).mtimeMs;
+    await run({}, contextOf({ earlierResults: earlier }), files);
+    expect((await stat(at(`${NAME}.json`))).mtimeMs).toBe(written);
+    await run({}, contextOf(), files);
+    expect((await jsonOf()).files[0]?.locations).toEqual([nas]);
+    expect((await stat(at(`${NAME}.json`))).mtimeMs).toBe(written);
+  });
+
   it('keeps a listed entry that this call no longer carries', async () => {
     await run({}, contextOf(), files);
     const results = await run({}, contextOf(), [fileOf(4)]);

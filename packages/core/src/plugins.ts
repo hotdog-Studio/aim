@@ -114,6 +114,18 @@ export interface ExporterType<C extends z.ZodType = z.ZodType> { pluginKind: 'ex
    * It may be a function of the instance's parsed config (R597): a media-server instance takes photos only when its `photos` is on.
    */
   takes?: readonly MediaKind[] | TakesFunction<z.infer<C>>;
+  /**
+   * Set by a type whose code reads `file.sha1` (or `ctx.wantSha1`), such as Immich's bulk-upload check or the job manifest's
+   * `hashes.sha1` (R657): when any ENABLED instance of the job declares it, `ExportContext.wantSha1` is true for every instance and
+   * the Folder exporter computes SHA-1 beside the xxh128 over the bytes it streams anyway. A type that does not declare it gets no
+   * SHA-1 from the importer (it may still hash a file itself).
+   */
+  wantsSha1?: true;
+  /**
+   * Set by a type that sends a transform's `.xmp` itself though it copies no sidecar files (Immich's `sidecarData`): the importer
+   * then counts that sidecar once in the job's bytes and the free-space check (291).
+   */
+  sendsDerivedXmp?: true;
   supportsTest?: boolean;
   /** A sentence the Settings page shows under each instance's header (R596): how to use the type well, such as where it belongs in the order. */
   hint?: string;
