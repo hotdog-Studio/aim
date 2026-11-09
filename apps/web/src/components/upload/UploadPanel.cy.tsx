@@ -5,7 +5,7 @@ import { deviceLabel } from '../../lib/upload/label.ts';
 import { UploadPanel } from './UploadPanel.tsx';
 import { UploadProvider } from './UploadProvider.tsx';
 
-const KEEP_OPEN = 'Keep this page open and your phone awake until the upload finishes.';
+const KEEP_OPEN = 'Keep this page open and your device awake until the upload finishes.';
 const RESUME = 'Pick the same photos again to resume; what already arrived is kept.';
 const UNREAD = "The device list could not be read; uploading as this browser's own device.";
 const KEY = 'aim.upload';

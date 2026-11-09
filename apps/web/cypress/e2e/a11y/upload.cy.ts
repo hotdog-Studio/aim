@@ -38,7 +38,7 @@ describe('accessibility: upload panel', () => {
   it('the panel open with nothing picked, by keyboard; every control by Tab', () => {
     openPanel('a11y-upload-empty');
     cy.get('@panel').contains('Nothing picked yet.').should('be.visible');
-    cy.get('@panel').contains('Keep this page open and your phone awake until the upload finishes.').should('be.visible');
+    cy.get('@panel').contains('Keep this page open and your device awake until the upload finishes.').should('be.visible');
     cy.get('@panel').contains('button', 'Start upload').should('be.disabled');
     // Inline under the button, never a dialog.
     cy.get('[role=dialog], dialog, [aria-modal]').should('not.exist');

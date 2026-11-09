@@ -16,7 +16,7 @@ import { ERROR, HINT, LINK_BUTTON, MUTED, WARNING } from '../ui/text.ts';
 import { useUpload } from './UploadProvider.tsx';
 import { uploadProgress } from './UploadStatusLine.tsx';
 
-const KEEP_OPEN = 'Keep this page open and your phone awake until the upload finishes.';
+const KEEP_OPEN = 'Keep this page open and your device awake until the upload finishes.';
 const RESUME_PROMPT = 'Pick the same photos again to resume; what already arrived is kept.';
 const CARDS_UNREAD = "The device list could not be read; uploading as this browser's own device.";
 const MONO = 'font-mono text-sm';

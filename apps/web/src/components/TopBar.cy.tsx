@@ -109,9 +109,9 @@ describe('<TopBar>', () => {
     cy.get('header > div').last().should('have.class', 'justify-end').children('fieldset').should('have.length', 1);
   });
 
-  it('shows the Image Arrow Up glyph beside AIM in the one blue, in place of the old square', () => {
+  it('shows the camera-burst glyph beside AIM in the one blue, in place of the old square', () => {
     cy.mount(<TopBar username="admin" active="dashboard" />);
-    cy.get('header > div > span').first().find('svg[aria-hidden="true"]').should('have.attr', 'viewBox', '0 -960 960 960');
+    cy.get('header > div > span').first().find('svg[aria-hidden="true"]').should('have.attr', 'viewBox', '0 0 24 24');
     cy.get('header > div > span').first().find('svg').should('have.class', 'text-blue-700');
     cy.get('header > div > span').first().find('.bg-blue-600').should('not.exist');
   });
@@ -508,6 +508,15 @@ describe('<TopBar> on a phone', () => {
       });
     });
 
+    it('draws the camera-burst glyph: two bars and a landscape frame in a 24 unit box', () => {
+      cy.viewport(375, 812);
+      cy.mount(inColumn(<TopBar username="admin" active="jobs" />));
+      cy.get('header > div > span').first().find('svg').should(($svg) => {
+        expect($svg.attr('viewBox'), 'viewBox').to.equal('0 0 24 24');
+        expect($svg.find('path').attr('d'), 'path').to.match(/^M1 5H3V19H1V5M5 5H7V19H5V5M22 5H10A1 1 0 0 0 9 6V18/);
+      });
+    });
+
     it('shows the AIM wordmark from sm up', () => {
       cy.viewport(1280, 800);
       cy.mount(<TopBar username="admin" active="jobs" />);
@@ -562,8 +571,13 @@ const FONT_STACKS: ReadonlyArray<readonly [string, string]> = [
 /**
  * The pixels a wide-font nav must leave unused in the room `roomForNav` reports. That room already counts the nav's
  * `-mx-1` margins (8 px in all), so the nav may not use a pixel more than the row gives it; 4 px of it stay spare, which
- * is what the old 98 % bound came to on a ~250 px room (about 5 px) less a pixel of rounding. A pixel value reads in the
- * failure message and does not shrink or grow with the bar (100).
+ * is what the old 98 % bound came to on a ~250 px room (about 5 px) less a pixel of rounding.
+ *
+ * The case is font-dependent, so it is gated by a MEASUREMENT, never by platform (R516): it is registered only where
+ * `referenceWidth()` finds the pills' words more than 3 % wider than the dev box's 163.67 px (the Jenkins runner's fonts
+ * measure about 187 px). Given that gate the slack is a tolerance, not a font width: `scrollWidth` and the room are
+ * whole pixels, the pills' text widths fractional. It stays a pixel value because the rounding does not grow with the
+ * font, and 4 px is proven on the wide fonts by the Sprint 15 branch's Jenkins builds (v1.15.0 to v1.15.4, all green).
  */
 const WIDE_FONTS_SLACK_PX = 4;
 
