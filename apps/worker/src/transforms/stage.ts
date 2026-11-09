@@ -76,7 +76,7 @@ export async function runTransforms(
   const outcome: TransformOutcome = { files, failures: [], broken: [] };
   for (const instance of instances) {
     if (ctx.cancelled()) break;
-    if (instance.enabled) outcome.files = await runInstance(instance, registry, outcome, ctx, originalOnly);
+    if (instance.enabled) outcome.files = await runInstance(instance, registry, outcome, ctx, originalOnly); // NOSONAR: instances run in order, each over what the earlier ones derived
   }
   return outcome;
 }
