@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { appendFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { CARDS_ROOT } from '../helpers/cards.ts';
-import { TINY_CLIP, writeTinyJpeg, writeTinyWav } from '../helpers/media.ts';
+import { writeFileSpec } from '../helpers/card-writers.ts';
 import type { BextTags } from '../helpers/media.ts';
 
 const KIB = 1024;
@@ -207,33 +207,6 @@ export const CARDS: Record<string, CardSpec> = {
   },
 };
 
-async function writeJpeg(file: string, spec: NonNullable<FileSpec['jpeg']>): Promise<void> {
-  // A JPEG body under a RAW extension: exiftool will not write tags into it, so it is written
-  // under a .jpg name and renamed (exiftool still reads it by content).
-  const raw = /\.arw$/i.test(file);
-  const target = raw ? `${file}.jpg` : file;
-  await writeTinyJpeg(target, spec.tags);
-  if (spec.size !== undefined) {
-    // After the tags, so exiftool never rewrites the padded file; the padding is appended to the finished file.
-    await appendFile(target, Buffer.alloc(spec.size - (await stat(target)).size));
-  }
-  // Bytes appended to the finished file (a JPEG reader stops at its own end of data): an untagged file differs from the next
-  // without an exiftool run.
-  if (spec.tail !== undefined) await appendFile(target, spec.tail);
-  if (raw) await rename(target, file);
-}
-
-async function writeFileSpec(root: string, spec: FileSpec): Promise<void> {
-  const file = path.join(root, ...spec.path.split('/'));
-  await mkdir(path.dirname(file), { recursive: true });
-  if (spec.jpeg) await writeJpeg(file, spec.jpeg);
-  else if (spec.mp4) await writeFile(file, TINY_CLIP);
-  else if (spec.wav) await writeTinyWav(file, spec.wav);
-  else await writeFile(file, spec.bytes ?? '');
-  // Last, because writing tags resets the mtime; the mtime is part of the dedupe key.
-  await utimes(file, spec.mtime, spec.mtime);
-}
-
 /** Writes the named card's files into `dir`. */
 export async function buildCard(name: string, dir: string): Promise<void> {
   const card = CARDS[name];
@@ -249,17 +222,21 @@ const exists = (p: string): Promise<boolean> =>
   );
 
 /**
- * Bump when the code that writes a card's files changes in a way its spec does not show (a new way of padding a JPEG),
- * so every checkout rebuilds its cards once.
+ * Bump when something that writes a card's files changes in a way no hashed source shows (a new way of padding a JPEG
+ * outside `helpers/card-writers.ts`, say), so every checkout rebuilds its cards once. A change to the hashed sources
+ * needs no bump.
  */
 const GENERATOR_REVISION = 1;
 
 /**
- * The files whose text decides the bytes a card is written with: the helpers that make a JPEG, a WAVE or a clip. A change
- * to one of them changes every card's hash, so a card built by the old helper is rebuilt. The writers in this file are not
- * hashed: a change to them is announced by `GENERATOR_REVISION`.
+ * The files whose text decides the bytes a card is written with: the helpers that make a JPEG, a WAVE or a clip, and the
+ * writers that pad, tag and date a file (`helpers/card-writers.ts`). A change to one of them changes every card's hash, so
+ * a card built by the old code is rebuilt. This file is not hashed (its `FileSpec` lists already are, in `cardSpecHash`).
  */
-export const GENERATOR_SOURCES: readonly URL[] = [new URL('../helpers/media.ts', import.meta.url)];
+export const GENERATOR_SOURCES: readonly URL[] = [
+  new URL('../helpers/media.ts', import.meta.url),
+  new URL('../helpers/card-writers.ts', import.meta.url),
+];
 
 /** A hash of the text of `sources`, line endings normalised so a checkout's autocrlf setting does not change it. */
 export function generatorHash(sources: readonly URL[] = GENERATOR_SOURCES): string {

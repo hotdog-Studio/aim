@@ -1,9 +1,9 @@
 import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { CARDS, cardSpecHash, ensureCards, generatorHash, removeCards } from '../../../test/fixtures/cards.ts';
+import { CARDS, GENERATOR_SOURCES, cardSpecHash, ensureCards, generatorHash, removeCards } from '../../../test/fixtures/cards.ts';
 import type { CardSpec } from '../../../test/fixtures/cards.ts';
 
 /**
@@ -96,6 +96,22 @@ describe('ensureCards', () => {
     // The hash a card carries is built from the real helpers' text.
     expect(cardSpecHash(NAME)).toBe(cardSpecHash(NAME, generatorHash()));
     expect(cardSpecHash(NAME)).not.toBe(cardSpecHash(NAME, before));
+  });
+
+  it('hashes the module that writes the files, so a change to a writer rebuilds the cards', async () => {
+    const hashed = GENERATOR_SOURCES.map((url) => path.basename(fileURLToPath(url)));
+    expect(hashed).toContain('media.ts');
+    expect(hashed).toContain('card-writers.ts');
+
+    const writers = GENERATOR_SOURCES.find((url) => url.pathname.endsWith('/card-writers.ts'))!;
+    const copy = path.join(root, 'card-writers.ts');
+    await writeFile(copy, await readFile(writers, 'utf8'));
+    const before = generatorHash([pathToFileURL(copy)]);
+    // The file is the writers' own text, not a stand-in: an edit to it is an edit to the writers.
+    expect(before).toBe(generatorHash([writers]));
+    await writeFile(copy, `${await readFile(copy, 'utf8')}// a changed writer
+`);
+    expect(generatorHash([pathToFileURL(copy)])).not.toBe(before);
   });
 
   it('does not take line endings for a change of the helpers', async () => {
