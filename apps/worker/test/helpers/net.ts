@@ -12,3 +12,31 @@ export async function freePort(): Promise<number> {
   await new Promise<void>((resolve) => server.close(() => resolve()));
   return port;
 }
+
+/** What a server says when its port is already bound, in each platform's words (rclone passes the OS's text on). */
+const PORT_TAKEN = ['eaddrinuse', 'address already in use', 'only one usage of each socket address'];
+
+/** Whether `err` says the port the server asked for was taken: its `code`, or the message (a SysError's includes rclone's stderr). */
+export function isPortTaken(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  if ((err as { code?: unknown }).code === 'EADDRINUSE') return true;
+  const message = err.message.toLowerCase();
+  return PORT_TAKEN.some((text) => message.includes(text));
+}
+
+/**
+ * Starts a server on a free loopback `host:port` that `start` is given. `freePort()` closes its probe before the server
+ * binds, so another process (a parallel test file) can take the port in between; the start then fails with the bind error
+ * and is tried once more on a new port. Any other failure, and a second taken port, reach the caller.
+ */
+export async function startOnFreePort<T>(
+  start: (addr: string) => Promise<T>,
+  pick: () => Promise<number> = freePort,
+): Promise<T> {
+  try {
+    return await start(`127.0.0.1:${await pick()}`);
+  } catch (err) {
+    if (!isPortTaken(err)) throw err;
+    return start(`127.0.0.1:${await pick()}`);
+  }
+}

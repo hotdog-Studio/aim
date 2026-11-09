@@ -4,7 +4,7 @@ import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Rcd } from '../../src/rclone/rcd.ts';
 import { run } from '../../src/sys.ts';
-import { freePort } from './net.ts';
+import { startOnFreePort } from './net.ts';
 
 const START_TIMEOUT_MS = 15_000;
 
@@ -69,18 +69,30 @@ export async function writeRcloneConf(file: string, port: number): Promise<void>
 
 /**
  * A real rclone for a suite: `rclone serve sftp` of `served`, the rclone.conf for it in `dir` and an
- * `Rcd` on a free port. Only where rclone is on PATH (the suites gate on `commandExists`).
+ * `Rcd` already started on a free port (once more on a new one when the first was taken, R650). Only where rclone is on PATH (the suites gate on `commandExists`).
  */
 export async function startRcloneFixture(dir: string, served: string, serveArgs: string[] = []): Promise<RcloneFixture> {
   const sftp = await serveSftp(served, path.join(dir, 'serve.conf'), serveArgs);
   const conf = path.join(dir, 'rclone.conf');
+  let rcd: Rcd;
   try {
     await writeRcloneConf(conf, sftp.port);
+    // Started here, not on first use: a port taken between `freePort()` and rclone's bind fails the start, and only
+    // a start made here can be tried again on a new port.
+    rcd = await startOnFreePort(async (addr) => {
+      const candidate = new Rcd({ configPath: conf, addr });
+      try {
+        await candidate.ensure();
+      } catch (err) {
+        await candidate.stop();
+        throw err;
+      }
+      return candidate;
+    });
   } catch (err) {
     await sftp.stop();
     throw err;
   }
-  const rcd = new Rcd({ configPath: conf, addr: `127.0.0.1:${await freePort()}` });
   return {
     conf,
     rcd,

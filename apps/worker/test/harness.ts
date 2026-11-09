@@ -89,7 +89,8 @@ export async function startWorker(overrides: StartOverrides = {}): Promise<TestW
     configDir: tempDir,
     port: 0,
     log: () => {},
-    // Never the real 5572: parallel test files each get their own rcd.
+    // Never the real 5572: parallel test files each get their own rcd. The worker starts it itself on its first rclone job,
+    // so the harness has no start to try again on a new port (R650); `startRcloneFixture` starts its own and does.
     rcloneAddr: `127.0.0.1:${await freePort()}`,
     ...rest,
     env: {
