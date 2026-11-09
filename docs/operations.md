@@ -421,9 +421,14 @@ takes **videos only** by default, and photos too when **Photos too** is on (a ph
   - Plex: a partial scan, `GET /library/sections/<key>/refresh?path=<folder>`, one call for each distinct folder the job wrote to.
     The server reads the path as **it** sees it, and AIM sends the path it wrote to. The folder must therefore be mounted at exactly
     the same path inside the Plex server as inside AIM (for a Docker Plex, mount the same host folder at the same container path);
-    there is no path-mapping setting. If the paths differ, Plex answers the scan with success and indexes nothing, and AIM logs no
-    warning, so a rescan that "worked" but shows no new files points at the path. A layout that files by date makes one folder per
-    day, so a card that spans many days makes many calls, one after the other.
+    there is no path-mapping setting. If the paths differ, Plex answers the scan with success and indexes nothing, and nothing in
+    its answer says so. AIM therefore compares the folder with the library's own folders, which Plex lists with the section: when
+    the folder is under none of them, **Test** answers ok with the warning `The folder /import/plex is not one of the library's
+    folders (/data/photos): Plex will not index it` (the library's folders joined with commas), and a job writes the same sentence
+    to its log as a warning, once per job, before the first scan. Either warning is advice, not a refusal: the scans still run,
+    since the Plex server may map paths AIM cannot see (a Docker mount, a share under another name). A Test with no library
+    chosen has nothing to compare and says nothing about the folder. A layout that files by date makes one folder per day, so a
+    card that spans many days makes many calls, one after the other.
   - The rescan runs when the job has at least one file at the destination, copied now or already there (a second export that skips
     every file still asks, which is cheap and makes a Retry heal a rescan that failed the first time), and not when every file
     failed.
@@ -434,11 +439,15 @@ takes **videos only** by default, and photos too when **Photos too** is on (a ph
 - **A failed rescan does not fail the job.** The files stay `done`, the job's status does not change and nobody is notified; the job
   log gets one warning, `Jellyfin rescan of <library> failed: HTTP 401 Unauthorized` (or `Plex`, `Emby`, with the reason: a refused
   key, another status, a timeout after 30 seconds, an unreachable server). Plex stops at the first folder that fails. The server
-  scans on its own schedule anyway, and **Retry** on the job asks again.
+  scans on its own schedule anyway, and **Retry** on the job asks again. For Plex, the one request that lists the sections before
+  the first scan (the folder check above) belongs to the rescan: a list the server refuses or does not answer is that same warning,
+  and no scan is made after it.
 - **Test** checks the folder like a job does, then asks the server for its libraries with the key and for its version, and answers
   for example `Jellyfin 10.10.3, 3 libraries; Writable, 412 GB free`. A refused key reads `Jellyfin refused the API key (HTTP 401
   Unauthorized)` (never the key), and a server that does not answer reads `Cannot reach Jellyfin: <reason>`. Each request in a Test
-  gives up after 8 seconds.
+  gives up after 8 seconds. For Plex it also checks the folder the job would write to (the videos root, and the root too when
+  photos are taken) against the chosen library's folders, as the rescan bullet above describes; a root written with a template is
+  cut at the segment before its first `{`.
 - It is not part of the health strip.
 
 ## Restic
@@ -778,7 +787,11 @@ this order:
 4. Job log lines of jobs that finished more than 90 days ago are deleted.
 5. Card mounts left under `/media/aim` are unmounted.
 
-Then it starts device polling and its API.
+Then it starts device polling and its API. Right after the `aim v<version> starting` line the worker checks the proxy variables
+and writes one line for each mistake: `proxy variables are set but NODE_USE_ENV_PROXY is not 1: AIM's own requests ignore the
+proxy (docs/deploy.md, Behind a proxy)` when `HTTP_PROXY` or `HTTPS_PROXY` is set without `NODE_USE_ENV_PROXY=1`, and
+`NODE_USE_ENV_PROXY=1 without 127.0.0.1,localhost in NO_PROXY: AIM's loopback calls would go to the proxy` when the switch is on
+and `NO_PROXY` names neither. Neither stops the start; see [Behind a proxy](deploy.md#behind-a-proxy-for-aims-own-requests).
 
 - Cards and cameras still plugged in are detected again. With `auto_import` on, they import again,
   and the files the interrupted job finished are skipped as already imported. A file it finished
