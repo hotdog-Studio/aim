@@ -665,12 +665,14 @@ describe('<FilesTab>', () => {
     });
 
     it('is not scrolled back to when a filter change loads it again', () => {
+      watchQuery('imported', { status: 'imported' });
       setHash('file-150');
       mountTab();
       cy.get('#file-150').should(inView);
       scrollBox().scrollTo('top');
       cy.contains('button', 'Imported 118').click();
-      cy.wait('@files');
+      // Not '@files': nothing waited for the first load, so that wait would be answered by it (R618).
+      cy.wait('@imported').its('request.url').should('include', 'status=imported');
       cy.contains('IMPORTED/DSC00150.ARW').should('exist');
       settle();
       scrollBox().its('0.scrollTop').should('eq', 0);
@@ -717,16 +719,21 @@ describe('<FilesTab>', () => {
 
     it('a strip click clears the filter, the search and the tree view', () => {
       cy.intercept(FILES, (req) => req.reply(req.query.view === 'tree' ? { tree, counts } : page(fullPage('DCIM')))).as('any');
+      // One alias per step: each wait is for its own request, however many an earlier step left unconsumed (R618).
+      watchQuery('skipped', { status: 'skipped' });
+      watchQuery('search', { q: 'DSC' });
+      watchQuery('tree', { view: 'tree' });
+      watchQuery('around', { around: '150' });
       mountTab();
       cy.wait('@any');
       cy.contains('button', 'Skipped 210').click();
-      cy.wait('@any');
+      cy.wait('@skipped').its('request.query').should('deep.equal', { status: 'skipped' });
       cy.get('input[placeholder="Filename contains…"]').type('DSC');
-      cy.wait('@any').its('request.query').should('deep.equal', { status: 'skipped', q: 'DSC' });
+      cy.wait('@search').its('request.query').should('deep.equal', { status: 'skipped', q: 'DSC' });
       cy.contains('button', 'Tree').click();
-      cy.wait('@any').its('request.query').should('deep.equal', { view: 'tree', status: 'skipped', q: 'DSC' });
+      cy.wait('@tree').its('request.query').should('deep.equal', { view: 'tree', status: 'skipped', q: 'DSC' });
       showFile(150);
-      cy.wait('@any').its('request.query').should('deep.equal', { around: '150' });
+      cy.wait('@around').its('request.query').should('deep.equal', { around: '150' });
       cy.contains('button', 'List').should('have.attr', 'aria-pressed', 'true');
       cy.contains('button', 'All 340').should('have.attr', 'aria-pressed', 'true');
       cy.get('input[placeholder="Filename contains…"]').should('have.value', '');
