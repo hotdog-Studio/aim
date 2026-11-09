@@ -1,4 +1,3 @@
-import { settings as settingsTable } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import { HttpError } from '@aim/core/events';
 import type { PluginDescription, PluginKind, PluginLoadError } from '@aim/core/plugins';
@@ -7,13 +6,15 @@ import { AppSettingsSchema } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
 import type { FieldError } from '../lib/api.ts';
 import { isRecord } from '../lib/json.ts';
-import { readStoredSettings } from './queries.ts';
+import { readStoredSettings, readStoredSettingsRow } from './queries.ts';
 import { WorkerDownError, workerJson } from './worker-client.ts';
 
 export interface MaskedSettings {
   settings: AppSettings;
   plugins: PluginDescription[];
   plugin_errors: PluginLoadError[];
+  /** The stored document's revision (Task 134b): a save sends back the one it was built on. */
+  revision: number;
 }
 
 type Config = Record<string, unknown>;
@@ -72,14 +73,19 @@ function declaredOnly(value: unknown, schema: JsonSchema): unknown {
  */
 export async function readSettingsMasked(db: Db): Promise<MaskedSettings> {
   const { plugins, errors } = await workerJson<PluginsReply>('/plugins');
-  const settings = readStoredSettings(db);
+  const { settings, revision } = readStoredSettingsRow(db);
+  return { settings: maskStored(settings, plugins), plugins, plugin_errors: errors, revision };
+}
+
+/** `settings` with every instance's secrets masked by its type's schema (undeclared keys left out), in place. */
+function maskStored(settings: AppSettings, plugins: PluginDescription[]): AppSettings {
   for (const { list, kind } of INSTANCE_LISTS) {
     for (const instance of settings[list]) {
       const schema = schemaOf(plugins, kind, instance.type);
       instance.config = maskConfig(declaredOnly(instance.config, schema) as Config, schema);
     }
   }
-  return { settings, plugins, plugin_errors: errors };
+  return settings;
 }
 
 /**
@@ -150,17 +156,56 @@ export async function restoreTestConfig(
   return restoreConfig(incoming, list.find((i) => i.id === id), kind, plugins);
 }
 
-/** Ruling R52: an upsert, so a save before the worker's first run (no row yet) persists. */
-function writeSettings(db: Db, doc: AppSettings): void {
-  const value = JSON.stringify(doc);
-  db.insert(settingsTable)
-    .values({ key: 'app', value })
-    .onConflictDoUpdate({ target: settingsTable.key, set: { value } })
-    .run();
+interface RevisionRow {
+  revision: number;
 }
 
-/** A save's answer: written (and whether the worker reloaded it), or refused with field errors. */
-export type SaveResult = { ok: true; reloaded: boolean } | { ok: false; errors: FieldError[] };
+/**
+ * Writes the document and returns the row's new revision. Ruling R52: an upsert, so a save before
+ * the worker's first run (no row yet) persists. With `expected` (the revision the browser built
+ * its save on) the write is a compare-and-swap, `WHERE revision = expected`: undefined when the
+ * row moved on (or, for 0, appeared) since, and then nothing is written. This closes the window
+ * the awaited worker validate opens between the stale check and the write (Task 134b).
+ */
+function writeSettings(db: Db, doc: AppSettings, expected: number | undefined): number | undefined {
+  const value = JSON.stringify(doc);
+  if (expected === undefined) {
+    const upsert =
+      "INSERT INTO settings (key, value, revision) VALUES ('app', ?, 1) ON CONFLICT (key) DO UPDATE SET value = excluded.value, revision = revision + 1 RETURNING revision";
+    return (db.sqlite.prepare(upsert).get(value) as RevisionRow).revision;
+  }
+  const swap = db.sqlite
+    .prepare("UPDATE settings SET value = ?, revision = revision + 1 WHERE key = 'app' AND revision = ? RETURNING revision")
+    .get(value, expected) as RevisionRow | undefined;
+  if (swap !== undefined || expected !== 0) return swap?.revision;
+  // Revision 0 is also "no row yet": insert it, unless it appeared since the check.
+  const first = db.sqlite
+    .prepare("INSERT INTO settings (key, value, revision) VALUES ('app', ?, 1) ON CONFLICT (key) DO NOTHING RETURNING revision")
+    .get(value) as RevisionRow | undefined;
+  return first?.revision;
+}
+
+/**
+ * A save's answer: written (whether the worker reloaded it, and the row's new revision), refused
+ * with field errors, or stale: the revision it was built on is behind, so the current masked
+ * document and its revision come back for the page to reload (Task 134b).
+ */
+export type SaveResult =
+  | { ok: true; reloaded: boolean; revision: number }
+  | { ok: false; errors: FieldError[] }
+  | { ok: false; stale: true; settings: AppSettings; revision: number };
+
+const NOT_A_REVISION: FieldError = { path: 'revision', message: 'Must be a non-negative integer' };
+
+/**
+ * The top-level `revision` of a PUT body, read from the raw body since the schema strips unknown
+ * keys: undefined when absent (an unconditional save), else a non-negative integer or NOT_A_REVISION.
+ */
+function revisionOfBody(incoming: unknown): number | undefined | FieldError {
+  if (!isRecord(incoming) || incoming['revision'] === undefined) return undefined;
+  const revision = incoming['revision'];
+  return typeof revision === 'number' && Number.isInteger(revision) && revision >= 0 ? revision : NOT_A_REVISION;
+}
 
 /**
  * Validates `incoming` (the schema here, then each instance config by the worker), restores the
@@ -170,8 +215,16 @@ export type SaveResult = { ok: true; reloaded: boolean } | { ok: false; errors: 
  * than an error that would read as "not saved": the worker picks the document up at its next
  * start, and a retried save is idempotent (ruling R85). A reload failure other than the
  * worker being down (an error answer, a bug) is logged, since a restart will not explain it.
+ *
+ * Task 134b: the body may carry a top-level `revision`, the one its document was built on. When it
+ * differs from the stored row's, nothing is validated or written and the answer is `stale` with
+ * the current masked document; the write itself is a compare-and-swap on that revision, so a row
+ * that moved while the worker validated is stale too. Without a revision the write is
+ * unconditional (the Dashboard's toggle, scripts), and either way the revision goes up by one.
  */
 export async function saveSettings(db: Db, incoming: unknown): Promise<SaveResult> {
+  const expected = revisionOfBody(incoming);
+  if (typeof expected === 'object') return { ok: false, errors: [expected] };
   const parsed = AppSettingsSchema.safeParse(incoming);
   if (!parsed.success) {
     return {
@@ -180,18 +233,27 @@ export async function saveSettings(db: Db, incoming: unknown): Promise<SaveResul
     };
   }
   const { plugins } = await workerJson<PluginsReply>('/plugins');
-  const merged = restoreSecrets(parsed.data, readStoredSettings(db), plugins);
+  const stored = readStoredSettingsRow(db);
+  if (expected !== undefined && expected !== stored.revision) return staleAnswer(db, plugins);
+  const merged = restoreSecrets(parsed.data, stored.settings, plugins);
   const { errors } = await workerJson<{ errors: FieldError[] }>('/settings/validate', {
     method: 'POST',
     body: JSON.stringify(merged),
   });
   if (errors.length > 0) return { ok: false, errors };
-  writeSettings(db, merged);
+  const revision = writeSettings(db, merged, expected);
+  if (revision === undefined) return staleAnswer(db, plugins);
   try {
     await workerJson<undefined>('/settings/reload', { method: 'POST' });
   } catch (e) {
     if (!(e instanceof WorkerDownError)) console.error('Settings saved, but the worker could not reload them:', e);
-    return { ok: true, reloaded: false };
+    return { ok: true, reloaded: false, revision };
   }
-  return { ok: true, reloaded: true };
+  return { ok: true, reloaded: true, revision };
+}
+
+/** The stale answer: the stored document as GET answers it now (masked), with its revision. */
+function staleAnswer(db: Db, plugins: PluginDescription[]): SaveResult {
+  const { settings, revision } = readStoredSettingsRow(db);
+  return { ok: false, stale: true, settings: maskStored(settings, plugins), revision };
 }

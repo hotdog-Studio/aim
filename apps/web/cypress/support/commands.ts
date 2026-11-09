@@ -207,7 +207,7 @@ Cypress.Commands.add('readSettings', () =>
 );
 
 Cypress.Commands.add('saveSettings', (settings) => {
-  cy.apiPut('/api/settings', settings).its('body').should('deep.equal', { ok: true, reloaded: true });
+  cy.apiPut('/api/settings', settings).its('body').should('deep.include', { ok: true, reloaded: true });
 });
 
 Cypress.Commands.add('addExporter', (type, name, config) => {

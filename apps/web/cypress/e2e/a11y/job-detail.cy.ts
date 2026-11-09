@@ -100,7 +100,7 @@ describe('accessibility: job page', () => {
     cy.readSettings().then((settings) => {
       cy.apiPut('/api/settings', { ...settings, general: { ...settings.general, max_concurrent_jobs: 1 } })
         .its('body')
-        .should('deep.equal', { ok: true, reloaded: true });
+        .should('deep.include', { ok: true, reloaded: true });
     });
     cy.addExporter('slow-exporter', 'slow', { root: `${out.stack}/slow`, delay_ms: LIVE_SLOW_MS });
     cy.visit('/');

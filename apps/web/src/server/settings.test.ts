@@ -126,10 +126,11 @@ async function startStub(overrides: StubRoutes = {}): Promise<StubWorker> {
   return stub;
 }
 
-const writeRow = (doc: unknown): void => {
-  getDb().insert(settings).values({ key: 'app', value: JSON.stringify(doc) }).run();
+const writeRow = (doc: unknown, revision = 0): void => {
+  getDb().insert(settings).values({ key: 'app', value: JSON.stringify(doc), revision }).run();
 };
 const rowText = (): string | undefined => getDb().select().from(settings).get()?.value;
+const revisionOf = (): number | undefined => getDb().select().from(settings).get()?.revision;
 const row = (): unknown => JSON.parse(rowText() ?? 'null');
 const callsOf = (s: StubWorker) => s.calls.map((c) => `${c.method} ${c.path}`);
 
@@ -267,7 +268,7 @@ describe('readSettingsMasked', () => {
     await startStub();
     writeRow({ ...storedDoc(), exporters: [{ ...nas, config: { ...nas.config, legacy_token: 'stray-7777' } }] });
     const { settings: masked } = await readSettingsMasked(getDb());
-    expect(await saveSettings(getDb(), masked)).toEqual({ ok: true, reloaded: true });
+    expect(await saveSettings(getDb(), masked)).toEqual({ ok: true, reloaded: true, revision: 1 });
     expect((row() as AppSettings).exporters[0]?.config).toEqual(nas.config);
   });
 });
@@ -304,7 +305,7 @@ describe('saveSettings', () => {
     writeRow(storedDoc());
     const { settings: masked } = await readSettingsMasked(getDb());
     s.calls.length = 0;
-    expect(await saveSettings(getDb(), masked)).toEqual({ ok: true, reloaded: true });
+    expect(await saveSettings(getDb(), masked)).toEqual({ ok: true, reloaded: true, revision: 1 });
     expect(row()).toEqual(storedDoc());
     expect(s.calls[1]?.body).toEqual(storedDoc()); // the worker validates the merged document
   });
@@ -313,7 +314,7 @@ describe('saveSettings', () => {
     await startStub();
     writeRow(withTransformAndNotifier());
     const { settings: masked } = await readSettingsMasked(getDb());
-    expect(await saveSettings(getDb(), masked)).toEqual({ ok: true, reloaded: true });
+    expect(await saveSettings(getDb(), masked)).toEqual({ ok: true, reloaded: true, revision: 1 });
     expect(row()).toEqual(withTransformAndNotifier());
   });
 
@@ -321,7 +322,7 @@ describe('saveSettings', () => {
     await startStub();
     writeRow(withSource());
     const { settings: masked } = await readSettingsMasked(getDb());
-    expect(await saveSettings(getDb(), masked)).toEqual({ ok: true, reloaded: true });
+    expect(await saveSettings(getDb(), masked)).toEqual({ ok: true, reloaded: true, revision: 1 });
     expect((row() as AppSettings).sources[0]?.config).toEqual({ host: 'nas.lan', password: 'pw-secret-1234' });
   });
 
@@ -340,7 +341,7 @@ describe('saveSettings', () => {
     writeRow(storedDoc());
     const incoming = storedDoc();
     incoming.exporters[0]!.config = { root: '/mnt/other', api_key: 'brand-new-key' };
-    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true, reloaded: true });
+    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true, reloaded: true, revision: 1 });
     expect(row()).toEqual(incoming);
   });
 
@@ -349,7 +350,7 @@ describe('saveSettings', () => {
     writeRow(storedDoc());
     const incoming = storedDoc();
     incoming.exporters[1]!.config = { ...structuredClone(oldMasked), port: 9090, headers: ['••••4321', 'X-Plain: yes'] };
-    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true, reloaded: true });
+    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true, reloaded: true, revision: 1 });
     expect((row() as typeof incoming).exporters[1]!.config).toEqual({
       ...old.config,
       port: 9090,
@@ -370,7 +371,7 @@ describe('saveSettings', () => {
         config: { host: 'h.lan', token: '••••9876', auth: { password: '••••5678' }, headers: ['••••4321', 'X-Plain: yes'] },
       },
     );
-    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true, reloaded: true });
+    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true, reloaded: true, revision: 1 });
     const saved = (row() as typeof incoming).exporters;
     expect(saved[2]!.config).toEqual({ root: '/mnt/c' });
     expect(saved[3]!.config).toEqual({ host: 'h.lan', auth: {}, headers: ['X-Plain: yes'] });
@@ -382,7 +383,7 @@ describe('saveSettings', () => {
     const incoming = storedDoc();
     incoming.exporters[0] = { ...structuredClone(nas), type: 'cloud', config: { api_key: '••••1a2b' } };
     incoming.exporters[1] = { ...structuredClone(old), type: 'vanished', config: { token: '••••9876', port: 8080 } };
-    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true, reloaded: true });
+    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true, reloaded: true, revision: 1 });
     const saved = (row() as typeof incoming).exporters;
     expect(saved.map((e) => [e.type, e.config])).toEqual([
       ['cloud', {}],
@@ -393,7 +394,7 @@ describe('saveSettings', () => {
   it('inserts the row when the worker has not seeded it yet', async () => {
     const s = await startStub();
     expect(rowText()).toBeUndefined();
-    expect(await saveSettings(getDb(), { general: { auto_import: false } })).toEqual({ ok: true, reloaded: true });
+    expect(await saveSettings(getDb(), { general: { auto_import: false } })).toEqual({ ok: true, reloaded: true, revision: 1 });
     expect(row()).toEqual({ ...defaultSettings(), general: { ...defaultSettings().general, auto_import: false } });
     expect(callsOf(s)).toEqual(['GET /plugins', 'POST /settings/validate', 'POST /settings/reload']);
   });
@@ -402,7 +403,7 @@ describe('saveSettings', () => {
     const s = await startStub({ 'POST /settings/reload': hangUp });
     writeRow(storedDoc());
     const incoming = { ...storedDoc(), general: { ...defaultSettings().general, thumbnails: false } };
-    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true, reloaded: false });
+    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true, reloaded: false, revision: 1 });
     expect(row()).toEqual(incoming);
     expect(callsOf(s)).toEqual(['GET /plugins', 'POST /settings/validate', 'POST /settings/reload']);
   });
@@ -427,7 +428,7 @@ describe('saveSettings', () => {
     const logs = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     writeRow(storedDoc());
     const incoming = { ...storedDoc(), general: { ...defaultSettings().general, thumbnails: false } };
-    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true, reloaded: false });
+    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true, reloaded: false, revision: 1 });
     expect(row()).toEqual(incoming);
     expect(logs).toHaveBeenCalledOnce();
     expect(String(logs.mock.calls[0]?.join(' '))).toContain(logged);
@@ -443,7 +444,7 @@ describe('saveSettings', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) =>
       String(input).endsWith('/settings/reload') ? Promise.reject(new Error('unexpected')) : realFetch(input, init),
     );
-    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true, reloaded: false });
+    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true, reloaded: false, revision: 1 });
     expect(row()).toEqual(incoming);
     expect(String(logs.mock.calls[0]?.join(' '))).toContain('unexpected');
   });
@@ -504,7 +505,7 @@ describe('/api/settings', () => {
     const incoming = { ...defaultSettings(), general: { ...defaultSettings().general, auto_import: false } };
     const put = await call('PUT', { body: incoming });
     expect(put.status).toBe(200);
-    expect(await put.json()).toEqual({ ok: true, reloaded: true });
+    expect(await put.json()).toEqual({ ok: true, reloaded: true, revision: 1 });
     expect(row()).toEqual(incoming);
     expect(callsOf(s)).toEqual(['GET /plugins', 'GET /plugins', 'POST /settings/validate', 'POST /settings/reload']);
   });
@@ -541,7 +542,7 @@ describe('/api/settings', () => {
     s.calls.length = 0;
     const res = await call('PUT', { body: masked });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, reloaded: true });
+    expect(await res.json()).toEqual({ ok: true, reloaded: true, revision: 1 });
     expect(row()).toEqual(storedDoc());
     expect(callsOf(s)).toEqual(['GET /plugins', 'POST /settings/validate', 'POST /settings/reload']);
   });
@@ -598,13 +599,157 @@ describe('/api/settings', () => {
     const incoming = { ...storedDoc(), general: { ...defaultSettings().general, auto_import: false } };
     const res = await call('PUT', { body: incoming });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, reloaded: false });
+    expect(await res.json()).toEqual({ ok: true, reloaded: false, revision: 1 });
     expect(row()).toEqual(incoming);
     reloadUp = true;
     const retry = await call('PUT', { body: incoming });
     expect(retry.status).toBe(200);
-    expect(await retry.json()).toEqual({ ok: true, reloaded: true });
+    expect(await retry.json()).toEqual({ ok: true, reloaded: true, revision: 2 });
     expect(row()).toEqual(incoming);
     expect(callsOf(s).filter((c) => c === 'POST /settings/reload')).toHaveLength(2);
+  });
+});
+
+describe('the settings revision (Task 134b)', () => {
+  const edited = (): AppSettings => ({ ...storedDoc(), general: { ...defaultSettings().general, thumbnails: false } });
+  /** A write by someone else while this save waits on the worker: the stored document moves on. */
+  const moveRow = (): void => {
+    getDb()
+      .update(settings)
+      .set({ value: JSON.stringify({ ...storedDoc(), general: { ...defaultSettings().general, auto_import: false } }), revision: 7 })
+      .run();
+  };
+
+  it('reads the stored revision with the masked document: 0 before any row, then the row’s', async () => {
+    await startStub();
+    expect((await readSettingsMasked(getDb())).revision).toBe(0);
+    writeRow(storedDoc(), 4);
+    expect((await readSettingsMasked(getDb())).revision).toBe(4);
+  });
+
+  it('writes a save of the current revision and bumps it by one', async () => {
+    const s = await startStub();
+    writeRow(storedDoc(), 3);
+    expect(await saveSettings(getDb(), { ...edited(), revision: 3 })).toEqual({ ok: true, reloaded: true, revision: 4 });
+    expect(row()).toEqual(edited()); // the revision is the column's, never part of the document
+    expect(revisionOf()).toBe(4);
+    expect(callsOf(s)).toEqual(['GET /plugins', 'POST /settings/validate', 'POST /settings/reload']);
+    expect(s.calls[1]?.body).toEqual(edited()); // nor does the worker see it
+  });
+
+  it('answers a stale revision with the current masked document and revision, writing nothing and calling no validate or reload', async () => {
+    const s = await startStub();
+    writeRow(storedDoc(), 5);
+    const result = await saveSettings(getDb(), { ...edited(), revision: 4 });
+    expect(result).toEqual({
+      ok: false,
+      stale: true,
+      settings: (await readSettingsMasked(getDb())).settings,
+      revision: 5,
+    });
+    expect(JSON.stringify(result)).not.toContain(API_KEY);
+    expect(row()).toEqual(storedDoc());
+    expect(revisionOf()).toBe(5);
+    expect(callsOf(s).filter((c) => c !== 'GET /plugins')).toEqual([]);
+  });
+
+  it('answers a revision ahead of the stored one as stale too', async () => {
+    await startStub();
+    writeRow(storedDoc(), 2);
+    expect(await saveSettings(getDb(), { ...edited(), revision: 3 })).toMatchObject({ ok: false, stale: true, revision: 2 });
+    expect(row()).toEqual(storedDoc());
+  });
+
+  it('keeps today’s unconditional write for a save without a revision, and bumps the revision', async () => {
+    await startStub();
+    writeRow(storedDoc(), 9);
+    expect(await saveSettings(getDb(), edited())).toEqual({ ok: true, reloaded: true, revision: 10 });
+    expect(row()).toEqual(edited());
+  });
+
+  it('writes revision 1 into a missing row for revision 0 and calls revision 3 stale there (current 0)', async () => {
+    await startStub();
+    expect(await saveSettings(getDb(), { ...edited(), revision: 3 })).toMatchObject({ ok: false, stale: true, revision: 0 });
+    expect(rowText()).toBeUndefined();
+    expect(await saveSettings(getDb(), { ...edited(), revision: 0 })).toEqual({ ok: true, reloaded: true, revision: 1 });
+    expect(revisionOf()).toBe(1);
+  });
+
+  it.each([-1, 1.5, '1', null, Number.NaN])('refuses the revision %j as a field error, before any worker call', async (bad) => {
+    const s = await startStub();
+    writeRow(storedDoc(), 1);
+    expect(await saveSettings(getDb(), { ...edited(), revision: bad })).toEqual({
+      ok: false,
+      errors: [{ path: 'revision', message: 'Must be a non-negative integer' }],
+    });
+    expect(s.calls).toEqual([]);
+    expect(row()).toEqual(storedDoc());
+  });
+
+  it('closes the window after the worker’s validate: a row that moved meanwhile makes the write fail as stale, with no reload', async () => {
+    const s = await startStub({
+      'POST /settings/validate': () => {
+        moveRow();
+        return { status: 200, body: { errors: [] } };
+      },
+    });
+    writeRow(storedDoc(), 3);
+    const result = await saveSettings(getDb(), { ...edited(), revision: 3 });
+    expect(result).toMatchObject({ ok: false, stale: true, revision: 7 });
+    expect((result as { settings: AppSettings }).settings.general.auto_import).toBe(false);
+    expect(revisionOf()).toBe(7); // the other writer's, untouched
+    expect((row() as AppSettings).general.thumbnails).toBe(true);
+    expect(callsOf(s)).not.toContain('POST /settings/reload');
+  });
+
+  it('closes the same window for a missing row that appears meanwhile (revision 0)', async () => {
+    await startStub({
+      'POST /settings/validate': () => {
+        writeRow(storedDoc(), 1);
+        return { status: 200, body: { errors: [] } };
+      },
+    });
+    expect(await saveSettings(getDb(), { ...edited(), revision: 0 })).toMatchObject({ ok: false, stale: true, revision: 1 });
+    expect(row()).toEqual(storedDoc());
+  });
+
+  describe('over HTTP', () => {
+    it('GET answers the revision beside the document, the plugins and their errors', async () => {
+      await startStub();
+      writeRow(storedDoc(), 6);
+      const body = (await (await call('GET')).json()) as { revision: number };
+      expect(body.revision).toBe(6);
+    });
+
+    it('PUT answers 409 { error: "stale", settings, revision } for a revision that is behind', async () => {
+      const s = await startStub();
+      writeRow(storedDoc(), 6);
+      const res = await call('PUT', { body: { ...edited(), revision: 5 } });
+      expect(res.status).toBe(409);
+      const body = (await res.json()) as { error: string; settings: AppSettings; revision: number };
+      expect(body.error).toBe('stale');
+      expect(body.revision).toBe(6);
+      expect(body.settings.exporters[0]?.config).toEqual({ root: '/mnt/nas', api_key: '••••1a2b' });
+      expect(JSON.stringify(body)).not.toContain(API_KEY);
+      expect(row()).toEqual(storedDoc());
+      expect(callsOf(s)).not.toContain('POST /settings/reload');
+    });
+
+    it('PUT answers 200 with the new revision for the current one, and 409 for the same body sent again', async () => {
+      await startStub();
+      writeRow(storedDoc(), 6);
+      const res = await call('PUT', { body: { ...edited(), revision: 6 } });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true, reloaded: true, revision: 7 });
+      expect((await call('PUT', { body: { ...edited(), revision: 6 } })).status).toBe(409);
+    });
+
+    it('PUT answers 400 for a revision that is not a non-negative integer', async () => {
+      await startStub();
+      writeRow(storedDoc(), 6);
+      const res = await call('PUT', { body: { ...edited(), revision: -2 } });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'validation', errors: [{ path: 'revision', message: 'Must be a non-negative integer' }] });
+    });
   });
 });

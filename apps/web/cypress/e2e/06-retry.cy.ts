@@ -41,7 +41,7 @@ describe('retry', () => {
       );
       cy.apiPut('/api/settings', { ...settings, exporters })
         .its('body')
-        .should('deep.equal', { ok: true, reloaded: true });
+        .should('deep.include', { ok: true, reloaded: true });
     });
     cy.get<JobItem>('@first').then((first) => cy.visit(`/jobs/${first.id}`));
     cy.contains('button', 'Retry failed').should('be.enabled').click();

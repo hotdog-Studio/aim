@@ -70,8 +70,18 @@ export interface JobLogEntry extends JobLogRow {
  * invalid fields fall back to their defaults, and a missing or unreadable row is the defaults.
  */
 export function readStoredSettings(db: Db): AppSettings {
-  const row = db.sqlite.prepare("SELECT value FROM settings WHERE key = 'app'").get() as { value: string } | undefined;
-  return normaliseSettings(row?.value).settings;
+  return readStoredSettingsRow(db).settings;
+}
+
+/**
+ * `readStoredSettings` with the row's revision (0 with no row), read in one statement so the two
+ * belong together: a save compares its revision with this one (Task 134b).
+ */
+export function readStoredSettingsRow(db: Db): { settings: AppSettings; revision: number } {
+  const row = db.sqlite.prepare("SELECT value, revision FROM settings WHERE key = 'app'").get() as
+    | { value: string; revision: number }
+    | undefined;
+  return { settings: normaliseSettings(row?.value).settings, revision: row?.revision ?? 0 };
 }
 
 // --- shared helpers -------------------------------------------------------

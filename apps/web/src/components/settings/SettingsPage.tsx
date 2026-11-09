@@ -11,6 +11,7 @@ import type { FieldError } from '../../lib/api.ts';
 import { sameJson } from '../../lib/json.ts';
 import { messagesAt } from '../../lib/schema-form.ts';
 import type { Claim } from '../../lib/schema-form.ts';
+import { mergeEdits } from '../../lib/settings-merge.ts';
 import {
   errorLine,
   generalClaims,
@@ -47,14 +48,20 @@ const REGISTERED = Object.keys(WIDGETS);
 
 /** What a PUT of the whole document came to. */
 type PutResult =
-  | { kind: 'saved' }
+  /** Written; `revision` is the stored document's new one, when the answer says. */
+  | { kind: 'saved'; revision?: number }
   /** Written, but the worker was down for the reload: it reads it at its next start (R85). */
-  | { kind: 'not-reloaded' }
+  | { kind: 'not-reloaded'; revision?: number }
   | { kind: 'refused'; errors: FieldError[] }
+  /** Not written: the stored document changed since the page loaded it (409); this is the current one. */
+  | { kind: 'stale'; settings: AppSettings; revision: number }
   | { kind: 'failed'; lines: string[] };
 
 /** A section's last save; a refusal keeps its errors for the fields and the summary lines for the rest. */
-type Outcome = Exclude<PutResult, { kind: 'refused' }> | { kind: 'refused'; errors: FieldError[]; lines: string[] };
+type Outcome = Exclude<PutResult, { kind: 'refused' | 'stale' }> | { kind: 'stale' } | { kind: 'refused'; errors: FieldError[]; lines: string[] };
+
+/** What a stale save tells the user, in the section saved: nothing was written, the page was reloaded. */
+const CHANGED_ELSEWHERE = 'Settings changed elsewhere; reloaded';
 
 /** A 503 comes only from before the write (R85): nothing was saved. */
 const WORKER_DOWN = 'Not saved: the worker is unreachable. Try again.';
@@ -71,11 +78,28 @@ async function currentSettings(): Promise<AppSettings | undefined> {
   }
 }
 
-async function putSettings(doc: AppSettings): Promise<PutResult> {
+/** The 409 a PUT answers when its revision is behind: `{ error: 'stale', settings, revision }`, as the result; undefined for any other error. */
+function staleOf(err: ApiError): PutResult | undefined {
+  const parsed = AppSettingsSchema.safeParse(err.details?.['settings']);
+  const revision = err.details?.['revision'];
+  if (err.status !== 409 || !parsed.success || typeof revision !== 'number') return undefined;
+  return { kind: 'stale', settings: parsed.data, revision };
+}
+
+/** PUTs `doc` as built on `revision`, the stored document's revision the page last knew (Task 134b). */
+async function putSettings(doc: AppSettings, revision: number): Promise<PutResult> {
   try {
-    const answer = await api<{ ok: true; reloaded?: boolean } | undefined>('/api/settings', { method: 'PUT', json: doc });
-    return answer?.reloaded === false ? { kind: 'not-reloaded' } : { kind: 'saved' };
+    const answer = await api<{ ok: true; reloaded?: boolean; revision?: number } | undefined>('/api/settings', {
+      method: 'PUT',
+      json: { ...doc, revision },
+    });
+    const saved = answer?.revision === undefined ? {} : { revision: answer.revision };
+    return answer?.reloaded === false ? { kind: 'not-reloaded', ...saved } : { kind: 'saved', ...saved };
   } catch (err) {
+    if (err instanceof ApiError) {
+      const stale = staleOf(err);
+      if (stale !== undefined) return stale;
+    }
     if (err instanceof ApiError && err.status === 503) return { kind: 'failed', lines: [WORKER_DOWN] };
     if (err instanceof ApiError && err.errors?.length) return { kind: 'refused', errors: err.errors };
     return { kind: 'failed', lines: [...new Set(errorMessages(err))] };
@@ -97,6 +121,11 @@ function SaveBar({ dirty, busy, locked, outcome }: Readonly<{ dirty: boolean; bu
       </div>
       {outcome?.kind === 'not-reloaded' && (
         <output className={`block ${WARNING}`}>Saved, but the worker did not reload; it picks the change up at its next start.</output>
+      )}
+      {outcome?.kind === 'stale' && (
+        <div role="alert" className={ERROR}>
+          <p>{CHANGED_ELSEWHERE}</p>
+        </div>
       )}
       {outcome?.kind === 'refused' && (
         <div role="alert" className={ERROR}>
@@ -192,7 +221,11 @@ const NO_DELIVERIES: HealthView['notifiers'] = {};
  * and the account. A section's Save PUTs the whole document: the stored one, read just before,
  * with that section's edits, so another section's unsaved edits never go with it. The document is checked
  * against the schema first; a refusal's errors show under the section's fields and the rest,
- * with a "Not saved." line, by its Save. Saves wait for each other. A notifier whose last
+ * with a "Not saved." line, by its Save. Saves wait for each other. A save also sends the
+ * revision of the document the page was built on; when the server's moved on (another tab, the
+ * API) it answers 409 with the current document: nothing is saved, every section reloads with the
+ * user's unsaved edits kept where the server did not change the same key, and the section saved
+ * says "Settings changed elsewhere; reloaded" (Task 134b). A notifier whose last
  * delivery failed is flagged; that shows as the page loaded, with no live updates.
  */
 export function SettingsPage({
@@ -211,6 +244,8 @@ export function SettingsPage({
   const [sources, setSources] = useState(() => doc.sources);
   /** The events the Notifications page keeps (`general.inbox_events`, the "AIM" row): the Notifications section's, R338. */
   const [inbox, setInbox] = useState(() => doc.general.inbox_events);
+  /** The stored document's revision as the page last knew it: a save sends it back, and a 409 means it is behind (Task 134b). */
+  const [revision, setRevision] = useState(initial.revision);
   const [outcomes, setOutcomes] = useState<Partial<Record<SectionName, Outcome>>>({});
   const [saving, setSaving] = useState<SectionName>();
   /** Each section's count of structure edits (a move, an add, a remove): a refusal's indexes hold only while it is unchanged. */
@@ -244,6 +279,25 @@ export function SettingsPage({
   }
 
   /**
+   * The stored document changed under the page (a 409 to `section`'s save, Task 134b): every
+   * section is reloaded from `theirs`, `doc` being what the drafts were made from. A draft keeps
+   * its unsaved edits where the server did not change the same key (`mergeEdits`), a key the
+   * server changed takes its value, and `section` says why nothing was saved. Edits made while
+   * the request was in flight are in the drafts already, so they stay.
+   */
+  function reloadFrom(section: SectionName, theirs: AppSettings, newRevision: number): void {
+    const server = inPipelineOrder(theirs);
+    setGeneral((now) => mergeEdits(generalFormOf(doc.general), now, generalFormOf(server.general)));
+    setSources((now) => mergeEdits(doc.sources, now, server.sources));
+    setPipeline((now) => pipelineOf(inPipelineOrder({ ...server, ...mergeEdits(pipelineOf(doc), now, pipelineOf(server)) })));
+    setNotifiers((now) => mergeEdits(doc.notifiers, now, server.notifiers));
+    setInbox((now) => mergeEdits(doc.general.inbox_events, now, server.general.inbox_events));
+    setDoc(server);
+    setRevision(newRevision);
+    setOutcomes({ [section]: { kind: 'stale' } });
+  }
+
+  /**
    * Saves `section` (R88): reads the stored document first, so a change made since elsewhere (the
    * dashboard's auto-import toggle, another tab) is not undone, and sends it with only this
    * section's draft laid over it (`withDraft`). On success its saved form (`savedForm`: the secrets
@@ -272,9 +326,11 @@ export function SettingsPage({
       const next = withDraft(stored);
       const parsed = AppSettingsSchema.safeParse(next);
       const result: PutResult = parsed.success
-        ? await putSettings(parsed.data)
+        ? await putSettings(parsed.data, revision)
         : { kind: 'refused', errors: issuesOf(parsed.error) };
-      if (result.kind === 'refused') {
+      if (result.kind === 'stale') {
+        reloadFrom(section, result.settings, result.revision);
+      } else if (result.kind === 'refused') {
         const moved = moves.current[section] !== movesAtSend;
         const summary = moved ? result.errors : unclaimed(result.errors, section, claims);
         const lines = summary.map((e) => errorLine(e, next));
@@ -285,6 +341,7 @@ export function SettingsPage({
         const saved = savedForm(parsed.data, plugins);
         follow(section, doc, saved);
         setDoc(saved);
+        if (result.revision !== undefined) setRevision(result.revision);
         reset(saved);
         setOutcome(section, result);
       }

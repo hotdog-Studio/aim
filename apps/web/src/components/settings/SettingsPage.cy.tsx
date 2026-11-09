@@ -34,14 +34,16 @@ const doc: AppSettings = AppSettingsSchema.parse({
     { id: 'old', type: 'gone', name: 'Old', enabled: false, order: 1, config: { token: '••••9876' } },
   ],
 });
-const initial: MaskedSettings = { settings: doc, plugins, plugin_errors: [] };
+/** The revision the page loads with (Task 134b): a save sends it back. */
+const REVISION = 3;
+const initial: MaskedSettings = { settings: doc, plugins, plugin_errors: [], revision: REVISION };
 
 const PUT = { method: 'PUT', pathname: '/api/settings' };
 const GET = { method: 'GET', pathname: '/api/settings' };
 
 /** What GET /api/settings answers: a save reads the stored document first (R88). */
 function stored(settings: AppSettings = doc): void {
-  cy.intercept(GET, { body: { settings, plugins, plugin_errors: [] } }).as('get');
+  cy.intercept(GET, { body: { settings, plugins, plugin_errors: [], revision: REVISION } }).as('get');
 }
 
 function mount(): void {
@@ -110,7 +112,7 @@ describe('<SettingsPage>', () => {
     mount();
     cy.get(section('Import behaviour')).contains('label', 'Auto-import').find('input').should('be.checked').uncheck();
     cy.get(section('Import behaviour')).contains('button', 'Save').should('be.enabled').click();
-    cy.wait('@put').its('request.body').should('deep.equal', { ...doc, general: { ...doc.general, auto_import: false } });
+    cy.wait('@put').its('request.body').should('deep.equal', { ...doc, general: { ...doc.general, auto_import: false }, revision: REVISION });
     cy.get(section('Import behaviour')).find('output').should('have.text', 'Saved');
     cy.get(section('Import behaviour')).contains('button', 'Save').should('be.disabled');
     cy.get(section('Import behaviour')).contains('label', 'Auto-import').find('input').check();
@@ -294,7 +296,7 @@ describe('<SettingsPage>', () => {
     const settings = AppSettingsSchema.parse({
       exporters: [{ id: 'nas', type: 'folder', name: 'NAS', order: 0, config: { root: '/mnt/nas', label: 'Home' } }],
     });
-    cy.mount(<SettingsPage initial={{ settings, plugins: labelled, plugin_errors: [] }} username="admin" envUser={false} tz="UTC" />);
+    cy.mount(<SettingsPage initial={{ settings, plugins: labelled, plugin_errors: [], revision: REVISION }} username="admin" envUser={false} tz="UTC" />);
     // Emptied, Root's key goes; typed back, it comes after Label: the same config, its keys reordered.
     cy.get(section('Pipeline')).contains('label', 'Root').find('input').clear();
     cy.get(section('Pipeline')).contains('button', 'Save').should('be.enabled');
@@ -329,6 +331,101 @@ describe('<SettingsPage>', () => {
     cy.get(section('Import behaviour')).find('[role=alert]').should('contain.text', 'Cannot reach AIM. Try again.');
     cy.get(section('Import behaviour')).contains('label', 'Extensions').find('input').should('have.value', 'jpg,arw');
     cy.get(section('Import behaviour')).contains('button', 'Save').should('be.enabled');
+  });
+
+  it('shows the server’s own message when a save fails, and no reload notice (Task 134b)', () => {
+    cy.intercept(PUT, { statusCode: 500, body: { error: 'The database is locked' } });
+    mount();
+    cy.get(section('Import behaviour')).contains('label', 'Extensions').find('input').clear().type('jpg,arw');
+    cy.get(section('Import behaviour')).contains('button', 'Save').click();
+    cy.get(section('Import behaviour')).find('[role=alert]').should('have.text', 'The database is locked');
+    cy.get(section('Import behaviour')).should('not.contain.text', 'changed elsewhere');
+  });
+
+  describe('a revision behind (Task 134b)', () => {
+    /** The document as someone else saved it meanwhile: another poll interval and thumbnails off, NAS renamed, the camera source off. */
+    const elsewhere: AppSettings = {
+      ...doc,
+      general: { ...doc.general, thumbnails: false, poll_interval_s: 12 },
+      exporters: doc.exporters.map((e) => (e.id === 'nas' ? { ...e, name: 'NAS (renamed)' } : e)),
+      sources: doc.sources.map((s) => (s.id === 'ptp' ? { ...s, enabled: false } : s)),
+    };
+    const STALE = { error: 'stale', settings: elsewhere, revision: 8 };
+
+    /** The user's edits: a concurrent-jobs value, a poll interval the server also changed, the card reader off. */
+    function edit(): void {
+      cy.get(section('Import behaviour')).contains('label', 'Concurrent jobs').find('input').clear().type('3');
+      cy.get(section('Import behaviour')).contains('label', 'Poll interval').find('input').clear().type('7');
+      cy.get(section('Sources')).find('li[aria-label="Card reader"]').contains('label', 'Enabled').find('input').uncheck();
+    }
+
+    it('sends the revision the page loaded with, and the one each answer brings after that', () => {
+      cy.intercept(PUT, { body: { ok: true, reloaded: true, revision: 4 } }).as('put');
+      mount();
+      cy.get(section('Import behaviour')).contains('label', 'Auto-import').find('input').uncheck();
+      cy.get(section('Import behaviour')).contains('button', 'Save').click();
+      cy.wait('@put').its('request.body.revision').should('equal', REVISION);
+      cy.get(section('Import behaviour')).find('output').should('have.text', 'Saved');
+      cy.get(section('Import behaviour')).contains('label', 'Auto-import').find('input').check();
+      cy.get(section('Import behaviour')).contains('button', 'Save').click();
+      cy.wait('@put').its('request.body.revision').should('equal', 4);
+    });
+
+    it('says “Settings changed elsewhere; reloaded” in the section saved, as an alert, and keeps it dirty', () => {
+      cy.intercept(PUT, { statusCode: 409, body: STALE }).as('put');
+      mount();
+      edit();
+      cy.get(section('Import behaviour')).contains('button', 'Save').click();
+      cy.wait('@put');
+      cy.get(section('Import behaviour')).find('[role=alert]').should('have.text', 'Settings changed elsewhere; reloaded');
+      cy.get(section('Import behaviour')).find('output').should('not.exist');
+      cy.get(section('Import behaviour')).contains('button', 'Save').should('be.enabled');
+    });
+
+    it('keeps an edit whose key the server did not change, and gives a key it changed the server’s value', () => {
+      cy.intercept(PUT, { statusCode: 409, body: STALE }).as('put');
+      mount();
+      edit();
+      cy.get(section('Import behaviour')).contains('button', 'Save').click();
+      cy.wait('@put');
+      cy.get(section('Import behaviour')).contains('label', 'Concurrent jobs').find('input').should('have.value', '3');
+      cy.get(section('Import behaviour')).contains('label', 'Poll interval').find('input').should('have.value', '12');
+      cy.get(section('Import behaviour')).contains('label', 'Thumbnails').find('input').should('not.be.checked');
+    });
+
+    it('reloads the other sections too: an unedited one takes the server’s, an edited one keeps its edit and takes the server’s other changes', () => {
+      cy.intercept(PUT, { statusCode: 409, body: STALE }).as('put');
+      mount();
+      edit();
+      cy.get(section('Import behaviour')).contains('button', 'Save').click();
+      cy.wait('@put');
+      cy.get(section('Pipeline')).find('li[aria-label="NAS (renamed)"]').should('exist');
+      cy.get(section('Pipeline')).contains('button', 'Save').should('be.disabled');
+      cy.get(section('Sources')).find('li[aria-label="Card reader"]').contains('label', 'Enabled').find('input').should('not.be.checked');
+      cy.get(section('Sources')).find('li[aria-label="Camera"]').contains('label', 'Enabled').find('input').should('not.be.checked');
+      cy.get(section('Sources')).contains('button', 'Save').should('be.enabled');
+    });
+
+    it('saves again on the revision the 409 brought, with the merged section over the reloaded document', () => {
+      cy.intercept(PUT, { statusCode: 409, body: STALE }).as('stale');
+      mount();
+      edit();
+      cy.get(section('Import behaviour')).contains('button', 'Save').click();
+      cy.wait('@stale');
+      stored(elsewhere); // what GET answers now
+      cy.intercept(PUT, { body: { ok: true, reloaded: true, revision: 9 } }).as('put');
+      cy.get(section('Import behaviour')).contains('button', 'Save').click();
+      cy.wait('@put')
+        .its('request.body')
+        .should((body: AppSettings & { revision: number }) => {
+          expect(body.revision).to.equal(8);
+          expect(body.general).to.include({ max_concurrent_jobs: 3, poll_interval_s: 12, thumbnails: false });
+          expect(body.exporters[0]?.name).to.equal('NAS (renamed)');
+          expect(body.sources.find((s) => s.id === 'ptp')?.enabled).to.equal(false);
+          expect(body.sources.find((s) => s.id === 'block')?.enabled).to.equal(true); // the Sources draft is not this section's
+        });
+      cy.get(section('Import behaviour')).find('output').should('have.text', 'Saved');
+    });
   });
 
   it('adds a notifier and saves it with the default events, title and body', () => {
@@ -455,7 +552,7 @@ describe('<SettingsPage>', () => {
       cy.get(section('Notifications')).contains('button', 'Save').should('be.enabled').click();
       cy.wait('@put')
         .its('request.body')
-        .should('deep.equal', { ...doc, general: { ...doc.general, inbox_events: ['job.problem', 'card.detected'] } });
+        .should('deep.equal', { ...doc, general: { ...doc.general, inbox_events: ['job.problem', 'card.detected'] }, revision: REVISION });
       cy.get(section('Notifications')).find('output').should('have.text', 'Saved');
       cy.get(section('Notifications')).contains('button', 'Save').should('be.disabled');
       cy.get(aim()).contains('label', 'Job problem').find('input').should('be.checked');

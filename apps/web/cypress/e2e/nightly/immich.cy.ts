@@ -71,7 +71,7 @@ function addImmich(apiKey: string): void {
     const doc = { ...settings, exporters: [...settings.exporters, immich] };
     cy.apiRequest('PUT', '/api/settings', doc, { failOnStatusCode: false, log: false }).then((res) => {
       expect(res.status, `PUT /api/settings: ${JSON.stringify(res.body)}`).to.eq(200);
-      expect(res.body).to.deep.equal({ ok: true, reloaded: true });
+      expect(res.body).to.deep.include({ ok: true, reloaded: true });
     });
   });
 }
