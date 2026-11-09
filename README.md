@@ -128,7 +128,9 @@ Nothing is imported until a destination is set up:
 By default a card is imported as soon as it is detected, only when it has a known camera folder (`DCIM`, `PRIVATE/M4ROOT`, `PRIVATE/AVCHD`, `XDROOT`, `CONTENTS`, a Zoom recorder's `FOLDER01` to `FOLDER10`, `STEREO`, `4CH` or `MULTI`, a RED `.RDM` folder or a Blackmagic `.braw` file), and is
 unmounted when its import ends. Settings changes these under Import behaviour. A Tascam DR recorder keeps its
 takes in a `MUSIC` folder, which every phone, stick and MP3 player has too, so it is not a known camera folder: turn
-"Only camera folders" off for that card (its rules on the Cards page). A camera has nothing
+"Only camera folders" off for that card (its rules on the Cards page). Over PTP/MTP the rule
+applies only when the device has camera folders: a phone with `DCIM` and `Download` gives `DCIM` only, while a Sony
+in MTP mode, which lists date folders and no `DCIM`, is read whole. A camera has nothing
 to unmount, so it reads `Safe to remove` after every import that did not fail. Notifications (ntfy,
 Gotify or a webhook) are added under Notifications. Without one, finished imports, problems and
 system errors still appear on the Notifications page, as a toast, on the bell's count and as a red
@@ -261,6 +263,15 @@ includes. Nothing has to be turned on.
   Network cameras. One that does not answer shows `Camera not reachable` and is asked again less
   and less often. Some makers need a one-time pairing first; see
   [operations.md](docs/operations.md#network-cameras-ptpip).
+- Over PTP/MTP "Only camera folders" applies only when the device's store holds a known camera
+  folder (`DCIM`, `PRIVATE/M4ROOT`, …): a phone or a Canon or Nikon then gives its camera folders and never
+  `Download` or `Screenshots`, and a device with none is read whole. A Sony in MTP mode lists its card as
+  date folders (`2025-11-09/DSC03093.ARW`), so every picture on it is imported. Set the Sony's USB mode to
+  MTP: Mass Storage makes it a card reader (AIM reads it as a card, with the strict rule), and PC Remote
+  lists no files.
+- A camera's card shows the camera's name, the make and model it reports (`Sony ZV-E10`), not its
+  `ptp-<serial>` id, which stays its key for history, rules and jobs. A nickname still wins. A camera whose
+  name cannot be read shows its id.
 - A camera's new files are downloaded into `/config/work/<job id>` before they are exported, so
   `/config` needs room for them. Expect roughly 10 to 40 MB/s; a card reader is faster for large
   video dumps.

@@ -1792,6 +1792,17 @@ A field recorder is a card like any other: AIM reads it read-only and imports wh
   and the log says so once.
 - A camera's id is `ptp-<serial>`. A camera that reports no serial number is `ptp-<model>-<port>`,
   which changes when it is plugged into another port.
+- A camera's card shows its name, not its id: the make and model `gphoto2 --summary` reports, without the
+  maker's company suffix (`Sony Corporation` and `ZV-E10` give `Sony ZV-E10`), else the model `--auto-detect`
+  printed, else the id. The name is set at each detection, so a card seen before takes it at its next plug.
+  The id, history and rules keep their key, and a nickname still wins.
+- "Only camera folders" applies to a camera only when its store holds a known camera folder (`DCIM`,
+  `PRIVATE/M4ROOT`, … as for a card). A phone, a Canon or a Nikon then gives its camera folders and never
+  `Download` or `Screenshots`; a device whose listing holds none is read whole, and a camera is never "No
+  camera folders". A Sony in MTP mode lists its card as `<date>/<file>` folders with no `DCIM`, so all of it is
+  imported. A card in a reader keeps the strict rule.
+- A Sony camera's USB mode decides what AIM sees: Mass Storage presents a card reader (AIM mounts it as a
+  card), MTP is this source, and PC Remote lists no files.
 - AIM runs `gphoto2` with `LC_ALL=C`, so its messages in the log are in English.
 - AIM never deletes, uploads, configures or captures on a camera.
 
