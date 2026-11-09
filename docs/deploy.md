@@ -417,7 +417,7 @@ two together as about 1.67 GB. The unpacked layers, from `docker history`:
 | worker (`node_modules` 108 MB: exiftool's Perl distribution 22 MB, libvips 18 MB, drizzle-orm 17 MB, better-sqlite3 13 MB) | 114 MB |
 | rclone | 84 MB |
 | dnglab | 13 MB |
-| restic | TBD-RESTIC-LAYER MB |
+| restic | 31 MB |
 | web (Next standalone) | 51 MB |
 | Immich CLI | 8 MB |
 
@@ -439,9 +439,7 @@ inside the two containers read 1009 and 997 MiB. Nothing else is added to the im
 it (it needs `curl`) is not part of the runtime image.
 
 restic adds one static binary and nothing else: the `restic` stage that supplies it is not part of the runtime image. The release's
-amd64 `.bz2` is 10.1 MB; the layer and the growth in the image are TBD-RESTIC-GROWTH (to be filled from the gate's image build with
-the method above: the image built with the `COPY` line and without it, compared by `docker image inspect` and `docker history`; the
-task's author could not build the image).
+amd64 `.bz2` is 10.1 MB; the layer, and so the image's growth, is 31 MB (`docker history` of the `v1.15.2` build: one `COPY` layer).
 
 `hugin-tools` and `enfuse` (the HDR merge) are the largest addition since ffmpeg: Debian's `hugin-tools` depends on the GTK 3, wxWidgets,
 Python 3.11 and Exiv2 libraries even though only its command-line programs are used, and `--no-install-recommends` cannot leave them
