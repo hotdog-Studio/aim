@@ -10,16 +10,17 @@ import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
 import { fakeEmbyFamily, fakePlex } from '../../test/msw/media-server.ts';
 import type { FakeMediaServer } from '../../test/msw/media-server.ts';
-import { MediaServerConfigSchema, mediaServerExporter } from './media-server.ts';
+import { MediaServerConfigSchema, isUnderAny, mediaServerExporter, staticFolder } from './media-server.ts';
 
 const KEY = 'sekrit-api-key-0042';
 const LIBRARIES = [
   { id: 'lib-home', name: 'Home videos' },
   { id: 'lib-other', name: 'Other' },
 ];
+/** Plex's libraries index the temp dir, so the folder check finds every test root inside them; the cases of that check say otherwise. */
 const PLEX_LIBRARIES = [
-  { id: '7', name: 'Home videos' },
-  { id: '9', name: 'Other' },
+  { id: '7', name: 'Home videos', paths: [tmpdir()] },
+  { id: '9', name: 'Other', paths: [tmpdir()] },
 ];
 
 interface Flavour {
@@ -116,6 +117,26 @@ async function runJob(exporter: Exporter, files: MediaFile[]): Promise<FileResul
 
 const statuses = (results: FileResult[]): string[] => results.map((r) => r.status);
 
+describe('the folder check helpers', () => {
+  it('cuts a folder that holds a template at the last whole segment before its first brace', () => {
+    expect([staticFolder('/import/plex'), staticFolder('/import/plex/{YYYY}/{MM}'), staticFolder('/import/pl{x}'), staticFolder('{card}')]).toEqual([
+      '/import/plex',
+      '/import/plex',
+      '/import',
+      '',
+    ]);
+  });
+
+  it('takes a folder as inside a library folder when it is that folder or below it, on segment boundaries, either slash', () => {
+    expect(isUnderAny('/data/photos', ['/data/photos'])).toBe(true);
+    expect(isUnderAny('/data/photos/2026/a', ['/other', '/data/photos/'])).toBe(true);
+    expect(isUnderAny('C:\\Media\\Photos\\2026', ['C:/Media/Photos'])).toBe(true);
+    expect(isUnderAny('/data/photos2', ['/data/photos'])).toBe(false);
+    expect(isUnderAny('/data', ['/data/photos'])).toBe(false);
+    expect(isUnderAny('/anything', ['/'])).toBe(true);
+  });
+});
+
 describe('the config', () => {
   it('needs a server, a url and a key; photos are off and the library unchosen by default', () => {
     const parsed = MediaServerConfigSchema.parse({ server: 'plex', url: 'http://plex.lan:32400', api_key: 'k' });
@@ -174,7 +195,10 @@ describe.each(FLAVOURS)('$name', (flavour) => {
 
     expect(statuses(results)).toEqual(['done']);
     expect(results[0]!.location).toBe(path.join(root, '2026', '2026-10-23', 'C0001.MP4'));
-    expect(fake.calls).toHaveLength(1);
+    // One rescan, and for Plex one listing before it (the folder check); Jellyfin and Emby ask nothing else.
+    expect(fake.rescans()).toHaveLength(1);
+    expect(fake.listings()).toHaveLength(flavour.server === 'plex' ? 1 : 0);
+    expect(fake.calls).toHaveLength(flavour.server === 'plex' ? 2 : 1);
     const [call] = fake.rescans();
     if (flavour.server === 'plex') {
       expect([call!.method, call!.path, call!.query]).toEqual(['GET', '/library/sections/7/refresh', { path: path.dirname(results[0]!.location!) }]);
@@ -328,6 +352,110 @@ describe('Plex', () => {
     expect(ctx.logs).toEqual(['warn: Plex rescan of 7 failed: HTTP 500 Internal Server Error']);
   });
 
+  /** A fake Plex whose library 7 indexes `paths`; the exporter's root is made first, so the paths may be built from it. */
+  const plexIndexing = (paths: string[], extra: { rescanStatus?: number } = {}) => {
+    const fake = fakePlex(plex.base, { key: KEY, libraries: [{ id: '7', name: 'Home videos', paths }], ...extra });
+    server.resetHandlers(...fake.handlers);
+    return fake;
+  };
+
+  describe("the folder against the library's own folders", () => {
+    const sentence = (folder: string, paths: string) => `The folder ${folder} is not one of the library's folders (${paths}): Plex will not index it`;
+
+    it("warns on Test, still ok, when the folder is under none of the library's folders, naming them all", async () => {
+      const { exporter, root } = await made(plex);
+      plexIndexing(['/data/photos', '/data/more']);
+      const result = await exporter.test!();
+      expect([result.ok, result.warning]).toEqual([true, sentence(root, '/data/photos, /data/more')]);
+      expect(result.options).toEqual({ libraries: [{ value: '7', label: 'Home videos' }] });
+    });
+
+    it("says nothing on Test when the folder is one of the library's folders or below one", async () => {
+      const { exporter, root } = await made(plex);
+      plexIndexing(['/data/photos', root]);
+      expect((await exporter.test!()).warning).toBeUndefined();
+      const below = await made(plex, { root: path.join(root, 'sub') });
+      plexIndexing([root]);
+      expect((await below.exporter.test!()).warning).toBeUndefined();
+    });
+
+    it('does not take a folder that only shares a name prefix for one inside the library', async () => {
+      const { exporter, root } = await made(plex);
+      plexIndexing([`${root}x`]);
+      expect((await exporter.test!()).warning).toBe(sentence(root, `${root}x`));
+    });
+
+    it('checks the videos root, which is where the clips go, and the root too once photos are taken', async () => {
+      const inside = await tempDir('aim-media-library-');
+      const { exporter } = await made(plex, { videos_root: inside });
+      plexIndexing([inside]);
+      expect((await exporter.test!()).warning).toBeUndefined();
+      const photos = await made(plex, { videos_root: inside, photos: true });
+      expect((await photos.exporter.test!()).warning).toBe(sentence(photos.root, inside));
+    });
+
+    it('has no folder warning on Test with no library chosen, only the one to choose', async () => {
+      const { exporter } = await made(plex, { library: '' });
+      plexIndexing(['/data/photos']);
+      expect((await exporter.test!()).warning).toBe('No library is chosen yet: pick one from the list.');
+    });
+
+    it('has no folder warning on Test for a library the server lists with no folders', async () => {
+      const { exporter } = await made(plex);
+      plexIndexing([]);
+      expect((await exporter.test!()).warning).toBeUndefined();
+    });
+
+    it('writes the sentence to the job log once for the job, with one listing, and the scans still run', async () => {
+      const { exporter, root } = await made(plex);
+      const fake = plexIndexing(['/data/photos']);
+      const results = await runJob(exporter, await clips([0, 0, 1, 2]));
+
+      expect(statuses(results)).toEqual(['done', 'done', 'done', 'done']);
+      expect(ctx.logs).toEqual([`warn: ${sentence(path.join(root, '2026', '2026-10-23'), '/data/photos')}`]);
+      expect(fake.listings()).toHaveLength(1);
+      expect(fake.rescans()).toHaveLength(3);
+      expect(fake.calls[0]!.path).toBe('/library/sections');
+    });
+
+    it('logs nothing for a job whose folders are all inside the library', async () => {
+      const { exporter, root } = await made(plex);
+      const fake = plexIndexing([root]);
+      await runJob(exporter, await clips([0, 1]));
+      expect(ctx.logs).toEqual([]);
+      expect([fake.listings().length, fake.rescans().length]).toEqual([1, 2]);
+    });
+
+    it('asks the server nothing at job time when no file landed', async () => {
+      const { exporter } = await made(plex);
+      const fake = plexIndexing(['/data/photos']);
+      const files = await clips([0]);
+      await rm(files[0]!.path);
+      await runJob(exporter, files);
+      expect(fake.calls).toEqual([]);
+      expect(ctx.logs).toEqual([]);
+    });
+
+    it('logs a library list the server refuses as the one rescan warning, and scans nothing', async () => {
+      const { exporter } = await made(plex);
+      const fake = plexIndexing(['/data/photos']);
+      server.use(http.get(`${plex.base}/library/sections`, () => new HttpResponse(null, { status: 500, statusText: 'Internal Server Error' })));
+      const results = await runJob(exporter, await clips([0]));
+      expect(statuses(results)).toEqual(['done']);
+      expect(ctx.logs).toEqual(['warn: Plex rescan of 7 failed: HTTP 500 Internal Server Error']);
+      expect(fake.rescans()).toEqual([]);
+    });
+
+    it('scans without a word when the list is not one it can read, since the check cannot be made', async () => {
+      const { exporter } = await made(plex);
+      const fake = plexIndexing(['/data/photos']);
+      server.use(http.get(`${plex.base}/library/sections`, () => Response.json({ nothing: 1 })));
+      await runJob(exporter, await clips([0]));
+      expect(ctx.logs).toEqual([]);
+      expect(fake.rescans()).toHaveLength(1);
+    });
+  });
+
   it('puts the library into the path as one segment, whatever it holds', async () => {
     const paths: string[] = [];
     server.use(
@@ -338,7 +466,8 @@ describe('Plex', () => {
     );
     const { exporter } = await made(plex, { library: '../identity' });
     await runJob(exporter, await clips([0]));
-    expect(paths).toEqual(['/library/sections/..%2Fidentity/refresh']);
+    // The listing first (the folder check; its empty answer is no list, so it finds nothing to say), then the scan.
+    expect(paths).toEqual(['/library/sections', '/library/sections/..%2Fidentity/refresh']);
   });
 });
 
@@ -349,6 +478,7 @@ describe('Jellyfin and Emby', () => {
     const { exporter } = await made(flavour);
     await runJob(exporter, await clips([0, 1, 2]));
     expect(fake.rescans()).toHaveLength(1);
+    expect(fake.listings()).toEqual([]);
   });
 });
 

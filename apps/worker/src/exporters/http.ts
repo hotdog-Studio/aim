@@ -12,9 +12,9 @@ export interface HttpAnswer {
 export interface PostOptions {
   headers?: Readonly<Record<string, string>>;
   /**
-   * The request is aborted after this long, headers and body read alike. A timeout while the headers are awaited throws
-   * `request timed out`; one that strikes while the capped body is being read ends the read with what arrived and the answer keeps
-   * its real status, so a slow body is no error (the job's cancel behaves the same way mid-body).
+   * The request is aborted after this long, headers and body read alike, and either way it throws `request timed out`: a body that
+   * stalls past the limit is no answer, so no consumer is handed half of one. (The job's cancel mid-body is different: it ends the
+   * read with what arrived, and the importer discards the result of a cancelled job anyway.)
    */
   timeoutMs: number;
   /** Aborts the request (the job's cancel). */
@@ -25,23 +25,45 @@ export interface PostOptions {
 const MAX_TEXT = 64 * 1024;
 
 /**
- * The answer's body as text, at most `MAX_TEXT` bytes: the stream is read until the cap and then cancelled, so a receiver that sends
- * a large body costs no more memory than the cap. A body that breaks off gives what arrived; the status has decided anyway.
+ * One read of the body that also ends when `timeout` strikes. A stream the transport hands over does not always error on the abort
+ * (a stalled body can sit in `read()` for good), so the timeout is raced against the read rather than waited for.
  */
-export async function readCapped(res: Response): Promise<string> {
+function readUntil(reader: ReadableStreamDefaultReader<Uint8Array>, timeout?: AbortSignal): Promise<Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>['read']>>> {
+  if (timeout === undefined) return reader.read();
+  if (timeout.aborted) return Promise.reject(timeout.reason);
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(timeout.reason);
+    timeout.addEventListener('abort', onAbort, { once: true });
+    reader
+      .read()
+      .then(resolve, reject)
+      .finally(() => timeout.removeEventListener('abort', onAbort));
+  });
+}
+
+/**
+ * The answer's body as text, at most `MAX_TEXT` bytes: the stream is read until the cap and then cancelled, so a receiver that sends
+ * a large body costs no more memory than the cap. A body that breaks off gives what arrived; the status has decided anyway. The
+ * cap's own cancel is no error either. A `timeout` that strikes mid-body is: it rejects with the abort, never with half a body.
+ */
+export async function readCapped(res: Response, timeout?: AbortSignal): Promise<string> {
   if (res.body === null) return '';
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
   try {
     while (size < MAX_TEXT) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readUntil(reader, timeout);
       if (done) break;
       chunks.push(value);
       size += value.byteLength;
     }
-  } catch {
-    // The body broke off: keep what arrived.
+  } catch (e) {
+    // The body broke off (or the job was cancelled): keep what arrived. A timeout is the exception, the body being unfinished.
+    if (timeout?.aborted === true) {
+      void reader.cancel().catch(() => undefined);
+      throw e;
+    }
   }
   void reader.cancel().catch(() => undefined);
   return new TextDecoder().decode(Buffer.concat(chunks).subarray(0, MAX_TEXT));
@@ -67,7 +89,7 @@ export async function httpRequest(method: 'GET' | 'POST', url: string, opts: Req
   const signal = opts.signal === undefined ? timeout : AbortSignal.any([timeout, opts.signal]);
   try {
     const res = await fetch(url, { method, headers, body: opts.body, redirect: 'manual', signal });
-    const text = await readCapped(res);
+    const text = await readCapped(res, timeout);
     return { status: res.status, statusText: res.statusText, headers: res.headers, text };
   } catch (e) {
     if (timeout.aborted) throw new Error(`request timed out after ${secondsOf(opts.timeoutMs)}`);

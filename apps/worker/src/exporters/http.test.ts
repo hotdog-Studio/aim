@@ -1,4 +1,6 @@
-import { delay, http, HttpResponse } from 'msw';
+import { createServer } from 'node:http';
+import type { AddressInfo, Socket } from 'node:net';
+import { delay, http, HttpResponse, passthrough } from 'msw';
 import { setupServer } from 'msw/node';
 import { getJson, httpRequest, postJson, readCapped } from './http.ts';
 
@@ -25,9 +27,9 @@ describe('readCapped', () => {
 
     const text = await readCapped(new Response(endless));
 
-    // 16 KiB a chunk: the fifth chunk passes the cap and the text is cut at the cap's byte, not past it.
-    expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(64 * 1024);
-    expect(text.length).toBeGreaterThan(30_000);
+    // 16 KiB a chunk, the cap 64 KiB: the fourth chunk reaches the cap, so no fifth is read and the text is exactly the cap.
+    expect(new TextEncoder().encode(text).byteLength).toBe(64 * 1024);
+    expect(text.length).toBe(32 * 1024);
     expect(pulls).toBeLessThan(20);
     await vi.waitFor(() => expect(cancelled).toBe(true));
   });
@@ -41,6 +43,26 @@ describe('readCapped', () => {
       },
     });
     expect(await readCapped(new Response(broken))).toBe('');
+  });
+
+  it("rejects when the timeout signal it is given strikes mid-body, and not for the cap's own cancel", async () => {
+    const stalled = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('half a bod'));
+      },
+    });
+    const late = AbortSignal.timeout(50);
+    const timeoutError = await readCapped(new Response(stalled), late).catch((e: unknown) => e);
+    expect(timeoutError).toBeInstanceOf(Error);
+    expect((timeoutError as Error).name).toBe('TimeoutError');
+
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new TextEncoder().encode('x'.repeat(16 * 1024)));
+      },
+    });
+    const capped = await readCapped(new Response(endless), AbortSignal.timeout(5_000));
+    expect(capped).toHaveLength(64 * 1024);
   });
 });
 
@@ -105,6 +127,57 @@ describe('postJson', () => {
   it('names a header fetch refuses and never its value', async () => {
     const err = (await postJson(URL_, '{}', { headers: { Authorization: 'Bearer bad\nsecret-value' }, timeoutMs: 5_000 }).catch((e: unknown) => e)) as Error;
     expect(err.message).toBe('Header "Authorization" has an invalid value');
+  });
+});
+
+describe('a timeout that strikes after the headers', () => {
+  /** A 200 whose body sends a few bytes and then stalls: the headers are in, the body never ends. */
+  const stalled = () =>
+    new HttpResponse(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"MediaContainer":'));
+        },
+      }),
+      { status: 200, statusText: 'OK' },
+    );
+
+  it('rejects as the same timeout a pre-header timeout gives, and never answers half a body (getJson and postJson)', async () => {
+    server.use(http.get(URL_, stalled));
+    const viaGet = (await getJson(URL_, { timeoutMs: 100 }).catch((e: unknown) => e)) as Error;
+    expect(viaGet).toBeInstanceOf(Error);
+    expect(viaGet.message).toBe('request timed out after 0.1 s');
+
+    server.use(http.post(URL_, stalled));
+    const viaPost = (await postJson(URL_, '{}', { timeoutMs: 100 }).catch((e: unknown) => e)) as Error;
+    expect(viaPost.message).toBe('request timed out after 0.1 s');
+  });
+
+  it('still ends a body the cap cut with the capped text', async () => {
+    server.use(http.get(URL_, () => new HttpResponse('x'.repeat(320 * 1024), { status: 200 })));
+    const capped = await httpRequest('GET', URL_, { timeoutMs: 5_000 });
+    expect([capped.status, capped.text.length]).toEqual([200, 64 * 1024]);
+  });
+
+  it('rejects over a real socket whose body stalls after the headers, which the transport itself aborts', async () => {
+    const sockets = new Set<Socket>();
+    const stalling = createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.write('[{"Name":');
+    });
+    stalling.on('connection', (socket) => sockets.add(socket));
+    await new Promise<void>((resolve) => stalling.listen(0, '127.0.0.1', resolve));
+    const { port } = stalling.address() as AddressInfo;
+    const real = `http://127.0.0.1:${port}/library/sections`;
+    server.use(http.get(real, () => passthrough()));
+    try {
+      const err = (await getJson(real, { timeoutMs: 150 }).catch((e: unknown) => e)) as Error;
+      expect(err).toBeInstanceOf(Error);
+      expect(err.message).toBe('request timed out after 0.15 s');
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await new Promise((resolve) => stalling.close(resolve));
+    }
   });
 });
 

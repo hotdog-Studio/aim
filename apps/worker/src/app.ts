@@ -248,6 +248,32 @@ function reportInterrupted(db: Db, ids: readonly number[], notify: NotifyQueue):
   }
 }
 
+/** An environment variable in either letter case (`HTTP_PROXY`, `http_proxy`); "set" means not empty. */
+function envEither(env: NodeJS.ProcessEnv, name: string): string {
+  return [env[name], env[name.toLowerCase()]].find((v) => v !== undefined && v.trim() !== '')?.trim() ?? '';
+}
+
+/**
+ * The start-up warnings about the proxy variables, each one line. Node's `fetch` follows `HTTP_PROXY`/`HTTPS_PROXY` only under
+ * `NODE_USE_ENV_PROXY=1` (which stays the operator's to set: the image does not), and then sends loopback calls to the proxy too
+ * unless `NO_PROXY` exempts them. So: a proxy variable set without the switch means AIM's own requests ignore the proxy; the
+ * switch on without `127.0.0.1` or `localhost` in `NO_PROXY` (a `*` exempts every address) sends AIM's loopback calls to the proxy.
+ */
+export function proxyWarnings(env: NodeJS.ProcessEnv): string[] {
+  const proxied = envEither(env, 'HTTP_PROXY') !== '' || envEither(env, 'HTTPS_PROXY') !== '';
+  if (env.NODE_USE_ENV_PROXY !== '1') {
+    return proxied
+      ? ["proxy variables are set but NODE_USE_ENV_PROXY is not 1: AIM's own requests ignore the proxy (docs/deploy.md, Behind a proxy)"]
+      : [];
+  }
+  const exempt = envEither(env, 'NO_PROXY')
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase());
+  return exempt.some((entry) => entry === '127.0.0.1' || entry === 'localhost' || entry === '*')
+    ? []
+    : ["NODE_USE_ENV_PROXY=1 without 127.0.0.1,localhost in NO_PROXY: AIM's loopback calls would go to the proxy"];
+}
+
 /** Opens the database, starts device polling and the loopback API. */
 export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
   const env = opts.env ?? process.env;
@@ -410,6 +436,8 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       notify: (ev) => notify.dispatch(ev),
     };
     log(`aim v${version} starting`);
+    // Right after the start line, so it stays the first of the worker's own lines; one line each, once per start.
+    for (const line of proxyWarnings(env)) log(line);
     // The sources' own walkers first, so the drop folders are on their way when the first poll asks for them.
     sourceSet.start();
     undo.push(() => sourceSet.stop());

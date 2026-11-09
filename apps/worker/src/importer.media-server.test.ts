@@ -4,7 +4,7 @@ import { eq } from 'drizzle-orm';
 import { setupServer } from 'msw/node';
 import { jobFiles, jobLog, jobs, settings } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
-import { fakeEmbyFamily } from '../test/msw/media-server.ts';
+import { fakeEmbyFamily, fakePlex } from '../test/msw/media-server.ts';
 import type { FakeMediaServer } from '../test/msw/media-server.ts';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
@@ -19,7 +19,7 @@ const BASE = 'http://jellyfin.importer.test:8096';
 const KEY = 'importer-key';
 
 /** The fixture card and one copy of it per case. */
-const CARDS = ['basic', 'basic-photos', 'basic-refused'];
+const CARDS = ['basic', 'basic-photos', 'basic-refused', 'basic-plex-outside', 'basic-plex-inside'];
 
 const msw = setupServer();
 let worker: TestWorker;
@@ -133,5 +133,34 @@ describe('a media-server instance in a job', () => {
 
     expect([job.status, statusByName(job.id)['MOV00004.MP4']]).toEqual(['success', 'imported']);
     expect(warnings(job.id)).toEqual(['Jellyfin rescan of lib1 failed: HTTP 500 Internal Server Error']);
+  });
+});
+
+describe('a Plex instance in a job (Task 135)', () => {
+  const PLEX = 'http://plex.importer.test:32400';
+  const plex = { server: 'plex', url: PLEX, library: '7' };
+
+  it('warns once in the job log that the folder is outside the library, lists the sections once, and still scans', async () => {
+    const plexFake = fakePlex(PLEX, { key: KEY, libraries: [{ id: '7', name: 'Home videos', paths: ['/data/photos'] }] });
+    msw.use(...plexFake.handlers);
+    configure(plex);
+    const job = await importCard('basic-plex-outside');
+
+    expect([job.status, statusByName(job.id)['MOV00004.MP4']]).toEqual(['success', 'imported']);
+    expect(warnings(job.id)).toHaveLength(1);
+    expect(warnings(job.id)[0]).toMatch(/^The folder .+ is not one of the library's folders \(\/data\/photos\): Plex will not index it$/);
+    expect(plexFake.listings()).toHaveLength(1);
+    expect(plexFake.rescans()).toHaveLength(1);
+    expect(plexFake.calls[0]!.path).toBe('/library/sections');
+  });
+
+  it('logs nothing when the folder is one the library indexes', async () => {
+    const dest = configure(plex);
+    const plexFake = fakePlex(PLEX, { key: KEY, libraries: [{ id: '7', name: 'Home videos', paths: [dest] }] });
+    msw.use(...plexFake.handlers);
+    const job = await importCard('basic-plex-inside');
+
+    expect([job.status, warnings(job.id)]).toEqual(['success', []]);
+    expect([plexFake.listings().length, plexFake.rescans().length]).toEqual([1, 1]);
   });
 });

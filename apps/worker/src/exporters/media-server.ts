@@ -107,15 +107,65 @@ function foldersOf(results: readonly FileResult[]): string[] {
   return [...new Set(here)];
 }
 
+/** `dir` with backslashes read as slashes and none left at the end, so a Windows server's folder and a POSIX one compare alike. */
+function plain(dir: string): string {
+  const slashed = dir.replaceAll('\\', '/');
+  let end = slashed.length;
+  while (end > 0 && slashed[end - 1] === '/') end -= 1;
+  return slashed.slice(0, end);
+}
+
+/** Whether `folder` is one of `roots` or lies below one, on whole segments (`/data/photos2` is not below `/data/photos`). */
+export function isUnderAny(folder: string, roots: readonly string[]): boolean {
+  const here = plain(folder);
+  return roots.some((root) => {
+    const base = plain(root);
+    return here === base || here.startsWith(`${base}/`);
+  });
+}
+
+/** The part of a folder a job's templates leave fixed: everything before the segment that holds the first `{`. */
+export function staticFolder(dir: string): string {
+  const at = dir.indexOf('{');
+  if (at < 0) return dir;
+  const cut = dir.lastIndexOf('/', at);
+  if (cut < 0) return '';
+  return cut === 0 ? '/' : dir.slice(0, cut);
+}
+
+/** The Plex warning for a folder outside the library: the server indexes only what lies under the library's own folders. */
+const outsideSentence = (folder: string, paths: readonly string[]): string =>
+  `The folder ${folder} is not one of the library's folders (${paths.join(', ')}): Plex will not index it`;
+
+/** The first of `folders` that lies under none of the library's `paths`; none when the library lists no folders (nothing to compare). */
+function outsideOf(folders: readonly string[], paths: readonly string[]): string | undefined {
+  return paths.length === 0 ? undefined : folders.find((folder) => folder !== '' && !isUnderAny(folder, paths));
+}
+
+/**
+ * Before the first scan of a job: one GET of the sections, and one warning when a folder the job wrote lies outside the library's
+ * own folders. The scans still run (the server may map paths AIM cannot see). A refused or unreachable list throws like a failed
+ * scan, so it ends in the rescan's one warning; an answer that is no section list gives nothing to check against, so it is no warning.
+ */
+async function warnOutsideLibrary(config: MediaServerConfig, ctx: ExportContext, folders: readonly string[]): Promise<void> {
+  const answer = await getJson(urlOf(config, 'library/sections'), { headers: headersOf(config), timeoutMs: RESCAN_TIMEOUT_MS, signal: ctx.signal });
+  if (!isSuccess(answer)) throw new Error(failure(answer));
+  const paths = plexSections(answer.json)?.find((l) => l.value === config.library)?.paths ?? [];
+  const outside = outsideOf(folders, paths);
+  if (outside !== undefined) ctx.log('warn', outsideSentence(outside, paths));
+}
+
 /**
  * Asks the server to rescan what the job wrote, after the files (R597). A refusal or an unreachable server is one warning line and
  * nothing else: the files are copied, the job's status stays, nobody is notified. Calls go one after the other and the first
  * failure ends them, since a server that refuses one folder refuses the next, and each failure could take the whole timeout.
+ * Plex first has its folders checked against the library's own, once for the job.
  */
 async function rescan(config: MediaServerConfig, ctx: ExportContext, results: readonly FileResult[]): Promise<void> {
   const folders = foldersOf(results);
   if (folders.length === 0) return;
   try {
+    if (config.server === 'plex') await warnOutsideLibrary(config, ctx, folders);
     for (const call of rescansOf(config, folders)) {
       // In turn by design, so S9382 (await in a loop) is waived: the first failure ends them, and a many-day card must not become parallel scans.
       const answer = await httpRequest(call.method, call.url, { headers: headersOf(config), timeoutMs: RESCAN_TIMEOUT_MS, signal: ctx.signal }); // NOSONAR
@@ -126,8 +176,13 @@ async function rescan(config: MediaServerConfig, ctx: ExportContext, results: re
   }
 }
 
+/** A library the server listed: the Test's option, plus the folders it indexes when the server says (Plex's `Location[].path`). */
+interface Library extends TestOption {
+  paths?: readonly string[];
+}
+
 /** What a server's library list holds, or why it could not be read. */
-type Listing = { ok: true; libraries: TestOption[] } | { ok: false; message: string };
+type Listing = { ok: true; libraries: Library[] } | { ok: false; message: string };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -137,14 +192,20 @@ function virtualFolders(json: unknown): TestOption[] | undefined {
   return json.filter(isRecord).flatMap((f) => (typeof f.ItemId === 'string' && typeof f.Name === 'string' ? [{ value: f.ItemId, label: f.Name }] : []));
 }
 
-/** Plex: `{ MediaContainer: { Directory: [{ key, title }] } }`; a server with no library has no `Directory`. */
-function plexSections(json: unknown): TestOption[] | undefined {
+/** The folders a Plex section indexes: its `Location` entries' `path`s. */
+function pathsOf(section: Record<string, unknown>): string[] {
+  const locations: unknown[] = Array.isArray(section.Location) ? section.Location : [];
+  return locations.filter(isRecord).flatMap((l) => (typeof l.path === 'string' ? [l.path] : []));
+}
+
+/** Plex: `{ MediaContainer: { Directory: [{ key, title, Location: [{ path }] }] } }`; a server with no library has no `Directory`. */
+function plexSections(json: unknown): Library[] | undefined {
   const container = isRecord(json) ? json.MediaContainer : undefined;
   if (!isRecord(container)) return undefined;
   const sections: unknown[] = Array.isArray(container.Directory) ? container.Directory : [];
   return sections
     .filter(isRecord)
-    .flatMap((d) => ((typeof d.key === 'string' || typeof d.key === 'number') && typeof d.title === 'string' ? [{ value: String(d.key), label: d.title }] : []));
+    .flatMap((d) => ((typeof d.key === 'string' || typeof d.key === 'number') && typeof d.title === 'string' ? [{ value: String(d.key), label: d.title, paths: pathsOf(d) }] : []));
 }
 
 /** An answer that is not a list: a key the server refused (401, 403), any other status, or a body that is not what the API documents. */
@@ -191,8 +252,27 @@ async function versionOf(config: MediaServerConfig): Promise<string | undefined>
 const countOf = (n: number): string => `${n} ${n === 1 ? 'library' : 'libraries'}`;
 
 /**
+ * Where a Test says the job would write: the videos root (the clips go there) and, with photos on, the root. A root that holds a
+ * template counts for its fixed part (`staticFolder`). The Card mirror preset files everything under the root.
+ */
+function writtenFolders(config: MediaServerConfig): string[] {
+  const videos = config.preset === 'card_mirror' || (config.videos_root ?? '').trim() === '' ? config.root : config.videos_root!;
+  const roots = config.photos ? [videos, config.root] : [videos];
+  return [...new Set(roots.map(staticFolder))];
+}
+
+/** Plex only: the Test's warning when the chosen library does not index where the job writes, or undefined. */
+function folderWarning(config: MediaServerConfig, libraries: readonly Library[]): string | undefined {
+  if (config.server !== 'plex') return undefined;
+  const paths = libraries.find((l) => l.value === config.library)?.paths ?? [];
+  const outside = outsideOf(writtenFolders(config), paths);
+  return outside === undefined ? undefined : outsideSentence(outside, paths);
+}
+
+/**
  * The Folder checks first (the copy needs its roots), then the server: the key is accepted and the libraries listed, which the form
  * offers as the Library choices. The chosen library must be one of them; with none chosen yet the Test still lists them, with a warning.
+ * For Plex a library that does not index the folder the job writes to is a warning too (the answer stays ok).
  */
 async function testServer(config: MediaServerConfig, folder: Exporter): Promise<TestResult> {
   const copy = await folder.test!();
@@ -202,12 +282,13 @@ async function testServer(config: MediaServerConfig, folder: Exporter): Promise<
   const version = await versionOf(config);
   const name = NAMES[config.server];
   const message = `${[name, version].filter((p) => p !== undefined).join(' ')}, ${countOf(listing.libraries.length)}; ${copy.message}`;
-  const options = { libraries: listing.libraries };
+  const options = { libraries: listing.libraries.map(({ value, label }) => ({ value, label })) };
   if (config.library === '') return { ok: true, message, warning: 'No library is chosen yet: pick one from the list.', options };
   if (!listing.libraries.some((l) => l.value === config.library)) {
     return { ok: false, message: `${name} has no library "${config.library}"`, options };
   }
-  return { ok: true, message, options };
+  const warning = folderWarning(config, listing.libraries);
+  return warning === undefined ? { ok: true, message, options } : { ok: true, message, warning, options };
 }
 
 /**
