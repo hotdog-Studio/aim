@@ -24,6 +24,7 @@ export const sessions = sqliteTable('sessions', {
 export const settings = sqliteTable('settings', {
   key: text('key').primaryKey(),
   value: text('value').notNull(),
+  revision: integer('revision').notNull().default(0),
 });
 
 export const volumes = sqliteTable('volumes', {
