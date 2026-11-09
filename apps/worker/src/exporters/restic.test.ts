@@ -1,4 +1,5 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import type { stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { FileResult, MediaFile } from '@aim/core/plugins';
@@ -9,7 +10,21 @@ import type { TestExportContext } from '../../test/helpers/context.ts';
 import { setRunner, setStreamRunner, SysError } from '../sys.ts';
 import type { RunOptions, RunResult, StreamOptions, StreamResult } from '../sys.ts';
 import { BUILTIN_EXPORTERS } from './index.ts';
-import { NOT_INSTALLED, ResticConfigSchema, SFTP_REFUSED, USERINFO_REFUSED, backupArgs, locationProblem, resticEnv, resticExporter, scrub, setCommandExists, tagsOf } from './restic.ts';
+import {
+  NOT_INSTALLED,
+  ResticConfigSchema,
+  SFTP_REFUSED,
+  STAT_CONCURRENCY,
+  USERINFO_REFUSED,
+  backupArgs,
+  locationProblem,
+  resticEnv,
+  resticExporter,
+  scrub,
+  setCommandExists,
+  tagsOf,
+  unreadableFiles,
+} from './restic.ts';
 import type { ResticConfig } from './restic.ts';
 
 const MTIME = Date.UTC(2026, 9, 23, 14, 30, 12);
@@ -293,12 +308,46 @@ describe('restic backup', () => {
     expect(calls[0]!.opts.stdin).toBe(`${files[0]!.path}\0${files[2]!.path}\0`);
   });
 
-  it('runs nothing for a job whose files are all unreadable, and for no files', async () => {
+  it('runs nothing for a job whose files are all unreadable, and for no files: no backup, and not even the repository opened', async () => {
     await Promise.all(files.map((f) => rm(f.path)));
     const calls = scriptBackup({ stdout: [summary()] });
+    const runs = scriptRuns([]);
     expect(statuses(await exportFiles(configOf()))).toEqual(['failed', 'failed', 'failed']);
     expect(await exportFiles(configOf(), [])).toEqual([]);
     expect(calls).toHaveLength(0);
+    expect(runs.map((c) => c.args.join(' '))).toEqual([]);
+  });
+
+  it('stats at most STAT_CONCURRENCY files at once, whatever the size of the job (M-6)', async () => {
+    let inFlight = 0;
+    let started = 0;
+    const releases: Array<() => void> = [];
+    // A stat that answers only when released, so the number in flight is exactly what the bound let through.
+    const statOf = (() => {
+      started += 1;
+      inFlight += 1;
+      return new Promise((resolve) => {
+        releases.push(() => {
+          inFlight -= 1;
+          resolve({ isFile: () => true });
+        });
+      });
+    }) as unknown as typeof stat;
+    const many = Array.from({ length: 40 }, (_, i): MediaFile => ({ ...files[0]!, path: path.join(dir, `many-${i}.JPG`), fileRowId: 100 + i }));
+    const release = (): void => releases.splice(0).forEach((fn) => fn());
+    const running = unreadableFiles(many, statOf);
+
+    await vi.waitFor(() => expect(started).toBe(STAT_CONCURRENCY));
+    // Nothing else starts while the first batch is out; each batch released lets the next in.
+    expect(inFlight).toBe(STAT_CONCURRENCY);
+    release();
+    await vi.waitFor(() => expect(started).toBe(2 * STAT_CONCURRENCY));
+    expect(inFlight).toBe(STAT_CONCURRENCY);
+    release();
+    await vi.waitFor(() => expect(started).toBe(40));
+    expect(inFlight).toBe(40 - 2 * STAT_CONCURRENCY);
+    release();
+    expect(await running).toEqual(Array(40).fill(undefined));
   });
 
   it('reports restic\'s bytes as deltas that never pass the total, then tops up to the settled files', async () => {
@@ -360,6 +409,62 @@ describe('restic backup', () => {
     expect(statuses(results)).toEqual(['done', 'done', 'done']);
   });
 
+  it('opens the repository once per instance per job: the save-time validate, the recheck and the backup share one cat config (M-8)', async () => {
+    const runs = scriptRuns([]);
+    scriptBackup({ stdout: [...files.map((f) => verbose(f, 'new')), summary()] });
+    // The importer creates one exporter per instance per job and calls validate (prepare), validate again (a later instance's recheck) and export on it.
+    const exporter = resticExporter.create('t', configOf());
+    expect(await exporter.validate()).toEqual([]);
+    expect(await exporter.validate()).toEqual([]);
+    const results: FileResult[] = [];
+    for await (const r of exporter.export(files, contextOf())) results.push(r);
+    expect(statuses(results)).toEqual(['done', 'done', 'done']);
+    expect(runs.map((c) => c.args.join(' '))).toEqual(['cat config']);
+    // The next job creates its own exporter, which opens for itself; Test is always a fresh open.
+    expect(await resticExporter.create('t', configOf()).validate()).toEqual([]);
+    expect(await exporter.test!()).toEqual({ ok: true, message: 'Opened the repository.' });
+    expect(runs.map((c) => c.args.join(' '))).toEqual(['cat config', 'cat config', 'cat config']);
+  });
+
+  it('creates a missing repository once for a validate and an export of one job (cat config, init, then backup)', async () => {
+    const runs = scriptRuns([{ code: 10, stderr: 'Fatal: repository does not exist' }, { code: 0 }]);
+    scriptBackup({ stdout: [...files.map((f) => verbose(f, 'new')), summary()] });
+    const exporter = resticExporter.create('t', configOf({ init_if_missing: true }));
+    expect(await exporter.validate()).toEqual([]);
+    const results: FileResult[] = [];
+    for await (const r of exporter.export(files, contextOf())) results.push(r);
+    expect(statuses(results)).toEqual(['done', 'done', 'done']);
+    expect(runs.map((c) => c.args.join(' '))).toEqual(['cat config', 'init']);
+  });
+
+  it('does not remember an open that failed: the next call asks the repository again', async () => {
+    const runs = scriptRuns([{ code: 12, stderr: 'Fatal: wrong password' }, { code: 0 }]);
+    const exporter = resticExporter.create('t', configOf());
+    expect(await exporter.validate()).toEqual(['Wrong password for the repository']);
+    expect(await exporter.validate()).toEqual([]);
+    expect(runs).toHaveLength(2);
+  });
+
+  it("passes the job's cancel to the open and to the init, and a cancel during either ends the export with nothing yielded", async () => {
+    const heard: Array<[string, AbortSignal | undefined]> = [];
+    setRunner(async (_cmd, args, opts = {}): Promise<RunResult> => {
+      heard.push([args[0]!, opts.signal]);
+      if (args[0] === 'cat') return { stdout: '', stderr: 'Fatal: repository does not exist', code: 10 };
+      // The init never answers by itself: only the job's cancel ends it, as the real runner does for a signal.
+      return new Promise<RunResult>((_resolve, reject) => {
+        opts.signal?.addEventListener('abort', () => reject(new SysError('restic', args, null, '', 'restic init aborted', 'aborted')), { once: true });
+      });
+    });
+    const backups = scriptBackup({ stdout: [summary()] });
+    const ctx = contextOf();
+    const running = exportFiles(configOf({ init_if_missing: true }), files, ctx);
+    await vi.waitFor(() => expect(heard.map(([name]) => name)).toEqual(['cat', 'init']));
+    ctx.cancel();
+    expect(await running).toEqual([]);
+    expect(heard.map(([, signal]) => signal)).toEqual([ctx.signal, ctx.signal]);
+    expect(backups).toHaveLength(0);
+  });
+
   it('fails every file with the missing-repository message, without init or backup, when init_if_missing is off', async () => {
     const runs = scriptRuns([{ code: 10, stderr: 'Fatal: repository does not exist' }]);
     const backups = scriptBackup({ stdout: [summary()] });
@@ -400,6 +505,16 @@ describe('restic validate() and test()', () => {
     expect(calls[0]!.opts.allowNonZero).toBe(true);
     expect(calls[0]!.opts.env?.RESTIC_PASSWORD).toBe(PASSWORD);
     expect(calls[0]!.args.join(' ')).not.toContain(PASSWORD);
+  });
+
+  it("hands the job's cancel to the open (30 s) and to the init (120 s) when validate is given the context", async () => {
+    const ctx = contextOf();
+    const calls = scriptRuns([{ code: 10 }, { code: 0 }]);
+    expect(await resticExporter.create('t', configOf({ init_if_missing: true })).validate(ctx)).toEqual([]);
+    expect(calls.map((c) => [c.args.join(' '), c.opts.timeoutMs, c.opts.signal === ctx.signal])).toEqual([
+      ['cat config', 30_000, true],
+      ['init', 120_000, true],
+    ]);
   });
 
   it('fails a wrong password (exit 12, or its message) without echoing the password', async () => {

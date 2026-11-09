@@ -15,11 +15,14 @@ const OUTSIDE_ROOTS = 'A local repository must be under AIM_ALLOWED_ROOTS';
 const SHAPES = 'Use an absolute folder path, or s3:, b2:, rest: or rclone:<remote>:<path>';
 export const SFTP_REFUSED = 'sftp: repositories need an ssh client the image does not have — use an rclone: repository over an rclone sftp remote';
 export const USERINFO_REFUSED = 'put REST credentials in the REST user and password fields';
-/** `restic cat config` and `restic init` are short; a repository that does not answer in this time is not reachable. */
+/**
+ * The most `restic cat config` may take to answer (a repository that does not answer in this time is not reachable) and the most
+ * `restic init` may take (it writes the repository's first files, over a slow link). Either also ends when the job is cancelled.
+ */
 const OPEN_TIMEOUT_MS = 30_000;
 const INIT_TIMEOUT_MS = 120_000;
 /** Files `stat`ed at a time before the backup: a job can hold thousands, and queueing one `stat` per file at once would swamp the thread pool. */
-const STAT_CONCURRENCY = 16;
+export const STAT_CONCURRENCY = 16;
 /** How many of restic's last stderr lines a failed backup carries. */
 const STDERR_LINES = 10;
 /** The short snapshot id restic itself shows. */
@@ -169,13 +172,17 @@ interface Answer {
   text: string;
 }
 
-/** One restic call to its end; a call that could not run or ran out of time answers `code: null` and says why. */
-async function resticCall(config: ResticConfig, args: string[], timeoutMs: number): Promise<Answer> {
+/**
+ * One restic call to its end; a call that could not run, ran out of time or was cancelled answers `code: null` and says why. The
+ * job's cancel (`signal`) ends the call and what restic started, so a cancel never waits out the 30 s open or the 120 s init.
+ */
+async function resticCall(config: ResticConfig, args: string[], timeoutMs: number, signal?: AbortSignal): Promise<Answer> {
   try {
-    const { stdout, stderr, code } = await run(RESTIC, args, { env: resticEnv(config), timeoutMs, allowNonZero: true });
+    const { stdout, stderr, code } = await run(RESTIC, args, { env: resticEnv(config), timeoutMs, allowNonZero: true, signal });
     return { code, text: `${stderr}\n${stdout}`.trim() };
   } catch (e) {
     if (e instanceof SysError && e.kind === 'timeout') return { code: null, text: `timed out after ${timeoutMs / 1000} s` };
+    if (e instanceof SysError && e.kind === 'aborted') return { code: null, text: 'cancelled' };
     return { code: null, text: messageOf(e) };
   }
 }
@@ -189,23 +196,44 @@ const wrongPassword = (answer: Answer): boolean => answer.code === EXIT_WRONG_PA
 type Opened = { ok: true; created: boolean } | { ok: false; message: string };
 
 /** `restic init`, when `init_if_missing` allows it and the location holds no repository. */
-async function initRepository(config: ResticConfig): Promise<Opened> {
-  const made = await resticCall(config, ['init'], INIT_TIMEOUT_MS);
+async function initRepository(config: ResticConfig, signal?: AbortSignal): Promise<Opened> {
+  const made = await resticCall(config, ['init'], INIT_TIMEOUT_MS, signal);
   if (made.code === 0) return { ok: true, created: true };
   return { ok: false, message: `Could not create the repository: ${firstLines(made.text, config)}` };
 }
 
 /** Opens the repository with `restic cat config`; with `init_if_missing`, a location that holds none gets one (R598). */
-async function openRepository(config: ResticConfig): Promise<Opened> {
-  const opened = await resticCall(config, ['cat', 'config'], OPEN_TIMEOUT_MS);
+async function openRepository(config: ResticConfig, signal?: AbortSignal): Promise<Opened> {
+  const opened = await resticCall(config, ['cat', 'config'], OPEN_TIMEOUT_MS, signal);
   if (opened.code === 0) return { ok: true, created: false };
   if (noRepository(opened)) {
     return config.init_if_missing
-      ? initRepository(config)
+      ? initRepository(config, signal)
       : { ok: false, message: 'There is no repository at that location (turn on "Create the repository if it does not exist" to make one)' };
   }
   if (wrongPassword(opened)) return { ok: false, message: 'Wrong password for the repository' };
   return { ok: false, message: `Could not open the repository: ${firstLines(opened.text, config)}` };
+}
+
+/** Opens the repository the way `openRepository` does. */
+type Open = (signal?: AbortSignal) => Promise<Opened>;
+
+/**
+ * An instance's open, made once (M-8): the importer creates an exporter per instance per job and calls its `validate` (at prepare),
+ * `validate` again (a later instance's recheck, after the earlier ones ran) and `export` on it, and each would otherwise open the
+ * repository, with a `cat config` (and an `init`) that costs a round trip to a remote one. They share the first one's answer for as long
+ * as the exporter lives, which is one job: the next job creates its own, and Test never uses this. An open that failed is forgotten, so
+ * a later call asks the repository again (a cancel, a repository that was down a moment ago).
+ */
+function openOnce(config: ResticConfig): Open {
+  let opening: Promise<Opened> | undefined;
+  return (signal) => {
+    opening ??= openRepository(config, signal).then((opened) => {
+      if (!opened.ok) opening = undefined;
+      return opened;
+    });
+    return opening;
+  };
 }
 
 /**
@@ -220,11 +248,11 @@ export function locationProblem(repository: string, env: NodeJS.ProcessEnv = pro
   return underAllowedRoots(path.resolve(repository), allowedRoots(env)) ? undefined : OUTSIDE_ROOTS;
 }
 
-async function validateInstance(config: ResticConfig): Promise<string[]> {
+async function validateInstance(config: ResticConfig, open: Open, signal?: AbortSignal): Promise<string[]> {
   if (!(await resticInstalled())) return [NOT_INSTALLED];
   const outside = locationProblem(config.repository);
   if (outside !== undefined) return [outside];
-  const opened = await openRepository(config);
+  const opened = await open(signal);
   return opened.ok ? [] : [opened.message];
 }
 
@@ -336,13 +364,22 @@ class Progress {
   }
 }
 
-async function readable(file: MediaFile): Promise<string | undefined> {
+async function readable(file: MediaFile, statOf: typeof stat): Promise<string | undefined> {
   try {
-    const info = await stat(file.path);
+    const info = await statOf(file.path);
     return info.isFile() ? undefined : `${READ_ERROR_PREFIX}${file.path} is not a file`;
   } catch (e) {
     return `${READ_ERROR_PREFIX}${messageOf(e)}`;
   }
+}
+
+/**
+ * Each file's read error (undefined when it can be read), in the job's order, from a `stat` of it: at most `STAT_CONCURRENCY` run at
+ * once. `statOf` is the filesystem's `stat`; a test passes one that counts the calls in flight (M-6).
+ */
+export function unreadableFiles(files: readonly MediaFile[], statOf: typeof stat = stat): Promise<Array<string | undefined>> {
+  const limit = pLimit(STAT_CONCURRENCY);
+  return Promise.all(files.map((file) => limit(() => readable(file, statOf))));
 }
 
 /** Runs `restic backup` over `files`; the log holds what it said, the ending how it stopped. */
@@ -394,17 +431,17 @@ function sentResults(config: ResticConfig, sent: readonly MediaFile[], log: Back
 }
 
 /** One result per file, in the job's order; each settled file counts in the progress, so a job restic reported no status for still shows its bytes. */
-async function backupAll(config: ResticConfig, files: MediaFile[], ctx: ExportContext): Promise<FileResult[]> {
-  const limit = pLimit(STAT_CONCURRENCY);
-  const unreadable = await Promise.all(files.map((file) => limit(() => readable(file))));
+async function backupAll(config: ResticConfig, files: MediaFile[], ctx: ExportContext, open: Open): Promise<FileResult[]> {
+  const unreadable = await unreadableFiles(files);
   const sent = files.filter((_file, i) => unreadable[i] === undefined);
   const byFile = new Map<MediaFile, FileResult>();
   files.forEach((file, i) => {
     const error = unreadable[i];
     if (error !== undefined) byFile.set(file, failure(file, error));
   });
-  // The repository is opened (or, with init_if_missing, created) here, so a job on a never-validated instance works (gate fix 3).
-  const opened = sent.length > 0 ? await openRepository(config) : undefined;
+  // The repository is opened (or, with init_if_missing, created) here unless this instance's validate did it already (M-8), so a job
+  // on a never-validated instance works (gate fix 3).
+  const opened = sent.length > 0 ? await open(ctx.signal) : undefined;
   if (opened !== undefined && !opened.ok) {
     for (const file of sent) byFile.set(file, failure(file, opened.message));
   } else if (sent.length > 0) {
@@ -423,11 +460,11 @@ async function backupAll(config: ResticConfig, files: MediaFile[], ctx: ExportCo
   return files.map((file) => byFile.get(file)!);
 }
 
-async function* exportAll(config: ResticConfig, files: MediaFile[], ctx: ExportContext): AsyncGenerator<FileResult> {
+async function* exportAll(config: ResticConfig, files: MediaFile[], ctx: ExportContext, open: Open): AsyncGenerator<FileResult> {
   if (files.length === 0 || ctx.cancelled()) return;
   let results: FileResult[];
   if (!(await resticInstalled())) results = files.map((file) => ({ file, status: 'failed' as const, error: NOT_INSTALLED }));
-  else results = await backupAll(config, files, ctx);
+  else results = await backupAll(config, files, ctx, open);
   for (const result of results) {
     if (ctx.cancelled()) return;
     yield result;
@@ -447,9 +484,14 @@ export const resticExporter: ExporterType<typeof ResticConfigSchema> = {
   takes: ['photo', 'video', 'audio'],
   supportsTest: true,
   validate: problemsOf,
-  create: (_instanceId, config): Exporter => ({
-    validate: () => validateInstance(config),
-    test: () => testInstance(config),
-    export: (files, ctx) => exportAll(config, files, ctx),
-  }),
+  create: (_instanceId, config): Exporter => {
+    // One open per instance per job (M-8): the importer creates this exporter for the job, so the memo ends with the job.
+    const open = openOnce(config);
+    return {
+      // The importer hands `validate` the job's whole context, so a cancel reaches the open; the typed shape only promises `bytesTotal`.
+      validate: (ctx?: Pick<ExportContext, 'bytesTotal' | 'signal'>) => validateInstance(config, open, ctx?.signal),
+      test: () => testInstance(config),
+      export: (files, ctx) => exportAll(config, files, ctx, open),
+    };
+  },
 };

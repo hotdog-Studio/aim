@@ -86,6 +86,54 @@ describe('run', () => {
     expect((err as SysError).code).toBeNull();
     expect((err as SysError).kind).toBe('failed');
   });
+
+  describe('with a signal (the abortable open)', () => {
+    it('kills the child when the signal aborts and rejects with the aborted kind, even with allowNonZero', async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), 'aim-run-abort-'));
+      const started = path.join(dir, 'started');
+      try {
+        const controller = new AbortController();
+        const running = run(node, ['-e', `require("node:fs").writeFileSync(${JSON.stringify(started)}, "x"); setTimeout(() => {}, 30000)`], {
+          signal: controller.signal,
+          allowNonZero: true,
+          timeoutMs: 60_000,
+        });
+        // The child is up once it has written its marker; only then does the cancel arrive.
+        await vi.waitFor(() => expect(readFileSync(started, 'utf8')).toBe('x'), { timeout: 10_000 });
+        controller.abort();
+        const err = (await running.catch((e: unknown) => e)) as SysError;
+        expect(err).toBeInstanceOf(SysError);
+        expect(err.kind).toBe('aborted');
+        expect(err.code).toBeNull();
+        expect(err.message).toContain('aborted');
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }, 20_000);
+
+    it('starts no child for a signal that already aborted', async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), 'aim-run-aborted-'));
+      const marker = path.join(dir, 'ran');
+      try {
+        const err = (await run(node, ['-e', `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "x")`], { signal: AbortSignal.abort() }).catch(
+          (e: unknown) => e,
+        )) as SysError;
+        expect(err).toBeInstanceOf(SysError);
+        expect(err.kind).toBe('aborted');
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        await expect(access(marker)).rejects.toThrow();
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('resolves as usual when the command finishes before any abort', async () => {
+      const controller = new AbortController();
+      const result = await run(node, ['-e', 'console.log("ok")'], { signal: controller.signal });
+      expect(result).toEqual({ stdout: 'ok\n', stderr: '', code: 0 });
+      controller.abort();
+    });
+  });
 });
 
 describe('setRunner', () => {
@@ -252,6 +300,24 @@ describe('stream', () => {
       expect(err.message).toContain('timed out after 3000ms');
       expect(grandchild).toBeGreaterThan(1);
       expect(await goneWithin(grandchild)).toBe(true);
+    }, 15_000);
+
+    it('ends a child the tool of a `run` started when its signal aborts (restic starts rclone below it)', async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), 'aim-run-tree-'));
+      const pidFile = path.join(dir, 'pid');
+      try {
+        const controller = new AbortController();
+        const running = run('sh', ['-c', `sleep 30 & echo $! > ${JSON.stringify(pidFile)}; wait`], { signal: controller.signal });
+        await vi.waitFor(() => expect(Number(readFileSync(pidFile, 'utf8'))).toBeGreaterThan(1), { timeout: 10_000 });
+        const grandchild = Number(readFileSync(pidFile, 'utf8'));
+        started.push(grandchild);
+        controller.abort();
+        const err = (await running.catch((e: unknown) => e)) as SysError;
+        expect(err.kind).toBe('aborted');
+        expect(await goneWithin(grandchild)).toBe(true);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
     }, 15_000);
 
     it('signals again, at SIGKILL, what a surviving descendant started during the grace (R582)', async () => {

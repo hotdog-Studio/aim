@@ -20,8 +20,12 @@ import type { ResticConfig } from './restic.ts';
  * repositories in temp folders, nothing remote. What it proves that the unit tests cannot is restic's own words: the
  * `verbose_status` and `summary` lines of the pinned version, the exit codes of `cat config`, and that a second job
  * of the same card finds the first one's snapshot as its parent (`--host`, `--group-by host`, `--ignore-inode`).
+ *
+ * The suite runs restic from the fixed path the image and preflight:linux install it at (Sonar S4036 flags a bare command name);
+ * a box that keeps restic elsewhere skips it, like a box without restic.
  */
-const HAS_RESTIC = await commandExists('restic');
+const RESTIC_BIN = '/usr/local/bin/restic';
+const HAS_RESTIC = await commandExists(RESTIC_BIN);
 
 const execFileAsync = promisify(execFile);
 const ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -62,7 +66,7 @@ async function exportJob(config: ResticConfig, files: MediaFile[], jobId = 1): P
 
 /** `restic <args>` on the repository, its stdout. */
 async function restic(config: ResticConfig, args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync('restic', args, { env: { ...process.env, ...resticEnv(config) } as NodeJS.ProcessEnv });
+  const { stdout } = await execFileAsync(RESTIC_BIN, args, { env: { ...process.env, ...resticEnv(config) } as NodeJS.ProcessEnv });
   return stdout;
 }
 
@@ -92,7 +96,7 @@ describe.skipIf(!HAS_RESTIC)('the Restic exporter against the real restic', { ti
 
   it('is the release the Dockerfile pins', async () => {
     expect(PINNED).toBeDefined();
-    const { stdout } = await execFileAsync('restic', ['version']);
+    const { stdout } = await execFileAsync(RESTIC_BIN, ['version']);
     expect(stdout.startsWith(`restic ${PINNED} `)).toBe(true);
   });
 

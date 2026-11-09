@@ -23,6 +23,13 @@ export interface RunOptions {
    * binary output survives: `Buffer.from(stdout, 'latin1')` gives the bytes back.
    */
   encoding?: 'utf8' | 'latin1';
+  /**
+   * Aborting it ends the command as `StreamOptions.signal` does (the child and, on POSIX, everything it started, found by parent pid:
+   * SIGTERM, then SIGKILL after a short grace; restic starts rclone this way) and rejects with a SysError of kind `aborted`,
+   * `allowNonZero` or not. A signal that is already aborted starts nothing. Unlike a streamed child, this one does not lead a process
+   * group of its own (`execFile` does not take `detached`), so a descendant that left the tree before the signal is not reached.
+   */
+  signal?: AbortSignal;
 }
 
 const DEFAULT_MAX_BUFFER = 16 * 1024 * 1024;
@@ -59,8 +66,17 @@ export class SysError extends Error {
 
 /** Runs a command with execFile (never a shell). Throws SysError on non-zero unless allowNonZero. */
 async function realRun(cmd: string, args: string[], opts: RunOptions = {}): Promise<RunResult> {
+  const { signal } = opts;
+  const aborted = (stderr: string): SysError => new SysError(cmd, args, null, stderr, `${cmd} ${args.join(' ')} aborted`, 'aborted');
+  if (signal?.aborted) throw aborted('');
   return new Promise((resolve, reject) => {
-    execFile(
+    let cancelled = false;
+    let killer: TreeKiller | undefined;
+    const onAbort = (): void => {
+      cancelled = true;
+      killer?.start();
+    };
+    const child = execFile(
       cmd,
       args,
       {
@@ -72,8 +88,14 @@ async function realRun(cmd: string, args: string[], opts: RunOptions = {}): Prom
         windowsHide: true,
       },
       (error, stdout, stderr) => {
+        signal?.removeEventListener('abort', onAbort);
+        killer?.stop();
         if (!error) {
           resolve({ stdout, stderr, code: 0 });
+          return;
+        }
+        if (cancelled) {
+          reject(aborted(stderr));
           return;
         }
         const exitCode = typeof error.code === 'number' ? error.code : null;
@@ -94,6 +116,10 @@ async function realRun(cmd: string, args: string[], opts: RunOptions = {}): Prom
         reject(new SysError(cmd, args, exitCode, text, reason, kind));
       },
     );
+    if (signal !== undefined) {
+      killer = treeKiller(child);
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
   });
 }
 
@@ -253,6 +279,33 @@ function killTree(child: ChildProcess, signal: NodeJS.Signals, known: readonly n
   }
 }
 
+/** Ends `child` and what it started on demand: `start()` signals SIGTERM now and SIGKILL after the grace; `stop()` cancels the SIGKILL. */
+interface TreeKiller {
+  start(): void;
+  stop(): void;
+}
+
+/** See `killTree` for what is signalled and the limits of doing it by pid (R576, R582); `stream` and an abortable `run` both end their child this way. */
+function treeKiller(child: ChildProcess): TreeKiller {
+  let known: number[] = [];
+  let killTimer: NodeJS.Timeout | undefined;
+  const snapshot = (): void => {
+    known = unionOf(known, GROUPS && child.pid !== undefined ? descendantsOf(child.pid) : []);
+  };
+  return {
+    start: () => {
+      snapshot();
+      killTree(child, 'SIGTERM', known);
+      killTimer ??= setTimeout(() => {
+        // What a surviving descendant started during the grace joins the first snapshot (R582).
+        snapshot();
+        killTree(child, 'SIGKILL', known);
+      }, KILL_GRACE_MS);
+    },
+    stop: () => clearTimeout(killTimer),
+  };
+}
+
 /** Cuts a text stream into lines as chunks arrive; `flush()` gives the unfinished last line. */
 class LineSplitter {
   private rest = '';
@@ -313,17 +366,10 @@ async function realStream(cmd: string, args: string[], opts: StreamOptions = {})
     child.stderr.setEncoding('utf8').on('data', (chunk: string) => err.push(chunk));
 
     let why: 'aborted' | 'timeout' | undefined;
-    let killTimer: NodeJS.Timeout | undefined;
-    let known: number[] = [];
+    const killer = treeKiller(child);
     const kill = (reason: 'aborted' | 'timeout'): void => {
       why ??= reason;
-      known = unionOf(known, GROUPS && child.pid !== undefined ? descendantsOf(child.pid) : []);
-      killTree(child, 'SIGTERM', known);
-      killTimer ??= setTimeout(() => {
-        // What a surviving descendant started during the grace joins the first snapshot (R582).
-        known = unionOf(known, GROUPS && child.pid !== undefined ? descendantsOf(child.pid) : []);
-        killTree(child, 'SIGKILL', known);
-      }, KILL_GRACE_MS);
+      killer.start();
     };
     const onAbort = (): void => kill('aborted');
     opts.signal?.addEventListener('abort', onAbort, { once: true });
@@ -331,7 +377,7 @@ async function realStream(cmd: string, args: string[], opts: StreamOptions = {})
     const settle = (): void => {
       opts.signal?.removeEventListener('abort', onAbort);
       clearTimeout(timeout);
-      clearTimeout(killTimer);
+      killer.stop();
     };
 
     child.on('error', (e) => {
