@@ -138,7 +138,7 @@ export function scrub(text: string, config: Pick<ResticConfig, 'password' | 'res
 }
 
 /**
- * The arguments of the job's one `restic backup`. The files go on stdin, NUL-separated (`--files-from-raw -`): a job can hold
+ * The arguments of the job's one `restic backup`. The files go on stdin, each path NUL-terminated (`--files-from-raw -`): a job can hold
  * thousands, more than argv carries. `--host` is the card, so one card's snapshots group together, and `--group-by host` picks the
  * latest of them as the parent whatever files it held; `--ignore-inode` because a card's FAT and exFAT inode numbers change from
  * one mount to the next, and restic would otherwise read every file again as changed.
@@ -344,7 +344,7 @@ async function backupRun(config: ResticConfig, files: readonly MediaFile[], ctx:
   try {
     const { code, stderrTail } = await stream(RESTIC, backupArgs(ctx.volume.id, tagsOf(config, files, ctx)), {
       env: resticEnv(config),
-      stdin: files.map((file) => file.path).join('\0'),
+      stdin: files.map((file) => `${file.path}\0`).join(''),
       signal: ctx.signal,
       stderrTailLines: STDERR_LINES,
       allowNonZero: true,

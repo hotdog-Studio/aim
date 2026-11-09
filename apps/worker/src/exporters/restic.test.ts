@@ -228,7 +228,11 @@ describe('restic backup', () => {
     expect(results.map((r) => r.location)).toEqual(files.map((f) => `01234567:${f.path}`));
     expect(calls).toHaveLength(1);
     expect(calls[0]!.cmd).toBe('restic');
-    expect(calls[0]!.opts.stdin).toBe(files.map((f) => f.path).join('\0'));
+    // restic's --files-from-raw wants each entry NUL-TERMINATED (a missing last NUL is "trailing zero byte missing").
+    const stdin = calls[0]!.opts.stdin as string;
+    expect(stdin.endsWith('\0')).toBe(true);
+    expect(stdin.split('\0').length - 1).toBe(files.length);
+    expect(stdin).toBe(files.map((f) => `${f.path}\0`).join(''));
     expect(calls[0]!.opts.env?.RESTIC_PASSWORD).toBe(PASSWORD);
     expect(calls[0]!.args.join(' ')).not.toContain(PASSWORD);
     expect(calls[0]!.args).toContain('--host');
@@ -274,7 +278,7 @@ describe('restic backup', () => {
     const results = await exportFiles(configOf());
     expect(statuses(results)).toEqual(['done', 'failed', 'done']);
     expect(results[1]!.error).toMatch(new RegExp(`^${READ_ERROR_PREFIX}`));
-    expect(calls[0]!.opts.stdin).toBe([files[0]!.path, files[2]!.path].join('\0'));
+    expect(calls[0]!.opts.stdin).toBe(`${files[0]!.path}\0${files[2]!.path}\0`);
   });
 
   it('runs nothing for a job whose files are all unreadable, and for no files', async () => {
