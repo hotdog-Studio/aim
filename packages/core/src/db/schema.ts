@@ -50,7 +50,8 @@ export const jobs = sqliteTable(
   'jobs',
   {
     id: integer('id').primaryKey(),
-    volume_id: text('volume_id').references(() => volumes.id),
+    // The card's id, no foreign key since migration 0013: a job is history, so deleting a card keeps its jobs.
+    volume_id: text('volume_id'),
     trigger: text('trigger'),
     exporters: text('exporters'),
     status: text('status'),

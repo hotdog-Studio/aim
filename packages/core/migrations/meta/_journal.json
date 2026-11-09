@@ -92,6 +92,13 @@
       "when": 1794264787390,
       "tag": "0012_settings_revision",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1794264900082,
+      "tag": "0013_jobs_volume_fk_dropped",
+      "breakpoints": true
     }
   ]
 }
