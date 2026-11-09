@@ -714,6 +714,10 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
 - Migration `0012` adds `settings.revision`, the counter a Settings save is checked against (see
   Saving Settings). The existing row starts at revision 0. It runs at the first start of the worker
   and needs no backfill.
+- Migration `0013` rebuilds `jobs` without the foreign key on `volume_id`, so the id is a plain text column
+  (nothing else changes: the rows, the indexes and `job_files.job_id`'s reference to `jobs` stay). It is what lets
+  the Cards page delete a card while its jobs stay: with the key in place no card that ever had a job could be removed.
+  It runs at the first start of the worker and needs no backfill.
 - The worker migrates the database at start.
 - Until it has, `/api/health` answers 503 with `"status": "migrating"`, so the image's Docker health
   check fails.
@@ -880,6 +884,30 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
   after the unmount has finished.
 - A camera has nothing to unmount. It shows "Safe to remove", and sends `card.removable`, after every
   job that did not fail, whatever Unmount when done says.
+
+### The Cards page
+
+- Cards lists every card AIM has seen, with its counts, whether or not it is plugged in. Each row has a nickname (the
+  card's name in the Jobs list and the rest of the app while the card exists), its rules (the per-card overrides of the
+  settings), an Ignored box (AIM then leaves the card alone) and two red buttons, Forget history and
+  Delete card. Each takes an inline confirmation; none opens a dialog.
+- Forget history drops the card's record of what it imported, so the next import takes every file again. It keeps the
+  card, its nickname and rules. What it means for each source is under [Cameras](#cameras-ptpmtp),
+  [Browser uploads](#browser-uploads) and [Drop folder](#drop-folder).
+- Delete card removes the card itself: its row with the nickname and rules, a drop folder's stored fingerprint and the
+  history that Forget history would drop. The copies AIM made are not touched, and neither are the card's jobs and
+  notifications: they stay in the Jobs list, labelled with the card's id where they used the card's name, and a Retry of
+  one of them answers "Card not connected" until the card is plugged in again. The confirmation says so.
+- Delete card is refused with a message, and nothing is changed, while an import of the card is queued or running
+  ("Import in progress"), while the card is plugged in or listed by its source in any state, `done` and `error`
+  included ("Unplug it first"), and for a drop folder while its folder is there ("Remove or disable its folder first").
+  Pull the card, remove the folder or turn its drop source off, wait a poll and delete it then. An upload card is present
+  only while its upload runs, so it can be deleted between uploads.
+- A card that is plugged in again after the delete starts fresh: a new row with no nickname, no rules and an empty
+  history, so its files import in full. A browser that uploads under the same card id gets the same fresh card with its
+  next upload.
+- Over the API this is `DELETE /api/volumes/{id}`; it answers `200 {"deleted": {"files": n}}`, `n` the number of files on
+  the card's index, or 404 for an unknown card.
 
 ## Destinations
 

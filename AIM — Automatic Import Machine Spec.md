@@ -727,7 +727,7 @@ CREATE TABLE volumes (           -- every card ever seen
 
 CREATE TABLE jobs (
   id INTEGER PRIMARY KEY,
-  volume_id TEXT REFERENCES volumes(id),
+  volume_id TEXT,                -- a card's id; no foreign key (migration 0013), so deleting a card keeps its jobs
   trigger TEXT,                  -- auto | manual
   exporters TEXT,                -- JSON list of instance ids used
   status TEXT,                   -- queued | running | success | partial | failed | cancelled
@@ -826,6 +826,7 @@ The API is JSON under `/api`. All routes require a session unless marked public.
 | POST | `/api/devices/{id}/unmount` | Unmount now |
 | GET | `/api/volumes` | Every card ever seen, with job counts |
 | PATCH | `/api/volumes/{id}` | `{nickname, ignored, clock_offset, rules}` |
+| DELETE | `/api/volumes/{id}` | Delete the card's record and import history; its jobs stay. 409 while an import of it runs or the card is present, 404 unknown. `200 {deleted: {files}}` |
 | DELETE | `/api/volumes/{id}/history` | Forget the dedupe index for this card |
 | GET | `/api/jobs` | Catalogue. Query: `status, volume, exporter, q, from, to, page, per_page` |
 | GET | `/api/jobs/{id}` | Job detail plus summary per exporter |
@@ -928,7 +929,7 @@ Show everything inline by default. "See details…" is used only on really long 
 **Cards** (`/cards`)
 
 - Every card ever seen: nickname (inline edit), label, model, last seen, number of imports, total files. Upload cards (model "Upload") and drop folders (model "Drop folder") are listed with the rest and take the same rules; "Forget history" on an upload card makes the next upload send everything again.
-- Per card: the rules form (see Per-card rules), an ignore toggle, and "Forget history" (with a confirmation dialog explaining it will re-import everything).
+- Per card: the rules form (see Per-card rules), an ignore toggle, "Forget history" (with a confirmation explaining it will re-import everything) and "Delete card" (with a confirmation saying the card's record, nickname, rules and import history go and its jobs stay; refused while the card is present or importing).
 
 **Settings** (`/settings`)
 
