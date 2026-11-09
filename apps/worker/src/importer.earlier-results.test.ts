@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { importedFileExporters, importedFiles, jobs, settings } from '@aim/core/db';
+import { exportResults, importedFileExporters, importedFiles, jobs, settings } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import type { EarlierResult, ExporterType, MediaFile, TransformerType } from '@aim/core/plugins';
 import { z } from 'zod';
@@ -190,5 +190,63 @@ describe('earlierResults in a Retry (final review I-1)', () => {
     expect(viewOf('second', 'DSC00001.JPG')?.earlier).toEqual([{ exporter_id: 'first', status: 'done', location: 'first://original/DSC00001.JPG', verified: true }]);
     expect(viewOf('second', 'DSC00001.JPG', 'proxy')?.earlier).toEqual([{ exporter_id: 'first', status: 'done', location: 'first://proxy/DSC00001.JPG', verified: true }]);
     expect(seen.filter((s) => s.instance === 'first')).toEqual([]);
+  });
+});
+
+describe('earlierResults in a Retry that derives a different set of variants (R636 b, migration 0014)', () => {
+  const FIRST_ORIGINAL = { exporter_id: 'first', status: 'done', location: 'first://original/DSC00001.JPG', verified: true };
+
+  /** An import with the proxies transform in which `second` fails every file, original and proxy alike. */
+  async function proxiedImport(): Promise<JobRow> {
+    configure(
+      [
+        { id: 'first', type: 'probe-done', order: 0 },
+        { id: 'second', type: 'probe-failed', order: 1 },
+      ],
+      [{ id: 'proxies', type: 'proxies' }],
+    );
+    worker.db.delete(importedFileExporters).run();
+    worker.db.delete(importedFiles).run();
+    const job = await importCard('fake-basic');
+    expect(job.status).toBe('partial');
+    return job;
+  }
+
+  async function retryWith(original: JobRow, transforms: Array<{ id: string; type: string }>): Promise<void> {
+    configure(
+      [
+        { id: 'first', type: 'probe-done', order: 0 },
+        { id: 'second', type: 'probe-skipped', order: 1 },
+      ],
+      transforms,
+    );
+    seen.length = 0;
+    await requestRetry({ db: worker.db, devices: worker.devices, queue: worker.queue }, original.id);
+    await worker.queue.drain();
+  }
+
+  it("stores the variant of a derived file's result in its own column, null for an original", async () => {
+    const original = await proxiedImport();
+    const rows = worker.db.select().from(exportResults).where(eq(exportResults.job_id, original.id)).all();
+    const first = rows.filter((r) => r.exporter_id === 'first');
+    expect(first.filter((r) => r.variant === null && r.location?.startsWith('proxy:') === false)).toHaveLength(5);
+    expect(first.filter((r) => r.variant === 'proxy' && r.location?.startsWith('proxy:') === true)).toHaveLength(5);
+    // A failed derived result carries its variant too (R143), so it never reads as the original's.
+    expect(rows.filter((r) => r.exporter_id === 'second' && r.variant === 'proxy')).toHaveLength(5);
+  });
+
+  it("drops the results of a variant the Retry no longer derives from the original's, whatever their location reads like", async () => {
+    const original = await proxiedImport();
+    await retryWith(original, []);
+    expect(viewOf('second', 'DSC00001.JPG')?.earlier).toEqual([FIRST_ORIGINAL]);
+    expect(viewOf('second', 'DSC00001.JPG', 'proxy')).toBeUndefined();
+  });
+
+  it("still tells a result stored before migration 0014 (no variant) from the original's by its prefix, for a variant the Retry derives", async () => {
+    const original = await proxiedImport();
+    worker.db.update(exportResults).set({ variant: null }).where(eq(exportResults.job_id, original.id)).run();
+    await retryWith(original, [{ id: 'proxies', type: 'proxies' }]);
+    expect(viewOf('second', 'DSC00001.JPG')?.earlier).toEqual([FIRST_ORIGINAL]);
+    expect(viewOf('second', 'DSC00001.JPG', 'proxy')?.earlier).toEqual([{ ...FIRST_ORIGINAL, location: 'first://proxy/DSC00001.JPG' }]);
   });
 });

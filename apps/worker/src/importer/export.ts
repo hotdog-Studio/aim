@@ -319,15 +319,21 @@ function earlierOf(row: LandedResult, file: MediaFile): EarlierResult[] {
 }
 
 /**
- * The variants the job's files are derived as: a stored location that starts with one of them (`proxy:`) is that derived file's, so
- * the original's results leave it out (R127). Only the current job's outputs are known, which is every variant a retry asks about.
+ * The variants the job's files are derived as. A result stored since migration 0014 names its variant in a column and needs no
+ * guess; one stored before it (`variant` null) is told by a location that starts with one of these (`proxy:`, R127), and only
+ * the current job's outputs are known, which is every variant such a row can be asked about.
  */
 function variantsOf(st: JobState): string[] {
   return [...new Set(st.pending.flatMap((p) => p.outputs ?? []).flatMap((f) => (f.variant === undefined ? [] : [f.variant])))];
 }
 
-/** Whether an earlier job's stored result is about `file`: the original's carries no variant prefix, a derived file's carries its own. */
+/**
+ * Whether an earlier job's stored result is about `file`, matched on the stored variant (R636 b): a derived file's results carry its
+ * variant, the original's carry none, so the results of a variant this retry no longer derives belong to no file of it. A row from
+ * before migration 0014 has no variant column value, so its location's prefix decides, for the variants this job derives.
+ */
 function isResultOf(row: LandedResult, file: MediaFile, variants: readonly string[]): boolean {
+  if (row.variant !== null) return row.variant === file.variant;
   const location = row.location ?? '';
   if (file.variant !== undefined) return location.startsWith(`${file.variant}:`);
   return !variants.some((v) => location.startsWith(`${v}:`));
@@ -435,6 +441,8 @@ function resultRow(st: JobState, item: Item, instanceId: string, r: Omit<FileRes
     location: location ?? null,
     verified: r.verified === undefined ? null : Number(r.verified),
     error: r.error ?? null,
+    // Named in its own column, so a Retry tells a derived file's results from the original's without reading the location (R636 b).
+    variant: variant ?? null,
   };
   rowFiles.set(row, item.file);
   return row;

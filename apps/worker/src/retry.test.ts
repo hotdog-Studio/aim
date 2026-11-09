@@ -513,6 +513,7 @@ describe('retry failed files', () => {
         location: null,
         verified: null,
         error: 'missing from card',
+        variant: null,
       })),
     );
     // ... so retrying the retry offers them to backup alone, never again to nas.

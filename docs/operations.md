@@ -444,8 +444,8 @@ takes **videos only** by default, and photos too when **Photos too** is on (a ph
   log gets one warning, `Jellyfin rescan of <library> failed: HTTP 401 Unauthorized` (or `Plex`, `Emby`, with the reason: a refused
   key, another status, a timeout after 30 seconds, an unreachable server). Plex stops at the first folder that fails. The server
   scans on its own schedule anyway, and **Retry** on the job asks again. For Plex, the one request that lists the sections before
-  the first scan (the folder check above) belongs to the rescan: a list the server refuses or does not answer is that same warning,
-  and no scan is made after it.
+  the first scan (the folder check above) is only advice: a list the server refuses or does not answer is its own warning,
+  `Plex library list failed, the folder check was skipped: <reason>`, and the scans are made anyway; a scan that fails is a second line.
 - **Test** checks the folder like a job does, then asks the server for its libraries with the key and for its version, and answers
   for example `Jellyfin 10.10.3, 3 libraries; Writable, 412 GB free`. A refused key reads `Jellyfin refused the API key (HTTP 401
   Unauthorized)` (never the key), and a server that does not answer reads `Cannot reach Jellyfin: <reason>`. Each request in a Test
@@ -740,6 +740,11 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
   (nothing else changes: the rows, the indexes and `job_files.job_id`'s reference to `jobs` stay). It is what lets
   the Cards page delete a card while its jobs stay: with the key in place no card that ever had a job could be removed.
   It runs at the first start of the worker and needs no backfill.
+- Migration `0014` adds `export_results.variant`, the variant of the derived file a result is about (`proxy`), null for the
+  original. A Retry reads it to tell a derived file's earlier results from the original's, so the results of a variant the Retry no
+  longer derives (its transform was removed) are left out. Rows from before `0014` have it null; for those a Retry still goes
+  by the `proxy:` prefix of the location, and only for a variant it derives itself. It runs at the first start of the worker and
+  needs no backfill.
 - The worker migrates the database at start.
 - Until it has, `/api/health` answers 503 with `"status": "migrating"`, so the image's Docker health
   check fails.

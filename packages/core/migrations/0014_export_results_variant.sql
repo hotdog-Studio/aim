@@ -1,0 +1,1 @@
+ALTER TABLE `export_results` ADD `variant` text;

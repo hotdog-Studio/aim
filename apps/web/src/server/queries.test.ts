@@ -736,7 +736,7 @@ describe('jobFilesCsv', () => {
       id: 1, job_id: 1, relpath: null, size: 5, mtime: null, taken_at: null, camera: null, thumb: 0, checksum: null,
       status: 'imported', reason: null, previous_job_id: null, error: null, support: null, merged_head: null, results: [], ...o,
     });
-    const result = { job_id: 1, file_rowid: 1, exporter_id: 'nas', status: 'done', verified: 1, error: null };
+    const result = { job_id: 1, file_rowid: 1, exporter_id: 'nas', status: 'done', verified: 1, error: null, variant: null };
     const csv = jobFilesCsv(
       [
         file({ relpath: '=HYPERLINK("http://x")', camera: '+cmd' }),

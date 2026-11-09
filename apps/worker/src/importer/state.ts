@@ -50,7 +50,7 @@ export interface ImportDeps {
  * An earlier job's result for a retried file, as its row stored it: the location still carries a derived file's variant prefix
  * (`proxy:/photos/…`, R127).
  */
-export type LandedResult = Pick<ExportResultRow, 'exporter_id' | 'status' | 'location' | 'verified' | 'error'>;
+export type LandedResult = Pick<ExportResultRow, 'exporter_id' | 'status' | 'location' | 'verified' | 'error' | 'variant'>;
 
 /**
  * The files a retry re-runs (see `planRetry`): a file `partial`, or `failed` with no reason, in

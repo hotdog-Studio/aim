@@ -88,6 +88,7 @@ function landedRows(db: Db, jobId: number) {
       location: exportResults.location,
       verified: exportResults.verified,
       error: exportResults.error,
+      variant: exportResults.variant,
     })
     .from(exportResults)
     .innerJoin(jobFiles, eq(jobFiles.id, exportResults.file_rowid))
@@ -410,6 +411,7 @@ function missingResult(jobId: number, rowId: number, instanceId: string): Export
     location: null,
     verified: null,
     error: MISSING_FROM_CARD,
+    variant: null,
   };
 }
 
