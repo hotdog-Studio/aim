@@ -265,7 +265,8 @@ includes. Nothing has to be turned on.
   [operations.md](docs/operations.md#network-cameras-ptpip).
 - Over PTP/MTP "Only camera folders" applies only when the device's store holds a known camera
   folder (`DCIM`, `PRIVATE/M4ROOT`, …): a phone or a Canon or Nikon then gives its camera folders and never
-  `Download` or `Screenshots`, and a device with none is read whole. A Sony in MTP mode lists its card as
+  `Download` or `Screenshots`, and a device with none is read whole. One known camera folder keeps the rule for the
+  WHOLE device, even an empty `DCIM`, so a phone's `Download` is never read while it has a `DCIM`. A Sony in MTP mode lists its card as
   date folders (`2025-11-09/DSC03093.ARW`), so every picture on it is imported. Set the Sony's USB mode to
   MTP: Mass Storage makes it a card reader (AIM reads it as a card, with the strict rule), and PC Remote
   lists no files.

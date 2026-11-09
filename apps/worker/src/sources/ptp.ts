@@ -21,9 +21,11 @@ import {
   isBusyError,
   parseAutoDetect,
   parseListFiles,
+  parseListFolders,
   parseSummaryLabel,
   parseSummaryModel,
   parseSummarySerial,
+  stripStore,
 } from './gphoto2-parse.ts';
 import type { PtpFile } from './gphoto2-parse.ts';
 import type { ManagerHooks } from './hooks.ts';
@@ -560,6 +562,21 @@ export class PtpSource implements Source, ManagerHooks {
   }
 }
 
+/** A camera's listing: its files, and whether its store holds a known camera root. */
+interface Listing {
+  files: PtpFile[];
+  roots: boolean;
+}
+
+/**
+ * Whether the listing holds a known camera root: a folder it names (an empty one included: gphoto2 prints a header for it) is a
+ * root or below one, or a file is a camera path (a Blackmagic `.braw` at the top level). `isCameraPath` wants a file, so a
+ * folder is asked as if it held one.
+ */
+function holdsCameraRoot(folders: string[], files: PtpFile[]): boolean {
+  return folders.some((f) => isCameraPath(`${stripStore(f)}/-`)) || files.some((f) => isCameraPath(f.relpath));
+}
+
 /** Files of one camera folder, downloaded by one gphoto2 call. */
 interface Batch {
   folder: string;
@@ -644,7 +661,7 @@ export class PtpSession implements SourceSession {
   /** The last listing by relpath, for a file handed back without its folder and index. */
   private listed = new Map<string, PtpFile>();
   /** The camera-folders check's listing, until the next `list()` takes it. */
-  private checked: { files: PtpFile[]; at: number } | undefined;
+  private checked: { listing: Listing; at: number } | undefined;
   private readonly onBusyListing: (() => void) | undefined;
   private readonly onListed: (() => void) | undefined;
   private onClose: (() => void) | undefined;
@@ -683,31 +700,31 @@ export class PtpSession implements SourceSession {
   }
 
   /**
-   * Whether the store holds a known camera root (`isCameraPath`; the store prefix is stripped before matching): the
-   * importer holds a scan to those folders only then ("Only camera folders"); a store without one is read whole. Answers from
-   * the gate's listing while it is fresh, else lists the camera.
+   * Whether the store holds a known camera root: the importer holds a scan to those folders only then ("Only camera
+   * folders"); a store without one is read whole. Decided from the folders the listing names (R676), so a `DCIM` that is
+   * empty still marks the device; answers from the gate's listing while it is fresh, else lists the camera.
    */
   async cameraRootsPresent(): Promise<boolean> {
     const checked = this.checked;
-    const files = checked !== undefined && this.now() - checked.at <= LISTING_REUSE_MS ? checked.files : await this.check();
-    return files.some((f) => isCameraPath(f.relpath));
+    const listing = checked !== undefined && this.now() - checked.at <= LISTING_REUSE_MS ? checked.listing : await this.check();
+    return listing.roots;
   }
 
   /** Lists the camera and keeps the listing for the scan right after (`list()` takes it once). */
-  private async check(): Promise<PtpFile[]> {
-    const files = await this.listFiles();
-    this.checked = { files, at: this.now() };
-    return files;
+  private async check(): Promise<Listing> {
+    const listing = await this.listFiles();
+    this.checked = { listing, at: this.now() };
+    return listing;
   }
 
   /** The camera's files; a scan right after the camera-folders check takes that check's listing (once). */
   async *list(): AsyncIterable<PtpFile> {
     const checked = this.checked;
     this.checked = undefined;
-    yield* checked !== undefined && this.now() - checked.at <= LISTING_REUSE_MS ? checked.files : await this.listFiles();
+    yield* (checked !== undefined && this.now() - checked.at <= LISTING_REUSE_MS ? checked.listing : await this.listFiles()).files;
   }
 
-  private async listFiles(): Promise<PtpFile[]> {
+  private async listFiles(): Promise<Listing> {
     let stdout: string;
     try {
       ({ stdout } = await gphoto2(this.run, ['--port', this.port, '--list-files'], { timeoutMs: LIST_TIMEOUT_MS }));
@@ -723,7 +740,7 @@ export class PtpSession implements SourceSession {
     // R164: a file that could be written outside its folder is listed as unreadable, never downloaded.
     const files = parseListFiles(stdout).map((f) => (unsafePath(f) ? { ...f, readError: UNSAFE_PATH } : f));
     this.listed = new Map(files.map((f) => [f.relpath, f]));
-    return files;
+    return { files, roots: holdsCameraRoot(parseListFolders(stdout), files) };
   }
 
   /**

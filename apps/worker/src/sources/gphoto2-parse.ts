@@ -163,6 +163,19 @@ export function parseListFiles(out: string): PtpFile[] {
   return files;
 }
 
+/**
+ * The folders `gphoto2 --list-files` names, in order, as printed (store prefix included). gphoto2 prints a header for a
+ * folder with no files too ("There is no file in folder '/store_00010001/DCIM'."), so an empty folder is named.
+ */
+export function parseListFolders(out: string): string[] {
+  const folders: string[] = [];
+  for (const line of out.split(/\r?\n/)) {
+    const folder = folderOf(line);
+    if (folder !== undefined) folders.push(folder);
+  }
+  return folders;
+}
+
 const BUSY_PHRASES = [
   'Could not claim the USB device',
   'PTP I/O Error',

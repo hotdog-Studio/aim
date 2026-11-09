@@ -1,13 +1,15 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { jobFiles, jobs } from '@aim/core/db';
-import type { Source } from '@aim/core/plugins';
+import type { ExporterType, Source } from '@aim/core/plugins';
+import { z } from 'zod';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { declared } from '../test/helpers/entries.ts';
+import { requestRetry } from './retry.ts';
 import { DirSession } from './sources/dir-session.ts';
 
 /**
@@ -20,7 +22,27 @@ import { DirSession } from './sources/dir-session.ts';
 const CARDS: Record<string, { files: string[]; roots: boolean | undefined }> = {
   'ptp-sony': { files: ['2025-11-09/DSC03093.JPG', '2025-11-09/DSC03094.JPG', '2025-11-10/DSC03095.JPG'], roots: false },
   'ptp-phone': { files: ['DCIM/Camera/IMG_0001.JPG', 'Download/saved.JPG', 'Pictures/Screenshots/Screenshot_1.JPG'], roots: true },
+  // A Sony whose last picture fails at the flaky exporter once, with a note file that is no media (a support file when the card is read whole).
+  'ptp-sony-retry': { files: ['2025-11-09/DSC03096.JPG', '2025-11-10/DSC03097.JPG'], roots: false },
   'ptp-reader': { files: ['DCIM/100MSDCF/DSC00001.JPG', 'Download/saved.JPG'], roots: undefined },
+};
+
+/** Fails the picture named in `failing.relpath` while it is set, and takes every other file. */
+const failing = { relpath: undefined as string | undefined };
+const flaky: ExporterType = {
+  pluginKind: 'exporter',
+  typeId: 'flaky-ptp',
+  displayName: 'flaky-ptp',
+  config: z.object({}),
+  create: () => ({
+    validate: async () => [],
+    export: async function* (files) {
+      for (const f of files) {
+        if (f.relpath === failing.relpath) yield { file: f, status: 'failed' as const, error: 'refused' };
+        else yield { file: f, status: 'done' as const, location: `flaky/${f.relpath}` };
+      }
+    },
+  }),
 };
 
 describe('the camera-folders rule over PTP/MTP through the worker', () => {
@@ -42,6 +64,7 @@ describe('the camera-folders rule over PTP/MTP through the worker', () => {
         }),
       ),
     );
+    await writeFile(path.join(scratch, 'ptp-sony-retry', '2025-11-10', 'NOTES.TXT'), 'a note');
     const source: Source = {
       kind: 'ptp',
       poll: async () => Object.keys(CARDS).map((id) => ({ id, sourceKind: 'ptp', sourceInstance: 'ptp', label: id })),
@@ -66,7 +89,20 @@ describe('the camera-folders rule over PTP/MTP through the worker', () => {
     worker.writeSettings({
       version: 1,
       general: { auto_import: false },
-      exporters: [{ enabled: true, id: 'nas', type: 'folder', name: 'nas', order: 0, config: { root: path.join(worker.configDir, 'nas') } }],
+      exporters: [
+        { enabled: true, id: 'nas', type: 'folder', name: 'nas', order: 0, config: { root: path.join(worker.configDir, 'nas') } },
+        { enabled: true, id: 'flaky', type: 'flaky-ptp', name: 'flaky', order: 1, config: {} },
+      ],
+      notifiers: [],
+    });
+    worker.plugins.register(flaky);
+    worker.writeSettings({
+      version: 1,
+      general: { auto_import: false },
+      exporters: [
+        { enabled: true, id: 'nas', type: 'folder', name: 'nas', order: 0, config: { root: path.join(worker.configDir, 'nas') } },
+        { enabled: true, id: 'flaky', type: 'flaky-ptp', name: 'flaky', order: 1, config: {} },
+      ],
       notifiers: [],
     });
     await worker.waitFor((s) => Object.keys(CARDS).every((id) => s.devices.some((d) => d.id === id && d.state === 'waiting')), 15_000);
@@ -108,6 +144,24 @@ describe('the camera-folders rule over PTP/MTP through the worker', () => {
     expect(Object.keys(byPath).filter((p) => p.startsWith('Download/') || p.startsWith('Pictures/')).every((p) => byPath[p] !== 'imported')).toBe(true);
     expect(asked).toContain('ptp-phone');
   });
+
+  it('reads the card whole in a Retry too: the picture that failed is retried and the card is not held to camera folders', async () => {
+    failing.relpath = '2025-11-10/DSC03097.JPG';
+    const first = await importCard('ptp-sony-retry');
+    failing.relpath = undefined;
+    const id = await requestRetry({ db: worker.db, devices: worker.devices, queue: worker.queue }, first.job.id);
+    await worker.queue.drain();
+    const retry = worker.db.select().from(jobs).where(eq(jobs.id, id)).get()!;
+    const rows = worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, id)).all();
+    const retried = Object.fromEntries(rows.map((r) => [r.relpath!, `${r.status}${r.reason ? `/${r.reason}` : ''}`]));
+    // The first job read the card whole (the note is its support file); the Retry plans from the job's rows and fetches the one that failed.
+    expect([first.job.status, first.byPath, retry.status, retried]).toEqual([
+      'partial',
+      { '2025-11-09/DSC03096.JPG': 'imported', '2025-11-10/DSC03097.JPG': 'partial', '2025-11-10/NOTES.TXT': 'ignored/support' },
+      'success',
+      { '2025-11-10/DSC03097.JPG': 'imported' },
+    ]);
+  }, 30_000);
 
   it('keeps the rule for a session that does not answer about camera roots (the old rule)', async () => {
     const { job } = await importCard('ptp-reader');

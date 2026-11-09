@@ -1284,6 +1284,33 @@ describe('PtpSession', () => {
     expect(scanned.map((f) => [f.relpath, f.classification.status])).toEqual([['DCIM/Camera/IMG_0001.JPG', 'pending']]);
   });
 
+  /** A phone whose camera folder exists but is empty (gphoto2 still prints its header); its pictures are in Download and Pictures. */
+  const PHONE_EMPTY_DCIM = [
+    "There is no file in folder '/'.",
+    "There is no file in folder '/store_00010001'.",
+    "There is no file in folder '/store_00010001/DCIM'.",
+    "There are 2 files in folder '/store_00010001/Download'.",
+    '#1     saved.jpg                  rd     100 KB',
+    '#2     meme.png                   rd     100 KB',
+  ].join('\n');
+
+  it('decides the camera roots from the folders the listing names: an empty DCIM still marks the device and the rule applies (R676)', async () => {
+    const s = session(recorder(() => PHONE_EMPTY_DCIM).runner);
+    expect(await s.cameraRootsPresent()).toBe(true);
+    const scanned = await scanVolume(s, { ...SCAN, requireDcim: true });
+    expect(scanned.filter((f) => f.classification.status === 'pending')).toEqual([]);
+  });
+
+  it.each([
+    ["There is no file in folder '/store_00010001/DCIM/100MSDCF'.", true],
+    ["There is no file in folder '/store_00010001/PRIVATE/M4ROOT'.", true],
+    ["There is no file in folder '/store_00010001/PRIVATE'.", false],
+    ["There is no file in folder '/store_00010001/2025-11-09'.", false],
+    ["There is no file in folder '/store_00010001'.", false],
+  ])('names a root by an empty folder header %s: %s', async (header, expected) => {
+    expect(await session(recorder(() => header).runner).cameraRootsPresent()).toBe(expected);
+  });
+
   it("answers the importer's roots question from the gate's listing within a minute, and takes a new one after it", async () => {
     let clock = 0;
     const { calls, runner } = recorder(() => SONY_MTP);

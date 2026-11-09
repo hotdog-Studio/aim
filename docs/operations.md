@@ -1874,7 +1874,9 @@ A field recorder is a card like any other: AIM reads it read-only and imports wh
 - "Only camera folders" applies to a camera only when its store holds a known camera folder (`DCIM`,
   `PRIVATE/M4ROOT`, … as for a card). A phone, a Canon or a Nikon then gives its camera folders and never
   `Download` or `Screenshots`; a device whose listing holds none is read whole, and a camera is never "No
-  camera folders". A Sony in MTP mode lists its card as `<date>/<file>` folders with no `DCIM`, so all of it is
+  camera folders". One known camera folder anywhere in the store keeps the rule for the whole device, and an empty
+  `DCIM` counts (AIM reads the folder names the listing prints), so a phone's `Download` is never read while it
+  has a `DCIM`. A Sony in MTP mode lists its card as `<date>/<file>` folders with no `DCIM`, so all of it is
   imported. A card in a reader keeps the strict rule.
 - A Sony camera's USB mode decides what AIM sees: Mass Storage presents a card reader (AIM mounts it as a
   card), MTP is this source, and PC Remote lists no files.

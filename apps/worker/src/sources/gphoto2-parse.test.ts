@@ -5,6 +5,7 @@ import {
   isBusyError,
   parseAutoDetect,
   parseListFiles,
+  parseListFolders,
   parseSummaryLabel,
   parseSummaryModel,
   parseSummarySerial,
@@ -102,6 +103,24 @@ describe('parseSummaryLabel', () => {
   it('is the model alone when the summary names no maker, and undefined without a model', () => {
     expect(parseSummaryLabel('Model: ILCE-7M4\n')).toBe('ILCE-7M4');
     expect(parseSummaryLabel('Camera summary:\nManufacturer: Sony Corporation\n')).toBeUndefined();
+  });
+});
+
+describe('parseListFolders', () => {
+  it('names every folder a header prints, empty ones too, in order and as printed', () => {
+    expect(parseListFolders(fixture('list-files'))).toEqual([
+      '/',
+      '/store_00010001',
+      '/store_00010001/DCIM',
+      '/store_00010001/DCIM/100NIKON',
+      '/store_00010001/DCIM/101NIKON',
+    ]);
+  });
+
+  it('reads the "There is no file" and "There is 1 file" headers and ignores file lines', () => {
+    const out = "There is no file in folder '/store_00010001/DCIM'.\nThere is 1 file in folder '/store_00010001/Download'.\n#1     a.jpg    rd 1 KB\n";
+    expect(parseListFolders(out)).toEqual(['/store_00010001/DCIM', '/store_00010001/Download']);
+    expect(parseListFolders('')).toEqual([]);
   });
 });
 
