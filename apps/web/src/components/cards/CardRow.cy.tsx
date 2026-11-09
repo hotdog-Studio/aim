@@ -70,6 +70,8 @@ const context: RulesContext = {
 const PATCH = { method: 'PATCH', pathname: '/api/volumes/v1' };
 const HISTORY = { method: 'GET', pathname: '/api/jobs' };
 const FORGET = { method: 'DELETE', pathname: '/api/volumes/v1/history' };
+const DELETE_CARD = { method: 'DELETE', pathname: '/api/volumes/v1' };
+const DELETE_PROMPT = "Removes this card's record, nickname, rules and import history. Its jobs stay in the Jobs list.";
 
 function mountRow(o: Partial<CardVolume> = {}, rules: CardRules | null = null): void {
   cy.mount(
@@ -301,6 +303,76 @@ describe('<CardRow>', () => {
     cy.contains('button', 'Forget history').should('have.focus');
   });
 
+  it('deletes the card only after the confirm step, in danger red beside Forget history', () => {
+    cy.intercept(DELETE_CARD, cy.spy().as('deleteCard'));
+    mountRow();
+    cy.contains(DELETE_PROMPT).should('not.exist');
+    cy.contains('button', 'Delete card').should('have.class', 'text-red-700').click();
+    cy.contains(DELETE_PROMPT).should('be.visible');
+    cy.contains('button', 'Delete card').should('not.exist');
+    // The two confirms are independent: Forget history stays on offer.
+    cy.contains('button', 'Forget history').should('be.visible');
+    cy.contains('button', 'Yes, delete').should('have.class', 'text-red-700');
+    cy.contains('button', 'Cancel').click();
+    cy.contains(DELETE_PROMPT).should('not.exist');
+    cy.contains('button', 'Delete card').should('be.visible');
+    cy.get('@deleteCard').should('not.have.been.called');
+  });
+
+  it('shows the 409 for a card that is plugged in and keeps the confirm open', () => {
+    cy.intercept(DELETE_CARD, { statusCode: 409, body: { error: 'Unplug it first' } }).as('deleteCard');
+    mountRow();
+    cy.contains('button', 'Delete card').click();
+    cy.contains('button', 'Yes, delete').click();
+    cy.wait('@deleteCard');
+    cy.get('[role=alert]').should('have.text', 'Unplug it first');
+    cy.contains(DELETE_PROMPT).should('be.visible');
+    cy.contains('button', 'Yes, delete').should('be.enabled');
+    cy.contains('Card deleted').should('not.exist');
+    cy.contains('h2', 'SONY_A7').should('be.visible');
+  });
+
+  it('replaces the row’s contents with one “Card deleted” line once the worker has removed the card', () => {
+    cy.intercept(DELETE_CARD, { body: { deleted: { files: 1204 } } }).as('deleteCard');
+    mountRow({ nickname: 'Holiday card' });
+    cy.contains('button', 'Delete card').click();
+    cy.contains('button', 'Yes, delete').click();
+    cy.wait('@deleteCard').its('request.method').should('equal', 'DELETE');
+    cy.get('li > output').should('have.text', 'Card deleted');
+    // Nothing of the card is left to act on; the <li> itself stays until the next load.
+    cy.get('li').should('have.length', 1).and('have.text', 'Card deleted');
+    cy.contains('Holiday card').should('not.exist');
+    cy.get('button').should('not.exist');
+    cy.get('input').should('not.exist');
+    cy.contains(DELETE_PROMPT).should('not.exist');
+  });
+
+  it('names the delete button after its card, and the confirm’s focus goes to Cancel and back', () => {
+    cy.mount(
+      <ul>
+        <CardRow volume={volume()} rules={null} context={context} tz="UTC" />
+        <CardRow volume={volume({ id: 'v2', label: null, nickname: 'Drone' })} rules={null} context={context} tz="UTC" />
+      </ul>,
+    );
+    cy.get('button:contains("Delete card")')
+      .then((buttons) => [...buttons].map((b) => b.textContent))
+      .should('deep.equal', ['Delete card of SONY_A7', 'Delete card of Drone']);
+    cy.contains('button', 'Delete card').find('.sr-only').should('have.text', ' of SONY_A7');
+    cy.contains('button', 'Delete card').click();
+    cy.contains('button', 'Cancel').should('have.focus');
+    cy.contains('button', 'Cancel').click();
+    cy.contains('button', 'Delete card of SONY_A7').should('have.focus');
+  });
+
+  it('moves the focus to the “Card deleted” line when the confirm that had it is gone', () => {
+    cy.intercept(DELETE_CARD, { body: { deleted: { files: 0 } } }).as('deleteCard');
+    mountRow();
+    cy.contains('button', 'Delete card').click();
+    cy.contains('button', 'Yes, delete').click();
+    cy.wait('@deleteCard');
+    cy.get('output').should('have.focus');
+  });
+
   it('puts the volume id through encodeURIComponent in every URL', () => {
     const URL_OF = /\/api\/(volumes|jobs)/;
     cy.intercept({ url: URL_OF }, (req) => {
@@ -316,5 +388,8 @@ describe('<CardRow>', () => {
     cy.contains('button', 'Forget history').click();
     cy.contains('button', 'Yes, forget').click();
     cy.wait('@call').its('request.url').should('match', /\/api\/volumes\/SD%201%2F2\/history$/);
+    cy.contains('button', 'Delete card').click();
+    cy.contains('button', 'Yes, delete').click();
+    cy.wait('@call').its('request.url').should('match', /\/api\/volumes\/SD%201%2F2$/);
   });
 });

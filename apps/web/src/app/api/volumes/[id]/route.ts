@@ -8,3 +8,5 @@ export const PATCH = forward({
   path: ({ id }) => `/volumes/${encodeURIComponent(id)}`,
   body: VolumePatchSchema,
 });
+
+export const DELETE = forward({ method: 'DELETE', path: ({ id }) => `/volumes/${encodeURIComponent(id)}` });

@@ -12,6 +12,7 @@ import type { UploadCheck } from '@aim/core/upload';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { parseContentRange } from './api.ts';
+import { proxyWarnings } from './app.ts';
 import { setCommandExists, setRcdProvider } from './exporters/rclone.ts';
 import type { RcClient } from './rclone/flags.ts';
 import { ChunkRangeError } from './errors.ts';
@@ -61,6 +62,51 @@ describe('auth', () => {
     worker = await startWorker();
     expect(worker.token).toMatch(/^[0-9a-f]{64}$/);
     expect(await readFile(path.join(worker.configDir, 'worker.token'), 'utf8')).toBe(worker.token);
+  });
+});
+
+describe('the proxy variables at start-up (Task 135)', () => {
+  const NOT_USED =
+    "proxy variables are set but NODE_USE_ENV_PROXY is not 1: AIM's own requests ignore the proxy (docs/deploy.md, Behind a proxy)";
+  const LOOPBACK = "NODE_USE_ENV_PROXY=1 without 127.0.0.1,localhost in NO_PROXY: AIM's loopback calls would go to the proxy";
+
+  it.each([
+    ['no proxy variable at all', {}, []],
+    ['HTTP_PROXY without the switch', { HTTP_PROXY: 'http://proxy.lan:3128' }, [NOT_USED]],
+    ['HTTPS_PROXY without the switch', { HTTPS_PROXY: 'http://proxy.lan:3128' }, [NOT_USED]],
+    ['the lower-case http_proxy without the switch', { http_proxy: 'http://proxy.lan:3128' }, [NOT_USED]],
+    ['the lower-case https_proxy without the switch', { https_proxy: 'http://proxy.lan:3128' }, [NOT_USED]],
+    ['both proxy variables without the switch: still one line', { HTTP_PROXY: 'http://a.lan:1', HTTPS_PROXY: 'http://a.lan:1' }, [NOT_USED]],
+    ['an empty proxy variable is not set', { HTTP_PROXY: '', https_proxy: '' }, []],
+    ['the switch at 0 is not the switch', { HTTP_PROXY: 'http://proxy.lan:3128', NODE_USE_ENV_PROXY: '0' }, [NOT_USED]],
+    ['the switch with a proxy and no NO_PROXY', { HTTPS_PROXY: 'http://proxy.lan:3128', NODE_USE_ENV_PROXY: '1' }, [LOOPBACK]],
+    ['the switch alone, with no proxy named', { NODE_USE_ENV_PROXY: '1' }, [LOOPBACK]],
+    ['the switch with NO_PROXY naming neither loopback name', { NODE_USE_ENV_PROXY: '1', NO_PROXY: ' .lan , 10.0.0.1 ' }, [LOOPBACK]],
+    ['the switch with 127.0.0.1 listed', { NODE_USE_ENV_PROXY: '1', NO_PROXY: '10.0.0.1, 127.0.0.1' }, []],
+    ['the switch with localhost listed', { NODE_USE_ENV_PROXY: '1', NO_PROXY: 'localhost' }, []],
+    ['the switch with the lower-case no_proxy and Localhost', { NODE_USE_ENV_PROXY: '1', no_proxy: '.lan,Localhost' }, []],
+    ['the switch with a NO_PROXY of *, which exempts every address', { NODE_USE_ENV_PROXY: '1', NO_PROXY: '*' }, []],
+    ['the switch with a NO_PROXY entry that only contains a loopback name', { NODE_USE_ENV_PROXY: '1', NO_PROXY: 'my-localhost.lan,127.0.0.10' }, [LOOPBACK]],
+  ])('%s', (_name, vars, expected) => {
+    expect(proxyWarnings(vars)).toEqual(expected);
+  });
+
+  it('logs each warning once, as one line after the start line, and the start line stays the first', async () => {
+    const lines: string[] = [];
+    worker = await startWorker({ env: { APP_VERSION: '1.1.7', HTTP_PROXY: 'http://proxy.lan:3128' }, log: (line) => lines.push(line) });
+    expect(lines).toEqual(['aim v1.1.7 starting', NOT_USED]);
+    await worker.stop();
+    worker = undefined;
+
+    const second: string[] = [];
+    worker = await startWorker({ env: { APP_VERSION: '1.1.7', NODE_USE_ENV_PROXY: '1', no_proxy: 'example.org' }, log: (line) => second.push(line) });
+    expect(second).toEqual(['aim v1.1.7 starting', LOOPBACK]);
+  });
+
+  it('logs nothing more than the start line without proxy variables', async () => {
+    const lines: string[] = [];
+    worker = await startWorker({ env: { APP_VERSION: '1.1.7' }, log: (line) => lines.push(line) });
+    expect(lines).toEqual(['aim v1.1.7 starting']);
   });
 });
 
@@ -300,7 +346,26 @@ describe('device and volume routes', () => {
     const patched = await worker.send('PATCH', `/volumes/${encodeURIComponent(id)}`, { nickname: 'Holiday' });
     expect(patched.status).toBe(200);
     expect(await patched.json()).toMatchObject({ id, nickname: 'Holiday' });
+
+    // Present, so the delete is refused; the id reaches the command encoded once.
+    const refused = await worker.send('DELETE', `/volumes/${encodeURIComponent(id)}`);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ error: 'Unplug it first' });
   });
+
+  it('DELETE /volumes/:id answers 404 for an unknown card, and 409 for a drop folder that is still there', async () => {
+    worker = await startWorker({ dropDir: true });
+    const unknown = await worker.send('DELETE', '/volumes/fake-nope');
+    expect(unknown.status).toBe(404);
+    expect(await unknown.json()).toEqual({ error: 'Unknown card fake-nope' });
+
+    await mkdir(path.join(worker.dropDir!, 'phone'));
+    await writeFile(path.join(worker.dropDir!, 'phone', 'IMG_0001.JPG'), 'x');
+    await worker.waitFor((s) => s.devices.some((d) => d.id === 'drop-phone'), 15_000);
+    const refused = await worker.send('DELETE', '/volumes/drop-phone');
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ error: 'Remove or disable its folder first' });
+  }, 20_000);
 });
 
 describe('settings routes', () => {

@@ -131,6 +131,7 @@ describe('command routes', () => {
     { name: 'POST /api/jobs/{id}/cancel', route: cancelRoute.POST, method: 'POST' },
     { name: 'POST /api/jobs/{id}/retry', route: retryRoute.POST, method: 'POST' },
     { name: 'PATCH /api/volumes/{id}', route: volume.PATCH, method: 'PATCH', body: { nickname: 'Drone' } },
+    { name: 'DELETE /api/volumes/{id}', route: volume.DELETE, method: 'DELETE' },
     { name: 'DELETE /api/volumes/{id}/history', route: volumeHistory.DELETE, method: 'DELETE' },
     { name: 'POST /api/thumbs/clear', route: thumbsClear.POST, method: 'POST' },
     {
@@ -299,6 +300,19 @@ describe('command routes', () => {
     expect(await res.json()).toEqual({ error: 'Card is still being detected' });
   });
 
+  it("relays the worker's 409 and 404 for a card delete verbatim", async () => {
+    await startStub({
+      'DELETE /volumes/v1': () => ({ status: 409, body: { error: 'Unplug it first' } }),
+      'DELETE /volumes/v2': () => ({ status: 404, body: { error: 'Unknown card v2' } }),
+    });
+    const present = await call(volume.DELETE, 'DELETE', '/api/volumes/v1', { params: { id: 'v1' } });
+    expect(present.status).toBe(409);
+    expect(await present.json()).toEqual({ error: 'Unplug it first' });
+    const unknown = await call(volume.DELETE, 'DELETE', '/api/volumes/v2', { params: { id: 'v2' } });
+    expect(unknown.status).toBe(404);
+    expect(await unknown.json()).toEqual({ error: 'Unknown card v2' });
+  });
+
   it("relays the worker's 400 { errors } with status 400", async () => {
     const errors = [{ path: 'rules', message: 'Unknown exporter "gone"' }];
     await startStub({ 'PATCH /volumes/v1': () => ({ status: 400, body: { errors } }) });
@@ -376,6 +390,13 @@ describe('command routes', () => {
       reply: { id: 'v1', nickname: 'Drone' },
       params: { id: 'v1' },
       body: { nickname: 'Drone' },
+    },
+    {
+      route: volume.DELETE,
+      upstream: 'DELETE /volumes/v1',
+      status: 200,
+      reply: { deleted: { files: 5 } },
+      params: { id: 'v1' },
     },
     {
       route: volumeHistory.DELETE,

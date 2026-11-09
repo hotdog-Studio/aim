@@ -191,6 +191,8 @@ function commandRoutes(app: FastifyInstance, commands: WorkerCommands): void {
     commands.forgetHistory(request.params.id),
   );
 
+  app.delete<{ Params: IdParams }>('/volumes/:id', async (request) => commands.deleteVolume(request.params.id));
+
   app.post('/notifications/read', async (request) => commands.markNotificationsRead(request.body));
 
   app.post<{ Body: LayoutPreviewBody }>('/layout/preview', async (request) => commands.layoutPreview(request.body));

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { CardRules } from '@aim/core/rules';
 import { api, errorMessages } from '../../lib/api.ts';
@@ -11,6 +11,7 @@ import { Badge } from '../ui/Badge.tsx';
 import { Details } from '../ui/Details.tsx';
 import { ERROR, MUTED } from '../ui/text.ts';
 import { CardHistory } from './CardHistory.tsx';
+import { DeleteCard } from './DeleteCard.tsx';
 import { ForgetHistory } from './ForgetHistory.tsx';
 import { NicknameEdit } from './NicknameEdit.tsx';
 import { OfCard } from './OfCard.tsx';
@@ -21,6 +22,22 @@ export type CardVolume = Omit<VolumeListItem, 'rules'>;
 
 /** What the worker answers to a PATCH: the volume row, without the list's counts. */
 type VolumeRow = Omit<VolumeListItem, 'job_count' | 'file_count' | 'last_job_at' | 'rules_errors'>;
+
+/**
+ * What a deleted card's row shrinks to. The delete button that had the focus is gone, so the
+ * line takes it, and a screen reader announces it (an `<output>` is a live region).
+ */
+function CardDeleted(): ReactElement {
+  const line = useRef<HTMLOutputElement>(null);
+  useEffect(() => line.current?.focus(), []);
+  return (
+    <li className="rounded-sm border border-zinc-300 px-2 py-1.5 dark:border-zinc-700">
+      <output ref={line} tabIndex={-1} className={MUTED}>
+        Card deleted
+      </output>
+    </li>
+  );
+}
 
 const counted = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? '' : 's'}`;
 
@@ -35,7 +52,8 @@ export interface CardRowProps {
 /**
  * One bordered block per card ever seen. Line one: the name with its inline edit, label,
  * vendor and model, size, id, the rules tags and the Ignored toggle; line two: last seen (in
- * `tz`), imports and files. Under them the history and the rules form, and Forget history.
+ * `tz`), imports and files. Under them the history and the rules form, and Forget history and
+ * Delete card. A deleted card's row is replaced by one "Card deleted" line; its `<li>` stays until the next load.
  * The row keeps the card in its own state and takes each PATCH's answer, so no reload is needed.
  * Its controls' names end with the card's for screen readers (OfCard), as every row has the same.
  */
@@ -45,6 +63,7 @@ export function CardRow({ volume: initial, rules: initialRules, context, tz }: R
   const [ignoring, setIgnoring] = useState(false);
   const [ignoreError, setIgnoreError] = useState<string>();
   const [forgotten, setForgotten] = useState(false);
+  const [deleted, setDeleted] = useState(false);
 
   async function patch(body: { nickname: string } | { ignored: boolean }): Promise<void> {
     const row = await api<VolumeRow>(`/api/volumes/${encodeURIComponent(volume.id)}`, { method: 'PATCH', json: body });
@@ -69,6 +88,7 @@ export function CardRow({ volume: initial, rules: initialRules, context, tz }: R
   const name = named ?? volume.id;
   const invalid = volume.rules_errors.length > 0;
 
+  if (deleted) return <CardDeleted />;
   return (
     <li className="rounded-sm border border-zinc-300 px-2 py-1.5 dark:border-zinc-700">
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
@@ -137,6 +157,7 @@ export function CardRow({ volume: initial, rules: initialRules, context, tz }: R
             }}
           />
           {forgotten && <p className={MUTED}>History forgotten</p>}
+          <DeleteCard volumeId={volume.id} name={name} onDone={() => setDeleted(true)} />
         </div>
       </div>
     </li>

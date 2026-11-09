@@ -4,6 +4,7 @@ import type { Readable } from 'node:stream';
 import { and, desc, eq, isNull, ne, or } from 'drizzle-orm';
 import { importedFileExporters, importedFiles, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { Db, JobFileRow, VolumeRow } from '@aim/core/db';
+import { isDropVolume } from '@aim/core/drop';
 import { ImportCommandSchema, LayoutPreviewBodySchema, MarkReadBodySchema, PluginTestBodySchema } from '@aim/core/events';
 import type { ImportCommand, PluginTestBody } from '@aim/core/events';
 import { FolderLayoutSchema, SAMPLE_FILES, cardDirOf, previewLayout, wallClockFromEpoch, wallClockFromIso } from '@aim/core/layout';
@@ -64,6 +65,14 @@ export interface WorkerCommands {
    * imports it in full (R304); ConflictError while a job for it is queued or running.
    */
   forgetHistory(id: string): Promise<{ deleted: number }>;
+  /**
+   * Removes the card's record (nickname, rules, drop fingerprint, history floor) and its import
+   * history; its jobs and notifications stay, labelled by the raw id. ConflictError while a job
+   * for it is queued or running, and while the card is present in any state (a drop folder: its
+   * folder must go first); NotFoundError for a card with no record. Plugging it in again starts
+   * a fresh record.
+   */
+  deleteVolume(id: string): Promise<{ deleted: { files: number } }>;
   /**
    * Marks notifications read: the body's `ids`, or everything up to its `up_to` (R319); a
    * ZodError (400) for anything else. Answers how many are unread now and puts
@@ -131,6 +140,9 @@ const PREVIEW_SAMPLES = 40;
 const NO_TEST = 'No connection test for this type';
 /** One upload per card at a time (R244, review focus 3). */
 const UPLOAD_RUNNING = 'An upload from this device is already running';
+/** Deleting a card that is present: a drop folder is a card for as long as its folder exists. */
+const CARD_PRESENT = 'Unplug it first';
+const DROP_PRESENT = 'Remove or disable its folder first';
 /** An ignored card takes no upload: the check says so, and so does the create (R270). */
 const UPLOAD_IGNORED = 'This device is ignored. Un-ignore it on Cards.';
 /** An upload card's model, and its device's message until its job starts (R238). */
@@ -392,6 +404,26 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
         });
         devices.forgetDrop(id);
         return { deleted };
+      }),
+
+    deleteVolume: (id) =>
+      promised(() => {
+        if (queue.isBusy(id)) throw new ConflictError('Import in progress');
+        if (devices.get(id) !== undefined) throw new ConflictError(isDropVolume(id) ? DROP_PRESENT : CARD_PRESENT);
+        if (volumeRow(db, id) === undefined) throw new NotFoundError(`Unknown card ${id}`);
+        // One transaction, children first. The jobs stay: a job is history, not the card's, and
+        // migration 0013 took the foreign key off `jobs.volume_id` so the row can go.
+        const files = db.transaction((tx) => {
+          tx.delete(importedFileExporters).where(eq(importedFileExporters.volume_id, id)).run();
+          const deleted = tx.delete(importedFiles).where(eq(importedFiles.volume_id, id)).run().changes;
+          tx.delete(volumes).where(eq(volumes.id, id)).run();
+          return deleted;
+        });
+        // An upload card is registered only while its upload runs, which `isBusy` refused above; the
+        // call keeps the registry and the table agreeing should that ever change.
+        deps.uploads.unregister(id);
+        devices.forgetDrop(id);
+        return { deleted: { files } };
       }),
 
     markNotificationsRead: (body) =>

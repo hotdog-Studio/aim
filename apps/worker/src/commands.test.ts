@@ -139,6 +139,8 @@ const jobOf = (worker: TestWorker, id: number): JobRow | undefined =>
   worker.db.select().from(jobs).where(eq(jobs.id, id)).get();
 const jobsOfVolume = (worker: TestWorker, volumeId: string): JobRow[] =>
   worker.db.select().from(jobs).where(eq(jobs.volume_id, volumeId)).all();
+const volumeOf = (worker: TestWorker, id: string): VolumeRow | undefined =>
+  worker.db.select().from(volumes).where(eq(volumes.id, id)).get();
 const dedupeOf = (worker: TestWorker, volumeId: string) =>
   worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, volumeId)).all();
 const recordsOf = (worker: TestWorker, volumeId: string) =>
@@ -180,7 +182,7 @@ async function held(worker: TestWorker, id: number): Promise<void> {
 }
 
 describe('worker commands', () => {
-  const CARDS = ['import', 'busy', 'holder', 'queued', 'pulled', 'failing', 'retry', 'patch', 'rules', 'ignore', 'skipped', 'reignore', 'history', 'floor', 'forget', 'preview', 'unmount', 'plugme'];
+  const CARDS = ['import', 'busy', 'holder', 'queued', 'pulled', 'failing', 'retry', 'patch', 'rules', 'ignore', 'skipped', 'reignore', 'history', 'floor', 'forget', 'erase', 'renew', 'preview', 'unmount', 'plugme'];
   let scratch: string;
   let cards: string;
   let roots: string;
@@ -428,6 +430,56 @@ describe('worker commands', () => {
       const again = await jobEnds(worker, await startImport(worker, 'forget', ['nas']), 'success');
       expect(again).toMatchObject({ files_total: 5, files_skipped: 5 });
       expect(recordsOf(worker, 'fake-forget').map((r) => r.job_id)).toEqual(Array(5).fill(again.id));
+    });
+  });
+
+  describe('DELETE /volumes/:id', () => {
+    it('answers 409 while a job runs, then 409 while the card is plugged in, then removes the record and its history but keeps its jobs', async () => {
+      await plug(worker, 'erase');
+      const running = await startImport(worker, 'erase', ['gate']);
+      await held(worker, running);
+      const busy = await send(worker, 'DELETE', '/volumes/fake-erase');
+      expect(busy.status).toBe(409);
+      expect(await busy.json()).toEqual({ error: 'Import in progress' });
+      await worker.post(`/jobs/${running}/cancel`);
+      await jobEnds(worker, running, 'cancelled');
+
+      const imported = await jobEnds(worker, await startImport(worker, 'erase', ['nas']), 'success');
+      expect((await send(worker, 'PATCH', '/volumes/fake-erase', { nickname: 'Holiday' })).status).toBe(200);
+      expect(dedupeOf(worker, 'fake-erase')).toHaveLength(5);
+
+      const present = await send(worker, 'DELETE', '/volumes/fake-erase');
+      expect(present.status).toBe(409);
+      expect(await present.json()).toEqual({ error: 'Unplug it first' });
+      expect(volumeOf(worker, 'fake-erase')).toBeDefined();
+
+      expect((await worker.post('/test/unplug', { name: 'erase' })).status).toBe(204);
+      const res = await send(worker, 'DELETE', '/volumes/fake-erase');
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ deleted: { files: 5 } });
+      expect(volumeOf(worker, 'fake-erase')).toBeUndefined();
+      expect(dedupeOf(worker, 'fake-erase')).toEqual([]);
+      expect(recordsOf(worker, 'fake-erase')).toEqual([]);
+      // A job is history, not the card's: both stay, with the id they were run under.
+      expect(jobsOfVolume(worker, 'fake-erase').map((j) => j.id)).toEqual([running, imported.id]);
+      expect((await send(worker, 'DELETE', '/volumes/fake-erase')).status).toBe(404);
+    });
+
+    it('answers 404 for a card it never saw', async () => {
+      const res = await send(worker, 'DELETE', '/volumes/fake-nope');
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ error: 'Unknown card fake-nope' });
+    });
+
+    it('starts a card it deleted fresh when it is plugged in again', async () => {
+      await plug(worker, 'renew');
+      expect((await send(worker, 'PATCH', '/volumes/fake-renew', { nickname: 'Holiday' })).status).toBe(200);
+      expect((await worker.post('/test/unplug', { name: 'renew' })).status).toBe(204);
+      expect((await send(worker, 'DELETE', '/volumes/fake-renew')).status).toBe(200);
+      expect(volumeOf(worker, 'fake-renew')).toBeUndefined();
+
+      await plug(worker, 'renew');
+      expect(volumeOf(worker, 'fake-renew')).toMatchObject({ id: 'fake-renew', nickname: null, ignored: 0, rules: null });
     });
   });
 
