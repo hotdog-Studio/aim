@@ -263,8 +263,8 @@ One JSON document, `schema_version` 1. Keys are snake_case and times are ISO 860
   what AIM has computed: `xxh128` once the Folder exporter copied the file, `sha1` too (see above).
 - `locations` lists, in the order they ran, what the exporter instances before this one reported for the file: their id, the
   `status` (`done`, `skipped` or `failed`) and the `location` and `verified` they gave. In a Retry it starts with what the jobs
-  it retries landed for the file. It is empty for the first instance in the order of a first run, and it never lists the webhook or
-  script itself.
+  it retries did or skipped for the file (a failed result never appears there, because the Retry re-runs that instance). It is
+  empty for the first instance in the order of a first run, and it never lists the webhook or script itself.
 - The Test button sends a sample of the same shape: job 0, `"test": true` at the top level, two sample files.
 
 ### Webhook
@@ -310,9 +310,9 @@ One JSON document, `schema_version` 1. Keys are snake_case and times are ISO 860
 - It runs in `/config/scripts` as its working directory, once per job, with:
   - the manifest on **stdin**, as one JSON document. Read it to the end;
   - the job's idempotency key in `AIM_IDEMPOTENCY_KEY` (the webhook's `Idempotency-Key`). **A script owns its idempotency:** AIM
-    may run it again for the same job and files, and a Retry of failed files is a new job, with a new key, that sends them again. Remember the keys
-    (or the files) you have handled and answer `skipped` for a repeat. The Retry's manifest lists where the original job (and any
-    earlier Retry in the chain) put each file, oldest job first, before this job's own.
+    may run it again for the same job and files, and a Retry of failed files is a new job, with a new key, that sends them again.
+    Remember the keys (or the files) you have handled and answer `skipped` for a repeat. The Retry's manifest lists where the
+    original job (and any earlier Retry in the chain) put each file, oldest job first, before this job's own.
 - Exit 0 marks every file `done`, with `script:<name>` as its location. A non-zero exit fails every file with
   `exit <code>: <the last 10 lines of stderr>`.
 - A script that wants to say more prints one JSON object per file on stdout, one per line:
@@ -371,14 +371,14 @@ and the manifest lists it.
   job page shows the JSON path (the CSV's when the format is `csv`) as every file's location.
 - **A second export of the same job** skips. The file on disk is the record: when the manifest at the name's path is this job's
   (`job.id`, or the `job_id` column of a CSV) and lists a file, that file is `skipped` at the manifest's path and nothing is
-  rewritten; a file it does not list (a Retry of files that failed earlier, for one) is added to it, with the earlier entries kept
+  rewritten; a file it does not list (one a second export of the same job adds) is added to it, with the earlier entries kept
   as they were, and its result is `done`. Because the disk decides, a restart between the two exports makes no difference. A
   manifest of another job at the same path is replaced, and a file there that is no manifest is overwritten. With `both`, a
   missing second file is written again; when that is the JSON and only the CSV is left, the `job` block is rebuilt with a fresh
   `started_at`, since a CSV carries none.
 - A failure fails every file of the job with the reason (the folder is missing or outside the allowed roots, the disk refused the
   write). A Retry writes it again.
-- A Retry is a new job, so it writes a second file named for the Retry's job id (`job-<retry id>`), and its `idempotency_key` is new.
+- A Retry is a new job, so it writes a second file, named for the Retry's job id with the default name (`job-<retry id>`), and its `idempotency_key` is new.
   Its manifest lists where the original job (and any earlier Retry in the chain) put each file, oldest job first, before this job's
   own, so a Retry that reaches a destination that was down records the files' real locations. Key on the file as well as the job.
 - The Test button checks the folder the same way a job does and writes and removes a small probe file in it.
@@ -439,7 +439,7 @@ of the job in it. It takes photos, videos and audio, keeps no copy of its own, a
   `/config/rclone/rclone.conf` through the image's rclone. `s3:` and `b2:` repositories take their credentials (`AWS_ACCESS_KEY_ID`,
   `AWS_SECRET_ACCESS_KEY`, `B2_ACCOUNT_ID`, `B2_ACCOUNT_KEY`) from the container's environment.
 - **Password** is a secret like the Immich key: Settings shows only its last four characters. AIM hands it to restic in the
-  environment (`RESTIC_PASSWORD`), never in a command line, and it does not appear in the job log or in an error. Any `RESTIC_*` or
+  environment (`RESTIC_PASSWORD`), never in a command line, and it is masked in the job log and in an error (see Error text below). Any `RESTIC_*` or
   `RCLONE_*` variable the container itself has is removed for restic's calls (an encrypted `rclone.conf`'s `RCLONE_CONFIG_PASS`
   stays), so a stray `RESTIC_PASSWORD_FILE` cannot change what a call does. There is no way to recover a lost password.
 - **REST user** and **REST password** (both optional) are for a `rest:` repository that asks for a login. The password is a secret
@@ -463,7 +463,9 @@ of the job in it. It takes photos, videos and audio, keeps no copy of its own, a
   the order that is on the card, at `/media/aim/<volume id>/…`: the volume id is the filesystem's UUID, so the same card has the
   same paths from one mount to the next. With an instance before it, it is that instance's copy, at the Folder's or a media
   server's destination (`/import/…`, say). The snapshot records those paths, and `unchanged` on a later job compares them, so they
-  are stable for every source, cameras over PTP included. The snapshot's *host* is the card (its volume id), and restic compares a
+  are stable whenever a Folder or media-server copy runs first, whatever the source, a camera over PTP included. With Restic first,
+  a camera, an rclone source or a browser upload is backed up from the job's work folder (`/config/work/<job>/…`), which is different
+  for each job, so those files are `done` each time (restic still stores the data once). The snapshot's *host* is the card (its volume id), and restic compares a
   new snapshot with the card's latest one whatever files that one held, with inodes ignored (FAT and exFAT inode numbers change
   between mounts), so a file still unchanged is `skipped`. A drop folder has its folder as the path. In the repository, `restic
   snapshots --host <volume id>` lists a card's snapshots, and `--tag job-<n>` finds a job.
