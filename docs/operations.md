@@ -1393,23 +1393,23 @@ know. The DNG is an extra file: it goes beside the camera's RAW, and the exporte
 **What is converted.** Every RAW type AIM imports except DNG: `cr2 cr3 nef arw raf orf rw2 gpr iiq 3fr fff pef nrw srw rwl x3f`.
 A file that is already a DNG, and every JPEG, video and sidecar, goes on as it is and no tool runs. A DNG made from
 `DSC00001.ARW` is `DSC00001.dng` with the variant `dng`; it sits beside `DSC00001.ARW` and a camera JPEG `DSC00001.JPG`
-without a clash, since the three names differ by extension. **The DNG carries the original's metadata.** dnglab writes the
-DNG's make and model from its own camera table (`Sony` for a file that says `SONY`) and only the tags it understands besides, so
-once dnglab has run AIM copies every tag of the original into the DNG with exiftool (`-TagsFromFile <original> -all:all`): the
-capture time, the camera's make and model as the camera wrote them, the lens, the exposure, the position and the maker notes
-exiftool can carry. The original is the source of truth, so every tool sees one camera and the same picture data in the RAW and
-its DNG. It is the metadata that is copied, not the RAW's embedded images (its preview, thumbnail and full-size JPEG), so "Include
-a preview" alone decides whether the DNG has a preview. exiftool leaves out the tags that are unsafe or structural to copy, and
-the DNG's own tags (`UniqueCameraModel`,
-`DNGVersion`, the colour matrices) stay as dnglab wrote them, since the original holds none of them. If exiftool cannot read the
-original nothing is copied; if the copy fails the job log says so in one warning and the DNG goes on with dnglab's tags. The tests
-cannot show it on a real RAW (see "What to check on your own files" below), so confirm it with one of yours before relying on it.
+without a clash, since the three names differ by extension. **The DNG carries the original's metadata, not its embedded images.**
+dnglab writes the DNG's make and model from its own camera table (`Sony` for a file that says `SONY`) and only the tags it
+understands besides, so once dnglab has run AIM copies every tag of the original into the DNG with exiftool, the capture time,
+the camera's make and model as the camera wrote them, the lens, the exposure, the position and the maker notes exiftool can
+carry, but not the RAW's embedded preview, thumbnail and full-size JPEG (so "Include a preview" alone decides whether the DNG has
+a preview). The original is the source of truth: every tool sees one camera and the same picture data in the RAW and its DNG.
+exiftool leaves out the tags that are unsafe or structural to copy, and the DNG's own tags (`UniqueCameraModel`, `DNGVersion`,
+the colour matrices) stay as dnglab wrote them, since the original holds none of them. If exiftool cannot read the original
+nothing is copied; if the copy fails the job log says so in one warning and the DNG goes on with dnglab's tags. The tests cannot
+show it on a real RAW (see "What to check on your own files" below), so confirm it with one of yours before relying on it.
 
 **Turning "Keep original" off discards the camera's own file.** Each transform instance has a "Keep original" setting. With it
 off, the exporters receive the DNG and the camera's RAW is not copied anywhere: AIM never writes to the card, so the RAW then
 exists only on the card until you format it, and nowhere in your library. A DNG is a conversion made by a program written
-without the camera makers' help, not the camera's file, and what dnglab does not understand (some maker-specific data, an
-in-camera setting) may not come across. Leave "Keep original" on unless you have compared DNGs from your cameras with their
+without the camera makers' help, not the camera's file: the metadata is copied from the original, but the picture itself is
+dnglab's reading of the sensor data, and what dnglab does not understand (an in-camera setting that changes the processing, a
+maker's own embedded images) may not come across. Leave "Keep original" on unless you have compared DNGs from your cameras with their
 RAWs and want to give up the originals; **Embed the original RAW** is the middle way when you want one file that still holds
 the camera's own.
 

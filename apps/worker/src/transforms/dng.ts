@@ -4,6 +4,8 @@ import { z } from 'zod';
 import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
 import { RAW_EXTENSIONS } from '@aim/core/layout';
 import { getExiftool } from '../dates.ts';
+import { PREVIEW_TAGS } from '../previews.ts';
+import { exclude } from './copy-tags.ts';
 import { runTool, ToolError } from './tools.ts';
 import { derivedPath } from './paths.ts';
 import { onceKey, sayOnce } from './say-once.ts';
@@ -13,8 +15,9 @@ import { onceKey, sayOnce } from './say-once.ts';
  * binary the image downloads at a pinned release and SHA-256, R541). The camera's own file is the original and flows on
  * as it is; whether it is kept after the import is the instance's `keep_original`, and turning that off discards it
  * (docs/operations.md says so plainly). A camera dnglab has no decoder for is not a failure: the original goes on alone
- * and dnglab's own message is in the job log. dnglab writes the DNG's `Make` and `Model` from its own camera table (`Sony` for a
- * file that says `SONY`), so once it has run the DNG gets the original's own two strings and every tool sees one camera.
+ * and dnglab's own message is in the job log. Once dnglab has run, the DNG carries every tag of the original (the capture time, the
+ * camera's make and model as it spelt them, the lens, the exposure, the maker notes) except the original's embedded images (its
+ * previews and thumbnails), so every tool sees one camera; dnglab's own DNG tags (`UniqueCameraModel`, `DNGVersion`, …) stay.
  */
 
 export const DNG_TYPE = 'dng';
@@ -110,25 +113,21 @@ async function convert(job: Job, file: MediaFile, out: string, ctx: ExportContex
 // --- The original's metadata ----------------------------------------------------------------------------
 
 /**
- * The original's embedded images, which the copy leaves out (R685): the DNG's preview is the instance's own setting (dnglab makes
- * it, or does not), and a RAW's thumbnail or full-size JPEG would only make the DNG larger. The maker notes stay.
- */
-const IMAGE_TAGS = ['PreviewImage', 'ThumbnailImage', 'JpgFromRaw', 'OtherImage'] as const;
-
-/**
- * Copies every tag of the original into the DNG, but not its embedded images: `exiftool -TagsFromFile <original> -all:all
- * --PreviewImage --ThumbnailImage --JpgFromRaw --OtherImage`. The original is the source of
- * truth for the picture's metadata (the capture time, the camera's make and model as the camera spelt them, the lens, the exposure,
- * the position, the maker notes exiftool carries), whereas dnglab writes `Make` and `Model` from its own camera table (`Sony` for
- * a file that says `SONY`) and carries only what it understands. exiftool itself refuses the tags that are unsafe or structural
- * to copy, and the DNG's own tags (`UniqueCameraModel`, `DNGVersion`, the colour matrices) stay, since the original holds none of
- * them. A failure is one `warn` line, not a failure of the file: the conversion is worth more than the tags. A cancel stops here
- * as it does in dnglab (the caller removes the output).
+ * Copies every tag of the original into the DNG, but not its embedded images (`PREVIEW_TAGS`: the preview, the thumbnail, the
+ * full-size JPEG; R685): `exiftool -TagsFromFile <original> -all:all -x <each image tag>`. The DNG's preview is the instance's own
+ * setting (dnglab makes it, or does not), and the RAW's JPEGs would only make the DNG larger; the maker notes stay. The original
+ * is the source of truth for the picture's metadata (the capture time, the camera's make and model as the camera spelt them, the
+ * lens, the exposure, the position), whereas dnglab writes `Make` and `Model` from its own camera table (`Sony` for a file that says
+ * `SONY`) and carries only what it understands. exiftool itself refuses the tags that are unsafe or structural to copy, and the
+ * DNG's own tags (`UniqueCameraModel`, `DNGVersion`, the colour matrices) stay, since the original holds none of them. A failure is
+ * one `warn` line, not a failure of the file: the conversion is worth more than the tags. A cancel stops here as it does in dnglab
+ * (the caller removes the output).
  */
 async function copyMetadata(file: MediaFile, out: string, ctx: ExportContext): Promise<void> {
   if (ctx.cancelled()) throw new Error('dng cancelled');
   try {
-    await getExiftool().write(out, {}, { writeArgs: ['-TagsFromFile', file.path, '-all:all', ...IMAGE_TAGS.map((tag) => `--${tag}`), '-overwrite_original'], ignoreMinorErrors: true });
+    const args = ['-TagsFromFile', file.path, '-all:all', ...exclude(PREVIEW_TAGS), '-overwrite_original'];
+    await getExiftool().write(out, {}, { writeArgs: args, ignoreMinorErrors: true });
   } catch (e) {
     if (ctx.cancelled()) throw new Error('dng cancelled', { cause: e });
     const reason = e instanceof Error ? e.message : String(e);

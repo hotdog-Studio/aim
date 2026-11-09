@@ -97,7 +97,8 @@ describe.skipIf(!HAS_DNGLAB)('the DNG transform against the real dnglab', { time
 
 describe.skipIf(!HAS_DNGLAB || RAWS.length === 0)('the owner\'s RAW files', { timeout: 120_000 }, () => {
   const datesOf = async (file: string) => (await readDates([{ path: file, mtime: 0 }], { clockOffsetMs: 0 }))[0]!;
-  const tagsOf = async (file: string) => (await getExiftool().read(file)) as unknown as { Make?: string; Model?: string; FileType?: string };
+  const tagsOf = async (file: string) =>
+    (await getExiftool().read(file)) as unknown as Partial<Record<'Make' | 'Model' | 'FileType' | 'LensModel' | 'ExposureTime' | 'FNumber' | 'ISO' | 'FocalLength' | 'Artist', unknown>>;
 
   it.each(RAWS)('%s becomes a DNG that exiftool reads with its capture time, make and model, or dnglab\'s refusal is logged', async (name) => {
     const source = path.join(OWNER_DIR, name);
@@ -113,6 +114,11 @@ describe.skipIf(!HAS_DNGLAB || RAWS.length === 0)('the owner\'s RAW files', { ti
     const [dngTags, rawTags] = await Promise.all([tagsOf(dng.path!), tagsOf(source)]);
     expect(dngTags.FileType).toBe('DNG');
     expect([dngTags.Make, dngTags.Model]).toEqual([rawTags.Make, rawTags.Model]);
+    // The DNG carries the whole of the original's metadata (the copy of Task 133e), not only the camera's name: every one of these
+    // the RAW has is the DNG's too.
+    for (const tag of ['LensModel', 'ExposureTime', 'FNumber', 'ISO', 'FocalLength', 'Artist'] as const) {
+      if (rawTags[tag] !== undefined) expect(String(dngTags[tag]), tag).toBe(String(rawTags[tag]));
+    }
     expect(await datesOf(dng.path!)).toEqual(await datesOf(source));
   });
 

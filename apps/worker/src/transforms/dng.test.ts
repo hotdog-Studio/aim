@@ -7,6 +7,8 @@ import type { MediaFile, Transformer } from '@aim/core/plugins';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
 import { endExiftool, getExiftool } from '../dates.ts';
+import { PREVIEW_TAGS } from '../previews.ts';
+import { exclude } from './copy-tags.ts';
 import { setStreamRunner, SysError } from '../sys.ts';
 import type { StreamOptions, StreamResult } from '../sys.ts';
 import { dnglabArgs, DngConfigSchema, dngTransformer, isDngInput, unsupportedMessage } from './dng.ts';
@@ -444,8 +446,10 @@ describe('dng transformer: the original\'s metadata', () => {
     try {
       const [, dng] = await run(make(), file);
       const copy = write.mock.calls.find((call) => call[0] === dng!.path && JSON.stringify(call[2]).includes('-TagsFromFile'));
+      // The four embedded-image tags, spelt out here so a change to the shared list is a visible change to this copy.
+      expect([...PREVIEW_TAGS].sort()).toEqual(['JpgFromRaw', 'OtherImage', 'PreviewImage', 'ThumbnailImage']);
       expect(copy?.[2]).toMatchObject({
-        writeArgs: ['-TagsFromFile', file.path, '-all:all', '--PreviewImage', '--ThumbnailImage', '--JpgFromRaw', '--OtherImage', '-overwrite_original'],
+        writeArgs: ['-TagsFromFile', file.path, '-all:all', ...exclude(PREVIEW_TAGS), '-overwrite_original'],
       });
     } finally {
       write.mockRestore();
