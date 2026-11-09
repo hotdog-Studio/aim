@@ -22,7 +22,7 @@ uncomment `AIM_PASSWORD` (8 characters or more): that user is created or reset o
 
 | Host | Container | What |
 | --- | --- | --- |
-| `./config` | `/config` | database, settings, worker token, `plugins/` |
+| `./config` | `/config` | database, settings, worker token, `plugins/`, `scripts/` (the hooks the [Script exporter](operations.md#webhook-and-script) may run) |
 | `~/.config/rclone` | `/config/rclone` | your `rclone.conf` |
 | `/srv/photos/inbox` | `/import` | the folder exporter's default destination |
 | `/dev` | `/dev` | cards and cameras appear as they are plugged in |

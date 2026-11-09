@@ -262,8 +262,9 @@ One JSON document, `schema_version` 1. Keys are snake_case and times are ISO 860
 - `taken_at` is the capture time as the camera wrote it, with no time zone. A file with none has no `taken_at`. `hashes` holds
   what AIM has computed: `xxh128` once the Folder exporter copied the file, `sha1` too (see above).
 - `locations` lists, in the order they ran, what the exporter instances before this one reported for the file: their id, the
-  `status` (`done`, `skipped` or `failed`) and the `location` and `verified` they gave. It is empty for the first instance in the
-  order, and it never lists the webhook or script itself.
+  `status` (`done`, `skipped` or `failed`) and the `location` and `verified` they gave. In a Retry it starts with what the jobs
+  it retries landed for the file. It is empty for the first instance in the order of a first run, and it never lists the webhook or
+  script itself.
 - The Test button sends a sample of the same shape: job 0, `"test": true` at the top level, two sample files.
 
 ### Webhook
@@ -273,13 +274,19 @@ One JSON document, `schema_version` 1. Keys are snake_case and times are ISO 860
     derived file) and joined by newlines. The same job and the same files give the same key; it is also `job.idempotency_key`.
   - `Authorization: Bearer <token>`, when a bearer token is set.
   - `X-AIM-Signature: sha256=<hex>`, when a signing secret is set: the HMAC-SHA256 of the exact request body with that secret.
-    Verify it over the raw bytes before parsing.
+    Verify it over the raw bytes before parsing. The signature covers the exact body and nothing else, and it carries no timestamp:
+    verify it, then refuse an `Idempotency-Key` you have already seen. That is the replay guard (a receiver written to another
+    convention that expects a timestamp will find none).
 - The answer decides every file at once:
-  - Any 2xx but 208: every file is `done`, with the URL (without its query string) as the location.
+  - Any 2xx but 208: every file is `done`, with the URL (without its query string) as the location. The location is the URL as a
+    browser normalises it (lower-case host, default port dropped, path percent-encoding normalised).
   - 208 or 409: every file is `skipped`, at the same location. **Answer 208 or 409 when you have seen the `Idempotency-Key`
     already.** The key is the same only for the same job and the same files, so it protects a request AIM sends twice. A Retry
     is a new job with a new key: a receiver that must never act twice on a file also keys on the file itself (`relpath`,
     `size`, `mtime`, `hashes`).
+  - A Retry re-runs only the instances that failed. Its webhook instance still lists where the original job (and any earlier Retry
+    in the chain) put each file: `locations` starts with the destinations the chain's earlier jobs landed, oldest job first, then
+    this job's own. So a receiver that was down sees the files' real locations when the Retry reaches it.
   - Anything else: every file fails with `HTTP <status> <status text>`, such as `HTTP 500 Internal Server Error`.
   - No answer within `timeout_s` (5 to 300, default 30), or a network failure: every file fails with the reason
     (`request timed out after 30 s`).
@@ -303,8 +310,9 @@ One JSON document, `schema_version` 1. Keys are snake_case and times are ISO 860
 - It runs in `/config/scripts` as its working directory, once per job, with:
   - the manifest on **stdin**, as one JSON document. Read it to the end;
   - the job's idempotency key in `AIM_IDEMPOTENCY_KEY` (the webhook's `Idempotency-Key`). **A script owns its idempotency:** AIM
-    may run it again for the same job and files, and a Retry of failed files is a new job that sends them again. Remember the keys
-    (or the files) you have handled and answer `skipped` for a repeat.
+    may run it again for the same job and files, and a Retry of failed files is a new job, with a new key, that sends them again. Remember the keys
+    (or the files) you have handled and answer `skipped` for a repeat. The Retry's manifest lists where the original job (and any
+    earlier Retry in the chain) put each file, oldest job first, before this job's own.
 - Exit 0 marks every file `done`, with `script:<name>` as its location. A non-zero exit fails every file with
   `exit <code>: <the last 10 lines of stderr>`.
 - A script that wants to say more prints one JSON object per file on stdout, one per line:
@@ -317,10 +325,13 @@ One JSON document, `schema_version` 1. Keys are snake_case and times are ISO 860
   files fail with `script timed out after N s` and the last stderr lines. Cancelling the job kills it the same way.
 - The Test button checks that the file is there, is a file and, for a script that runs directly, is executable. It runs nothing.
 - A script runs as the worker's user in the container, so only put there what you would run yourself. It does not get the
-  worker's environment: it sees `PATH`, `HOME`, `TMPDIR`/`TEMP`/`TMP`, `TZ`, `LANG` and every `LC_*` the worker has, and
-  `AIM_CONFIG_DIR`, `AIM_IDEMPOTENCY_KEY` and `AIM_JOB_ID` (the job's number). Nothing else the worker was started with
-  (`AIM_PASSWORD`, `AIM_USERNAME` and any other variable of the container) reaches it. A script that needs a secret reads it
-  from a file in the scripts folder.
+  worker's environment: it sees `PATH`, `HOME`, `TMPDIR`/`TEMP`/`TMP`, `TZ`, `LANG` and every `LC_*` the worker has,
+  `USER`, `LOGNAME` and `SHELL`, the proxy settings (`HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, in either case), the certificate
+  settings (`SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS` and `CURL_CA_BUNDLE`) and AIM's `AIM_PUBLIC_URL` when it is set (a
+  link to `<url>/jobs/<AIM_JOB_ID>` takes you to the job), so a hook behind a proxy or a private CA, or one that needs a user name,
+  works where the worker does. AIM adds `AIM_CONFIG_DIR`, `AIM_IDEMPOTENCY_KEY` and `AIM_JOB_ID` (the job's number). It still never
+  sees `AIM_PASSWORD`, `AIM_USERNAME` or `NODE_OPTIONS`, nor any other variable the container was started with. A script that
+  needs a secret reads it from a file in the scripts folder.
 
 ## Manifest
 
@@ -367,6 +378,9 @@ and the manifest lists it.
   `started_at`, since a CSV carries none.
 - A failure fails every file of the job with the reason (the folder is missing or outside the allowed roots, the disk refused the
   write). A Retry writes it again.
+- A Retry is a new job, so it writes a second file named for the Retry's job id (`job-<retry id>`), and its `idempotency_key` is new.
+  Its manifest lists where the original job (and any earlier Retry in the chain) put each file, oldest job first, before this job's
+  own, so a Retry that reaches a destination that was down records the files' real locations. Key on the file as well as the job.
 - The Test button checks the folder the same way a job does and writes and removes a small probe file in it.
 
 ## Media servers
@@ -445,14 +459,18 @@ of the job in it. It takes photos, videos and audio, keeps no copy of its own, a
   connection that dropped) fails every file of the job with restic's last lines, and **Retry** runs it again.
 - **Every snapshot is made, even when nothing changed.** A second export of the same files makes a new snapshot that holds the same
   files, and lists each as `skipped`; restic stores the data once.
-- **Paths and hosts.** restic records absolute paths. A card's files are backed up where they stand, at `/media/aim/<volume id>/…`:
-  the volume id is the filesystem's UUID, so the same card has the same paths from one mount to the next. The snapshot's *host* is
-  the card (its volume id), and restic compares a new snapshot with the card's latest one whatever files that one held, with inodes
-  ignored (FAT and exFAT inode numbers change between mounts), so a file still unchanged on the card is `skipped`. A drop folder
-  has its folder as the path. A camera (PTP), an rclone source and a browser upload are downloaded into the job's work folder
-  (`/config/work/<job>/…`), which is different for each job: those files are reported `done` each time, though restic still stores each
-  one's data only once. In the repository, `restic snapshots
-  --host <volume id>` lists a card's snapshots, and `--tag job-<n>` finds a job.
+- **Paths and hosts.** restic records absolute paths, and reads each file where it stands when its turn comes. With Restic first in
+  the order that is on the card, at `/media/aim/<volume id>/…`: the volume id is the filesystem's UUID, so the same card has the
+  same paths from one mount to the next. With an instance before it, it is that instance's copy, at the Folder's or a media
+  server's destination (`/import/…`, say). The snapshot records those paths, and `unchanged` on a later job compares them, so they
+  are stable for every source, cameras over PTP included. The snapshot's *host* is the card (its volume id), and restic compares a
+  new snapshot with the card's latest one whatever files that one held, with inodes ignored (FAT and exFAT inode numbers change
+  between mounts), so a file still unchanged is `skipped`. A drop folder has its folder as the path. In the repository, `restic
+  snapshots --host <volume id>` lists a card's snapshots, and `--tag job-<n>` finds a job.
+- **Retention is yours.** AIM makes one snapshot per job and never runs `restic forget` or `prune`. Thin the repository on your own
+  schedule, with `restic forget --keep-… --prune` against it.
+- **Error text.** A password or REST password is masked in error text and the job log only when it is at least four characters; a
+  shorter one is not replaced. A login carried in a URL is always masked.
 - **restic's cache** is kept in `/config/restic-cache`.
 
 ## Notifications and health
@@ -673,7 +691,7 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
   variant.
 - A job page carries one thumbnail entry per file, so a very large job's page is large.
 - Retry needs the card plugged in (`Card not connected`), and is refused for an ignored card
-  (`Card is ignored`).
+  (`Card is ignored`). Its webhook, script and manifest instances report the destinations the earlier jobs landed.
 - Files that ended `partial`, or `failed` without a card read error, can be retried. A card read
   error is not retryable. With none left, the job page disables Retry and its tooltip says why; a
   retry sent anyway answers `Nothing to retry`.

@@ -332,7 +332,8 @@ The Settings form for an instance is generated from the input JSON Schema of `co
   SHA-1 too; the job manifest lists it as `hashes.sha1`.
 - `ctx.earlierResults(file)` answers what the instances that ran before this one in the job
   reported for `file`: `{ exporter_id, status, location?, verified?, error? }`, in the order they ran
-  (empty for the first instance, and never this instance's own). A derived file has its own, apart
+  (empty for the first instance, and never this instance's own). In a Retry the list starts with what the jobs it retries landed
+  for the file, oldest job first, then this job's earlier instances; the variant prefix is stripped from those locations. A derived file has its own, apart
   from its source's, with the variant left off the `location`. Ask with the very `MediaFile` object
   `export()` was given (the match is by identity), not a copy of it. An exporter that describes where the
   job's files went reads them: the Webhook, Script and Manifest exporters list them in the job manifest, so

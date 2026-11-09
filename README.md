@@ -362,7 +362,7 @@ These are read at every start, and nothing in the UI changes them.
 | `AIM_ALLOW_LOOP` | unset | `1` treats loop devices as cards, for importing from a disk image attached with `losetup`. |
 | `AIM_DROP_DIR` | unset | The drop folder inside the container, such as `/drop`: each folder in it is a card, imported in place. Unset turns the drop source off. Mount it read-only. |
 | `AIM_FAKE_DEVICES` | unset | A folder whose subfolders stand in for plugged-in cards: no block devices, no mounting. For development and tests. |
-| `AIM_CONFIG_DIR` | `/config` | Where the database, settings, worker token, thumbnails, camera downloads and `plugins/` live. The image sets it. |
+| `AIM_CONFIG_DIR` | `/config` | Where the database, settings, worker token, thumbnails, camera downloads, `plugins/` and `scripts/` live. The image sets it. |
 | `AIM_WORKER_URL` | `http://127.0.0.1:8001` | Where the web finds the worker inside the container. The image sets it. |
 | `PORT`, `HOSTNAME` | `8000`, `0.0.0.0` | The web server's port and address inside the container. The image sets them, and its health check calls port 8000, so change the published port (`"9000:8000"`) instead. |
 | `AIM_TEST_HOOKS` | unset | `1` adds the end-to-end tests' routes, one of which deletes every row in the database. Never set it on a real install. |
