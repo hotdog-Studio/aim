@@ -689,8 +689,9 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
   has none, the first-seen time is the earlier of the two, the history floor the later, and the card is ignored if either
   was.
 - Migration `0011` adds `job_files.merged_head`: when a merge settles, the relpath of the group's first file is written on
-  each merged member's row, and a Retry uses it to find the merged first row. It runs at the first start of the worker and
-  needs no backfill. Member rows from before `0011` have no head, so a Retry of them finds nothing and logs no warning.
+  each merged member's row, and a Retry uses it to find the members of a merged first row and export their originals. It
+  runs at the first start of the worker and needs no backfill. Member rows from before `0011` have no head, so a Retry of
+  them finds no members: it retries the first file alone and logs no warning.
 - The worker migrates the database at start.
 - Until it has, `/api/health` answers 503 with `"status": "migrating"`, so the image's Docker health
   check fails.
@@ -709,16 +710,18 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
 - A read error on a file another exporter already has is not a card read error. That holds in a
   retry too, for an exporter that copied the file in the job retried or an earlier one: the file
   ends `failed` without a reason and can be retried again.
-- A Retry of a merged file that failed at a destination re-runs only the group's first file: its other members were settled
-  "skipped, merged" and are not retried, so no group forms, the merge is not made again and the first file's original is
-  exported to that destination. This applies when the transform's "Keep original" is off. The job log says so with one line
-  per transform, `Transform "<name>" (<id>): retry over 1 of 3 members — the merge is not re-made; the original is exported`
-  (when a smaller group does form among the retried files, the line ends "the merge is re-made over the members present").
-  AIM finds the group through the first file recorded on its members' rows; when a RAW and the JPEG of one shot both
-  failed, the retry covers both and the log carries that one line. The retry does not export the other members. When the
-  retried first file lands, it records them as imported although their content went nowhere in this retry, because the
-  merge itself never landed in that job. The warning line in the job log is the signal; Forget history on the card
-  brings the members back.
+- A Retry of a merged file that failed at a destination exports every original of the group to that destination. This
+  applies when the transform's "Keep original" is off: the group's other members were settled "skipped, merged" and
+  exported nowhere, so the retry plans each of them as a file of its own, right after the group's first file, for the
+  instances that failed the merged file. The merge is not made again: a transform that takes groups is not called for the
+  first file or its members (a transform of single files still is). The job log says so with one line per such transform,
+  `Transform "<name>" (<id>): retry of a merged group of 3 — the merge is not re-made; the 3 originals are exported`, where
+  the number is the first file and its members; with more groups it ends "(2 more groups the same)". AIM finds the members
+  through the first file recorded on their rows; when a RAW and the JPEG of one shot both failed, the retry covers both
+  and the line is for the file that carried the merge. A member that is no longer on the card fails "missing from card" for
+  each of those instances and stays retryable, like any file of a retry. Each member is recorded as imported when its own
+  copy lands, so nothing is recorded without a copy and a member that failed is offered again by the next import of the
+  card; the instances that kept the merged file are not offered the members.
 - A camera with two card slots can hold two different files with the same path and size (identical
   ones are skipped as duplicates, see [Cameras with two card slots](#cameras-with-two-card-slots)). A
   retry of both re-reads each from its own slot. A retry of only one of them may read the other slot's
