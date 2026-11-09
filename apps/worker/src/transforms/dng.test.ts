@@ -406,7 +406,7 @@ const cameraOf = async (file: string) => {
   return { Make: tags.Make, Model: tags.Model, UniqueCameraModel: tags.UniqueCameraModel };
 };
 
-describe('dng transformer: the camera\'s name', () => {
+describe('dng transformer: the original\'s metadata', () => {
   it('writes the original\'s Make and Model into the DNG, so SONY stays SONY, and leaves dnglab\'s UniqueCameraModel', async () => {
     convert = dnglabOfSony;
     const file = await rawOf('DCIM/100MSDCF/DSC00001.ARW', { Make: 'SONY', Model: 'ZV-E10' });
@@ -414,6 +414,18 @@ describe('dng transformer: the camera\'s name', () => {
     expect(await cameraOf(dng!.path!)).toEqual({ Make: 'SONY', Model: 'ZV-E10', UniqueCameraModel: 'Sony ZV-E10' });
     expect(await cameraOf(file.path)).toMatchObject({ Make: 'SONY', Model: 'ZV-E10' });
     expect(dng!.size).toBe((await stat(dng!.path!)).size);
+    expect(ctx.logs).toEqual([]);
+  });
+
+  it('carries every tag of the original, not only the camera\'s name: the lens, the exposure, the capture time, the artist', async () => {
+    convert = dnglabOfSony;
+    const given = { Make: 'SONY', Model: 'ZV-E10', LensModel: 'E 18-135mm F3.5-5.6 OSS', ExposureTime: '1/250', ISO: '800', DateTimeOriginal: '2026:11:09 14:30:00', Artist: 'Ada' };
+    const file = await rawOf('DCIM/100MSDCF/DSC00002.ARW', given);
+    const [, dng] = await run(make(), file);
+    const tags = (await getExiftool().read(dng!.path!)) as unknown as Record<string, unknown>;
+    expect(tags).toMatchObject({ Make: 'SONY', Model: 'ZV-E10', LensModel: 'E 18-135mm F3.5-5.6 OSS', ISO: 800, Artist: 'Ada', UniqueCameraModel: 'Sony ZV-E10' });
+    expect(String(tags.ExposureTime)).toBe('1/250');
+    expect(String(tags.DateTimeOriginal)).toContain('2026-11-09T14:30:00');
     expect(ctx.logs).toEqual([]);
   });
 
@@ -431,6 +443,13 @@ describe('dng transformer: the camera\'s name', () => {
     expect(ctx.logs).toEqual([]);
   });
 
+  it('leaves the DNG as dnglab wrote it, without a warning, when exiftool cannot read the original', async () => {
+    convert = dnglabOfSony;
+    const [, dng] = await run(make(), await photo('DCIM/100/IMG_1.ARW', 'not a RAW at all'));
+    expect(await cameraOf(dng!.path!)).toEqual({ Make: 'Sony', Model: 'ZV-E10', UniqueCameraModel: 'Sony ZV-E10' });
+    expect(ctx.logs).toEqual([]);
+  });
+
   it('copies the one tag the original has, and only that one', async () => {
     convert = dnglabOfSony;
     const [, dng] = await run(make(), await rawOf('DCIM/100/IMG_1.ARW', { Make: 'SONY' }));
@@ -445,7 +464,7 @@ describe('dng transformer: the camera\'s name', () => {
     expect(dng).toMatchObject({ variant: 'dng', relpath: file.relpath });
     expect((await stat(dng!.path!)).size).toBe(dng!.size);
     expect(ctx.logs).toHaveLength(1);
-    expect(ctx.logs[0]).toMatch(/^warn: .*DCIM\/100\/IMG_1\.ARW.*keeps dnglab's make and model.*Format error/);
+    expect(ctx.logs[0]).toMatch(/^warn: .*DCIM\/100\/IMG_1\.ARW.*keeps dnglab's tags.*Format error/);
   });
 
   it('warns once per file, not once per job', async () => {

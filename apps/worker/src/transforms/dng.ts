@@ -107,33 +107,25 @@ async function convert(job: Job, file: MediaFile, out: string, ctx: ExportContex
   return undefined;
 }
 
-// --- The camera's name -----------------------------------------------------------------------------------
-
-/** A tag exiftool read as text; a value that looks like a number comes back as one and is written back as its digits. */
-const textOf = (value: unknown): string | undefined => (typeof value === 'string' || typeof value === 'number' ? String(value) : undefined);
-
-/** The original's own `Make` and `Model`, whichever of the two it holds. */
-async function cameraNameOf(file: MediaFile): Promise<{ Make?: string; Model?: string }> {
-  const tags = (await getExiftool().read(file.path)) as unknown as Record<string, unknown>;
-  const make = textOf(tags.Make);
-  const model = textOf(tags.Model);
-  return { ...(make ? { Make: make } : {}), ...(model ? { Model: model } : {}) };
-}
+// --- The original's metadata ----------------------------------------------------------------------------
 
 /**
- * Writes the original's `Make` and `Model` into the DNG, as the strings the original holds; nothing when it holds neither. The
- * DNG's `UniqueCameraModel` stays dnglab's. A tag that cannot be read or written is one `warn` line, not a failure: the
- * conversion is worth more than the tag. A cancel stops here as it does in dnglab (the caller removes the output).
+ * Copies every tag of the original into the DNG: `exiftool -TagsFromFile <original> -all:all`. The original is the source of
+ * truth for the picture's metadata (the capture time, the camera's make and model as the camera spelt them, the lens, the exposure,
+ * the position, the maker notes exiftool carries), whereas dnglab writes `Make` and `Model` from its own camera table (`Sony` for
+ * a file that says `SONY`) and carries only what it understands. exiftool itself refuses the tags that are unsafe or structural
+ * to copy, and the DNG's own tags (`UniqueCameraModel`, `DNGVersion`, the colour matrices) stay, since the original holds none of
+ * them. A failure is one `warn` line, not a failure of the file: the conversion is worth more than the tags. A cancel stops here
+ * as it does in dnglab (the caller removes the output).
  */
-async function copyCameraName(file: MediaFile, out: string, ctx: ExportContext): Promise<void> {
+async function copyMetadata(file: MediaFile, out: string, ctx: ExportContext): Promise<void> {
   if (ctx.cancelled()) throw new Error('dng cancelled');
   try {
-    const name = await cameraNameOf(file);
-    if (Object.keys(name).length > 0) await getExiftool().write(out, name, { writeArgs: ['-overwrite_original'] });
+    await getExiftool().write(out, {}, { writeArgs: ['-TagsFromFile', file.path, '-all:all', '-overwrite_original'], ignoreMinorErrors: true });
   } catch (e) {
     if (ctx.cancelled()) throw new Error('dng cancelled', { cause: e });
     const reason = e instanceof Error ? e.message : String(e);
-    ctx.log('warn', `the DNG of ${file.relpath} keeps dnglab's make and model, the original's could not be copied: ${reason}`);
+    ctx.log('warn', `the DNG of ${file.relpath} keeps dnglab's tags, the original's could not be copied: ${reason}`);
   }
 }
 
@@ -147,7 +139,7 @@ async function derive(job: Job, file: MediaFile, ctx: ExportContext): Promise<Me
     const refused = await convert(job, file, out, ctx);
     if (refused !== undefined) return passThrough(job, file, refused, ctx);
     if (!(await stat(out).catch(() => undefined))?.isFile()) throw new Error('dnglab wrote no DNG');
-    await copyCameraName(file, out, ctx);
+    await copyMetadata(file, out, ctx);
     kept = true;
   } finally {
     // A cancel, a refusal or a failure leaves nothing (or a half-made file) that must never be offered to the exporters.
