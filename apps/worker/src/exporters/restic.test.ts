@@ -228,6 +228,11 @@ describe('restic environment and arguments', () => {
 });
 
 describe('restic backup', () => {
+  // Every export opens the repository first (`restic cat config`); the default answer is an existing repository. Cases that care script their own.
+  beforeEach(() => {
+    scriptRuns([]);
+  });
+
   it('turns new files into done and locates each by the short snapshot id and the path', async () => {
     const calls = scriptBackup({ stdout: [...files.map((f) => verbose(f, 'new')), json({ message_type: 'verbose_status', action: 'new', item: dir }), summary()] });
     const results = await exportFiles(configOf());
@@ -336,6 +341,41 @@ describe('restic backup', () => {
     scriptBackup({ throws: new Error(`boom ${PASSWORD}`) });
     const failed = await exportFiles(configOf());
     expect(failed.map((r) => r.error)).toEqual(Array(3).fill('boom ***'));
+  });
+
+  it('opens the repository first, and with init_if_missing creates a missing one before the backup (cat config, init, backup)', async () => {
+    const order: string[] = [];
+    setRunner(async (_cmd, args): Promise<RunResult> => {
+      order.push(args.join(' '));
+      return { stdout: '', stderr: args[0] === 'cat' ? 'Fatal: repository does not exist' : '', code: args[0] === 'cat' ? 10 : 0 };
+    });
+    setStreamRunner(async (_cmd, args, opts = {}): Promise<StreamResult> => {
+      order.push(args[0]!);
+      for (const f of files) opts.onStdoutLine?.(verbose(f, 'new'));
+      opts.onStdoutLine?.(summary());
+      return { code: 0, stderrTail: [] };
+    });
+    const results = await exportFiles(configOf({ init_if_missing: true }));
+    expect(order).toEqual(['cat config', 'init', 'backup']);
+    expect(statuses(results)).toEqual(['done', 'done', 'done']);
+  });
+
+  it('fails every file with the missing-repository message, without init or backup, when init_if_missing is off', async () => {
+    const runs = scriptRuns([{ code: 10, stderr: 'Fatal: repository does not exist' }]);
+    const backups = scriptBackup({ stdout: [summary()] });
+    const results = await exportFiles(configOf({ init_if_missing: false }));
+    expect(runs.map((c) => c.args)).toEqual([['cat', 'config']]);
+    expect(backups).toHaveLength(0);
+    expect(statuses(results)).toEqual(['failed', 'failed', 'failed']);
+    expect(results[0]!.error).toMatch(/^There is no repository at that location/);
+  });
+
+  it('fails every file with the wrong-password reason, without a backup, when the repository will not open', async () => {
+    scriptRuns([{ code: 12, stderr: `Fatal: wrong password or no key found (${PASSWORD})` }]);
+    const backups = scriptBackup({ stdout: [summary()] });
+    const results = await exportFiles(configOf());
+    expect(backups).toHaveLength(0);
+    expect(results.every((r) => r.status === 'failed' && r.error === 'Wrong password for the repository')).toBe(true);
   });
 
   it('stops after the first result once the job is cancelled', async () => {

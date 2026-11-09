@@ -28,6 +28,8 @@ describe.skipIf(!(await commandExists('restic')))('restic on a local repository'
     const card = await mkdtemp(path.join(dir, 'card-'));
     const repository = path.join(await mkdtemp(path.join(dir, 'root-')), 'repo');
     vi.stubEnv('AIM_ALLOWED_ROOTS', dir);
+    // restic's cache lives under the config volume (`/config` by default, which an unprivileged lane user cannot create).
+    vi.stubEnv('AIM_CONFIG_DIR', await mkdtemp(path.join(dir, 'config-')));
     const files: MediaFile[] = [];
     for (const [i, name] of NAMES.entries()) {
       const relpath = `DCIM/100MSDCF/${name}`;

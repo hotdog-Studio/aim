@@ -403,7 +403,11 @@ async function backupAll(config: ResticConfig, files: MediaFile[], ctx: ExportCo
     const error = unreadable[i];
     if (error !== undefined) byFile.set(file, failure(file, error));
   });
-  if (sent.length > 0) {
+  // The repository is opened (or, with init_if_missing, created) here, so a job on a never-validated instance works (gate fix 3).
+  const opened = sent.length > 0 ? await openRepository(config) : undefined;
+  if (opened !== undefined && !opened.ok) {
+    for (const file of sent) byFile.set(file, failure(file, opened.message));
+  } else if (sent.length > 0) {
     const progress = new Progress(sent, ctx);
     const log = new BackupLog((bytesDone, current) => progress.advance(bytesDone, current));
     const ending = await backupRun(config, sent, ctx, log);
