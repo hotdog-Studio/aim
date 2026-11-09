@@ -219,8 +219,9 @@ Two exporters tell something else that a job's files arrived. Both send the same
 no copy of their own, and have a Test button. Neither moves a file: put them after the Folder or rclone instance in the order, so
 the manifest lists where that instance put each file.
 
-- A webhook or script instance makes the Folder exporter compute SHA-1 as it copies, as an Immich instance does, and the manifest
-  lists it. It costs one extra hash per copied file.
+- A webhook or script instance makes the Folder exporter compute SHA-1 as it copies, as an Immich or a Manifest instance does,
+  and the manifest lists it. It costs one extra hash per copied file. Restic, rclone, Immich (CLI) and the Media server do not
+  ask for it, so a job with only those computes none.
 - Both run once per job, with every file of the job, and report every file alike unless a script says otherwise.
 
 ### The job manifest
@@ -263,7 +264,8 @@ One JSON document, `schema_version` 1. Keys are snake_case and times are ISO 860
   what AIM has computed: `xxh128` once the Folder exporter copied the file, `sha1` too (see above).
 - `locations` lists, in the order they ran, what the exporter instances before this one reported for the file: their id, the
   `status` (`done`, `skipped` or `failed`) and the `location` and `verified` they gave. In a Retry it starts with what the jobs
-  it retries did or skipped for the file (a failed result never appears there, because the Retry re-runs that instance). It is
+  it retries did or skipped for the file (a failed result never appears there, because the Retry re-runs that instance), and an
+  instance that gave the same `location` in two jobs of the chain is listed once, where the oldest job put it. It is
   empty for the first instance in the order of a first run, and it never lists the webhook or script itself.
 - The Test button sends a sample of the same shape: job 0, `"test": true` at the top level, two sample files.
 
@@ -380,8 +382,10 @@ and the manifest lists it.
   job page shows the JSON path (the CSV's when the format is `csv`) as every file's location.
 - **A second export of the same job** skips. The file on disk is the record: when the manifest at the name's path is this job's
   (`job.id`, or the `job_id` column of a CSV) and lists a file, that file is `skipped` at the manifest's path and nothing is
-  rewritten; a file it does not list (one a second export of the same job adds) is added to it, with the earlier entries kept
-  as they were, and its result is `done`. Because the disk decides, a restart between the two exports makes no difference. A
+  rewritten; a file it does not list (one a second export of the same job adds) is added to it, and its result is `done`. The
+  earlier entries are kept as they were, except for their `locations`: when the second export knows any destination of a
+  listed file, those replace what the first wrote (an instance that reported later shows up), and the manifest is rewritten
+  if that changed an entry. Because the disk decides, a restart between the two exports makes no difference. A
   manifest of another job at the same path is replaced, and a file there that is no manifest is overwritten. With `both`, a
   missing second file is written again; when that is the JSON and only the CSV is left, the `job` block is rebuilt with a fresh
   `started_at`, since a CSV carries none.
@@ -474,9 +478,12 @@ of the job in it. It takes photos, videos and audio, keeps no copy of its own, a
   else its label) tag a snapshot with the job number and the card's name. Commas become `_`.
 - **Create the repository if it does not exist** (off by default) runs `restic init` when the location holds no repository. With it
   off, a location with no repository fails with "There is no repository at that location".
-- **Start and Test** open the repository with `restic cat config` (30 seconds): a wrong password reads "Wrong password for the
+- **Start and Test** open the repository with `restic cat config` (30 seconds), and `restic init` for a repository AIM creates
+  gets 120 seconds. A job's cancel ends either at once. A wrong password reads "Wrong password for the
   repository", a local folder outside the allowed roots is refused, and a missing restic reads "restic is not installed". The Test
-  says when it created the repository.
+  says when it created the repository. A job opens the repository once for each Restic instance: the check at its start, the one
+  made again when an instance before it has run, and the backup share a single `cat config` (and a single `init`); the Test always
+  opens it afresh.
 - **Results.** The job's files go to restic in one `restic backup`, and the files settle when the snapshot is saved, since their
   location names it. A new or modified file is `done`, an unchanged one `skipped`, each at `<snapshot id>:<path>` (the short
   snapshot id and the path restic recorded). A file restic could not read is `failed` and the rest are still saved (the snapshot is
@@ -743,7 +750,7 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
   variant.
 - A job page carries one thumbnail entry per file, so a very large job's page is large.
 - Retry needs the card plugged in (`Card not connected`), and is refused for an ignored card
-  (`Card is ignored`). Its webhook, script and manifest instances report the destinations the earlier jobs landed.
+  (`Card is ignored`). Its webhook, script and manifest instances report the destinations the earlier jobs landed, each once.
 - Files that ended `partial`, or `failed` without a card read error, can be retried. A card read
   error is not retryable. With none left, the job page disables Retry and its tooltip says why; a
   retry sent anyway answers `Nothing to retry`.
@@ -760,7 +767,8 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
   through the first file recorded on their rows; when a RAW and the JPEG of one shot both failed, the retry exports both
   originals and the line is for the file that carried the merge. A member that is no longer on the card fails "missing from card" for
   each of those instances and stays retryable, like any file of a retry. Each member is recorded as imported when its own
-  copy lands, so nothing is recorded without a copy and a member that failed is offered again by the next import of the
+  copy lands, with its camera body read again from the card (as for any retried file, so a later import's duplicate check by
+  body finds it), so nothing is recorded without a copy and a member that failed is offered again by the next import of the
   card; the instances that kept the merged file are not offered the members.
 - A camera with two card slots can hold two different files with the same path and size (identical
   ones are skipped as duplicates, see [Cameras with two card slots](#cameras-with-two-card-slots)). A

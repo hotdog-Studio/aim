@@ -75,6 +75,8 @@ interface ExporterType<C extends z.ZodType = z.ZodType> {
   displayName: string;
   config: C;
   producesLocalCopy?: boolean;
+  wantsSha1?: true; // the type reads file.sha1: any enabled instance of it makes the job compute SHA-1, see Exporters
+  sendsDerivedXmp?: true; // the type sends a transform's .xmp itself though it copies no sidecars, see Exporters
   takes?: readonly ('photo' | 'video' | 'audio')[]
     | ((config: z.infer<C>) => readonly ('photo' | 'video' | 'audio')[]); // the kinds it receives; absent = photo and video
   supportsTest?: boolean;
@@ -326,14 +328,20 @@ The Settings form for an instance is generated from the input JSON Schema of `co
 - `producesLocalCopy: true` means the exporter leaves a complete local copy of each file. The
   exporters after it then read that copy: the `path` of the file in each result that did not fail.
   The job's phase shows `copying` rather than `uploading`.
-- `wantSha1` asks the built-in Folder exporter to compute SHA-1 as it copies, for an Immich
-  exporter after it. A drop-in can ignore it. It is on for any job with an instance whose type does
-  not make a local copy, so a Webhook, Script, Manifest or Restic instance makes the Folder copy compute
-  SHA-1 too; the job manifest lists it as `hashes.sha1`.
+- `wantSha1` on the context asks the built-in Folder exporter to compute SHA-1 as it copies, for an
+  Immich exporter after it. It is on for any job with an enabled instance whose type declares
+  `wantsSha1: true`. Built in, Immich, Webhook, Script and Manifest declare it (they read `file.sha1`, and the job
+  manifest lists it as `hashes.sha1`); Restic, rclone, Immich (CLI) and the Media server do not, and
+  whether a type makes a local copy has no part in it. A drop-in exporter that reads `file.sha1`
+  declares `wantsSha1: true`; one that does not declare it may be given a file with no `sha1`, and
+  hashes the file itself when it needs one (Immich does when no earlier exporter left it).
+- An exporter that sends the derived `.xmp` of a transform itself, though it copies no sidecar files
+  (Immich does, as the asset's `sidecarData`), declares `sendsDerivedXmp: true`; the importer then
+  counts that sidecar once in the job's bytes and in the free-space check.
 - `ctx.earlierResults(file)` answers what the instances that ran before this one in the job
   reported for `file`: `{ exporter_id, status, location?, verified?, error? }`, in the order they ran
   (empty for the first instance, and never this instance's own). In a Retry the list starts with what the jobs it retries landed
-  for the file, oldest job first, then this job's earlier instances; the variant prefix is stripped from those locations. A derived file has its own, apart
+  for the file, oldest job first (an instance that answered the same location in two jobs of the chain is listed once), then this job's earlier instances; the variant prefix is stripped from those locations. A derived file has its own, apart
   from its source's, with the variant left off the `location`. Ask with the very `MediaFile` object
   `export()` was given (the match is by identity), not a copy of it. An exporter that describes where the
   job's files went reads them: the Webhook, Script and Manifest exporters list them in the job manifest, so
