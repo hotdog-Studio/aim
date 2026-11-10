@@ -57,6 +57,17 @@ describe('derivedPath', () => {
     expect(derivedPath(ctx, 'share', 'a', { relpath: 'DCIM/100CANON/IMG_0001.JPG' }, '.jpg')).toBe(under('share-a', 'DCIM', '100CANON', 'JPG', 'original', 'IMG_0001.jpg'));
   });
 
+  it('keeps a long folder name inside the 240-byte segment cap, suffix included, and apart (C4-02)', () => {
+    const base = 'x'.repeat(247);
+    const names = [base, `${base}é`, `${base}è`, 'é'.repeat(300), 'y'.repeat(241), 'y'.repeat(240)];
+    const segments = names.map((n) => path.relative(ctx.workDir, derivedPath(ctx, 'share', 'a', { relpath: `${n}/IMG.JPG` }, '.jpg')).split(path.sep)[1]!);
+    for (const segment of segments) expect(Buffer.byteLength(segment)).toBeLessThanOrEqual(240);
+    expect(new Set(segments).size).toBe(names.length);
+    // 240 clean bytes are written as they are, 241 are cut and hashed.
+    expect(segments[5]).toBe('y'.repeat(240));
+    expect(segments[4]).toMatch(/^y{231}~[0-9a-f]{8}$/);
+  });
+
   it('never lets a literal folder name pass for a hashed one, and keeps an extension with non-ASCII letters apart (C4-02)', () => {
     const hashed = path.relative(ctx.workDir, derivedPath(ctx, 'share', 'a', { relpath: 'a b/X.JPG' }, '.jpg')).split(path.sep)[1]!;
     const literal = derivedPath(ctx, 'share', 'a', { relpath: `${hashed}/X.JPG` }, '.jpg');

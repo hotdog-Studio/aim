@@ -1,4 +1,4 @@
-import { copyFile, link, mkdtemp, rm, symlink } from 'node:fs/promises';
+import { copyFile, link, mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { getExiftool } from './dates.ts';
@@ -32,10 +32,24 @@ async function aliasFile(src: string, alias: string): Promise<void> {
   }
 }
 
-/** Runs `run` with a name for `src` that has no `%` (`src` itself when it has none); the alias is removed afterwards. */
-async function withoutPercent<T>(src: string, run: (safe: string) => Promise<T>): Promise<T> {
+/**
+ * A fresh folder for an alias, in the folder of the file being written (a work-dir folder the job's end and the start-up sweep clean,
+ * so a killed worker leaves nothing behind), else in the temp dir. exiftool reads the alias's path as a FMT string too, so a folder
+ * whose path holds a `%` is refused: when neither candidate is free of one, this throws.
+ */
+async function aliasFolder(prefix: string, beside: string): Promise<string> {
+  for (const base of [path.resolve(beside), os.tmpdir()]) {
+    if (base.includes('%')) continue;
+    await mkdir(base, { recursive: true });
+    return mkdtemp(path.join(base, prefix));
+  }
+  throw new Error(`No folder without a "%" in its path to read ${beside} through (exiftool would expand it)`);
+}
+
+/** Runs `run` with a name for `src` that has no `%` (`src` itself when it has none), the alias made beside `target`; it is removed afterwards. */
+async function withoutPercent<T>(src: string, target: string, run: (safe: string) => Promise<T>): Promise<T> {
   if (!NEEDS_ALIAS(src)) return run(src);
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'aim-tags-'));
+  const dir = await aliasFolder('.aim-tags-', path.dirname(target));
   try {
     const alias = path.join(dir, `src${aliasExtension(src)}`);
     await aliasFile(src, alias);
@@ -56,13 +70,17 @@ export async function writeTags(file: string, args: readonly string[]): Promise<
     await getExiftool().write(file, {}, { writeArgs: [...list], ignoreMinorErrors: true });
   };
   if (src === undefined) return write(args);
-  await withoutPercent(src, (safe) => write(args.with(at + 1, safe)));
+  await withoutPercent(src, file, (safe) => write(args.with(at + 1, safe)));
 }
 
-/** Runs `run` on a `%`-free name for `file`, which exiftool's `-W` would otherwise expand, and moves the result to `file`. */
+/**
+ * Runs `run` on a `%`-free name for `file`, which exiftool's `-W` would otherwise expand, and copies the result to `file`. Like
+ * the non-`%` path (the vendored extraction creates the destination's folder) it creates `file`'s folder first.
+ */
 export async function withFormatSafeOutput(file: string, run: (safe: string) => Promise<void>): Promise<void> {
   if (!NEEDS_ALIAS(file)) return run(file);
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'aim-out-'));
+  await mkdir(path.dirname(file), { recursive: true });
+  const dir = await aliasFolder('.aim-out-', path.dirname(file));
   try {
     const temp = path.join(dir, 'out');
     await run(temp);

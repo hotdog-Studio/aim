@@ -2,6 +2,9 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import type { ExportContext, MediaFile } from '@aim/core/plugins';
 
+/** The most bytes a path segment may hold (the Global Constraints' path-safety cap; file systems allow 255). */
+const MAX_SEGMENT_BYTES = 240;
+
 /** A path segment safe inside the work dir. */
 export const slug = (text: string): string => text.replaceAll(/[^\w.-]+/g, '_');
 
@@ -9,11 +12,15 @@ export const slug = (text: string): string => text.replaceAll(/[^\w.-]+/g, '_');
  * An INJECTIVE path segment for a name that came from a card (C4-02): `slug` is lossy (`Zoë` and `Zoé` are both `Zo_`, every
  * all-CJK name is `_`), so a segment with anything replaced also carries `~` and 8 hex digits of the original text. `~` is outside
  * the kept set, so a name that was already clean can never read as a hashed one, and two names differing only outside
- * `[A-Za-z0-9._-]` (or in case, where slug keeps it) get different segments. A clean name is written as it is.
+ * `[A-Za-z0-9._-]` (or in case, where slug keeps it) get different segments. A clean name is written as it is, unless it is longer
+ * than 240 bytes: that one is cut and hashed too, so the segment (suffix included) never passes the cap.
  */
 export function safeSegment(text: string): string {
   const clean = slug(text);
-  return clean === text ? clean : `${clean}~${createHash('sha256').update(text).digest('hex').slice(0, 8)}`;
+  if (clean === text && clean.length <= MAX_SEGMENT_BYTES) return clean;
+  // `slug` leaves only ASCII, so a character is a byte and any cut is on a code-point boundary: slug and suffix stay within the cap.
+  const suffix = `~${createHash('sha256').update(text).digest('hex').slice(0, 8)}`;
+  return `${clean.slice(0, MAX_SEGMENT_BYTES - suffix.length)}${suffix}`;
 }
 
 /** A relpath's folders (no empty, `.` or `..` parts, so nothing climbs out of the work dir), its stem and its extension (no dot). */

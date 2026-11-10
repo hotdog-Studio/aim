@@ -64,12 +64,31 @@ describe('writeTags', () => {
     expect(await artistOf(sidecar)).toBe('Twin Tester');
   });
 
-  it('leaves no alias behind when the source is gone', async () => {
-    const before = (await readdir(os.tmpdir())).filter((n) => n.startsWith('aim-tags-')).length;
-    const to = path.join(root, 'to.jpg');
+  it('makes the alias beside the file it writes and leaves nothing there, after a success and after a failure', async () => {
+    const outDir = path.join(root, 'work');
+    await mkdir(outDir);
+    const to = path.join(outDir, 'to.jpg');
+    const from = path.join(root, 'in%d', 'src.jpg');
+    await jpegWithArtist(from, 'Beside Tester');
     await writeFile(to, TINY_JPEG);
+    await writeTags(to, shareCopyArgs(from, false));
+    expect(await artistOf(to)).toBe('Beside Tester');
+    expect(await readdir(outDir)).toEqual(['to.jpg']);
+    // A source that is gone: the write fails (or warns), and the alias folder is removed either way.
     await writeTags(to, shareCopyArgs(path.join(root, '50%gone.jpg'), false)).catch(() => undefined);
-    expect((await readdir(os.tmpdir())).filter((n) => n.startsWith('aim-tags-')).length).toBeLessThanOrEqual(before);
+    expect(await readdir(outDir)).toEqual(['to.jpg']);
+  });
+
+  it('refuses an alias folder whose path holds a %, falling back to the temp dir', async () => {
+    const outDir = path.join(root, '50%work');
+    await mkdir(outDir);
+    const from = path.join(root, 'in%d', 'src.jpg');
+    const to = path.join(outDir, 'to.jpg');
+    await jpegWithArtist(from, 'Fallback Tester');
+    await writeFile(to, TINY_JPEG);
+    await writeTags(to, shareCopyArgs(from, false));
+    expect(await artistOf(to)).toBe('Fallback Tester');
+    expect(await readdir(outDir)).toEqual(['to.jpg']);
   });
 });
 
@@ -93,5 +112,11 @@ describe('withFormatSafeOutput', () => {
     });
     expect(seen[0]).not.toContain('%');
     expect((await readdir(root)).sort()).toEqual(['IMG_%d.preview']);
+  });
+
+  it('creates the destination folder first, as the extraction does for a name with no %', async () => {
+    const file = path.join(root, 'new', 'deeper', 'IMG_%d.preview');
+    await withFormatSafeOutput(file, (safe) => writeFile(safe, 'bytes'));
+    expect(await readdir(path.dirname(file))).toEqual(['IMG_%d.preview']);
   });
 });
