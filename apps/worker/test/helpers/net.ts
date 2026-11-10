@@ -21,7 +21,7 @@ export async function freeAddr(): Promise<string> {
   return `127.0.0.1:${await freePort()}`;
 }
 
-/** What a server says when its port is already bound, in each platform's words (rclone passes the OS's text on). */
+/** What a server says when its port is already bound, in each platform's words (rclone passes the OS's text on). The same list is `PORT_TAKEN` in `src/rclone/rcd.ts`, which cannot import this test helper. */
 const PORT_TAKEN = ['eaddrinuse', 'address already in use', 'only one usage of each socket address'];
 
 /** Whether `err` says the port the server asked for was taken: its `code`, or the message (a SysError's includes rclone's stderr). */

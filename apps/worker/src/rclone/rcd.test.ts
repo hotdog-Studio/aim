@@ -546,6 +546,16 @@ describe('Rcd.ensure with an address function (R735)', () => {
     expect(h.spawnMock).toHaveBeenCalledTimes(1);
   });
 
+  it('refuses a call made before the first start, which has no address yet, without arming a timer or fetching', async () => {
+    vi.useFakeTimers();
+    const h = harness({ addr: () => '127.0.0.1:6001' });
+    const err = await outcome(h.rcd.call('core/pid'));
+    expect(err).toMatchObject({ name: 'RcloneError', status: 0 });
+    expect((err as Error).message).toContain('has no address yet');
+    expect(vi.getTimerCount()).toBe(0);
+    expect(h.fetchMock).not.toHaveBeenCalled();
+  });
+
   it('spawns nothing when stop() came while the address was being chosen', async () => {
     const { promise, resolve } = Promise.withResolvers<string>();
     const h = harness({ addr: () => promise });

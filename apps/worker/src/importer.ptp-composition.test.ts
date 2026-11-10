@@ -47,7 +47,8 @@ const CAMERAS = [SONY, PHONE];
 function listing(camera: StubCamera): string {
   return Object.entries(camera.folders)
     .map(([folder, names]) => {
-      const head = `There ${names.length === 1 ? 'is 1 file' : `are ${names.length} files`} in folder '${STORE}/${folder}'.`;
+      const count = names.length === 1 ? 'is 1 file' : 'are ' + names.length + ' files';
+      const head = `There ${count} in folder '${STORE}/${folder}'.`;
       return [head, ...names.map((name, i) => `#${i + 1}     ${name.padEnd(27)}rd     8 KB`)].join('\n');
     })
     .join('\n');

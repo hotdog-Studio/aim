@@ -110,7 +110,7 @@ function rcdEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   );
 }
 
-/** What rclone says when its rc port is taken, in each platform's words. */
+/** What rclone says when its rc port is taken, in each platform's words. The same list is `PORT_TAKEN` in `test/helpers/net.ts`; production does not import a test helper. */
 const PORT_TAKEN = ['eaddrinuse', 'address already in use', 'only one usage of each socket address'];
 
 /** Whether a start failed because its port was taken: rclone's stderr (a SysError's) or the message says so. */
@@ -458,9 +458,9 @@ export class Rcd {
 
   /** POSTs `body` to the rc `path` and reads the answer; RcloneError (status 0) when none came within `timeoutMs`. */
   private async post(path: string, body: Record<string, unknown>, timeoutMs: number): Promise<Answer> {
+    if (this.addr === undefined) throw new RcloneError(0, 'rclone rcd unreachable: it has not started, so it has no address yet');
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), timeoutMs);
-    if (this.addr === undefined) throw new RcloneError(0, 'rclone rcd unreachable: it has not started, so it has no address yet');
     try {
       const res = await this.fetchFn(`http://${this.addr}/${path}`, {
         method: 'POST',
