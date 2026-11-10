@@ -4,7 +4,7 @@ import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Rcd } from '../../src/rclone/rcd.ts';
 import { run } from '../../src/sys.ts';
-import { startOnFreePort } from './net.ts';
+import { startOnFreePort, startOrStop } from './net.ts';
 
 const START_TIMEOUT_MS = 15_000;
 
@@ -68,6 +68,18 @@ export async function writeRcloneConf(file: string, port: number): Promise<void>
 }
 
 /**
+ * An `Rcd` on `configPath` already started on a free port, and that port's address, which a test that probes the port itself
+ * needs. Started here, not on first use: a port taken between `freePort()` and rclone's bind fails the start, and a start
+ * made here is tried again on a new port (R650). A suite whose rcd starts lazily passes `freeAddr` as the `addr` instead (R735).
+ */
+export async function startRcd(configPath: string, extraFlags?: string[]): Promise<{ rcd: Rcd; addr: string }> {
+  return startOnFreePort(async (addr) => ({
+    rcd: await startOrStop(new Rcd({ configPath, addr, extraFlags }), (candidate) => candidate.ensure()),
+    addr,
+  }));
+}
+
+/**
  * A real rclone for a suite: `rclone serve sftp` of `served`, the rclone.conf for it in `dir` and an
  * `Rcd` already started on a free port (once more on a new one when the first was taken, R650). Only where rclone is on PATH (the suites gate on `commandExists`).
  */
@@ -77,18 +89,7 @@ export async function startRcloneFixture(dir: string, served: string, serveArgs:
   let rcd: Rcd;
   try {
     await writeRcloneConf(conf, sftp.port);
-    // Started here, not on first use: a port taken between `freePort()` and rclone's bind fails the start, and only
-    // a start made here can be tried again on a new port.
-    rcd = await startOnFreePort(async (addr) => {
-      const candidate = new Rcd({ configPath: conf, addr });
-      try {
-        await candidate.ensure();
-      } catch (err) {
-        await candidate.stop();
-        throw err;
-      }
-      return candidate;
-    });
+    ({ rcd } = await startRcd(conf));
   } catch (err) {
     await sftp.stop();
     throw err;

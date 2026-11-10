@@ -9,7 +9,7 @@ import type { AimEvent, StateSnapshot } from '@aim/core/events';
 import { copyCard, fixtureCard } from '../../../test/helpers/cards.ts';
 import { createWorker } from '../src/app.ts';
 import type { WorkerHandle, WorkerOptions } from '../src/app.ts';
-import { freePort } from './helpers/net.ts';
+import { freeAddr } from './helpers/net.ts';
 
 export type StartOverrides = Partial<WorkerOptions> & {
   /** card name → relative path → contents, written under `<fakeDir>/<card>/`. */
@@ -89,9 +89,9 @@ export async function startWorker(overrides: StartOverrides = {}): Promise<TestW
     configDir: tempDir,
     port: 0,
     log: () => {},
-    // Never the real 5572: parallel test files each get their own rcd. The worker starts it itself on its first rclone job,
-    // so the harness has no start to try again on a new port (R650); `startRcloneFixture` starts its own and does.
-    rcloneAddr: `127.0.0.1:${await freePort()}`,
+    // Never the real 5572: parallel test files each get their own rcd. The worker starts it itself on its first rclone job
+    // and asks for the address then, once more when that port was taken in between (R735).
+    rcloneAddr: freeAddr,
     ...rest,
     env: {
       AIM_FAKE_DEVICES: fakeDir,

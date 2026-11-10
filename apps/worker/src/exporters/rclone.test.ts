@@ -9,7 +9,7 @@ import type { FileResult, MediaFile } from '@aim/core/plugins';
 import { startWorker } from '../../test/harness.ts';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
-import { freePort } from '../../test/helpers/net.ts';
+import { freeAddr } from '../../test/helpers/net.ts';
 import { startRcloneFixture } from '../../test/helpers/rclone.ts';
 import type { RcloneFixture } from '../../test/helpers/rclone.ts';
 import { RCLONE_FLAG_ALLOWLIST, isAllowedFlag } from '../rclone/flags.ts';
@@ -1208,7 +1208,7 @@ describe.skipIf(!(await commandExists('rclone')))('the rclone exporter against a
       const instance = { id: 'slow', type: 'rclone', name: 'Slow', enabled: true, order: 0, config };
       const shared = new SharedRcd({
         configPath: conf,
-        addr: `127.0.0.1:${await freePort()}`,
+        addr: freeAddr,
         flags: () => rcloneFlags([instance]),
         log: () => {},
       });
@@ -1290,7 +1290,7 @@ describe.skipIf(!(await commandExists('rclone')))('the rclone exporter against a
   it(
     'stops the copy in flight when cancelled after the first file, and the generator ends',
     async () => {
-      const slow = new Rcd({ configPath: conf, addr: `127.0.0.1:${await freePort()}`, extraFlags: ['--bwlimit', '1M'] });
+      const slow = new Rcd({ configPath: conf, addr: freeAddr, extraFlags: ['--bwlimit', '1M'] });
       setRcdProvider(() => slow);
       const stopJob = vi.spyOn(slow, 'stopJob');
       try {

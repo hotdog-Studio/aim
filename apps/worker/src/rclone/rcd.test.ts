@@ -7,10 +7,10 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
-import { freePort } from '../../test/helpers/net.ts';
+import { startRcd } from '../../test/helpers/rclone.ts';
 import { commandExists, SysError } from '../sys.ts';
 import { Rcd, RcloneError } from './rcd.ts';
-import type { JobStatus } from './rcd.ts';
+import type { JobStatus, RcdOptions } from './rcd.ts';
 
 const ADDR = '127.0.0.1:5999';
 const CONFIG = '/config/rclone/rclone.conf';
@@ -77,7 +77,7 @@ interface Harness {
 const ownPid: Route = (p, child) => Response.json(p === 'core/pid' ? { pid: child?.pid } : {});
 
 function harness(
-  opts: { route?: Route; addr?: string; extraFlags?: string[]; child?: () => FakeChild; env?: NodeJS.ProcessEnv } = {},
+  opts: { route?: Route; addr?: RcdOptions['addr']; extraFlags?: string[]; child?: () => FakeChild; env?: NodeJS.ProcessEnv } = {},
 ): Harness {
   const children: FakeChild[] = [];
   const route = opts.route ?? ownPid;
@@ -474,6 +474,90 @@ describe('Rcd.ensure', () => {
   });
 });
 
+describe('Rcd.ensure with an address function (R735)', () => {
+  /** A child that dies at once with rclone's bind error, as a taken port makes it. */
+  const bindFailure = (): FakeChild => {
+    const c = new FakeChild();
+    c.stderr.write('Failed to start remote control: start server failed: listen tcp 127.0.0.1:6001: bind: address already in use\n');
+    c.exit(1);
+    return c;
+  };
+  const rcAddrOf = (h: Harness, call: number): string => {
+    const args = h.spawnMock.mock.calls[call]![1];
+    return args[args.indexOf('--rc-addr') + 1]!;
+  };
+  const lastUrl = (h: Harness): string => String(h.fetchMock.mock.calls.at(-1)![0]);
+
+  it('asks for the address at each start and reaches rcd there', async () => {
+    const addr = vi.fn(() => Promise.resolve('127.0.0.1:6001'));
+    const h = harness({ addr });
+    await h.rcd.ensure();
+    await h.rcd.listRemotes();
+    expect(addr).toHaveBeenCalledTimes(1);
+    expect(rcAddrOf(h, 0)).toBe('127.0.0.1:6001');
+    expect(lastUrl(h)).toBe('http://127.0.0.1:6001/config/listremotes');
+  });
+
+  it('starts once more on a fresh address when the first one was taken', async () => {
+    const ports = ['127.0.0.1:6001', '127.0.0.1:6002'];
+    let taken: FakeChild | undefined;
+    const h = harness({
+      addr: () => ports.shift()!,
+      // Nothing answers on the taken port; the second child answers with its own pid.
+      route: (p, child, signal) => (child === taken ? refused() : ownPid(p, child, signal)),
+      child: () => (taken === undefined ? (taken = bindFailure()) : new FakeChild()),
+    });
+    await h.rcd.ensure();
+    await h.rcd.listRemotes();
+    expect(h.spawnMock).toHaveBeenCalledTimes(2);
+    expect([rcAddrOf(h, 0), rcAddrOf(h, 1)]).toEqual(['127.0.0.1:6001', '127.0.0.1:6002']);
+    expect(lastUrl(h)).toBe('http://127.0.0.1:6002/config/listremotes');
+  });
+
+  it('retries only once: a second taken port is the caller’s error', async () => {
+    const ports = ['127.0.0.1:6001', '127.0.0.1:6002', '127.0.0.1:6003'];
+    const h = harness({ addr: () => ports.shift()!, route: refused, child: bindFailure });
+    const err = await outcome(h.rcd.ensure());
+    expect(err).toBeInstanceOf(SysError);
+    expect((err as Error).message).toContain('address already in use');
+    expect(h.spawnMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retry a failure that is not a taken port', async () => {
+    const addr = vi.fn(() => '127.0.0.1:6001');
+    const h = harness({
+      addr,
+      route: refused,
+      child: () => {
+        const c = new FakeChild();
+        c.stderr.write('Failed to load config file\n');
+        c.exit(1);
+        return c;
+      },
+    });
+    expect(await outcome(h.rcd.ensure())).toBeInstanceOf(SysError);
+    expect(h.spawnMock).toHaveBeenCalledTimes(1);
+    expect(addr).toHaveBeenCalledTimes(1);
+  });
+
+  it('never retries a fixed address: asking again would give the same one', async () => {
+    const h = harness({ addr: '127.0.0.1:6001', route: refused, child: bindFailure });
+    expect(await outcome(h.rcd.ensure())).toBeInstanceOf(SysError);
+    expect(h.spawnMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('spawns nothing when stop() came while the address was being chosen', async () => {
+    const { promise, resolve } = Promise.withResolvers<string>();
+    const h = harness({ addr: () => promise });
+    const started = outcome(h.rcd.ensure());
+    const stopped = h.rcd.stop();
+    resolve('127.0.0.1:6001');
+    await stopped;
+    expect(await started).toBeInstanceOf(Error);
+    expect(h.spawnMock).not.toHaveBeenCalled();
+  });
+});
+
 describe('Rcd.stop', () => {
   it('sends SIGTERM and waits for the exit; a second stop() does nothing', async () => {
     const h = harness();
@@ -727,9 +811,9 @@ describe.skipIf(!(await commandExists('rclone')))('Rcd against a real rclone rcd
     await fs.mkdir(dst);
     configPath = path.join(dir, 'rclone.conf');
     await fs.writeFile(configPath, '[local]\ntype = local\n');
-    addr = `127.0.0.1:${await freePort()}`;
+    // Started here, on a free port tried again once when it was taken (R735); the intruder case below needs the address.
     // The bandwidth cap keeps the 200 MiB copy running long enough for job/stop to land first.
-    rcd = new Rcd({ configPath, addr, extraFlags: ['--bwlimit', '20M'] });
+    ({ rcd, addr } = await startRcd(configPath, ['--bwlimit', '20M']));
   });
 
   afterAll(async () => {

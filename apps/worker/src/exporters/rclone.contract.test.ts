@@ -6,7 +6,7 @@ import { TINY_JPEG } from '../../../../test/helpers/media.ts';
 import { describeExporter } from '../../test/contract/describeExporter.ts';
 import type { ExporterFixture } from '../../test/contract/describeExporter.ts';
 import { makeTestContext } from '../../test/helpers/context.ts';
-import { freePort } from '../../test/helpers/net.ts';
+import { freeAddr } from '../../test/helpers/net.ts';
 import { Rcd } from '../rclone/rcd.ts';
 import { commandExists } from '../sys.ts';
 import { rcloneExporter, setRcdProvider } from './rclone.ts';
@@ -22,7 +22,7 @@ describe.skipIf(!(await commandExists('rclone')))('rclone on a local remote', ()
     dir = await mkdtemp(path.join(tmpdir(), 'aim-rclone-contract-'));
     const configPath = path.join(dir, 'rclone.conf');
     await writeFile(configPath, '[local]\ntype = local\n');
-    rcd = new Rcd({ configPath, addr: `127.0.0.1:${await freePort()}` });
+    rcd = new Rcd({ configPath, addr: freeAddr });
     setRcdProvider(() => rcd);
   });
 

@@ -13,6 +13,14 @@ export async function freePort(): Promise<number> {
   return port;
 }
 
+/**
+ * A loopback `host:port` on a free port, for an option that takes an address function (`WorkerOptions.rcloneAddr`,
+ * `RcdOptions.addr`): the rcd asks it at each start and once more when the port was taken in between (R735).
+ */
+export async function freeAddr(): Promise<string> {
+  return `127.0.0.1:${await freePort()}`;
+}
+
 /** What a server says when its port is already bound, in each platform's words (rclone passes the OS's text on). */
 const PORT_TAKEN = ['eaddrinuse', 'address already in use', 'only one usage of each socket address'];
 
@@ -22,6 +30,23 @@ export function isPortTaken(err: unknown): boolean {
   if ((err as { code?: unknown }).code === 'EADDRINUSE') return true;
   const message = err.message.toLowerCase();
   return PORT_TAKEN.some((text) => message.includes(text));
+}
+
+/**
+ * Runs `start` on `candidate` and gives it back; when the start fails the candidate is stopped first (no child is left
+ * behind), and a stop that fails too is swallowed so the start error is the one thrown (88).
+ */
+export async function startOrStop<T extends { stop(): Promise<void> }>(
+  candidate: T,
+  start: (candidate: T) => Promise<void>,
+): Promise<T> {
+  try {
+    await start(candidate);
+  } catch (err) {
+    await candidate.stop().catch(() => undefined);
+    throw err;
+  }
+  return candidate;
 }
 
 /**

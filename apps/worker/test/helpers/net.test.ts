@@ -1,7 +1,7 @@
 import net from 'node:net';
 import { describe, expect, it } from 'vitest';
 import { SysError } from '../../src/sys.ts';
-import { freePort, isPortTaken, startOnFreePort } from './net.ts';
+import { freeAddr, freePort, isPortTaken, startOnFreePort, startOrStop } from './net.ts';
 
 /** What `rclone rcd` says when its port was taken between `freePort()` and its bind. */
 const bindError = (port: number): SysError =>
@@ -84,6 +84,36 @@ describe('startOnFreePort', () => {
     ).rejects.toThrow('did not answer');
 
     expect(calls).toBe(1);
+  });
+});
+
+describe('freeAddr', () => {
+  it('gives a loopback host:port on a free port', async () => {
+    expect(await freeAddr()).toMatch(/^127\.0\.0\.1:\d+$/);
+  });
+});
+
+describe('startOrStop', () => {
+  it('gives back the candidate once its start has succeeded, and does not stop it', async () => {
+    const candidate = { stopped: 0, stop: () => Promise.resolve(void (candidate.stopped += 1)) };
+    const started = await startOrStop(candidate, () => Promise.resolve());
+
+    expect(started).toBe(candidate);
+    expect(candidate.stopped).toBe(0);
+  });
+
+  it('stops the candidate and throws the start error when the start fails', async () => {
+    const candidate = { stopped: 0, stop: () => Promise.resolve(void (candidate.stopped += 1)) };
+    await expect(startOrStop(candidate, () => Promise.reject(bindError(41001)))).rejects.toThrow(/address already in use/);
+
+    expect(candidate.stopped).toBe(1);
+  });
+
+  it('throws the start error, not the stop error, when stopping the candidate fails too (88)', async () => {
+    const candidate = { stop: () => Promise.reject(new Error('kill EPERM')) };
+    const started = startOrStop(candidate, () => Promise.reject(new Error('rclone rcd did not answer')));
+
+    await expect(started).rejects.toThrow('rclone rcd did not answer');
   });
 });
 

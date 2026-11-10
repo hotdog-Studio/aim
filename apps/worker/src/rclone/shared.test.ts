@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import type { ExporterInstance } from '@aim/core/settings';
-import { freePort } from '../../test/helpers/net.ts';
+import { freeAddr } from '../../test/helpers/net.ts';
 import { SysError, commandExists } from '../sys.ts';
 import { Rcd, RcloneError } from './rcd.ts';
 import type { RcdOptions } from './rcd.ts';
@@ -652,7 +652,7 @@ describe.skipIf(!(await commandExists('rclone')))('SharedRcd against a real rclo
   it('names the instance whose extra_flags give a backend option a value rclone refuses', { timeout: 30_000 }, async () => {
     const shared = new SharedRcd({
       configPath: path.join(dir, 'rclone.conf'),
-      addr: `127.0.0.1:${await freePort()}`,
+      addr: freeAddr,
       flags: () => rcloneFlags([rclone('nas', { extra_flags: ['--sftp-set-modtime=maybe'] })]),
       log: () => {},
     });
@@ -668,7 +668,7 @@ describe.skipIf(!(await commandExists('rclone')))('SharedRcd against a real rclo
   it('names the instance whose extra_flags hold a misspelt backend option (R129)', { timeout: 30_000 }, async () => {
     const shared = new SharedRcd({
       configPath: path.join(dir, 'rclone.conf'),
-      addr: `127.0.0.1:${await freePort()}`,
+      addr: freeAddr,
       flags: () => rcloneFlags([rclone('cold', { extra_flags: ['--s3-storage-clas=GLACIER'] })]),
       log: () => {},
     });
