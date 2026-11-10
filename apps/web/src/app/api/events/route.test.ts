@@ -251,8 +251,8 @@ describe('GET /api/events', () => {
       await deleteSession(getDb(), hashToken(token));
       let ended = false;
       const next = reader.read().then((r) => {
-      ended = r.done;
-    });
+        ended = r.done;
+      });
       ticker.tick();
       await settle();
       expect(ended).toBe(false);
