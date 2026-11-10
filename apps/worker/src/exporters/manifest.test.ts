@@ -204,12 +204,15 @@ describe('the manifest exporter: a second export', () => {
     const nas: EarlierResult = { exporter_id: 'nas', status: 'done', location: '/nas/DSC00001.JPG' };
     const earlier = new Map([[1, [nas]]]);
     await run({}, contextOf({ earlierResults: earlier }), files);
-    const written = (await stat(at(`${NAME}.json`))).mtimeMs;
+    // "Rewrites nothing" is the bytes and the file itself staying as they were: a clock tick or a same-content rewrite is the weak proof.
+    const before = { bytes: await readFile(at(`${NAME}.json`), 'utf8'), ino: (await stat(at(`${NAME}.json`))).ino };
     await run({}, contextOf({ earlierResults: earlier }), files);
-    expect((await stat(at(`${NAME}.json`))).mtimeMs).toBe(written);
+    expect(await readFile(at(`${NAME}.json`), 'utf8')).toBe(before.bytes);
+    if (before.ino > 0) expect((await stat(at(`${NAME}.json`))).ino).toBe(before.ino);
     await run({}, contextOf(), files);
     expect((await jsonOf()).files[0]?.locations).toEqual([nas]);
-    expect((await stat(at(`${NAME}.json`))).mtimeMs).toBe(written);
+    expect(await readFile(at(`${NAME}.json`), 'utf8')).toBe(before.bytes);
+    if (before.ino > 0) expect((await stat(at(`${NAME}.json`))).ino).toBe(before.ino);
   });
 
   it('keeps a listed entry that this call no longer carries', async () => {

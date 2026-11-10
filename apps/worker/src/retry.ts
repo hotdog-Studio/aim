@@ -411,7 +411,7 @@ function missingResult(jobId: number, rowId: number, instanceId: string): Export
     location: null,
     verified: null,
     error: MISSING_FROM_CARD,
-    variant: null,
+    variant: '',
   };
 }
 

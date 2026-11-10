@@ -225,11 +225,11 @@ describe('earlierResults in a Retry that derives a different set of variants (R6
     await worker.queue.drain();
   }
 
-  it("stores the variant of a derived file's result in its own column, null for an original", async () => {
+  it("stores the variant of a derived file's result in its own column, an empty one for an original (R733)", async () => {
     const original = await proxiedImport();
     const rows = worker.db.select().from(exportResults).where(eq(exportResults.job_id, original.id)).all();
     const first = rows.filter((r) => r.exporter_id === 'first');
-    expect(first.filter((r) => r.variant === null && r.location?.startsWith('proxy:') === false)).toHaveLength(5);
+    expect(first.filter((r) => r.variant === '' && r.location?.startsWith('proxy:') === false)).toHaveLength(5);
     expect(first.filter((r) => r.variant === 'proxy' && r.location?.startsWith('proxy:') === true)).toHaveLength(5);
     // A failed derived result carries its variant too (R143), so it never reads as the original's.
     expect(rows.filter((r) => r.exporter_id === 'second' && r.variant === 'proxy')).toHaveLength(5);

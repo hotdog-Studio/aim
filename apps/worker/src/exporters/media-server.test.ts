@@ -127,6 +127,16 @@ describe('the folder check helpers', () => {
     ]);
   });
 
+  it('cuts a Windows-style templated root on its backslashes, and a mixed one at the first brace on either slash (124)', () => {
+    expect([
+      staticFolder('D:\\Photos\\{YYYY}\\{MM}'),
+      staticFolder('D:\\Photos\\Plex'),
+      staticFolder('D:\\Photos/{YYYY}\\{MM}'),
+      staticFolder('C:\\{YYYY}'),
+      staticFolder('\\\\nas\\media\\pl{x}'),
+    ]).toEqual(['D:\\Photos', 'D:\\Photos\\Plex', 'D:\\Photos', 'C:\\', '\\\\nas\\media']);
+  });
+
   it('takes a folder as inside a library folder when it is that folder or below it, on segment boundaries, either slash', () => {
     expect(isUnderAny('/data/photos', ['/data/photos'])).toBe(true);
     expect(isUnderAny('/data/photos/2026/a', ['/other', '/data/photos/'])).toBe(true);

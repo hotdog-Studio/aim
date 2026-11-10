@@ -331,11 +331,11 @@ function variantsOf(st: JobState): string[] {
 
 /**
  * Whether an earlier job's stored result is about `file`, matched on the stored variant (R636 b): a derived file's results carry its
- * variant, the original's carry none, so the results of a variant this retry no longer derives belong to no file of it. A row from
- * before migration 0014 has no variant column value, so its location's prefix decides, for the variants this job derives.
+ * variant, the original's an empty one (R733), so the results of a variant this retry no longer derives belong to no file of it. A row from
+ * before migration 0014 has a null variant, so its location's prefix decides, for the variants this job derives.
  */
 function isResultOf(row: LandedResult, file: MediaFile, variants: readonly string[]): boolean {
-  if (row.variant !== null) return row.variant === file.variant;
+  if (row.variant !== null) return row.variant === (file.variant ?? '');
   const location = row.location ?? '';
   if (file.variant !== undefined) return location.startsWith(`${file.variant}:`);
   return !variants.some((v) => location.startsWith(`${v}:`));
@@ -463,8 +463,9 @@ function resultRow(st: JobState, item: Item, instanceId: string, r: Omit<FileRes
     location: location ?? null,
     verified: r.verified === undefined ? null : Number(r.verified),
     error: r.error ?? null,
-    // Named in its own column, so a Retry tells a derived file's results from the original's without reading the location (R636 b).
-    variant: variant ?? null,
+    // Named in its own column, an original's as an empty one, so a Retry tells a derived file's results from the original's without
+    // reading the location (R636 b); null is left to the rows from before migration 0014 (R733).
+    variant: variant ?? '',
   };
   rowFiles.set(row, item.file);
   return row;

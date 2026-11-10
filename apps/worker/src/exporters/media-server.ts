@@ -124,13 +124,17 @@ export function isUnderAny(folder: string, roots: readonly string[]): boolean {
   });
 }
 
-/** The part of a folder a job's templates leave fixed: everything before the segment that holds the first `{`. */
+/**
+ * The part of a folder a job's templates leave fixed: everything before the segment that holds the first `{`, a segment ending at
+ * either separator (`/`, or `\` for a Windows-style root, R734). A cut at the root keeps the root (`/`, `\`, `C:\`).
+ */
 export function staticFolder(dir: string): string {
   const at = dir.indexOf('{');
   if (at < 0) return dir;
-  const cut = dir.lastIndexOf('/', at);
+  const cut = Math.max(dir.lastIndexOf('/', at), dir.lastIndexOf('\\', at));
   if (cut < 0) return '';
-  return cut === 0 ? '/' : dir.slice(0, cut);
+  if (cut === 0 || /^[A-Za-z]:$/.test(dir.slice(0, cut))) return dir.slice(0, cut + 1);
+  return dir.slice(0, cut);
 }
 
 /** The Plex warning for a folder outside the library: the server indexes only what lies under the library's own folders. */
@@ -163,8 +167,9 @@ async function warnOutsideLibrary(config: MediaServerConfig, ctx: ExportContext,
 }
 
 /**
- * Asks the server to rescan what the job wrote, after the files (R597). A refusal or an unreachable server is one warning line and
- * nothing else: the files are copied, the job's status stays, nobody is notified. Calls go one after the other and the first
+ * Asks the server to rescan what the job wrote, after the files (R597). A refusal or an unreachable server is one warning line (two
+ * with Plex's folder check: a failed library list is its own line, then the rescan's) and nothing else: the files are copied, the
+ * job's status stays, nobody is notified. Calls go one after the other and the first
  * failure ends them, since a server that refuses one folder refuses the next, and each failure could take the whole timeout.
  * Plex first has its folders checked against the library's own, once for the job.
  */
