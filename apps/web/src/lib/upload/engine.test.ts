@@ -2,7 +2,7 @@ import type { JobStatus } from '@aim/core/events';
 import type { UploadCheck, UploadOffsets } from '@aim/core/upload';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { browserIdentity, rememberJob, rememberedJob } from './browser.ts';
-import { CHUNK_BYTES, PARALLEL_FILES, QUEUE_POLL_MS, RETRY_MS, UploadEngine } from './engine.ts';
+import { CHUNK_BYTES, PARALLEL_FILES, QUEUE_POLL_MS, RETRY_MS, UploadEngine, unreadableNote } from './engine.ts';
 import type { EngineDeps, EngineState } from './engine.ts';
 import type { PickedFile } from './entries.ts';
 import { hashFile } from './hash.ts';
@@ -1535,5 +1535,10 @@ describe('UploadEngine: kept folders (R671)', () => {
   it('shows the folders it was given as its own', () => {
     const kept = recorded();
     expect(engineOf(new FakeAim(), memoryStorage(), { keptFolders: kept }).keptFolders).toBe(kept);
+  });
+
+  it('exports its one note for files that could not be read, which the panel shows too (R739)', () => {
+    expect(unreadableNote(1)).toBe('1 file could not be read and will not be sent.');
+    expect(unreadableNote(3)).toBe('3 files could not be read and will not be sent.');
   });
 });

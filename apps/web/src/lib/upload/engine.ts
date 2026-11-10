@@ -24,7 +24,8 @@ const NO_MATCH = 'None of these files are in the paused upload; pick the same ph
 /** What letting an ended upload go clears: its job, its message and its counts. */
 const LET_GO = { jobId: undefined, message: undefined, filesDone: 0, bytesSent: 0, rateBps: 0 } satisfies Partial<EngineState>;
 
-const unreadableNote = (k: number): string => `${filesWord(k)} could not be read and will not be sent.`;
+/** The note for `k` files that could not be read: the engine's own, and the panel's for a drop or a kept folder (R739). */
+export const unreadableNote = (k: number): string => `${filesWord(k)} could not be read and will not be sent.`;
 
 /** A job exists and has not ended (done or failed): the job Cancel cancels. */
 function hasJob({ phase, jobId }: EngineState): boolean {

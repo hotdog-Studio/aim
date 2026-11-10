@@ -3,32 +3,29 @@
 import { DEFAULT_EXTENSIONS } from '@aim/core/settings';
 import { UPLOAD_VOLUME_PREFIX } from '@aim/core/upload';
 import type { UploadCheck } from '@aim/core/upload';
-import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
-import type { ChangeEvent, DragEvent, ReactElement, RefObject } from 'react';
-import { formatBytes, formatTimestamp } from '../../lib/format.ts';
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import type { ChangeEvent, ReactElement, RefObject } from 'react';
+import { formatBytes } from '../../lib/format.ts';
 import type { ExporterRef } from '../../lib/types.ts';
 import { isBusy } from '../../lib/upload/engine.ts';
 import type { EngineState, UploadCard, UploadEngine } from '../../lib/upload/engine.ts';
-import { foldersUnsupported, pickedFromFiles, walkDirectoryHandle, walkDropped } from '../../lib/upload/entries.ts';
-import type { DirectoryHandle, Dropped, PickedFile } from '../../lib/upload/entries.ts';
-import { canKeepFolders, pickDirectory } from '../../lib/upload/kept-folders.ts';
-import type { KeptFolder, KeptFolders } from '../../lib/upload/kept-folders.ts';
+import { pickedFromFiles } from '../../lib/upload/entries.ts';
+import type { Dropped, PickedFile } from '../../lib/upload/entries.ts';
+import { canKeepFolders } from '../../lib/upload/kept-folders.ts';
 import { deviceLabel } from '../../lib/upload/label.ts';
 import { Button } from '../ui/Button.tsx';
 import { ExporterChecklist } from '../ui/ExporterChecklist.tsx';
 import { ERROR, HINT, LINK_BUTTON, MUTED, WARNING } from '../ui/text.ts';
+import { KeptList } from './KeptList.tsx';
+import { MONO } from './text.ts';
+import { useDropZone } from './useDropZone.ts';
+import { useKeptFolders } from './useKeptFolders.ts';
 import { useUpload } from './UploadProvider.tsx';
 import { uploadProgress } from './UploadStatusLine.tsx';
 
 const KEEP_OPEN = 'Keep this page open and your device awake until the upload finishes.';
 const RESUME_PROMPT = 'Pick the same photos again to resume; what already arrived is kept.';
 const CARDS_UNREAD = "The device list could not be read; uploading as this browser's own device.";
-const MONO = 'font-mono text-sm';
-/** R669: a browser without `webkitGetAsEntry` cannot walk a dropped folder. */
-const FOLDERS_UNSUPPORTED = 'Dropped folders are not supported in this browser; use the folder button instead.';
-const DROP_UNREADABLE = 'The dropped items could not be read.';
-const DROP_EMPTY = 'Nothing to upload was found in what was dropped.';
-const SEND_NEW = "Send what's new";
 const DROP_TOO_LATE = 'An upload started while the folder was being read; drop it again when it is done.';
 const BORDER = 'border-zinc-300 dark:border-zinc-700';
 /** The panel while files are dragged over it: a blue ring and border, in the one accent. */
@@ -60,43 +57,6 @@ const cannotPickFolders = (): boolean => false;
 const useCanKeepFolders = (): boolean => useSyncExternalStore(neverChanges, canKeepFolders, cannotPickFolders);
 
 type ButtonRef = RefObject<HTMLButtonElement | null>;
-
-/** What a kept folder's walk says beside the panel, if anything (the drop's notes, with the folder named). */
-function keptNoteOf(name: string, { files, unreadable }: Dropped): string | undefined {
-  if (files.length === 0) {
-    return unreadable > 0 ? `${name} could not be read; forget it and keep it again if it was moved.` : `Nothing to upload was found in ${name}.`;
-  }
-  return unreadable > 0 ? `${filesCount(unreadable)} could not be read and will not be sent.` : undefined;
-}
-
-const permissionRefused = (name: string): string => `Permission to read ${name} was not given; nothing was sent.`;
-const folderNotOpened = (name: string): string => `${name} could not be opened; forget it and keep it again.`;
-const folderNotKept = (name: string): string => `${name} could not be kept in this browser; its files were picked anyway.`;
-
-/** The kept folders, read once the panel is there (they live in the browser) and again when an upload ends: its folder was stamped. */
-function useKeptFolders(kept: KeptFolders, enabled: boolean, ended: boolean): { folders: KeptFolder[]; reload(): Promise<void> } {
-  const [folders, setFolders] = useState<KeptFolder[]>([]);
-  const reload = useCallback(() => kept.list().then(setFolders, () => setFolders([])), [kept]);
-  useEffect(() => {
-    if (enabled) void reload();
-  }, [enabled, ended, reload]);
-  return { folders, reload };
-}
-
-/**
- * What a drop says beside the panel, if anything: R669's sentence for a folder this browser cannot walk,
- * and how many entries could not be read (all of them: that nothing could be), else that nothing was found.
- */
-function dropNoteOf(unsupported: boolean, { files, unreadable }: Dropped): string | undefined {
-  const notes: string[] = [];
-  if (unsupported) notes.push(FOLDERS_UNSUPPORTED);
-  if (unreadable > 0) notes.push(files.length === 0 ? DROP_UNREADABLE : `${filesCount(unreadable)} could not be read and will not be sent.`);
-  if (notes.length === 0 && files.length === 0) notes.push(DROP_EMPTY);
-  return notes.length === 0 ? undefined : notes.join(' ');
-}
-
-/** Files, not text or a link, are being dragged. */
-const draggingFiles = (e: DragEvent<HTMLElement>): boolean => Array.from(e.dataTransfer.types).includes('Files');
 
 /** The focus is on nothing: on the page's body, where it falls when the focused control is removed. */
 const focusLost = (): boolean => document.activeElement === null || document.activeElement === document.body;
@@ -252,40 +212,6 @@ function Pickers({ onPick, onKeep }: Readonly<{ onPick(files: PickedFile[]): voi
   );
 }
 
-/** The folders kept in this browser: when each was kept and last sent, "Send what's new" and "Forget". */
-function KeptList({
-  folders,
-  onSend,
-  onForget,
-}: Readonly<{ folders: KeptFolder[]; onSend(folder: KeptFolder): void; onForget(folder: KeptFolder): void }>): ReactElement | null {
-  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const headingId = useId();
-  if (folders.length === 0) return null;
-  return (
-    <div>
-      <h3 id={headingId} className="font-semibold">
-        Kept folders
-      </h3>
-      <ul aria-labelledby={headingId} className="flex flex-col gap-1">
-        {folders.map((folder) => (
-          <li key={folder.id} className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className={MONO}>{folder.name}</span>
-            <span className={HINT}>
-              {`kept ${formatTimestamp(folder.keptAt, tz)} · last sent ${folder.lastSent === null ? 'never' : formatTimestamp(folder.lastSent, tz)}`}
-            </span>
-            <Button size="sm" aria-label={`Send what's new from ${folder.name}`} onClick={() => onSend(folder)}>
-              {SEND_NEW}
-            </Button>
-            <Button size="sm" aria-label={`Forget ${folder.name}`} onClick={() => onForget(folder)}>
-              Forget
-            </Button>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
 /** Why files are not sent: hidden ones, types the import list leaves out, and (M12) sidecars that travel with their clip. */
 function ignoredHint(ignored: UploadCheck['ignored']): string {
   const sidecars = ignored.some((f) => f.reason === 'sidecar');
@@ -436,7 +362,6 @@ export function UploadPanel({ cards, exporters, cardsUnread = false }: Readonly<
   const repick = awaitsRepick(state);
   const focus = useFocusAfterRetry(state);
 
-  const [dropping, setDropping] = useState(false);
   const [dropNote, setDropNote] = useState<string | undefined>(undefined);
   const pickable = !running || repick;
 
@@ -447,9 +372,6 @@ export function UploadPanel({ cards, exporters, cardsUnread = false }: Readonly<
     pickedBefore.current = state.picked;
     if (running || (before > 0 && state.picked === 0)) setDropNote(undefined);
   }, [running, state.picked]);
-
-  const canKeep = useCanKeepFolders();
-  const kept = useKeptFolders(engine.keptFolders, canKeep, state.phase === 'done');
 
   /**
    * Picks `files` by the engine's state NOW: a drop's walk can take long, and the state may have moved on
@@ -469,80 +391,9 @@ export function UploadPanel({ cards, exporters, cardsUnread = false }: Readonly<
     if (note !== undefined) setDropNote((late) => (late === undefined ? note : `${note} ${late}`));
   }
 
-  /** Walks a kept folder's handle and picks what it holds; the user has already allowed the read. */
-  async function pickFolder(handle: DirectoryHandle, from: string | undefined, notKept = false): Promise<void> {
-    setDropNote(undefined);
-    let dropped: Dropped;
-    try {
-      dropped = await walkDirectoryHandle(handle);
-    } catch {
-      setDropNote(folderNotOpened(handle.name));
-      return;
-    }
-    const notes = [notKept ? folderNotKept(handle.name) : undefined, keptNoteOf(handle.name, dropped)].filter((n) => n !== undefined);
-    landed(dropped, notes.length === 0 ? undefined : notes.join(' '), from);
-  }
-
-  /** "Keep a folder…": the browser's picker, the handle kept, its files picked at once. Closing the picker is no error. */
-  async function keep(): Promise<void> {
-    let handle: DirectoryHandle;
-    try {
-      handle = await pickDirectory();
-    } catch (err) {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) setDropNote('The folder could not be opened.');
-      return;
-    }
-    const record = await engine.keptFolders.keep(handle).catch(() => undefined);
-    if (record !== undefined) void kept.reload();
-    await pickFolder(handle, record?.id, record === undefined);
-  }
-
-  /** "Send what's new": the browser asks again for this session, then the walk goes to the hash check, which sends only the new. */
-  async function sendNew(folder: KeptFolder): Promise<void> {
-    setDropNote(undefined);
-    let permission: string;
-    try {
-      permission = await folder.handle.requestPermission({ mode: 'read' });
-    } catch {
-      setDropNote(folderNotOpened(folder.name));
-      return;
-    }
-    if (permission === 'granted') await pickFolder(folder.handle, folder.id);
-    else setDropNote(permissionRefused(folder.name));
-  }
-
-  async function forget(folder: KeptFolder): Promise<void> {
-    await engine.keptFolders.forget(folder.id).catch(() => undefined);
-    await kept.reload();
-  }
-
-  function dragOver(e: DragEvent<HTMLElement>): void {
-    if (!draggingFiles(e)) return;
-    e.preventDefault(); // the browser would open the file in this tab otherwise
-    e.dataTransfer.dropEffect = pickable ? 'copy' : 'none';
-    setDropping(pickable);
-  }
-
-  function dragLeave(e: DragEvent<HTMLElement>): void {
-    if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return; // onto a child
-    setDropping(false);
-  }
-
-  /** The drop's items are read before any wait: the browser empties the list when this handler returns. */
-  function drop(e: DragEvent<HTMLElement>): void {
-    if (!draggingFiles(e)) return;
-    e.preventDefault();
-    setDropping(false);
-    if (!pickable) return;
-    const { items } = e.dataTransfer;
-    const unsupported = foldersUnsupported(items);
-    const walked = walkDropped(items);
-    setDropNote(undefined);
-    void walked.then(
-      (dropped) => landed(dropped, dropNoteOf(unsupported, dropped)),
-      () => setDropNote(DROP_UNREADABLE),
-    );
-  }
+  const canKeep = useCanKeepFolders();
+  const kept = useKeptFolders({ engine, enabled: canKeep, ended: state.phase === 'done', onNote: setDropNote, onLanded: landed });
+  const zone = useDropZone({ pickable, onNote: setDropNote, onLanded: (dropped, note) => landed(dropped, note) });
 
   function retry(): void {
     focus.retried();
@@ -552,10 +403,8 @@ export function UploadPanel({ cards, exporters, cardsUnread = false }: Readonly<
   return (
     <section
       aria-labelledby={headingId}
-      className={`flex flex-col gap-2 rounded-sm border bg-zinc-50 p-3 dark:bg-zinc-900 ${dropping ? BORDER_DROPPING : BORDER}`}
-      onDragOver={dragOver}
-      onDragLeave={dragLeave}
-      onDrop={drop}
+      className={`flex flex-col gap-2 rounded-sm border bg-zinc-50 p-3 dark:bg-zinc-900 ${zone.dropping ? BORDER_DROPPING : BORDER}`}
+      {...zone.handlers}
     >
       <div className="flex items-center gap-2">
         <h2 id={headingId} className="font-semibold">
@@ -567,9 +416,9 @@ export function UploadPanel({ cards, exporters, cardsUnread = false }: Readonly<
       </div>
       <CardChooser cards={cards} engine={engine} card={state.card} disabled={running} ended={hasEnded(state)} />
       {cardsUnread && <p className={HINT}>{CARDS_UNREAD}</p>}
-      {pickable && <Pickers onPick={pick} onKeep={canKeep ? () => void keep() : undefined} />}
+      {pickable && <Pickers onPick={pick} onKeep={canKeep ? () => void kept.keep() : undefined} />}
       {pickable && <p className={HINT}>Or drop photos or a folder anywhere on this panel.</p>}
-      {pickable && canKeep && <KeptList folders={kept.folders} onSend={(f) => void sendNew(f)} onForget={(f) => void forget(f)} />}
+      {pickable && canKeep && <KeptList folders={kept.folders} onSend={(f) => void kept.sendNew(f)} onForget={(f) => void kept.forget(f)} />}
       <Summary state={state} />
       {state.phase === 'checked' && (
         <ExportersLine
