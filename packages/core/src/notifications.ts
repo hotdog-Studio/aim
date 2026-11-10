@@ -63,15 +63,28 @@ export function parsePublicUrl(raw: string | undefined): URL | undefined {
   } catch {
     return undefined;
   }
-  return (url.protocol === 'http:' || url.protocol === 'https:') && url.host !== '' ? url : undefined;
+  // Userinfo (https://u:p@aim.lan) would put a password into every link and hook environment: not a usable address.
+  const usable = (url.protocol === 'http:' || url.protocol === 'https:') && url.host !== '' && url.username === '' && url.password === '';
+  return usable ? url : undefined;
+}
+
+/**
+ * The base every link and exported value is built from: the parsed origin plus the path prefix
+ * AIM_PUBLIC_URL has, with no trailing slash, query or fragment (`HTTP:Aim.Lan/aim/` ->
+ * `http://aim.lan/aim`); undefined when the value is unset or ignored. Never the raw string (R792).
+ */
+export function publicBase(raw: string | undefined): string | undefined {
+  const url = parsePublicUrl(raw);
+  return url === undefined ? undefined : `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
 }
 
 /** The warning for an AIM_PUBLIC_URL that is set but ignored. It never echoes the value: it may carry a password (`user:pw@host`). */
 export const IGNORED_PUBLIC_URL_WARNING = 'AIM_PUBLIC_URL is not a full http(s) address (http://host[:port]); it is ignored';
 
-/** Flat token map for a notification event; every key is always present. `publicUrl` that is not a full http(s) address counts as unset (R792). */
+/** Flat token map for a notification event; every key is always present. `publicUrl` (AIM_PUBLIC_URL) is used as its parsed base; one that is not a full http(s) address, or carries userinfo, counts as unset (R792). */
 export function jobTokens(ev: NotifyEvent, publicUrl?: string): Record<string, string> {
   const { job, volume } = ev;
+  const base = publicBase(publicUrl);
   const started = job?.started_at ? Date.parse(job.started_at) : Number.NaN;
   const finished = job?.finished_at ? Date.parse(job.finished_at) : Number.NaN;
   return {
@@ -84,7 +97,7 @@ export function jobTokens(ev: NotifyEvent, publicUrl?: string): Record<string, s
     size: formatBytes(job?.bytes_done ?? 0),
     duration: Number.isFinite(started) && Number.isFinite(finished) ? formatDuration(finished - started) : '',
     date_range: formatDateRange(job?.date_min, job?.date_max),
-    job_url: publicUrl && job && parsePublicUrl(publicUrl) ? `${publicUrl.replace(/\/$/, '')}/jobs/${job.id}` : '',
+    job_url: base && job ? `${base}/jobs/${job.id}` : '',
     message: ev.message ?? '',
     event: ev.name,
   };

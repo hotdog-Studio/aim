@@ -53,7 +53,7 @@ describe('env', () => {
 
   // R792: one parser for AIM_PUBLIC_URL; anything but a full http(s) address with a host counts as unset.
   describe('AIM_PUBLIC_URL', () => {
-    const BAD = ['aim.lan:8090', 'localhost:8090', 'ftp://x', 'http://', 'aim.lan', 'not a url', 'mailto:me@aim.lan', 'user:pw@aim.lan:8090'];
+    const BAD = ['aim.lan:8090', 'localhost:8090', 'ftp://x', 'http://', 'aim.lan', 'not a url', 'mailto:me@aim.lan', 'user:pw@aim.lan:8090', 'https://u:p@aim.lan'];
 
     it.each(BAD)('ignores %s: unset to every reader, reported by ignoredPublicUrl', (bad) => {
       vi.stubEnv('AIM_PUBLIC_URL', bad);
@@ -63,10 +63,15 @@ describe('env', () => {
       expect(ignoredPublicUrl()).toBe(bad);
     });
 
-    it.each(['http://aim.lan:8090', 'https://aim.example.com/', 'HTTP://Aim.Lan'])('accepts %s', (good) => {
+    it.each([
+      ['http://aim.lan:8090', 'http://aim.lan:8090'],
+      ['https://aim.example.com/', 'https://aim.example.com'],
+      ['HTTP://Aim.Lan', 'http://aim.lan'],
+      ['http:aim.lan', 'http://aim.lan'],
+    ])('accepts %s, as the base %s', (good, base) => {
       vi.stubEnv('AIM_PUBLIC_URL', good);
       expect(publicOrigin()?.host).toBe(new URL(good).host);
-      expect(publicUrl()).toBe(good);
+      expect(publicUrl()).toBe(base);
       expect(ignoredPublicUrl()).toBeUndefined();
     });
 

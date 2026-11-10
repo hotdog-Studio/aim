@@ -104,13 +104,14 @@ describe('the proxy variables at start-up (Task 135)', () => {
   });
 
   // R792: the value is never echoed; it may carry a password.
-  it.each(['aim.lan:8090', 'localhost:8090', 'ftp://x', 'http://', 'aim.lan', 'user:pw@aim.lan:8090'])(
+  it.each(['aim.lan:8090', 'localhost:8090', 'ftp://x', 'http://', 'aim.lan', 'user:pw@aim.lan:8090', 'https://u:p@aim.lan'])(
     'warns once, without the value, that AIM_PUBLIC_URL %s is ignored',
     async (bad) => {
       const lines: string[] = [];
       worker = await startWorker({ env: { APP_VERSION: '1.1.7', AIM_PUBLIC_URL: bad }, log: (line) => lines.push(line) });
       expect(lines).toEqual(['aim v1.1.7 starting', 'AIM_PUBLIC_URL is not a full http(s) address (http://host[:port]); it is ignored']);
       expect(lines.join(' ')).not.toContain('pw@');
+      expect(lines.join(' ')).not.toContain('u:p@');
     },
   );
 

@@ -26,7 +26,7 @@ describe('hostAllowed', () => {
   });
 
   // R792: `aim.lan:8090` parses with protocol `aim.lan:` and an empty host; it must not lock every request out.
-  it.each(['aim.lan:8090', 'localhost:8090', 'ftp://x', 'http://', 'aim.lan', 'not a url'])(
+  it.each(['aim.lan:8090', 'localhost:8090', 'ftp://x', 'http://', 'aim.lan', 'not a url', 'https://u:p@aim.lan'])(
     'treats AIM_PUBLIC_URL %s as unset: any Host, same-origin mutations',
     (bad) => {
       vi.stubEnv('AIM_PUBLIC_URL', bad);

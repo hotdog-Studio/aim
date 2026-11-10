@@ -10,6 +10,7 @@ import {
   inAppText,
   jobTokens,
   parsePublicUrl,
+  publicBase,
   IGNORED_PUBLIC_URL_WARNING,
   notificationHref,
   notificationLevel,
@@ -37,16 +38,26 @@ describe('jobTokens', () => {
     expect(renderNotification(DEFAULT_BODY, jobTokens(ev))).toBe('340 files (6.4 GB) in 4 min 12 s. 0 failed.');
   });
   // R792: one parser for the web and the worker.
-  it.each(['aim.lan:8090', 'localhost:8090', 'ftp://x', 'http://', 'aim.lan', 'user:pw@aim.lan:8090', 'mailto:me@aim.lan'])(
+  it.each(['aim.lan:8090', 'localhost:8090', 'ftp://x', 'http://', 'aim.lan', 'user:pw@aim.lan:8090', 'mailto:me@aim.lan', 'https://u:p@aim.lan', 'https://u@aim.lan', 'http://:p@aim.lan'])(
     'treats AIM_PUBLIC_URL %s as unset: no job_url',
     (bad) => {
       expect(parsePublicUrl(bad)).toBeUndefined();
+      expect(publicBase(bad)).toBeUndefined();
       expect(jobTokens(ev, bad).job_url).toBe('');
     },
   );
-  it.each(['http://aim.lan:8090', 'https://aim.example.com/', 'HTTP://Aim.Lan/aim'])('parses %s and builds job_url from it', (good) => {
+  it.each([
+    ['http://aim.lan:8090', 'http://aim.lan:8090'],
+    ['https://aim.example.com/', 'https://aim.example.com'],
+    ['HTTP://Aim.Lan/aim', 'http://aim.lan/aim'],
+    ['https://aim.example.com/aim/?x=1#top', 'https://aim.example.com/aim'],
+    // Parses as http://aim.lan/ : the link must come from the parse, not the raw string (`http:aim.lan/jobs/42`).
+    ['http:aim.lan', 'http://aim.lan'],
+    ['https:aim.lan:8443/aim/', 'https://aim.lan:8443/aim'],
+  ])('parses %s and builds every link from the parsed base %s', (good, base) => {
     expect(parsePublicUrl(good)?.host).toBe(new URL(good).host);
-    expect(jobTokens(ev, good).job_url).toBe(`${good.replace(/\/$/, '')}/jobs/42`);
+    expect(publicBase(good)).toBe(base);
+    expect(jobTokens(ev, good).job_url).toBe(`${base}/jobs/42`);
   });
   it('parses nothing from an unset or empty value', () => {
     expect(parsePublicUrl(undefined)).toBeUndefined();

@@ -8,7 +8,7 @@ import { jobs, migrateDb, openDb, schemaVersion } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { JobStatus, StateSnapshot } from '@aim/core/events';
 import { extOf } from '@aim/core/media';
-import { IGNORED_PUBLIC_URL_WARNING, parsePublicUrl } from '@aim/core/notifications';
+import { IGNORED_PUBLIC_URL_WARNING, parsePublicUrl, publicBase } from '@aim/core/notifications';
 import { resolveSettings } from '@aim/core/rules';
 import type { AppSettings } from '@aim/core/settings';
 import { buildApi } from './api.ts';
@@ -379,7 +379,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       bus,
       registry: plugins,
       settings: () => settings.get(),
-      publicUrl: parsePublicUrl(env.AIM_PUBLIC_URL) ? env.AIM_PUBLIC_URL : undefined,
+      publicUrl: publicBase(env.AIM_PUBLIC_URL),
       log,
     });
     reportLoadErrors(plugins, (ev) => notify.dispatch(ev));

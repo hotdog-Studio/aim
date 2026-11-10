@@ -158,11 +158,16 @@ describe('the script exporter: what the script is given', () => {
   });
 
   it('leaves out an AIM_PUBLIC_URL that is not a full http(s) address, as if it were unset (R792)', () => {
-    for (const bad of ['aim.lan:8090', 'ftp://x', 'user:pw@aim.lan']) {
+    for (const bad of ['aim.lan:8090', 'ftp://x', 'user:pw@aim.lan', 'https://u:p@aim.lan']) {
       expect(scriptEnv({ AIM_PUBLIC_URL: bad }, 'k', 1).AIM_PUBLIC_URL, bad).toBeUndefined();
       expect(Object.keys(scriptEnv({ AIM_PUBLIC_URL: bad }, 'k', 1)), bad).toContain('AIM_PUBLIC_URL');
     }
     expect(Object.keys(scriptEnv({ AIM_PUBLIC_URL: 'http://aim.lan:8090' }, 'k', 1))).not.toContain('AIM_PUBLIC_URL');
+  });
+
+  it('hands a hook the parsed base, never the raw string (R792)', () => {
+    expect(scriptEnv({ AIM_PUBLIC_URL: 'http:aim.lan' }, 'k', 1).AIM_PUBLIC_URL).toBe('http://aim.lan');
+    expect(scriptEnv({ AIM_PUBLIC_URL: 'HTTPS://Aim.Lan:8443/aim/?x=1' }, 'k', 1).AIM_PUBLIC_URL).toBe('https://aim.lan:8443/aim');
   });
 
   it('hands a running hook the proxy, user and public URL, and not the credentials', async () => {

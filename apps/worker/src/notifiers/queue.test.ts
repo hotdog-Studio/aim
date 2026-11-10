@@ -149,13 +149,23 @@ describe('NotifyQueue', () => {
   });
 
   // R792: an AIM_PUBLIC_URL without a scheme is treated as unset, so no scheme-less link goes out.
-  it.each(['aim.lan:8090', 'ftp://x', 'user:pw@aim.lan:8090'])('sends no job link for AIM_PUBLIC_URL %s', async (bad) => {
+  it.each(['aim.lan:8090', 'ftp://x', 'user:pw@aim.lan:8090', 'https://u:p@aim.lan'])('sends no job link for AIM_PUBLIC_URL %s', async (bad) => {
     const q = queueWith([phone({ events: ['job.finished'], title: '{card}', body: 'Link [{job_url}]' })], { publicUrl: bad });
     const ev = jobEvent('job.finished', 'success');
     q.dispatch(ev);
     await q.drain();
     expect(sends.map((s) => s.msg)).toEqual([
       { event: ev, title: 'Card A', body: 'Link []', url: undefined, priority: 'default' },
+    ]);
+  });
+
+  it('builds the job link from the parsed base: http:aim.lan gives http://aim.lan/jobs/<id>, never the raw string', async () => {
+    const q = queueWith([phone({ events: ['job.finished'], title: '{card}', body: 'Link [{job_url}]' })], { publicUrl: 'http:aim.lan' });
+    const ev = jobEvent('job.finished', 'success');
+    q.dispatch(ev);
+    await q.drain();
+    expect(sends.map((s) => s.msg)).toEqual([
+      { event: ev, title: 'Card A', body: `Link [http://aim.lan/jobs/${ev.job?.id}]`, url: `http://aim.lan/jobs/${ev.job?.id}`, priority: 'default' },
     ]);
   });
 

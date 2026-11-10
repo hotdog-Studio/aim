@@ -1,4 +1,4 @@
-import { parsePublicUrl } from '@aim/core/notifications';
+import { parsePublicUrl, publicBase } from '@aim/core/notifications';
 
 // Env-only process configuration, read on every call so tests can stub it.
 export const configDir = (): string => process.env.AIM_CONFIG_DIR ?? '/config';
@@ -11,8 +11,8 @@ export const rawPublicUrl = (): string | undefined => process.env.AIM_PUBLIC_URL
 
 /** The one reader of AIM_PUBLIC_URL for the web: the address as a URL, or undefined (unset, or not a full http(s) address, R792). */
 export const publicOrigin = (): URL | undefined => parsePublicUrl(rawPublicUrl());
-/** The validated AIM_PUBLIC_URL as the owner wrote it; undefined when unset or ignored. */
-export const publicUrl = (): string | undefined => (publicOrigin() === undefined ? undefined : rawPublicUrl());
+/** The validated AIM_PUBLIC_URL as a base for links (origin plus path prefix, no trailing slash); undefined when unset or ignored. Never the raw string. */
+export const publicUrl = (): string | undefined => publicBase(rawPublicUrl());
 /** The AIM_PUBLIC_URL value that is set but ignored (not a full http(s) address), else undefined. */
 export const ignoredPublicUrl = (): string | undefined => (rawPublicUrl() !== undefined && publicOrigin() === undefined ? rawPublicUrl() : undefined);
 /** The e2e test hooks (`/api/test/*`) exist only in a test stack started with `AIM_TEST_HOOKS=1`. */

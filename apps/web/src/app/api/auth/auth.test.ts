@@ -259,7 +259,7 @@ describe('auth routes', { timeout: 20_000 }, () => {
       expect(String(warn.mock.calls[0]![0])).toContain('AIM_AUTH=off');
     });
 
-    it.each(['aim.lan:8090', 'localhost:8090', 'ftp://x', 'http://', 'aim.lan', 'user:pw@aim.lan:8090'])(
+    it.each(['aim.lan:8090', 'localhost:8090', 'ftp://x', 'http://', 'aim.lan', 'user:pw@aim.lan:8090', 'https://u:p@aim.lan'])(
       'warns once that AIM_PUBLIC_URL %s is ignored, without echoing it (R792)',
       async (bad) => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -269,6 +269,7 @@ describe('auth routes', { timeout: 20_000 }, () => {
         const messages = warn.mock.calls.map((c) => String(c[0]));
         expect(messages).toEqual(['AIM_PUBLIC_URL is not a full http(s) address (http://host[:port]); it is ignored']);
         expect(JSON.stringify(warn.mock.calls)).not.toContain('pw@');
+        expect(JSON.stringify(warn.mock.calls)).not.toContain('u:p@');
       },
     );
 
