@@ -14,8 +14,8 @@ const SNAPSHOT: Record<string, unknown> = {
   ],
 };
 
-/** The value cell of a setting's row. */
-const valueOf = (key: string) => cy.contains('td', new RegExp(`^${key}$`)).next('td');
+/** A setting's key cell, matched whole; each case chains `.next('td')` to the value cell itself, so its assertion is direct. */
+const keyOf = (key: string): RegExp => new RegExp(`^${key}$`);
 
 describe('<SettingsUsed>', () => {
   beforeEach(() => {
@@ -23,23 +23,23 @@ describe('<SettingsUsed>', () => {
   });
 
   it('shows text as it is', () => {
-    valueOf('folder_template').should('have.text', '{YYYY}/{MM}');
+    cy.contains('td', keyOf('folder_template')).next('td').should('have.text', '{YYYY}/{MM}');
   });
 
   it('shows booleans, numbers and null as they are', () => {
-    valueOf('auto_import').should('have.text', 'true');
-    valueOf('max_concurrent_jobs').should('have.text', '2');
-    valueOf('unknown_date_folder').should('have.text', 'null');
+    cy.contains('td', keyOf('auto_import')).next('td').should('have.text', 'true');
+    cy.contains('td', keyOf('max_concurrent_jobs')).next('td').should('have.text', '2');
+    cy.contains('td', keyOf('unknown_date_folder')).next('td').should('have.text', 'null');
   });
 
   it('shows a list of short strings as one comma-separated line, not a JSON array', () => {
-    valueOf('extensions').should('have.text', 'jpg, heic, arw');
-    valueOf('inbox_events').should('have.text', 'job_done, job_failed');
-    valueOf('extensions').find('pre').should('not.exist');
+    cy.contains('td', keyOf('extensions')).next('td').should('have.text', 'jpg, heic, arw');
+    cy.contains('td', keyOf('inbox_events')).next('td').should('have.text', 'job_done, job_failed');
+    cy.contains('td', keyOf('extensions')).next('td').find('pre').should('not.exist');
   });
 
   it('shows an object as an indented, wrapping block', () => {
-    valueOf('general').find('pre').should(($pre) => {
+    cy.contains('td', keyOf('general')).next('td').find('pre').should(($pre) => {
       expect($pre.text()).to.equal(JSON.stringify(SNAPSHOT.general, null, 2));
       expect($pre.text()).to.contain('\n  "poll_interval_s": 3');
       expect($pre.css('white-space')).to.equal('pre-wrap');
@@ -49,7 +49,7 @@ describe('<SettingsUsed>', () => {
   });
 
   it('shows the exporters array as an indented block, one line per field, the secret still masked', () => {
-    valueOf('exporters').find('pre').should(($pre) => {
+    cy.contains('td', keyOf('exporters')).next('td').find('pre').should(($pre) => {
       const text = $pre.text();
       expect(text).to.equal(JSON.stringify(SNAPSHOT.exporters, null, 2));
       expect(text.split('\n').length, 'lines').to.be.greaterThan(8);
@@ -58,7 +58,7 @@ describe('<SettingsUsed>', () => {
   });
 
   it("keeps the block inside the value column, at the table's own size", () => {
-    valueOf('exporters').find('pre').should(($pre) => {
+    cy.contains('td', keyOf('exporters')).next('td').find('pre').should(($pre) => {
       const cell = $pre.closest('td')[0]!;
       expect($pre[0]!.getBoundingClientRect().right).to.be.at.most(cell.getBoundingClientRect().right + 1);
       expect($pre.css('font-size')).to.equal(getComputedStyle(cell).fontSize);
