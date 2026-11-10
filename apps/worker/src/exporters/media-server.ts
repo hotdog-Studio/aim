@@ -312,6 +312,8 @@ export const mediaServerExporter: ExporterType<typeof MediaServerConfigSchema> =
   config: MediaServerConfigSchema,
   producesLocalCopy: true,
   keepsBytes: true,
+  // It copies through the Folder exporter, by the Folder options it keeps (D47).
+  placesSidecar: (config, relpath) => folderExporter.placesSidecar?.(folderConfigOf(config), relpath) ?? false,
   takes: kindsOf,
   supportsTest: true,
   validate: rootFieldProblems,

@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { exportResults, importedFileExporters, importedFiles, jobFiles, jobLog, jobs, settings } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
-import type { ExporterType, MediaFile, Source, SourceFile, SourceSession } from '@aim/core/plugins';
+import type { ExporterType, MediaFile, Source, SourceFile, SourceSession, TransformerType } from '@aim/core/plugins';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
 import { declared } from '../test/helpers/entries.ts';
@@ -39,8 +39,8 @@ interface Instance {
 
 const folder = (id: string, root: string, order = 0, config: Record<string, unknown> = {}): Instance => ({ id, type: 'folder', name: id, order, config: { root, ...config } });
 
-function configure(worker: TestWorker, exporters: Instance[]): void {
-  const doc = { version: 1, general: { auto_import: false }, exporters: exporters.map((e) => ({ enabled: true, ...e })), notifiers: [] };
+function configure(worker: TestWorker, exporters: Instance[], transforms: unknown[] = []): void {
+  const doc = { version: 1, general: { auto_import: false }, exporters: exporters.map((e) => ({ enabled: true, ...e })), transforms, notifiers: [] };
   worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
   worker.settings.reload();
 }
@@ -73,6 +73,24 @@ const nohash: ExporterType = {
     validate: async () => [],
     export: async function* (files: MediaFile[]) {
       for (const f of files) yield { file: f, status: 'done' as const, location: `remote/${path.posix.basename(f.relpath)}` };
+    },
+  }),
+};
+
+/** Joins the files of a group into one `merged` file on the first file's row (as an HDR merge does); with keep_original off the members are replaced. */
+const joiner: TransformerType = {
+  pluginKind: 'transformer',
+  typeId: 'joiner',
+  displayName: 'Joiner',
+  config: z.object({}),
+  groups: { by: 'folder', min_files: 2 },
+  create: () => ({
+    transform: async function* (files, ctx) {
+      yield* files;
+      await mkdir(ctx.workDir, { recursive: true });
+      const out = path.join(ctx.workDir, 'joined.jpg');
+      await writeFile(out, Buffer.concat(await Promise.all(files.map((x) => fs.promises.readFile(x.path)))));
+      yield { path: out, relpath: files[0]!.relpath, variant: 'merged' } as MediaFile;
     },
   }),
 };
@@ -144,8 +162,11 @@ describe('identical dual-slot content is skipped as a duplicate', () => {
         // Same body and size as slot-a's, other content.
         await writeCard(fakeDir, 'slot-c', [{ relpath: IMG('100C', 1), tags: { ...BODY_A, ...desc('sl-c') } }]);
         // Two cards holding one shot each, for the twins that never landed (C1-03).
-        await writeCard(fakeDir, 'merged-a', [{ relpath: IMG('100A', 1), tags: { ...BODY_A, ...desc('mrg') } }]);
-        await writeCard(fakeDir, 'merged-b', [{ relpath: IMG('100B', 1), copyOf: `merged-a/${IMG('100A', 1)}` }]);
+        await writeCard(fakeDir, 'merged-a', [
+          { relpath: IMG('100A', 1), tags: { ...BODY_A, ...desc('mrg1') } },
+          { relpath: IMG('100A', 2), tags: { ...BODY_A, ...desc('mrg2'), DateTimeOriginal: '2026:10:23 10:00:01' } },
+        ]);
+        await writeCard(fakeDir, 'merged-b', [{ relpath: IMG('100B', 1), copyOf: `merged-a/${IMG('100A', 2)}` }]);
         await writeCard(fakeDir, 'atdest-a', [{ relpath: IMG('100A', 1), tags: { ...BODY_A, ...desc('atd') } }]);
         await writeCard(fakeDir, 'atdest-b', [{ relpath: IMG('100B', 1), copyOf: `atdest-a/${IMG('100A', 1)}` }]);
         // No EXIF at all: no body.
@@ -177,6 +198,7 @@ describe('identical dual-slot content is skipped as a duplicate', () => {
       },
     });
     worker.plugins.register(nohash);
+    worker.plugins.register(joiner);
     await worker.waitFor((s) => CARDS.every((n) => s.devices.some((d) => d.id === `fake-${n}` && d.state === 'waiting')), 15_000);
   }, 60_000);
 
@@ -185,26 +207,28 @@ describe('identical dual-slot content is skipped as a duplicate', () => {
   });
 
   describe('a twin that never reached a destination is no twin (C1-03)', () => {
-    const settleAs = (jobId: number, status: string, reason: string): void => {
-      worker.db.update(jobFiles).set({ status, reason }).where(eq(jobFiles.job_id, jobId)).run();
-    };
-
     it('treats the second slot’s copy of a shot whose first copy was a merge member as a file of its own: the index holds the member, but its bytes are in no destination', async () => {
-      configure(worker, [folder('nas', root('merged-nas'))]);
+      configure(worker, [folder('nas', root('merged-nas'))], [{ id: 'join', type: 'joiner', name: 'join', enabled: true, order: 0, keep_original: false, config: {} }]);
       const first = await importCard(worker, 'fake-merged-a');
-      // As a merge with keep_original off leaves the member: skipped / merged, indexed with its checksum.
-      settleAs(first.id, 'skipped', 'merged');
+      // A real merge: the second shot is replaced by the merged file on the first shot's row, indexed with its checksum.
+      expect(stateOf(rowOf(worker, first.id, IMG('100A', 2)))).toBe('skipped/merged');
+      configure(worker, [folder('nas', root('merged-nas'))]);
       const second = await importCard(worker, 'fake-merged-b');
-      // Not a duplicate: the exporter looks at the destination itself (here it finds the identical file by its hash).
-      expect(stateOf(rowOf(worker, second.id, IMG('100B', 1)))).toBe('skipped/at_destination');
+      expect(stateOf(rowOf(worker, second.id, IMG('100B', 1)))).toBe('imported');
+      // Its bytes are in the destination now, as a file of its own beside the merged one.
+      expect(await tree(root('merged-nas'))).toHaveLength(2);
     });
 
     it('treats the second slot’s copy of a shot the first only found “at the destination” by size as a file of its own', async () => {
-      configure(worker, [folder('nas', root('atdest-nas'))]);
+      // Another file of the shot's size is already at the shot's destination, and verify is off: the exporter takes it for the shot.
+      const there = path.join(root('atdest-nas'), '2026', '2026-10-23', 'IMG_0001.JPG');
+      await mkdir(path.dirname(there), { recursive: true });
+      await writeFile(there, Buffer.alloc((await fs.promises.stat(path.join(worker.fakeDir, 'atdest-a', ...IMG('100A', 1).split('/')))).size, 0x41));
+      configure(worker, [folder('nas', root('atdest-nas'), 0, { verify: 'off' })]);
       const first = await importCard(worker, 'fake-atdest-a');
-      settleAs(first.id, 'skipped', 'at_destination');
+      expect(stateOf(rowOf(worker, first.id, IMG('100A', 1)))).toBe('skipped/at_destination');
       const second = await importCard(worker, 'fake-atdest-b');
-      // Not a duplicate: the exporter looks at the destination itself (here it finds the identical file by its hash).
+      // Not a duplicate of a file whose bytes never reached a destination: the exporter decides for it, here the same way.
       expect(stateOf(rowOf(worker, second.id, IMG('100B', 1)))).toBe('skipped/at_destination');
     });
   });

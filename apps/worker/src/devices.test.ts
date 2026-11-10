@@ -2121,7 +2121,7 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
   it('proves each row against the destinations that keep bytes before the source sees it: only a file with its own result at every one is landed (D1, C1-05)', async () => {
     const src = source('delete', () => outcome());
     db.insert(volumes).values({ id: ID }).run();
-    const dm = make([src], { keepers: () => new Map([['photo', ['nas', 'backup']]]) });
+    const dm = make([src], { keepers: () => ({ kinds: new Map([['photo', ['nas', 'backup']]]), places: () => true }) });
     await dm.tick();
     await dm.openSession(ID);
     db.insert(jobs).values({ id: 1, volume_id: ID, status: 'success' }).run();
@@ -2142,7 +2142,7 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
     const src = source('delete', () => outcome());
     const asked: unknown[] = [];
     db.insert(volumes).values({ id: ID, rules: JSON.stringify({ require_dcim: false }) }).run();
-    const dm = make([src], { keepers: (rules) => { asked.push(rules); return new Map(); } });
+    const dm = make([src], { keepers: (rules) => { asked.push(rules); return { kinds: new Map(), places: () => false }; } });
     await dm.tick();
     await dm.openSession(ID);
     jobRows(1);

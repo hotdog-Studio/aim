@@ -56,26 +56,26 @@ describe('keepersOf (R744)', () => {
     ];
     const keepers = keepersOf(instances, plugins);
     // Immich takes photos and videos only (R474); the Folder takes audio too.
-    expect(keepers.get('photo')).toEqual(['nas', 'immich']);
-    expect(keepers.get('video')).toEqual(['nas', 'immich']);
-    expect(keepers.get('audio')).toEqual(['nas']);
+    expect(keepers.kinds.get('photo')).toEqual(['nas', 'immich']);
+    expect(keepers.kinds.get('video')).toEqual(['nas', 'immich']);
+    expect(keepers.kinds.get('audio')).toEqual(['nas']);
   });
 
   it('leaves out an instance of an unknown type: nothing says it keeps bytes', () => {
-    expect(keepersOf([instance('ghost', 'gone-plugin'), instance('nas', 'folder')], plugins).get('photo')).toEqual(['nas']);
+    expect(keepersOf([instance('ghost', 'gone-plugin'), instance('nas', 'folder')], plugins).kinds.get('photo')).toEqual(['nas']);
   });
 
   it('has no keeper for a kind only no-copy instances take, so the file stays (R744)', () => {
     const keepers = keepersOf([instance('record', 'manifest')], plugins);
-    expect(keepers.get('photo') ?? []).toEqual([]);
+    expect(keepers.kinds.get('photo') ?? []).toEqual([]);
     expect(new Landing(db, keepers).original(VOLUME, file, 'photo')).toBe(false);
   });
 
   it('follows a type whose takes depends on its config: a media server with photos off takes no photo', () => {
     const server = instance('plex', 'media_server', { server: 'plex', url: 'http://plex', api_key: 'k', library: '1', photos: false, root: '/import' });
     const keepers = keepersOf([server, instance('nas', 'folder')], plugins);
-    expect(keepers.get('photo')).toEqual(['nas']);
-    expect(keepers.get('video')).toEqual(['plex', 'nas']);
+    expect(keepers.kinds.get('photo')).toEqual(['nas']);
+    expect(keepers.kinds.get('video')).toEqual(['plex', 'nas']);
   });
 });
 
@@ -159,8 +159,8 @@ describe('Landing.twin: a file with the same bytes that landed (C1-03, RX-11)', 
   });
 });
 
-describe('Landing.sidecar: placed by every keeping instance (C1-01, R745)', () => {
-  const both = keepersOf([instance('nas', 'folder'), instance('backup', 'folder')], plugins);
+describe('Landing.sidecar: placed by every keeping instance that can place it (C1-01, R745, D47)', () => {
+  const both = keepersOf([instance('nas', 'folder', { sidecars: true }), instance('backup', 'folder', { sidecars: true })], plugins);
   const xmp = { relpath: 'DCIM/A.xmp', size: 5, mtime: 7 };
   const placed = (exporter: string, over: Partial<typeof xmp> = {}): void => {
     db.insert(sidecarCopies).values({ volume_id: VOLUME, ...xmp, ...over, exporter_id: exporter, job_id: 1 }).run();
@@ -185,8 +185,51 @@ describe('Landing.sidecar: placed by every keeping instance (C1-01, R745)', () =
   });
 });
 
+describe('Landing.sidecar: only instances that can place the sidecar count (D47)', () => {
+  const xmp = { relpath: 'DCIM/A.xmp', size: 5, mtime: 7 };
+  const wav = { relpath: 'DCIM/A.WAV', size: 6, mtime: 7 };
+  const placed = (exporter: string, f: { relpath: string; size: number; mtime: number }): void => {
+    db.insert(sidecarCopies).values({ volume_id: VOLUME, ...f, exporter_id: exporter, job_id: 1 }).run();
+  };
+
+  it('takes the sidecar once the Folder placed it, though Immich keeps the clip and never places a card sidecar', () => {
+    const keepers = keepersOf([instance('nas', 'folder', { sidecars: true }), instance('immich', 'immich')], plugins);
+    expect(new Landing(db, keepers).sidecar(VOLUME, xmp, ['photo'])).toBe(false);
+    placed('nas', xmp);
+    expect(new Landing(db, keepers).sidecar(VOLUME, xmp, ['photo'])).toBe(true);
+  });
+
+  it('keeps the sidecar when only instances that never place one keep the clip: Immich, Immich (CLI), restic, or a drop-in that does not declare it', () => {
+    const only = keepersOf([instance('immich', 'immich'), instance('cli', 'immich-cli'), instance('snap', 'restic')], plugins);
+    placed('immich', xmp);
+    expect(new Landing(db, only).sidecar(VOLUME, xmp, ['photo', 'video'])).toBe(false);
+  });
+
+  it('keeps a non-essential sidecar when the Folder’s sidecars option is off: no instance can place it', () => {
+    const keepers = keepersOf([instance('nas', 'folder'), instance('immich', 'immich')], plugins);
+    placed('nas', wav);
+    expect(new Landing(db, keepers).sidecar(VOLUME, wav, ['photo'])).toBe(false);
+  });
+
+  it('still requires every capable instance: a Folder with sidecars on that did not place it blocks', () => {
+    const keepers = keepersOf([instance('nas', 'folder', { sidecars: true }), instance('backup', 'folder', { sidecars: true }), instance('immich', 'immich')], plugins);
+    placed('nas', xmp);
+    expect(new Landing(db, keepers).sidecar(VOLUME, xmp, ['photo'])).toBe(false);
+    placed('backup', xmp);
+    expect(new Landing(db, keepers).sidecar(VOLUME, xmp, ['photo'])).toBe(true);
+  });
+
+  it('counts the instances that take the clip’s kind only: a capable Folder that takes audio is not asked about a photo’s sidecar', () => {
+    const keepers = keepersOf([instance('server', 'media_server', { server: 'plex', url: 'http://plex.lan:32400', api_key: 'k', library: '1', sidecars: true }), instance('nas', 'folder', { sidecars: true })], plugins);
+    placed('nas', xmp);
+    // The media server takes videos only (photos off): a photo's sidecar needs the Folder alone.
+    expect(new Landing(db, keepers).sidecar(VOLUME, xmp, ['photo'])).toBe(true);
+    expect(new Landing(db, keepers).sidecar(VOLUME, xmp, ['video'])).toBe(false);
+  });
+});
+
 describe('withLanding: the rows the step is handed', () => {
-  const keepers = keepersOf([instance('nas', 'folder')], plugins);
+  const keepers = keepersOf([instance('nas', 'folder', { sidecars: true })], plugins);
   const asRow = (id: number) => db.select().from(jobFiles).all().find((r) => r.id === id)!;
   const proof = (rows: ReturnType<typeof asRow>[]): Record<string, boolean | undefined> =>
     Object.fromEntries(withLanding(db, VOLUME, rows, keepers).map((r) => [r.relpath ?? '', r.landed]));

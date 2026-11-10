@@ -580,6 +580,8 @@ export const rcloneExporter: ExporterType<typeof RcloneConfigSchema> = {
   displayName: 'rclone',
   config: RcloneConfigSchema,
   keepsBytes: true,
+  // The sidecars `copySidecars` copies: the essential ones always, the rest with `sidecars` (D47).
+  placesSidecar: (config, relpath) => isEssentialSidecar(relpath) || config.sidecars,
   // A remote path takes any file the layout names, audio included.
   takes: ['photo', 'video', 'audio'],
   supportsTest: true,

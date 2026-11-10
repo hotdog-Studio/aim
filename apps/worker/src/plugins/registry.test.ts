@@ -365,6 +365,28 @@ describe('builtinRegistry', () => {
     expect(silent).toEqual(['webhook', 'script', 'manifest']);
   });
 
+  it('declares placesSidecar on Folder, Media server and rclone alone, by their config and the sidecar (D47)', () => {
+    const { exporters } = builtinRegistry();
+    expect([...exporters.values()].filter((t) => t.placesSidecar !== undefined).map((t) => t.typeId)).toEqual(['folder', 'rclone', 'media_server']);
+    const places = (typeId: string, config: object, relpath: string): boolean | undefined => {
+      const type = exporters.get(typeId)!;
+      return type.placesSidecar?.(type.config.parse(config), relpath);
+    };
+    const mediaServer = { server: 'plex', url: 'http://plex.lan:32400', api_key: 'k', library: '1' };
+    // An essential file (a P2 clip's audio channel) is always placed; the rest follow the sidecars option (and copy_all_files for the Folder).
+    expect([
+      places('folder', { sidecars: false }, 'CONTENTS/AUDIO/0001AB00.MXF'),
+      places('folder', { sidecars: false }, 'DCIM/A.xmp'),
+      places('folder', { sidecars: true }, 'DCIM/A.xmp'),
+      places('folder', { sidecars: false, copy_all_files: true }, 'DCIM/A.WAV'),
+      places('rclone', { remote: 'nas', sidecars: false }, 'DCIM/A.xmp'),
+      places('rclone', { remote: 'nas', sidecars: true }, 'DCIM/A.xmp'),
+      places('rclone', { remote: 'nas', sidecars: false }, 'CONTENTS/AUDIO/0001AB00.MXF'),
+      places('media_server', { ...mediaServer, sidecars: false }, 'DCIM/A.xmp'),
+      places('media_server', { ...mediaServer, sidecars: true }, 'DCIM/A.xmp'),
+    ]).toEqual([true, false, true, true, false, true, true, false, true]);
+  });
+
   it('describes the manifest with its hint and no other built-in exporter with one (R596)', () => {
     const exporters = builtinRegistry().describe().filter((d) => d.kind === 'exporter');
     expect(exporters.filter((d) => d.hint !== undefined).map((d) => [d.typeId, d.hint])).toEqual([

@@ -157,6 +157,14 @@ export interface ExporterType<C extends z.ZodType = z.ZodType> { pluginKind: 'ex
    */
   keepsBytes?: boolean;
   /**
+   * Whether an instance, by its parsed config, places the card's sidecar `relpath` (one of `MediaFile.sidecars`) at its destination when it
+   * exports the clip (D47, R744): the Folder exporter with `sidecars` off places only a clip's essential files, with it on all of them. The
+   * after-import step takes a sidecar only when every enabled instance that keeps bytes, takes the clip's kind AND can place that sidecar
+   * listed it in `FileResult.sidecars`; with no such instance the sidecar stays. A type that does not declare it never places a card sidecar
+   * (Immich, Immich (CLI), restic, and any drop-in until it declares), so it does not count for sidecars.
+   */
+  placesSidecar?(config: z.infer<C>, relpath: string): boolean;
+  /**
    * Set by a type that sends a transform's `.xmp` itself though it copies no sidecar files (Immich's `sidecarData`): the importer
    * then counts that sidecar once in the job's bytes and the free-space check (291).
    */
@@ -284,7 +292,7 @@ function isPluginOfKind(x: unknown, kind: string): boolean {
     && typeof o.create === 'function';
 }
 /** An exporter type may also have a `validate` hook, a function when present (R588), and a `hint`, a string when present (R596). */
-export function isExporterType(x: unknown): x is ExporterType { return isPluginOfKind(x, 'exporter') && hasOptionalFunction(x, 'validate') && hasOptionalString(x, 'hint') && hasOptionalBoolean(x, 'keepsBytes'); }
+export function isExporterType(x: unknown): x is ExporterType { return isPluginOfKind(x, 'exporter') && hasOptionalFunction(x, 'validate') && hasOptionalString(x, 'hint') && hasOptionalBoolean(x, 'keepsBytes') && hasOptionalFunction(x, 'placesSidecar'); }
 /** A transformer type may also have a `validate` hook, a function when present. */
 export function isTransformerType(x: unknown): x is TransformerType {
   return isPluginOfKind(x, 'transformer') && hasOptionalFunction(x, 'validate') && hasValidGroups(x);

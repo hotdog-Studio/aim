@@ -214,6 +214,7 @@ function rowsToList(st: JobState, card: MountedCard, scanned: ScannedFile[]): Sc
           attached: new Set(scanned.filter((s) => s.classification.status === 'pending').flatMap((s) => s.sidecars)),
         }
       : undefined;
+  if (step !== undefined) noteKnownSums(scanned, step);
   const listed = scanned.filter((s) => (step !== undefined && listedForStep(s, step)) || listedByRule(s, volumeId, listedEarlier));
   st.unlistedSkipped = scanned.length - listed.length;
   return listed;
@@ -231,6 +232,18 @@ interface StepListing {
 }
 
 /**
+ * A file skipped as already imported that some job imported under its own key carries the checksum that job's row has (`knownSum`): its row
+ * records it, and a duplicate's twin has the same bytes (D1). Set before the listing is decided, so `listedForStep` only reads.
+ */
+function noteKnownSums(scanned: readonly ScannedFile[], step: StepListing): void {
+  for (const s of scanned) {
+    const c = s.classification;
+    if (c.status !== 'skipped' || c.reason !== 'already_imported') continue;
+    s.knownSum = step.importedBefore.get(dedupeKey(step.volumeId, s.relpath, s.size, s.mtime)) ?? undefined;
+  }
+}
+
+/**
  * Whether the step takes `s` with the new files: an already-imported file some job imported (R724) whose bytes landed at every destination
  * that keeps them (D1), a renamed copy proven equal by content to one that did (D2), or a sidecar of a clip new in this job (R725; whether
  * it was placed is the step's question, answered from its own copy records).
@@ -243,7 +256,6 @@ function listedForStep(s: ScannedFile, step: StepListing): boolean {
   const key = dedupeKey(volumeId, s.relpath, s.size, s.mtime);
   if (step.importedBefore.has(key)) {
     // Imported under its own key: its own results, else (a duplicate's row) a file with its bytes.
-    s.knownSum = step.importedBefore.get(key) ?? undefined;
     return landing.original(volumeId, s, s.kind) || landing.twin(s.knownSum ?? null, s.kind);
   }
   return s.contentSum !== undefined && landing.twin(s.contentSum, s.kind);

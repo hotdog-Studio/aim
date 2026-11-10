@@ -721,6 +721,19 @@ describe('sidecars through a stand-in rcd (R477)', () => {
       expect(result?.status).toBe('done');
       expect(result?.sidecars).toEqual(['PRIVATE/M4ROOT/SUB/C0001S03.MP4']);
     });
+
+    it('lists the card sidecar when a transform’s sidecar takes its name: the card’s is copied first and the transform’s is refused, never overwriting it (M3)', async () => {
+      const cardXmp = 'PRIVATE/M4ROOT/CLIP/C0001.xmp';
+      await onCard(cardXmp);
+      const made = path.join(cardDir, 'work', 'C0001.xmp');
+      await mkdir(path.dirname(made), { recursive: true });
+      await writeFile(made, '<stamp/>');
+      const clip = await sonyClip({ sidecars: [cardXmp], derivedSidecars: [made] });
+      installed().serve(clip);
+      const [result] = await runExport({ sidecars: true }, [clip]);
+      expect(result?.status).toBe('done');
+      expect(result?.sidecars).toEqual([cardXmp]);
+    });
   });
 
   describe('sidecars a transform made (R537)', () => {

@@ -16,13 +16,20 @@ import { instancesTaking } from './takes.ts';
  * its OWN bytes are at each of them (`Landing`). Nothing here changes a row; the after-import step and the scan's listing read it.
  */
 
-/** For each media kind, the ids of the enabled instances of the card whose type keeps bytes and takes the kind. */
-export type Keepers = ReadonlyMap<MediaKind, readonly string[]>;
+/**
+ * The card's destinations that keep bytes. `kinds`: for each media kind, the ids of the enabled instances of the card whose type keeps
+ * bytes and takes the kind. `places`: whether an instance, by its config, places the card's sidecar `relpath` (`ExporterType.placesSidecar`,
+ * D47); false for a type that does not declare it.
+ */
+export interface Keepers {
+  readonly kinds: ReadonlyMap<MediaKind, readonly string[]>;
+  places(instanceId: string, relpath: string): boolean;
+}
 
 const MEDIA_KINDS: readonly MediaKind[] = ['photo', 'video', 'audio'];
 
 /** No instance keeps anything: every file stays. */
-export const NO_KEEPERS: Keepers = new Map();
+export const NO_KEEPERS: Keepers = { kinds: new Map(), places: () => false };
 
 /**
  * The card's keepers (R744): of its resolved enabled exporters (the per-card exporter selection applied, never the job's own list, which
@@ -31,7 +38,16 @@ export const NO_KEEPERS: Keepers = new Map();
  */
 export function keepersOf(instances: readonly ExporterInstance[], plugins: PluginRegistry): Keepers {
   const keeping = instances.filter((i) => plugins.exporters.get(i.type)?.keepsBytes === true);
-  return new Map(MEDIA_KINDS.map((kind) => [kind, instancesTaking(keeping, plugins, kind)]));
+  const byId = new Map(keeping.map((i) => [i.id, i]));
+  return {
+    kinds: new Map(MEDIA_KINDS.map((kind) => [kind, instancesTaking(keeping, plugins, kind)])),
+    places: (instanceId, relpath) => {
+      const instance = byId.get(instanceId);
+      const type = instance === undefined ? undefined : plugins.exporters.get(instance.type);
+      const config = type?.config.safeParse(instance?.config);
+      return config?.success === true && type?.placesSidecar?.(config.data, relpath) === true;
+    },
+  };
 }
 
 /** A file under a card, by the key of the dedupe index without the volume. */
@@ -59,7 +75,7 @@ export class Landing {
 
   /** The instances that must hold a file of `kind`; none: the file stays (R744). */
   private required(kind: MediaKind): readonly string[] {
-    return this.keepers.get(kind) ?? [];
+    return this.keepers.kinds.get(kind) ?? [];
   }
 
   /**
@@ -132,16 +148,18 @@ export class Landing {
     return ids;
   }
 
-  /** Whether every instance that keeps bytes and takes any of the clips' `kinds` placed the sidecar (R745). No clip kind: it stays. */
+  /**
+   * Whether every instance that keeps bytes, takes any of the clips' `kinds` and can place this sidecar under its config (D47) did place it
+   * (R745). An instance that cannot (Immich, restic, a Folder with `sidecars` off for a non-essential file, a drop-in that does not declare
+   * `placesSidecar`) does not count. No such instance, or no clip kind: the sidecar stays.
+   */
   sidecar(volumeId: string, f: LandingFile, kinds: readonly MediaKind[]): boolean {
-    const required = new Set(kinds.flatMap((kind) => this.required(kind)));
+    const required = new Set(kinds.flatMap((kind) => this.required(kind)).filter((id) => this.keepers.places(id, f.relpath)));
     if (required.size === 0) return false;
     const placed = this.placedSidecar(volumeId, f);
     return [...required].every((id) => placed.has(id));
   }
 }
-
-const PROVEN = (landed: boolean): { landed: boolean } => ({ landed });
 
 /** The kinds of the clips of `rows` a sidecar pairs with (the pairing table's stem keys). */
 function parentKinds(relpath: string, clips: ReadonlyMap<string, MediaKind[]>): MediaKind[] {
@@ -165,15 +183,15 @@ export function withLanding(db: Db, volumeId: string, rows: readonly JobFileRow[
   return rows.map((r) => {
     const { relpath, size, mtime, status, reason, checksum } = r;
     const base = { relpath, size, mtime, status, reason };
-    if (relpath === null || size === null || mtime === null) return { ...base, ...PROVEN(false) };
+    if (relpath === null || size === null || mtime === null) return { ...base, landed: false };
     const file = { relpath, size, mtime };
     const kind = mediaKindOf(relpath);
-    if (status === 'imported') return { ...base, ...PROVEN(landing.original(volumeId, file, kind)) };
+    if (status === 'imported') return { ...base, landed: landing.original(volumeId, file, kind) };
     if (status === 'skipped' && reason === 'already_imported') {
-      return { ...base, ...PROVEN(landing.original(volumeId, file, kind) || landing.twin(checksum, kind)) };
+      return { ...base, landed: landing.original(volumeId, file, kind) || landing.twin(checksum, kind) };
     }
-    if (status === 'skipped' && reason === 'duplicate') return { ...base, ...PROVEN(landing.twin(checksum, kind)) };
-    if (status === 'ignored' && reason === 'sidecar') return { ...base, ...PROVEN(landing.sidecar(volumeId, file, parentKinds(relpath, clips))) };
-    return { ...base, ...PROVEN(false) };
+    if (status === 'skipped' && reason === 'duplicate') return { ...base, landed: landing.twin(checksum, kind) };
+    if (status === 'ignored' && reason === 'sidecar') return { ...base, landed: landing.sidecar(volumeId, file, parentKinds(relpath, clips)) };
+    return { ...base, landed: false };
   });
 }

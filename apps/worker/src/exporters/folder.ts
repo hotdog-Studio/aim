@@ -391,8 +391,8 @@ interface SidecarCopy {
   readonly linked: boolean;
   /** Collects the source names of what was linked into place; they are removed once the whole export of the file has succeeded. */
   readonly removals: Removal[];
-  /** Collects the relpaths of the card's sidecars this export placed at the destination (`FileResult.sidecars`, D1, R745). */
-  readonly placed: string[];
+  /** Collects the card's sidecars this export placed at the destination, by relpath, with where each landed (`FileResult.sidecars`, D1, R745). */
+  readonly placed: Map<string, string>;
 }
 
 type CopyTarget = { kind: 'copy'; dest: string; replacing: boolean };
@@ -459,9 +459,9 @@ class FolderExport {
         // A hash match is this very file, so later instances read it there. A size-only match
         // (`verify: off`) may be another photo of that size: they keep reading the card's (R39).
         if (target.verified) file.path = target.dest;
-        const placed: string[] = [];
+        const placed = new Map<string, string>();
         const lost = await this.copySidecars({ file, src, dest: target.dest, suffix: collisionSuffix(dest, target.dest), place: 'exclusive', linked: false, removals: [], placed }, true);
-        const sidecars = placed.length > 0 ? { sidecars: placed } : {};
+        const sidecars = placed.size > 0 ? { sidecars: [...placed.keys()] } : {};
         if (lost !== undefined) return { file, status: 'failed', location: target.dest, error: lost, ...sidecars };
         return { file, status: 'skipped', location: target.dest, verified: target.verified, ...sidecars };
       }
@@ -582,10 +582,10 @@ class FolderExport {
     fillHashes(file, hashes);
     file.path = dest;
     const removals: Removal[] = [];
-    const placed: string[] = [];
+    const placed = new Map<string, string>();
     const lost = await this.copySidecars({ file, src, dest, suffix, place, linked, removals, placed });
     if (this.cfg.write_manifest) await this.writeManifest(dest, hashes.xxh128, replacing);
-    const sidecars = placed.length > 0 ? { sidecars: placed } : {};
+    const sidecars = placed.size > 0 ? { sidecars: [...placed.keys()] } : {};
     // The clip is on disk but incomplete without its essential files: failed for this instance, and a retry copies them (R520).
     if (lost !== undefined) return { file, status: 'failed', location: dest, error: lost, ...sidecars };
     // Everything of this file's export has succeeded: only now does the drop folder lose the names it linked from (R706).
@@ -706,6 +706,11 @@ class FolderExport {
       // What a transform made for the file always follows it, whatever the option says (R537); it never fails the clip.
       ...(at.file.derivedSidecars ?? []).map((from) => this.copyDerivedSidecar(from, at, again)),
     ]);
+    // A card sidecar and a transform's sidecar written to one name (collision overwrite writes both, the last rename wins): the card's bytes
+    // may be gone from the destination, so it is not reported placed and stays in the drop folder (M3, D1).
+    for (const [relpath, landedAt] of at.placed) {
+      if (this.derivedPlaced.has(landedAt.toLowerCase())) at.placed.delete(relpath);
+    }
     return lost.find((message) => message !== undefined);
   }
 
@@ -753,7 +758,7 @@ class FolderExport {
         ({ path: landedAt, placed: wasPlaced } = await copySidecarFrom(from, to, how, at.removals));
       });
       this.sidecarCopies?.set(landedAt, at.file);
-      if (wasPlaced) at.placed.push(relpath);
+      if (wasPlaced) at.placed.set(relpath, landedAt);
       return undefined;
     } catch (err) {
       const message = `Sidecar ${relpath} not copied: ${messageOf(err)}`;
@@ -857,6 +862,8 @@ export const folderExporter: ExporterType<typeof FolderConfigSchema> = {
   producesLocalCopy: true,
   // The copy is the file's own bytes (D1): the after-import step may take the original once every such destination has it.
   keepsBytes: true,
+  // The sidecars `copySidecars` copies: the essential ones always, the rest with `sidecars` or `copy_all_files` (D47).
+  placesSidecar: (config, relpath) => isEssentialSidecar(relpath) || copiesSidecars(config),
   takes: ['photo', 'video', 'audio'],
   supportsTest: true,
   validate: rootFieldProblems,

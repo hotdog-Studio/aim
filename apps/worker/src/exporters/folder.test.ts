@@ -532,6 +532,22 @@ describe('export', () => {
         expect(result?.sidecars ?? []).toEqual([]);
       });
 
+      it('does not list a card sidecar whose name a transform’s sidecar also takes under collision overwrite: one of them is overwritten (M3)', async () => {
+        const XMP_NAME = 'DCIM/100MSDCF/DSC04512.xmp';
+        await cardFile(XMP_NAME, '<camera/>');
+        const made = path.join(dir, 'work', 'DSC04512.xmp');
+        await mkdir(path.dirname(made), { recursive: true });
+        await writeFile(made, '<stamp/>');
+        // The destination already holds another version of the clip, so the new copy replaces it and its sidecars are written in replace mode.
+        await runExport({ sidecars: true, collision: 'overwrite' }, [await cardFile(ARW, 'first')]);
+        const clip = await cardFile(ARW, 'second, longer', { sidecars: [XMP_NAME], derivedSidecars: [made] });
+        const [result] = await runExport({ sidecars: true, collision: 'overwrite' }, [clip]);
+        expect(result?.status).toBe('done');
+        // Whichever write came last, the card's bytes may not be what is at that name, so the card sidecar is not reported placed.
+        expect(result?.sidecars ?? []).toEqual([]);
+        expect(['<camera/>', '<stamp/>']).toContain(await text(dated('DSC04512.xmp')));
+      });
+
       it('lists none when the file was imported before and the sidecar is found there (only a copy this run made counts)', async () => {
         await cardFile(XMP, XMP);
         const file = await cardFile(ARW, 'raw', { sidecars: [XMP] });

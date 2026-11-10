@@ -1,6 +1,6 @@
 // A drop folder's move/delete step takes a file only when its own bytes landed at every enabled destination of the card that keeps
 // bytes and takes its kind (D1, R744). Each case runs the real pipeline: a drop folder, a job, the exporters and the step.
-import { appendFile, copyFile, mkdir, readFile, readdir, stat, utimes, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, mkdir, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
@@ -67,6 +67,22 @@ const joiner: TransformerType = {
       const out = path.join(ctx.workDir, 'joined.mp4');
       await writeFile(out, Buffer.concat(await Promise.all(files.map((x) => readFile(x.path)))));
       yield { path: out, relpath: files[0]!.relpath, variant: 'merged' } as MediaFile;
+    },
+  }),
+};
+
+/** A destination that keeps the clip's bytes (a vault) but places no card sidecar: it declares no `placesSidecar`, as Immich and restic do not. */
+const archive: ExporterType = {
+  pluginKind: 'exporter',
+  typeId: 'archive',
+  displayName: 'Archive',
+  config: z.object({}),
+  keepsBytes: true,
+  takes: ['photo', 'video', 'audio'],
+  create: () => ({
+    validate: async () => [],
+    export: async function* (files) {
+      for (const file of files) yield { file, status: 'done' as const, location: `archive://${file.relpath}` };
     },
   }),
 };
@@ -156,6 +172,7 @@ describe('the step takes only what landed at every destination that keeps bytes 
     worker.plugins.register(replacer);
     worker.plugins.register(joiner);
     worker.plugins.register(flaky);
+    worker.plugins.register(archive);
   }, 60_000);
 
   afterAll(async () => {
@@ -164,7 +181,7 @@ describe('the step takes only what landed at every destination that keeps bytes 
 
   it('C1-01: leaves a sidecar the Folder exporter never copied (its sidecars option is off), takes the clip', { timeout: 40_000 }, async () => {
     configure([folder('nas', nas)]);
-    const { job } = await imported('sidecar-off', async (dir) => {
+    const { id, job } = await imported('sidecar-off', async (dir) => {
       await writeFile(path.join(dir, 'REC001.xmp'), '<x:xmpmeta/>');
     });
     expect(job).toMatchObject({ status: 'success', files_done: 1 });
@@ -172,7 +189,7 @@ describe('the step takes only what landed at every destination that keeps bytes 
     expect(await tree(nas)).toContain('2026/2026-10-23/REC001.MP4');
     expect(await tree(nas)).not.toContain('2026/2026-10-23/REC001.xmp');
     expect(stepLine(job.id)).toContain('1 kept (not at every destination)');
-    expect(worker.db.select().from(sidecarCopies).all()).toEqual([]);
+    expect(worker.db.select().from(sidecarCopies).all().filter((r) => r.volume_id === id)).toEqual([]);
   });
 
   it('C1-01: takes the sidecar with its clip when the Folder exporter copied it, and records what it placed', { timeout: 40_000 }, async () => {
@@ -189,12 +206,82 @@ describe('the step takes only what landed at every destination that keeps bytes 
     expect(job).toMatchObject({ files_done: 1, files_ignored: 1 });
   });
 
-  it('C1-01: with two Folder instances, a sidecar only one of them copies stays', { timeout: 40_000 }, async () => {
+  it('D47: with two Folder instances, only the one with sidecars on counts for a sidecar: the other cannot place it', { timeout: 40_000 }, async () => {
     configure([folder('nas', nas, { sidecars: true }), folder('backup', backup, { sidecars: false }, 1)]);
-    await imported('sidecar-one-of-two', async (dir) => {
+    const { job } = await imported('sidecar-one-capable', async (dir) => {
       await writeFile(path.join(dir, 'REC001.xmp'), '<x:xmpmeta/>');
     });
-    expect(await left('sidecar-one-of-two')).toEqual(['sidecar-one-of-two/REC001.xmp']);
+    expect(await left('sidecar-one-capable')).toEqual([]);
+    expect(stepLine(job.id)).not.toContain('kept');
+    // The clip is at both destinations, the sidecar at the one that places sidecars.
+    expect((await tree(backup)).some((f) => f.endsWith('.xmp'))).toBe(false);
+    expect((await tree(nas)).some((f) => f.endsWith('.xmp'))).toBe(true);
+  });
+
+  it('D47: a destination that keeps the clip but places no card sidecar (an archive) does not hold the sidecar back', { timeout: 40_000 }, async () => {
+    configure([folder('nas', nas, { sidecars: true }), instance('vault', 'archive', 1)]);
+    const { job } = await imported('sidecar-archive', async (dir) => {
+      await writeFile(path.join(dir, 'REC001.xmp'), '<x:xmpmeta/>');
+    });
+    expect(await left('sidecar-archive')).toEqual([]);
+    expect(stepLine(job.id)).not.toContain('kept');
+  });
+
+  it('D47: with no instance able to place the sidecar (an archive alone), the clip goes and the sidecar stays', { timeout: 40_000 }, async () => {
+    configure([instance('vault', 'archive', 0)]);
+    const { job } = await imported('sidecar-archive-only', async (dir) => {
+      await writeFile(path.join(dir, 'REC001.xmp'), '<x:xmpmeta/>');
+    });
+    expect(await left('sidecar-archive-only')).toEqual(['sidecar-archive-only/REC001.xmp']);
+    expect(stepLine(job.id)).toContain('1 kept (not at every destination)');
+  });
+
+  it('C1-01: a default Folder takes the RAW and leaves its voice memo and edits; with sidecars on all three go', { timeout: 60_000 }, async () => {
+    const photoCard = (name: string) => async (dir: string): Promise<void> => {
+      await rm(path.join(dir, 'REC001.MP4'));
+      // Not a real RAW: its capture date falls back to the file's time, which is all the layout needs.
+      const raw = path.join(dir, 'DSCF0001.RAF');
+      await writeFile(raw, `raw bytes of ${name}`);
+      await utimes(raw, NEWCOMER_AT, NEWCOMER_AT);
+      await writeFile(path.join(dir, 'DSCF0001.WAV'), `memo ${name}`);
+      await writeFile(path.join(dir, 'DSCF0001.xmp'), '<x:xmpmeta/>');
+    };
+    const drop = async (name: string): Promise<{ job: JobRow }> => {
+      const id = dropVolumeId(name);
+      const plug = await stageCard(fixtureCard('nodcim'), path.join(dropDir, name), photoCard(name));
+      await plug();
+      await walk();
+      const patched = await worker.send('PATCH', `/volumes/${id}`, { rules: { after_import: 'delete' } });
+      expect(patched.status, await patched.clone().text()).toBe(200);
+      await settle();
+      return { job: await worker.finishedJob(id, 1) };
+    };
+    configure([folder('nas', nas)]);
+    const off = await drop('raf-off');
+    expect(off.job).toMatchObject({ status: 'success', files_done: 1 });
+    expect(await left('raf-off')).toEqual(['raf-off/DSCF0001.WAV', 'raf-off/DSCF0001.xmp']);
+    expect(stepLine(off.job.id)).toContain('2 kept (not at every destination)');
+
+    configure([folder('nas', nas, { sidecars: true })]);
+    const on = await drop('raf-on');
+    expect(on.job).toMatchObject({ status: 'success', files_done: 1 });
+    expect(await left('raf-on')).toEqual([]);
+  });
+
+  it('R744: a per-card exporter selection decides the destinations: a file is taken once the selected instances have it', { timeout: 40_000 }, async () => {
+    configure([folder('nas', nas), folder('backup', backup, {}, 1)]);
+    const { id, job } = await imported('selected', undefined, { exporters: ['nas'] });
+    expect(job).toMatchObject({ status: 'success', files_done: 1 });
+    expect(await left('selected')).toEqual([]);
+    expect(worker.db.select().from(jobFiles).all().filter((r) => r.job_id === job.id).length).toBe(1);
+    expect(id).toBe(dropVolumeId('selected'));
+  });
+
+  it('R744: a disabled instance is not a destination: the file is taken once the enabled ones have it', { timeout: 40_000 }, async () => {
+    configure([folder('nas', nas), { ...folder('backup', backup, {}, 1), enabled: false }]);
+    const { job } = await imported('disabled');
+    expect(job).toMatchObject({ status: 'success', files_done: 1 });
+    expect(await left('disabled')).toEqual([]);
   });
 
   it('C2-01, R744: a card whose only destination keeps no copy keeps every file, and the log says so', { timeout: 40_000 }, async () => {

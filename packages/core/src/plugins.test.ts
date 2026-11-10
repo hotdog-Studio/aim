@@ -53,6 +53,10 @@ describe('plugin type guards', () => {
     expect(isExporterType({ ...exporter, keepsBytes: false })).toBe(true);
     expect(isExporterType({ ...exporter, keepsBytes: 'yes' })).toBe(false);
   });
+  it('accepts an exporter type that declares placesSidecar as a function, and refuses any other value (D47)', () => {
+    expect(isExporterType({ ...exporter, placesSidecar: () => true })).toBe(true);
+    expect(isExporterType({ ...exporter, placesSidecar: true })).toBe(false);
+  });
   it('checks pluginKind per guard', () => {
     expect(isTransformerType(exporter)).toBe(false);
     expect(isNotifierType({ ...exporter, pluginKind: 'notifier' })).toBe(true);
