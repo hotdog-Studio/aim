@@ -144,6 +144,13 @@ describe('immichExporter', () => {
     expect(ImmichConfigSchema.safeParse({ url: BASE, api_key: '' }).success).toBe(false);
   });
 
+  it('refuses a user name or password in the URL and a line break in the key, both of which fetch repeats in its error (C3-05)', () => {
+    const issues = (config: object) => ImmichConfigSchema.safeParse(config).error?.issues.map((i) => i.message);
+    expect(issues({ url: 'https://user:s3cret@photos.example', api_key: KEY })).toEqual(['Leave the user name and password out of the address']);
+    expect(issues({ url: BASE, api_key: 'secret\nkey' })).toEqual(['Not a valid header value']);
+    expect(ImmichConfigSchema.parse({ url: BASE, api_key: ' key\n' }).api_key).toBe('key');
+  });
+
   it('is registered as a built-in whose API key is a secret', () => {
     const reg = builtinRegistry();
     const immich = reg.describe().find((d) => d.kind === 'exporter' && d.typeId === 'immich');
@@ -597,6 +604,8 @@ describe('validate', () => {
     const problems = await exporter.validate();
     expect(problems).toHaveLength(2);
     expect(problems[0]).toContain('not a url');
+    const login = await immichExporter.create('immich-test', { ...ImmichConfigSchema.parse({ url: BASE, api_key: KEY }), url: 'http://bob:s3cret@[' }).validate();
+    expect(login.join(' ')).not.toContain('s3cret');
     expect(problems[1]).toContain('API key');
   });
 });

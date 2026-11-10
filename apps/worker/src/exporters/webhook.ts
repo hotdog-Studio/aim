@@ -2,6 +2,8 @@ import { createHmac } from 'node:crypto';
 import { z } from 'zod';
 import type { ExportContext, Exporter, ExporterType, FileResult, MediaFile, TestResult } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
+import { httpUrl } from '../http-url.ts';
+import { HeaderValueSchema } from '../notifiers/http.ts';
 import { postJson } from './http.ts';
 import type { HttpAnswer } from './http.ts';
 import { buildManifest, sampleManifest } from './manifest-data.ts';
@@ -10,19 +12,10 @@ import type { JobManifest } from './manifest-data.ts';
 /** The Test button answers within the web app's 30 s; the request gives up a little before it. */
 const TEST_TIMEOUT_CAP_S = 25;
 
-/** An address that does not parse is the URL check's to refuse, not this one's. */
-const hasNoCredentials = (url: string): boolean => {
-  if (!URL.canParse(url)) return true;
-  const parsed = new URL(url);
-  return parsed.username === '' && parsed.password === '';
-};
-
 export const WebhookConfigSchema = z.object({
-  url: z
-    .url({ protocol: /^https?$/ })
-    .refine(hasNoCredentials, 'Leave the user name and password out of the address; use the bearer token')
+  url: httpUrl('Leave the user name and password out of the address; use the bearer token')
     .meta({ title: 'URL', description: 'Where the job manifest is posted, http or https' }),
-  token: z.string().optional().meta({ secret: true, title: 'Bearer token', description: 'Sent as Authorization: Bearer <token> when set' }),
+  token: HeaderValueSchema.optional().meta({ secret: true, title: 'Bearer token', description: 'Sent as Authorization: Bearer <token> when set' }),
   secret: z
     .string()
     .optional()

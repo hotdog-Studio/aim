@@ -117,6 +117,16 @@ describe('postJson', () => {
     expect((again as Error).message).toBe('request aborted');
   });
 
+  it('never repeats a user name or password of the address in its error (C3-05)', async () => {
+    // Node's fetch refuses an address with credentials and names the whole address in its error.
+    for (const run of [() => postJson('http://bob:s3cret@receiver.test/in', '{}', { timeoutMs: 5_000 }), () => getJson('http://bob:s3cret@receiver.test/in', { timeoutMs: 5_000 })]) {
+      const err = (await run().catch((e: unknown) => e)) as Error;
+      expect(err).toBeInstanceOf(Error);
+      expect(err.message).not.toContain('s3cret');
+      expect(err.message).not.toContain('bob');
+    }
+  });
+
   it('throws a plain error for a network failure, without the address', async () => {
     server.use(http.post(URL_, () => HttpResponse.error()));
     const err = (await postJson(URL_, '{}', { timeoutMs: 5_000 }).catch((e: unknown) => e)) as Error;

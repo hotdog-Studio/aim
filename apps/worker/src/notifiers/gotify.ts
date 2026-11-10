@@ -1,9 +1,10 @@
 import { z } from 'zod';
 import type { NotifyMessage } from '@aim/core/plugins';
+import { httpUrl } from '../http-url.ts';
 import { HeaderValueSchema, httpNotifier, joinUrl, sendJson } from './http.ts';
 
 export const GotifyConfigSchema = z.object({
-  server: z.url({ protocol: /^https?$/ }),
+  server: httpUrl(),
   app_token: HeaderValueSchema.min(1).meta({ secret: true }),
   priority_default: z.number().int().default(5),
   priority_problem: z.number().int().default(8),

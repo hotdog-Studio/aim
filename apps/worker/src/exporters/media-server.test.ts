@@ -6,10 +6,12 @@ import { setupServer } from 'msw/node';
 import { z } from 'zod';
 import { takesOf } from '@aim/core/plugins';
 import type { Exporter, FileResult, MediaFile } from '@aim/core/plugins';
+import { AppSettingsSchema } from '@aim/core/settings';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
 import { fakeEmbyFamily, fakePlex } from '../../test/msw/media-server.ts';
 import type { FakeMediaServer } from '../../test/msw/media-server.ts';
+import { CONFIG_DIR_REFUSED } from './folder.ts';
 import { MediaServerConfigSchema, isUnderAny, mediaServerExporter, staticFolder } from './media-server.ts';
 
 const KEY = 'sekrit-api-key-0042';
@@ -156,6 +158,33 @@ describe('the config', () => {
     expect(MediaServerConfigSchema.safeParse({ server: 'plex', url: 'http://x.lan' }).success).toBe(false);
     expect(MediaServerConfigSchema.safeParse({ server: 'kodi', url: 'http://x.lan', api_key: 'k' }).success).toBe(false);
     expect(MediaServerConfigSchema.safeParse({ server: 'plex', url: 'ftp://x.lan', api_key: 'k' }).success).toBe(false);
+  });
+
+  it('refuses a root, a videos root and an audio root inside the config folder, at the field, and at job start (D12, C3-08)', async () => {
+    const configDir = await tempDir('aim-media-config-');
+    vi.stubEnv('AIM_CONFIG_DIR', configDir);
+    try {
+      const inside = path.join(configDir, 'scripts');
+      const parse = (extra: object) => MediaServerConfigSchema.parse({ server: 'plex', url: 'http://x.lan', api_key: 'k', library: '7', ...extra });
+      const settings = AppSettingsSchema.parse({});
+      const aside = path.join(configDir, '..', 'aim-media-outside');
+      expect(await mediaServerExporter.validate!(parse({ root: aside }), settings)).toEqual([]);
+      expect(await mediaServerExporter.validate!(parse({ root: inside, videos_root: inside, audio_root: configDir }), settings)).toEqual([
+        { path: 'root', message: CONFIG_DIR_REFUSED },
+        { path: 'videos_root', message: CONFIG_DIR_REFUSED },
+        { path: 'audio_root', message: CONFIG_DIR_REFUSED },
+      ]);
+      expect(await mediaServerExporter.create('m', parse({ root: inside })).validate(ctx)).toEqual([CONFIG_DIR_REFUSED]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('refuses a login in the URL and a line break in the key (C3-05)', () => {
+    const issues = (extra: object) => MediaServerConfigSchema.safeParse({ server: 'plex', url: 'http://x.lan', api_key: 'k', ...extra }).error?.issues.map((i) => i.message);
+    expect(issues({ url: 'http://bob:s3cret@plex.lan:32400' })).toEqual(['Leave the user name and password out of the address']);
+    expect(issues({ api_key: 'key\nx' })).toEqual(['Not a valid header value']);
+    expect(MediaServerConfigSchema.parse({ server: 'plex', url: 'http://x.lan', api_key: ' k\n' }).api_key).toBe('k');
   });
 
   it("is the Folder exporter's fields without its manifest, ASC MHL and whole-card options, and keeps the layout check", () => {

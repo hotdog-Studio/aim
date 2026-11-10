@@ -1,9 +1,10 @@
 import { z } from 'zod';
 import type { NotifyMessage } from '@aim/core/plugins';
+import { httpUrl } from '../http-url.ts';
 import { HeaderRecordSchema, httpNotifier, sendJson } from './http.ts';
 
 export const WebhookConfigSchema = z.object({
-  url: z.url({ protocol: /^https?$/ }),
+  url: httpUrl(),
   method: z.enum(['POST', 'PUT']).default('POST'),
   headers: HeaderRecordSchema.default({}).meta({ secret: true }),
   raw_json: z.boolean().default(false),

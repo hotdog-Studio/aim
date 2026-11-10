@@ -58,8 +58,10 @@ export interface HttpRequest {
 }
 
 /**
- * Sends one request; a non-2xx answer throws `<status> <statusText>`. The answer's body is read to
- * the end so the connection is released, and not used: once a 2xx came, the message was
+ * Sends one request; a non-2xx answer throws `<status> <statusText>`. A redirect is not followed (C3-02, as for the exporters, R590):
+ * fetch would re-send a 301/302/303 answer to a POST as a body-less GET that passes `res.ok`, recorded as delivered, and would carry
+ * a custom header (`X-Gotify-Key`, a webhook's own) to another origin. A 3xx fails and tells the user to set the final address.
+ * The answer's body is read to the end so the connection is released, and not used: once a 2xx came, the message was
  * delivered, so a body that breaks off is no failure, and no retry pushes it twice.
  */
 export async function sendRequest(url: string, req: HttpRequest): Promise<void> {
@@ -68,11 +70,14 @@ export async function sendRequest(url: string, req: HttpRequest): Promise<void> 
     method: req.method,
     headers,
     body: req.body,
+    redirect: 'manual',
     signal: AbortSignal.timeout(req.timeoutMs ?? REQUEST_TIMEOUT_MS),
   });
   // The timeout covers the body too; whatever it ends with, the status has decided.
   await res.arrayBuffer().catch(() => undefined);
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+  const status = `${res.status} ${res.statusText}`.trim();
+  if (res.status >= 300 && res.status < 400) throw new Error(`${status} — set the final address`);
+  if (!res.ok) throw new Error(status);
 }
 
 /**

@@ -1,9 +1,10 @@
 import { z } from 'zod';
 import type { NotifyMessage } from '@aim/core/plugins';
+import { httpUrl } from '../http-url.ts';
 import { HeaderValueSchema, httpNotifier, joinUrl, sendRequest } from './http.ts';
 
 export const NtfyConfigSchema = z.object({
-  server: z.url({ protocol: /^https?$/ }).default('https://ntfy.sh'),
+  server: httpUrl().default('https://ntfy.sh'),
   topic: z.string().min(1),
   token: HeaderValueSchema.optional().meta({ secret: true }),
 });

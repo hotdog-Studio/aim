@@ -79,6 +79,16 @@ export function underAllowedRoots(abs: string, roots: string[]): boolean {
   });
 }
 
+/**
+ * Whether the absolute path `abs` is the config folder (`AIM_CONFIG_DIR`, `/config` when unset) or lies below it, on real paths like
+ * `underAllowedRoots`. A path that cannot be resolved is not reported as inside: the roots policy is not this check's to enforce (D12).
+ */
+export function underConfigDir(abs: string, env: NodeJS.ProcessEnv): boolean {
+  const real = realPathOf(abs);
+  const base = realPathOf(env.AIM_CONFIG_DIR ?? '/config');
+  return real !== undefined && base !== undefined && isWithin(real, base);
+}
+
 const codeOf = (e: unknown): string | undefined => (e as NodeJS.ErrnoException | undefined)?.code;
 const isMissing = (e: unknown): boolean => codeOf(e) === 'ENOENT' || codeOf(e) === 'ENOTDIR';
 const isDenied = (e: unknown): boolean => codeOf(e) === 'EACCES' || codeOf(e) === 'EPERM';

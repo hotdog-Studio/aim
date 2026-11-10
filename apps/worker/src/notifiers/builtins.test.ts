@@ -32,7 +32,7 @@ afterAll(() => server.close());
 
 let requests: Captured[];
 /** The mock server's answer; with `brokenBody` its body breaks off before the first byte. */
-let answer: { status: number; statusText: string; brokenBody?: boolean };
+let answer: { status: number; statusText: string; brokenBody?: boolean; headers?: Record<string, string> };
 
 /** A body whose read fails, as a connection reset after the status line would. */
 const brokenBody = () =>
@@ -168,6 +168,16 @@ describe('built-in notifiers', () => {
     expect(WebhookConfigSchema.safeParse({ url: 'http://ha.lan/hook' }).success).toBe(true);
   });
 
+  it('refuse a user name or password in the address, which fetch would echo into the log and the stored error (C3-05)', () => {
+    const userinfo = 'https://user:s3cret@ntfy.test/';
+    const failure = (r: { error?: { issues: Array<{ message: string }> } }) => r.error?.issues.map((i) => i.message);
+    const expected = ['Leave the user name and password out of the address'];
+    expect(failure(NtfyConfigSchema.safeParse({ server: userinfo, topic: 'aim' }))).toEqual(expected);
+    expect(failure(GotifyConfigSchema.safeParse({ server: userinfo, app_token: 'A' }))).toEqual(expected);
+    expect(failure(WebhookConfigSchema.safeParse({ url: 'https://user@hooks.test/x' }))).toEqual(expected);
+    expect(NtfyConfigSchema.safeParse({ server: 'https://ntfy.test/me@home', topic: 'aim' }).success).toBe(true);
+  });
+
   it('trim a token, an app token and header values, and refuse one with a control character inside', () => {
     expect(NtfyConfigSchema.parse({ topic: 'aim', token: ' tk_secret\n' }).token).toBe('tk_secret');
     expect(GotifyConfigSchema.parse({ server: GOTIFY, app_token: 'app-token\r\n' }).app_token).toBe('app-token');
@@ -218,6 +228,30 @@ describe('built-in notifiers', () => {
     answer = { status: 200, statusText: 'OK', brokenBody: true };
     await expect(make().send(PROBLEM)).resolves.toBeUndefined();
     expect(requests).toHaveLength(1);
+  });
+
+  it.each([
+    ['ntfy', () => ntfy({ server: NTFY, topic: 'aim' })],
+    ['gotify', () => gotify()],
+    ['webhook', () => webhook()],
+  ])('%s: a redirect is a failure that names the final address, and is never followed (C3-02)', async (_name, make) => {
+    // Followed, a 301 would turn the POST into a body-less GET that counts as delivered, and a custom header would go to the other origin.
+    server.use(
+      http.all('https://elsewhere.test/*', async ({ request }) => {
+        requests.push({ method: request.method, url: request.url, headers: Object.fromEntries(request.headers), body: await request.text() });
+        return new HttpResponse('{}');
+      }),
+    );
+    answer = { status: 301, statusText: 'Moved Permanently', headers: { location: 'https://elsewhere.test/final' } };
+    await expect(make().send(PROBLEM)).rejects.toThrow(new Error('301 Moved Permanently — set the final address'));
+    expect(requests.map((r) => r.url)).not.toContain('https://elsewhere.test/final');
+    expect(requests).toHaveLength(1);
+    await expect(make().test()).resolves.toEqual({ ok: false, message: '301 Moved Permanently — set the final address' });
+  });
+
+  it.each([302, 303, 307, 308])('a %i answer fails the same way', async (status) => {
+    answer = { status, statusText: 'Redirect', headers: { location: 'https://elsewhere.test/final' } };
+    await expect(webhook().send(PROBLEM)).rejects.toThrow(new Error(`${status} Redirect — set the final address`));
   });
 
   it('a non-2xx whose body breaks off still rejects with its status', async () => {

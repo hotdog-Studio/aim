@@ -227,6 +227,11 @@ describe('the webhook exporter: its config, validate and Test button', () => {
     expect(webhookExporter.config.safeParse({ url }).success).toBe(false);
   });
 
+  it('trims the bearer token and refuses one with a line break, which fetch would repeat in its error (C3-05)', () => {
+    expect(webhookExporter.config.parse({ url: URL_, token: ' tok\n' }).token).toBe('tok');
+    expect(webhookExporter.config.safeParse({ url: URL_, token: 'tok\nen' }).success).toBe(false);
+  });
+
   it('keeps the timeout between 5 and 300 s', () => {
     expect([4, 5, 300, 301].map((timeout_s) => webhookExporter.config.safeParse({ url: URL_, timeout_s }).success)).toEqual([false, true, true, false]);
   });

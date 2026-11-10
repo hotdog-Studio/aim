@@ -6,9 +6,10 @@ import { FolderLayoutSchema, cardRootFor, keepsCardTree, refineLayout, resolvePa
 import type { MediaKind } from '@aim/core/media';
 import { formatBytes } from '@aim/core/notifications';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
-import type { ExportContext, ExporterType, FileResult, MediaFile, TestResult } from '@aim/core/plugins';
+import type { ExportContext, ExporterType, FileResult, MediaFile, SourceConfigProblem, TestResult } from '@aim/core/plugins';
 import type { ExporterInstance } from '@aim/core/settings';
 import { messageOf } from '../errors.ts';
+import { underConfigDir } from '../fsdirs.ts';
 import { freeBytes, isMountpoint } from '../fsutil.ts';
 import { hashFile, hashingCopy, hashingLink, isDestinationTaken, isLinkRefused, isSourceError, markSourceError, partPathFor } from '../hash.ts';
 import type { CopyHashes, CopyOptions, LinkOptions } from '../hash.ts';
@@ -96,6 +97,20 @@ function labelledRoots(cfg: FolderConfig): Array<{ root: string; label?: 'videos
 
 const rootsOf = (cfg: FolderConfig): string[] => labelledRoots(cfg).map((r) => r.root);
 
+/** What a root under the config folder is told (D12, C3-08): the files beside `aim.db` and `scripts/` are AIM's own. */
+export const CONFIG_DIR_REFUSED = "Must not be inside AIM's config folder (AIM_CONFIG_DIR), which holds the database, the settings and the scripts";
+
+const insideConfigDir = (root: string): boolean => underConfigDir(path.resolve(root), process.env);
+
+/**
+ * Save-time check of a Folder-shaped config (the Folder and Media server types, D12): `root`, `videos_root` and `audio_root` are
+ * not the config folder or inside it. The roots policy (`AIM_ALLOWED_ROOTS`) is not asked of them. Each field is judged on its own.
+ */
+export function rootFieldProblems(cfg: Pick<FolderConfig, 'root' | 'videos_root' | 'audio_root'>): SourceConfigProblem[] {
+  const fields = [['root', cfg.root], ['videos_root', optionalRoot(cfg.videos_root)], ['audio_root', optionalRoot(cfg.audio_root)]] as const;
+  return fields.flatMap(([field, value]) => (value !== undefined && insideConfigDir(value) ? [{ path: field, message: CONFIG_DIR_REFUSED }] : []));
+}
+
 /** The roots (videos and audio roots included) of the enabled folder instances, each once; a config that does not parse has none. */
 export function folderRoots(instances: ExporterInstance[]): string[] {
   const roots = instances
@@ -120,6 +135,8 @@ export function cardRootOf(cfg: FolderConfig, ctx: Pick<ExportContext, 'tokenCon
 
 /** Why `root` cannot take files, or undefined. A missing root is created when `create_root` is on. */
 async function rootProblem(root: string, cfg: FolderConfig): Promise<string | undefined> {
+  // Before anything is created or written there: job start and Test arrive here too (D12).
+  if (insideConfigDir(root)) return CONFIG_DIR_REFUSED;
   try {
     const st = await statOrUndefined(root);
     if (st === undefined) {
@@ -831,6 +848,7 @@ export const folderExporter: ExporterType<typeof FolderConfigSchema> = {
   producesLocalCopy: true,
   takes: ['photo', 'video', 'audio'],
   supportsTest: true,
+  validate: rootFieldProblems,
   create: (_instanceId, given) => {
     const config = normalised(given);
     // The sidecars this job copied (their destination and clip), which the generation lists beside the clips' own results.

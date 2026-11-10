@@ -14,7 +14,8 @@ import { commandExists, run } from '../sys.ts';
 import { appendGeneration, c4Of } from './ascmhl.ts';
 import { claimedCount } from './claims.ts';
 import { writeProofs } from './folder-ascmhl.ts';
-import { FolderConfigSchema, SKIP_COLLISION_ERROR, cardRootOf, folderExporter, folderRoots, withSuffix } from './folder.ts';
+import { AppSettingsSchema } from '@aim/core/settings';
+import { CONFIG_DIR_REFUSED, FolderConfigSchema, SKIP_COLLISION_ERROR, cardRootOf, folderExporter, folderRoots, withSuffix } from './folder.ts';
 
 // Pass-through spies: the serialisation test holds one generation write, and learns when a second job has hashed its file.
 vi.mock('./ascmhl.ts', async (importOriginal) => {
@@ -1209,6 +1210,65 @@ describe('validate', () => {
   it.runIf(posix)('reports a root that is not a mountpoint', async () => {
     await mkdir(root);
     expect(await validate({ require_mountpoint: true })).toEqual([`Root is not a mountpoint: ${root}`]);
+  });
+});
+
+describe('roots under the config folder (D12, C3-08)', () => {
+  let configDir: string;
+  beforeEach(async () => {
+    configDir = path.join(dir, 'config');
+    await mkdir(configDir, { recursive: true });
+    vi.stubEnv('AIM_CONFIG_DIR', configDir);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  const settings = AppSettingsSchema.parse({});
+  const problems = (config: Record<string, unknown>) => folderExporter.validate!(FolderConfigSchema.parse(config), settings);
+
+  it('refuses the config folder itself and any folder inside it, at the field, whatever AIM_ALLOWED_ROOTS says', async () => {
+    vi.stubEnv('AIM_ALLOWED_ROOTS', dir);
+    const inside = path.join(configDir, 'scripts');
+    expect(await problems({ root: configDir })).toEqual([{ path: 'root', message: CONFIG_DIR_REFUSED }]);
+    expect(await problems({ root: inside })).toEqual([{ path: 'root', message: CONFIG_DIR_REFUSED }]);
+    expect(await problems({ root: path.join(configDir, 'a', '..', 'b') })).toEqual([{ path: 'root', message: CONFIG_DIR_REFUSED }]);
+    expect(await problems({ root, videos_root: inside })).toEqual([{ path: 'videos_root', message: CONFIG_DIR_REFUSED }]);
+    expect(await problems({ root, audio_root: configDir })).toEqual([{ path: 'audio_root', message: CONFIG_DIR_REFUSED }]);
+    expect(await problems({ root: configDir, videos_root: inside, audio_root: inside })).toEqual([
+      { path: 'root', message: CONFIG_DIR_REFUSED },
+      { path: 'videos_root', message: CONFIG_DIR_REFUSED },
+      { path: 'audio_root', message: CONFIG_DIR_REFUSED },
+    ]);
+  });
+
+  it('accepts a root beside the config folder, one whose name only starts like it, and one outside AIM_ALLOWED_ROOTS (D12: no roots policy)', async () => {
+    vi.stubEnv('AIM_ALLOWED_ROOTS', path.join(dir, 'nowhere'));
+    expect(await problems({ root })).toEqual([]);
+    expect(await problems({ root: `${configDir}-backup` })).toEqual([]);
+    expect(await problems({ root, videos_root: path.join(dir, 'videos'), audio_root: path.join(dir, 'audio') })).toEqual([]);
+  });
+
+  it.skipIf(!posix)('judges the real path: a link into the config folder is inside it', async () => {
+    const link = path.join(dir, 'link');
+    await fs.promises.symlink(configDir, link);
+    expect(await problems({ root: path.join(link, 'x') })).toEqual([{ path: 'root', message: CONFIG_DIR_REFUSED }]);
+  });
+
+  it('defaults the config folder to /config when AIM_CONFIG_DIR is not set', async () => {
+    vi.stubEnv('AIM_CONFIG_DIR', undefined);
+    expect(await problems({ root: '/config/scripts' })).toEqual([{ path: 'root', message: CONFIG_DIR_REFUSED }]);
+  });
+
+  it('is checked again at job start and by Test, which neither create the folder nor write into it', async () => {
+    const inside = path.join(configDir, 'imports');
+    const exporter = exporterFor({ root: inside });
+    expect(await exporter.validate()).toEqual([CONFIG_DIR_REFUSED]);
+    expect(await exporter.test!()).toEqual({ ok: false, message: CONFIG_DIR_REFUSED });
+    expect(existsSync(inside)).toBe(false);
+    expect(await readdir(configDir)).toEqual([]);
+    // The videos root is held to it too.
+    expect(await exporterFor({ root, videos_root: inside }).validate()).toEqual([CONFIG_DIR_REFUSED]);
   });
 });
 

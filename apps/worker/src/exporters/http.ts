@@ -1,5 +1,6 @@
 import type { ReadableStreamReadResult } from 'node:stream/web';
 import { messageOf } from '../errors.ts';
+import { scrubUserinfo } from '../http-url.ts';
 import { headersOf } from '../notifiers/http.ts';
 
 /** What an exporter's request got back: the status line, the headers and the body as text. */
@@ -95,7 +96,8 @@ export async function httpRequest(method: 'GET' | 'POST', url: string, opts: Req
   } catch (e) {
     if (timeout.aborted) throw new Error(`request timed out after ${secondsOf(opts.timeoutMs)}`);
     if (opts.signal?.aborted === true) throw new Error('request aborted');
-    throw new Error(messageOf(e));
+    // An address with a login never gets here (the settings refuse it), but fetch's own error would repeat it whole (C3-05).
+    throw new Error(scrubUserinfo(messageOf(e)));
   }
 }
 

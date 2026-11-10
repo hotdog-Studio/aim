@@ -26,12 +26,15 @@ import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import type { ExportContext, ExporterType, FileResult, MediaFile, TestResult } from '@aim/core/plugins';
 import { asCompleted } from '../arrivals.ts';
 import { messageOf } from '../errors.ts';
+import { httpUrl, scrubUserinfo } from '../http-url.ts';
 import { hashFile } from '../hash.ts';
+import { HeaderValueSchema } from '../notifiers/http.ts';
 import { albumOf, immichApiUrl } from './immich-shared.ts';
 
 export const ImmichConfigSchema = z.object({
-  url: z.url({ protocol: /^https?$/ }),
-  api_key: z.string().min(1).meta({ secret: true }),
+  url: httpUrl(),
+  // A header value (x-api-key): trimmed, and with no line break, which fetch's Headers would repeat in its error (C3-05).
+  api_key: HeaderValueSchema.min(1).meta({ secret: true }),
   album_template: z.string().default(''),
   concurrency: z.number().int().min(1).max(16).default(4),
   visibility: z.enum(['timeline', 'archive']).default('timeline'),
@@ -153,8 +156,12 @@ function serverMessage(data: unknown): string | undefined {
   return Array.isArray(message) ? message.join('; ') : undefined;
 }
 
-/** A refused key; an HTTP error as its status and status text plus the server's message; else the error and its cause. */
+/** A refused key; an HTTP error as its status and status text plus the server's message; else the error and its cause, without a login the address held. */
 function describeError(err: unknown): string {
+  return scrubUserinfo(describedError(err));
+}
+
+function describedError(err: unknown): string {
   if (isUnauthorized(err)) return INVALID_KEY;
   if (isHttpError(err)) {
     const head = `HTTP ${err.status} ${STATUS_CODES[err.status] ?? 'Error'}`;
@@ -297,7 +304,7 @@ function uploadBody(file: MediaFile): UploadBody {
 /** The URL and key checks both Immich exporters make in validate(); never contacts the server. */
 export function validateImmich(cfg: ImmichConfig): Promise<string[]> {
   const problems: string[] = [];
-  if (!URL.canParse(cfg.url)) problems.push(`Immich URL does not parse: ${cfg.url}`);
+  if (!URL.canParse(cfg.url)) problems.push(`Immich URL does not parse: ${scrubUserinfo(cfg.url)}`);
   if (cfg.api_key.trim() === '') problems.push('The Immich API key is empty');
   return Promise.resolve(problems);
 }

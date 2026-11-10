@@ -3,8 +3,9 @@ import { z } from 'zod';
 import { refineLayout } from '@aim/core/layout';
 import type { ExportContext, Exporter, ExporterType, FileResult, MediaFile, TestOption, TestResult } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
-import { joinUrl } from '../notifiers/http.ts';
-import { FolderConfigSchema, folderExporter } from './folder.ts';
+import { httpUrl } from '../http-url.ts';
+import { HeaderValueSchema, joinUrl } from '../notifiers/http.ts';
+import { FolderConfigSchema, folderExporter, rootFieldProblems } from './folder.ts';
 import { getJson, httpRequest } from './http.ts';
 import type { HttpAnswer, JsonAnswer } from './http.ts';
 
@@ -17,15 +18,12 @@ const FOLDER_SHAPE = z.object(FolderConfigSchema.shape).omit(FOLDER_ONLY).shape;
 export const MediaServerConfigSchema = z
   .object({
     server: z.enum(['jellyfin', 'emby', 'plex']).meta({ title: 'Server', description: 'Which media server answers at the address' }),
-    url: z.url({ protocol: /^https?$/ }).meta({ title: 'URL', description: 'Where the server answers, such as http://jellyfin.lan:8096 or http://plex.lan:32400' }),
-    api_key: z
-      .string()
-      .min(1)
-      .meta({
-        secret: true,
-        title: 'API key',
-        description: 'Jellyfin and Emby: a key from the Dashboard (Advanced, API Keys). Plex: your X-Plex-Token',
-      }),
+    url: httpUrl().meta({ title: 'URL', description: 'Where the server answers, such as http://jellyfin.lan:8096 or http://plex.lan:32400' }),
+    api_key: HeaderValueSchema.min(1).meta({
+      secret: true,
+      title: 'API key',
+      description: 'Jellyfin and Emby: a key from the Dashboard (Advanced, API Keys). Plex: your X-Plex-Token',
+    }),
     library: z
       .string()
       .trim()
@@ -315,6 +313,7 @@ export const mediaServerExporter: ExporterType<typeof MediaServerConfigSchema> =
   producesLocalCopy: true,
   takes: kindsOf,
   supportsTest: true,
+  validate: rootFieldProblems,
   create: (instanceId, config): Exporter => {
     const folder = folderExporter.create(instanceId, folderConfigOf(config));
     return {
