@@ -288,17 +288,53 @@ async function clearLeftovers(dir: string, leftover: (entry: string) => boolean)
   );
 }
 
+/** Seams for the renames of a build; a test replaces them to refuse a rename and skip the waits. */
+export interface BuildIo {
+  rename?: (from: string, to: string) => Promise<void>;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/** The waits between a refused rename and its retries; five retries, then the last error is thrown. */
+const RENAME_BACKOFF_MS = [100, 200, 400, 800, 1600];
+
+/**
+ * What Windows answers while another process (Defender's real-time scan, an indexer) still holds a file just written
+ * inside the directory being renamed.
+ */
+const RENAME_RETRY_CODES = new Set(['EACCES', 'EPERM', 'EBUSY']);
+
+const sleepFor = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Renames, retrying a refused rename with a growing wait (the shape of the plug hook's, R622); any other error throws at once. */
+function renameWithRetry(io: BuildIo, from: string, to: string): Promise<void> {
+  const move = io.rename ?? rename;
+  const sleep = io.sleep ?? sleepFor;
+  // One attempt, then (on a refused rename with a wait left) the next after its wait: a recursion, since each retry needs the one before.
+  const attempt = async (n: number): Promise<void> => {
+    try {
+      await move(from, to);
+    } catch (err) {
+      const wait = RENAME_BACKOFF_MS[n];
+      const code = (err as NodeJS.ErrnoException).code;
+      if (wait === undefined || code === undefined || !RENAME_RETRY_CODES.has(code)) throw err;
+      await sleep(wait);
+      await attempt(n + 1);
+    }
+  };
+  return attempt(0);
+}
+
 /** Writes the marker to a file of its own and renames it into place, so a reader sees the whole hash or none. */
-async function writeMarker(root: string, name: string): Promise<void> {
+async function writeMarker(root: string, name: string, io: BuildIo): Promise<void> {
   const marker = markerOf(root, name);
   await mkdir(path.dirname(marker), { recursive: true });
   await clearLeftovers(path.dirname(marker), (e) => e.startsWith(`${name}.`) && e.endsWith('.tmp'));
   const temp = `${marker}.${randomUUID()}.tmp`;
   await writeFile(temp, cardSpecHash(name));
-  await rename(temp, marker);
+  await renameWithRetry(io, temp, marker);
 }
 
-async function buildInto(root: string, name: string): Promise<boolean> {
+async function buildInto(root: string, name: string, io: BuildIo): Promise<boolean> {
   const final = path.join(root, name);
   if (await isCurrent(root, name)) return false;
   // What a run that was cut off left behind. mkdtemp's suffix is six letters or digits, so another card's name never matches.
@@ -316,7 +352,7 @@ async function buildInto(root: string, name: string): Promise<boolean> {
   try {
     // A card out of date (its spec changed since it was built) is replaced by the one just built.
     await rm(final, { recursive: true, force: true });
-    await rename(staging, final);
+    await renameWithRetry(io, staging, final);
   } catch (e) {
     // A concurrent run may have won the rename; its card is as good as ours.
     await rm(staging, { recursive: true, force: true });
@@ -324,7 +360,7 @@ async function buildInto(root: string, name: string): Promise<boolean> {
     throw e;
   }
   // After the rename: a run cut off in between leaves no marker, and the next run builds the card again.
-  await writeMarker(root, name);
+  await writeMarker(root, name, io);
   return true;
 }
 
@@ -333,9 +369,9 @@ async function buildInto(root: string, name: string): Promise<boolean> {
  * names it built. Each is built in a `.build-<name>-*` directory of its own and renamed into place, so a concurrent or
  * interrupted run never leaves a half-built card where a test would look.
  */
-export async function ensureCards(root: string = CARDS_ROOT, names: string[] = Object.keys(CARDS)): Promise<string[]> {
+export async function ensureCards(root: string = CARDS_ROOT, names: string[] = Object.keys(CARDS), io: BuildIo = {}): Promise<string[]> {
   await mkdir(root, { recursive: true });
-  const results = await Promise.all(names.map(async (n) => ((await buildInto(root, n)) ? n : undefined)));
+  const results = await Promise.all(names.map(async (n) => ((await buildInto(root, n, io)) ? n : undefined)));
   return results.filter((n): n is string => n !== undefined).sort((a, b) => a.localeCompare(b));
 }
 

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -144,6 +144,57 @@ describe('ensureCards', () => {
     expect(await contents()).toBe('two');
     expect((await readdir(root)).sort()).toEqual(['.cards-spec', NAME]);
     expect(await ensureCards(root, [NAME])).toEqual([]);
+  });
+
+  describe('the final rename into place, which Windows refuses while a scanner still holds a fresh file (R717)', () => {
+    /** A rename that fails with `code` for the first `failures` moves of a build directory, then moves for real. */
+    const flaky = (code: string, failures: number) => {
+      const waits: number[] = [];
+      let failed = 0;
+      return {
+        waits,
+        io: {
+          rename: async (from: string, to: string): Promise<void> => {
+            if (path.basename(from).startsWith('.build-') && failed < failures) {
+              failed += 1;
+              throw Object.assign(new Error(`${code}: operation not permitted, rename`), { code });
+            }
+            await rename(from, to);
+          },
+          sleep: (ms: number): Promise<void> => {
+            waits.push(ms);
+            return Promise.resolve();
+          },
+        },
+      };
+    };
+
+    it('retries a rename refused with EPERM, waiting longer each time, and builds the card', async () => {
+      const { io, waits } = flaky('EPERM', 2);
+
+      expect(await ensureCards(root, [NAME], io)).toEqual([NAME]);
+
+      expect(waits).toEqual([100, 200]);
+      expect(await contents()).toBe('one');
+      expect((await readdir(root)).sort()).toEqual(['.cards-spec', NAME]);
+    });
+
+    it('gives up after the fifth retry and throws the last error, leaving no staging directory', async () => {
+      const { io, waits } = flaky('EBUSY', Number.POSITIVE_INFINITY);
+
+      await expect(ensureCards(root, [NAME], io)).rejects.toThrow('EBUSY');
+
+      expect(waits).toEqual([100, 200, 400, 800, 1600]);
+      expect(await readdir(root)).toEqual([]);
+    });
+
+    it('throws at once for any other error', async () => {
+      const { io, waits } = flaky('ENOENT', 1);
+
+      await expect(ensureCards(root, [NAME], io)).rejects.toThrow('ENOENT');
+
+      expect(waits).toEqual([]);
+    });
   });
 
   it('throws when a stale card cannot be rebuilt, keeps the stale one and leaves no staging directory', async () => {
