@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_UPLOAD_FILES } from '@aim/core/upload';
-import { filesFromDataTransfer, foldersUnsupported, pickedFromFiles, walkDropped } from './entries.ts';
+import { filesFromDataTransfer, foldersUnsupported, pickedFromFiles, walkDirectoryHandle, walkDropped } from './entries.ts';
+import type { DirectoryHandle, FileHandle } from './entries.ts';
 
 type Entry = FileSystemEntry;
 
@@ -146,5 +147,71 @@ describe('walkDropped', () => {
     const found = await walkDropped(listOf(card));
     expect(found.files.map((p) => p.relpath)).toEqual(['Card/a.jpg', 'Card/b.jpg', 'Card/c.jpg']);
     expect(found.unreadable).toBe(0);
+  });
+});
+
+describe('walkDirectoryHandle', () => {
+  type Child = FileHandle | DirectoryHandle;
+  const fileHandle = (name: string, body = name): FileHandle => ({ kind: 'file', name, getFile: () => Promise.resolve(new File([body], name)) });
+  const badFileHandle = (name: string): FileHandle => ({ kind: 'file', name, getFile: () => Promise.reject(new Error('NotReadable')) });
+  const dirHandle = (name: string, children: Child[]): DirectoryHandle => ({
+    kind: 'directory',
+    name,
+    entries: async function* (): AsyncGenerator<[string, Child]> {
+      for (const child of children) yield [child.name, child];
+    },
+    requestPermission: () => Promise.resolve('granted'),
+  });
+  const brokenDir = (name: string): DirectoryHandle => ({
+    kind: 'directory',
+    name,
+    entries: () => ({ [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(new Error('NotFound')) }) }),
+    requestPermission: () => Promise.resolve('granted'),
+  });
+
+  it('walks a folder into relpaths below its own name, nested folders included, in the order the handle lists them', async () => {
+    const trip = dirHandle('Trip', [fileHandle('a.jpg'), dirHandle('100CANON', [fileHandle('b.cr3'), fileHandle('c.cr3')]), fileHandle('z.mov')]);
+    const found = await walkDirectoryHandle(trip);
+    expect(found.files.map((p) => p.relpath)).toEqual(['Trip/a.jpg', 'Trip/100CANON/b.cr3', 'Trip/100CANON/c.cr3', 'Trip/z.mov']);
+    expect(found.files[1]!.file.name).toBe('b.cr3');
+    expect(found.unreadable).toBe(0);
+  });
+
+  it('skips hidden files and folders, but not a hidden name the user chose as the root', async () => {
+    const card = dirHandle('.card', [fileHandle('.DS_Store'), dirHandle('.Trashes', [fileHandle('x.jpg')]), fileHandle('ok.jpg')]);
+    expect((await walkDirectoryHandle(card)).files.map((p) => p.relpath)).toEqual(['.card/ok.jpg']);
+  });
+
+  it('leaves out what it cannot read and counts it, keeping the rest', async () => {
+    const trip = dirHandle('Trip', [fileHandle('a.jpg'), badFileHandle('b.jpg'), brokenDir('Sub'), fileHandle('c.jpg')]);
+    const found = await walkDirectoryHandle(trip);
+    expect(found.files.map((p) => p.relpath)).toEqual(['Trip/a.jpg', 'Trip/c.jpg']);
+    expect(found.unreadable).toBe(2);
+  });
+
+  it('counts a root that cannot be listed as one unreadable entry and no files', async () => {
+    expect(await walkDirectoryHandle(brokenDir('Gone'))).toEqual({ files: [], unreadable: 1 });
+  });
+
+  it('stops reading once one file more than the cap is collected', async () => {
+    let reads = 0;
+    const counted = (n: number): FileHandle => ({
+      kind: 'file',
+      name: `f${n}.jpg`,
+      getFile: () => {
+        reads += 1;
+        return Promise.resolve(new File(['x'], `f${n}.jpg`));
+      },
+    });
+    const many = Array.from({ length: MAX_UPLOAD_FILES + 500 }, (_, n) => counted(n));
+    const found = await walkDirectoryHandle(dirHandle('Big', [dirHandle('Inner', many), dirHandle('Never', [counted(-1)])]));
+    expect(found.files).toHaveLength(MAX_UPLOAD_FILES + 1);
+    expect(reads).toBe(MAX_UPLOAD_FILES + 1);
+  });
+
+  it('does not count hidden entries toward the bound', async () => {
+    const hidden = Array.from({ length: 10_050 }, (_, n) => fileHandle(`._IMG_${n}.jpg`));
+    const card = dirHandle('Card', [...hidden, fileHandle('a.jpg'), fileHandle('b.jpg')]);
+    expect((await walkDirectoryHandle(card)).files.map((p) => p.relpath)).toEqual(['Card/a.jpg', 'Card/b.jpg']);
   });
 });

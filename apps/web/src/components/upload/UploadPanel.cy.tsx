@@ -1,7 +1,10 @@
 import type { UploadCheck, UploadOffsets } from '@aim/core/upload';
+import { formatTimestamp } from '../../lib/format.ts';
 import type { ExporterRef } from '../../lib/types.ts';
 import { UploadEngine } from '../../lib/upload/engine.ts';
 import { pickedFromFiles } from '../../lib/upload/entries.ts';
+import type { DirectoryHandle, FileHandle } from '../../lib/upload/entries.ts';
+import { memoryKeptFolders } from '../../lib/upload/kept-folders.ts';
 import { deviceLabel } from '../../lib/upload/label.ts';
 import { UploadPanel } from './UploadPanel.tsx';
 import { UploadProvider } from './UploadProvider.tsx';
@@ -689,6 +692,238 @@ describe('<UploadPanel>', () => {
         cy.get('[role=alert]').should('not.exist');
         cy.contains('Nothing picked yet.').should('be.visible');
       });
+    });
+  });
+
+  describe('kept folders (Chromium)', () => {
+    const SEND_NEW = "Send what's new";
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    let original: PropertyDescriptor | undefined;
+    let inherited: PropertyDescriptor | undefined;
+
+    beforeEach(() => {
+      original = Object.getOwnPropertyDescriptor(window, 'showDirectoryPicker');
+      inherited = Object.getOwnPropertyDescriptor(Window.prototype, 'showDirectoryPicker');
+    });
+
+    afterEach(() => {
+      Reflect.deleteProperty(window, 'showDirectoryPicker');
+      if (original !== undefined) Object.defineProperty(window, 'showDirectoryPicker', original);
+      if (inherited !== undefined) Object.defineProperty(Window.prototype, 'showDirectoryPicker', inherited);
+    });
+
+    /** A directory handle holding `files` (and the hidden ones given), as the File System Access API lists them. */
+    function folderHandle(name: string, files: File[], permission: 'granted' | 'denied' | 'prompt' = 'granted') {
+      const requestPermission = cy.stub().resolves(permission);
+      const handle: DirectoryHandle = {
+        kind: 'directory',
+        name,
+        entries: async function* (): AsyncGenerator<[string, FileHandle]> {
+          for (const file of files) yield [file.name, { kind: 'file', name: file.name, getFile: () => Promise.resolve(file) }];
+        },
+        requestPermission,
+      };
+      return { handle, requestPermission };
+    }
+
+    /** `window.showDirectoryPicker` answering `handle` (or refusing as a closed picker does). */
+    function stubPicker(handle: DirectoryHandle | 'closed') {
+      const picker = cy.stub();
+      if (handle === 'closed') picker.rejects(new DOMException('The user aborted a request.', 'AbortError'));
+      else picker.resolves(handle);
+      Object.defineProperty(window, 'showDirectoryPicker', { configurable: true, writable: true, value: picker });
+      return picker;
+    }
+
+    const photos = (...names: string[]): File[] => names.map((n, i) => new File([`ph${i}!`], n, { type: 'image/jpeg', lastModified: 1_700_000_000_000 + i }));
+    const TWO = { send: [0, 1], skipped: [], ignored: [], bytes_to_send: 8 } satisfies UploadCheck;
+    const ONE_NEW = { send: [1], skipped: [{ n: 0, job_id: 4 }], ignored: [], bytes_to_send: 4 } satisfies UploadCheck;
+
+    function mountKept(aim: { fetch: typeof fetch }, keptFolders = memoryKeptFolders()): UploadEngine {
+      const engine = new UploadEngine({ fetch: aim.fetch, keptFolders });
+      mountPanel(engine);
+      return engine;
+    }
+
+    it('keeps the folder the browser picker gives and picks its files at once', () => {
+      const aim = stubAim({ check: TWO });
+      const { handle } = folderHandle('Trip', photos('a.jpg', 'b.jpg'));
+      const picker = stubPicker(handle);
+      const kept = memoryKeptFolders();
+      mountKept(aim, kept);
+
+      cy.contains('button', 'Keep a folder…').click();
+
+      cy.contains('2 files · 8 B').should('be.visible');
+      cy.contains('2 new · 0 already imported').should('be.visible');
+      cy.wrap(aim.calls).should((calls) => {
+        expect(picker).to.have.been.calledOnceWithExactly({ mode: 'read' });
+        expect(calls[0]!.json!.files!.map((f) => f.relpath)).to.deep.equal(['Trip/a.jpg', 'Trip/b.jpg']);
+      });
+      cy.contains('h3', 'Kept folders').should('be.visible');
+      cy.contains('li', 'Trip').should('contain.text', 'last sent never').and('contain.text', 'kept ');
+      cy.contains('li', 'Trip').contains('button', SEND_NEW).should('be.visible');
+      cy.contains('li', 'Trip').contains('button', 'Forget').should('be.visible');
+      cy.then(() => kept.list()).then((list) => {
+        expect(list.map((f) => f.name)).to.deep.equal(['Trip']);
+      });
+    });
+
+    it('lists the folders kept earlier when the panel opens, with when each was kept and last sent', () => {
+      const kept = memoryKeptFolders();
+      const a = folderHandle('Trip', photos('a.jpg'));
+      const b = folderHandle('Wedding', photos('b.jpg'));
+      stubPicker(a.handle);
+      cy.then(async () => {
+        await kept.keep(a.handle);
+        const wedding = await kept.keep(b.handle);
+        await kept.touch(wedding.id);
+      });
+      mountKept(stubAim(), kept);
+
+      cy.contains('li', 'Trip').invoke('text').should('match', /kept \d{4}-\d\d-\d\d \d\d:\d\d · last sent never/);
+      cy.contains('li', 'Wedding')
+        .invoke('text')
+        .should('match', /kept \d{4}-\d\d-\d\d \d\d:\d\d · last sent \d{4}-\d\d-\d\d \d\d:\d\d/);
+      cy.then(async () => {
+        const [first] = await kept.list();
+        cy.contains('li', 'Trip').should('contain.text', `kept ${formatTimestamp(first!.keptAt, tz)}`);
+      });
+    });
+
+    it('"Send what\'s new" asks for the permission, walks the folder, and sends only what the card has not imported', () => {
+      const files = photos('a.jpg', 'b.jpg');
+      const { handle, requestPermission } = folderHandle('Trip', files);
+      const aim = stubAim({ check: ONE_NEW });
+      const kept = memoryKeptFolders();
+      cy.then(() => kept.keep(handle));
+      mountKept(aim, kept);
+
+      cy.contains('li', 'Trip').contains('button', SEND_NEW).click();
+
+      cy.contains('1 new · 1 already imported').should('be.visible');
+      cy.wrap(aim.calls).should((calls) => {
+        expect(requestPermission).to.have.been.calledOnceWithExactly({ mode: 'read' });
+        expect(calls[0]!.path).to.equal('/api/uploads/check');
+        expect(calls[0]!.json!.files!.map((f) => f.relpath)).to.deep.equal(['Trip/a.jpg', 'Trip/b.jpg']);
+      });
+      cy.contains('button', 'Start upload').click();
+      cy.wrap(aim.calls).should((calls) => {
+        expect(calls.filter((c) => c.method === 'PUT').map((c) => c.path)).to.deep.equal(['/api/uploads/7/files/1']);
+      });
+    });
+
+    it('stamps the folder as sent when its upload finishes, and the list shows it', () => {
+      const { handle } = folderHandle('Trip', photos('a.jpg', 'b.jpg'));
+      const aim = stubAim({ check: ONE_NEW, chunk: () => reply(200, { offset: 4, done: true }) });
+      const kept = memoryKeptFolders();
+      cy.then(() => kept.keep(handle));
+      mountKept(aim, kept);
+      cy.contains('li', 'Trip').should('contain.text', 'last sent never');
+
+      cy.contains('li', 'Trip').contains('button', SEND_NEW).click();
+      cy.contains('button', 'Start upload').click();
+
+      cy.contains('Upload sent.').should('be.visible');
+      cy.contains('li', 'Trip').invoke('text').should('match', /last sent \d{4}-\d\d-\d\d \d\d:\d\d/);
+      cy.then(() => kept.list()).then((list) => {
+        expect(list[0]!.lastSent).to.be.a('string');
+      });
+    });
+
+    it('says one line and sends nothing when the permission is refused', () => {
+      const { handle, requestPermission } = folderHandle('Trip', photos('a.jpg'), 'denied');
+      const aim = stubAim();
+      const kept = memoryKeptFolders();
+      cy.then(() => kept.keep(handle));
+      mountKept(aim, kept);
+
+      cy.contains('li', 'Trip').contains('button', SEND_NEW).click();
+
+      cy.get('[role=alert]').should('have.text', 'Permission to read Trip was not given; nothing was sent.');
+      cy.contains('Nothing picked yet.').should('be.visible');
+      cy.wrap(aim.calls).should((calls) => {
+        expect(requestPermission).to.have.callCount(1);
+        expect(calls).to.have.length(0);
+      });
+    });
+
+    it('says the folder could not be opened when the browser has lost it', () => {
+      const { handle } = folderHandle('Trip', photos('a.jpg'));
+      handle.requestPermission = () => Promise.reject(new DOMException('gone', 'NotFoundError'));
+      const kept = memoryKeptFolders();
+      cy.then(() => kept.keep(handle));
+      mountKept(stubAim(), kept);
+
+      cy.contains('li', 'Trip').contains('button', SEND_NEW).click();
+
+      cy.get('[role=alert]').should('have.text', 'Trip could not be opened; forget it and keep it again.');
+    });
+
+    it('says nothing was found in a folder with nothing to send', () => {
+      const { handle } = folderHandle('Empty', photos('.hidden.jpg'));
+      stubPicker(handle);
+      mountKept(stubAim());
+
+      cy.contains('button', 'Keep a folder…').click();
+
+      cy.get('[role=alert]').should('have.text', 'Nothing to upload was found in Empty.');
+      cy.contains('li', 'Empty').should('be.visible');
+    });
+
+    it('forgets a folder: the record and its row are gone, the others stay', () => {
+      const kept = memoryKeptFolders();
+      cy.then(async () => {
+        await kept.keep(folderHandle('Trip', photos('a.jpg')).handle);
+        await kept.keep(folderHandle('Wedding', photos('b.jpg')).handle);
+      });
+      mountKept(stubAim(), kept);
+
+      cy.contains('li', 'Trip').contains('button', 'Forget').click();
+
+      cy.contains('li', 'Trip').should('not.exist');
+      cy.contains('li', 'Wedding').should('be.visible');
+      cy.then(() => kept.list()).then((list) => {
+        expect(list.map((f) => f.name)).to.deep.equal(['Wedding']);
+      });
+    });
+
+    it('does not pick anything when the folder picker is closed', () => {
+      stubPicker('closed');
+      const aim = stubAim();
+      mountKept(aim);
+
+      cy.contains('button', 'Keep a folder…').click();
+
+      cy.contains('Nothing picked yet.').should('be.visible');
+      cy.get('[role=alert]').should('not.exist');
+      cy.contains('h3', 'Kept folders').should('not.exist');
+      cy.wrap(aim.calls).should('have.length', 0);
+    });
+
+    it('still picks the files, and says so, when the folder cannot be kept', () => {
+      const { handle } = folderHandle('Trip', photos('a.jpg', 'b.jpg'));
+      stubPicker(handle);
+      const kept = { ...memoryKeptFolders(), keep: () => Promise.reject(new Error('QuotaExceededError')) };
+      mountKept(stubAim({ check: TWO }), kept);
+
+      cy.contains('button', 'Keep a folder…').click();
+
+      cy.contains('2 files · 8 B').should('be.visible');
+      cy.get('[role=alert]').should('have.text', 'Trip could not be kept in this browser; its files were picked anyway.');
+    });
+
+    it('offers neither the button nor the list without the browser API', () => {
+      Reflect.deleteProperty(window, 'showDirectoryPicker');
+      Reflect.deleteProperty(Window.prototype, 'showDirectoryPicker');
+      expect('showDirectoryPicker' in window).to.equal(false);
+      const kept = memoryKeptFolders();
+      cy.then(() => kept.keep(folderHandle('Trip', photos('a.jpg')).handle));
+      mountKept(stubAim(), kept);
+
+      cy.contains('button', 'Choose photos…').should('be.visible');
+      cy.contains('button', 'Keep a folder…').should('not.exist');
+      cy.contains('h3', 'Kept folders').should('not.exist');
     });
   });
 

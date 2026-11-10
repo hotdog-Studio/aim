@@ -6,6 +6,7 @@ import { CHUNK_BYTES, PARALLEL_FILES, QUEUE_POLL_MS, RETRY_MS, UploadEngine } fr
 import type { EngineDeps, EngineState } from './engine.ts';
 import type { PickedFile } from './entries.ts';
 import { hashFile } from './hash.ts';
+import type { KeptFolders } from './kept-folders.ts';
 import { Transfer } from './transfer.ts';
 
 const MiB = 1024 * 1024;
@@ -1408,5 +1409,131 @@ describe('UploadEngine: the screen wake lock', () => {
     await vi.advanceTimersByTimeAsync(RETRY_MS[0]!);
     await started;
     expect(engine.state.phase).toBe('done');
+  });
+});
+
+describe('UploadEngine: kept folders (R671)', () => {
+  /** A KeptFolders whose touches are recorded; `touch` may be made to fail. */
+  function recorded(fail = false): KeptFolders & { touched: string[] } {
+    const touched: string[] = [];
+    return {
+      touched,
+      list: () => Promise.resolve([]),
+      keep: () => Promise.reject(new Error('not used')),
+      forget: () => Promise.resolve(),
+      touch: (id) => {
+        touched.push(id);
+        return fail ? Promise.reject(new Error('IndexedDB is blocked')) : Promise.resolve();
+      },
+    };
+  }
+
+  it('touches the folder an upload came from when that upload finishes, and not before', async () => {
+    const aim = new FakeAim();
+    const kept = recorded();
+    const engine = engineOf(aim, memoryStorage(), { keptFolders: kept });
+    const states = record(engine);
+
+    await engine.pick(picked([photo('a.jpg', 10)]), { from: 'folder-1' });
+    await engine.start();
+
+    expect(engine.state.phase).toBe('done');
+    expect(kept.touched).toEqual(['folder-1']);
+    expect(states.map((s) => s.phase)).toContain('finishing');
+  });
+
+  it('does not touch a folder while the upload is still sending', async () => {
+    const aim = new FakeAim();
+    aim.once.push({ when: isPut(0), answer: stalled });
+    const kept = recorded();
+    const engine = engineOf(aim, memoryStorage(), { keptFolders: kept });
+    await engine.pick(picked([photo('a.jpg', 10)]), { from: 'folder-1' });
+
+    void engine.start();
+    await until(() => engine.state.phase === 'receiving');
+
+    expect(kept.touched).toEqual([]);
+  });
+
+  it('touches nothing for a pick that did not come from a kept folder', async () => {
+    const aim = new FakeAim();
+    const kept = recorded();
+    const engine = engineOf(aim, memoryStorage(), { keptFolders: kept });
+
+    await engine.pick(picked([photo('a.jpg', 10)]));
+    await engine.start();
+
+    expect(engine.state.phase).toBe('done');
+    expect(kept.touched).toEqual([]);
+  });
+
+  it('a later pick without a folder forgets the earlier one', async () => {
+    const aim = new FakeAim();
+    const kept = recorded();
+    const engine = engineOf(aim, memoryStorage(), { keptFolders: kept });
+
+    await engine.pick(picked([photo('a.jpg', 10)]), { from: 'folder-1' });
+    await engine.pick(picked([photo('b.jpg', 10)]));
+    await engine.start();
+
+    expect(engine.state.phase).toBe('done');
+    expect(kept.touched).toEqual([]);
+  });
+
+  it('Cancel drops the folder with the picked files', async () => {
+    const aim = new FakeAim();
+    const kept = recorded();
+    const engine = engineOf(aim, memoryStorage(), { keptFolders: kept });
+
+    await engine.pick(picked([photo('a.jpg', 10)]), { from: 'folder-1' });
+    await engine.cancel();
+    await engine.pick(picked([photo('b.jpg', 10)]));
+    await engine.start();
+
+    expect(engine.state.phase).toBe('done');
+    expect(kept.touched).toEqual([]);
+  });
+
+  it('touches once: the folder is let go when it has been touched', async () => {
+    const aim = new FakeAim();
+    const kept = recorded();
+    const engine = engineOf(aim, memoryStorage(), { keptFolders: kept });
+
+    await engine.pick(picked([photo('a.jpg', 10)]), { from: 'folder-1' });
+    await engine.start();
+    await engine.setExporters(['nas']); // an ended upload re-checked, then started again
+    await engine.start();
+
+    expect(kept.touched).toEqual(['folder-1']);
+  });
+
+  it('an upload that fails leaves the folder untouched', async () => {
+    const aim = new FakeAim();
+    aim.once.push({ when: (c) => c.method === 'POST' && c.path === '/api/uploads', answer: () => reply(500, { error: 'No' }) });
+    const kept = recorded();
+    const engine = engineOf(aim, memoryStorage(), { keptFolders: kept });
+
+    await engine.pick(picked([photo('a.jpg', 10)]), { from: 'folder-1' });
+    await engine.start();
+
+    expect(engine.state.phase).toBe('checked');
+    expect(kept.touched).toEqual([]);
+  });
+
+  it('a touch that fails does not disturb the finished upload', async () => {
+    const aim = new FakeAim();
+    const kept = recorded(true);
+    const engine = engineOf(aim, memoryStorage(), { keptFolders: kept });
+
+    await engine.pick(picked([photo('a.jpg', 10)]), { from: 'folder-1' });
+    await engine.start();
+    await until(() => kept.touched.length === 1);
+
+    expect(engine.state).toMatchObject({ phase: 'done', filesDone: 1 });
+  });
+
+  it('shows the folders it was given as its own', () => {
+    const kept = recorded();
+    expect(engineOf(new FakeAim(), memoryStorage(), { keptFolders: kept }).keptFolders).toBe(kept);
   });
 });

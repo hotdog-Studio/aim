@@ -107,6 +107,66 @@ export async function walkDropped(items: DataTransferItemList): Promise<Dropped>
   return found;
 }
 
+/**
+ * The slice of the File System Access API's handles the uploader uses, as the structured clone in
+ * IndexedDB keeps them. lib.dom has neither `showDirectoryPicker`, `requestPermission` nor the async
+ * iteration of a directory here, so they are typed by what is called.
+ */
+export interface FileHandle {
+  kind: 'file';
+  name: string;
+  getFile(): Promise<File>;
+}
+
+export interface DirectoryHandle {
+  kind: 'directory';
+  name: string;
+  entries(): AsyncIterable<[name: string, handle: FileHandle | DirectoryHandle]>;
+  requestPermission(descriptor: { mode: 'read' }): Promise<'granted' | 'denied' | 'prompt'>;
+  isSameEntry?(other: DirectoryHandle): Promise<boolean>;
+}
+
+/** The visible children of a directory handle, no more than one past the bound; a failing listing counts one unreadable. */
+async function childrenOf(dir: DirectoryHandle, found: Dropped): Promise<Array<FileHandle | DirectoryHandle>> {
+  const all: Array<FileHandle | DirectoryHandle> = [];
+  try {
+    for await (const [, child] of dir.entries()) { // NOSONAR S9382: the handle lists its children one by one
+      if (isHidden(child.name)) continue;
+      all.push(child);
+      if (all.length > MAX_UPLOAD_FILES) break;
+    }
+  } catch {
+    found.unreadable += 1;
+  }
+  return all;
+}
+
+async function walkHandle(handle: FileHandle | DirectoryHandle, prefix: string, found: Dropped): Promise<void> {
+  if (full(found)) return;
+  const relpath = prefix + handle.name;
+  if (handle.kind === 'file') {
+    try {
+      found.files.push({ file: await handle.getFile(), relpath });
+    } catch {
+      found.unreadable += 1;
+    }
+    return;
+  }
+  for (const child of await childrenOf(handle, found)) await walkHandle(child, `${relpath}/`, found); // NOSONAR S9382: the files keep the order they are listed in
+}
+
+/**
+ * The files of a kept folder, walked as a drop's are: paths below the folder's own name
+ * (`Trip/100CANON/a.jpg`), hidden entries left out (the folder itself is the user's choice, whatever it
+ * is called), the order the handle lists them in, an entry that cannot be read counted and left out,
+ * and no more than one file past the engine's cap.
+ */
+export async function walkDirectoryHandle(root: DirectoryHandle): Promise<Dropped> {
+  const found: Dropped = { files: [], unreadable: 0 };
+  for (const child of await childrenOf(root, found)) await walkHandle(child, `${root.name}/`, found); // NOSONAR S9382: the files keep the order they are listed in
+  return found;
+}
+
 /** `walkDropped`'s files alone. */
 export async function filesFromDataTransfer(items: DataTransferItemList): Promise<PickedFile[]> {
   return (await walkDropped(items)).files;

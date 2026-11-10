@@ -2182,6 +2182,26 @@ the check records.
 - Each file is hashed again when its last chunk lands. A file that changed after it was picked is
   sent once more, then fails with `checksum mismatch`; it never lands under its name.
 
+### Kept folders
+
+- On Chromium (Chrome, Edge and the browsers built on them; the others never show it) the panel's
+  "Keep a folder…" opens the browser's folder picker, keeps the folder and picks its files at once.
+  The panel then lists it under "Kept folders" with its name, when it was kept and when it last sent
+  (`never` until an upload from it finishes).
+- "Send what's new" walks the folder again, as a dropped folder is (paths below its name, hidden
+  files and folders left out), and hands the files to the same hash check: the card answers which
+  it has imported, so the panel reads `3 new · 215 already imported` and Start upload sends only the
+  three. Nothing is compared on the browser's side, and nothing but those files leaves the browser.
+- The browser asks for permission to read the folder again in each new session; "Send what's new"
+  shows that question. If it is refused, the panel says so in one line and sends nothing. A folder
+  that was moved or deleted says it could not be opened; forget it and keep the new place.
+- "Forget" removes the record from this browser; the folder and the photos already imported are
+  untouched. Keeping the same folder twice keeps one record.
+- The folders are kept in this browser's IndexedDB (database `aim-upload`), as the card id is kept in
+  its localStorage: per browser and per profile, never on the server, gone with the site data, and
+  not shared between a laptop and a phone. The "last sent" time is set when the upload that came from
+  the folder finishes, not when it starts.
+
 ### Resume, and the 30 minutes
 
 - A browser that goes quiet (the phone slept, the tab closed) leaves the job `receiving`. After 60

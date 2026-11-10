@@ -5,6 +5,8 @@ import { browserIdentity, forgetJob, rememberCard, rememberJob, rememberedJob } 
 import type { BrowserIdentity, RememberedJob } from './browser.ts';
 import type { PickedFile } from './entries.ts';
 import { hashFile } from './hash.ts';
+import { idbKeptFolders } from './kept-folders.ts';
+import type { KeptFolders } from './kept-folders.ts';
 import { deviceLabel } from './label.ts';
 import type { EngineState, UploadCard } from './state.ts';
 import { QUEUE_POLL_MS, Transfer } from './transfer.ts';
@@ -40,6 +42,14 @@ export interface EngineDeps {
   wakeLock?: boolean;
   userAgent?: string;
   storage?: Storage;
+  /** The folders this browser keeps (R671); IndexedDB by default, opened only when one is used. */
+  keptFolders?: KeptFolders;
+}
+
+/** What a pick may say about where its files came from. */
+export interface PickOptions {
+  /** The kept folder the files were walked from: it is stamped as sent when this upload finishes (R671). */
+  from?: string;
 }
 
 const totalSize = (files: readonly File[]): number => files.reduce((sum, f) => sum + f.size, 0);
@@ -115,8 +125,11 @@ export class UploadEngine {
   private readonly transport: UploadTransport;
   private readonly now: () => number;
   private readonly storage: Storage | undefined;
+  private readonly kept: KeptFolders;
   private readonly wakeLock: WakeLockHolder;
   private who: BrowserIdentity;
+  /** The kept folder the picked files came from, until its upload finishes or the pick is let go. */
+  private from: string | undefined;
   private picked: readonly File[] = [];
   private manifest: ManifestFile[] = [];
   private unreadable = 0;
@@ -133,6 +146,7 @@ export class UploadEngine {
     this.transport = new UploadTransport(deps.fetch ?? ((input, init) => globalThis.fetch(input, init)));
     this.now = deps.now ?? Date.now;
     this.storage = deps.storage;
+    this.kept = deps.keptFolders ?? idbKeptFolders();
     this.wakeLock = new WakeLockHolder(deps.wakeLock ?? false);
     this.who = browserIdentity(this.storage);
     const userAgent = deps.userAgent ?? (typeof navigator === 'undefined' ? '' : navigator.userAgent);
@@ -168,6 +182,11 @@ export class UploadEngine {
     return this.current;
   }
 
+  /** The folders this browser keeps; the panel lists, keeps and forgets through the same instance that stamps them. */
+  get keptFolders(): KeptFolders {
+    return this.kept;
+  }
+
   /** This browser's id and remembered card ("Upload as" lists that card first). */
   get identity(): BrowserIdentity {
     return this.who;
@@ -185,8 +204,10 @@ export class UploadEngine {
    * picked or dropped folder, else the name; mtime = lastModified), hashes them one at a time (phase
    * hashing, `hashed` counts), then checks (POST /api/uploads/check) → phase checked. More than MAX_UPLOAD_FILES: phase idle with message 'Pick at
    * most 10,000 files at a time'. A file that cannot be read is left out and counted in `message`.
+   * `from` names the kept folder the files were walked from: when this upload finishes it is stamped
+   * as sent (R671); a pick without one touches nothing, and a new pick or Cancel lets the old one go.
    */
-  async pick(picked: readonly PickedFile[]): Promise<void> {
+  async pick(picked: readonly PickedFile[], options: PickOptions = {}): Promise<void> {
     if (this.busy()) return;
     if (picked.length > MAX_UPLOAD_FILES) {
       this.reset(CAP);
@@ -194,6 +215,7 @@ export class UploadEngine {
     }
     this.reset();
     if (picked.length === 0) return;
+    this.from = options.from;
     const run = this.run;
     const files = picked.map((p) => p.file);
     this.picked = files;
@@ -314,8 +336,16 @@ export class UploadEngine {
     // Only reconnect() sets the flag: any other change of phase leaves the reconnect (R294).
     const reconnecting = change.reconnecting ?? (change.phase === undefined && this.current.reconnecting);
     this.current = { ...this.current, ...change, reconnecting };
+    if (change.phase === 'done') this.touchKept();
     this.syncWakeLock();
     for (const listener of this.listeners) listener(this.current);
+  }
+
+  /** The upload that came from a kept folder has finished: the folder is stamped as sent, once; a failing store is no news. */
+  private touchKept(): void {
+    const { from } = this;
+    this.from = undefined;
+    if (from !== undefined) void this.kept.touch(from).catch(ignore);
   }
 
   /** A new run: whatever the last one was doing stops. */
@@ -328,6 +358,7 @@ export class UploadEngine {
 
   private reset(message?: string): void {
     this.restart();
+    this.from = undefined;
     this.picked = [];
     this.manifest = [];
     this.unreadable = 0;
