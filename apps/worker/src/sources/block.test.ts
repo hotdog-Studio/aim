@@ -58,6 +58,10 @@ afterEach(async () => {
   await rm(mountRoot, { recursive: true, force: true });
 });
 
+/** The seam's answers: nothing holds the device; something does (EBUSY). */
+const free = async (): Promise<boolean> => false;
+const held = async (): Promise<boolean> => true;
+
 describe('mountFsType', () => {
   it('maps ntfs to ntfs3 and leaves others', () => {
     expect(mountFsType('ntfs')).toBe('ntfs3');
@@ -299,7 +303,7 @@ describe('BlockSource.open', () => {
 
   it('mounts read-only and unmounts on close', async () => {
     const { calls, runner } = recorder('{}');
-    const src = new BlockSource({ run: runner, mountRoot });
+    const src = new BlockSource({ run: runner, mountRoot, deviceHeld: free });
     const mp = path.join(mountRoot, 'ABCD-1234');
     const s = await src.open(dev());
     // The partition goes read-only first (D3): `mount -o ro` alone still replays a dirty journal.
@@ -318,14 +322,14 @@ describe('BlockSource.open', () => {
 
   it('maps ntfs to ntfs3', async () => {
     const { calls, runner } = recorder(fixtureText('ntfs-drive'));
-    const src = new BlockSource({ run: runner, mountRoot });
+    const src = new BlockSource({ run: runner, mountRoot, deviceHeld: free });
     await src.open(dev({ fstype: 'ntfs' }));
     expect(calls[1]!.args.slice(0, 4)).toEqual(['-o', 'ro', '-t', 'ntfs3']);
   });
 
   it('mounts an HFS+ volume read-only as hfsplus (a Mac-formatted recorder drive)', async () => {
     const { calls, runner } = recorder('{}');
-    const src = new BlockSource({ run: runner, mountRoot });
+    const src = new BlockSource({ run: runner, mountRoot, deviceHeld: free });
     const mp = path.join(mountRoot, 'ABCD-1234');
     await src.open(dev({ fstype: 'hfsplus' }));
     expect(calls).toEqual([
@@ -344,7 +348,7 @@ describe('BlockSource.open', () => {
     ['iso9660', 'iso9660'],
   ])('mounts a %s card, after setro, with -t %s', async (fstype, driver) => {
     const { calls, runner } = recorder('{}');
-    await new BlockSource({ run: runner, mountRoot }).open(dev({ fstype }));
+    await new BlockSource({ run: runner, mountRoot, deviceHeld: free }).open(dev({ fstype }));
     expect(calls.map((c) => c.cmd)).toEqual(['blockdev', 'mount']);
     expect(calls[1]!.args.slice(0, 4)).toEqual(['-o', 'ro', '-t', driver]);
   });
@@ -353,12 +357,66 @@ describe('BlockSource.open', () => {
     'refuses a %s card as "Unsupported filesystem", with no setro, no mount and no mount directory (C2-02)',
     async (fstype) => {
       const { calls, runner } = recorder('{}');
-      const src = new BlockSource({ run: runner, mountRoot });
+      const src = new BlockSource({ run: runner, mountRoot, deviceHeld: free });
       await expect(src.open(dev({ fstype }))).rejects.toThrow(`Unsupported filesystem ${fstype}`);
       expect(calls).toEqual([]);
       expect(await exists(path.join(mountRoot, 'ABCD-1234'))).toBe(false);
     },
   );
+
+  it('asks whether something holds the partition before it makes it read-only (R783)', async () => {
+    const order: string[] = [];
+    const runner: Runner = async (cmd) => {
+      order.push(cmd);
+      return { stdout: '', stderr: '', code: 0 };
+    };
+    const src = new BlockSource({
+      run: runner,
+      mountRoot,
+      deviceHeld: async (devPath) => {
+        order.push(`held? ${devPath}`);
+        return false;
+      },
+    });
+    await src.open(dev());
+    expect(order).toEqual(['held? /dev/sdb1', 'blockdev', 'mount']);
+  });
+
+  it('does not touch the read-only flag of a partition something else holds, mounts it -o ro, and says so once per device', async () => {
+    const { calls, runner } = recorder('{}');
+    const lines: string[] = [];
+    const src = new BlockSource({ run: runner, mountRoot, deviceHeld: held, log: (l) => lines.push(l) });
+    const mp = path.join(mountRoot, 'ABCD-1234');
+    const first = await src.open(dev());
+    await first.close();
+    await src.open(dev());
+    expect(calls.map((c) => c.cmd)).toEqual(['mount', 'umount', 'mount']);
+    expect(calls[0]).toEqual({ cmd: 'mount', args: ['-o', 'ro', '-t', 'exfat', '/dev/sdb1', mp], allowNonZero: undefined });
+    expect(lines).toEqual(["/dev/sdb1 is in use outside AIM; mounted read-only without changing the device's read-only flag"]);
+  });
+
+  it('says the partition is in use elsewhere when a held one cannot be mounted read-only (a read-write holder)', async () => {
+    const runner: Runner = async (cmd) => {
+      if (cmd === 'mount') throw new Error('mount -o ro -t exfat /dev/sdb1 x exited with code 32: already mounted or mount point busy');
+      return { stdout: '', stderr: '', code: 0 };
+    };
+    const src = new BlockSource({ run: runner, mountRoot, deviceHeld: held, log: () => {} });
+    await expect(src.open(dev())).rejects.toThrow(/^\/dev\/sdb1 is in use outside AIM and cannot be mounted read-only: .*already mounted/);
+  });
+
+  it('refuses the mount when it cannot tell whether the partition is held, and says why on the card row', async () => {
+    const { calls, runner } = recorder('{}');
+    const src = new BlockSource({
+      run: runner,
+      mountRoot,
+      deviceHeld: async () => {
+        throw new Error("EACCES: permission denied, open '/dev/sdb1'");
+      },
+    });
+    await expect(src.open(dev())).rejects.toThrow(/^Cannot check whether \/dev\/sdb1 is in use, so it is not mounted: EACCES/);
+    expect(calls).toEqual([]);
+    expect(await exists(path.join(mountRoot, 'ABCD-1234'))).toBe(false);
+  });
 
   it('does not mount when blockdev --setro fails, and says why on the card row', async () => {
     const calls: Call[] = [];
@@ -367,7 +425,7 @@ describe('BlockSource.open', () => {
       if (cmd === 'blockdev') throw new Error('blockdev --setro /dev/sdb1 exited with code 1: Operation not permitted');
       return { stdout: '', stderr: '', code: 0 };
     };
-    const src = new BlockSource({ run: runner, mountRoot });
+    const src = new BlockSource({ run: runner, mountRoot, deviceHeld: free });
     await expect(src.open(dev())).rejects.toThrow(
       /^Cannot make \/dev\/sdb1 read-only, so it is not mounted: .*Operation not permitted/,
     );
@@ -377,7 +435,7 @@ describe('BlockSource.open', () => {
 
   it('refuses an APFS volume before any mount call or mount directory', async () => {
     const { calls, runner } = recorder('{}');
-    const src = new BlockSource({ run: runner, mountRoot });
+    const src = new BlockSource({ run: runner, mountRoot, deviceHeld: free });
     await expect(src.open(dev({ fstype: 'apfs' }))).rejects.toThrow('APFS is not supported');
     expect(calls).toEqual([]);
     expect(await exists(path.join(mountRoot, 'ABCD-1234'))).toBe(false);
@@ -385,14 +443,14 @@ describe('BlockSource.open', () => {
 
   it('sanitises the id into a safe directory name', async () => {
     const { calls, runner } = recorder('{}');
-    const src = new BlockSource({ run: runner, mountRoot });
+    const src = new BlockSource({ run: runner, mountRoot, deviceHeld: free });
     await src.open(dev({ id: 'my card/1' }));
     expect(calls[1]!.args[5]).toBe(path.join(mountRoot, 'my_card_1'));
   });
 
   it('throws when fstype or devPath is missing', async () => {
     const { runner } = recorder('{}');
-    const src = new BlockSource({ run: runner, mountRoot });
+    const src = new BlockSource({ run: runner, mountRoot, deviceHeld: free });
     await expect(src.open(dev({ fstype: undefined }))).rejects.toThrow();
     await expect(src.open(dev({ devPath: undefined }))).rejects.toThrow();
   });
@@ -403,7 +461,7 @@ describe('BlockSource.open', () => {
       calls.push({ cmd, timeoutMs: opts?.timeoutMs });
       return { stdout: '', stderr: '', code: 0 };
     };
-    const src = new BlockSource({ run: runner, mountRoot });
+    const src = new BlockSource({ run: runner, mountRoot, deviceHeld: free });
     const s = await src.open(dev());
     await s.close();
     await src.forceUnmount('ABCD-1234');
@@ -542,7 +600,7 @@ describe('a card whose blockdev --setro fails, in the device manager', () => {
         return base(cmd, args, opts);
       };
       const dm = new DeviceManager({
-        sources: [new BlockSource({ run: runner, mountRoot })],
+        sources: [new BlockSource({ run: runner, mountRoot, deviceHeld: free })],
         db,
         bus: new Bus(),
         settings: () => defaultSettings(),

@@ -4,6 +4,7 @@ import type { DeviceInfo, Source, SourceCapabilities } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 import { LSBLK_ARGS, LSBLK_ARGS_NO_MOUNTS, LSBLK_ARGS_ONE_MOUNT, parseBlkidExport, parseLsblk, volumeIdFor } from '../lsblk.ts';
 import type { BlockCandidate } from '../lsblk.ts';
+import { deviceHeld as sysDeviceHeld } from '../sys.ts';
 import type { Runner } from '../sys.ts';
 import { DirSession } from './dir-session.ts';
 
@@ -48,13 +49,16 @@ export function mountFsType(fstype: string): string {
  * (`blockdev --setro`), because `mount -o ro` alone still replays a dirty ext3/4, XFS or btrfs journal, a write; then
  * `mount -o ro`. When the device cannot be made read-only nothing is mounted, and the card row says so. The flag stays
  * until the card is plugged in again; nothing sets it back (R747). The filesystem allowlist is the caller's: this runs
- * whatever `fstype` it is given.
+ * whatever `fstype` it is given. `setro` false (R783: something else holds the partition) leaves the device's flag alone and only
+ * mounts `-o ro`.
  */
-export async function mountReadOnly(run: Runner, devPath: string, fstype: string, mp: string): Promise<void> {
-  try {
-    await run('blockdev', ['--setro', devPath], { timeoutMs: SETRO_TIMEOUT_MS });
-  } catch (e) {
-    throw new Error(`Cannot make ${devPath} read-only, so it is not mounted: ${messageOf(e)}`, { cause: e });
+export async function mountReadOnly(run: Runner, devPath: string, fstype: string, mp: string, setro = true): Promise<void> {
+  if (setro) {
+    try {
+      await run('blockdev', ['--setro', devPath], { timeoutMs: SETRO_TIMEOUT_MS });
+    } catch (e) {
+      throw new Error(`Cannot make ${devPath} read-only, so it is not mounted: ${messageOf(e)}`, { cause: e });
+    }
   }
   await mkdir(mp, { recursive: true });
   await run('mount', ['-o', 'ro', '-t', fstype, devPath, mp], { timeoutMs: MOUNT_TIMEOUT_MS });
@@ -100,22 +104,34 @@ export class BlockSource implements Source {
   private readonly mountRoot: string;
   private readonly allowLoop: boolean;
   private readonly log: (line: string) => void;
+  private readonly deviceHeld: (devPath: string) => Promise<boolean>;
   /** What the last poll reported, by device path. */
   private reported = new Map<string, DeviceInfo>();
   /** Device paths whose blkid failed on the last poll, so a failing streak is logged once. */
   private probeFailing = new Set<string>();
   /** Device paths already logged as the worker's own disks, so the line comes once per run and not on every poll. */
   private readonly skippedOwn = new Set<string>();
+  /** Device paths already logged as held outside AIM, so the line comes once per device per run. */
+  private readonly heldLogged = new Set<string>();
   /** The mount column lsblk knows; narrowed when it answers "unknown column". */
   private mountColumn: MountColumn = 'plural';
   private noMountsLogged = false;
 
-  constructor(deps: { run: Runner; mountRoot: string; allowLoop?: boolean; log?: (line: string) => void; instance?: string }) {
+  constructor(deps: {
+    run: Runner;
+    mountRoot: string;
+    allowLoop?: boolean;
+    log?: (line: string) => void;
+    instance?: string;
+    /** Whether something else holds a partition (sys.ts `deviceHeld`); a test injects EBUSY, success or another error. */
+    deviceHeld?: (devPath: string) => Promise<boolean>;
+  }) {
     this.instance = deps.instance ?? this.kind;
     this.run = deps.run;
     this.mountRoot = deps.mountRoot;
     this.allowLoop = deps.allowLoop === true;
     this.log = deps.log ?? ((line) => console.warn(line));
+    this.deviceHeld = deps.deviceHeld ?? sysDeviceHeld;
   }
 
   private mountPoint(id: string): string {
@@ -205,11 +221,38 @@ export class BlockSource implements Source {
     // Never mounted: what the card row reads for a filesystem outside the allowlist (C2-02, D3).
     if (!MOUNTABLE_FSTYPES.has(dev.fstype)) throw new Error(`Unsupported filesystem ${dev.fstype}`);
     const mp = this.mountPoint(dev.id);
-    await mountReadOnly(this.run, dev.devPath, mountFsType(dev.fstype), mp);
+    const setro = !(await this.heldOutside(dev.devPath));
+    try {
+      await mountReadOnly(this.run, dev.devPath, mountFsType(dev.fstype), mp, setro);
+    } catch (e) {
+      // A read-write holder's superblock cannot be shared read-only ("already mounted or mount point busy"): say whose it is.
+      if (setro) throw e;
+      throw new Error(`${dev.devPath} is in use outside AIM and cannot be mounted read-only: ${messageOf(e)}`, { cause: e });
+    }
     return new DirSession(dev.id, mp, async () => {
       await this.run('umount', ['-l', mp], { timeoutMs: UMOUNT_TIMEOUT_MS });
       await removeMountDir(mp);
     });
+  }
+
+  /**
+   * Whether something other than AIM holds the partition (R783): `blockdev --setro` changes the kernel's flag for the device, which
+   * would reach a mount held outside the container (a desktop's read-write auto-mount, the EFI partition of a USB-booted host). Then
+   * the flag is left alone and the card is mounted `-o ro` as it was before Task 153: the holder has replayed any journal already.
+   * When that cannot be found out, the card is not mounted.
+   */
+  private async heldOutside(devPath: string): Promise<boolean> {
+    let held: boolean;
+    try {
+      held = await this.deviceHeld(devPath);
+    } catch (e) {
+      throw new Error(`Cannot check whether ${devPath} is in use, so it is not mounted: ${messageOf(e)}`, { cause: e });
+    }
+    if (held && !this.heldLogged.has(devPath)) {
+      this.heldLogged.add(devPath);
+      this.log(`${devPath} is in use outside AIM; mounted read-only without changing the device's read-only flag`);
+    }
+    return held;
   }
 
   /** Lazily unmounts and removes `mp`; an unmounted one is fine. */

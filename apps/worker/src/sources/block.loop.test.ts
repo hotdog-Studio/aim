@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -18,7 +19,7 @@ import type { TestWorker } from '../../test/harness.ts';
 import { tree } from '../../test/helpers/tree.ts';
 import { folderExporter } from '../exporters/folder.ts';
 import type { FolderConfigSchema } from '../exporters/folder.ts';
-import { run } from '../sys.ts';
+import { deviceHeld, run } from '../sys.ts';
 import type { Runner } from '../sys.ts';
 import { BlockSource, mountFsType, mountReadOnly } from './block.ts';
 
@@ -433,5 +434,95 @@ describe.runIf(enabled)('a drive the worker itself has bound outside its mount r
     await run('umount', [bound]);
     await worker.devices.pollNow();
     expect((await worker.state()).devices).toEqual([expect.objectContaining({ id: uuid, sourceKind: 'block' })]);
+  });
+});
+
+/**
+ * Mounts `dev` (read-write or read-only) at `mountpoint` in a mount namespace of its own, the way a host's desktop holds a USB card the container
+ * cannot see; the block device is claimed all the same. Resolves with the function that ends the holder (its namespace and mount go).
+ */
+async function holdElsewhere(dev: string, mountpoint: string, mode: 'rw' | 'ro'): Promise<() => Promise<void>> {
+  const script = 'mount -o "$2" -t vfat "$0" "$1" && echo held && read -r _';
+  const child = spawn('unshare', ['--mount', 'sh', '-c', script, dev, mountpoint, mode], { stdio: ['pipe', 'pipe', 'inherit'] }); // NOSONAR S4036: util-linux's unshare on the loop container's PATH, like losetup and mount
+  const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+  await new Promise<void>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('exit', (code) => reject(new Error(`the holder ended with exit ${code} before it held ${dev}`)));
+    child.stdout.once('data', () => resolve());
+  });
+  return async () => {
+    child.stdin.end();
+    await exited;
+  };
+}
+
+describe.runIf(enabled)('a partition something else holds (R783)', { timeout: 60_000 }, () => {
+  const devices = new LoopDevices();
+  const images: LoopImage[] = [];
+  const lines: string[] = [];
+  const holders: Array<() => Promise<void>> = [];
+  let worker: TestWorker;
+
+  beforeAll(async () => {
+    const source = new BlockSource({ run: devices.run, mountRoot: MOUNT_ROOT, allowLoop: true, log: (line) => lines.push(line) });
+    worker = await startWorker({ sources: [source] });
+  }, 60_000);
+
+  afterEach(async () => {
+    await Promise.allSettled(holders.splice(0).map((release) => release()));
+    const detached = await Promise.allSettled(images.splice(0).map((image) => image.detach()));
+    devices.plugged.clear();
+    lines.length = 0;
+    await worker.devices.pollNow();
+    const failed = detached.find((r) => r.status === 'rejected');
+    if (failed) throw failed.reason;
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+  });
+
+  /** A vfat card with a holder in another mount namespace, and the worker's first look at it. */
+  async function heldCard(mode: 'rw' | 'ro'): Promise<{ image: LoopImage; uuid: string; hashBefore: string }> {
+    const image = await makeLoopImage('vfat', 64, (mnt) => copyCard(fixtureCard('basic'), mnt));
+    images.push(image);
+    // The holder is a mount outside AIM's mount namespace, as a desktop's auto-mount of a USB card is. The worker's own mounts do not
+    // list it (one it could see would make the disk the worker's own, C2-03), but the kernel's claim on the device is global.
+    const holder = path.join(worker.configDir, 'holder');
+    await mkdir(holder, { recursive: true });
+    // The real exclusive open, on a real kernel: free before the holder, EBUSY (held) while it holds.
+    expect(await deviceHeld(image.dev)).toBe(false);
+    holders.push(await holdElsewhere(image.dev, holder, mode));
+    expect(await deviceHeld(image.dev)).toBe(true);
+    await run('sync', []);
+    const hashBefore = await sha256File(image.img);
+    const uuid = await plugIn(devices, worker, image);
+    await run('sync', []);
+    return { image, uuid, hashBefore };
+  }
+
+  const HELD_LINE = (dev: string): string => `${dev} is in use outside AIM; mounted read-only without changing the device's read-only flag`;
+
+  it('mounts a card a read-only holder has -o ro without changing the device flag, logs one line, and writes nothing', async () => {
+    const { image, uuid, hashBefore } = await heldCard('ro');
+
+    expect(lines).toEqual([HELD_LINE(image.dev)]);
+    expect((await run('blockdev', ['--getro', image.dev])).stdout.trim()).toBe('0');
+    const mount = await mountAt(path.posix.join(MOUNT_ROOT, uuid));
+    expect(mount?.options.split(',')).toContain('ro');
+    expect(await sha256File(image.img)).toBe(hashBefore);
+  });
+
+  it('refuses a card a read-write holder has, on the card row, without changing the device flag or the image: a second mount cannot share a read-write superblock read-only', async () => {
+    const { image, uuid, hashBefore } = await heldCard('rw');
+
+    // (No log-line check here: the line comes once per device path per run, and the loop device of the case before is this one again.)
+    expect((await run('blockdev', ['--getro', image.dev])).stdout.trim()).toBe('0');
+    expect(await mountAt(path.posix.join(MOUNT_ROOT, uuid))).toBeUndefined();
+    const { devices: seen } = await worker.state();
+    expect(seen).toEqual([
+      expect.objectContaining({ id: uuid, state: 'error', message: expect.stringContaining(`${image.dev} is in use outside AIM and cannot be mounted read-only`) }),
+    ]);
+    expect(await sha256File(image.img)).toBe(hashBefore);
   });
 });

@@ -3,7 +3,7 @@ import { access, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { commandExists, descendantsOf, run, setProcessTable, setRunner, setStreamRunner, stream, SysError } from './sys.ts';
+import { commandExists, descendantsOf, deviceHeld, run, setProcessTable, setRunner, setStreamRunner, stream, SysError } from './sys.ts';
 
 const node = process.execPath;
 
@@ -147,6 +147,15 @@ describe('setRunner', () => {
     expect(calls).toEqual([['lsblk', '-J']]);
     setRunner(null);
     expect((await run(node, ['-e', 'console.log(1)'])).stdout).toBe('1\n');
+  });
+});
+
+describe('deviceHeld', () => {
+  it('is false for a device nothing holds, and closes what it opened (a file stands in for a block device)', async () => {
+    expect(await deviceHeld(process.execPath)).toBe(false);
+  });
+  it('rejects, not true, for a device that is not there: EBUSY alone means held', async () => {
+    await expect(deviceHeld(path.join(tmpdir(), 'aim-no-such-device'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });
 

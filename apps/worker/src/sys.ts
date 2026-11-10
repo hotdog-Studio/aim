@@ -1,8 +1,8 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import type { ChildProcess, ChildProcessByStdio } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
-import { readdirSync, readFileSync } from 'node:fs';
-import { access } from 'node:fs/promises';
+import { constants, readdirSync, readFileSync } from 'node:fs';
+import { access, open } from 'node:fs/promises';
 import path from 'node:path';
 
 export interface RunResult {
@@ -417,6 +417,22 @@ async function isFile(p: string): Promise<boolean> {
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Whether something holds the block device `devPath` (R783): opened read-only and exclusive (`O_RDONLY | O_EXCL`, which on Linux
+ * fails with EBUSY while any filesystem holds the device, in any mount namespace, a host's desktop mount included). The handle is
+ * closed at once. Resolves true on EBUSY, false when the open worked; any other error (no such device, no permission) rejects.
+ */
+export async function deviceHeld(devPath: string): Promise<boolean> {
+  try {
+    const handle = await open(devPath, constants.O_RDONLY | constants.O_EXCL);
+    await handle.close();
+    return false;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'EBUSY') return true;
+    throw e;
   }
 }
 
