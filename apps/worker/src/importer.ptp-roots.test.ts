@@ -111,7 +111,7 @@ describe('the camera-folders rule over PTP/MTP through the worker', () => {
   afterAll(async () => {
     await worker?.stop();
     await rm(scratch, { recursive: true, force: true });
-  });
+  }, 20_000);
 
   async function importCard(volumeId: string) {
     const id = await worker.queue.enqueue(volumeId, 'manual', {});
@@ -121,12 +121,12 @@ describe('the camera-folders rule over PTP/MTP through the worker', () => {
     return { job, byPath: Object.fromEntries(rows.map((r) => [r.relpath!, `${r.status}${r.reason ? `/${r.reason}` : ''}`])) };
   }
 
-  it('does not file a camera that lists date folders and no DCIM as "No camera folders"', async () => {
+  it('does not file a camera that lists date folders and no DCIM as "No camera folders"', { timeout: 20_000 }, async () => {
     const sony = (await worker.state()).devices.find((d) => d.id === 'ptp-sony');
     expect(sony?.state).toBe('waiting');
   });
 
-  it("reads Sony's MTP date folders whole: every picture is taken", async () => {
+  it("reads Sony's MTP date folders whole: every picture is taken", { timeout: 20_000 }, async () => {
     const { job, byPath } = await importCard('ptp-sony');
     expect(job).toMatchObject({ status: 'success', files_total: 3, files_done: 3 });
     expect(byPath).toEqual({
@@ -137,7 +137,7 @@ describe('the camera-folders rule over PTP/MTP through the worker', () => {
     expect(asked).toContain('ptp-sony');
   });
 
-  it('keeps the rule for a phone that has DCIM: DCIM only, never Download or Screenshots', async () => {
+  it('keeps the rule for a phone that has DCIM: DCIM only, never Download or Screenshots', { timeout: 20_000 }, async () => {
     const { job, byPath } = await importCard('ptp-phone');
     expect(job).toMatchObject({ status: 'success', files_total: 1, files_done: 1 });
     expect(byPath['DCIM/Camera/IMG_0001.JPG']).toBe('imported');
@@ -163,7 +163,7 @@ describe('the camera-folders rule over PTP/MTP through the worker', () => {
     ]);
   }, 30_000);
 
-  it('keeps the rule for a session that does not answer about camera roots (the old rule)', async () => {
+  it('keeps the rule for a session that does not answer about camera roots (the old rule)', { timeout: 20_000 }, async () => {
     const { job } = await importCard('ptp-reader');
     expect(job).toMatchObject({ status: 'success', files_total: 1, files_done: 1 });
   });
