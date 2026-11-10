@@ -1180,3 +1180,4 @@ There are four layers. Vitest (one workspace config across core, worker and web)
 - Moving or deleting drop-folder files after import, per folder or globally, and a marker file that lets a script skip the settle wait.
 - Relaying an upload to Immich as it arrives, so the server never holds the bytes.
 - The Candidate plugins table under Exporters.
+- Windows: see the readiness map (docs/superpowers/specs/2026-11-10-windows-readiness-map.md).
