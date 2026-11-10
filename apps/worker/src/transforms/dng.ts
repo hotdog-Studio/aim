@@ -5,7 +5,7 @@ import type { ExportContext, MediaFile, Transformer, TransformerType } from '@ai
 import { RAW_EXTENSIONS } from '@aim/core/layout';
 import { getExiftool } from '../dates.ts';
 import { PREVIEW_TAGS } from '../previews.ts';
-import { exclude } from './copy-tags.ts';
+import { tagsFromFileArgs } from './copy-tags.ts';
 import { runTool, ToolError } from './tools.ts';
 import { derivedPath } from './paths.ts';
 import { onceKey, sayOnce } from './say-once.ts';
@@ -126,7 +126,7 @@ async function convert(job: Job, file: MediaFile, out: string, ctx: ExportContex
 async function copyMetadata(file: MediaFile, out: string, ctx: ExportContext): Promise<void> {
   if (ctx.cancelled()) throw new Error('dng cancelled');
   try {
-    const args = ['-TagsFromFile', file.path, '-all:all', ...exclude(PREVIEW_TAGS), '-overwrite_original'];
+    const args = tagsFromFileArgs(file.path, { exclude: PREVIEW_TAGS });
     await getExiftool().write(out, {}, { writeArgs: args, ignoreMinorErrors: true });
   } catch (e) {
     if (ctx.cancelled()) throw new Error('dng cancelled', { cause: e });

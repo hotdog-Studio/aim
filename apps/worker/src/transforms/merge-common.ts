@@ -6,7 +6,7 @@ import { messageOf } from '../errors.ts';
 import { largestPreview, PREVIEW_TAGS } from '../previews.ts';
 import type { ExtractedPreview } from '../previews.ts';
 import { firstShotSources, isRaw, onePerStem, stemKey } from './frames.ts';
-import { exclude, STALE_SIZE_TAGS } from './copy-tags.ts';
+import { STALE_SIZE_TAGS, tagsFromFileArgs } from './copy-tags.ts';
 import { derivedPath } from './paths.ts';
 import { runTool, ToolError } from './tools.ts';
 
@@ -50,15 +50,8 @@ export const alignArgs = (prefix: string, images: readonly string[], magnificati
  * `Orientation` tag: `'keep'` copies it as it is (align_image_stack and enfuse do not turn the pixels by EXIF, proven in the Linux
  * lane), `1` writes upright (Hugin's remap does turn them, so copying the first picture's tag would turn the panorama twice).
  */
-export const copyArgs = (src: string, orientation: 'keep' | 1 = 'keep'): string[] => [
-  '-TagsFromFile',
-  src,
-  '-all:all',
-  ...exclude(PREVIEW_TAGS),
-  ...exclude(STALE_SIZE_TAGS),
-  ...(orientation === 1 ? ['-Orientation#=1'] : []),
-  '-overwrite_original',
-];
+export const copyArgs = (src: string, orientation: 'keep' | 1 = 'keep'): string[] =>
+  tagsFromFileArgs(src, { exclude: [...PREVIEW_TAGS, ...STALE_SIZE_TAGS], orientation });
 
 // --- The things tests replace ----------------------------------------------------------------------------
 

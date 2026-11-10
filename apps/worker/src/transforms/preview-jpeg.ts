@@ -6,7 +6,7 @@ import type { ExportContext, MediaFile, Transformer, TransformerType } from '@ai
 import { getExiftool } from '../dates.ts';
 import { jpegImages, largestPreview, orientationOf, PREVIEW_TAGS, UPRIGHT } from '../previews.ts';
 import type { PreviewSource } from '../previews.ts';
-import { exclude, STALE_SIZE_TAGS } from './copy-tags.ts';
+import { STALE_SIZE_TAGS, tagsFromFileArgs } from './copy-tags.ts';
 import { extOf, isRaw } from './frames.ts';
 import { derivedPath } from './paths.ts';
 import { onceKey, sayOnce } from './say-once.ts';
@@ -54,10 +54,10 @@ export const isMpo = (relpath: string): boolean => extOf(relpath) === 'mpo';
  * pixels are upright (the RAW's turn, or failing that the preview's own, was applied to them) and the tag would turn them again.
  * The preview's own ICC profile stays (the RAW's is not copied over it).
  */
-export const rawCopyArgs = (src: string): string[] => ['-TagsFromFile', src, '-all:all', ...exclude(PREVIEW_TAGS), ...exclude(STALE_SIZE_TAGS), '-Orientation#=1', '-overwrite_original'];
+export const rawCopyArgs = (src: string): string[] => tagsFromFileArgs(src, { exclude: [...PREVIEW_TAGS, ...STALE_SIZE_TAGS], orientation: 1 });
 
 /** exiftool's arguments to give the right eye the left eye's metadata, its own thumbnail and its own pixel size kept. */
-export const eyeCopyArgs = (left: string): string[] => ['-TagsFromFile', left, '-all:all', ...exclude(PREVIEW_TAGS), ...exclude(STALE_SIZE_TAGS), '-overwrite_original'];
+export const eyeCopyArgs = (left: string): string[] => tagsFromFileArgs(left, { exclude: [...PREVIEW_TAGS, ...STALE_SIZE_TAGS] });
 
 // --- The transformer -------------------------------------------------------------------------------------
 

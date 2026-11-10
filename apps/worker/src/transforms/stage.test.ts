@@ -565,6 +565,71 @@ describe('runTransforms', () => {
     expect(seen.get(`${DCIM}/A.JPG|`)).toEqual([`${DCIM}/A.NEF`]);
   });
 
+  /**
+   * Three instances over A.JPG + A.NEF: `one` derives a file named `firstRelpath`, `two` derives from everything it is given (the
+   * original and `one`'s file), and `watch` records the same-shot relpaths of every file it is called with, keyed `relpath|variant`.
+   */
+  async function shotsAfterTwoHops(tag: string, firstRelpath: string): Promise<Record<string, string[] | undefined>> {
+    const seen = new Map<string, string[] | undefined>();
+    const hop = (typeId: string, relpathOf: (out: string, f: MediaFile) => string): TransformerType => ({
+      pluginKind: 'transformer',
+      typeId,
+      displayName: typeId,
+      config: z.object({}),
+      create: () => ({
+        transform: async function* (files, c) {
+          await mkdir(c.workDir, { recursive: true });
+          for (const f of files) {
+            const out = path.join(c.workDir, `${path.parse(f.path).name}.${typeId}.jpg`);
+            await writeFile(out, 'jpg');
+            yield { variant: typeId, relpath: relpathOf(out, f), path: out } as MediaFile;
+          }
+        },
+      }),
+    });
+    registry.register(hop(`one-${tag}`, () => firstRelpath));
+    registry.register(hop(`two-${tag}`, (out) => `${DCIM}/third/${path.basename(out)}`));
+    registry.register({
+      pluginKind: 'transformer',
+      typeId: `watch-${tag}`,
+      displayName: 'Hop watch',
+      config: z.object({}),
+      create: () => ({
+        transform: async function* (files, c) {
+          yield* files;
+          seen.set(`${files[0]!.relpath}|${files[0]!.variant ?? ''}`, c.sameShot?.map((f) => f.relpath));
+        },
+      }),
+    });
+    const base = cardFiles()[0]!;
+    const files = [{ ...base, relpath: `${DCIM}/A.JPG`, fileRowId: 1 }, { ...base, relpath: `${DCIM}/A.NEF`, fileRowId: 2 }];
+    const onJpg = { kinds: ['photo' as const], extensions: ['jpg'] };
+    const out = await runTransforms(
+      [`one-${tag}`, `two-${tag}`, `watch-${tag}`].map((id) => transform({ id, type: id, apply_to: onJpg })),
+      registry,
+      files,
+      ctx,
+    );
+    expect(out.failures).toEqual([]);
+    return Object.fromEntries(seen);
+  }
+
+  it('gives a derived-of-derived file the twins of its ROOT original, though the intermediate is named anything (R731)', async () => {
+    const seen = await shotsAfterTwoHops('renamed', `${DCIM}/elsewhere/renamed.jpg`);
+    // `two` derived from the renamed file `one` made: its parent is a derived file no original shares a stem with.
+    expect(seen[`${DCIM}/third/A.one-renamed.two-renamed.jpg|two-renamed`]).toEqual([`${DCIM}/A.NEF`]);
+    expect(seen[`${DCIM}/third/A.two-renamed.jpg|two-renamed`]).toEqual([`${DCIM}/A.NEF`]);
+    expect(seen[`${DCIM}/elsewhere/renamed.jpg|one-renamed`]).toEqual([`${DCIM}/A.NEF`]);
+  });
+
+  it('never lists a file\'s own root original as its twin, whatever stem an intermediate has (R731)', async () => {
+    const seen = await shotsAfterTwoHops('stem', `${DCIM}/A.png`);
+    // The intermediate shares A's stem; the derived file behind it came from A.JPG, which is its source and not a twin.
+    expect(seen[`${DCIM}/third/A.one-stem.two-stem.jpg|two-stem`]).toEqual([`${DCIM}/A.NEF`]);
+    expect(seen[`${DCIM}/A.png|one-stem`]).toEqual([`${DCIM}/A.NEF`]);
+    expect(seen[`${DCIM}/A.JPG|`]).toEqual([`${DCIM}/A.NEF`]);
+  });
+
   it('leaves sameShot off the call of a grouped type', async () => {
     let said: unknown = 'unset';
     registry.register({

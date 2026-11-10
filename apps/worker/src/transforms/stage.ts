@@ -6,7 +6,8 @@ import type { ExportContext, MediaFile, Transformer, TransformerType } from '@ai
 import type { TransformInstance } from '@aim/core/settings';
 import { invalidSettings, messageOf } from '../errors.ts';
 import type { PluginRegistry } from '../plugins/registry.ts';
-import { stemKey } from './frames.ts';
+import { derivedParents, originalsByStem, sameShotOf } from './same-shot.ts';
+import type { OriginalsByStem } from './same-shot.ts';
 import { formGroups } from './groups.ts';
 
 /** A file one instance could not transform: it flows on to the exporters as it was. */
@@ -75,10 +76,7 @@ export async function runTransforms(
   originalOnly: ReadonlySet<number> = new Set(),
 ): Promise<TransformOutcome> {
   const outcome: TransformOutcome = { files, failures: [], broken: [] };
-  const originals = Map.groupBy(
-    files.filter((f) => f.derivedFrom === undefined),
-    (f) => stemKey(f.relpath),
-  );
+  const originals = originalsByStem(files);
   for (const instance of instances) {
     if (ctx.cancelled()) break;
     if (instance.enabled) outcome.files = await runInstance(instance, registry, outcome, ctx, { originalOnly, originals }); // NOSONAR: instances run in order, each over what the earlier ones derived
@@ -99,7 +97,9 @@ interface InstanceRun {
   /** The members a group call yielded back (R570): the group's consumed set. A member it did not yield is left as it is. */
   consumed: Set<MediaFile>;
   /** The job's originals by stem, indexed once per run: the other files of a single file's shot (`ExportContext.sameShot`, R686). */
-  originals: ReadonlyMap<string, readonly MediaFile[]>;
+  originals: OriginalsByStem;
+  /** Where each file an earlier instance derived came from, by its relpath: how a derived file's root original is found (R731). */
+  parents: ReadonlyMap<string, string>;
   /** The variant of a derived file that named none. */
   fallback: string;
   warned: boolean;
@@ -112,7 +112,7 @@ async function runInstance(
   registry: PluginRegistry,
   outcome: TransformOutcome,
   ctx: ExportContext,
-  { originalOnly, originals }: { originalOnly: ReadonlySet<number>; originals: ReadonlyMap<string, readonly MediaFile[]> },
+  { originalOnly, originals }: { originalOnly: ReadonlySet<number>; originals: OriginalsByStem },
 ): Promise<MediaFile[]> {
   const { files } = outcome;
   const input = files.filter((f) => appliesTo(instance, f));
@@ -133,6 +133,7 @@ async function runInstance(
     dropped: new Set(),
     consumed: new Set(),
     originals,
+    parents: derivedParents(files),
     fallback: variantOfId(instance.id),
     warned: false,
     grouped: groups !== undefined,
@@ -202,7 +203,7 @@ async function runUnit(run: InstanceRun, unit: MediaFile[]): Promise<boolean> {
   ctx.progress(0, first.relpath);
   if (run.grouped) ctx.log('info', groupLine(instance, unit));
   try {
-    const { derived: made, yielded } = await transformFiles(run.transformer, unit, run.grouped ? ctx : { ...ctx, sameShot: sameShotOf(first, run.originals) });
+    const { derived: made, yielded } = await transformFiles(run.transformer, unit, run.grouped ? ctx : { ...ctx, sameShot: sameShotOf(first, run.originals, run.parents) });
     for (const member of yielded) run.consumed.add(member);
     if (nameUnnamed(made, run.fallback) && !run.warned) {
       run.warned = true;
@@ -216,16 +217,6 @@ async function runUnit(run: InstanceRun, unit: MediaFile[]): Promise<boolean> {
     for (const file of unit) failFile(run.outcome, instance, file, messageOf(e));
   }
   return true;
-}
-
-/**
- * R686: the other originals that share `file`'s folder and stem (`stemKey`, as the pairing of a RAW+JPEG groups them), copies the
- * plugin may not change. A derived file is matched by its parent's relpath (`derivedFrom`, set by `adopt`) when it has one, since
- * a plugin may name its own file anything; its own source is not among them: that is the file itself, not a twin.
- */
-function sameShotOf(file: MediaFile, originals: ReadonlyMap<string, readonly MediaFile[]>): MediaFile[] {
-  const shot = originals.get(stemKey(file.derivedFrom ?? file.relpath)) ?? [];
-  return shot.filter((o) => o.relpath !== file.relpath && o.relpath !== file.derivedFrom).map((o) => structuredClone(o));
 }
 
 /**
