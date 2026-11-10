@@ -21,28 +21,44 @@ export const originalsByStem = (files: readonly MediaFile[]): OriginalsByStem =>
     (f) => stemKey(f.relpath),
   );
 
-/** Where each derived file came from, by the relpath it has: the links `rootOf` follows (a derived file may share its source's relpath). */
-export const derivedParents = (files: readonly MediaFile[]): ReadonlyMap<string, string> => {
-  const parents = new Map<string, string>();
-  for (const f of files) if (f.derivedFrom !== undefined) parents.set(f.relpath, f.derivedFrom);
-  return parents;
-};
+/**
+ * Where derived files came from: for each relpath a derived file has, the `derivedFrom` of every derived file that has it (two
+ * derived files may share a relpath, a same-extension one keeps its source's, so a relpath can have several parents). The stage
+ * fills it once per run and never removes a link, so a derived file an instance drops (`keep_original` off) still joins the chain.
+ */
+export type ParentLinks = Map<string, Set<string>>;
+
+/** Adds the links of the derived files among `files` to `links` (adding twice changes nothing). */
+export function addParentLinks(links: ParentLinks, files: readonly MediaFile[]): ParentLinks {
+  for (const f of files) {
+    if (f.derivedFrom === undefined) continue;
+    const parents = links.get(f.relpath) ?? new Set<string>();
+    parents.add(f.derivedFrom);
+    links.set(f.relpath, parents);
+  }
+  return links;
+}
 
 /**
  * The relpath of the ORIGINAL a derived file came from (R731): its `derivedFrom`, followed through the derived files in between
  * (a plugin may have named an intermediate anything) until it names an original. An original wins a relpath a derived file shares
- * with it (a same-extension derived file keeps its source's relpath), and a loop ends the walk.
+ * with it (a same-extension derived file keeps its source's relpath), a relpath with several parents tries them in the order they
+ * were derived, and a loop ends the walk. A chain that reaches no original ends at its first dead end.
  */
-export function rootOf(derivedFrom: string, originals: OriginalsByStem, parents: ReadonlyMap<string, string>): string {
+export function rootOf(derivedFrom: string, originals: OriginalsByStem, links: ParentLinks): string {
+  const isOriginal = (relpath: string): boolean => (originals.get(stemKey(relpath)) ?? []).some((o) => o.relpath === relpath);
   const seen = new Set<string>();
-  let at = derivedFrom;
-  while (!(originals.get(stemKey(at)) ?? []).some((o) => o.relpath === at)) {
-    const next = parents.get(at);
-    if (next === undefined || seen.has(at)) break;
+  const pending = [derivedFrom];
+  let deadEnd: string | undefined;
+  for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
+    if (isOriginal(at)) return at;
+    if (seen.has(at)) continue;
     seen.add(at);
-    at = next;
+    const parents = [...(links.get(at) ?? [])];
+    if (parents.length === 0) deadEnd ??= at;
+    pending.push(...parents.reverse());
   }
-  return at;
+  return deadEnd ?? derivedFrom;
 }
 
 /**
@@ -51,8 +67,8 @@ export function rootOf(derivedFrom: string, originals: OriginalsByStem, parents:
  * the derived files in between are named), and no file is its own twin: an original is not among its own shot-mates, nor is the
  * root of a derived file.
  */
-export function sameShotOf(file: MediaFile, originals: OriginalsByStem, parents: ReadonlyMap<string, string>): MediaFile[] {
-  const root = file.derivedFrom === undefined ? file.relpath : rootOf(file.derivedFrom, originals, parents);
+export function sameShotOf(file: MediaFile, originals: OriginalsByStem, links: ParentLinks): MediaFile[] {
+  const root = file.derivedFrom === undefined ? file.relpath : rootOf(file.derivedFrom, originals, links);
   const shot = originals.get(stemKey(root)) ?? [];
   return shot.filter((o) => o.relpath !== root).map((o) => structuredClone(o));
 }

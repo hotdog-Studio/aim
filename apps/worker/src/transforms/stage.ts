@@ -6,8 +6,8 @@ import type { ExportContext, MediaFile, Transformer, TransformerType } from '@ai
 import type { TransformInstance } from '@aim/core/settings';
 import { invalidSettings, messageOf } from '../errors.ts';
 import type { PluginRegistry } from '../plugins/registry.ts';
-import { derivedParents, originalsByStem, sameShotOf } from './same-shot.ts';
-import type { OriginalsByStem } from './same-shot.ts';
+import { addParentLinks, originalsByStem, sameShotOf } from './same-shot.ts';
+import type { OriginalsByStem, ParentLinks } from './same-shot.ts';
 import { formGroups } from './groups.ts';
 
 /** A file one instance could not transform: it flows on to the exporters as it was. */
@@ -77,9 +77,13 @@ export async function runTransforms(
 ): Promise<TransformOutcome> {
   const outcome: TransformOutcome = { files, failures: [], broken: [] };
   const originals = originalsByStem(files);
+  // Indexed across the whole run, so a derived file a later instance drops (`keep_original` off) still joins the chain to its root (R731).
+  const parents = addParentLinks(new Map(), files);
   for (const instance of instances) {
     if (ctx.cancelled()) break;
-    if (instance.enabled) outcome.files = await runInstance(instance, registry, outcome, ctx, { originalOnly, originals }); // NOSONAR: instances run in order, each over what the earlier ones derived
+    if (!instance.enabled) continue;
+    outcome.files = await runInstance(instance, registry, outcome, ctx, { originalOnly, originals, parents }); // NOSONAR: instances run in order, each over what the earlier ones derived
+    addParentLinks(parents, outcome.files);
   }
   return outcome;
 }
@@ -99,7 +103,7 @@ interface InstanceRun {
   /** The job's originals by stem, indexed once per run: the other files of a single file's shot (`ExportContext.sameShot`, R686). */
   originals: OriginalsByStem;
   /** Where each file an earlier instance derived came from, by its relpath: how a derived file's root original is found (R731). */
-  parents: ReadonlyMap<string, string>;
+  parents: ParentLinks;
   /** The variant of a derived file that named none. */
   fallback: string;
   warned: boolean;
@@ -112,7 +116,7 @@ async function runInstance(
   registry: PluginRegistry,
   outcome: TransformOutcome,
   ctx: ExportContext,
-  { originalOnly, originals }: { originalOnly: ReadonlySet<number>; originals: OriginalsByStem },
+  { originalOnly, originals, parents }: { originalOnly: ReadonlySet<number>; originals: OriginalsByStem; parents: ParentLinks },
 ): Promise<MediaFile[]> {
   const { files } = outcome;
   const input = files.filter((f) => appliesTo(instance, f));
@@ -133,7 +137,7 @@ async function runInstance(
     dropped: new Set(),
     consumed: new Set(),
     originals,
-    parents: derivedParents(files),
+    parents,
     fallback: variantOfId(instance.id),
     warned: false,
     grouped: groups !== undefined,

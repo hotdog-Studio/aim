@@ -569,7 +569,7 @@ describe('runTransforms', () => {
    * Three instances over A.JPG + A.NEF: `one` derives a file named `firstRelpath`, `two` derives from everything it is given (the
    * original and `one`'s file), and `watch` records the same-shot relpaths of every file it is called with, keyed `relpath|variant`.
    */
-  async function shotsAfterTwoHops(tag: string, firstRelpath: string): Promise<Record<string, string[] | undefined>> {
+  async function shotsAfterTwoHops(tag: string, firstRelpath: string, dropInTwo = false): Promise<Record<string, string[] | undefined>> {
     const seen = new Map<string, string[] | undefined>();
     const hop = (typeId: string, relpathOf: (out: string, f: MediaFile) => string): TransformerType => ({
       pluginKind: 'transformer',
@@ -605,7 +605,7 @@ describe('runTransforms', () => {
     const files = [{ ...base, relpath: `${DCIM}/A.JPG`, fileRowId: 1 }, { ...base, relpath: `${DCIM}/A.NEF`, fileRowId: 2 }];
     const onJpg = { kinds: ['photo' as const], extensions: ['jpg'] };
     const out = await runTransforms(
-      [`one-${tag}`, `two-${tag}`, `watch-${tag}`].map((id) => transform({ id, type: id, apply_to: onJpg })),
+      [`one-${tag}`, `two-${tag}`, `watch-${tag}`].map((id) => transform({ id, type: id, apply_to: onJpg, keep_original: !(dropInTwo && id.startsWith('two')) })),
       registry,
       files,
       ctx,
@@ -628,6 +628,15 @@ describe('runTransforms', () => {
     expect(seen[`${DCIM}/third/A.one-stem.two-stem.jpg|two-stem`]).toEqual([`${DCIM}/A.NEF`]);
     expect(seen[`${DCIM}/A.png|one-stem`]).toEqual([`${DCIM}/A.NEF`]);
     expect(seen[`${DCIM}/A.JPG|`]).toEqual([`${DCIM}/A.NEF`]);
+  });
+
+  it('keeps the chain to the root when an instance in between drops the intermediate (keep_original off, R731)', async () => {
+    const renamed = await shotsAfterTwoHops('drop-renamed', `${DCIM}/elsewhere/renamed.jpg`, true);
+    // `two` replaced `one`'s renamed file (and A.JPG) with its own derived files; the one behind the renamed file is still A's.
+    expect(renamed[`${DCIM}/third/A.one-drop-renamed.two-drop-renamed.jpg|two-drop-renamed`]).toEqual([`${DCIM}/A.NEF`]);
+    const sameStem = await shotsAfterTwoHops('drop-stem', `${DCIM}/A.png`, true);
+    // ... and a dropped intermediate that shares A's stem still does not make A.JPG a twin of the file behind it.
+    expect(sameStem[`${DCIM}/third/A.one-drop-stem.two-drop-stem.jpg|two-drop-stem`]).toEqual([`${DCIM}/A.NEF`]);
   });
 
   it('leaves sameShot off the call of a grouped type', async () => {
