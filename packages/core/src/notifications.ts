@@ -49,7 +49,27 @@ export function formatDateRange(min: string | null | undefined, max: string | nu
   return a || b;
 }
 
-/** Flat token map for a notification event; every key is always present. */
+/**
+ * `raw` (AIM_PUBLIC_URL) as a URL when it is a full http(s) address with a host; otherwise undefined
+ * (R792). A value with no scheme parses in `new URL()` as another protocol with an empty host
+ * (`aim.lan:8090` is protocol `aim.lan:`), so it counts as unset, like one that does not parse at
+ * all. The one parser for the web and the worker.
+ */
+export function parsePublicUrl(raw: string | undefined): URL | undefined {
+  if (raw === undefined || raw === '') return undefined;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return undefined;
+  }
+  return (url.protocol === 'http:' || url.protocol === 'https:') && url.host !== '' ? url : undefined;
+}
+
+/** The warning for an AIM_PUBLIC_URL that is set but ignored. It never echoes the value: it may carry a password (`user:pw@host`). */
+export const IGNORED_PUBLIC_URL_WARNING = 'AIM_PUBLIC_URL is not a full http(s) address (http://host[:port]); it is ignored';
+
+/** Flat token map for a notification event; every key is always present. `publicUrl` that is not a full http(s) address counts as unset (R792). */
 export function jobTokens(ev: NotifyEvent, publicUrl?: string): Record<string, string> {
   const { job, volume } = ev;
   const started = job?.started_at ? Date.parse(job.started_at) : Number.NaN;
@@ -64,7 +84,7 @@ export function jobTokens(ev: NotifyEvent, publicUrl?: string): Record<string, s
     size: formatBytes(job?.bytes_done ?? 0),
     duration: Number.isFinite(started) && Number.isFinite(finished) ? formatDuration(finished - started) : '',
     date_range: formatDateRange(job?.date_min, job?.date_max),
-    job_url: publicUrl && job ? `${publicUrl.replace(/\/$/, '')}/jobs/${job.id}` : '',
+    job_url: publicUrl && job && parsePublicUrl(publicUrl) ? `${publicUrl.replace(/\/$/, '')}/jobs/${job.id}` : '',
     message: ev.message ?? '',
     event: ev.name,
   };

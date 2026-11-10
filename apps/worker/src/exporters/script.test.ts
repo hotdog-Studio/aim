@@ -157,6 +157,14 @@ describe('the script exporter: what the script is given', () => {
     expect(env.AIM_PASSWORD).toBeUndefined();
   });
 
+  it('leaves out an AIM_PUBLIC_URL that is not a full http(s) address, as if it were unset (R792)', () => {
+    for (const bad of ['aim.lan:8090', 'ftp://x', 'user:pw@aim.lan']) {
+      expect(scriptEnv({ AIM_PUBLIC_URL: bad }, 'k', 1).AIM_PUBLIC_URL, bad).toBeUndefined();
+      expect(Object.keys(scriptEnv({ AIM_PUBLIC_URL: bad }, 'k', 1)), bad).toContain('AIM_PUBLIC_URL');
+    }
+    expect(Object.keys(scriptEnv({ AIM_PUBLIC_URL: 'http://aim.lan:8090' }, 'k', 1))).not.toContain('AIM_PUBLIC_URL');
+  });
+
   it('hands a running hook the proxy, user and public URL, and not the credentials', async () => {
     vi.stubEnv('HTTPS_PROXY', 'http://p:3128');
     vi.stubEnv('NODE_USE_ENV_PROXY', '1');

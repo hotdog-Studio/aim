@@ -2,6 +2,7 @@ import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import type { ExportContext, Exporter, ExporterType, FileResult, MediaFile, SourceConfigProblem, TestResult } from '@aim/core/plugins';
+import { parsePublicUrl } from '@aim/core/notifications';
 import { messageOf } from '../errors.ts';
 import { underAllowedRoots } from '../fsdirs.ts';
 import { stream, SysError } from '../sys.ts';
@@ -99,7 +100,9 @@ export function scriptEnv(env: NodeJS.ProcessEnv, idempotencyKey: string, jobId:
   const out: Record<string, string | undefined> = {};
   for (const key of Object.keys(env)) {
     const name = key.toUpperCase();
-    if (!KEPT_ENV.has(name) && !name.startsWith('LC_')) out[key] = undefined;
+    // An AIM_PUBLIC_URL that is not a full http(s) address counts as unset here too (R792).
+    const ignored = name === 'AIM_PUBLIC_URL' && parsePublicUrl(env[key]) === undefined;
+    if (ignored || (!KEPT_ENV.has(name) && !name.startsWith('LC_'))) out[key] = undefined;
   }
   return { ...out, AIM_CONFIG_DIR: env.AIM_CONFIG_DIR ?? '/config', AIM_IDEMPOTENCY_KEY: idempotencyKey, AIM_JOB_ID: String(jobId) };
 }

@@ -148,6 +148,17 @@ describe('NotifyQueue', () => {
     expect(q.lastResults()).toEqual({ phone: { ok: true, at: iso(0) } });
   });
 
+  // R792: an AIM_PUBLIC_URL without a scheme is treated as unset, so no scheme-less link goes out.
+  it.each(['aim.lan:8090', 'ftp://x', 'user:pw@aim.lan:8090'])('sends no job link for AIM_PUBLIC_URL %s', async (bad) => {
+    const q = queueWith([phone({ events: ['job.finished'], title: '{card}', body: 'Link [{job_url}]' })], { publicUrl: bad });
+    const ev = jobEvent('job.finished', 'success');
+    q.dispatch(ev);
+    await q.drain();
+    expect(sends.map((s) => s.msg)).toEqual([
+      { event: ev, title: 'Card A', body: 'Link []', url: undefined, priority: 'default' },
+    ]);
+  });
+
   it('renders the instance templates; a finished job is default priority', async () => {
     const q = queueWith([phone({ events: ['job.finished'], title: '{card} {status}', body: 'Job {job}: {message}' })], {
       publicUrl: undefined,

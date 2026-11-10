@@ -8,6 +8,7 @@ import { jobs, migrateDb, openDb, schemaVersion } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { JobStatus, StateSnapshot } from '@aim/core/events';
 import { extOf } from '@aim/core/media';
+import { IGNORED_PUBLIC_URL_WARNING, parsePublicUrl } from '@aim/core/notifications';
 import { resolveSettings } from '@aim/core/rules';
 import type { AppSettings } from '@aim/core/settings';
 import { buildApi } from './api.ts';
@@ -378,7 +379,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       bus,
       registry: plugins,
       settings: () => settings.get(),
-      publicUrl: env.AIM_PUBLIC_URL,
+      publicUrl: parsePublicUrl(env.AIM_PUBLIC_URL) ? env.AIM_PUBLIC_URL : undefined,
       log,
     });
     reportLoadErrors(plugins, (ev) => notify.dispatch(ev));
@@ -450,6 +451,8 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     log(`aim v${version} starting`);
     // Right after the start line, so it stays the first of the worker's own lines; one line each, once per start.
     for (const line of proxyWarnings(env)) log(line);
+    // Never echoes the value: it may carry a password (user:pw@host). The notifications treat it as unset (R792).
+    if (env.AIM_PUBLIC_URL && !parsePublicUrl(env.AIM_PUBLIC_URL)) log(IGNORED_PUBLIC_URL_WARNING);
     // The sources' own walkers first, so the drop folders are on their way when the first poll asks for them.
     sourceSet.start();
     undo.push(() => sourceSet.stop());

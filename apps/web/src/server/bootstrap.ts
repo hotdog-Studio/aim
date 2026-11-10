@@ -1,3 +1,4 @@
+import { IGNORED_PUBLIC_URL_WARNING } from '@aim/core/notifications';
 import { ensureEnvUser } from './auth.ts';
 import { getDb } from './db.ts';
 import { authDisabled, ignoredPublicUrl } from './env.ts';
@@ -8,8 +9,8 @@ let started: Promise<void> | undefined;
 export function bootstrap(): Promise<void> {
   started ??= (async () => {
     if (authDisabled()) console.warn('Login is disabled (AIM_AUTH=off or an empty AIM_USERNAME): every request runs as an anonymous user');
-    const ignored = ignoredPublicUrl();
-    if (ignored !== undefined) console.warn(`AIM_PUBLIC_URL '${ignored}' is not a full http(s) address; it is ignored`);
+    // The value is never echoed: it may carry a password (user:pw@host).
+    if (ignoredPublicUrl() !== undefined) console.warn(IGNORED_PUBLIC_URL_WARNING);
     await ensureEnvUser(getDb(), process.env);
   })().catch((err: unknown) => {
     started = undefined;

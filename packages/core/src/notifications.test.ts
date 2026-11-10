@@ -9,6 +9,8 @@ import {
   formatRate,
   inAppText,
   jobTokens,
+  parsePublicUrl,
+  IGNORED_PUBLIC_URL_WARNING,
   notificationHref,
   notificationLevel,
   renderNotification,
@@ -33,6 +35,25 @@ const ev: NotifyEvent = { name: 'job.finished', at: '2026-10-25T10:04:12.000Z', 
 describe('jobTokens', () => {
   it('renders the default body', () => {
     expect(renderNotification(DEFAULT_BODY, jobTokens(ev))).toBe('340 files (6.4 GB) in 4 min 12 s. 0 failed.');
+  });
+  // R792: one parser for the web and the worker.
+  it.each(['aim.lan:8090', 'localhost:8090', 'ftp://x', 'http://', 'aim.lan', 'user:pw@aim.lan:8090', 'mailto:me@aim.lan'])(
+    'treats AIM_PUBLIC_URL %s as unset: no job_url',
+    (bad) => {
+      expect(parsePublicUrl(bad)).toBeUndefined();
+      expect(jobTokens(ev, bad).job_url).toBe('');
+    },
+  );
+  it.each(['http://aim.lan:8090', 'https://aim.example.com/', 'HTTP://Aim.Lan/aim'])('parses %s and builds job_url from it', (good) => {
+    expect(parsePublicUrl(good)?.host).toBe(new URL(good).host);
+    expect(jobTokens(ev, good).job_url).toBe(`${good.replace(/\/$/, '')}/jobs/42`);
+  });
+  it('parses nothing from an unset or empty value', () => {
+    expect(parsePublicUrl(undefined)).toBeUndefined();
+    expect(parsePublicUrl('')).toBeUndefined();
+  });
+  it('words the ignored-value warning without any value in it', () => {
+    expect(IGNORED_PUBLIC_URL_WARNING).toBe('AIM_PUBLIC_URL is not a full http(s) address (http://host[:port]); it is ignored');
   });
   it('builds job_url only with a public url', () => {
     expect(jobTokens(ev, 'https://aim.local/').job_url).toBe('https://aim.local/jobs/42');
