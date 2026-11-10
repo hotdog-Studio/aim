@@ -12,8 +12,8 @@ export type ManagedRcd = Omit<RcClient, 'copyFile'> & Pick<Rcd, 'copyFile' | 'st
 export interface SharedRcdOptions {
   /** `<configDir>/rclone/rclone.conf`. */
   configPath: string;
-  /** The rc API's loopback `host:port`; Rcd's default when omitted. */
-  addr?: string;
+  /** The rc API's loopback `host:port`, or a function that gives one at each rcd start (`RcdOptions.addr`); Rcd's default when omitted. */
+  addr?: RcdOptions['addr'];
   /** The worker's env (`WorkerOptions.env`), which each rcd starts with; Rcd's default when omitted. */
   env?: NodeJS.ProcessEnv;
   /** The flags a new rcd starts with: `rcloneFlags` of the settings of that moment. */

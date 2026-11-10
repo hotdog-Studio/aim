@@ -8,8 +8,12 @@ import { SysError } from '../sys.ts';
 export interface RcdOptions {
   /** `<configDir>/rclone/rclone.conf`, passed as `--config`. */
   configPath: string;
-  /** The rc API's loopback `host:port`; `127.0.0.1:5572` when omitted. */
-  addr?: string;
+  /**
+   * The rc API's loopback `host:port`; `127.0.0.1:5572` when omitted. A function is asked at each start (not at
+   * construction), and when that start fails because the port was taken it is asked once more for a fresh one (R735):
+   * a caller that picks a free port closes its probe before rclone binds, so the port can go in between.
+   */
+  addr?: string | (() => string | Promise<string>);
   /** Appended to the rcd argv verbatim; the caller allowlists them. */
   extraFlags?: string[];
   /** The worker's env, which rcd starts with less its RCLONE_* settings; `process.env` when omitted. */
@@ -104,6 +108,15 @@ function rcdEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
       return !name.startsWith('RCLONE_') || KEPT_RCLONE_ENV.has(name);
     }),
   );
+}
+
+/** What rclone says when its rc port is taken, in each platform's words. */
+const PORT_TAKEN = ['eaddrinuse', 'address already in use', 'only one usage of each socket address'];
+
+/** Whether a start failed because its port was taken: rclone's stderr (a SysError's) or the message says so. */
+function isBindFailure(err: unknown): boolean {
+  const said = `${err instanceof SysError ? err.stderr : ''}\n${messageOf(err)}`.toLowerCase();
+  return PORT_TAKEN.some((text) => said.includes(text));
 }
 
 /** A failed rc call: a non-2xx answer's HTTP status and rclone's `error` text, or status 0 when no answer came. */
@@ -214,8 +227,12 @@ class RcdChild {
 
 /** Starts `rclone rcd` on first use and drives it over the rc API (POST JSON to `http://<addr>/<path>`). */
 export class Rcd {
-  private readonly addr: string;
-  private readonly args: string[];
+  private readonly source: RcdOptions['addr'];
+  private readonly configPath: string;
+  private readonly extraFlags: string[];
+  /** The address the current (or last) child was given; undefined while an address function has not been asked yet. */
+  private addr: string | undefined;
+  private args: string[] = [];
   private readonly env: NodeJS.ProcessEnv | undefined;
   private readonly spawnFn: typeof spawn;
   private readonly fetchFn: typeof fetch;
@@ -224,18 +241,14 @@ export class Rcd {
   /** Settles once every stop() so far has seen its child exit and the start it cut short fail. */
   private stopped: Promise<void> = Promise.resolve();
   private spawned = 0;
+  /** Counts stop() calls, so a start that was choosing its address when one came spawns nothing. */
+  private stops = 0;
 
   constructor(opts: RcdOptions) {
-    this.addr = opts.addr ?? DEFAULT_ADDR;
-    this.args = [
-      'rcd',
-      '--rc-addr',
-      this.addr,
-      '--rc-no-auth',
-      '--config',
-      opts.configPath,
-      ...(opts.extraFlags ?? []),
-    ];
+    this.source = opts.addr;
+    this.configPath = opts.configPath;
+    this.extraFlags = opts.extraFlags ?? [];
+    if (typeof opts.addr !== 'function') this.bind(opts.addr ?? DEFAULT_ADDR);
     this.env = opts.env;
     this.spawnFn = opts.spawn ?? spawn;
     this.fetchFn = opts.fetch ?? fetch;
@@ -357,6 +370,7 @@ export class Rcd {
    * short to fail; a stop() while another is under way waits for that one too. Safe to repeat.
    */
   async stop(): Promise<void> {
+    this.stops += 1;
     const proc = this.proc;
     this.proc = null;
     const starting = this.starting?.catch(() => undefined);
@@ -366,7 +380,34 @@ export class Rcd {
     await stopping;
   }
 
+  /** Gives the next child, and the calls after it, `addr`. */
+  private bind(addr: string): void {
+    this.addr = addr;
+    this.args = ['rcd', '--rc-addr', addr, '--rc-no-auth', '--config', this.configPath, ...this.extraFlags];
+  }
+
+  /** Starts a child; with an address function, once more on a fresh address when the port was taken (R735). */
   private async start(): Promise<void> {
+    const source = this.source;
+    if (typeof source !== 'function') return this.spawnChild();
+    try {
+      await this.startAt(source);
+    } catch (err) {
+      // `proc` is null once stop() has taken the failed child: a stopped start is not tried again.
+      if (!isBindFailure(err) || this.proc === null) throw err;
+      await this.startAt(source);
+    }
+  }
+
+  private async startAt(source: () => string | Promise<string>): Promise<void> {
+    const stops = this.stops;
+    const addr = await source();
+    if (this.stops !== stops) throw new Error('rclone rcd was stopped before it started');
+    this.bind(addr);
+    await this.spawnChild();
+  }
+
+  private async spawnChild(): Promise<void> {
     this.spawned += 1;
     const proc = new RcdChild(
       this.spawnFn(RCLONE, this.args, {
@@ -419,6 +460,7 @@ export class Rcd {
   private async post(path: string, body: Record<string, unknown>, timeoutMs: number): Promise<Answer> {
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), timeoutMs);
+    if (this.addr === undefined) throw new RcloneError(0, 'rclone rcd unreachable: it has not started, so it has no address yet');
     try {
       const res = await this.fetchFn(`http://${this.addr}/${path}`, {
         method: 'POST',
