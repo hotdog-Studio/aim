@@ -44,7 +44,7 @@ describe('accessibility: upload panel', () => {
     cy.get('[role=dialog], dialog, [aria-modal]').should('not.exist');
     checkEveryLook();
 
-    tabThroughBothSizes({ atLeast: 17 }).should('deep.equal', [
+    tabThroughBothSizes({ atLeast: 18 }).should('deep.equal', [
       ...TOP_BAR,
       'Auto-import',
       'Upload photos…',
@@ -52,6 +52,7 @@ describe('accessibility: upload panel', () => {
       'Upload as',
       'Choose photos…',
       'Choose a folder…',
+      'Keep a folder…',
       'All jobs',
     ]);
   });
@@ -62,7 +63,7 @@ describe('accessibility: upload panel', () => {
     cy.get('@panel').contains('p', /^5 new · 0 already imported · /).should('be.visible');
     cy.get('@panel').contains('2 ignored: hidden files, or types the import list leaves out').should('be.visible');
     checkEveryLook();
-    tabThroughBothSizes({ atLeast: 20 }).should('deep.equal', [
+    tabThroughBothSizes({ atLeast: 21 }).should('deep.equal', [
       ...TOP_BAR,
       'Auto-import',
       'Upload photos…',
@@ -70,6 +71,7 @@ describe('accessibility: upload panel', () => {
       'Upload as',
       'Choose photos…',
       'Choose a folder…',
+      'Keep a folder…',
       'Change exporters',
       'Start upload',
       'Cancel',
