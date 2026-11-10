@@ -253,7 +253,7 @@ describe('earlierResults in a Retry that derives a different set of variants (R6
   it('classifies one chain that mixes null (pre-0014), empty and named variants, each by its own rule (R733)', async () => {
     const original = await proxiedImport();
     // One file's rows read as written before 0014 (null); the other files' keep the '' and 'proxy' the importer wrote.
-    const legacy = worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, original.id)).all().find((f) => f.relpath.endsWith('DSC00001.JPG'));
+    const legacy = worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, original.id)).all().find((f) => f.relpath?.endsWith('DSC00001.JPG') === true);
     expect(legacy).toBeDefined();
     worker.db.update(exportResults).set({ variant: null }).where(and(eq(exportResults.job_id, original.id), eq(exportResults.file_rowid, legacy!.id))).run();
     await retryWith(original, [{ id: 'proxies', type: 'proxies' }]);
