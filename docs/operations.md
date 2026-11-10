@@ -71,7 +71,7 @@ Set `TZ` to an IANA zone name such as `Europe/London`. When it is unset, AIM use
   own pages. A form on another site, or a script with no `Origin` header, gets 403
   `Origin not allowed`; a script adds `-H 'Origin: http://<host>:8090'` as well as `X-AIM-CSRF: off`.
   **This does not protect against DNS rebinding:** a page that rebinds its own name to your server is
-  same-origin with that name, so it passes both checks. Any web page opened in a browser that can reach
+  same-origin with that name, so it passes both checks. A DNS-rebinding web page opened in a browser that can reach
   AIM, one on your own home network included, can then change settings and start imports. Set
   `AIM_PUBLIC_URL` (a full address with its scheme, such as `http://aim.lan:8090`; a value that is not one
   counts as unset) or turn the login on.
@@ -968,7 +968,7 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
   f2fs and anything else read `Unsupported filesystem <type>` on the card row and are never mounted,
   because a journaled Linux filesystem replays its log on mount, which writes to the drive. See
   [Drives and filesystems](#drives-and-filesystems) for HFS+ and APFS.
-- **Read-only means read-only.** Before every mount (except of a partition something outside AIM holds, below) AIM runs
+- **Read-only means read-only.** Before every mount (except for a partition something outside AIM holds, below) AIM runs
   `blockdev --setro` on the partition, then
   `mount -o ro`. If the partition cannot be made read-only the card is not mounted, and its row says
   `Cannot make <device> read-only, so it is not mounted: <reason>`. AIM does not set the flag back after it
