@@ -1036,6 +1036,13 @@ takes what an earlier one made.
   `{YYYY}/{date}/{variant|default:originals}/{filename}` puts originals and proxies in separate
   folders. The job's Files tab and CSV list each variant on its clip's row, and its results are
   stored as `<variant>:<location>`.
+- **The best source of a shot.** The files of one shot (a camera's RAW and its JPEG, the same folder and name) are one picture, and
+  the RAW carries the most metadata: the lens, the position, the maker's notes. AIM treats the RAW as the best source of its
+  shot, else the first file by name. Three places use it. A merge (HDR, panorama, focus stack) copies its metadata from the best
+  source of its first shot, so a Nikon or Olympus bracket (`.NEF`, `.ORF`: the JPEG sorts first) carries the RAW's tags as a
+  Sony or Canon one does, while the pixels stay the JPEGs'. The metadata stamp gives a JPEG its RAW's tags (below). A timelapse
+  takes the camera from the best source of its first frame (below). A drop-in transform can read the other originals of the
+  file's shot as `ctx.sameShot` (see plugins.md). Copied tags never include the embedded previews or the RAW's pixel sizes.
 - **Failures are per file.** A file a transform cannot handle is reported in the job log, the
   original still goes on to the exporters, and the job ends `partial`.
 - **Progress and cancel.** While a job is `transforming`, its bar counts the bytes of the files going
@@ -1362,6 +1369,17 @@ and the new keywords show. The stamp starts from whichever of the two names the 
 `IMG_0001.ARW.xmp`, whatever the Sidecar name setting; with **Full** the camera's own `IMG_0001.xmp` is still copied beside
 the file, next to the stamped `IMG_0001.ARW.xmp`.
 
+**A RAW+JPEG pair.** A camera's JPEG often lacks what only the RAW holds (the lens, the position, the maker's notes), and the
+stamp makes the pair agree. When the RAW of a JPEG's shot is in the job, the JPEG's sidecar starts from the RAW's tags (every
+tag XMP can hold: the camera, the lens, the position, the exposure) before the stamp's own fields, and with **Copy** the stamped
+copy of the JPEG takes the RAW's tags the same way. The RAW's value wins a conflict with the JPEG's own EXIF; the JPEG keeps
+its own orientation and pixel size (the RAW's describe the RAW), and the embedded previews are left out. The order, lowest to
+highest: the RAW's tags, then the camera's own `.xmp`, then the stamp's fields. A camera's `.xmp` on the card (`IMG_0001.xmp`)
+is attached to one file of the pair by the scan; both members start from it. A RAW's position counts as the JPEG's own, so a GPX
+track does not replace it unless "Let a track replace the camera’s position" is on. The camera's JPEG itself is never rewritten
+(it is copied byte for byte and checked), and a derived file (a share copy that dropped the position on purpose) takes nothing
+from the RAW. If exiftool cannot read the RAW, the job log gets a warning and the stamp goes on with its own fields only.
+
 **Several instances and derived files.** Two stamp instances on one file make one sidecar between them: the later one starts from the earlier one's, so both instances' fields are kept, and only its `.xmp` is copied. A stamp placed after a transform that makes a same-format copy (the share copy, a HEIC conversion) stamps the copy as well as the original, each with a sidecar or copy of its own (the copy's variant is `share-stamped` and so on). Text that comes from the files (`{camera}`, a card name) has control characters and line breaks turned into spaces before it is written. **Copy** of a video writes the XMP fields only (artist, rights, keywords, position): MP4 and MOV have no EXIF block.
 
 **Geotagging.** The capture time in a file has no time zone. AIM reads it in the server's zone (`TZ`, the process zone when it is
@@ -1436,6 +1454,10 @@ the same capture time and camera (`exiftool -a -G1 DSC00001.dng`), and compare i
 One transform type, **Timelapse**, turns a run of interval shots into one H.264 MP4 with ffmpeg (in the image). It is the first
 transform that takes groups (see Transforms above): the files of a run are handed over together, and the video is exported on
 the row of the run's first picture, named `<first name>.timelapse.mp4` with the variant `timelapse`, dated at its first frame.
+The MP4's container says so too: its `creation_time` is the first frame's capture time (the camera's wall clock, read as UTC, as
+a camera's own clips are) and its make and model are the first frame's camera, written as the QuickTime keys a phone or camera
+writes (`com.apple.quicktime.make` and `.model`, `Keys:Make` and `Keys:Model` in exiftool). A JPEG with no make or model takes
+them from the RAW of its shot. A frame that knows neither leaves that tag out.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -1514,8 +1536,9 @@ JPEG of a RAW+JPEG pair, or, for a RAW with no JPEG beside it, the largest JPEG 
 RAW/MPO to JPEG transform; its size is whatever the maker embeds, see that section). The job log says which were used, for
 example `HDR merge: DCIM/100CANON/IMG_0001.CR3 from 3 shots (2 camera JPEGs and 1 RAW preview)`. **Only the files that were
 used count as merged:** with "Keep original" off, the JPEGs (or the RAWs whose previews were used) are replaced by the merge,
-while the RAW beside a used JPEG is left as it is and goes on to the exporters. The merge carries the metadata of the bracket's
-first file (a RAW's, if that is the file that opens the bracket), without the pixel dimensions and embedded thumbnails. Neither
+while the RAW beside a used JPEG is left as it is and goes on to the exporters. The merge carries the metadata of the best
+source of the bracket's first shot (its RAW, else its first file), whichever of the pair sorts first, without the stale pixel
+sizes and embedded thumbnails. Neither
 tool turns a picture by its EXIF orientation, so a portrait bracket is merged as the sensor saw it and keeps the first shot's
 orientation tag, which turns it upright in viewers (the Linux lane checks this).
 
@@ -1533,7 +1556,7 @@ orientation tag, which turns it upright in viewers (the Linux lane checks this).
 
 Because nothing is consumed in those cases, "Keep original" off does not discard them either.
 
-**The metadata copy** is the last step: if ExifTool cannot copy the first frame's metadata onto the merge, the job log gets a warning naming that frame and ExifTool's message, and the merge is kept without that metadata (it is a good picture).
+**The metadata copy** is the last step: if ExifTool cannot copy the metadata of the first shot's best source onto the merge, the job log gets a warning naming that file and ExifTool's message, and the merge is kept without that metadata (it is a good picture).
 
 **Failures** are per bracket, like every grouped transform's: a shot that is gone from the card, or an `enfuse` that fails,
 fails all of the bracket's files; the originals go on and the job ends `partial`. A half-made merge is removed, as is one from a
@@ -1587,8 +1610,8 @@ RAW/MPO to JPEG transform; its size is whatever the maker embeds, see that secti
 Hugin can place it. The job log says which were used, for example `Panorama: DCIM/100CANON/IMG_0001.CR3 from 5 pictures (4
 camera JPEGs and 1 RAW preview)`. **Only the files that were used count as merged:** with "Keep original" off, the pictures
 that went into the panorama are replaced by it, while a RAW beside a used JPEG is left as it is and goes on to the exporters.
-The panorama carries the metadata of the sequence's first file (a RAW's, if that opens the sequence), without the pixel
-dimensions and embedded thumbnails; if ExifTool cannot copy it, the job log gets a warning and the panorama is kept without it.
+The panorama carries the metadata of the best source of the sequence's first shot (its RAW, else its first file), without the
+stale pixel sizes and embedded thumbnails; if ExifTool cannot copy it, the job log gets a warning and the panorama is kept without it.
 
 **Orientation.** Hugin turns each picture upright by its EXIF orientation while it stitches (a sequence shot with the camera held
 upright is stored sideways and tagged "rotate 90 CW"; the Linux lane stitches such a sequence and checks the result), so the
@@ -1689,8 +1712,8 @@ RAW with no JPEG beside it, the largest JPEG embedded in the RAW. The job log sa
 DCIM/100OLYMP/P0001.ORF from 4 shots (4 camera JPEGs)`. **Only the files that were used count as stacked:** with "Keep original"
 off, those are replaced by the stack, while the RAW beside a used JPEG is left as it is and goes on to the exporters. The stack
 has the resolution and the JPEG quality of the pictures it was made from, not of the RAW. It carries the metadata of the
-bracket's first file (without the pixel dimensions and embedded thumbnails) and, as the HDR merge does, that file's orientation
-tag: neither tool turns a picture by its EXIF orientation.
+best source of the bracket's first shot (its RAW, else its first file; without the stale pixel sizes and embedded thumbnails) and,
+as the HDR merge does, that file's orientation tag: neither tool turns a picture by its EXIF orientation.
 
 **What is left as it is.** The originals go on, there is no stack and no failure, and the job log says why, when:
 
@@ -1704,7 +1727,7 @@ tag: neither tool turns a picture by its EXIF orientation.
   are there to stack by hand.
 
 Because nothing is consumed in those cases, "Keep original" off does not discard them either. The metadata copy is the last
-step: if ExifTool cannot copy the first frame's metadata onto the stack, the job log gets a warning and the stack is kept
+step: if ExifTool cannot copy the first shot's metadata onto the stack, the job log gets a warning and the stack is kept
 without it.
 
 **Failures** are per bracket, like every grouped transform's: a shot that is gone from the card, or an `enfuse` that fails,

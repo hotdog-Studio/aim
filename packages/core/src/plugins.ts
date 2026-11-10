@@ -73,6 +73,13 @@ export interface ExportContext {
    * builds for itself may answer `[]`.
    */
   earlierResults(file: MediaFile): readonly EarlierResult[];
+  /**
+   * Set by the stage on the call of a transform that takes single files (R686): the job's other ORIGINAL files that share the file's
+   * folder and stem (a camera's RAW+JPEG pair, a Live Photo's still and clip), in the job's order; empty when the file has no twin. A
+   * derived file gets the originals of its shot but its own source. Copies: writing into them changes nothing. Absent on the call of a
+   * transform that takes groups, and on a context a drop-in builds for itself. The best metadata of a shot is usually its RAW's.
+   */
+  sameShot?: readonly MediaFile[];
 }
 export interface Exporter {
   validate(ctx?: Pick<ExportContext, 'bytesTotal'>): Promise<string[]>;

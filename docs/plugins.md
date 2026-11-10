@@ -213,6 +213,7 @@ interface ExportContext {
   render(template: string, file: MediaFile): string;
   tokenContext(file: MediaFile): TokenContext;
   earlierResults(file: MediaFile): readonly EarlierResult[]; // what the instances before this one reported for it
+  sameShot?: readonly MediaFile[]; // a single-file transform's call only: the job's other originals of the file's shot
   tz?: string;
   host: string;          // the machine's host name
   appVersion: string;    // AIM's version ("dev" when the worker has none)
@@ -347,6 +348,12 @@ The Settings form for an instance is generated from the input JSON Schema of `co
   job's files went reads them: the Webhook, Script and Manifest exporters list them in the job manifest, so
   put such an instance last in the order. A test context from `makeTestContext()` answers `[]`
   unless you pass `earlierResults` (a function of the file, or a Map by `fileRowId`).
+- `ctx.sameShot` (a transform that takes single files; absent on a group call and on a context you build yourself) lists the job's
+  other ORIGINAL files that share the file's folder and name, in the job's order: the RAW of a camera JPEG, the JPEG of a RAW, a
+  Live Photo's clip. It is empty when the file has no twin, and a derived file gets the originals of its shot but not its own
+  source. They are copies: changing them changes nothing. A transform that wants the best metadata of a shot reads the
+  twin's file from it (AIM's own metadata stamp copies a RAW's tags into the JPEG's sidecar this way). To test such a
+  transform, call it with `{ ...makeTestContext(), sameShot: [...] }`.
 - `ctx.log(level, line)` writes to the job log.
 - `ctx.render(template, file)` renders a layout template with the same tokens as the Folder exporter
   (`{YYYY}/{date}/{filename}`), and `ctx.tokenContext(file)` gives the values behind them.
