@@ -2,6 +2,7 @@ import type { AimEvent, NotificationsQuery, StateSnapshot } from '@aim/core/even
 import type { NotificationDelivery, NotificationView } from '@aim/core/notifications';
 import {
   FakeEventSource,
+  holdStateFetches,
   installFakeEventSource,
   streamsOpened,
 } from '../../../cypress/support/fake-event-source.ts';
@@ -72,6 +73,7 @@ const holdNavigation = () =>
 
 describe('<NotificationList>', () => {
   installFakeEventSource();
+  holdStateFetches();
 
   beforeEach(() => {
     cy.intercept('GET', '/api/state', { body: emptyState satisfies StateSnapshot });

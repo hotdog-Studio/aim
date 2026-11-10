@@ -1,5 +1,5 @@
 import type { JobView } from '@aim/core/events';
-import { FakeEventSource, installFakeEventSource, streamsOpened } from '../../../cypress/support/fake-event-source.ts';
+import { FakeEventSource, holdStateFetches, installFakeEventSource, streamsOpened } from '../../../cypress/support/fake-event-source.ts';
 import { WithRouter, stubRouter } from '../../../cypress/support/router.tsx';
 import { emptyState } from '../../hooks/applyEvent.ts';
 import { LiveJobsRefresh } from './LiveJobsRefresh.tsx';
@@ -20,6 +20,7 @@ const running = (id: number): JobView => ({
 
 describe('<LiveJobsRefresh>', () => {
   installFakeEventSource();
+  holdStateFetches();
 
   it('refreshes the list once for each listed job that ends, one that ended before the stream opened too', () => {
     // Job 6 was queued when the page rendered; the worker has finished it since.

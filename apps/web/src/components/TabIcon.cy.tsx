@@ -4,6 +4,7 @@ import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.share
 import type { AimEvent } from '@aim/core/events';
 import {
   FakeEventSource,
+  holdStateFetches,
   installFakeEventSource,
   streamsOpened,
 } from '../../cypress/support/fake-event-source.ts';
@@ -33,6 +34,7 @@ const emit = (frame: AimEvent) => cy.then(() => FakeEventSource.latest().emit(fr
 
 describe('<TabIcon>', () => {
   installFakeEventSource();
+  holdStateFetches();
 
   beforeEach(() => {
     cy.intercept('GET', '/api/state', { body: emptyState });

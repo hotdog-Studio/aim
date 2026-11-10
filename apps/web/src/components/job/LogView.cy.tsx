@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { AppRouterInstance } from 'next/dist/shared/lib/app-router-context.shared-runtime.js';
 import type { JobView } from '@aim/core/events';
-import { FakeEventSource, installFakeEventSource, streamsOpened } from '../../../cypress/support/fake-event-source.ts';
+import { FakeEventSource, holdStateFetches, installFakeEventSource, streamsOpened } from '../../../cypress/support/fake-event-source.ts';
 import { WithRouter, stubRouter } from '../../../cypress/support/router.tsx';
 import { emptyState } from '../../hooks/applyEvent.ts';
 import type { JobLogEntry } from '../../server/queries.ts';
@@ -109,6 +109,7 @@ const copied = { rowid: 3, job_id: 1, ts: '2026-10-27T18:42:12.000Z', level: 'in
 
 describe('<LogView>', () => {
   installFakeEventSource();
+  holdStateFetches();
 
   it('renders the fetched lines in mono, in the container’s zone, with the download link', () => {
     cy.intercept(LOG, { body: [scanning, suspicious] }).as('log');

@@ -5,6 +5,7 @@ import type { AimEvent } from '@aim/core/events';
 import type { NotificationLevel, NotificationView } from '@aim/core/notifications';
 import {
   FakeEventSource,
+  holdStateFetches,
   installFakeEventSource,
   streamsOpened,
 } from '../../cypress/support/fake-event-source.ts';
@@ -181,6 +182,7 @@ const infoTimers = (started: number, cleared = 0, spent = 0) =>
 
 describe('<Toasts>', () => {
   installFakeEventSource();
+  holdStateFetches();
 
   beforeEach(() => {
     cy.intercept('GET', '/api/state', { body: emptyState });

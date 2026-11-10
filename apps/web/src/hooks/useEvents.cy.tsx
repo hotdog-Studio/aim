@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
 import type { JobView, StateSnapshot } from '@aim/core/events';
-import { FakeEventSource, installFakeEventSource, streamsOpened } from '../../cypress/support/fake-event-source.ts';
+import { FakeEventSource, holdStateFetches, installFakeEventSource, streamsOpened } from '../../cypress/support/fake-event-source.ts';
 import { WithRouter, stubRouter } from '../../cypress/support/router.tsx';
 import { ProgressBar } from '../components/ui/ProgressBar.tsx';
 import { emptyState } from './applyEvent.ts';
@@ -53,6 +53,7 @@ function mountAndOpen(initial: StateSnapshot, { onUnauthorized, onSnapshot, jobI
 
 describe('useEvents', () => {
   installFakeEventSource();
+  holdStateFetches();
 
   it('fetches /api/state once after the stream opens and applies it', () => {
     cy.intercept('GET', '/api/state', { body: withJob(20) }).as('state');

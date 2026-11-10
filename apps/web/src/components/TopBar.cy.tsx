@@ -2,6 +2,7 @@ import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.share
 import type { ReactElement } from 'react';
 import {
   FakeEventSource,
+  holdStateFetches,
   installFakeEventSource,
   streamsOpened,
 } from '../../cypress/support/fake-event-source.ts';
@@ -59,6 +60,8 @@ describe('sectionOf', () => {
 });
 
 describe('<TopBar>', () => {
+  holdStateFetches(); // the session-touch count below is exact
+
   beforeEach(() => {
     cy.intercept('GET', '/api/state', { statusCode: 200, body: {} }).as('state');
   });
@@ -177,6 +180,7 @@ const pill = () => cy.get(BELL).find('span[aria-hidden="true"]');
 
 describe('<TopBar> bell', () => {
   installFakeEventSource();
+  holdStateFetches();
 
   beforeEach(() => {
     cy.intercept('GET', '/api/state', { statusCode: 200, body: emptyState }).as('state');
@@ -599,6 +603,7 @@ const WORST_VIEWPORT = 360;
 
 describe('<TopBar> in the worst case of the e2e 08-mobile lane: a 328 px bar, one unread', () => {
   installFakeEventSource();
+  holdStateFetches();
 
   beforeEach(() => {
     cy.intercept('GET', '/api/state', { statusCode: 200, body: emptyState });
@@ -697,6 +702,7 @@ describe('<TopBar> in the worst case of the e2e 08-mobile lane: a 328 px bar, on
 
 describe('<TopBar> bell on the 328 px bar with nothing unread', () => {
   installFakeEventSource();
+  holdStateFetches();
 
   beforeEach(() => {
     cy.intercept('GET', '/api/state', { statusCode: 200, body: emptyState });

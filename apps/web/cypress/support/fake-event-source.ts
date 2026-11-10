@@ -59,3 +59,39 @@ export function installFakeEventSource(): void {
 export function streamsOpened(n: number): Cypress.Chainable<FakeEventSource[]> {
   return cy.wrap(FakeEventSource).its('instances').should('have.length', n);
 }
+
+/** The page's own `fetch`, taken before any spec wraps it. */
+const pageFetch = window.fetch;
+
+/**
+ * Holds every case of the calling describe until the page's `/api/state` fetches are answered (R743). A case that
+ * opens a stream (or mounts the top bar) without waiting for the fetch it starts can end with that request still on its
+ * way to Cypress's proxy; under load it lands after the NEXT case's `cy.intercept` and is counted into ITS alias, so an
+ * exact `@state.all` count reads 3 for 1, and `cy.wait('@state')` can resolve on a stranger's request. A `beforeEach`
+ * counts the page's fetches of `/api/state`; an `afterEach` waits (20 s, R501: a late answer is waited for, never
+ * skipped) until none is unanswered. Opt in, like `installFakeEventSource()`: a spec that holds a request on purpose
+ * past its case must not.
+ */
+export function holdStateFetches(): void {
+  let inFlight = 0;
+
+  beforeEach(() => {
+    inFlight = 0;
+    window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const answer = Reflect.apply(pageFetch, window, [input, init]) as Promise<Response>;
+      if (String(input) !== '/api/state') return answer;
+      inFlight += 1;
+      const done = () => {
+        inFlight -= 1;
+      };
+      answer.then(done, done);
+      return answer;
+    }) as typeof window.fetch;
+  });
+
+  afterEach(() => {
+    cy.wrap(null, { log: false, timeout: 20_000 }).should(() => {
+      expect(inFlight, 'unanswered /api/state fetches').to.equal(0);
+    });
+  });
+}

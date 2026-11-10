@@ -3,7 +3,7 @@ import { defaultSettings } from '@aim/core/settings';
 import type { UploadCheck } from '@aim/core/upload';
 import { useState } from 'react';
 import type { ReactElement } from 'react';
-import { FakeEventSource, installFakeEventSource, streamsOpened } from '../../../cypress/support/fake-event-source.ts';
+import { FakeEventSource, holdStateFetches, installFakeEventSource, streamsOpened } from '../../../cypress/support/fake-event-source.ts';
 import { WithRouter, stubRouter } from '../../../cypress/support/router.tsx';
 import { emptyState } from '../../hooks/applyEvent.ts';
 import { EventsProvider, useUnreadCount } from '../../hooks/EventsProvider.tsx';
@@ -160,6 +160,7 @@ const health: HealthView = {
 
 describe('<Dashboard>', () => {
   installFakeEventSource();
+  holdStateFetches();
 
   beforeEach(() => {
     localStorage.removeItem(KEY);
