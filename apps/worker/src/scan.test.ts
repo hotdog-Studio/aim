@@ -386,6 +386,22 @@ describe('scanVolume', () => {
       expect(reads).toEqual(['Day 1.JPG']);
     });
 
+    it('reads a renamed copy again once its size or mtime changed after the cached read (the cache key is the dedupe key)', async () => {
+      const { session, reads } = await dropOf({ 'Day 1.JPG': BYTES });
+      const hashCache = new ContentHashes();
+      const checksum = await sumOf(BYTES);
+      const candidates = (size: number, mtime: number) => new Map([[sizeMtimeKey(size, mtime), [{ relpath: 'Camera/IMG_1.JPG', jobId: 2, checksum }]]]);
+      await scanVolume(session, { ...opts(candidates(SIZE, MTIME)), hashCache });
+      const file = path.join(dir ?? '', 'Day 1.JPG');
+
+      await utimes(file, 2, 2);
+      await scanVolume(session, { ...opts(candidates(SIZE, 2000)), hashCache });
+      await writeFile(file, `${BYTES}!`);
+      await utimes(file, 2, 2);
+      await scanVolume(session, { ...opts(candidates(SIZE + 1, 2000)), hashCache });
+      expect(reads).toEqual(['Day 1.JPG', 'Day 1.JPG', 'Day 1.JPG']);
+    });
+
     it('drops the oldest hash first once the cache is full', () => {
       const cache = new ContentHashes(2);
       cache.set('a', '1');
