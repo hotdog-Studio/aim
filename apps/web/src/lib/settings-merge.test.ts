@@ -80,7 +80,8 @@ describe('mergeEdits(base, draft, server): the user’s unsaved edits over a doc
         const server = [ranked('b', 0), ranked('a', 1), ranked('c', 2, { name: 'x' })];
         const merged = mergeEdits(base, draft, server);
         expect(merged.map((i) => i.order)).toEqual([0, 1, 2]);
-        expect(merged.map((i) => i.id).toSorted()).toEqual(['a', 'b', 'c']);
+        // Merged: b0 (the server's, both moved it), a1, c0 (the user's move; the server left its order); sorted by order.
+        expect(merged.map((i) => i.id)).toEqual(['b', 'c', 'a']);
       });
 
       it('closes the gap a removal leaves, and keeps equal orders in list order', () => {

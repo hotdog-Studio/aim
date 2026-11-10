@@ -111,7 +111,7 @@ function OpenUploadPanel({ exporters }: Readonly<{ exporters: ExporterRef[] }>):
  * revision, sends the whole of it back with that revision (masked secrets come back as stored; a
  * missing revision, as an older answer has, saves without one). A 409 means the document moved on
  * between the read and the write (Task 134b): read it again and apply the key once more, once
- * (R737); a second 409 throws like any other failure.
+ * (R737); a second 409 throws "settings changed elsewhere; try again." (R741), any other failure as it is.
  */
 async function saveAutoImport(on: boolean, retry = true): Promise<{ ok: true; reloaded?: boolean } | undefined> {
   const { settings, revision } = await api<{ settings: AppSettings; revision?: number }>('/api/settings');
@@ -122,8 +122,9 @@ async function saveAutoImport(on: boolean, retry = true): Promise<{ ok: true; re
       json: typeof revision === 'number' ? { ...doc, revision } : doc,
     });
   } catch (err) {
-    if (retry && err instanceof ApiError && err.status === 409) return saveAutoImport(on, false);
-    throw err;
+    if (!(err instanceof ApiError) || err.status !== 409) throw err;
+    if (retry) return saveAutoImport(on, false);
+    throw new ApiError(409, 'settings changed elsewhere; try again.');
   }
 }
 

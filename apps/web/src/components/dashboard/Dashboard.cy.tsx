@@ -454,7 +454,7 @@ describe('<Dashboard>', () => {
     cy.intercept('PUT', '/api/settings', { statusCode: 409, body: { error: 'stale', settings: defaultSettings(), revision: 4 } }).as('put');
     mountDashboard();
     cy.contains('label', 'Auto-import').find('input').uncheck();
-    cy.get('[role=alert]').should('have.text', 'Auto-import not saved: stale');
+    cy.get('[role=alert]').should('have.text', 'Auto-import not saved: settings changed elsewhere; try again.');
     cy.contains('label', 'Auto-import').find('input').should('be.checked').and('be.enabled');
     cy.get('@put.all').should('have.length', 2);
     cy.get('@get.all').should('have.length', 2);
