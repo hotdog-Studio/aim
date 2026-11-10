@@ -2,8 +2,12 @@ import { importedFileExporters, importedFiles, jobFiles, jobs, migrateDb, openDb
 import type { Db } from '@aim/core/db';
 import type { SourceFile, SourceSession } from '@aim/core/plugins';
 import { DEFAULT_EXTENSIONS, parseExtensions } from '@aim/core/settings';
+import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { fixtureCard } from '../../../test/helpers/cards.ts';
+import { hashFile } from './hash.ts';
 import { DirSession } from './sources/dir-session.ts';
 import {
   classifyFile,
@@ -97,30 +101,45 @@ describe('classifyFile', () => {
     });
   });
 
-  describe('with the imported files by size and mtime (a drop folder, R345)', () => {
-    const bySizeMtime = new Map([[sizeMtimeKey(10, 100), { relpath: 'Camera/A.JPG', jobId: 4 }]]);
+  describe('with the imported files by size and mtime (a drop folder, R345, R728)', () => {
+    const imported = { relpath: 'Camera/A.JPG', jobId: 4, checksum: HASH };
+    const bySizeMtime = new Map([[sizeMtimeKey(10, 100), [imported]]]);
+    const skipped = { status: 'skipped', reason: 'already_imported', previousJobId: 4 };
 
-    it('skips a file new by its key whose size and mtime an imported file has: a rename, already imported', () => {
-      expect(classifyFile(f('A renamed.JPG'), { ...opts, bySizeMtime })).toEqual({ status: 'skipped', reason: 'already_imported', previousJobId: 4 });
+    it('skips a file new by its key with the basename, size and mtime of an imported file: a move, already imported', () => {
+      expect(classifyFile(f('Trip/A.JPG'), { ...opts, bySizeMtime })).toEqual(skipped);
+    });
+
+    it('keeps a file with another basename pending: the size and mtime alone are not a rename (a burst twin)', () => {
+      expect(classifyFile(f('B.JPG'), { ...opts, bySizeMtime })).toEqual({ status: 'pending' });
+    });
+
+    it('skips a file with another basename whose bytes the scan found equal to the imported file (sameContent)', () => {
+      const sameContent = new Map([['A renamed.JPG', imported]]);
+      expect(classifyFile(f('A renamed.JPG'), { ...opts, bySizeMtime, sameContent })).toEqual(skipped);
+    });
+
+    it('takes the imported file of the same basename among several that share the size and mtime', () => {
+      const burst = new Map([[sizeMtimeKey(10, 100), [{ relpath: 'Camera/B.JPG', jobId: 3, checksum: OTHER_HASH }, imported]]]);
+      expect(classifyFile(f('Trip/A.JPG'), { ...opts, bySizeMtime: burst })).toEqual(skipped);
     });
 
     it('keeps a file with another size or mtime pending', () => {
-      expect(classifyFile(f('B.JPG', 11), { ...opts, bySizeMtime })).toEqual({ status: 'pending' });
-      expect(classifyFile(f('B.JPG', 10, 101), { ...opts, bySizeMtime })).toEqual({ status: 'pending' });
+      expect(classifyFile(f('A.JPG', 11), { ...opts, bySizeMtime })).toEqual({ status: 'pending' });
+      expect(classifyFile(f('A.JPG', 10, 101), { ...opts, bySizeMtime })).toEqual({ status: 'pending' });
     });
 
-    it('runs a renamed file for the instances that lack the imported file, an exporter added since its import', () => {
+    it('runs a moved file for the instances that lack the imported file, an exporter added since its import', () => {
       const two = { ...opts, bySizeMtime, instances: ['nas', 'backup'] };
-      const imported = indexed('Camera/A.JPG', 4, new Set(['nas']));
-      expect(classifyFile(f('A renamed.JPG'), { ...two, imported })).toEqual({ status: 'pending', only: ['backup'] });
+      const record = indexed('Camera/A.JPG', 4, new Set(['nas']));
+      expect(classifyFile(f('Trip/A.JPG'), { ...two, imported: record })).toEqual({ status: 'pending', only: ['backup'] });
     });
 
-    it('skips a renamed file every instance has, with the old job id', () => {
+    it('skips a moved file every instance has, with the old job id', () => {
       const two = { ...opts, bySizeMtime, instances: ['nas', 'backup'] };
-      const skipped = { status: 'skipped', reason: 'already_imported', previousJobId: 4 };
       const all = indexed('Camera/A.JPG', 4, new Set(['nas', 'backup']));
-      expect(classifyFile(f('A renamed.JPG'), { ...two, imported: all })).toEqual(skipped);
-      expect(classifyFile(f('A renamed.JPG'), { ...two, imported: indexed('Camera/A.JPG', 4, 'all') })).toEqual(skipped);
+      expect(classifyFile(f('Trip/A.JPG'), { ...two, imported: all })).toEqual(skipped);
+      expect(classifyFile(f('Trip/A.JPG'), { ...two, imported: indexed('Camera/A.JPG', 4, 'all') })).toEqual(skipped);
     });
 
     it('classifies a file known by its own key by that key: re-run for the instances without a record of it', () => {
@@ -269,26 +288,118 @@ describe('scanVolume', () => {
     expect(out.map((x) => x.relpath)).toEqual(['DCIM/100/A.JPG', 'REC001.MP4']);
   });
 
-  it('skips a renamed file of a drop folder by its size and mtime; a card or an upload keeps it pending (R345)', async () => {
-    const bySizeMtime = new Map([[sizeMtimeKey(10, 100), { relpath: 'IMG_1.JPG', jobId: 2 }]]);
-    const opts = { ...base, requireDcim: false, bySizeMtime };
-    const [drop] = await scanVolume(stub([f('Holiday/IMG_1.JPG')], 'drop'), opts);
-    expect(drop?.classification).toEqual({ status: 'skipped', reason: 'already_imported', previousJobId: 2 });
-    const [card] = await scanVolume(stub([f('DCIM/100/IMG_1 copy.JPG')]), opts);
-    expect(card?.classification).toEqual({ status: 'pending' });
-    const [upload] = await scanVolume(stub([f('IMG_1 copy.JPG')], 'upload'), opts);
-    expect(upload?.classification).toEqual({ status: 'pending' });
-  });
+  describe('a drop folder’s file with the size and mtime of an imported one (R345, R728)', () => {
+    const SIZE = 10;
+    const MTIME = 100;
+    let dir: string | undefined;
+    afterEach(async () => {
+      if (dir !== undefined) await rm(dir, { recursive: true, force: true });
+      dir = undefined;
+    });
 
-  it('runs a renamed file of a drop folder for an exporter added since its import; a card or an upload is unchanged', async () => {
-    const bySizeMtime = new Map([[sizeMtimeKey(10, 100), { relpath: 'IMG_1.JPG', jobId: 2 }]]);
-    const opts = { ...base, requireDcim: false, bySizeMtime, imported: indexed('IMG_1.JPG', 2, new Set(['nas'])), instances: ['nas', 'backup'] };
-    const [drop] = await scanVolume(stub([f('Holiday/IMG_1.JPG')], 'drop'), opts);
-    expect(drop?.classification).toEqual({ status: 'pending', only: ['backup'] });
-    const [card] = await scanVolume(stub([f('DCIM/100/IMG_1 copy.JPG')]), opts);
-    expect(card?.classification).toEqual({ status: 'pending' });
-    const [upload] = await scanVolume(stub([f('IMG_1 copy.JPG')], 'upload'), opts);
-    expect(upload?.classification).toEqual({ status: 'pending' });
+    /** A drop folder holding `files` (bytes by relpath, each of size 10 and mtime 100), and a session over it that records its reads. */
+    async function dropOf(files: Record<string, string>): Promise<{ session: DirSession; reads: string[] }> {
+      dir = await mkdtemp(path.join(tmpdir(), 'aim-scan-drop-'));
+      for (const [relpath, bytes] of Object.entries(files)) {
+        await mkdir(path.dirname(path.join(dir, relpath)), { recursive: true });
+        await writeFile(path.join(dir, relpath), bytes);
+        await utimes(path.join(dir, relpath), MTIME / 1000, MTIME / 1000);
+      }
+      const session = new DirSession('vol', dir, () => Promise.resolve(), { kind: 'drop' });
+      const reads: string[] = [];
+      const materialize = session.materialize.bind(session);
+      session.materialize = (file: SourceFile) => {
+        reads.push(file.relpath);
+        return materialize(file);
+      };
+      return { session, reads };
+    }
+
+    const BYTES = '0123456789';
+    const OTHER_BYTES = 'abcdefghij';
+    const sumOf = async (bytes: string): Promise<string> => {
+      const folder = await mkdtemp(path.join(tmpdir(), 'aim-scan-sum-'));
+      try {
+        await writeFile(path.join(folder, 'f'), bytes);
+        return (await hashFile(path.join(folder, 'f'))).xxh128;
+      } finally {
+        await rm(folder, { recursive: true, force: true });
+      }
+    };
+    /** `Camera/IMG_1.JPG` imported in job 2 with `checksum` (none: null). */
+    const importedWith = (checksum: string | null) => new Map([[sizeMtimeKey(SIZE, MTIME), [{ relpath: 'Camera/IMG_1.JPG', jobId: 2, checksum }]]]);
+    const opts = (bySizeMtime: ReturnType<typeof importedWith>) => ({ ...base, requireDcim: false, bySizeMtime });
+
+    it('skips a moved file, the same basename in another folder, without reading it', async () => {
+      const { session, reads } = await dropOf({ 'Holiday/IMG_1.JPG': OTHER_BYTES });
+      const [moved] = await scanVolume(session, opts(importedWith(await sumOf(BYTES))));
+      expect(moved?.classification).toEqual({ status: 'skipped', reason: 'already_imported', previousJobId: 2 });
+      expect(reads).toEqual([]);
+    });
+
+    it('skips a renamed copy: another basename whose bytes hash to the imported file’s checksum', async () => {
+      const { session, reads } = await dropOf({ 'Holiday/Day 1.JPG': BYTES });
+      const [copy] = await scanVolume(session, opts(importedWith(await sumOf(BYTES))));
+      expect(copy?.classification).toEqual({ status: 'skipped', reason: 'already_imported', previousJobId: 2 });
+      expect(reads).toEqual(['Holiday/Day 1.JPG']);
+    });
+
+    it('imports a burst twin: another basename, the same size and mtime, other bytes', async () => {
+      const { session } = await dropOf({ 'DSC00002.ARW': OTHER_BYTES });
+      const [twin] = await scanVolume(session, opts(importedWith(await sumOf(BYTES))));
+      expect(twin?.classification).toEqual({ status: 'pending' });
+    });
+
+    it('matches no other basename by content when the imported record has no checksum, and does not read the file', async () => {
+      const { session, reads } = await dropOf({ 'Day 1.JPG': BYTES });
+      const [file] = await scanVolume(session, opts(importedWith(null)));
+      expect(file?.classification).toEqual({ status: 'pending' });
+      expect(reads).toEqual([]);
+    });
+
+    it('compares with every imported file of that size and mtime, the second shot of a burst too', async () => {
+      const burst = new Map([
+        [
+          sizeMtimeKey(SIZE, MTIME),
+          [
+            { relpath: 'Camera/IMG_1.JPG', jobId: 2, checksum: await sumOf(OTHER_BYTES) },
+            { relpath: 'Camera/IMG_2.JPG', jobId: 3, checksum: await sumOf(BYTES) },
+          ],
+        ],
+      ]);
+      const { session } = await dropOf({ 'Day 1.JPG': BYTES });
+      const [copy] = await scanVolume(session, opts(burst));
+      expect(copy?.classification).toEqual({ status: 'skipped', reason: 'already_imported', previousJobId: 3 });
+    });
+
+    it('leaves a file it cannot read unmatched: it imports, and its export reports the read error', async () => {
+      const { session } = await dropOf({ 'Day 1.JPG': BYTES });
+      session.materialize = () => Promise.resolve(path.join(dir ?? '', 'missing.JPG'));
+      const [file] = await scanVolume(session, opts(importedWith(await sumOf(BYTES))));
+      expect(file?.classification).toEqual({ status: 'pending' });
+    });
+
+    it('stops under the job’s cancel instead of leaving the file unmatched', async () => {
+      const { session } = await dropOf({ 'Day 1.JPG': BYTES });
+      const controller = new AbortController();
+      controller.abort();
+      await expect(scanVolume(session, { ...opts(importedWith(await sumOf(BYTES))), signal: controller.signal })).rejects.toThrow();
+    });
+
+    it('runs a renamed copy for an exporter added since its import', async () => {
+      const { session } = await dropOf({ 'Day 1.JPG': BYTES });
+      const imported = new Map([[dedupeKey('vol', 'Camera/IMG_1.JPG', SIZE, MTIME), { jobId: 2, exporters: new Set(['nas']) }]]);
+      const [copy] = await scanVolume(session, { ...opts(importedWith(await sumOf(BYTES))), imported, instances: ['nas', 'backup'] });
+      expect(copy?.classification).toEqual({ status: 'pending', only: ['backup'] });
+    });
+
+    it('reads nothing on a card or an upload, which keep such a file pending', async () => {
+      const candidates = importedWith(await sumOf(BYTES));
+      const [card] = await scanVolume(stub([f('DCIM/100/IMG_1 copy.JPG')]), opts(candidates));
+      expect(card?.classification).toEqual({ status: 'pending' });
+      const [upload] = await scanVolume(stub([f('IMG_1 copy.JPG')], 'upload'), opts(candidates));
+      expect(upload?.classification).toEqual({ status: 'pending' });
+    });
   });
 
   it('classifies with the card’s hashes when it is given them', async () => {
@@ -519,7 +630,7 @@ describe('loadImportedIndex', () => {
     db = undefined;
   });
 
-  it('lists the keys as loadImportedKeys does, and the imported files by size and mtime: the first of two that share them (R345)', () => {
+  it('lists the keys as loadImportedKeys does, and every imported file by size and mtime with its checksum (R345, R728)', () => {
     db = openDb(':memory:');
     migrateDb(db);
     db.insert(importedFileExporters)
@@ -531,7 +642,7 @@ describe('loadImportedIndex', () => {
       .run();
     db.insert(importedFiles)
       .values([
-        { volume_id: 'v1', relpath: 'a', size: 1, mtime: 2, job_id: 3 },
+        { volume_id: 'v1', relpath: 'a', size: 1, mtime: 2, job_id: 3, checksum: HASH },
         { volume_id: 'v1', relpath: 'b', size: 1, mtime: 2, job_id: 5 },
         { volume_id: 'v1', relpath: 'c', size: 4, mtime: 5, job_id: null },
         { volume_id: 'v2', relpath: 'd', size: 9, mtime: 9, job_id: 9 },
@@ -541,8 +652,14 @@ describe('loadImportedIndex', () => {
     expect(index.keys).toEqual(loadImportedKeys(db, 'v1'));
     expect(index.bySizeMtime).toEqual(
       new Map([
-        [sizeMtimeKey(1, 2), { relpath: 'a', jobId: 3 }],
-        [sizeMtimeKey(4, 5), { relpath: 'c', jobId: 0 }],
+        [
+          sizeMtimeKey(1, 2),
+          [
+            { relpath: 'a', jobId: 3, checksum: HASH },
+            { relpath: 'b', jobId: 5, checksum: null },
+          ],
+        ],
+        [sizeMtimeKey(4, 5), [{ relpath: 'c', jobId: 0, checksum: null }]],
       ]),
     );
   });

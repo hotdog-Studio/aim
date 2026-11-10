@@ -1,9 +1,11 @@
+import path from 'node:path';
 import { and, asc, eq, gt, inArray, isNotNull, lt, or } from 'drizzle-orm';
 import { importedFileExporters, importedFiles, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import { extOf, isCameraPath, mediaKindOf } from '@aim/core/media';
 import type { MediaKind } from '@aim/core/media';
 import type { SourceFile, SourceSession } from '@aim/core/plugins';
+import { hashFile } from './hash.ts';
 import { RULES_BY_EXT, pairedExtensions, stemKey } from './scan-pairing.ts';
 import type { PairingRule } from './scan-pairing.ts';
 import { isTopLevel, markAllSupport } from './scan-support.ts';
@@ -47,17 +49,21 @@ export interface ImportedEntry {
   exporters: ReadonlySet<string> | 'all';
 }
 
-/** An imported file of a volume as a drop folder's rename finds it (R345): where it was, and its job. */
+/**
+ * An imported file of a volume as a drop folder's rename finds it (R345, R728): where it was, its job, and its XXH128
+ * as `imported_files` recorded it (null when none was: the file is never matched by its content).
+ */
 export interface ImportedFile {
   relpath: string;
   jobId: number;
+  checksum: string | null;
 }
 
 /** A volume's known files: by dedupe key, and its imported ones by size and mtime (`sizeMtimeKey`). */
 export interface ImportedIndex {
   keys: Map<string, ImportedEntry>;
-  /** Of two imported files with the same size and mtime, the first `imported_files` lists. */
-  bySizeMtime: Map<string, ImportedFile>;
+  /** Every imported file with that size and mtime, in the order `imported_files` lists them: a burst's shots share both. */
+  bySizeMtime: Map<string, ImportedFile[]>;
 }
 
 /** The key of `ImportedIndex.bySizeMtime`. */
@@ -78,12 +84,14 @@ export function loadImportedIndex(db: Db, volumeId: string): ImportedIndex {
     recorded.set(key, entry);
   }
   const keys = new Map<string, ImportedEntry>(recorded);
-  const bySizeMtime = new Map<string, ImportedFile>();
+  const bySizeMtime = new Map<string, ImportedFile[]>();
   for (const r of db.select().from(importedFiles).where(eq(importedFiles.volume_id, volumeId)).all()) {
     const key = dedupeKey(r.volume_id, r.relpath, r.size, r.mtime);
     if (!keys.has(key)) keys.set(key, { jobId: r.job_id ?? 0, exporters: 'all' });
     const content = sizeMtimeKey(r.size, r.mtime);
-    if (!bySizeMtime.has(content)) bySizeMtime.set(content, { relpath: r.relpath, jobId: r.job_id ?? 0 });
+    const candidates = bySizeMtime.get(content) ?? [];
+    candidates.push({ relpath: r.relpath, jobId: r.job_id ?? 0, checksum: r.checksum });
+    bySizeMtime.set(content, candidates);
   }
   return { keys, bySizeMtime };
 }
@@ -172,7 +180,7 @@ export function loadImportedHashes(db: Db, volumeId: string): Map<string, string
 /**
  * What classifying a file needs: the card, the extensions, the known files, the job's instances in
  * order, for an upload the card's hashes (`loadImportedHashes`) and for a drop folder its imported
- * files by size and mtime (`loadImportedIndex`).
+ * files by size and mtime (`loadImportedIndex`) and the ones whose content the scan found equal (`sameContent`).
  */
 interface ClassifyOptions {
   volumeId: string;
@@ -180,7 +188,9 @@ interface ClassifyOptions {
   imported: Map<string, ImportedEntry>;
   instances: readonly string[];
   hashes?: Map<string, string[]>;
-  bySizeMtime?: Map<string, ImportedFile>;
+  bySizeMtime?: Map<string, ImportedFile[]>;
+  /** By relpath: the imported file a listed file was found to be a copy of by its bytes, which `scanVolume` reads (R728). */
+  sameContent?: ReadonlyMap<string, ImportedFile>;
 }
 
 /** One entry for several keys of the same bytes: the instances any of them names (`'all'` if one counts for every instance), the latest job. */
@@ -210,8 +220,10 @@ function knownEntry(f: SourceFile, opts: ClassifyOptions): ImportedEntry | undef
  * Pure classification of one file; sidecar handling is layered on top by `scanVolume`. A known file
  * (by every key its hash was imported under and its own) runs only for the job's instances without
  * a record of it (`only`, in the job's order); with none missing it is already imported. A file
- * unknown by those keys with the size and mtime of an imported file (`bySizeMtime`) was renamed
- * (R345): it is classified by that file's record, so it too runs for an instance added since.
+ * unknown by those keys with the size, mtime and basename of an imported file (`bySizeMtime`) was moved
+ * (R345), and one found to have its bytes (`sameContent`, set by `scanVolume`) was renamed (R728): it is classified
+ * by that file's record, so it too runs for an instance added since. The size and mtime alone prove nothing: a
+ * burst's shots share both (R728).
  */
 export function classifyFile(f: SourceFile, opts: ClassifyOptions): Classification {
   if (isHiddenPath(f.relpath)) return { status: 'ignored', reason: 'hidden' };
@@ -228,15 +240,39 @@ export function classifyFile(f: SourceFile, opts: ClassifyOptions): Classificati
 }
 
 /**
- * The entry of the imported file a renamed one (unknown by its own key) was, found by size and
- * mtime (R345): its per-instance record, so the file still runs for an instance added since its
- * import; the file's job alone (every instance counted) when the index holds no record under that name.
+ * The entry of the imported file a moved or renamed one (unknown by its own key) was: among the imported files with its
+ * size and mtime, the one with its basename, else the one `scanVolume` found with its bytes (R345, R728). Its
+ * per-instance record, so the file still runs for an instance added since its import; the file's job alone (every
+ * instance counted) when the index holds no record under that name.
  */
 function renamedEntry(f: SourceFile, opts: ClassifyOptions): ImportedEntry | undefined {
-  const renamed = opts.bySizeMtime?.get(sizeMtimeKey(f.size, f.mtime));
+  const candidates = opts.bySizeMtime?.get(sizeMtimeKey(f.size, f.mtime)) ?? [];
+  const name = path.posix.basename(f.relpath);
+  const renamed = candidates.find((c) => path.posix.basename(c.relpath) === name) ?? opts.sameContent?.get(f.relpath);
   if (renamed === undefined) return undefined;
   const record = opts.imported.get(dedupeKey(opts.volumeId, renamed.relpath, f.size, f.mtime));
   return { jobId: renamed.jobId, exporters: record?.exporters ?? 'all' };
+}
+
+/**
+ * For a file the name rule left pending (new by its key, no imported file of its basename with its size and mtime):
+ * when an imported file with that size and mtime has a recorded checksum, reads the file once through the session and
+ * classifies it again as that file's copy if its XXH128 equals one (R728). An unreadable file stays unmatched, and
+ * imports (its export reports the read error); a cancel ends the scan.
+ */
+async function matchByContent(session: SourceSession, entry: ScannedFile, opts: ClassifyOptions, signal: AbortSignal | undefined): Promise<void> {
+  if (entry.classification.status !== 'pending' || entry.classification.only !== undefined) return;
+  const candidates = (opts.bySizeMtime?.get(sizeMtimeKey(entry.size, entry.mtime)) ?? []).filter((c) => c.checksum !== null);
+  if (candidates.length === 0) return;
+  let xxh128: string;
+  try {
+    xxh128 = (await hashFile(await session.materialize(entry, ''), { signal })).xxh128;
+  } catch (e) {
+    if (signal?.aborted === true) throw e;
+    return;
+  }
+  const twin = candidates.find((c) => c.checksum === xxh128);
+  if (twin !== undefined) entry.classification = classifyFile(entry, { ...opts, sameContent: new Map([[entry.relpath, twin]]) });
 }
 
 /**
@@ -370,8 +406,9 @@ function isRootFailure(f: SourceFile): boolean {
  * Lists the volume (only the camera roots when `requireDcim`, which the caller sets only for a
  * source that has camera folders: a drop folder or an upload is scanned whole), classifies every entry for the job's `instances` and
  * attaches sidecars to their pending parents, a file re-run for some instances included. Only a
- * drop folder's scan finds a renamed file by `bySizeMtime` (R345). Output is sorted by relpath.
- * Throws when the card root cannot be read.
+ * drop folder's scan finds a moved file by `bySizeMtime` (R345) and a renamed copy by its content (R728), reading the
+ * file under `signal` only when its size and mtime match an imported file of another basename that has a checksum.
+ * Output is sorted by relpath. Throws when the card root cannot be read.
  */
 export async function scanVolume(
   session: SourceSession,
@@ -382,7 +419,9 @@ export async function scanVolume(
     imported: Map<string, ImportedEntry>;
     instances: readonly string[];
     hashes?: Map<string, string[]>;
-    bySizeMtime?: Map<string, ImportedFile>;
+    bySizeMtime?: Map<string, ImportedFile[]>;
+    /** The job's cancel: a drop folder's content check stops under it. */
+    signal?: AbortSignal;
     /**
      * Set to mark the support files (R482): the job's instances with `copy_all_files`, possibly none. Unset (an upload
      * sends one file at a time and has no camera folders), a file under a camera root that nothing claimed stays `file_type`.
@@ -402,8 +441,13 @@ export async function scanVolume(
   const shape: CardShape = { wholeTree: opts.wholeTree === true && !opts.requireDcim, nested: session.kind === 'drop' };
   for await (const f of session.list()) {
     if (isRootFailure(f)) throw new Error(`Cannot read the card: ${f.readError}`);
-    if (!opts.requireDcim || inCameraRoots(f)) files.push(scanEntry(f, entryOpts));
-    else keepAside(f, entryOpts, aside);
+    if (opts.requireDcim && !inCameraRoots(f)) {
+      keepAside(f, entryOpts, aside);
+      continue;
+    }
+    const entry = scanEntry(f, entryOpts);
+    if (bySizeMtime !== undefined) await matchByContent(session, entry, entryOpts, opts.signal); // NOSONAR S9382: one candidate file at a time keeps the reads sequential
+    files.push(entry);
   }
   files.sort((a, b) => compareCodeUnits(a.relpath, b.relpath));
   const joined = attachSidecars(files, opts.extensions, opts.sidecars, aside.outside);

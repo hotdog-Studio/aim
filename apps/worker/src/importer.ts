@@ -241,7 +241,7 @@ function listedByRule(s: ScannedFile, volumeId: string, listedEarlier: ReadonlyS
  * The full scan: every listed file gets a row (a drop folder's already imported and once-ignored
  * ones aside, unless its after-import step takes them, R719/R724/R725); the new ones, and the known
  * ones an instance lacks, are the job's work. A drop folder or an upload is scanned whole
- * (`scanVolume`), and a drop folder's renamed files are already imported (R345).
+ * (`scanVolume`), and a drop folder's moved files and renamed copies are already imported (R345, R728).
  */
 async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]> {
   const { db } = st.deps;
@@ -260,6 +260,7 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
     wholeTree: card.cameraFolders && !card.resolved.general.require_dcim,
     imported: index.keys,
     bySizeMtime: index.bySizeMtime,
+    signal: st.token.signal,
     // Only an upload's files carry a hash (their manifest's), so only an upload reads the card's hashes.
     hashes: card.session.kind === 'upload' ? loadImportedHashes(db, st.job.volumeId) : undefined,
     instances: card.instances.map((i) => i.id),
