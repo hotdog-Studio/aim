@@ -343,7 +343,7 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
 
   /**
    * The policy for a card: its rule's `after_import` over this instance's setting (`keep` when neither
-   * says). The device manager asks it at a job's end, and the rename fast path reads it too (Task 138).
+   * says). The device manager asks it at a job's end, and the link fast path reads it too (Task 138).
    */
   afterImportFor(rules: { after_import?: AfterImport } | null | undefined): AfterImport {
     return effectiveAfterImport(this.deps.afterImport, rules?.after_import);
@@ -394,7 +394,8 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
       const next = continuous ? this.pollAfter(last, new Set(outcome.done)) : await this.walkFolder(last.card, last);
       this.walked.set(id, next);
       // A continuous card's fingerprint counts its ready files only, so only the files taken count against it.
-      return isOpenedMinus(next.fp, jobRevision, continuous ? outcome.takenFiles : outcome.taken) ? revisionOf(next.fp) : undefined;
+      const taken = continuous ? outcome.takenFiles : outcome.taken;
+      return isOpenedMinus(next.fp, jobRevision, taken) ? revisionOf(next.fp) : undefined;
     } catch (e) {
       if (isMissing(e)) this.forget(id);
       else this.deps.log(`drop: cannot walk ${last.card.folder} after the import: ${messageOf(e)}`);

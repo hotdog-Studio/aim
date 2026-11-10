@@ -77,7 +77,7 @@ export interface AfterImportOutcome {
 export interface AfterImportHook {
   /**
    * The effective policy for a card: its rule's `after_import` when it has one, else the instance's
-   * setting (`keep` by default). Task 138's rename fast path reads it too.
+   * setting (`keep` by default). Task 138's link fast path reads it too.
    */
   afterImportFor(rules: { after_import?: AfterImport } | null | undefined): AfterImport;
   /**
@@ -339,6 +339,59 @@ async function contained(where: Where, dir: string, realRoot: string): Promise<b
   return ok;
 }
 
+/** What the step has done so far for a card: the counts, and what it took out of the card folder as the fingerprint counts it. */
+interface Tally {
+  handled: number;
+  stayed: number;
+  gone: number;
+  error?: string;
+  readonly done: string[];
+  readonly touched: Set<string>;
+  readonly taken: Taken;
+  readonly takenFiles: Taken;
+}
+
+/** One file handled: counted, its folder noted for pruning, and what it took out of the fingerprint added (a file already gone at the size the job read). */
+function countHandled(tally: Tally, folder: string, entry: AfterImportEntry, handled: { bytes: number; counted: boolean }): void {
+  tally.handled += 1;
+  tally.done.push(entry.relpath);
+  const abs = under(folder, entry.relpath);
+  if (abs !== undefined) tally.touched.add(abs);
+  // A file already gone left the folder before the step (an exporter linked it away): it counts as taken, at the size the job read.
+  const size = handled.counted ? handled.bytes : (entry.size ?? Number.NaN);
+  if (!handled.counted) tally.gone += 1;
+  for (const sum of [tally.taken, tally.takenFiles]) {
+    sum.count += 1;
+    sum.bytes += size;
+  }
+}
+
+/** Handles the plan's files one at a time; a file that cannot be handled stays and is counted, and the others go on. */
+async function handleEntries(plan: AfterImportPlan, where: Where, tally: Tally): Promise<void> {
+  for (const entry of plan.entries) {
+    try {
+      // One file at a time, on purpose: the done folder's `_n` names follow file order.
+      const { result, bytes, counted } = await handleOne(plan, where, entry); // NOSONAR S9382 sequential, the suffixes follow file order
+      if (result === 'handled') countHandled(tally, where.folder, entry, { bytes, counted });
+      else tally.stayed += 1;
+    } catch (e) {
+      tally.stayed += 1;
+      tally.error ??= `${entry.relpath}: ${messageOf(e)}`;
+    }
+  }
+}
+
+/** The places the step works in, or why it must not run. */
+async function workPlaces(plan: AfterImportPlan, folder: string, doneRoot: string): Promise<Where | { problem: string }> {
+  try {
+    const problem = await containmentProblem(plan, folder, doneRoot);
+    if (problem !== undefined) return { problem };
+    return { folder, doneRoot, realDrop: await realpath(plan.dropDir), realFolder: await realpath(folder), checked: new Map() };
+  } catch (e) {
+    return { problem: messageOf(e) };
+  }
+}
+
 /**
  * Moves or deletes the files of `plan.entries` under the card's folder, one at a time, then removes
  * the folders that were emptied (and the card's own, when the plan allows it). A file that could not
@@ -347,57 +400,24 @@ async function contained(where: Where, dir: string, realRoot: string): Promise<b
 export async function runAfterImport(plan: AfterImportPlan): Promise<AfterImportOutcome> {
   const folder = plan.card === '' ? plan.dropDir : path.join(plan.dropDir, plan.card);
   const doneRoot = plan.card === '' ? path.join(plan.dropDir, plan.doneDir) : path.join(plan.dropDir, plan.doneDir, plan.card);
-  const touched = new Set<string>();
-  const done: string[] = [];
-  const taken = { count: 0, bytes: 0 };
-  const takenFiles = { count: 0, bytes: 0 };
-  let gone = 0;
-  let handled = 0;
-  let stayed = 0;
-  let error: string | undefined;
-  const refused = (why: string, summary: string): AfterImportOutcome => ({ handled: 0, stayed: plan.entries.length, error: why, done: [], cardRemoved: false, taken, takenFiles, gone: 0, summary });
+  const tally: Tally = { handled: 0, stayed: 0, gone: 0, done: [], touched: new Set(), taken: { count: 0, bytes: 0 }, takenFiles: { count: 0, bytes: 0 } };
+  const refused = (why: string, summary: string): AfterImportOutcome => ({
+    handled: 0, stayed: plan.entries.length, error: why, done: [], cardRemoved: false, taken: tally.taken, takenFiles: tally.takenFiles, gone: 0, summary,
+  });
   if (!isDoneDirName(plan.doneDir)) {
     return refused(DONE_DIR_MESSAGE, `After import: the done folder name "${plan.doneDir}" is not usable; ${filesText(plan.entries.length)} stay`);
   }
-  let where: Where;
-  try {
-    const problem = await containmentProblem(plan, folder, doneRoot);
-    if (problem !== undefined) return refused(problem, `After import: ${problem}; ${filesText(plan.entries.length)} stay`);
-    where = { folder, doneRoot, realDrop: await realpath(plan.dropDir), realFolder: await realpath(folder), checked: new Map() };
-  } catch (e) {
-    return refused(messageOf(e), `After import: ${messageOf(e)}; ${filesText(plan.entries.length)} stay`);
-  }
-  for (const entry of plan.entries) {
-    try {
-      // One file at a time, on purpose: the done folder's `_n` names follow file order.
-      const { result, bytes, counted } = await handleOne(plan, where, entry); // NOSONAR S9382 sequential, the suffixes follow file order
-      if (result === 'handled') {
-        handled += 1;
-        done.push(entry.relpath);
-        const abs = under(folder, entry.relpath);
-        if (abs !== undefined) touched.add(abs);
-        // A file already gone left the folder before the step (an exporter renamed it away): it counts as taken, at the size the job read.
-        const size = counted ? bytes : (entry.size ?? Number.NaN);
-        if (!counted) gone += 1;
-        taken.count += 1;
-        taken.bytes += size;
-        takenFiles.count += 1;
-        takenFiles.bytes += size;
-      } else {
-        stayed += 1;
-      }
-    } catch (e) {
-      stayed += 1;
-      error ??= `${entry.relpath}: ${messageOf(e)}`;
-    }
-  }
+  const where = await workPlaces(plan, folder, doneRoot);
+  if ('problem' in where) return refused(where.problem, `After import: ${where.problem}; ${filesText(plan.entries.length)} stay`);
+  await handleEntries(plan, where, tally);
   let cardRemoved = false;
-  if (handled > 0) {
-    const pruned = await pruneFolders(folder, touched, plan.removeCardFolder);
+  if (tally.handled > 0) {
+    const pruned = await pruneFolders(folder, tally.touched, plan.removeCardFolder);
     cardRemoved = pruned.cardRemoved;
-    taken.count += pruned.taken.count;
-    taken.bytes += pruned.taken.bytes;
+    tally.taken.count += pruned.taken.count;
+    tally.taken.bytes += pruned.taken.bytes;
   }
+  const { handled, stayed, gone, error, done, taken, takenFiles } = tally;
   return { handled, stayed, error, done, cardRemoved, taken, takenFiles, gone, summary: summaryOf(plan, handled - gone, gone, stayed, error, cardRemoved) };
 }
 
@@ -405,7 +425,8 @@ const filesText = (n: number): string => (n === 1 ? '1 file' : `${n} files`);
 
 /** The one job-log line for the step. */
 function summaryOf(plan: AfterImportPlan, moved: number, gone: number, stayed: number, error: string | undefined, cardRemoved: boolean): string {
-  const verb = plan.policy === 'move' ? `moved to ${plan.doneDir}${plan.card === '' ? '' : `/${plan.card}`}` : 'deleted';
+  const doneAt = plan.card === '' ? plan.doneDir : `${plan.doneDir}/${plan.card}`;
+  const verb = plan.policy === 'move' ? `moved to ${doneAt}` : 'deleted';
   const already = gone > 0 ? `, ${filesText(gone)} already gone` : '';
   const base = `After import: ${filesText(moved)} ${verb}${already}${cardRemoved ? ', the emptied folder removed' : ''}`;
   if (stayed === 0) return base;

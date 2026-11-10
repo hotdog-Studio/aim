@@ -1824,7 +1824,40 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
     expect(result).toMatchObject({ status: 'done', location: dated('DSC04512.ARW'), verified: true });
     expect(await text(src)).toBe('raw bytes');
     expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
-    expect(ctx.logs.some((l) => l.startsWith('info: ') && l.includes('could not be removed') && l.includes('after-import step'))).toBe(true);
+    expect(ctx.logs.some((l) => l.startsWith('info: ') && l.includes('EACCES') && l.includes('after-import step'))).toBe(true);
+  });
+
+  it('keeps a drop-folder name that a newer file took meanwhile: only the name still holding the linked file is removed (R707)', async () => {
+    devices(false);
+    const file = await dropFile(ARW, 'raw bytes');
+    const src = file.path;
+    // A sync tool renames a newer version over the same relpath while the linked file is read back.
+    const { hashFile: reread } = await vi.importActual<typeof import('../hash.ts')>('../hash.ts');
+    vi.mocked(hashFile).mockImplementationOnce(async (p, o) => {
+      await rm(src);
+      await writeFile(src, 'a newer version, never imported');
+      return reread(p, o);
+    });
+    const ctx = dropCtx('move');
+    const [result] = await runExport({ verify: 'reread' }, [file], ctx);
+    expect(result).toMatchObject({ status: 'done', location: dated('DSC04512.ARW'), verified: true });
+    expect(await text(src)).toBe('a newer version, never imported');
+    expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
+    expect(ctx.logs.some((l) => l.startsWith('info: ') && l.includes('after-import step'))).toBe(true);
+  });
+
+  it('removes the sidecar names before the clip’s, one at a time', async () => {
+    devices(false);
+    const xmp = await dropFile(XMP, '<xmp/>');
+    const file = await dropFile(ARW, 'raw', { sidecars: [xmp.relpath] });
+    const removed: string[] = [];
+    const unlink = fs.promises.unlink.bind(fs.promises);
+    vi.spyOn(fs.promises, 'unlink').mockImplementation(async (p) => {
+      if (String(p).startsWith(card)) removed.push(path.basename(String(p)));
+      return unlink(p);
+    });
+    await runExport({ sidecars: true }, [file], dropCtx('move'));
+    expect(removed).toEqual(['DSC04512.xmp', 'DSC04512.ARW']);
   });
 
   it('removes the source name only once the whole export of the file has succeeded: a lost essential sidecar fails the clip and keeps it', async () => {

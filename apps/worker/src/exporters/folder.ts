@@ -226,7 +226,7 @@ async function addManifestLine(dest: string, xxh128: string, replacing: boolean)
  * Copies the sidecar at `from` to `to` with its own time. `verify` (an essential file under a verifying exporter): the
  * copy is read back before it takes its name and must hash as the stream did, else it never reaches `to`.
  */
-async function copySidecarFrom(from: string, to: string, how: SidecarHow, linked?: string[]): Promise<string> {
+async function copySidecarFrom(from: string, to: string, how: SidecarHow, linked?: Removal[]): Promise<string> {
   const st = await fs.promises.stat(from);
   const dest = await sidecarTarget(to, st.size, how);
   // A retry leaves a copy that landed the first time as it is.
@@ -242,7 +242,7 @@ async function copySidecarFrom(from: string, to: string, how: SidecarHow, linked
   const expect = how.link ? { size: st.size, mtime: Math.round(st.mtimeMs) } : undefined;
   const placed = await placeFile(from, dest.path, { mtime: st.mtimeMs, place: how.place, verify: check }, expect);
   // Linked into place: its source name goes with the clip's, once the clip's export has succeeded (`removeSources`).
-  if (placed.linked) linked?.push(from);
+  if (placed.linked) linked?.push({ name: from, dest: dest.path, size: st.size, mtime: Math.round(st.mtimeMs) });
   return dest.path;
 }
 
@@ -260,6 +260,31 @@ async function placeFile(from: string, to: string, options: CopyOptions, expect:
     }
   }
   return { hashes: await hashingCopy(from, to, options), linked: false };
+}
+
+/**
+ * Whether `removal.name` is still the file that was linked to `removal.dest`: the same inode on the same device, else (a file system that
+ * reports no inode) the size and rounded mtime the job read. A name that is gone, or whose destination cannot be examined, is not.
+ */
+async function holdsLinkedFile({ name, dest, size, mtime }: Removal): Promise<boolean> {
+  try {
+    const [held, linked] = await Promise.all([fs.promises.lstat(name), fs.promises.lstat(dest)]);
+    if (held.ino > 0 && linked.ino > 0) return held.ino === linked.ino && held.dev === linked.dev;
+    return held.size === size && Math.round(held.mtimeMs) === mtime;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A drop-folder name to remove once a linked file's export has succeeded (R706): `dest` is where the same file now is, and `size` and
+ * `mtime` (epoch ms, rounded) are what the job read, for a file system that reports no inode.
+ */
+interface Removal {
+  readonly name: string;
+  readonly dest: string;
+  readonly size: number;
+  readonly mtime: number;
 }
 
 /** What `placeFile` did: the hashes, and whether the file was linked into place (its source name still to be removed) rather than copied. */
@@ -344,7 +369,7 @@ interface SidecarCopy {
   /** The clip was linked into place, so its sidecars are too (Task 138, R706). */
   readonly linked: boolean;
   /** Collects the source names of what was linked into place; they are removed once the whole export of the file has succeeded. */
-  readonly removals: string[];
+  readonly removals: Removal[];
 }
 
 type CopyTarget = { kind: 'copy'; dest: string; replacing: boolean };
@@ -531,31 +556,37 @@ class FolderExport {
     const { hashes, linked } = await this.copyVerified(file, src, dest, { place, report, link: await this.linkExpectation(file, dest) });
     fillHashes(file, hashes);
     file.path = dest;
-    const removals: string[] = [];
+    const removals: Removal[] = [];
     const lost = await this.copySidecars({ file, src, dest, suffix, place, linked, removals });
     if (this.cfg.write_manifest) await this.writeManifest(dest, hashes.xxh128, replacing);
     // The clip is on disk but incomplete without its essential files: failed for this instance, and a retry copies them (R520).
     if (lost !== undefined) return { file, status: 'failed', location: dest, error: lost };
     // Everything of this file's export has succeeded: only now does the drop folder lose the names it linked from (R706).
-    await this.removeSources(linked ? [...removals, src] : removals);
+    await this.removeSources(linked ? [...removals, { name: src, dest, size: file.size, mtime: file.mtime }] : removals);
     return { file, status: 'done', location: dest, verified: this.cfg.verify !== 'off' };
   }
 
   /**
-   * Removes the names a linked file had in the drop folder (sidecars first, the clip last). A name that cannot be removed leaves the
-   * file done, exported and verified, with its original in place for the after-import step at the job's end: one `info` line.
+   * Removes the names a linked file had in the drop folder, one at a time, the sidecars first and the clip last (a crash partway leaves
+   * at worst an orphaned sidecar name, never a clip without its sidecars). A name is removed only while it is still the file that was
+   * linked into place (`holdsLinkedFile`): a sync tool may have renamed a newer version over it meanwhile. A name that is kept, or
+   * cannot be removed, leaves the file done, exported and verified, with its original in place for the after-import step at the job's
+   * end: one `info` line.
    */
-  private async removeSources(names: readonly string[]): Promise<void> {
-    await Promise.all(
-      names.map(async (name) => {
-        try {
-          await fs.promises.unlink(name);
-        } catch (err) {
-          if (isNotFound(err)) return;
-          this.ctx.log('info', `${path.basename(name)} is linked into the destination but could not be removed from its folder (${messageOf(err)}); it stays for the after-import step`);
-        }
-      }),
-    );
+  private async removeSources(removals: readonly Removal[]): Promise<void> {
+    for (const removal of removals) {
+      try {
+        // Sequential on purpose: the clip's name goes last.
+        if (await holdsLinkedFile(removal)) await fs.promises.unlink(removal.name); // NOSONAR S9382 the clip's name goes last
+        else if (await statOrUndefined(removal.name) !== undefined) this.keptSource(removal, 'it is not the file that was linked into the destination any more');
+      } catch (err) {
+        if (!isNotFound(err)) this.keptSource(removal, messageOf(err));
+      }
+    }
+  }
+
+  private keptSource(removal: Removal, why: string): void {
+    this.ctx.log('info', `${path.basename(removal.name)} is linked into the destination but stays in its folder (${why}); it stays for the after-import step`);
   }
 
   /**

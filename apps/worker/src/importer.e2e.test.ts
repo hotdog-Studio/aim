@@ -388,7 +388,7 @@ describe('drop folder', () => {
       const REC001 = path.join(fixtureCard('nodcim'), 'REC001.MP4');
 
       it.each(['move', 'delete'] as const)(
-        'with after_import %s the files land by rename: hashes recorded, nothing left to move',
+        'with after_import %s the files land by link: hashes recorded, nothing left to move',
         { timeout: 30_000 },
         async (policy) => {
           const name = `renamed-${policy}`;

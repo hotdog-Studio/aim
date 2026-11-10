@@ -153,7 +153,7 @@ describe('the drop folder source type: after import (Task 137)', () => {
     expect(await type.validate?.(type.config.parse({ dir, after_import: 'delete' }), ctx)).toEqual([]);
   });
 
-  it("answers a card the instance's setting unless its rule says otherwise (the hook for the rename fast path)", () => {
+  it("answers a card the instance's setting unless its rule says otherwise (the hook for the link fast path)", () => {
     const moving = make({ after_import: 'move' }) as DropSource & { afterImportFor(rules?: { after_import?: string } | null): string };
     expect(moving.afterImportFor(null)).toBe('move');
     expect(moving.afterImportFor({})).toBe('move');
