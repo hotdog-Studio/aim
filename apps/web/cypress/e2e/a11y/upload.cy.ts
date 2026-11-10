@@ -19,6 +19,12 @@ const TOP_BAR = [
   'Dark',
 ];
 
+/**
+ * "Keep a folder…" shows only where the browser offers the folder picker (`canKeepFolders`): a secure context such as the local
+ * stack on 127.0.0.1 — not Jenkins's stack, which the runner reaches by an http alias on its network (R726).
+ */
+const keepFolder = (win: Window): string[] => ('showDirectoryPicker' in win ? ['Keep a folder…'] : []);
+
 /** A folder exporter, so the panel's exporters line names one and no paused banner shows. */
 function openPanel(spec: string): void {
   const out = exportRoot(spec);
@@ -44,17 +50,20 @@ describe('accessibility: upload panel', () => {
     cy.get('[role=dialog], dialog, [aria-modal]').should('not.exist');
     checkEveryLook();
 
-    tabThroughBothSizes({ atLeast: 18 }).should('deep.equal', [
-      ...TOP_BAR,
-      'Auto-import',
-      'Upload photos…',
-      'Close',
-      'Upload as',
-      'Choose photos…',
-      'Choose a folder…',
-      'Keep a folder…',
-      'All jobs',
-    ]);
+    cy.window().then((win) => {
+      const keep = keepFolder(win);
+      tabThroughBothSizes({ atLeast: 17 + keep.length }).should('deep.equal', [
+        ...TOP_BAR,
+        'Auto-import',
+        'Upload photos…',
+        'Close',
+        'Upload as',
+        'Choose photos…',
+        'Choose a folder…',
+        ...keep,
+        'All jobs',
+      ]);
+    });
   });
 
   it('the files checked; the exporters menu opened by keyboard', () => {
@@ -63,20 +72,23 @@ describe('accessibility: upload panel', () => {
     cy.get('@panel').contains('p', /^5 new · 0 already imported · /).should('be.visible');
     cy.get('@panel').contains('2 ignored: hidden files, or types the import list leaves out').should('be.visible');
     checkEveryLook();
-    tabThroughBothSizes({ atLeast: 21 }).should('deep.equal', [
-      ...TOP_BAR,
-      'Auto-import',
-      'Upload photos…',
-      'Close',
-      'Upload as',
-      'Choose photos…',
-      'Choose a folder…',
-      'Keep a folder…',
-      'Change exporters',
-      'Start upload',
-      'Cancel',
-      'All jobs',
-    ]);
+    cy.window().then((win) => {
+      const keep = keepFolder(win);
+      tabThroughBothSizes({ atLeast: 20 + keep.length }).should('deep.equal', [
+        ...TOP_BAR,
+        'Auto-import',
+        'Upload photos…',
+        'Close',
+        'Upload as',
+        'Choose photos…',
+        'Choose a folder…',
+        ...keep,
+        'Change exporters',
+        'Start upload',
+        'Cancel',
+        'All jobs',
+      ]);
+    });
 
     cy.get('@panel').contains('button', 'change').as('change').focus();
     cy.pressKey('Space');
