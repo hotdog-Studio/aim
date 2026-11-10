@@ -3,9 +3,9 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
 import { RAW_EXTENSIONS } from '@aim/core/layout';
-import { getExiftool } from '../dates.ts';
 import { PREVIEW_TAGS } from '../previews.ts';
 import { tagsFromFileArgs } from './copy-tags.ts';
+import { writeTags } from '../exiftool-fmt.ts';
 import { runTool, ToolError } from './tools.ts';
 import { derivedPath } from './paths.ts';
 import { onceKey, sayOnce } from './say-once.ts';
@@ -127,7 +127,7 @@ async function copyMetadata(file: MediaFile, out: string, ctx: ExportContext): P
   if (ctx.cancelled()) throw new Error('dng cancelled');
   try {
     const args = tagsFromFileArgs(file.path, { exclude: PREVIEW_TAGS });
-    await getExiftool().write(out, {}, { writeArgs: args, ignoreMinorErrors: true });
+    await writeTags(out, args);
   } catch (e) {
     if (ctx.cancelled()) throw new Error('dng cancelled', { cause: e });
     const reason = e instanceof Error ? e.message : String(e);

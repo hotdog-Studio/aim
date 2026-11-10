@@ -6,6 +6,7 @@ import { wallClockFromIso } from '@aim/core/layout';
 import type { ExportContext, MediaFile, SidecarOutput, SourceConfigProblem, Transformer, TransformerType } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 import { getExiftool } from '../dates.ts';
+import { writeTags } from '../exiftool-fmt.ts';
 import { instantOf } from '../exporters/immich.ts';
 import { existingSource, sidecarSources } from '../exporters/sidecar-paths.ts';
 import { allowedRoots, underAllowedRoots } from '../fsdirs.ts';
@@ -264,7 +265,7 @@ export interface MetadataDeps {
 const defaultDeps: MetadataDeps = {
   async exiftoolWrite(file, args) {
     // Minor errors (a tag the format cannot hold) are warnings that must not fail the photo; a real error still throws.
-    await getExiftool().write(file, {}, { writeArgs: args, ignoreMinorErrors: true });
+    await writeTags(file, args);
   },
   async hasPosition(files) {
     const found = await Promise.all(

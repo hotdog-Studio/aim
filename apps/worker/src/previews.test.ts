@@ -78,6 +78,14 @@ describe('extractPreview', () => {
     expect(await readFile(dest)).toEqual(preview);
   });
 
+  it('writes to a destination whose name holds %d, which the -W of exiftool would expand (C4-05)', async () => {
+    const preview = await solid(800, 600);
+    const file = await writeRawWithPreview('IMG_4.dng', preview);
+    const dest = path.join(dir, 'IMG_%d%f.dng.preview');
+    expect(await extractPreview('PreviewImage', file, dest)).toBe(true);
+    expect(await readFile(dest)).toEqual(preview);
+  });
+
   it('is false for a tag the file does not have', async () => {
     const file = await writeRawWithPreview('IMG_3.dng', await solid(800, 600));
     expect(await extractPreview('JpgFromRaw', file, path.join(dir, 'out.jpg'))).toBe(false);

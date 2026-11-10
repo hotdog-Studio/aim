@@ -1,0 +1,97 @@
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { TINY_JPEG } from '../../../test/helpers/media.ts';
+import { endExiftool, getExiftool } from './dates.ts';
+import { withFormatSafeOutput, writeTags } from './exiftool-fmt.ts';
+import { shareCopyArgs } from './transforms/share.ts';
+import { twinSidecarArgs } from './transforms/same-shot.ts';
+
+/**
+ * C4-05: exiftool reads `-TagsFromFile SRC` (and `-W DEST`) as a FMT string, so a `%d` in a card path expands. `%%` is NOT an
+ * escape in exiftool 13.59 (the review's suggested fix), so the paths go through a `%`-free alias. These cases run the real exiftool.
+ */
+
+let root: string;
+
+beforeEach(async () => {
+  root = await mkdtemp(path.join(os.tmpdir(), 'aim-fmt-'));
+});
+
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+afterAll(async () => {
+  await endExiftool();
+});
+
+/** A JPEG at `file` holding `Artist`. */
+async function jpegWithArtist(file: string, artist: string): Promise<void> {
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, TINY_JPEG);
+  await getExiftool().write(file, { Artist: artist }, { writeArgs: ['-overwrite_original'] });
+}
+
+const artistOf = async (file: string): Promise<unknown> => (await getExiftool().read(file)).Artist;
+
+describe('writeTags', () => {
+  it('copies the tags of a source whose folder and name hold %d, %f and %e', async () => {
+    const from = path.join(root, 'Sale 50%done', 'IMG_%f%e.jpg');
+    const to = path.join(root, 'to.jpg');
+    await jpegWithArtist(from, 'Percent Tester');
+    await writeFile(to, TINY_JPEG);
+    await writeTags(to, shareCopyArgs(from, false));
+    expect(await artistOf(to)).toBe('Percent Tester');
+  });
+
+  it('copies the same tags from a source with no %, leaving the arguments as they were', async () => {
+    const from = path.join(root, 'plain', 'src.jpg');
+    const to = path.join(root, 'to.jpg');
+    await jpegWithArtist(from, 'Plain Tester');
+    await writeFile(to, TINY_JPEG);
+    await writeTags(to, shareCopyArgs(from, false));
+    expect(await artistOf(to)).toBe('Plain Tester');
+  });
+
+  it('copies into an .xmp sidecar from a RAW-like twin under a % folder (the metadata stamp)', async () => {
+    const twin = path.join(root, '100%done', 'twin.jpg');
+    const sidecar = path.join(root, 'out.xmp');
+    await jpegWithArtist(twin, 'Twin Tester');
+    await writeFile(sidecar, '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/></x:xmpmeta>');
+    await writeTags(sidecar, twinSidecarArgs(twin));
+    expect(await artistOf(sidecar)).toBe('Twin Tester');
+  });
+
+  it('leaves no alias behind when the source is gone', async () => {
+    const before = (await readdir(os.tmpdir())).filter((n) => n.startsWith('aim-tags-')).length;
+    const to = path.join(root, 'to.jpg');
+    await writeFile(to, TINY_JPEG);
+    await writeTags(to, shareCopyArgs(path.join(root, '50%gone.jpg'), false)).catch(() => undefined);
+    expect((await readdir(os.tmpdir())).filter((n) => n.startsWith('aim-tags-')).length).toBeLessThanOrEqual(before);
+  });
+});
+
+describe('withFormatSafeOutput', () => {
+  it('runs on the file itself when its name has no %', async () => {
+    const seen: string[] = [];
+    const file = path.join(root, 'a.bin');
+    await withFormatSafeOutput(file, (safe) => {
+      seen.push(safe);
+      return Promise.resolve();
+    });
+    expect(seen).toEqual([file]);
+  });
+
+  it('hands the callback a % free name and moves the result to the real one', async () => {
+    const file = path.join(root, 'IMG_%d.preview');
+    const seen: string[] = [];
+    await withFormatSafeOutput(file, async (safe) => {
+      seen.push(safe);
+      await writeFile(safe, 'bytes');
+    });
+    expect(seen[0]).not.toContain('%');
+    expect((await readdir(root)).sort()).toEqual(['IMG_%d.preview']);
+  });
+});

@@ -4,7 +4,7 @@ import sharp from 'sharp';
 import { z } from 'zod';
 import { RAW_EXTENSIONS } from '@aim/core/layout';
 import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
-import { getExiftool } from '../dates.ts';
+import { writeTags } from '../exiftool-fmt.ts';
 import { derivedPath } from './paths.ts';
 import { onceKey, sayOnce } from './say-once.ts';
 
@@ -123,7 +123,7 @@ const defaultDeps: ShareDeps = {
   writeFile: (file, data) => writeFile(file, data),
   async exiftoolWrite(file, args) {
     // The source may carry tags a JPEG cannot hold (a PNG's or a TIFF's): those are warnings that must not fail the photo.
-    await getExiftool().write(file, {}, { writeArgs: args, ignoreMinorErrors: true });
+    await writeTags(file, args);
   },
 };
 

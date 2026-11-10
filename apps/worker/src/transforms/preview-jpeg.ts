@@ -3,10 +3,10 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { z } from 'zod';
 import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
-import { getExiftool } from '../dates.ts';
 import { jpegImages, largestPreview, orientationOf, PREVIEW_TAGS, UPRIGHT } from '../previews.ts';
 import type { PreviewSource } from '../previews.ts';
 import { STALE_SIZE_TAGS, tagsFromFileArgs } from './copy-tags.ts';
+import { writeTags } from '../exiftool-fmt.ts';
 import { extOf, isRaw } from './frames.ts';
 import { derivedPath } from './paths.ts';
 import { onceKey, sayOnce } from './say-once.ts';
@@ -73,7 +73,7 @@ const defaultDeps: PreviewJpegDeps = {
   orientationOf,
   async exiftoolWrite(file, args) {
     // A RAW carries tags a JPEG cannot hold: those are warnings that must not fail the photo.
-    await getExiftool().write(file, {}, { writeArgs: args, ignoreMinorErrors: true });
+    await writeTags(file, args);
   },
 };
 

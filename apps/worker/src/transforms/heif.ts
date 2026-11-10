@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
 import { getExiftool } from '../dates.ts';
 import { exclude, STALE_SIZE_TAGS } from './copy-tags.ts';
+import { writeTags } from '../exiftool-fmt.ts';
 import { derivedPath } from './paths.ts';
 import { onceKey, sayOnce } from './say-once.ts';
 import { runTool } from './tools.ts';
@@ -79,7 +80,7 @@ export interface HeifDeps {
 
 const defaultDeps: HeifDeps = {
   async exiftoolWrite(file, args) {
-    await getExiftool().write(file, {}, { writeArgs: args, ignoreMinorErrors: true });
+    await writeTags(file, args);
   },
   async transferOf(file) {
     const tags = (await getExiftool().read(file, { readArgs: ['-n', '-TransferCharacteristics'] })) as unknown as Record<string, unknown>;

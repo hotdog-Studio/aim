@@ -1,12 +1,12 @@
 import { access, mkdir, readdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { ExportContext, MediaBracket, MediaFile, Transformer } from '@aim/core/plugins';
-import { getExiftool } from '../dates.ts';
 import { messageOf } from '../errors.ts';
 import { largestPreview, PREVIEW_TAGS } from '../previews.ts';
 import type { ExtractedPreview } from '../previews.ts';
 import { firstShotSources, isRaw, onePerStem, stemKey } from './frames.ts';
 import { STALE_SIZE_TAGS, tagsFromFileArgs } from './copy-tags.ts';
+import { writeTags } from '../exiftool-fmt.ts';
 import { derivedPath } from './paths.ts';
 import { runTool, ToolError } from './tools.ts';
 
@@ -66,7 +66,7 @@ const defaultDeps: MergeDeps = {
   preview: (src, dest) => largestPreview(src, dest),
   async exiftoolWrite(file, args) {
     // A RAW carries tags a JPEG or TIFF cannot hold: those are warnings that must not fail the merge.
-    await getExiftool().write(file, {}, { writeArgs: args, ignoreMinorErrors: true });
+    await writeTags(file, args);
   },
 };
 

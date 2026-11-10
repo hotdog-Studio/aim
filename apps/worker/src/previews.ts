@@ -1,6 +1,7 @@
 import { readFile, rm } from 'node:fs/promises';
 import sharp from 'sharp';
 import { getExiftool } from './dates.ts';
+import { withFormatSafeOutput } from './exiftool-fmt.ts';
 
 /**
  * The JPEGs a camera file carries inside itself, shared by the thumbnailer and the RAW/MPO transform (Task 105): a RAW holds
@@ -88,11 +89,14 @@ export async function embeddedPreviews(src: string): Promise<EmbeddedPreview[]> 
   return found.sort((a, b) => b.bytes - a.bytes);
 }
 
-/** Writes one embedded tag of `src` to `dest`; false when there is no such tag or the file cannot be read. */
+/**
+ * Writes one embedded tag of `src` to `dest`; false when there is no such tag or the file cannot be read. exiftool reads the `-W`
+ * destination as a FMT string (`%d` expands), so a `dest` with a `%` in it (a stem from a card) goes through a name without one (C4-05).
+ */
 export async function extractPreview(tag: PreviewTag, src: string, dest: string): Promise<boolean> {
   try {
     await rm(dest, { force: true }); // exiftool will not write over an existing file
-    await getExiftool().extractBinaryTag(tag, src, dest);
+    await withFormatSafeOutput(dest, (safe) => getExiftool().extractBinaryTag(tag, src, safe));
     return true;
   } catch {
     return false; // no such tag (exiftool reports "0 output files created"), or unreadable
