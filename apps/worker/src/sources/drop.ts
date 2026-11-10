@@ -375,7 +375,8 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
    */
   async afterImport(info: DeviceInfo, rows: readonly AfterImportRow[], policy: Exclude<AfterImport, 'keep'>, jobRevision?: string): Promise<AfterImportOutcome> {
     const root = info.id === DROP_ROOT_VOLUME_ID;
-    // Before the first file moves: a walk that begins from here on may see the folder mid-move.
+    // A walk that began before the step must not store its result either way; `walkedAfter` bumps again when it refreshes the record, but a card
+    // the step removed (or one it cannot walk) has no record to refresh, and a late walk would bring it back.
     this.bumpGeneration(info.id);
     const outcome = await runAfterImport({
       dropDir: this.deps.dir,

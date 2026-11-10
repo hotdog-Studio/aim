@@ -271,14 +271,13 @@ async function holdsLinkedFile({ name, dest, size, mtime }: Removal): Promise<bo
     // Bigints: an inode or device number above 2^53 (inode64 XFS, NFS) would otherwise round to its neighbour (R730).
     const [held, linked] = await Promise.all([fs.promises.lstat(name, { bigint: true }), fs.promises.lstat(dest, { bigint: true })]);
     if (held.ino > 0n && linked.ino > 0n) return held.ino === linked.ino && held.dev === linked.dev;
-    return held.size === BigInt(size) && roundedMs(held) === BigInt(mtime);
+    // The job's row holds `size` and `Math.round(mtimeMs)` of a plain stat; compare against exactly that, not a bigint's approximation of it.
+    const plain = await fs.promises.lstat(name);
+    return plain.size === size && Math.round(plain.mtimeMs) === mtime;
   } catch {
     return false;
   }
 }
-
-/** The file's mtime in whole epoch milliseconds, rounded as `Math.round(mtimeMs)` rounds it, from the exact nanoseconds. */
-const roundedMs = (st: fs.BigIntStats): bigint => (st.mtimeNs + 500_000n) / 1_000_000n;
 
 /**
  * A drop-folder name to remove once a linked file's export has succeeded (R706): `dest` is where the same file now is, and `size` and

@@ -1318,8 +1318,11 @@ describe('DropSource after import (Task 137)', () => {
     expect(out.revision).toBeUndefined();
   });
 
-  it("keeps the step's record of the card when a tick's walk began before the step and ended after it (deferred 215, R729)", async () => {
-    await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'x' });
+  /**
+   * A settled source whose next walk, once `parkNextTick()` has started it, reads the folder as it stands and then waits for `release()`:
+   * a tick's walk that began before the step and ends after it.
+   */
+  async function settledWithParkedWalk(): Promise<{ src: DropSource; parkNextTick: () => Promise<{ ticking: Promise<void> }>; release: () => void }> {
     let armed = false;
     let release: () => void = () => undefined;
     let reached: () => void = () => undefined;
@@ -1333,23 +1336,44 @@ describe('DropSource after import (Task 137)', () => {
       fingerprint: async (folder, opts) => {
         const fp = await fingerprintDir(folder, opts);
         if (!armed) return fp;
-        // The tick's walk: it has read the folder as it was before the step moved anything, and waits there.
         armed = false;
         reached();
         await held;
         return fp;
       },
     });
+    const parkNextTick = async (): Promise<{ ticking: Promise<void> }> => {
+      clock += RESCAN_MS;
+      armed = true;
+      const ticking = src.walkNow();
+      await atGate;
+      return { ticking };
+    };
+    return { src, parkNextTick, release };
+  }
+
+  it("keeps the step's record of the card when a tick's walk began before the step and ended after it (deferred 215, R729)", async () => {
+    await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'x' });
+    const { src, parkNextTick, release } = await settledWithParkedWalk();
     const info = await only(src);
-    clock += RESCAN_MS;
-    armed = true;
-    const ticking = src.walkNow();
-    await atGate;
+    const { ticking } = await parkNextTick();
     const out = await src.afterImport(info, [row('A.JPG', 3)], 'move', info.revision);
     release();
     await ticking;
     expect(out.revision).toBe(revisionOf(await fingerprintDir(path.join(dir, 'cam1'), {})));
     expect((await only(src)).revision).toBe(out.revision);
+  });
+
+  it("does not bring back a card the step removed when a walk that began before the step ends after it: the step's own bump covers the path with no record to refresh (R729)", async () => {
+    await put({ 'cam1/DCIM/A.JPG': 'abc', 'cam1/.aim-ready': '' });
+    const { src, parkNextTick, release } = await settledWithParkedWalk();
+    const info = await only(src);
+    const { ticking } = await parkNextTick();
+    const out = await src.afterImport(info, [row('DCIM/A.JPG', 3)], 'delete', info.revision);
+    release();
+    await ticking;
+    expect(out.cardRemoved).toBe(true);
+    expect(await src.poll()).toEqual([]);
   });
 
   describe('a card that keeps receiving files', () => {

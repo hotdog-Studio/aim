@@ -1870,6 +1870,34 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
       expect(existsSync(src)).toBe(false);
     });
 
+    describe('on a file system that reports no inode (ino 0), the size and rounded mtime the job read decide', () => {
+      /** `lstat` reports no inode for the drop-folder name and its destination, and the name’s mtime `shiftMs` later than the file’s. */
+      function noInodes(src: string, dest: string, shiftMs: number): void {
+        const real = fs.promises.lstat.bind(fs.promises);
+        vi.spyOn(fs.promises, 'lstat').mockImplementation((async (p: fs.PathLike, o?: { bigint?: boolean }) => {
+          const st = await real(p, o as never);
+          if (String(p) !== src && String(p) !== dest) return st;
+          const exact = o?.bigint === true;
+          const shifted = String(p) === src && !exact ? { mtimeMs: st.mtimeMs + shiftMs } : {};
+          return Object.assign(st, { ino: exact ? 0n : 0 }, shifted);
+        }) as never);
+      }
+
+      it.each([
+        ['has the size and mtime the job read', 0, false],
+        ['has another mtime', 60_000, true],
+      ])('removes the name only when it %s', async (_what, shiftMs, kept) => {
+        devices(false);
+        const file = await dropFile(ARW, 'raw bytes');
+        const src = file.path;
+        const dest = dated('DSC04512.ARW');
+        noInodes(src, dest, shiftMs);
+        const [result] = await runExport({}, [file], dropCtx('move'));
+        expect(result).toMatchObject({ status: 'done', location: dest });
+        expect(existsSync(src)).toBe(kept);
+      });
+    });
+
     it('copies when the card folder and the destination folder differ only below a double’s precision in their device numbers', async () => {
       const file = await dropFile(ARW, 'raw bytes');
       reportNumbers('stat', {}, { dev: (p) => (p.startsWith(root) ? B : A) });
