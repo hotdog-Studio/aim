@@ -417,6 +417,8 @@ class FolderExport {
   private readonly sidecarCopies: Map<string, MediaFile> | undefined;
   /** The destinations a transform-made sidecar was placed at this run (lower-cased): a second file's sidecar of one name is left out. */
   private readonly derivedPlaced = new Set<string>();
+  /** The destinations a CARD sidecar was placed at this run (lower-cased): a later file's transform sidecar never overwrites one (R787). */
+  private readonly cardPlaced = new Set<string>();
 
   /** `sidecarCopies`: where each sidecar that landed went (its destination, with its clip), for the ASC MHL generation. */
   constructor(cfg: FolderConfig, ctx: ExportContext, sidecarCopies?: Map<string, MediaFile>) {
@@ -709,7 +711,9 @@ class FolderExport {
     // A card sidecar and a transform's sidecar written to one name (collision overwrite writes both, the last rename wins): the card's bytes
     // may be gone from the destination, so it is not reported placed and stays in the drop folder (M3, D1).
     for (const [relpath, landedAt] of at.placed) {
-      if (this.derivedPlaced.has(landedAt.toLowerCase())) at.placed.delete(relpath);
+      if (!this.derivedPlaced.has(landedAt.toLowerCase())) continue;
+      at.placed.delete(relpath);
+      this.cardPlaced.delete(landedAt.toLowerCase());
     }
     return lost.find((message) => message !== undefined);
   }
@@ -725,6 +729,11 @@ class FolderExport {
     const claim = to.toLowerCase();
     if (this.derivedPlaced.has(claim)) {
       this.ctx.log('info', `Sidecar ${path.basename(from)} made for ${at.file.relpath} not copied: ${to} was already placed for another file of this job`);
+      return undefined;
+    }
+    // A card sidecar an earlier file placed here is reported placed (R787): a transform's sidecar of the same name must not overwrite its bytes.
+    if (this.cardPlaced.has(claim)) {
+      this.ctx.log('info', `Sidecar ${path.basename(from)} made for ${at.file.relpath} not copied: ${to} holds a sidecar from the card`);
       return undefined;
     }
     this.derivedPlaced.add(claim);
@@ -758,7 +767,10 @@ class FolderExport {
         ({ path: landedAt, placed: wasPlaced } = await copySidecarFrom(from, to, how, at.removals));
       });
       this.sidecarCopies?.set(landedAt, at.file);
-      if (wasPlaced) at.placed.set(relpath, landedAt);
+      if (wasPlaced) {
+        at.placed.set(relpath, landedAt);
+        this.cardPlaced.add(landedAt.toLowerCase());
+      }
       return undefined;
     } catch (err) {
       const message = `Sidecar ${relpath} not copied: ${messageOf(err)}`;

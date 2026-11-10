@@ -241,6 +241,9 @@ async function runInstance(st: JobState, card: MountedCard, { instance, ready }:
   } catch (e) {
     thrown = `Exporter error: ${messageOf(e)}`;
   }
+  // The sidecars the instance placed are recorded once its export has ended, not as each result arrives (R787): the exporter has settled its
+  // writes by now, so a card sidecar it reported is what its destination holds. Recorded for a cancelled job too: the bytes are there.
+  for (const r of results) recordSidecars(st, instance.id, r);
   // Under a cancel, an abort the exporter raised is the cancel itself, and unreported files are cancelled.
   if (st.token.cancelled) return;
   if (thrown !== undefined) st.log('error', `Exporter "${instance.name}" (${instance.id}) stopped: ${thrown}`);
@@ -487,7 +490,6 @@ function recordResult(
   const row = resultRow(st, item, instance.id, r);
   st.deps.db.insert(exportResults).values(row).run();
   p.results.push(row);
-  recordSidecars(st, instance.id, r);
   if (hasEveryFile(p, instance.id)) recordInstanceHas(st, p, instance.id);
   // Later instances read each file's own local copy (the folder exporter already moved `path` on the object it was given).
   if (local && r.status !== 'failed') {

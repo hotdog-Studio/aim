@@ -251,8 +251,12 @@ class RcloneExport {
   /** Each job's `job/stop`, sent at most once, and whether it landed. */
   private readonly stops = new Map<number, Promise<boolean>>();
   private readonly claims = new DestinationClaims(claimKeyOf);
-  /** The remotes a transform-made sidecar was placed at this run (lower-cased): a second file's sidecar of one name is left out. */
-  private readonly derivedPlaced = new Set<string>();
+  /**
+   * The remotes a sidecar (the card's or a transform's) was claimed for this run (lower-cased), across all files and their parallel transfers: the
+   * first to claim a name keeps it, a second sidecar of that name is left out. The claim is taken in one synchronous step before the name is
+   * probed, so two files cannot both see it free and both write (R787).
+   */
+  private readonly sidecarNames = new Set<string>();
   private readonly dstFs: string;
   private readonly cfg: RcloneConfig;
   private readonly ctx: ExportContext;
@@ -390,17 +394,17 @@ class RcloneExport {
       const named = path.posix.join(path.posix.dirname(remote), sidecarName(file.relpath, path.basename(from), path.posix.basename(remote), suffix));
       // A RAW and a JPEG of one shot share a stem, so their sidecars share a name: the first placed keeps it, the other is left out quietly.
       const claim = named.toLowerCase();
-      if (this.derivedPlaced.has(claim)) {
+      if (this.sidecarNames.has(claim)) {
         this.ctx.log('info', `Sidecar ${path.basename(from)} made for ${file.relpath} not copied: ${named} was already placed for another file of this job`);
         return;
       }
-      this.derivedPlaced.add(claim);
+      this.sidecarNames.add(claim);
       try {
         const dstRemote = await this.sidecarRemote(named, source.size, false, 0);
         if (dstRemote === undefined) this.ctx.log('info', `Sidecar ${path.basename(from)} made for ${file.relpath}: ${named} already holds a file of the same size, left as it is`);
         else await this.copySidecarFile(source.path, dstRemote);
       } catch (err) {
-        this.derivedPlaced.delete(claim);
+        this.sidecarNames.delete(claim);
         throw err;
       }
     } catch (err) {
@@ -431,11 +435,23 @@ class RcloneExport {
     // Beside the clip, unless the layout keeps the card's tree (`{card_path}`): then the sidecar lands at its own folder on the card.
     const folder = keepsCardTree(this.cfg) ? path.posix.dirname(destFor(this.cfg, { ...file, relpath }, this.ctx, path.posix.extname(file.relpath)).dstRemote) : path.posix.dirname(remote);
     const named = path.posix.join(folder, sidecarName(file.relpath, relpath, path.posix.basename(remote), suffix));
-    // An essential file whose name another file of a different size holds takes the next free `_n`, as the clip does (M9).
-    const dstRemote = await this.sidecarRemote(named, from.size, isEssentialSidecar(relpath), 0);
-    if (dstRemote === undefined) return false;
-    await this.copySidecarFile(from.path, dstRemote);
-    return true;
+    // The name is claimed before it is probed (R787): a sidecar of another file, the card's or a transform's, that claimed it first keeps it.
+    const claim = named.toLowerCase();
+    if (this.sidecarNames.has(claim)) {
+      this.ctx.log('info', `Sidecar ${relpath} not copied: ${named} was already claimed by another sidecar of this job`);
+      return false;
+    }
+    this.sidecarNames.add(claim);
+    try {
+      // An essential file whose name another file of a different size holds takes the next free `_n`, as the clip does (M9).
+      const dstRemote = await this.sidecarRemote(named, from.size, isEssentialSidecar(relpath), 0);
+      if (dstRemote === undefined) return false;
+      await this.copySidecarFile(from.path, dstRemote);
+      return true;
+    } catch (err) {
+      this.sidecarNames.delete(claim);
+      throw err;
+    }
   }
 
   /**

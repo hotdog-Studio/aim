@@ -87,6 +87,32 @@ const archive: ExporterType = {
   }),
 };
 
+/** What the `reporter` exporter saw of `sidecar_copies` while it ran: after its first result was consumed, and when its job hook ran. */
+const seen: { midJob: number[]; atEnd: number[]; count: () => number } = { midJob: [], atEnd: [], count: () => 0 };
+
+/** Keeps the clip and says it placed its sidecar; it looks at the records after its result went out and again at its job hook (R787). */
+const reporter: ExporterType = {
+  pluginKind: 'exporter',
+  typeId: 'reporter',
+  displayName: 'Reporter',
+  config: z.object({}),
+  keepsBytes: true,
+  placesSidecar: () => true,
+  takes: ['photo', 'video', 'audio'],
+  create: () => ({
+    validate: async () => [],
+    export: async function* (files) {
+      for (const file of files) {
+        yield { file, status: 'done' as const, location: `reporter://${file.relpath}`, sidecars: file.sidecars ?? [] };
+        seen.midJob.push(seen.count());
+      }
+    },
+    afterJob: async () => {
+      seen.atEnd.push(seen.count());
+    },
+  }),
+};
+
 /** A destination that keeps bytes and refuses every file while `down` is set. */
 let down = false;
 const flaky: ExporterType = {
@@ -173,6 +199,8 @@ describe('the step takes only what landed at every destination that keeps bytes 
     worker.plugins.register(joiner);
     worker.plugins.register(flaky);
     worker.plugins.register(archive);
+    worker.plugins.register(reporter);
+    seen.count = () => worker.db.select().from(sidecarCopies).all().length;
   }, 60_000);
 
   afterAll(async () => {
@@ -282,6 +310,19 @@ describe('the step takes only what landed at every destination that keeps bytes 
     const { job } = await imported('disabled');
     expect(job).toMatchObject({ status: 'success', files_done: 1 });
     expect(await left('disabled')).toEqual([]);
+  });
+
+  it('R787: the sidecar records are written once the instance has finished, not while it still exports', { timeout: 40_000 }, async () => {
+    configure([instance('rep', 'reporter', 0)]);
+    const before = worker.db.select().from(sidecarCopies).all().length;
+    const { id, job } = await imported('deferred', async (dir) => {
+      await writeFile(path.join(dir, 'REC001.xmp'), '<x:xmpmeta/>');
+    });
+    // Nothing was recorded when its first result had been taken in, the record was there when its job hook ran, and the sidecar went with its clip.
+    expect([seen.midJob.at(-1), seen.atEnd.at(-1)]).toEqual([before, before + 1]);
+    expect(worker.db.select().from(sidecarCopies).all().filter((r) => r.volume_id === id).map((r) => r.exporter_id)).toEqual(['rep']);
+    expect(await left('deferred')).toEqual([]);
+    expect(job.status).toBe('success');
   });
 
   it('C2-01, R744: a card whose only destination keeps no copy keeps every file, and the log says so', { timeout: 40_000 }, async () => {
