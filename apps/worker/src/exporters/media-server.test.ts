@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { HttpResponse, delay, http } from 'msw';
@@ -596,5 +596,41 @@ describe.each(FLAVOURS)('$name, when the rescan fails', (flavour) => {
     ctx.cancel();
     await pending;
     expect(ctx.logs).toEqual([`warn: ${flavour.name} rescan of ${flavour.library} failed: request aborted`]);
+  });
+});
+
+describe('a later file never replaces what an earlier one of the job placed (R789)', () => {
+  const [jellyfin] = FLAVOURS;
+  beforeEach(() => {
+    server.use(...jellyfin!.fake().handlers);
+  });
+
+  it('gives a second clip whose name differs only in case `_1` under collision overwrite on a case-sensitive worker, so the first’s bytes stay', async () => {
+    const card = await tempDir('aim-media-card-');
+    const contents = new Map([
+      ['PRIVATE/M4ROOT/CLIP/C0001.MP4', 'clip one, longer'],
+      ['DCIM/100GOPRO/C0001.mp4', 'clip two'],
+    ]);
+    const files = await Promise.all(
+      [...contents].map(async ([relpath, content], i): Promise<MediaFile> => {
+        const file = path.join(card, ...relpath.split('/'));
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, content);
+        await utimes(file, MTIME / 1000, MTIME / 1000);
+        return { path: file, relpath, size: content.length, mtime: MTIME, kind: 'video', fileRowId: i + 1 };
+      }),
+    );
+    const { exporter, root } = await made(jellyfin!, { collision: 'overwrite' });
+    // The Linux worker in the container writing to a case-insensitive share: the claims must fold case whatever the platform says.
+    const real = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...real, value: 'linux' });
+    const results = await runJob(exporter, files).finally(() => Object.defineProperty(process, 'platform', real));
+    const day = path.join(root, '2026', '2026-10-23');
+    expect(results.map((r) => [r.status, r.location])).toEqual([
+      ['done', path.join(day, 'C0001.MP4')],
+      ['done', path.join(day, 'C0001_1.mp4')],
+    ]);
+    const held = await Promise.all(results.map((r) => readFile(r.location!, 'utf8')));
+    expect(held).toEqual([...contents.values()]);
   });
 });

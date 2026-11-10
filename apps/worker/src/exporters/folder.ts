@@ -14,7 +14,7 @@ import { freeBytes, isMountpoint } from '../fsutil.ts';
 import { hashFile, hashingCopy, hashingLink, isDestinationTaken, isLinkRefused, isSourceError, markSourceError, partPathFor } from '../hash.ts';
 import type { CopyHashes, CopyOptions, LinkOptions } from '../hash.ts';
 import { isEssentialSidecar } from '../scan-pairing.ts';
-import { DestinationClaims } from './claims.ts';
+import { DestinationClaims, claimKey } from './claims.ts';
 import { writeProofs } from './folder-ascmhl.ts';
 import type { ProofFile } from './folder-ascmhl.ts';
 import { SIDECAR_SUFFIXES, collisionSuffix, firstPresent, sidecarName, sidecarSources } from './sidecar-paths.ts';
@@ -410,7 +410,7 @@ function freeOrSame(found: Probe, dest: string): Target | undefined {
  * remembers which roots were checked. `release()` gives the claims back when the call ends.
  */
 class FolderExport {
-  private readonly claims = new DestinationClaims();
+  private readonly claims: DestinationClaims;
   private readonly rootChecks = new Map<string, Promise<string | undefined>>();
   private readonly cfg: FolderConfig;
   private readonly ctx: ExportContext;
@@ -425,6 +425,8 @@ class FolderExport {
     this.cfg = cfg;
     this.ctx = ctx;
     this.sidecarCopies = sidecarCopies;
+    // Keyed by the job's signal, so what an earlier instance of the job placed is never replaced by this one (R789).
+    this.claims = new DestinationClaims(claimKey, ctx.signal);
   }
 
   release(): void {
@@ -474,8 +476,8 @@ class FolderExport {
 
   /**
    * A file that took the target's name on disk during the copy is never replaced; the copy goes
-   * to the next free name instead. Claims rule that out inside the process, so this is another
-   * process, or a name that differs only in case on a case-insensitive destination.
+   * to the next free name instead. Claims (case-folded, R789) rule that out inside the process, so
+   * this is another process.
    */
   private async copyOrMove(file: MediaFile, dest: string, target: CopyTarget, attempt: number): Promise<FileResult> {
     try {
@@ -519,9 +521,10 @@ class FolderExport {
   }
 
   /**
-   * `collision` governs only files that were on disk before; a path any export in the process
-   * claimed (this job's own included: R16, R38) always takes `_n`. A target is claimed after the
-   * probe's last await and before it is returned, so two exports never pick the same path.
+   * `collision` governs only files that were on disk before the job; a path any export in the process
+   * claimed (this job's own included: R16, R38), or a different file an earlier instance of this job
+   * placed (R789), always takes `_n`. A target is claimed after the probe's last await and before it is
+   * returned, so two exports never pick the same path.
    */
   private async target(file: MediaFile, dest: string): Promise<Target> {
     const found = await this.probe(file, dest);
@@ -545,9 +548,17 @@ class FolderExport {
   /**
    * A path some export in the process claimed is never looked at. An existing file of the same
    * size is the same file by size alone when `verify` is off, otherwise only if the hashes match.
+   * A different file that an earlier instance of this job placed is this job's, as a claim is (R789):
+   * no `collision` rule applies to it, so an overwrite never removes a file a done row points at.
    */
   private async probe(file: MediaFile, candidate: string): Promise<Probe> {
     if (this.claims.isClaimed(candidate)) return { state: 'claimed' };
+    const found = await this.probeDisk(file, candidate);
+    return found.state === 'different' && this.claims.claimedEarlierInJob(candidate) ? { state: 'claimed' } : found;
+  }
+
+  /** What is on disk at `candidate`: nothing, the same file, or something else. */
+  private async probeDisk(file: MediaFile, candidate: string): Promise<Probe> {
     const st = await statOrUndefined(candidate);
     if (st === undefined) return { state: 'free' };
     if (!st.isFile() || st.size !== file.size) return { state: 'different' };

@@ -12,7 +12,7 @@ import { RcloneError } from '../rclone/rcd.ts';
 import type { JobStatus, StatItem } from '../rclone/rcd.ts';
 import { isEssentialSidecar } from '../scan-pairing.ts';
 import { commandExists, SysError } from '../sys.ts';
-import { DestinationClaims } from './claims.ts';
+import { DestinationClaims, foldCase } from './claims.ts';
 import { SIDECAR_SUFFIXES, collisionSuffix, existingSource, sidecarName, sidecarSources } from './sidecar-paths.ts';
 import { withSuffix } from './folder.ts';
 
@@ -235,8 +235,11 @@ function probe(item: StatItem | null, file: MediaFile, slackMs: number | undefin
   return Math.abs(Date.parse(item.ModTime) - file.mtime) <= slackMs ? 'same' : 'taken';
 }
 
-/** The registry key of an rclone location, apart from every folder path. */
-const claimKeyOf = (location: string): string => `rclone ${location}`;
+/**
+ * The registry key of an rclone location, apart from every folder path, case-folded (R789): many backends ignore case (an SMB share,
+ * Windows or macOS storage), so two names that differ only in case, copied in parallel, must not both be written.
+ */
+const claimKeyOf = (location: string): string => `rclone ${foldCase(location)}`;
 
 /** A copy job in flight: its file and how many of its bytes progress has had. */
 interface InFlight {
@@ -445,7 +448,7 @@ class RcloneExport {
    * still copying is waited for (said once in the log): if it fails the name is released and this one takes it (R787).
    */
   private async claimSidecarName(name: string, label: string): Promise<SidecarClaim | undefined> {
-    const key = name.toLowerCase();
+    const key = foldCase(name);
     for (let holder = this.sidecarClaims.get(key); holder !== undefined; holder = this.sidecarClaims.get(key)) {
       if (holder.pending) this.ctx.log('info', `Sidecar ${label} waits for ${name}, being copied for another file of this job`);
       if (await holder.placed) return undefined;
@@ -481,6 +484,8 @@ class RcloneExport {
         try {
           const found = await this.rcd.stat(this.dstFs, candidate); // NOSONAR S9382 in turn
           if (found === null) {
+            // A cancel that landed while this claimant waited for another's outcome, or during the stat, starts no copy.
+            if (this.isStopped()) throw new SidecarProblem(CANCELLED);
             await copy(candidate); // NOSONAR S9382 in turn
             claim.settle(true);
             return 'placed';

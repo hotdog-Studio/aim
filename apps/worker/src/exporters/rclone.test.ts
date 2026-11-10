@@ -81,6 +81,8 @@ class FakeRc implements RcClient {
   /** The `error` every job ends with; '' lets them succeed. */
   jobError = '';
   polls: (dstRemote: string) => number = () => 0;
+  /** A destination whose names ignore case (an SMB share, a Windows or macOS disk): `IMG.JPG` and `img.jpg` are one object. */
+  caseInsensitive = false;
   /** The `<fs>|<remote>` copies that end unsuccessfully, whatever `jobError` says. */
   readonly failing = new Set<string>();
   readonly objects = new Map<string, number>();
@@ -94,7 +96,7 @@ class FakeRc implements RcClient {
   readonly fsInfo = vi.fn<RcClient['fsInfo']>(async () => this.info);
   readonly list = vi.fn<RcClient['list']>(async (): Promise<ListItem[]> => []);
   readonly stat = vi.fn<RcClient['stat']>(async (fs, remote) => {
-    const size = this.objects.get(at(fs, remote));
+    const size = this.objects.get(this.objectKey(at(fs, remote)));
     const ModTime = this.modTimes.get(at(fs, remote)) ?? MTIME_RFC3339;
     return size === undefined ? null : { Size: size, ModTime, IsDir: false };
   });
@@ -117,13 +119,18 @@ class FakeRc implements RcClient {
     if (this.jobError !== '') return { finished: true, success: false, error: this.jobError };
     if (this.failing.has(job.dst)) return { finished: true, success: false, error: 'object not found' };
     job.bytes = job.size;
-    this.objects.set(job.dst, job.size);
+    this.objects.set(this.objectKey(job.dst), job.size);
     return { finished: true, success: true, error: '' };
   });
   readonly stats = vi.fn<RcClient['stats']>(async (group) => ({ bytes: this.jobs.get(Number(group?.slice(4)))?.bytes ?? 0 }));
   readonly stopJob = vi.fn<RcClient['stopJob']>(async (id) => {
     this.jobs.get(id)!.stopped = true;
   });
+
+  /** The key of the object at `<fs>|<remote>`: folded to lower case on a case-insensitive destination. */
+  objectKey(key: string): string {
+    return this.caseInsensitive ? key.toLowerCase() : key;
+  }
 
   /** Makes `files` readable by copy jobs. */
   serve(...files: MediaFile[]): this {
@@ -482,6 +489,18 @@ describe('export through a stand-in rcd', () => {
     expect(byLocation(again)).toEqual(names);
   });
 
+  it('gives two files in parallel whose names differ only in case the name and name_1 on a case-insensitive remote, so neither overwrites the other (R789)', async () => {
+    const files = [media('DCIM/100MSDCF/IMG_0001.JPG', 1000), media('DCIM/101MSDCF/IMG_0001.jpg', 900)];
+    const fake = installed().serve(...files);
+    fake.caseInsensitive = true;
+    const results = await runExport({ transfers: 2 }, files);
+    expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+    expect(byLocation(results).map((l) => l.toLowerCase())).toEqual([`${DST_FS}/${DATED}/img_0001.jpg`, `${DST_FS}/${DATED}/img_0001_1.jpg`]);
+    // Each done row's location holds its own file's bytes (here: its size), so neither was replaced after it was reported.
+    const held = results.map((r) => fake.objects.get(fake.objectKey(at(DST_FS, r.location!.slice(DST_FS.length + 1)))));
+    expect(held).toEqual(results.map((r) => r.file.size));
+  });
+
   it('keeps a name another export in the process is writing', async () => {
     const [a, b] = [media(), media('DCIM/101MSDCF/DSC04512.ARW')];
     const fake = installed().serve(a, b);
@@ -833,6 +852,34 @@ describe('sidecars through a stand-in rcd (R477)', () => {
       expect(results.find((r) => r.file === raw)?.sidecars ?? []).toEqual([]);
     });
 
+    it('starts no copy for a waiting transform sidecar once the job is cancelled, though the card copy it waited for failed', async () => {
+      const { raw, jpg, fake } = await setup();
+      const real = fake.jobStatus.getMockImplementation()!;
+      let failCard!: () => void;
+      const cardFails = new Promise<void>((resolve) => {
+        failCard = resolve;
+      });
+      fake.jobStatus.mockImplementation(async (id) => {
+        const job = fake.jobs.get(id)!;
+        if (isXmp(job.dst) && job.size === 100) {
+          await cardFails;
+          return { finished: true, success: false, error: 'context canceled' };
+        }
+        return real(id);
+      });
+      const hold = holdJobs(fake, (job) => job.dst.endsWith('.JPG'));
+      const ctx = context();
+      const run = runExport({ sidecars: true, transfers: 2 }, [raw, jpg], ctx);
+      await spin(() => fake.copyFile.mock.calls.some((c) => isXmp(c[3])));
+      hold.open();
+      await spin(() => ctx.logs.some((line) => line.includes('waits for')));
+      // The cancel is what ends the card copy: the waiter is released into a cancelled job.
+      ctx.cancel();
+      failCard();
+      await run;
+      expect(fake.copyFile.mock.calls.filter((c) => isXmp(c[3]))).toHaveLength(1);
+    });
+
     it('leaves a transform sidecar out once the card copy it waited for has landed', async () => {
       const { raw, jpg, fake } = await setup();
       const holdCard = holdJobs(fake, (job) => isXmp(job.dst) && job.size === 100);
@@ -852,15 +899,19 @@ describe('sidecars through a stand-in rcd (R477)', () => {
 
   describe('essential sidecars keep the collision rule across files (R787)', () => {
     it('gives a second file’s essential channel of the same name the next free _n, never overwriting the first’s', async () => {
-      const channel = 'CONTENTS/AUDIO/0001AB00.MXF';
-      await onCard(channel);
-      const one = await onCard('CONTENTS/VIDEO/0001AB.MXF', { sidecars: [channel] }, 1000);
-      const two = await onCard('CONTENTS/VIDEO/0001AC.MXF', { sidecars: [channel] }, 1000);
+      // Two card copies dropped side by side, each with its own channel file of one name: two distinct sources, as a real layout has them.
+      const channels = ['CARD1/CONTENTS/AUDIO/0001AB00.MXF', 'CARD2/CONTENTS/AUDIO/0001AB00.MXF'];
+      await Promise.all(channels.map((channel, i) => onCard(channel, {}, 100 + i)));
+      const one = await onCard('CARD1/CONTENTS/VIDEO/0001AB.MXF', { sidecars: [channels[0]!] }, 1000);
+      const two = await onCard('CARD2/CONTENTS/VIDEO/0001AC.MXF', { sidecars: [channels[1]!] }, 1000);
       const fake = installed().serve(one, two);
       const results = await runExport({ transfers: 2 }, [one, two]);
       expect(results.map((r) => r.status)).toEqual(['done', 'done']);
-      expect(fake.copiedTo().filter((to) => /0001AB00/.test(to)).sort((a, b) => (a < b ? -1 : 1))).toEqual([`${DATED}/0001AB00.MXF`, `${DATED}/0001AB00_1.MXF`]);
-      expect(results.map((r) => r.sidecars)).toEqual([[channel], [channel]]);
+      // Each channel is read from its own card folder, and the two land under the name and `_1` (which one gets which is the race's).
+      const copies = fake.copyFile.mock.calls.filter((c) => c[3].includes('0001AB00'));
+      expect(copies.map((c) => c[3]).sort((a, b) => (a < b ? -1 : 1))).toEqual([`${DATED}/0001AB00.MXF`, `${DATED}/0001AB00_1.MXF`]);
+      expect(copies.map((c) => path.relative(cardDir, c[0]).split(path.sep)[0]).sort((a, b) => (a! < b! ? -1 : 1))).toEqual(['CARD1', 'CARD2']);
+      expect(results.map((r) => r.sidecars)).toEqual([[channels[0]], [channels[1]]]);
     });
   });
 

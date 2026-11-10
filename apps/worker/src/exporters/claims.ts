@@ -8,25 +8,57 @@ import path from 'node:path';
  */
 const held = new Set<string>();
 
-/** The registry key of a folder path: absolute, and case-folded on win32, whose file names ignore case. */
+/**
+ * What the exports of each job claimed and have given back (R789), keyed by the job's cancel signal (`ExportContext.signal`: one per
+ * job, shared by the contexts of its instances), so the record goes with the job. The instances of a job run in turn: a later one
+ * never replaces what an earlier one placed (two Folder instances on one root under collision overwrite).
+ */
+const jobClaims = new WeakMap<object, Set<string>>();
+
+/**
+ * The registry key of a destination: case-folded on EVERY platform (R789). The worker runs on Linux, but its destination may ignore
+ * case (an exFAT or NTFS drive, an SMB share), so two names of one job that differ only in case may be one file: the second takes
+ * `_n`. A false match costs a `_n` on a destination that keeps case; a missed one lets a replacing copy remove a file already reported done.
+ */
+export function foldCase(key: string): string {
+  return key.toLowerCase();
+}
+
+/** The registry key of a folder path: absolute, and case-folded (`foldCase`). */
 export function claimKey(p: string): string {
-  const abs = path.resolve(p);
-  return process.platform === 'win32' ? abs.toLowerCase() : abs;
+  return foldCase(path.resolve(p));
 }
 
 /** The claims of one `export()` call; `release()` gives them all back when the call ends. */
 export class DestinationClaims {
   private readonly mine = new Set<string>();
   private readonly keyOf: (p: string) => string;
+  /** What earlier exports of this job claimed (`jobClaims`); undefined for a context without a job signal. */
+  private readonly earlier: Set<string> | undefined;
 
-  /** `keyOf` maps a destination to its registry key; folder paths (`claimKey`) by default. */
-  constructor(keyOf: (p: string) => string = claimKey) {
+  /**
+   * `keyOf` maps a destination to its registry key; folder paths (`claimKey`) by default. `job` is the job's signal: the claims
+   * this export gives back stay known to the job's later exports (`claimedEarlierInJob`).
+   */
+  constructor(keyOf: (p: string) => string = claimKey, job?: object) {
     this.keyOf = keyOf;
+    if (job === undefined) return;
+    let earlier = jobClaims.get(job);
+    if (earlier === undefined) {
+      earlier = new Set();
+      jobClaims.set(job, earlier);
+    }
+    this.earlier = earlier;
   }
 
   /** Whether any export in the process, this one included, holds `p`. */
   isClaimed(p: string): boolean {
     return held.has(this.keyOf(p));
+  }
+
+  /** Whether an earlier export of this job (another instance, which has ended) claimed `p` (R789). */
+  claimedEarlierInJob(p: string): boolean {
+    return this.earlier?.has(this.keyOf(p)) === true;
   }
 
   /** Takes `p` for this export; false when some export already holds it. */
@@ -39,7 +71,10 @@ export class DestinationClaims {
   }
 
   release(): void {
-    for (const key of this.mine) held.delete(key);
+    for (const key of this.mine) {
+      held.delete(key);
+      this.earlier?.add(key);
+    }
     this.mine.clear();
   }
 }

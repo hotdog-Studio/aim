@@ -301,6 +301,70 @@ describe('export', () => {
     expect(await text(dated('DSC04512_2.ARW'))).toBe('shot three');
   });
 
+  describe('a later file never replaces what an earlier one of the job placed (R789)', () => {
+    /**
+     * Runs `body` as the Linux worker in the container does. This is the R789 case: the worker is case-sensitive and its destination (an
+     * exFAT, NTFS or SMB share) is not. On a case-insensitive test filesystem (Windows, macOS) the two names then meet as on that share. On a
+     * case-sensitive one they do not, and the second file must take `_1` all the same. A destination claim must never depend on the platform.
+     */
+    async function asLinuxWorker<T>(body: () => Promise<T>): Promise<T> {
+      const real = Object.getOwnPropertyDescriptor(process, 'platform')!;
+      Object.defineProperty(process, 'platform', { ...real, value: 'linux' });
+      try {
+        return await body();
+      } finally {
+        Object.defineProperty(process, 'platform', real);
+      }
+    }
+
+    /** Each done result's location holds the bytes of its own file (`contents` by relpath), so its `done` row is true. */
+    async function eachDoneHoldsItsOwnBytes(results: FileResult[], contents: ReadonlyMap<string, string>): Promise<string[]> {
+      const done = results.filter((r) => r.status === 'done');
+      return Promise.all(done.map(async (r) => ((await text(r.location!)) === contents.get(r.file.relpath) ? 'own bytes' : `lost ${r.file.relpath}`)));
+    }
+
+    it('gives a second file whose name differs only in case `_1` under collision overwrite, so the first’s bytes stay (R789)', async () => {
+      const contents = new Map([
+        ['DCIM/100MSDCF/IMG_0001.JPG', 'shot one, longer'],
+        ['DCIM/101MSDCF/IMG_0001.jpg', 'shot two'],
+      ]);
+      const files = await Promise.all([...contents].map(([relpath, content]) => cardFile(relpath, content)));
+      const results = await asLinuxWorker(() => runExport({ collision: 'overwrite' }, files));
+      expect(results.map((r) => [r.status, r.location])).toEqual([
+        ['done', dated('IMG_0001.JPG')],
+        ['done', dated('IMG_0001_1.jpg')],
+      ]);
+      expect(await eachDoneHoldsItsOwnBytes(results, contents)).toEqual(['own bytes', 'own bytes']);
+    });
+
+    // Under skip, such a file is the job's own as an in-job duplicate is (R16): `_n`, not a policy skip.
+    it.each(['overwrite', 'skip'])('takes `_n` under collision %s past a file another Folder instance of the same job placed on one root: never replaced, never a policy skip (R789)', async (collision) => {
+      const contents = new Map([
+        ['DCIM/100MSDCF/DSC04512.ARW', 'shot one, longer'],
+        ['DCIM/101MSDCF/DSC04512.ARW', 'shot two'],
+      ]);
+      const [a, b] = await Promise.all([...contents].map(([relpath, content]) => cardFile(relpath, content)));
+      // One job: the instances run in turn with contexts that share the job's signal, and are handed the same files, as the importer does.
+      // The first did not place `a` (it failed it, say), so `b` took the plain name; `b.path` is that copy now, which the second reads.
+      const ctx = context();
+      const first = await runExport({ collision, verify: 'off' }, [b!], ctx);
+      const second = await runExport({ collision, verify: 'off' }, [a!, b!], ctx);
+      expect(first.map((r) => [r.status, r.location])).toEqual([['done', dated('DSC04512.ARW')]]);
+      expect(second.map((r) => [r.status, r.location])).toEqual([
+        ['done', dated('DSC04512_1.ARW')],
+        ['skipped', dated('DSC04512.ARW')],
+      ]);
+      expect(await eachDoneHoldsItsOwnBytes([...first, ...second], contents)).toEqual(['own bytes', 'own bytes']);
+    });
+
+    it('still replaces, under collision overwrite, a file another job left (R789 is per job)', async () => {
+      await runExport({}, [await cardFile(ARW, 'old')], context({ jobId: 1 }));
+      const [result] = await runExport({ collision: 'overwrite' }, [await cardFile(ARW, 'new, longer')], context({ jobId: 2 }));
+      expect(result).toMatchObject({ status: 'done', location: dated('DSC04512.ARW') });
+      expect(await text(dated('DSC04512.ARW'))).toBe('new, longer');
+    });
+  });
+
   describe('destinations shared by concurrent exports (R38)', () => {
     const sorted = (names: string[]) => [...names].sort((a, b) => a.localeCompare(b));
 
