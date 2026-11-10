@@ -1,0 +1,280 @@
+// A drop folder's move/delete step takes a file only when its own bytes landed at every enabled destination of the card that keeps
+// bytes and takes its kind (D1, R744). Each case runs the real pipeline: a drop folder, a job, the exporters and the step.
+import { appendFile, copyFile, mkdir, readFile, readdir, stat, utimes, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { eq } from 'drizzle-orm';
+import { z } from 'zod';
+import { importedFiles, jobFiles, jobLog, sidecarCopies } from '@aim/core/db';
+import type { JobRow } from '@aim/core/db';
+import { dropVolumeId } from '@aim/core/drop';
+import type { ExporterType, MediaFile, TransformerType } from '@aim/core/plugins';
+import { fixtureCard, stageCard } from '../../../../test/helpers/cards.ts';
+import { startWorker } from '../../test/harness.ts';
+import type { TestWorker } from '../../test/harness.ts';
+import { tree } from '../../test/helpers/tree.ts';
+
+const SETTLE_MS = 5000;
+const RESCAN_MS = 30_000;
+const GENERAL = { auto_import: true, poll_interval_s: 1, drop_settle_s: SETTLE_MS / 1000, drop_rescan_s: RESCAN_MS / 1000 };
+const OTHER_VIDEO = path.join(fixtureCard('basic'), 'DCIM', '100MSDCF', 'MOV00004.MP4');
+const NEWCOMER_AT = new Date('2026-10-23T12:00:00.000Z');
+
+/** A destination that reports every file `done` and keeps nothing (the Manifest, the Webhook and the Script are such): it never counts. */
+const recorder: ExporterType = {
+  pluginKind: 'exporter',
+  typeId: 'recorder',
+  displayName: 'Recorder',
+  config: z.object({}),
+  takes: ['photo', 'video', 'audio'],
+  create: () => ({
+    validate: async () => [],
+    export: async function* (files) {
+      for (const file of files) yield { file, status: 'done' as const, location: `record://${file.relpath}` };
+    },
+  }),
+};
+
+/** Replaces each clip by a copy of it under the variant `copy` (a DNG or HEIC conversion would): with `keep_original` off only the copy is exported. */
+const replacer: TransformerType = {
+  pluginKind: 'transformer',
+  typeId: 'replacer',
+  displayName: 'Replacer',
+  config: z.object({}),
+  create: () => ({
+    transform: async function* (files, ctx) {
+      await mkdir(ctx.workDir, { recursive: true });
+      for (const f of files) {
+        const { name, ext } = path.parse(f.path);
+        const copy = path.join(ctx.workDir, `${name}.copy${ext}`);
+        await copyFile(f.path, copy);
+        yield { path: copy, relpath: f.relpath, variant: 'copy' } as MediaFile;
+      }
+    },
+  }),
+};
+
+/** Joins the files of a group into one `merged` file on the first file's row, as a timelapse or an HDR merge would; with `keep_original` off the originals are not exported. */
+const joiner: TransformerType = {
+  pluginKind: 'transformer',
+  typeId: 'joiner',
+  displayName: 'Joiner',
+  config: z.object({}),
+  groups: { by: 'folder', min_files: 2, same_camera: false },
+  create: () => ({
+    transform: async function* (files, ctx) {
+      yield* files;
+      await mkdir(ctx.workDir, { recursive: true });
+      const out = path.join(ctx.workDir, 'joined.mp4');
+      await writeFile(out, Buffer.concat(await Promise.all(files.map((x) => readFile(x.path)))));
+      yield { path: out, relpath: files[0]!.relpath, variant: 'merged' } as MediaFile;
+    },
+  }),
+};
+
+/** A destination that keeps bytes and refuses every file while `down` is set. */
+let down = false;
+const flaky: ExporterType = {
+  pluginKind: 'exporter',
+  typeId: 'flaky',
+  displayName: 'Flaky',
+  config: z.object({}),
+  keepsBytes: true,
+  takes: ['photo', 'video', 'audio'],
+  create: () => ({
+    validate: async () => [],
+    export: async function* (files) {
+      for (const file of files) yield down ? { file, status: 'failed' as const, error: 'refused' } : { file, status: 'done' as const, location: `flaky://${file.relpath}` };
+    },
+  }),
+};
+
+describe('the step takes only what landed at every destination that keeps bytes (after_import delete, D1)', () => {
+  let worker: TestWorker;
+  let dropDir: string;
+  let nas: string;
+  let backup: string;
+  let skew = 0;
+  let cards = 0;
+
+  async function walk(): Promise<void> {
+    await worker.drop!.walkNow();
+    await worker.drop!.walkNow();
+    await worker.devices.pollNow();
+  }
+
+  async function settle(): Promise<void> {
+    skew += SETTLE_MS;
+    await walk();
+    skew += SETTLE_MS;
+    await walk();
+  }
+
+  const folder = (id: string, root: string, config: Record<string, unknown> = {}, order = 0) => ({ id, type: 'folder', name: id, order, enabled: true, config: { root, ...config } });
+  const instance = (id: string, type: string, order: number) => ({ id, type, name: id, order, enabled: true, config: {} });
+
+  function configure(exporters: unknown[], transforms: unknown[] = []): void {
+    worker.writeSettings({ version: 1, general: GENERAL, exporters, transforms });
+  }
+
+  /** Other bytes at the same time for the clip, so no card's clip is a duplicate of an earlier card's. */
+  async function salted(dir: string): Promise<void> {
+    const clip = path.join(dir, 'REC001.MP4');
+    const { mtime } = await stat(clip);
+    await appendFile(clip, Buffer.alloc(10 + cards, 0x41));
+    await utimes(clip, mtime, mtime);
+  }
+
+  /**
+   * A card folder `name` holding `REC001.MP4` (and `extra`'s files), under the rules `rules` plus `after_import: delete`, imported by its
+   * first job. Resolves with the volume id and the job.
+   */
+  async function imported(name: string, extra: (dir: string) => Promise<void> = async () => undefined, rules: Record<string, unknown> = {}): Promise<{ id: string; job: JobRow }> {
+    cards += 1;
+    const id = dropVolumeId(name);
+    const plug = await stageCard(fixtureCard('nodcim'), path.join(dropDir, name), async (dir) => {
+      await salted(dir);
+      await extra(dir);
+    });
+    await plug();
+    await walk();
+    const patched = await worker.send('PATCH', `/volumes/${id}`, { rules: { after_import: 'delete', ...rules } });
+    expect(patched.status, await patched.clone().text()).toBe(200);
+    await settle();
+    return { id, job: await worker.finishedJob(id, 1) };
+  }
+
+  const stepLine = (jobId: number): string | undefined =>
+    worker.db.select().from(jobLog).where(eq(jobLog.job_id, jobId)).all().map((r) => r.line ?? '').find((l) => l.startsWith('After import: '));
+  const left = async (name: string): Promise<string[]> => (await tree(dropDir)).filter((f) => f.startsWith(`${name}/`));
+
+  beforeAll(async () => {
+    worker = await startWorker({ dropDir: true, sources: [], dropNow: () => Date.now() + skew });
+    dropDir = worker.dropDir!;
+    nas = path.join(worker.configDir, 'nas');
+    backup = path.join(worker.configDir, 'backup');
+    worker.plugins.register(recorder);
+    worker.plugins.register(replacer);
+    worker.plugins.register(joiner);
+    worker.plugins.register(flaky);
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+  });
+
+  it('C1-01: leaves a sidecar the Folder exporter never copied (its sidecars option is off), takes the clip', { timeout: 40_000 }, async () => {
+    configure([folder('nas', nas)]);
+    const { job } = await imported('sidecar-off', async (dir) => {
+      await writeFile(path.join(dir, 'REC001.xmp'), '<x:xmpmeta/>');
+    });
+    expect(job).toMatchObject({ status: 'success', files_done: 1 });
+    expect(await left('sidecar-off')).toEqual(['sidecar-off/REC001.xmp']);
+    expect(await tree(nas)).toContain('2026/2026-10-23/REC001.MP4');
+    expect(await tree(nas)).not.toContain('2026/2026-10-23/REC001.xmp');
+    expect(stepLine(job.id)).toContain('1 kept (not at every destination)');
+    expect(worker.db.select().from(sidecarCopies).all()).toEqual([]);
+  });
+
+  it('C1-01: takes the sidecar with its clip when the Folder exporter copied it, and records what it placed', { timeout: 40_000 }, async () => {
+    configure([folder('nas', nas, { sidecars: true })]);
+    const { id, job } = await imported('sidecar-on', async (dir) => {
+      await writeFile(path.join(dir, 'REC001.xmp'), '<x:xmpmeta/>');
+    });
+    expect(await left('sidecar-on')).toEqual([]);
+    expect((await readdir(dropDir)).includes('sidecar-on')).toBe(false);
+    expect(stepLine(job.id)).not.toContain('kept');
+    expect(worker.db.select().from(sidecarCopies).all().map((r) => [r.volume_id, r.relpath, r.exporter_id, r.job_id])).toEqual([[id, 'REC001.xmp', 'nas', job.id]]);
+    // The sidecar's row stays an ignored sidecar and the job's totals count the clip alone (R745).
+    expect(worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, job.id)).all().map((r) => `${r.relpath}:${r.status}:${r.reason}`).sort()).toEqual(['REC001.MP4:imported:null', 'REC001.xmp:ignored:sidecar']);
+    expect(job).toMatchObject({ files_done: 1, files_ignored: 1 });
+  });
+
+  it('C1-01: with two Folder instances, a sidecar only one of them copies stays', { timeout: 40_000 }, async () => {
+    configure([folder('nas', nas, { sidecars: true }), folder('backup', backup, { sidecars: false }, 1)]);
+    await imported('sidecar-one-of-two', async (dir) => {
+      await writeFile(path.join(dir, 'REC001.xmp'), '<x:xmpmeta/>');
+    });
+    expect(await left('sidecar-one-of-two')).toEqual(['sidecar-one-of-two/REC001.xmp']);
+  });
+
+  it('C2-01, R744: a card whose only destination keeps no copy keeps every file, and the log says so', { timeout: 40_000 }, async () => {
+    configure([instance('record', 'recorder', 0)]);
+    const { job } = await imported('record-only');
+    expect(job).toMatchObject({ status: 'success', files_done: 1 });
+    expect(await left('record-only')).toEqual(['record-only/REC001.MP4']);
+    expect(stepLine(job.id)).toContain('1 kept (not at every destination)');
+  });
+
+  it('C2-01: a destination that keeps no copy never counts: the Folder alone decides', { timeout: 40_000 }, async () => {
+    configure([folder('nas', nas), instance('record', 'recorder', 1)]);
+    const { job } = await imported('folder-and-record');
+    expect(job).toMatchObject({ status: 'success', files_done: 1 });
+    expect(await left('folder-and-record')).toEqual([]);
+  });
+
+  it('C4-01, C2-06: an original a keep_original-off transform replaced stays; only its copy reached the destination', { timeout: 40_000 }, async () => {
+    configure([folder('nas', nas)], [{ id: 'swap', type: 'replacer', name: 'swap', enabled: true, order: 0, keep_original: false, config: {} }]);
+    const { id, job } = await imported('replaced');
+    expect(job).toMatchObject({ status: 'success', files_done: 1 });
+    expect(await left('replaced')).toEqual(['replaced/REC001.MP4']);
+    expect(stepLine(job.id)).toContain('1 kept (not at every destination)');
+    expect(worker.db.select().from(importedFiles).all().some((r) => r.volume_id === id)).toBe(true);
+  });
+
+  it('C1-04: the first file of a merge stays like its members: only the merged file reached the destination', { timeout: 40_000 }, async () => {
+    configure([folder('nas', nas)], [{ id: 'join', type: 'joiner', name: 'join', enabled: true, order: 0, keep_original: false, config: {} }]);
+    const { job } = await imported('merge', async (dir) => {
+      await copyFile(OTHER_VIDEO, path.join(dir, 'REC002.MP4'));
+      await appendFile(path.join(dir, 'REC002.MP4'), Buffer.from([0, 0, 0, 14]));
+      await utimes(path.join(dir, 'REC002.MP4'), NEWCOMER_AT, NEWCOMER_AT);
+    });
+    expect(job).toMatchObject({ status: 'success' });
+    const rows = worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, job.id)).all().map((r) => `${r.relpath}:${r.status}:${r.reason}`).sort();
+    expect(rows).toEqual(['REC001.MP4:imported:null', 'REC002.MP4:skipped:merged']);
+    expect(await left('merge')).toEqual(['merge/REC001.MP4', 'merge/REC002.MP4']);
+    expect(stepLine(job.id)).toContain('1 kept (not at every destination)');
+  });
+
+  it('C1-05: a Retry that lands the failed destination completes the file: the retry job’s step takes it', { timeout: 60_000 }, async () => {
+    configure([folder('nas', nas), instance('shaky', 'flaky', 1)]);
+    down = true;
+    const { id, job } = await imported('retried');
+    expect(job.status).toBe('partial');
+    // One destination has it, the other refused: the file stays, and it is not a "kept" file but a failed one.
+    expect(await left('retried')).toEqual(['retried/REC001.MP4']);
+    down = false;
+    const retry = await worker.send('POST', `/jobs/${job.id}/retry`);
+    expect(retry.status).toBe(202);
+    const second = await worker.finishedJob(id, 2);
+    expect(second).toMatchObject({ status: 'success' });
+    expect(await left('retried')).toEqual([]);
+  });
+
+  it('C1-05: an Import ▾ to one of two destinations takes nothing, and does not link the file away; the other destination completes it', { timeout: 60_000 }, async () => {
+    configure([folder('nas', nas), folder('backup', backup, {}, 1)]);
+    cards += 1;
+    const name = 'partial';
+    const id = dropVolumeId(name);
+    const plug = await stageCard(fixtureCard('nodcim'), path.join(dropDir, name), salted);
+    await plug();
+    await walk();
+    const patched = await worker.send('PATCH', `/volumes/${id}`, { rules: { auto_import: false, after_import: 'delete' } });
+    expect(patched.status, await patched.clone().text()).toBe(200);
+    await settle();
+
+    const first = await worker.send('POST', `/devices/${id}/import`, { exporters: ['nas'] });
+    expect(first.status).toBe(202);
+    const job1 = await worker.finishedJob(id, 1);
+    expect(job1).toMatchObject({ status: 'success', files_done: 1 });
+    // nas has it, backup does not: the original stays (copied, not linked away), and the log says why.
+    expect(await left(name)).toEqual([`${name}/REC001.MP4`]);
+    expect(stepLine(job1.id)).toContain('1 kept (not at every destination)');
+
+    const second = await worker.send('POST', `/devices/${id}/import`, { exporters: ['backup'] });
+    expect(second.status).toBe(202);
+    const job2 = await worker.finishedJob(id, 2);
+    expect(job2).toMatchObject({ status: 'success', files_done: 1 });
+    // Both instances now have the file's own bytes: the second job's step takes it.
+    expect(await left(name)).toEqual([]);
+  });
+});

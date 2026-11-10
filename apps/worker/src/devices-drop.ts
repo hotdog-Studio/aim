@@ -5,7 +5,10 @@ import { parseRevision, revisionOf } from '@aim/core/drop';
 import type { DropStateInput } from '@aim/core/drop';
 import type { DeviceState, JobStatus } from '@aim/core/events';
 import type { DeviceInfo, Source } from '@aim/core/plugins';
+import type { CardRules } from '@aim/core/rules';
 import type { Device } from './devices.ts';
+import { withLanding } from './importer/landing.ts';
+import type { Keepers } from './importer/landing.ts';
 import type { DropDeviceInfo } from './sources/drop.ts';
 import type { SourceEntry } from './sources/entries.ts';
 import { parseDropState } from './drop-state.ts';
@@ -81,6 +84,8 @@ export interface DropHost {
   /** A line in the job's log (stored and sent on the bus). */
   log(jobId: number, level: LogLevel, line: string): void;
   gate: DropGate;
+  /** The card's keepers (D1, R744): the enabled instances that keep bytes, per kind, by the card's rules. */
+  keepers(rules: CardRules | null): Keepers;
 }
 
 /**
@@ -353,12 +358,15 @@ export class DropFolders {
     const { jobId, status } = end;
     const source = device.entry.source;
     if (jobId === undefined || (status !== 'success' && status !== 'partial') || !hasAfterImport(source)) return undefined;
-    const policy = source.afterImportFor(parseRules(volumeRow(this.host.db, device.info.id)?.rules));
+    const rules = parseRules(volumeRow(this.host.db, device.info.id)?.rules);
+    const policy = source.afterImportFor(rules);
     if (policy === 'keep') return undefined;
     try {
-      const rows = this.host.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
+      const jobRows = this.host.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
+      // Each row is proven against the destinations that keep bytes before the source sees it: a file whose own bytes are not at every one stays (D1).
+      const rows = withLanding(this.host.db, device.info.id, jobRows, this.host.keepers(rules));
       const outcome = await source.afterImport(device.info, rows, policy, jobRevision);
-      if (outcome.handled > 0 || outcome.stayed > 0) this.host.log(jobId, outcome.stayed > 0 ? 'warn' : 'info', outcome.summary);
+      if (outcome.handled > 0 || outcome.stayed > 0 || outcome.kept > 0) this.host.log(jobId, outcome.stayed > 0 ? 'warn' : 'info', outcome.summary);
       return outcome.handled > 0 ? outcome : undefined;
     } catch (e) {
       this.host.log(jobId, 'warn', `After import failed: ${messageOf(e)}; the files stay`);

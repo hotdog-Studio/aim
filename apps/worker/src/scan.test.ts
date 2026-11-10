@@ -345,6 +345,15 @@ describe('scanVolume', () => {
       expect(reads).toEqual(['Holiday/Day 1.JPG']);
     });
 
+    it('carries the XXH128 that proved a renamed copy, and none for a moved file matched by its name alone (RX-11, R720)', async () => {
+      const { session } = await dropOf({ 'Holiday/Day 1.JPG': BYTES, 'Trip/IMG_1.JPG': OTHER_BYTES });
+      const files = await scanVolume(session, opts(importedWith(await sumOf(BYTES))));
+      expect(files.map((x) => [x.relpath, x.contentSum])).toEqual([
+        ['Holiday/Day 1.JPG', await sumOf(BYTES)],
+        ['Trip/IMG_1.JPG', undefined],
+      ]);
+    });
+
     it('imports a burst twin: another basename, the same size and mtime, other bytes', async () => {
       const { session } = await dropOf({ 'DSC00002.ARW': OTHER_BYTES });
       const [twin] = await scanVolume(session, opts(importedWith(await sumOf(BYTES))));
@@ -791,8 +800,8 @@ describe('loadImportedRows', () => {
       .run();
     db.insert(jobFiles)
       .values([
-        { job_id: 1, relpath: 'A.JPG', size: 1, mtime: 20, status: 'imported' },
-        { job_id: 1, relpath: 'TWIN.JPG', size: 2, mtime: 20, status: 'skipped', reason: 'duplicate' },
+        { job_id: 1, relpath: 'A.JPG', size: 1, mtime: 20, status: 'imported', checksum: 'aa' },
+        { job_id: 1, relpath: 'TWIN.JPG', size: 2, mtime: 20, status: 'skipped', reason: 'duplicate', checksum: 'bb' },
         // Indexed without their own bytes reaching a destination, or not landed at all: not counted.
         { job_id: 1, relpath: 'MEMBER.JPG', size: 3, mtime: 20, status: 'skipped', reason: 'merged' },
         { job_id: 1, relpath: 'THERE.JPG', size: 4, mtime: 20, status: 'skipped', reason: 'at_destination' },
@@ -804,8 +813,13 @@ describe('loadImportedRows', () => {
         { job_id: 2, relpath: 'OTHER.JPG', size: 9, mtime: 20, status: 'imported' },
       ])
       .run();
+    // Each key with the checksum its row carries (the bytes the after-import step looks for a landed twin of), null when it has none.
     expect(loadImportedRows(db, 'v1')).toEqual(
-      new Set([dedupeKey('v1', 'A.JPG', 1, 20), dedupeKey('v1', 'TWIN.JPG', 2, 20), dedupeKey('v1', 'RETRIED.JPG', 8, 20)]),
+      new Map([
+        [dedupeKey('v1', 'A.JPG', 1, 20), 'aa'],
+        [dedupeKey('v1', 'TWIN.JPG', 2, 20), 'bb'],
+        [dedupeKey('v1', 'RETRIED.JPG', 8, 20), null],
+      ]),
     );
   });
 });

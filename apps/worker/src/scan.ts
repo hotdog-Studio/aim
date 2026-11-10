@@ -26,6 +26,13 @@ export interface ScannedFile extends SourceFile {
   classification: Classification;
   ext: string;
   kind: MediaKind;
+  /**
+   * Set on a drop file the scan found to have the bytes of an imported file (R728: a renamed copy matched by its content): its XXH128.
+   * The row records it, so the after-import step can look for a file with those bytes that landed everywhere (RX-11, D2).
+   */
+  contentSum?: string;
+  /** Set by the importer for a file it lists again because some job imported it under its own key: the checksum that job's row carries (a duplicate's twin has the same bytes). */
+  knownSum?: string;
   /** The files that travel with this one (the pairing table, `scan-pairing.ts`), in code-unit order; they may live in other folders. */
   sidecars: string[];
   /** Which of `sidecars` the camera made as a low-resolution copy of this clip; a proxy transform can use it instead of encoding one. */
@@ -164,11 +171,11 @@ export function loadListedIgnored(db: Db, volumeId: string, jobId: number): Set<
  * or `skipped` as a `duplicate` (its twin landed: the same bytes). Every job counts, retries included, and no
  * history floor applies. Being in the dedupe index is not enough: a member a merge replaced (`skipped` / `merged`)
  * and a file found at the destination (`skipped` / `at_destination`) are indexed without their own bytes reaching a
- * destination, so the after-import step must not take them.
+ * destination, so the after-import step must not take them. Each key answers the checksum of its row (null: none), the XXH128 of the bytes.
  */
-export function loadImportedRows(db: Db, volumeId: string): Set<string> {
+export function loadImportedRows(db: Db, volumeId: string): Map<string, string | null> {
   const rows = db
-    .select({ relpath: jobFiles.relpath, size: jobFiles.size, mtime: jobFiles.mtime })
+    .select({ relpath: jobFiles.relpath, size: jobFiles.size, mtime: jobFiles.mtime, checksum: jobFiles.checksum })
     .from(jobFiles)
     .innerJoin(jobs, eq(jobFiles.job_id, jobs.id))
     .where(
@@ -178,7 +185,7 @@ export function loadImportedRows(db: Db, volumeId: string): Set<string> {
       ),
     )
     .all();
-  return new Set(rows.map((r) => dedupeKey(volumeId, r.relpath ?? '', r.size ?? 0, r.mtime ?? 0)));
+  return new Map(rows.map((r) => [dedupeKey(volumeId, r.relpath ?? '', r.size ?? 0, r.mtime ?? 0), r.checksum]));
 }
 
 /**
@@ -328,7 +335,9 @@ async function matchByContent(check: ContentCheck, entry: ScannedFile, opts: Cla
   const xxh128 = await contentHash(check, entry, opts.volumeId);
   if (xxh128 === undefined) return;
   const twin = candidates.find((c) => c.checksum === xxh128);
-  if (twin !== undefined) entry.classification = classifyFile(entry, { ...opts, sameContent: new Map([[entry.relpath, twin]]) });
+  if (twin === undefined) return;
+  entry.classification = classifyFile(entry, { ...opts, sameContent: new Map([[entry.relpath, twin]]) });
+  entry.contentSum = xxh128;
 }
 
 /**

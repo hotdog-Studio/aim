@@ -26,6 +26,13 @@ export interface AfterImportRow {
   mtime: number | null;
   status: string | null;
   reason: string | null;
+  /**
+   * Whether the worker proved that this file's OWN bytes are at every enabled destination of the card that keeps bytes and takes its
+   * kind (D1, R744; `importer/landing.ts`): for a clip or a file, a `done` result for the original at each such instance; for a
+   * duplicate or a renamed copy matched by content, the same of a file with its bytes; for a sidecar, a record that each such
+   * instance placed it. Undefined is not proven: the file stays.
+   */
+  landed?: boolean;
 }
 
 /** A file the step handles: its relpath under the card, and the size and mtime the job saw (null: not checked). */
@@ -43,6 +50,8 @@ export interface AfterImportOutcome {
   stayed: number;
   /** The first error text, when a file stayed for an error. */
   error?: string;
+  /** Files the step left because their own bytes are not proven at every destination that keeps them (D1): counted in the summary, not in `stayed`. */
+  kept: number;
   /** The relpaths handled, in order. */
   done: string[];
   /** Whether the card's folder was removed (it held only the marker and known junk afterwards). */
@@ -129,35 +138,57 @@ export async function dropFolderWritable(dir: string): Promise<boolean> {
 
 const LANDED_SKIPS: ReadonlySet<string> = new Set(['already_imported', 'duplicate']);
 
-/** A file the job landed: imported, or skipped because it was imported before or is a duplicate of a file that was. */
-function landed(row: AfterImportRow): boolean {
+/** A file the job reached: imported, or skipped because it was imported before or is a duplicate of a file that was. Its bytes are another question (`selectRows`). */
+function reached(row: AfterImportRow): boolean {
   return row.status === 'imported' || (row.status === 'skipped' && row.reason !== null && LANDED_SKIPS.has(row.reason));
 }
 
-/** A sidecar row whose parent clip's stem key is one of `parents` (the pairing table says which clip it belongs to). */
-function followsParent(relpath: string, parents: ReadonlySet<string>): boolean {
+/** The stem keys of the clips a sidecar can pair with (the pairing table says which clip it belongs to). */
+export function parentKeysOf(relpath: string): string[] {
   const lower = relpath.toLowerCase();
-  return (RULES_BY_EXT.get(extOf(lower)) ?? []).some((rule) => rule.parents(lower).some((key) => parents.has(key)));
+  return (RULES_BY_EXT.get(extOf(lower)) ?? []).flatMap((rule) => rule.parents(lower));
+}
+
+/** A sidecar row whose parent clip's stem key is one of `parents`. */
+function followsParent(relpath: string, parents: ReadonlySet<string>): boolean {
+  return parentKeysOf(relpath).some((key) => parents.has(key));
+}
+
+type NamedRow = AfterImportRow & { relpath: string };
+
+/**
+ * The rows the step takes. `proven` false is the rule as it stood before D1 (every file the job reached): `keptRows` counts the
+ * difference. A file is taken only when the worker proved its own bytes landed (`AfterImportRow.landed`).
+ */
+function selectRows(rows: readonly AfterImportRow[], proven: boolean): NamedRow[] {
+  const named = rows.filter((row): row is NamedRow => row.relpath !== null && row.relpath !== '');
+  const taken = (row: AfterImportRow): boolean => reached(row) && (!proven || row.landed === true);
+  const landedRows = named.filter(taken);
+  const parents = new Set(named.filter((row) => row.status === 'imported' && taken(row)).map((row) => stemKey(row.relpath)));
+  const staying = new Set(named.filter((row) => row.status !== 'ignored' && !taken(row)).map((row) => stemKey(row.relpath)));
+  const sidecars = named.filter(
+    (row) =>
+      row.status === 'ignored' && row.reason === 'sidecar' && (!proven || row.landed === true) && followsParent(row.relpath, parents) && !followsParent(row.relpath, staying),
+  );
+  return [...landedRows, ...sidecars];
 }
 
 /**
- * The files to move or delete from a job's rows (R664): every file it landed, and the sidecars of
- * the clips it IMPORTED (R725: an `ignored` row with reason `sidecar` whose clip row has status
- * `imported`, this job's own export; a clip taken because it was imported before or is a duplicate
- * carries no sidecar, which the job may never have offered to an exporter). A sidecar also stays
- * while any clip of the job it pairs with stays: a non-ignored row the step does not take (failed,
- * partial, pending, merged, at the destination, untaken). Failed, ignored (extension, hidden),
- * merged and never-listed files are left.
+ * The files to move or delete from a job's rows (R664, D1): a file the job reached whose own bytes the worker proved at every enabled
+ * destination of the card that keeps bytes and takes its kind, and the sidecars of the clips it IMPORTED that were themselves placed
+ * at each of them (R725: an `ignored` row with reason `sidecar` whose clip row has status `imported` and is taken; a clip taken
+ * because it was imported before or is a duplicate carries no sidecar, which the job may never have offered to an exporter). A
+ * sidecar also stays while any clip of the job it pairs with stays: a non-ignored row the step does not take (failed, partial,
+ * pending, merged, at the destination, untaken, or not proven). Failed, ignored (extension, hidden), merged and never-listed files
+ * are left.
  */
 export function entriesToHandle(rows: readonly AfterImportRow[]): AfterImportEntry[] {
-  const named = rows.filter((row): row is AfterImportRow & { relpath: string } => row.relpath !== null && row.relpath !== '');
-  const landedRows = named.filter(landed);
-  const parents = new Set(named.filter((row) => row.status === 'imported').map((row) => stemKey(row.relpath)));
-  const staying = new Set(named.filter((row) => row.status !== 'ignored' && !landed(row)).map((row) => stemKey(row.relpath)));
-  const sidecars = named.filter(
-    (row) => row.status === 'ignored' && row.reason === 'sidecar' && followsParent(row.relpath, parents) && !followsParent(row.relpath, staying),
-  );
-  return [...landedRows, ...sidecars].map(({ relpath, size, mtime }) => ({ relpath, size, mtime }));
+  return selectRows(rows, true).map(({ relpath, size, mtime }) => ({ relpath, size, mtime }));
+}
+
+/** How many files the step leaves only for want of proof that their own bytes landed at every destination that keeps them (D1): the rule before D1 would have taken them. */
+export function keptRows(rows: readonly AfterImportRow[]): number {
+  return selectRows(rows, false).length - selectRows(rows, true).length;
 }
 
 /** `relpath` (POSIX) under `root` as a path, or undefined when it is empty, climbs out of `root` or is not a plain relative path. */
@@ -210,6 +241,8 @@ export interface AfterImportPlan {
   card: string;
   policy: Exclude<AfterImport, 'keep'>;
   entries: readonly AfterImportEntry[];
+  /** Files left for want of proof that they landed at every destination (`keptRows`); only the summary line says it. */
+  kept?: number;
   /** Whether the card's folder itself may go once it holds nothing but hidden files (not the root card, not a continuous card). */
   removeCardFolder: boolean;
 }
@@ -408,9 +441,14 @@ export async function runAfterImport(plan: AfterImportPlan): Promise<AfterImport
   const folder = plan.card === '' ? plan.dropDir : path.join(plan.dropDir, plan.card);
   const doneRoot = plan.card === '' ? path.join(plan.dropDir, plan.doneDir) : path.join(plan.dropDir, plan.doneDir, plan.card);
   const tally: Tally = { handled: 0, stayed: 0, gone: 0, done: [], touched: new Set(), taken: { count: 0, bytes: 0 }, takenFiles: { count: 0, bytes: 0 } };
+  const kept = plan.kept ?? 0;
   const refused = (why: string, summary: string): AfterImportOutcome => ({
-    handled: 0, stayed: plan.entries.length, error: why, done: [], cardRemoved: false, taken: tally.taken, takenFiles: tally.takenFiles, gone: 0, summary,
+    handled: 0, stayed: plan.entries.length, error: why, done: [], cardRemoved: false, taken: tally.taken, takenFiles: tally.takenFiles, gone: 0, kept, summary: withKept(summary, kept),
   });
+  // Nothing to take (every file of the job stays): the folders are not even looked at.
+  if (plan.entries.length === 0) {
+    return { handled: 0, stayed: 0, done: [], cardRemoved: false, taken: tally.taken, takenFiles: tally.takenFiles, gone: 0, kept, summary: withKept(summaryOf(plan, 0, 0, 0, undefined, false), kept) };
+  }
   if (!isDoneDirName(plan.doneDir)) {
     return refused(DONE_DIR_MESSAGE, `After import: the done folder name "${plan.doneDir}" is not usable; ${filesText(plan.entries.length)} stay`);
   }
@@ -425,7 +463,12 @@ export async function runAfterImport(plan: AfterImportPlan): Promise<AfterImport
     tally.taken.bytes += pruned.taken.bytes;
   }
   const { handled, stayed, gone, error, done, taken, takenFiles } = tally;
-  return { handled, stayed, error, done, cardRemoved, taken, takenFiles, gone, summary: summaryOf(plan, handled - gone, gone, stayed, error, cardRemoved) };
+  return { handled, stayed, error, done, cardRemoved, taken, takenFiles, gone, kept, summary: withKept(summaryOf(plan, handled - gone, gone, stayed, error, cardRemoved), kept) };
+}
+
+/** The summary with how many files were kept for want of proof (D1): "; 2 kept (not at every destination)". */
+function withKept(summary: string, kept: number): string {
+  return kept > 0 ? `${summary}; ${kept} kept (not at every destination)` : summary;
 }
 
 const filesText = (n: number): string => (n === 1 ? '1 file' : `${n} files`);

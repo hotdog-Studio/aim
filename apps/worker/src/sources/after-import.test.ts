@@ -1,7 +1,7 @@
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { DEFAULT_DONE_DIR, effectiveAfterImport, entriesToHandle, isDoneDirName, runAfterImport, dropFolderWritable } from './after-import.ts';
+import { DEFAULT_DONE_DIR, effectiveAfterImport, entriesToHandle, isDoneDirName, keptRows, runAfterImport, dropFolderWritable } from './after-import.ts';
 import type { AfterImportEntry, AfterImportPlan, AfterImportRow } from './after-import.ts';
 
 const MTIME = Date.parse('2026-10-23T14:30:00Z');
@@ -40,7 +40,8 @@ function plan(over: Partial<AfterImportPlan> & Pick<AfterImportPlan, 'entries'>)
   return { dropDir: drop, doneDir: DEFAULT_DONE_DIR, card: 'phone', policy: 'move', removeCardFolder: true, ...over };
 }
 
-const row = (relpath: string, status: string, reason: string | null = null): AfterImportRow => ({ relpath, size: 3, mtime: MTIME, status, reason });
+/** A row of the job; `landed` is what the worker proved for it (own bytes at every enabled destination that keeps them, D1). */
+const row = (relpath: string, status: string, reason: string | null = null, landed = true): AfterImportRow => ({ relpath, size: 3, mtime: MTIME, status, reason, landed });
 
 describe('effectiveAfterImport', () => {
   it('takes the card rule over the instance setting, else the instance, else keep', () => {
@@ -111,9 +112,66 @@ describe('entriesToHandle', () => {
   });
 
   it('carries the size and mtime the job saw, and ignores rows with no relpath', () => {
-    expect(entriesToHandle([row('a.jpg', 'imported'), { relpath: null, size: 1, mtime: 1, status: 'imported', reason: null }])).toEqual([
+    expect(entriesToHandle([row('a.jpg', 'imported'), { relpath: null, size: 1, mtime: 1, status: 'imported', reason: null, landed: true }])).toEqual([
       { relpath: 'a.jpg', size: 3, mtime: MTIME },
     ]);
+  });
+});
+
+describe('entriesToHandle: only a file whose own bytes landed at every destination that keeps them (D1, R724)', () => {
+  it('leaves a row the worker did not prove, whatever its status (C1-04, C2-01, C2-06, C4-01, C1-05)', () => {
+    const rows = [
+      row('whole.jpg', 'imported'),
+      row('replaced.arw', 'imported', null, false), // keep_original off: only the DNG landed (C4-01, C2-06)
+      row('head.jpg', 'imported', null, false), // the first file of a merge (C1-04)
+      row('manifest-only.wav', 'imported', null, false), // only a Manifest handled it (C2-01)
+      row('partial-run.jpg', 'imported', null, false), // an Import ▾ to some instances only (C1-05)
+    ];
+    expect(entriesToHandle(rows).map((e) => e.relpath)).toEqual(['whole.jpg']);
+  });
+
+  it('leaves a row that carries no proof at all: undefined is not landed', () => {
+    const unproven: AfterImportRow = { relpath: 'a.jpg', size: 3, mtime: MTIME, status: 'imported', reason: null };
+    expect(entriesToHandle([unproven])).toEqual([]);
+  });
+
+  it('takes a duplicate or an already-imported row only when its own proof holds (C1-03, RX-11)', () => {
+    const rows = [
+      row('dup-ok.jpg', 'skipped', 'duplicate'),
+      row('dup-twin-kept.jpg', 'skipped', 'duplicate', false),
+      row('renamed-ok.jpg', 'skipped', 'already_imported'),
+      row('renamed-guess.jpg', 'skipped', 'already_imported', false),
+    ];
+    expect(entriesToHandle(rows).map((e) => e.relpath)).toEqual(['dup-ok.jpg', 'renamed-ok.jpg']);
+  });
+
+  it('takes a sidecar only when it landed itself, and only with a clip the step takes (C1-01)', () => {
+    const rows = [
+      row('DCIM/A.RAF', 'imported'),
+      row('DCIM/A.xmp', 'ignored', 'sidecar', false), // the Folder exporter's sidecars option is off: never copied
+      row('DCIM/A.WAV', 'ignored', 'sidecar'), // copied
+      row('DCIM/B.RAF', 'imported', null, false), // the clip's own bytes did not land everywhere
+      row('DCIM/B.xmp', 'ignored', 'sidecar'), // copied, but its clip stays, so it does
+    ];
+    expect(entriesToHandle(rows).map((e) => e.relpath)).toEqual(['DCIM/A.RAF', 'DCIM/A.WAV']);
+  });
+
+  it('counts what it keeps for want of proof, not the files that stay for another reason (the job log line)', () => {
+    const rows = [
+      row('a.jpg', 'imported'),
+      row('b.jpg', 'imported', null, false),
+      row('c.jpg', 'skipped', 'duplicate', false),
+      row('d.jpg', 'failed', 'read_error', false),
+      row('e.jpg', 'skipped', 'merged', false),
+      row('f.jpg', 'skipped', 'at_destination', false),
+      row('DCIM/G.RAF', 'imported'),
+      row('DCIM/G.xmp', 'ignored', 'sidecar', false),
+      row('DCIM/H.RAF', 'imported', null, false),
+      row('DCIM/H.xmp', 'ignored', 'sidecar', true),
+      row('i.txt', 'ignored', 'file_type', false),
+    ];
+    // b, c, G.xmp, H.RAF and H.xmp (a landed sidecar of a clip that stays).
+    expect(keptRows(rows)).toBe(5);
   });
 });
 
@@ -125,6 +183,19 @@ describe('runAfterImport: move', () => {
     expect(await tree()).toEqual(['.aim-done/phone/B.JPG', '.aim-done/phone/DCIM/A.JPG']);
     expect(await folders()).toEqual(['.aim-done', '.aim-done/phone', '.aim-done/phone/DCIM']);
     expect(await readFile(path.join(drop, '.aim-done', 'phone', 'DCIM', 'A.JPG'), 'utf8')).toBe('phone/DCIM/A.JPG');
+  });
+
+  it('says how many files were kept for want of proof that they landed at every destination', async () => {
+    const entries = [await put('phone/A.JPG')];
+    const out = await runAfterImport(plan({ entries, policy: 'delete', kept: 2 }));
+    expect(out.summary).toBe('After import: 1 file deleted, the emptied folder removed; 2 kept (not at every destination)');
+    expect(out.kept).toBe(2);
+  });
+
+  it('says so even when it takes nothing', async () => {
+    const out = await runAfterImport(plan({ entries: [], policy: 'delete', kept: 1 }));
+    expect(out).toMatchObject({ handled: 0, stayed: 0, kept: 1 });
+    expect(out.summary).toBe('After import: 0 files deleted; 1 kept (not at every destination)');
   });
 
   it('names a file that is already in the done folder with _1, then _2, before the extension (R666)', async () => {

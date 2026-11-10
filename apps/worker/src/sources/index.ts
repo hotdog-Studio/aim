@@ -106,7 +106,7 @@ const DropConfigSchema = z.object({
   }),
   after_import: z.enum(AFTER_IMPORT).default('keep').meta({
     title: 'After import',
-    description: 'What happens to an imported file: keep leaves it where it is, move puts it in the done folder, delete removes it; a card can differ on the Cards page. Move and delete need the folder mounted read-write.',
+    description: 'What happens to an imported file: keep leaves it where it is, move puts it in the done folder, delete removes it; a card can differ on the Cards page. Move and delete take a file only once its own bytes are at every enabled destination that keeps a copy (Folder, Media server, rclone, Restic, Immich); a Manifest, Webhook or Script keeps none, and any file not there yet stays. They need the folder mounted read-write.',
   }),
   done_dir: z.string().refine(isDoneDirName, DONE_DIR_MESSAGE).default(DEFAULT_DONE_DIR).meta({
     title: 'Done folder',

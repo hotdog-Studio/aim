@@ -40,13 +40,27 @@ const checkable = (st: JobState): Dated[] =>
  */
 const groupKey = (p: Dated): string => `${p.media.body ?? ''}\n${p.media.size}`;
 
-/** The rows of the dedupe index holding the file's body and size with a checksum, other than the file itself. */
+/**
+ * The rows of the dedupe index holding the file's body and size with a checksum, other than the file itself, whose own `job_files` row
+ * is `imported` (C1-03): the index also holds a merge member and a file found at the destination, whose bytes reached no destination,
+ * so a file identical to one of those is a new file, not a duplicate.
+ */
 function earlierRows(st: JobState, p: Dated): Earlier[] {
   const { body } = p.media;
   if (body === undefined) return [];
   return st.deps.db
-    .select()
+    .select({ volume_id: importedFiles.volume_id, relpath: importedFiles.relpath, job_id: importedFiles.job_id, checksum: importedFiles.checksum })
     .from(importedFiles)
+    .innerJoin(
+      jobFiles,
+      and(
+        eq(jobFiles.job_id, importedFiles.job_id),
+        eq(jobFiles.relpath, importedFiles.relpath),
+        eq(jobFiles.size, importedFiles.size),
+        eq(jobFiles.mtime, importedFiles.mtime),
+        eq(jobFiles.status, 'imported'),
+      ),
+    )
     .where(and(eq(importedFiles.body, body), eq(importedFiles.size, p.scanned.size), isNotNull(importedFiles.checksum)))
     .all()
     .filter((r) => r.volume_id !== st.job.volumeId || r.relpath !== p.scanned.relpath)

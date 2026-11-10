@@ -4,6 +4,7 @@ import type { NotifyEvent } from '@aim/core/notifications';
 import { CAMERA_BUSY_MESSAGE, CAMERA_UNREACHABLE_MESSAGE } from '@aim/core/plugins';
 import type { DeviceInfo, Source, SourceSession } from '@aim/core/plugins';
 import { resolveSettings } from '@aim/core/rules';
+import type { CardRules } from '@aim/core/rules';
 import type { AppSettings } from '@aim/core/settings';
 import type { Bus, LogLevel } from './bus.ts';
 import { jobLogger } from './context.ts';
@@ -13,6 +14,8 @@ import type { DropMemory } from './devices-drop.ts';
 import { AdmissionGate, duplicateWarning, openFailure, polledHold } from './devices-gate.ts';
 import { SessionOpener, keyOf } from './devices-session.ts';
 import { ConflictError, NotFoundError, messageOf } from './errors.ts';
+import { NO_KEEPERS } from './importer/landing.ts';
+import type { Keepers } from './importer/landing.ts';
 import { entryOf, isEntry } from './sources/entries.ts';
 import { hooksOf } from './sources/hooks.ts';
 import type { SourceEntry, SourceList } from './sources/entries.ts';
@@ -57,6 +60,11 @@ export interface DeviceManagerDeps {
   log?: (level: LogLevel, line: string) => void;
   /** Schedules a poll's deadline (R494, R501); `setTimeout` when omitted. A test fires it by the `what` label. */
   timer?: PollTimer;
+  /**
+   * The card's enabled exporter instances that keep bytes, per media kind, by its rules (`keepersOf`, D1, R744): what the after-import step of a
+   * drop folder proves each file against. Omitted: no instance keeps bytes, so the step takes nothing.
+   */
+  keepers?: (rules: CardRules | null) => Keepers;
 }
 
 /**
@@ -182,6 +190,7 @@ export class DeviceManager {
       emit: (device) => this.emitDevice(device),
       log: (jobId, level, line) => jobLogger(deps.db, deps.bus, jobId, () => new Date(this.now()))(level, line),
       gate: this.gate,
+      keepers: (rules) => deps.keepers?.(rules) ?? NO_KEEPERS,
     });
   }
 

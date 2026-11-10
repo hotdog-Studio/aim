@@ -314,7 +314,7 @@ export function RulesForm({ volumeId, rules, context, onSaved }: Readonly<RulesF
           />
         </Field>
         {isDropVolume(volumeId) && (
-          <Field label="After import" help="Move and delete need the drop folder mounted read-write.">
+          <Field label="After import" help="Move and delete need the drop folder mounted read-write, and take a file only once it is at every enabled destination that keeps a copy.">
             <select value={form.after_import} onChange={(e) => set('after_import', e.target.value as AfterImportChoice)}>
               <option value="inherit">{"inherits: the folder's setting"}</option>
               <option value="keep">keep</option>

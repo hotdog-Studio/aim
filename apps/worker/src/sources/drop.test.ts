@@ -1151,7 +1151,7 @@ describe('DropSource in continuous mode (a folder that keeps receiving files)', 
 
 describe('DropSource after import (Task 137)', () => {
   const INTERVAL_MS = 60_000;
-  const row = (relpath: string, size: number, status = 'imported'): AfterImportRow => ({ relpath, size, mtime: T0 - WRITTEN_AGO, status, reason: null });
+  const row = (relpath: string, size: number, status = 'imported'): AfterImportRow => ({ relpath, size, mtime: T0 - WRITTEN_AGO, status, reason: null, landed: true });
   const treeOf = async (root = dir): Promise<string[]> =>
     (await readdir(root, { recursive: true, withFileTypes: true }))
       .filter((e) => e.isFile())

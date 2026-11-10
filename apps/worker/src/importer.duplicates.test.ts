@@ -102,6 +102,10 @@ const CARDS = [
   'slot-a',
   'slot-b',
   'slot-c',
+  'merged-a',
+  'merged-b',
+  'atdest-a',
+  'atdest-b',
   'blank-a',
   'blank-b',
   'blank-pair',
@@ -139,6 +143,11 @@ describe('identical dual-slot content is skipped as a duplicate', () => {
         await writeCard(fakeDir, 'slot-b', [{ relpath: IMG('100B', 1), copyOf: `slot-a/${IMG('100A', 1)}` }]);
         // Same body and size as slot-a's, other content.
         await writeCard(fakeDir, 'slot-c', [{ relpath: IMG('100C', 1), tags: { ...BODY_A, ...desc('sl-c') } }]);
+        // Two cards holding one shot each, for the twins that never landed (C1-03).
+        await writeCard(fakeDir, 'merged-a', [{ relpath: IMG('100A', 1), tags: { ...BODY_A, ...desc('mrg') } }]);
+        await writeCard(fakeDir, 'merged-b', [{ relpath: IMG('100B', 1), copyOf: `merged-a/${IMG('100A', 1)}` }]);
+        await writeCard(fakeDir, 'atdest-a', [{ relpath: IMG('100A', 1), tags: { ...BODY_A, ...desc('atd') } }]);
+        await writeCard(fakeDir, 'atdest-b', [{ relpath: IMG('100B', 1), copyOf: `atdest-a/${IMG('100A', 1)}` }]);
         // No EXIF at all: no body.
         await writeCard(fakeDir, 'blank-a', [{ relpath: IMG('100A', 1) }]);
         await writeCard(fakeDir, 'blank-b', [{ relpath: IMG('100B', 1) }]);
@@ -173,6 +182,31 @@ describe('identical dual-slot content is skipped as a duplicate', () => {
 
   afterAll(async () => {
     await worker?.stop();
+  });
+
+  describe('a twin that never reached a destination is no twin (C1-03)', () => {
+    const settleAs = (jobId: number, status: string, reason: string): void => {
+      worker.db.update(jobFiles).set({ status, reason }).where(eq(jobFiles.job_id, jobId)).run();
+    };
+
+    it('treats the second slot’s copy of a shot whose first copy was a merge member as a file of its own: the index holds the member, but its bytes are in no destination', async () => {
+      configure(worker, [folder('nas', root('merged-nas'))]);
+      const first = await importCard(worker, 'fake-merged-a');
+      // As a merge with keep_original off leaves the member: skipped / merged, indexed with its checksum.
+      settleAs(first.id, 'skipped', 'merged');
+      const second = await importCard(worker, 'fake-merged-b');
+      // Not a duplicate: the exporter looks at the destination itself (here it finds the identical file by its hash).
+      expect(stateOf(rowOf(worker, second.id, IMG('100B', 1)))).toBe('skipped/at_destination');
+    });
+
+    it('treats the second slot’s copy of a shot the first only found “at the destination” by size as a file of its own', async () => {
+      configure(worker, [folder('nas', root('atdest-nas'))]);
+      const first = await importCard(worker, 'fake-atdest-a');
+      settleAs(first.id, 'skipped', 'at_destination');
+      const second = await importCard(worker, 'fake-atdest-b');
+      // Not a duplicate: the exporter looks at the destination itself (here it finds the identical file by its hash).
+      expect(stateOf(rowOf(worker, second.id, IMG('100B', 1)))).toBe('skipped/at_destination');
+    });
   });
 
   describe('two slots in one job', () => {

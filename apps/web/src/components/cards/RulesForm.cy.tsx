@@ -287,6 +287,7 @@ describe('<RulesForm> after import (a drop folder card, Task 137)', () => {
         ['delete', 'delete'],
       ]);
     cy.contains('mounted read-write').should('be.visible');
+    cy.contains('every enabled destination that keeps a copy').should('be.visible');
   });
 
   it('has no After import on any other card', () => {

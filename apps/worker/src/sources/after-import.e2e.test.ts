@@ -245,9 +245,13 @@ describe.each(['move', 'delete'] as const)('the step takes the files imported be
   beforeAll(async () => {
     worker = await startWorker({ dropDir: true, sources: [], dropNow: () => Date.now() + skew });
     dropDir = worker.dropDir!;
+  }, 60_000);
+
+  // The Folder exporter's default: its sidecars option is off. A case that needs it on says so.
+  beforeEach(() => {
     const root = path.join(worker.configDir, 'nas');
     worker.writeSettings({ version: 1, general: GENERAL, exporters: [{ id: 'nas', type: 'folder', name: 'nas', order: 0, enabled: true, config: { root } }] });
-  }, 60_000);
+  });
 
   afterAll(async () => {
     await worker?.stop();
@@ -274,7 +278,9 @@ describe.each(['move', 'delete'] as const)('the step takes the files imported be
     expect(Number(moved) + Number(gone ?? 0), line).toBe(2);
   });
 
-  it('lists a sidecar an earlier job listed again when its clip is new in this job, and takes both (R725, M-2)', { timeout: 40_000 }, async () => {
+  it('lists a sidecar an earlier job listed again when its clip is new in this job, and takes both when the Folder exporter copied the sidecar (R725, M-2, C1-01)', { timeout: 40_000 }, async () => {
+    // The sidecar goes to the destination only when the exporter's `sidecars` option is on; otherwise it stays (the next case).
+    worker.writeSettings({ version: 1, general: GENERAL, exporters: [{ id: 'nas', type: 'folder', name: 'nas', order: 0, enabled: true, config: { root: path.join(worker.configDir, 'nas'), sidecars: true } }] });
     const id = await importedThenSwitched('recopied', 11);
     const card = path.join(dropDir, 'recopied');
     // The clip is re-copied with other bytes and a new mtime: a new file for job 2, whose sidecar job 1 already listed.
@@ -289,13 +295,24 @@ describe.each(['move', 'delete'] as const)('the step takes the files imported be
     // Both left the card folder and the emptied folder was removed (a move keeps the sidecar in the done folder).
     expect((await tree(dropDir)).filter((f) => f.startsWith('recopied/'))).toEqual([]);
     expect(await readdir(dropDir)).not.toContain('recopied');
-    if (policy === 'move') expect(await tree(dropDir)).toContain('.aim-done/recopied/REC001.xmp');
+    // The Folder exporter copied (or linked) the sidecar to the destination: it is there, whatever became of the names in the drop folder.
+    expect((await tree(path.join(worker.configDir, 'nas'))).some((file) => file.endsWith('.xmp'))).toBe(true);
   });
 
-  it('leaves a file the scan only took for a renamed copy, and takes the rest (R720)', { timeout: 40_000 }, async () => {
+  it('leaves the sidecar of a re-copied clip when no destination copied it: the Folder exporter’s sidecars option is off (C1-01)', { timeout: 40_000 }, async () => {
+    const id = await importedThenSwitched('recopied-off', 13);
+    const card = path.join(dropDir, 'recopied-off');
+    await appendFile(path.join(card, 'REC001.MP4'), Buffer.alloc(5, 0x44));
+    await rescanAndSettle();
+    const job = await worker.finishedJob(id, 2);
+    expect(job).toMatchObject({ status: 'success', files_done: 1 });
+    expect((await tree(dropDir)).filter((f) => f.startsWith('recopied-off/'))).toEqual(['recopied-off/REC001.xmp']);
+  });
+
+  it('takes a renamed copy whose bytes the scan proved equal to an imported file that landed, and leaves the sidecar nobody copied (RX-11, D2, R720)', { timeout: 40_000 }, async () => {
     const id = await importedThenSwitched('renamed', 7);
     const card = path.join(dropDir, 'renamed');
-    // The same bytes and mtime under a new name: R345 reads it as REC001.MP4 renamed, which a delete step must not remove unseen.
+    // The same bytes and mtime under a new name: R728 proves it equal to REC001.MP4 by its XXH128, and REC001.MP4 landed at every destination.
     const original = await stat(path.join(card, 'REC001.MP4'));
     await copyFile(path.join(card, 'REC001.MP4'), path.join(card, 'COPY.MP4'));
     await utimes(path.join(card, 'COPY.MP4'), original.atime, original.mtime);
@@ -304,9 +321,26 @@ describe.each(['move', 'delete'] as const)('the step takes the files imported be
     const job = await worker.finishedJob(id, 2);
     expect(job).toMatchObject({ status: 'success', files_done: 1 });
 
-    expect(rowsOf(job.id).map((r) => r.relpath)).not.toContain('COPY.MP4');
-    // The copy stays (and the sidecar no job exported with the clip, R725), so the card folder does too: it is not emptied until the user clears them.
-    expect((await tree(dropDir)).filter((f) => f.startsWith('renamed/'))).toEqual(['renamed/COPY.MP4', 'renamed/REC001.xmp']);
+    expect(rowsOf(job.id)).toContainEqual({ relpath: 'COPY.MP4', status: 'skipped', reason: 'already_imported' });
+    // The copy and both clips are out; the sidecar no job exported with the clip stays (R725), and so does its folder.
+    expect((await tree(dropDir)).filter((f) => f.startsWith('renamed/'))).toEqual(['renamed/REC001.xmp']);
+  });
+
+  it('leaves a file the scan took for a moved one by its name alone: same basename, size and mtime, other bytes (R720)', { timeout: 40_000 }, async () => {
+    const id = await importedThenSwitched('moved', 9);
+    const card = path.join(dropDir, 'moved');
+    const original = await stat(path.join(card, 'REC001.MP4'));
+    // Same name in a subfolder, same size and mtime, other bytes: the name rule reads it as the imported file moved, which nothing proved.
+    await mkdir(path.join(card, 'sub'), { recursive: true });
+    await writeFile(path.join(card, 'sub', 'REC001.MP4'), Buffer.alloc(original.size, 0x5a));
+    await utimes(path.join(card, 'sub', 'REC001.MP4'), original.atime, original.mtime);
+    await writeNewcomer(path.join(card, 'REC002.MP4'), 'moved');
+    await rescanAndSettle();
+    const job = await worker.finishedJob(id, 2);
+    expect(job).toMatchObject({ status: 'success', files_done: 1 });
+
+    expect(rowsOf(job.id).map((r) => r.relpath)).not.toContain('sub/REC001.MP4');
+    expect((await tree(dropDir)).filter((f) => f.startsWith('moved/'))).toEqual(['moved/REC001.xmp', 'moved/sub/REC001.MP4']);
   });
 });
 

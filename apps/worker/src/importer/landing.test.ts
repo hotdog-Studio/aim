@@ -1,0 +1,235 @@
+import { exportResults, jobFiles, jobs, migrateDb, openDb, sidecarCopies } from '@aim/core/db';
+import type { Db } from '@aim/core/db';
+import type { ExporterInstance } from '@aim/core/settings';
+import { builtinRegistry } from '../plugins/load.ts';
+import { Landing, keepersOf, withLanding } from './landing.ts';
+
+const plugins = builtinRegistry();
+const VOLUME = 'drop-phone';
+
+const instance = (id: string, type: string, config: Record<string, unknown> = {}): ExporterInstance =>
+  ({ id, type, name: id, order: 0, enabled: true, config }) as ExporterInstance;
+
+let db: Db;
+let nextRow = 1;
+
+beforeEach(() => {
+  db = openDb(':memory:');
+  migrateDb(db);
+  nextRow = 1;
+  db.insert(jobs).values({ id: 1, volume_id: VOLUME, status: 'success' }).run();
+});
+
+afterEach(() => {
+  db.sqlite.close();
+});
+
+/** A `job_files` row of job `job`, and the results the given instances reported for it (`done` with variant '' unless said). */
+function row(
+  relpath: string,
+  opts: { job?: number; status?: string; reason?: string; size?: number; mtime?: number; checksum?: string; volume?: string; results?: Array<{ id: string; status?: string; variant?: string | null }> } = {},
+): number {
+  const job = opts.job ?? 1;
+  if (job !== 1 && db.select().from(jobs).all().every((j) => j.id !== job)) db.insert(jobs).values({ id: job, volume_id: opts.volume ?? VOLUME, status: 'success' }).run();
+  const id = nextRow++;
+  db.insert(jobFiles)
+    .values({ id, job_id: job, relpath, size: opts.size ?? 10, mtime: opts.mtime ?? 100, status: opts.status ?? 'imported', reason: opts.reason ?? null, checksum: opts.checksum ?? null })
+    .run();
+  for (const r of opts.results ?? []) {
+    db.insert(exportResults)
+      .values({ job_id: job, file_rowid: id, exporter_id: r.id, status: r.status ?? 'done', variant: r.variant === undefined ? '' : r.variant })
+      .run();
+  }
+  return id;
+}
+
+const file = { relpath: 'A.JPG', size: 10, mtime: 100 };
+
+describe('keepersOf (R744)', () => {
+  it('lists, for each kind, the enabled instances whose type keeps bytes and takes the kind; Manifest, Webhook and Script never count', () => {
+    const instances = [
+      instance('nas', 'folder'),
+      instance('immich', 'immich'),
+      instance('record', 'manifest'),
+      instance('hook', 'webhook'),
+      instance('run', 'script'),
+    ];
+    const keepers = keepersOf(instances, plugins);
+    // Immich takes photos and videos only (R474); the Folder takes audio too.
+    expect(keepers.get('photo')).toEqual(['nas', 'immich']);
+    expect(keepers.get('video')).toEqual(['nas', 'immich']);
+    expect(keepers.get('audio')).toEqual(['nas']);
+  });
+
+  it('leaves out an instance of an unknown type: nothing says it keeps bytes', () => {
+    expect(keepersOf([instance('ghost', 'gone-plugin'), instance('nas', 'folder')], plugins).get('photo')).toEqual(['nas']);
+  });
+
+  it('has no keeper for a kind only no-copy instances take, so the file stays (R744)', () => {
+    const keepers = keepersOf([instance('record', 'manifest')], plugins);
+    expect(keepers.get('photo') ?? []).toEqual([]);
+    expect(new Landing(db, keepers).original(VOLUME, file, 'photo')).toBe(false);
+  });
+
+  it('follows a type whose takes depends on its config: a media server with photos off takes no photo', () => {
+    const server = instance('plex', 'media_server', { server: 'plex', url: 'http://plex', api_key: 'k', library: '1', photos: false, root: '/import' });
+    const keepers = keepersOf([server, instance('nas', 'folder')], plugins);
+    expect(keepers.get('photo')).toEqual(['nas']);
+    expect(keepers.get('video')).toEqual(['plex', 'nas']);
+  });
+});
+
+describe('Landing.original: the file’s own bytes at every instance that keeps them (D1)', () => {
+  const both = keepersOf([instance('nas', 'folder'), instance('backup', 'folder')], plugins);
+
+  it('is true when each keeping instance has a done result for the original', () => {
+    row('A.JPG', { results: [{ id: 'nas' }, { id: 'backup' }] });
+    expect(new Landing(db, both).original(VOLUME, file, 'photo')).toBe(true);
+  });
+
+  it('is false when one keeping instance has none: an Import ▾ to some instances only (C1-05)', () => {
+    row('A.JPG', { results: [{ id: 'nas' }] });
+    expect(new Landing(db, both).original(VOLUME, file, 'photo')).toBe(false);
+  });
+
+  it('adds the results of several jobs for the same file: a Retry of the failed instance completes it (C1-05)', () => {
+    row('A.JPG', { status: 'partial', results: [{ id: 'nas' }, { id: 'backup', status: 'failed' }] });
+    expect(new Landing(db, both).original(VOLUME, file, 'photo')).toBe(false);
+    row('A.JPG', { job: 2, results: [{ id: 'backup' }] });
+    expect(new Landing(db, both).original(VOLUME, file, 'photo')).toBe(true);
+  });
+
+  it('does not count a skipped result (found at the destination, maybe by size alone) or a failed one', () => {
+    row('A.JPG', { results: [{ id: 'nas' }, { id: 'backup', status: 'skipped' }] });
+    expect(new Landing(db, both).original(VOLUME, file, 'photo')).toBe(false);
+  });
+
+  it('does not count the derived file of a variant: a transform that replaced the original (C4-01, C2-06) or a merge head (C1-04)', () => {
+    row('A.JPG', { results: [{ id: 'nas', variant: 'dng' }, { id: 'backup', variant: 'dng' }] });
+    expect(new Landing(db, both).original(VOLUME, file, 'photo')).toBe(false);
+  });
+
+  it('does not count a result stored before migration 0014 (no variant): it cannot tell the original from a derived file', () => {
+    row('A.JPG', { results: [{ id: 'nas', variant: null }, { id: 'backup', variant: null }] });
+    expect(new Landing(db, both).original(VOLUME, file, 'photo')).toBe(false);
+  });
+
+  it('keys the file by volume, relpath, size and mtime', () => {
+    row('A.JPG', { results: [{ id: 'nas' }, { id: 'backup' }] });
+    const landing = new Landing(db, both);
+    expect(landing.original('drop-other', file, 'photo')).toBe(false);
+    expect(landing.original(VOLUME, { ...file, size: 11 }, 'photo')).toBe(false);
+    expect(landing.original(VOLUME, { ...file, mtime: 101 }, 'photo')).toBe(false);
+    expect(landing.original(VOLUME, { ...file, relpath: 'B.JPG' }, 'photo')).toBe(false);
+  });
+
+  it('asks only the instances that take the file’s kind', () => {
+    const mixed = keepersOf([instance('nas', 'folder'), instance('immich', 'immich')], plugins);
+    row('A.WAV', { results: [{ id: 'nas' }] });
+    expect(new Landing(db, mixed).original(VOLUME, { ...file, relpath: 'A.WAV' }, 'audio')).toBe(true);
+    expect(new Landing(db, mixed).original(VOLUME, { ...file, relpath: 'A.WAV' }, 'photo')).toBe(false);
+  });
+});
+
+describe('Landing.twin: a file with the same bytes that landed (C1-03, RX-11)', () => {
+  const nas = keepersOf([instance('nas', 'folder')], plugins);
+
+  it('is true when an imported row with that checksum has its original at every keeping instance', () => {
+    row('Z.JPG', { checksum: 'abc', results: [{ id: 'nas' }] });
+    expect(new Landing(db, nas).twin('abc', 'photo')).toBe(true);
+  });
+
+  it('is false for a twin that was a merge member, found at the destination or only reached a destination as a transform’s output', () => {
+    row('M.JPG', { status: 'skipped', reason: 'merged', checksum: 'm', results: [] });
+    row('X.JPG', { status: 'skipped', reason: 'at_destination', checksum: 'x', results: [{ id: 'nas', status: 'skipped' }] });
+    row('R.ARW', { checksum: 'r', results: [{ id: 'nas', variant: 'dng' }] });
+    const landing = new Landing(db, nas);
+    expect([landing.twin('m', 'photo'), landing.twin('x', 'photo'), landing.twin('r', 'photo')]).toEqual([false, false, false]);
+  });
+
+  it('is false for no checksum or an unknown one', () => {
+    row('Z.JPG', { checksum: 'abc', results: [{ id: 'nas' }] });
+    const landing = new Landing(db, nas);
+    expect([landing.twin(null, 'photo'), landing.twin('nope', 'photo')]).toEqual([false, false]);
+  });
+
+  it('finds a twin on another volume: the bytes landed all the same', () => {
+    row('Z.JPG', { job: 2, volume: 'fake-card', checksum: 'abc', results: [{ id: 'nas' }] });
+    expect(new Landing(db, nas).twin('abc', 'photo')).toBe(true);
+  });
+});
+
+describe('Landing.sidecar: placed by every keeping instance (C1-01, R745)', () => {
+  const both = keepersOf([instance('nas', 'folder'), instance('backup', 'folder')], plugins);
+  const xmp = { relpath: 'DCIM/A.xmp', size: 5, mtime: 7 };
+  const placed = (exporter: string, over: Partial<typeof xmp> = {}): void => {
+    db.insert(sidecarCopies).values({ volume_id: VOLUME, ...xmp, ...over, exporter_id: exporter, job_id: 1 }).run();
+  };
+
+  it('is true when each keeping instance placed it', () => {
+    placed('nas');
+    placed('backup');
+    expect(new Landing(db, both).sidecar(VOLUME, xmp, ['photo'])).toBe(true);
+  });
+
+  it('is false when one instance did not: the Folder’s sidecars option is off, or the copy failed', () => {
+    placed('nas');
+    expect(new Landing(db, both).sidecar(VOLUME, xmp, ['photo'])).toBe(false);
+  });
+
+  it('is false for a sidecar of another size or time, and for no clip kind', () => {
+    placed('nas');
+    placed('backup');
+    const landing = new Landing(db, both);
+    expect([landing.sidecar(VOLUME, { ...xmp, size: 6 }, ['photo']), landing.sidecar(VOLUME, { ...xmp, mtime: 8 }, ['photo']), landing.sidecar(VOLUME, xmp, [])]).toEqual([false, false, false]);
+  });
+});
+
+describe('withLanding: the rows the step is handed', () => {
+  const keepers = keepersOf([instance('nas', 'folder')], plugins);
+  const asRow = (id: number) => db.select().from(jobFiles).all().find((r) => r.id === id)!;
+  const proof = (rows: ReturnType<typeof asRow>[]): Record<string, boolean | undefined> =>
+    Object.fromEntries(withLanding(db, VOLUME, rows, keepers).map((r) => [r.relpath ?? '', r.landed]));
+
+  it('proves an imported row by its own original’s result, and not one whose original a transform replaced', () => {
+    const whole = row('A.JPG', { results: [{ id: 'nas' }] });
+    const replaced = row('B.ARW', { results: [{ id: 'nas', variant: 'dng' }] });
+    expect(proof([asRow(whole), asRow(replaced)])).toEqual({ 'A.JPG': true, 'B.ARW': false });
+  });
+
+  it('proves a skipped / already_imported row by its own key’s earlier results, else by a twin of its bytes (a renamed copy matched by content)', () => {
+    row('A.JPG', { job: 2, results: [{ id: 'nas' }], checksum: 'abc' });
+    const again = row('A.JPG', { status: 'skipped', reason: 'already_imported' });
+    const renamed = row('COPY.JPG', { status: 'skipped', reason: 'already_imported', checksum: 'abc' });
+    const guessed = row('GUESS.JPG', { status: 'skipped', reason: 'already_imported' });
+    expect(proof([asRow(again), asRow(renamed), asRow(guessed)])).toEqual({ 'A.JPG': true, 'COPY.JPG': true, 'GUESS.JPG': false });
+  });
+
+  it('proves a duplicate by its twin’s bytes, not by the index (C1-03)', () => {
+    row('M.JPG', { status: 'skipped', reason: 'merged', checksum: 'm' });
+    row('T.JPG', { job: 2, checksum: 't', results: [{ id: 'nas' }] });
+    const dupOfMember = row('M2.JPG', { status: 'skipped', reason: 'duplicate', checksum: 'm' });
+    const dupOfLanded = row('T2.JPG', { status: 'skipped', reason: 'duplicate', checksum: 't' });
+    expect(proof([asRow(dupOfMember), asRow(dupOfLanded)])).toEqual({ 'M2.JPG': false, 'T2.JPG': true });
+  });
+
+  it('proves a sidecar by its own copy records, for the kinds of the clips it pairs with', () => {
+    const clip = row('DCIM/A.RAF', { results: [{ id: 'nas' }] });
+    const xmp = row('DCIM/A.xmp', { status: 'ignored', reason: 'sidecar', size: 5, mtime: 7 });
+    const wav = row('DCIM/A.WAV', { status: 'ignored', reason: 'sidecar', size: 6, mtime: 7 });
+    db.insert(sidecarCopies).values({ volume_id: VOLUME, relpath: 'DCIM/A.WAV', size: 6, mtime: 7, exporter_id: 'nas', job_id: 1 }).run();
+    expect(proof([asRow(clip), asRow(xmp), asRow(wav)])).toEqual({ 'DCIM/A.RAF': true, 'DCIM/A.xmp': false, 'DCIM/A.WAV': true });
+  });
+
+  it('proves nothing for a row with no relpath, a failed row or an ignored file', () => {
+    const failed = row('F.JPG', { status: 'failed' });
+    const ignored = row('n.txt', { status: 'ignored', reason: 'file_type' });
+    expect(proof([asRow(failed), asRow(ignored)])).toEqual({ 'F.JPG': false, 'n.txt': false });
+  });
+
+  it('asks the instances of the kind the extension gives: an audio file needs the Folder, not Immich', () => {
+    const audio = keepersOf([instance('nas', 'folder'), instance('immich', 'immich')], plugins);
+    row('a.mp3', { results: [{ id: 'nas' }] });
+    expect(Object.fromEntries(withLanding(db, VOLUME, [asRow(1)], audio).map((r) => [r.relpath ?? '', r.landed]))).toEqual({ 'a.mp3': true });
+  });
+});

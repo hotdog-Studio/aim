@@ -8,6 +8,7 @@ import { jobs, migrateDb, openDb, schemaVersion } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { JobStatus, StateSnapshot } from '@aim/core/events';
 import { extOf } from '@aim/core/media';
+import { resolveSettings } from '@aim/core/rules';
 import type { AppSettings } from '@aim/core/settings';
 import { buildApi } from './api.ts';
 import { Bus } from './bus.ts';
@@ -21,6 +22,7 @@ import { setRcdProvider } from './exporters/rclone.ts';
 import { HealthMonitor } from './health.ts';
 import { runImport } from './importer.ts';
 import type { ImportDeps } from './importer.ts';
+import { keepersOf } from './importer/landing.ts';
 import { JobQueue, jobEvent } from './jobs.ts';
 import type { QueuedJob } from './jobs.ts';
 import {
@@ -413,6 +415,8 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       },
       notify: (ev) => notify.dispatch(ev),
       log: opts.log && ((_level, line) => opts.log?.(line)),
+      // The after-import step proves a drop file against the card's enabled exporters that keep bytes, by the settings of the moment (D1, R744).
+      keepers: (rules) => keepersOf(resolveSettings(settings.get(), rules).exporters, plugins),
     });
     const queue: JobQueue = new JobQueue({
       db,

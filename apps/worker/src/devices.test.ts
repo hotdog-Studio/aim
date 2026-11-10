@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eq } from 'drizzle-orm';
-import { jobFiles, jobLog, jobs, migrateDb, notifications as notificationsTable, openDb, settings as settingsTable, volumes } from '@aim/core/db';
+import { exportResults, jobFiles, jobLog, jobs, migrateDb, notifications as notificationsTable, openDb, settings as settingsTable, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { AfterImport } from '@aim/core/drop';
 import type { AimEvent } from '@aim/core/events';
@@ -2045,7 +2045,7 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
     id: ID, sourceKind: 'drop', sourceInstance: 'drop', label: 'phone', model: 'Drop folder', fstype: 'drop', size: Number(revision.split(':')[1]), revision,
   });
 
-  interface Call { id: string; relpaths: Array<string | null>; policy: string; jobRevision: string | undefined }
+  interface Call { id: string; relpaths: Array<string | null>; landed: Array<boolean | undefined>; policy: string; jobRevision: string | undefined }
 
   /** A drop source with the after-import hook: the instance's policy, and what the step answers. */
   function source(instance: AfterImport, answer: () => AfterImportOutcome | Promise<AfterImportOutcome>) {
@@ -2059,7 +2059,7 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
       open: async () => ({ ...okSession(ID), kind: 'drop' as const }),
       afterImportFor: (rules: { after_import?: AfterImport } | null | undefined) => effectiveAfterImport(instance, rules?.after_import),
       afterImport: async (i: DeviceInfo, rows: readonly AfterImportRow[], policy: string, jobRevision?: string) => {
-        calls.push({ id: i.id, relpaths: rows.map((r) => r.relpath), policy, jobRevision });
+        calls.push({ id: i.id, relpaths: rows.map((r) => r.relpath), landed: rows.map((r) => r.landed), policy, jobRevision });
         return answer();
       },
     };
@@ -2067,7 +2067,7 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
   }
 
   const outcome = (over: Partial<AfterImportOutcome> = {}): AfterImportOutcome => ({
-    handled: 2, stayed: 0, done: ['a.jpg', 'b.jpg'], cardRemoved: false, taken: { count: 2, bytes: 6 }, takenFiles: { count: 2, bytes: 6 }, gone: 0, revision: AFTER, summary: 'After import: 2 files moved to .aim-done/phone', ...over,
+    handled: 2, stayed: 0, done: ['a.jpg', 'b.jpg'], cardRemoved: false, taken: { count: 2, bytes: 6 }, takenFiles: { count: 2, bytes: 6 }, gone: 0, kept: 0, revision: AFTER, summary: 'After import: 2 files moved to .aim-done/phone', ...over,
   });
 
   const storedRevision = (): string | undefined => {
@@ -2112,10 +2112,49 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
     const src = source('move', () => outcome());
     const dm = await running(src);
     await dm.jobFinished(ID, 'success');
-    expect(src.calls).toEqual([{ id: ID, relpaths: ['a.jpg', 'b.jpg', 'c.jpg', 'notes.txt'], policy: 'move', jobRevision: A }]);
+    expect(src.calls).toEqual([{ id: ID, relpaths: ['a.jpg', 'b.jpg', 'c.jpg', 'notes.txt'], landed: [false, false, false, false], policy: 'move', jobRevision: A }]);
     expect(storedRevision()).toBe(AFTER);
     expect(dm.get(ID)).toMatchObject({ state: 'done', jobId: undefined });
     expect(jobLines(1)).toEqual([['info', 'After import: 2 files moved to .aim-done/phone']]);
+  });
+
+  it('proves each row against the destinations that keep bytes before the source sees it: only a file with its own result at every one is landed (D1, C1-05)', async () => {
+    const src = source('delete', () => outcome());
+    db.insert(volumes).values({ id: ID }).run();
+    const dm = make([src], { keepers: () => new Map([['photo', ['nas', 'backup']]]) });
+    await dm.tick();
+    await dm.openSession(ID);
+    db.insert(jobs).values({ id: 1, volume_id: ID, status: 'success' }).run();
+    db.insert(jobFiles).values([
+      { id: 1, job_id: 1, relpath: 'both.jpg', size: 3, mtime: 1, status: 'imported' },
+      { id: 2, job_id: 1, relpath: 'one.jpg', size: 3, mtime: 1, status: 'imported' },
+    ]).run();
+    db.insert(exportResults).values([
+      { job_id: 1, file_rowid: 1, exporter_id: 'nas', status: 'done', variant: '' },
+      { job_id: 1, file_rowid: 1, exporter_id: 'backup', status: 'done', variant: '' },
+      { job_id: 1, file_rowid: 2, exporter_id: 'nas', status: 'done', variant: '' },
+    ]).run();
+    await dm.jobFinished(ID, 'success');
+    expect(src.calls.map((c) => c.landed)).toEqual([[true, false]]);
+  });
+
+  it('asks the keepers of the card by its rules at the end of the job', async () => {
+    const src = source('delete', () => outcome());
+    const asked: unknown[] = [];
+    db.insert(volumes).values({ id: ID, rules: JSON.stringify({ require_dcim: false }) }).run();
+    const dm = make([src], { keepers: (rules) => { asked.push(rules); return new Map(); } });
+    await dm.tick();
+    await dm.openSession(ID);
+    jobRows(1);
+    await dm.jobFinished(ID, 'success');
+    expect(asked).toEqual([{ require_dcim: false }]);
+  });
+
+  it('logs how many files were kept even when the step took none (D1)', async () => {
+    const src = source('delete', () => outcome({ handled: 0, stayed: 0, done: [], taken: { count: 0, bytes: 0 }, takenFiles: { count: 0, bytes: 0 }, kept: 3, revision: undefined, summary: 'After import: 0 files deleted; 3 kept (not at every destination)' }));
+    const dm = await running(src);
+    await dm.jobFinished(ID, 'success');
+    expect(jobLines(1)).toEqual([['info', 'After import: 0 files deleted; 3 kept (not at every destination)']]);
   });
 
   it('does not admit the folder again at the revision the step left: no second job', async () => {

@@ -7,7 +7,7 @@ import type { JobStatus } from '@aim/core/events';
 import type { DeviceInfo, Source, SourceCapabilities, SourceFile } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 import { trueWithin } from '../timing.ts';
-import { DEFAULT_DONE_DIR, dropFolderWritable, effectiveAfterImport, entriesToHandle, runAfterImport } from './after-import.ts';
+import { DEFAULT_DONE_DIR, dropFolderWritable, effectiveAfterImport, entriesToHandle, keptRows, runAfterImport } from './after-import.ts';
 import type { AfterImportHook, AfterImportOutcome, AfterImportRow } from './after-import.ts';
 import { DirSession } from './dir-session.ts';
 import type { ManagerHooks } from './hooks.ts';
@@ -384,6 +384,7 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
       card: root ? '' : info.id.slice(DROP_VOLUME_PREFIX.length),
       policy,
       entries: entriesToHandle(rows),
+      kept: keptRows(rows),
       // A card that keeps receiving files keeps its folder, as the camera's FTP login points into it.
       removeCardFolder: !root && this.deps.continuousMs === undefined,
     });

@@ -20,6 +20,7 @@ import { freeBytes } from './fsutil.ts';
 import { duplicatesPhase } from './importer/duplicates.ts';
 import { bytesOf, exportPhase, exportSourceOf, jobContext, sidecarCounter } from './importer/export.ts';
 import { finishPhase } from './importer/finish.ts';
+import { Landing, keepersOf } from './importer/landing.ts';
 import { JobProgress, transformPassBytes } from './importer/progress.ts';
 import { retriedGroupWarnings } from './importer/regroup.ts';
 import { countedFiles, isSupport, keepSidecarSources, leftSupportLine, listsSidecars, markReadError, notifyJob, setPhase, updateJob } from './importer/state.ts';
@@ -145,6 +146,8 @@ function inventoryRow(jobId: number, s: ScannedFile) {
         status: 'skipped',
         reason: c.reason,
         previous_job_id: c.reason === 'already_imported' && c.previousJobId > 0 ? c.previousJobId : null,
+        // The bytes of a renamed copy the scan proved by content (RX-11): the after-import step looks for a file with them that landed.
+        checksum: s.contentSum ?? s.knownSum ?? null,
       };
     case 'failed':
       return { ...base, status: 'failed', reason: c.reason, error: c.error };
@@ -187,11 +190,14 @@ function scanSummary(scanned: ScannedFile[], pending: PendingFile[]): string {
  * skipped as already imported when some job of the card IMPORTED it under its own relpath, size and
  * mtime (`loadImportedRows`, R724: a re-delivered file, a card switched from `keep`, the walker's job
  * over leftovers; being in the dedupe index is not enough, a merged member or a file found at the
- * destination is indexed too and stays) and (b) a sidecar an earlier job listed, again, when it is
- * attached to a clip pending in this job (R719, R725: a re-copied RAW's `.xmp`). A file the scan took
- * for a RENAMED copy of an imported one (R345: size and mtime alone) has no imported row under its own
- * key, so it is never listed for the step, under any policy (R720). A `keep` card, an upload and every
- * other card list as before (R245, R347).
+ * destination is indexed too and stays), (b) a renamed copy the scan proved equal BY CONTENT to an
+ * imported file (R728; D2, RX-11), and (c) a sidecar an earlier job listed, again, when it is
+ * attached to a clip pending in this job (R719, R725: a re-copied RAW's `.xmp`). A file (a) or (b) is listed
+ * only when its own bytes, or those of a file with its bytes, are proven at every enabled destination of
+ * the card that keeps bytes (D1, R744): one that is not stays unlisted, and the card's later jobs do not list it again. A file the scan
+ * took for a moved or renamed copy of an imported one by its NAME alone (R345: basename, size and mtime) has
+ * no imported row under its own key and no proof by content, so it is never listed for the step (R720).
+ * A `keep` card, an upload and every other card list as before (R245, R347).
  */
 function rowsToList(st: JobState, card: MountedCard, scanned: ScannedFile[]): ScannedFile[] {
   if (card.session.kind !== 'drop') return scanned;
@@ -203,6 +209,7 @@ function rowsToList(st: JobState, card: MountedCard, scanned: ScannedFile[]): Sc
       ? {
           volumeId,
           importedBefore: loadImportedRows(st.deps.db, volumeId),
+          landing: new Landing(st.deps.db, keepersOf(card.resolved.exporters, st.deps.plugins)),
           // The sidecars of the clips this job imports (`attachSidecars` lists them on a pending clip only).
           attached: new Set(scanned.filter((s) => s.classification.status === 'pending').flatMap((s) => s.sidecars)),
         }
@@ -215,17 +222,31 @@ function rowsToList(st: JobState, card: MountedCard, scanned: ScannedFile[]): Sc
 /** What a move or delete card's after-import step needs listed beyond the job's new files (R719). */
 interface StepListing {
   volumeId: string;
-  /** The keys some job of the card imported (`loadImportedRows`, R724). */
-  importedBefore: ReadonlySet<string>;
+  /** The keys some job of the card imported (`loadImportedRows`, R724), each with the checksum its row carries. */
+  importedBefore: ReadonlyMap<string, string | null>;
+  /** What landed at the card's destinations that keep bytes (D1, R744). */
+  landing: Landing;
   /** The sidecars attached to a clip pending in this job (R725). */
   attached: ReadonlySet<string>;
 }
 
-/** Whether the step takes `s` with the new files: an already-imported file some job imported (R724), or a sidecar of a clip new in this job (R725). */
+/**
+ * Whether the step takes `s` with the new files: an already-imported file some job imported (R724) whose bytes landed at every destination
+ * that keeps them (D1), a renamed copy proven equal by content to one that did (D2), or a sidecar of a clip new in this job (R725; whether
+ * it was placed is the step's question, answered from its own copy records).
+ */
 function listedForStep(s: ScannedFile, step: StepListing): boolean {
   const c = s.classification;
   if (c.status === 'ignored') return c.reason === 'sidecar' && step.attached.has(s.relpath);
-  return c.status === 'skipped' && c.reason === 'already_imported' && step.importedBefore.has(dedupeKey(step.volumeId, s.relpath, s.size, s.mtime));
+  if (c.status !== 'skipped' || c.reason !== 'already_imported') return false;
+  const { landing, volumeId } = step;
+  const key = dedupeKey(volumeId, s.relpath, s.size, s.mtime);
+  if (step.importedBefore.has(key)) {
+    // Imported under its own key: its own results, else (a duplicate's row) a file with its bytes.
+    s.knownSum = step.importedBefore.get(key) ?? undefined;
+    return landing.original(volumeId, s, s.kind) || landing.twin(s.knownSum ?? null, s.kind);
+  }
+  return s.contentSum !== undefined && landing.twin(s.contentSum, s.kind);
 }
 
 /** A drop job's own rule (R245, R347): no skipped file; an ignored or untaken one (406) only once per card. */
