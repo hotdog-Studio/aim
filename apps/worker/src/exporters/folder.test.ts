@@ -2099,6 +2099,63 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
       expect(await readdir(dated())).toEqual(['DSC04512.ARW']);
     });
 
+    /** Makes unlinking `name` fail with EACCES, after running `before` (a writer that rewrites a drop file in place meanwhile). */
+    function refuseUnlink(name: string, before: () => Promise<void> = async () => undefined): void {
+      const unlink = fs.promises.unlink.bind(fs.promises);
+      vi.spyOn(fs.promises, 'unlink').mockImplementation(async (p) => {
+        if (String(p) !== name) return unlink(p);
+        await before();
+        throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      });
+    }
+
+    it('fails the file when the drop file was rewritten in place while the link was turned into a copy: nothing is replaced and the name stays', async () => {
+      devices(false);
+      const file = await dropFile(ARW, 'raw bytes');
+      const src = file.path;
+      refuseUnlink(src, () => writeFile(src, 'RAW BYTES'));
+      const ctx = dropCtx('move');
+      const [result] = await runExport({}, [file], ctx);
+      expect(result).toMatchObject({ status: 'failed', location: dated('DSC04512.ARW') });
+      expect(result?.error).toMatch(/^DSC04512\.ARW changed in the drop folder while it was being exported/);
+      expect(await text(src)).toBe('RAW BYTES');
+      // The copy that did not match was discarded: no .part is left and the destination was not replaced.
+      expect(await readdir(dated())).toEqual(['DSC04512.ARW']);
+      expect((await stat(src)).ino).toBe((await stat(dated('DSC04512.ARW'))).ino);
+      expect(ctx.logs.some((l) => l.startsWith('warn: ') && l.includes('changed in the drop folder'))).toBe(true);
+    });
+
+    it('checks a sidecar, which has no recorded checksum, by its size and time', async () => {
+      devices(false);
+      const xmp = await dropFile(XMP, '<xmp/>');
+      const file = await dropFile(ARW, 'raw bytes', { sidecars: [xmp.relpath] });
+      // The sidecar is rewritten in place, with another time and the same size, as the clip's name is refused.
+      refuseUnlink(file.path, async () => {
+        await writeFile(xmp.path, '<XMP/>');
+        await utimes(xmp.path, (MTIME + 60_000) / 1000, (MTIME + 60_000) / 1000);
+      });
+      const [result] = await runExport({ sidecars: true }, [file], dropCtx('move'));
+      expect(result).toMatchObject({ status: 'failed' });
+      expect(result?.error).toMatch(/^DSC04512\.xmp changed in the drop folder/);
+      expect(await text(xmp.path)).toBe('<XMP/>');
+    });
+
+    it('keeps the sidecar names when the clip’s name cannot be removed, and gives the destinations files of their own', async () => {
+      devices(false);
+      const xmp = await dropFile(XMP, '<xmp/>');
+      const file = await dropFile(ARW, 'raw bytes', { sidecars: [xmp.relpath] });
+      const clip = file.path;
+      refuseUnlink(clip);
+      const [result] = await runExport({ sidecars: true }, [file], dropCtx('move'));
+      expect(result).toMatchObject({ status: 'done', location: dated('DSC04512.ARW') });
+      // The clip stays, so does its sidecar: a clip kept for the step never loses a sidecar name.
+      expect(await text(clip)).toBe('raw bytes');
+      expect(await text(xmp.path)).toBe('<xmp/>');
+      expect((await stat(clip)).ino).not.toBe((await stat(dated('DSC04512.ARW'))).ino);
+      expect((await stat(xmp.path)).ino).not.toBe((await stat(dated('DSC04512.xmp'))).ino);
+      expect((await readdir(dated())).toSorted((a, b) => a.localeCompare(b))).toEqual(['DSC04512.ARW', 'DSC04512.xmp']);
+    });
+
     it('when a lost essential sidecar fails the clip: the clip it keeps for a Retry is not shared with the drop folder', async () => {
       devices(false);
       const clip = await dropFile('CONTENTS/VIDEO/0001AB.MXF', 'video', { kind: 'video', sidecars: ['CONTENTS/AUDIO/0001AB00.MXF'] });
@@ -2288,7 +2345,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
     expect(ctx.logs.some((l) => l.startsWith('info: ') && l.includes('after-import step'))).toBe(true);
   });
 
-  it('removes the sidecar names before the clip’s, one at a time', async () => {
+  it('removes the clip’s name first and its sidecars’ after it, one at a time', async () => {
     devices(false);
     const xmp = await dropFile(XMP, '<xmp/>');
     const file = await dropFile(ARW, 'raw', { sidecars: [xmp.relpath] });
@@ -2299,7 +2356,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
       return unlink(p);
     });
     await runExport({ sidecars: true }, [file], dropCtx('move'));
-    expect(removed).toEqual(['DSC04512.xmp', 'DSC04512.ARW']);
+    expect(removed).toEqual(['DSC04512.ARW', 'DSC04512.xmp']);
   });
 
   it('removes the source name only once the whole export of the file has succeeded: a lost essential sidecar fails the clip and keeps it', async () => {

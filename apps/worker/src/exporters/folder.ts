@@ -297,21 +297,31 @@ async function holdsLinkedFile({ name, dest, size, mtime }: Removal): Promise<bo
   }
 }
 
-/**
- * Replaces `dest`, a hard link to a drop-folder name that stays, by a copy of its own: the copy takes a hidden `.part` beside it (the name
- * a crash sweep deletes), gets the file's time, and takes `dest`'s name by rename. A failure removes the `.part` and leaves `dest` as it was.
- */
-async function detachLink(dest: string): Promise<void> {
-  const part = partPathFor(dest);
-  try {
-    const st = await fs.promises.stat(dest);
-    await fs.promises.copyFile(dest, part, fs.constants.COPYFILE_EXCL);
-    await fs.promises.utimes(part, st.atime, st.mtime);
-    await fs.promises.rename(part, dest);
-  } catch (err) {
-    await fs.promises.rm(part, { force: true }).catch(() => undefined);
-    throw err;
+/** The file in the drop folder changed while its link was being turned into a copy: the copy is not what the job read. */
+class LinkChangedError extends Error {
+  constructor(name: string) {
+    super(`${name} changed in the drop folder while it was being exported; it stays there`);
+    this.name = 'LinkChangedError';
   }
+}
+
+/**
+ * Replaces `link.dest`, a hard link to a drop-folder name that stays, by a copy of its own: the standard copy (hashed, fsynced, with the
+ * file's time) to a hidden `.part` beside it, which takes `dest`'s name by rename; a failure removes the `.part` and leaves `dest` as it was.
+ * The link shares its inode with the drop file, so a rewrite of that file in place while this copy runs would be copied silently: the copy
+ * must still be the file the job read, by its checksum when the link step recorded one (and its size), else by size and time. If it is not,
+ * nothing is replaced and a `LinkChangedError` says so.
+ */
+async function detachLink(link: Removal): Promise<void> {
+  await hashingCopy(link.dest, link.dest, {
+    place: 'replace',
+    mtime: link.mtime,
+    verify: async (part, hashes) => {
+      const [made, shared] = await Promise.all([fs.promises.stat(part), fs.promises.stat(link.dest)]);
+      const same = link.xxh128 === undefined ? Math.round(shared.mtimeMs) === link.mtime : hashes.xxh128 === link.xxh128;
+      if (!same || made.size !== link.size) throw new LinkChangedError(path.basename(link.name));
+    },
+  });
 }
 
 /**
@@ -323,6 +333,8 @@ interface Removal {
   readonly dest: string;
   readonly size: number;
   readonly mtime: number;
+  /** The XXH3-128 the link step recorded for the clip; a sidecar has none (R797). */
+  readonly xxh128?: string;
 }
 
 /** What `placeFile` did: the hashes, and whether the file was linked into place (its source name still to be removed) rather than copied. */
@@ -624,7 +636,7 @@ class FolderExport {
     fillHashes(file, hashes);
     file.path = dest;
     const removals: Removal[] = [];
-    const clip: Removal = { name: src, dest, size: file.size, mtime: file.mtime };
+    const clip: Removal = { name: src, dest, size: file.size, mtime: file.mtime, xxh128: hashes.xxh128 };
     const placed = new Map<string, string>();
     let lost: string | undefined;
     try {
@@ -642,11 +654,16 @@ class FolderExport {
       return { file, status: 'failed', location: dest, error: lost, ...sidecars };
     }
     // Everything of this file's export has succeeded: only now does the drop folder lose the names it linked from (R706).
-    await this.detachLinks(await this.removeSources(linked ? [...removals, clip] : removals));
+    const changed = await this.detachLinks(await this.removeSources(linked ? [clip, ...removals] : removals));
+    // A name that stays and was rewritten meanwhile: the destination is not what the job read, and the drop folder keeps the file (R797).
+    if (changed !== undefined) return { file, status: 'failed', location: dest, error: changed, ...sidecars };
     return { file, status: 'done', location: dest, verified: this.cfg.verify !== 'off', ...sidecars };
   }
 
-  /** Whether the job's row of `file` has derived files (a proxy, a preview, a conversion) to export besides it, for any instance (`source.derived`). */
+  /**
+   * Whether the job's row of `file` has derived files (a proxy, a preview, a conversion) to export besides it, for any instance
+   * (`source.derived`).
+   */
   private hasDerivedFiles(file: MediaFile): boolean {
     return this.ctx.source?.derived?.has(file.fileRowId) === true;
   }
@@ -654,41 +671,61 @@ class FolderExport {
   /**
    * Gives each destination of a link whose drop-folder name stays a file of its own (R797): a link shares one inode with the name, and a
    * writer that rewrites the drop file in place (an FTP camera re-sending a reused name) would silently change the only copy. The copy is
-   * made beside the destination and takes its name by rename, so a crash or a failure leaves the linked destination as it was.
+   * made beside the destination and takes its name by rename, so a crash or a failure leaves the linked destination as it was. A copy
+   * that fails (no space, say) is a warning and leaves the link (the file stays as it was reported); a file that was rewritten while it
+   * was copied (`LinkChangedError`) is not: its message is returned, for the caller to fail the file, and its drop name stays.
    */
-  private async detachLinks(links: readonly Removal[]): Promise<void> {
-    for (const { dest } of links) {
+  private async detachLinks(links: readonly Removal[]): Promise<string | undefined> {
+    let changed: string | undefined;
+    for (const link of links) {
       try {
-        await detachLink(dest); // NOSONAR S9382 sequential: one copy at a time
+        await detachLink(link); // NOSONAR S9382 sequential: one copy at a time
       } catch (err) {
-        this.ctx.log('warn', `${path.basename(dest)} still shares its file with the drop folder's name: ${messageOf(err)}`);
+        if (err instanceof LinkChangedError) changed ??= err.message;
+        this.ctx.log('warn', `${path.basename(link.dest)} still shares its file with the drop folder's name: ${messageOf(err)}`);
       }
     }
+    return changed;
   }
 
   /**
-   * Removes the names a linked file had in the drop folder, one at a time, the sidecars first and the clip last (a crash partway leaves
-   * at worst an orphaned sidecar name, never a clip without its sidecars). A name is removed only while it is still the file that was
-   * linked into place (`holdsLinkedFile`): a sync tool may have renamed a newer version over it meanwhile. A name that is kept, or
-   * cannot be removed, leaves the file done, exported and verified, with its original in place for the after-import step at the job's
-   * end: one `info` line. Returns the links whose name stays AND still shares its file with the destination (the removal failed): the
-   * caller gives those destinations a file of their own (R797). A name that is another file now shares nothing.
+   * Removes the names a linked file had in the drop folder, one at a time: the clip's first (`links[0]`), then its sidecars' only once the
+   * clip's name is gone, so a clip that stays never loses a sidecar name (a crash partway leaves at worst orphaned sidecar names, whose
+   * bytes are at the destination). A name is removed only while it is still the file that was linked into place (`holdsLinkedFile`): a
+   * sync tool may have renamed a newer version over it meanwhile. A name that is kept, or cannot be removed, leaves the file done,
+   * exported and verified, with its original in place for the after-import step at the job's end: one `info` line. Returns the links
+   * whose name stays AND still shares its file with the destination (the removal failed, or the clip stayed and so did its sidecars):
+   * the caller gives those destinations a file of their own (R797). A name that is another file now shares nothing.
    */
-  private async removeSources(removals: readonly Removal[]): Promise<Removal[]> {
+  private async removeSources(links: readonly Removal[]): Promise<Removal[]> {
     const shared: Removal[] = [];
-    for (const removal of removals) {
-      try {
-        // Sequential on purpose: the clip's name goes last.
-        if (await holdsLinkedFile(removal)) await fs.promises.unlink(removal.name); // NOSONAR S9382 the clip's name goes last
-        else if (await statOrUndefined(removal.name) !== undefined) this.keptSource(removal, 'it is not the file that was linked into the destination any more'); // NOSONAR S9382 sequential, the clip's name goes last
-      } catch (err) {
-        if (!isNotFound(err)) {
-          this.keptSource(removal, messageOf(err));
-          shared.push(removal);
-        }
+    for (const [i, link] of links.entries()) {
+      const outcome = await this.removeSource(link); // NOSONAR S9382 sequential: the clip's name goes first, its sidecars' after it
+      if (outcome === 'shared') shared.push(link);
+      if (i === 0 && outcome !== 'removed') {
+        // The clip stays: so do its sidecars' names, still one file with their destinations.
+        shared.push(...links.slice(1));
+        break;
       }
     }
     return shared;
+  }
+
+  /** Removes one linked name: `removed` (or already gone), `kept` (another file holds the name now), `shared` (it could not be removed). */
+  private async removeSource(link: Removal): Promise<'removed' | 'kept' | 'shared'> {
+    try {
+      if (await holdsLinkedFile(link)) {
+        await fs.promises.unlink(link.name);
+        return 'removed';
+      }
+      if ((await statOrUndefined(link.name)) === undefined) return 'removed';
+      this.keptSource(link, 'it is not the file that was linked into the destination any more');
+      return 'kept';
+    } catch (err) {
+      if (isNotFound(err)) return 'removed';
+      this.keptSource(link, messageOf(err));
+      return 'shared';
+    }
   }
 
   private keptSource(removal: Removal, why: string): void {
