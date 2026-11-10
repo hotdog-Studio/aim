@@ -46,7 +46,8 @@ interface Opts {
   ip?: string;
 }
 function post(route: typeof login, name: string, body: unknown, o: Opts = {}): Promise<Response> {
-  const headers: Record<string, string> = { 'content-type': 'application/json', 'x-forwarded-for': o.ip ?? ip };
+  // The Origin a same-origin browser POST carries (AIM_AUTH=off refuses a mutation without it, D9).
+  const headers: Record<string, string> = { 'content-type': 'application/json', 'x-forwarded-for': o.ip ?? ip, origin: 'http://localhost' };
   if (o.cookie) headers.cookie = o.cookie;
   if (o.csrf) headers[CSRF_HEADER] = o.csrf;
   return route(
@@ -126,9 +127,9 @@ describe('auth routes', { timeout: 20_000 }, () => {
       expect(unknown.status).toBe(401);
     });
 
-    it('answers 429 with retry_after_s on the sixth wrong password', async () => {
+    it('answers 429 with retry_after_s at the fifth wrong password (D10, C5-08)', async () => {
       await doSetup();
-      for (let i = 0; i < 5; i++) expect((await doLogin('wrong password')).status).toBe(401);
+      for (let i = 0; i < 4; i++) expect((await doLogin('wrong password')).status).toBe(401);
       const res = await doLogin('wrong password');
       expect(res.status).toBe(429);
       const body = (await res.json()) as { error: string; retry_after_s: number };
@@ -139,9 +140,9 @@ describe('auth routes', { timeout: 20_000 }, () => {
     });
 
     it('caps failures across all ips with a global bucket', async () => {
-      for (let i = 0; i < 51; i++) {
+      for (let i = 0; i < 50; i++) {
         const res = await post(login, 'login', { username: 'ghost', password: 'whatever1' }, { ip: `192.0.2.${i}` });
-        expect(res.status).toBe(i < 50 ? 401 : 429);
+        expect(res.status).toBe(i < 49 ? 401 : 429);
       }
       const fresh = await post(login, 'login', { username: 'ghost', password: 'whatever1' }, { ip: '198.51.100.9' });
       expect(fresh.status).toBe(429);
@@ -153,24 +154,33 @@ describe('auth routes', { timeout: 20_000 }, () => {
       expect(res.status).toBe(200);
     });
 
-    it('still logs in with the right password after 5 failures', async () => {
+    it('still logs in with the right password after 4 failures', async () => {
       await doSetup();
-      for (let i = 0; i < 5; i++) expect((await doLogin('wrong password')).status).toBe(401);
+      for (let i = 0; i < 4; i++) expect((await doLogin('wrong password')).status).toBe(401);
       expect((await doLogin()).status).toBe(200);
       expect(loginLimiter.blocked(ip)).toBe(false);
     });
 
-    it('lets a parallel burst of 20 wrong logins from one ip make at most 6 guesses', async () => {
+    it('answers 429 to a correct sixth attempt: five failures block the ip (D10)', async () => {
+      await doSetup();
+      for (let i = 0; i < 5; i++) await doLogin('wrong password');
+      const right = await doLogin();
+      expect(right.status).toBe(429);
+      expect(right.headers.get('set-cookie')).toBeNull();
+      expect(sessionRows()).toBe(1); // only the setup session
+    });
+
+    it('lets a parallel burst of 20 wrong logins from one ip make at most 5 guesses', async () => {
       await doSetup();
       const statuses = (await Promise.all(Array.from({ length: 20 }, () => doLogin('wrong password')))).map(
         (r) => r.status,
       );
-      expect(statuses.filter((s) => s === 401).length).toBeLessThanOrEqual(6);
+      expect(statuses.filter((s) => s === 401).length).toBeLessThanOrEqual(5);
       expect(statuses.filter((s) => s !== 401).every((s) => s === 429)).toBe(true);
       expect((await doLogin()).status).toBe(429);
     });
 
-    it('never logs in a burst whose right password comes after the first 6 guesses', async () => {
+    it('never logs in a burst whose right password comes after the first 5 guesses', async () => {
       await doSetup();
       const guesses = [...Array.from({ length: 19 }, () => 'wrong password'), 'correct horse'];
       const statuses = (await Promise.all(guesses.map((pw) => doLogin(pw)))).map((r) => r.status);
@@ -181,7 +191,7 @@ describe('auth routes', { timeout: 20_000 }, () => {
 
     it('takes back the global charge of a successful login', async () => {
       await doSetup();
-      for (let i = 0; i < 50; i++) globalLoginLimiter.fail('*');
+      for (let i = 0; i < 49; i++) globalLoginLimiter.fail('*');
       expect((await doLogin()).status).toBe(200);
       expect(globalLoginLimiter.blocked('*')).toBe(false);
     });
@@ -197,7 +207,7 @@ describe('auth routes', { timeout: 20_000 }, () => {
       );
       expect(res.status).toBe(413);
       expect(await res.json()).toEqual({ error: 'Body too large' });
-      for (let i = 0; i < 5; i++) loginLimiter.fail(ip);
+      for (let i = 0; i < 4; i++) loginLimiter.fail(ip);
       expect(loginLimiter.blocked(ip)).toBe(false); // the oversized request left no failure behind
     });
 
@@ -206,7 +216,7 @@ describe('auth routes', { timeout: 20_000 }, () => {
       for (let i = 0; i < 3; i++) await doLogin('wrong password');
       expect((await doLogin()).status).toBe(200);
       expect(loginLimiter.blocked(ip)).toBe(false);
-      for (let i = 0; i < 5; i++) expect((await doLogin('wrong password')).status).toBe(401);
+      for (let i = 0; i < 4; i++) expect((await doLogin('wrong password')).status).toBe(401);
     });
 
     it('logs in the AIM_USERNAME user created by bootstrap', async () => {

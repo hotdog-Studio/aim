@@ -35,7 +35,7 @@ describe('first run', () => {
     signedIn();
   });
 
-  it('refuses the sixth wrong password with "Too many attempts", until a reset (R179)', () => {
+  it('refuses the fifth wrong password with "Too many attempts", until a reset (R179, D10)', () => {
     // The session the reset at the end needs: once locked out, no login could get one. /login
     // still shows its form to a signed-in browser.
     cy.setupAndLogin();
@@ -43,7 +43,7 @@ describe('first run', () => {
     cy.visit('/login');
     cy.get('input[name=username]').type(USERNAME);
     cy.get('input[name=password]').type('not-the-password');
-    for (let attempt = 1; attempt <= 5; attempt++) {
+    for (let attempt = 1; attempt <= 4; attempt++) {
       cy.contains('button', 'Sign in').click();
       cy.wait('@login').its('response.statusCode').should('eq', 401);
       cy.get('p[role=alert]').should('have.text', 'Invalid username or password');

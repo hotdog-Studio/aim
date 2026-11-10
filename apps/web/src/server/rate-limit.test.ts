@@ -15,9 +15,9 @@ function make() {
 }
 
 describe('LoginRateLimiter', () => {
-  it('allows 5 failures, blocks on the 6th, and unblocks after the window', () => {
+  it('blocks at the 5th failure (D10, C5-08) and unblocks after the window', () => {
     const { limiter, advance } = make();
-    for (let i = 0; i < 5; i++) limiter.fail('1.1.1.1');
+    for (let i = 0; i < 4; i++) limiter.fail('1.1.1.1');
     expect(limiter.blocked('1.1.1.1')).toBe(false);
     limiter.fail('1.1.1.1');
     expect(limiter.blocked('1.1.1.1')).toBe(true);
@@ -27,22 +27,22 @@ describe('LoginRateLimiter', () => {
 
   it('tracks each ip separately', () => {
     const { limiter } = make();
-    for (let i = 0; i < 6; i++) limiter.fail('a');
+    for (let i = 0; i < 5; i++) limiter.fail('a');
     expect(limiter.blocked('a')).toBe(true);
     expect(limiter.blocked('b')).toBe(false);
   });
 
-  it('retryAfterMs is the time until the count drops back to max', () => {
+  it('retryAfterMs is the time until the count drops below max', () => {
     const { limiter, advance } = make();
     expect(limiter.retryAfterMs('a')).toBe(0);
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 4; i++) {
       limiter.fail('a');
       advance(MIN);
     }
     expect(limiter.retryAfterMs('a')).toBe(0);
-    limiter.fail('a'); // the first failure is 5 min old, the sixth is fresh
-    expect(limiter.retryAfterMs('a')).toBe(10 * MIN);
-    advance(10 * MIN);
+    limiter.fail('a'); // the first failure is 4 min old, the fifth is fresh
+    expect(limiter.retryAfterMs('a')).toBe(11 * MIN);
+    advance(11 * MIN);
     expect(limiter.blocked('a')).toBe(false);
   });
 
@@ -68,7 +68,7 @@ describe('LoginRateLimiter', () => {
 
   it('undo takes back only the most recent failure, and is a no-op for a key with none', () => {
     let t = 0;
-    const limiter = new LoginRateLimiter(1, 15 * MIN, () => t);
+    const limiter = new LoginRateLimiter(2, 15 * MIN, () => t);
     limiter.undo('a');
     expect(limiter.blocked('a')).toBe(false);
     limiter.fail('a');

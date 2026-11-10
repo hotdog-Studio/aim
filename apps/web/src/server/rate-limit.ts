@@ -50,14 +50,14 @@ export class LoginRateLimiter {
   }
 
   blocked(ip: string): boolean {
-    return this.recent(ip).length > this.max;
+    return this.recent(ip).length >= this.max;
   }
 
-  /** Milliseconds until the failure count drops back to `max`; 0 when not blocked. */
+  /** Milliseconds until the failure count drops below `max` (the block lifts); 0 when not blocked. */
   retryAfterMs(ip: string): number {
     const kept = this.recent(ip);
-    if (kept.length <= this.max) return 0;
-    return kept[kept.length - this.max - 1]! + this.windowMs - this.now();
+    if (kept.length < this.max) return 0;
+    return kept[kept.length - this.max]! + this.windowMs - this.now();
   }
 
   reset(ip: string): void {

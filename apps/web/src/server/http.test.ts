@@ -24,7 +24,12 @@ function endless(): { req: Request; pulled: () => number } {
       controller.enqueue(chunk);
     },
   });
-  const req = new Request('http://localhost/api/x', { method: 'POST', body, duplex: 'half' } as RequestInit);
+  const req = new Request('http://localhost/api/x', {
+    method: 'POST',
+    body,
+    headers: { 'content-type': 'application/json' },
+    duplex: 'half',
+  } as RequestInit);
   return { req, pulled: () => pulled };
 }
 
@@ -123,6 +128,52 @@ describe('readJson', () => {
 
   it('returns the parsed, validated body', async () => {
     await expect(readJson(post('{"name":"nas"}'), Body)).resolves.toEqual({ name: 'nas' });
+  });
+
+  // C5-02: a cross-site page can send text/plain, form and multipart bodies without a preflight.
+  describe('content type', () => {
+    const withType = (type: string | undefined, body = '{"name":"nas"}') =>
+      new Request('http://localhost/api/x', { method: 'POST', body, headers: type ? { 'content-type': type } : {} });
+
+    it('answers 415 unless the type is application/json, before the body is read', async () => {
+      for (const type of ['text/plain', 'text/plain;charset=UTF-8', 'application/x-www-form-urlencoded', 'multipart/form-data; boundary=x', 'application/jsonx', 'application/json-seq']) {
+        const req = withType(type);
+        const err = await readJson(req, Body).catch((e: unknown) => e);
+        expect(err, type).toBeInstanceOf(HttpError);
+        expect(err, type).toMatchObject({ status: 415, message: 'Content-Type must be application/json' });
+        expect(req.bodyUsed, type).toBe(false);
+      }
+    });
+
+    it('answers 415 for a body with no Content-Type at all', async () => {
+      // A string body gets text/plain from fetch; a stream body has none.
+      const req = withType(undefined);
+      expect(req.headers.get('content-type')).toBe('text/plain;charset=UTF-8');
+      await expect(readJson(req, Body)).rejects.toMatchObject({ status: 415 });
+      const { req: streamed } = endless();
+      streamed.headers.delete('content-type');
+      await expect(readJson(streamed, Body)).rejects.toMatchObject({ status: 415 });
+    });
+
+    it('accepts parameters and any letter case', async () => {
+      for (const type of ['application/json; charset=utf-8', 'Application/JSON', ' application/json ;charset=UTF-8']) {
+        await expect(readJson(withType(type), Body), type).resolves.toEqual({ name: 'nas' });
+      }
+    });
+
+    it('maps to a 415 JSON answer through handle', async () => {
+      const res = await handle(async (r) => json(await readJson(r, Body)))(withType('text/plain'), noParams);
+      expect(res.status).toBe(415);
+      expect(await res.json()).toEqual({ error: 'Content-Type must be application/json' });
+    });
+
+    it('has nothing to type-check in a request with no body: {} when optional, else the 400 for an empty body', async () => {
+      const Optional = z.object({ exporters: z.array(z.string()).optional() });
+      const bodiless = new Request('http://localhost/api/x', { method: 'POST' });
+      await expect(readJson(bodiless, Optional, { optional: true })).resolves.toEqual({});
+      await expect(readJson(withType('text/plain', '{}'), Optional, { optional: true })).rejects.toMatchObject({ status: 415 });
+      await expect(readJson(bodiless, Body)).rejects.toMatchObject({ status: 400, message: 'Invalid JSON body' });
+    });
   });
 
   it('rejects a body that is not JSON with HttpError 400', async () => {

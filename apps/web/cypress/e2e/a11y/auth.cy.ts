@@ -68,7 +68,7 @@ describe('accessibility: sign-in pages', () => {
     visitLogin();
     cy.get('input[name=username]').type(USERNAME);
     cy.get('input[name=password]').type('not-the-password');
-    for (let attempt = 1; attempt <= 6; attempt++) {
+    for (let attempt = 1; attempt <= 5; attempt++) {
       cy.contains('button', 'Sign in').click();
       cy.wait('@login');
     }

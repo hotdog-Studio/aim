@@ -103,15 +103,29 @@ async function readBodyText(req: Request, maxBytes: number): Promise<string> {
 }
 
 /**
+ * Whether the request names `application/json` (parameters such as a charset allowed). Any other
+ * type, or none, is 415: a cross-site page can send text/plain, form and multipart bodies with no
+ * preflight, and only a JSON content type forces one the app never grants (C5-02).
+ */
+function isJson(req: Request): boolean {
+  const type = (req.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
+  return type === 'application/json';
+}
+
+/**
  * Parses the JSON body (at most `maxBytes`, MAX_BODY_BYTES by default; the upload manifest routes
  * allow MAX_MANIFEST_BYTES) against `schema`; a schema failure throws the ZodError for `handle`.
- * With `optional`, an empty body parses as `{}`.
+ * With `optional`, an empty body parses as `{}`. The request must say `Content-Type: application/json`
+ * (415 otherwise) unless there is no body at all (that is 400, or `{}` when `optional`).
  */
 export async function readJson<T>(
   req: Request,
   schema: z.ZodType<T>,
   opts: { optional?: boolean; maxBytes?: number } = {},
 ): Promise<T> {
+  if (req.body !== null && !isJson(req)) {
+    throw new HttpError(415, 'Content-Type must be application/json');
+  }
   const text = await readBodyText(req, opts.maxBytes ?? MAX_BODY_BYTES);
   if (text === '' && opts.optional) return schema.parse({});
   let body: unknown;
