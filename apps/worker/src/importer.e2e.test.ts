@@ -191,7 +191,7 @@ describe('drop folder', () => {
 
   /**
    * A new file `<folder>/REC002.MP4`: the second video with its own mtime. A copy keeping
-   * MOV00004.MP4's (as Windows' CopyFile does) would be REC001.MP4 renamed, which never imports (R345).
+   * MOV00004.MP4's mtime and bytes (as Windows' CopyFile does) would be REC001.MP4 renamed, which never imports (R345, R728).
    */
   async function addSecondVideo(folder: string): Promise<void> {
     const file = path.join(folder, 'REC002.MP4');

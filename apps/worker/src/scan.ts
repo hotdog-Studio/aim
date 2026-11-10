@@ -5,6 +5,7 @@ import type { Db } from '@aim/core/db';
 import { extOf, isCameraPath, mediaKindOf } from '@aim/core/media';
 import type { MediaKind } from '@aim/core/media';
 import type { SourceFile, SourceSession } from '@aim/core/plugins';
+import { messageOf } from './errors.ts';
 import { hashFile } from './hash.ts';
 import { RULES_BY_EXT, pairedExtensions, stemKey } from './scan-pairing.ts';
 import type { PairingRule } from './scan-pairing.ts';
@@ -64,6 +65,39 @@ export interface ImportedIndex {
   keys: Map<string, ImportedEntry>;
   /** Every imported file with that size and mtime, in the order `imported_files` lists them: a burst's shots share both. */
   bySizeMtime: Map<string, ImportedFile[]>;
+}
+
+/** How many content hashes a worker keeps (`ContentHashes`): a renamed 50 MB file costs a read only until it is dropped from them. */
+const CONTENT_HASHES_MAX = 50_000;
+
+/**
+ * The XXH128 the scan read for a drop file, by its dedupe key (volume, relpath, size, mtime; R742). A renamed copy that is
+ * skipped has no key of its own in the index, so without this every later job would read it again; with it the file is
+ * read once per worker run (a restart reads it once more). Nothing is stored in the database. Bounded: the oldest entry
+ * goes first.
+ */
+export class ContentHashes {
+  private readonly hashes = new Map<string, string>();
+  private readonly max: number;
+
+  constructor(max = CONTENT_HASHES_MAX) {
+    this.max = max;
+  }
+
+  get size(): number {
+    return this.hashes.size;
+  }
+
+  get(key: string): string | undefined {
+    return this.hashes.get(key);
+  }
+
+  set(key: string, xxh128: string): void {
+    this.hashes.delete(key); // a re-set file takes the newest place
+    this.hashes.set(key, xxh128);
+    const oldest = this.hashes.keys().next();
+    if (this.hashes.size > this.max && oldest.done !== true) this.hashes.delete(oldest.value);
+  }
 }
 
 /** The key of `ImportedIndex.bySizeMtime`. */
@@ -254,23 +288,45 @@ function renamedEntry(f: SourceFile, opts: ClassifyOptions): ImportedEntry | und
   return { jobId: renamed.jobId, exporters: record?.exporters ?? 'all' };
 }
 
+/** What reading a drop file for its content needs: the session, the job's cancel, the worker's hashes and where a failed read is said. */
+interface ContentCheck {
+  session: SourceSession;
+  signal?: AbortSignal;
+  cache?: ContentHashes;
+  warn?: (line: string) => void;
+}
+
+/**
+ * The file's XXH128: the one this worker read before for the same key, else read now through the session and kept (R742).
+ * A read that fails says so once through `warn` and gives undefined; under the job's cancel the error is thrown.
+ */
+async function contentHash(check: ContentCheck, entry: ScannedFile, volumeId: string): Promise<string | undefined> {
+  const key = dedupeKey(volumeId, entry.relpath, entry.size, entry.mtime);
+  const known = check.cache?.get(key);
+  if (known !== undefined) return known;
+  try {
+    const { xxh128 } = await hashFile(await check.session.materialize(entry, ''), { signal: check.signal });
+    check.cache?.set(key, xxh128);
+    return xxh128;
+  } catch (e) {
+    if (check.signal?.aborted === true) throw e;
+    check.warn?.(`Could not compare ${entry.relpath} with an earlier import: ${messageOf(e)}; it is imported as new`);
+    return undefined;
+  }
+}
+
 /**
  * For a file the name rule left pending (new by its key, no imported file of its basename with its size and mtime):
  * when an imported file with that size and mtime has a recorded checksum, reads the file once through the session and
  * classifies it again as that file's copy if its XXH128 equals one (R728). An unreadable file stays unmatched, and
  * imports (its export reports the read error); a cancel ends the scan.
  */
-async function matchByContent(session: SourceSession, entry: ScannedFile, opts: ClassifyOptions, signal: AbortSignal | undefined): Promise<void> {
+async function matchByContent(check: ContentCheck, entry: ScannedFile, opts: ClassifyOptions): Promise<void> {
   if (entry.classification.status !== 'pending' || entry.classification.only !== undefined) return;
   const candidates = (opts.bySizeMtime?.get(sizeMtimeKey(entry.size, entry.mtime)) ?? []).filter((c) => c.checksum !== null);
   if (candidates.length === 0) return;
-  let xxh128: string;
-  try {
-    xxh128 = (await hashFile(await session.materialize(entry, ''), { signal })).xxh128;
-  } catch (e) {
-    if (signal?.aborted === true) throw e;
-    return;
-  }
+  const xxh128 = await contentHash(check, entry, opts.volumeId);
+  if (xxh128 === undefined) return;
   const twin = candidates.find((c) => c.checksum === xxh128);
   if (twin !== undefined) entry.classification = classifyFile(entry, { ...opts, sameContent: new Map([[entry.relpath, twin]]) });
 }
@@ -407,7 +463,7 @@ function isRootFailure(f: SourceFile): boolean {
  * source that has camera folders: a drop folder or an upload is scanned whole), classifies every entry for the job's `instances` and
  * attaches sidecars to their pending parents, a file re-run for some instances included. Only a
  * drop folder's scan finds a moved file by `bySizeMtime` (R345) and a renamed copy by its content (R728), reading the
- * file under `signal` only when its size and mtime match an imported file of another basename that has a checksum.
+ * file under `signal` (once per worker run: `hashCache`) only when its size and mtime match an imported file of another basename that has a checksum.
  * Output is sorted by relpath. Throws when the card root cannot be read.
  */
 export async function scanVolume(
@@ -422,6 +478,10 @@ export async function scanVolume(
     bySizeMtime?: Map<string, ImportedFile[]>;
     /** The job's cancel: a drop folder's content check stops under it. */
     signal?: AbortSignal;
+    /** The worker's content hashes (R742): a drop file read in an earlier job is not read again. */
+    hashCache?: ContentHashes;
+    /** Where a drop file that could not be read for its content is said (a job-log warning). */
+    warn?: (line: string) => void;
     /**
      * Set to mark the support files (R482): the job's instances with `copy_all_files`, possibly none. Unset (an upload
      * sends one file at a time and has no camera folders), a file under a camera root that nothing claimed stays `file_type`.
@@ -436,6 +496,7 @@ export async function scanVolume(
 ): Promise<ScannedFile[]> {
   const bySizeMtime = session.kind === 'drop' ? opts.bySizeMtime : undefined;
   const entryOpts = { ...opts, volumeId: session.volumeId, bySizeMtime };
+  const check: ContentCheck = { session, signal: opts.signal, cache: opts.hashCache, warn: opts.warn };
   const files: ScannedFile[] = [];
   const aside: Aside = { outside: [], topLevel: [] };
   const shape: CardShape = { wholeTree: opts.wholeTree === true && !opts.requireDcim, nested: session.kind === 'drop' };
@@ -446,7 +507,7 @@ export async function scanVolume(
       continue;
     }
     const entry = scanEntry(f, entryOpts);
-    if (bySizeMtime !== undefined) await matchByContent(session, entry, entryOpts, opts.signal); // NOSONAR S9382: one candidate file at a time keeps the reads sequential
+    if (bySizeMtime !== undefined) await matchByContent(check, entry, entryOpts); // NOSONAR S9382: one candidate file at a time keeps the reads sequential
     files.push(entry);
   }
   files.sort((a, b) => compareCodeUnits(a.relpath, b.relpath));

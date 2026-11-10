@@ -10,6 +10,7 @@ import { fixtureCard } from '../../../test/helpers/cards.ts';
 import { hashFile } from './hash.ts';
 import { DirSession } from './sources/dir-session.ts';
 import {
+  ContentHashes,
   classifyFile,
   dedupeKey,
   loadImportedHashes,
@@ -367,16 +368,40 @@ describe('scanVolume', () => {
           ],
         ],
       ]);
-      const { session } = await dropOf({ 'Day 1.JPG': BYTES });
+      const { session, reads } = await dropOf({ 'Day 1.JPG': BYTES });
       const [copy] = await scanVolume(session, opts(burst));
       expect(copy?.classification).toEqual({ status: 'skipped', reason: 'already_imported', previousJobId: 3 });
+      // Two checksummed candidates, one read of the new file.
+      expect(reads).toEqual(['Day 1.JPG']);
+    });
+
+    it('reads a renamed copy once per worker run: a later scan takes its hash from the cache (R742)', async () => {
+      const { session, reads } = await dropOf({ 'Day 1.JPG': BYTES });
+      const hashCache = new ContentHashes();
+      const checksum = await sumOf(BYTES);
+      const scan = () => scanVolume(session, { ...opts(importedWith(checksum)), hashCache });
+      const [first] = await scan();
+      const [again] = await scan();
+      expect([first?.classification, again?.classification]).toEqual(Array(2).fill({ status: 'skipped', reason: 'already_imported', previousJobId: 2 }));
+      expect(reads).toEqual(['Day 1.JPG']);
+    });
+
+    it('drops the oldest hash first once the cache is full', () => {
+      const cache = new ContentHashes(2);
+      cache.set('a', '1');
+      cache.set('b', '2');
+      cache.set('a', '1');
+      cache.set('c', '3');
+      expect([cache.size, cache.get('a'), cache.get('b'), cache.get('c')]).toEqual([2, '1', undefined, '3']);
     });
 
     it('leaves a file it cannot read unmatched: it imports, and its export reports the read error', async () => {
       const { session } = await dropOf({ 'Day 1.JPG': BYTES });
       session.materialize = () => Promise.resolve(path.join(dir ?? '', 'missing.JPG'));
-      const [file] = await scanVolume(session, opts(importedWith(await sumOf(BYTES))));
+      const warnings: string[] = [];
+      const [file] = await scanVolume(session, { ...opts(importedWith(await sumOf(BYTES))), warn: (line) => warnings.push(line) });
       expect(file?.classification).toEqual({ status: 'pending' });
+      expect(warnings).toEqual([expect.stringMatching(/^Could not compare Day 1\.JPG with an earlier import: .*; it is imported as new$/)]);
     });
 
     it('stops under the job’s cancel instead of leaving the file unmatched', async () => {

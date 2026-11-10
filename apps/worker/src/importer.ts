@@ -28,7 +28,7 @@ import type { ImportDeps, JobState, MountedCard, PendingFile } from './importer/
 import type { CancelToken, QueuedJob } from './jobs.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
 import { planRetry, retryInstances, retryInventory } from './retry.ts';
-import { dedupeKey, loadImportedHashes, loadImportedIndex, loadImportedRows, loadListedIgnored, scanVolume } from './scan.ts';
+import { ContentHashes, dedupeKey, loadImportedHashes, loadImportedIndex, loadImportedRows, loadListedIgnored, scanVolume } from './scan.ts';
 import type { ScannedFile } from './scan.ts';
 import { UploadSession } from './sources/upload.ts';
 import { runTransforms } from './transforms/stage.ts';
@@ -237,6 +237,18 @@ function listedByRule(s: ScannedFile, volumeId: string, listedEarlier: ReadonlyS
   return !listedBefore;
 }
 
+/** One per worker (its database handle): the XXH128s the drop scan read, so a renamed copy is read once per worker run (R742). */
+const contentHashesOf = new WeakMap<object, ContentHashes>();
+
+function contentHashes(db: object): ContentHashes {
+  let hashes = contentHashesOf.get(db);
+  if (hashes === undefined) {
+    hashes = new ContentHashes();
+    contentHashesOf.set(db, hashes);
+  }
+  return hashes;
+}
+
 /**
  * The full scan: every listed file gets a row (a drop folder's already imported and once-ignored
  * ones aside, unless its after-import step takes them, R719/R724/R725); the new ones, and the known
@@ -261,6 +273,8 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
     imported: index.keys,
     bySizeMtime: index.bySizeMtime,
     signal: st.token.signal,
+    hashCache: contentHashes(db),
+    warn: (line) => st.log('warn', line),
     // Only an upload's files carry a hash (their manifest's), so only an upload reads the card's hashes.
     hashes: card.session.kind === 'upload' ? loadImportedHashes(db, st.job.volumeId) : undefined,
     instances: card.instances.map((i) => i.id),

@@ -1,8 +1,8 @@
-import { mkdir, mkdtemp, rename, rm, stat, utimes } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rename, rm, stat, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { jobFiles, jobs, settings } from '@aim/core/db';
+import { importedFiles, jobFiles, jobs, settings } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import type { Source } from '@aim/core/plugins';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -18,10 +18,12 @@ describe('a drop folder file with the size and mtime of an imported one', () => 
   let worker: TestWorker;
   let folders: string;
   let burst: string;
+  let plain: string;
 
   const source: Source = {
     kind: 'drop',
-    poll: async () => [{ id: 'drop-burst', sourceKind: 'drop' as const, sourceInstance: 'drop', label: 'burst', model: 'Drop folder', fstype: 'drop', revision: '1:1:1' }],
+    poll: async () =>
+      ['burst', 'plain'].map((label) => ({ id: `drop-${label}`, sourceKind: 'drop' as const, sourceInstance: 'drop', label, model: 'Drop folder', fstype: 'drop', revision: '1:1:1' })),
     open: async (dev) => new DirSession(dev.id, path.join(folders, dev.label!), async () => {}, { kind: 'drop' }),
   };
 
@@ -32,8 +34,8 @@ describe('a drop folder file with the size and mtime of an imported one', () => 
     await utimes(file, SHOT_AT, SHOT_AT);
   }
 
-  async function importBurst(): Promise<JobRow> {
-    const id = await worker.queue.enqueue('drop-burst', 'manual', {});
+  async function importBurst(volumeId = 'drop-burst'): Promise<JobRow> {
+    const id = await worker.queue.enqueue(volumeId, 'manual', {});
     await worker.queue.drain();
     return worker.db.select().from(jobs).where(eq(jobs.id, id)).get()!;
   }
@@ -45,8 +47,10 @@ describe('a drop folder file with the size and mtime of an imported one', () => 
     folders = await mkdtemp(path.join(tmpdir(), 'aim-drop-renamed-'));
     burst = path.join(folders, 'burst');
     await mkdir(burst);
+    plain = path.join(folders, 'plain');
+    await mkdir(plain);
     worker = await startWorker({ sources: [declared(source)] });
-    await worker.waitFor((s) => s.devices.some((d) => d.id === 'drop-burst' && d.state === 'waiting'), 15_000);
+    await worker.waitFor((s) => ['drop-burst', 'drop-plain'].every((id) => s.devices.some((d) => d.id === id && d.state === 'waiting')), 15_000);
     const doc = {
       version: 1,
       general: { auto_import: false },
@@ -80,5 +84,20 @@ describe('a drop folder file with the size and mtime of an imported one', () => 
     const third = await importBurst();
     expect(third).toMatchObject({ status: 'success', files_total: 0, files_done: 0, files_skipped: 2 });
     expect(statusOf(third.id)).toEqual({});
+  });
+
+  it('imports a renamed copy as new when the earlier import has no recorded checksum: it is matched by its name only', { timeout: 20_000 }, async () => {
+    const original = path.join(plain, 'IMG_0001.JPG');
+    await writeTinyJpeg(original, { DateTimeOriginal: '2026:10:23 15:00:01' });
+    await utimes(original, SHOT_AT, SHOT_AT);
+    expect(await importBurst('drop-plain')).toMatchObject({ status: 'success', files_done: 1 });
+    // An import that no exporter hashed and whose camera body is unknown (an rclone or Immich copy) leaves no checksum.
+    worker.db.update(importedFiles).set({ checksum: null }).where(eq(importedFiles.volume_id, 'drop-plain')).run();
+
+    await copyFile(original, path.join(plain, 'IMG_0001 copy.JPG'));
+    await utimes(path.join(plain, 'IMG_0001 copy.JPG'), SHOT_AT, SHOT_AT);
+    const second = await importBurst('drop-plain');
+    expect(second).toMatchObject({ status: 'success', files_total: 1, files_done: 1, files_skipped: 1 });
+    expect(Object.fromEntries(worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, second.id)).all().map((f) => [f.relpath, f.status]))).toEqual({ 'IMG_0001 copy.JPG': 'imported' });
   });
 });
