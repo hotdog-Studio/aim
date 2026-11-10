@@ -3,6 +3,7 @@ import type { ManifestFile, UploadOffsets } from '@aim/core/upload';
 import { ApiError } from '../api.ts';
 import { browserIdentity, forgetJob, rememberCard, rememberJob, rememberedJob } from './browser.ts';
 import type { BrowserIdentity, RememberedJob } from './browser.ts';
+import type { PickedFile } from './entries.ts';
 import { hashFile } from './hash.ts';
 import { deviceLabel } from './label.ts';
 import type { EngineState, UploadCard } from './state.ts';
@@ -43,17 +44,14 @@ export interface EngineDeps {
 
 const totalSize = (files: readonly File[]): number => files.reduce((sum, f) => sum + f.size, 0);
 
-/** A folder pick's path below the folder, else the file's name. */
-const relpathOf = (file: File): string => file.webkitRelativePath || file.name;
-
 /** A reloaded page's job waiting for its photos to be picked again (the panel's resume prompt uses the same rule). */
 const awaitingRepick = (s: EngineState): boolean => s.phase === 'paused' && s.jobId !== undefined && s.picked === 0;
 
-function manifestOf(files: readonly File[], hashes: ReadonlyArray<string | undefined>): ManifestFile[] {
-  return files.flatMap((file, n) => {
+function manifestOf(files: readonly PickedFile[], hashes: ReadonlyArray<string | undefined>): ManifestFile[] {
+  return files.flatMap(({ file, relpath }, n) => {
     const xxh128 = hashes[n];
     if (xxh128 === undefined) return [];
-    return [{ n, relpath: relpathOf(file), size: file.size, mtime: Math.max(0, Math.trunc(file.lastModified)), xxh128 }];
+    return [{ n, relpath, size: file.size, mtime: Math.max(0, Math.trunc(file.lastModified)), xxh128 }];
   });
 }
 
@@ -183,25 +181,26 @@ export class UploadEngine {
   };
 
   /**
-   * Keeps the File objects, builds the manifest (relpath from webkitRelativePath else name; mtime =
-   * lastModified), hashes them one at a time (phase hashing, `hashed` counts), then checks (POST
-   * /api/uploads/check) → phase checked. More than MAX_UPLOAD_FILES: phase idle with message 'Pick at
+   * Keeps the File objects, builds the manifest (each file's relpath as the picker gave it: below the
+   * picked or dropped folder, else the name; mtime = lastModified), hashes them one at a time (phase
+   * hashing, `hashed` counts), then checks (POST /api/uploads/check) → phase checked. More than MAX_UPLOAD_FILES: phase idle with message 'Pick at
    * most 10,000 files at a time'. A file that cannot be read is left out and counted in `message`.
    */
-  async pick(files: readonly File[]): Promise<void> {
+  async pick(picked: readonly PickedFile[]): Promise<void> {
     if (this.busy()) return;
-    if (files.length > MAX_UPLOAD_FILES) {
+    if (picked.length > MAX_UPLOAD_FILES) {
       this.reset(CAP);
       return;
     }
     this.reset();
-    if (files.length === 0) return;
+    if (picked.length === 0) return;
     const run = this.run;
+    const files = picked.map((p) => p.file);
     this.picked = files;
     this.patch({ phase: 'hashing', picked: files.length, bytesPicked: totalSize(files) });
     const hashes = await this.hashEach(run, files, () => true);
     if (hashes === undefined) return;
-    this.manifest = manifestOf(files, hashes);
+    this.manifest = manifestOf(picked, hashes);
     this.unreadable = files.length - this.manifest.length;
     await this.check(run);
   }
@@ -279,8 +278,9 @@ export class UploadEngine {
    * A reloaded page: the same photos picked again; files whose hash the job's offsets list as done are
    * skipped, the rest resume from their offsets, and finish is posted once all it can send has gone.
    */
-  async resume(jobId: number, files: readonly File[]): Promise<void> {
+  async resume(jobId: number, picked: readonly PickedFile[]): Promise<void> {
     if (this.current.phase !== 'paused' || this.current.jobId !== jobId) return;
+    const files = picked.map((p) => p.file);
     const remembered = rememberedJob(this.storage);
     const wanted = remembered?.jobId === jobId ? remembered.files : [];
     const run = this.restart();

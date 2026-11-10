@@ -2126,6 +2126,14 @@ the check records.
 - "Upload photos…" at the head of the Dashboard's device list opens the upload panel in the page.
   "Choose photos…" picks photos, videos and audio, RAW files included; "Choose a folder…" picks a folder,
   on browsers that can (desktop ones), and is not shown on the others.
+- Drag and drop: the whole panel is a drop zone. Drop photos, or a whole folder from the file manager, and
+  a blue ring shows while they are over the panel. A dropped folder is walked into its sub-folders and
+  keeps its paths (`Trip/100CANON/IMG_0001.CR3`), exactly as "Choose a folder…" does; hidden files and
+  folders (a name starting with `.`) are left out. A drop is a pick: it resumes a paused upload that
+  waits for its photos, and it is ignored while an upload runs. Browsers that cannot walk a dropped
+  folder (no `webkitGetAsEntry`; all current desktop browsers have it) take dropped files but ignore a
+  dropped folder and say `Dropped folders are not supported in this browser; use the folder button
+  instead.`
 - The uploader belongs to the app, not the Dashboard: moving between Dashboard, Jobs and Cards does
   not stop it. While it runs, a line under the top bar reads `Uploading · 118/203 · 4.2 MB/s` and
   links to the Dashboard.

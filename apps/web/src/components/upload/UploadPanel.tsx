@@ -4,11 +4,13 @@ import { DEFAULT_EXTENSIONS } from '@aim/core/settings';
 import { UPLOAD_VOLUME_PREFIX } from '@aim/core/upload';
 import type { UploadCheck } from '@aim/core/upload';
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
-import type { ChangeEvent, ReactElement, RefObject } from 'react';
+import type { ChangeEvent, DragEvent, ReactElement, RefObject } from 'react';
 import { formatBytes } from '../../lib/format.ts';
 import type { ExporterRef } from '../../lib/types.ts';
 import { isBusy } from '../../lib/upload/engine.ts';
 import type { EngineState, UploadCard, UploadEngine } from '../../lib/upload/engine.ts';
+import { foldersUnsupported, pickedFromFiles, walkDropped } from '../../lib/upload/entries.ts';
+import type { Dropped, PickedFile } from '../../lib/upload/entries.ts';
 import { deviceLabel } from '../../lib/upload/label.ts';
 import { Button } from '../ui/Button.tsx';
 import { ExporterChecklist } from '../ui/ExporterChecklist.tsx';
@@ -20,6 +22,14 @@ const KEEP_OPEN = 'Keep this page open and your device awake until the upload fi
 const RESUME_PROMPT = 'Pick the same photos again to resume; what already arrived is kept.';
 const CARDS_UNREAD = "The device list could not be read; uploading as this browser's own device.";
 const MONO = 'font-mono text-sm';
+/** R669: a browser without `webkitGetAsEntry` cannot walk a dropped folder. */
+const FOLDERS_UNSUPPORTED = 'Dropped folders are not supported in this browser; use the folder button instead.';
+const DROP_UNREADABLE = 'The dropped items could not be read.';
+const DROP_EMPTY = 'Nothing to upload was found in what was dropped.';
+const DROP_TOO_LATE = 'An upload started while the folder was being read; drop it again when it is done.';
+const BORDER = 'border-zinc-300 dark:border-zinc-700';
+/** The panel while files are dragged over it: a blue ring and border, in the one accent. */
+const BORDER_DROPPING = 'border-blue-600 ring-2 ring-blue-600 dark:border-blue-400 dark:ring-blue-400';
 /** The "Upload as" value of a new card; a browser id is 32 hex, so it never collides. */
 const NEW_DEVICE = 'new';
 /** The panel still shows an upload that has ended: done or failed, its job named until Clear or a new pick. */
@@ -45,6 +55,21 @@ const canPickFolders = (): boolean => 'webkitdirectory' in HTMLInputElement.prot
 const cannotPickFolders = (): boolean => false;
 
 type ButtonRef = RefObject<HTMLButtonElement | null>;
+
+/**
+ * What a drop says beside the panel, if anything: R669's sentence for a folder this browser cannot walk,
+ * and how many entries could not be read (all of them: that nothing could be), else that nothing was found.
+ */
+function dropNoteOf(unsupported: boolean, { files, unreadable }: Dropped): string | undefined {
+  const notes: string[] = [];
+  if (unsupported) notes.push(FOLDERS_UNSUPPORTED);
+  if (unreadable > 0) notes.push(files.length === 0 ? DROP_UNREADABLE : `${filesCount(unreadable)} could not be read and will not be sent.`);
+  if (notes.length === 0 && files.length === 0) notes.push(DROP_EMPTY);
+  return notes.length === 0 ? undefined : notes.join(' ');
+}
+
+/** Files, not text or a link, are being dragged. */
+const draggingFiles = (e: DragEvent<HTMLElement>): boolean => Array.from(e.dataTransfer.types).includes('Files');
 
 /** The focus is on nothing: on the page's body, where it falls when the focused control is removed. */
 const focusLost = (): boolean => document.activeElement === null || document.activeElement === document.body;
@@ -171,7 +196,7 @@ function CardChooser({
 }
 
 /** "Choose photos…" and, where the browser can, "Choose a folder…": buttons that open hidden file inputs. */
-function Pickers({ onPick }: Readonly<{ onPick(files: File[]): void }>): ReactElement {
+function Pickers({ onPick }: Readonly<{ onPick(files: PickedFile[]): void }>): ReactElement {
   const photos = useRef<HTMLInputElement>(null);
   const folder = useRef<HTMLInputElement>(null);
   const folders = useSyncExternalStore(neverChanges, canPickFolders, cannotPickFolders);
@@ -179,7 +204,7 @@ function Pickers({ onPick }: Readonly<{ onPick(files: File[]): void }>): ReactEl
   function picked(e: ChangeEvent<HTMLInputElement>): void {
     const files = Array.from(e.target.files ?? []);
     e.target.value = ''; // so picking the same files again is a change again
-    if (files.length > 0) onPick(files);
+    if (files.length > 0) onPick(pickedFromFiles(files));
   }
 
   return (
@@ -346,9 +371,57 @@ export function UploadPanel({ cards, exporters, cardsUnread = false }: Readonly<
   const repick = awaitsRepick(state);
   const focus = useFocusAfterRetry(state);
 
-  function pick(files: File[]): void {
-    if (repick && state.jobId !== undefined) void engine.resume(state.jobId, files);
+  const [dropping, setDropping] = useState(false);
+  const [dropNote, setDropNote] = useState<string | undefined>(undefined);
+  const pickable = !running || repick;
+
+  // The note belongs to the pick it came with: a Start, a Cancel or a Clear (the picked files going) ends it.
+  const pickedBefore = useRef(state.picked);
+  useEffect(() => {
+    const before = pickedBefore.current;
+    pickedBefore.current = state.picked;
+    if (running || (before > 0 && state.picked === 0)) setDropNote(undefined);
+  }, [running, state.picked]);
+
+  /** Picks `files` by the engine's state NOW: a drop's walk can take long, and the state may have moved on meanwhile. */
+  function pick(files: PickedFile[]): void {
+    const now = engine.state;
+    setDropNote(undefined);
+    if (awaitsRepick(now) && now.jobId !== undefined) void engine.resume(now.jobId, files);
+    else if (isBusy(now)) setDropNote(DROP_TOO_LATE);
     else void engine.pick(files);
+  }
+
+  function dragOver(e: DragEvent<HTMLElement>): void {
+    if (!draggingFiles(e)) return;
+    e.preventDefault(); // the browser would open the file in this tab otherwise
+    e.dataTransfer.dropEffect = pickable ? 'copy' : 'none';
+    setDropping(pickable);
+  }
+
+  function dragLeave(e: DragEvent<HTMLElement>): void {
+    if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return; // onto a child
+    setDropping(false);
+  }
+
+  /** The drop's items are read before any wait: the browser empties the list when this handler returns. */
+  function drop(e: DragEvent<HTMLElement>): void {
+    if (!draggingFiles(e)) return;
+    e.preventDefault();
+    setDropping(false);
+    if (!pickable) return;
+    const { items } = e.dataTransfer;
+    const unsupported = foldersUnsupported(items);
+    const walked = walkDropped(items);
+    setDropNote(undefined);
+    void walked.then(
+      (dropped) => {
+        if (dropped.files.length > 0) pick(dropped.files);
+        const note = dropNoteOf(unsupported, dropped);
+        if (note !== undefined) setDropNote((late) => late === undefined ? note : `${note} ${late}`);
+      },
+      () => setDropNote(DROP_UNREADABLE),
+    );
   }
 
   function retry(): void {
@@ -359,7 +432,10 @@ export function UploadPanel({ cards, exporters, cardsUnread = false }: Readonly<
   return (
     <section
       aria-labelledby={headingId}
-      className="flex flex-col gap-2 rounded-sm border border-zinc-300 bg-zinc-50 p-3 dark:border-zinc-700 dark:bg-zinc-900"
+      className={`flex flex-col gap-2 rounded-sm border bg-zinc-50 p-3 dark:bg-zinc-900 ${dropping ? BORDER_DROPPING : BORDER}`}
+      onDragOver={dragOver}
+      onDragLeave={dragLeave}
+      onDrop={drop}
     >
       <div className="flex items-center gap-2">
         <h2 id={headingId} className="font-semibold">
@@ -371,7 +447,8 @@ export function UploadPanel({ cards, exporters, cardsUnread = false }: Readonly<
       </div>
       <CardChooser cards={cards} engine={engine} card={state.card} disabled={running} ended={hasEnded(state)} />
       {cardsUnread && <p className={HINT}>{CARDS_UNREAD}</p>}
-      {(!running || repick) && <Pickers onPick={pick} />}
+      {pickable && <Pickers onPick={pick} />}
+      {pickable && <p className={HINT}>Or drop photos or a folder anywhere on this panel.</p>}
       <Summary state={state} />
       {state.phase === 'checked' && (
         <ExportersLine
@@ -382,6 +459,11 @@ export function UploadPanel({ cards, exporters, cardsUnread = false }: Readonly<
         />
       )}
       <JobLines state={state} />
+      {dropNote !== undefined && (
+        <p role="alert" className={ERROR}>
+          {dropNote}
+        </p>
+      )}
       <MessageLine state={state} onRetry={retry} tryAgainRef={focus.tryAgain} />
       <p className={WARNING}>{KEEP_OPEN}</p>
       <Actions state={state} engine={engine} startRef={focus.start} />

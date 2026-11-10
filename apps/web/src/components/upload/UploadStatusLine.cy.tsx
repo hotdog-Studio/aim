@@ -1,4 +1,5 @@
 import { UploadEngine } from '../../lib/upload/engine.ts';
+import { pickedFromFiles } from '../../lib/upload/entries.ts';
 import { UploadProvider } from './UploadProvider.tsx';
 import { UploadStatusLine } from './UploadStatusLine.tsx';
 
@@ -40,7 +41,7 @@ describe('<UploadStatusLine>', () => {
   it('shows one mono line linking to the Dashboard while this browser uploads', () => {
     const engine = new UploadEngine({ fetch: fetchStub });
     mountLine(engine);
-    cy.then(() => engine.pick([new File(['abcd'], 'a.jpg'), new File(['efgh'], 'b.jpg')]));
+    cy.then(() => engine.pick(pickedFromFiles([new File(['abcd'], 'a.jpg'), new File(['efgh'], 'b.jpg')])));
     cy.contains('Uploading').should('not.exist');
     cy.then(() => {
       void engine.start();

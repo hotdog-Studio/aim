@@ -1,6 +1,7 @@
 import type { UploadCheck, UploadOffsets } from '@aim/core/upload';
 import type { ExporterRef } from '../../lib/types.ts';
 import { UploadEngine } from '../../lib/upload/engine.ts';
+import { pickedFromFiles } from '../../lib/upload/entries.ts';
 import { deviceLabel } from '../../lib/upload/label.ts';
 import { UploadPanel } from './UploadPanel.tsx';
 import { UploadProvider } from './UploadProvider.tsx';
@@ -32,7 +33,7 @@ const never = (): Promise<Response> => new Promise<Response>(() => undefined);
 interface Call {
   method: string;
   path: string;
-  json?: { card: { id: string; name: string }; exporters?: string[] };
+  json?: { card: { id: string; name: string }; exporters?: string[]; files?: Array<{ relpath: string }> };
 }
 
 interface StubOptions {
@@ -106,6 +107,58 @@ function mountPanel(engine: UploadEngine, cards: Array<{ id: string; label: stri
   );
 }
 
+/** A DataTransfer holding `files`, as a drop from the file manager carries them. */
+function dropOf(...files: File[]): DataTransfer {
+  const transfer = new DataTransfer();
+  for (const file of files) transfer.items.add(file);
+  return transfer;
+}
+
+interface FolderOptions {
+  /** The reader answers only once this settles: a folder that takes long to read. */
+  gate?: Promise<void>;
+  /** Files whose entry cannot be read. */
+  failing?: string[];
+}
+
+/** A dropped folder as the browser's entry API describes it: its files in two reader batches, then empty ones. */
+function folderDrop(name: string, files: File[], opts: FolderOptions = {}): DataTransfer {
+  const entry = (f: File) => ({
+    isFile: true,
+    isDirectory: false,
+    name: f.name,
+    file: (ok: (x: File) => void, fail: (e: Error) => void) => (opts.failing?.includes(f.name) ? fail(new Error('NotReadable')) : ok(f)),
+  });
+  const batches = [files.slice(0, 1).map(entry), files.slice(1).map(entry)];
+  const dir = {
+    isFile: false,
+    isDirectory: true,
+    name,
+    createReader: () => {
+      let next = 0;
+      return {
+        readEntries: (ok: (e: unknown[]) => void) => {
+          const give = () => ok(batches[next++] ?? []);
+          if (opts.gate === undefined) give();
+          else void opts.gate.then(give);
+        },
+      };
+    },
+  };
+  const transfer = dropOf();
+  const items = [{ kind: 'file', getAsFile: () => null, webkitGetAsEntry: () => dir }];
+  Object.defineProperty(transfer, 'items', { value: Object.assign(items, { length: 1 }) });
+  Object.defineProperty(transfer, 'types', { value: ['Files'] });
+  return transfer;
+}
+
+/** Fires a drag event on the panel: Cypress's own triggers cannot carry a DataTransfer through every version. */
+function fire(type: 'dragover' | 'dragleave' | 'drop', transfer: DataTransfer): void {
+  cy.get('section').then(($section) => {
+    $section[0]!.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: transfer }));
+  });
+}
+
 function pickFour(): void {
   cy.get('input[type=file][multiple]').selectFile(FOUR, { force: true });
 }
@@ -149,7 +202,7 @@ describe('<UploadPanel>', () => {
       i === 118 ? new StalledFile(['x'], 'IMG_0118.JPG') : new File([`p${i}`], `IMG_${String(i).padStart(4, '0')}.JPG`),
     );
     cy.then(() => {
-      void engine.pick(files);
+      void engine.pick(pickedFromFiles(files));
     });
     cy.contains('Checking 118/218…').should('be.visible');
     cy.contains(/^218 files · \d+ B$/).should('be.visible');
@@ -278,7 +331,7 @@ describe('<UploadPanel>', () => {
     const aim = stubAim();
     const engine = new UploadEngine({ fetch: aim.fetch });
     mountPanel(engine);
-    cy.then(() => engine.pick([new UnreadableFile(['x'], 'IMG_0001.JPG')]));
+    cy.then(() => engine.pick(pickedFromFiles([new UnreadableFile(['x'], 'IMG_0001.JPG')])));
     cy.get('[role=alert]').should('have.text', '1 file could not be read and will not be sent.');
     cy.contains('button', 'Try again').should('not.exist');
     cy.wrap(aim.calls).should('have.length', 0);
@@ -440,6 +493,203 @@ describe('<UploadPanel>', () => {
     cy.contains('button', 'Clear').should('be.visible');
     cy.contains('button', 'Cancel').should('not.exist');
     cy.contains(KEEP_OPEN).should('be.visible');
+  });
+
+  it('still sends a folder pick under the paths below the folder', () => {
+    const aim = stubAim();
+    mountPanel(new UploadEngine({ fetch: aim.fetch }));
+    const inFolder = new File(['aaaa'], 'a.jpg', { type: 'image/jpeg' });
+    Object.defineProperty(inFolder, 'webkitRelativePath', { value: 'DCIM/100CANON/a.jpg' });
+    cy.get('input[type=file][webkitdirectory]').then(($input) => {
+      const input = $input[0] as HTMLInputElement;
+      input.files = dropOf(inFolder).files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    cy.contains('1 file · 4 B').should('be.visible');
+    cy.wrap(aim.calls).should((calls) => {
+      expect(calls[0]!.json!.files!.map((f) => f.relpath)).to.deep.equal(['DCIM/100CANON/a.jpg']);
+    });
+  });
+
+  describe('dropping onto the panel', () => {
+    const photo = (name: string, text: string) => new File([text], name, { type: 'image/jpeg', lastModified: 1_700_000_000_000 });
+
+    it('rings the panel while files are dragged over it and takes the ring off on leaving', () => {
+      mountPanel(new UploadEngine({ fetch: stubAim().fetch }));
+      cy.get('section').should('not.have.class', 'ring-2');
+      fire('dragover', dropOf(photo('a.jpg', 'aaaa')));
+      cy.get('section').should('have.class', 'ring-2');
+      fire('dragleave', dropOf(photo('a.jpg', 'aaaa')));
+      cy.get('section').should('not.have.class', 'ring-2');
+    });
+
+    it('does not ring the panel for dragged text', () => {
+      mountPanel(new UploadEngine({ fetch: stubAim().fetch }));
+      const text = new DataTransfer();
+      text.setData('text/plain', 'hello');
+      fire('dragover', text);
+      cy.get('section').should('not.have.class', 'ring-2');
+    });
+
+    it('picks the dropped files like the file input does, and the ring goes', () => {
+      const aim = stubAim();
+      mountPanel(new UploadEngine({ fetch: aim.fetch }));
+      fire('dragover', dropOf(photo('a.jpg', 'aaaa')));
+      fire('drop', dropOf(photo('IMG_0001.JPG', 'aaaa'), photo('IMG_0002.JPG', 'bbbb')));
+      cy.get('section').should('not.have.class', 'ring-2');
+      cy.contains('2 files · 8 B').should('be.visible');
+      cy.contains('2 new · 1 already imported · 1.7 GB to send').should('be.visible');
+      cy.wrap(aim.calls).should((calls) => {
+        expect(calls[0]!.json!.files!.map((f) => f.relpath)).to.deep.equal(['IMG_0001.JPG', 'IMG_0002.JPG']);
+      });
+    });
+
+    it("sends a dropped folder's files under paths below the folder's name", () => {
+      const aim = stubAim();
+      mountPanel(new UploadEngine({ fetch: aim.fetch }));
+      fire('drop', folderDrop('Trip', [photo('a.jpg', 'aaaa'), photo('b.jpg', 'bbbb')]));
+      cy.contains('2 files · 8 B').should('be.visible');
+      cy.wrap(aim.calls).should((calls) => {
+        expect(calls[0]!.json!.files!.map((f) => f.relpath)).to.deep.equal(['Trip/a.jpg', 'Trip/b.jpg']);
+      });
+    });
+
+    it('resumes a paused upload from the dropped files, as picking them does', () => {
+      localStorage.setItem(KEY, JSON.stringify({ id: OWN, cardId: OWN, job: { jobId: 7, files: [[0, 'd'.repeat(32), 4]] } }));
+      const aim = stubAim({ offsets: { files: [{ n: 0, offset: 0, done: false }] } });
+      mountPanel(new UploadEngine({ fetch: aim.fetch }));
+      cy.contains(RESUME).should('be.visible');
+      fire('drop', dropOf(photo('a.jpg', 'aaaa')));
+      cy.contains('None of these files are in the paused upload; pick the same photos again.').should('be.visible');
+    });
+
+    it('ignores a drop while an upload runs', () => {
+      const aim = stubAim();
+      mountPanel(new UploadEngine({ fetch: aim.fetch }));
+      pickFour();
+      cy.contains('button', 'Start upload').click();
+      cy.contains('button', 'Cancel').should('be.visible');
+      fire('dragover', dropOf(photo('a.jpg', 'aaaa')));
+      cy.get('section').should('not.have.class', 'ring-2');
+      fire('drop', dropOf(photo('a.jpg', 'aaaa')));
+      cy.contains('4 files · 16 B').should('be.visible');
+      cy.wrap(aim.calls).should((calls) => {
+        expect(calls.filter((c) => c.path === '/api/uploads/check')).to.have.length(1);
+      });
+    });
+
+    it('says when a drop held nothing to upload', () => {
+      mountPanel(new UploadEngine({ fetch: stubAim().fetch }));
+      fire('drop', folderDrop('Empty', []));
+      cy.get('[role=alert]').should('have.text', 'Nothing to upload was found in what was dropped.');
+    });
+
+    it('picks the files it could read and says how many it could not', () => {
+      const aim = stubAim();
+      mountPanel(new UploadEngine({ fetch: aim.fetch }));
+      fire('drop', folderDrop('Trip', [photo('a.jpg', 'aaaa'), photo('b.jpg', 'bbbb'), photo('c.jpg', 'cccc')], { failing: ['b.jpg'] }));
+      cy.contains('2 files · 8 B').should('be.visible');
+      cy.get('[role=alert]').should('have.text', '1 file could not be read and will not be sent.');
+      cy.wrap(aim.calls).should((calls) => {
+        expect(calls[0]!.json!.files!.map((f) => f.relpath)).to.deep.equal(['Trip/a.jpg', 'Trip/c.jpg']);
+      });
+    });
+
+    it('says the drop could not be read when nothing in it could', () => {
+      const aim = stubAim();
+      mountPanel(new UploadEngine({ fetch: aim.fetch }));
+      fire('drop', folderDrop('Trip', [photo('a.jpg', 'aaaa'), photo('b.jpg', 'bbbb')], { failing: ['a.jpg', 'b.jpg'] }));
+      cy.get('[role=alert]').should('have.text', 'The dropped items could not be read.');
+      cy.contains('Nothing picked yet.').should('be.visible');
+      cy.wrap(aim.calls).should('have.length', 0);
+    });
+
+    it('refuses a folder of more than 10,000 files with the cap message', () => {
+      const aim = stubAim();
+      mountPanel(new UploadEngine({ fetch: aim.fetch }));
+      const many = Array.from({ length: 10_005 }, (_, i) => photo(`f${i}.jpg`, 'x'));
+      fire('drop', folderDrop('Big', many));
+      cy.get('[role=alert]').should('have.text', 'Pick at most 10,000 files at a time');
+      cy.contains('Nothing picked yet.').should('be.visible');
+      cy.wrap(aim.calls).should('have.length', 0);
+    });
+
+    it('says so when an upload started while a dropped folder was being read, instead of losing the drop', () => {
+      const aim = stubAim();
+      mountPanel(new UploadEngine({ fetch: aim.fetch }));
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      fire('drop', folderDrop('Trip', [photo('a.jpg', 'aaaa')], { gate }));
+      pickFour();
+      cy.contains('button', 'Start upload').click();
+      cy.contains('button', 'Cancel').should('be.visible');
+      cy.then(() => release());
+      cy.get('[role=alert]').should(
+        'have.text',
+        'An upload started while the folder was being read; drop it again when it is done.',
+      );
+      cy.contains('4 files · 16 B').should('be.visible');
+      cy.wrap(aim.calls).should((calls) => {
+        expect(calls.filter((c) => c.path === '/api/uploads/check')).to.have.length(1);
+      });
+    });
+
+    describe('in a browser without webkitGetAsEntry (R669)', () => {
+      let descriptor: PropertyDescriptor | undefined;
+
+      beforeEach(() => {
+        descriptor = Object.getOwnPropertyDescriptor(DataTransferItem.prototype, 'webkitGetAsEntry');
+        Reflect.deleteProperty(DataTransferItem.prototype, 'webkitGetAsEntry');
+      });
+
+      afterEach(() => {
+        if (descriptor !== undefined) Object.defineProperty(DataTransferItem.prototype, 'webkitGetAsEntry', descriptor);
+      });
+
+      it('ignores a dropped folder and says to use the folder button, while plain files still pick', () => {
+        const aim = stubAim();
+        mountPanel(new UploadEngine({ fetch: aim.fetch }));
+        expect('webkitGetAsEntry' in DataTransferItem.prototype).to.equal(false);
+        fire('drop', dropOf(new File([], 'Trip'), photo('IMG_0001.JPG', 'aaaa')));
+        cy.get('[role=alert]').should(
+          'have.text',
+          'Dropped folders are not supported in this browser; use the folder button instead.',
+        );
+        cy.contains('1 file · 4 B').should('be.visible');
+        cy.wrap(aim.calls).should((calls) => {
+          expect(calls[0]!.json!.files!.map((f) => f.relpath)).to.deep.equal(['IMG_0001.JPG']);
+        });
+      });
+
+      it('picks nothing from a drop of only a folder', () => {
+        const aim = stubAim();
+        mountPanel(new UploadEngine({ fetch: aim.fetch }));
+        fire('drop', dropOf(new File([], 'Trip')));
+        cy.get('[role=alert]').should('contain.text', 'Dropped folders are not supported');
+        cy.contains('Nothing picked yet.').should('be.visible');
+        cy.wrap(aim.calls).should('have.length', 0);
+      });
+
+      it('takes its note away when the upload starts', () => {
+        mountPanel(new UploadEngine({ fetch: stubAim().fetch }));
+        fire('drop', dropOf(new File([], 'Trip'), photo('IMG_0001.JPG', 'aaaa')));
+        cy.get('[role=alert]').should('contain.text', 'Dropped folders are not supported');
+        cy.contains('button', 'Start upload').should('be.enabled').click();
+        cy.contains('button', 'Cancel').should('be.visible');
+        cy.get('[role=alert]').should('not.exist');
+      });
+
+      it('takes its note away when the pick is cancelled', () => {
+        mountPanel(new UploadEngine({ fetch: stubAim().fetch }));
+        fire('drop', dropOf(new File([], 'Trip'), photo('IMG_0001.JPG', 'aaaa')));
+        cy.get('[role=alert]').should('contain.text', 'Dropped folders are not supported');
+        cy.contains('button', 'Cancel').click();
+        cy.get('[role=alert]').should('not.exist');
+        cy.contains('Nothing picked yet.').should('be.visible');
+      });
+    });
   });
 
   describe('where the browser cannot pick folders', () => {

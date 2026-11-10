@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { browserIdentity, rememberJob, rememberedJob } from './browser.ts';
 import { CHUNK_BYTES, PARALLEL_FILES, QUEUE_POLL_MS, RETRY_MS, UploadEngine } from './engine.ts';
 import type { EngineDeps, EngineState } from './engine.ts';
+import type { PickedFile } from './entries.ts';
 import { hashFile } from './hash.ts';
 import { Transfer } from './transfer.ts';
 
@@ -45,6 +46,9 @@ function photo(name: string, size: number, opts: { seed?: number; relpath?: stri
   if (opts.relpath !== undefined) Object.defineProperty(file, 'webkitRelativePath', { value: opts.relpath });
   return file;
 }
+
+/** Files as the pickers hand them to the engine: the relpath a folder pick reports, else the name. */
+const picked = (files: readonly File[]): PickedFile[] => files.map((file) => ({ file, relpath: file.webkitRelativePath || file.name }));
 
 /** One request as the fake saw it: the JSON body, or a chunk's range, size and type. */
 interface Call {
@@ -242,7 +246,7 @@ describe('UploadEngine: picking and the check', () => {
     const a = photo('a.jpg', 10, { relpath: 'DCIM/100MSDCF/a.jpg', lastModified: 1_700_000_000_000 });
     const b = photo('b.heic', 20, { lastModified: 1_700_000_001_000 });
 
-    await engine.pick([a, b]);
+    await engine.pick(picked([a, b]));
 
     expect(states.filter((s) => s.phase === 'hashing').map((s) => s.hashed)).toEqual([0, 1, 2]);
     expect(aim.log()).toEqual(['POST /api/uploads/check']);
@@ -266,10 +270,21 @@ describe('UploadEngine: picking and the check', () => {
     expect(engine.state.message).toBeUndefined();
   });
 
+  it('sends each picked file under the relpath it was given, not under one the File itself reports (a dropped folder)', async () => {
+    const aim = new FakeAim();
+    const engine = engineOf(aim);
+    await engine.pick([
+      { file: photo('a.jpg', 10), relpath: 'Trip/100CANON/a.jpg' },
+      { file: photo('b.jpg', 20, { relpath: 'Other/b.jpg' }), relpath: 'Trip/b.jpg' },
+    ]);
+    const body = aim.calls[0]!.json as unknown as { files: Array<{ relpath: string }> };
+    expect(body.files.map((f) => f.relpath)).toEqual(['Trip/100CANON/a.jpg', 'Trip/b.jpg']);
+  });
+
   it('refuses more than 10,000 files with the cap message and sends nothing', async () => {
     const aim = new FakeAim();
     const engine = engineOf(aim);
-    await engine.pick(Array.from({ length: 10_001 }, (_, i) => new File([], `f${i}.jpg`)));
+    await engine.pick(picked(Array.from({ length: 10_001 }, (_, i) => new File([], `f${i}.jpg`))));
     expect(engine.state).toMatchObject({ phase: 'idle', picked: 0, message: 'Pick at most 10,000 files at a time' });
     expect(aim.calls).toEqual([]);
   });
@@ -277,7 +292,7 @@ describe('UploadEngine: picking and the check', () => {
   it('checks again with another card or an exporter override', async () => {
     const aim = new FakeAim();
     const engine = engineOf(aim);
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
     await engine.setExporters(['nas']);
     const other = { id: 'b'.repeat(32), name: 'iPhone · Safari', isNew: false };
     await engine.setCard(other);
@@ -296,7 +311,7 @@ describe('UploadEngine: picking and the check', () => {
     const aim = new FakeAim();
     const engine = engineOf(aim);
     await engine.setExporters(['nas']);
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
     expect(aim.calls).toHaveLength(1);
     expect(aim.calls[0]!.json).toMatchObject({ exporters: ['nas'] });
   });
@@ -308,7 +323,7 @@ describe('UploadEngine: picking and the check', () => {
     vi.spyOn(unreadable, 'slice').mockImplementation(
       () => ({ arrayBuffer: () => Promise.reject(new Error('NotReadableError')) }) as unknown as Blob,
     );
-    await engine.pick([unreadable, photo('b.jpg', 20)]);
+    await engine.pick(picked([unreadable, photo('b.jpg', 20)]));
     expect(aim.calls[0]!.json!.files.map((f) => f.n)).toEqual([1]);
     expect(engine.state).toMatchObject({ phase: 'checked', message: '1 file could not be read and will not be sent.' });
   });
@@ -317,7 +332,7 @@ describe('UploadEngine: picking and the check', () => {
     const aim = new FakeAim();
     aim.once.push({ when: () => true, answer: () => reply(503, { error: 'Import service restarting' }) });
     const engine = engineOf(aim);
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
     expect(engine.state).toMatchObject({ phase: 'idle', picked: 1, message: 'Import service restarting', checkRefused: true });
     expect(engine.state.check).toBeUndefined();
   });
@@ -326,7 +341,7 @@ describe('UploadEngine: picking and the check', () => {
     const aim = new FakeAim();
     aim.once.push({ when: () => true, answer: () => reply(503, { error: 'Import service restarting' }) });
     const engine = engineOf(aim);
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
 
     await engine.retryCheck();
 
@@ -340,7 +355,7 @@ describe('UploadEngine: picking and the check', () => {
     const refused = { when: () => true, answer: () => reply(401, { error: 'Unauthorized' }) };
     aim.once.push(refused, { ...refused });
     const engine = engineOf(aim);
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
 
     await engine.retryCheck();
 
@@ -351,7 +366,7 @@ describe('UploadEngine: picking and the check', () => {
     const aim = new FakeAim();
     aim.once.push({ when: () => true, answer: () => reply(503, { error: 'Import service restarting' }) });
     const engine = engineOf(aim);
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
 
     await engine.cancel();
 
@@ -366,9 +381,9 @@ describe('UploadEngine: picking and the check', () => {
       () => ({ arrayBuffer: () => Promise.reject(new Error('NotReadableError')) }) as unknown as Blob,
     );
     await engine.retryCheck(); // nothing picked
-    await engine.pick([unreadable]); // idle with a note: nothing could be read, so nothing to check
+    await engine.pick(picked([unreadable])); // idle with a note: nothing could be read, so nothing to check
     await engine.retryCheck();
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
     await engine.retryCheck(); // checked already
 
     expect(engine.state).toMatchObject({ phase: 'checked', checkRefused: false });
@@ -380,7 +395,7 @@ describe('UploadEngine: picking and the check', () => {
     aim.send = [];
     const engine = engineOf(aim);
     await engine.start();
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
     await engine.start();
     expect(aim.log()).toEqual(['POST /api/uploads/check']);
     expect(engine.state.phase).toBe('checked');
@@ -396,7 +411,7 @@ describe('UploadEngine: sending', () => {
     const engine = engineOf(aim, storage);
     const small = photo('small.jpg', 5 * MiB);
     const big = photo('big.mov', 9 * MiB);
-    await engine.pick([small, big]);
+    await engine.pick(picked([small, big]));
     const states = record(engine);
 
     const started = engine.start();
@@ -443,7 +458,7 @@ describe('UploadEngine: sending', () => {
       },
     });
     const engine = engineOf(aim);
-    await engine.pick([photo('big.mov', 9 * MiB)]);
+    await engine.pick(picked([photo('big.mov', 9 * MiB)]));
     const states = record(engine);
     await engine.start();
 
@@ -465,7 +480,7 @@ describe('UploadEngine: sending', () => {
       },
     });
     const engine = engineOf(aim);
-    await engine.pick([photo('big.mov', 9 * MiB)]);
+    await engine.pick(picked([photo('big.mov', 9 * MiB)]));
 
     const started = engine.start();
     await until(() => engine.state.phase === 'paused');
@@ -490,7 +505,7 @@ describe('UploadEngine: sending', () => {
     aim.once.push({ when: isPut(0), answer: () => reply(502, { error: 'Bad gateway' }) });
     aim.once.push({ when: (c) => c.method === 'GET' && aim.calls.length > 4, answer: () => new TypeError('fetch failed') });
     const engine = engineOf(aim);
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
 
     const started = engine.start();
     await until(() => engine.state.phase === 'paused');
@@ -515,7 +530,7 @@ describe('UploadEngine: sending', () => {
     aim.once.push(badGateway, { ...badGateway }, { ...badGateway });
     aim.once.push({ when: (c) => isPut(0)(c) && c.range === 'bytes 8388608-9437183/9437184', answer: () => reply(502, { error: 'Bad gateway' }) });
     const engine = engineOf(aim);
-    await engine.pick([photo('big.mov', 9 * MiB)]);
+    await engine.pick(picked([photo('big.mov', 9 * MiB)]));
 
     const started = engine.start();
     await until(() => engine.state.phase === 'paused');
@@ -538,7 +553,7 @@ describe('UploadEngine: sending', () => {
   it('never goes back to receiving when Cancel lands right after the offsets answered (R266)', async () => {
     const aim = new FakeAim();
     const engine = engineOf(aim);
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
     const steps = Transfer.prototype as unknown as Steps;
     const askOffsets = steps.receivingOffsets;
     vi.spyOn(steps, 'receivingOffsets').mockImplementation(async function (this: Transfer, attempt) {
@@ -560,7 +575,7 @@ describe('UploadEngine: sending', () => {
     const aim = new FakeAim();
     aim.once.push({ when: isPut(0), answer: () => new TypeError('fetch failed') });
     const engine = engineOf(aim);
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
     const steps = Transfer.prototype as unknown as Steps;
     const reconnect = steps.reconnect;
     vi.spyOn(steps, 'reconnect').mockImplementation(async function (this: Transfer, attempt) {
@@ -586,7 +601,7 @@ describe('UploadEngine: sending', () => {
     const aim = new FakeAim();
     aim.once.push({ when: (c) => c.path.endsWith('/finish'), answer: () => new TypeError('fetch failed') });
     const engine = engineOf(aim);
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
 
     const started = engine.start();
     await until(() => aim.log().includes(FINISH));
@@ -605,7 +620,7 @@ describe('UploadEngine: sending', () => {
     aim.once.push(unavailable, { ...unavailable });
     const storage = memoryStorage();
     const engine = engineOf(aim, storage);
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
 
     const started = engine.start();
     await until(() => aim.log().includes(FINISH));
@@ -621,7 +636,7 @@ describe('UploadEngine: sending', () => {
     const aim = new FakeAim();
     aim.mismatches.set(0, 1);
     const engine = engineOf(aim);
-    await engine.pick([photo('a.jpg', 5 * MiB)]);
+    await engine.pick(picked([photo('a.jpg', 5 * MiB)]));
     await engine.start();
     expect(aim.ranges(0)).toEqual(['bytes 0-5242879/5242880', 'bytes 0-5242879/5242880']);
     expect(engine.state).toMatchObject({ phase: 'done', filesDone: 1 });
@@ -632,7 +647,7 @@ describe('UploadEngine: sending', () => {
     const aim = new FakeAim();
     aim.mismatches.set(0, 2);
     const engine = engineOf(aim);
-    await engine.pick([photo('a.jpg', 10), photo('b.jpg', 20)]);
+    await engine.pick(picked([photo('a.jpg', 10), photo('b.jpg', 20)]));
     await engine.start();
     expect(aim.ranges(0)).toEqual(['bytes 0-9/10', 'bytes 0-9/10']);
     expect(aim.ranges(1)).toEqual(['bytes 0-19/20']);
@@ -650,7 +665,7 @@ describe('UploadEngine: sending', () => {
     const refused = { when: isPut(0), answer: () => reply(416, { error: 'Content-Range total does not match', offset: 0 }) };
     aim.once.push(refused, { ...refused });
     const engine = engineOf(aim);
-    await engine.pick([photo('a.jpg', 10), photo('b.jpg', 20)]);
+    await engine.pick(picked([photo('a.jpg', 10), photo('b.jpg', 20)]));
     await engine.start();
     expect(aim.ranges(0)).toEqual(['bytes 0-9/10', 'bytes 0-9/10']);
     expect(aim.ranges(1)).toEqual(['bytes 0-19/20']);
@@ -665,7 +680,7 @@ describe('UploadEngine: sending', () => {
   it('sends no chunk for an empty file, counts it as sent and still finishes', async () => {
     const aim = new FakeAim();
     const engine = engineOf(aim);
-    await engine.pick([new File([], 'empty.jpg'), photo('b.jpg', 20)]);
+    await engine.pick(picked([new File([], 'empty.jpg'), photo('b.jpg', 20)]));
     await engine.start();
     expect(aim.calls.filter(isPut(0))).toEqual([]);
     expect(aim.log().slice(2)).toEqual([OFFSETS, put(1, '0-19/20'), FINISH]);
@@ -678,7 +693,7 @@ describe('UploadEngine: sending', () => {
     aim.once.push({ when: isPut(0), answer: () => reply(401, { error: 'Unauthorized' }) });
     const storage = memoryStorage();
     const engine = engineOf(aim, storage);
-    await engine.pick([photo('small.jpg', 5 * MiB), photo('big.mov', 9 * MiB)]);
+    await engine.pick(picked([photo('small.jpg', 5 * MiB), photo('big.mov', 9 * MiB)]));
     let callsWhenSignedOut = 0;
     engine.subscribe((s) => {
       if (s.message === SIGNED_OUT && callsWhenSignedOut === 0) callsWhenSignedOut = aim.calls.length;
@@ -704,7 +719,7 @@ describe('UploadEngine: sending', () => {
     aim.once.push({ when, answer: () => reply(403, { error: 'CSRF token mismatch' }) });
     const storage = memoryStorage();
     const engine = engineOf(aim, storage);
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
 
     await engine.start();
 
@@ -718,7 +733,7 @@ describe('UploadEngine: sending', () => {
     const aim = new FakeAim();
     aim.once.push({ when: (c) => c.path === '/api/uploads', answer: () => reply(403, { error: 'CSRF token mismatch' }) });
     const engine = engineOf(aim);
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
 
     await engine.start();
 
@@ -732,7 +747,7 @@ describe('UploadEngine: sending', () => {
     aim.once.push({ when: isPut(0), answer: () => reply(404, { error: 'Not found' }) });
     const storage = memoryStorage();
     const engine = engineOf(aim, storage);
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
     await engine.start();
     await vi.advanceTimersByTimeAsync(60_000);
 
@@ -753,7 +768,7 @@ describe('UploadEngine: sending', () => {
     });
     const storage = memoryStorage();
     const engine = engineOf(aim, storage);
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
 
     const started = engine.start();
     await until(() => aim.calls.some(isPut(0)));
@@ -788,7 +803,7 @@ describe('UploadEngine: sending', () => {
       },
     });
     const engine = engineOf(aim);
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
 
     const started = engine.start();
     await until(() => engine.state.phase === 'paused');
@@ -814,7 +829,7 @@ describe('UploadEngine: sending', () => {
       },
     });
     const engine = engineOf(aim);
-    await engine.pick([photo('a.jpg', 10), photo('b.jpg', 20)]);
+    await engine.pick(picked([photo('a.jpg', 10), photo('b.jpg', 20)]));
 
     const started = engine.start();
     await until(() => aim.calls.some(isPut(1)));
@@ -842,7 +857,7 @@ describe('UploadEngine: sending', () => {
       },
     });
     const engine = engineOf(aim);
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
 
     const started = engine.start();
     await until(() => aim.calls.some(isPut(0)));
@@ -872,7 +887,7 @@ describe('UploadEngine: sending', () => {
       },
     });
     const engine = engineOf(aim);
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
 
     const started = engine.start();
     await until(() => engine.state.phase === 'paused');
@@ -899,7 +914,7 @@ describe('UploadEngine: sending', () => {
     });
     aim.once.push({ when: isPut(1), answer: notReceiving }, { when: isPut(2), answer: notReceiving });
     const engine = engineOf(aim);
-    await engine.pick([photo('a.jpg', 10), photo('b.jpg', 20), photo('c.jpg', 30)]);
+    await engine.pick(picked([photo('a.jpg', 10), photo('b.jpg', 20), photo('c.jpg', 30)]));
 
     const started = engine.start();
     await until(() => aim.calls.some(isPut(1)));
@@ -918,7 +933,7 @@ describe('UploadEngine: sending', () => {
       aim.once.push({ when: isPut(0), answer: () => reply(409, { error: 'A chunk of a.jpg is already arriving' }) });
     }
     const engine = engineOf(aim);
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
 
     const started = engine.start();
     await until(() => aim.calls.some(isPut(0)));
@@ -941,7 +956,7 @@ describe('UploadEngine: sending', () => {
       },
     });
     const engine = engineOf(aim);
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
 
     const started = engine.start();
     await until(() => engine.state.phase === 'queued' && aim.calls.length === 5);
@@ -965,7 +980,7 @@ describe('UploadEngine: sending', () => {
     const aim = new FakeAim();
     arrange(aim);
     const engine = engineOf(aim);
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
     await engine.start();
     expect(engine.state).toMatchObject({ phase, jobId: JOB });
     const states = record(engine);
@@ -984,7 +999,7 @@ describe('UploadEngine: sending', () => {
     aim.clock = { t: 0 };
     const clock = aim.clock;
     const engine = engineOf(aim, memoryStorage(), { now: () => clock.t });
-    await engine.pick([photo('a.jpg', 5 * MiB)]);
+    await engine.pick(picked([photo('a.jpg', 5 * MiB)]));
     await engine.start();
     expect(engine.state).toMatchObject({ phase: 'done', filesDone: 1, bytesSent: 5 * MiB });
 
@@ -1004,7 +1019,7 @@ describe('UploadEngine: sending', () => {
       answer: () => reply(409, { error: 'An upload from this device is already running' }),
     });
     const engine = engineOf(aim);
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
     await engine.start();
     expect(engine.state).toMatchObject({ phase: 'checked', message: 'An upload from this device is already running' });
     expect(engine.state.jobId).toBeUndefined();
@@ -1018,7 +1033,7 @@ describe('UploadEngine: sending', () => {
     aim.clock = { t: 0 };
     const clock = aim.clock;
     const engine = engineOf(aim, memoryStorage(), { now: () => clock.t });
-    await engine.pick([photo('a.jpg', 5 * MiB)]);
+    await engine.pick(picked([photo('a.jpg', 5 * MiB)]));
     const states = record(engine);
     await engine.start();
     // One 5 MiB chunk answered a second after the job began receiving.
@@ -1032,7 +1047,7 @@ describe('UploadEngine: cancel', () => {
     aim.once.push({ when: isPut(0), answer: stalled });
     const storage = memoryStorage();
     const engine = engineOf(aim, storage);
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
     const started = engine.start();
     await until(() => aim.calls.some(isPut(0)));
 
@@ -1048,7 +1063,7 @@ describe('UploadEngine: cancel', () => {
   it('drops the picked files without a request when no job exists', async () => {
     const aim = new FakeAim();
     const engine = engineOf(aim);
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
     await engine.cancel();
     expect(aim.log()).toEqual(['POST /api/uploads/check']);
     expect(engine.state).toMatchObject({ phase: 'idle', picked: 0 });
@@ -1066,7 +1081,7 @@ describe('UploadEngine: cancel', () => {
         }),
     });
     const engine = engineOf(aim);
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
     const started = engine.start();
     await until(() => answerCreate !== undefined);
     await engine.cancel();
@@ -1108,7 +1123,7 @@ describe('UploadEngine: resuming after a reload (R250)', () => {
       check: { send: [0, 1] },
     });
 
-    await engine.resume(JOB, [sameSize, photo('note.txt', 3), big, small]);
+    await engine.resume(JOB, picked([sameSize, photo('note.txt', 3), big, small]));
 
     expect(aim.log().slice(1)).toEqual([OFFSETS, put(1, '8388608-9437183/9437184'), FINISH]);
     expect(engine.state).toMatchObject({ phase: 'done', picked: 4, hashed: 4, filesDone: 2 });
@@ -1124,7 +1139,7 @@ describe('UploadEngine: resuming after a reload (R250)', () => {
     aim.once.push({ when: isPut(0), answer: () => reply(404, { error: 'Not found' }) });
     const engine = engineOf(aim, storage);
     await engine.restore();
-    await engine.resume(JOB, [a]);
+    await engine.resume(JOB, picked([a]));
     expect(engine.state).toMatchObject({ phase: 'failed', jobId: JOB, message: RESTARTED });
     const states = record(engine);
 
@@ -1144,7 +1159,7 @@ describe('UploadEngine: resuming after a reload (R250)', () => {
     const engine = engineOf(aim, storage);
     await engine.restore();
 
-    await engine.resume(JOB, [photo('a.jpg', 10)]);
+    await engine.resume(JOB, picked([photo('a.jpg', 10)]));
 
     expect(aim.log()).toEqual([OFFSETS]);
     expect(engine.state).toMatchObject({
@@ -1281,7 +1296,7 @@ describe('UploadEngine: the screen wake lock', () => {
         }),
     });
     const engine = engineOf(aim, memoryStorage(), { wakeLock: true });
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
     expect(request).not.toHaveBeenCalled();
 
     const started = engine.start();
@@ -1311,7 +1326,7 @@ describe('UploadEngine: the screen wake lock', () => {
         }),
     });
     const engine = engineOf(aim, memoryStorage(), { wakeLock: true });
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
     const started = engine.start();
     await until(() => answerChunk !== undefined && sentinels.length === 1);
 
@@ -1340,7 +1355,7 @@ describe('UploadEngine: the screen wake lock', () => {
     // Mount, cleanup, mount again: the provider's effect disposes the engine and restores it at once.
     engine.dispose();
     await engine.restore();
-    await engine.pick([photo('a.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10)]));
     const started = engine.start();
     await until(() => answerChunk !== undefined && sentinels.length === 1);
 
@@ -1378,7 +1393,7 @@ describe('UploadEngine: the screen wake lock', () => {
       },
     );
     const engine = engineOf(aim, memoryStorage(), { wakeLock: true });
-    await engine.pick([photo('a.jpg', 10), photo('b.jpg', 10)]);
+    await engine.pick(picked([photo('a.jpg', 10), photo('b.jpg', 10)]));
     const started = engine.start();
     await until(() => loseChunk0 !== undefined && answerChunk1 !== undefined && sentinels.length === 1);
 
