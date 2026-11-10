@@ -56,7 +56,7 @@ export function rootOf(derivedFrom: string, originals: OriginalsByStem, links: P
     seen.add(at);
     const parents = [...(links.get(at) ?? [])];
     if (parents.length === 0) deadEnd ??= at;
-    pending.push(...parents.reverse());
+    pending.push(...parents.toReversed());
   }
   return deadEnd ?? derivedFrom;
 }
