@@ -6,6 +6,8 @@ import type { MediaFile, Transformer } from '@aim/core/plugins';
 import { resolveGroup } from '@aim/core/plugins';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
+import { writeTinyMp4 } from '../../../../test/helpers/media.ts';
+import { endExiftool, getExiftool, readDates } from '../dates.ts';
 import { setStreamRunner, SysError } from '../sys.ts';
 import type { StreamOptions, StreamResult } from '../sys.ts';
 import { formGroups } from './groups.ts';
@@ -75,19 +77,63 @@ describe('containerTagsOf (R688)', () => {
 
   it("takes the first frame's capture time and camera", () => {
     const frames = [at('D/A.JPG'), at('D/B.JPG', { taken_at: '2026-05-01T10:00:10', camera: 'Other' })];
-    expect(containerTagsOf(frames, frames)).toEqual({ creation_time: '2026-05-01T10:00:00Z', make: 'Canon', model: 'EOS R5' });
+    expect(containerTagsOf(frames, frames, 'UTC')).toEqual({ creation_time: '2026-05-01T10:00:00Z', make: 'Canon', model: 'EOS R5' });
   });
 
   it('writes the time from the wall-clock parts when only they are known, and nothing for what is unknown', () => {
     const frame = shot('D/A.JPG', { taken: { year: 2026, month: 5, day: 1, hour: 9, minute: 8, second: 7 } });
-    expect(containerTagsOf([frame], [frame])).toEqual({ creation_time: '2026-05-01T09:08:07Z' });
-    expect(containerTagsOf([shot('D/A.JPG')], [shot('D/A.JPG')])).toEqual({});
+    expect(containerTagsOf([frame], [frame], 'UTC')).toEqual({ creation_time: '2026-05-01T09:08:07Z' });
+    expect(containerTagsOf([shot('D/A.JPG')], [shot('D/A.JPG')], 'UTC')).toEqual({});
   });
+
+  it('writes the TRUE UTC instant of the first frame, its wall clock read in the worker zone (RX-01; R694 retired)', () => {
+    const frames = [at('D/A.JPG'), at('D/B.JPG', { taken_at: '2026-05-01T10:00:10' })];
+    // 10:00 on 1 May 2026: BST (UTC+1) in London, EDT (UTC-4) in New York, +12 in Auckland, nothing in UTC.
+    expect(containerTagsOf(frames, frames, 'Europe/London').creation_time).toBe('2026-05-01T09:00:00Z');
+    expect(containerTagsOf(frames, frames, 'America/New_York').creation_time).toBe('2026-05-01T14:00:00Z');
+    expect(containerTagsOf(frames, frames, 'Pacific/Auckland').creation_time).toBe('2026-04-30T22:00:00Z');
+    expect(containerTagsOf(frames, frames, 'UTC').creation_time).toBe('2026-05-01T10:00:00Z');
+    // In winter London is on GMT and the two readings meet; a DST change is settled by the zone's rules, not a fixed offset.
+    const winter = [at('D/A.JPG', { taken_at: '2026-01-15T10:00:00' })];
+    expect(containerTagsOf(winter, winter, 'Europe/London').creation_time).toBe('2026-01-15T10:00:00Z');
+    expect(containerTagsOf(winter, winter, 'America/New_York').creation_time).toBe('2026-01-15T15:00:00Z');
+  });
+
+  it("uses the process zone when the context has no TZ, and reads the 'taken' parts as the wall clock", () => {
+    const frame = shot('D/A.JPG', { taken: { year: 2026, month: 5, day: 1, hour: 10, minute: 0, second: 0 } });
+    const before = process.env.TZ;
+    process.env.TZ = 'America/New_York';
+    try {
+      expect(containerTagsOf([frame], [frame], undefined).creation_time).toBe('2026-05-01T14:00:00Z');
+    } finally {
+      if (before === undefined) delete process.env.TZ;
+      else process.env.TZ = before;
+    }
+  });
+
+  it("reads back as the first frame's wall clock through AIM's own reader, whatever the zone (RX-01)", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'aim-tl-time-'));
+    try {
+      for (const tz of ['Europe/London', 'America/New_York', 'Pacific/Auckland', 'UTC']) {
+        const frame = at('D/A.JPG');
+        const stored = containerTagsOf([frame], [frame], tz).creation_time!;
+        const clip = path.join(dir, `clip-${tz.replace('/', '-')}.mp4`);
+        await writeTinyMp4(clip);
+        // The container holds the UTC instant, zoneless, as ffmpeg's muxer stores a creation_time with a Z.
+        await getExiftool().write(clip, { CreateDate: stored.replace('T', ' ').replace('Z', '').replaceAll('-', ':') }, { writeArgs: ['-overwrite_original'] });
+        const [read] = await readDates([{ path: clip, mtime: 0 }], { clockOffsetMs: 0, tz });
+        expect(read?.taken).toEqual({ year: 2026, month: 5, day: 1, hour: 10, minute: 0, second: 0 });
+      }
+    } finally {
+      await endExiftool();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
 
   it("fills the camera from the RAW of the first frame's shot when its JPEG carries none (R687)", () => {
     const jpg = at('D/A.JPG', { camera: undefined, make: undefined });
     const raw = at('D/A.NEF', { camera: 'Z 6', make: 'NIKON' });
-    expect(containerTagsOf([jpg], [jpg, raw, at('D/B.NEF', { camera: 'Else', make: 'Else' })])).toEqual({ creation_time: '2026-05-01T10:00:00Z', make: 'NIKON', model: 'Z 6' });
+    expect(containerTagsOf([jpg], [jpg, raw, at('D/B.NEF', { camera: 'Else', make: 'Else' })], 'UTC')).toEqual({ creation_time: '2026-05-01T10:00:00Z', make: 'NIKON', model: 'Z 6' });
   });
 });
 
@@ -231,6 +277,25 @@ describe('timelapse transformer', () => {
     expect(ctx.logs).toHaveLength(1);
     expect(ctx.logs[0]).toMatch(/under 24, left as it is/);
     expect(ctx.progressCalls.reduce((sum, [bytes]) => sum + bytes, 0)).toBe(2 * group.reduce((sum, f) => sum + f.size, 0));
+  });
+
+  it('passes a run through with one log line when a frame path holds a line break, as the panorama does (C4-06)', async () => {
+    const group = await frames(30);
+    const odd = { ...group[7]!, path: group[7]!.path.replace('IMG_0008', 'IMG_0008\nfile') };
+    const withBreak = group.map((f, i) => (i === 7 ? odd : f));
+    const transformer = make();
+    const out = await run(transformer, withBreak);
+    expect(out).toHaveLength(30);
+    expect(calls).toEqual([]);
+    expect(ctx.logs).toHaveLength(1);
+    expect(ctx.logs[0]).toMatch(/line break/);
+    expect(ctx.progressCalls.reduce((sum, [bytes]) => sum + bytes, 0)).toBe(withBreak.reduce((sum, f) => sum + f.size, 0));
+    // A carriage return is refused the same way, and the rest of the job's groups still run.
+    const cr = group.map((f, i) => (i === 3 ? { ...f, path: f.path.replace('IMG_0004', 'IMG_0004\r') } : f));
+    expect(await run(transformer, cr)).toHaveLength(30);
+    expect(calls).toEqual([]);
+    expect(await run(transformer, group)).toHaveLength(31);
+    expect(calls).toHaveLength(1);
   });
 
   it('counts RAW+JPEG pairs once toward min_frames and leaves a RAW-only run alone', async () => {

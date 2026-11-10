@@ -3,7 +3,8 @@ import { access, mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
-import { wallClockToIso } from '@aim/core/layout';
+import { wallClockFromIso } from '@aim/core/layout';
+import { instantOf } from '../exporters/immich.ts';
 import { bestSourceOf, onePerStem, stemKey } from './frames.ts';
 import { bytesReporter, ffmpegLines, runTool } from './tools.ts';
 import { derivedPath } from './paths.ts';
@@ -43,6 +44,9 @@ export const framesOf = (files: readonly MediaFile[]): MediaFile[] => onePerStem
 /** `'a path'` for a concat list: a single quote inside is closed, escaped and reopened; a backslash is literal inside quotes. */
 const quoted = (file: string): string => `'${file.replaceAll("'", String.raw`'\''`)}'`;
 
+/** ffmpeg reads the concat list line by line, so a line break in a path would split its entry and the rest be read as a directive (C4-06). */
+const LINE_BREAK = /[\r\n]/;
+
 /** The path as ffmpeg's list wants it (forward slashes on Windows, where only tests run). */
 const listed = (file: string): string => (path.sep === '\\' ? file.replaceAll('\\', '/') : file);
 
@@ -67,21 +71,32 @@ export interface ContainerTags {
 }
 
 /**
- * The container tags of a timelapse (R688): the first frame's capture time as the camera recorded it, the wall-clock digits with a
- * `Z` (ffmpeg reads a date with no zone as LOCAL time, so under the worker's `TZ` the stored value would shift; with the `Z` it is
- * stored as written, the way a camera stores its clips, and AIM reads a video's `creation_time` back as that same wall clock,
- * `dates.ts`), and its make and model. The first frame's own Make and Model win; a JPEG that has
+ * The instant of the first frame as ffmpeg's `creation_time` wants it: the frame's capture wall clock (the camera's clock, no zone)
+ * read in the worker's zone `tz` (the process zone when undefined), as ISO-8601 UTC with a `Z`. QuickTime stores a creation time
+ * as a UTC instant, and AIM's own reader (`dates.ts`) renders a video's zoneless date in `tz`, so the value read back is the
+ * first frame's wall clock again (RX-01; R694, which wrote the wall clock with a `Z`, is retired). Computed here, never left to
+ * ffmpeg's process zone.
+ */
+function creationTimeOf(frame: MediaFile, tz: string | undefined): string | undefined {
+  const wall = frame.taken ?? (frame.taken_at === undefined ? undefined : wallClockFromIso(frame.taken_at));
+  if (wall === undefined) return undefined;
+  return new Date(instantOf(wall, tz)).toISOString().replace('.000Z', 'Z');
+}
+
+/**
+ * The container tags of a timelapse (R688, RX-01): the first frame's capture time as the true UTC instant (`creationTimeOf`), and
+ * its make and model. The first frame's own Make and Model win; a JPEG that has
  * none (a phone export, a program's JPEG) takes them from the best source of its shot (R687), the RAW among `group`.
  */
-export function containerTagsOf(frames: readonly MediaFile[], group: readonly MediaFile[]): ContainerTags {
+export function containerTagsOf(frames: readonly MediaFile[], group: readonly MediaFile[], tz?: string): ContainerTags {
   const start = frames[0];
   if (start === undefined) return {};
   const shot = group.filter((f) => stemKey(f.relpath) === stemKey(start.relpath));
   const members = [start, bestSourceOf(shot.length > 0 ? shot : [start]), ...shot];
   const make = members.find((f) => f.make !== undefined)?.make;
   const model = members.find((f) => f.camera !== undefined)?.camera;
-  const when = start.taken_at ?? (start.taken === undefined ? undefined : wallClockToIso(start.taken));
-  return { ...(when === undefined ? {} : { creation_time: `${when}Z` }), ...(make === undefined ? {} : { make }), ...(model === undefined ? {} : { model }) };
+  const when = creationTimeOf(start, tz);
+  return { ...(when === undefined ? {} : { creation_time: when }), ...(make === undefined ? {} : { make }), ...(model === undefined ? {} : { model }) };
 }
 
 /**
@@ -169,12 +184,18 @@ async function derive(job: Job, group: readonly MediaFile[], ctx: ExportContext)
     for (const file of group) ctx.progress(file.size, file.relpath);
     return undefined;
   }
+  const broken = frames.find((f) => LINE_BREAK.test(f.path));
+  if (broken !== undefined) {
+    sayOnce(job, ctx, onceKey('line-break', first.relpath), `Timelapse: ${broken.relpath} has a line break in its path, which a concat list cannot hold, so the run (${first.relpath}…) is left as it is`);
+    for (const file of group) ctx.progress(file.size, file.relpath);
+    return undefined;
+  }
   // ffmpeg's concat demuxer skips a missing entry and exits 0 (proven in the Linux lane): a run with a frame gone fails here instead.
   await Promise.all(frames.map((f) => access(f.path, constants.R_OK)));
   const out = derivedPath(ctx, TIMELAPSE_TYPE, job.instanceId, first, '.timelapse.mp4');
   await mkdir(path.dirname(out), { recursive: true });
   await rm(out, { force: true });
-  await encode(job, frames, containerTagsOf(frames, group), { list: out.replace(/\.mp4$/, '.txt'), out }, ctx);
+  await encode(job, frames, containerTagsOf(frames, group, ctx.tz), { list: out.replace(/\.mp4$/, '.txt'), out }, ctx);
   // The stage counts every file of the group as input: what the video is not made of (a RAW, a clip, a picture ffmpeg cannot decode) is counted here (ledger 328).
   const used = new Set<MediaFile>(frames);
   for (const file of group) if (!used.has(file)) ctx.progress(file.size, file.relpath);

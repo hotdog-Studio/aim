@@ -6,6 +6,7 @@ import type { MediaFile } from '@aim/core/plugins';
 import { containerTags, makeFrames, videoFacts } from '../../../../test/helpers/transform-media.ts';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
+import { endExiftool, readDates } from '../dates.ts';
 import { commandExists } from '../sys.ts';
 import { timelapseTransformer } from './timelapse.ts';
 
@@ -33,8 +34,8 @@ async function group(paths: string[], every = 10): Promise<MediaFile[]> {
   );
 }
 
-async function timelapse(files: MediaFile[], config: Record<string, unknown> = {}): Promise<{ video: Partial<MediaFile> | undefined; ctx: TestExportContext }> {
-  const ctx = makeTestContext();
+async function timelapse(files: MediaFile[], config: Record<string, unknown> = {}, tz?: string): Promise<{ video: Partial<MediaFile> | undefined; ctx: TestExportContext }> {
+  const ctx = makeTestContext(tz === undefined ? {} : { tz });
   contexts.push(ctx);
   const transformer = timelapseTransformer.create('lane', timelapseTransformer.config.parse(config));
   const made: Array<Partial<MediaFile>> = [];
@@ -67,17 +68,24 @@ describe.skipIf(!HAS_FFMPEG)('the timelapse transform against the real ffmpeg', 
     expect(tags['com.apple.quicktime.model']).toBe('EOS R5');
   });
 
-  it('stores the first frame\'s wall-clock time unshifted whatever TZ the worker runs under (R694)', async () => {
-    // ffmpeg reads a creation_time with no zone as LOCAL time: under America/New_York a bare 10:00:00 would be stored as 14:00:00Z.
+  it("stores the first frame's TRUE UTC instant whatever the process zone, and AIM reads it back as the frame's wall clock (RX-01; R694 retired)", async () => {
+    // The frame was taken at 10:00 on the camera's wall clock; the worker's TZ decides which instant that is. ffmpeg runs under a
+    // different process zone (Tokyo), which must change nothing: the worker writes the instant with a Z.
     const frames = (await group(await makeFrames(path.join(dir, 'zone'), 30))).map((f) => ({ ...f, taken_at: '2026-05-01T10:00:00' }));
     const before = process.env.TZ;
-    process.env.TZ = 'America/New_York';
+    process.env.TZ = 'Asia/Tokyo';
     try {
-      const tags = await containerTags((await timelapse(frames)).video!.path!);
-      expect(tags['creation_time']).toMatch(/^2026-05-01T10:00:00/);
+      for (const [tz, utc] of [['America/New_York', '14:00:00'], ['Europe/London', '09:00:00'], ['UTC', '10:00:00']] as const) {
+        const { video } = await timelapse(frames, {}, tz);
+        const tags = await containerTags(video!.path!);
+        expect(tags['creation_time']).toMatch(new RegExp(`^2026-05-01T${utc}`));
+        const [read] = await readDates([{ path: video!.path!, mtime: 0 }], { clockOffsetMs: 0, tz });
+        expect(read?.taken).toMatchObject({ year: 2026, month: 5, day: 1, hour: 10, minute: 0, second: 0 });
+      }
     } finally {
       if (before === undefined) delete process.env.TZ;
       else process.env.TZ = before;
+      await endExiftool();
     }
   });
 
