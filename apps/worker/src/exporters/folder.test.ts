@@ -1827,6 +1827,67 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
     expect(ctx.logs.some((l) => l.startsWith('info: ') && l.includes('EACCES') && l.includes('after-import step'))).toBe(true);
   });
 
+  describe('inode and device numbers above 2^53 are compared exactly (deferred 249, R730)', () => {
+    // Two numbers that a double cannot tell apart: 2^60 + 1 and 2^60 + 2.
+    const BIG = 2n ** 60n;
+    const [A, B] = [BIG + 1n, BIG + 2n];
+
+    /** `lstat`/`stat` of these paths report these numbers: exact for a caller asking for bigints, rounded to a double as the plain call does. */
+    function reportNumbers(method: 'lstat' | 'stat', byPath: Readonly<Record<string, { ino?: bigint; dev?: bigint }>>, rest: { dev: (p: string) => bigint }): void {
+      const real = fs.promises[method].bind(fs.promises);
+      vi.spyOn(fs.promises, method).mockImplementation((async (p: fs.PathLike, o?: { bigint?: boolean }) => {
+        const st = await real(p, o as never);
+        const numbers = { dev: rest.dev(String(p)), ...byPath[String(p)] };
+        const shown = Object.fromEntries(Object.entries(numbers).map(([key, n]) => [key, o?.bigint === true ? n : Number(n)]));
+        return Object.assign(st, shown);
+      }) as never);
+    }
+
+    it.each([
+      ['inode', { ino: A, dev: A }, { ino: B, dev: A }],
+      ['device', { ino: A, dev: A }, { ino: A, dev: B }],
+    ])('keeps the drop-folder name when only the %s number of the linked file differs below a double’s precision', async (_what, held, linked) => {
+      devices(false);
+      const file = await dropFile(ARW, 'raw bytes');
+      const src = file.path;
+      const dest = dated('DSC04512.ARW');
+      reportNumbers('lstat', { [src]: held, [dest]: linked }, { dev: () => 2n });
+      const ctx = dropCtx('move');
+      const [result] = await runExport({}, [file], ctx);
+      expect(result).toMatchObject({ status: 'done', location: dest });
+      expect(await text(src)).toBe('raw bytes');
+      expect(ctx.logs.some((l) => l.startsWith('info: ') && l.includes('not the file that was linked'))).toBe(true);
+    });
+
+    it('removes the drop-folder name when both numbers match exactly, above 2^53 too', async () => {
+      devices(false);
+      const file = await dropFile(ARW, 'raw bytes');
+      const src = file.path;
+      const dest = dated('DSC04512.ARW');
+      reportNumbers('lstat', { [src]: { ino: A, dev: A }, [dest]: { ino: A, dev: A } }, { dev: () => 2n });
+      const [result] = await runExport({}, [file], dropCtx('move'));
+      expect(result).toMatchObject({ status: 'done', location: dest });
+      expect(existsSync(src)).toBe(false);
+    });
+
+    it('copies when the card folder and the destination folder differ only below a double’s precision in their device numbers', async () => {
+      const file = await dropFile(ARW, 'raw bytes');
+      reportNumbers('stat', {}, { dev: (p) => (p.startsWith(root) ? B : A) });
+      const [result] = await runExport({}, [file], dropCtx('move'));
+      expect(result).toMatchObject({ status: 'done', location: dated('DSC04512.ARW') });
+      expect(await text(file.sourcePath!)).toBe('raw bytes');
+      expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
+    });
+
+    it('links when the device numbers match exactly, above 2^53 too', async () => {
+      const file = await dropFile(ARW, 'raw bytes');
+      reportNumbers('stat', {}, { dev: () => A });
+      const [result] = await runExport({}, [file], dropCtx('move'));
+      expect(result).toMatchObject({ status: 'done', location: dated('DSC04512.ARW') });
+      expect(existsSync(file.sourcePath!)).toBe(false);
+    });
+  });
+
   it('keeps a drop-folder name that a newer file took meanwhile: only the name still holding the linked file is removed (R707)', async () => {
     devices(false);
     const file = await dropFile(ARW, 'raw bytes');

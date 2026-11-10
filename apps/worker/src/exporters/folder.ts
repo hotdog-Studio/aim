@@ -268,13 +268,17 @@ async function placeFile(from: string, to: string, options: CopyOptions, expect:
  */
 async function holdsLinkedFile({ name, dest, size, mtime }: Removal): Promise<boolean> {
   try {
-    const [held, linked] = await Promise.all([fs.promises.lstat(name), fs.promises.lstat(dest)]);
-    if (held.ino > 0 && linked.ino > 0) return held.ino === linked.ino && held.dev === linked.dev;
-    return held.size === size && Math.round(held.mtimeMs) === mtime;
+    // Bigints: an inode or device number above 2^53 (inode64 XFS, NFS) would otherwise round to its neighbour (R730).
+    const [held, linked] = await Promise.all([fs.promises.lstat(name, { bigint: true }), fs.promises.lstat(dest, { bigint: true })]);
+    if (held.ino > 0n && linked.ino > 0n) return held.ino === linked.ino && held.dev === linked.dev;
+    return held.size === BigInt(size) && roundedMs(held) === BigInt(mtime);
   } catch {
     return false;
   }
 }
+
+/** The file's mtime in whole epoch milliseconds, rounded as `Math.round(mtimeMs)` rounds it, from the exact nanoseconds. */
+const roundedMs = (st: fs.BigIntStats): bigint => (st.mtimeNs + 500_000n) / 1_000_000n;
 
 /**
  * A drop-folder name to remove once a linked file's export has succeeded (R706): `dest` is where the same file now is, and `size` and
@@ -603,7 +607,7 @@ class FolderExport {
     if (source.only?.includes(file.kind) !== true) return undefined;
     if (file.sourcePath === undefined || file.path !== file.sourcePath) return undefined;
     try {
-      const [from, to] = await Promise.all([fs.promises.stat(file.path), fs.promises.stat(path.dirname(dest))]);
+      const [from, to] = await Promise.all([fs.promises.stat(file.path, { bigint: true }), fs.promises.stat(path.dirname(dest), { bigint: true })]);
       return from.dev === to.dev ? { size: file.size, mtime: file.mtime } : undefined;
     } catch {
       return undefined;

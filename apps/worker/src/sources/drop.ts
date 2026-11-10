@@ -296,6 +296,12 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
   private readonly fingerprint: (dir: string, opts: FingerprintOptions) => Promise<DropFingerprint>;
   /** Volume id → the card's last walk, for the cards the last tick listed. */
   private readonly walked = new Map<string, Walked>();
+  /**
+   * Card id → how often the after-import step has refreshed the card's record (R729). A tick's walk stores
+   * its result only when this still reads as it did when the walk began: a walk that began before the step
+   * moved files would otherwise end after the step's record and replace it with a mid-move fingerprint.
+   */
+  private readonly generation = new Map<string, number>();
   private walking: Promise<void> | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   /** The ticks in a row whose listing of the drop folder failed; the first of a streak is logged. */
@@ -369,6 +375,8 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
    */
   async afterImport(info: DeviceInfo, rows: readonly AfterImportRow[], policy: Exclude<AfterImport, 'keep'>, jobRevision?: string): Promise<AfterImportOutcome> {
     const root = info.id === DROP_ROOT_VOLUME_ID;
+    // Before the first file moves: a walk that begins from here on may see the folder mid-move.
+    this.bumpGeneration(info.id);
     const outcome = await runAfterImport({
       dropDir: this.deps.dir,
       doneDir: this.deps.doneDir ?? DEFAULT_DONE_DIR,
@@ -396,6 +404,7 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
     try {
       const continuous = last.receiving !== undefined;
       const next = continuous ? this.pollAfter(last, new Set(outcome.done)) : await this.walkFolder(last.card, last);
+      this.bumpGeneration(id); // a tick's walk still in flight began before this record and must not replace it
       this.walked.set(id, next);
       // A continuous card's fingerprint counts its ready files only, so only the files taken count against it.
       const taken = continuous ? outcome.takenFiles : outcome.taken;
@@ -413,6 +422,10 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
     const kept = <T>(map: ReadonlyMap<string, T>): Map<string, T> => new Map([...map].filter(([relpath]) => !taken.has(relpath)));
     const ready = kept(receiving.ready);
     return { ...last, fp: fingerprintOf(ready), receiving: { ...receiving, ready, seen: kept(receiving.seen) } };
+  }
+
+  private bumpGeneration(id: string): void {
+    this.generation.set(id, (this.generation.get(id) ?? 0) + 1);
   }
 
   /** Forgets a card the walker no longer holds. */
@@ -533,7 +546,10 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
     try {
       const last = this.walked.get(card.id);
       if (last !== undefined && !this.due(last)) return;
-      this.walked.set(card.id, this.deps.continuousMs === undefined ? await this.walkFolder(card, last) : await this.pollFiles(card, last));
+      const began = this.generation.get(card.id);
+      const next = this.deps.continuousMs === undefined ? await this.walkFolder(card, last) : await this.pollFiles(card, last);
+      // The after-import step refreshed the card while this walk ran: its record is the newer, and this walk may have seen the folder mid-move (R729).
+      if (this.generation.get(card.id) === began) this.walked.set(card.id, next);
     } catch (e) {
       if (!isMissing(e)) this.deps.log(`drop: cannot walk ${card.folder}: ${messageOf(e)}`);
     }

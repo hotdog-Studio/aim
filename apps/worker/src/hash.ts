@@ -166,6 +166,13 @@ function firstFailure(input: Readable, rest: Stream[]): () => 'src' | 'other' | 
   return () => origin;
 }
 
+/** Gives `file` the epoch-millisecond `mtime` as both atime and mtime; does nothing when there is none (the copy keeps its own). */
+async function applyMtime(file: string, mtime: number | undefined): Promise<void> {
+  if (mtime === undefined) return;
+  const seconds = mtime / 1000;
+  await fs.promises.utimes(file, seconds, seconds);
+}
+
 async function fsyncFile(file: string): Promise<void> {
   const handle = await fs.promises.open(file, 'r+');
   try {
@@ -197,10 +204,7 @@ export async function hashingCopy(
     const hashes = hasher.result();
     await opts.verify?.(part, hashes);
     await placeFinal(part, dst, opts.place);
-    if (opts.mtime !== undefined) {
-      const seconds = opts.mtime / 1000;
-      await fs.promises.utimes(dst, seconds, seconds);
-    }
+    await applyMtime(dst, opts.mtime);
     return hashes;
   } catch (error) {
     if (origin() === 'src') markSourceError(error);
@@ -278,10 +282,7 @@ export async function hashingLink(src: string, dst: string, opts: LinkOptions = 
       throw error;
     }
     await opts.verify?.(part, hashes);
-    if (opts.mtime !== undefined) {
-      const seconds = opts.mtime / 1000;
-      await fs.promises.utimes(part, seconds, seconds);
-    }
+    await applyMtime(part, opts.mtime);
     await placeFinal(part, dst, opts.place);
     return hashes;
   } catch (error) {

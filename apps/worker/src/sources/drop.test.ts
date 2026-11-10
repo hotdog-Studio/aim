@@ -1318,6 +1318,40 @@ describe('DropSource after import (Task 137)', () => {
     expect(out.revision).toBeUndefined();
   });
 
+  it("keeps the step's record of the card when a tick's walk began before the step and ended after it (deferred 215, R729)", async () => {
+    await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'x' });
+    let armed = false;
+    let release: () => void = () => undefined;
+    let reached: () => void = () => undefined;
+    const atGate = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const src = await settledSource({
+      fingerprint: async (folder, opts) => {
+        const fp = await fingerprintDir(folder, opts);
+        if (!armed) return fp;
+        // The tick's walk: it has read the folder as it was before the step moved anything, and waits there.
+        armed = false;
+        reached();
+        await held;
+        return fp;
+      },
+    });
+    const info = await only(src);
+    clock += RESCAN_MS;
+    armed = true;
+    const ticking = src.walkNow();
+    await atGate;
+    const out = await src.afterImport(info, [row('A.JPG', 3)], 'move', info.revision);
+    release();
+    await ticking;
+    expect(out.revision).toBe(revisionOf(await fingerprintDir(path.join(dir, 'cam1'), {})));
+    expect((await only(src)).revision).toBe(out.revision);
+  });
+
   describe('a card that keeps receiving files', () => {
     async function opened(): Promise<DropSource> {
       await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'def' });
