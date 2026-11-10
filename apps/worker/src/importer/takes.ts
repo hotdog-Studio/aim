@@ -40,6 +40,20 @@ export function instancesTaking(instances: readonly ExporterInstance[], plugins:
   return instances.filter((i) => instanceTakes(i, plugins).includes(kind)).map((i) => i.id);
 }
 
+const MEDIA_KINDS: readonly MediaKind[] = ['photo', 'video', 'audio'];
+
+/**
+ * The kinds of `instance` that no other of the job's `instances` takes (R704): the files for which it is the only destination, so
+ * no other exporter can fail for them and leave a Retry needing the original. An instance of an unknown type takes the default
+ * kinds, as `instancesTaking` counts it.
+ */
+export function soleTakerKinds(instance: ExporterInstance, instances: readonly ExporterInstance[], plugins: PluginRegistry): MediaKind[] {
+  return MEDIA_KINDS.filter((kind) => {
+    const takers = instancesTaking(instances, plugins, kind);
+    return takers.length === 1 && takers[0] === instance.id;
+  });
+}
+
 /** The kinds worked out for an instance object, with the type they were worked out for: the scan asks once for every file of a card. */
 const KINDS_OF = new WeakMap<ExporterInstance, { type: ExporterType | undefined; kinds: readonly MediaKind[] }>();
 

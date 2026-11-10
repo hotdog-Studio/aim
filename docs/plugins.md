@@ -214,7 +214,7 @@ interface ExportContext {
   tokenContext(file: MediaFile): TokenContext;
   earlierResults(file: MediaFile): readonly EarlierResult[]; // what the instances before this one reported for it
   sameShot?: readonly MediaFile[]; // a single-file transform's call only: the job's other originals of the file's shot
-  source?: { kind: 'drop'; after_import: 'keep' | 'move' | 'delete' }; // set for a drop folder card only: where its files come from
+  source?: { kind: 'drop'; after_import: 'keep' | 'move' | 'delete'; only?: readonly MediaKind[] }; // set for a drop folder card only: where its files come from
   tz?: string;
   host: string;          // the machine's host name
   appVersion: string;    // AIM's version ("dev" when the worker has none)
@@ -356,11 +356,14 @@ The Settings form for an instance is generated from the input JSON Schema of `co
   twin's file from it (AIM's own metadata stamp copies a RAW's tags into the JPEG's sidecar this way). To test such a
   transform, call it with `{ ...makeTestContext(), sameShot: [...] }`.
 - `ctx.source` is set by AIM for the files of a drop folder card and absent for every other source (and on a context you build
-  yourself): `{ kind: 'drop', after_import }`, the card's effective "After import" (its own rule, else the drop folder's setting).
+  yourself): `{ kind: 'drop', after_import, only }`, the card's effective "After import" (its own rule, else the drop folder's setting)
+  and `only`, the media kinds this instance is the ONLY enabled destination of in the job (no other instance takes them).
   It is a hint for an exporter that makes a local copy. With `move` or `delete` AIM takes the original out of the drop folder
-  once the job has landed it, so an exporter may rename the file into place instead of copying it, when `file.path ===
-  file.sourcePath` (no earlier instance made a copy) and both sit on one device (`stat().dev`), falling back to a copy when the
-  rename fails with `EXDEV`. The Folder exporter does this; one that ignores the field copies, which is always correct.
+  once the job has landed it, so an exporter may rename the file into place instead of copying it, but only when
+  `source.only` includes the file's kind (another destination that fails for the file would leave a Retry without the original),
+  `file.path === file.sourcePath` (no earlier instance made a copy) and both sit on one device (`stat().dev`). Verify before the
+  file takes its final name (rename it to a `.part` beside it first), and fall back to a copy when the rename fails with `EXDEV`.
+  The Folder exporter does all this; one that ignores the field copies, which is always correct.
 - `ctx.log(level, line)` writes to the job log.
 - `ctx.render(template, file)` renders a layout template with the same tokens as the Folder exporter
   (`{YYYY}/{date}/{filename}`), and `ctx.tokenContext(file)` gives the values behind them.

@@ -3,7 +3,7 @@ import type { ExporterType } from '@aim/core/plugins';
 import { z } from 'zod';
 import { PluginRegistry } from '../plugins/registry.ts';
 import type { ScannedFile } from '../scan.ts';
-import { instancesTaking, skipUntaken } from './takes.ts';
+import { instancesTaking, skipUntaken, soleTakerKinds } from './takes.ts';
 
 /** A type whose takes depends on its config, as the media-server exporter's does (R597). */
 const byConfig: ExporterType<z.ZodObject<{ photos: z.ZodDefault<z.ZodBoolean> }>> = {
@@ -54,5 +54,34 @@ describe('instancesTaking with a takes function (R597)', () => {
     const [only] = skipUntaken([photo], [instance('videos', 'by-config')], registry);
     const [shared] = skipUntaken([photo], [instance('videos', 'by-config'), instance('both', 'by-config', { photos: true })], registry);
     expect([only!.classification, shared!.classification]).toEqual([{ status: 'skipped', reason: 'not_taken' }, { status: 'pending' }]);
+  });
+});
+
+describe('soleTakerKinds (R704)', () => {
+  const audioOnly: ExporterType = { ...fixed, typeId: 'audio-only', takes: ['audio'] } as unknown as ExporterType;
+  const withAudio = new PluginRegistry();
+  withAudio.register(byConfig as unknown as ExporterType);
+  withAudio.register(fixed);
+  withAudio.register(audioOnly);
+
+  it('is every kind a lone instance takes', () => {
+    const nas = instance('nas', 'fixed');
+    expect(soleTakerKinds(nas, [nas], withAudio)).toEqual(['photo', 'video', 'audio']);
+  });
+
+  it('is none of the kinds another instance also takes', () => {
+    const nas = instance('nas', 'fixed');
+    expect(soleTakerKinds(nas, [nas, instance('other', 'fixed')], withAudio)).toEqual([]);
+  });
+
+  it('leaves out only the kinds the others take: an audio-only destination beside it takes audio', () => {
+    const nas = instance('nas', 'fixed');
+    expect(soleTakerKinds(nas, [nas, instance('rec', 'audio-only')], withAudio)).toEqual(['photo', 'video']);
+    expect(soleTakerKinds(instance('rec', 'audio-only'), [nas, instance('rec', 'audio-only')], withAudio)).toEqual([]);
+  });
+
+  it('counts an instance of an unknown type as taking the default kinds, so it keeps the originals where they are', () => {
+    const nas = instance('nas', 'fixed');
+    expect(soleTakerKinds(nas, [nas, instance('gone', 'removed-plugin')], withAudio)).toEqual(['audio']);
   });
 });

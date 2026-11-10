@@ -269,14 +269,18 @@ describe('hashingRename', () => {
     expect(await leftOver()).toEqual(['dst.bin']);
   });
 
-  it('runs verify on dst after the rename, with src gone', async () => {
-    const seen: Array<{ at: string; srcExists: boolean; xxh128: string }> = [];
+  it('runs verify on a hidden .part beside dst after the rename: src gone, dst not yet there', async () => {
+    const seen: Array<{ at: string; srcExists: boolean; dstExists: boolean; same: boolean }> = [];
     const hashes = await hashingRename(src, dst, {
       verify: async (at, h) => {
-        seen.push({ at, srcExists: existsSync(src), xxh128: (await hashFile(at)).xxh128 === h.xxh128 ? h.xxh128 : 'differs' });
+        seen.push({ at, srcExists: existsSync(src), dstExists: existsSync(dst), same: (await hashFile(at)).xxh128 === h.xxh128 });
       },
     });
-    expect(seen).toEqual([{ at: dst, srcExists: false, xxh128: hashes.xxh128 }]);
+    expect(seen).toEqual([{ at: expect.any(String), srcExists: false, dstExists: false, same: true }]);
+    expect(path.dirname(seen[0]!.at)).toBe(dir);
+    expect(path.basename(seen[0]!.at)).toMatch(/^\.dst\.bin\.[0-9a-f]{12}\.part$/);
+    expect(hashes.xxh128).toMatch(/^[0-9a-f]{32}$/);
+    expect(await leftOver()).toEqual(['dst.bin']);
   });
 
   it('puts the file back where it was when verify throws', async () => {
@@ -287,9 +291,17 @@ describe('hashingRename', () => {
     expect((await readFile(src)).equals(bytes)).toBe(true);
   });
 
-  it.each(['exclusive', 'replace'] as const)('raises a cross-device error when a %s placement says EXDEV, leaving src and no placeholder', async (place) => {
-    // Exclusive: the link fails, the reserved placeholder is renamed and that rename fails too. Replace: the rename fails at once.
-    vi.spyOn(fs.promises, 'link').mockRejectedValue(Object.assign(new Error('EXDEV'), { code: 'EXDEV' }));
+  it('leaves the old dst intact and the source back when an overwrite fails its verify (R705)', async () => {
+    await writeFile(dst, 'old destination');
+    const bytes = await readFile(src);
+    const bad = new Error('bad read-back');
+    await expect(hashingRename(src, dst, { place: 'replace', verify: async () => { throw bad; } })).rejects.toBe(bad);
+    expect(await readFile(dst, 'utf8')).toBe('old destination');
+    expect((await readFile(src)).equals(bytes)).toBe(true);
+    expect(await leftOver()).toEqual(['dst.bin', 'src.bin']);
+  });
+
+  it.each(['exclusive', 'replace'] as const)('raises a cross-device error when the rename says EXDEV (%s), leaving src and nothing beside dst', async (place) => {
     vi.spyOn(fs.promises, 'rename').mockRejectedValue(Object.assign(new Error('EXDEV'), { code: 'EXDEV' }));
     const before = await readFile(src);
     const err: unknown = await hashingRename(src, dst, { place }).catch((e: unknown) => e);

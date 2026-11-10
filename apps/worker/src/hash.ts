@@ -244,12 +244,13 @@ export const isCrossDevice = (err: unknown): boolean => err instanceof CrossDevi
 
 /**
  * Moves `src` to `dst` instead of copying it (the rename fast path, Task 138): one streamed read of `src` hashes it (the bytes
- * counted through `onBytes`, as a copy's read is), then `src` takes the name `dst` by the rules of a copy's final placement
- * (`place`: `exclusive` never replaces a file and rejects with `EEXIST`, see `isDestinationTaken`), and `mtime` is applied.
- * `verify` runs on `dst` AFTER the rename, with its path, so a re-read checks the bytes where they now live; when it throws
- * (or `utimes` does) the file is put back at `src` and the error rejects. A rename across file systems rejects with a
- * `CrossDeviceError` and touches nothing. Errors from reading `src` are tagged with `markSourceError`. Under `replace` a file
- * already at `dst` is gone once the rename ran, so a later rollback cannot bring it back.
+ * counted through `onBytes`, as a copy's read is), then `src` is renamed to a hidden `.part` beside `dst` (the same folder, so the
+ * same device: a rename across file systems rejects with a `CrossDeviceError` and touches nothing), `verify` runs on that `.part`
+ * with its path (a `reread` reads the bytes where they now live), `mtime` is applied, and the `.part` takes the name `dst` by a
+ * copy's final-placement rules (`place`: `exclusive` never replaces a file and rejects with `EEXIST`, see `isDestinationTaken`;
+ * `replace` renames over it). `dst` is never touched until the file is verified: any failure from the first rename on puts the
+ * file back at `src` and rejects, so an `overwrite` that fails its read-back leaves the old `dst` as it was. Errors from reading
+ * `src` are tagged with `markSourceError`.
  */
 export async function hashingRename(src: string, dst: string, opts: CopyOptions = {}): Promise<CopyHashes> {
   let hashes: CopyHashes;
@@ -259,21 +260,23 @@ export async function hashingRename(src: string, dst: string, opts: CopyOptions 
     markSourceError(error);
     throw error;
   }
+  const part = partPathFor(dst);
   try {
-    await placeFinal(src, dst, opts.place);
+    await fs.promises.rename(src, part);
   } catch (error) {
     if (codeOf(error) === 'EXDEV') throw new CrossDeviceError(src, dst);
     throw error;
   }
   try {
-    await opts.verify?.(dst, hashes);
+    await opts.verify?.(part, hashes);
     if (opts.mtime !== undefined) {
       const seconds = opts.mtime / 1000;
-      await fs.promises.utimes(dst, seconds, seconds);
+      await fs.promises.utimes(part, seconds, seconds);
     }
+    await placeFinal(part, dst, opts.place);
     return hashes;
   } catch (error) {
-    await fs.promises.rename(dst, src).catch(() => undefined); // best effort: the file goes back where it was
+    await fs.promises.rename(part, src).catch(() => undefined); // best effort: the file goes back where it was
     throw error;
   }
 }

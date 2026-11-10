@@ -3,6 +3,7 @@ import fs, { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import type { MediaKind } from '@aim/core/media';
 import type { FileResult, MediaFile } from '@aim/core/plugins';
 import { xsdErrors } from '../../test/helpers/ascmhl-xsd.ts';
 import { makeTestContext } from '../../test/helpers/context.ts';
@@ -1688,8 +1689,9 @@ describe('the rename fast path (Task 138, R668)', () => {
     return file;
   }
 
-  const dropCtx = (after_import: 'keep' | 'move' | 'delete', opts: TestContextOptions = {}) =>
-    context({ ...opts, source: { kind: 'drop', after_import } });
+  /** `only`: the kinds this instance is the sole destination of (R704); every kind unless a test narrows it. */
+  const dropCtx = (after_import: 'keep' | 'move' | 'delete', opts: TestContextOptions = {}, only: MediaKind[] = ['photo', 'video', 'audio']) =>
+    context({ ...opts, source: { kind: 'drop', after_import, only } });
 
   /** `stat` reports a `dev` per path: the card folder and the destination root are on different devices when `apart`. */
   function devices(apart: boolean): void {
@@ -1745,6 +1747,43 @@ describe('the rename fast path (Task 138, R668)', () => {
     const file = await dropFile(ARW, 'raw bytes');
     await runExport({}, [file]);
     expect(await text(file.sourcePath!)).toBe('raw bytes');
+  });
+
+  it('copies when another enabled exporter takes the file’s kind too (`only` leaves it out): a failing destination can still be retried', async () => {
+    devices(false);
+    const file = await dropFile(ARW, 'raw bytes');
+    const [result] = await runExport({}, [file], dropCtx('move', {}, []));
+    expect(result).toMatchObject({ status: 'done', location: dated('DSC04512.ARW') });
+    expect(await text(file.sourcePath!)).toBe('raw bytes');
+    expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
+  });
+
+  it('copies a photo when the instance is the sole destination of videos only', async () => {
+    devices(false);
+    const file = await dropFile(ARW, 'raw bytes');
+    await runExport({}, [file], dropCtx('move', {}, ['video']));
+    expect(await text(file.sourcePath!)).toBe('raw bytes');
+  });
+
+  it('copies when the context does not say which kinds the instance alone takes', async () => {
+    devices(false);
+    const file = await dropFile(ARW, 'raw bytes');
+    await runExport({}, [file], context({ source: { kind: 'drop', after_import: 'move' } }));
+    expect(await text(file.sourcePath!)).toBe('raw bytes');
+  });
+
+  it('under overwrite, a read-back that fails leaves the old destination file and the source where they were (R705)', async () => {
+    devices(false);
+    await mkdir(dated(), { recursive: true });
+    await writeFile(dated('DSC04512.ARW'), 'old destination');
+    const file = await dropFile(ARW, 'raw bytes');
+    // Both read-backs of the file differ: the file is put back each time and the file fails; the old destination is never touched.
+    vi.mocked(hashFile).mockResolvedValue({ xxh128: '0'.repeat(32) });
+    const [result] = await runExport({ verify: 'reread', collision: 'overwrite' }, [file], dropCtx('move'));
+    expect(result).toMatchObject({ status: 'failed' });
+    expect(await text(dated('DSC04512.ARW'))).toBe('old destination');
+    expect(await text(file.sourcePath!)).toBe('raw bytes');
+    expect(await readdir(dated())).toEqual(['DSC04512.ARW']);
   });
 
   it('falls back to the copy when the rename says EXDEV: the file lands, the source stays', async () => {
@@ -1805,13 +1844,14 @@ describe('the rename fast path (Task 138, R668)', () => {
   it('re-reads the renamed file under verify reread, and puts it back for the second try when the first read-back differs', async () => {
     devices(false);
     const file = await dropFile(ARW, 'raw bytes');
-    // The first read-back of the file at its destination hashes differently: that rename is undone, the second try renames again.
+    // The first read-back of the file beside its destination hashes differently: that rename is undone, the second try renames again.
     vi.mocked(hashFile).mockResolvedValueOnce({ xxh128: '0'.repeat(32) });
     const ctx = dropCtx('move');
     const [result] = await runExport({ verify: 'reread' }, [file], ctx);
     const dest = dated('DSC04512.ARW');
     expect(result).toMatchObject({ status: 'done', location: dest, verified: true });
-    expect(vi.mocked(hashFile)).toHaveBeenCalledWith(dest);
+    // The read-back is of the hidden .part beside the destination, before the file takes its name.
+    expect(vi.mocked(hashFile)).toHaveBeenCalledWith(expect.stringMatching(/DSC04512\.ARW\.[0-9a-f]{12}\.part$/));
     expect(ctx.logs.some((l) => l.startsWith('warn: Checksum mismatch copying'))).toBe(true);
     expect(await text(dest)).toBe('raw bytes');
     expect(existsSync(file.sourcePath!)).toBe(false);

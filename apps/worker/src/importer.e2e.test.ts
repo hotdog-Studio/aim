@@ -420,6 +420,44 @@ describe('drop folder', () => {
         },
       );
 
+      /** Refuses every file, as a destination that is down does. */
+      const failing: ExporterType = {
+        pluginKind: 'exporter',
+        typeId: 'failing',
+        displayName: 'Failing',
+        config: z.object({}),
+        create: () => ({
+          validate: async () => [],
+          export: async function* (files) {
+            for (const file of files) yield { file, status: 'failed' as const, error: 'refused' };
+          },
+        }),
+      };
+      /** A destination of audio only: it takes none of the folder's photos and videos. */
+      const audioOnly: ExporterType = { ...failing, typeId: 'audio-only', displayName: 'Audio only', takes: ['audio'] };
+      const instance = (id: string, type: string, order: number) => ({ id, type, name: id, order, enabled: true, config: {} });
+
+      beforeAll(() => {
+        worker.plugins.register(failing);
+        worker.plugins.register(audioOnly);
+      });
+
+      it('copies when another destination takes the same files too: one that fails leaves the originals for a Retry (R704)', { timeout: 30_000 }, async () => {
+        configure([folderExporter(`nas-${tests}`), instance('down', 'failing', 1)]);
+        const job = await importedWith('sole-not', { after_import: 'delete' });
+        expect(job.status).not.toBe('success');
+        expect(await tree(nas)).toEqual(['2026/2026-10-23/REC001.MP4', '2026/2026-10-23/REC002.MP4']);
+        expect(await tree(dropDir)).toEqual(['sole-not/notes.txt', 'sole-not/REC001.MP4', 'sole-not/REC002.MP4']);
+      });
+
+      it('renames when the other destinations take other kinds only', { timeout: 30_000 }, async () => {
+        configure([folderExporter(`nas-${tests}`), instance('rec', 'audio-only', 1)]);
+        const job = await importedWith('sole-kinds', { after_import: 'delete' });
+        expect(job).toMatchObject({ status: 'success', files_done: 2 });
+        expect(await tree(nas)).toEqual(['2026/2026-10-23/REC001.MP4', '2026/2026-10-23/REC002.MP4']);
+        expect(await tree(dropDir)).toEqual(['sole-kinds/notes.txt']);
+      });
+
       it('copies with after_import keep, as before: the originals stay', { timeout: 30_000 }, async () => {
         const job = await importedWith('copied', { after_import: 'keep' });
         expect(job).toMatchObject({ status: 'success', files_done: 2 });

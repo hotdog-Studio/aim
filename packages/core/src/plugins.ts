@@ -85,9 +85,11 @@ export interface ExportContext {
    * itself: where the files come from, and the card's effective `after_import` (its rule over the drop folder's setting). It is a hint
    * for an exporter that makes a local copy: with `move` or `delete` the original is taken out of the drop folder after the import anyway,
    * so the exporter may rename it into place (when both are on one device, and `path` is still the `sourcePath`) instead of copying it.
-   * The Folder exporter does; one that ignores it just copies.
+   * `only` (R704) lists the media kinds this instance is the ONLY enabled destination of in the job (no other instance takes them): the
+   * original may be renamed away only for those, because a file another destination fails for must stay in the drop folder for a Retry.
+   * Absent or without the file's kind, copy. The Folder exporter follows all of this; one that ignores the field just copies.
    */
-  source?: { kind: 'drop'; after_import: 'keep' | 'move' | 'delete' };
+  source?: { kind: 'drop'; after_import: 'keep' | 'move' | 'delete'; only?: readonly MediaKind[] };
 }
 export interface Exporter {
   validate(ctx?: Pick<ExportContext, 'bytesTotal'>): Promise<string[]>;

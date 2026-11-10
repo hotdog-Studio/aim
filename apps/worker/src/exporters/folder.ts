@@ -536,13 +536,16 @@ class FolderExport {
 
   /**
    * Whether the file is renamed into place instead of copied (Task 138, R668): it comes from a drop folder card whose effective
-   * `after_import` is `move` or `delete` (the step would take the original away anyway), this is the first instance to make a
-   * local copy (`path` is still the `sourcePath`; a transform's derived file has none), and the file and the destination folder
-   * (made by now) are on one device. A file that cannot be examined is copied, which reports whatever is wrong with it.
+   * `after_import` is `move` or `delete` (the step would take the original away anyway), this instance is the only destination
+   * of its kind (`source.only`, R704: no other exporter can fail for it and leave a Retry without the original), this is the
+   * first instance to make a local copy (`path` is still the `sourcePath`; a transform's derived file has none), and the file and
+   * the destination folder (made by now) are on one device. A file that cannot be examined is copied, which reports whatever is
+   * wrong with it.
    */
   private async canRename(file: MediaFile, dest: string): Promise<boolean> {
     const source = this.ctx.source;
     if (source?.kind !== 'drop' || (source.after_import !== 'move' && source.after_import !== 'delete')) return false;
+    if (source.only?.includes(file.kind) !== true) return false;
     if (file.sourcePath === undefined || file.path !== file.sourcePath) return false;
     try {
       const [from, to] = await Promise.all([fs.promises.stat(file.path), fs.promises.stat(path.dirname(dest))]);

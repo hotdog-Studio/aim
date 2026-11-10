@@ -23,7 +23,7 @@ import {
   setPhase,
   settleIfComplete,
 } from './state.ts';
-import { exporterFlag } from './takes.ts';
+import { exporterFlag, soleTakerKinds } from './takes.ts';
 import type { JobState, LandedResult, MountedCard, PendingFile } from './state.ts';
 
 type Exportable = PendingFile & { media: MediaFile };
@@ -369,6 +369,16 @@ export function exportSourceOf(source: Source | undefined, rules: CardRules | nu
   return { kind: 'drop', after_import: source.afterImportFor(rules) };
 }
 
+/**
+ * `ExportContext.source` for one instance: the card's source plus the kinds this instance is the only destination of (R704).
+ * The transform stage (no instance) is the sole destination of nothing.
+ */
+function sourceFor(st: JobState, card: MountedCard, instanceId: string | undefined): ExportContext['source'] {
+  if (card.source === undefined) return undefined;
+  const instance = card.instances.find((i) => i.id === instanceId);
+  return { ...card.source, only: instance === undefined ? [] : soleTakerKinds(instance, card.instances, st.deps.plugins) };
+}
+
 /** The context a plugin gets in this job: an exporter instance (`instanceId`, whose own results `earlierResults` leaves out), or the transform stage. */
 export function jobContext(
   st: JobState,
@@ -392,7 +402,7 @@ export function jobContext(
     tz: st.deps.tz,
     host: st.deps.host ?? hostname(),
     appVersion: st.deps.appVersion ?? 'dev',
-    source: card.source,
+    source: sourceFor(st, card, instanceId),
     seqOf: (file) => seqs.get(file.fileRowId) ?? 0,
     earlierResults: earlierResultsFor(st, instanceId),
     onProgress,

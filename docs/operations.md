@@ -956,12 +956,16 @@ These apply to the folder exporter. rclone's rules are under [rclone](#copies).
   takes `_n`, whatever `collision` says. A claim lasts until that exporter has finished its job.
 - A file from a [drop folder](#after-import-move-or-delete) card whose "After import" is `move` or
   `delete` is renamed into the destination instead of copied when the drop folder and the
-  destination folder are on one device and this is the first Folder instance to make a local copy of
-  it. AIM reads the file once to hash it (`verify` and `sha1` work as for a copy, and `reread` reads
-  the file again where it landed), then renames it to its final name, with the collision rules above,
-  and sets its modified time. The result is `done` at the destination, and the instances after this one
-  copy from there. Its sidecars are renamed with it. Nothing else changes: `keep`, a card that is no
-  drop folder, a second instance, two devices, and a rename the system refuses with `EXDEV` (a bind
+  destination folder are on one device, this is the first Folder instance to make a local copy of
+  it, and no other enabled destination takes the file's kind (photo, video or audio): the Folder is
+  the file's only destination. AIM reads the file once to hash it (`verify` and `sha1` work as for a
+  copy), renames it to a hidden `.part` beside its final name, reads it again there under `reread`,
+  and only then gives it the final name, with the collision rules above, and sets its modified time.
+  Nothing at the destination is touched before the file is verified: a read-back that fails puts the
+  file back in the drop folder, also under `collision: overwrite`. The result is `done` at the
+  destination, and the instances after this one copy from there. Its sidecars are renamed with it.
+  Nothing else changes: `keep`, a card that is no drop folder, a file another destination also
+  takes, a second Folder instance, two devices, and a rename the system refuses with `EXDEV` (a bind
   mount of one device) all copy as before.
 - Finding a free `_n` reads every existing candidate of the same size in full, unless `verify` is
   `off`. Uncompressed RAW files of one camera are often all the same size, so a folder holding many
@@ -2374,9 +2378,10 @@ the check records.
   file into the destination instead of copying it (see [Destinations](#destinations)), so the step
   finds it gone and has nothing to move or delete. This is the whole point of `move` and `delete`
   there: no second copy of the bytes. It also means a `move` leaves nothing in the done folder for
-  those files, and the file exists only at the destination, so a Retry (which reads the drop folder
-  again) cannot find the original of a file that a later destination refused. Keep "After import" at
-  `keep` if you rely on Retry.
+  those files: the file exists only at the destination. The rename applies only when the Folder is
+  the file's only destination (no other enabled exporter takes its kind), because a Retry reads the
+  drop folder again and a file that another destination refused must still be there. With two
+  destinations the Folder copies, and the step moves or deletes the original at the job's end.
 - Folders the step emptied are removed, and the card's own folder too when nothing is left in it
   and the source is not one that keeps receiving files (such a folder stays, since a camera may
   push into it again). A folder holding only hidden files, such as the `.aim-ready` marker or a
