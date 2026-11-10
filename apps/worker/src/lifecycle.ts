@@ -66,30 +66,50 @@ export function cleanWorkDirs(configDir: string): Promise<void> {
   return emptyDir(path.join(configDir, 'work'));
 }
 
+/** The file operations the case probe uses; a test replaces them to make each outcome happen. */
+export interface CaseProbeOps {
+  mkdir(dir: string): Promise<unknown>;
+  writeFile(file: string): Promise<unknown>;
+  stat(file: string): Promise<unknown>;
+}
+
+const defaultProbeOps: CaseProbeOps = {
+  mkdir: (dir) => fs.promises.mkdir(dir, { recursive: true }),
+  writeFile: (file) => fs.promises.writeFile(file, ''),
+  stat: (file) => fs.promises.stat(file),
+};
+
 /**
  * Probes once whether the work dir's file system ignores case (R786) and tells the work-path builder: a file with upper-case letters in its
  * name is created under `<configDir>/work` and looked up by its lower-cased name. Only on such a file system do a cased folder or stem
  * get a hash in the work path (`paths.ts`); everywhere else the work path keeps its cased names, which restic snapshots and the job UI
- * show. A probe that cannot run leaves the case-sensitive default. Returns the answer.
+ * show. Only a clean "the lower-cased name does not exist" (ENOENT) means case sensitive: the case-insensitive mode is the safe one (two
+ * names that differ only in case never share a path; the hashes only look odd), so a probe that cannot run, or a stat that fails for
+ * another reason, sets it and logs one line. Returns the answer.
  */
-export async function detectWorkDirCase(configDir: string, log: (line: string) => void): Promise<boolean> {
+export async function detectWorkDirCase(configDir: string, log: (line: string) => void, ops: Partial<CaseProbeOps> = {}): Promise<boolean> {
+  const { mkdir, writeFile, stat } = { ...defaultProbeOps, ...ops };
   const work = path.join(configDir, 'work');
   const probe = path.join(work, `.AIM-Case-Probe-${process.pid}-${Date.now()}`);
+  let insensitive: boolean;
   try {
-    await fs.promises.mkdir(work, { recursive: true });
-    await fs.promises.writeFile(probe, '');
-    const insensitive = await fs.promises.stat(path.join(work, path.basename(probe).toLowerCase())).then(
+    await mkdir(work);
+    await writeFile(probe);
+    insensitive = await stat(path.join(work, path.basename(probe).toLowerCase())).then(
       () => true,
-      () => false,
+      (error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+        throw error;
+      },
     );
-    setWorkDirCaseInsensitive(insensitive);
-    return insensitive;
   } catch (e) {
-    log(`Could not probe the work folder for case sensitivity, assuming it is case sensitive: ${messageOf(e)}`);
-    return false;
+    insensitive = true;
+    log(`Could not probe the work folder for case sensitivity, assuming it ignores case (work paths of names with capitals get a hash): ${messageOf(e)}`);
   } finally {
     await fs.promises.rm(probe, { force: true }).catch(() => undefined);
   }
+  setWorkDirCaseInsensitive(insensitive);
+  return insensitive;
 }
 
 /**

@@ -181,14 +181,56 @@ describe('detectWorkDirCase (R786)', () => {
     expect(await readdir(path.join(dir, 'work'))).toEqual([]);
   });
 
-  it('keeps the case-sensitive default, and says why, when the work dir cannot be made', async () => {
+  const errno = (code: string): Error => Object.assign(new Error(`${code}: probe`), { code });
+  const refuses = (code: string) => (): Promise<never> => Promise.reject(errno(code));
+
+  it('sets the builder from the probe, whichever way it goes, on any platform (a stat that finds the lower-cased name is insensitive)', async () => {
+    setWorkDirCaseInsensitive(false);
+    expect(await detectWorkDirCase(dir, () => undefined, { stat: () => Promise.resolve({}) })).toBe(true);
+    expect(isWorkDirCaseInsensitive()).toBe(true);
+    // ENOENT is the only clean "case sensitive": it switches the mode back off.
+    expect(await detectWorkDirCase(dir, () => undefined, { stat: refuses('ENOENT') })).toBe(false);
+    expect(isWorkDirCaseInsensitive()).toBe(false);
+  });
+
+  it('logs nothing for a clean answer either way', async () => {
+    const lines: string[] = [];
+    await detectWorkDirCase(dir, (line) => lines.push(line), { stat: () => Promise.resolve({}) });
+    await detectWorkDirCase(dir, (line) => lines.push(line), { stat: refuses('ENOENT') });
+    expect(lines).toEqual([]);
+  });
+
+  it('assumes the file system ignores case, and says why once, when the work dir cannot be made', async () => {
     await writeFile(path.join(dir, 'work'), 'a file where the folder should be');
     setWorkDirCaseInsensitive(false);
     const lines: string[] = [];
-    expect(await detectWorkDirCase(dir, (line) => lines.push(line))).toBe(false);
-    expect(isWorkDirCaseInsensitive()).toBe(false);
+    expect(await detectWorkDirCase(dir, (line) => lines.push(line))).toBe(true);
+    expect(isWorkDirCaseInsensitive()).toBe(true);
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatch(/Could not probe the work folder/);
+    expect(lines[0]).toMatch(/Could not probe the work folder.*assuming it ignores case/);
+  });
+
+  it('assumes it ignores case when the probe file cannot be written', async () => {
+    setWorkDirCaseInsensitive(false);
+    const lines: string[] = [];
+    expect(await detectWorkDirCase(dir, (line) => lines.push(line), { writeFile: refuses('EACCES') })).toBe(true);
+    expect(isWorkDirCaseInsensitive()).toBe(true);
+    expect(lines).toHaveLength(1);
+  });
+
+  it('assumes it ignores case when the stat fails for any reason but ENOENT, and for a thrown non-system error', async () => {
+    for (const stat of [refuses('EACCES'), refuses('EIO'), (): Promise<never> => Promise.reject(new Error('no code at all'))]) {
+      setWorkDirCaseInsensitive(false);
+      const lines: string[] = [];
+      expect(await detectWorkDirCase(dir, (line) => lines.push(line), { stat })).toBe(true);
+      expect(isWorkDirCaseInsensitive()).toBe(true);
+      expect(lines).toHaveLength(1);
+    }
+  });
+
+  it('leaves no probe file behind after a failure', async () => {
+    await detectWorkDirCase(dir, () => undefined, { stat: refuses('EIO') });
+    expect(await readdir(path.join(dir, 'work'))).toEqual([]);
   });
 });
 
