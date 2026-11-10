@@ -15,11 +15,11 @@ import {
   createPreviewJpegTransformer,
   eyeCopyArgs,
   isMpo,
-  isRaw,
   PreviewJpegConfigSchema,
   previewJpegTransformer,
   rawCopyArgs,
 } from './preview-jpeg.ts';
+import { isRaw } from './frames.ts';
 
 let dir: string;
 let ctx: TestExportContext;

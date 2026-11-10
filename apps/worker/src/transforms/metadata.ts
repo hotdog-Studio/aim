@@ -11,7 +11,7 @@ import { existingSource, sidecarSources } from '../exporters/sidecar-paths.ts';
 import { allowedRoots, underAllowedRoots } from '../fsdirs.ts';
 import { PREVIEW_TAGS } from '../previews.ts';
 import { exclude, STALE_SIZE_TAGS } from './copy-tags.ts';
-import { bestSourceOf, isRaw } from './merge-common.ts';
+import { bestSourceOf, isRaw } from './frames.ts';
 import { derivedPath } from './paths.ts';
 import { onceKey, sayOnce } from './say-once.ts';
 
@@ -489,14 +489,15 @@ interface TwinCopy {
   into: 'sidecar' | 'copy';
 }
 
-/** Gives `out` the RAW twin's tags; exiftool failing is a warning, and the stamp goes on without them (the merges' rule). */
+/** Gives `out` the RAW twin's tags; exiftool failing is a warning (said once per job and reason), and the stamp goes on without them (the merges' rule). */
 async function copyTwinTags(job: Job, copy: TwinCopy, ctx: ExportContext): Promise<void> {
   const { file, twin, out } = copy;
   if (twin === undefined) return;
   try {
     await job.deps.exiftoolWrite(out, copy.args(twin.path));
   } catch (error) {
-    ctx.log('warn', `Metadata stamp: the tags of ${twin.relpath} could not be copied into the ${copy.into} of ${file.relpath}, which has only the stamp: ${messageOf(error)}`);
+    const reason = messageOf(error);
+    sayOnce(job, ctx, onceKey('twin-tags', `${copy.into}: ${reason}`), `Metadata stamp: the tags of ${twin.relpath} could not be copied into the ${copy.into} of ${file.relpath}, which has only the stamp: ${reason}`, 'warn');
   }
 }
 

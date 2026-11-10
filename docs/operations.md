@@ -1454,8 +1454,9 @@ the same capture time and camera (`exiftool -a -G1 DSC00001.dng`), and compare i
 One transform type, **Timelapse**, turns a run of interval shots into one H.264 MP4 with ffmpeg (in the image). It is the first
 transform that takes groups (see Transforms above): the files of a run are handed over together, and the video is exported on
 the row of the run's first picture, named `<first name>.timelapse.mp4` with the variant `timelapse`, dated at its first frame.
-The MP4's container says so too: its `creation_time` is the first frame's capture time (the camera's wall clock, read as UTC, as
-a camera's own clips are) and its make and model are the first frame's camera, written as the QuickTime keys a phone or camera
+The MP4's container says so too: its `creation_time` is the first frame's capture time, the camera's wall-clock digits stored
+unshifted the way a camera stores its clips (whatever the worker's `TZ`; AIM reads a video's `creation_time` back as that same wall
+clock), and its make and model are the first frame's camera, written as the QuickTime keys a phone or camera
 writes (`com.apple.quicktime.make` and `.model`, `Keys:Make` and `Keys:Model` in exiftool). A JPEG with no make or model takes
 them from the RAW of its shot. A frame that knows neither leaves that tag out.
 
@@ -1556,7 +1557,7 @@ orientation tag, which turns it upright in viewers (the Linux lane checks this).
 
 Because nothing is consumed in those cases, "Keep original" off does not discard them either.
 
-**The metadata copy** is the last step: if ExifTool cannot copy the metadata of the first shot's best source onto the merge, the job log gets a warning naming that file and ExifTool's message, and the merge is kept without that metadata (it is a good picture).
+**The metadata copy** is the last step: if ExifTool cannot copy the metadata of the first shot's best source onto the merge (a RAW it cannot read), it tries the shot's other file, the JPEG, and the job log says which one was used; if none of them can be copied, the job log gets a warning naming the best source and ExifTool's message, and the merge is kept without that metadata (it is a good picture).
 
 **Failures** are per bracket, like every grouped transform's: a shot that is gone from the card, or an `enfuse` that fails,
 fails all of the bracket's files; the originals go on and the job ends `partial`. A half-made merge is removed, as is one from a
@@ -1611,7 +1612,7 @@ Hugin can place it. The job log says which were used, for example `Panorama: DCI
 camera JPEGs and 1 RAW preview)`. **Only the files that were used count as merged:** with "Keep original" off, the pictures
 that went into the panorama are replaced by it, while a RAW beside a used JPEG is left as it is and goes on to the exporters.
 The panorama carries the metadata of the best source of the sequence's first shot (its RAW, else its first file), without the
-stale pixel sizes and embedded thumbnails; if ExifTool cannot copy it, the job log gets a warning and the panorama is kept without it.
+stale pixel sizes and embedded thumbnails; if ExifTool cannot read that RAW the shot's JPEG gives it instead (the log says so), and if no file of the shot can be copied the job log gets a warning and the panorama is kept without it.
 
 **Orientation.** Hugin turns each picture upright by its EXIF orientation while it stitches (a sequence shot with the camera held
 upright is stored sideways and tagged "rotate 90 CW"; the Linux lane stitches such a sequence and checks the result), so the
@@ -1727,8 +1728,8 @@ as the HDR merge does, that file's orientation tag: neither tool turns a picture
   are there to stack by hand.
 
 Because nothing is consumed in those cases, "Keep original" off does not discard them either. The metadata copy is the last
-step: if ExifTool cannot copy the first shot's metadata onto the stack, the job log gets a warning and the stack is kept
-without it.
+step: if ExifTool cannot copy the first shot's best source onto the stack, the shot's JPEG gives it instead (the log says so), and
+if no file of the shot can be copied the job log gets a warning and the stack is kept without it.
 
 **Failures** are per bracket, like every grouped transform's: a shot that is gone from the card, or an `enfuse` that fails,
 fails all of the bracket's files; the originals go on and the job ends `partial`. A half-made stack is removed, as is one from

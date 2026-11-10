@@ -1,12 +1,11 @@
 import { access, mkdir, readdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { RAW_EXTENSIONS } from '@aim/core/layout';
 import type { ExportContext, MediaBracket, MediaFile, Transformer } from '@aim/core/plugins';
 import { getExiftool } from '../dates.ts';
 import { messageOf } from '../errors.ts';
 import { largestPreview, PREVIEW_TAGS } from '../previews.ts';
 import type { ExtractedPreview } from '../previews.ts';
-import { extOf, onePerStem, stemKey } from './frames.ts';
+import { firstShotSources, isRaw, onePerStem, stemKey } from './frames.ts';
 import { exclude, STALE_SIZE_TAGS } from './copy-tags.ts';
 import { derivedPath } from './paths.ts';
 import { runTool, ToolError } from './tools.ts';
@@ -24,8 +23,6 @@ export const IMAGE_EXTENSIONS: ReadonlySet<string> = new Set(['jpg', 'jpeg', 'pn
 export const ALIGN_TIMEOUT_MS = 20 * 60 * 1000;
 /** How much of the job's bytes the alignment and extraction count for; the blend counts the rest. */
 export const ALIGN_SHARE = 0.6;
-
-export const isRaw = (relpath: string): boolean => RAW_EXTENSIONS.has(extOf(relpath));
 
 /** What a transform calls itself in the job log: `label` heads each line, `noun` is what it makes, `unit` what it merges. */
 export interface Labels {
@@ -87,19 +84,6 @@ export const mergeDeps = (overrides: Partial<MergeDeps> = {}): MergeDeps => ({ .
 
 /** The group's stems in order, each with its members (a RAW+JPEG pair is one stem). */
 export const stemsOf = (group: readonly MediaFile[]): Map<string, MediaFile[]> => Map.groupBy(group, (f) => stemKey(f.relpath));
-
-/**
- * The best source of a shot (R687): its RAW member (by the RAW extension class the scan knows; the first by relpath of two), else the
- * first member by relpath. The files of one shot are the same picture, and the RAW carries the most metadata (the lens, the position,
- * the maker's notes), so a merge copies its metadata from it, never from whichever member sorts first.
- */
-export function bestSourceOf(shot: readonly MediaFile[]): MediaFile {
-  const byRelpath = [...shot].sort((a, b) => (a.relpath < b.relpath ? -1 : Number(a.relpath > b.relpath)));
-  return byRelpath.find((f) => f.kind === 'photo' && isRaw(f.relpath)) ?? byRelpath[0]!;
-}
-
-/** The best source of the group's first shot (the stem of its first file): the file a merge copies its metadata from. */
-export const firstShotSource = (group: readonly MediaFile[]): MediaFile => bestSourceOf(stemsOf(group).get(stemKey(group[0]!.relpath)) ?? [group[0]!]);
 
 /** Why a bracket is not a whole one (so passes through): the camera declared more shots than are here, or fewer than two. Undefined when it has every shot it should. */
 export function incompleteBracket(group: readonly MediaFile[], stems: number): string | undefined {
@@ -200,13 +184,24 @@ export function usedLine(labels: Labels, first: MediaFile, shots: readonly Shot[
   return `${labels.label}: ${first.relpath} from ${shots.length} ${labels.unit} (${from})`;
 }
 
-/** Copies `source`'s metadata (the best source of the first shot, R687) onto the merge; exiftool failing is a warning, and the good merge stays without the metadata. */
-export async function copyMetadata(deps: MergeDeps, labels: Labels, source: MediaFile, out: string, ctx: ExportContext, orientation: 'keep' | 1 = 'keep'): Promise<void> {
-  try {
-    await deps.exiftoolWrite(out, copyArgs(source.path, orientation));
-  } catch (e) {
-    ctx.log('warn', `${labels.label}: the metadata of ${source.relpath} could not be copied onto the ${labels.noun}, which has none of it: ${messageOf(e)}`);
+/**
+ * Copies the metadata of `sources` (the first shot's members, best source first, R687) onto the merge: the first one exiftool can
+ * read gives it, so a RAW it cannot open falls back to the shot's JPEG, the best metadata available. When none can be copied that is a
+ * warning naming the best source, and the good merge stays without the metadata.
+ */
+export async function copyMetadata(deps: MergeDeps, labels: Labels, sources: readonly MediaFile[], out: string, ctx: ExportContext, orientation: 'keep' | 1 = 'keep'): Promise<void> {
+  const [best] = sources;
+  let firstFailure: unknown;
+  for (const source of sources) {
+    try {
+      await deps.exiftoolWrite(out, copyArgs(source.path, orientation)); // NOSONAR: the sources are tried in order, the first that copies wins
+      if (source !== best) ctx.log('warn', `${labels.label}: the metadata of ${best!.relpath} could not be copied onto the ${labels.noun} (${messageOf(firstFailure)}); that of ${source.relpath} was copied instead`);
+      return;
+    } catch (e) {
+      firstFailure ??= e;
+    }
   }
+  if (best !== undefined) ctx.log('warn', `${labels.label}: the metadata of ${best.relpath} could not be copied onto the ${labels.noun}, which has none of it: ${messageOf(firstFailure)}`);
 }
 
 // --- The tools -------------------------------------------------------------------------------------------
@@ -230,8 +225,8 @@ export interface FuseSpec {
 /** What one align-and-blend run works on. */
 export interface FuseRun {
   first: MediaFile;
-  /** The file the merge's metadata is copied from: the best source of the first shot (R687). */
-  source: MediaFile;
+  /** The files the merge's metadata is copied from, the first shot's members, best source first (R687). */
+  sources: readonly MediaFile[];
   shots: readonly Shot[];
   out: string;
   scratch: string;
@@ -256,13 +251,13 @@ async function alignShots(spec: FuseSpec, run: FuseRun): Promise<{ aligned: stri
 
 /** Aligns and blends the shots into `run.out`; the reason when they cannot be aligned (nothing is left at `out`), undefined when it is done. */
 export async function fuse(spec: FuseSpec, run: FuseRun): Promise<string | undefined> {
-  const { first, source, shots, out, bar, ctx } = run;
+  const { first, sources, shots, out, bar, ctx } = run;
   const result = await alignShots(spec, run);
   if ('said' in result) return result.said;
   advance(bar, ctx, ALIGN_SHARE);
   await runTool('enfuse', spec.enfuse(result.aligned, out), { ctx });
   if (!(await stat(out).catch(() => undefined))?.isFile()) throw new Error('enfuse wrote no picture');
-  await copyMetadata(spec.deps, spec.labels, source, out, ctx);
+  await copyMetadata(spec.deps, spec.labels, sources, out, ctx);
   ctx.log('info', usedLine(spec.labels, first, shots));
   return undefined;
 }
@@ -352,7 +347,7 @@ async function blend(job: FuseJob, run: MergeRun, scratch: string): Promise<Medi
   const { group, out, bar, ctx } = run;
   const { shots, unusable } = await shotsOf({ deps: job.deps, labels: job.labels, ctx }, group, scratch);
   if (unusable.length > 0) return passThrough(job.labels, group, `${unusable.join(', ')} gives no picture the tools read (a RAW with no embedded JPEG, or a format they cannot decode)`, bar, ctx);
-  const refused = await fuse(job, { first: group[0]!, source: firstShotSource(group), shots, out, scratch, bar, ctx });
+  const refused = await fuse(job, { first: group[0]!, sources: firstShotSources(group), shots, out, scratch, bar, ctx });
   if (refused !== undefined) return passThrough(job.labels, group, refused, bar, ctx);
   return shots.map((shot) => shot.member);
 }

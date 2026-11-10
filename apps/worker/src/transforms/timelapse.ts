@@ -4,8 +4,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
 import { wallClockToIso } from '@aim/core/layout';
-import { onePerStem, stemKey } from './frames.ts';
-import { bestSourceOf } from './merge-common.ts';
+import { bestSourceOf, onePerStem, stemKey } from './frames.ts';
 import { bytesReporter, ffmpegLines, runTool } from './tools.ts';
 import { derivedPath } from './paths.ts';
 import { onceKey, sayOnce } from './say-once.ts';
@@ -68,8 +67,10 @@ export interface ContainerTags {
 }
 
 /**
- * The container tags of a timelapse (R688): the first frame's capture time as the camera recorded it (wall clock, no zone: ffmpeg
- * reads it as UTC, as a camera's own clips are) and its make and model. The first frame's own Make and Model win; a JPEG that has
+ * The container tags of a timelapse (R688): the first frame's capture time as the camera recorded it, the wall-clock digits with a
+ * `Z` (ffmpeg reads a date with no zone as LOCAL time, so under the worker's `TZ` the stored value would shift; with the `Z` it is
+ * stored as written, the way a camera stores its clips, and AIM reads a video's `creation_time` back as that same wall clock,
+ * `dates.ts`), and its make and model. The first frame's own Make and Model win; a JPEG that has
  * none (a phone export, a program's JPEG) takes them from the best source of its shot (R687), the RAW among `group`.
  */
 export function containerTagsOf(frames: readonly MediaFile[], group: readonly MediaFile[]): ContainerTags {
@@ -80,7 +81,7 @@ export function containerTagsOf(frames: readonly MediaFile[], group: readonly Me
   const make = members.find((f) => f.make !== undefined)?.make;
   const model = members.find((f) => f.camera !== undefined)?.camera;
   const when = start.taken_at ?? (start.taken === undefined ? undefined : wallClockToIso(start.taken));
-  return { ...(when === undefined ? {} : { creation_time: when }), ...(make === undefined ? {} : { make }), ...(model === undefined ? {} : { model }) };
+  return { ...(when === undefined ? {} : { creation_time: `${when}Z` }), ...(make === undefined ? {} : { make }), ...(model === undefined ? {} : { model }) };
 }
 
 /**

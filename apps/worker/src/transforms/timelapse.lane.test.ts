@@ -67,6 +67,20 @@ describe.skipIf(!HAS_FFMPEG)('the timelapse transform against the real ffmpeg', 
     expect(tags['com.apple.quicktime.model']).toBe('EOS R5');
   });
 
+  it('stores the first frame\'s wall-clock time unshifted whatever TZ the worker runs under (R694)', async () => {
+    // ffmpeg reads a creation_time with no zone as LOCAL time: under America/New_York a bare 10:00:00 would be stored as 14:00:00Z.
+    const frames = (await group(await makeFrames(path.join(dir, 'zone'), 30))).map((f) => ({ ...f, taken_at: '2026-05-01T10:00:00' }));
+    const before = process.env.TZ;
+    process.env.TZ = 'America/New_York';
+    try {
+      const tags = await containerTags((await timelapse(frames)).video!.path!);
+      expect(tags['creation_time']).toMatch(/^2026-05-01T10:00:00/);
+    } finally {
+      if (before === undefined) delete process.env.TZ;
+      else process.env.TZ = before;
+    }
+  });
+
   it('follows the frame rate, one video frame per picture', async () => {
     const frames = await group(await makeFrames(path.join(dir, 'fps'), 45));
     const { video } = await timelapse(frames, { fps: 30 });

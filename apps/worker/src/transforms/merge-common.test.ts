@@ -12,10 +12,8 @@ import {
   advance,
   alignArgs,
   barOf,
-  bestSourceOf,
   copyArgs,
   copyMetadata,
-  firstShotSource,
   incompleteBracket,
   mergeDeps,
   mergeInto,
@@ -127,34 +125,11 @@ describe('the bar and the log', () => {
   });
 });
 
-describe('the best source of a shot (R687)', () => {
-  it('is the RAW member, though its JPEG sorts first by relpath', async () => {
-    const shot = [await photo('A/1.JPG'), await photo('A/1.NEF')];
-    expect(bestSourceOf(shot).relpath).toBe('A/1.NEF');
-    expect(bestSourceOf([...shot].reverse()).relpath).toBe('A/1.NEF');
-  });
-
-  it('is the first by relpath when no member is a RAW, and the only member of a lone file', async () => {
-    expect(bestSourceOf([await photo('A/1.JPG'), await photo('A/1.HEIC')]).relpath).toBe('A/1.HEIC');
-    expect(bestSourceOf([await photo('A/2.JPG')]).relpath).toBe('A/2.JPG');
-  });
-
-  it('is the first RAW by relpath of a shot with two', async () => {
-    expect(bestSourceOf([await photo('A/1.NEF'), await photo('A/1.DNG'), await photo('A/1.JPG')]).relpath).toBe('A/1.DNG');
-  });
-
-  it('is taken from the first shot of a group, whichever member opens the group', async () => {
-    const group = [await photo('A/1.JPG'), await photo('A/1.NEF'), await photo('A/2.JPG'), await photo('A/2.NEF')];
-    expect(firstShotSource(group).relpath).toBe('A/1.NEF');
-    expect(firstShotSource(group.slice(2)).relpath).toBe('A/2.NEF');
-  });
-});
-
 describe('the metadata', () => {
   it('writes the copy arguments for the first file onto the output', async () => {
     const first = await photo('A/1.JPG');
     const written: Array<{ file: string; args: string[] }> = [];
-    await copyMetadata(mergeDeps({ exiftoolWrite: async (file, args) => void written.push({ file, args }) }), labels, first, '/o/x.jpg', ctx, 1);
+    await copyMetadata(mergeDeps({ exiftoolWrite: async (file, args) => void written.push({ file, args }) }), labels, [first], '/o/x.jpg', ctx, 1);
     expect(written).toEqual([{ file: '/o/x.jpg', args: copyArgs(first.path, 1) }]);
     expect(ctx.logs).toEqual([]);
   });
@@ -166,8 +141,36 @@ describe('the metadata', () => {
         throw new Error('no exiftool');
       },
     });
-    await copyMetadata(deps, labels, first, '/o/x.jpg', ctx);
+    await copyMetadata(deps, labels, [first], '/o/x.jpg', ctx);
     expect(ctx.logs).toEqual(['warn: Test merge: the metadata of A/1.JPG could not be copied onto the merge, which has none of it: no exiftool']);
+  });
+
+  it('falls back to the next member of the shot when exiftool cannot read the best source (R687, the best metadata available)', async () => {
+    const [raw, jpeg] = [await photo('A/1.NEF'), await photo('A/1.JPG')];
+    const written: string[][] = [];
+    const deps = mergeDeps({
+      exiftoolWrite: async (_file, args) => {
+        if (args.includes(raw.path)) throw new Error('File format error');
+        written.push(args);
+      },
+    });
+    await copyMetadata(deps, labels, [raw, jpeg], '/o/x.jpg', ctx);
+    expect(written).toEqual([copyArgs(jpeg.path)]);
+    expect(ctx.logs).toEqual(['warn: Test merge: the metadata of A/1.NEF could not be copied onto the merge (File format error); that of A/1.JPG was copied instead']);
+  });
+
+  it('names the best source and its failure when no member of the shot can be copied', async () => {
+    const [raw, jpeg] = [await photo('A/1.NEF'), await photo('A/1.JPG')];
+    const tried: string[] = [];
+    const deps = mergeDeps({
+      exiftoolWrite: async (_file, args) => {
+        tried.push(args[1]!);
+        throw new Error(`cannot read ${path.basename(args[1]!)}`);
+      },
+    });
+    await copyMetadata(deps, labels, [raw, jpeg], '/o/x.jpg', ctx);
+    expect(tried).toEqual([raw.path, jpeg.path]);
+    expect(ctx.logs).toEqual(['warn: Test merge: the metadata of A/1.NEF could not be copied onto the merge, which has none of it: cannot read 1.NEF']);
   });
 });
 

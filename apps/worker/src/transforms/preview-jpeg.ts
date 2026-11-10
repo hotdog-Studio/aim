@@ -2,12 +2,12 @@ import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
 import { z } from 'zod';
-import { RAW_EXTENSIONS } from '@aim/core/layout';
 import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
 import { getExiftool } from '../dates.ts';
 import { jpegImages, largestPreview, orientationOf, PREVIEW_TAGS, UPRIGHT } from '../previews.ts';
 import type { PreviewSource } from '../previews.ts';
 import { exclude, STALE_SIZE_TAGS } from './copy-tags.ts';
+import { extOf, isRaw } from './frames.ts';
 import { derivedPath } from './paths.ts';
 import { onceKey, sayOnce } from './say-once.ts';
 
@@ -43,8 +43,6 @@ const TURNED_QUALITY = 95;
 /** The most an MPO is read whole: a 3D photo is a few megabytes. */
 const MPO_MAX_BYTES = 256 * 1024 * 1024;
 
-const extOf = (relpath: string): string => path.posix.extname(relpath).slice(1).toLowerCase();
-export const isRaw = (relpath: string): boolean => RAW_EXTENSIONS.has(extOf(relpath));
 export const isMpo = (relpath: string): boolean => extOf(relpath) === 'mpo';
 
 // --- The arguments ---------------------------------------------------------------------------------------

@@ -536,6 +536,35 @@ describe('runTransforms', () => {
     expect(twin?.relpath).toBe('meddled');
   });
 
+  it('matches a derived file to its shot by its parent\'s relpath, though the plugin named the derived file anything (R695 c)', async () => {
+    const seen = new Map<string, string[] | undefined>();
+    registry.register(still('renamed-still', () => ({ relpath: `${DCIM}/elsewhere/renamed.jpg` })));
+    registry.register({
+      pluginKind: 'transformer',
+      typeId: 'same-shot-watcher',
+      displayName: 'Same shot watcher',
+      config: z.object({}),
+      create: () => ({
+        transform: async function* (files, c) {
+          yield* files;
+          seen.set(`${files[0]!.relpath}|${files[0]!.variant ?? ''}`, c.sameShot?.map((f) => f.relpath));
+        },
+      }),
+    });
+    const base = cardFiles()[0]!;
+    const files = [{ ...base, relpath: `${DCIM}/A.JPG`, fileRowId: 1 }, { ...base, relpath: `${DCIM}/A.NEF`, fileRowId: 2 }];
+    const instances = [
+      transform({ id: 'renamed-still', type: 'renamed-still', apply_to: { kinds: ['photo'], extensions: ['jpg'] } }),
+      transform({ id: 'same-shot-watcher', type: 'same-shot-watcher', apply_to: { kinds: ['photo'], extensions: ['jpg'] } }),
+    ];
+    const out = await runTransforms(instances, registry, files, ctx);
+    expect(out.failures).toEqual([]);
+    expect(out.files.map((f) => f.relpath)).toContain(`${DCIM}/elsewhere/renamed.jpg`);
+    // The renamed still lives in another folder and under another name, but it came from A.JPG: its shot-mate is the NEF.
+    expect(seen.get(`${DCIM}/elsewhere/renamed.jpg|still`)).toEqual([`${DCIM}/A.NEF`]);
+    expect(seen.get(`${DCIM}/A.JPG|`)).toEqual([`${DCIM}/A.NEF`]);
+  });
+
   it('leaves sameShot off the call of a grouped type', async () => {
     let said: unknown = 'unset';
     registry.register({

@@ -76,7 +76,7 @@ export interface ExportContext {
   /**
    * Set by the stage on the call of a transform that takes single files (R686): the job's other ORIGINAL files that share the file's
    * folder and stem (a camera's RAW+JPEG pair, a Live Photo's still and clip), in the job's order; empty when the file has no twin. A
-   * derived file gets the originals of its shot but its own source. Copies: writing into them changes nothing. Absent on the call of a
+   * derived file gets the originals of its shot (matched by its parent's relpath, `derivedFrom`) but not its own source. Copies: writing into them changes nothing. Absent on the call of a
    * transform that takes groups, and on a context a drop-in builds for itself. The best metadata of a shot is usually its RAW's.
    */
   sameShot?: readonly MediaFile[];

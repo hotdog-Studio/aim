@@ -75,7 +75,10 @@ export async function runTransforms(
   originalOnly: ReadonlySet<number> = new Set(),
 ): Promise<TransformOutcome> {
   const outcome: TransformOutcome = { files, failures: [], broken: [] };
-  const originals = files.filter((f) => f.derivedFrom === undefined);
+  const originals = Map.groupBy(
+    files.filter((f) => f.derivedFrom === undefined),
+    (f) => stemKey(f.relpath),
+  );
   for (const instance of instances) {
     if (ctx.cancelled()) break;
     if (instance.enabled) outcome.files = await runInstance(instance, registry, outcome, ctx, { originalOnly, originals }); // NOSONAR: instances run in order, each over what the earlier ones derived
@@ -95,8 +98,8 @@ interface InstanceRun {
   dropped: Set<MediaFile>;
   /** The members a group call yielded back (R570): the group's consumed set. A member it did not yield is left as it is. */
   consumed: Set<MediaFile>;
-  /** The job's originals: the other files of a single file's shot (`ExportContext.sameShot`, R686). */
-  originals: readonly MediaFile[];
+  /** The job's originals by stem, indexed once per run: the other files of a single file's shot (`ExportContext.sameShot`, R686). */
+  originals: ReadonlyMap<string, readonly MediaFile[]>;
   /** The variant of a derived file that named none. */
   fallback: string;
   warned: boolean;
@@ -109,7 +112,7 @@ async function runInstance(
   registry: PluginRegistry,
   outcome: TransformOutcome,
   ctx: ExportContext,
-  { originalOnly, originals }: { originalOnly: ReadonlySet<number>; originals: readonly MediaFile[] },
+  { originalOnly, originals }: { originalOnly: ReadonlySet<number>; originals: ReadonlyMap<string, readonly MediaFile[]> },
 ): Promise<MediaFile[]> {
   const { files } = outcome;
   const input = files.filter((f) => appliesTo(instance, f));
@@ -217,11 +220,12 @@ async function runUnit(run: InstanceRun, unit: MediaFile[]): Promise<boolean> {
 
 /**
  * R686: the other originals that share `file`'s folder and stem (`stemKey`, as the pairing of a RAW+JPEG groups them), copies the
- * plugin may not change. A derived file's own source is not among them: it is the file itself, not a twin.
+ * plugin may not change. A derived file is matched by its parent's relpath (`derivedFrom`, set by `adopt`) when it has one, since
+ * a plugin may name its own file anything; its own source is not among them: that is the file itself, not a twin.
  */
-function sameShotOf(file: MediaFile, originals: readonly MediaFile[]): MediaFile[] {
-  const key = stemKey(file.relpath);
-  return originals.filter((o) => o.relpath !== file.relpath && o.relpath !== file.derivedFrom && stemKey(o.relpath) === key).map((o) => structuredClone(o));
+function sameShotOf(file: MediaFile, originals: ReadonlyMap<string, readonly MediaFile[]>): MediaFile[] {
+  const shot = originals.get(stemKey(file.derivedFrom ?? file.relpath)) ?? [];
+  return shot.filter((o) => o.relpath !== file.relpath && o.relpath !== file.derivedFrom).map((o) => structuredClone(o));
 }
 
 /**

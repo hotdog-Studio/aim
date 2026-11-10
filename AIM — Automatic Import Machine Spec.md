@@ -447,6 +447,7 @@ export interface Transformer {
 - Each transform has an apply-to filter (photos / videos / audio / extensions; a new one applies to photos and videos) and a `keep_original` flag.
 - Failures are per file. The original still flows on to the exporters, and the job is marked `partial`.
 - Settings shows one ordered pipeline: transforms, then exporters.
+- The files of one shot (a camera's RAW and its JPEG: the same folder and name) are one picture, and its RAW is its best source of metadata (Sprint 16): a single-file transform sees the other originals of its shot as `ctx.sameShot`, a merge (HDR, panorama, focus stack) copies the metadata of its first shot's RAW, the metadata stamp seeds a JPEG's sidecar or copy from its RAW, and the timelapse's MP4 carries the first frame's capture time and camera.
 
 **Built-in: Restic** (`restic`; Sprint 15)
 

@@ -878,6 +878,27 @@ describe('the best metadata of the shot (R687)', () => {
     expect(filesOf(outputs)).toHaveLength(2);
     expect(ctx.logs).toEqual([`warn: Metadata stamp: the tags of ${nef.relpath} could not be copied into the copy of ${jpg.relpath}, which has only the stamp: File format error`]);
   });
+
+  it('says the twin warning once per job and reason: three pairs failing alike are one line, a new reason is another (R695 e)', async () => {
+    let reason = 'File format error';
+    const type = createMetadataTransformer({
+      exiftoolWrite: (_file, args) => (args.includes('-TagsFromFile') ? Promise.reject(new Error(reason)) : Promise.resolve()),
+    });
+    const transformer = type.create('stamp', type.config.parse({ artist: 'Jane' }));
+    const pairs = await Promise.all(
+      [1, 2, 3].map(async (n) => ({
+        jpg: await photo(`DCIM/100MSDCF/IMG_000${n}.JPG`, { fileRowId: n }),
+        nef: await raw(RAW_TAGS, `DCIM/100MSDCF/IMG_000${n}.NEF`),
+      })),
+    );
+    for (const { jpg, nef } of pairs.slice(0, 2)) for await (const out of transformer.transform([structuredClone(jpg)], { ...ctx, sameShot: [nef] })) void out;
+    expect(ctx.logs).toEqual([`warn: Metadata stamp: the tags of ${pairs[0]!.nef.relpath} could not be copied into the sidecar of ${pairs[0]!.jpg.relpath}, which has only the stamp: File format error`]);
+    reason = 'Another error';
+    const { jpg, nef } = pairs[2]!;
+    for await (const out of transformer.transform([structuredClone(jpg)], { ...ctx, sameShot: [nef] })) void out;
+    expect(ctx.logs).toHaveLength(2);
+    expect(ctx.logs[1]).toContain('Another error');
+  });
 });
 
 describe('validate and create (R533)', () => {
