@@ -105,7 +105,7 @@ const pointer = (type: 'mouseover' | 'mouseout') =>
 /**
  * The info toasts' 8 s timers the page has started and cleared since `fakeClock()` (ids of the faked setTimeout). A timer
  * that has fired is over: clearing its id afterwards (React's cleanup after a toast hid itself) cancels nothing, so it
- * counts as `spent` (a clear of a fired timer), not as `cleared`.
+ * counts as `spent` (a clear of a fired timer), not as `cleared`. Each id counts once, in one of the two.
  */
 let infoLog: { started: unknown[]; cleared: unknown[]; fired: unknown[]; spent: unknown[] } = {
   started: [],
@@ -140,7 +140,10 @@ function fakeClock(): void {
       return timer.id;
     }) as typeof win.setTimeout;
     win.clearTimeout = ((id?: number) => {
-      if (log.started.includes(id)) (log.fired.includes(id) ? log.spent : log.cleared).push(id);
+      // A timer is cleared once: a second clearTimeout of the same id (a pending effect cleanup that runs again
+      // under load) cancels nothing, so it is not a second clear (R692; the gate saw `cleared: 2` for one timer).
+      const counted = log.cleared.includes(id) || log.spent.includes(id);
+      if (log.started.includes(id) && !counted) (log.fired.includes(id) ? log.spent : log.cleared).push(id);
       clear.call(win, id);
     }) as typeof win.clearTimeout;
   });

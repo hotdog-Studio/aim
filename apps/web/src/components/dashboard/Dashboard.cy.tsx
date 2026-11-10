@@ -521,7 +521,9 @@ describe('<Dashboard>', () => {
     function Bell(): ReactElement {
       return <output data-cy="unread">{useUnreadCount()}</output>;
     }
-    cy.intercept('GET', '/api/state', { body: state() }).as('state');
+    // The answer's count (1, not the provider's 0) shows when the hub has applied the snapshot: an applied
+    // snapshot replaces the devices, so the device frame below must come after it, not after the request alone.
+    cy.intercept('GET', '/api/state', { body: state({ unread_notifications: 1 }) }).as('state');
     cy.mount(
       <WithRouter router={stubRouter()}>
         <EventsProvider initialUnread={0}>
@@ -534,6 +536,7 @@ describe('<Dashboard>', () => {
     );
     streamsOpened(1).then(() => FakeEventSource.latest().open());
     cy.wait('@state');
+    cy.get('[data-cy=unread]').should('have.text', '1');
     cy.then(() => {
       FakeEventSource.latest().emit({ type: 'device', device: { ...card, newFiles: 42 } });
       FakeEventSource.latest().emit({ type: 'notifications_read', unread: 3 });
