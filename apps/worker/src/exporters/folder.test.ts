@@ -567,6 +567,25 @@ describe('export', () => {
         expect(await text(dated('DSC04512.xmp'))).toBe('<camera/>');
       });
 
+      it('says so when a card sidecar is written over a transform’s sidecar of an earlier file, and does not count it as copied (R787)', async () => {
+        const JPG = 'DCIM/100MSDCF/DSC04512.JPG';
+        const XMP_NAME = 'DCIM/100MSDCF/DSC04512.xmp';
+        await cardFile(XMP_NAME, '<camera/>');
+        const made = path.join(dir, 'work', 'DSC04512.xmp');
+        await mkdir(path.dirname(made), { recursive: true });
+        await writeFile(made, '<stamp/>');
+        await runExport({ sidecars: true, collision: 'overwrite' }, [await cardFile(ARW, 'old raw'), await cardFile(JPG, 'old jpg')]);
+        // The JPEG, first, gets the transform's .xmp; the RAW, second, has the camera's, and both render to DSC04512.xmp.
+        const jpg = await cardFile(JPG, 'new jpg, longer', { derivedSidecars: [made] });
+        const raw = await cardFile(ARW, 'new raw, longer', { sidecars: [XMP_NAME] });
+        const ctx = context();
+        const [, second] = await runExport({ sidecars: true, collision: 'overwrite' }, [jpg, raw], ctx);
+        expect(second?.sidecars ?? []).toEqual([]);
+        const line = ctx.logs.find((l) => l.includes(XMP_NAME));
+        expect(line).toContain('info');
+        expect(line).toContain('not counted as copied');
+      });
+
       it('lists none when the file was imported before and the sidecar is found there (only a copy this run made counts)', async () => {
         await cardFile(XMP, XMP);
         const file = await cardFile(ARW, 'raw', { sidecars: [XMP] });

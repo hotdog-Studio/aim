@@ -738,50 +738,129 @@ describe('sidecars through a stand-in rcd (R477)', () => {
 
   describe('files in parallel claim a sidecar name once (R787)', () => {
     const XMP = 'PRIVATE/M4ROOT/CLIP/C0001.xmp';
+    const isXmp = (remote: string): boolean => remote.endsWith('/C0001.xmp');
 
     /**
-     * A RAW+JPEG pair that render to one sidecar name: the first file has the camera's .xmp, the second only a transform's. Every probe of the
-     * name is held at the stand-in until both files have reached it (or one of them was refused the name: its log line says so) and is then
-     * released together, so each probe sees the name free as the race has it. Which file reaches its sidecar first is injected: the other file's
-     * clip copy takes two status polls more (a count, not a clock).
+     * A RAW+JPEG pair that render to one sidecar name: the first file has the camera's .xmp (100 bytes), the second only a transform's
+     * (8 bytes), both for `C0001.xmp`. The order is injected by gates, not by clocks or poll counts: the clip copy of the file that must come
+     * second is held until the other's sidecar is at the stand-in, so it reaches its sidecar after the first has claimed the name.
      */
-    async function pair(order: 'card first' | 'transform first'): Promise<{ results: FileResult[]; copies: string[]; from: string[] }> {
-      await onCard(XMP);
+    async function setup(): Promise<{ raw: MediaFile; jpg: MediaFile; fake: FakeRc; workDir: string }> {
+      const cardXmp = await onCard(XMP);
       const made = path.join(cardDir, 'work', 'C0001.xmp');
       await mkdir(path.dirname(made), { recursive: true });
       await writeFile(made, '<stamp/>');
       const raw = await onCard('PRIVATE/M4ROOT/CLIP/C0001.MP4', { sidecars: [XMP] }, 1000);
       const jpg = await onCard('PRIVATE/M4ROOT/CLIP/C0001.JPG', { sidecars: [], derivedSidecars: [made] }, 900);
-      const fake = installed().serve(raw, jpg);
-      const slow = order === 'card first' ? '.JPG' : '.MP4';
-      fake.polls = (dstRemote) => (dstRemote.endsWith(slow) ? 2 : 0);
+      return { raw, jpg, fake: installed().serve(raw, jpg, cardXmp), workDir: path.dirname(made) };
+    }
+
+    /** Holds the status of every copy job `held` picks until `open()` is called. */
+    function holdJobs(fake: FakeRc, held: (job: FakeJob) => boolean): { open(): void } {
+      const real = fake.jobStatus.getMockImplementation()!;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      fake.jobStatus.mockImplementation(async (id) => {
+        if (held(fake.jobs.get(id)!)) await gate;
+        return real(id);
+      });
+      return { open: release };
+    }
+
+    const spin = async (until: () => boolean): Promise<void> => {
+      while (!until()) await new Promise<void>((resolve) => setImmediate(resolve));
+    };
+
+    it.each(['card first', 'transform first'] as const)('copies one of the two to the name, and the card’s is reported only if it is the one (%s)', async (order) => {
+      const { raw, jpg, fake, workDir } = await setup();
+      // Every probe of the sidecar name is held until both files have reached it, or one was told to wait or was refused (its log line says so),
+      // then they are released together: both would see the name free, as the race has it.
       const held: Array<() => void> = [];
       const probe = fake.stat.getMockImplementation()!;
       fake.stat.mockImplementation(async (fs, remote) => {
-        if (remote.endsWith('/C0001.xmp')) await new Promise<void>((release) => held.push(release));
+        if (isXmp(remote)) await new Promise<void>((release) => held.push(release));
         return probe(fs, remote);
       });
+      const second = order === 'card first' ? '.JPG' : '.MP4';
+      const hold = holdJobs(fake, (job) => job.dst.endsWith(second));
       const ctx = context();
-      const refused = (): boolean => ctx.logs.some((line) => line.includes('already placed') || line.includes('already claimed'));
-      const run = runExport({ sidecars: true, transfers: 2 }, order === 'card first' ? [raw, jpg] : [jpg, raw], ctx);
-      while (held.length < 2 && !refused()) await new Promise<void>((resolve) => setImmediate(resolve));
+      const told = (): boolean => ctx.logs.some((line) => line.includes('already placed') || line.includes('already claimed') || line.includes('waits for'));
+      const run = runExport({ sidecars: true, transfers: 2 }, [raw, jpg], ctx);
+      await spin(() => held.length >= 1);
+      hold.open();
+      await spin(() => held.length >= 2 || told());
       for (const release of held.splice(0)) release();
-      const results = await run;
-      // Whatever was held after the release (a late probe) goes on freely.
       fake.stat.mockImplementation(probe);
-      const named = fake.copyFile.mock.calls.filter((c) => c[3].endsWith('/C0001.xmp'));
-      return { results, copies: named.map((c) => c[3]), from: named.map((c) => c[0]) };
-    }
-
-    it.each(['card first', 'transform first'] as const)('copies one of the two to the name, and the card’s is reported only if it is the one (%s)', async (order) => {
-      const { results, copies, from } = await pair(order);
-      expect(copies).toHaveLength(1);
-      // The first file to claim the name wrote it: the card's own folder, or the transform's work folder.
-      expect(from[0]?.includes('work')).toBe(order === 'transform first');
-      const raw = results.find((r) => r.file.relpath.endsWith('.MP4'));
-      const reported = raw?.sidecars ?? [];
-      // The sidecar the card made is reported placed only when the copy at the name is the card's: the first file of the order claimed it.
+      const results = await run;
+      const named = fake.copyFile.mock.calls.filter((c) => isXmp(c[3]));
+      expect(named).toHaveLength(1);
+      // The first file to claim the name wrote it: from the card's folder, or from the transform's work folder.
+      expect(named[0]?.[0] === workDir).toBe(order === 'transform first');
+      const reported = results.find((r) => r.file === raw)?.sidecars ?? [];
       expect(reported).toEqual(order === 'card first' ? [XMP] : []);
+    });
+
+    it('lets a transform sidecar that waited for a card copy that then failed take the name (nobody is left holding it)', async () => {
+      const { raw, jpg, fake, workDir } = await setup();
+      // The RAW's card copy of the name is held in flight and then ends unsuccessfully; the JPEG's clip copy is held until that copy has begun.
+      const real = fake.jobStatus.getMockImplementation()!;
+      let failCard!: () => void;
+      const cardFails = new Promise<void>((resolve) => {
+        failCard = resolve;
+      });
+      fake.jobStatus.mockImplementation(async (id) => {
+        const job = fake.jobs.get(id)!;
+        if (isXmp(job.dst) && job.size === 100) {
+          await cardFails;
+          return { finished: true, success: false, error: 'boom' };
+        }
+        return real(id);
+      });
+      const hold = holdJobs(fake, (job) => job.dst.endsWith('.JPG'));
+      const ctx = context();
+      const run = runExport({ sidecars: true, transfers: 2 }, [raw, jpg], ctx);
+      await spin(() => fake.copyFile.mock.calls.some((c) => isXmp(c[3])));
+      hold.open();
+      // The transform's sidecar reaches the name while the card copy is in flight, and waits for its outcome.
+      await spin(() => ctx.logs.some((line) => line.includes('waits for')));
+      failCard();
+      const results = await run;
+      const copies = fake.copyFile.mock.calls.filter((c) => isXmp(c[3])).map((c) => c[0]);
+      expect(copies).toHaveLength(2);
+      expect(copies[1]).toBe(workDir);
+      expect(results.find((r) => r.file === raw)?.sidecars ?? []).toEqual([]);
+    });
+
+    it('leaves a transform sidecar out once the card copy it waited for has landed', async () => {
+      const { raw, jpg, fake } = await setup();
+      const holdCard = holdJobs(fake, (job) => isXmp(job.dst) && job.size === 100);
+      const holdJpg = holdJobs(fake, (job) => job.dst.endsWith('.JPG'));
+      const ctx = context();
+      const run = runExport({ sidecars: true, transfers: 2 }, [raw, jpg], ctx);
+      await spin(() => fake.copyFile.mock.calls.some((c) => isXmp(c[3])));
+      holdJpg.open();
+      await spin(() => ctx.logs.some((line) => line.includes('waits for')));
+      holdCard.open();
+      const results = await run;
+      expect(fake.copyFile.mock.calls.filter((c) => isXmp(c[3]))).toHaveLength(1);
+      expect(results.find((r) => r.file === raw)?.sidecars).toEqual([XMP]);
+      expect(ctx.logs.some((line) => line.includes('already placed'))).toBe(true);
+    });
+  });
+
+  describe('essential sidecars keep the collision rule across files (R787)', () => {
+    it('gives a second file’s essential channel of the same name the next free _n, never overwriting the first’s', async () => {
+      const channel = 'CONTENTS/AUDIO/0001AB00.MXF';
+      await onCard(channel);
+      const one = await onCard('CONTENTS/VIDEO/0001AB.MXF', { sidecars: [channel] }, 1000);
+      const two = await onCard('CONTENTS/VIDEO/0001AC.MXF', { sidecars: [channel] }, 1000);
+      const fake = installed().serve(one, two);
+      const results = await runExport({ transfers: 2 }, [one, two]);
+      expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+      expect(fake.copiedTo().filter((to) => /0001AB00/.test(to)).sort((a, b) => (a < b ? -1 : 1))).toEqual([`${DATED}/0001AB00.MXF`, `${DATED}/0001AB00_1.MXF`]);
+      expect(results.map((r) => r.sidecars)).toEqual([[channel], [channel]]);
     });
   });
 

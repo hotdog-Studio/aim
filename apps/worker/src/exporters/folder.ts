@@ -714,6 +714,7 @@ class FolderExport {
       if (!this.derivedPlaced.has(landedAt.toLowerCase())) continue;
       at.placed.delete(relpath);
       this.cardPlaced.delete(landedAt.toLowerCase());
+      this.ctx.log('info', `Sidecar ${relpath} was written to ${landedAt}, which a transform's sidecar also took; it is not counted as copied and stays in the drop folder`);
     }
     return lost.find((message) => message !== undefined);
   }

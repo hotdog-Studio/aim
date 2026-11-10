@@ -203,6 +203,13 @@ const failure = (file: MediaFile, error: string): FileResult => ({ file, status:
 /** Why a sidecar was not copied, in words that need no rc wrapper. */
 class SidecarProblem extends Error {}
 
+/** A sidecar's claim on a destination name (R787): `placed` settles with whether the claimant put its bytes there; `settle` is idempotent. */
+interface SidecarClaim {
+  pending: boolean;
+  readonly placed: Promise<boolean>;
+  settle(placed: boolean): void;
+}
+
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** What a name at the destination holds for a file: nothing, the file itself, or something else. */
@@ -252,11 +259,11 @@ class RcloneExport {
   private readonly stops = new Map<number, Promise<boolean>>();
   private readonly claims = new DestinationClaims(claimKeyOf);
   /**
-   * The remotes a sidecar (the card's or a transform's) was claimed for this run (lower-cased), across all files and their parallel transfers: the
-   * first to claim a name keeps it, a second sidecar of that name is left out. The claim is taken in one synchronous step before the name is
-   * probed, so two files cannot both see it free and both write (R787).
+   * The remotes a sidecar (the card's or a transform's) claimed this run (lower-cased), across all files and their parallel transfers. A claim is
+   * taken in one synchronous step before the name is probed, so two files cannot both see it free and both write, and it is a promise of the
+   * claimant's outcome: a second claimant waits for it, is left out if the first placed its bytes, and takes the name if the first failed (R787).
    */
-  private readonly sidecarNames = new Set<string>();
+  private readonly sidecarClaims = new Map<string, SidecarClaim>();
   private readonly dstFs: string;
   private readonly cfg: RcloneConfig;
   private readonly ctx: ExportContext;
@@ -393,19 +400,11 @@ class RcloneExport {
       if (source === undefined) throw new SidecarProblem('not found in the work folder');
       const named = path.posix.join(path.posix.dirname(remote), sidecarName(file.relpath, path.basename(from), path.posix.basename(remote), suffix));
       // A RAW and a JPEG of one shot share a stem, so their sidecars share a name: the first placed keeps it, the other is left out quietly.
-      const claim = named.toLowerCase();
-      if (this.sidecarNames.has(claim)) {
+      const placed = await this.placeSidecar(named, source.size, false, path.basename(from), (dst) => this.copySidecarFile(source.path, dst));
+      if (placed === 'claimed') {
         this.ctx.log('info', `Sidecar ${path.basename(from)} made for ${file.relpath} not copied: ${named} was already placed for another file of this job`);
-        return;
-      }
-      this.sidecarNames.add(claim);
-      try {
-        const dstRemote = await this.sidecarRemote(named, source.size, false, 0);
-        if (dstRemote === undefined) this.ctx.log('info', `Sidecar ${path.basename(from)} made for ${file.relpath}: ${named} already holds a file of the same size, left as it is`);
-        else await this.copySidecarFile(source.path, dstRemote);
-      } catch (err) {
-        this.sidecarNames.delete(claim);
-        throw err;
+      } else if (placed === 'left') {
+        this.ctx.log('info', `Sidecar ${path.basename(from)} made for ${file.relpath}: ${named} already holds a file of the same size, left as it is`);
       }
     } catch (err) {
       this.ctx.log('warn', `Sidecar ${path.basename(from)} made by a transform not copied: ${err instanceof SidecarProblem ? err.message : rcError(err)}`);
@@ -435,38 +434,67 @@ class RcloneExport {
     // Beside the clip, unless the layout keeps the card's tree (`{card_path}`): then the sidecar lands at its own folder on the card.
     const folder = keepsCardTree(this.cfg) ? path.posix.dirname(destFor(this.cfg, { ...file, relpath }, this.ctx, path.posix.extname(file.relpath)).dstRemote) : path.posix.dirname(remote);
     const named = path.posix.join(folder, sidecarName(file.relpath, relpath, path.posix.basename(remote), suffix));
-    // The name is claimed before it is probed (R787): a sidecar of another file, the card's or a transform's, that claimed it first keeps it.
-    const claim = named.toLowerCase();
-    if (this.sidecarNames.has(claim)) {
-      this.ctx.log('info', `Sidecar ${relpath} not copied: ${named} was already claimed by another sidecar of this job`);
-      return false;
-    }
-    this.sidecarNames.add(claim);
-    try {
-      // An essential file whose name another file of a different size holds takes the next free `_n`, as the clip does (M9).
-      const dstRemote = await this.sidecarRemote(named, from.size, isEssentialSidecar(relpath), 0);
-      if (dstRemote === undefined) return false;
-      await this.copySidecarFile(from.path, dstRemote);
-      return true;
-    } catch (err) {
-      this.sidecarNames.delete(claim);
-      throw err;
-    }
+    // An essential file whose name another file of a different size holds, or another sidecar claimed, takes the next free `_n`, as the clip does (M9).
+    const placed = await this.placeSidecar(named, from.size, isEssentialSidecar(relpath), relpath, (dst) => this.copySidecarFile(from.path, dst));
+    if (placed === 'claimed') this.ctx.log('info', `Sidecar ${relpath} not copied: ${named} was already claimed by another sidecar of this job`);
+    return placed === 'placed';
   }
 
   /**
-   * Where a sidecar of `size` bytes goes: `remote` when it is free, or `undefined` when a file of that size is there already
-   * (left as it is). A name held by a file of another size (or a folder): for an `essential` file the next free `_n`
-   * (`n` counts the names tried), else a `SidecarProblem` naming the file.
+   * The claim on `name`: undefined when another sidecar of this run placed its bytes there, else the claim itself, taken synchronously. A claimant
+   * still copying is waited for (said once in the log): if it fails the name is released and this one takes it (R787).
    */
-  private async sidecarRemote(remote: string, size: number, essential: boolean, n: number): Promise<string | undefined> {
-    const candidate = n === 0 ? remote : withSuffix(remote, n);
-    const found = await this.rcd.stat(this.dstFs, candidate);
-    if (found === null) return candidate;
-    if (!found.IsDir && found.Size === size) return undefined;
-    if (!essential) throw new SidecarProblem(`${candidate} already holds a different file`);
-    if (n >= SIDECAR_SUFFIXES) throw new SidecarProblem(`${remote} and its _1 to _${SIDECAR_SUFFIXES} names already hold different files`);
-    return this.sidecarRemote(remote, size, essential, n + 1);
+  private async claimSidecarName(name: string, label: string): Promise<SidecarClaim | undefined> {
+    const key = name.toLowerCase();
+    for (let holder = this.sidecarClaims.get(key); holder !== undefined; holder = this.sidecarClaims.get(key)) {
+      if (holder.pending) this.ctx.log('info', `Sidecar ${label} waits for ${name}, being copied for another file of this job`);
+      if (await holder.placed) return undefined;
+    }
+    let settle!: (placed: boolean) => void;
+    const placed = new Promise<boolean>((resolve) => {
+      settle = resolve;
+    });
+    const claim: SidecarClaim = { pending: true, placed, settle: () => undefined };
+    claim.settle = (ok) => {
+      if (!claim.pending) return;
+      claim.pending = false;
+      if (!ok && this.sidecarClaims.get(key) === claim) this.sidecarClaims.delete(key);
+      settle(ok);
+    };
+    this.sidecarClaims.set(key, claim);
+    return claim;
+  }
+
+  /**
+   * Puts one sidecar of `size` bytes at `named` through `copy`, or at the next free `_n` for an `essential` one: the name is claimed before it is
+   * probed, so nothing of this run is overwritten. A name another sidecar of the run holds, or a file of another size or a folder holds on the
+   * remote, is refused for an optional sidecar (`claimed`, or a `SidecarProblem` naming the file) and skipped for an essential one. A file of the
+   * same size already there is left as it is (`left`).
+   */
+  private async placeSidecar(named: string, size: number, essential: boolean, label: string, copy: (dst: string) => Promise<void>): Promise<'placed' | 'left' | 'claimed'> {
+    for (let n = 0; ; n += 1) {
+      const candidate = n === 0 ? named : withSuffix(named, n);
+      const claim = await this.claimSidecarName(candidate, label); // NOSONAR S9382 the names are tried in turn, each after the one before was refused
+      if (claim === undefined) {
+        if (!essential) return 'claimed';
+      } else {
+        try {
+          const found = await this.rcd.stat(this.dstFs, candidate); // NOSONAR S9382 in turn
+          if (found === null) {
+            await copy(candidate); // NOSONAR S9382 in turn
+            claim.settle(true);
+            return 'placed';
+          }
+          claim.settle(false);
+          if (!found.IsDir && found.Size === size) return 'left';
+          if (!essential) throw new SidecarProblem(`${candidate} already holds a different file`);
+        } catch (err) {
+          claim.settle(false);
+          throw err;
+        }
+      }
+      if (n >= SIDECAR_SUFFIXES) throw new SidecarProblem(`${named} and its _1 to _${SIDECAR_SUFFIXES} names already hold different files`);
+    }
   }
 
   /**
