@@ -688,10 +688,17 @@ describe('a redirect from the server (R756, C3-02)', () => {
     expect(calls).toEqual([]);
   });
 
-  it('asks nothing of a cancelled job or an empty list, so a Cancel never waits for the ping', async () => {
+  it('asks nothing of a cancelled job, so a Cancel never waits for the ping', async () => {
     const calls = stubCli();
     ctx.cancel();
     expect(await exportAll(cardFiles(2))).toEqual([]);
+    expect(pings).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it('asks nothing of an empty list either, in a job that was not cancelled', async () => {
+    const calls = stubCli();
+    expect(ctx.cancelled()).toBe(false);
     expect(await exportAll([])).toEqual([]);
     expect(pings).toEqual([]);
     expect(calls).toEqual([]);
