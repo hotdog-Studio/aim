@@ -177,6 +177,35 @@ describe('BlockSource.poll', () => {
     expect(lines).toHaveLength(2);
   });
 
+  /** One USB disk, its partition `mounts` as lsblk lists them. */
+  const mountedDisk = (mounts: Array<string | null>): string =>
+    JSON.stringify({
+      blockdevices: [
+        {
+          name: 'sda', path: '/dev/sda', type: 'disk', fstype: null, size: 1000, rm: false, hotplug: true, tran: 'usb',
+          children: [{ name: 'sda1', path: '/dev/sda1', type: 'part', fstype: 'vfat', uuid: 'AAAA-0001', size: 500, mountpoints: mounts }],
+        },
+      ],
+    });
+
+  it('skips the disk behind one of the worker mounts and logs one line per device for the whole run (D4)', async () => {
+    const { runner } = recorder(mountedDisk(['/import']));
+    const lines: string[] = [];
+    const src = new BlockSource({ run: runner, mountRoot, log: (l) => lines.push(l) });
+    expect(await src.poll()).toEqual([]);
+    expect(await src.poll()).toEqual([]);
+    expect(await src.poll()).toEqual([]);
+    expect(lines).toEqual(['skipping /dev/sda1: it is on a disk behind /import, a mount of the worker itself (not a card)']);
+  });
+
+  it('keeps a card the worker itself mounted under its mount root, and logs nothing', async () => {
+    const { runner } = recorder(mountedDisk([`${mountRoot}/AAAA-0001`]));
+    const lines: string[] = [];
+    const src = new BlockSource({ run: runner, mountRoot, log: (l) => lines.push(l) });
+    expect((await src.poll()).map((d) => d.id)).toEqual(['AAAA-0001']);
+    expect(lines).toEqual([]);
+  });
+
   it('bounds lsblk and blkid by a few seconds', async () => {
     const calls: TimedCall[] = [];
     const runner: Runner = async (cmd, _args, opts) => {
@@ -207,7 +236,9 @@ describe('BlockSource.open', () => {
     const src = new BlockSource({ run: runner, mountRoot });
     const mp = path.join(mountRoot, 'ABCD-1234');
     const s = await src.open(dev());
+    // The partition goes read-only first (D3): `mount -o ro` alone still replays a dirty journal.
     expect(calls).toEqual([
+      { cmd: 'blockdev', args: ['--setro', '/dev/sdb1'], allowNonZero: undefined },
       { cmd: 'mount', args: ['-o', 'ro', '-t', 'exfat', '/dev/sdb1', mp], allowNonZero: undefined },
     ]);
     expect(s.root).toBe(mp);
@@ -215,7 +246,7 @@ describe('BlockSource.open', () => {
     expect(await exists(mp)).toBe(true);
     await s.close();
     await s.close();
-    expect(calls.slice(1)).toEqual([{ cmd: 'umount', args: ['-l', mp], allowNonZero: undefined }]);
+    expect(calls.slice(2)).toEqual([{ cmd: 'umount', args: ['-l', mp], allowNonZero: undefined }]);
     expect(await exists(mp)).toBe(false);
   });
 
@@ -223,7 +254,7 @@ describe('BlockSource.open', () => {
     const { calls, runner } = recorder(fixtureText('ntfs-drive'));
     const src = new BlockSource({ run: runner, mountRoot });
     await src.open(dev({ fstype: 'ntfs' }));
-    expect(calls[0]!.args.slice(0, 4)).toEqual(['-o', 'ro', '-t', 'ntfs3']);
+    expect(calls[1]!.args.slice(0, 4)).toEqual(['-o', 'ro', '-t', 'ntfs3']);
   });
 
   it('mounts an HFS+ volume read-only as hfsplus (a Mac-formatted recorder drive)', async () => {
@@ -232,8 +263,50 @@ describe('BlockSource.open', () => {
     const mp = path.join(mountRoot, 'ABCD-1234');
     await src.open(dev({ fstype: 'hfsplus' }));
     expect(calls).toEqual([
+      { cmd: 'blockdev', args: ['--setro', '/dev/sdb1'], allowNonZero: undefined },
       { cmd: 'mount', args: ['-o', 'ro', '-t', 'hfsplus', '/dev/sdb1', mp], allowNonZero: undefined },
     ]);
+  });
+
+  it.each([
+    ['vfat', 'vfat'],
+    ['exfat', 'exfat'],
+    ['ntfs', 'ntfs3'],
+    ['ntfs3', 'ntfs3'],
+    ['hfsplus', 'hfsplus'],
+    ['udf', 'udf'],
+    ['iso9660', 'iso9660'],
+  ])('mounts a %s card, after setro, with -t %s', async (fstype, driver) => {
+    const { calls, runner } = recorder('{}');
+    await new BlockSource({ run: runner, mountRoot }).open(dev({ fstype }));
+    expect(calls.map((c) => c.cmd)).toEqual(['blockdev', 'mount']);
+    expect(calls[1]!.args.slice(0, 4)).toEqual(['-o', 'ro', '-t', driver]);
+  });
+
+  it.each(['ext2', 'ext3', 'ext4', 'xfs', 'btrfs', 'f2fs', 'LVM2_member', 'crypto_LUKS', 'zfs_member', 'minix'])(
+    'refuses a %s card as "Unsupported filesystem", with no setro, no mount and no mount directory (C2-02)',
+    async (fstype) => {
+      const { calls, runner } = recorder('{}');
+      const src = new BlockSource({ run: runner, mountRoot });
+      await expect(src.open(dev({ fstype }))).rejects.toThrow(`Unsupported filesystem ${fstype}`);
+      expect(calls).toEqual([]);
+      expect(await exists(path.join(mountRoot, 'ABCD-1234'))).toBe(false);
+    },
+  );
+
+  it('does not mount when blockdev --setro fails, and says why on the card row', async () => {
+    const calls: Call[] = [];
+    const runner: Runner = async (cmd, args) => {
+      calls.push({ cmd, args });
+      if (cmd === 'blockdev') throw new Error('blockdev --setro /dev/sdb1 exited with code 1: Operation not permitted');
+      return { stdout: '', stderr: '', code: 0 };
+    };
+    const src = new BlockSource({ run: runner, mountRoot });
+    await expect(src.open(dev())).rejects.toThrow(
+      /^Cannot make \/dev\/sdb1 read-only, so it is not mounted: .*Operation not permitted/,
+    );
+    expect(calls.map((c) => c.cmd)).toEqual(['blockdev']);
+    expect(await exists(path.join(mountRoot, 'ABCD-1234'))).toBe(false);
   });
 
   it('refuses an APFS volume before any mount call or mount directory', async () => {
@@ -248,7 +321,7 @@ describe('BlockSource.open', () => {
     const { calls, runner } = recorder('{}');
     const src = new BlockSource({ run: runner, mountRoot });
     await src.open(dev({ id: 'my card/1' }));
-    expect(calls[0]!.args[5]).toBe(path.join(mountRoot, 'my_card_1'));
+    expect(calls[1]!.args[5]).toBe(path.join(mountRoot, 'my_card_1'));
   });
 
   it('throws when fstype or devPath is missing', async () => {
@@ -270,7 +343,7 @@ describe('BlockSource.open', () => {
     await src.forceUnmount('ABCD-1234');
     await mkdir(path.join(mountRoot, 'left-behind'));
     await src.cleanup();
-    expect(calls.map((c) => c.cmd)).toEqual(['mount', 'umount', 'umount', 'umount']);
+    expect(calls.map((c) => c.cmd)).toEqual(['blockdev', 'mount', 'umount', 'umount', 'umount']);
     for (const c of calls) {
       expect(c.timeoutMs).toBeGreaterThanOrEqual(10_000);
       expect(c.timeoutMs).toBeLessThanOrEqual(120_000);
@@ -353,6 +426,39 @@ describe('BlockSource.forceUnmount', () => {
     expect(calls).toEqual([
       { cmd: 'umount', args: ['-l', path.join(mountRoot, 'ABCD-1234')], allowNonZero: true },
     ]);
+  });
+});
+
+describe('an ext4 drive in the device manager', () => {
+  it('reads "Unsupported filesystem ext4" as the card row, with nothing mounted and nothing made read-only (C2-02)', async () => {
+    const db = openDb(':memory:');
+    migrateDb(db);
+    try {
+      const ext4 = JSON.stringify({
+        blockdevices: [
+          {
+            name: 'sdb', path: '/dev/sdb', type: 'disk', size: 1000, rm: true, hotplug: true, tran: 'usb',
+            children: [{ name: 'sdb1', path: '/dev/sdb1', type: 'part', fstype: 'ext4', uuid: 'e4e4e4e4-0000-4000-8000-000000000001', size: 900 }],
+          },
+        ],
+      });
+      const { calls, runner } = recorder(ext4);
+      const dm = new DeviceManager({
+        sources: [new BlockSource({ run: runner, mountRoot })],
+        db,
+        bus: new Bus(),
+        settings: () => defaultSettings(),
+        enqueue: async () => 1,
+        onDeviceRemoved: () => {},
+        now: () => Date.parse('2026-01-01T00:00:00Z'),
+        log: () => {},
+      });
+      await dm.tick();
+      expect(dm.get('e4e4e4e4-0000-4000-8000-000000000001')).toMatchObject({ state: 'error', message: 'Unsupported filesystem ext4' });
+      expect(calls.map((c) => c.cmd)).toEqual(['lsblk']);
+    } finally {
+      db.sqlite.close();
+    }
   });
 });
 

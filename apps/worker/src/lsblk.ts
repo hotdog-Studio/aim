@@ -3,7 +3,7 @@ export const LSBLK_ARGS = [
   '-J',
   '-b',
   '-o',
-  'NAME,PATH,TYPE,FSTYPE,LABEL,UUID,SIZE,RM,HOTPLUG,TRAN,VENDOR,MODEL',
+  'NAME,PATH,TYPE,FSTYPE,LABEL,UUID,SIZE,RM,HOTPLUG,TRAN,VENDOR,MODEL,MOUNTPOINTS',
 ];
 
 export interface BlockCandidate {
@@ -72,19 +72,68 @@ function loopShape(type: string, fstype: string | undefined, partitioned: boolea
 }
 
 /**
- * Walks the lsblk tree. Children inherit tran/hotplug/rm/vendor/model from their parent where
- * their own value is null. Throws TypeError when the input is not lsblk JSON.
+ * Whether a node can be a card. Loop images carry no usb/rm/hotplug flags, so with allowLoop they are kept
+ * regardless; any other device must be a partition (or a disk holding a filesystem) that is removable.
  */
-export function parseLsblk(json: unknown, opts: { allowLoop?: boolean } = {}): BlockCandidate[] {
+function isCandidate(n: { isLoop: boolean; allowLoop: boolean; type: string; fstype: string | undefined; partitioned: boolean; removable: boolean }): boolean {
+  if (n.isLoop) return n.allowLoop && loopShape(n.type, n.fstype, n.partitioned);
+  const shape = n.type === 'part' || (n.type === 'disk' && n.fstype !== undefined);
+  return shape && n.removable;
+}
+
+/** Whether `mountpoint` is `root` or lies under it. */
+function isUnder(mountpoint: string, root: string): boolean {
+  const base = root.endsWith('/') ? root.slice(0, -1) : root;
+  return mountpoint === base || mountpoint.startsWith(`${base}/`);
+}
+
+/** The mount points lsblk lists for one node: `mountpoints` (util-linux 2.37+, null for none) or the older single `mountpoint`. */
+function mountsOf(node: Raw): string[] {
+  const listed = Array.isArray(node.mountpoints) ? node.mountpoints : [node.mountpoint];
+  return listed.filter((m): m is string => typeof m === 'string' && m !== '');
+}
+
+/**
+ * The first mount of the worker's own that `node` or anything below it backs, or undefined: a mount point
+ * lsblk lists (it reads the worker's own `/proc/self/mountinfo`, bind mounts included, so `/config` and
+ * `/import` show their source device), except one under `mountRoot`, where AIM mounts its own cards.
+ */
+function ownMountOf(node: unknown, mountRoot: string | undefined): string | undefined {
+  if (!isRecord(node)) return undefined;
+  const own = mountsOf(node).find((m) => mountRoot === undefined || !isUnder(m, mountRoot));
+  if (own !== undefined) return own;
+  if (!Array.isArray(node.children)) return undefined;
+  for (const child of node.children) {
+    const found = ownMountOf(child, mountRoot);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+export interface ParseLsblkOptions {
+  allowLoop?: boolean;
+  /** Where AIM mounts its cards: a mount under it is the worker's card, not a disk it uses. */
+  mountRoot?: string;
+  /** Called for each candidate left out because its disk backs one of the worker's own mounts (C2-03, D4). */
+  onOwn?: (devPath: string, mountpoint: string) => void;
+}
+
+/**
+ * Walks the lsblk tree. Children inherit tran/hotplug/rm/vendor/model from their parent where
+ * their own value is null. A disk, or a loop image, one of whose nodes backs a mount of the worker's own (the
+ * USB drive behind `/import` or `/config`, a USB-booted system disk) is no card: none of its partitions is
+ * returned (`onOwn` hears of each). Throws TypeError when the input is not lsblk JSON.
+ */
+export function parseLsblk(json: unknown, opts: ParseLsblkOptions = {}): BlockCandidate[] {
   if (!isRecord(json) || !Array.isArray(json.blockdevices)) {
     throw new TypeError('lsblk output is not an object with a blockdevices array');
   }
   const out: BlockCandidate[] = [];
-  const visit = (node: unknown, parent: Inherited | null, inLoop: boolean): void => {
+  const visit = (node: unknown, parent: Inherited | null, inLoop: boolean, own: string | undefined): void => {
     if (!isRecord(node)) return;
     const pick = (key: keyof Inherited): unknown =>
       present(node[key]) ? node[key] : parent?.[key];
-    const own: Inherited = {
+    const inherited: Inherited = {
       tran: pick('tran'),
       hotplug: pick('hotplug'),
       rm: pick('rm'),
@@ -94,20 +143,19 @@ export function parseLsblk(json: unknown, opts: { allowLoop?: boolean } = {}): B
     const type = typeof node.type === 'string' ? node.type : '';
     const name = typeof node.name === 'string' ? node.name : '';
     const fstype = text(node.fstype);
-    const tran = text(own.tran);
-    const hotplug = normalizeBool(own.hotplug);
-    const rm = normalizeBool(own.rm);
+    const tran = text(inherited.tran);
+    const hotplug = normalizeBool(inherited.hotplug);
+    const rm = normalizeBool(inherited.rm);
 
     const isLoop = inLoop || type === 'loop';
-    const shape = type === 'part' || (type === 'disk' && fstype !== undefined);
-    const removable = tran === 'usb' || hotplug || rm;
-    // Loop images carry no usb/rm/hotplug flags, so with allowLoop they are kept regardless.
-    const keep = isLoop
-      ? opts.allowLoop === true && loopShape(type, fstype, Array.isArray(node.children) && node.children.length > 0)
-      : shape && removable;
-    if (keep) {
+    const partitioned = Array.isArray(node.children) && node.children.length > 0;
+    const keep = isCandidate({ isLoop, allowLoop: opts.allowLoop === true, type, fstype, partitioned, removable: tran === 'usb' || hotplug || rm });
+    const devPath = typeof node.path === 'string' && node.path !== '' ? node.path : `/dev/${name}`;
+    if (keep && own !== undefined) {
+      opts.onOwn?.(devPath, own);
+    } else if (keep) {
       out.push({
-        devPath: typeof node.path === 'string' && node.path !== '' ? node.path : `/dev/${name}`,
+        devPath,
         name,
         type,
         fstype,
@@ -117,15 +165,15 @@ export function parseLsblk(json: unknown, opts: { allowLoop?: boolean } = {}): B
         tran,
         hotplug,
         rm,
-        vendor: text(own.vendor),
-        model: text(own.model),
+        vendor: text(inherited.vendor),
+        model: text(inherited.model),
       });
     }
     if (Array.isArray(node.children)) {
-      for (const child of node.children) visit(child, own, isLoop);
+      for (const child of node.children) visit(child, inherited, isLoop, own);
     }
   };
-  for (const dev of json.blockdevices) visit(dev, null, false);
+  for (const dev of json.blockdevices) visit(dev, null, false, ownMountOf(dev, opts.mountRoot));
   return out;
 }
 

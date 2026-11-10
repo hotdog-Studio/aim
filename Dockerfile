@@ -87,7 +87,7 @@ RUN pnpm --filter @aim/worker deploy --prod --legacy /out/worker \
 
 # ── runtime ──────────────────────────────────────────────────────────────────────────────────────
 FROM node:24-bookworm-slim
-# util-linux: lsblk, blkid, mount, umount. perl: exiftool (slim ships perl-base only).
+# util-linux: lsblk, blkid, mount, umount, blockdev (--setro before every card mount, Task 153). perl: exiftool (slim ships perl-base only).
 # ffmpeg: video thumbnails and the video transform. libheif-examples: heif-convert, the HEIC/HEIF transform (sharp's
 # libvips cannot decode HEVC). hugin-tools: align_image_stack, and enfuse: the HDR merge transform (Debian bookworm's
 # packages are `hugin-tools` and `enfuse`; there is no `enblend-enfuse`). hugin-tools also holds the panorama's chain

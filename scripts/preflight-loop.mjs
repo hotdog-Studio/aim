@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // The Linux loop-image suite (apps/worker/src/sources/block.loop.test.ts, Task 59, R191): exFAT,
-// FAT32 and NTFS loop images through the worker's real lsblk → blkid → mount -o ro path. That needs
+// FAT32, NTFS and HFS+ loop images (and an ext4 one the source must refuse) through the worker's real lsblk → blkid → mount -o ro path. That needs
 // root, loop devices and mount, so it runs as root in a privileged throwaway container
 // (`docker run --rm --privileged -v /dev:/dev`); under Docker Desktop that reaches only its Linux VM.
 // Never run the suite on a real host outside one. The image (aim-loop-test: node:24-bookworm-slim
-// with util-linux, exfatprogs, dosfstools, ntfs-3g and perl) is built once and comes from Docker's
+// with util-linux, e2fsprogs, exfatprogs, dosfstools, ntfs-3g, hfsprogs and perl) is built once and comes from Docker's
 // cache after that; pnpm installs from a store kept in the aim-loop-cache volume. The tree goes in
 // as the next commit would hold it (tracked changes and new files, .gitignore honoured), so a suite
 // being written runs before it is committed. The JUnit report lands in
@@ -18,7 +18,9 @@
 //
 // A kernel without the exfat or ntfs3 driver (Docker Desktop's WSL2 kernel has neither) cannot
 // mount those images: AIM_LOOP_SKIP opts them out for that machine, loudly (R191). On CI (CI,
-// JENKINS_URL or BUILD_ID set) it is refused before any container starts.
+// JENKINS_URL or BUILD_ID set) it is refused before any container starts. HFS+ is also left out,
+// with a line naming what is missing, when the kernel has no hfsplus driver or the image no
+// mkfs.hfsplus (Task 153, SC-10: test/helpers/loop.ts hfsplusSkipReason).
 //
 //   corepack pnpm preflight:loop
 //   AIM_LOOP_SKIP=exfat,ntfs corepack pnpm preflight:loop
@@ -48,9 +50,11 @@ const CI_MARKERS = ['CI', 'JENKINS_URL', 'BUILD_ID'].filter((name) => (process.e
 
 const DOCKERFILE = [
   'FROM node:24-bookworm-slim',
-  // losetup, lsblk, blkid, findmnt and mount; the three mkfs; Perl for exiftool-vendored (fixture cards)
-  'RUN apt-get update -qq \\',
-  ' && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends util-linux exfatprogs dosfstools ntfs-3g perl >/dev/null \\',
+  // losetup, lsblk, blkid, findmnt, mount and blockdev; the mkfs tools (e2fsprogs: mkfs.ext4 and debugfs for the dirty-journal
+  // image; hfsprogs: mkfs.hfsplus, which Debian keeps in non-free: this test image only); Perl for exiftool-vendored (fixture cards)
+  "RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources \\",
+  ' && apt-get update -qq \\',
+  ' && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends util-linux e2fsprogs exfatprogs dosfstools ntfs-3g hfsprogs perl >/dev/null \\',
   ' && rm -rf /var/lib/apt/lists/*',
   '',
 ].join('\n');

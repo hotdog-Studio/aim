@@ -13,6 +13,8 @@ const LSBLK_TIMEOUT_MS = 5_000;
 const BLKID_TIMEOUT_MS = 10_000;
 /** A mount reads the filesystem's metadata (an exFAT bitmap, an NTFS log) through that reader. */
 const MOUNT_TIMEOUT_MS = 30_000;
+/** `blockdev --setro` is one ioctl on the device node. */
+const SETRO_TIMEOUT_MS = 10_000;
 /** `umount -l` detaches at once; a hang here is a wedged kernel or reader, not a busy card. */
 const UMOUNT_TIMEOUT_MS = 30_000;
 
@@ -21,9 +23,33 @@ const APFS_FSTYPE = 'apfs';
 /** The drive's message: a Mac-formatted APFS drive, which Linux has no driver for. */
 const APFS_MESSAGE = 'APFS is not supported';
 
+/**
+ * The filesystems a card is mounted with (D3, spec "Cards"): FAT, exFAT, NTFS, HFS+ and the optical-disc ones. Everything else,
+ * ext2/3/4, XFS, btrfs, f2fs, a LUKS or LVM member, an unknown type, is never mounted: a journaled one is replayed by the kernel,
+ * a write, unless the device itself is read-only, and AIM has no business in a Linux disk. APFS is refused first, with its own message.
+ */
+const MOUNTABLE_FSTYPES: ReadonlySet<string> = new Set(['vfat', 'exfat', 'ntfs', 'ntfs3', 'hfsplus', 'udf', 'iso9660']);
+
 /** The kernel driver name for `mount -t`; the in-kernel NTFS driver is ntfs3. */
 export function mountFsType(fstype: string): string {
   return fstype === 'ntfs' ? 'ntfs3' : fstype;
+}
+
+/**
+ * Mounts `devPath` at `mp` so that nothing can write to it (C2-02, D3): the partition itself is made read-only first
+ * (`blockdev --setro`), because `mount -o ro` alone still replays a dirty ext3/4, XFS or btrfs journal, a write; then
+ * `mount -o ro`. When the device cannot be made read-only nothing is mounted, and the card row says so. The flag stays
+ * until the card is plugged in again; nothing sets it back (R747). The filesystem allowlist is the caller's: this runs
+ * whatever `fstype` it is given.
+ */
+export async function mountReadOnly(run: Runner, devPath: string, fstype: string, mp: string): Promise<void> {
+  try {
+    await run('blockdev', ['--setro', devPath], { timeoutMs: SETRO_TIMEOUT_MS });
+  } catch (e) {
+    throw new Error(`Cannot make ${devPath} read-only, so it is not mounted: ${messageOf(e)}`, { cause: e });
+  }
+  await mkdir(mp, { recursive: true });
+  await run('mount', ['-o', 'ro', '-t', fstype, devPath, mp], { timeoutMs: MOUNT_TIMEOUT_MS });
 }
 
 function safeName(id: string): string {
@@ -70,6 +96,8 @@ export class BlockSource implements Source {
   private reported = new Map<string, DeviceInfo>();
   /** Device paths whose blkid failed on the last poll, so a failing streak is logged once. */
   private probeFailing = new Set<string>();
+  /** Device paths already logged as the worker's own disks, so the line comes once per run and not on every poll. */
+  private readonly skippedOwn = new Set<string>();
 
   constructor(deps: { run: Runner; mountRoot: string; allowLoop?: boolean; log?: (line: string) => void; instance?: string }) {
     this.instance = deps.instance ?? this.kind;
@@ -85,12 +113,23 @@ export class BlockSource implements Source {
 
   async poll(): Promise<DeviceInfo[]> {
     const { stdout } = await this.run('lsblk', LSBLK_ARGS, { timeoutMs: LSBLK_TIMEOUT_MS });
-    const candidates = parseLsblk(JSON.parse(stdout), { allowLoop: this.allowLoop });
+    const candidates = parseLsblk(JSON.parse(stdout), {
+      allowLoop: this.allowLoop,
+      mountRoot: this.mountRoot,
+      onOwn: (devPath, mountpoint) => this.skipOwn(devPath, mountpoint),
+    });
     const failing = new Set<string>();
     const probed = await Promise.all(candidates.map(async (c) => [c.devPath, await this.probe(c, failing)] as const));
     this.probeFailing = failing;
     this.reported = new Map(probed.filter((p): p is readonly [string, DeviceInfo] => p[1] !== undefined));
     return [...this.reported.values()];
+  }
+
+  /** A device behind one of the worker's own mounts is no card (C2-03, D4); the line is logged once per device per run. */
+  private skipOwn(devPath: string, mountpoint: string): void {
+    if (this.skippedOwn.has(devPath)) return;
+    this.skippedOwn.add(devPath);
+    this.log(`skipping ${devPath}: it is on a disk behind ${mountpoint}, a mount of the worker itself (not a card)`);
   }
 
   /**
@@ -128,9 +167,10 @@ export class BlockSource implements Source {
     // Linux has no APFS driver: say so, rather than let `mount` print its own error. The device
     // manager shows an open failure as the card's error message.
     if (dev.fstype === APFS_FSTYPE) throw new Error(APFS_MESSAGE);
+    // Never mounted: what the card row reads for a filesystem outside the allowlist (C2-02, D3).
+    if (!MOUNTABLE_FSTYPES.has(dev.fstype)) throw new Error(`Unsupported filesystem ${dev.fstype}`);
     const mp = this.mountPoint(dev.id);
-    await mkdir(mp, { recursive: true });
-    await this.run('mount', ['-o', 'ro', '-t', mountFsType(dev.fstype), dev.devPath, mp], { timeoutMs: MOUNT_TIMEOUT_MS });
+    await mountReadOnly(this.run, dev.devPath, mountFsType(dev.fstype), mp);
     return new DirSession(dev.id, mp, async () => {
       await this.run('umount', ['-l', mp], { timeoutMs: UMOUNT_TIMEOUT_MS });
       await removeMountDir(mp);

@@ -56,6 +56,8 @@ const TOOLS = [
   ['dnglab', ['--version'], `dnglab ${DNGLAB_VERSION}`],
   // `restic version` prints "restic x.y.z compiled with go...": the pinned release, not merely some restic (the Restic exporter, R598).
   ['restic', ['version'], `restic ${RESTIC_VERSION} `],
+  // util-linux's blockdev: the block source runs `blockdev --setro` before every card mount, and refuses the card without it (Task 153, D3).
+  ['blockdev', ['--version'], 'blockdev from util-linux'],
 ];
 const TOOL_TIMEOUT_MS = 60_000;
 const USER = { username: 'smoke', password: randomBytes(6).toString('hex') };

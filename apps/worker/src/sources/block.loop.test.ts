@@ -1,8 +1,17 @@
 import { existsSync, readdirSync } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { ExportContext, ExporterType } from '@aim/core/plugins';
 import { copyCard, fixtureCard } from '../../../../test/helpers/cards.ts';
-import { LOOP_FILESYSTEMS, loopSuiteEnabled, makeLoopImage, skippedFilesystems } from '../../../../test/helpers/loop.ts';
+import {
+  LOOP_FILESYSTEMS,
+  hfsplusSkipReason,
+  loopSuiteEnabled,
+  makeDirtyExt4Image,
+  makeLoopImage,
+  sha256File,
+  skippedFilesystems,
+} from '../../../../test/helpers/loop.ts';
 import type { LoopFs, LoopImage } from '../../../../test/helpers/loop.ts';
 import { startWorker } from '../../test/harness.ts';
 import type { TestWorker } from '../../test/harness.ts';
@@ -11,10 +20,10 @@ import { folderExporter } from '../exporters/folder.ts';
 import type { FolderConfigSchema } from '../exporters/folder.ts';
 import { run } from '../sys.ts';
 import type { Runner } from '../sys.ts';
-import { BlockSource } from './block.ts';
+import { BlockSource, mountFsType, mountReadOnly } from './block.ts';
 
-// The worker's real block path, lsblk → blkid → mount -o ro → import, on exFAT, FAT32 and NTFS loop
-// images (the spec's Linux-only suite). Only inside `corepack pnpm preflight:loop`'s privileged
+// The worker's real block path, lsblk → blkid → blockdev --setro → mount -o ro → import, on exFAT, FAT32, NTFS and HFS+ loop
+// images (the spec's Linux-only suite), and the refusal of an ext4 one with a journal to replay (Task 153). Only inside `corepack pnpm preflight:loop`'s privileged
 // throwaway container (R191), which sets AIM_LOOP_CONTAINER, and there as root on Linux with
 // AIM_ALLOW_LOOP=1 (loopSuiteEnabled). Never on a real host: the worker mounts under its own
 // /media/aim and empties that at every start.
@@ -32,7 +41,7 @@ const BASIC_FILES = [
 /** The `big` card's file that is in flight when the card is pulled. */
 const PULLED_AT = 'DCIM/100BIG/BIG_0002.JPG';
 /** What `mount -t` gets, as `findmnt` reports it: the in-kernel NTFS driver is ntfs3. */
-const DRIVER: Record<LoopFs, string> = { exfat: 'exfat', vfat: 'vfat', ntfs: 'ntfs3' };
+const DRIVER: Record<LoopFs, string> = { exfat: 'exfat', vfat: 'vfat', ntfs: 'ntfs3', hfsplus: 'hfsplus' };
 
 interface LsblkNode {
   name?: string;
@@ -146,6 +155,26 @@ function pullingFolder(root: string, pull: Pull): { exporter: ExporterType<typeo
 /** In preflight:loop's container and able to loop; throws there when it cannot, so nothing passes by skipping. */
 const enabled = loopSuiteEnabled();
 
+/**
+ * Why a filesystem is left out of this run, or undefined: AIM_LOOP_SKIP names it (R191), or, for HFS+ alone, the image has no
+ * mkfs.hfsplus or the kernel no hfsplus driver (SC-10). Always printed below, never silent.
+ */
+const skipReasons = new Map<LoopFs, string>([...skippedFilesystems].map((name) => [name, 'AIM_LOOP_SKIP']));
+const hfsplusMissing = enabled && !skippedFilesystems.has('hfsplus') ? await hfsplusSkipReason() : undefined;
+if (hfsplusMissing !== undefined) skipReasons.set('hfsplus', hfsplusMissing);
+
+/** Plugs `image` into `worker`; resolves with its filesystem UUID once the worker has seen it. */
+async function plugIn(devices: LoopDevices, worker: TestWorker, image: LoopImage): Promise<string> {
+  const { stdout } = await run('blkid', ['-o', 'value', '-s', 'UUID', image.dev]);
+  devices.plugged.add(image.dev);
+  await worker.devices.pollNow();
+  return stdout.trim();
+}
+
+if (hfsplusMissing !== undefined) {
+  console.warn(`\n!!! The loop suite does NOT cover hfsplus on this run: ${hfsplusMissing}.\n`);
+}
+
 if (enabled && skippedFilesystems.size > 0) {
   console.warn(
     [
@@ -161,8 +190,9 @@ if (enabled && skippedFilesystems.size > 0) {
 
 describe.runIf(enabled)('the block source on loop images: lsblk → blkid → mount -o ro → import', () => {
   for (const fs of LOOP_FILESYSTEMS) {
-    const skipped = skippedFilesystems.has(fs);
-    const title = skipped ? `${fs} (SKIPPED: AIM_LOOP_SKIP)` : fs;
+    const skipReason = skipReasons.get(fs);
+    const skipped = skipReason !== undefined;
+    const title = skipped ? `${fs} (SKIPPED: ${skipReason})` : fs;
 
     describe.skipIf(skipped)(title, { timeout: 60_000 }, () => {
       const devices = new LoopDevices();
@@ -177,12 +207,7 @@ describe.runIf(enabled)('the block source on loop images: lsblk → blkid → mo
       }
 
       /** Plugs `image` in; resolves with its filesystem UUID once the worker has admitted it. */
-      async function plug(image: LoopImage): Promise<string> {
-        const { stdout } = await run('blkid', ['-o', 'value', '-s', 'UUID', image.dev]);
-        devices.plugged.add(image.dev);
-        await worker.devices.pollNow();
-        return stdout.trim();
-      }
+      const plug = (image: LoopImage): Promise<string> => plugIn(devices, worker, image);
 
       /** One folder exporter at `root`; jobs start by hand, unmount when done, make no thumbnails. */
       function configure(root: string, type = 'folder'): void {
@@ -222,9 +247,13 @@ describe.runIf(enabled)('the block source on loop images: lsblk → blkid → mo
         configure(root);
         const image = await cardImage('basic', 64);
 
+        // The card's bytes before AIM sees it: nothing AIM does may change them (GC2, D3).
+        const hashBefore = await sha256File(image.img);
+
         const uuid = await plug(image);
 
-        expect(uuid).toMatch(/^[0-9A-F]{4}-[0-9A-F]{4}$|^[0-9A-F]{16}$/);
+        // FAT and exFAT serial numbers, an NTFS serial, an HFS+ UUID.
+        expect(uuid).toMatch(/^[0-9A-F]{4}-[0-9A-F]{4}$|^[0-9A-F]{16}$|^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
         const { devices: seen } = await worker.state();
         expect(seen).toEqual([expect.objectContaining({ id: uuid, sourceKind: 'block', fstype: fs, state: 'waiting' })]);
         const mountpoint = path.posix.join(MOUNT_ROOT, uuid);
@@ -239,6 +268,9 @@ describe.runIf(enabled)('the block source on loop images: lsblk → blkid → mo
         // unmount_when_done: the job's end unmounted the card and removed its mountpoint.
         expect(await mountAt(mountpoint)).toBeUndefined();
         expect(existsSync(mountpoint)).toBe(false);
+        expect(await sha256File(image.img)).toBe(hashBefore);
+        // The partition was made read-only before the mount and stays so until it is plugged in again (R747).
+        expect((await run('blockdev', ['--getro', image.dev])).stdout.trim()).toBe('1');
       });
 
       it('fails the job with "Device removed" when the card is pulled mid-copy; finished files stay, no .part is left', async () => {
@@ -274,4 +306,74 @@ describe.runIf(enabled)('the block source on loop images: lsblk → blkid → mo
       });
     });
   }
+});
+
+describe.runIf(enabled)('an ext4 drive whose journal needs recovery (C2-02, D3)', { timeout: 60_000 }, () => {
+  const devices = new LoopDevices();
+  const images: LoopImage[] = [];
+  let worker: TestWorker;
+
+  /** A dirty ext4 image holding the basic card, not yet in the worker's sight. */
+  async function dirtyImage(): Promise<LoopImage> {
+    const image = await makeDirtyExt4Image((mnt) => copyCard(fixtureCard('basic'), mnt));
+    images.push(image);
+    return image;
+  }
+
+  beforeAll(async () => {
+    worker = await startWorker({ sources: [new BlockSource({ run: devices.run, mountRoot: MOUNT_ROOT, allowLoop: true })] });
+  }, 60_000);
+
+  afterEach(async () => {
+    const detached = await Promise.allSettled(images.splice(0).map((image) => image.detach()));
+    devices.plugged.clear();
+    await worker.devices.pollNow();
+    const failed = detached.find((r) => r.status === 'rejected');
+    if (failed) throw failed.reason;
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+  });
+
+  it('is refused on the card row as "Unsupported filesystem ext4": never made read-only, never mounted, its bytes untouched', async () => {
+    const image = await dirtyImage();
+    const hashBefore = await sha256File(image.img);
+
+    const uuid = await plugIn(devices, worker, image);
+
+    const { devices: seen } = await worker.state();
+    expect(seen).toEqual([expect.objectContaining({ id: uuid, fstype: 'ext4', state: 'error', message: 'Unsupported filesystem ext4' })]);
+    expect(await mountAt(path.posix.join(MOUNT_ROOT, uuid))).toBeUndefined();
+    expect((await run('blockdev', ['--getro', image.dev])).stdout.trim()).toBe('0');
+    expect(await sha256File(image.img)).toBe(hashBefore);
+  });
+
+  it('is not written to by the block source own setro + mount on a journal that needs recovery: the mount fails or reads without replay', async () => {
+    const image = await dirtyImage();
+    const hashBefore = await sha256File(image.img);
+    const mp = path.join(worker.configDir, 'ext4-mp');
+
+    // The helper open() uses, called past the allowlist that would refuse ext4 first: this is the proof of the setro step itself.
+    const mounted = await mountReadOnly(run, image.dev, mountFsType('ext4'), mp).then(
+      () => true,
+      () => false,
+    );
+    if (mounted) await run('umount', [mp]);
+
+    expect((await run('blockdev', ['--getro', image.dev])).stdout.trim()).toBe('1');
+    expect(await sha256File(image.img)).toBe(hashBefore);
+  });
+
+  it('control: the same mount without setro replays the journal and changes the image (what C2-02 found)', async () => {
+    const image = await dirtyImage();
+    const hashBefore = await sha256File(image.img);
+    const mp = path.join(worker.configDir, 'ext4-control');
+    await mkdir(mp, { recursive: true });
+
+    await run('mount', ['-o', 'ro', '-t', 'ext4', image.dev, mp]);
+    await run('umount', [mp]);
+
+    expect(await sha256File(image.img)).not.toBe(hashBefore);
+  });
 });

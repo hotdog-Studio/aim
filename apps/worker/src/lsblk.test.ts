@@ -12,7 +12,7 @@ describe('LSBLK_ARGS', () => {
       '-J',
       '-b',
       '-o',
-      'NAME,PATH,TYPE,FSTYPE,LABEL,UUID,SIZE,RM,HOTPLUG,TRAN,VENDOR,MODEL',
+      'NAME,PATH,TYPE,FSTYPE,LABEL,UUID,SIZE,RM,HOTPLUG,TRAN,VENDOR,MODEL,MOUNTPOINTS',
     ]);
   });
 });
@@ -196,6 +196,71 @@ describe('parseLsblk', () => {
       const found = parseLsblk(partitionedLoop, { allowLoop: true });
       expect(found.map((c) => c.devPath)).toEqual(['/dev/loop1p1', '/dev/loop1p2']);
     });
+  });
+});
+
+describe('parseLsblk: disks behind own mounts (C2-03, D4)', () => {
+  /** A USB disk with two partitions; `mounts` are the mount points lsblk lists for each. */
+  const disk = (mounts: { p1?: Array<string | null>; p2?: Array<string | null>; disk?: Array<string | null> }): unknown => ({
+    blockdevices: [
+      {
+        name: 'sda', path: '/dev/sda', type: 'disk', fstype: null, size: 1000, rm: false, hotplug: true, tran: 'usb',
+        mountpoints: mounts.disk ?? [null],
+        children: [
+          { name: 'sda1', path: '/dev/sda1', type: 'part', fstype: 'vfat', uuid: 'AAAA-0001', size: 500, mountpoints: mounts.p1 ?? [null] },
+          { name: 'sda2', path: '/dev/sda2', type: 'part', fstype: 'ext4', uuid: 'u2', size: 500, mountpoints: mounts.p2 ?? [null] },
+        ],
+      },
+    ],
+  });
+
+  it('keeps a disk nothing is mounted from, whether lsblk lists [null], [] or nothing', () => {
+    expect(parseLsblk(disk({})).map((c) => c.devPath)).toEqual(['/dev/sda1', '/dev/sda2']);
+    expect(parseLsblk(disk({ p1: [], p2: [] })).map((c) => c.devPath)).toEqual(['/dev/sda1', '/dev/sda2']);
+    expect(parseLsblk(fixture('card-reader')).map((c) => c.devPath)).toEqual(['/dev/sdb1']);
+  });
+
+  it('skips every partition of a disk when one partition backs a mount of the worker, and says which mount', () => {
+    const own: Array<[string, string]> = [];
+    const found = parseLsblk(disk({ p2: ['/import'] }), { onOwn: (devPath, mountpoint) => own.push([devPath, mountpoint]) });
+    expect(found).toEqual([]);
+    expect(own).toEqual([
+      ['/dev/sda1', '/import'],
+      ['/dev/sda2', '/import'],
+    ]);
+  });
+
+  it('skips a disk that is mounted whole, and one whose partition has a second (bind) mount', () => {
+    expect(parseLsblk(disk({ disk: ['/config'] }))).toEqual([]);
+    expect(parseLsblk(disk({ p1: ['/media/aim/x', '/config'] }), { mountRoot: '/media/aim' })).toEqual([]);
+  });
+
+  it('does not count the card mounts of the worker under the mount root, so an open card stays a card', () => {
+    const found = parseLsblk(disk({ p1: ['/media/aim/AAAA-0001'] }), { mountRoot: '/media/aim' });
+    expect(found.map((c) => c.devPath)).toEqual(['/dev/sda1', '/dev/sda2']);
+    // a sibling directory that merely starts with the same letters is not under the root
+    expect(parseLsblk(disk({ p1: ['/media/aim-backup'] }), { mountRoot: '/media/aim' })).toEqual([]);
+    expect(parseLsblk(disk({ p1: ['/media/aim'] }), { mountRoot: '/media/aim' }).length).toBe(2);
+  });
+
+  it('reads the older singular mountpoint column too', () => {
+    const json = disk({}) as { blockdevices: Array<{ children: Array<Record<string, unknown>> }> };
+    json.blockdevices[0]!.children[0] = { ...json.blockdevices[0]!.children[0]!, mountpoints: undefined, mountpoint: '/boot' };
+    expect(parseLsblk(json)).toEqual([]);
+  });
+
+  it('skips the partitions of a loop image too when one is mounted, and ignores a disk that was never a candidate', () => {
+    const own: string[] = [];
+    const loop = {
+      blockdevices: [
+        { name: 'loop3', path: '/dev/loop3', type: 'loop', fstype: null, size: 9, mountpoints: [null], children: [
+          { name: 'loop3p1', path: '/dev/loop3p1', type: 'part', fstype: 'vfat', size: 4, mountpoints: ['/mnt/x'] },
+        ] },
+        { name: 'nvme0n1', path: '/dev/nvme0n1', type: 'disk', fstype: null, size: 9, rm: false, hotplug: false, tran: 'nvme', mountpoints: ['/'] },
+      ],
+    };
+    expect(parseLsblk(loop, { allowLoop: true, onOwn: (d) => own.push(d) })).toEqual([]);
+    expect(own).toEqual(['/dev/loop3p1']);
   });
 });
 
