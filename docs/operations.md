@@ -653,7 +653,8 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
 - A save is checked, written, and then sent to the worker to reload.
 - When the worker is down before the write, the save answers 503 and nothing is written.
 - When the worker does not take the reload after the write, the save answers
-  `{ ok: true, reloaded: false }`. The page says
+  `{ ok: true, reloaded: false, revision }` (the answer is `{ ok, reloaded, revision }`, `revision` being the
+  one the save wrote). The page says
   "Saved, but the worker did not reload; it picks the change up at its next start."
 - When the worker answered the reload with an error or refused the web's token, the web also logs
   `Settings saved, but the worker could not reload them: …`.
@@ -2194,7 +2195,9 @@ the check records.
   three. Nothing is compared on the browser's side, and nothing but those files leaves the browser.
 - The browser asks for permission to read the folder again in each new session; "Send what's new"
   shows that question. If it is refused, the panel says so in one line and sends nothing. A folder
-  that was moved or deleted says it could not be opened; forget it and keep the new place.
+  that was moved or deleted usually reads `<name> could not be read; forget it and keep it again if it
+  was moved.`; `<name> could not be opened; forget it and keep it again.` appears when the browser's
+  permission request or the walk of the folder fails outright. Either way, forget it and keep the new place.
 - "Forget" removes the record from this browser; the folder and the photos already imported are
   untouched. Keeping the same folder twice keeps one record.
 - The folders are kept in this browser's IndexedDB (database `aim-upload`), as the card id is kept in
@@ -2361,14 +2364,21 @@ the check records.
 - A drop-folder job lists only the files it acted on: the new ones, those that failed, and those it
   ignored or that no exporter takes (`skipped`, `not_taken`), each of those once per card. The files it skipped as
   already imported, and the ignored or untaken files an earlier job of the card listed, have no rows, so a camera
-  roll of 20,000 photos is not listed again on every burst. Forget history on a drop card starts that count over: the
+  roll of 20,000 photos is not listed again on every burst. A card whose After import is `move` or `delete` when its
+  job starts is the exception (see [After import](#after-import-move-or-delete)), because the step takes only
+  files that have rows: its job also lists a file it skipped as already imported when an earlier job of the card
+  imported it under the same path, size and modified time (or skipped it as a duplicate whose twin landed), and
+  lists a sidecar an earlier job listed again when the clip it belongs to is imported anew. A file taken for a
+  renamed copy of an imported one (below) is never listed, under any policy. Forget history on a drop card starts that count over: the
   next job lists the folder's ignored files again, as the card's first job did, and the job after
   it lists them no more.
 - Skipped counts the files already imported and the ignored files listed before, which have no
   rows, and any new file every exporter found already at the destination, which is listed. When
   some were skipped and none is listed, the job page's Files tab reads `Skipped N (not listed)`,
   with no filter behind it; otherwise the Skipped filter lists the rows there are and
-  `(M not listed)` follows it when some are not listed. The Skipped tile shows N.
+  `(M not listed)` follows it when some are not listed. The Skipped tile shows N. On a card whose After import is
+  `move` or `delete`, the already-imported files its step takes are listed, so the Skipped filter lists them and
+  `(M not listed)` counts only the rest.
 - A card's job still lists every file found on it.
 
 ### Files stay where they are
@@ -2383,7 +2393,9 @@ the check records.
 - In a drop folder a file with the size and modified time of a file the card already imported under
   another path counts as already imported, so a file renamed or moved within its card folder is
   never imported again. A different file with the same size and the same modified time, to the
-  millisecond, would be taken for it; camera files practically never collide like that.
+  millisecond, would be taken for it; camera files practically never collide like that. Such a file is not
+  handed to After import under any policy: it stays in its card folder, so under `move` or `delete` a folder
+  holding one is not emptied or removed until you clear it.
 
 ### After import: move or delete
 
@@ -2400,9 +2412,20 @@ the check records.
   job landed: imported, or skipped because they were imported before or are a duplicate of a file
   that was. A file that failed stays, and so does any file the job did not list, one it ignored
   (its extension, a hidden file) and one a panorama or timelapse merged. A sidecar the job listed
-  beside a landed file (an `.xmp`, a voice-memo `.wav`) goes with it. A file that is no longer the
+  beside a file the job itself imported (an `.xmp`, a voice-memo `.wav`) goes with it, and stays while
+  any file of the job it belongs to stays (failed, partial, merged, found at the destination, or accepted
+  by no exporter). The sidecar of a file imported before, or of a duplicate of one, therefore stays. A file that is no longer the
   one the job read, with another size or modified time, stays. A failed or cancelled job runs
   nothing.
+- A card set to `move` or `delete` has its earlier files taken too, because its job lists them (see
+  [Rescans and new files](#rescans-and-new-files)): a file delivered again, and the leftovers of a folder
+  imported under `keep` once its card is switched. The card's next job takes them, not a job already
+  running, because a job lists its rows from the rule it started with; Import ▾ on the card's Dashboard
+  row starts that job at once. A file AIM took for a renamed copy of an imported one, a file a panorama
+  or timelapse merged, and a file found already at the destination are not taken and stay in the
+  folder, which then is not emptied or removed until you clear them. A sidecar an earlier job listed is
+  taken again when its clip is imported anew, for example a RAW that failed with a read error and was
+  copied again.
 - `move` renames `<card>/<path>` to `<drop folder>/<done folder>/<card>/<path>` (files at the top of
   the drop folder go to `<done folder>/<path>`), making folders as needed. A name already there gets
   `_1`, `_2` before the extension, as the Folder exporter does. `delete` removes the file.
@@ -2428,8 +2451,10 @@ the check records.
   count and the first error. A step that fails never fails the job.
   AIM then looks at the folder again and, when nothing arrived while the job and the step ran,
   stores what is left as the fingerprint, so those files are not imported again (the folder must now
-  hold exactly what the job opened it with, less the files the step took or found gone). A file that
-  arrived meanwhile is not stored as seen: the folder reads as changed and the next job imports it.
+  hold exactly what the job opened it with, less the files the step took or found gone, and no
+  file's modified time may be newer than the newest the job opened it with). A file that
+  arrived meanwhile, or one a sync tool rewrote in place at the same size with a newer modified time, is not stored as seen: the
+  folder reads as changed and the next job imports it.
 - The step refuses to run (one `warn` line, the files stay) when the card's folder or the done
   folder leads outside the drop folder through a symbolic link, and AIM does not move or delete a
   file found under a folder that does. Never a link out.
