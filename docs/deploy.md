@@ -13,7 +13,9 @@ docker compose up -d --build
 ```
 
 Then open `http://<host>:8090`. As shipped, `docker-compose.yml` has `AIM_USERNAME=` empty, which
-turns the login off: every request runs as an anonymous user, which suits a home network only. To
+turns the login off: every request runs as an anonymous user, which suits a home network only. A page on another
+site cannot change anything (a change needs a same-origin `Origin`), but AIM does not guard against DNS rebinding with the login
+off: set `AIM_PUBLIC_URL` to the address you use, or turn the login on, if the machine is reachable beyond your home network. To
 have a login, delete that line and create it on `/setup`, or set `AIM_USERNAME` to a name and
 uncomment `AIM_PASSWORD` (8 characters or more): that user is created or reset on every start, and
 `/setup` is closed.
@@ -229,6 +231,22 @@ still running at 38 s, and a grace of 38 s or less can cut the worker's close sh
 If either process dies on its own, `start.mjs` stops the other and the container exits non-zero,
 so `restart: unless-stopped` brings both back.
 
+## Upgrading
+
+### To 1.17
+
+- A Folder or Media-server destination whose root (or videos or audio root) is inside the config folder (`/config`) is no
+  longer accepted. Its jobs fail that destination with `Must not be inside AIM's config folder …` until the root is moved, and
+  Settings cannot be saved until it is changed ([operations.md](operations.md#destinations)).
+- A destination, notifier or Immich or media-server address that carries `user:pass@`, or a restic `rclone:` repository written as
+  a connection string, is refused the same way. The first never worked: Node's `fetch` rejects such an address.
+- With the login off and `AIM_PUBLIC_URL` set, AIM now answers only that address: a LAN address you used before gets 403
+  "Host not allowed". With `AIM_PUBLIC_URL` unset nothing changes for a browser; a script that changes something must send an
+  `Origin` header ([operations.md](operations.md#login-and-sessions)).
+- The fifth wrong password in 15 minutes now blocks the client (it was the sixth).
+- Only card filesystems are mounted (FAT, exFAT, NTFS, HFS+, UDF, ISO 9660); an ext4 or other Linux-formatted drive now reads
+  `Unsupported filesystem <type>` ([operations.md](operations.md#mounting)).
+
 ## Devices and privileges
 
 Mounting a card needs `CAP_SYS_ADMIN` and access to the block devices, so the compose file uses
@@ -379,7 +397,8 @@ location /api/uploads {
 ```
 
 Set `AIM_PUBLIC_URL` to the address people use (`https://aim.example.com`) so notification links
-point there.
+point there. With the login off it also restricts AIM to that address: opening it by any other host answers 403
+"Host not allowed". The proxy must send the original `Host` (`proxy_set_header Host $host;`, as above).
 
 ## Behind a proxy for AIM's own requests
 
@@ -430,7 +449,7 @@ not use it yet. Videos are thumbnailed with `ffmpeg`, which the image includes.
 
 ## What is in the image
 
-`node:24-bookworm-slim` plus `util-linux` (lsblk, blkid, mount), `exfatprogs`, `perl` (for
+`node:24-bookworm-slim` plus `util-linux` (lsblk, blkid, mount, blockdev), `exfatprogs`, `perl` (for
 exiftool), `ffmpeg`, `libheif-examples` (`heif-convert`, for the HEIC/HEIF transform), `hugin-tools`, `enfuse` and `enblend`
 (`align_image_stack` and `enfuse` for the HDR merge; Hugin's command-line chain and `enblend` for the panorama), `gphoto2`, `tini`, `ca-certificates` (rclone's TLS), rclone, restic (the Restic exporter), dnglab (the DNG transform) and the Immich CLI.
 `/app/web` holds the Next standalone server, and `/app/worker` holds the bundled worker

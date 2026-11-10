@@ -297,7 +297,7 @@ A preflight is a local run of what Jenkins will run, from the same commands.
 | `corepack pnpm preflight` | The whole push pipeline passes here: lint, typecheck, `test:scripts`, `test:ci` with the coverage gate, the component suite, `preflight:image`, the ESLint report and the SonarQube scan with its quality gate. About 20 minutes. | Docker, and `.env.sonar` (below) |
 | `corepack pnpm preflight:image` | The image builds, the smoke test passes on it, and every push end-to-end spec passes against it. | Docker |
 | `corepack pnpm preflight:linux` | The committed tree passes lint, typecheck, `test:scripts` and `test:ci` on Linux as an unprivileged user, so the POSIX-only tests run, and so do the rclone suites, against the rclone release the `Dockerfile` pins, the restic suites, against the restic release it pins (downloaded, checked against its SHA-256 and unpacked with `bzip2`), and the ASC MHL writer's cases against the reference `ascmhl` tool (a pinned PyPI release in a venv). | Docker |
-| `corepack pnpm preflight:loop` | The worker's real card path (`lsblk`, `blkid`, `mount -o ro`) works on exFAT, FAT32 and NTFS images attached as loop devices, including a card pulled mid-copy. | Docker that allows `--privileged` |
+| `corepack pnpm preflight:loop` | The worker's real card path (`lsblk`, `blkid -p`, `blockdev --setro`, `mount -o ro`) works on exFAT, FAT32, NTFS and HFS+ images attached as loop devices, including a card pulled mid-copy, and never writes to a dirty ext4 image. | Docker that allows `--privileged` |
 | `corepack pnpm preflight:nightly` | The nightly job's two lanes pass: an import into a real Immich server, and a card plugged in as a loop device. | Docker that allows `--privileged` for the loop lane |
 
 - `preflight:image` and `preflight:linux` depend on GitHub's release assets for `better-sqlite3`'s prebuilt
@@ -320,6 +320,15 @@ script builds that container's image once (`aim-loop-test`), sends in the tree a
 would hold it, and detaches every loop device the run attached, also after a failure or Ctrl+C. Its
 JUnit report goes to `results/vitest-loop/`. Anywhere else, Windows, `preflight:linux` and Jenkins'
 `test:ci` included, the suite reports itself skipped.
+
+The suite also covers HFS+. It needs `mkfs.hfsplus` (Debian `hfsprogs`, from `non-free`, installed in the suite's own image
+only) and the kernel's `hfsplus` driver; when either is missing the case is skipped with a warning that says which, and its
+title reads `hfsplus (SKIPPED: <reason>)`. Each filesystem's image is hashed before AIM sees it and after the job unmounts it,
+and the suite asserts the partition is read-only (`blockdev --getro` is 1). A dirty ext4 image (one whose journal needs
+recovery) is refused as `Unsupported filesystem ext4` with its bytes unchanged. The suite also runs the source's own
+`blockdev --setro` and `mount` on that image, and a control mount without setro that does change the image, which shows why
+setro is there. Further cases run a bind mount that lsblk attributes to a disk (the worker's own disk is skipped, with one log
+line) and a partition something else holds, read-only or read-write.
 
 Mounting an exFAT or NTFS image needs the kernel's `exfat` and `ntfs3` drivers; check with
 `grep -E 'exfat|ntfs3' /proc/filesystems`. Docker Desktop's kernel has neither, so on such a machine
@@ -395,7 +404,7 @@ own removable disks too, so it should have no camera cards attached.
 | `AIM_E2E_IMMICH_URL`, `AIM_E2E_NTFY_URL` | the Immich spec | Where Cypress reaches Immich and ntfy; by default the ports the Immich compose file publishes |
 | `AIM_E2E_IMMICH_PORT`, `AIM_E2E_NTFY_PORT` | `docker-compose.e2e.immich.yml` | Those host ports, `2283` and `2586` by default |
 | `AIM_E2E_ROOT`, `AIM_E2E_ALIAS` | the e2e compose files | On Jenkins: the checkout's path as the Docker host sees it, and the stack's name on the agent's network |
-| `AIM_LOOP_SKIP` | `preflight:loop`, the loop suite | Filesystems to leave out, such as `exfat,ntfs`. Never on CI. |
+| `AIM_LOOP_SKIP` | `preflight:loop`, the loop suite | Filesystems to leave out (`exfat`, `vfat`, `ntfs`, `hfsplus`), such as `exfat,ntfs`. Never on CI. |
 | `AIM_LOOP_CONTAINER` | the loop suite | Set by `preflight:loop` inside its container; the suite runs only there |
 | `PREFLIGHT_IMAGE` | `preflight:linux` | The image to run in; `node:24-bookworm-slim` by default |
 

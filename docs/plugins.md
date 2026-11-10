@@ -185,6 +185,9 @@ interface MediaFile {
                          // copies files copies them beside it under its stem, whatever its `sidecars` option says
   derivedFrom?: string;  // a derived file's source relpath
   variant?: string;      // a derived file's variant, such as 'proxy'
+  locationRemoved?: true; // set by a transform whose copy has no place (the share copy with Remove location or Remove
+                         // all metadata): the metadata stamp does not geotag such a file from a GPX track. A transform
+                         // that copies a file with `{ ...file }` keeps it
 }
 interface FileResult {
   file: MediaFile;

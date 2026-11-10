@@ -101,11 +101,11 @@ A poller runs `lsblk` every 3 s and diffs the result against the last snapshot. 
 
 **Detection**
 
-1. Run `lsblk -J -b -o NAME,PATH,TYPE,FSTYPE,LABEL,UUID,SIZE,RM,HOTPLUG,TRAN,VENDOR,MODEL`.
+1. Run `lsblk -J -b -o NAME,PATH,TYPE,FSTYPE,LABEL,UUID,SIZE,RM,HOTPLUG,TRAN,VENDOR,MODEL,MOUNTPOINTS` (`MOUNTPOINTS` needs util-linux 2.37; an older `lsblk` is asked for `MOUNTPOINT`, then for neither).
 2. Walk the tree. Children inherit `tran`, `hotplug`, `rm`, `vendor` and `model` from their parent disk.
 3. Candidates are partitions, or a bare disk that has an `fstype` (some cards are unpartitioned).
-4. Keep a candidate only if `tran == usb`, or it is hotplug or removable.
-5. If `fstype` or `uuid` is empty, fall back to `blkid -o export <dev>`.
+4. Keep a candidate only if `tran == usb`, or it is hotplug or removable. Devices that back one of the worker's own mounts (`/config`, `/import`, `/drop`, a USB-booted system disk) are not candidates: the whole disk is skipped, with one log line per device (mounts under the card mount root are AIM's own cards and do not count).
+5. If `fstype` or `uuid` is empty, fall back to `blkid -p -o export <dev>` (`-p` probes the device itself; the plain `blkid` cache can return the previous card's identity for a device name reused within two seconds).
 6. Normalise booleans. Depending on the lsblk version, `rm` and `hotplug` come back as `true`/`false` or `"1"`/`"0"`.
 
 **Volume identity**
@@ -116,7 +116,8 @@ A poller runs `lsblk` every 3 s and diffs the result against the last snapshot. 
 
 **Mounting**
 
-- Mount with `mount -o ro -t <fs> <dev> /media/aim/<volume-id>`.
+- Mount with `mount -o ro -t <fs> <dev> /media/aim/<volume-id>`, after `blockdev --setro <dev>` on the partition (a journaled filesystem replays its log on a `-o ro` mount, which writes; a read-only device does not). A partition that cannot be made read-only is not mounted. AIM does not set the flag back: the partition stays read-only until the card is plugged in again. A partition something outside AIM already holds (checked with an exclusive open) keeps its flag, and is mounted `-o ro` only.
+- Only the card filesystems are mounted: `vfat`, `exfat`, `ntfs` (as `ntfs3`), `hfsplus`, `udf` and `iso9660`. `apfs` reads "APFS is not supported"; any other type (ext2/3/4, XFS, btrfs, f2fs, …) reads "Unsupported filesystem <type>" on the card row and is never mounted.
 - Map `ntfs` to `ntfs3`. `vfat` and `exfat` use the kernel drivers. `hfsplus` (a Mac-formatted recorder drive) mounts read-only where the host kernel has the `hfsplus` module. An `apfs` volume is not mounted at all (Linux has no APFS driver): `open` fails before any mount call and the device reads `error` with the message "APFS is not supported".
 - If `require_dcim` is on and the root holds none of the known camera folders (`DCIM`, `PRIVATE/M4ROOT`, `PRIVATE/AVCHD`, `XDROOT`, `CONTENTS`, the audio recorders' `FOLDER01` to `FOLDER10`, `STEREO`, `4CH` and `MULTI`, matched in any letter case; a top level with `.RDM` folders or `.braw` files counts too), unmount and mark the device "No camera folders (DCIM, PRIVATE/M4ROOT, …)". No job is created.
 - When a device disappears, run `umount -l` on its mountpoint and fail any running job with "Device removed".
@@ -670,7 +671,7 @@ There is one admin account. Login uses a username and password, with a server-si
 
 - Generate a random 32-byte token. Store only its SHA-256 hash in the `sessions` table.
 - Cookie: `aim_session`, `HttpOnly`, `SameSite=Lax`, and `Secure` when the request came over HTTPS (honour `X-Forwarded-Proto`).
-- Lifetime: 30 days with "remember me", 12 h without. Slide the expiry on activity.
+- Lifetime: 30 days with "remember me", 12 h without. Slide the expiry on activity. The live event stream does not count as activity; it ends within 15 s of its session ending (sign-out, "Log out everywhere", expiry).
 - Logout deletes the session row. "Log out everywhere" deletes all of them.
 
 **Hardening**
@@ -681,7 +682,7 @@ There is one admin account. Login uses a username and password, with a server-si
 
 **Escape hatch**
 
-- `AIM_AUTH=off` disables login entirely, for setups behind an auth proxy such as Authelia or Tailscale. Log a warning at startup when it's set.
+- `AIM_AUTH=off` disables login entirely, for setups behind an auth proxy such as Authelia or Tailscale. Log a warning at startup when it's set. With the login off, a request that changes anything must carry an `Origin` whose host and port are the request's `Host`; with `AIM_PUBLIC_URL` set, only that address is answered (`Host` and `Origin`). AIM does not guard against DNS rebinding when `AIM_PUBLIC_URL` is unset. Every response forbids framing (`frame-ancestors 'none'`, `X-Frame-Options: DENY`).
 
 **In Next.js**
 
