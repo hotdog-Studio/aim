@@ -108,8 +108,42 @@ const emit = (frame: AimEvent | string) => cy.then(() => FakeEventSource.latest(
  */
 const seedState = (...jobs: JobView[]) => emit({ type: 'state', state: { ...emptyState, jobs } });
 
+/**
+ * The page's `/api/state` fetches that have been sent and not yet answered, counted from the page's own `fetch`. A
+ * test that opens a stream without waiting for the open's fetch (most of them) can end with that request still on its
+ * way to Cypress's proxy; under load it lands after the next test's `cy.intercept` and is counted into ITS alias.
+ * `afterEach` below holds each test until its fetches are answered, so no request outlives the test that sent it.
+ */
+let stateFetchesInFlight = 0;
+const pageFetch = window.fetch;
+
+const countStateFetches = (): void => {
+  window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const answer = Reflect.apply(pageFetch, window, [input, init]) as Promise<Response>;
+    if (String(input) !== '/api/state') return answer;
+    stateFetchesInFlight += 1;
+    const done = () => {
+      stateFetchesInFlight -= 1;
+    };
+    answer.then(done, done);
+    return answer;
+  }) as typeof window.fetch;
+};
+
 describe('EventsProvider', () => {
   installFakeEventSource();
+
+  beforeEach(() => {
+    stateFetchesInFlight = 0;
+    countStateFetches();
+  });
+
+  afterEach(() => {
+    // A late answer is waited for, never skipped: the window is 20 s (R501) and a request that never comes back fails.
+    cy.wrap(null, { log: false, timeout: 20_000 }).should(() => {
+      expect(stateFetchesInFlight, 'unanswered /api/state fetches').to.equal(0);
+    });
+  });
 
   it('holds one stream for the tab, however many hooks read it (R322)', () => {
     cy.intercept('GET', '/api/state', { body: emptyState }).as('state');
@@ -297,12 +331,30 @@ describe('EventsProvider', () => {
 
   it('reconnects after an error and fetches /api/state again, for every hook at once', () => {
     cy.intercept('GET', '/api/state', { body: emptyState }).as('state');
+    // The 1 s backoff is the page's own setTimeout: faked, so the retry comes when the spec ticks it, not when the box lets it.
+    cy.clock(Date.now(), ['setTimeout', 'clearTimeout']);
+    const delays: number[] = [];
+    cy.window({ log: false }).then((win) => {
+      const set = win.setTimeout;
+      win.setTimeout = ((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
+        delays.push(delay ?? 0);
+        return Reflect.apply(set, win, [handler, delay, ...args]);
+      }) as typeof win.setTimeout;
+    });
     mountWith(0, <Consumer key="a" name="a" />, <Consumer key="b" name="b" />);
     open();
     cy.wait('@state');
+    cy.get('@state.all').should('have.length', 1);
     cy.then(() => FakeEventSource.latest().fail());
     cy.get('[data-cy=a-connected]').should('have.text', 'disconnected');
     cy.get('[data-cy=b-connected]').should('have.text', 'disconnected');
+    // The error's session probe is the second request; its answer is what arms the one backoff timer, and a tick
+    // before that would move a clock with nothing on it.
+    cy.wait('@state');
+    cy.wrap(delays, { log: false }).should((started) => {
+      expect(started.filter((ms) => ms === 1_000)).to.have.length(1);
+    });
+    cy.tick(1_000);
     streamsOpened(2).then(() => FakeEventSource.latest().open());
     cy.get('[data-cy=a-connected]').should('have.text', 'connected');
     cy.get('[data-cy=b-connected]').should('have.text', 'connected');
