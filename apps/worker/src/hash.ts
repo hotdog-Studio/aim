@@ -230,44 +230,53 @@ export async function hashFile(
   return hasher.result();
 }
 
-/** A rename between two file systems: the caller copies instead. `src` is untouched and `dst` was never created. */
-export class CrossDeviceError extends Error {
-  readonly code = 'EXDEV';
-  constructor(src: string, dst: string) {
-    super(`${src} and ${dst} are on different file systems; it cannot be renamed`);
-    this.name = 'CrossDeviceError';
+/** The source cannot be linked into place (or is no longer the file the job read): nothing was touched and the caller copies instead. */
+export class LinkRefusedError extends Error {
+  readonly code: string;
+  constructor(src: string, dst: string, reason: string, code = 'ELINKREFUSED') {
+    super(`${src} cannot be linked to ${dst}: ${reason}`);
+    this.name = 'LinkRefusedError';
+    this.code = code;
   }
 }
 
-/** True for the error `hashingRename` raises when the rename would cross file systems. */
-export const isCrossDevice = (err: unknown): boolean => err instanceof CrossDeviceError;
+/** True for the error `hashingLink` raises when it did nothing and the file is to be copied. */
+export const isLinkRefused = (err: unknown): boolean => err instanceof LinkRefusedError;
+
+export interface LinkOptions extends CopyOptions {
+  /** The size and mtime (epoch ms, rounded) the job read the source at: a source that differs now is refused, not linked. */
+  expect?: { size: number; mtime: number };
+}
 
 /**
- * Moves `src` to `dst` instead of copying it (the rename fast path, Task 138): one streamed read of `src` hashes it (the bytes
- * counted through `onBytes`, as a copy's read is), then `src` is renamed to a hidden `.part` beside `dst` (the same folder, so the
- * same device: a rename across file systems rejects with a `CrossDeviceError` and touches nothing), `verify` runs on that `.part`
- * with its path (a `reread` reads the bytes where they now live), `mtime` is applied, and the `.part` takes the name `dst` by a
- * copy's final-placement rules (`place`: `exclusive` never replaces a file and rejects with `EEXIST`, see `isDestinationTaken`;
- * `replace` renames over it). `dst` is never touched until the file is verified: any failure from the first rename on puts the
- * file back at `src` and rejects, so an `overwrite` that fails its read-back leaves the old `dst` as it was. Errors from reading
- * `src` are tagged with `markSourceError`.
+ * The rename fast path's placement (Task 138, R706): puts `src` at `dst` WITHOUT a copy and WITHOUT ever leaving the file under a
+ * name a crash sweep deletes. `src` is hard-linked to a hidden `.part` beside `dst` (so the source name stays), the `.part` is
+ * checked (`expect`), read once to hash it (xxh128, sha1 when wanted, the bytes counted through `onBytes`), passed to `verify`
+ * (a `reread` reads it again), given `mtime`, and only then takes the name `dst` by a copy's final-placement rules (`place`:
+ * `exclusive` never replaces a file and rejects with `EEXIST`, see `isDestinationTaken`; `replace` renames over it). `dst` is
+ * untouched until the file is verified. The caller removes the SOURCE name last, once everything else of the file's export has
+ * succeeded: until then a crash leaves the source and, at worst, a second name for it that the `.part` sweep removes.
+ *
+ * Any error from the first link (EXDEV, EPERM, EACCES, EROFS, ENOTSUP, EMLINK, a missing source...) or a changed source rejects with a
+ * `LinkRefusedError` having touched nothing, and the caller copies. Every later failure removes the `.part` (the source is intact) and
+ * rejects with its own error; errors from reading the file are tagged with `markSourceError`.
  */
-export async function hashingRename(src: string, dst: string, opts: CopyOptions = {}): Promise<CopyHashes> {
-  let hashes: CopyHashes;
-  try {
-    hashes = await hashFile(src, opts);
-  } catch (error) {
-    markSourceError(error);
-    throw error;
-  }
+export async function hashingLink(src: string, dst: string, opts: LinkOptions = {}): Promise<CopyHashes> {
   const part = partPathFor(dst);
   try {
-    await fs.promises.rename(src, part);
+    await fs.promises.link(src, part);
   } catch (error) {
-    if (codeOf(error) === 'EXDEV') throw new CrossDeviceError(src, dst);
-    throw error;
+    throw new LinkRefusedError(src, dst, (error as Error).message, codeOf(error));
   }
   try {
+    await refuseIfChanged(src, dst, part, opts.expect);
+    let hashes: CopyHashes;
+    try {
+      hashes = await hashFile(part, opts);
+    } catch (error) {
+      markSourceError(error);
+      throw error;
+    }
     await opts.verify?.(part, hashes);
     if (opts.mtime !== undefined) {
       const seconds = opts.mtime / 1000;
@@ -276,7 +285,13 @@ export async function hashingRename(src: string, dst: string, opts: CopyOptions 
     await placeFinal(part, dst, opts.place);
     return hashes;
   } catch (error) {
-    await fs.promises.rename(part, src).catch(() => undefined); // best effort: the file goes back where it was
+    await fs.promises.unlink(part).catch(() => undefined); // only a second name for the source
     throw error;
   }
+}
+
+async function refuseIfChanged(src: string, dst: string, part: string, expect: LinkOptions['expect']): Promise<void> {
+  if (expect === undefined) return;
+  const st = await fs.promises.lstat(part);
+  if (st.size !== expect.size || Math.round(st.mtimeMs) !== expect.mtime) throw new LinkRefusedError(src, dst, 'it changed since the job read it');
 }

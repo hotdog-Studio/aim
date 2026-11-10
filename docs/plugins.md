@@ -359,11 +359,14 @@ The Settings form for an instance is generated from the input JSON Schema of `co
   yourself): `{ kind: 'drop', after_import, only }`, the card's effective "After import" (its own rule, else the drop folder's setting)
   and `only`, the media kinds this instance is the ONLY enabled destination of in the job (no other instance takes them).
   It is a hint for an exporter that makes a local copy. With `move` or `delete` AIM takes the original out of the drop folder
-  once the job has landed it, so an exporter may rename the file into place instead of copying it, but only when
-  `source.only` includes the file's kind (another destination that fails for the file would leave a Retry without the original),
-  `file.path === file.sourcePath` (no earlier instance made a copy) and both sit on one device (`stat().dev`). Verify before the
-  file takes its final name (rename it to a `.part` beside it first), and fall back to a copy when the rename fails with `EXDEV`.
-  The Folder exporter does all this; one that ignores the field copies, which is always correct.
+  once the job has landed it, so an exporter may put the file in place WITHOUT copying it, but only when `source.only` includes
+  the file's kind (another destination that fails for the file would leave a Retry without the original),
+  `file.path === file.sourcePath` (no earlier instance made a copy) and both sit on one device (`stat().dev`). Do it so that a
+  crash loses nothing: hard-link the original to a hidden `.part` beside the destination (any link error means copy instead),
+  check it is still the size and mtime the job read (`file.size`, `file.mtime`), hash and verify the link, give it the final name,
+  and remove the original's name LAST, after everything else of the file's export succeeded (a name that cannot be removed leaves
+  the file done and the original for the after-import step). The Folder exporter does all this; one that ignores the field copies,
+  which is always correct.
 - `ctx.log(level, line)` writes to the job log.
 - `ctx.render(template, file)` renders a layout template with the same tokens as the Folder exporter
   (`{YYYY}/{date}/{filename}`), and `ctx.tokenContext(file)` gives the values behind them.

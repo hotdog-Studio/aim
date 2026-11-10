@@ -84,9 +84,10 @@ export interface ExportContext {
    * Set by the worker for the files of a drop folder card (R668), absent for every other source and on a context a drop-in builds for
    * itself: where the files come from, and the card's effective `after_import` (its rule over the drop folder's setting). It is a hint
    * for an exporter that makes a local copy: with `move` or `delete` the original is taken out of the drop folder after the import anyway,
-   * so the exporter may rename it into place (when both are on one device, and `path` is still the `sourcePath`) instead of copying it.
+   * so the exporter may put it in place without copying it (when both are on one device, and `path` is still the `sourcePath`): link it,
+   * verify the link, and remove the original's name LAST, once the file's whole export succeeded (R706), so a crash loses nothing.
    * `only` (R704) lists the media kinds this instance is the ONLY enabled destination of in the job (no other instance takes them): the
-   * original may be renamed away only for those, because a file another destination fails for must stay in the drop folder for a Retry.
+   * original may be taken away only for those, because a file another destination fails for must stay in the drop folder for a Retry.
    * Absent or without the file's kind, copy. The Folder exporter follows all of this; one that ignores the field just copies.
    */
   source?: { kind: 'drop'; after_import: 'keep' | 'move' | 'delete'; only?: readonly MediaKind[] };

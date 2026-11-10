@@ -1679,7 +1679,7 @@ describe('asc_mhl: one ASC MHL generation per job (Task 97b)', () => {
   });
 });
 
-describe('the rename fast path (Task 138, R668)', () => {
+describe('the link fast path (Task 138, R668, R706): the file is linked into place and its drop-folder name removed last', () => {
   const XMP = 'DCIM/100MSDCF/DSC04512.xmp';
 
   /** A file of a drop card: read where it stands, so its `sourcePath` is its `path`. */
@@ -1703,7 +1703,7 @@ describe('the rename fast path (Task 138, R668)', () => {
   }
 
   describe.each(['move', 'delete'] as const)('a drop card with after_import %s', (policy) => {
-    it('on one device renames the file into place: hashes recorded, the source gone, the result as for a copy', async () => {
+    it('on one device links the file into place: hashes recorded, the source name removed at the end, the result as for a copy', async () => {
       devices(false);
       const file = await dropFile(ARW, 'raw bytes');
       const src = file.path;
@@ -1772,7 +1772,7 @@ describe('the rename fast path (Task 138, R668)', () => {
     expect(await text(file.sourcePath!)).toBe('raw bytes');
   });
 
-  it('under overwrite, a read-back that fails leaves the old destination file and the source where they were (R705)', async () => {
+  it('under overwrite, a read-back that fails leaves the old destination file and the source where they were (R706)', async () => {
     devices(false);
     await mkdir(dated(), { recursive: true });
     await writeFile(dated('DSC04512.ARW'), 'old destination');
@@ -1786,11 +1786,10 @@ describe('the rename fast path (Task 138, R668)', () => {
     expect(await readdir(dated())).toEqual(['DSC04512.ARW']);
   });
 
-  it('falls back to the copy when the rename says EXDEV: the file lands, the source stays', async () => {
+  it.each(['EXDEV', 'EACCES', 'EPERM', 'EROFS', 'ENOTSUP'])('copies when linking the source says %s: the file lands, the source stays, no byte counted twice', async (code) => {
     devices(false);
-    // The link fails, the reserved name is renamed and that rename fails: once each, so the copy that follows places normally.
-    vi.spyOn(fs.promises, 'link').mockRejectedValueOnce(Object.assign(new Error('EXDEV'), { code: 'EXDEV' }));
-    vi.spyOn(fs.promises, 'rename').mockRejectedValueOnce(Object.assign(new Error('EXDEV'), { code: 'EXDEV' }));
+    // Only the first link (the source to the .part) is refused: the copy that follows places its own .part normally.
+    vi.spyOn(fs.promises, 'link').mockRejectedValueOnce(Object.assign(new Error(code), { code }));
     const file = await dropFile(ARW, 'raw bytes');
     const ctx = dropCtx('move');
     const [result] = await runExport({}, [file], ctx);
@@ -1798,11 +1797,48 @@ describe('the rename fast path (Task 138, R668)', () => {
     expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
     expect(await text(file.sourcePath!)).toBe('raw bytes');
     expect(await readdir(dated())).toEqual(['DSC04512.ARW']);
-    // The hashing read counted the bytes; the copy after it does not count them again.
     expect(ctx.progressCalls.reduce((sum, [n]) => sum + n, 0)).toBe(file.size);
   });
 
-  it('renames only for the first instance that makes a local copy: a second instance copies from the first copy', async () => {
+  it('copies a source that is no longer the file the job read (another mtime): the copy hashes what is there', async () => {
+    devices(false);
+    const file = await dropFile(ARW, 'raw bytes');
+    await utimes(file.path, (MTIME + 60_000) / 1000, (MTIME + 60_000) / 1000);
+    const [result] = await runExport({}, [file], dropCtx('move'));
+    expect(result).toMatchObject({ status: 'done', location: dated('DSC04512.ARW') });
+    expect(await text(file.sourcePath!)).toBe('raw bytes');
+    expect(await readdir(dated())).toEqual(['DSC04512.ARW']);
+  });
+
+  it('keeps the file done and its source in place when the source name cannot be removed, saying so in the log', async () => {
+    devices(false);
+    const file = await dropFile(ARW, 'raw bytes');
+    const src = file.path;
+    const unlink = fs.promises.unlink.bind(fs.promises);
+    vi.spyOn(fs.promises, 'unlink').mockImplementation(async (p) => {
+      if (String(p) === src) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      return unlink(p);
+    });
+    const ctx = dropCtx('move');
+    const [result] = await runExport({}, [file], ctx);
+    expect(result).toMatchObject({ status: 'done', location: dated('DSC04512.ARW'), verified: true });
+    expect(await text(src)).toBe('raw bytes');
+    expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
+    expect(ctx.logs.some((l) => l.startsWith('info: ') && l.includes('could not be removed') && l.includes('after-import step'))).toBe(true);
+  });
+
+  it('removes the source name only once the whole export of the file has succeeded: a lost essential sidecar fails the clip and keeps it', async () => {
+    devices(false);
+    // The clip's audio channel is listed but is not on the card.
+    const clip = await dropFile('CONTENTS/VIDEO/0001AB.MXF', 'video', { kind: 'video', sidecars: ['CONTENTS/AUDIO/0001AB00.MXF'] });
+    const [result] = await runExport({}, [clip], dropCtx('move'));
+    expect(result).toMatchObject({ status: 'failed' });
+    expect(result!.error).toMatch(/^Sidecar CONTENTS\/AUDIO\/0001AB00\.MXF not copied/);
+    expect(await text(clip.sourcePath!)).toBe('video');
+    expect(await text(dated('0001AB.MXF'))).toBe('video');
+  });
+
+  it('links only for the first instance that makes a local copy: a second instance copies from the first copy', async () => {
     devices(false);
     const file = await dropFile(ARW, 'raw bytes');
     const src = file.path;
@@ -1818,7 +1854,7 @@ describe('the rename fast path (Task 138, R668)', () => {
     expect(await text(again!.location!)).toBe('raw bytes');
   });
 
-  it('does not rename a file an earlier instance already copied (its path is no longer the source)', async () => {
+  it('does not link a file an earlier instance already copied (its path is no longer the source)', async () => {
     devices(false);
     const file = await dropFile(ARW, 'raw bytes');
     const copy = path.join(dir, 'earlier', 'DSC04512.ARW');
@@ -1841,10 +1877,10 @@ describe('the rename fast path (Task 138, R668)', () => {
     expect(await text(dated('DSC04512_1.ARW'))).toBe('raw bytes');
   });
 
-  it('re-reads the renamed file under verify reread, and puts it back for the second try when the first read-back differs', async () => {
+  it('re-reads the linked file under verify reread, and tries again when the first read-back differs: the source is never touched meanwhile', async () => {
     devices(false);
     const file = await dropFile(ARW, 'raw bytes');
-    // The first read-back of the file beside its destination hashes differently: that rename is undone, the second try renames again.
+    // The first read-back of the file beside its destination hashes differently: its .part is removed, the second try links again.
     vi.mocked(hashFile).mockResolvedValueOnce({ xxh128: '0'.repeat(32) });
     const ctx = dropCtx('move');
     const [result] = await runExport({ verify: 'reread' }, [file], ctx);
@@ -1872,7 +1908,7 @@ describe('the rename fast path (Task 138, R668)', () => {
       return { xmp, file: await dropFile(ARW, 'raw', { sidecars: [xmp.relpath] }) };
     };
 
-    it('renames the sidecar with the clip', async () => {
+    it('links the sidecar with the clip and removes its name with the clip’s', async () => {
       devices(false);
       const { xmp, file } = await withXmp();
       await runExport({ sidecars: true }, [file], dropCtx('move'));

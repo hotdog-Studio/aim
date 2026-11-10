@@ -295,8 +295,8 @@ describe('drop folder', () => {
 
   describe('after import (Task 137)', () => {
     /**
-     * The drop folder and the exports on different devices (`stat` reports it): the rename fast path (Task 138) needs one device,
-     * so the exporter copies and the step moves the originals itself. Without it, a test machine's one disk renames them.
+     * The drop folder and the exports on different devices (`stat` reports it): the link fast path (Task 138) needs one device,
+     * so the exporter copies and the step moves the originals itself. Without it, a test machine's one disk links them in.
      */
     let devices: { mockRestore(): void } | undefined;
     const apart = (): void => {
@@ -360,7 +360,7 @@ describe('drop folder', () => {
       expect(job).toMatchObject({ status: 'success', files_done: 2 });
       expect(await tree(nas)).toEqual(['2026/2026-10-23/REC001.MP4', '2026/2026-10-23/REC002.MP4']);
       expect(await readdir(dropDir)).toEqual([]);
-      // The Folder exporter may already have renamed the originals into the destination (Task 138): then the step finds them gone.
+      // The Folder exporter may already have linked the originals into the destination and removed their names (Task 138): then the step finds them gone.
       expect(logOf(job.id).filter((line) => /^After import: .*, the emptied folder removed$/.test(line))).toHaveLength(1);
       await walk();
       expect(await deviceOf('drop-deleted')).toBeUndefined();
@@ -384,7 +384,7 @@ describe('drop folder', () => {
       expect(await tree(dropDir)).toEqual(['.aim-done/twice/REC001_1.MP4', '.aim-done/twice/REC001.MP4']);
     });
 
-    describe('the rename fast path (Task 138): on one device the exporter renames what the step would move anyway', () => {
+    describe('the link fast path (Task 138): on one device the exporter links what the step would move anyway', () => {
       const REC001 = path.join(fixtureCard('nodcim'), 'REC001.MP4');
 
       it.each(['move', 'delete'] as const)(
@@ -451,7 +451,7 @@ describe('drop folder', () => {
         expect(await tree(dropDir)).toEqual(['sole-not/notes.txt', 'sole-not/REC001.MP4', 'sole-not/REC002.MP4']);
       });
 
-      it('renames when the other destinations take other kinds only', { timeout: 30_000 }, async () => {
+      it('links when the other destinations take other kinds only', { timeout: 30_000 }, async () => {
         configure([folderExporter(`nas-${tests}`), instance('rec', 'audio-only', 1)]);
         const job = await importedWith('sole-kinds', { after_import: 'delete' });
         expect(job).toMatchObject({ status: 'success', files_done: 2 });

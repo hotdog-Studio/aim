@@ -4,7 +4,8 @@ import { mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { hashFile, hashingCopy, hashingRename, isCrossDevice, isDestinationTaken, isSourceError, markSourceError, xxh128Hex } from './hash.ts';
+import { hashFile, hashingCopy, hashingLink, isDestinationTaken, isLinkRefused, isSourceError, markSourceError, xxh128Hex } from './hash.ts';
+import { sweepPartFiles } from './lifecycle.ts';
 
 let dir: string;
 
@@ -208,130 +209,167 @@ describe('hashingCopy', () => {
   });
 });
 
-describe('hashingRename', () => {
+describe('hashingLink', () => {
   let src: string;
   let dst: string;
+  let bytes: Buffer;
   const leftOver = async () => (await readdir(dir)).sort((a, b) => a.localeCompare(b));
+  const real = fs.promises.link.bind(fs.promises);
 
   beforeEach(async () => {
     src = path.join(dir, 'src.bin');
     dst = path.join(dir, 'dst.bin');
-    await writeFile(src, randomBytes(512 * 1024));
+    bytes = randomBytes(512 * 1024);
+    await writeFile(src, bytes);
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it('hashes the source in one pass, then gives dst the very file: the bytes, the time, the hashes; src is gone', async () => {
-    const bytes = await readFile(src);
+  it('links the source into place after one hashing read: the bytes, the time, the hashes; the source keeps its name', async () => {
     const expected = await hashFile(src, { sha1: true });
     const sizes: number[] = [];
-    const hashes = await hashingRename(src, dst, { sha1: true, mtime: 1_700_000_000_000, highWaterMark: 64 * 1024, onBytes: (n) => sizes.push(n) });
+    const hashes = await hashingLink(src, dst, { sha1: true, mtime: 1_700_000_000_000, highWaterMark: 64 * 1024, onBytes: (n) => sizes.push(n) });
     expect(hashes).toEqual(expected);
     expect((await readFile(dst)).equals(bytes)).toBe(true);
-    expect(await leftOver()).toEqual(['dst.bin']);
+    expect((await readFile(src)).equals(bytes)).toBe(true);
+    expect(await leftOver()).toEqual(['dst.bin', 'src.bin']);
+    // One inode: the time set on the link is the source's too.
     expect(Math.round((await stat(dst)).mtimeMs)).toBe(1_700_000_000_000);
+    expect(Math.round((await stat(src)).mtimeMs)).toBe(1_700_000_000_000);
     expect(sizes.reduce((a, b) => a + b, 0)).toBe(bytes.length);
     expect(sizes.length).toBeGreaterThan(1);
   });
 
   it('computes sha1 only when asked', async () => {
-    expect((await hashingRename(src, dst)).sha1).toBeUndefined();
+    expect((await hashingLink(src, dst)).sha1).toBeUndefined();
   });
 
-  it('never replaces an existing dst by default: EEXIST marked taken, both files untouched', async () => {
+  it('never replaces an existing dst by default: EEXIST marked taken, both files untouched, no .part', async () => {
     await writeFile(dst, 'old');
-    const before = await readFile(src);
-    const err: unknown = await hashingRename(src, dst).catch((e: unknown) => e);
+    const err: unknown = await hashingLink(src, dst).catch((e: unknown) => e);
     expect(err).toMatchObject({ code: 'EEXIST' });
     expect(isDestinationTaken(err)).toBe(true);
-    expect(isCrossDevice(err)).toBe(false);
+    expect(isLinkRefused(err)).toBe(false);
     expect(await readFile(dst, 'utf8')).toBe('old');
-    expect((await readFile(src)).equals(before)).toBe(true);
+    expect((await readFile(src)).equals(bytes)).toBe(true);
     expect(await leftOver()).toEqual(['dst.bin', 'src.bin']);
   });
 
-  it('replaces an existing dst under place replace', async () => {
+  it('replaces an existing dst under place replace, only once it is verified', async () => {
     await writeFile(dst, 'old');
-    const bytes = await readFile(src);
-    await hashingRename(src, dst, { place: 'replace' });
+    await hashingLink(src, dst, { place: 'replace' });
     expect((await readFile(dst)).equals(bytes)).toBe(true);
-    expect(await leftOver()).toEqual(['dst.bin']);
+    expect(await leftOver()).toEqual(['dst.bin', 'src.bin']);
   });
 
-  it('falls back to a reserved name and a rename where hard links are unsupported', async () => {
-    const link = vi.spyOn(fs.promises, 'link').mockRejectedValue(Object.assign(new Error('EPERM'), { code: 'EPERM' }));
-    const bytes = await readFile(src);
-    await hashingRename(src, dst);
-    expect(link).toHaveBeenCalledTimes(1);
+  it('places the link by a reserved name and a rename where the destination takes no hard links', async () => {
+    let calls = 0;
+    // The first link (source to .part) is real; the second (.part to dst) is refused.
+    vi.spyOn(fs.promises, 'link').mockImplementation(async (a, b) => {
+      calls += 1;
+      if (calls === 1) return real(a, b);
+      throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+    });
+    await hashingLink(src, dst);
+    expect(calls).toBe(2);
     expect((await readFile(dst)).equals(bytes)).toBe(true);
-    expect(await leftOver()).toEqual(['dst.bin']);
+    expect(await leftOver()).toEqual(['dst.bin', 'src.bin']);
   });
 
-  it('runs verify on a hidden .part beside dst after the rename: src gone, dst not yet there', async () => {
+  it.each(['EXDEV', 'EPERM', 'EACCES', 'EROFS', 'ENOTSUP', 'EOPNOTSUPP', 'EMLINK', 'EIO'])(
+    'raises a link refusal when linking the source says %s: nothing was touched, no byte read',
+    async (code) => {
+      vi.spyOn(fs.promises, 'link').mockRejectedValue(Object.assign(new Error(code), { code }));
+      const sizes: number[] = [];
+      const err: unknown = await hashingLink(src, dst, { onBytes: (n) => sizes.push(n) }).catch((e: unknown) => e);
+      expect(isLinkRefused(err)).toBe(true);
+      expect(isDestinationTaken(err)).toBe(false);
+      expect(sizes).toEqual([]);
+      expect(await leftOver()).toEqual(['src.bin']);
+      expect((await readFile(src)).equals(bytes)).toBe(true);
+    },
+  );
+
+  it('refuses a source whose size or time is no longer what the job read, removing the link', async () => {
+    const { size, mtimeMs } = await stat(src);
+    const seen = (expect_: { size: number; mtime: number }) => hashingLink(src, dst, { expect: expect_ }).catch((e: unknown) => e);
+    expect(isLinkRefused(await seen({ size: size + 1, mtime: Math.round(mtimeMs) }))).toBe(true);
+    expect(isLinkRefused(await seen({ size, mtime: Math.round(mtimeMs) + 1 }))).toBe(true);
+    expect(await leftOver()).toEqual(['src.bin']);
+    await hashingLink(src, dst, { expect: { size, mtime: Math.round(mtimeMs) } });
+    expect(await leftOver()).toEqual(['dst.bin', 'src.bin']);
+  });
+
+  it('runs verify on a hidden .part beside dst: the source still has its name, dst is not there yet', async () => {
     const seen: Array<{ at: string; srcExists: boolean; dstExists: boolean; same: boolean }> = [];
-    const hashes = await hashingRename(src, dst, {
+    await hashingLink(src, dst, {
       verify: async (at, h) => {
         seen.push({ at, srcExists: existsSync(src), dstExists: existsSync(dst), same: (await hashFile(at)).xxh128 === h.xxh128 });
       },
     });
-    expect(seen).toEqual([{ at: expect.any(String), srcExists: false, dstExists: false, same: true }]);
+    expect(seen).toEqual([{ at: expect.any(String), srcExists: true, dstExists: false, same: true }]);
     expect(path.dirname(seen[0]!.at)).toBe(dir);
     expect(path.basename(seen[0]!.at)).toMatch(/^\.dst\.bin\.[0-9a-f]{12}\.part$/);
-    expect(hashes.xxh128).toMatch(/^[0-9a-f]{32}$/);
-    expect(await leftOver()).toEqual(['dst.bin']);
+    expect(await leftOver()).toEqual(['dst.bin', 'src.bin']);
   });
 
-  it('puts the file back where it was when verify throws', async () => {
-    const bytes = await readFile(src);
-    const bad = new Error('bad read-back');
-    await expect(hashingRename(src, dst, { verify: async () => { throw bad; } })).rejects.toBe(bad);
-    expect(await leftOver()).toEqual(['src.bin']);
-    expect((await readFile(src)).equals(bytes)).toBe(true);
-  });
-
-  it('leaves the old dst intact and the source back when an overwrite fails its verify (R705)', async () => {
+  it('removes the .part and touches neither file when verify throws, also under replace (the old dst stays)', async () => {
     await writeFile(dst, 'old destination');
-    const bytes = await readFile(src);
     const bad = new Error('bad read-back');
-    await expect(hashingRename(src, dst, { place: 'replace', verify: async () => { throw bad; } })).rejects.toBe(bad);
+    await expect(hashingLink(src, dst, { place: 'replace', verify: async () => { throw bad; } })).rejects.toBe(bad);
     expect(await readFile(dst, 'utf8')).toBe('old destination');
     expect((await readFile(src)).equals(bytes)).toBe(true);
     expect(await leftOver()).toEqual(['dst.bin', 'src.bin']);
   });
 
-  it.each(['exclusive', 'replace'] as const)('raises a cross-device error when the rename says EXDEV (%s), leaving src and nothing beside dst', async (place) => {
-    vi.spyOn(fs.promises, 'rename').mockRejectedValue(Object.assign(new Error('EXDEV'), { code: 'EXDEV' }));
-    const before = await readFile(src);
-    const err: unknown = await hashingRename(src, dst, { place }).catch((e: unknown) => e);
-    expect(isCrossDevice(err)).toBe(true);
-    expect(isDestinationTaken(err)).toBe(false);
-    expect(await leftOver()).toEqual(['src.bin']);
-    expect((await readFile(src)).equals(before)).toBe(true);
-  });
-
-  it('passes on any other rename error and leaves src', async () => {
-    vi.spyOn(fs.promises, 'rename').mockRejectedValue(Object.assign(new Error('EIO'), { code: 'EIO' }));
-    const err: unknown = await hashingRename(src, dst, { place: 'replace' }).catch((e: unknown) => e);
-    expect(err).toMatchObject({ code: 'EIO' });
-    expect(isCrossDevice(err)).toBe(false);
-    expect(await leftOver()).toEqual(['src.bin']);
-  });
-
-  it('tags an error reading the source, keeping its code, and renames nothing', async () => {
-    const err: unknown = await hashingRename(path.join(dir, 'missing.bin'), dst).catch((e: unknown) => e);
-    expect(err).toMatchObject({ code: 'ENOENT', source: 'src' });
-    expect(isSourceError(err)).toBe(true);
-    expect(await leftOver()).toEqual(['src.bin']);
-  });
-
-  it('rejects with AbortError after the first chunk, before any rename', async () => {
+  it('rejects with AbortError after the first chunk, removing the .part and keeping the source', async () => {
     const ctrl = new AbortController();
-    await expect(
-      hashingRename(src, dst, { highWaterMark: 16 * 1024, signal: ctrl.signal, onBytes: () => ctrl.abort() }),
-    ).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(hashingLink(src, dst, { highWaterMark: 16 * 1024, signal: ctrl.signal, onBytes: () => ctrl.abort() })).rejects.toMatchObject({ name: 'AbortError' });
     expect(await leftOver()).toEqual(['src.bin']);
+  });
+
+  it('refuses a source that is not there (the copy then reports the read error)', async () => {
+    const err: unknown = await hashingLink(path.join(dir, 'missing.bin'), dst).catch((e: unknown) => e);
+    expect(isLinkRefused(err)).toBe(true);
+    expect(await leftOver()).toEqual(['src.bin']);
+  });
+
+  describe('a crash at any stage never loses the file: the next start sweeps the .part files and the source is still there', () => {
+    const sweep = () => sweepPartFiles([dir], () => undefined);
+    const intact = async () => expect((await readFile(src)).equals(bytes)).toBe(true);
+
+    it('right after the link', async () => {
+      const lstat = fs.promises.lstat.bind(fs.promises);
+      let swept = 0;
+      // The next start comes between the link and the check of the .part.
+      vi.spyOn(fs.promises, 'lstat').mockImplementation((async (p: fs.PathLike, o?: unknown) => {
+        swept += await sweep();
+        return lstat(p, o as never);
+      }) as never);
+      const { size, mtimeMs } = await stat(src);
+      await hashingLink(src, dst, { expect: { size, mtime: Math.round(mtimeMs) } }).catch(() => undefined);
+      expect(swept).toBe(1);
+      await intact();
+    });
+
+    it('while it is verified', async () => {
+      await hashingLink(src, dst, {
+        verify: async () => {
+          expect(await sweep()).toBe(1);
+          await intact();
+        },
+      }).catch(() => undefined); // the sweep took the .part from under the verify: the placement may fail, the source may not be lost
+      await intact();
+    });
+
+    it('after it is placed: both names are there and a sweep finds nothing', async () => {
+      await hashingLink(src, dst);
+      expect(await sweep()).toBe(0);
+      await intact();
+      expect((await readFile(dst)).equals(bytes)).toBe(true);
+    });
   });
 });
 

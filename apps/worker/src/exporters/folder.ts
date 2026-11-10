@@ -10,8 +10,8 @@ import type { ExportContext, ExporterType, FileResult, MediaFile, TestResult } f
 import type { ExporterInstance } from '@aim/core/settings';
 import { messageOf } from '../errors.ts';
 import { freeBytes, isMountpoint } from '../fsutil.ts';
-import { hashFile, hashingCopy, hashingRename, isCrossDevice, isDestinationTaken, isSourceError, markSourceError, partPathFor } from '../hash.ts';
-import type { CopyHashes, CopyOptions } from '../hash.ts';
+import { hashFile, hashingCopy, hashingLink, isDestinationTaken, isLinkRefused, isSourceError, markSourceError, partPathFor } from '../hash.ts';
+import type { CopyHashes, CopyOptions, LinkOptions } from '../hash.ts';
 import { isEssentialSidecar } from '../scan-pairing.ts';
 import { DestinationClaims } from './claims.ts';
 import { writeProofs } from './folder-ascmhl.ts';
@@ -226,7 +226,7 @@ async function addManifestLine(dest: string, xxh128: string, replacing: boolean)
  * Copies the sidecar at `from` to `to` with its own time. `verify` (an essential file under a verifying exporter): the
  * copy is read back before it takes its name and must hash as the stream did, else it never reaches `to`.
  */
-async function copySidecarFrom(from: string, to: string, how: SidecarHow): Promise<string> {
+async function copySidecarFrom(from: string, to: string, how: SidecarHow, linked?: string[]): Promise<string> {
   const st = await fs.promises.stat(from);
   const dest = await sidecarTarget(to, st.size, how);
   // A retry leaves a copy that landed the first time as it is.
@@ -239,31 +239,33 @@ async function copySidecarFrom(from: string, to: string, how: SidecarHow): Promi
         if ((await hashFile(part)).xxh128 !== hashes.xxh128) throw new ChecksumMismatchError();
       }
     : undefined;
-  await placeFile(from, dest.path, { mtime: st.mtimeMs, place: how.place, verify: check }, how.rename);
+  const expect = how.link ? { size: st.size, mtime: Math.round(st.mtimeMs) } : undefined;
+  const placed = await placeFile(from, dest.path, { mtime: st.mtimeMs, place: how.place, verify: check }, expect);
+  // Linked into place: its source name goes with the clip's, once the clip's export has succeeded (`removeSources`).
+  if (placed.linked) linked?.push(from);
   return dest.path;
 }
 
 /**
- * Takes `from` to `to`: a rename (hashed in one read first, the bytes already counted) when `rename` says so and the two are on one
- * file system, else a copy. A rename that fails with `EXDEV` (a bind mount of one device) becomes the copy, which reports no bytes
- * of its own: the first read reported them.
+ * Takes `from` to `to`: linked into place (`hashingLink`, R706) when `expect` is given (the size and mtime the file was read at), else
+ * copied. A link that is refused for any reason (another file system, no hard links, no permission, a source that changed) touched
+ * nothing and becomes the copy. A linked file keeps its source name until the caller removes it.
  */
-async function placeFile(from: string, to: string, options: CopyOptions, rename: boolean): Promise<Placed> {
-  if (rename) {
+async function placeFile(from: string, to: string, options: CopyOptions, expect: LinkOptions['expect']): Promise<Placed> {
+  if (expect !== undefined) {
     try {
-      return { hashes: await hashingRename(from, to, options), renamed: true };
+      return { hashes: await hashingLink(from, to, { ...options, expect }), linked: true };
     } catch (err) {
-      if (!isCrossDevice(err)) throw err;
+      if (!isLinkRefused(err)) throw err;
     }
-    return { hashes: await hashingCopy(from, to, { ...options, onBytes: undefined }), renamed: false };
   }
-  return { hashes: await hashingCopy(from, to, options), renamed: false };
+  return { hashes: await hashingCopy(from, to, options), linked: false };
 }
 
-/** What `placeFile` did: the hashes, and whether the file was renamed (so its source is gone) rather than copied. */
+/** What `placeFile` did: the hashes, and whether the file was linked into place (its source name still to be removed) rather than copied. */
 interface Placed {
   readonly hashes: CopyHashes;
-  readonly renamed: boolean;
+  readonly linked: boolean;
 }
 
 /** How one sidecar is copied: how it takes its name, whether it is read back, and whether a retry is leaving what landed. */
@@ -273,8 +275,8 @@ interface SidecarHow {
   readonly again: boolean;
   /** An essential file (a P2 audio channel) takes the next free `_n` when its name is held by a file of another size (M9). */
   readonly essential: boolean;
-  /** The sidecar is renamed into place, as its clip was (Task 138); a copy otherwise. */
-  readonly rename: boolean;
+  /** The sidecar is linked into place, as its clip was (Task 138, R706); a copy otherwise. */
+  readonly link: boolean;
 }
 
 /** Where a sidecar of `size` bytes goes, and whether it is there already (a retry finds a copy that landed). */
@@ -327,8 +329,8 @@ type Probe = { state: 'claimed' } | { state: 'free' } | { state: 'same'; verifie
 interface CopyHow {
   readonly place: NonNullable<CopyOptions['place']>;
   readonly report: boolean;
-  /** The file is renamed into place instead of copied (Task 138): see `FolderExport.canRename`. */
-  readonly rename: boolean;
+  /** The size and mtime the file was read at when it is linked into place instead of copied (Task 138, R706): see `FolderExport.linkExpectation`. */
+  readonly link: LinkOptions['expect'];
 }
 
 interface SidecarCopy {
@@ -339,8 +341,10 @@ interface SidecarCopy {
   /** The `_n` the clip's name got, if any. */
   readonly suffix: string;
   readonly place: CopyHow['place'];
-  /** The clip was renamed into place, so its sidecars are too (Task 138). */
-  readonly renamed: boolean;
+  /** The clip was linked into place, so its sidecars are too (Task 138, R706). */
+  readonly linked: boolean;
+  /** Collects the source names of what was linked into place; they are removed once the whole export of the file has succeeded. */
+  readonly removals: string[];
 }
 
 type CopyTarget = { kind: 'copy'; dest: string; replacing: boolean };
@@ -407,7 +411,7 @@ class FolderExport {
         // A hash match is this very file, so later instances read it there. A size-only match
         // (`verify: off`) may be another photo of that size: they keep reading the card's (R39).
         if (target.verified) file.path = target.dest;
-        const lost = await this.copySidecars({ file, src, dest: target.dest, suffix: collisionSuffix(dest, target.dest), place: 'exclusive', renamed: false }, true);
+        const lost = await this.copySidecars({ file, src, dest: target.dest, suffix: collisionSuffix(dest, target.dest), place: 'exclusive', linked: false, removals: [] }, true);
         if (lost !== undefined) return { file, status: 'failed', location: target.dest, error: lost };
         return { file, status: 'skipped', location: target.dest, verified: target.verified };
       }
@@ -524,34 +528,54 @@ class FolderExport {
     const src = file.path;
     const place = replacing ? 'replace' : 'exclusive';
     await fs.promises.mkdir(path.dirname(dest), { recursive: true });
-    const { hashes, renamed } = await this.copyVerified(file, src, dest, { place, report, rename: await this.canRename(file, dest) });
+    const { hashes, linked } = await this.copyVerified(file, src, dest, { place, report, link: await this.linkExpectation(file, dest) });
     fillHashes(file, hashes);
     file.path = dest;
-    const lost = await this.copySidecars({ file, src, dest, suffix, place, renamed });
+    const removals: string[] = [];
+    const lost = await this.copySidecars({ file, src, dest, suffix, place, linked, removals });
     if (this.cfg.write_manifest) await this.writeManifest(dest, hashes.xxh128, replacing);
     // The clip is on disk but incomplete without its essential files: failed for this instance, and a retry copies them (R520).
     if (lost !== undefined) return { file, status: 'failed', location: dest, error: lost };
+    // Everything of this file's export has succeeded: only now does the drop folder lose the names it linked from (R706).
+    await this.removeSources(linked ? [...removals, src] : removals);
     return { file, status: 'done', location: dest, verified: this.cfg.verify !== 'off' };
   }
 
   /**
-   * Whether the file is renamed into place instead of copied (Task 138, R668): it comes from a drop folder card whose effective
-   * `after_import` is `move` or `delete` (the step would take the original away anyway), this instance is the only destination
-   * of its kind (`source.only`, R704: no other exporter can fail for it and leave a Retry without the original), this is the
-   * first instance to make a local copy (`path` is still the `sourcePath`; a transform's derived file has none), and the file and
-   * the destination folder (made by now) are on one device. A file that cannot be examined is copied, which reports whatever is
-   * wrong with it.
+   * Removes the names a linked file had in the drop folder (sidecars first, the clip last). A name that cannot be removed leaves the
+   * file done, exported and verified, with its original in place for the after-import step at the job's end: one `info` line.
    */
-  private async canRename(file: MediaFile, dest: string): Promise<boolean> {
+  private async removeSources(names: readonly string[]): Promise<void> {
+    await Promise.all(
+      names.map(async (name) => {
+        try {
+          await fs.promises.unlink(name);
+        } catch (err) {
+          if (isNotFound(err)) return;
+          this.ctx.log('info', `${path.basename(name)} is linked into the destination but could not be removed from its folder (${messageOf(err)}); it stays for the after-import step`);
+        }
+      }),
+    );
+  }
+
+  /**
+   * Whether the file is linked into place instead of copied (Task 138, R668, R706), and the size and mtime it must still have: it
+   * comes from a drop folder card whose effective `after_import` is `move` or `delete` (the step would take the original away
+   * anyway), this instance is the only destination of its kind (`source.only`, R704: no other exporter can fail for it and leave
+   * a Retry without the original), this is the first instance to make a local copy (`path` is still the `sourcePath`; a transform's
+   * derived file has none), and the file and the destination folder (made by now) are on one device. A file that cannot be examined
+   * is copied, which reports whatever is wrong with it; so is one whose link the file system refuses (`placeFile`).
+   */
+  private async linkExpectation(file: MediaFile, dest: string): Promise<LinkOptions['expect']> {
     const source = this.ctx.source;
-    if (source?.kind !== 'drop' || (source.after_import !== 'move' && source.after_import !== 'delete')) return false;
-    if (source.only?.includes(file.kind) !== true) return false;
-    if (file.sourcePath === undefined || file.path !== file.sourcePath) return false;
+    if (source?.kind !== 'drop' || (source.after_import !== 'move' && source.after_import !== 'delete')) return undefined;
+    if (source.only?.includes(file.kind) !== true) return undefined;
+    if (file.sourcePath === undefined || file.path !== file.sourcePath) return undefined;
     try {
       const [from, to] = await Promise.all([fs.promises.stat(file.path), fs.promises.stat(path.dirname(dest))]);
-      return from.dev === to.dev;
+      return from.dev === to.dev ? { size: file.size, mtime: file.mtime } : undefined;
     } catch {
-      return false;
+      return undefined;
     }
   }
 
@@ -580,8 +604,7 @@ class FolderExport {
   }
 
   /**
-   * The copy's (or rename's) result, or undefined when it failed verification: its `.part` is already removed, or the renamed
-   * file is back at `src`.
+   * The copy's (or link's) result, or undefined when it failed verification: its `.part` is already removed and `src` was never touched.
    */
   private async copyOnce(
     file: MediaFile,
@@ -602,7 +625,7 @@ class FolderExport {
           verify,
           place: how.place,
         },
-        how.rename,
+        how.link,
       );
     } catch (err) {
       if (!(err instanceof ChecksumMismatchError)) throw err;
@@ -643,7 +666,7 @@ class FolderExport {
     }
     this.derivedPlaced.add(claim);
     try {
-      const how: SidecarHow = { place: at.place, verify: this.cfg.verify !== 'off', again, essential: false, rename: false };
+      const how: SidecarHow = { place: at.place, verify: this.cfg.verify !== 'off', again, essential: false, link: false };
       const landedAt = await copySidecarFrom(from, to, how);
       this.sidecarCopies?.set(landedAt, at.file);
     } catch (err) {
@@ -665,10 +688,10 @@ class FolderExport {
     const clip = { relpath: at.file.relpath, path: at.src, sourcePath: at.file.sourcePath };
     const essential = isEssentialSidecar(relpath);
     try {
-      const how: SidecarHow = { place: at.place, verify: this.cfg.verify !== 'off' && essential, again, essential, rename: at.renamed };
+      const how: SidecarHow = { place: at.place, verify: this.cfg.verify !== 'off' && essential, again, essential, link: at.linked };
       let landedAt = to;
       await firstPresent(sidecarSources(clip, relpath), async (from) => {
-        landedAt = await copySidecarFrom(from, to, how);
+        landedAt = await copySidecarFrom(from, to, how, at.removals);
       });
       this.sidecarCopies?.set(landedAt, at.file);
       return undefined;

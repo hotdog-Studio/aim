@@ -955,18 +955,22 @@ These apply to the folder exporter. rclone's rules are under [rclone](#copies).
 - A name that another export in the worker has claimed, this job's earlier files included, always
   takes `_n`, whatever `collision` says. A claim lasts until that exporter has finished its job.
 - A file from a [drop folder](#after-import-move-or-delete) card whose "After import" is `move` or
-  `delete` is renamed into the destination instead of copied when the drop folder and the
-  destination folder are on one device, this is the first Folder instance to make a local copy of
-  it, and no other enabled destination takes the file's kind (photo, video or audio): the Folder is
-  the file's only destination. AIM reads the file once to hash it (`verify` and `sha1` work as for a
-  copy), renames it to a hidden `.part` beside its final name, reads it again there under `reread`,
-  and only then gives it the final name, with the collision rules above, and sets its modified time.
-  Nothing at the destination is touched before the file is verified: a read-back that fails puts the
-  file back in the drop folder, also under `collision: overwrite`. The result is `done` at the
-  destination, and the instances after this one copy from there. Its sidecars are renamed with it.
-  Nothing else changes: `keep`, a card that is no drop folder, a file another destination also
-  takes, a second Folder instance, two devices, and a rename the system refuses with `EXDEV` (a bind
-  mount of one device) all copy as before.
+  `delete` is not copied when the drop folder and the destination folder are on one device, this is
+  the first Folder instance to make a local copy of it, and no other enabled destination takes the
+  file's kind (photo, video or audio): the Folder is the file's only destination. AIM makes a second
+  name for the file (a hard link) in a hidden `.part` beside its final name, checks that the file is
+  still the size and time the job read, reads it once to hash it (`verify` and `sha1` work as for a
+  copy; `reread` reads it again), and only then gives it the final name, with the collision rules
+  above, and sets its modified time. Nothing at the destination is touched before the file is
+  verified, also under `collision: overwrite`. The name in the drop folder is removed last, once the
+  whole export of the file in this instance has succeeded (its sidecars included, which are linked
+  and removed the same way), so a crash or a failure at any earlier point leaves the original where
+  it was; if that name cannot be removed the file is still `done`, the original stays for the
+  after-import step and the job log says so. The result is `done` at the destination, and the
+  instances after this one copy from there. Everything else copies as before: `keep`, a card that is
+  no drop folder, a file another destination also takes, a second Folder instance, a file that
+  changed since the job read it, and any destination where the link is refused (another device or a
+  bind mount, a file system without hard links, a read-only or protected folder).
 - Finding a free `_n` reads every existing candidate of the same size in full, unless `verify` is
   `off`. Uncompressed RAW files of one camera are often all the same size, so a folder holding many
   `_n` copies of one name makes each new copy read them all first.
@@ -2374,14 +2378,15 @@ the check records.
 - `move` renames `<card>/<path>` to `<drop folder>/<done folder>/<card>/<path>` (files at the top of
   the drop folder go to `<done folder>/<path>`), making folders as needed. A name already there gets
   `_1`, `_2` before the extension, as the Folder exporter does. `delete` removes the file.
-- When the drop folder and a Folder destination are on one device, the Folder exporter renames the
-  file into the destination instead of copying it (see [Destinations](#destinations)), so the step
-  finds it gone and has nothing to move or delete. This is the whole point of `move` and `delete`
-  there: no second copy of the bytes. It also means a `move` leaves nothing in the done folder for
-  those files: the file exists only at the destination. The rename applies only when the Folder is
-  the file's only destination (no other enabled exporter takes its kind), because a Retry reads the
-  drop folder again and a file that another destination refused must still be there. With two
-  destinations the Folder copies, and the step moves or deletes the original at the job's end.
+- When the drop folder and a Folder destination are on one device, the Folder exporter does not
+  copy the file: it links it into the destination and removes its name in the drop folder (see
+  [Destinations](#destinations)), so the step finds it gone and has nothing to move or delete. This
+  is the whole point of `move` and `delete` there: no second copy of the bytes. It also means a
+  `move` leaves nothing in the done folder for those files: the file exists only at the
+  destination. This applies only when the Folder is the file's only destination (no other enabled
+  exporter takes its kind), because a Retry reads the drop folder again and a file that another
+  destination refused must still be there. With two destinations the Folder copies, and the step
+  moves or deletes the original at the job's end.
 - Folders the step emptied are removed, and the card's own folder too when nothing is left in it
   and the source is not one that keeps receiving files (such a folder stays, since a camera may
   push into it again). A folder holding nothing but the `.aim-ready` marker and known junk
@@ -2390,7 +2395,7 @@ the check records.
   half-written `.syncthing.*.tmp` or an FTP server's `.pureftpd-upload.*` is not AIM's to remove. A
   folder removed leaves the dashboard as any deleted folder does.
 - The job log gets one line saying what was moved or deleted, and how many files were already gone
-  (the Folder exporter renames a file out of the drop folder into its destination when it can, so the
+  (the Folder exporter links a file into its destination and removes its drop-folder name when it can, so the
   step often finds them gone); when some files stayed it gets one `warn` line instead, with the
   count and the first error. A step that fails never fails the job.
   AIM then looks at the folder again and, when nothing arrived while the job and the step ran,
