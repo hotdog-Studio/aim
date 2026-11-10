@@ -256,6 +256,33 @@ describe('remove_all_metadata', () => {
   });
 });
 
+describe('the location-removed marker (C4-03, D17)', () => {
+  it('marks the copy when the place was removed, so the metadata stamp does not put a track position back', async () => {
+    const file = await phonePhoto(await p3Jpeg());
+    expect(await copyOf(file)).toMatchObject({ variant: 'share', locationRemoved: true });
+    expect(await copyOf(file, { remove_location: true, remove_all_metadata: false })).toMatchObject({ locationRemoved: true });
+  });
+
+  it('marks a copy with no metadata at all too (it has no place either)', async () => {
+    expect(await copyOf(await phonePhoto(await p3Jpeg()), { remove_location: false, remove_all_metadata: true })).toMatchObject({ locationRemoved: true });
+  });
+
+  it('leaves a copy that kept its place unmarked, and never marks the original', async () => {
+    const file = await phonePhoto(await p3Jpeg());
+    const out = await run(share({ remove_location: false }), file);
+    expect(out[1]).not.toHaveProperty('locationRemoved');
+    expect(out[0]).not.toHaveProperty('locationRemoved');
+  });
+
+  it('keeps the marker on a copy of a copy, however the next transform spreads the file', async () => {
+    const file = await phonePhoto(await p3Jpeg());
+    const [, first] = await run(share({}), file);
+    expect(first).toMatchObject({ locationRemoved: true });
+    const [, second] = await run(share({ remove_location: false }, 'second'), first as MediaFile);
+    expect(second).toMatchObject({ locationRemoved: true });
+  });
+});
+
 describe('a portrait photo', () => {
   it('stays upright: the dimensions swap, the turn is applied once and the tag says 1', async () => {
     const file = await photoAt('DCIM/IMG_0003.JPG', await quadrantJpeg());

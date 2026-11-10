@@ -25,7 +25,7 @@ import type { AppSettings, GroupSettings } from './settings.ts';
  * which is what the "same second, different exposure compensation" fallback of `by: 'bracket'` groups on.
  */
 export interface MediaBracket { kind?: 'exposure' | 'focus'; index?: number; size?: number; ev?: number }
-export interface MediaFile { path: string; sourcePath?: string; relpath: string; size: number; mtime: number; taken_at?: string; taken?: WallClock; camera?: string; make?: string; body?: string; kind: MediaKind; checksum?: string; sha1?: string; fileRowId: number; sidecars?: string[]; derivedSidecars?: string[]; cameraProxy?: string; support?: true; derivedFrom?: string; variant?: string; bracket?: MediaBracket }
+export interface MediaFile { path: string; sourcePath?: string; relpath: string; size: number; mtime: number; taken_at?: string; taken?: WallClock; camera?: string; make?: string; body?: string; kind: MediaKind; checksum?: string; sha1?: string; fileRowId: number; sidecars?: string[]; derivedSidecars?: string[]; cameraProxy?: string; support?: true; derivedFrom?: string; variant?: string; locationRemoved?: true; bracket?: MediaBracket }
 export interface FileResult { file: MediaFile; status: 'done' | 'skipped' | 'failed'; location?: string; verified?: boolean; error?: string }
 /**
  * A `failed` result whose `error` starts with this was caused by reading the source (the card),

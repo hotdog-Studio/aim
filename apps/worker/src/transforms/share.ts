@@ -263,7 +263,9 @@ async function derive(job: Job, file: MediaFile, ctx: ExportContext): Promise<Me
   }
   if (!finished) return passThrough(file, ctx);
   ctx.progress(file.size, file.relpath);
-  return { ...file, path: out, size: (await stat(out)).size, variant: 'share' };
+  // A copy without its place (the place tags left out, or no metadata at all) is marked, so the metadata stamp's GPX geotag does not put a position back (C4-03, D17).
+  const placeless = job.config.remove_location || job.config.remove_all_metadata;
+  return { ...file, path: out, size: (await stat(out)).size, variant: 'share', ...(placeless ? { locationRemoved: true as const } : {}) };
 }
 
 /** The original first, then its share copy: a failure after the original still leaves the original flowing on. */

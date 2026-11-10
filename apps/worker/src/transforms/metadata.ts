@@ -374,6 +374,11 @@ async function fixFor(job: Job, file: MediaFile, ctx: ExportContext): Promise<Fi
  * covers it. In sidecar mode the `.xmp` the sidecar starts from is read too, as part of what the file already says, and so is its RAW twin.
  */
 async function ownOrTrackFix(job: Job, file: MediaFile, ctx: ExportContext): Promise<Fix | undefined> {
+  // A derived file whose transform removed the location (a share copy) is never geotagged, whatever the order of the two in the chain (C4-03, D17).
+  if (file.locationRemoved === true) {
+    if ((job.config.gpx_dir?.trim() ?? '') !== '') sayOnce(job, ctx, onceKey('location-removed'), 'A copy whose location was removed (a share copy) is not geotagged from the track (this line is said once per job)');
+    return undefined;
+  }
   const fix = await fixFor(job, file, ctx);
   if (fix === undefined || job.config.gpx_overwrite) return fix;
   const shot = shotMatesOf(file, ctx);

@@ -571,6 +571,36 @@ describe('geotagging from a GPX track', () => {
     expect(ctx.logs.filter((l) => l.includes('could not be read'))).toHaveLength(1);
   });
 
+  describe('a derived file whose transform removed the location (C4-03, D17)', () => {
+    /** A share copy of the photo: derived, no sidecar of its own, and `locationRemoved` as the share transform marks it. */
+    const shareCopy = async (patch: Partial<MediaFile> = {}): Promise<MediaFile> => {
+      const original = await photo();
+      const copy: MediaFile = { ...original, variant: 'share', derivedFrom: original.relpath, ...patch };
+      delete copy.sidecars;
+      return copy;
+    };
+
+    it('is not geotagged by the track, in its sidecar or in a stamped copy, even with gpx_overwrite on', async () => {
+      const tracks = await gpxDir('day.gpx', TRACK);
+      const file = await shareCopy({ locationRemoved: true });
+      const [sidecar] = sidecarsOf(await run(file, { gpx_dir: tracks, gpx_overwrite: true, artist: 'Jane' }));
+      expect(Object.keys(await tagsOf(sidecar!.path)).filter((k) => k.includes('GPS'))).toEqual([]);
+      const [, copy] = filesOf(await run(file, { gpx_dir: tracks, gpx_overwrite: true, write: 'copy', artist: 'Jane' }));
+      expect(Object.keys(await tagsOf(copy!.path)).filter((k) => k.includes('GPS'))).toEqual([]);
+    });
+
+    it('writes no sidecar at all when the track was the only thing to stamp', async () => {
+      const tracks = await gpxDir('day.gpx', TRACK);
+      expect(sidecarsOf(await run(await shareCopy({ locationRemoved: true }), { gpx_dir: tracks }))).toEqual([]);
+    });
+
+    it('still geotags a derived file whose location was kept (the marker is absent)', async () => {
+      const tracks = await gpxDir('day.gpx', TRACK);
+      const [sidecar] = sidecarsOf(await run(await shareCopy(), { gpx_dir: tracks }));
+      expect((await tagsOf(sidecar!.path))['XMP-exif:GPSLatitude']).toBeCloseTo(51.2, 5);
+    });
+  });
+
   describe('a file that has a position of its own (R565)', () => {
     const OWN = ['-GPSLatitude=10', '-GPSLatitudeRef=N', '-GPSLongitude=20', '-GPSLongitudeRef=E'];
 
