@@ -103,16 +103,37 @@ const pointer = (type: 'mouseover' | 'mouseout') =>
   });
 
 /**
- * The info toasts' 8 s timers the page has started and cleared since `fakeClock()` (ids of the faked setTimeout). A timer
- * that has fired is over: clearing its id afterwards (React's cleanup after a toast hid itself) cancels nothing, so it
- * counts as `spent` (a clear of a fired timer), not as `cleared`. Each id counts once, in one of the two.
+ * What happened to the info toasts' 8 s timers since `fakeClock()` (ids of the faked setTimeout), in the order it
+ * happened. `from` is where a clear came from, for the failure message only.
  */
-let infoLog: { started: unknown[]; cleared: unknown[]; fired: unknown[]; spent: unknown[] } = {
-  started: [],
-  cleared: [],
-  fired: [],
-  spent: [],
-};
+type TimerEvent = { kind: 'start' | 'clear' | 'fire'; id: unknown; from?: string };
+let infoLog: TimerEvent[] = [];
+
+/**
+ * Each started timer counts once, in the state it ended in: running, `cleared` (cleared before it fired) or `spent`
+ * (cleared after it fired: React's cleanup after a toast hid itself cancels nothing). Only the events AFTER a timer's
+ * start are its own: the faked clock numbers its timers from the same id in every test (the first is 1e12), so a clear
+ * logged before the start (a stale cleanup of the previous test's page, or any other code clearing its own timer) is
+ * not this timer's, and a second clear of the same id cancels nothing.
+ */
+function infoCounts(): { started: number; cleared: number; spent: number } {
+  let started = 0;
+  let cleared = 0;
+  let spent = 0;
+  infoLog.forEach((event, at) => {
+    if (event.kind !== 'start') return;
+    started += 1;
+    const later = infoLog.slice(at + 1).filter((e) => e.id === event.id);
+    if (!later.some((e) => e.kind === 'clear')) return;
+    if (later.some((e) => e.kind === 'fire')) spent += 1;
+    else cleared += 1;
+  });
+  return { started, cleared, spent };
+}
+
+/** The log as text, for the message of a count that does not come right: who cleared which timer, in order. */
+const describeInfoLog = (): string =>
+  infoLog.map((e) => `${e.kind} ${String(e.id)}${e.from ? ` (${e.from})` : ''}`).join('; ');
 
 /**
  * A fake clock for timers only (the page's Date and the stub fetch are left alone), plus a log of the 8 s timers the
@@ -123,7 +144,7 @@ let infoLog: { started: unknown[]; cleared: unknown[]; fired: unknown[]; spent: 
 function fakeClock(): void {
   cy.clock(Date.now(), ['setTimeout', 'clearTimeout']);
   cy.window({ log: false }).then((win) => {
-    const log: typeof infoLog = { started: [], cleared: [], fired: [], spent: [] };
+    const log: TimerEvent[] = [];
     infoLog = log;
     const set = win.setTimeout;
     const clear = win.clearTimeout;
@@ -132,18 +153,16 @@ function fakeClock(): void {
       // The wrapper records the id as fired when the timer runs; the id exists only once `set` has returned.
       const timer: { id?: unknown } = {};
       const run: TimerHandler = (...handlerArgs: unknown[]) => {
-        log.fired.push(timer.id);
+        log.push({ kind: 'fire', id: timer.id });
         return typeof handler === 'function' ? handler(...handlerArgs) : undefined;
       };
       timer.id = Reflect.apply(set, win, [run, delay, ...args]);
-      log.started.push(timer.id);
+      log.push({ kind: 'start', id: timer.id });
       return timer.id;
     }) as typeof win.setTimeout;
     win.clearTimeout = ((id?: number) => {
-      // A timer is cleared once: a second clearTimeout of the same id (a pending effect cleanup that runs again
-      // under load) cancels nothing, so it is not a second clear (R692; the gate saw `cleared: 2` for one timer).
-      const counted = log.cleared.includes(id) || log.spent.includes(id);
-      if (log.started.includes(id) && !counted) (log.fired.includes(id) ? log.spent : log.cleared).push(id);
+      const frames = (new Error('clear').stack ?? '').split('\n').slice(2, 4);
+      log.push({ kind: 'clear', id, from: frames.map((f) => f.trim().replace(/\(.*[\\/]/, '(')).join(' < ') });
       clear.call(win, id);
     }) as typeof win.clearTimeout;
   });
@@ -151,15 +170,13 @@ function fakeClock(): void {
 
 /**
  * Retries until the toasts have started `started` info timers, cleared `cleared` of them before they fired and cleared
- * `spent` after they fired, in all: the effect has run.
+ * `spent` after they fired, in all: the effect has run. A passive effect (and the one it triggers: a hover or focus
+ * sets the stack's held state in an effect, and the clock stops in the next) runs after the paint, later under the
+ * gate's load, so the window is 20 s (R501): a late effect is waited for, a wrong count never passes.
  */
 const infoTimers = (started: number, cleared = 0, spent = 0) =>
-  cy.wrap(null, { log: false }).should(() => {
-    expect({ started: infoLog.started.length, cleared: infoLog.cleared.length, spent: infoLog.spent.length }).to.deep.equal({
-      started,
-      cleared,
-      spent,
-    });
+  cy.wrap(null, { log: false, timeout: 20_000 }).should(() => {
+    expect(infoCounts(), describeInfoLog()).to.deep.equal({ started, cleared, spent });
   });
 
 describe('<Toasts>', () => {
@@ -529,6 +546,8 @@ describe('<Toasts>', () => {
       cy.tick(8_100);
       // Its time is up: it leaves the "N more" count too.
       cy.get('[data-toast-more]').should('not.exist');
+      // The render that dropped it is done; its effect clears the spent id before the stack moves on.
+      infoTimers(1, 0, 1);
       cy.contains(TOAST, 'Card 4 imported').contains('button', 'Close').click();
       // Card 1's 8 s ran out while it was collapsed: it does not take the freed place.
       cy.get(TOAST).should('have.length', 2);
@@ -547,6 +566,8 @@ describe('<Toasts>', () => {
       cy.get('[data-toast-more]').should('contain.text', '1 more');
       cy.contains(TOAST, 'Card 4 imported').contains('button', 'Close').click();
       cy.contains(TOAST, 'Card 1 imported').should('be.visible');
+      // Neither the emits nor the Close restarted its clock: it is still the one timer from its arrival.
+      infoTimers(1);
       cy.tick(2_800);
       cy.contains(TOAST, 'Card 1 imported').should('be.visible');
       cy.tick(300);
@@ -901,6 +922,7 @@ describe('<Toasts>', () => {
         cy.tick(5_000);
         emit(frame(entry(2, { level: 'warn' }), 2));
         cy.get('[data-toast-more]').should('contain.text', '1 more');
+        infoTimers(1); // the collapse did not move its clock
         cy.tick(3_100);
         cy.get('[data-toast-more]').should('not.exist');
         cy.get(TOAST).should('have.length', 1).and('contain.text', 'Card 2 imported');
