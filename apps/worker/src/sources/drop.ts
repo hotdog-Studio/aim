@@ -2,11 +2,13 @@ import type { Dirent, Stats } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { DROP_ROOT_VOLUME_ID, DROP_VOLUME_PREFIX, dropVolumeId, revisionOf } from '@aim/core/drop';
-import type { DropFingerprint, DropState } from '@aim/core/drop';
+import type { AfterImport, DropFingerprint, DropState } from '@aim/core/drop';
 import type { JobStatus } from '@aim/core/events';
 import type { DeviceInfo, Source, SourceCapabilities, SourceFile } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 import { trueWithin } from '../timing.ts';
+import { DEFAULT_DONE_DIR, dropFolderWritable, effectiveAfterImport, entriesToHandle, runAfterImport } from './after-import.ts';
+import type { AfterImportHook, AfterImportOutcome, AfterImportRow } from './after-import.ts';
 import { DirSession } from './dir-session.ts';
 import type { ManagerHooks } from './hooks.ts';
 import { compareCodeUnits, errorText, walkDir } from './walk.ts';
@@ -68,6 +70,12 @@ export interface DropSourceDeps {
   files?(dir: string, opts: { maxDepth?: number }): Promise<SourceFile[]>;
   /** What `volumes.source_state` holds for a card: the fingerprint its last job imported. */
   storedState(volumeId: string): DropState | undefined;
+  /** The instance's `after_import`: what a job's end does to the files it landed; default `keep`. */
+  afterImport?: AfterImport;
+  /** The instance's done folder name under `dir`; default `.aim-done`. */
+  doneDir?: string;
+  /** Whether `dir` can be written to; default `fs.access(dir, W_OK)`. */
+  writable?(dir: string): Promise<boolean>;
   log(line: string): void;
 }
 
@@ -264,7 +272,7 @@ export const DROP_CAPABILITIES: SourceCapabilities = { mounts: false, camera: fa
  * to `FAILED_LISTINGS_KEPT` ticks (R349). `poll()` answers from the last walk at once, never
  * waiting for a walk.
  */
-export class DropSource implements Source, ManagerHooks {
+export class DropSource implements Source, ManagerHooks, AfterImportHook {
   readonly kind = 'drop';
   /** The device manager gives a drop folder's cards the folder treatment (settling, fingerprints, `devices-drop.ts`). */
   readonly flow = 'drop' as const;
@@ -324,6 +332,74 @@ export class DropSource implements Source, ManagerHooks {
     if (status !== 'success') this.offered.delete(info.id);
   }
 
+  /**
+   * The policy for a card: its rule's `after_import` over this instance's setting (`keep` when neither
+   * says). The device manager asks it at a job's end, and the rename fast path reads it too (Task 138).
+   */
+  afterImportFor(rules: { after_import?: AfterImport } | null | undefined): AfterImport {
+    return effectiveAfterImport(this.deps.afterImport, rules?.after_import);
+  }
+
+  /** Whether the drop folder can be written to: a card's `move` or `delete` rule is refused while it cannot. */
+  isWritable(): Promise<boolean> {
+    return (this.deps.writable ?? dropFolderWritable)(this.deps.dir);
+  }
+
+  /**
+   * The after-import step for a card whose job `rows` say what landed: moves or deletes those files
+   * under the card's folder and the emptied folders with them, then walks what is left, so the folder's
+   * new state is the one its job stores and is not imported again. A card folder removed leaves the
+   * dashboard at the next poll. Never rejects.
+   */
+  async afterImport(info: DeviceInfo, rows: readonly AfterImportRow[], policy: Exclude<AfterImport, 'keep'>): Promise<AfterImportOutcome> {
+    const root = info.id === DROP_ROOT_VOLUME_ID;
+    const outcome = await runAfterImport({
+      dropDir: this.deps.dir,
+      doneDir: this.deps.doneDir ?? DEFAULT_DONE_DIR,
+      card: root ? '' : info.id.slice(DROP_VOLUME_PREFIX.length),
+      policy,
+      entries: entriesToHandle(rows),
+      // A card that keeps receiving files keeps its folder, as the camera's FTP login points into it.
+      removeCardFolder: !root && this.deps.continuousMs === undefined,
+    });
+    if (outcome.handled === 0) return outcome;
+    return { ...outcome, revision: await this.walkedAfter(info.id, outcome) };
+  }
+
+  /** The card's revision once the step has changed its folder, and the walker's record of it made to match; undefined when the card is gone. */
+  private async walkedAfter(id: string, outcome: AfterImportOutcome): Promise<string | undefined> {
+    const last = this.walked.get(id);
+    if (last === undefined) return undefined;
+    if (outcome.cardRemoved) {
+      this.forget(id);
+      return undefined;
+    }
+    try {
+      const next = last.receiving === undefined ? await this.walkFolder(last.card, last) : this.pollAfter(last, new Set(outcome.done));
+      this.walked.set(id, next);
+      return revisionOf(next.fp);
+    } catch (e) {
+      if (isMissing(e)) this.forget(id);
+      else this.deps.log(`drop: cannot walk ${last.card.folder} after the import: ${messageOf(e)}`);
+      return undefined;
+    }
+  }
+
+  /** A continuous card's last poll without the files the step took away: what is ready now, and its fingerprint. */
+  private pollAfter(last: Walked, taken: ReadonlySet<string>): Walked {
+    const receiving = last.receiving!;
+    const kept = <T>(map: ReadonlyMap<string, T>): Map<string, T> => new Map([...map].filter(([relpath]) => !taken.has(relpath)));
+    const ready = kept(receiving.ready);
+    return { ...last, fp: fingerprintOf(ready), receiving: { ...receiving, ready, seen: kept(receiving.seen) } };
+  }
+
+  /** Forgets a card the walker no longer holds. */
+  private forget(id: string): void {
+    this.walked.delete(id);
+    this.offered.delete(id);
+    this.heldBack.delete(id);
+  }
+
   /** The filter of a continuous card's session, which also records the files ready now as offered to a job. */
   private readyOnly(id: string): (file: SourceFile) => boolean {
     const ready = this.walked.get(id)?.receiving?.ready;
@@ -381,10 +457,7 @@ export class DropSource implements Source, ManagerHooks {
     const cards = listing.kind === 'cards' ? listing.cards : [];
     const listed = new Set(cards.map((c) => c.id));
     for (const id of this.walked.keys()) {
-      if (listed.has(id)) continue;
-      this.walked.delete(id);
-      this.offered.delete(id);
-      this.heldBack.delete(id);
+      if (!listed.has(id)) this.forget(id);
     }
     // One card after another, so a tick keeps no more than one walk's calls in flight.
     await drain(cards, 1, (card) => this.visit(card));

@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import { volumes } from '@aim/core/db';
+import { jobFiles, volumes } from '@aim/core/db';
 import type { Db, VolumeRow } from '@aim/core/db';
 import { parseRevision, revisionOf } from '@aim/core/drop';
 import type { DropStateInput } from '@aim/core/drop';
@@ -9,8 +9,13 @@ import type { Device } from './devices.ts';
 import type { DropDeviceInfo } from './sources/drop.ts';
 import type { SourceEntry } from './sources/entries.ts';
 import { parseDropState } from './drop-state.ts';
+import type { LogLevel } from './bus.ts';
+import { messageOf } from './errors.ts';
 import { USER_CANCEL } from './jobs.ts';
+import { hasAfterImport } from './sources/after-import.ts';
+import type { AfterImportOutcome } from './sources/after-import.ts';
 import { isoAt } from './timing.ts';
+import { parseRules, volumeRow } from './volume-rows.ts';
 
 /** What a drop folder's row says while its fingerprint has not held for `drop_settle_s` (spec: Drop source). */
 export const SETTLING_MESSAGE = 'Settling…';
@@ -44,12 +49,13 @@ export interface DropMemory {
   annotated?: { message?: string };
 }
 
-/** How a drop folder's job ended: the device's new state and the job's message; `retried`, the job a retry retries. */
+/** How a drop folder's job ended: the device's new state and the job's message; `retried`, the job a retry retries; `jobId`, the job that ended (its rows say which files landed). */
 export interface DropJobEnd {
   state: DeviceState;
   status: JobStatus;
   message?: string;
   retried?: number;
+  jobId?: number;
 }
 
 /** What the drop folders use of the add-time gate (`AdmissionGate`). */
@@ -72,6 +78,8 @@ export interface DropHost {
   put(key: string, device: Device): void;
   recordVolume(device: Device): VolumeRow;
   emit(device: Device): void;
+  /** A line in the job's log (stored and sent on the bus). */
+  log(jobId: number, level: LogLevel, line: string): void;
   gate: DropGate;
 }
 
@@ -306,13 +314,19 @@ export class DropFolders {
    * nothing. Whatever the end, the folder is not admitted again until its revision changes: a job
    * that never opened it counts as acting on the revision polled. A retry (`retried`, the job it
    * retries) walked nothing, so it leaves the revision acted on, and a cancelled one the stored
-   * state, as they were.
+   * state, as they were. A success or partial runs the source's after-import step first (Task 137),
+   * and what the step changed in the folder is the revision that is stored and acted on.
    */
   async finish(device: Device, end: DropJobEnd): Promise<void> {
     const { status, retried } = end;
     const memory = this.memoryOf(device);
-    const revision = this.jobRevisionOf(device, retried, status);
+    let revision = this.jobRevisionOf(device, retried, status);
     if (retried === undefined) memory.actedRevision = memory.jobRevision ?? device.info.revision;
+    const moved = await this.afterImport(device, end);
+    if (moved !== undefined) {
+      revision = moved.revision;
+      if (revision !== undefined) this.followStep(device, revision);
+    }
     if (status === 'success' || status === 'partial') this.storeFingerprint(device.info.id, revision, 'imported');
     else if (status === 'cancelled' && retried === undefined) this.storeFingerprint(device.info.id, memory.actedRevision, 'cancelled');
     memory.jobRevision = undefined;
@@ -322,6 +336,36 @@ export class DropFolders {
     device.message = end.message;
     await this.host.gate.release(device);
     this.host.emit(device);
+  }
+
+  /**
+   * The source's after-import step for a job that ended well: the files it landed are moved or deleted
+   * as the card's rule, else the instance's setting, says (`keep` runs nothing). Written to the job's
+   * log, one line; a step that fails leaves the files and the job as they were. Returns the outcome
+   * only when it changed the folder.
+   */
+  private async afterImport(device: Device, end: DropJobEnd): Promise<AfterImportOutcome | undefined> {
+    const { jobId, status } = end;
+    const source = device.entry.source;
+    if (jobId === undefined || (status !== 'success' && status !== 'partial') || !hasAfterImport(source)) return undefined;
+    const policy = source.afterImportFor(parseRules(volumeRow(this.host.db, device.info.id)?.rules));
+    if (policy === 'keep') return undefined;
+    try {
+      const rows = this.host.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
+      const outcome = await source.afterImport(device.info, rows, policy);
+      if (outcome.handled > 0 || outcome.stayed > 0) this.host.log(jobId, outcome.stayed > 0 ? 'warn' : 'info', outcome.summary);
+      return outcome.handled > 0 ? outcome : undefined;
+    } catch (e) {
+      this.host.log(jobId, 'warn', `After import failed: ${messageOf(e)}; the files stay`);
+      return undefined;
+    }
+  }
+
+  /** The folder as the step left it is the revision acted on, and the one its latest job (a retry of it too) stands for. */
+  private followStep(device: Device, revision: string): void {
+    const memory = this.memoryOf(device);
+    memory.actedRevision = revision;
+    if (memory.lastJob !== undefined && memory.lastJob.id === device.jobId) memory.lastJob = { ...memory.lastJob, revision };
   }
 
   /**

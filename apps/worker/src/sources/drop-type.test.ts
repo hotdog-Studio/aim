@@ -14,13 +14,20 @@ let clock: number;
 beforeEach(async () => {
   dir = await mkdtemp(path.join(tmpdir(), 'aim-drop-type-'));
   clock = T0;
+  writable = true;
 });
 
 afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-const dropType = (): SourceType => builtinSourceTypes({ drop: { settings: () => ({ general: { drop_settle_s: 60, drop_rescan_s: 300, poll_interval_s: 2 } }), storedState: () => undefined, now: () => clock } }).find((t) => t.typeId === 'drop')!;
+/** What the type is told of the folder's mount: writable unless a test says otherwise. */
+let writable = true;
+
+const dropType = (): SourceType =>
+  builtinSourceTypes({
+    drop: { settings: () => ({ general: { drop_settle_s: 60, drop_rescan_s: 300, poll_interval_s: 2 } }), storedState: () => undefined, now: () => clock, writable: () => Promise.resolve(writable) },
+  }).find((t) => t.typeId === 'drop')!;
 
 type Property = { title?: string; description?: string; widget?: string };
 
@@ -49,8 +56,8 @@ async function walks(src: DropSource, times: number, everyMs: number): Promise<v
 }
 
 describe('the drop folder source type', () => {
-  it('accepts a folder alone: not continuous, a 60 s interval', () => {
-    expect(dropType().config.parse({ dir: '/drop' })).toEqual({ dir: '/drop', continuous: false, continuous_interval_s: 60 });
+  it('accepts a folder alone: not continuous, a 60 s interval, files kept after import in .aim-done', () => {
+    expect(dropType().config.parse({ dir: '/drop' })).toEqual({ dir: '/drop', continuous: false, continuous_interval_s: 60, after_import: 'keep', done_dir: '.aim-done' });
   });
 
   it.each([15, 3600])('accepts a continuous interval of %i s', (seconds) => {
@@ -97,5 +104,63 @@ describe('the drop folder source type', () => {
     const src = make({ continuous: true, continuous_interval_s: 15 });
     await walks(src, 2, 15_000);
     expect((await src.poll())[0]?.settling).toBeUndefined();
+  });
+});
+
+describe('the drop folder source type: after import (Task 137)', () => {
+  const ctx = { exporters: [] } as never;
+
+  it.each(['keep', 'move', 'delete'])('accepts after_import %s', (value) => {
+    expect(dropType().config.safeParse({ dir: '/drop', after_import: value }).success).toBe(true);
+  });
+
+  it('refuses an after_import that is not keep, move or delete', () => {
+    expect(dropType().config.safeParse({ dir: '/drop', after_import: 'archive' }).success).toBe(false);
+  });
+
+  it('titles and describes after import and the done folder, each in one line', () => {
+    expect(propertiesOf().after_import).toMatchObject({ title: 'After import' });
+    expect(propertiesOf().after_import?.description).toMatch(/^[^\n]+$/);
+    expect(propertiesOf().done_dir).toMatchObject({ title: 'Done folder' });
+    expect(propertiesOf().done_dir?.description).toMatch(/^[^\n]+$/);
+  });
+
+  it.each(['.aim-done', '.imported'])('accepts the done folder %s', (name) => {
+    expect(dropType().config.safeParse({ dir: '/drop', done_dir: name }).success).toBe(true);
+  });
+
+  it.each(['', '.', '..', 'done', '../up', '/abs', 'C:\\abs', 'a/b', '.a\\b'])('refuses the done folder %j: one hidden name under the drop folder', (name) => {
+    expect(dropType().config.safeParse({ dir: '/drop', done_dir: name }).success).toBe(false);
+  });
+
+  it('refuses at save a move or a delete on a read-only drop folder, with the exact text', async () => {
+    writable = false;
+    const type = dropType();
+    for (const after_import of ['move', 'delete']) {
+      const config = type.config.parse({ dir, after_import });
+      expect(await type.validate?.(config, ctx)).toEqual([
+        { path: 'after_import', message: 'The drop folder is read-only; mount it read-write, or keep "after import" at keep' },
+      ]);
+    }
+  });
+
+  it('accepts keep on a read-only drop folder, and a move or delete on a writable one', async () => {
+    const type = dropType();
+    writable = false;
+    expect(await type.validate?.(type.config.parse({ dir, after_import: 'keep' }), ctx)).toEqual([]);
+    writable = true;
+    expect(await type.validate?.(type.config.parse({ dir, after_import: 'move' }), ctx)).toEqual([]);
+    expect(await type.validate?.(type.config.parse({ dir, after_import: 'delete' }), ctx)).toEqual([]);
+  });
+
+  it("answers a card the instance's setting unless its rule says otherwise (the hook for the rename fast path)", () => {
+    const moving = make({ after_import: 'move' }) as DropSource & { afterImportFor(rules?: { after_import?: string } | null): string };
+    expect(moving.afterImportFor(null)).toBe('move');
+    expect(moving.afterImportFor({})).toBe('move');
+    expect(moving.afterImportFor({ after_import: 'keep' })).toBe('keep');
+    expect(moving.afterImportFor({ after_import: 'delete' })).toBe('delete');
+    const keeping = make({}) as typeof moving;
+    expect(keeping.afterImportFor(undefined)).toBe('keep');
+    expect(keeping.afterImportFor({ after_import: 'move' })).toBe('move');
   });
 });

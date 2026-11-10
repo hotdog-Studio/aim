@@ -2215,8 +2215,8 @@ the check records.
 
 - The drop folder is a folder other tools fill: Syncthing from a phone, an SMB share, rsync, a
   script. AIM imports what lands there and reads it in place. `AIM_DROP_DIR` names it inside the
-  container (`/drop` in the compose file, mounted read-only from `/srv/photos/drop`); unset, the
-  drop source is off. Mounting it is in [deploy.md](deploy.md#first-run).
+  container (`/drop` in the compose file, mounted read-only from `/srv/photos/drop`, which is right
+  unless you set After import below); unset, the drop source is off. Mounting it is in [deploy.md](deploy.md#first-run).
 - Browser uploads never go through the drop folder.
 
 ### Cards
@@ -2258,8 +2258,8 @@ the check records.
   whatever its fingerprint and however short the time it has held. A sync script or tool touches
   it when its last file is in place (`touch /srv/photos/drop/phone/.aim-ready`), so the folder is
   offered within one walk instead of after `drop_settle_s`. The marker is a hidden file: it is not
-  a card, it is not listed in the job, and AIM never removes it (the drop folder is read-only), so
-  a folder that keeps its marker is settled at every walk. A folder that receives files after its
+  a card, it is not listed in the job, and AIM never removes it by itself (it goes only with a card
+  folder that After import has emptied, below), so a folder that keeps its marker is settled at every walk. A folder that receives files after its
   import is rescanned every `drop_rescan_s` as before and each rescan finds it settled at once, so
   remove the marker, or do not write one, for a folder that is still filling. A marker in a
   subfolder, or a folder named `.aim-ready`, does nothing. Folders that keep receiving files
@@ -2328,9 +2328,10 @@ the check records.
 
 ### Files stay where they are
 
-- AIM never moves, renames or deletes a file in the drop folder, and mounts it read-only. Under a
-  two-way sync tool a delete would travel back to the sender. Dedupe makes leaving the files there
-  safe.
+- By default AIM never moves, renames or deletes a file in the drop folder, and the compose file
+  mounts it read-only. Under a two-way sync tool a delete would travel back to the sender. Dedupe
+  makes leaving the files there safe. Moving or deleting them after import is a choice you make,
+  per folder or per card (below).
 - Dedupe keys on each file's path, size and modified time, so whatever writes the folder must keep
   modified times. Syncthing and `rsync -a` do. A tool that rewrites them makes AIM import the files
   again, as a camera with a reset clock does.
@@ -2338,6 +2339,46 @@ the check records.
   another path counts as already imported, so a file renamed or moved within its card folder is
   never imported again. A different file with the same size and the same modified time, to the
   millisecond, would be taken for it; camera files practically never collide like that.
+
+### After import: move or delete
+
+- A Drop folder source (Settings, Sources) has two fields for it. "After import" (`after_import`)
+  is `keep` (the default: the files stay where they are), `move` or `delete`. "Done folder"
+  (`done_dir`, `.aim-done` by default) is where `move` puts the files: one folder name inside the
+  drop folder, starting with a dot so it is hidden and never a card, with no slash and no `..`
+  (Settings refuses anything else). The Cards page rules of a drop card have "After import" too:
+  "inherits: the folder's setting", keep, move or delete. A card's choice overrides the folder's,
+  so one folder can be moved while the rest stay. The folder `AIM_DROP_DIR` names is always `keep`
+  at this level (a card's rule can still say move); use a source instance to set it for the whole
+  folder.
+- The step runs when a job ends in success or partial, and when a retry ends, for the files that
+  job landed: imported, or skipped because they were imported before or are a duplicate of a file
+  that was. A file that failed stays, and so does any file the job did not list, one it ignored
+  (its extension, a hidden file) and one a panorama or timelapse merged. A sidecar the job listed
+  beside a landed file (an `.xmp`, a voice-memo `.wav`) goes with it. A file that is no longer the
+  one the job read, with another size or modified time, stays. A failed or cancelled job runs
+  nothing.
+- `move` renames `<card>/<path>` to `<drop folder>/<done folder>/<card>/<path>` (files at the top of
+  the drop folder go to `<done folder>/<path>`), making folders as needed. A name already there gets
+  `_1`, `_2` before the extension, as the Folder exporter does. `delete` removes the file.
+- Folders the step emptied are removed, and the card's own folder too when nothing is left in it
+  and the source is not one that keeps receiving files (such a folder stays, since a camera may
+  push into it again). A folder holding only hidden files, such as the `.aim-ready` marker or a
+  `.DS_Store`, counts as empty and goes with them. A folder removed leaves the dashboard as any
+  deleted folder does.
+- The job log gets one line saying what was moved or deleted, and one `warn` line when some files
+  stayed, with the first error. A step that fails never fails the job. AIM then looks at the folder
+  again and stores what is left as the fingerprint, so those files are not imported again.
+- Move and delete write into the drop folder, so it must not be mounted read-only. Saving a source
+  with them on a read-only folder is refused with `The drop folder is read-only; mount it
+  read-write, or keep "after import" at keep`. A card's rule gets the same refusal while the card
+  is on the dashboard; a rule saved for a card that is not connected is accepted, and if the
+  folder is read-only when the card next finishes a job, the step logs one warn line and the files
+  stay. [deploy.md](deploy.md#first-run) says when to take the `:ro` off.
+- Under a two-way sync tool a move or a delete travels back to the sender. Make the drop folder
+  receive-only there (Syncthing's "Receive Only" folder type), or keep the files.
+- The done folder keeps what was imported, and nothing prunes it. It is inside the drop folder but
+  hidden, so AIM does not look at it; clear it when you no longer need the originals.
 
 ### Deleting a folder during its import
 
@@ -2388,11 +2429,13 @@ the check records.
   on a slow link raise it. The complete file that follows has another size and time and imports
   as a changed file.
 - **The cost of a look.** Every look walks the whole folder, listing and checking each file, and
-  does so every interval (60 seconds by default). AIM never deletes from a drop folder and nothing
-  prunes an FTP folder, so it keeps growing and each look takes longer; move or clear old pictures
-  from it now and then (a file removed from the folder is simply no longer there to import; the
-  dedupe index keeps what was imported).
-- Like any drop folder, nothing here is "Safe to remove", and AIM never writes into it.
+  does so every interval (60 seconds by default). Unless After import is `move` or `delete`, AIM
+  never deletes from a drop folder and nothing prunes an FTP folder, so it keeps growing and each
+  look takes longer; set After import (the folder must then be mounted read-write, and a card
+  folder is never removed here), or move or clear old pictures from it now and then (a file removed
+  from the folder is simply no longer there to import; the dedupe index keeps what was imported).
+- Like any drop folder, nothing here is "Safe to remove", and AIM writes into it only when After
+  import says so.
 
 ### Export folders and the drop folder
 

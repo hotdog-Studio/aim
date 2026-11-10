@@ -6,6 +6,7 @@ import type { DeviceInfo, Source, SourceSession } from '@aim/core/plugins';
 import { resolveSettings } from '@aim/core/rules';
 import type { AppSettings } from '@aim/core/settings';
 import type { Bus, LogLevel } from './bus.ts';
+import { jobLogger } from './context.ts';
 import { deviceViews } from './device-views.ts';
 import { DropFolders } from './devices-drop.ts';
 import type { DropMemory } from './devices-drop.ts';
@@ -179,6 +180,7 @@ export class DeviceManager {
       },
       recordVolume: (device) => this.recordVolume(device),
       emit: (device) => this.emitDevice(device),
+      log: (jobId, level, line) => jobLogger(deps.db, deps.bus, jobId, () => new Date(this.now()))(level, line),
       gate: this.gate,
     });
   }
@@ -635,7 +637,7 @@ export class DeviceManager {
       return;
     }
     if (device.entry.flow === 'drop') {
-      await this.drops.finish(device, { state, status, message, retried: opts.retryOf });
+      await this.drops.finish(device, { state, status, message, retried: opts.retryOf, jobId: device.jobId });
       return;
     }
     device.jobId = undefined;

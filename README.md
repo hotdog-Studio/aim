@@ -28,7 +28,8 @@ Before the first start, edit `docker-compose.yml`:
   rclone.
 - `/srv/photos/drop`: optional, a folder that Syncthing, an SMB share, rsync or a script fills, which
   AIM imports from. Uncomment its line and `AIM_DROP_DIR` together; a script can touch `.aim-ready` in a
-  finished folder to skip the settle wait; see [Drop folder](docs/operations.md#drop-folder).
+  finished folder to skip the settle wait; a Drop folder source can move or delete the files it has
+  imported (After import), which needs the `:ro` taken off; see [Drop folder](docs/operations.md#drop-folder).
 - the commented `ftp` service: optional, an FTP server for cameras that push their pictures over
   FTP into the drop folder; see [FTP push from cameras](docs/deploy.md#ftp-push-from-cameras).
 
@@ -58,6 +59,7 @@ services:
       - /dev:/dev # hot-plugged devices appear
       - /run/udev:/run/udev:ro # lets lsblk read labels/UUIDs
       # - /srv/photos/drop:/drop:ro # optional drop folder: Syncthing, SMB, rsync or scripts write here
+      #   keep :ro unless a Drop folder source's "After import" is move or delete: those write into it (docs/deploy.md)
 
   # Optional: an FTP server for cameras that push over FTP (docs/deploy.md, "FTP push from cameras").
   # A camera logs in as its own user and lands in that user's folder, /home/ftpusers/<camera>, which
@@ -372,7 +374,7 @@ These are read at every start, and nothing in the UI changes them.
 | `AIM_ALLOWED_ROOTS` | `/import` | The folders the Settings directory picker offers, separated by `:`. A path is checked on its real path, so a folder that is a symlink needs its target listed too. The picker says "Cannot access <folder>" for a folder AIM may not read, and "Path is outside the allowed roots" for one that is not under a root. |
 | `AIM_PTP` | unset | `1` keeps cameras on even when `AIM_FAKE_DEVICES` is set. Otherwise cameras are polled when `gphoto2` is installed, as in the image, and `AIM_FAKE_DEVICES` is unset (and the `ptp` source instance is enabled, as it is by default). |
 | `AIM_ALLOW_LOOP` | unset | `1` treats loop devices as cards, for importing from a disk image attached with `losetup`. |
-| `AIM_DROP_DIR` | unset | The drop folder inside the container, such as `/drop`: each folder in it is a card, imported in place. Unset turns the drop source off. Mount it read-only. |
+| `AIM_DROP_DIR` | unset | The drop folder inside the container, such as `/drop`: each folder in it is a card, imported in place. Unset turns the drop source off. Mount it read-only, unless a Drop folder source moves or deletes imported files (After import). |
 | `AIM_FAKE_DEVICES` | unset | A folder whose subfolders stand in for plugged-in cards: no block devices, no mounting. For development and tests. |
 | `AIM_CONFIG_DIR` | `/config` | Where the database, settings, worker token, thumbnails, camera downloads, `plugins/` and `scripts/` live. The image sets it. |
 | `AIM_WORKER_URL` | `http://127.0.0.1:8001` | Where the web finds the worker inside the container. The image sets it. |
@@ -432,7 +434,8 @@ the same with a camera.
 
 ## What AIM never does
 
-- It never writes to a card. Every card is mounted read-only, and AIM only reads from it.
+- It never writes to a card, and never changes a drop folder unless you ask it to (a Drop folder
+  source's After import, off by default). Every card is mounted read-only, and AIM only reads from it.
 - It never deletes from or formats a card. Unmount when done only unmounts it.
 - It never deletes, uploads, changes a setting or takes a picture on a camera. AIM refuses to run
   `gphoto2` with any of those options.

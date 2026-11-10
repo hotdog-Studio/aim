@@ -27,13 +27,19 @@ uncomment `AIM_PASSWORD` (8 characters or more): that user is created or reset o
 | `/srv/photos/inbox` | `/import` | the folder exporter's default destination |
 | `/dev` | `/dev` | cards and cameras appear as they are plugged in |
 | `/run/udev` | `/run/udev` (read-only) | lets `lsblk` read labels and UUIDs |
-| `/srv/photos/drop` | `/drop` (read-only, optional) | the drop folder: other tools write here, AIM imports in place. The optional FTP container ([below](#ftp-push-from-cameras)) mounts the same host folder read-write at `/home/ftpusers`, so it is the one that writes |
+| `/srv/photos/drop` | `/drop` (read-only by default, optional) | the drop folder: other tools write here, AIM imports in place. The optional FTP container ([below](#ftp-push-from-cameras)) mounts the same host folder read-write at `/home/ftpusers`, so it is the one that writes |
 
 Keep the `/run/udev` line. Without it `lsblk` cannot name a card's filesystem, and a card formatted
 without a partition table, with the filesystem on the whole device, is not seen at all.
 
 The drop folder's line and `AIM_DROP_DIR=/drop` ship commented out; uncomment both to use it. Keep
-the `:ro`: AIM never writes into the drop folder, and the read-only mount makes sure of it. Create
+the `:ro` unless you ask AIM to change the drop folder: by default AIM never writes into it, and the read-only mount
+makes sure of it. A Drop folder source whose "After import" is `move` or `delete` (Settings, Sources; or one
+card's rule on the Cards page) moves or deletes the files a job has imported, and cannot on a read-only
+mount: take the `:ro` off that line then. Settings refuses to save `move` or `delete` while the folder is
+read-only (`The drop folder is read-only; mount it read-write, or keep "after import" at keep`). Under a
+two-way sync tool a move or a delete travels back to the sender, so give the folder a one-way role there
+(Syncthing's receive-only type). Create
 the host folder before the first start, owned by whatever writes into it (Syncthing, the SMB share,
 an rsync user, the FTP container), since Docker creates a missing one empty and owned by root. How AIM reads it is in
 [operations.md](operations.md#drop-folder).

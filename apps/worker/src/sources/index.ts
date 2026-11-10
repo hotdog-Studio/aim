@@ -1,8 +1,10 @@
 import { z } from 'zod';
+import { AFTER_IMPORT } from '@aim/core/drop';
 import type { DropState } from '@aim/core/drop';
 import type { SourceType } from '@aim/core/plugins';
 import { dropRootMessage, dropRootProblems } from '../drop-roots.ts';
 import { commandExists } from '../sys.ts';
+import { DEFAULT_DONE_DIR, DONE_DIR_MESSAGE, READ_ONLY_MESSAGE, dropFolderWritable, isDoneDirName } from './after-import.ts';
 import { BLOCK_CAPABILITIES, BlockSource } from './block.ts';
 import { DROP_CAPABILITIES, DropSource } from './drop.ts';
 import { PTP_CAPABILITIES, PtpConfigSchema, PtpSource, networkCameraProblems } from './ptp.ts';
@@ -22,6 +24,8 @@ export interface DropContext {
   storedState(volumeId: string): DropState | undefined;
   /** The walker's clock; default monotonic. */
   now?: () => number;
+  /** Whether a drop folder can be written to (a read-only mount cannot): `after_import` other than `keep` is refused at save without it. Default `fs.access(dir, W_OK)`. */
+  writable?: (dir: string) => Promise<boolean>;
 }
 
 /** What the worker tells the built-in source types about itself; every part is optional, for tests. */
@@ -100,6 +104,14 @@ const DropConfigSchema = z.object({
     title: 'Seconds between batches',
     description: 'How often a folder that keeps receiving files is checked and what is ready imported; a file is ready after two checks without change, so a pause in an upload longer than this reads as finished.',
   }),
+  after_import: z.enum(AFTER_IMPORT).default('keep').meta({
+    title: 'After import',
+    description: 'What happens to an imported file: keep leaves it where it is, move puts it in the done folder, delete removes it; a card can differ on the Cards page. Move and delete need the folder mounted read-write.',
+  }),
+  done_dir: z.string().refine(isDoneDirName, DONE_DIR_MESSAGE).default(DEFAULT_DONE_DIR).meta({
+    title: 'Done folder',
+    description: 'Where move puts imported files: one hidden folder inside the drop folder, so it is never a card.',
+  }),
 });
 
 const dropType = (ctx: BuiltinSourceContext): SourceType<typeof DropConfigSchema> => ({
@@ -108,8 +120,14 @@ const dropType = (ctx: BuiltinSourceContext): SourceType<typeof DropConfigSchema
   displayName: 'Drop folder',
   config: DropConfigSchema,
   capabilities: DROP_CAPABILITIES,
-  validate: (config, settings) =>
-    dropRootProblems(settings, config.dir).map((problem) => ({ path: 'dir', message: dropRootMessage(problem, config.dir) })),
+  validate: async (config, settings) => {
+    const problems = dropRootProblems(settings, config.dir).map((problem) => ({ path: 'dir', message: dropRootMessage(problem, config.dir) }));
+    // A read-only mount cannot be moved from or deleted in: refused where it is saved, not at the first job's end.
+    if (config.after_import !== 'keep' && !(await (ctx.drop?.writable ?? dropFolderWritable)(config.dir))) {
+      problems.push({ path: 'after_import', message: READ_ONLY_MESSAGE });
+    }
+    return problems;
+  },
   create: (instanceId, config, deps) => {
     const general = (): { drop_settle_s: number; drop_rescan_s: number; poll_interval_s: number } =>
       ctx.drop?.settings().general ?? { drop_settle_s: 60, drop_rescan_s: 300, poll_interval_s: 2 };
@@ -120,6 +138,9 @@ const dropType = (ctx: BuiltinSourceContext): SourceType<typeof DropConfigSchema
       rescanMs: () => general().drop_rescan_s * 1000,
       tickMs: () => general().poll_interval_s * 1000,
       continuousMs: config.continuous ? config.continuous_interval_s * 1000 : undefined,
+      afterImport: config.after_import,
+      doneDir: config.done_dir,
+      writable: ctx.drop?.writable,
       now: ctx.drop?.now,
       storedState: (volumeId) => ctx.drop?.storedState(volumeId),
       log: deps.log,

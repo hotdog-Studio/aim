@@ -892,6 +892,73 @@ describe('a drop folder through the commands', () => {
   });
 });
 
+describe('PATCH /volumes/:id: after_import on a drop card (R665)', () => {
+  let worker: TestWorker;
+  let dropDir: string;
+
+  const patch = (id: string, rules: unknown) => send(worker, 'PATCH', `/volumes/${id}`, { rules });
+
+  beforeAll(async () => {
+    worker = await startWorker({ dropDir: true, sources: [], env: { AIM_AUTO_IMPORT: '0' } });
+    dropDir = worker.dropDir!;
+    await mkdir(path.join(dropDir, 'phone'));
+    await writeFile(path.join(dropDir, 'phone', 'A.JPG'), 'x');
+    await worker.drop!.walkNow();
+    await worker.devices.pollNow();
+    worker.db.insert(volumes).values([{ id: 'drop-gone' }, { id: 'fake-cam' }]).run();
+  }, 60_000);
+
+  afterAll(async () => {
+    await chmod(dropDir, 0o755).catch(() => undefined);
+    await worker?.stop();
+  });
+
+  it('stores move and delete for a connected drop card on a writable folder, and keep', async () => {
+    for (const after_import of ['move', 'delete', 'keep']) {
+      const res = await patch('drop-phone', { after_import });
+      expect(res.status, await res.clone().text()).toBe(200);
+      expect(JSON.parse((await json<VolumeRow>(res)).rules ?? 'null')).toEqual({ after_import });
+    }
+  });
+
+  it('refuses a rule for a card that is not a drop card', async () => {
+    const res = await patch('fake-cam', { after_import: 'move' });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ errors: [{ path: 'rules', message: 'After import applies to drop folder cards only' }] });
+    expect(worker.db.select().from(volumes).where(eq(volumes.id, 'fake-cam')).get()?.rules).toBeNull();
+  });
+
+  it('accepts move for a drop card that is not connected: the folder is checked when the card next appears', async () => {
+    const res = await patch('drop-gone', { after_import: 'delete' });
+    expect(res.status).toBe(200);
+  });
+
+  // A permission bit means nothing to root or on Windows; the Linux lane runs these as the unprivileged user.
+  describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('on a read-only drop folder', () => {
+    beforeAll(async () => {
+      await chmod(dropDir, 0o555);
+    });
+
+    afterAll(async () => {
+      await chmod(dropDir, 0o755);
+    });
+
+    it.each(['move', 'delete'])('refuses %s with the same text as the instance, naming rules', async (after_import) => {
+      const res = await patch('drop-phone', { after_import });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({
+        errors: [{ path: 'rules', message: 'The drop folder is read-only; mount it read-write, or keep "after import" at keep' }],
+      });
+    });
+
+    it('still accepts keep, and a rename that leaves a stored move alone', async () => {
+      expect((await patch('drop-phone', { after_import: 'keep' })).status).toBe(200);
+      worker.db.update(volumes).set({ rules: JSON.stringify({ after_import: 'move' }) }).where(eq(volumes.id, 'drop-phone')).run();
+      expect((await send(worker, 'PATCH', '/volumes/drop-phone', { nickname: 'Phone' })).status).toBe(200);
+    });
+  });
+});
+
 describe('POST /devices/:id/unmount follows the source\'s capabilities (R490)', () => {
   let scratch: string;
   let worker: TestWorker | undefined;

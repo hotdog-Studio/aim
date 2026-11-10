@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AFTER_IMPORT } from './drop.ts';
 import { UNKNOWN_CONFIG_SCHEMA, maskConfig } from './secrets.ts';
 import { parseExtensions } from './settings.ts';
 import type { AppSettings, ExporterInstance, GeneralSettings, TransformInstance } from './settings.ts';
@@ -13,6 +14,8 @@ export const CardRulesSchema = z.object({
   require_dcim: z.boolean().optional(),
   extensions: z.string().optional(),
   clock_offset: ClockOffsetSchema.optional(),
+  // A drop folder card only: overrides the source instance's setting (Task 137). Not a pipeline setting, so `resolveSettings` ignores it.
+  after_import: z.enum(AFTER_IMPORT).optional(),
 }).strict();
 
 export type CardRules = z.infer<typeof CardRulesSchema>;

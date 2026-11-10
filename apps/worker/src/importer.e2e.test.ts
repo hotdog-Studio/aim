@@ -4,7 +4,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { importedFiles, jobFiles, jobs, volumes } from '@aim/core/db';
+import { importedFiles, jobFiles, jobLog, jobs, volumes } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import { dropVolumeId } from '@aim/core/drop';
 import type { DeviceView } from '@aim/core/events';
@@ -290,6 +290,78 @@ describe('drop folder', () => {
     await copyCard(fixtureCard('nodcim'), path.join(dropDir, 'pulled'), { staged: true });
     await settle();
     expect(await worker.finishedJob('drop-pulled', 2)).toMatchObject({ status: 'success', files_done: 1 });
+  });
+
+  describe('after import (Task 137)', () => {
+    /** `nodcim` plus a second video and a text file, dropped as <drop>/<name>; the card's rule is set once its row exists, then the folder settles. */
+    async function importedWith(name: string, rules: unknown, alter: (dir: string) => Promise<void> = withNotes): Promise<JobRow> {
+      const plug = await stageCard(fixtureCard('nodcim'), path.join(dropDir, name), alter);
+      await plug();
+      await walk();
+      const patched = await worker.send('PATCH', `/volumes/${dropVolumeId(name)}`, { rules });
+      expect(patched.status, await patched.clone().text()).toBe(200);
+      return settled(name);
+    }
+
+    /** Settles the folder and returns its first job once it has ended (and the step with it). */
+    async function settled(name: string): Promise<JobRow> {
+      await settle();
+      return worker.finishedJob(dropVolumeId(name), 1);
+    }
+
+    async function withNotes(dir: string): Promise<void> {
+      await addSecondVideo(dir);
+      await writeFile(path.join(dir, 'notes.txt'), 'not media');
+    }
+
+    const logOf = (jobId: number): string[] => worker.db.select().from(jobLog).where(eq(jobLog.job_id, jobId)).all().map((r) => r.line ?? '');
+
+    it('keeps the files where they are by default', { timeout: 20_000 }, async () => {
+      expect(await importedFolder('kept', withNotes)).toMatchObject({ status: 'success', files_done: 2 });
+      expect(await tree(path.join(dropDir, 'kept'))).toEqual(['notes.txt', 'REC001.MP4', 'REC002.MP4']);
+    });
+
+    it("moves what a job landed into <drop>/.aim-done/<card>, leaves the file it ignored, and does not import the folder again", { timeout: 30_000 }, async () => {
+      const job = await importedWith('moved', { after_import: 'move' });
+      expect(job).toMatchObject({ status: 'success', files_done: 2 });
+      expect(await tree(nas)).toEqual(['2026/2026-10-23/REC001.MP4', '2026/2026-10-23/REC002.MP4']);
+      expect(await tree(dropDir)).toEqual(['.aim-done/moved/REC001.MP4', '.aim-done/moved/REC002.MP4', 'moved/notes.txt']);
+      expect(logOf(job.id)).toContain('After import: 2 files moved to .aim-done/moved');
+      expect(await deviceOf('drop-moved')).toMatchObject({ state: 'done' });
+
+      skew += RESCAN_MS;
+      await settle();
+      expect(jobsOf('drop-moved')).toHaveLength(1);
+      expect(await deviceOf('drop-moved')).toMatchObject({ state: 'done' });
+      expect(JSON.parse(sourceStateOf('drop-moved') ?? 'null')).toMatchObject({ fingerprint: { count: 1 } });
+    });
+
+    it('deletes the files and the folder they emptied: the card leaves the dashboard', { timeout: 30_000 }, async () => {
+      const job = await importedWith('deleted', { after_import: 'delete' }, addSecondVideo);
+      expect(job).toMatchObject({ status: 'success', files_done: 2 });
+      expect(await tree(nas)).toEqual(['2026/2026-10-23/REC001.MP4', '2026/2026-10-23/REC002.MP4']);
+      expect(await readdir(dropDir)).toEqual([]);
+      expect(logOf(job.id)).toContain('After import: 2 files deleted, the emptied folder removed');
+      await walk();
+      expect(await deviceOf('drop-deleted')).toBeUndefined();
+    });
+
+    it('removes a card folder left holding only the marker, and names a file already in the done folder _1 (R656, R666)', { timeout: 30_000 }, async () => {
+      await importedWith('twice', { after_import: 'move' }, async (dir) => {
+        await writeFile(path.join(dir, '.aim-ready'), '');
+      });
+      expect(await tree(dropDir)).toEqual(['.aim-done/twice/REC001.MP4']);
+
+      // The same name dropped again with other bytes imports as a new file and is moved beside the first.
+      const again = await stageCard(fixtureCard('nodcim'), path.join(dropDir, 'twice'), async (dir) => {
+        await appendFile(path.join(dir, 'REC001.MP4'), Buffer.from([0x42]));
+      });
+      await again();
+      await settle();
+      const second = await worker.finishedJob('drop-twice', 2);
+      expect(second).toMatchObject({ status: 'success', files_done: 1 });
+      expect(await tree(dropDir)).toEqual(['.aim-done/twice/REC001_1.MP4', '.aim-done/twice/REC001.MP4']);
+    });
   });
 });
 

@@ -172,6 +172,19 @@ describe('schemas', () => {
     expect(CardRulesSchema.safeParse({ clock_offset: '1h' }).success).toBe(false);
     expect(CardRulesSchema.safeParse({ clock_offset: '+1h' }).success).toBe(true);
   });
+  it.each(['keep', 'move', 'delete'])('accepts the per-card after_import rule %s, alone', (value) => {
+    expect(CardRulesSchema.parse({ after_import: value })).toEqual({ after_import: value });
+    expect(VolumePatchSchema.parse({ rules: { after_import: value } }).rules).toEqual({ after_import: value });
+  });
+  it('refuses an after_import that is not keep, move or delete', () => {
+    expect(CardRulesSchema.safeParse({ after_import: 'archive' }).success).toBe(false);
+    expect(CardRulesSchema.safeParse({ after_import: true }).success).toBe(false);
+  });
+  it('leaves after_import out of the resolved settings: it belongs to the drop source, not the pipeline', () => {
+    const r = resolveSettings(makeApp(), { after_import: 'delete' });
+    expect(r.rules).toEqual({ after_import: 'delete' });
+    expect(Object.keys(r.general)).not.toContain('after_import');
+  });
   it('volume patch accepts nulls', () => {
     expect(VolumePatchSchema.safeParse({ nickname: null, clock_offset: null, rules: null }).success).toBe(true);
   });

@@ -1,7 +1,7 @@
 // The e2e suite's node side outside Cypress (R182): every path a spec hands a `cy.task` resolves
 // against the repo root and must stay under e2e/. Vitest runs this file in the web project
 // (vitest.config.ts lifts the default exclude of cypress/ there); the Cypress specs are *.cy.ts.
-import { mkdir, mkdtemp, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -138,6 +138,26 @@ describe('the drop folder (flow 9, R291)', () => {
     await expect(tasks.dropClear()).resolves.toBeNull();
     expect(await readdir(drop)).toEqual([]);
   });
+
+  // A permission bit means nothing to root or on Windows; the Linux lane runs this as the unprivileged user.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'asks the stack to remove what the worker wrote there and the runner may not (the done folder)',
+    async () => {
+      await mkdir(path.join(drop, '.aim-done', 'phone'), { recursive: true });
+      await writeFile(path.join(drop, '.aim-done', 'phone', 'REC001.MP4'), 'x');
+      await tasks.dropCard({ name: 'nodcim', folder: 'other' });
+      await chmod(path.join(drop, '.aim-done', 'phone'), 0o555);
+      const asked: string[] = [];
+      const clearing = e2eTasks(repoRoot, '', (name) => Promise.resolve(asked.push(name)));
+      try {
+        await expect(clearing.dropClear()).resolves.toBeNull();
+        expect(asked).toEqual(['.aim-done']);
+        expect(await readdir(drop)).toEqual(['.aim-done']);
+      } finally {
+        await chmod(path.join(drop, '.aim-done', 'phone'), 0o755);
+      }
+    },
+  );
 
   it('has nothing to empty when there is no drop folder', async () => {
     await expect(tasks.dropClear()).resolves.toBeNull();

@@ -1,0 +1,235 @@
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { DEFAULT_DONE_DIR, effectiveAfterImport, entriesToHandle, isDoneDirName, runAfterImport, dropFolderWritable } from './after-import.ts';
+import type { AfterImportEntry, AfterImportPlan, AfterImportRow } from './after-import.ts';
+
+const MTIME = Date.parse('2026-10-23T14:30:00Z');
+
+let drop: string;
+
+beforeEach(async () => {
+  drop = await mkdtemp(path.join(tmpdir(), 'aim-after-import-'));
+});
+
+afterEach(async () => {
+  await rm(drop, { recursive: true, force: true });
+});
+
+/** Writes `<drop>/<rel>` with `text`, dated MTIME, and returns the entry a job would have listed for it. */
+async function put(rel: string, text = rel): Promise<AfterImportEntry> {
+  const file = path.join(drop, ...rel.split('/'));
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, text);
+  await utimes(file, new Date(MTIME), new Date(MTIME));
+  return { relpath: rel.split('/').slice(1).join('/'), size: Buffer.byteLength(text), mtime: MTIME };
+}
+
+/** Every file under the drop folder, as POSIX relpaths. */
+async function tree(): Promise<string[]> {
+  const entries = await readdir(drop, { recursive: true, withFileTypes: true });
+  return entries
+    .filter((e) => e.isFile())
+    .map((e) => path.relative(drop, path.join(e.parentPath, e.name)).split(path.sep).join('/'))
+    .sort((a, b) => (a < b ? -1 : 1));
+}
+
+const folders = async (): Promise<string[]> => (await readdir(drop, { recursive: true, withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => path.relative(drop, path.join(e.parentPath, e.name)).split(path.sep).join('/')).sort((a, b) => (a < b ? -1 : 1));
+
+function plan(over: Partial<AfterImportPlan> & Pick<AfterImportPlan, 'entries'>): AfterImportPlan {
+  return { dropDir: drop, doneDir: DEFAULT_DONE_DIR, card: 'phone', policy: 'move', removeCardFolder: true, ...over };
+}
+
+const row = (relpath: string, status: string, reason: string | null = null): AfterImportRow => ({ relpath, size: 3, mtime: MTIME, status, reason });
+
+describe('effectiveAfterImport', () => {
+  it('takes the card rule over the instance setting, else the instance, else keep', () => {
+    expect(effectiveAfterImport('move', 'delete')).toBe('delete');
+    expect(effectiveAfterImport('move', 'keep')).toBe('keep');
+    expect(effectiveAfterImport('move', undefined)).toBe('move');
+    expect(effectiveAfterImport(undefined, undefined)).toBe('keep');
+  });
+});
+
+describe('isDoneDirName', () => {
+  it.each(['.aim-done', '.done', '.a'])('accepts the hidden folder name %s', (name) => {
+    expect(isDoneDirName(name)).toBe(true);
+  });
+
+  it.each(['', '.', '..', 'done', 'aim-done', '.a/b', '.a\\b', '../x', '/abs', 'C:\\x', '.a:b', '.\0'])('refuses %j', (name) => {
+    expect(isDoneDirName(name)).toBe(false);
+  });
+});
+
+describe('entriesToHandle', () => {
+  it('takes the files a job landed: imported, or skipped as already imported or as a duplicate', () => {
+    const rows = [
+      row('a.jpg', 'imported'),
+      row('b.jpg', 'skipped', 'already_imported'),
+      row('c.jpg', 'skipped', 'duplicate'),
+      row('d.jpg', 'failed', 'read_error'),
+      row('e.jpg', 'skipped', 'at_destination'),
+      row('f.jpg', 'skipped', 'merged'),
+      row('g.txt', 'ignored', 'file_type'),
+      row('.hidden', 'ignored', 'hidden'),
+      row('h.jpg', 'partial'),
+      row('i.jpg', 'cancelled'),
+    ];
+    expect(entriesToHandle(rows).map((e) => e.relpath)).toEqual(['a.jpg', 'b.jpg', 'c.jpg']);
+  });
+
+  it('lets a sidecar row follow its clip when the clip landed (R664), and only then', () => {
+    const rows = [
+      row('DCIM/IMG_1.CR3', 'imported'),
+      row('DCIM/IMG_1.xmp', 'ignored', 'sidecar'),
+      row('DCIM/IMG_2.CR3', 'failed', 'read_error'),
+      row('DCIM/IMG_2.xmp', 'ignored', 'sidecar'),
+      row('DCIM/IMG_3.xmp', 'ignored', 'sidecar'),
+      row('DCIM/IMG_4.CR3', 'skipped', 'already_imported'),
+      row('DCIM/IMG_4.XMP', 'ignored', 'sidecar'),
+      row('DCIM/notes.txt', 'ignored', 'file_type'),
+    ];
+    expect(entriesToHandle(rows).map((e) => e.relpath)).toEqual(['DCIM/IMG_1.CR3', 'DCIM/IMG_4.CR3', 'DCIM/IMG_1.xmp', 'DCIM/IMG_4.XMP']);
+  });
+
+  it('carries the size and mtime the job saw, and ignores rows with no relpath', () => {
+    expect(entriesToHandle([row('a.jpg', 'imported'), { relpath: null, size: 1, mtime: 1, status: 'imported', reason: null }])).toEqual([
+      { relpath: 'a.jpg', size: 3, mtime: MTIME },
+    ]);
+  });
+});
+
+describe('runAfterImport: move', () => {
+  it('renames each file to <drop>/<done>/<card>/<relpath>, folders made, and removes the emptied card folder', async () => {
+    const entries = [await put('phone/DCIM/A.JPG'), await put('phone/B.JPG')];
+    const out = await runAfterImport(plan({ entries }));
+    expect(out).toMatchObject({ handled: 2, stayed: 0, cardRemoved: true });
+    expect(await tree()).toEqual(['.aim-done/phone/B.JPG', '.aim-done/phone/DCIM/A.JPG']);
+    expect(await folders()).toEqual(['.aim-done', '.aim-done/phone', '.aim-done/phone/DCIM']);
+    expect(await readFile(path.join(drop, '.aim-done', 'phone', 'DCIM', 'A.JPG'), 'utf8')).toBe('phone/DCIM/A.JPG');
+  });
+
+  it('names a file that is already in the done folder with _1, then _2, before the extension (R666)', async () => {
+    await put('.aim-done/phone/B.JPG', 'old');
+    await put('.aim-done/phone/B_1.JPG', 'older');
+    const entries = [await put('phone/B.JPG', 'new')];
+    await runAfterImport(plan({ entries }));
+    expect(await tree()).toEqual(['.aim-done/phone/B.JPG', '.aim-done/phone/B_1.JPG', '.aim-done/phone/B_2.JPG']);
+    expect(await readFile(path.join(drop, '.aim-done', 'phone', 'B_2.JPG'), 'utf8')).toBe('new');
+    expect(await readFile(path.join(drop, '.aim-done', 'phone', 'B.JPG'), 'utf8')).toBe('old');
+  });
+
+  it('uses the instance\'s done folder name', async () => {
+    const entries = [await put('phone/B.JPG')];
+    await runAfterImport(plan({ entries, doneDir: '.imported' }));
+    expect(await tree()).toEqual(['.imported/phone/B.JPG']);
+  });
+
+  it("moves the root card's files to <done>/<relpath> and never removes the drop folder", async () => {
+    await put('top.JPG');
+    await put('.aim-ready', '');
+    const root = { relpath: 'top.JPG', size: Buffer.byteLength('top.JPG'), mtime: MTIME };
+    const out = await runAfterImport(plan({ card: '', entries: [root], removeCardFolder: false }));
+    expect(out).toMatchObject({ handled: 1, cardRemoved: false });
+    expect(await tree()).toEqual(['.aim-done/top.JPG', '.aim-ready']);
+  });
+});
+
+describe('runAfterImport: delete', () => {
+  it('unlinks the file and removes the folders it emptied, up to the card folder', async () => {
+    const entries = [await put('phone/DCIM/100/A.JPG'), await put('phone/DCIM/100/B.JPG')];
+    const out = await runAfterImport(plan({ entries, policy: 'delete' }));
+    expect(out).toMatchObject({ handled: 2, cardRemoved: true });
+    expect(await tree()).toEqual([]);
+    expect(await folders()).toEqual([]);
+  });
+});
+
+describe('runAfterImport: what stays', () => {
+  it('leaves a file the job did not list, and the folders that still hold it', async () => {
+    const entries = [await put('phone/DCIM/A.JPG')];
+    await put('phone/DCIM/NEW.JPG');
+    await put('phone/other/C.JPG');
+    const out = await runAfterImport(plan({ entries, policy: 'delete' }));
+    expect(out).toMatchObject({ handled: 1, cardRemoved: false });
+    expect(await tree()).toEqual(['phone/DCIM/NEW.JPG', 'phone/other/C.JPG']);
+  });
+
+  it('leaves a file whose size or mtime is no longer the one the job read, and says so', async () => {
+    const entries = [await put('phone/A.JPG'), await put('phone/B.JPG')];
+    await writeFile(path.join(drop, 'phone', 'A.JPG'), 'rewritten longer');
+    const out = await runAfterImport(plan({ entries, policy: 'delete' }));
+    expect(out).toMatchObject({ handled: 1, stayed: 1, cardRemoved: false });
+    expect(out.summary).toContain('1 file stay');
+    expect(await tree()).toEqual(['phone/A.JPG']);
+  });
+
+  it('counts a file that is already gone as handled', async () => {
+    const entries = [await put('phone/A.JPG')];
+    await rm(path.join(drop, 'phone', 'A.JPG'));
+    const out = await runAfterImport(plan({ entries, policy: 'delete' }));
+    expect(out).toMatchObject({ handled: 1, stayed: 0, cardRemoved: true });
+  });
+
+  it('keeps the card folder when the plan says so (a continuous card), but removes the folders inside it', async () => {
+    const entries = [await put('phone/DCIM/A.JPG')];
+    const out = await runAfterImport(plan({ entries, policy: 'delete', removeCardFolder: false }));
+    expect(out.cardRemoved).toBe(false);
+    expect(await folders()).toEqual(['phone']);
+  });
+
+  it('removes a card folder holding only hidden files, the marker included (R656), and a folder inside it holding only a hidden file', async () => {
+    const entries = [await put('phone/DCIM/A.JPG')];
+    await put('phone/.aim-ready', '');
+    await put('phone/DCIM/.DS_Store', 'x');
+    const out = await runAfterImport(plan({ entries }));
+    expect(out).toMatchObject({ handled: 1, cardRemoved: true });
+    expect(await tree()).toEqual(['.aim-done/phone/DCIM/A.JPG']);
+  });
+
+  it('keeps a card folder that holds a hidden folder, and the hidden files with it', async () => {
+    const entries = [await put('phone/A.JPG')];
+    await put('phone/.thumbs/t.bin', 'x');
+    await put('phone/.aim-ready', '');
+    const out = await runAfterImport(plan({ entries, policy: 'delete' }));
+    expect(out.cardRemoved).toBe(false);
+    expect(await tree()).toEqual(['phone/.aim-ready', 'phone/.thumbs/t.bin']);
+  });
+
+  it('never follows a relpath out of the card: ../ and absolute paths stay', async () => {
+    await put('outside.JPG');
+    await put('phone/A.JPG');
+    const bad = [
+      { relpath: '../outside.JPG', size: 11, mtime: MTIME },
+      { relpath: path.join(drop, 'outside.JPG').split(path.sep).join('/'), size: 11, mtime: MTIME },
+      { relpath: 'a/../../outside.JPG', size: 11, mtime: MTIME },
+      { relpath: '', size: null, mtime: null },
+    ];
+    const out = await runAfterImport(plan({ entries: bad, policy: 'delete' }));
+    expect(out).toMatchObject({ handled: 0, stayed: 4 });
+    expect(await tree()).toEqual(['outside.JPG', 'phone/A.JPG']);
+  });
+
+  it('refuses a done folder name that is not one hidden name, touching nothing', async () => {
+    const entries = [await put('phone/A.JPG')];
+    const out = await runAfterImport(plan({ entries, doneDir: '../escape' }));
+    expect(out).toMatchObject({ handled: 0, stayed: 1, cardRemoved: false });
+    expect(await tree()).toEqual(['phone/A.JPG']);
+  });
+});
+
+describe('dropFolderWritable', () => {
+  it('is true for a folder the process can write, and for one that does not exist yet', async () => {
+    expect(await dropFolderWritable(drop)).toBe(true);
+    expect(await dropFolderWritable(path.join(drop, 'missing'))).toBe(true);
+  });
+
+  // A permission bit means nothing to root or on Windows; the Linux lane runs this as the unprivileged user.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('is false for a read-only folder', async () => {
+    const ro = path.join(drop, 'ro');
+    await mkdir(ro);
+    await chmod(ro, 0o555);
+    expect(await dropFolderWritable(ro)).toBe(false);
+    await chmod(ro, 0o755);
+  });
+});

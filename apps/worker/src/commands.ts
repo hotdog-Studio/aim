@@ -34,6 +34,7 @@ import type { PluginRegistry } from './plugins/registry.ts';
 import type { RcClient } from './rclone/flags.ts';
 import { requestRetry } from './retry.ts';
 import type { SettingsStore } from './settings-store.ts';
+import { READ_ONLY_MESSAGE, checksWritable } from './sources/after-import.ts';
 import type { UploadSource } from './sources/upload.ts';
 import { clearThumbs } from './thumbs.ts';
 import { UploadQueuedError, beforeReceiving } from './uploads/errors.ts';
@@ -182,6 +183,21 @@ function volumeChanges(patch: VolumePatch, rules: CardRules | null): Partial<Vol
   if (patch.nickname !== undefined) set.nickname = patch.nickname;
   if (patch.ignored !== undefined) set.ignored = Number(patch.ignored);
   return set;
+}
+
+/**
+ * The card's `after_import` rule (Task 137): it belongs to a drop folder card only, and `move` or
+ * `delete` needs a folder that can be written to. The check runs while the card is connected, as the
+ * source knows its folder; a rule for a card that is absent is accepted, and a folder that is read-only
+ * when it next ends a job fails that step with one warn line and leaves the files (R665).
+ */
+async function afterImportErrors(rules: CardRules, id: string, devices: DeviceManager): Promise<FieldError[]> {
+  if (rules.after_import === undefined) return [];
+  if (!isDropVolume(id)) return [{ path: 'rules', message: 'After import applies to drop folder cards only' }];
+  if (rules.after_import === 'keep') return [];
+  const source = devices.get(id)?.entry.source;
+  if (source === undefined || !checksWritable(source) || (await source.isWritable())) return [];
+  return [{ path: 'rules', message: READ_ONLY_MESSAGE }];
 }
 
 /**
@@ -377,6 +393,7 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
         const errors = [
           ...validateRules(rules, app).map((message) => ({ path: 'rules', message })),
           ...(await overrideErrors(rules, app, deps.plugins)),
+          ...(await afterImportErrors(rules, id, devices)),
         ];
         if (errors.length > 0) throw new ValidationError(errors);
       }

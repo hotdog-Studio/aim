@@ -23,6 +23,7 @@ services:
       - /dev:/dev # hot-plugged devices appear
       - /run/udev:/run/udev:ro # lets lsblk read labels/UUIDs
       # - /srv/photos/drop:/drop:ro # optional drop folder: Syncthing, SMB, rsync or scripts write here
+      #   keep :ro unless a Drop folder source's "After import" is move or delete: those write into it (docs/deploy.md)
     # Hardened alternative to `privileged: true` (test it per kernel; docs/deploy.md): drop the
     # privileged line and use these. AppArmor hosts also need the security_opt line, and PTP
     # cameras (USB, char major 189) need the second rule.

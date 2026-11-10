@@ -152,7 +152,10 @@ export type E2eTasks = {
   dropFile(file: DropFile): Promise<null>;
   /** Removes the drop folder's `folder`, as deleting it on the sending side would. */
   dropRemove(target: { folder: string }): Promise<null>;
-  /** Empties `e2e/drop` but keeps it: the stack's bind holds the folder itself. None there is fine. */
+  /**
+   * Empties `e2e/drop` but keeps it: the stack's bind holds the folder itself. None there is fine. What the
+   * worker wrote there (the done folder of an after-import move) is root-owned and removed inside the stack.
+   */
   dropClear(): Promise<null>;
 };
 
@@ -302,7 +305,17 @@ async function pollUntil<T>(look: Look<T>, intervalMs: number, deadline: number,
   return pollUntil(look, intervalMs, deadline, failure);
 }
 
-export function e2eTasks(repoRoot: string, baseUrl: string): E2eTasks {
+/**
+ * Removes `/drop/<name>` inside the stack's container, as root: the done folder the worker's after-import
+ * step makes there (Task 137) is root-owned, out of the runner's reach. `name` is one entry of the drop folder.
+ */
+const removeInStack = (name: string): Promise<unknown> =>
+  execFileAsync('docker', ['compose', '-p', composeProject(), 'exec', '-T', 'aim', 'rm', '-rf', `/drop/${name}`]);
+
+const isDenied = (e: unknown): boolean => ['EACCES', 'EPERM'].includes((e as NodeJS.ErrnoException).code ?? '');
+
+/** `inStack` removes an entry of the drop folder the runner may not (the worker's done folder); the default asks the stack's container. */
+export function e2eTasks(repoRoot: string, baseUrl: string, inStack: (name: string) => Promise<unknown> = removeInStack): E2eTasks {
   const e2eDir = path.join(repoRoot, 'e2e');
   const resolve = (p: string): string => {
     const abs = path.resolve(repoRoot, p);
@@ -470,7 +483,16 @@ export function e2eTasks(repoRoot: string, baseUrl: string): E2eTasks {
         if (isNotFound(e)) return null;
         throw e;
       }
-      await Promise.all(names.map((name) => rm(path.join(dropDir, name), RM)));
+      await Promise.all(
+        names.map(async (name) => {
+          try {
+            await rm(path.join(dropDir, name), RM);
+          } catch (e) {
+            if (!isDenied(e)) throw e;
+            await inStack(name);
+          }
+        }),
+      );
       return null;
     },
   };

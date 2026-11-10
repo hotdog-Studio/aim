@@ -1,8 +1,9 @@
 // Flow 9 (spec "E2E", core flows): a fixture card copied into the stack's drop folder (`e2e/drop`,
-// its read-only `/drop`) settles into a job without DCIM; one more file lands and a second job
+// its `/drop`) settles into a job without DCIM; one more file lands and a second job
 // imports only it, counting the rest as skipped without listing them; a file at the drop folder's
 // top level imports as its own card, named after the drop folder; a folder holding `.aim-ready` is
-// imported on the tick that sees it, however long the settle wait is.
+// imported on the tick that sees it, however long the settle wait is; a card whose rule says "move"
+// has its imported folder moved into the done folder (the stack mounts /drop read-write for it).
 import type { JobItem } from '../support/commands.ts';
 import { exportRoot } from '../support/stack.ts';
 
@@ -89,6 +90,25 @@ describe('drop folder', () => {
       .should('include', { status: 'success', volume_id: 'drop-marked', files_done: 1, files_skipped: 0 });
     cy.get<JobItem>('@job').then((job) => cy.visit(`/jobs/${job.id}`));
     cy.get('tr[id^="file-"]').should('have.length', 1).and('contain.text', 'REC001.MP4').and('not.contain.text', '.aim-ready');
+    cy.task('readTree', `${out.repo}/nas`).should('deep.equal', ['2026/2026-10-23/REC001.MP4']);
+  });
+
+  it("moves a folder into .aim-done once it is imported, when the card's rule says move, and removes the folder it emptied", () => {
+    // An hour of settle wait: the folder stays "Settling…" while its rule is set, then Import ▾ imports it at once.
+    cy.readSettings().then((settings) => cy.saveSettings({ ...settings, general: { ...settings.general, drop_settle_s: 3600, drop_rescan_s: 30 } }));
+    cy.addFolderExporter('nas', `${out.stack}/nas`);
+    cy.visit('/');
+    cy.contains('Plug in a camera or card reader, or upload photos.').should('be.visible');
+
+    cy.dropCard({ name: 'nodcim', folder: 'moved' });
+    cy.contains('li span', /^moved$/).closest('li').contains('p', 'Settling…').should('be.visible');
+    cy.apiRequest('PATCH', '/api/volumes/drop-moved', { rules: { after_import: 'move' } }).its('status').should('eq', 200);
+    cy.apiRequest('POST', '/api/devices/drop-moved/import', { exporters: ['nas'] }).its('status').should('eq', 202);
+    cy.waitForJob().should('include', { status: 'success', volume_id: 'drop-moved', files_done: 1 });
+
+    // The folder is gone from the dashboard once the step has emptied and removed it; the file is in the done folder.
+    cy.contains('li span', /^moved$/).should('not.exist');
+    cy.task('readTree', 'e2e/drop').should('deep.equal', ['.aim-done/moved/REC001.MP4']);
     cy.task('readTree', `${out.repo}/nas`).should('deep.equal', ['2026/2026-10-23/REC001.MP4']);
   });
 });

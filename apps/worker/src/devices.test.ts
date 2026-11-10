@@ -3,8 +3,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eq } from 'drizzle-orm';
-import { jobs, migrateDb, notifications as notificationsTable, openDb, settings as settingsTable, volumes } from '@aim/core/db';
+import { jobFiles, jobLog, jobs, migrateDb, notifications as notificationsTable, openDb, settings as settingsTable, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
+import type { AfterImport } from '@aim/core/drop';
 import type { AimEvent } from '@aim/core/events';
 import type { NotifyEvent } from '@aim/core/notifications';
 import { BusyError } from '@aim/core/plugins';
@@ -23,6 +24,8 @@ import { NotFoundError } from './errors.ts';
 import { isEntry } from './sources/entries.ts';
 import type { SourceEntry } from './sources/entries.ts';
 import type { DropDeviceInfo } from './sources/drop.ts';
+import { effectiveAfterImport } from './sources/after-import.ts';
+import type { AfterImportOutcome, AfterImportRow } from './sources/after-import.ts';
 import { FakeSource } from './sources/fake.ts';
 
 const FOLDER = { id: 'f1', type: 'folder', name: 'Folder', enabled: true, order: 0, config: {} };
@@ -2031,6 +2034,170 @@ describe('a drop folder settles, is gated once per revision and remembers what i
     await dm.tick();
     expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 2 });
     expect(notified.map((n) => n.name)).toEqual(['card.detected', 'card.detected']);
+  });
+});
+
+describe("a drop folder's after-import step runs when its job ends (Task 137)", () => {
+  const ID = 'drop-phone';
+  const A = '1:10:1000';
+  const AFTER = '1:6:1000';
+  const info = (revision: string): DeviceInfo => ({
+    id: ID, sourceKind: 'drop', sourceInstance: 'drop', label: 'phone', model: 'Drop folder', fstype: 'drop', size: Number(revision.split(':')[1]), revision,
+  });
+
+  interface Call { id: string; relpaths: Array<string | null>; policy: string }
+
+  /** A drop source with the after-import hook: the instance's policy, and what the step answers. */
+  function source(instance: AfterImport, answer: () => AfterImportOutcome | Promise<AfterImportOutcome>) {
+    const calls: Call[] = [];
+    const src = {
+      kind: 'drop' as const,
+      info: info(A),
+      calls,
+      gone: false,
+      poll: async () => (src.gone ? [] : [src.info]),
+      open: async () => ({ ...okSession(ID), kind: 'drop' as const }),
+      afterImportFor: (rules: { after_import?: AfterImport } | null | undefined) => effectiveAfterImport(instance, rules?.after_import),
+      afterImport: async (i: DeviceInfo, rows: readonly AfterImportRow[], policy: string) => {
+        calls.push({ id: i.id, relpaths: rows.map((r) => r.relpath), policy });
+        return answer();
+      },
+    };
+    return src;
+  }
+
+  const outcome = (over: Partial<AfterImportOutcome> = {}): AfterImportOutcome => ({
+    handled: 2, stayed: 0, done: ['a.jpg', 'b.jpg'], cardRemoved: false, revision: AFTER, summary: 'After import: 2 files moved to .aim-done/phone', ...over,
+  });
+
+  const storedRevision = (): string | undefined => {
+    const text = db.select().from(volumes).where(eq(volumes.id, ID)).get()?.source_state;
+    if (!text) return undefined;
+    const { fingerprint: f } = JSON.parse(text) as { fingerprint: { count: number; bytes: number; newest: number } };
+    return `${f.count}:${f.bytes}:${f.newest}`;
+  };
+  const jobLines = (jobId: number): Array<[string | null, string | null]> =>
+    db.select().from(jobLog).where(eq(jobLog.job_id, jobId)).all().map((r) => [r.level, r.line]);
+
+  /** The job's rows, as the importer leaves them: two landed files, a failed one, an ignored one. */
+  function jobRows(jobId: number): void {
+    db.insert(jobs).values({ id: jobId, volume_id: ID, status: 'success' }).run();
+    const rows = [
+      ['a.jpg', 'imported', null],
+      ['b.jpg', 'skipped', 'already_imported'],
+      ['c.jpg', 'failed', 'read_error'],
+      ['notes.txt', 'ignored', 'file_type'],
+    ] as const;
+    db.insert(jobFiles).values(rows.map(([relpath, status, reason]) => ({ job_id: jobId, relpath, size: 3, mtime: 1, status, reason }))).run();
+  }
+
+  async function running(src: ReturnType<typeof source>, rules?: string): Promise<DeviceManager> {
+    db.insert(volumes).values({ id: ID, ...(rules === undefined ? {} : { rules }) }).run();
+    const dm = make([src]);
+    await dm.tick();
+    await dm.openSession(ID);
+    jobRows(1);
+    return dm;
+  }
+
+  it('does nothing under keep, the default', async () => {
+    const src = source('keep', () => outcome());
+    const dm = await running(src);
+    await dm.jobFinished(ID, 'success');
+    expect(src.calls).toEqual([]);
+    expect(storedRevision()).toBe(A);
+  });
+
+  it("hands the job's rows to the source under the instance's move, and stores the folder as the step left it", async () => {
+    const src = source('move', () => outcome());
+    const dm = await running(src);
+    await dm.jobFinished(ID, 'success');
+    expect(src.calls).toEqual([{ id: ID, relpaths: ['a.jpg', 'b.jpg', 'c.jpg', 'notes.txt'], policy: 'move' }]);
+    expect(storedRevision()).toBe(AFTER);
+    expect(dm.get(ID)).toMatchObject({ state: 'done', jobId: undefined });
+    expect(jobLines(1)).toEqual([['info', 'After import: 2 files moved to .aim-done/phone']]);
+  });
+
+  it('does not admit the folder again at the revision the step left: no second job', async () => {
+    const src = source('delete', () => outcome());
+    const dm = await running(src);
+    await dm.jobFinished(ID, 'success');
+    src.info = info(AFTER);
+    await dm.tick();
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'done' });
+    expect(enqueued).toEqual([[ID, 'auto']]);
+  });
+
+  it("lets the card's rule override the instance: delete over move", async () => {
+    const src = source('move', () => outcome());
+    const dm = await running(src, JSON.stringify({ after_import: 'delete' }));
+    await dm.jobFinished(ID, 'success');
+    expect(src.calls.map((c) => c.policy)).toEqual(['delete']);
+  });
+
+  it("skips the step when the card's rule keeps over an instance that moves", async () => {
+    const src = source('move', () => outcome());
+    const dm = await running(src, JSON.stringify({ after_import: 'keep' }));
+    await dm.jobFinished(ID, 'success');
+    expect(src.calls).toEqual([]);
+    expect(storedRevision()).toBe(A);
+  });
+
+  it('runs for a partial job, which stores its fingerprint, and for a retry job on its own rows', async () => {
+    const src = source('move', () => outcome());
+    const dm = await running(src);
+    await dm.jobFinished(ID, 'partial');
+    expect(src.calls).toHaveLength(1);
+    jobRows(2);
+    dm.jobStarted(ID, 2);
+    await dm.openSession(ID);
+    await dm.jobFinished(ID, 'success', undefined, { retryOf: 1 });
+    expect(src.calls).toHaveLength(2);
+    expect(jobLines(2)).toHaveLength(1);
+  });
+
+  it.each(['failed', 'cancelled'] as const)('does not run for a %s job', async (status) => {
+    const src = source('delete', () => outcome());
+    const dm = await running(src);
+    await dm.jobFinished(ID, status);
+    expect(src.calls).toEqual([]);
+  });
+
+  it('keeps the old fingerprint when the step handled nothing, with one warn line', async () => {
+    const summary = 'After import: 0 files moved; 2 files stay (first error a.jpg: EACCES)';
+    const src = source('move', () => outcome({ handled: 0, stayed: 2, done: [], revision: undefined, summary, error: 'a.jpg: EACCES' }));
+    const dm = await running(src);
+    await dm.jobFinished(ID, 'success');
+    expect(storedRevision()).toBe(A);
+    expect(jobLines(1)).toEqual([['warn', summary]]);
+  });
+
+  it('writes one warn line when some files stayed, and stores the folder as it now is', async () => {
+    const src = source('move', () => outcome({ handled: 1, stayed: 1, error: 'c.jpg: EACCES', summary: 'After import: 1 file moved; 1 file stay (first error c.jpg: EACCES)' }));
+    const dm = await running(src);
+    await dm.jobFinished(ID, 'success');
+    expect(jobLines(1).map(([level]) => level)).toEqual(['warn']);
+    expect(storedRevision()).toBe(AFTER);
+  });
+
+  it('stores no fingerprint for a card folder the step removed, and the folder leaves the dashboard at the next poll', async () => {
+    const src = source('delete', () => outcome({ cardRemoved: true, revision: undefined }));
+    const dm = await running(src);
+    await dm.jobFinished(ID, 'success');
+    expect(storedRevision()).toBeUndefined();
+    src.gone = true;
+    await dm.tick();
+    expect(dm.get(ID)).toBeUndefined();
+  });
+
+  it('ends the job normally when the step throws, with one warn line', async () => {
+    const src = source('move', () => Promise.reject(new Error('boom')));
+    const dm = await running(src);
+    await dm.jobFinished(ID, 'success', 'done');
+    expect(dm.get(ID)).toMatchObject({ state: 'done', message: 'done' });
+    expect(storedRevision()).toBe(A);
+    expect(jobLines(1)).toEqual([['warn', 'After import failed: boom; the files stay']]);
   });
 });
 

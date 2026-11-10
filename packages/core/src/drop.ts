@@ -6,6 +6,14 @@ export const DROP_VOLUME_PREFIX = 'drop-';
 export const DROP_ROOT_VOLUME_ID = 'drop-';
 
 /**
+ * What happens to a drop folder's files once a job has imported them (spec: Drop source, After import):
+ * `keep` leaves them where they are (the default), `move` renames them under the drop folder's done
+ * folder, `delete` removes them. A source instance sets it for its folder and a card's rules override it.
+ */
+export const AFTER_IMPORT = ['keep', 'move', 'delete'] as const;
+export type AfterImport = (typeof AFTER_IMPORT)[number];
+
+/**
  * What the walker watches for change: the entries under a drop folder (files and folders, hidden
  * ones included), the bytes of its files and the newest mtime (epoch ms) of any entry but a folder,
  * so a rename, which moves only its folder's mtime, changes nothing (R345).

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { DROP_ROOT_VOLUME_ID, DropStateSchema, revisionOf } from '@aim/core/drop';
 import type { DropFingerprint, DropState } from '@aim/core/drop';
 import type { DeviceInfo, SourceSession } from '@aim/core/plugins';
+import type { AfterImportRow } from './after-import.ts';
 import { DropSource, fingerprintDir, listFiles } from './drop.ts';
 import type { DropDeviceInfo, DropSourceDeps } from './drop.ts';
 import { compareCodeUnits } from './walk.ts';
@@ -1145,5 +1146,101 @@ describe('DropSource in continuous mode (a folder that keeps receiving files)', 
     await src.walkNow();
     await walkAfter(src, INTERVAL_MS);
     expect({ settled: (await only(src)).settling, note: await noteOf(src) }).toEqual({ settled: undefined, note: undefined });
+  });
+});
+
+describe('DropSource after import (Task 137)', () => {
+  const INTERVAL_MS = 60_000;
+  const row = (relpath: string, size: number, status = 'imported'): AfterImportRow => ({ relpath, size, mtime: T0 - WRITTEN_AGO, status, reason: null });
+  const treeOf = async (root = dir): Promise<string[]> =>
+    (await readdir(root, { recursive: true, withFileTypes: true }))
+      .filter((e) => e.isFile())
+      .map((e) => path.relative(root, path.join(e.parentPath, e.name)).split(path.sep).join('/'))
+      .sort(compareCodeUnits);
+
+  /** A settled card `cam1` holding the files `put` wrote. */
+  async function settledSource(patch: Partial<DropSourceDeps> = {}): Promise<DropSource> {
+    const src = make(patch);
+    await src.walkNow();
+    await walkAfter(src, SETTLE_MS);
+    return src;
+  }
+
+  it('moves what the job landed, and answers the revision of what is left, which the poll now reports', async () => {
+    await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'defg', 'cam1/notes.txt': 'n' });
+    const src = await settledSource();
+    const out = await src.afterImport(await only(src), [row('A.JPG', 3), row('B.JPG', 4)], 'move');
+    expect(out).toMatchObject({ handled: 2, stayed: 0, cardRemoved: false });
+    expect(await treeOf()).toEqual(['.aim-done/cam1/A.JPG', '.aim-done/cam1/B.JPG', 'cam1/notes.txt']);
+    const left = await fingerprintDir(path.join(dir, 'cam1'), {});
+    expect(out.revision).toBe(revisionOf(left));
+    expect((await only(src)).revision).toBe(out.revision);
+  });
+
+  it('removes the card folder it emptied, and the card leaves the poll at once', async () => {
+    await put({ 'cam1/DCIM/A.JPG': 'abc', 'cam1/.aim-ready': '' });
+    const src = await settledSource();
+    const out = await src.afterImport(await only(src), [row('DCIM/A.JPG', 3)], 'delete');
+    expect(out).toMatchObject({ handled: 1, cardRemoved: true, revision: undefined });
+    expect(await src.poll()).toEqual([]);
+    expect(await readdir(dir)).toEqual([]);
+  });
+
+  it("uses the instance's done folder name", async () => {
+    await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'x' });
+    const src = await settledSource({ doneDir: '.imported' });
+    await src.afterImport(await only(src), [row('A.JPG', 3)], 'move');
+    expect(await treeOf()).toEqual(['.imported/cam1/A.JPG', 'cam1/B.JPG']);
+  });
+
+  it("moves the root card's files to <done>/<relpath> and keeps the drop folder", async () => {
+    await put({ 'top.JPG': 'abc', 'cam1/B.JPG': 'x' });
+    const src = await settledSource();
+    const rootInfo = (await src.poll()).find((d) => d.id === DROP_ROOT_VOLUME_ID)!;
+    const out = await src.afterImport(rootInfo, [row('top.JPG', 3)], 'move');
+    expect(out).toMatchObject({ handled: 1, cardRemoved: false });
+    expect(await treeOf()).toEqual(['.aim-done/top.JPG', 'cam1/B.JPG']);
+    await walkAfter(src, 1);
+    expect(await ids(src)).toEqual(['drop-cam1']);
+  });
+
+  it('touches nothing for a job whose rows landed no file', async () => {
+    await put({ 'cam1/A.JPG': 'abc' });
+    const src = await settledSource();
+    const out = await src.afterImport(await only(src), [row('A.JPG', 3, 'failed')], 'delete');
+    expect(out).toMatchObject({ handled: 0, stayed: 0 });
+    expect(out.revision).toBeUndefined();
+    expect(await treeOf()).toEqual(['cam1/A.JPG']);
+  });
+
+  describe('a card that keeps receiving files', () => {
+    async function opened(): Promise<DropSource> {
+      await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'def' });
+      const src = make({ continuousMs: INTERVAL_MS });
+      await src.walkNow();
+      await walkAfter(src, INTERVAL_MS);
+      await src.open(await only(src)); // a job takes both files
+      return src;
+    }
+
+    it('keeps the card folder when it empties, and answers the revision the poll then reports, with no "already imported" line', async () => {
+      const src = await opened();
+      const out = await src.afterImport(await only(src), [row('A.JPG', 3), row('B.JPG', 3)], 'delete');
+      expect(out).toMatchObject({ handled: 2, cardRemoved: false, revision: '0:0:0' });
+      expect(await readdir(path.join(dir, 'cam1'))).toEqual([]);
+      await walkAfter(src, INTERVAL_MS);
+      await walkAfter(src, INTERVAL_MS);
+      expect([(await only(src)).revision, logs]).toEqual(['0:0:0', []]);
+    });
+
+    it('offers the card again for a file that arrives afterwards', async () => {
+      const src = await opened();
+      await src.afterImport(await only(src), [row('A.JPG', 3), row('B.JPG', 3)], 'move');
+      const newest = clock - WRITTEN_AGO;
+      await put({ 'cam1/C.JPG': 'ghi' });
+      await walkAfter(src, INTERVAL_MS);
+      await walkAfter(src, INTERVAL_MS);
+      expect((await only(src)).revision).toBe(`1:3:${newest}`);
+    });
   });
 });
