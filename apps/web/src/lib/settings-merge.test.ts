@@ -58,6 +58,50 @@ describe('mergeEdits(base, draft, server): the user’s unsaved edits over a doc
       expect(mergeEdits([inst('a'), inst('b')], [inst('a'), inst('b', { name: 'mine' })], [inst('a')])).toEqual([inst('a')]);
     });
 
+    describe('with an `order` (Task 148, 106)', () => {
+      const ranked = (id: string, order: number, extra: Record<string, unknown> = {}) => ({ ...inst(id, extra), order });
+
+      it('renumbers 0…n−1 when both sides added an instance (no duplicate orders)', () => {
+        const base = [ranked('a', 0), ranked('b', 1)];
+        const draft = [...base, ranked('mine', 2)];
+        const server = [...base, ranked('theirs', 2)];
+        const merged = mergeEdits(base, draft, server);
+        expect(merged.map((i) => [i.id, i.order])).toEqual([
+          ['a', 0],
+          ['b', 1],
+          ['theirs', 2],
+          ['mine', 3],
+        ]);
+      });
+
+      it('renumbers in the stable sort order when both sides reordered', () => {
+        const base = [ranked('a', 0), ranked('b', 1), ranked('c', 2)];
+        const draft = [ranked('c', 0), ranked('a', 1), ranked('b', 2)];
+        const server = [ranked('b', 0), ranked('a', 1), ranked('c', 2, { name: 'x' })];
+        const merged = mergeEdits(base, draft, server);
+        expect(merged.map((i) => i.order)).toEqual([0, 1, 2]);
+        expect(merged.map((i) => i.id).toSorted()).toEqual(['a', 'b', 'c']);
+      });
+
+      it('closes the gap a removal leaves, and keeps equal orders in list order', () => {
+        const base = [ranked('a', 0), ranked('b', 1), ranked('c', 2)];
+        const draft = [ranked('a', 0), ranked('c', 1)];
+        const server = [ranked('a', 0), ranked('b', 1), ranked('c', 2, { name: 'x' }), ranked('d', 2)];
+        const merged = mergeEdits(base, draft, server);
+        expect(merged.map((i) => [i.id, i.order])).toEqual([
+          ['a', 0],
+          ['c', 1],
+          ['d', 2],
+        ]);
+      });
+
+      it('merges a nested list the same way', () => {
+        const base = { exporters: [ranked('a', 0)], flag: false };
+        const merged = mergeEdits(base, { ...base, exporters: [ranked('a', 0), ranked('m', 1)] }, { flag: true, exporters: [ranked('a', 0), ranked('t', 1)] });
+        expect(merged.exporters.map((i) => i.order)).toEqual([0, 1, 2]);
+      });
+    });
+
     it('keeps the user’s reorder when the server left the list alone', () => {
       const base = [inst('a'), inst('b')];
       expect(mergeEdits(base, [inst('b'), inst('a')], base)).toEqual([inst('b'), inst('a')]);

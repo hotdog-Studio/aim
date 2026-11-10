@@ -411,6 +411,55 @@ describe('<Dashboard>', () => {
     cy.contains('did not reload').should('not.exist');
   });
 
+  it('saves with the revision it read (Task 148, 104)', () => {
+    const settings = defaultSettings();
+    cy.intercept('GET', '/api/settings', { body: { settings, revision: 7, plugins: [], plugin_errors: [] } });
+    cy.intercept('PUT', '/api/settings', { body: { ok: true, reloaded: true, revision: 8 } }).as('put');
+    mountDashboard();
+    cy.contains('label', 'Auto-import').find('input').uncheck();
+    cy.wait('@put')
+      .its('request.body')
+      .should('deep.equal', { ...settings, general: { ...settings.general, auto_import: false }, revision: 7 });
+    cy.contains('label', 'Auto-import').find('input').should('not.be.checked').and('be.enabled');
+    cy.get('[role=alert]').should('not.exist');
+  });
+
+  it('re-reads and applies its one key again after a 409, then saves (Task 148, 104)', () => {
+    const first = defaultSettings();
+    const moved = { ...defaultSettings(), general: { ...first.general, inbox_events: ['elsewhere'] } };
+    let reads = 0;
+    cy.intercept('GET', '/api/settings', (req) => {
+      reads += 1;
+      req.reply({ body: { settings: reads === 1 ? first : moved, revision: reads === 1 ? 3 : 4, plugins: [], plugin_errors: [] } });
+    }).as('get');
+    let writes = 0;
+    cy.intercept('PUT', '/api/settings', (req) => {
+      writes += 1;
+      if (writes === 1) req.reply({ statusCode: 409, body: { error: 'stale', settings: moved, revision: 4 } });
+      else req.reply({ body: { ok: true, reloaded: true, revision: 5 } });
+    }).as('put');
+    mountDashboard();
+    cy.contains('label', 'Auto-import').find('input').uncheck();
+    cy.wait('@put');
+    cy.wait('@put')
+      .its('request.body')
+      .should('deep.equal', { ...moved, general: { ...moved.general, auto_import: false }, revision: 4 });
+    cy.get('@get.all').should('have.length', 2);
+    cy.contains('label', 'Auto-import').find('input').should('not.be.checked').and('be.enabled');
+    cy.get('[role=alert]').should('not.exist');
+  });
+
+  it('puts the toggle back and says why after two 409s in a row (Task 148, 104)', () => {
+    cy.intercept('GET', '/api/settings', { body: { settings: defaultSettings(), revision: 3, plugins: [], plugin_errors: [] } }).as('get');
+    cy.intercept('PUT', '/api/settings', { statusCode: 409, body: { error: 'stale', settings: defaultSettings(), revision: 4 } }).as('put');
+    mountDashboard();
+    cy.contains('label', 'Auto-import').find('input').uncheck();
+    cy.get('[role=alert]').should('have.text', 'Auto-import not saved: stale');
+    cy.contains('label', 'Auto-import').find('input').should('be.checked').and('be.enabled');
+    cy.get('@put.all').should('have.length', 2);
+    cy.get('@get.all').should('have.length', 2);
+  });
+
   it('holds the toggle disabled while its save is in flight', () => {
     cy.intercept('GET', '/api/settings', { body: { settings: defaultSettings(), plugins: [], plugin_errors: [] } });
     cy.intercept('PUT', '/api/settings', (req) => req.reply({ delay: 500, body: { ok: true, reloaded: true } })).as('put');

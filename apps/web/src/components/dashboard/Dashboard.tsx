@@ -5,7 +5,7 @@ import type { ReactElement } from 'react';
 import type { DeviceView, StateSnapshot } from '@aim/core/events';
 import type { AppSettings } from '@aim/core/settings';
 import { useEvents } from '../../hooks/useEvents.ts';
-import { api, errorMessages } from '../../lib/api.ts';
+import { ApiError, api, errorMessages } from '../../lib/api.ts';
 import type { ExporterRef } from '../../lib/types.ts';
 import type { EngineState } from '../../lib/upload/engine.ts';
 import type { JobListItem, VolumeListItem } from '../../server/queries.ts';
@@ -106,6 +106,27 @@ function OpenUploadPanel({ exporters }: Readonly<{ exporters: ExporterRef[] }>):
   return <UploadPanel cards={cards} exporters={exporters} cardsUnread={unread} />;
 }
 
+/**
+ * Writes `on` as the one key of the stored document it changes: reads the document with its
+ * revision, sends the whole of it back with that revision (masked secrets come back as stored; a
+ * missing revision, as an older answer has, saves without one). A 409 means the document moved on
+ * between the read and the write (Task 134b): read it again and apply the key once more, once
+ * (R737); a second 409 throws like any other failure.
+ */
+async function saveAutoImport(on: boolean, retry = true): Promise<{ ok: true; reloaded?: boolean } | undefined> {
+  const { settings, revision } = await api<{ settings: AppSettings; revision?: number }>('/api/settings');
+  const doc = { ...settings, general: { ...settings.general, auto_import: on } };
+  try {
+    return await api<{ ok: true; reloaded?: boolean } | undefined>('/api/settings', {
+      method: 'PUT',
+      json: typeof revision === 'number' ? { ...doc, revision } : doc,
+    });
+  } catch (err) {
+    if (retry && err instanceof ApiError && err.status === 409) return saveAutoImport(on, false);
+    throw err;
+  }
+}
+
 /** A reloaded page found its upload waiting for the same photos (R250): the panel's resume prompt is the way on. */
 const awaitsRepick = ({ phase, jobId, picked }: EngineState): boolean => phase === 'paused' && jobId !== undefined && picked === 0;
 
@@ -156,12 +177,7 @@ export function Dashboard({ initial, recent, exporters, autoImport, serviceOk, t
     setAutoError(undefined);
     setAutoNotReloaded(false);
     try {
-      // PUT takes the whole document (missing fields fall back to defaults); masked secrets come back as stored.
-      const { settings } = await api<{ settings: AppSettings }>('/api/settings');
-      const answer = await api<{ ok: true; reloaded?: boolean } | undefined>('/api/settings', {
-        method: 'PUT',
-        json: { ...settings, general: { ...settings.general, auto_import: on } },
-      });
+      const answer = await saveAutoImport(on);
       // Written, but the worker was down for the reload (R85).
       setAutoNotReloaded(answer?.reloaded === false);
     } catch (err) {
