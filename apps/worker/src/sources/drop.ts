@@ -30,7 +30,8 @@ const FAILED_LISTINGS_KEPT = 3;
 /**
  * The marker file: a card folder holding it at its top level is complete, said by whatever put the
  * files there (a sync script, a tool), and is settled on the tick that sees it. Hidden, so it is
- * never a card and never a file of a job; AIM never removes it.
+ * never a card and never a file of a job; AIM never removes it by itself: it goes only with a card
+ * folder the after-import step emptied (R700).
  */
 export const DROP_READY_MARKER = '.aim-ready';
 /** How long `stop()` waits for a walk in flight (a hung network share) before it resolves anyway (R353). */
@@ -95,12 +96,15 @@ type Listing = { kind: 'cards'; cards: Card[] } | { kind: 'keep' } | { kind: 'no
 interface Walked { card: Card; fp: DropFingerprint; heldSince: number; walkedAt: number; unreadable: readonly string[]; receiving?: Receiving; marked?: boolean }
 
 /**
- * Whether `fp` is the folder as the job opened it (`jobRevision`) minus `taken`: the same count and bytes. A file that arrived
- * raises the count, one that left without the step taking it lowers it, so either is caught (R703).
+ * Whether `fp` is the folder as the job opened it (`jobRevision`) minus `taken`: the same count and bytes (R703), and a
+ * newest mtime no newer than the job's (R721). A file that arrived raises the count, one that left without the step taking it lowers it, and
+ * one rewritten in place at the same size keeps both but raises the newest mtime, so each is caught. The step does not raise the
+ * newest mtime (it removes entries; the link fast path writes back the source's own mtime), so it can only fall, or at worst
+ * rise by a sub-millisecond rounding: one extra job, which R721 accepts.
  */
 function isOpenedMinus(fp: DropFingerprint, jobRevision: string | undefined, taken: { count: number; bytes: number }): boolean {
   const opened = jobRevision === undefined ? undefined : parseRevision(jobRevision);
-  return opened !== undefined && fp.count === opened.count - taken.count && fp.bytes === opened.bytes - taken.bytes;
+  return opened !== undefined && fp.count === opened.count - taken.count && fp.bytes === opened.bytes - taken.bytes && fp.newest <= opened.newest;
 }
 
 /**
@@ -359,7 +363,7 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
    * under the card's folder and the emptied folders with them, then walks what is left. The outcome's
    * `revision`, the fingerprint of what is left, is set only when nothing arrived meanwhile: the folder
    * now holds exactly what the job opened (`jobRevision`) minus what the step took, files already gone
-   * included (R703). Otherwise the job's own revision stands, so the next walk sees the change and a new
+   * included (R703), and no file is newer than the job saw (R721). Otherwise the job's own revision stands, so the next walk sees the change and a new
    * job imports the newcomer; with no `jobRevision` (R312) nothing may be stored. A card folder removed
    * leaves the dashboard at the next poll. Never rejects.
    */

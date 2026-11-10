@@ -1228,7 +1228,7 @@ describe('DropSource after import (Task 137)', () => {
     expect(await treeOf()).toEqual(['cam1/A.JPG']);
   });
 
-  describe.each(['move', 'delete'] as const)('a file that arrives (%s, R699)', (policy) => {
+  describe.each(['move', 'delete'] as const)('a file that arrives (%s, R703)', (policy) => {
     it('while the job runs is not stored as seen: no revision is vouched for, and the walker reports the folder as changed', async () => {
       await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'x' });
       const src = await settledSource();
@@ -1282,6 +1282,31 @@ describe('DropSource after import (Task 137)', () => {
       const out = await src.afterImport(info, [row('A.JPG', 3), row('B.JPG', 4)], policy, info.revision);
       expect(out.handled).toBe(2);
       expect(out.revision).toBeUndefined();
+    });
+  });
+
+  describe.each(['move', 'delete'] as const)('a file rewritten in place during the job (%s, R721)', (policy) => {
+    it('at the same size with a newer mtime, and left by the step, is not vouched for: the next walk sees it', async () => {
+      await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'defg' });
+      const src = await settledSource();
+      const info = await only(src);
+      // A sync tool re-delivers a corrected B: the same four bytes, a newer mtime. The step's check leaves it where it is.
+      await put({ 'cam1/B.JPG': 'DEFG' }, WRITTEN_AGO / 2);
+      const out = await src.afterImport(info, [row('A.JPG', 3), row('B.JPG', 4)], policy, info.revision);
+      expect(out).toMatchObject({ handled: 1, stayed: 1, taken: { count: 1, bytes: 3 } });
+      expect(out.revision).toBeUndefined();
+    });
+
+    it('still vouches for the folder when the step took the newest file: the newest mtime only fell', async () => {
+      await put({ 'cam1/OLD.JPG': 'abc' }, WRITTEN_AGO);
+      await put({ 'cam1/NEW.JPG': 'defg' }, WRITTEN_AGO / 2);
+      const src = await settledSource();
+      const info = await only(src);
+      const newest: AfterImportRow = { ...row('NEW.JPG', 4), mtime: T0 - WRITTEN_AGO / 2 };
+      const out = await src.afterImport(info, [newest], policy, info.revision);
+      expect(out.handled).toBe(1);
+      expect(out.revision).toBe(revisionOf(await fingerprintDir(path.join(dir, 'cam1'), {})));
+      expect((await only(src)).revision).toBe(out.revision);
     });
   });
 
