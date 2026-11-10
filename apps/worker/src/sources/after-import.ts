@@ -37,7 +37,7 @@ export interface AfterImportEntry {
 
 /** What the step did for a card. */
 export interface AfterImportOutcome {
-  /** Files moved or deleted, and files already gone when the step came to them (an exporter renamed them away, or someone removed them). */
+  /** Files moved or deleted, and files already gone when the step came to them (an exporter linked them into place and removed them, or someone removed them). */
   handled: number;
   /** Files that stayed because they could not be moved or deleted, or are no longer the file the job read. */
   stayed: number;

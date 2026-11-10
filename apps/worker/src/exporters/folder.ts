@@ -578,7 +578,7 @@ class FolderExport {
       try {
         // Sequential on purpose: the clip's name goes last.
         if (await holdsLinkedFile(removal)) await fs.promises.unlink(removal.name); // NOSONAR S9382 the clip's name goes last
-        else if (await statOrUndefined(removal.name) !== undefined) this.keptSource(removal, 'it is not the file that was linked into the destination any more');
+        else if (await statOrUndefined(removal.name) !== undefined) this.keptSource(removal, 'it is not the file that was linked into the destination any more'); // NOSONAR S9382 sequential, the clip's name goes last
       } catch (err) {
         if (!isNotFound(err)) this.keptSource(removal, messageOf(err));
       }
