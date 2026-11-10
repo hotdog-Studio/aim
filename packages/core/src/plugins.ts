@@ -96,11 +96,14 @@ export interface ExportContext {
    * for an exporter that makes a local copy: with `move` or `delete` the original is taken out of the drop folder after the import anyway,
    * so the exporter may put it in place without copying it (when both are on one device, and `path` is still the `sourcePath`): link it,
    * verify the link, and remove the original's name LAST, once the file's whole export succeeded (R706), so a crash loses nothing.
-   * `only` (R704) lists the media kinds this instance is the ONLY enabled destination of in the job (no other instance takes them): the
-   * original may be taken away only for those, because a file another destination fails for must stay in the drop folder for a Retry.
-   * Absent or without the file's kind, copy. The Folder exporter follows all of this; one that ignores the field just copies.
+   * `only` (R704, R749) lists the media kinds this instance is the ONLY enabled destination of on the card (no other enabled instance of the
+   * card takes them, whatever its type and whether or not the job runs it): the original may be taken away only for those, because a file
+   * another destination fails for must stay in the drop folder for a Retry. `derived` (C1-02, C4-07) lists the `fileRowId`s of the job's rows
+   * that have derived files (a proxy, a preview, a converted copy) still to export: the name of such a row's original is not removed either,
+   * because a derived file that fails is made again from the original by a Retry. Absent or without the file's kind, copy; a file in
+   * `derived` may still be linked but keeps its name. The Folder exporter follows all of this; one that ignores the field just copies.
    */
-  source?: { kind: 'drop'; after_import: 'keep' | 'move' | 'delete'; only?: readonly MediaKind[] };
+  source?: { kind: 'drop'; after_import: 'keep' | 'move' | 'delete'; only?: readonly MediaKind[]; derived?: readonly number[] };
 }
 export interface Exporter {
   validate(ctx?: Pick<ExportContext, 'bytesTotal'>): Promise<string[]>;

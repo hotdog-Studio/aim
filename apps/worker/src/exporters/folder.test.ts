@@ -2039,6 +2039,37 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
     expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
   });
 
+  describe('a row with derived files still to export keeps its source names (C1-02, C4-07, R749)', () => {
+    /** `derived`: the rows of the job that have derived files to export. */
+    const withDerived = (policy: 'move' | 'delete', derived: number[]) =>
+      context({ source: { kind: 'drop', after_import: policy, only: ['photo', 'video', 'audio'], derived } });
+
+    it.each(['move', 'delete'] as const)('with after_import %s links the original but leaves its drop-folder name, its sidecar’s too', async (policy) => {
+      devices(false);
+      const xmp = await dropFile(XMP, '<xmp/>');
+      const file = await dropFile(ARW, 'raw bytes', { sidecars: [xmp.relpath] });
+      const [result] = await runExport({ sidecars: true }, [file], withDerived(policy, [file.fileRowId]));
+      expect(result).toMatchObject({ status: 'done', location: dated('DSC04512.ARW') });
+      expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
+      expect(await text(dated('DSC04512.xmp'))).toBe('<xmp/>');
+      // Both names are still in the drop folder: a derived file of the row that fails can be made again from the original.
+      expect(await text(file.sourcePath!)).toBe('raw bytes');
+      expect(await text(xmp.path)).toBe('<xmp/>');
+      // Linked all the same: the destination holds the very file, no second copy of its bytes.
+      expect((await stat(file.sourcePath!)).ino).toBe((await stat(dated('DSC04512.ARW'))).ino);
+    });
+
+    it('still removes the name of a row that has no derived files, whatever other rows have', async () => {
+      devices(false);
+      const file = await dropFile(ARW, 'raw bytes');
+      const other = await dropFile('DCIM/100MSDCF/DSC04513.ARW', 'other bytes');
+      const results = await runExport({}, [file, other], withDerived('delete', [other.fileRowId]));
+      expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+      expect(existsSync(file.sourcePath!)).toBe(false);
+      expect(await text(other.sourcePath!)).toBe('other bytes');
+    });
+  });
+
   it('copies a photo when the instance is the sole destination of videos only', async () => {
     devices(false);
     const file = await dropFile(ARW, 'raw bytes');

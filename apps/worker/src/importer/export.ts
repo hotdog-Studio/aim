@@ -381,7 +381,20 @@ export function exportSourceOf(source: Source | undefined, rules: CardRules | nu
 function sourceFor(st: JobState, card: MountedCard, instanceId: string | undefined): ExportContext['source'] {
   if (card.source === undefined) return undefined;
   const instance = card.instances.find((i) => i.id === instanceId);
-  return { ...card.source, only: instance === undefined ? [] : soleTakerKinds(instance, card.resolved.exporters, st.deps.plugins) };
+  return {
+    ...card.source,
+    only: instance === undefined ? [] : soleTakerKinds(instance, card.resolved.exporters, st.deps.plugins),
+    derived: rowsWithDerived(st),
+  };
+}
+
+/**
+ * The rows of the job that have derived files to export besides their original (a proxy, a preview, a conversion), for any instance: the
+ * Folder's fast path leaves such an original's drop-folder name for the After import step, as a derived file that fails is made again
+ * from it by a Retry (C1-02, C4-07). Known once the transform stage has run, which is before any exporter's context is built.
+ */
+function rowsWithDerived(st: JobState): number[] {
+  return st.pending.filter((p) => outputsOf(p).some((f) => f !== p.media)).map((p) => p.rowId);
 }
 
 /** The context a plugin gets in this job: an exporter instance (`instanceId`, whose own results `earlierResults` leaves out), or the transform stage. */

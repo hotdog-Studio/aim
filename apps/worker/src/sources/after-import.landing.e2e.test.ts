@@ -1,5 +1,6 @@
 // A drop folder's move/delete step takes a file only when its own bytes landed at every enabled destination of the card that keeps
 // bytes and takes its kind (D1, R744). Each case runs the real pipeline: a drop folder, a job, the exporters and the step.
+import { existsSync } from 'node:fs';
 import { appendFile, copyFile, mkdir, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
@@ -158,6 +159,47 @@ const flaky: ExporterType = {
   }),
 };
 
+/** Keeps the original and adds a derived copy beside it under the variant `proxy` (a video proxy with "Keep original" on). */
+const proxy: TransformerType = {
+  pluginKind: 'transformer',
+  typeId: 'proxy',
+  displayName: 'Proxy',
+  config: z.object({}),
+  create: () => ({
+    transform: async function* (files, ctx) {
+      yield* files;
+      await mkdir(ctx.workDir, { recursive: true });
+      for (const f of files) {
+        const { name, ext } = path.parse(f.path);
+        const copy = path.join(ctx.workDir, `${name}.proxy${ext}`);
+        await copyFile(f.path, copy);
+        yield { path: copy, relpath: `${path.parse(f.relpath).name}_proxy${ext}`, variant: 'proxy' } as MediaFile;
+      }
+    },
+  }),
+};
+
+/** What the `witness` exporter found: whether each original's drop-folder name still existed when it ran. */
+const witnessed: boolean[] = [];
+
+/** Keeps nothing (it never counts for the step) and notes whether the original is still in the drop folder when its turn comes (R749). */
+const witness: ExporterType = {
+  pluginKind: 'exporter',
+  typeId: 'witness',
+  displayName: 'Witness',
+  config: z.object({}),
+  takes: ['photo', 'video', 'audio'],
+  create: () => ({
+    validate: async () => [],
+    export: async function* (files) {
+      for (const file of files) {
+        witnessed.push(file.variant === undefined && file.sourcePath !== undefined && existsSync(file.sourcePath));
+        yield { file, status: 'done' as const, location: `witness://${file.relpath}` };
+      }
+    },
+  }),
+};
+
 describe('the step takes only what landed at every destination that keeps bytes (after_import delete, D1)', () => {
   let worker: TestWorker;
   let dropDir: string;
@@ -229,6 +271,8 @@ describe('the step takes only what landed at every destination that keeps bytes 
     worker.plugins.register(archive);
     worker.plugins.register(reporter);
     worker.plugins.register(gate);
+    worker.plugins.register(proxy);
+    worker.plugins.register(witness);
     seen.count = () => worker.db.select().from(sidecarCopies).all().length;
   }, 60_000);
 
@@ -481,5 +525,53 @@ describe('the step takes only what landed at every destination that keeps bytes 
     expect([await left(a), await left(b)]).toEqual([[], []]);
     // Both jobs have ended: every claim is given back.
     expect(claimedCount()).toBe(0);
+  });
+  describe('the link fast path waits for its row (Task 152, C1-02, C4-07, C1-05, R749)', () => {
+    const proxying = [{ id: 'prox', type: 'proxy', name: 'prox', enabled: true, order: 0, keep_original: true, config: {} }];
+
+    it('C1-02: a derived file that fails leaves the original in the drop folder, and a Retry makes it', { timeout: 60_000 }, async () => {
+      // A root of its own: the other cases of this file share `nas`, and a name taken there would move the files to _1.
+      const mine = path.join(worker.configDir, 'proxied-root');
+      configure([folder('mine', mine, { collision: 'skip' })], proxying);
+      // Another file already holds the proxy's name, so the Folder skips the proxy (collision: skip) after the original has landed.
+      const day = path.join(mine, '2026', '2026-10-23');
+      await mkdir(day, { recursive: true });
+      await writeFile(path.join(day, 'REC001_proxy.MP4'), 'someone else');
+      const { id, job } = await imported('proxied');
+      expect(job.status).toBe('failed');
+      expect(await tree(day)).toEqual(['REC001_proxy.MP4', 'REC001.MP4']);
+      expect(await readFile(path.join(day, 'REC001_proxy.MP4'), 'utf8')).toBe('someone else');
+      // The original's name is still there: the row has not settled, so neither the fast path nor the step took it.
+      expect(await left('proxied')).toEqual(['proxied/REC001.MP4']);
+      expect(stepLine(job.id)).toBeUndefined();
+
+      await rm(path.join(day, 'REC001_proxy.MP4'));
+      const retry = await worker.send('POST', `/jobs/${job.id}/retry`);
+      expect(retry.status).toBe(202);
+      const second = await worker.finishedJob(id, 2);
+      expect(second).toMatchObject({ status: 'success' });
+      expect(await tree(day)).toEqual(['REC001_proxy.MP4', 'REC001.MP4']);
+      // Now the whole row landed: the step takes the original.
+      expect(await left('proxied')).toEqual([]);
+    });
+
+    it('a row whose derived file landed is taken by the step once the job succeeded', { timeout: 40_000 }, async () => {
+      const mine = path.join(worker.configDir, 'proxied-ok-root');
+      configure([folder('mine', mine)], proxying);
+      const { job } = await imported('proxied-ok');
+      expect(job).toMatchObject({ status: 'success' });
+      expect(await tree(mine)).toEqual(['2026/2026-10-23/REC001_proxy.MP4', '2026/2026-10-23/REC001.MP4']);
+      expect(await left('proxied-ok')).toEqual([]);
+    });
+
+    it('R749: a destination that only records the job (Manifest, Webhook, Script) still counts as a taker: the Folder copies and the original is there for it', { timeout: 40_000 }, async () => {
+      configure([folder('nas', nas), instance('witness', 'witness', 1)]);
+      witnessed.length = 0;
+      const { job } = await imported('witnessed');
+      expect(job).toMatchObject({ status: 'success' });
+      // The Folder ran first and did not take the original's name away; the step took it at the end.
+      expect(witnessed).toEqual([true]);
+      expect(await left('witnessed')).toEqual([]);
+    });
   });
 });

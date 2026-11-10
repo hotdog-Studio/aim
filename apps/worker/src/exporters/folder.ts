@@ -613,9 +613,15 @@ class FolderExport {
     const sidecars = placed.size > 0 ? { sidecars: [...placed.keys()] } : {};
     // The clip is on disk but incomplete without its essential files: failed for this instance, and a retry copies them (R520).
     if (lost !== undefined) return { file, status: 'failed', location: dest, error: lost, ...sidecars };
-    // Everything of this file's export has succeeded: only now does the drop folder lose the names it linked from (R706).
-    await this.removeSources(linked ? [...removals, { name: src, dest, size: file.size, mtime: file.mtime }] : removals);
+    // Everything of this file's export has succeeded: only now does the drop folder lose the names it linked from (R706), unless the
+    // row still has derived files to export: a Retry makes a derived file that fails again from this original (C1-02, C4-07).
+    if (!this.hasDerivedFiles(file)) await this.removeSources(linked ? [...removals, { name: src, dest, size: file.size, mtime: file.mtime }] : removals);
     return { file, status: 'done', location: dest, verified: this.cfg.verify !== 'off', ...sidecars };
+  }
+
+  /** Whether the job's row of `file` has derived files (a proxy, a preview, a conversion) to export besides it, for any instance (`source.derived`). */
+  private hasDerivedFiles(file: MediaFile): boolean {
+    return this.ctx.source?.derived?.includes(file.fileRowId) === true;
   }
 
   /**
@@ -644,10 +650,12 @@ class FolderExport {
   /**
    * Whether the file is linked into place instead of copied (Task 138, R668, R706), and the size and mtime it must still have: it
    * comes from a drop folder card whose effective `after_import` is `move` or `delete` (the step would take the original away
-   * anyway), this instance is the only destination of its kind (`source.only`, R704: no other exporter can fail for it and leave
-   * a Retry without the original), this is the first instance to make a local copy (`path` is still the `sourcePath`; a transform's
+   * anyway), this instance is the only destination of its kind on the card (`source.only`, R704, R749: no other enabled exporter, a
+   * no-copy one included, can fail for it and leave a Retry without the original), this is the first instance to make a local copy (`path` is still the `sourcePath`; a transform's
    * derived file has none), and the file and the destination folder (made by now) are on one device. A file that cannot be examined
-   * is copied, which reports whatever is wrong with it; so is one whose link the file system refuses (`placeFile`).
+   * is copied, which reports whatever is wrong with it; so is one whose link the file system refuses (`placeFile`). A file whose row
+   * has derived files still to export (`source.derived`) is linked too, but its source names stay (`hasDerivedFiles`): the After import
+   * step decides, once the row has settled (C1-02, C4-07).
    */
   private async linkExpectation(file: MediaFile, dest: string): Promise<LinkOptions['expect']> {
     const source = this.ctx.source;
