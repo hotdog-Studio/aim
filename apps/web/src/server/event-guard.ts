@@ -29,6 +29,16 @@ export function setTickerForTests(replacement?: Ticker): void {
   ticker = replacement ?? realTicker;
 }
 
+/** Whether the session is still good; a lookup that throws counts as gone (fail closed), never as an uncaught error in the timer. */
+function stillAlive(alive: () => boolean): boolean {
+  try {
+    return alive();
+  } catch (err) {
+    console.error('event stream: session check failed; closing the stream', err);
+    return false;
+  }
+}
+
 /**
  * `upstream` relayed byte for byte, until `alive()` answers false at a check: then the upstream is
  * cancelled and the relayed stream ends cleanly. A cancelled relay (the client went away) cancels the
@@ -49,7 +59,7 @@ export function guardStream(upstream: ReadableStream<Uint8Array>, alive: () => b
   return new ReadableStream<Uint8Array>({
     start(controller) {
       stopChecks = ticker.every(SESSION_CHECK_MS, () => {
-        if (closed || alive()) return;
+        if (closed || stillAlive(alive)) return;
         reader.cancel().catch(() => undefined);
         finish(controller);
       });

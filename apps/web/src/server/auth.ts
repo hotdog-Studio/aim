@@ -89,15 +89,11 @@ export async function createSession(
   return { token, csrf, expiresAt };
 }
 
-/** Looks the session up by its raw token; deletes it when expired, slides its expiry when stale. */
-export async function getSessionByToken(
-  token: string,
-  now: Date = new Date(),
-  opts: { slide?: boolean } = {},
-): Promise<SessionInfo | null> {
-  const slide = opts.slide ?? true;
-  const db = getDb();
-  const tokenHash = hashToken(token);
+/**
+ * The session row for `tokenHash` joined to its user, or null when there is none or it has
+ * expired; an expired row is deleted. An unparsable expires_at (NaN) counts as expired: fail closed.
+ */
+function liveSessionRow(db: Db, tokenHash: string, now: Date) {
   const row = db
     .select({
       csrf: sessions.csrf,
@@ -111,13 +107,26 @@ export async function getSessionByToken(
     .where(eq(sessions.token_hash, tokenHash))
     .get();
   if (!row) return null;
-
   const expiresMs = Date.parse(row.expires_at);
-  // An unparsable expires_at (NaN) counts as expired: fail closed.
   if (Number.isNaN(expiresMs) || expiresMs <= now.getTime()) {
-    await deleteSession(db, tokenHash);
+    db.delete(sessions).where(eq(sessions.token_hash, tokenHash)).run();
     return null;
   }
+  return { row, expiresMs };
+}
+
+/** Looks the session up by its raw token; deletes it when expired, slides its expiry when stale. */
+export async function getSessionByToken(
+  token: string,
+  now: Date = new Date(),
+  opts: { slide?: boolean } = {},
+): Promise<SessionInfo | null> {
+  const slide = opts.slide ?? true;
+  const db = getDb();
+  const tokenHash = hashToken(token);
+  const live = liveSessionRow(db, tokenHash, now);
+  if (!live) return null;
+  const { row, expiresMs } = live;
 
   let expiresAt = row.expires_at;
   let slid = false;
@@ -170,8 +179,9 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
  * With the login off (D9, D45, R750, C5-07) every request is the anonymous session, so the request
  * itself must say it is meant for this app. A mutation carries an Origin that is the app's own: with
  * AIM_PUBLIC_URL unset the Origin's host:port equals the request's Host (same-origin), so a
- * cross-site form or a rebinding page fails; with it set the Host is its host and the Origin its
- * origin. A request with no Host header is judged by its URL's host.
+ * cross-site form fails. A DNS-rebinding page is same-origin with its own (rebound) Host and so
+ * passes: only AIM_PUBLIC_URL, which pins the Host and the Origin to one address, stops it (D45).
+ * A request with no Host header is judged by its URL's host.
  */
 function requireLoginOffOrigin(req: Request): void {
   const host = req.headers.get('host') ?? new URL(req.url).host;
@@ -270,18 +280,5 @@ export async function userCount(db: Db): Promise<number> {
  * event stream asks while it relays (C5-01). An expired row is deleted, as a lookup by token does.
  */
 export function sessionStillValid(tokenHash: string, now: Date = new Date()): boolean {
-  const db = getDb();
-  const row = db
-    .select({ expires_at: sessions.expires_at })
-    .from(sessions)
-    .innerJoin(users, eq(users.id, sessions.user_id))
-    .where(eq(sessions.token_hash, tokenHash))
-    .get();
-  if (!row) return false;
-  const expiresMs = Date.parse(row.expires_at);
-  if (Number.isNaN(expiresMs) || expiresMs <= now.getTime()) {
-    db.delete(sessions).where(eq(sessions.token_hash, tokenHash)).run();
-    return false;
-  }
-  return true;
+  return liveSessionRow(getDb(), tokenHash, now) !== null;
 }

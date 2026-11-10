@@ -189,8 +189,8 @@ describe('GET /api/events', () => {
       expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: {"a":1}\n\n');
       let ended = false;
       const next = reader.read().then((r) => {
-      ended = r.done;
-    });
+        ended = r.done;
+      });
       ticker.tick();
       ticker.tick();
       await settle();
@@ -222,6 +222,23 @@ describe('GET /api/events', () => {
       expect(ticker.stopped).toBe(1);
       ticker.tick(); // a late tick after the close does nothing
       expect(ticker.stopped).toBe(1);
+    });
+
+    it('fails closed: a session check that throws ends the stream instead of crashing the timer', async () => {
+      const s = await startStub(['{"a":1}']);
+      const ticker = manualTicker();
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const res = await get(undefined, cookie);
+      const reader = res.body!.getReader();
+      await reader.read();
+      (getDb() as unknown as { $client: { close(): void } }).$client.close(); // the lookup now throws
+      const rest = drain(reader);
+      expect(() => ticker.tick()).not.toThrow();
+      expect(await rest).toBe('');
+      await waitFor(() => s.sseClosed === 1);
+      expect(s.sseClosed).toBe(1);
+      expect(logged).toHaveBeenCalledWith(expect.stringContaining('session check failed'), expect.anything());
+      logged.mockRestore();
     });
 
     it("does not end another session's stream when one session is revoked", async () => {
