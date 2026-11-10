@@ -431,9 +431,10 @@ takes **videos only** by default, and photos too when **Photos too** is on (a ph
     folders (/data/photos): Plex will not index it` (the library's folders joined with commas), and a job writes the same sentence
     to its log as a warning, once per job, before the first scan. Either warning is advice, not a refusal: the scans still run,
     since the Plex server may map paths AIM cannot see (a Docker mount, a share under another name). A Test with no library
-    chosen has nothing to compare and says nothing about the folder. A root that holds a template is checked at its fixed part, cut
-    at the segment with the first `{` on either `/` or `\`, so a Windows-style root such as `D:\Photos\{YYYY}` is checked as `D:\Photos`. A layout that files by date makes one folder per day, so a
-    card that spans many days makes many calls, one after the other.
+    chosen has nothing to compare and says nothing about the folder. A Test with a root that holds a template checks its fixed
+    part, cut at the segment with the first `{` on either `/` or `\`, so a Windows-style root such as `D:\Photos\{YYYY}` is
+    checked as `D:\Photos`. A layout that files by date makes one folder per day, so a card that spans many days makes many calls,
+    one after the other.
   - The rescan runs when the job has at least one file at the destination, copied now or already there (a second export that skips
     every file still asks, which is cheap and makes a Retry heal a rescan that failed the first time), and not when every file
     failed.
@@ -2136,7 +2137,8 @@ the check records.
   a blue ring shows while they are over the panel. A dropped folder is walked into its sub-folders and
   keeps its paths (`Trip/100CANON/IMG_0001.CR3`), exactly as "Choose a folder…" does; hidden files and
   folders (a name starting with `.`) are left out. Two folders dropped together with the same name, compared without regard to
-  case, stay apart: the second goes under `Trip (2)/`, the third under `Trip (3)/`, each keeping its own spelling. A drop is a pick: it resumes a paused upload that
+  case, stay apart: the second goes under `Trip (2)/`, the third under `Trip (3)/`, each keeping its own spelling. A drop is a
+  pick: it resumes a paused upload that
   waits for its photos, and it is ignored while an upload runs. Browsers that cannot walk a dropped
   folder (no `webkitGetAsEntry`; all current desktop browsers have it) take dropped files but ignore a
   dropped folder and say `Dropped folders are not supported in this browser; use the folder button
@@ -2402,10 +2404,10 @@ the check records.
   burst of fixed-size files with one-second times imports. An imported file AIM has no checksum for (no exporter hashed it, for
   example rclone or Immich alone) is matched only by its name, so a renamed copy of it imports again. A file AIM cannot read for
   the comparison imports as new, with one warning in the job log, `Could not compare <path> with an earlier import: …; it is
-  imported as new`. AIM reads a renamed copy once per run of the worker (a restart reads it once more) and keeps the checksums of
-  up to 50,000 of them; with more renamed copies than that, the oldest are read again on later jobs. A different shot with the same
-  name, size and modified time in two folders (two camera bodies with a reset counter) is taken for a move. A file taken for a copy is not
-  handed to After import under any policy: it stays in its card folder, so under `move` or `delete` a folder
+  imported as new`. AIM reads such a file once per run of the worker (a restart reads it once more) and keeps the checksums of up
+  to 50,000 files it has read this way; with more than that, the oldest are read again on later jobs. A different shot with the
+  same name, size and modified time in two folders (two camera bodies with a reset counter) is taken for a move. A file taken for
+  a copy is not handed to After import under any policy: it stays in its card folder, so under `move` or `delete` a folder
   holding one is not emptied or removed until you clear it.
 
 ### After import: move or delete

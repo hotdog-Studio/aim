@@ -42,7 +42,10 @@ corepack pnpm test:scripts                                      # the supervisor
   Everything else is real.
 - Database tests use a fresh SQLite file in a temp dir, or `:memory:`, with the real migrations.
 - `apps/worker/test/harness.ts` starts a whole worker in the test process, on a free port, with a
-  temp config dir and fixture cards as fake devices, and drives it over HTTP. The rclone rc API gets a free loopback port too, given as a function (`rcloneAddr`) that the worker's rcd asks when it starts and asks again, once, when that port was taken in between (R735); `startRcloneFixture` and `startRcd` do the same for the suites that start an rcd themselves. Production starts the rcd on the fixed `127.0.0.1:5572`.
+  temp config dir and fixture cards as fake devices, and drives it over HTTP. The rclone rc API gets a free loopback port too, given as a function
+  (`rcloneAddr`) that the worker's rcd asks when it starts and asks again, once, when that port was taken in between (R735).
+  `startRcloneFixture` and `startRcd`, for the suites that start an rcd themselves, pick a free port and try the start once more on
+  a new one (R650). Production starts the rcd on the fixed `127.0.0.1:5572`.
 - The web's route handlers are called directly with a `Request`. Routes that forward to the worker
   run against a stub worker (`apps/web/test/stub-worker.ts`), a small HTTP server in the test.
 - The Immich exporter runs against MSW handlers that mimic the Immich API
@@ -206,11 +209,11 @@ row off the dashboard. The tasks behind these commands (`dropCard`, `dropFile`, 
 `apps/web/cypress/tasks.ts`) copy from `test/fixtures/cards` into `e2e/drop` with the files' mtimes,
 which are the dedupe key, through a hidden staging folder and one rename, so the worker never sees
 half a card. Keeping mtimes has a catch on Windows: `fs.copyFile` keeps the source's mtime there,
-so a copy of an imported file made in a drop folder under another name keeps its size, mtime and
-bytes and reads as a rename of it (R345, R728), which a drop scan counts as already imported and
-does not import; a same-size file with other bytes imports whatever its mtime. A test that adds a
-file that must import gives it other bytes than the fixture clips, which all share theirs, and its own mtime with
-`utimes`, as `importer.e2e.test.ts` does for its second video. `cy.resetAim()` empties `e2e/drop` first (`dropClear`), and the reset hook drops the
+so a copy of an imported file made in a drop folder under another name or in another folder keeps its size,
+mtime and bytes and reads as a rename of it (R345, R728), which a drop scan counts as already imported and
+does not import; a same-size file with other bytes imports whatever its mtime. A test that adds a file that must import gives
+it other bytes than the fixture clips, which all share theirs, and its own mtime with `utimes`, as `importer.e2e.test.ts` does
+for its second video. `cy.resetAim()` empties `e2e/drop` first (`dropClear`), and the reset hook drops the
 worker's drop cards and walks the folder before its poll, so nothing a spec dropped reaches the
 next one.
 
