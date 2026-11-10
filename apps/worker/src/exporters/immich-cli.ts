@@ -289,6 +289,8 @@ async function* exportFiles(cfg: ImmichConfig, files: MediaFile[], ctx: ExportCo
   if (files.some((file) => (file.derivedSidecars ?? []).length > 0)) {
     ctx.log('info', 'Sidecars made by a transform (a metadata stamp) are not sent by the Immich (CLI) exporter; the Immich exporter sends them with the asset');
   }
+  // A cancelled job or an empty list asks nothing: the ping can take its 10 s against a server that does not answer.
+  if (files.length === 0 || ctx.cancelled()) return;
   // Once per job: the CLI would follow a redirect with the key, so no file goes to it behind one.
   const redirected = await redirectProblem(cfg);
   if (redirected !== undefined) {

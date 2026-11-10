@@ -19,7 +19,10 @@ export function httpUrl(message: string = NO_CREDENTIALS) {
   return z.url({ protocol: /^https?$/ }).refine(hasNoCredentials, message);
 }
 
-/** `text` without the `user:pass@` of any address in it: fetch repeats the whole address in the errors it throws (C3-05). */
+/**
+ * `text` without the `user:pass@` of any address in it: fetch repeats the whole address in the errors it throws (C3-05). Only the
+ * authority of a `scheme://` address is rewritten; a `//a@b` inside a path (`/srv//a@b`, `http://host//a@b`) is left as it is.
+ */
 export function scrubUserinfo(text: string): string {
-  return text.replaceAll(/\/\/[^/@\s]*@/g, '//');
+  return text.replaceAll(/([a-z][a-z0-9+.-]*:\/\/)[^/@\s]*@/gi, '$1');
 }

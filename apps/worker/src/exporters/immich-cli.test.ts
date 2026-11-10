@@ -688,6 +688,15 @@ describe('a redirect from the server (R756, C3-02)', () => {
     expect(calls).toEqual([]);
   });
 
+  it('asks nothing of a cancelled job or an empty list, so a Cancel never waits for the ping', async () => {
+    const calls = stubCli();
+    ctx.cancel();
+    expect(await exportAll(cardFiles(2))).toEqual([]);
+    expect(await exportAll([])).toEqual([]);
+    expect(pings).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
   it('leaves an unreachable ping to the CLI, which says what it sees', async () => {
     answerPing(() => HttpResponse.error());
     const calls = stubCli();

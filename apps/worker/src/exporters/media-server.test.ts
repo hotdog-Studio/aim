@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -175,6 +176,9 @@ describe('the config', () => {
         { path: 'audio_root', message: CONFIG_DIR_REFUSED },
       ]);
       expect(await mediaServerExporter.create('m', parse({ root: inside })).validate(ctx)).toEqual([CONFIG_DIR_REFUSED]);
+      // Test says the same before it asks the server anything or writes a probe (the server is not mocked here: any request would fail the test).
+      expect(await mediaServerExporter.create('m', parse({ root: inside })).test!()).toEqual({ ok: false, message: CONFIG_DIR_REFUSED });
+      expect(existsSync(inside)).toBe(false);
     } finally {
       vi.unstubAllEnvs();
     }
