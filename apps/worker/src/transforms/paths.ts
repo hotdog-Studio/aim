@@ -1,8 +1,20 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import type { ExportContext, MediaFile } from '@aim/core/plugins';
 
 /** A path segment safe inside the work dir. */
 export const slug = (text: string): string => text.replaceAll(/[^\w.-]+/g, '_');
+
+/**
+ * An INJECTIVE path segment for a name that came from a card (C4-02): `slug` is lossy (`Zoë` and `Zoé` are both `Zo_`, every
+ * all-CJK name is `_`), so a segment with anything replaced also carries `~` and 8 hex digits of the original text. `~` is outside
+ * the kept set, so a name that was already clean can never read as a hashed one, and two names differing only outside
+ * `[A-Za-z0-9._-]` (or in case, where slug keeps it) get different segments. A clean name is written as it is.
+ */
+export function safeSegment(text: string): string {
+  const clean = slug(text);
+  return clean === text ? clean : `${clean}~${createHash('sha256').update(text).digest('hex').slice(0, 8)}`;
+}
 
 /** A relpath's folders (no empty, `.` or `..` parts, so nothing climbs out of the work dir), its stem and its extension (no dot). */
 export function splitRelpath(relpath: string): { folders: string[]; stem: string; ext: string } {
@@ -20,8 +32,9 @@ export const NO_EXTENSION = '@none';
  * on a file system that ignores case, such as a FAT card's copy or an NTFS drive) differ by more than case (ledger 270).
  */
 function extensionSegment(ext: string): string {
-  const segment = slug(ext);
-  if (segment === '') return NO_EXTENSION;
+  if (ext === '') return NO_EXTENSION;
+  const segment = safeSegment(ext);
+  if (segment.includes('~')) return segment; // had a character replaced: already told apart by its hash
   if (segment === segment.toUpperCase()) return segment;
   const mask = [...segment].filter((c) => c.toLowerCase() !== c.toUpperCase()).map((c) => (c === c.toUpperCase() ? 'u' : 'l'));
   return `${segment}@${mask.join('')}`;
@@ -41,9 +54,10 @@ function extensionSegment(ext: string): string {
  *   none is `@none`, which no extension can be),
  * - variant (the stage hands later instances the earlier ones' derived files, and a derived file of the same extension shares
  *   its source's relpath: a `.jpg` share copy of a `.jpg` original is the same stem and extension).
- * Every part but the stem and `ext` is slugged; the caller creates the folder (`mkdir(path.dirname(out), { recursive: true })`).
+ * Every part but the stem and `ext` is slugged (a folder or an extension that had a character replaced also carries a short hash of
+ * its original text, `safeSegment`, so two names that differ only outside ASCII never share a path, C4-02); the caller creates the folder (`mkdir(path.dirname(out), { recursive: true })`).
  */
 export function derivedPath(ctx: Pick<ExportContext, 'workDir'>, typeId: string, instanceId: string, file: Pick<MediaFile, 'relpath' | 'variant'>, ext: string): string {
   const { folders, stem, ext: sourceExt } = splitRelpath(file.relpath);
-  return path.join(ctx.workDir, `${typeId}-${slug(instanceId)}`, ...folders.map(slug), extensionSegment(sourceExt), slug(file.variant ?? '') || 'original', `${stem}${ext}`);
+  return path.join(ctx.workDir, `${typeId}-${slug(instanceId)}`, ...folders.map(safeSegment), extensionSegment(sourceExt), slug(file.variant ?? '') || 'original', `${stem}${ext}`);
 }

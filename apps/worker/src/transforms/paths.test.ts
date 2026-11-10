@@ -37,9 +37,33 @@ describe('derivedPath', () => {
   });
 
   it('slugs the instance id, the folders and the variant, and keeps spaces and unicode out of the segments', () => {
-    expect(derivedPath(ctx, 'video', 'my inst/ance', { relpath: 'Mon été/Clips 2026/ÀB 01.MOV', variant: 'pro xy' }, '.mp4')).toBe(
-      under('video-my_inst_ance', 'Mon_t_', 'Clips_2026', 'MOV', 'pro_xy', 'ÀB 01.mp4'),
-    );
+    const out = derivedPath(ctx, 'video', 'my inst/ance', { relpath: 'Mon été/Clips 2026/ÀB 01.MOV', variant: 'pro xy' }, '.mp4');
+    const parts = path.relative(ctx.workDir, out).split(path.sep);
+    // A folder that had a character replaced ends in `~<8 hex of the original>` (C4-02); a clean one is as it was.
+    expect(parts).toHaveLength(6);
+    expect(parts[0]).toBe('video-my_inst_ance');
+    expect(parts[1]).toMatch(/^Mon_t_~[0-9a-f]{8}$/);
+    expect(parts[2]).toMatch(/^Clips_2026~[0-9a-f]{8}$/);
+    expect(parts.slice(3)).toEqual(['MOV', 'pro_xy', 'ÀB 01.mp4']);
+  });
+
+  it('keeps two relpaths that differ only outside [A-Za-z0-9._-] apart (C4-02)', () => {
+    const folders = ["Kids' party", 'Kids party', 'Kids  party', 'Paris, 2024', 'Paris 2024', 'Zoë', 'Zoé', '東京', '大阪', 'Привет', 'Здравствуйте'];
+    const paths = folders.map((folder) => derivedPath(ctx, 'share', 'a', { relpath: `${folder}/IMG_0001.JPG`, variant: undefined }, '.jpg'));
+    expect(new Set(paths).size).toBe(folders.length);
+    expect(new Set(paths.map((p) => p.toLowerCase())).size).toBe(folders.length);
+    // The same relpath is the same path every run, and a clean folder carries no hash.
+    expect(derivedPath(ctx, 'share', 'a', { relpath: '東京/IMG_0001.JPG' }, '.jpg')).toBe(paths[7]);
+    expect(derivedPath(ctx, 'share', 'a', { relpath: 'DCIM/100CANON/IMG_0001.JPG' }, '.jpg')).toBe(under('share-a', 'DCIM', '100CANON', 'JPG', 'original', 'IMG_0001.jpg'));
+  });
+
+  it('never lets a literal folder name pass for a hashed one, and keeps an extension with non-ASCII letters apart (C4-02)', () => {
+    const hashed = path.relative(ctx.workDir, derivedPath(ctx, 'share', 'a', { relpath: 'a b/X.JPG' }, '.jpg')).split(path.sep)[1]!;
+    const literal = derivedPath(ctx, 'share', 'a', { relpath: `${hashed}/X.JPG` }, '.jpg');
+    expect(literal).not.toBe(derivedPath(ctx, 'share', 'a', { relpath: 'a b/X.JPG' }, '.jpg'));
+    const a = derivedPath(ctx, 'share', 'a', { relpath: 'D/X.ÀB' }, '.jpg');
+    const b = derivedPath(ctx, 'share', 'a', { relpath: 'D/X.ÉB' }, '.jpg');
+    expect(a).not.toBe(b);
   });
 
   it('keeps every dot of a stem and appends the whole suffix', () => {
