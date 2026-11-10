@@ -67,10 +67,13 @@ async function entriesOf(dir: FileSystemDirectoryEntry, found: Dropped): Promise
   return all;
 }
 
-/** Adds `entry` (a file, or a folder's files below it) to `found` in the order read; hidden names are left out. */
-async function walk(entry: FileSystemEntry, prefix: string, found: Dropped): Promise<void> {
+/**
+ * Adds `entry` (a file, or a folder's files below it) to `found` in the order read; hidden names are left out.
+ * `name` is what the entry is sent under when that is not its own (a dropped folder's repeated name, R738).
+ */
+async function walk(entry: FileSystemEntry, prefix: string, found: Dropped, name = entry.name): Promise<void> {
   if (isHidden(entry.name) || full(found)) return;
-  const relpath = prefix + entry.name;
+  const relpath = prefix + name;
   if (entry.isFile) {
     try {
       found.files.push({ file: await fileOf(entry as FileSystemFileEntry), relpath });
@@ -83,6 +86,18 @@ async function walk(entry: FileSystemEntry, prefix: string, found: Dropped): Pro
   for (const child of await entriesOf(entry as FileSystemDirectoryEntry, found)) await walk(child, `${relpath}/`, found); // NOSONAR S9382: the files keep the order they are read in
 }
 
+/** The name a dropped folder is sent under: its own, else "<name> (2)", "(3)"… the first that no other folder of the drop has taken (R738). */
+function rootName(name: string, taken: Set<string>): string {
+  let unique = name;
+  let n = 1;
+  while (taken.has(unique)) {
+    n += 1;
+    unique = `${name} (${n})`;
+  }
+  taken.add(unique);
+  return unique;
+}
+
 /** Whether the drop holds a folder this browser cannot walk: items without the entry API that look like a directory (R669). */
 export function foldersUnsupported(items: DataTransferItemList): boolean {
   return itemsOf(items).some((item) => 'file' in item && item.entryless && looksLikeFolder(item.file));
@@ -92,17 +107,22 @@ export function foldersUnsupported(items: DataTransferItemList): boolean {
  * The files of a drop and the count of entries that could not be read (left out, as an unreadable file
  * is when picked): a dropped folder walked into its files with paths below the folder's own name
  * (`Trip/100CANON/a.jpg`), hidden entries left out, in the order the browser reads them, and no more
- * than one file past the engine's cap. Plain dropped files come by their names. Call it inside the drop
+ * than one file past the engine's cap. A second dropped folder with the same name goes under `Trip (2)`,
+ * a third under `Trip (3)`, so their files keep apart (R738). Plain dropped files come by their names. Call it inside the drop
  * handler: the browser empties the list afterwards, so every item is read before the first wait. A
  * browser without `webkitGetAsEntry` hands a dropped folder over as an empty bare file: that one is left
  * out (see `foldersUnsupported`).
  */
 export async function walkDropped(items: DataTransferItemList): Promise<Dropped> {
   const found: Dropped = { files: [], unreadable: 0 };
+  const taken = new Set<string>();
   for (const item of itemsOf(items)) {
     if (full(found)) break;
-    if ('entry' in item) await walk(item.entry, '', found); // NOSONAR S9382: the dropped items keep their order
-    else if (!(item.entryless && looksLikeFolder(item.file)) && !isHidden(item.file.name)) found.files.push({ file: item.file, relpath: item.file.name });
+    if ('entry' in item) {
+      const { entry } = item;
+      const name = entry.isDirectory && !isHidden(entry.name) ? rootName(entry.name, taken) : entry.name;
+      await walk(entry, '', found, name); // NOSONAR S9382: the dropped items keep their order
+    } else if (!(item.entryless && looksLikeFolder(item.file)) && !isHidden(item.file.name)) found.files.push({ file: item.file, relpath: item.file.name });
   }
   return found;
 }

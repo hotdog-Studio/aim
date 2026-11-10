@@ -141,6 +141,25 @@ describe('walkDropped', () => {
     expect(reads).toBe(MAX_UPLOAD_FILES + 1);
   });
 
+  it('keeps two dropped folders with the same name apart: the second under "<name> (2)", the third "<name> (3)" (R738)', async () => {
+    const found = await walkDropped(
+      listOf(
+        dirEntry('Trip', [fileEntry('a.jpg')]),
+        dirEntry('Other', [fileEntry('a.jpg')]),
+        dirEntry('Trip', [fileEntry('a.jpg'), dirEntry('Sub', [fileEntry('b.jpg')])]),
+        dirEntry('Trip', [fileEntry('a.jpg')]),
+      ),
+    );
+    expect(found.files.map((p) => p.relpath)).toEqual(['Trip/a.jpg', 'Other/a.jpg', 'Trip (2)/a.jpg', 'Trip (2)/Sub/b.jpg', 'Trip (3)/a.jpg']);
+  });
+
+  it('never gives a repeated folder the name of another dropped folder (a real "Trip (2)" keeps its own)', async () => {
+    const found = await walkDropped(
+      listOf(dirEntry('Trip', [fileEntry('a.jpg')]), dirEntry('Trip (2)', [fileEntry('a.jpg')]), dirEntry('Trip', [fileEntry('a.jpg')])),
+    );
+    expect(found.files.map((p) => p.relpath)).toEqual(['Trip/a.jpg', 'Trip (2)/a.jpg', 'Trip (3)/a.jpg']);
+  });
+
   it('does not count hidden entries toward the bound: 10,050 AppleDouble files before 3 photos still yield the photos', async () => {
     const hidden = Array.from({ length: 10_050 }, (_, n) => fileEntry(`._IMG_${n}.jpg`));
     const card = dirEntry('Card', hidden.slice(0, 5000), hidden.slice(5000), [fileEntry('a.jpg'), fileEntry('b.jpg'), fileEntry('c.jpg')]);
