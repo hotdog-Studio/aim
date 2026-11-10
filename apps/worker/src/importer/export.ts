@@ -390,11 +390,11 @@ function sourceFor(st: JobState, card: MountedCard, instanceId: string | undefin
 
 /**
  * The rows of the job that have derived files to export besides their original (a proxy, a preview, a conversion), for any instance: the
- * Folder's fast path leaves such an original's drop-folder name for the After import step, as a derived file that fails is made again
- * from it by a Retry (C1-02, C4-07). Known once the transform stage has run, which is before any exporter's context is built.
+ * Folder's fast path copies such an original and leaves its drop-folder name for the After import step, as a derived file that fails is made again
+ * from it by a Retry (C1-02, C4-07, R797). Known once the transform stage has run, which is before any exporter's context is built.
  */
-function rowsWithDerived(st: JobState): number[] {
-  return st.pending.filter((p) => outputsOf(p).some((f) => f !== p.media)).map((p) => p.rowId);
+function rowsWithDerived(st: JobState): ReadonlySet<number> {
+  return new Set(st.pending.filter((p) => outputsOf(p).some((f) => f !== p.media)).map((p) => p.rowId));
 }
 
 /** The context a plugin gets in this job: an exporter instance (`instanceId`, whose own results `earlierResults` leaves out), or the transform stage. */

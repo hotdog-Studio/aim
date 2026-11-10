@@ -2039,12 +2039,12 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
     expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
   });
 
-  describe('a row with derived files still to export keeps its source names (C1-02, C4-07, R749)', () => {
+  describe('a row with derived files still to export is copied and keeps its source names (C1-02, C4-07, R749, R797)', () => {
     /** `derived`: the rows of the job that have derived files to export. */
     const withDerived = (policy: 'move' | 'delete', derived: number[]) =>
-      context({ source: { kind: 'drop', after_import: policy, only: ['photo', 'video', 'audio'], derived } });
+      context({ source: { kind: 'drop', after_import: policy, only: ['photo', 'video', 'audio'], derived: new Set(derived) } });
 
-    it.each(['move', 'delete'] as const)('with after_import %s links the original but leaves its drop-folder name, its sidecar’s too', async (policy) => {
+    it.each(['move', 'delete'] as const)('with after_import %s copies the original and leaves its drop-folder name, its sidecar’s too', async (policy) => {
       devices(false);
       const xmp = await dropFile(XMP, '<xmp/>');
       const file = await dropFile(ARW, 'raw bytes', { sidecars: [xmp.relpath] });
@@ -2055,8 +2055,18 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
       // Both names are still in the drop folder: a derived file of the row that fails can be made again from the original.
       expect(await text(file.sourcePath!)).toBe('raw bytes');
       expect(await text(xmp.path)).toBe('<xmp/>');
-      // Linked all the same: the destination holds the very file, no second copy of its bytes.
-      expect((await stat(file.sourcePath!)).ino).toBe((await stat(dated('DSC04512.ARW'))).ino);
+      // Copied, not linked: the destination is a file of its own (R797).
+      expect((await stat(file.sourcePath!)).ino).not.toBe((await stat(dated('DSC04512.ARW'))).ino);
+      expect((await stat(xmp.path)).ino).not.toBe((await stat(dated('DSC04512.xmp'))).ino);
+    });
+
+    it('keeps the destination as it was when the drop file is rewritten in place afterwards (an FTP camera re-sending a reused name)', async () => {
+      devices(false);
+      const file = await dropFile(ARW, 'raw bytes');
+      await runExport({}, [file], withDerived('delete', [file.fileRowId]));
+      // A write that truncates the existing file, as a server's STOR does.
+      await writeFile(file.sourcePath!, 'other bytes!');
+      expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
     });
 
     it('still removes the name of a row that has no derived files, whatever other rows have', async () => {
@@ -2068,6 +2078,37 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
       expect(existsSync(file.sourcePath!)).toBe(false);
       expect(await text(other.sourcePath!)).toBe('other bytes');
     });
+  });
+
+  describe('a link whose drop-folder name stays all the same is turned into a copy (R797)', () => {
+    it('when the name cannot be removed: the destination gets a file of its own, with its time, and no .part is left', async () => {
+      devices(false);
+      const file = await dropFile(ARW, 'raw bytes');
+      const src = file.path;
+      const unlink = fs.promises.unlink.bind(fs.promises);
+      vi.spyOn(fs.promises, 'unlink').mockImplementation(async (p) => {
+        if (String(p) === src) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+        return unlink(p);
+      });
+      const [result] = await runExport({}, [file], dropCtx('move'));
+      expect(result).toMatchObject({ status: 'done', location: dated('DSC04512.ARW') });
+      expect(await text(src)).toBe('raw bytes');
+      expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
+      expect((await stat(src)).ino).not.toBe((await stat(dated('DSC04512.ARW'))).ino);
+      expect(Math.round((await stat(dated('DSC04512.ARW'))).mtimeMs)).toBe(MTIME);
+      expect(await readdir(dated())).toEqual(['DSC04512.ARW']);
+    });
+
+    it('when a lost essential sidecar fails the clip: the clip it keeps for a Retry is not shared with the drop folder', async () => {
+      devices(false);
+      const clip = await dropFile('CONTENTS/VIDEO/0001AB.MXF', 'video', { kind: 'video', sidecars: ['CONTENTS/AUDIO/0001AB00.MXF'] });
+      const [result] = await runExport({}, [clip], dropCtx('move'));
+      expect(result).toMatchObject({ status: 'failed' });
+      expect(await text(clip.sourcePath!)).toBe('video');
+      expect(await text(dated('0001AB.MXF'))).toBe('video');
+      expect((await stat(clip.sourcePath!)).ino).not.toBe((await stat(dated('0001AB.MXF'))).ino);
+    });
+
   });
 
   it('copies a photo when the instance is the sole destination of videos only', async () => {

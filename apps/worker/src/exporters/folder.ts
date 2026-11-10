@@ -298,6 +298,23 @@ async function holdsLinkedFile({ name, dest, size, mtime }: Removal): Promise<bo
 }
 
 /**
+ * Replaces `dest`, a hard link to a drop-folder name that stays, by a copy of its own: the copy takes a hidden `.part` beside it (the name
+ * a crash sweep deletes), gets the file's time, and takes `dest`'s name by rename. A failure removes the `.part` and leaves `dest` as it was.
+ */
+async function detachLink(dest: string): Promise<void> {
+  const part = partPathFor(dest);
+  try {
+    const st = await fs.promises.stat(dest);
+    await fs.promises.copyFile(dest, part, fs.constants.COPYFILE_EXCL);
+    await fs.promises.utimes(part, st.atime, st.mtime);
+    await fs.promises.rename(part, dest);
+  } catch (err) {
+    await fs.promises.rm(part, { force: true }).catch(() => undefined);
+    throw err;
+  }
+}
+
+/**
  * A drop-folder name to remove once a linked file's export has succeeded (R706): `dest` is where the same file now is, and `size` and
  * `mtime` (epoch ms, rounded) are what the job read, for a file system that reports no inode.
  */
@@ -607,21 +624,46 @@ class FolderExport {
     fillHashes(file, hashes);
     file.path = dest;
     const removals: Removal[] = [];
+    const clip: Removal = { name: src, dest, size: file.size, mtime: file.mtime };
     const placed = new Map<string, string>();
-    const lost = await this.copySidecars({ file, src, dest, suffix, place, linked, removals, placed });
-    if (this.cfg.write_manifest) await this.writeManifest(dest, hashes.xxh128, replacing);
+    let lost: string | undefined;
+    try {
+      lost = await this.copySidecars({ file, src, dest, suffix, place, linked, removals, placed });
+      if (this.cfg.write_manifest) await this.writeManifest(dest, hashes.xxh128, replacing);
+    } catch (err) {
+      // The file is linked but its export did not finish: the drop name stays, so the destination must not keep sharing its file (R797).
+      if (linked) await this.detachLinks([...removals, clip]);
+      throw err;
+    }
     const sidecars = placed.size > 0 ? { sidecars: [...placed.keys()] } : {};
     // The clip is on disk but incomplete without its essential files: failed for this instance, and a retry copies them (R520).
-    if (lost !== undefined) return { file, status: 'failed', location: dest, error: lost, ...sidecars };
-    // Everything of this file's export has succeeded: only now does the drop folder lose the names it linked from (R706), unless the
-    // row still has derived files to export: a Retry makes a derived file that fails again from this original (C1-02, C4-07).
-    if (!this.hasDerivedFiles(file)) await this.removeSources(linked ? [...removals, { name: src, dest, size: file.size, mtime: file.mtime }] : removals);
+    if (lost !== undefined) {
+      if (linked) await this.detachLinks([...removals, clip]);
+      return { file, status: 'failed', location: dest, error: lost, ...sidecars };
+    }
+    // Everything of this file's export has succeeded: only now does the drop folder lose the names it linked from (R706).
+    await this.detachLinks(await this.removeSources(linked ? [...removals, clip] : removals));
     return { file, status: 'done', location: dest, verified: this.cfg.verify !== 'off', ...sidecars };
   }
 
   /** Whether the job's row of `file` has derived files (a proxy, a preview, a conversion) to export besides it, for any instance (`source.derived`). */
   private hasDerivedFiles(file: MediaFile): boolean {
-    return this.ctx.source?.derived?.includes(file.fileRowId) === true;
+    return this.ctx.source?.derived?.has(file.fileRowId) === true;
+  }
+
+  /**
+   * Gives each destination of a link whose drop-folder name stays a file of its own (R797): a link shares one inode with the name, and a
+   * writer that rewrites the drop file in place (an FTP camera re-sending a reused name) would silently change the only copy. The copy is
+   * made beside the destination and takes its name by rename, so a crash or a failure leaves the linked destination as it was.
+   */
+  private async detachLinks(links: readonly Removal[]): Promise<void> {
+    for (const { dest } of links) {
+      try {
+        await detachLink(dest); // NOSONAR S9382 sequential: one copy at a time
+      } catch (err) {
+        this.ctx.log('warn', `${path.basename(dest)} still shares its file with the drop folder's name: ${messageOf(err)}`);
+      }
+    }
   }
 
   /**
@@ -629,18 +671,24 @@ class FolderExport {
    * at worst an orphaned sidecar name, never a clip without its sidecars). A name is removed only while it is still the file that was
    * linked into place (`holdsLinkedFile`): a sync tool may have renamed a newer version over it meanwhile. A name that is kept, or
    * cannot be removed, leaves the file done, exported and verified, with its original in place for the after-import step at the job's
-   * end: one `info` line.
+   * end: one `info` line. Returns the links whose name stays AND still shares its file with the destination (the removal failed): the
+   * caller gives those destinations a file of their own (R797). A name that is another file now shares nothing.
    */
-  private async removeSources(removals: readonly Removal[]): Promise<void> {
+  private async removeSources(removals: readonly Removal[]): Promise<Removal[]> {
+    const shared: Removal[] = [];
     for (const removal of removals) {
       try {
         // Sequential on purpose: the clip's name goes last.
         if (await holdsLinkedFile(removal)) await fs.promises.unlink(removal.name); // NOSONAR S9382 the clip's name goes last
         else if (await statOrUndefined(removal.name) !== undefined) this.keptSource(removal, 'it is not the file that was linked into the destination any more'); // NOSONAR S9382 sequential, the clip's name goes last
       } catch (err) {
-        if (!isNotFound(err)) this.keptSource(removal, messageOf(err));
+        if (!isNotFound(err)) {
+          this.keptSource(removal, messageOf(err));
+          shared.push(removal);
+        }
       }
     }
+    return shared;
   }
 
   private keptSource(removal: Removal, why: string): void {
@@ -651,16 +699,18 @@ class FolderExport {
    * Whether the file is linked into place instead of copied (Task 138, R668, R706), and the size and mtime it must still have: it
    * comes from a drop folder card whose effective `after_import` is `move` or `delete` (the step would take the original away
    * anyway), this instance is the only destination of its kind on the card (`source.only`, R704, R749: no other enabled exporter, a
-   * no-copy one included, can fail for it and leave a Retry without the original), this is the first instance to make a local copy (`path` is still the `sourcePath`; a transform's
+   * no-copy one included, can fail for it and leave a Retry without the original), the file's row has no derived files still to
+   * export (`hasDerivedFiles`), this is the first instance to make a local copy (`path` is still the `sourcePath`; a transform's
    * derived file has none), and the file and the destination folder (made by now) are on one device. A file that cannot be examined
    * is copied, which reports whatever is wrong with it; so is one whose link the file system refuses (`placeFile`). A file whose row
-   * has derived files still to export (`source.derived`) is linked too, but its source names stay (`hasDerivedFiles`): the After import
-   * step decides, once the row has settled (C1-02, C4-07).
+   * has derived files (`source.derived`) is COPIED and its source names stay for the After import step, which decides once the row has
+   * settled (C1-02, C4-07): a link would share one inode with the name that stays for minutes, and an in-place rewrite of the drop
+   * file would change the destination (R797). A link whose name then stays all the same is turned into a copy (`detachLinks`).
    */
   private async linkExpectation(file: MediaFile, dest: string): Promise<LinkOptions['expect']> {
     const source = this.ctx.source;
     if (source?.kind !== 'drop' || (source.after_import !== 'move' && source.after_import !== 'delete')) return undefined;
-    if (source.only?.includes(file.kind) !== true) return undefined;
+    if (source.only?.includes(file.kind) !== true || this.hasDerivedFiles(file)) return undefined;
     if (file.sourcePath === undefined || file.path !== file.sourcePath) return undefined;
     try {
       const [from, to] = await Promise.all([fs.promises.stat(file.path, { bigint: true }), fs.promises.stat(path.dirname(dest), { bigint: true })]);

@@ -179,6 +179,25 @@ const proxy: TransformerType = {
   }),
 };
 
+/** Like the joiner, with the merged file under a name of its own (`<first>_merged`) so it does not meet the original's; the originals are kept when `keep_original` is on. */
+const merger: TransformerType = {
+  pluginKind: 'transformer',
+  typeId: 'merger',
+  displayName: 'Merger',
+  config: z.object({}),
+  groups: { by: 'folder', min_files: 2, same_camera: false },
+  create: () => ({
+    transform: async function* (files, ctx) {
+      yield* files;
+      await mkdir(ctx.workDir, { recursive: true });
+      const out = path.join(ctx.workDir, 'merged.mp4');
+      await writeFile(out, Buffer.concat(await Promise.all(files.map((x) => readFile(x.path)))));
+      const { name, ext } = path.parse(files[0]!.relpath);
+      yield { path: out, relpath: `${name}_merged${ext}`, variant: 'merged' } as MediaFile;
+    },
+  }),
+};
+
 /** What the `witness` exporter found: whether each original's drop-folder name still existed when it ran. */
 const witnessed: boolean[] = [];
 
@@ -272,6 +291,7 @@ describe('the step takes only what landed at every destination that keeps bytes 
     worker.plugins.register(reporter);
     worker.plugins.register(gate);
     worker.plugins.register(proxy);
+    worker.plugins.register(merger);
     worker.plugins.register(witness);
     seen.count = () => worker.db.select().from(sidecarCopies).all().length;
   }, 60_000);
@@ -526,6 +546,7 @@ describe('the step takes only what landed at every destination that keeps bytes 
     // Both jobs have ended: every claim is given back.
     expect(claimedCount()).toBe(0);
   });
+
   describe('the link fast path waits for its row (Task 152, C1-02, C4-07, C1-05, R749)', () => {
     const proxying = [{ id: 'prox', type: 'proxy', name: 'prox', enabled: true, order: 0, keep_original: true, config: {} }];
 
@@ -572,6 +593,51 @@ describe('the step takes only what landed at every destination that keeps bytes 
       // The Folder ran first and did not take the original's name away; the step took it at the end.
       expect(witnessed).toEqual([true]);
       expect(await left('witnessed')).toEqual([]);
+    });
+
+    it('C1-05, C1-02: an Import ▾ to one of two destinations with a derived row keeps the original; the other destination completes the row and the step takes it', { timeout: 60_000 }, async () => {
+      const [first, second] = [path.join(worker.configDir, 'ivd-first'), path.join(worker.configDir, 'ivd-second')];
+      configure([folder('first', first), folder('second', second, {}, 1)], proxying);
+      cards += 1;
+      const name = 'partial-proxied';
+      const id = dropVolumeId(name);
+      const plug = await stageCard(fixtureCard('nodcim'), path.join(dropDir, name), salted);
+      await plug();
+      await walk();
+      const patched = await worker.send('PATCH', `/volumes/${id}`, { rules: { auto_import: false, after_import: 'delete' } });
+      expect(patched.status, await patched.clone().text()).toBe(200);
+      await settle();
+
+      expect((await worker.send('POST', `/devices/${id}/import`, { exporters: ['first'] })).status).toBe(202);
+      const job1 = await worker.finishedJob(id, 1);
+      expect(job1).toMatchObject({ status: 'success' });
+      expect(await tree(first)).toEqual(['2026/2026-10-23/REC001_proxy.MP4', '2026/2026-10-23/REC001.MP4']);
+      // The other destination has nothing yet: the original stays in the drop folder, whatever the proxy did.
+      expect(await left(name)).toEqual([`${name}/REC001.MP4`]);
+      expect(stepLine(job1.id)).toContain('1 kept (not at every destination)');
+
+      expect((await worker.send('POST', `/devices/${id}/import`, { exporters: ['second'] })).status).toBe(202);
+      expect(await worker.finishedJob(id, 2)).toMatchObject({ status: 'success' });
+      expect(await tree(second)).toEqual(['2026/2026-10-23/REC001_proxy.MP4', '2026/2026-10-23/REC001.MP4']);
+      expect(await left(name)).toEqual([]);
+    });
+
+    it('C1-02 with a merge: a merged file that fails keeps the first file of the group in the drop folder; its member, a row of its own, went by the fast path', { timeout: 60_000 }, async () => {
+      const mine = path.join(worker.configDir, 'merged-root');
+      configure([folder('mine', mine, { collision: 'skip' })], [{ id: 'merge', type: 'merger', name: 'merge', enabled: true, order: 0, keep_original: true, config: {} }]);
+      const day = path.join(mine, '2026', '2026-10-23');
+      await mkdir(day, { recursive: true });
+      await writeFile(path.join(day, 'REC001_merged.MP4'), 'someone else');
+      const { job } = await imported('merged-fast', async (dir) => {
+        await copyFile(OTHER_VIDEO, path.join(dir, 'REC002.MP4'));
+        await appendFile(path.join(dir, 'REC002.MP4'), Buffer.from([0, 0, 0, 14]));
+        await utimes(path.join(dir, 'REC002.MP4'), NEWCOMER_AT, NEWCOMER_AT);
+      });
+      expect(job.status).not.toBe('success');
+      // The group's first file landed, and its row has the merged file still owed: its name stays. The second file has no derived file
+      // on its row (and is the Folder's alone), so it was linked into place and its name removed at once.
+      expect(await left('merged-fast')).toEqual(['merged-fast/REC001.MP4']);
+      expect(await tree(day)).toEqual(['REC001_merged.MP4', 'REC001.MP4', 'REC002.MP4']);
     });
   });
 });

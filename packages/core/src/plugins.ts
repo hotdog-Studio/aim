@@ -100,10 +100,11 @@ export interface ExportContext {
    * card takes them, whatever its type and whether or not the job runs it): the original may be taken away only for those, because a file
    * another destination fails for must stay in the drop folder for a Retry. `derived` (C1-02, C4-07) lists the `fileRowId`s of the job's rows
    * that have derived files (a proxy, a preview, a converted copy) still to export: the name of such a row's original is not removed either,
-   * because a derived file that fails is made again from the original by a Retry. Absent or without the file's kind, copy; a file in
-   * `derived` may still be linked but keeps its name. The Folder exporter follows all of this; one that ignores the field just copies.
+   * because a derived file that fails is made again from the original by a Retry. Absent or without the file's kind, copy; so is a file in
+   * `derived` (a link would share its inode with the name that stays until the After import step, R797). The Folder exporter follows
+   * all of this; one that ignores the field just copies.
    */
-  source?: { kind: 'drop'; after_import: 'keep' | 'move' | 'delete'; only?: readonly MediaKind[]; derived?: readonly number[] };
+  source?: { kind: 'drop'; after_import: 'keep' | 'move' | 'delete'; only?: readonly MediaKind[]; derived?: ReadonlySet<number> };
 }
 export interface Exporter {
   validate(ctx?: Pick<ExportContext, 'bytesTotal'>): Promise<string[]>;
