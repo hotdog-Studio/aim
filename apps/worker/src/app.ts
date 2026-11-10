@@ -26,6 +26,7 @@ import type { QueuedJob } from './jobs.ts';
 import {
   INTERRUPTED,
   cleanWorkDirs,
+  detectWorkDirCase,
   sweepAliasFolders,
   failUnfinished,
   markInterruptedJobs,
@@ -218,6 +219,7 @@ async function recover(
     await sweepPartFiles(folderRoots(app.exporters), log);
   }
   await cleanWorkDirs(configDir);
+  await detectWorkDirCase(configDir, log);
   const aliases = await sweepAliasFolders(configDir, log);
   if (aliases > 0) log(`${aliases} stale exiftool alias folders removed`);
   const pruned = pruneJobLog(db);

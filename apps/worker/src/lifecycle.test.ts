@@ -8,6 +8,7 @@ import type { Db } from '@aim/core/db';
 import {
   cleanWorkDirs,
   sweepAliasFolders,
+  detectWorkDirCase,
   failUnfinished,
   installSignalHandlers,
   markInterruptedJobs,
@@ -17,6 +18,7 @@ import {
   sweepPartFiles,
 } from './lifecycle.ts';
 import type { Stoppable } from './lifecycle.ts';
+import { isWorkDirCaseInsensitive, setWorkDirCaseInsensitive } from './transforms/paths.ts';
 
 const NOW = new Date('2026-10-25T10:00:00.000Z');
 const daysAgo = (n: number) => new Date(NOW.getTime() - n * 86_400_000).toISOString();
@@ -153,6 +155,40 @@ describe('cleanWorkDirs', () => {
 
   it('is fine without a work dir', async () => {
     await expect(cleanWorkDirs(dir)).resolves.toBeUndefined();
+  });
+});
+
+describe('detectWorkDirCase (R786)', () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'aim-case-'));
+  });
+  afterEach(async () => {
+    setWorkDirCaseInsensitive(false);
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('answers what the file system does, tells the work-path builder, creates the work dir and leaves nothing in it', async () => {
+    const lines: string[] = [];
+    const answer = await detectWorkDirCase(dir, (line) => lines.push(line));
+    expect(lines).toEqual([]);
+    await mkdir(path.join(dir, 'work'), { recursive: true });
+    await writeFile(path.join(dir, 'work', '.Probe-Check'), '');
+    const actual = existsSync(path.join(dir, 'work', '.probe-check'));
+    await rm(path.join(dir, 'work', '.Probe-Check'));
+    expect(answer).toBe(actual);
+    expect(isWorkDirCaseInsensitive()).toBe(actual);
+    expect(await readdir(path.join(dir, 'work'))).toEqual([]);
+  });
+
+  it('keeps the case-sensitive default, and says why, when the work dir cannot be made', async () => {
+    await writeFile(path.join(dir, 'work'), 'a file where the folder should be');
+    setWorkDirCaseInsensitive(false);
+    const lines: string[] = [];
+    expect(await detectWorkDirCase(dir, (line) => lines.push(line))).toBe(false);
+    expect(isWorkDirCaseInsensitive()).toBe(false);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/Could not probe the work folder/);
   });
 });
 

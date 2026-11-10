@@ -1,17 +1,40 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { derivedPath, slug, splitRelpath } from './paths.ts';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { derivedPath, setWorkDirCaseInsensitive, slug, splitRelpath } from './paths.ts';
 
 const ctx = { workDir: path.join('/work', 'job-1') };
 const under = (...parts: string[]): string => path.join(ctx.workDir, ...parts);
 
 /** `~` and the first 8 hex digits of the SHA-256 of `text`: the suffix a changed, cut or case-folded name carries. */
 const tilde = (text: string): string => `~${createHash('sha256').update(text).digest('hex').slice(0, 8)}`;
-/** A folder as the work path writes it when it holds an upper-case letter (R775). */
+/** A folder as the work path writes it on a work dir that ignores case when it holds an upper-case letter (R775, R786). */
 const upperFolder = (name: string): string => `${name}${tilde(name)}`;
 
+afterEach(() => {
+  setWorkDirCaseInsensitive(false);
+});
+
+describe('derivedPath on a case-sensitive work dir (the default, R786)', () => {
+  it('keeps the cased folders and stem as they are: <type>-<instance>/<folders>/<SOURCE EXT>/original/<stem><ext>', () => {
+    setWorkDirCaseInsensitive(false);
+    expect(derivedPath(ctx, 'share', 'a1', { relpath: 'DCIM/100CANON/IMG_0001.JPG' }, '.jpg')).toBe(under('share-a1', 'DCIM', '100CANON', 'JPG', 'original', 'IMG_0001.jpg'));
+    expect(derivedPath(ctx, 'share', 'a2', { relpath: 'DCIM/100CANON/IMG_0001.JPG', variant: 'share' }, '.jpg')).toBe(under('share-a2', 'DCIM', '100CANON', 'JPG', 'share', 'IMG_0001.jpg'));
+  });
+
+  it('still hashes a folder with a replaced character, whatever the mode (C4-02), and keeps DCIM/IMG.JPG and dcim/img.jpg apart', () => {
+    setWorkDirCaseInsensitive(false);
+    expect(path.relative(ctx.workDir, derivedPath(ctx, 'share', 'a', { relpath: 'Mon été/X.JPG' }, '.jpg')).split(path.sep)[1]).toBe(`Mon_t_${tilde('Mon été')}`);
+    expect(derivedPath(ctx, 'share', 'a', { relpath: 'DCIM/IMG.JPG' }, '.jpg')).not.toBe(derivedPath(ctx, 'share', 'a', { relpath: 'dcim/img.jpg' }, '.jpg'));
+  });
+});
+
 describe('derivedPath', () => {
+  // These run on a work dir that ignores case (R786); the sensitive mode has its own block above.
+  beforeEach(() => {
+    setWorkDirCaseInsensitive(true);
+  });
+
   it('puts an original source at <type>-<instance>/<folders>/<SOURCE EXT>/original/<stem folder>/<stem><ext>', () => {
     expect(derivedPath(ctx, 'share', 'a1', { relpath: 'DCIM/100CANON/IMG_0001.JPG' }, '.jpg')).toBe(
       under('share-a1', upperFolder('DCIM'), upperFolder('100CANON'), 'JPG', 'original', tilde('IMG_0001'), 'IMG_0001.jpg'),
@@ -131,7 +154,7 @@ describe('derivedPath', () => {
     const named = derivedPath(ctx, 'metadata', 'a', { relpath: 'D/README.noext' }, '.xmp');
     const upper = derivedPath(ctx, 'metadata', 'a', { relpath: 'D/README.NOEXT' }, '.xmp');
     expect(new Set([bare, named, upper].map((p) => p.toLowerCase())).size).toBe(3);
-    expect(path.basename(path.dirname(path.dirname(path.dirname(bare))))).toBe('@none');
+    expect(path.relative(ctx.workDir, bare).split(path.sep)).toContain('@none');
   });
 
   it('falls back to a stem of "file" for an empty relpath', () => {

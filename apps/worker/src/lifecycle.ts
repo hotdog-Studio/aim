@@ -8,6 +8,7 @@ import type { Db } from '@aim/core/db';
 import { counterColumns, countsFromRows } from './counters.ts';
 import { messageOf } from './errors.ts';
 import { emptyDir } from './fsutil.ts';
+import { setWorkDirCaseInsensitive } from './transforms/paths.ts';
 import { isPartFile } from './hash.ts';
 import { DAY_MS, trueWithin } from './timing.ts';
 
@@ -63,6 +64,32 @@ export function markInterruptedJobs(db: Db, now: Date = new Date()): number[] {
 /** Removes every per-job work dir left behind by a crash; a missing `work` dir is fine. */
 export function cleanWorkDirs(configDir: string): Promise<void> {
   return emptyDir(path.join(configDir, 'work'));
+}
+
+/**
+ * Probes once whether the work dir's file system ignores case (R786) and tells the work-path builder: a file with upper-case letters in its
+ * name is created under `<configDir>/work` and looked up by its lower-cased name. Only on such a file system do a cased folder or stem
+ * get a hash in the work path (`paths.ts`); everywhere else the work path keeps its cased names, which restic snapshots and the job UI
+ * show. A probe that cannot run leaves the case-sensitive default. Returns the answer.
+ */
+export async function detectWorkDirCase(configDir: string, log: (line: string) => void): Promise<boolean> {
+  const work = path.join(configDir, 'work');
+  const probe = path.join(work, `.AIM-Case-Probe-${process.pid}-${Date.now()}`);
+  try {
+    await fs.promises.mkdir(work, { recursive: true });
+    await fs.promises.writeFile(probe, '');
+    const insensitive = await fs.promises.stat(path.join(work, path.basename(probe).toLowerCase())).then(
+      () => true,
+      () => false,
+    );
+    setWorkDirCaseInsensitive(insensitive);
+    return insensitive;
+  } catch (e) {
+    log(`Could not probe the work folder for case sensitivity, assuming it is case sensitive: ${messageOf(e)}`);
+    return false;
+  } finally {
+    await fs.promises.rm(probe, { force: true }).catch(() => undefined);
+  }
 }
 
 /**

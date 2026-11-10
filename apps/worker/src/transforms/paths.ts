@@ -5,6 +5,22 @@ import type { ExportContext, MediaFile } from '@aim/core/plugins';
 /** The most bytes a path segment may hold (the Global Constraints' path-safety cap; file systems allow 255). */
 const MAX_SEGMENT_BYTES = 240;
 
+/**
+ * Whether the work dir's file system ignores case (R786): the worker probes it once at start-up (`detectWorkDirCase`, lifecycle.ts) and
+ * sets it here; a test sets it to drive both modes. Only then does a cased folder or stem get a hash of its own (R775, R784): on a
+ * case-sensitive file system, which every ordinary Linux install has, the work path keeps its cased names, which restic snapshots,
+ * the job UI and the manifest show. Starts case-sensitive.
+ */
+let caseInsensitive = false;
+
+/** Sets the mode `derivedPath` works in. */
+export function setWorkDirCaseInsensitive(value: boolean): void {
+  caseInsensitive = value;
+}
+
+/** The mode `derivedPath` works in. */
+export const isWorkDirCaseInsensitive = (): boolean => caseInsensitive;
+
 /** A path segment safe inside the work dir. */
 export const slug = (text: string): string => text.replaceAll(/[^\w.-]+/g, '_');
 
@@ -20,13 +36,13 @@ const hashed = (clean: string, text: string): string => {
 /**
  * An INJECTIVE path segment for a folder name that came from a card (C4-02, R775): `slug` is lossy (`Zoë` and `Zoé` are both `Zo_`,
  * every all-CJK name is `_`), and the work dir may sit on a file system that ignores case (`DCIM` and `dcim` are one folder there). So a
- * segment that had a character replaced, holds an upper-case ASCII letter or is over 240 bytes also carries `~` and 8 hex digits of the
+ * segment that had a character replaced, is over 240 bytes or (only on a work dir that ignores case, R786) holds an upper-case ASCII letter also carries `~` and 8 hex digits of the
  * original text (the slug is cut so the whole stays within 240 bytes). `~` is outside the kept set, so a name that was already clean
  * can never read as a hashed one. A lower-case clean name is written as it is.
  */
 export function safeSegment(text: string): string {
   const clean = slug(text);
-  return clean === text && clean.length <= MAX_SEGMENT_BYTES && !/[A-Z]/.test(clean) ? clean : hashed(clean, text);
+  return clean === text && clean.length <= MAX_SEGMENT_BYTES && !(caseInsensitive && /[A-Z]/.test(clean)) ? clean : hashed(clean, text);
 }
 
 /** A relpath's folders (no empty, `.` or `..` parts, so nothing climbs out of the work dir), its stem and its extension (no dot). */
@@ -85,8 +101,8 @@ function cutBytes(text: string, bytes: number): string {
 /**
  * The file name a derived file gets, and a folder in front of it when needed. The name stays `<stem><ext>` (the exporters and the
  * Immich CLI name the asset by it, and editing software relinks by it) unless it passes 240 bytes: then the stem is cut on a code-point
- * boundary and ends in the hash suffix of the whole stem, extension included in the budget. A stem with a cased letter (R775: two stems
- * that differ only in case are one file on a file system that ignores case) goes in a folder named by the hash suffix of the stem, so
+ * boundary and ends in the hash suffix of the whole stem, extension included in the budget. On a work dir whose file system ignores case (R786) a stem
+ * with a cased letter (R775: two stems that differ only in case are one file there) goes in a folder named by the hash suffix of the stem, so
  * its own name is not changed.
  */
 function stemParts(stem: string, ext: string): { folder: string[]; name: string } {
@@ -95,7 +111,7 @@ function stemParts(stem: string, ext: string): { folder: string[]; name: string 
     const room = Math.max(0, MAX_SEGMENT_BYTES - Buffer.byteLength(ext) - suffix.length);
     return { folder: [], name: `${cutBytes(stem, room)}${suffix}${ext}` };
   }
-  return { folder: stem === stem.toLowerCase() ? [] : [hashSuffix(stem)], name: `${stem}${ext}` };
+  return { folder: caseInsensitive && stem !== stem.toLowerCase() ? [hashSuffix(stem)] : [], name: `${stem}${ext}` };
 }
 
 export function derivedPath(ctx: Pick<ExportContext, 'workDir'>, typeId: string, instanceId: string, file: Pick<MediaFile, 'relpath' | 'variant'>, ext: string): string {

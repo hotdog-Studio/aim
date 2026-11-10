@@ -509,9 +509,9 @@ describe('outputs and failures', () => {
     const second = await copyOf(file);
     expect(first.path).toBe(second.path);
     expect(first.path).toBe(derivedPath(ctx, 'share', 'share-1', { relpath: file.relpath }, '.jpg'));
-    // The folders hold upper-case letters (R775), so each carries a hash; the file keeps its own name.
+    // Whatever the work dir's case mode (R786), the instance leads, the variant follows the folders and the file keeps its own name.
     const parts = path.relative(ctx.workDir, first.path!).split(path.sep);
-    expect([parts[0], parts.at(-3), parts.at(-1)]).toEqual(['share-share-1', 'original', 'IMG_0007.jpg']);
+    expect([parts[0], parts.includes('original'), parts.at(-1)]).toEqual(['share-share-1', true, 'IMG_0007.jpg']);
     expect(first.size).toBe((await stat(first.path!)).size);
   });
 
@@ -520,7 +520,7 @@ describe('outputs and failures', () => {
     const fromOriginal = await copyOf(file);
     const fromDerived = await copyOf({ ...file, variant: 'share' });
     expect(fromDerived.path).toBe(derivedPath(ctx, 'share', 'share-1', { relpath: file.relpath, variant: 'share' }, '.jpg'));
-    expect(path.relative(ctx.workDir, fromDerived.path!).split(path.sep).at(-3)).toBe('share');
+    expect(path.relative(ctx.workDir, fromDerived.path!).split(path.sep)).toContain('share');
     expect(fromDerived.path).not.toBe(fromOriginal.path);
   });
 
