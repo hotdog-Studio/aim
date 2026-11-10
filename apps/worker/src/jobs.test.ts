@@ -1,3 +1,5 @@
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { jobs, migrateDb, openDb, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
@@ -5,6 +7,7 @@ import type { AimEvent, JobStatus } from '@aim/core/events';
 import type { NotifyEvent } from '@aim/core/notifications';
 import { Bus } from './bus.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
+import { DestinationClaims, claimKey, claimedCount } from './exporters/claims.ts';
 import { CancelToken, JobQueue, cancelOutcome } from './jobs.ts';
 import type { QueuedJob } from './jobs.ts';
 import { INTERRUPTED, failUnfinished } from './lifecycle.ts';
@@ -526,4 +529,51 @@ describe('JobQueue cancel reasons and safety net', () => {
     started[1]?.();
     await queue.drain();
   });
+});
+
+describe('JobQueue holds the destinations a job claims until the job has ended (R791)', () => {
+  const DEST = path.join(tmpdir(), 'aim-r791', '2026', 'IMG_0001.JPG');
+
+  type Ending = 'success' | 'failed' | 'cancelled' | 'a rejected run' | 'a failing onFinished';
+
+  /**
+   * One job whose run claims `DEST` as an exporter does and ends its export (`release()`), then ends as `ending` says. Resolves with
+   * whether another job saw `DEST` held at the job's end hook (`onFinished`, where the after-import step runs) and once it has ended.
+   */
+  async function oneJob(ending: Ending): Promise<{ atStep: boolean; after: boolean; left: number }> {
+    const db: Db = openDb(':memory:');
+    migrateDb(db);
+    db.insert(volumes).values({ id: 'v1' }).run();
+    const other = new DestinationClaims(claimKey, new AbortController().signal);
+    let atStep = false;
+    let cancel: () => Promise<void> = () => Promise.resolve();
+    const queue = new JobQueue({
+      db,
+      bus: new Bus(),
+      maxConcurrent: () => 1,
+      run: async (_job, token) => {
+        const claims = new DestinationClaims(claimKey, token.signal);
+        claims.tryClaim(DEST);
+        claims.release();
+        if (ending === 'cancelled') await cancel();
+        if (ending === 'a rejected run') throw new Error('disk on fire');
+        return ending === 'failed' || ending === 'cancelled' ? ending : 'success';
+      },
+      onFinished: async () => {
+        atStep = other.isClaimed(DEST);
+        if (ending === 'a failing onFinished') throw new Error('step down');
+      },
+    });
+    const id = await queue.enqueue('v1', 'auto');
+    cancel = () => queue.cancel(id);
+    await queue.drain();
+    return { atStep, after: other.isClaimed(DEST), left: claimedCount() };
+  }
+
+  it.each<Ending>(['success', 'failed', 'cancelled', 'a rejected run', 'a failing onFinished'])(
+    'keeps the claim through the job end hook and gives it back after %s',
+    async (ending) => {
+      expect(await oneJob(ending)).toEqual({ atStep: true, after: false, left: 0 });
+    },
+  );
 });

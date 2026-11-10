@@ -1,24 +1,31 @@
 import path from 'node:path';
 
 /**
- * Destinations that a folder or rclone export in this process is writing or has produced (R38),
- * shared by every export so two jobs never pick one path. Another process writing the same root
- * is out of scope (one worker per container); the exclusive placement in `hashingCopy` still
- * keeps its files from being replaced.
+ * Destinations that a folder or rclone export in this process is writing or has produced (R38), by registry key, with their holder:
+ * the job (its signal) for an export that knows its job, else the export's own claims. Shared by every export so two jobs never pick
+ * one path. Another process writing the same root is out of scope (one worker per container); the exclusive placement in
+ * `hashingCopy` still keeps its files from being replaced.
  */
-const held = new Set<string>();
+const held = new Map<string, object>();
 
 /**
- * What the exports of each job claimed and have given back (R789), keyed by the job's cancel signal (`ExportContext.signal`: one per
- * job, shared by the contexts of its instances), so the record goes with the job. The instances of a job run in turn: a later one
- * never replaces what an earlier one placed (two Folder instances on one root under collision overwrite).
+ * The jobs whose claims are held until the JOB has ended, its after-import step included (R791): the job queue registers each job it
+ * runs. Until then no other job writes where this one placed a file, so the step never acts on a done row whose bytes another job
+ * replaced. The claims of a job nobody registered (an exporter's own test, a drop-in's own context) go when its export ends.
  */
-const jobClaims = new WeakMap<object, Set<string>>();
+const holding = new WeakSet<object>();
+
+/**
+ * Every key an export of each job claimed (R789), keyed by the job's cancel signal (`ExportContext.signal`: one per job, shared by
+ * the contexts of its instances), so the record goes with the job. The instances of a job run in turn: a later one never replaces
+ * what an earlier one placed (two Folder instances on one root under collision overwrite).
+ */
+const jobKeys = new WeakMap<object, Set<string>>();
 
 /**
  * The registry key of a destination: case-folded on EVERY platform (R789). The worker runs on Linux, but its destination may ignore
- * case (an exFAT or NTFS drive, an SMB share), so two names of one job that differ only in case may be one file: the second takes
- * `_n`. A false match costs a `_n` on a destination that keeps case; a missed one lets a replacing copy remove a file already reported done.
+ * case (an exFAT or NTFS drive, an SMB share), so two names that differ only in case may be one file: the second takes `_n`. A false
+ * match costs a `_n` on a destination that keeps case; a missed one lets a replacing copy remove a file already reported done.
  */
 export function foldCase(key: string): string {
   return key.toLowerCase();
@@ -29,51 +36,90 @@ export function claimKey(p: string): string {
   return foldCase(path.resolve(p));
 }
 
-/** The claims of one `export()` call; `release()` gives them all back when the call ends. */
+/** Keeps every claim of the job `job` (its signal) held until `releaseJobClaims(job)` (R791): the job queue calls it when the job starts. */
+export function holdClaimsUntilJobEnds(job: object): void {
+  holding.add(job);
+}
+
+/** Gives back every claim of the job `job` (R791): the job queue calls it once the job has ended, its after-import step included, however it ended. */
+export function releaseJobClaims(job: object): void {
+  holding.delete(job);
+  for (const key of jobKeys.get(job) ?? []) {
+    if (held.get(key) === job) held.delete(key);
+  }
+}
+
+/** The claims of one `export()` call; `release()` gives them back when the call ends, or leaves them to the job (R791). */
 export class DestinationClaims {
   private readonly mine = new Set<string>();
   private readonly keyOf: (p: string) => string;
-  /** What earlier exports of this job claimed (`jobClaims`); undefined for a context without a job signal. */
-  private readonly earlier: Set<string> | undefined;
+  private readonly job: object | undefined;
+  /** Who holds this export's claims in the registry: its job, else the export itself. */
+  private readonly holder: object;
+  /** Every key an export of this job claimed (`jobKeys`); undefined for a context without a job signal. */
+  private readonly ofJob: Set<string> | undefined;
 
   /**
-   * `keyOf` maps a destination to its registry key; folder paths (`claimKey`) by default. `job` is the job's signal: the claims
-   * this export gives back stay known to the job's later exports (`claimedEarlierInJob`).
+   * `keyOf` maps a destination to its registry key; folder paths (`claimKey`) by default. `job` is the job's signal: what an earlier
+   * export of the job claimed is known to this one (`claimedEarlierInJob`), and a job the queue registered keeps its claims to its end.
    */
   constructor(keyOf: (p: string) => string = claimKey, job?: object) {
     this.keyOf = keyOf;
+    this.job = job;
+    this.holder = job ?? this;
     if (job === undefined) return;
-    let earlier = jobClaims.get(job);
-    if (earlier === undefined) {
-      earlier = new Set();
-      jobClaims.set(job, earlier);
+    let keys = jobKeys.get(job);
+    if (keys === undefined) {
+      keys = new Set();
+      jobKeys.set(job, keys);
     }
-    this.earlier = earlier;
+    this.ofJob = keys;
   }
 
-  /** Whether any export in the process, this one included, holds `p`. */
+  /** Whether `p` is held against this export: by this export, or by another export of another job. An earlier export of this job's claim is not (the disk decides, `claimedEarlierInJob`). */
   isClaimed(p: string): boolean {
-    return held.has(this.keyOf(p));
+    const key = this.keyOf(p);
+    const by = held.get(key);
+    return by !== undefined && (by !== this.holder || this.mine.has(key));
   }
 
   /** Whether an earlier export of this job (another instance, which has ended) claimed `p` (R789). */
   claimedEarlierInJob(p: string): boolean {
-    return this.earlier?.has(this.keyOf(p)) === true;
+    const key = this.keyOf(p);
+    return this.ofJob?.has(key) === true && !this.mine.has(key);
   }
 
-  /** Takes `p` for this export; false when some export already holds it. */
+  /** Takes `p` for this export; false when it is claimed against it (`isClaimed`). */
   tryClaim(p: string): boolean {
-    const key = this.keyOf(p);
-    if (held.has(key)) return false;
-    held.add(key);
-    this.mine.add(key);
+    if (this.isClaimed(p)) return false;
+    this.take(this.keyOf(p));
     return true;
   }
 
+  /**
+   * Takes `p` (a sidecar's name) unless another job, or an export of no job, holds it (R791); one this export or its job holds is
+   * shared, since the exporter's own rules settle two sidecars of one job. False when another holds it: the name is not written.
+   */
+  claimShared(p: string): boolean {
+    const key = this.keyOf(p);
+    const by = held.get(key);
+    if (by !== undefined && by !== this.holder) return false;
+    this.take(key);
+    return true;
+  }
+
+  private take(key: string): void {
+    held.set(key, this.holder);
+    this.mine.add(key);
+    this.ofJob?.add(key);
+  }
+
+  /** The end of the export: its claims stay with a job the queue registered (R791), and are given back otherwise. */
   release(): void {
-    for (const key of this.mine) {
-      held.delete(key);
-      this.earlier?.add(key);
+    if (this.job === undefined || !holding.has(this.job)) {
+      for (const key of this.mine) {
+        if (held.get(key) === this.holder) held.delete(key);
+      }
     }
     this.mine.clear();
   }

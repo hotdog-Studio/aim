@@ -5,6 +5,7 @@ import type { JobStatus, JobView } from '@aim/core/events';
 import type { NotifyEvent, NotifyEventName } from '@aim/core/notifications';
 import type { Bus } from './bus.ts';
 import { ConflictError, NotFoundError, messageOf } from './errors.ts';
+import { holdClaimsUntilJobEnds, releaseJobClaims } from './exporters/claims.ts';
 
 export interface QueuedJob {
   id: number;
@@ -298,7 +299,25 @@ export class JobQueue {
   private async start(job: QueuedJob): Promise<void> {
     const token = new CancelToken();
     this.active.set(job.id, { job, token });
+    // The destinations the job's exports claim stay held until it has ended, its after-import step (in `onFinished`) included, so a job
+    // running beside it never replaces a file it reported done (R791). Given back however the job ends; a crash ends the process and them.
+    holdClaimsUntilJobEnds(token.signal);
     let status: JobStatus;
+    try {
+      status = await this.runJob(job, token);
+      await this.finish(job, status);
+    } finally {
+      releaseJobClaims(token.signal);
+    }
+    // Off the running list before the terminal event, so isBusy() is already false for its listeners.
+    this.active.delete(job.id);
+    this.emitTerminal(job.id, status);
+    this.pump();
+    this.notifyIfIdle();
+  }
+
+  /** Marks the job running and runs it: the status it ended with, or the safety net's when `run` rejects. */
+  private async runJob(job: QueuedJob, token: CancelToken): Promise<JobStatus> {
     try {
       this.deps.db
         .update(jobs)
@@ -306,16 +325,10 @@ export class JobQueue {
         .where(eq(jobs.id, job.id))
         .run();
       this.updateStatus(job.id, 'running');
-      status = await this.deps.run(job, token);
+      return await this.deps.run(job, token);
     } catch (e) {
-      status = this.recordRejection(job, token, e);
+      return this.recordRejection(job, token, e);
     }
-    await this.finish(job, status);
-    // Off the running list before the terminal event, so isBusy() is already false for its listeners.
-    this.active.delete(job.id);
-    this.emitTerminal(job.id, status);
-    this.pump();
-    this.notifyIfIdle();
   }
 
   /**

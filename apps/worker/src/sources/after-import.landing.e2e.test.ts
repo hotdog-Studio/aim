@@ -12,6 +12,7 @@ import { fixtureCard, stageCard } from '../../../../test/helpers/cards.ts';
 import { startWorker } from '../../test/harness.ts';
 import type { TestWorker } from '../../test/harness.ts';
 import { tree } from '../../test/helpers/tree.ts';
+import { claimedCount } from '../exporters/claims.ts';
 
 const SETTLE_MS = 5000;
 const RESCAN_MS = 30_000;
@@ -113,6 +114,33 @@ const reporter: ExporterType = {
   }),
 };
 
+/**
+ * The order of two jobs that run side by side (R791), injected: the job of the volume `held` stops at the gate (its second destination,
+ * after its Folder export has reported done) until the other job reaches the gate, i.e. until the other job's Folder export has ended.
+ */
+let pairing: { held: string; reached: () => void; release: Promise<void>; let: () => void } | undefined;
+
+/** Keeps nothing (it never counts for the step) and holds one job of a pair at its turn, as `pairing` says. */
+const gate: ExporterType = {
+  pluginKind: 'exporter',
+  typeId: 'gate',
+  displayName: 'Gate',
+  config: z.object({}),
+  takes: ['photo', 'video', 'audio'],
+  create: () => ({
+    validate: async () => [],
+    export: async function* (files, ctx) {
+      if (pairing !== undefined && ctx.volume.id === pairing.held) {
+        pairing.reached();
+        await pairing.release;
+      } else {
+        pairing?.let();
+      }
+      for (const file of files) yield { file, status: 'done' as const, location: `gate://${file.relpath}` };
+    },
+  }),
+};
+
 /** A destination that keeps bytes and refuses every file while `down` is set. */
 let down = false;
 const flaky: ExporterType = {
@@ -200,6 +228,7 @@ describe('the step takes only what landed at every destination that keeps bytes 
     worker.plugins.register(flaky);
     worker.plugins.register(archive);
     worker.plugins.register(reporter);
+    worker.plugins.register(gate);
     seen.count = () => worker.db.select().from(sidecarCopies).all().length;
   }, 60_000);
 
@@ -404,5 +433,53 @@ describe('the step takes only what landed at every destination that keeps bytes 
     expect(job2).toMatchObject({ status: 'success', files_done: 1 });
     // Both instances now have the file's own bytes: the second job's step takes it.
     expect(await left(name)).toEqual([]);
+  });
+
+  it('R791: a job running beside another never overwrites a file the other reported done before its step; the step then takes an original whose bytes are there', { timeout: 60_000 }, async () => {
+    const pair = path.join(worker.configDir, 'pair');
+    configure([folder('pair', pair, { collision: 'overwrite' }), instance('gate', 'gate', 1)]);
+    const [a, b] = ['pair-a', 'pair-b'];
+    let reached!: () => void;
+    const atGate = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    let open!: () => void;
+    const release = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    pairing = { held: dropVolumeId(a), reached, release, let: open };
+    const bytes = new Map<string, Buffer>();
+    /** Stages, plugs and settles the card `name` (its clip salted apart from the other's), so its job starts. */
+    const start = async (name: string): Promise<void> => {
+      cards += 1;
+      const plug = await stageCard(fixtureCard('nodcim'), path.join(dropDir, name), async (dir) => {
+        await salted(dir);
+        bytes.set(name, await readFile(path.join(dir, 'REC001.MP4')));
+      });
+      await plug();
+      await walk();
+      const patched = await worker.send('PATCH', `/volumes/${dropVolumeId(name)}`, { rules: { after_import: 'delete' } });
+      expect(patched.status, await patched.clone().text()).toBe(200);
+      await settle();
+    };
+    try {
+      // The first job places the clip and reports it done, then waits at the gate; the second job runs its Folder export meanwhile.
+      await start(a);
+      await atGate;
+      await start(b);
+      const jobB = await worker.finishedJob(dropVolumeId(b), 1);
+      const jobA = await worker.finishedJob(dropVolumeId(a), 1);
+      expect([jobA.status, jobB.status]).toEqual(['success', 'success']);
+    } finally {
+      pairing = undefined;
+      open();
+    }
+    // The first job's done row still holds its own bytes at its step, so taking its original was right; the second job's clip took _1.
+    const day = path.join(pair, '2026', '2026-10-23');
+    expect(await readFile(path.join(day, 'REC001.MP4'))).toEqual(bytes.get(a));
+    expect(await readFile(path.join(day, 'REC001_1.MP4'))).toEqual(bytes.get(b));
+    expect([await left(a), await left(b)]).toEqual([[], []]);
+    // Both jobs have ended: every claim is given back.
+    expect(claimedCount()).toBe(0);
   });
 });

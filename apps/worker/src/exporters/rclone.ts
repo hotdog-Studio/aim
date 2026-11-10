@@ -75,6 +75,8 @@ const RCLONE = 'rclone';
 export const NOT_INSTALLED = 'rclone is not installed';
 export const NO_RCD = 'No rclone rcd is set up in this process';
 const CANCELLED = 'Cancelled';
+/** Why a sidecar name was not written: another import running now holds it (R791). */
+const HELD_ELSEWHERE = 'is held by another import running now';
 const COPY_FAILED = 'rclone copy failed';
 const PATH_MISSING = 'Path does not exist yet';
 /** `job/status` is polled at once, then after 50, 100, 200 and 400 ms, then every 500 ms. */
@@ -260,7 +262,7 @@ class RcloneExport {
   private readonly jobs = new Map<number, InFlight>();
   /** Each job's `job/stop`, sent at most once, and whether it landed. */
   private readonly stops = new Map<number, Promise<boolean>>();
-  private readonly claims = new DestinationClaims(claimKeyOf);
+  private readonly claims: DestinationClaims;
   /**
    * The remotes a sidecar (the card's or a transform's) claimed this run (lower-cased), across all files and their parallel transfers. A claim is
    * taken in one synchronous step before the name is probed, so two files cannot both see it free and both write, and it is a promise of the
@@ -284,6 +286,8 @@ class RcloneExport {
     this.rcd = rcd;
     this.limit = pLimit(cfg.transfers);
     this.dstFs = fsOf(cfg);
+    // Keyed by the job's signal: the job queue keeps the names it claims until the job has ended (R791).
+    this.claims = new DestinationClaims(claimKeyOf, ctx.signal);
   }
 
   /** Every file's result as it lands; every file fails when rcd or the destination cannot be reached. */
@@ -406,6 +410,8 @@ class RcloneExport {
       const placed = await this.placeSidecar(named, source.size, false, path.basename(from), (dst) => this.copySidecarFile(source.path, dst));
       if (placed === 'claimed') {
         this.ctx.log('info', `Sidecar ${path.basename(from)} made for ${file.relpath} not copied: ${named} was already placed for another file of this job`);
+      } else if (placed === 'held') {
+        this.ctx.log('info', `Sidecar ${path.basename(from)} made for ${file.relpath} not copied: ${named} ${HELD_ELSEWHERE}`);
       } else if (placed === 'left') {
         this.ctx.log('info', `Sidecar ${path.basename(from)} made for ${file.relpath}: ${named} already holds a file of the same size, left as it is`);
       }
@@ -440,6 +446,7 @@ class RcloneExport {
     // An essential file whose name another file of a different size holds, or another sidecar claimed, takes the next free `_n`, as the clip does (M9).
     const placed = await this.placeSidecar(named, from.size, isEssentialSidecar(relpath), relpath, (dst) => this.copySidecarFile(from.path, dst));
     if (placed === 'claimed') this.ctx.log('info', `Sidecar ${relpath} not copied: ${named} was already claimed by another sidecar of this job`);
+    if (placed === 'held') this.ctx.log('info', `Sidecar ${relpath} not copied: ${named} ${HELD_ELSEWHERE}`);
     return placed === 'placed';
   }
 
@@ -472,14 +479,17 @@ class RcloneExport {
    * Puts one sidecar of `size` bytes at `named` through `copy`, or at the next free `_n` for an `essential` one: the name is claimed before it is
    * probed, so nothing of this run is overwritten. A name another sidecar of the run holds, or a file of another size or a folder holds on the
    * remote, is refused for an optional sidecar (`claimed`, or a `SidecarProblem` naming the file) and skipped for an essential one. A file of the
-   * same size already there is left as it is (`left`).
+   * same size already there is left as it is (`left`). A name another import running now holds (R791) is never written either: refused for
+   * an optional sidecar (`held`), skipped for an essential one.
    */
-  private async placeSidecar(named: string, size: number, essential: boolean, label: string, copy: (dst: string) => Promise<void>): Promise<'placed' | 'left' | 'claimed'> {
+  private async placeSidecar(named: string, size: number, essential: boolean, label: string, copy: (dst: string) => Promise<void>): Promise<'placed' | 'left' | 'claimed' | 'held'> {
     for (let n = 0; ; n += 1) {
       const candidate = n === 0 ? named : withSuffix(named, n);
       const claim = await this.claimSidecarName(candidate, label); // NOSONAR S9382 the names are tried in turn, each after the one before was refused
-      if (claim === undefined) {
-        if (!essential) return 'claimed';
+      const elsewhere = claim !== undefined && !this.claims.claimShared(locationOf(this.dstFs, candidate));
+      if (elsewhere) claim.settle(false);
+      if (claim === undefined || elsewhere) {
+        if (!essential) return elsewhere ? 'held' : 'claimed';
       } else {
         try {
           const found = await this.rcd.stat(this.dstFs, candidate); // NOSONAR S9382 in turn

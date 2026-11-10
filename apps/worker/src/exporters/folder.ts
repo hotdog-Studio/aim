@@ -323,6 +323,8 @@ interface SidecarHow {
   readonly essential: boolean;
   /** The sidecar is linked into place, as its clip was (Task 138, R706); a copy otherwise. */
   readonly link: boolean;
+  /** Claims a name in the process registry (`DestinationClaims.claimShared`): false when another import running now holds it (R791). */
+  readonly claim: (name: string) => boolean;
 }
 
 /** Where a sidecar of `size` bytes goes, and whether it is there already (a retry finds a copy that landed). */
@@ -331,25 +333,32 @@ type SidecarTarget = { path: string; present: boolean };
 /**
  * The name a sidecar takes (M9). A free name, or one a replacing copy overwrites, as it is. A name held by a file of another
  * size: for an essential file the clip's `_n` fallback (`firstFreeSidecarName`), else an error naming the file. Held by a
- * file of the same size, a retry leaves it, and a first copy is refused: it may be another card's.
+ * file of the same size, a retry leaves it, and a first copy is refused: it may be another card's. A name another import running now
+ * holds (its clip, or a sidecar it placed and recorded) is never written, replacing or not, until that import has ended (R791): an
+ * essential file takes `_n`, any other is refused.
  */
 async function sidecarTarget(to: string, size: number, how: SidecarHow): Promise<SidecarTarget> {
+  if (!how.claim(to)) {
+    if (!how.essential) throw new Error(`${path.basename(to)} is held by another import running now`);
+    return firstFreeSidecarName(to, size, how, 1);
+  }
   const held = how.place === 'replace' ? undefined : await statOrUndefined(to);
   if (held === undefined) return { path: to, present: false };
   if (how.again && held.size === size) return { path: to, present: true };
   if (held.size === size) throw new Error(`${path.basename(to)} is already there; not overwritten`);
   if (!how.essential) throw new Error(`${path.basename(to)} already holds a different file`);
-  return firstFreeSidecarName(to, size, how.again, 1);
+  return firstFreeSidecarName(to, size, how, 1);
 }
 
-/** `_1`, `_2`, …: the first name that is free, or (a retry) holds the copy that landed there before. */
-async function firstFreeSidecarName(to: string, size: number, again: boolean, n: number): Promise<SidecarTarget> {
+/** `_1`, `_2`, …: the first name no other running import holds that is free, or (a retry) holds the copy that landed there before. */
+async function firstFreeSidecarName(to: string, size: number, how: SidecarHow, n: number): Promise<SidecarTarget> {
   if (n > SIDECAR_SUFFIXES) throw new Error(`${path.basename(to)} and its _1 to _${SIDECAR_SUFFIXES} names already hold different files`);
   const candidate = withSuffix(to, n);
+  if (!how.claim(candidate)) return firstFreeSidecarName(to, size, how, n + 1);
   const held = await statOrUndefined(candidate);
   if (held === undefined) return { path: candidate, present: false };
-  if (again && held.size === size) return { path: candidate, present: true };
-  return firstFreeSidecarName(to, size, again, n + 1);
+  if (how.again && held.size === size) return { path: candidate, present: true };
+  return firstFreeSidecarName(to, size, how, n + 1);
 }
 
 /** Fills in hashes the file does not carry yet; a known checksum is compared, never replaced. */
@@ -432,6 +441,9 @@ class FolderExport {
   release(): void {
     this.claims.release();
   }
+
+  /** A sidecar's name, claimed for this job (R791): shared with the job's own sidecars, refused while another import holds it. */
+  private readonly claimSidecar = (name: string): boolean => this.claims.claimShared(name);
 
   /** Never throws: any per-file error becomes a `failed` result; a source read error says so. */
   async exportFile(file: MediaFile): Promise<FileResult> {
@@ -750,7 +762,7 @@ class FolderExport {
     }
     this.derivedPlaced.add(claim);
     try {
-      const how: SidecarHow = { place: at.place, verify: this.cfg.verify !== 'off', again, essential: false, link: false };
+      const how: SidecarHow = { place: at.place, verify: this.cfg.verify !== 'off', again, essential: false, link: false, claim: this.claimSidecar };
       const { path: landedAt } = await copySidecarFrom(from, to, how);
       this.sidecarCopies?.set(landedAt, at.file);
     } catch (err) {
@@ -772,7 +784,7 @@ class FolderExport {
     const clip = { relpath: at.file.relpath, path: at.src, sourcePath: at.file.sourcePath };
     const essential = isEssentialSidecar(relpath);
     try {
-      const how: SidecarHow = { place: at.place, verify: this.cfg.verify !== 'off' && essential, again, essential, link: at.linked };
+      const how: SidecarHow = { place: at.place, verify: this.cfg.verify !== 'off' && essential, again, essential, link: at.linked, claim: this.claimSidecar };
       let landedAt = to;
       let wasPlaced = false;
       await firstPresent(sidecarSources(clip, relpath), async (from) => {

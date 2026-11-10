@@ -12,7 +12,7 @@ import { freeBytes, isMountpoint } from '../fsutil.ts';
 import { hashFile } from '../hash.ts';
 import { commandExists, run } from '../sys.ts';
 import { appendGeneration, c4Of } from './ascmhl.ts';
-import { claimedCount } from './claims.ts';
+import { claimedCount, holdClaimsUntilJobEnds, releaseJobClaims } from './claims.ts';
 import { writeProofs } from './folder-ascmhl.ts';
 import { AppSettingsSchema } from '@aim/core/settings';
 import { CONFIG_DIR_REFUSED, FolderConfigSchema, SKIP_COLLISION_ERROR, cardRootOf, folderExporter, folderRoots, withSuffix } from './folder.ts';
@@ -362,6 +362,57 @@ describe('export', () => {
       const [result] = await runExport({ collision: 'overwrite' }, [await cardFile(ARW, 'new, longer')], context({ jobId: 2 }));
       expect(result).toMatchObject({ status: 'done', location: dated('DSC04512.ARW') });
       expect(await text(dated('DSC04512.ARW'))).toBe('new, longer');
+    });
+  });
+
+  describe('a job running beside another never writes where the other placed a file until it has ended (R791)', () => {
+    /** A job the queue runs: its claims are held until `end()` (the job queue's end of the job, after its after-import step). */
+    const running: Array<() => void> = [];
+    // A case that failed before its job's end must not leave the claims held for the cases after it.
+    afterEach(() => {
+      for (const end of running.splice(0)) end();
+    });
+
+    function runningJob(jobId: number): { ctx: TestExportContext; end: () => void } {
+      const ctx = context({ jobId });
+      holdClaimsUntilJobEnds(ctx.signal!);
+      const end = (): void => releaseJobClaims(ctx.signal!);
+      running.push(end);
+      return { ctx, end };
+    }
+
+    it('gives a second job’s file of the same name `_n` under collision overwrite while the first job runs, and replaces it once that job has ended', async () => {
+      const first = runningJob(1);
+      const [placed] = await runExport({}, [await cardFile('DCIM/100MSDCF/DSC04512.ARW', 'job one, longer')], first.ctx);
+      const [beside] = await runExport({ collision: 'overwrite' }, [await cardFile('DCIM/101MSDCF/DSC04512.ARW', 'job two')], context({ jobId: 2 }));
+      expect([placed?.status, placed?.location, beside?.status, beside?.location]).toEqual(['done', dated('DSC04512.ARW'), 'done', dated('DSC04512_1.ARW')]);
+      // At the first job's after-import step its done row still holds its own bytes.
+      expect(await text(dated('DSC04512.ARW'))).toBe('job one, longer');
+      first.end();
+      expect(claimedCount()).toBe(0);
+      const [later] = await runExport({ collision: 'overwrite' }, [await cardFile('DCIM/102MSDCF/DSC04512.ARW', 'job three')], context({ jobId: 3 }));
+      expect([later?.status, later?.location]).toEqual(['done', dated('DSC04512.ARW')]);
+    });
+
+    it('never replaces a card sidecar a running job placed, though the second job’s clip replaces a file under collision overwrite', async () => {
+      const first = runningJob(1);
+      const jpg = await cardFile('DCIM/100MSDCF/DSC04512.JPG', 'jpg', { sidecars: ['DCIM/100MSDCF/DSC04512.xmp'] });
+      await cardFile('DCIM/100MSDCF/DSC04512.xmp', '<camera one/>');
+      const [one] = await runExport({ sidecars: true }, [jpg], first.ctx);
+      expect(one?.sidecars).toEqual(['DCIM/100MSDCF/DSC04512.xmp']);
+      // Another card's RAW of the same name: its clip replaces an older file at its name, so its sidecar would be written in replace mode.
+      await mkdir(dated(), { recursive: true });
+      await writeFile(dated('DSC04512.ARW'), 'an older raw');
+      const other = path.join(dir, 'card-b');
+      const raw = await cardFile('DCIM/100MSDCF/DSC04512.ARW', 'raw two', { sidecars: ['DCIM/100MSDCF/DSC04512.xmp'] }, other);
+      await cardFile('DCIM/100MSDCF/DSC04512.xmp', '<camera two, longer/>', {}, other);
+      const ctx = context({ jobId: 2 });
+      const [two] = await runExport({ sidecars: true, collision: 'overwrite' }, [raw], ctx);
+      expect([two?.status, two?.location, two?.sidecars]).toEqual(['done', dated('DSC04512.ARW'), undefined]);
+      expect(await text(dated('DSC04512.xmp'))).toBe('<camera one/>');
+      expect(ctx.logs.some((line) => line.includes('DSC04512.xmp is held by another import running now'))).toBe(true);
+      first.end();
+      expect(claimedCount()).toBe(0);
     });
   });
 

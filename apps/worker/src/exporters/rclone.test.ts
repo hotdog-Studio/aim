@@ -19,6 +19,7 @@ import type { FsInfo, ListItem } from '../rclone/rcd.ts';
 import { SharedRcd, rcloneFlags } from '../rclone/shared.ts';
 import type { ManagedRcd } from '../rclone/shared.ts';
 import { commandExists, SysError } from '../sys.ts';
+import { claimedCount, holdClaimsUntilJobEnds, releaseJobClaims } from './claims.ts';
 import { BUILTIN_EXPORTERS } from './index.ts';
 import { RcloneConfigSchema, destFor, rcloneExporter, setCommandExists, setRcdProvider } from './rclone.ts';
 
@@ -36,6 +37,8 @@ const BASE = { remote: 'local', path: '/dst' };
 const DST_FS = 'local:/dst';
 const NO_RCD = 'No rclone rcd is set up in this process';
 const TIMEOUT = 30_000;
+/** The info line of a sidecar name another job running now holds (R791). */
+const HELD = 'is held by another import running now';
 
 let nextRowId = 1;
 const contexts: TestExportContext[] = [];
@@ -695,6 +698,31 @@ describe('sidecars through a stand-in rcd (R477)', () => {
     return onCard('PRIVATE/M4ROOT/CLIP/C0001.MP4', { sidecars: SONY, ...extra }, 1000);
   }
 
+  /** Resolves once `ctx` has logged a line holding one of `texts`, then or later: an awaited gate, never a poll (R501). */
+  function logged(ctx: TestExportContext, ...texts: string[]): Promise<void> {
+    const hit = (line: string): boolean => texts.some((t) => line.includes(t));
+    if (ctx.logs.some(hit)) return Promise.resolve();
+    const log = ctx.log;
+    return new Promise<void>((resolve) => {
+      ctx.log = (level, line) => {
+        log(level, line);
+        if (hit(line)) resolve();
+      };
+    });
+  }
+
+  /** Resolves once a copy job to a remote `which` picks has been started. */
+  function copyStarted(fake: FakeRc, which: (remote: string) => boolean): Promise<void> {
+    const real = fake.copyFile.getMockImplementation()!;
+    return new Promise<void>((resolve) => {
+      fake.copyFile.mockImplementation(async (...args) => {
+        const id = await real(...args);
+        if (which(args[3])) resolve();
+        return id;
+      });
+    });
+  }
+
   /** Each copy job after the first: the folder under the card it reads, its name, and where it lands. */
   const sidecarJobs = (fake: FakeRc): string[][] =>
     fake.copyFile.mock.calls.slice(1).map((c) => [path.relative(cardDir, c[0]).split(path.sep).join('/'), c[1], c[3]]);
@@ -774,6 +802,42 @@ describe('sidecars through a stand-in rcd (R477)', () => {
       return { raw, jpg, fake: installed().serve(raw, jpg, cardXmp), workDir: path.dirname(made) };
     }
 
+    /**
+     * Holds every probe (`stat`) of a name `which` picks until `open()`; `arrived(n)` resolves once `n` of them are held. Later probes,
+     * after `open()`, go straight through.
+     */
+    function holdProbes(fake: FakeRc, which: (remote: string) => boolean): { arrived(n: number): Promise<void>; open(): void } {
+      const probe = fake.stat.getMockImplementation()!;
+      const held: Array<() => void> = [];
+      const counts = new Map<number, () => void>();
+      const reached = new Map<number, Promise<void>>();
+      let opened = false;
+      const arrived = (n: number): Promise<void> => {
+        let at = reached.get(n);
+        if (at === undefined) {
+          at = held.length >= n ? Promise.resolve() : new Promise<void>((resolve) => counts.set(n, resolve));
+          reached.set(n, at);
+        }
+        return at;
+      };
+      fake.stat.mockImplementation(async (fs, remote) => {
+        if (which(remote) && !opened) {
+          await new Promise<void>((release) => {
+            held.push(release);
+            counts.get(held.length)?.();
+          });
+        }
+        return probe(fs, remote);
+      });
+      return {
+        arrived,
+        open: () => {
+          opened = true;
+          for (const release of held.splice(0)) release();
+        },
+      };
+    }
+
     /** Holds the status of every copy job `held` picks until `open()` is called. */
     function holdJobs(fake: FakeRc, held: (job: FakeJob) => boolean): { open(): void } {
       const real = fake.jobStatus.getMockImplementation()!;
@@ -788,30 +852,21 @@ describe('sidecars through a stand-in rcd (R477)', () => {
       return { open: release };
     }
 
-    const spin = async (until: () => boolean): Promise<void> => {
-      while (!until()) await new Promise<void>((resolve) => setImmediate(resolve));
-    };
 
     it.each(['card first', 'transform first'] as const)('copies one of the two to the name, and the card’s is reported only if it is the one (%s)', async (order) => {
       const { raw, jpg, fake, workDir } = await setup();
       // Every probe of the sidecar name is held until both files have reached it, or one was told to wait or was refused (its log line says so),
       // then they are released together: both would see the name free, as the race has it.
-      const held: Array<() => void> = [];
-      const probe = fake.stat.getMockImplementation()!;
-      fake.stat.mockImplementation(async (fs, remote) => {
-        if (isXmp(remote)) await new Promise<void>((release) => held.push(release));
-        return probe(fs, remote);
-      });
+      const probes = holdProbes(fake, isXmp);
       const second = order === 'card first' ? '.JPG' : '.MP4';
       const hold = holdJobs(fake, (job) => job.dst.endsWith(second));
       const ctx = context();
-      const told = (): boolean => ctx.logs.some((line) => line.includes('already placed') || line.includes('already claimed') || line.includes('waits for'));
+      const told = logged(ctx, 'already placed', 'already claimed', 'waits for');
       const run = runExport({ sidecars: true, transfers: 2 }, [raw, jpg], ctx);
-      await spin(() => held.length >= 1);
+      await probes.arrived(1);
       hold.open();
-      await spin(() => held.length >= 2 || told());
-      for (const release of held.splice(0)) release();
-      fake.stat.mockImplementation(probe);
+      await Promise.race([probes.arrived(2), told]);
+      probes.open();
       const results = await run;
       const named = fake.copyFile.mock.calls.filter((c) => isXmp(c[3]));
       expect(named).toHaveLength(1);
@@ -839,11 +894,13 @@ describe('sidecars through a stand-in rcd (R477)', () => {
       });
       const hold = holdJobs(fake, (job) => job.dst.endsWith('.JPG'));
       const ctx = context();
+      const copying = copyStarted(fake, isXmp);
+      const waiting = logged(ctx, 'waits for');
       const run = runExport({ sidecars: true, transfers: 2 }, [raw, jpg], ctx);
-      await spin(() => fake.copyFile.mock.calls.some((c) => isXmp(c[3])));
+      await copying;
       hold.open();
       // The transform's sidecar reaches the name while the card copy is in flight, and waits for its outcome.
-      await spin(() => ctx.logs.some((line) => line.includes('waits for')));
+      await waiting;
       failCard();
       const results = await run;
       const copies = fake.copyFile.mock.calls.filter((c) => isXmp(c[3])).map((c) => c[0]);
@@ -869,10 +926,12 @@ describe('sidecars through a stand-in rcd (R477)', () => {
       });
       const hold = holdJobs(fake, (job) => job.dst.endsWith('.JPG'));
       const ctx = context();
+      const copying = copyStarted(fake, isXmp);
+      const waiting = logged(ctx, 'waits for');
       const run = runExport({ sidecars: true, transfers: 2 }, [raw, jpg], ctx);
-      await spin(() => fake.copyFile.mock.calls.some((c) => isXmp(c[3])));
+      await copying;
       hold.open();
-      await spin(() => ctx.logs.some((line) => line.includes('waits for')));
+      await waiting;
       // The cancel is what ends the card copy: the waiter is released into a cancelled job.
       ctx.cancel();
       failCard();
@@ -885,15 +944,46 @@ describe('sidecars through a stand-in rcd (R477)', () => {
       const holdCard = holdJobs(fake, (job) => isXmp(job.dst) && job.size === 100);
       const holdJpg = holdJobs(fake, (job) => job.dst.endsWith('.JPG'));
       const ctx = context();
+      const copying = copyStarted(fake, isXmp);
+      const waiting = logged(ctx, 'waits for');
       const run = runExport({ sidecars: true, transfers: 2 }, [raw, jpg], ctx);
-      await spin(() => fake.copyFile.mock.calls.some((c) => isXmp(c[3])));
+      await copying;
       holdJpg.open();
-      await spin(() => ctx.logs.some((line) => line.includes('waits for')));
+      await waiting;
       holdCard.open();
       const results = await run;
       expect(fake.copyFile.mock.calls.filter((c) => isXmp(c[3]))).toHaveLength(1);
       expect(results.find((r) => r.file === raw)?.sidecars).toEqual([XMP]);
       expect(ctx.logs.some((line) => line.includes('already placed'))).toBe(true);
+    });
+
+    it('never writes a sidecar name another job running now claimed: two jobs’ sidecars of one name in parallel, one copy (R791)', async () => {
+      const xmps = ['A/PRIVATE/M4ROOT/CLIP/C0001.xmp', 'B/PRIVATE/M4ROOT/CLIP/C0001.xmp'];
+      const cardXmps = await Promise.all(xmps.map((x, i) => onCard(x, {}, 100 + 20 * i)));
+      const one = await onCard('A/PRIVATE/M4ROOT/CLIP/C0001.MP4', { sidecars: [xmps[0]!] }, 1000);
+      const two = await onCard('B/PRIVATE/M4ROOT/CLIP/C0001.JPG', { sidecars: [xmps[1]!] }, 900);
+      const fake = installed().serve(one, two, ...cardXmps);
+      // The first job is one the queue runs: its claims are held until it ends. Both jobs' probes of the name are held until both arrived or
+      // one was refused, then released together: without the claim both would see the name free and both copy, the last one winning.
+      const job = context();
+      holdClaimsUntilJobEnds(job.signal!);
+      try {
+        const probes = holdProbes(fake, isXmp);
+        const beside = context();
+        const refused = Promise.race([logged(job, HELD), logged(beside, HELD)]);
+        const runs = Promise.all([runExport({ sidecars: true }, [one], job), runExport({ sidecars: true }, [two], beside)]);
+        await probes.arrived(1);
+        await Promise.race([probes.arrived(2), refused]);
+        probes.open();
+        const [[a], [b]] = await runs;
+        expect([a?.status, b?.status]).toEqual(['done', 'done']);
+        expect(fake.copyFile.mock.calls.filter((c) => isXmp(c[3]))).toHaveLength(1);
+        // Exactly one job reports the sidecar placed: the one whose bytes are at the name.
+        expect([...(a?.sidecars ?? []), ...(b?.sidecars ?? [])]).toHaveLength(1);
+      } finally {
+        releaseJobClaims(job.signal!);
+      }
+      expect(claimedCount()).toBe(0);
     });
   });
 
