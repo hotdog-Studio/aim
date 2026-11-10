@@ -1,8 +1,9 @@
-// POST /test/reset with a drop folder (R305, R311). The drop folder is read-only to the worker, so a
-// reset cannot empty it: it deletes every row first, then forgets the drop cards with the revisions
-// they acted on and walks the folder before its poll, so whatever the folder holds then comes back as
-// a new card with a row, and nothing "Imported" survives without one. The e2e runner also empties the
-// folder before the hook (R291). The other hooks are tested beside the commands (commands.test.ts).
+// POST /test/reset with a drop folder (R305, R311). The hook never empties the drop folder (production
+// mounts it read-only by default; the e2e stack has mounted it read-write since Task 137, and the e2e
+// runner empties it before the hook, R291), so a reset leaves it as it is: it deletes every row first,
+// then forgets the drop cards with the revisions they acted on and walks the folder before its poll,
+// so whatever the folder holds then comes back as a new card with a row, and nothing "Imported"
+// survives without one. The other hooks are tested beside the commands (commands.test.ts).
 import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';

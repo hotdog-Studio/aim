@@ -315,7 +315,8 @@ export class DropFolders {
    * that never opened it counts as acting on the revision polled. A retry (`retried`, the job it
    * retries) walked nothing, so it leaves the revision acted on, and a cancelled one the stored
    * state, as they were. A success or partial runs the source's after-import step first (Task 137),
-   * and what the step left in the folder is the revision stored and acted on when nothing arrived meanwhile (R699).
+   * and what the step left in the folder is the revision stored and acted on when nothing arrived meanwhile (R703, which amends R699; R721: no file
+   * is newer than the job opened the folder with either).
    */
   async finish(device: Device, end: DropJobEnd): Promise<void> {
     const { status, retried } = end;
@@ -325,7 +326,7 @@ export class DropFolders {
     const moved = await this.afterImport(device, end, revision);
     if (moved?.cardRemoved === true) revision = undefined;
     else if (revision !== undefined && moved?.revision !== undefined) {
-      // The source vouches that nothing arrived during the job or the step (R699): the folder as it is now is what the job imported.
+      // The source vouches that nothing arrived during the job or the step (R703, R721): the folder as it is now is what the job imported.
       revision = moved.revision;
       this.followStep(device, revision);
     }

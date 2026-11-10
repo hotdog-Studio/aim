@@ -2157,7 +2157,7 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
     expect(jobLines(2)).toHaveLength(1);
   });
 
-  it("keeps the job's own revision when the source vouches for none: something arrived during the job (R699)", async () => {
+  it("keeps the job's own revision when the source vouches for none: something arrived during the job (R703)", async () => {
     const src = source('move', () => outcome({ revision: undefined }));
     const dm = await running(src);
     await dm.jobFinished(ID, 'success');

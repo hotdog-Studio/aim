@@ -2,8 +2,10 @@
 // spec passes is relative to the REPO root, where the e2e stack's binds live (`e2e/import/<root>`
 // is the container's `/import/<root>`), and must stay under `e2e/`. There is no rm or chmod: on
 // Jenkins what the stack wrote is root-owned, out of the agent user's reach. The one exception is
-// `e2e/drop`, the stack's read-only `/drop` (flow 9): only these tasks write there, as the runner's
-// user (the runner makes the folder before `up`, R290), so they may empty it too (R291). Waiting for
+// `e2e/drop`, the stack's `/drop` (flow 9; the stack has mounted it read-write since Task 137, though production's
+// default is `:ro`): these tasks write there as the runner's user (the runner makes the folder before
+// `up`, R290), so they may empty it too (R291); the stack's after-import step can write there as root (a done
+// folder), which `dropClear` removes through the stack. Waiting for
 // the stack happens here too (R207): a bounded poll sends the browser session's cookie to the
 // stack's base URL from Node, so no spec or command waits a fixed time in the browser. The nightly
 // lanes' services are driven from here as well (plan Task 60): Immich's first admin and API key,
