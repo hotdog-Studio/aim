@@ -311,6 +311,11 @@ describe('parseBlkidExport', () => {
     });
   });
 
+  it('keeps the backslash blkid writes before a space in a LABEL (undecoded: the fallback volume id depends on it)', () => {
+    const out = String.raw`LABEL=MY\ CARD` + '\nUUID=1234-ABCD\nVERSION=FAT32\nTYPE=vfat\nUSAGE=filesystem\n';
+    expect(parseBlkidExport(out)).toEqual({ fstype: 'vfat', uuid: '1234-ABCD', label: String.raw`MY\ CARD` });
+  });
+
   it('ignores other keys, blank lines and CRLF, and unquotes values', () => {
     const out = 'DEVNAME=/dev/sdb1\r\n\r\nLABEL="My Card"\r\nTYPE=exfat\r\nPARTUUID=abc\r\n';
     expect(parseBlkidExport(out)).toEqual({ fstype: 'exfat', label: 'My Card' });

@@ -100,6 +100,23 @@ describe('BlockSource.poll', () => {
     });
   });
 
+  it('reads real `blkid -p -o export` output: the extra VERSION/USAGE keys are ignored, a LABEL with a space keeps blkid escape', async () => {
+    // What blkid 2.38 prints for a FAT32 card named "MY CARD": a space is written with a backslash in the export format.
+    const real = ['DEVNAME=/dev/sdf', String.raw`LABEL=MY\ CARD`, 'UUID=1234-ABCD', 'VERSION=FAT32', 'BLOCK_SIZE=512', 'TYPE=vfat', 'USAGE=filesystem', ''].join('\n');
+    const lsblkText = fixtureText('unpartitioned-card').replace(/"label": "[^"]*"/, '"label": null');
+    const { runner } = recorder(lsblkText, real);
+    const [dev] = await new BlockSource({ run: runner, mountRoot }).poll();
+    expect(dev).toMatchObject({ id: '1234-ABCD', fstype: 'vfat', uuid: '1234-ABCD', label: String.raw`MY\ CARD` });
+  });
+
+  it('drops a candidate when blkid -p exits 2 with nothing on a device that has no filesystem', async () => {
+    const noFilesystem = JSON.stringify({
+      blockdevices: [{ name: 'sdz', path: '/dev/sdz', type: 'disk', fstype: null, label: null, uuid: null, size: 1000, rm: true, hotplug: true, tran: 'usb', mountpoints: [null] }],
+    });
+    const runner: Runner = async (cmd) => (cmd === 'lsblk' ? { stdout: noFilesystem, stderr: '', code: 0 } : { stdout: '', stderr: '', code: 2 });
+    expect(await new BlockSource({ run: runner, mountRoot }).poll()).toEqual([]);
+  });
+
   it('keeps the label-size id when blkid finds nothing but lsblk gave a fstype', async () => {
     const { runner } = recorder(fixtureText('unpartitioned-card'), '');
     const devs = await new BlockSource({ run: runner, mountRoot }).poll();

@@ -456,7 +456,7 @@ export function e2eTasks(repoRoot: string, baseUrl: string, inStack: (name: stri
     },
     async loopPlug() {
       const dev = await inLoopHelper('losetup', '--find', '--show', '--read-only', LOOP_CARD_IMAGE);
-      return { dev, uuid: await inLoopHelper('blkid', '-o', 'value', '-s', 'UUID', dev) };
+      return { dev, uuid: await inLoopHelper('blkid', '-p', '-o', 'value', '-s', 'UUID', dev) };
     },
     async loopPull(dev) {
       await inLoopHelper('losetup', '--detach', dev);
