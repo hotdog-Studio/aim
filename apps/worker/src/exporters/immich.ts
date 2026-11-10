@@ -313,10 +313,13 @@ function uploadBody(file: MediaFile): UploadBody {
   };
 }
 
-/** The URL and key checks both Immich exporters make in validate(); never contacts the server. */
+/**
+ * The URL and key checks both Immich exporters make in validate(); never contacts the server. The message never names the address: one
+ * that does not parse may still hold a password the scrub cannot find (R774); the field in Settings shows what was typed.
+ */
 export function validateImmich(cfg: ImmichConfig): Promise<string[]> {
   const problems: string[] = [];
-  if (!URL.canParse(cfg.url)) problems.push(`Immich URL does not parse: ${scrubUserinfo(cfg.url)}`);
+  if (!URL.canParse(cfg.url)) problems.push('The Immich URL does not parse');
   if (cfg.api_key.trim() === '') problems.push('The Immich API key is empty');
   return Promise.resolve(problems);
 }

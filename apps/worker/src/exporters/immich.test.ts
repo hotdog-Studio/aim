@@ -603,10 +603,18 @@ describe('validate', () => {
     const exporter = immichExporter.create('immich-test', { ...ImmichConfigSchema.parse({ url: BASE, api_key: KEY }), url: 'not a url', api_key: '  ' });
     const problems = await exporter.validate();
     expect(problems).toHaveLength(2);
-    expect(problems[0]).toContain('not a url');
-    const login = await immichExporter.create('immich-test', { ...ImmichConfigSchema.parse({ url: BASE, api_key: KEY }), url: 'http://bob:s3cret@[' }).validate();
-    expect(login.join(' ')).not.toContain('s3cret');
+    expect(problems[0]).toBe('The Immich URL does not parse');
     expect(problems[1]).toContain('API key');
+  });
+});
+
+describe('validate: a URL that does not parse is never echoed (R774)', () => {
+  it.each(['http://u:pa ss@[', 'http://u:pw#frag@[', 'http://bob:s3cret@[', 'http://u:p/q?x@['])('%s', async (url) => {
+    const exporter = immichExporter.create('immich-test', { ...ImmichConfigSchema.parse({ url: BASE, api_key: KEY }), url });
+    expect(URL.canParse(url)).toBe(false);
+    const problems = await exporter.validate();
+    expect(problems).toEqual(['The Immich URL does not parse']);
+    for (const secret of ['pa ss', 'pw', 's3cret', 'frag', 'u:p']) expect(problems.join(' ')).not.toContain(secret);
   });
 });
 

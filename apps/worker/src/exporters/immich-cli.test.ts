@@ -655,7 +655,7 @@ describe('validate', () => {
     const problems = await exporter.validate();
 
     expect(problems).toHaveLength(3);
-    expect(problems[0]).toContain('not a url');
+    expect(problems[0]).toBe('The Immich URL does not parse');
     expect(problems[1]).toContain('API key');
     expect(problems[2]).toBe('immich CLI not found on PATH');
   });
