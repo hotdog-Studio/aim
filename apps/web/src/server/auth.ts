@@ -8,6 +8,7 @@ import { count, eq, lte } from 'drizzle-orm';
 import { z } from 'zod';
 import { getDb } from './db.ts';
 import { authDisabled } from './env.ts';
+import { hostAllowed, originAllowed } from './host-guard.ts';
 
 // `Algorithm` is an ambient const enum, unusable under verbatimModuleSyntax: 2 is Algorithm.Argon2id.
 const ARGON2ID = 2 as Algorithm;
@@ -163,8 +164,29 @@ export function anonymousSession(): SessionInfo {
   return { user: { id: 0, username: 'anonymous' }, csrf: 'off', tokenHash: '', expiresAt: '', slid: false };
 }
 
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+/**
+ * With the login off (D9, R750, C5-07) every request is the anonymous session, so the request itself
+ * must say it is meant for this app: its Host is AIM_PUBLIC_URL's host (localhost when unset), and a
+ * mutation also carries an Origin that is the accepted origin. A DNS-rebinding page and a cross-site
+ * form fail one of the two. A request with no Host header is judged by its URL's host.
+ */
+function requireLoginOffOrigin(req: Request): void {
+  if (!hostAllowed(req.headers.get('host') ?? new URL(req.url).host)) throw new HttpError(403, 'Host not allowed');
+  if (!SAFE_METHODS.has(req.method.toUpperCase()) && !originAllowed(req.headers.get('origin'))) {
+    throw new HttpError(403, 'Origin not allowed');
+  }
+}
+
 export async function requireSession(req: Request): Promise<SessionInfo> {
-  const session: SessionInfo | null = authDisabled() ? anonymousSession() : await getSession(req);
+  let session: SessionInfo | null;
+  if (authDisabled()) {
+    requireLoginOffOrigin(req);
+    session = anonymousSession();
+  } else {
+    session = await getSession(req);
+  }
   if (!session) throw new HttpError(401, 'Unauthorized');
   resolved.set(req, session);
   return session;
@@ -239,4 +261,25 @@ export function envUserResets(username: string, env: Record<string, string | und
 
 export async function userCount(db: Db): Promise<number> {
   return db.select({ n: count() }).from(users).get()?.n ?? 0;
+}
+
+/**
+ * Whether the session behind `tokenHash` still exists and has not expired, without sliding it: the
+ * event stream asks while it relays (C5-01). An expired row is deleted, as a lookup by token does.
+ */
+export function sessionStillValid(tokenHash: string, now: Date = new Date()): boolean {
+  const db = getDb();
+  const row = db
+    .select({ expires_at: sessions.expires_at })
+    .from(sessions)
+    .innerJoin(users, eq(users.id, sessions.user_id))
+    .where(eq(sessions.token_hash, tokenHash))
+    .get();
+  if (!row) return false;
+  const expiresMs = Date.parse(row.expires_at);
+  if (Number.isNaN(expiresMs) || expiresMs <= now.getTime()) {
+    db.delete(sessions).where(eq(sessions.token_hash, tokenHash)).run();
+    return false;
+  }
+  return true;
 }

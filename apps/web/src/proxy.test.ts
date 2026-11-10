@@ -20,15 +20,35 @@ describe('proxy', () => {
     expect(proxy(req('aim_session=abc')).headers.get('location')).toBeNull();
   });
 
-  it('passes through under AIM_AUTH=off', () => {
+  it('passes through under AIM_AUTH=off for the accepted host', () => {
     vi.stubEnv('AIM_AUTH', 'off');
+    vi.stubEnv('AIM_PUBLIC_URL', '');
     expect(proxy(req()).headers.get('location')).toBeNull();
+    expect(proxy(req()).status).toBe(200);
+  });
+
+  // D9, R750, C5-07: a page asked for under another Host (a DNS-rebinding page, a LAN address nobody named) is refused.
+  it.each([
+    ['AIM_AUTH=off', 'AIM_AUTH', 'off'],
+    ['an empty AIM_USERNAME', 'AIM_USERNAME', ''],
+  ])('answers 403 for a foreign Host with %s, and passes the public one', async (_name, key, value) => {
+    vi.stubEnv(key, value);
+    vi.stubEnv('AIM_PUBLIC_URL', '');
+    const at = (url: string, host?: string) => new NextRequest(url, host ? { headers: { host } } : {});
+    for (const foreign of [at('http://192.168.1.20:8090/library'), at('http://localhost/library', 'rebind.evil.example')]) {
+      const res = proxy(foreign);
+      expect(res.status).toBe(403);
+      expect(await res.text()).toBe('Host not allowed');
+    }
+    vi.stubEnv('AIM_PUBLIC_URL', 'http://192.168.1.20:8090');
+    expect(proxy(at('http://192.168.1.20:8090/library')).status).toBe(200);
+    expect(proxy(at('http://localhost:8090/library')).status).toBe(403);
   });
 
   it('matches pages but not api, login, setup or assets', () => {
     const re = new RegExp(`^${config.matcher[0]}$`);
-    for (const p of ['/', '/library', '/settings/account', '/loginx', '/setup-wizard', '/faviconXico']) expect(re.test(p), p).toBe(true);
-    for (const p of ['/api/auth/login', '/api/health', '/login', '/login/', '/login/x', '/setup', '/_next/static/x.js', '/favicon.ico']) {
+    for (const p of ['/', '/library', '/settings/account', '/loginx', '/setup-wizard', '/faviconXico', '/icon.svgx', '/icons', '/library/icon.svg']) expect(re.test(p), p).toBe(true);
+    for (const p of ['/api/auth/login', '/api/health', '/login', '/login/', '/login/x', '/setup', '/_next/static/x.js', '/favicon.ico', '/icon.svg', '/icon-unread.svg']) {
       expect(re.test(p), p).toBe(false);
     }
   });
@@ -50,6 +70,10 @@ describe('proxy', () => {
       '/login?next=%2Fjobs',
       '/setup',
       '/favicon.ico',
+      // C5-03: the site icon is linked from /login and /setup, so a signed-out browser must get the SVG, not a redirect.
+      '/icon.svg',
+      '/icon.svg?0123abcd',
+      '/icon-unread.svg',
       '/_next/static/chunks/app/layout-0123abcd.js',
       '/_next/static/css/0123abcd.css',
       '/_next/static/media/font.woff2',

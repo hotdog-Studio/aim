@@ -7,6 +7,16 @@ const nextConfig: NextConfig = {
   outputFileTracingRoot: fileURLToPath(new URL('../..', import.meta.url)),
   serverExternalPackages: ['better-sqlite3', '@node-rs/argon2'],
   transpilePackages: ['@aim/core'],
+  // No page, answer or asset may be framed, in every mode (D9, C5-07).
+  headers: () => [
+    {
+      source: '/:path*',
+      headers: [
+        { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
+        { key: 'X-Frame-Options', value: 'DENY' },
+      ],
+    },
+  ],
 };
 
 export default nextConfig;

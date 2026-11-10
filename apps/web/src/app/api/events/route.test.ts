@@ -2,10 +2,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { migrateDb } from '@aim/core/db';
+import { migrateDb, sessions, users } from '@aim/core/db';
 import { startStubWorker } from '../../../../test/stub-worker.ts';
 import type { StubWorker } from '../../../../test/stub-worker.ts';
+import { SESSION_COOKIE, createSession, deleteAllSessions, deleteSession, hashToken } from '../../../server/auth.ts';
 import { getDb, resetDbForTests } from '../../../server/db.ts';
+import { SESSION_CHECK_MS, setTickerForTests } from '../../../server/event-guard.ts';
 import { resetWorkerClientForTests, workerToken } from '../../../server/worker-client.ts';
 import * as events from './route.ts';
 
@@ -19,8 +21,38 @@ async function startStub(frames: string[]): Promise<StubWorker> {
   return stub;
 }
 
-const get = (signal?: AbortSignal) =>
-  events.GET(new Request('http://localhost/api/events', signal ? { signal } : {}), { params: Promise.resolve({}) });
+const get = (signal?: AbortSignal, cookie?: string) =>
+  events.GET(
+    new Request('http://localhost/api/events', {
+      ...(signal ? { signal } : {}),
+      ...(cookie ? { headers: { cookie } } : {}),
+    }),
+    { params: Promise.resolve({}) },
+  );
+
+/** A ticker the test drives by hand: `tick()` runs the checks as the timer would every SESSION_CHECK_MS (R501). */
+function manualTicker() {
+  const checks: Array<() => void> = [];
+  let stopped = 0;
+  setTickerForTests({
+    every(ms, fn) {
+      expect(ms).toBe(SESSION_CHECK_MS);
+      checks.push(fn);
+      return () => {
+        stopped++;
+      };
+    },
+  });
+  return {
+    tick: () => checks.forEach((fn) => fn()),
+    get started() {
+      return checks.length;
+    },
+    get stopped() {
+      return stopped;
+    },
+  };
+}
 
 beforeEach(() => {
   vi.stubEnv('AIM_AUTH', 'off');
@@ -32,6 +64,7 @@ afterEach(async () => {
   stub = undefined;
   resetWorkerClientForTests();
   resetDbForTests();
+  setTickerForTests();
   vi.unstubAllEnvs();
   if (dbDir) await rm(dbDir, { recursive: true, force: true });
   dbDir = undefined;
@@ -39,6 +72,19 @@ afterEach(async () => {
 
 async function waitFor(cond: () => boolean): Promise<void> {
   for (let i = 0; i < 100 && !cond(); i++) await new Promise((r) => setTimeout(r, 20));
+}
+
+/** Lets pending promise callbacks and the event loop's I/O turn run. */
+async function settle(): Promise<void> {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+}
+
+/** Reads until the stream ends; resolves with the text that arrived. */
+async function drain(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<string> {
+  const decoder = new TextDecoder();
+  let text = '';
+  for (let r = await reader.read(); !r.done; r = await reader.read()) text += decoder.decode(r.value, { stream: true });
+  return text;
 }
 
 describe('GET /api/events', () => {
@@ -95,5 +141,120 @@ describe('GET /api/events', () => {
     const res = await get();
     expect(res.status).toBe(401);
     expect(s.calls).toEqual([]);
+  });
+
+  it('keeps the stream open across checks under AIM_AUTH=off, where the anonymous session has no row to lose', async () => {
+    const s = await startStub(['{"a":1}']);
+    const ticker = manualTicker();
+    const res = await get();
+    const reader = res.body!.getReader();
+    await reader.read();
+    let ended = false;
+    const next = reader.read().then((r) => {
+      ended = r.done;
+    });
+    ticker.tick();
+    await settle();
+    expect(ended).toBe(false);
+    expect(s.sseClosed).toBe(0);
+    await reader.cancel();
+    await next;
+  });
+
+  // C5-01: a revoked or expired session loses its stream within one ping.
+  describe('with the login on', () => {
+    let cookie: string;
+    let token: string;
+    let userId: number;
+
+    beforeEach(async () => {
+      vi.stubEnv('AIM_AUTH', '');
+      dbDir = await mkdtemp(path.join(tmpdir(), 'aim-web-events-'));
+      resetDbForTests(path.join(dbDir, 'aim.db'));
+      migrateDb(getDb());
+      userId = getDb()
+        .insert(users)
+        .values({ username: 'admin', password_hash: 'unused', created_at: new Date().toISOString() })
+        .returning({ id: users.id })
+        .get().id;
+      token = (await createSession(getDb(), userId, { remember: false })).token;
+      cookie = `${SESSION_COOKIE}=${token}`;
+    });
+
+    it('keeps relaying across checks while the session stands, and stops checking once the client cancels', async () => {
+      const s = await startStub(['{"a":1}']);
+      const ticker = manualTicker();
+      const res = await get(undefined, cookie);
+      const reader = res.body!.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: {"a":1}\n\n');
+      let ended = false;
+      const next = reader.read().then((r) => {
+      ended = r.done;
+    });
+      ticker.tick();
+      ticker.tick();
+      await settle();
+      expect(ended).toBe(false);
+      expect(s.sseClosed).toBe(0);
+      await reader.cancel();
+      await next;
+      expect(ticker.stopped).toBe(1);
+    });
+
+    it.each([
+      ['logout', () => deleteSession(getDb(), hashToken(token))],
+      ['"Log out everywhere"', () => deleteAllSessions(getDb(), userId)],
+      ['expiry', () => getDb().update(sessions).set({ expires_at: new Date(Date.now() - 1000).toISOString() }).run()],
+      ['an unparsable expiry', () => getDb().update(sessions).set({ expires_at: 'not a date' }).run()],
+    ])('ends the stream cleanly at the next check after %s, and closes the worker stream', async (_name, revoke) => {
+      const s = await startStub(['{"a":1}']);
+      const ticker = manualTicker();
+      const res = await get(undefined, cookie);
+      expect(ticker.started).toBe(1);
+      const reader = res.body!.getReader();
+      await reader.read();
+      await revoke();
+      const rest = drain(reader);
+      ticker.tick();
+      expect(await rest).toBe('');
+      await waitFor(() => s.sseClosed === 1);
+      expect(s.sseClosed).toBe(1);
+      expect(ticker.stopped).toBe(1);
+      ticker.tick(); // a late tick after the close does nothing
+      expect(ticker.stopped).toBe(1);
+    });
+
+    it("does not end another session's stream when one session is revoked", async () => {
+      await startStub(['{"a":1}']);
+      const ticker = manualTicker();
+      const other = await createSession(getDb(), userId, { remember: false });
+      const res = await get(undefined, `${SESSION_COOKIE}=${other.token}`);
+      const reader = res.body!.getReader();
+      await reader.read();
+      await deleteSession(getDb(), hashToken(token));
+      let ended = false;
+      const next = reader.read().then((r) => {
+      ended = r.done;
+    });
+      ticker.tick();
+      await settle();
+      expect(ended).toBe(false);
+      await reader.cancel();
+      await next;
+    });
+
+    it('stops checking when the client goes away', async () => {
+      const s = await startStub(['{"a":1}']);
+      const ticker = manualTicker();
+      const ac = new AbortController();
+      const res = await get(ac.signal, cookie);
+      const reader = res.body!.getReader();
+      await reader.read();
+      ac.abort();
+      await waitFor(() => s.sseClosed === 1);
+      await reader.read().catch(() => undefined);
+      ticker.tick(); // must not throw on a stream that already failed
+      expect(ticker.stopped).toBe(1);
+    });
   });
 });

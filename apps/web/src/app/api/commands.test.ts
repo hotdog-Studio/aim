@@ -57,7 +57,8 @@ interface CallOpts {
 }
 
 function call(route: RouteHandler, method: string, url: string, o: CallOpts = {}): Promise<Response> {
-  const headers: Record<string, string> = {};
+  // The Origin a same-origin browser POST carries: AIM_AUTH=off refuses a mutation without it (D9).
+  const headers: Record<string, string> = { origin: 'http://localhost' };
   if (o.session !== false) headers.cookie = cookie;
   if (o.csrf !== false) headers[CSRF_HEADER] = typeof o.csrf === 'string' ? o.csrf : csrf;
   const init: RequestInit = { method, headers };
@@ -178,6 +179,27 @@ describe('command routes', () => {
     const res = await importCard({ body: {}, session: false, csrf: 'off' });
     expect(res.status).toBe(202);
     expect(s.calls).toHaveLength(1);
+  });
+
+  it('under AIM_AUTH=off refuses a mutation from another origin or with none, before the worker is called (D9, C5-07)', async () => {
+    vi.stubEnv('AIM_AUTH', 'off');
+    const s = await startStub({ 'POST /devices/fake-basic/import': () => ({ status: 202, body: { job_id: 3 } }) });
+    const send = (origin?: string) =>
+      importRoute.POST(
+        new Request('http://localhost/api/devices/fake-basic/import', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', [CSRF_HEADER]: 'off', ...(origin ? { origin } : {}) },
+          body: '{}',
+        }),
+        { params: Promise.resolve({ id: 'fake-basic' }) },
+      );
+    for (const origin of [undefined, 'null', 'https://evil.example']) {
+      const res = await send(origin);
+      expect(res.status, String(origin)).toBe(403);
+      expect(await res.json()).toEqual({ error: 'Origin not allowed' });
+    }
+    expect(s.calls).toEqual([]);
+    expect((await send('http://localhost:8090')).status).toBe(202);
   });
 
   it('sends the slid session its refresh cookie on an error answer too', async () => {

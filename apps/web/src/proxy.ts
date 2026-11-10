@@ -1,14 +1,22 @@
 import { NextResponse } from 'next/server.js';
 import type { NextRequest } from 'next/server.js';
 import { authDisabled } from './server/env.ts';
+import { hostAllowed } from './server/host-guard.ts';
 
 // Cookie presence only: validity is checked by requireSession / requireSessionRSC, never here.
+// With the login off the page's Host must be the accepted one (D9, C5-07; the API routes check it in
+// requireSession), so a DNS-rebinding page cannot read AIM's pages either.
 export function proxy(req: NextRequest): NextResponse {
-  if (authDisabled() || req.cookies.has('aim_session')) return NextResponse.next();
+  if (authDisabled()) {
+    const host = req.headers.get('host') ?? req.nextUrl.host;
+    return hostAllowed(host) ? NextResponse.next() : new NextResponse('Host not allowed', { status: 403 });
+  }
+  if (req.cookies.has('aim_session')) return NextResponse.next();
   return NextResponse.redirect(new URL('/login', req.url));
 }
 
-// Pages only: /api/* answers 401 JSON itself and the login/setup posts carry no cookie yet.
+// Pages only: /api/* answers 401 JSON itself and the login/setup posts carry no cookie yet. The site
+// icons are linked from /login and /setup, so a signed-out browser must get the SVG (C5-03).
 export const config = {
-  matcher: ['/((?!api/|_next/|(?:login|setup|favicon[.]ico)(?:/|$)).*)'],
+  matcher: ['/((?!api/|_next/|(?:login|setup|favicon[.]ico|icon[.]svg|icon-unread[.]svg)(?:/|$)).*)'],
 };

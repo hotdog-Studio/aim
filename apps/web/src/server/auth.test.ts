@@ -349,6 +349,77 @@ describe('requireSession', () => {
     });
   });
 
+  // D9, R750, C5-07: the login is off for AIM_AUTH=off and for an empty AIM_USERNAME alike.
+  describe('with the login off', () => {
+    const at = (url: string, init: RequestInit = {}) => new Request(url, init);
+
+    it.each([
+      ['AIM_AUTH=off', { AIM_AUTH: 'off' }],
+      ['an empty AIM_USERNAME', { AIM_USERNAME: '' }],
+    ])('answers 403 for a Host that is not localhost, with %s', async (_name, env) => {
+      for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v);
+      vi.stubEnv('AIM_PUBLIC_URL', '');
+      for (const host of ['192.168.1.20:8090', 'rebind.evil.example']) {
+        const req = at('http://localhost/api/x', { headers: { host } });
+        await expect(requireSession(req), host).rejects.toMatchObject({ status: 403, message: 'Host not allowed' });
+      }
+      const ok = at('http://localhost/api/x', { headers: { host: 'localhost:8000' } });
+      expect((await requireSession(ok)).user.username).toBe('anonymous');
+    });
+
+    it("takes the Host from the request URL when there is no Host header (Request objects in tests, HTTP/1.0)", async () => {
+      vi.stubEnv('AIM_AUTH', 'off');
+      vi.stubEnv('AIM_PUBLIC_URL', '');
+      await expect(requireSession(at('http://192.168.1.20:8090/api/x'))).rejects.toMatchObject({ status: 403 });
+      await expect(requireSession(at('http://127.0.0.1:8090/api/x'))).resolves.toMatchObject({ csrf: 'off' });
+    });
+
+    it("accepts only AIM_PUBLIC_URL's host when it is set", async () => {
+      vi.stubEnv('AIM_AUTH', 'off');
+      vi.stubEnv('AIM_PUBLIC_URL', 'http://192.168.1.20:8090');
+      await expect(requireSession(at('http://x/api/x', { headers: { host: '192.168.1.20:8090' } }))).resolves.toBeDefined();
+      await expect(requireSession(at('http://x/api/x', { headers: { host: 'localhost:8090' } }))).rejects.toMatchObject({ status: 403 });
+    });
+
+    it('refuses a mutation whose Origin is missing or foreign, and passes GET, HEAD and OPTIONS without one', async () => {
+      vi.stubEnv('AIM_AUTH', 'off');
+      vi.stubEnv('AIM_PUBLIC_URL', 'https://aim.example.com');
+      const headers = (origin?: string): Record<string, string> => ({ host: 'aim.example.com', ...(origin ? { origin } : {}) });
+      for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+        for (const origin of [undefined, 'null', 'https://evil.example', 'http://localhost:8000']) {
+          const err = await requireSession(at('https://aim.example.com/api/x', { method, headers: headers(origin) })).catch((e: unknown) => e);
+          expect(err, `${method} ${origin}`).toMatchObject({ status: 403, message: 'Origin not allowed' });
+        }
+        await expect(
+          requireSession(at('https://aim.example.com/api/x', { method, headers: headers('https://aim.example.com') })),
+        ).resolves.toMatchObject({ csrf: 'off' });
+      }
+      for (const method of ['GET', 'HEAD', 'OPTIONS']) {
+        await expect(requireSession(at('https://aim.example.com/api/x', { method, headers: headers() }))).resolves.toBeDefined();
+      }
+    });
+
+    it('accepts a localhost Origin on a mutation when AIM_PUBLIC_URL is unset', async () => {
+      vi.stubEnv('AIM_AUTH', 'off');
+      vi.stubEnv('AIM_PUBLIC_URL', '');
+      const post = (origin: string) =>
+        at('http://localhost:8000/api/x', { method: 'POST', headers: { host: 'localhost:8000', origin } });
+      await expect(requireSession(post('http://localhost:8000'))).resolves.toBeDefined();
+      await expect(requireSession(post('http://evil.example'))).rejects.toMatchObject({ status: 403 });
+    });
+
+    it('is not applied when the login is on', async () => {
+      vi.stubEnv('AIM_PUBLIC_URL', 'https://aim.example.com');
+      const uid = addUser();
+      const s = await createSession(db, uid, { remember: false });
+      const req = new Request('http://192.168.1.20:8090/api/x', {
+        method: 'POST',
+        headers: { cookie: `${SESSION_COOKIE}=${s.token}`, host: '192.168.1.20:8090' },
+      });
+      expect((await requireSession(req)).user.id).toBe(uid);
+    });
+  });
+
   it('records the resolved session for sessionOf', async () => {
     const uid = addUser();
     const s = await createSession(db, uid, { remember: false });
