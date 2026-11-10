@@ -87,7 +87,7 @@ describe('BlockSource.poll', () => {
     expect(calls.map((c) => c.cmd)).toEqual(['lsblk', 'blkid']);
     expect(calls[1]).toEqual({
       cmd: 'blkid',
-      args: ['-o', 'export', '/dev/sdf'],
+      args: ['-p', '-o', 'export', '/dev/sdf'],
       allowNonZero: true,
     });
     expect(devs).toHaveLength(1);
@@ -395,13 +395,39 @@ describe('BlockSource.open', () => {
     expect(lines).toEqual(["/dev/sdb1 is in use outside AIM; mounted read-only without changing the device's read-only flag"]);
   });
 
-  it('says the partition is in use elsewhere when a held one cannot be mounted read-only (a read-write holder)', async () => {
+  it.each(['already mounted or mount point busy', 'mount point busy', '/dev/sdb1 already mounted'])(
+    'says the partition is in use when a held one cannot be mounted read-only for the busy reason (%s)',
+    async (why) => {
+      const runner: Runner = async (cmd) => {
+        if (cmd === 'mount') throw new Error(`mount -o ro -t exfat /dev/sdb1 x exited with code 32: ${why}`);
+        return { stdout: '', stderr: '', code: 0 };
+      };
+      const src = new BlockSource({ run: runner, mountRoot, deviceHeld: held, log: () => {} });
+      await expect(src.open(dev())).rejects.toThrow(
+        `/dev/sdb1 is in use (outside AIM, or an earlier mount is still releasing) and cannot be mounted read-only: mount -o ro -t exfat /dev/sdb1 x exited with code 32: ${why}`,
+      );
+    },
+  );
+
+  it('keeps the mount error as it is for a held partition that fails for another reason', async () => {
     const runner: Runner = async (cmd) => {
-      if (cmd === 'mount') throw new Error('mount -o ro -t exfat /dev/sdb1 x exited with code 32: already mounted or mount point busy');
+      if (cmd === 'mount') throw new Error('mount -o ro -t exfat /dev/sdb1 x exited with code 32: wrong fs type, bad option, bad superblock');
       return { stdout: '', stderr: '', code: 0 };
     };
     const src = new BlockSource({ run: runner, mountRoot, deviceHeld: held, log: () => {} });
-    await expect(src.open(dev())).rejects.toThrow(/^\/dev\/sdb1 is in use outside AIM and cannot be mounted read-only: .*already mounted/);
+    const error = await src.open(dev()).catch((e: unknown) => e);
+    expect((error as Error).message).toBe('mount -o ro -t exfat /dev/sdb1 x exited with code 32: wrong fs type, bad option, bad superblock');
+  });
+
+  it('keeps the mkdir error as it is for a held partition whose mount directory cannot be made', async () => {
+    const { calls, runner } = recorder('{}');
+    const blocker = path.join(mountRoot, 'a-file');
+    await writeFile(blocker, 'not a directory');
+    const src = new BlockSource({ run: runner, mountRoot: blocker, deviceHeld: held, log: () => {} });
+    const error = await src.open(dev()).catch((e: unknown) => e);
+    expect((error as Error).message).toMatch(/ENOTDIR|EEXIST|ENOENT/);
+    expect((error as Error).message).not.toContain('in use');
+    expect(calls).toEqual([]);
   });
 
   it('refuses the mount when it cannot tell whether the partition is held, and says why on the card row', async () => {

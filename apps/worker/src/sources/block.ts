@@ -39,6 +39,12 @@ const APFS_MESSAGE = 'APFS is not supported';
  */
 const MOUNTABLE_FSTYPES: ReadonlySet<string> = new Set(['vfat', 'exfat', 'ntfs', 'ntfs3', 'hfsplus', 'udf', 'iso9660']);
 
+/** Whether `mount` failed because the device or the mount point is taken: its "already mounted or mount point busy". */
+function isBusyMount(e: unknown): boolean {
+  const message = messageOf(e);
+  return message.includes('already mounted') || message.includes('mount point busy');
+}
+
 /** The kernel driver name for `mount -t`; the in-kernel NTFS driver is ntfs3. */
 export function mountFsType(fstype: string): string {
   return fstype === 'ntfs' ? 'ntfs3' : fstype;
@@ -191,8 +197,9 @@ export class BlockSource implements Source {
   private async probe(c: BlockCandidate, failing: Set<string>): Promise<DeviceInfo | undefined> {
     if (c.fstype === undefined || c.uuid === undefined) {
       try {
-        // blkid exits 2 when it finds nothing
-        const res = await this.run('blkid', ['-o', 'export', c.devPath], { allowNonZero: true, timeoutMs: BLKID_TIMEOUT_MS });
+        // blkid exits 2 when it finds nothing. `-p` probes the device itself: the cache blkid reads otherwise trusts what it saw
+        // for a device name within the last two seconds, so a card swapped into the same slot would read as the one before it.
+        const res = await this.run('blkid', ['-p', '-o', 'export', c.devPath], { allowNonZero: true, timeoutMs: BLKID_TIMEOUT_MS });
         const found = parseBlkidExport(res.stdout);
         c.fstype ??= found.fstype;
         c.uuid ??= found.uuid;
@@ -225,9 +232,13 @@ export class BlockSource implements Source {
     try {
       await mountReadOnly(this.run, dev.devPath, mountFsType(dev.fstype), mp, setro);
     } catch (e) {
-      // A read-write holder's superblock cannot be shared read-only ("already mounted or mount point busy"): say whose it is.
-      if (setro) throw e;
-      throw new Error(`${dev.devPath} is in use outside AIM and cannot be mounted read-only: ${messageOf(e)}`, { cause: e });
+      // A read-write holder's superblock cannot be shared read-only ("already mounted or mount point busy"): say so. Only for that
+      // reason, and only for a partition found held: a mkdir or any other mount error keeps its own text.
+      if (setro || !isBusyMount(e)) throw e;
+      throw new Error(
+        `${dev.devPath} is in use (outside AIM, or an earlier mount is still releasing) and cannot be mounted read-only: ${messageOf(e)}`,
+        { cause: e },
+      );
     }
     return new DirSession(dev.id, mp, async () => {
       await this.run('umount', ['-l', mp], { timeoutMs: UMOUNT_TIMEOUT_MS });

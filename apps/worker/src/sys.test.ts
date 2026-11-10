@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { constants, readFileSync } from 'node:fs';
 import { access, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -151,8 +151,25 @@ describe('setRunner', () => {
 });
 
 describe('deviceHeld', () => {
-  it('is false for a device nothing holds, and closes what it opened (a file stands in for a block device)', async () => {
+  it('is false for a device nothing holds (a file stands in for a block device)', async () => {
     expect(await deviceHeld(process.execPath)).toBe(false);
+  });
+  it('opens read-only and exclusive, and closes the handle it opened', async () => {
+    const close = vi.fn(async () => {});
+    const opener = vi.fn(async () => ({ close }));
+    expect(await deviceHeld('/dev/sdb1', opener)).toBe(false);
+    expect(opener).toHaveBeenCalledWith('/dev/sdb1', constants.O_RDONLY | constants.O_EXCL);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+  it('is true on EBUSY, and rejects any other error from the open', async () => {
+    const busy = async () => {
+      throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    };
+    expect(await deviceHeld('/dev/sdb1', busy)).toBe(true);
+    const denied = async () => {
+      throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    };
+    await expect(deviceHeld('/dev/sdb1', denied)).rejects.toMatchObject({ code: 'EACCES' });
   });
   it('rejects, not true, for a device that is not there: EBUSY alone means held', async () => {
     await expect(deviceHeld(path.join(tmpdir(), 'aim-no-such-device'))).rejects.toMatchObject({ code: 'ENOENT' });

@@ -423,11 +423,14 @@ async function isFile(p: string): Promise<boolean> {
 /**
  * Whether something holds the block device `devPath` (R783): opened read-only and exclusive (`O_RDONLY | O_EXCL`, which on Linux
  * fails with EBUSY while any filesystem holds the device, in any mount namespace, a host's desktop mount included). The handle is
- * closed at once. Resolves true on EBUSY, false when the open worked; any other error (no such device, no permission) rejects.
+ * closed at once (`opener` is the test seam for the open). Resolves true on EBUSY, false when the open worked; any other error (no such device, no permission) rejects.
  */
-export async function deviceHeld(devPath: string): Promise<boolean> {
+export async function deviceHeld(
+  devPath: string,
+  opener: (devPath: string, flags: number) => Promise<{ close(): Promise<void> }> = open,
+): Promise<boolean> {
   try {
-    const handle = await open(devPath, constants.O_RDONLY | constants.O_EXCL);
+    const handle = await opener(devPath, constants.O_RDONLY | constants.O_EXCL);
     await handle.close();
     return false;
   } catch (e) {

@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
 import type { ExportContext, ExporterType } from '@aim/core/plugins';
 import { copyCard, fixtureCard } from '../../../../test/helpers/cards.ts';
@@ -166,7 +167,7 @@ if (hfsplusMissing !== undefined) skipReasons.set('hfsplus', hfsplusMissing);
 
 /** Plugs `image` into `worker`; resolves with its filesystem UUID once the worker has seen it. */
 async function plugIn(devices: LoopDevices, worker: TestWorker, image: LoopImage): Promise<string> {
-  const { stdout } = await run('blkid', ['-o', 'value', '-s', 'UUID', image.dev]);
+  const { stdout } = await run('blkid', ['-p', '-o', 'value', '-s', 'UUID', image.dev]);
   devices.plugged.add(image.dev);
   await worker.devices.pollNow();
   return stdout.trim();
@@ -437,44 +438,105 @@ describe.runIf(enabled)('a drive the worker itself has bound outside its mount r
   });
 });
 
+/** A holder started by `holdElsewhere`. */
+interface Holder {
+  /** Throws, with the holder's stderr, when it ended before it was released. */
+  assertAlive(): void;
+  /** Ends the holder (its namespace and mount go); rejects with its stderr when it had already ended by itself. */
+  release(): Promise<void>;
+}
+
+/** How long a holder gets to show as holding the device, and how often that is asked. */
+const HELD_WITHIN_MS = 10_000;
+const HELD_EVERY_MS = 100;
+
 /**
- * Mounts `dev` (read-write or read-only) at `mountpoint` in a mount namespace of its own, the way a host's desktop holds a USB card the container
- * cannot see; the block device is claimed all the same. Resolves with the function that ends the holder (its namespace and mount go).
+ * Mounts `dev` (read-write or read-only) at `mountpoint` in a mount namespace of its own, the way a host's desktop holds a USB card the
+ * container cannot see; the block device is claimed all the same. Resolves once the holder says it holds; a holder that ends after that
+ * is reported by `assertAlive()` and `release()` with whatever it wrote to stderr.
  */
-async function holdElsewhere(dev: string, mountpoint: string, mode: 'rw' | 'ro'): Promise<() => Promise<void>> {
+async function holdElsewhere(dev: string, mountpoint: string, mode: 'rw' | 'ro'): Promise<Holder> {
   const script = 'mount -o "$2" -t vfat "$0" "$1" && echo held && read -r _';
-  const child = spawn('unshare', ['--mount', 'sh', '-c', script, dev, mountpoint, mode], { stdio: ['pipe', 'pipe', 'inherit'] }); // NOSONAR S4036: util-linux's unshare on the loop container's PATH, like losetup and mount
-  const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
-  await new Promise<void>((resolve, reject) => {
-    child.once('error', reject);
-    child.once('exit', (code) => reject(new Error(`the holder ended with exit ${code} before it held ${dev}`)));
-    child.stdout.once('data', () => resolve());
+  const child = spawn('unshare', ['--mount', 'sh', '-c', script, dev, mountpoint, mode], { stdio: ['pipe', 'pipe', 'pipe'] }); // NOSONAR S4036: util-linux's unshare on the loop container's PATH, like losetup and mount
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+    stderr += chunk;
   });
-  return async () => {
-    child.stdin.end();
-    await exited;
+  let ended: string | undefined;
+  const exited = new Promise<void>((resolve) => {
+    child.once('exit', (code, signal) => {
+      ended = `the holder of ${dev} ended on its own (exit ${code ?? signal}); stderr: ${stderr.trim() || '(none)'}`;
+      resolve();
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    let said = '';
+    child.once('error', reject);
+    void exited.then(() => reject(new Error(ended)));
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      said += chunk;
+      if (said.includes('held')) resolve();
+    });
+  });
+  return {
+    assertAlive: () => {
+      if (ended !== undefined) throw new Error(ended);
+    },
+    release: async () => {
+      const early = ended;
+      child.stdin.end();
+      await exited;
+      if (early !== undefined) throw new Error(early);
+    },
   };
+}
+
+/** Polls `deviceHeld` until it is true; gives up after HELD_WITHIN_MS with a message that says what was waited for. */
+async function waitUntilHeld(dev: string, holder: Holder): Promise<void> {
+  const deadline = Date.now() + HELD_WITHIN_MS;
+  for (;;) {
+    holder.assertAlive();
+    if (await deviceHeld(dev)) return; // NOSONAR S9382 a bounded poll: each look follows the last
+    if (Date.now() > deadline) throw new Error(`${dev} still did not read as held ${HELD_WITHIN_MS} ms after its holder said it held it`);
+    await delay(HELD_EVERY_MS); // NOSONAR S9382 a bounded poll
+  }
 }
 
 describe.runIf(enabled)('a partition something else holds (R783)', { timeout: 60_000 }, () => {
   const devices = new LoopDevices();
   const images: LoopImage[] = [];
   const lines: string[] = [];
-  const holders: Array<() => Promise<void>> = [];
+  /** What the worker's own deviceHeld answered, by device: what a failing assertion prints beside the log lines. */
+  const heldSeen: string[] = [];
+  const holders: Holder[] = [];
   let worker: TestWorker;
 
+  /** What a failed assertion should say about the worker's side. */
+  const seenBy = (): string => `log lines ${JSON.stringify(lines)}; the worker's deviceHeld answers [${heldSeen.join(', ')}]`;
+
   beforeAll(async () => {
-    const source = new BlockSource({ run: devices.run, mountRoot: MOUNT_ROOT, allowLoop: true, log: (line) => lines.push(line) });
+    const source = new BlockSource({
+      run: devices.run,
+      mountRoot: MOUNT_ROOT,
+      allowLoop: true,
+      log: (line) => lines.push(line),
+      deviceHeld: async (devPath) => {
+        const answer = await deviceHeld(devPath);
+        heldSeen.push(`${devPath}=${answer}`);
+        return answer;
+      },
+    });
     worker = await startWorker({ sources: [source] });
   }, 60_000);
 
   afterEach(async () => {
-    await Promise.allSettled(holders.splice(0).map((release) => release()));
+    const released = await Promise.allSettled(holders.splice(0).map((holder) => holder.release()));
     const detached = await Promise.allSettled(images.splice(0).map((image) => image.detach()));
     devices.plugged.clear();
     lines.length = 0;
+    heldSeen.length = 0;
     await worker.devices.pollNow();
-    const failed = detached.find((r) => r.status === 'rejected');
+    const failed = [...released, ...detached].find((r) => r.status === 'rejected');
     if (failed) throw failed.reason;
   }, 60_000);
 
@@ -490,13 +552,15 @@ describe.runIf(enabled)('a partition something else holds (R783)', { timeout: 60
     // list it (one it could see would make the disk the worker's own, C2-03), but the kernel's claim on the device is global.
     const holder = path.join(worker.configDir, 'holder');
     await mkdir(holder, { recursive: true });
-    // The real exclusive open, on a real kernel: free before the holder, EBUSY (held) while it holds.
+    // The real exclusive open, on a real kernel: free before the holder, EBUSY (held) once it holds.
     expect(await deviceHeld(image.dev)).toBe(false);
-    holders.push(await holdElsewhere(image.dev, holder, mode));
-    expect(await deviceHeld(image.dev)).toBe(true);
+    const started = await holdElsewhere(image.dev, holder, mode);
+    holders.push(started);
+    await waitUntilHeld(image.dev, started);
     await run('sync', []);
     const hashBefore = await sha256File(image.img);
     const uuid = await plugIn(devices, worker, image);
+    started.assertAlive();
     await run('sync', []);
     return { image, uuid, hashBefore };
   }
@@ -506,10 +570,10 @@ describe.runIf(enabled)('a partition something else holds (R783)', { timeout: 60
   it('mounts a card a read-only holder has -o ro without changing the device flag, logs one line, and writes nothing', async () => {
     const { image, uuid, hashBefore } = await heldCard('ro');
 
-    expect(lines).toEqual([HELD_LINE(image.dev)]);
+    expect(lines, seenBy()).toEqual([HELD_LINE(image.dev)]);
     expect((await run('blockdev', ['--getro', image.dev])).stdout.trim()).toBe('0');
     const mount = await mountAt(path.posix.join(MOUNT_ROOT, uuid));
-    expect(mount?.options.split(',')).toContain('ro');
+    expect(mount?.options.split(','), seenBy()).toContain('ro');
     expect(await sha256File(image.img)).toBe(hashBefore);
   });
 
@@ -520,8 +584,12 @@ describe.runIf(enabled)('a partition something else holds (R783)', { timeout: 60
     expect((await run('blockdev', ['--getro', image.dev])).stdout.trim()).toBe('0');
     expect(await mountAt(path.posix.join(MOUNT_ROOT, uuid))).toBeUndefined();
     const { devices: seen } = await worker.state();
-    expect(seen).toEqual([
-      expect.objectContaining({ id: uuid, state: 'error', message: expect.stringContaining(`${image.dev} is in use outside AIM and cannot be mounted read-only`) }),
+    expect(seen, seenBy()).toEqual([
+      expect.objectContaining({
+        id: uuid,
+        state: 'error',
+        message: expect.stringContaining(`${image.dev} is in use (outside AIM, or an earlier mount is still releasing) and cannot be mounted read-only`),
+      }),
     ]);
     expect(await sha256File(image.img)).toBe(hashBefore);
   });
