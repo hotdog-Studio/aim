@@ -6,6 +6,12 @@ export const LSBLK_ARGS = [
   'NAME,PATH,TYPE,FSTYPE,LABEL,UUID,SIZE,RM,HOTPLUG,TRAN,VENDOR,MODEL,MOUNTPOINTS',
 ];
 
+/**
+ * The same without `MOUNTPOINTS`, which needs util-linux 2.37: what the block source asks when lsblk does not know the column.
+ * The own-disk skip is off then (C2-03 fails safe: every device is a card, as before).
+ */
+export const LSBLK_ARGS_NO_MOUNTS = LSBLK_ARGS.map((arg) => arg.replace(',MOUNTPOINTS', ''));
+
 export interface BlockCandidate {
   devPath: string;
   name: string;
@@ -116,6 +122,13 @@ export interface ParseLsblkOptions {
   mountRoot?: string;
   /** Called for each candidate left out because its disk backs one of the worker's own mounts (C2-03, D4). */
   onOwn?: (devPath: string, mountpoint: string) => void;
+  /** Called once when devices are listed and none of them has a mount point field at all (lsblk older than 2.37): no disk can be told own. */
+  onNoMounts?: () => void;
+}
+
+/** Whether any node of the tree carries a mount point field (`mountpoints`, or the older `mountpoint`), null or not. */
+function hasMountField(nodes: unknown[]): boolean {
+  return nodes.some((n) => isRecord(n) && ('mountpoints' in n || 'mountpoint' in n || (Array.isArray(n.children) && hasMountField(n.children))));
 }
 
 /**
@@ -129,6 +142,7 @@ export function parseLsblk(json: unknown, opts: ParseLsblkOptions = {}): BlockCa
     throw new TypeError('lsblk output is not an object with a blockdevices array');
   }
   const out: BlockCandidate[] = [];
+  if (json.blockdevices.length > 0 && !hasMountField(json.blockdevices)) opts.onNoMounts?.();
   const visit = (node: unknown, parent: Inherited | null, inLoop: boolean, own: string | undefined): void => {
     if (!isRecord(node)) return;
     const pick = (key: keyof Inherited): unknown =>

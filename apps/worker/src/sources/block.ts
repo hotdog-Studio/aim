@@ -2,7 +2,7 @@ import { mkdir, readdir, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { DeviceInfo, Source, SourceCapabilities } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
-import { LSBLK_ARGS, parseBlkidExport, parseLsblk, volumeIdFor } from '../lsblk.ts';
+import { LSBLK_ARGS, LSBLK_ARGS_NO_MOUNTS, parseBlkidExport, parseLsblk, volumeIdFor } from '../lsblk.ts';
 import type { BlockCandidate } from '../lsblk.ts';
 import type { Runner } from '../sys.ts';
 import { DirSession } from './dir-session.ts';
@@ -98,6 +98,9 @@ export class BlockSource implements Source {
   private probeFailing = new Set<string>();
   /** Device paths already logged as the worker's own disks, so the line comes once per run and not on every poll. */
   private readonly skippedOwn = new Set<string>();
+  /** lsblk does not list mount points (util-linux before 2.37): the own-disk skip is off, and this was said once. */
+  private mountsKnown = true;
+  private noMountsLogged = false;
 
   constructor(deps: { run: Runner; mountRoot: string; allowLoop?: boolean; log?: (line: string) => void; instance?: string }) {
     this.instance = deps.instance ?? this.kind;
@@ -112,17 +115,41 @@ export class BlockSource implements Source {
   }
 
   async poll(): Promise<DeviceInfo[]> {
-    const { stdout } = await this.run('lsblk', LSBLK_ARGS, { timeoutMs: LSBLK_TIMEOUT_MS });
+    const stdout = await this.lsblk();
     const candidates = parseLsblk(JSON.parse(stdout), {
       allowLoop: this.allowLoop,
       mountRoot: this.mountRoot,
       onOwn: (devPath, mountpoint) => this.skipOwn(devPath, mountpoint),
+      onNoMounts: () => this.noMounts(),
     });
     const failing = new Set<string>();
     const probed = await Promise.all(candidates.map(async (c) => [c.devPath, await this.probe(c, failing)] as const));
     this.probeFailing = failing;
     this.reported = new Map(probed.filter((p): p is readonly [string, DeviceInfo] => p[1] !== undefined));
     return [...this.reported.values()];
+  }
+
+  /**
+   * lsblk's output. A lsblk that does not know the `MOUNTPOINTS` column (util-linux before 2.37) is asked again without it, and
+   * without it from then on: the own-disk skip is off (every device is a card, as before C2-03), never a poll that fails.
+   */
+  private async lsblk(): Promise<string> {
+    if (this.mountsKnown) {
+      try {
+        return (await this.run('lsblk', LSBLK_ARGS, { timeoutMs: LSBLK_TIMEOUT_MS })).stdout;
+      } catch (e) {
+        if (!messageOf(e).includes('unknown column')) throw e;
+        this.mountsKnown = false;
+      }
+    }
+    return (await this.run('lsblk', LSBLK_ARGS_NO_MOUNTS, { timeoutMs: LSBLK_TIMEOUT_MS })).stdout;
+  }
+
+  /** The one line that says the own-disk skip cannot work here (C2-03 fails safe). */
+  private noMounts(): void {
+    if (this.noMountsLogged) return;
+    this.noMountsLogged = true;
+    this.log('lsblk lists no mount points (util-linux older than 2.37?), so a disk the worker itself uses cannot be told from a card');
   }
 
   /** A device behind one of the worker's own mounts is no card (C2-03, D4); the line is logged once per device per run. */

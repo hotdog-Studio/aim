@@ -139,6 +139,7 @@ describe('BlockSource.poll', () => {
       rm: true,
       hotplug: true,
       tran: 'usb',
+      mountpoints: [null],
     });
     const state = { failing: true };
     const runner: Runner = async (cmd, args) => {
@@ -196,6 +197,42 @@ describe('BlockSource.poll', () => {
     expect(await src.poll()).toEqual([]);
     expect(await src.poll()).toEqual([]);
     expect(lines).toEqual(['skipping /dev/sda1: it is on a disk behind /import, a mount of the worker itself (not a card)']);
+  });
+
+  it('fails safe when lsblk lists no mount points at all: every card stays a card, and one line says why (util-linux before 2.37)', async () => {
+    const { runner } = recorder(fixtureText('card-reader'));
+    const lines: string[] = [];
+    const src = new BlockSource({ run: runner, mountRoot, log: (l) => lines.push(l) });
+    expect((await src.poll()).map((d) => d.devPath)).toEqual(['/dev/sdb1']);
+    expect((await src.poll()).map((d) => d.devPath)).toEqual(['/dev/sdb1']);
+    expect(lines).toEqual([expect.stringMatching(/^lsblk lists no mount points \(util-linux older than 2\.37\?\)/)]);
+  });
+
+  it('asks lsblk again without MOUNTPOINTS when it does not know the column, and fails safe with one line', async () => {
+    const calls: string[][] = [];
+    const runner: Runner = async (cmd, args) => {
+      if (cmd !== 'lsblk') return { stdout: '', stderr: '', code: 0 };
+      calls.push(args);
+      if (args.join(' ').includes('MOUNTPOINTS')) throw new Error('lsblk -J -b -o ...: lsblk: unknown column: MOUNTPOINTS');
+      return { stdout: fixtureText('card-reader'), stderr: '', code: 0 };
+    };
+    const lines: string[] = [];
+    const src = new BlockSource({ run: runner, mountRoot, log: (l) => lines.push(l) });
+    expect((await src.poll()).map((d) => d.devPath)).toEqual(['/dev/sdb1']);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toEqual(LSBLK_ARGS.map((a) => a.replace(',MOUNTPOINTS', '')));
+    // Once it is known the column is missing, later polls ask without it at once.
+    await src.poll();
+    expect(calls).toHaveLength(3);
+    expect(calls[2]).toEqual(calls[1]);
+    expect(lines).toHaveLength(1);
+  });
+
+  it('does not hide another lsblk failure behind the fallback', async () => {
+    const runner: Runner = async () => {
+      throw new Error('lsblk timed out after 5000ms');
+    };
+    await expect(new BlockSource({ run: runner, mountRoot }).poll()).rejects.toThrow('timed out');
   });
 
   it('keeps a card the worker itself mounted under its mount root, and logs nothing', async () => {
@@ -456,6 +493,40 @@ describe('an ext4 drive in the device manager', () => {
       await dm.tick();
       expect(dm.get('e4e4e4e4-0000-4000-8000-000000000001')).toMatchObject({ state: 'error', message: 'Unsupported filesystem ext4' });
       expect(calls.map((c) => c.cmd)).toEqual(['lsblk']);
+    } finally {
+      db.sqlite.close();
+    }
+  });
+});
+
+describe('a card whose blockdev --setro fails, in the device manager', () => {
+  it('reads "Cannot make <dev> read-only, so it is not mounted: …" as the card row, with nothing mounted (D3)', async () => {
+    const db = openDb(':memory:');
+    migrateDb(db);
+    try {
+      const { calls, runner: base } = recorder(fixtureText('card-reader'));
+      const runner: Runner = async (cmd, args, opts) => {
+        if (cmd === 'blockdev') {
+          calls.push({ cmd, args });
+          throw new Error('blockdev --setro /dev/sdb1 exited with code 1: Operation not permitted');
+        }
+        return base(cmd, args, opts);
+      };
+      const dm = new DeviceManager({
+        sources: [new BlockSource({ run: runner, mountRoot })],
+        db,
+        bus: new Bus(),
+        settings: () => defaultSettings(),
+        enqueue: async () => 1,
+        onDeviceRemoved: () => {},
+        now: () => Date.parse('2026-01-01T00:00:00Z'),
+        log: () => {},
+      });
+      await dm.tick();
+      const device = dm.get('6A4B-1F2E');
+      expect(device).toMatchObject({ state: 'error' });
+      expect(device?.message).toMatch(/^Cannot make \/dev\/sdb1 read-only, so it is not mounted: .*Operation not permitted/);
+      expect(calls.map((c) => c.cmd)).toEqual(['lsblk', 'blockdev']);
     } finally {
       db.sqlite.close();
     }

@@ -253,7 +253,7 @@ describe.runIf(enabled)('the block source on loop images: lsblk → blkid → mo
         const uuid = await plug(image);
 
         // FAT and exFAT serial numbers, an NTFS serial, an HFS+ UUID.
-        expect(uuid).toMatch(/^[0-9A-F]{4}-[0-9A-F]{4}$|^[0-9A-F]{16}$|^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+        expect(uuid).toMatch(/^[0-9A-F]{4}-[0-9A-F]{4}$|^[0-9A-F]{16}$|^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$/i);
         const { devices: seen } = await worker.state();
         expect(seen).toEqual([expect.objectContaining({ id: uuid, sourceKind: 'block', fstype: fs, state: 'waiting' })]);
         const mountpoint = path.posix.join(MOUNT_ROOT, uuid);
@@ -375,5 +375,63 @@ describe.runIf(enabled)('an ext4 drive whose journal needs recovery (C2-02, D3)'
     await run('umount', [mp]);
 
     expect(await sha256File(image.img)).not.toBe(hashBefore);
+  });
+});
+
+describe.runIf(enabled)('a drive the worker itself has bound outside its mount root, seen by real lsblk (C2-03, D4)', { timeout: 60_000 }, () => {
+  const devices = new LoopDevices();
+  const images: LoopImage[] = [];
+  const lines: string[] = [];
+  const binds: string[] = [];
+  let worker: TestWorker;
+
+  beforeAll(async () => {
+    const source = new BlockSource({ run: devices.run, mountRoot: MOUNT_ROOT, allowLoop: true, log: (line) => lines.push(line) });
+    worker = await startWorker({ sources: [source] });
+  }, 60_000);
+
+  afterEach(async () => {
+    // The bind mount first: image.detach() would unmount it lazily too, but a bind left behind is this test's to undo.
+    await Promise.allSettled(binds.splice(0).map((bind) => run('umount', ['-l', bind], { allowNonZero: true })));
+    const detached = await Promise.allSettled(images.splice(0).map((image) => image.detach()));
+    devices.plugged.clear();
+    lines.length = 0;
+    await worker.devices.pollNow();
+    const failed = detached.find((r) => r.status === 'rejected');
+    if (failed) throw failed.reason;
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+  });
+
+  it('skips a vfat drive that /import-style bind-mounts expose, with one log line, and takes it for a card again once the bind is gone', async () => {
+    const image = await makeLoopImage('vfat', 64, (mnt) => copyCard(fixtureCard('basic'), mnt));
+    images.push(image);
+    // How /import or /config reach the worker: the drive's filesystem is mounted somewhere, a directory of it is bound where the
+    // worker uses it, and the first mount goes away. The bind alone is then the worker's mount of the drive.
+    const source = path.join(worker.configDir, 'bind-source');
+    const bound = path.join(worker.configDir, 'bound-import');
+    await mkdir(source, { recursive: true });
+    await mkdir(bound, { recursive: true });
+    await run('mount', ['-o', 'ro', '-t', 'vfat', image.dev, source]);
+    await run('mount', ['--bind', source, bound]);
+    binds.push(bound);
+    await run('umount', [source]);
+
+    const uuid = await plugIn(devices, worker, image);
+
+    const raw = JSON.parse((await run('lsblk', ['-J', '-o', 'NAME,PATH,MOUNTPOINTS', image.dev])).stdout) as {
+      blockdevices: Array<{ path?: string; mountpoints?: Array<string | null> }>;
+    };
+    expect(raw.blockdevices[0]?.mountpoints).toEqual([bound]);
+    expect((await worker.state()).devices).toEqual([]);
+    expect(lines).toEqual([`skipping ${image.dev}: it is on a disk behind ${bound}, a mount of the worker itself (not a card)`]);
+    expect(await mountAt(path.posix.join(MOUNT_ROOT, uuid))).toBeUndefined();
+
+    // The control: without the bind it is a card again.
+    await run('umount', [bound]);
+    await worker.devices.pollNow();
+    expect((await worker.state()).devices).toEqual([expect.objectContaining({ id: uuid, sourceKind: 'block' })]);
   });
 });

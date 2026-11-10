@@ -214,17 +214,30 @@ export function makeDirtyExt4Image(populate: (mnt: string) => Promise<void>): Pr
 
 /**
  * Why the loop suite cannot run HFS+ on this machine, or undefined when it can: the image has no mkfs.hfsplus (Debian's hfsprogs), or
- * the kernel has no hfsplus driver (a mount of /dev/null by that type is answered "unknown filesystem type" then, and by anything
- * else when the driver is there). The suite leaves HFS+ out with that line printed (Task 153, SC-10).
+ * the kernel shows no sign of an hfsplus driver. The probe mounts a blank loop device by that type: a driver that is there refuses the
+ * blank superblock ("wrong fs type, bad option, bad superblock"), one that is not says "unknown filesystem type". Only a mount that
+ * succeeds or that refusal counts as the driver; anything else skips, with what mount said in the reason, so an unrelated failure never
+ * reads as a driver (and never as a red `fill` later). The suite leaves HFS+ out with the reason printed (Task 153, SC-10).
  */
 export async function hfsplusSkipReason(): Promise<string | undefined> {
   if (!(await commandExists('mkfs.hfsplus'))) return 'this image has no mkfs.hfsplus (Debian hfsprogs)';
   const dir = await mkdtemp(path.join(tmpdir(), 'aim-hfs-probe-'));
+  let dev: string | undefined;
   try {
-    const probe = await run('mount', ['-t', 'hfsplus', '/dev/null', dir], { allowNonZero: true });
-    if (probe.code === 0) await run('umount', [dir]);
-    return probe.stderr.includes('unknown filesystem type') ? "this machine's kernel has no hfsplus driver" : undefined;
+    const img = path.join(dir, 'blank.img');
+    await run('fallocate', ['--length', '1MiB', img]);
+    dev = await attach(img);
+    const mnt = path.join(dir, 'mnt');
+    await mkdir(mnt);
+    const probe = await run('mount', ['-t', 'hfsplus', '-o', 'ro', dev, mnt], { allowNonZero: true });
+    if (probe.code === 0) {
+      await run('umount', [mnt]);
+      return undefined;
+    }
+    if (probe.stderr.includes('wrong fs type') || probe.stderr.includes('bad superblock')) return undefined;
+    return `no hfsplus driver could be shown on this machine's kernel (mount said: ${probe.stderr.trim()})`;
   } finally {
+    if (dev !== undefined) await run('losetup', ['--detach', dev], { allowNonZero: true });
     await rm(dir, { recursive: true, force: true });
   }
 }

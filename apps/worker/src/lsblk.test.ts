@@ -243,6 +243,20 @@ describe('parseLsblk: disks behind own mounts (C2-03, D4)', () => {
     expect(parseLsblk(disk({ p1: ['/media/aim'] }), { mountRoot: '/media/aim' }).length).toBe(2);
   });
 
+  it('tells onNoMounts, and skips nothing, when lsblk lists no mount points anywhere (util-linux before 2.37)', () => {
+    let told = 0;
+    const found = parseLsblk(fixture('card-reader'), { onNoMounts: () => told++ });
+    expect(found.map((c) => c.devPath)).toEqual(['/dev/sdb1']);
+    expect(told).toBe(1);
+  });
+
+  it('does not tell onNoMounts when the column is there (even all null), or when there is no device at all', () => {
+    let told = 0;
+    parseLsblk(disk({}), { onNoMounts: () => told++ });
+    parseLsblk({ blockdevices: [] }, { onNoMounts: () => told++ });
+    expect(told).toBe(0);
+  });
+
   it('reads the older singular mountpoint column too', () => {
     const json = disk({}) as { blockdevices: Array<{ children: Array<Record<string, unknown>> }> };
     json.blockdevices[0]!.children[0] = { ...json.blockdevices[0]!.children[0]!, mountpoints: undefined, mountpoint: '/boot' };
