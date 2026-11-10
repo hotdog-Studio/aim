@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement, SubmitEvent } from 'react';
+import { isDropVolume } from '@aim/core/drop';
+import type { AfterImport } from '@aim/core/drop';
 import { CardRulesSchema } from '@aim/core/rules';
 import type { CardRules, OverrideKey } from '@aim/core/rules';
 import { api, errorMessages } from '../../lib/api.ts';
@@ -11,6 +13,9 @@ import { ERROR, HINT, MUTED } from '../ui/text.ts';
 
 /** A boolean a card may override: left to the global setting, or forced on or off. */
 type Tri = 'inherit' | 'on' | 'off';
+
+/** What a drop card does with its imported files: the folder's own setting, or one of its choices. */
+type AfterImportChoice = 'inherit' | AfterImport;
 
 /** The form's part of one instance list (exporters or transforms). */
 interface ListState {
@@ -33,6 +38,7 @@ interface FormState {
   require_dcim: Tri;
   extensions: string;
   clock_offset: string;
+  after_import: AfterImportChoice;
 }
 
 const OVERRIDE_LABELS: Record<OverrideKey, string> = {
@@ -86,6 +92,7 @@ function formOf(rules: CardRules | null, context: RulesContext): FormState {
     require_dcim: triOf(rules?.require_dcim),
     extensions: rules?.extensions ?? '',
     clock_offset: rules?.clock_offset ?? '',
+    after_import: rules?.after_import ?? 'inherit',
   };
 }
 
@@ -115,6 +122,7 @@ function rulesFrom(form: FormState, context: RulesContext): CardRules {
   if (extensions) rules.extensions = extensions;
   const offset = form.clock_offset.trim();
   if (offset) rules.clock_offset = offset;
+  if (form.after_import !== 'inherit') rules.after_import = form.after_import;
   return rules;
 }
 
@@ -179,7 +187,8 @@ export interface RulesFormProps {
 
 /**
  * A card's rules (spec "Per-card rules"): exporters and transforms to run, one override per
- * exporter that offers one, auto-import and Only camera folders, extensions and the clock offset.
+ * exporter that offers one, auto-import and Only camera folders, extensions and the clock offset,
+ * and for a drop folder's card what happens to its files after import.
  * Anything left blank or on "inherits" is not part of the rules, and a form with nothing set
  * saves `rules: null`. The offset is checked here first; the worker checks the rest.
  * Disabled instances are offered too, so a rule that names one survives an unrelated save; ids
@@ -304,6 +313,16 @@ export function RulesForm({ volumeId, rules, context, onSaved }: Readonly<RulesF
             onChange={(e) => set('extensions', e.target.value)}
           />
         </Field>
+        {isDropVolume(volumeId) && (
+          <Field label="After import" help="Move and delete need the drop folder mounted read-write.">
+            <select value={form.after_import} onChange={(e) => set('after_import', e.target.value as AfterImportChoice)}>
+              <option value="inherit">{"inherits: the folder's setting"}</option>
+              <option value="keep">keep</option>
+              <option value="move">move</option>
+              <option value="delete">delete</option>
+            </select>
+          </Field>
+        )}
         <Field label="Clock offset" help="e.g. +1h, -30m, +90s" error={offsetError}>
           <input
             className="w-full"

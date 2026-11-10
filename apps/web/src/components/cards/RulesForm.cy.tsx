@@ -267,3 +267,57 @@ describe('<RulesForm>', () => {
     cy.wait('@patch').its('request.url').should('match', /\/api\/volumes\/SD%201%2F2$/);
   });
 });
+
+describe('<RulesForm> after import (a drop folder card, Task 137)', () => {
+  const DROP = { method: 'PATCH', pathname: '/api/volumes/drop-phone' };
+  const mountDrop = (rules: CardRules | null = null): void => {
+    cy.mount(<RulesForm volumeId="drop-phone" rules={rules} context={context} onSaved={cy.stub().as('saved')} />);
+  };
+
+  it('offers After import on a drop card only: inherit, keep, move, delete', () => {
+    mountDrop();
+    cy.contains('label', 'After import').find('select').should('have.value', 'inherit');
+    cy.contains('label', 'After import')
+      .find('option')
+      .then((options) => [...options].map((o) => [o.getAttribute('value'), o.textContent]))
+      .should('deep.equal', [
+        ['inherit', "inherits: the folder's setting"],
+        ['keep', 'keep'],
+        ['move', 'move'],
+        ['delete', 'delete'],
+      ]);
+    cy.contains('mounted read-write').should('be.visible');
+  });
+
+  it('has no After import on any other card', () => {
+    mountForm();
+    cy.contains('After import').should('not.exist');
+  });
+
+  it('saves the choice as the rule, and nothing for inherit', () => {
+    cy.intercept(DROP, { body: { id: 'drop-phone' } }).as('patch');
+    mountDrop();
+    cy.contains('label', 'After import').find('select').select('move');
+    cy.contains('button', 'Save').click();
+    cy.wait('@patch').its('request.body').should('deep.equal', { rules: { after_import: 'move' } });
+    cy.contains('label', 'After import').find('select').select('inherit');
+    cy.contains('button', 'Save').click();
+    cy.wait('@patch').its('request.body').should('deep.equal', { rules: null });
+  });
+
+  it('starts from the card’s rule', () => {
+    mountDrop({ after_import: 'delete' });
+    cy.contains('label', 'After import').find('select').should('have.value', 'delete');
+  });
+
+  it('shows the worker’s refusal of a read-only folder under the form', () => {
+    const message = 'The drop folder is read-only; mount it read-write, or keep "after import" at keep';
+    cy.intercept(DROP, { statusCode: 400, body: { errors: [{ path: 'rules', message }] } }).as('patch');
+    mountDrop();
+    cy.contains('label', 'After import').find('select').select('delete');
+    cy.contains('button', 'Save').click();
+    cy.wait('@patch');
+    cy.get('[role=alert]').should('contain.text', message);
+    cy.get('@saved').should('not.have.been.called');
+  });
+});
