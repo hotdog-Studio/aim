@@ -22,6 +22,8 @@ export interface TestContextOptions {
    * results (the instance is the first of its job).
    */
   earlierResults?: ((file: MediaFile) => readonly EarlierResult[]) | ReadonlyMap<number, readonly EarlierResult[]>;
+  /** The context's `source` (R668): set for a file that comes from a drop folder card. Absent, the context has none. */
+  source?: ExportContext['source'];
 }
 
 export type TestExportContext = ExportContext & {
@@ -86,6 +88,7 @@ export function makeTestContext(opts: TestContextOptions = {}): TestExportContex
     tokenContext,
     earlierResults: (file) => earlierOf(opts.earlierResults, file),
     tz,
+    source: opts.source,
     host: opts.host ?? 'test-host',
     appVersion: opts.appVersion ?? '0.0.0-test',
     signal: abort.signal,

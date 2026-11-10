@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { appendFile, copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -293,6 +294,23 @@ describe('drop folder', () => {
   });
 
   describe('after import (Task 137)', () => {
+    /**
+     * The drop folder and the exports on different devices (`stat` reports it): the rename fast path (Task 138) needs one device,
+     * so the exporter copies and the step moves the originals itself. Without it, a test machine's one disk renames them.
+     */
+    let devices: { mockRestore(): void } | undefined;
+    const apart = (): void => {
+      const real = fs.promises.stat.bind(fs.promises);
+      devices = vi.spyOn(fs.promises, 'stat').mockImplementation((async (p: fs.PathLike, o?: unknown) => {
+        const st = await real(p, o as never);
+        return Object.assign(st, { dev: String(p).startsWith(dropDir) ? 1 : 2 });
+      }) as never);
+    };
+    afterEach(() => {
+      devices?.mockRestore();
+      devices = undefined;
+    });
+
     /** `nodcim` plus a second video and a text file, dropped as <drop>/<name>; the card's rule is set once its row exists, then the folder settles. */
     async function importedWith(name: string, rules: unknown, alter: (dir: string) => Promise<void> = withNotes): Promise<JobRow> {
       const plug = await stageCard(fixtureCard('nodcim'), path.join(dropDir, name), alter);
@@ -322,6 +340,7 @@ describe('drop folder', () => {
     });
 
     it("moves what a job landed into <drop>/.aim-done/<card>, leaves the file it ignored, and does not import the folder again", { timeout: 30_000 }, async () => {
+      apart();
       const job = await importedWith('moved', { after_import: 'move' });
       expect(job).toMatchObject({ status: 'success', files_done: 2 });
       expect(await tree(nas)).toEqual(['2026/2026-10-23/REC001.MP4', '2026/2026-10-23/REC002.MP4']);
@@ -347,6 +366,7 @@ describe('drop folder', () => {
     });
 
     it('removes a card folder left holding only the marker, and names a file already in the done folder _1 (R656, R666)', { timeout: 30_000 }, async () => {
+      apart();
       await importedWith('twice', { after_import: 'move' }, async (dir) => {
         await writeFile(path.join(dir, '.aim-ready'), '');
       });
@@ -361,6 +381,59 @@ describe('drop folder', () => {
       const second = await worker.finishedJob('drop-twice', 2);
       expect(second).toMatchObject({ status: 'success', files_done: 1 });
       expect(await tree(dropDir)).toEqual(['.aim-done/twice/REC001_1.MP4', '.aim-done/twice/REC001.MP4']);
+    });
+
+    describe('the rename fast path (Task 138): on one device the exporter renames what the step would move anyway', () => {
+      const REC001 = path.join(fixtureCard('nodcim'), 'REC001.MP4');
+
+      it.each(['move', 'delete'] as const)(
+        'with after_import %s the files land by rename: hashes recorded, nothing left to move',
+        { timeout: 30_000 },
+        async (policy) => {
+          const name = `renamed-${policy}`;
+          const job = await importedWith(name, { after_import: policy });
+          expect(job).toMatchObject({ status: 'success', files_done: 2 });
+          expect(await tree(nas)).toEqual(['2026/2026-10-23/REC001.MP4', '2026/2026-10-23/REC002.MP4']);
+          // The originals went into the destination, not the done folder; the file nobody took stays.
+          expect(await tree(dropDir)).toEqual([`${name}/notes.txt`]);
+          expect(await xxh128Of(path.join(nas, '2026', '2026-10-23', 'REC001.MP4'))).toBe(await xxh128Of(REC001));
+          const rows = worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, job.id)).all();
+          expect(rows.filter((r) => r.status === 'imported').map((r) => r.relpath ?? '').sort(byName)).toEqual(['REC001.MP4', 'REC002.MP4']);
+          expect(worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, dropVolumeId(name))).all()).toHaveLength(2);
+          // A file that is already gone counts as handled: the step has nothing to warn about.
+          expect(logOf(job.id).filter((line) => /stay/i.test(line))).toEqual([]);
+        },
+      );
+
+      it.each(['move', 'delete'] as const)(
+        'with after_import %s the folder is not imported again once its originals are gone: no second job at the rescan',
+        { timeout: 30_000 },
+        async (policy) => {
+          const name = `renamed-again-${policy}`;
+          await importedWith(name, { after_import: policy });
+          expect(await tree(dropDir)).toEqual([`${name}/notes.txt`]);
+
+          skew += RESCAN_MS;
+          await settle();
+          expect(jobsOf(dropVolumeId(name))).toHaveLength(1);
+          expect(await deviceOf(dropVolumeId(name))).toMatchObject({ state: 'done' });
+        },
+      );
+
+      it('copies with after_import keep, as before: the originals stay', { timeout: 30_000 }, async () => {
+        const job = await importedWith('copied', { after_import: 'keep' });
+        expect(job).toMatchObject({ status: 'success', files_done: 2 });
+        expect(await tree(nas)).toEqual(['2026/2026-10-23/REC001.MP4', '2026/2026-10-23/REC002.MP4']);
+        expect(await tree(dropDir)).toEqual(['copied/notes.txt', 'copied/REC001.MP4', 'copied/REC002.MP4']);
+      });
+
+      it('copies when the folder and the destination are on different devices, then moves the originals itself', { timeout: 30_000 }, async () => {
+        apart();
+        const job = await importedWith('apart', { after_import: 'move' });
+        expect(job).toMatchObject({ status: 'success', files_done: 2 });
+        expect(await tree(nas)).toEqual(['2026/2026-10-23/REC001.MP4', '2026/2026-10-23/REC002.MP4']);
+        expect(await tree(dropDir)).toEqual(['.aim-done/apart/REC001.MP4', '.aim-done/apart/REC002.MP4', 'apart/notes.txt']);
+      });
     });
   });
 });
@@ -400,7 +473,7 @@ describe('a drop folder that keeps receiving files (FTP push from a camera)', ()
   });
 
   const importedOf = (volumeId: string): string[] =>
-    worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, volumeId)).all().map((r) => r.relpath).sort(byName);
+    worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, volumeId)).all().map((r) => r.relpath ?? '').sort(byName);
   const rowsOf = (job: JobRow): Array<[string, string]> =>
     worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, job.id)).all().map((r) => [r.relpath ?? '', r.status ?? '']);
 

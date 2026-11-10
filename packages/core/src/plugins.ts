@@ -80,6 +80,14 @@ export interface ExportContext {
    * transform that takes groups, and on a context a drop-in builds for itself. The best metadata of a shot is usually its RAW's.
    */
   sameShot?: readonly MediaFile[];
+  /**
+   * Set by the worker for the files of a drop folder card (R668), absent for every other source and on a context a drop-in builds for
+   * itself: where the files come from, and the card's effective `after_import` (its rule over the drop folder's setting). It is a hint
+   * for an exporter that makes a local copy: with `move` or `delete` the original is taken out of the drop folder after the import anyway,
+   * so the exporter may rename it into place (when both are on one device, and `path` is still the `sourcePath`) instead of copying it.
+   * The Folder exporter does; one that ignores it just copies.
+   */
+  source?: { kind: 'drop'; after_import: 'keep' | 'move' | 'delete' };
 }
 export interface Exporter {
   validate(ctx?: Pick<ExportContext, 'bytesTotal'>): Promise<string[]>;

@@ -209,14 +209,16 @@ export async function hashingCopy(
   }
 }
 
-/** Reads a file once and returns its XXH3-128 (and optionally SHA-1) digests. */
+/**
+ * Reads a file once and returns its XXH3-128 (and optionally SHA-1) digests. `onBytes` hears each chunk, as in a copy's read.
+ */
 export async function hashFile(
   path: string,
-  opts: { sha1?: boolean; signal?: AbortSignal } = {},
+  opts: { sha1?: boolean; signal?: AbortSignal; onBytes?: (n: number) => void; highWaterMark?: number } = {},
 ): Promise<CopyHashes> {
   const hasher = await createHasher(opts);
   await pipeline(
-    fs.createReadStream(path),
+    fs.createReadStream(path, { highWaterMark: opts.highWaterMark }),
     hasher.stream,
     new Writable({
       write(_chunk, _encoding, callback) {
@@ -226,4 +228,52 @@ export async function hashFile(
     { signal: opts.signal },
   );
   return hasher.result();
+}
+
+/** A rename between two file systems: the caller copies instead. `src` is untouched and `dst` was never created. */
+export class CrossDeviceError extends Error {
+  readonly code = 'EXDEV';
+  constructor(src: string, dst: string) {
+    super(`${src} and ${dst} are on different file systems; it cannot be renamed`);
+    this.name = 'CrossDeviceError';
+  }
+}
+
+/** True for the error `hashingRename` raises when the rename would cross file systems. */
+export const isCrossDevice = (err: unknown): boolean => err instanceof CrossDeviceError;
+
+/**
+ * Moves `src` to `dst` instead of copying it (the rename fast path, Task 138): one streamed read of `src` hashes it (the bytes
+ * counted through `onBytes`, as a copy's read is), then `src` takes the name `dst` by the rules of a copy's final placement
+ * (`place`: `exclusive` never replaces a file and rejects with `EEXIST`, see `isDestinationTaken`), and `mtime` is applied.
+ * `verify` runs on `dst` AFTER the rename, with its path, so a re-read checks the bytes where they now live; when it throws
+ * (or `utimes` does) the file is put back at `src` and the error rejects. A rename across file systems rejects with a
+ * `CrossDeviceError` and touches nothing. Errors from reading `src` are tagged with `markSourceError`. Under `replace` a file
+ * already at `dst` is gone once the rename ran, so a later rollback cannot bring it back.
+ */
+export async function hashingRename(src: string, dst: string, opts: CopyOptions = {}): Promise<CopyHashes> {
+  let hashes: CopyHashes;
+  try {
+    hashes = await hashFile(src, opts);
+  } catch (error) {
+    markSourceError(error);
+    throw error;
+  }
+  try {
+    await placeFinal(src, dst, opts.place);
+  } catch (error) {
+    if (codeOf(error) === 'EXDEV') throw new CrossDeviceError(src, dst);
+    throw error;
+  }
+  try {
+    await opts.verify?.(dst, hashes);
+    if (opts.mtime !== undefined) {
+      const seconds = opts.mtime / 1000;
+      await fs.promises.utimes(dst, seconds, seconds);
+    }
+    return hashes;
+  } catch (error) {
+    await fs.promises.rename(dst, src).catch(() => undefined); // best effort: the file goes back where it was
+    throw error;
+  }
 }

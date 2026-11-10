@@ -4,7 +4,7 @@ import { mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { hashFile, hashingCopy, isDestinationTaken, isSourceError, markSourceError, xxh128Hex } from './hash.ts';
+import { hashFile, hashingCopy, hashingRename, isCrossDevice, isDestinationTaken, isSourceError, markSourceError, xxh128Hex } from './hash.ts';
 
 let dir: string;
 
@@ -205,6 +205,121 @@ describe('hashingCopy', () => {
     const aborted: unknown = await hashingCopy(src, path.join(dir, 'dst.bin'), { signal: ctrl.signal }).catch((e: unknown) => e);
     expect(aborted).toMatchObject({ name: 'AbortError' });
     expect(isSourceError(aborted)).toBe(false);
+  });
+});
+
+describe('hashingRename', () => {
+  let src: string;
+  let dst: string;
+  const leftOver = async () => (await readdir(dir)).sort((a, b) => a.localeCompare(b));
+
+  beforeEach(async () => {
+    src = path.join(dir, 'src.bin');
+    dst = path.join(dir, 'dst.bin');
+    await writeFile(src, randomBytes(512 * 1024));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('hashes the source in one pass, then gives dst the very file: the bytes, the time, the hashes; src is gone', async () => {
+    const bytes = await readFile(src);
+    const expected = await hashFile(src, { sha1: true });
+    const sizes: number[] = [];
+    const hashes = await hashingRename(src, dst, { sha1: true, mtime: 1_700_000_000_000, highWaterMark: 64 * 1024, onBytes: (n) => sizes.push(n) });
+    expect(hashes).toEqual(expected);
+    expect((await readFile(dst)).equals(bytes)).toBe(true);
+    expect(await leftOver()).toEqual(['dst.bin']);
+    expect(Math.round((await stat(dst)).mtimeMs)).toBe(1_700_000_000_000);
+    expect(sizes.reduce((a, b) => a + b, 0)).toBe(bytes.length);
+    expect(sizes.length).toBeGreaterThan(1);
+  });
+
+  it('computes sha1 only when asked', async () => {
+    expect((await hashingRename(src, dst)).sha1).toBeUndefined();
+  });
+
+  it('never replaces an existing dst by default: EEXIST marked taken, both files untouched', async () => {
+    await writeFile(dst, 'old');
+    const before = await readFile(src);
+    const err: unknown = await hashingRename(src, dst).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: 'EEXIST' });
+    expect(isDestinationTaken(err)).toBe(true);
+    expect(isCrossDevice(err)).toBe(false);
+    expect(await readFile(dst, 'utf8')).toBe('old');
+    expect((await readFile(src)).equals(before)).toBe(true);
+    expect(await leftOver()).toEqual(['dst.bin', 'src.bin']);
+  });
+
+  it('replaces an existing dst under place replace', async () => {
+    await writeFile(dst, 'old');
+    const bytes = await readFile(src);
+    await hashingRename(src, dst, { place: 'replace' });
+    expect((await readFile(dst)).equals(bytes)).toBe(true);
+    expect(await leftOver()).toEqual(['dst.bin']);
+  });
+
+  it('falls back to a reserved name and a rename where hard links are unsupported', async () => {
+    const link = vi.spyOn(fs.promises, 'link').mockRejectedValue(Object.assign(new Error('EPERM'), { code: 'EPERM' }));
+    const bytes = await readFile(src);
+    await hashingRename(src, dst);
+    expect(link).toHaveBeenCalledTimes(1);
+    expect((await readFile(dst)).equals(bytes)).toBe(true);
+    expect(await leftOver()).toEqual(['dst.bin']);
+  });
+
+  it('runs verify on dst after the rename, with src gone', async () => {
+    const seen: Array<{ at: string; srcExists: boolean; xxh128: string }> = [];
+    const hashes = await hashingRename(src, dst, {
+      verify: async (at, h) => {
+        seen.push({ at, srcExists: existsSync(src), xxh128: (await hashFile(at)).xxh128 === h.xxh128 ? h.xxh128 : 'differs' });
+      },
+    });
+    expect(seen).toEqual([{ at: dst, srcExists: false, xxh128: hashes.xxh128 }]);
+  });
+
+  it('puts the file back where it was when verify throws', async () => {
+    const bytes = await readFile(src);
+    const bad = new Error('bad read-back');
+    await expect(hashingRename(src, dst, { verify: async () => { throw bad; } })).rejects.toBe(bad);
+    expect(await leftOver()).toEqual(['src.bin']);
+    expect((await readFile(src)).equals(bytes)).toBe(true);
+  });
+
+  it.each(['exclusive', 'replace'] as const)('raises a cross-device error when a %s placement says EXDEV, leaving src and no placeholder', async (place) => {
+    // Exclusive: the link fails, the reserved placeholder is renamed and that rename fails too. Replace: the rename fails at once.
+    vi.spyOn(fs.promises, 'link').mockRejectedValue(Object.assign(new Error('EXDEV'), { code: 'EXDEV' }));
+    vi.spyOn(fs.promises, 'rename').mockRejectedValue(Object.assign(new Error('EXDEV'), { code: 'EXDEV' }));
+    const before = await readFile(src);
+    const err: unknown = await hashingRename(src, dst, { place }).catch((e: unknown) => e);
+    expect(isCrossDevice(err)).toBe(true);
+    expect(isDestinationTaken(err)).toBe(false);
+    expect(await leftOver()).toEqual(['src.bin']);
+    expect((await readFile(src)).equals(before)).toBe(true);
+  });
+
+  it('passes on any other rename error and leaves src', async () => {
+    vi.spyOn(fs.promises, 'rename').mockRejectedValue(Object.assign(new Error('EIO'), { code: 'EIO' }));
+    const err: unknown = await hashingRename(src, dst, { place: 'replace' }).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: 'EIO' });
+    expect(isCrossDevice(err)).toBe(false);
+    expect(await leftOver()).toEqual(['src.bin']);
+  });
+
+  it('tags an error reading the source, keeping its code, and renames nothing', async () => {
+    const err: unknown = await hashingRename(path.join(dir, 'missing.bin'), dst).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: 'ENOENT', source: 'src' });
+    expect(isSourceError(err)).toBe(true);
+    expect(await leftOver()).toEqual(['src.bin']);
+  });
+
+  it('rejects with AbortError after the first chunk, before any rename', async () => {
+    const ctrl = new AbortController();
+    await expect(
+      hashingRename(src, dst, { highWaterMark: 16 * 1024, signal: ctrl.signal, onBytes: () => ctrl.abort() }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(await leftOver()).toEqual(['src.bin']);
   });
 });
 

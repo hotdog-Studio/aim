@@ -82,6 +82,8 @@ export interface ExportContextArgs {
   seqOf: (file: MediaFile) => number;
   /** What the instances that ran before this one reported for a file (R591): the context's `earlierResults`. */
   earlierResults: (file: MediaFile) => readonly EarlierResult[];
+  /** Where the files come from, for a drop folder card (R668): the context's `source`. Absent for every other source. */
+  source?: ExportContext['source'];
   /** Per-chunk byte deltas from the exporter, with the file being moved. */
   onProgress: (bytes: number, current?: string) => void;
 }
@@ -114,5 +116,6 @@ export function makeExportContext(args: ExportContextArgs): ExportContext {
     tz: args.tz,
     host: args.host,
     appVersion: args.appVersion,
+    source: args.source,
   };
 }

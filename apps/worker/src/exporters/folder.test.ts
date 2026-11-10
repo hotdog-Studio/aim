@@ -1677,3 +1677,177 @@ describe('asc_mhl: one ASC MHL generation per job (Task 97b)', () => {
     });
   });
 });
+
+describe('the rename fast path (Task 138, R668)', () => {
+  const XMP = 'DCIM/100MSDCF/DSC04512.xmp';
+
+  /** A file of a drop card: read where it stands, so its `sourcePath` is its `path`. */
+  async function dropFile(relpath: string, content: string, extra: Partial<MediaFile> = {}): Promise<MediaFile> {
+    const file = await cardFile(relpath, content, extra);
+    file.sourcePath = file.path;
+    return file;
+  }
+
+  const dropCtx = (after_import: 'keep' | 'move' | 'delete', opts: TestContextOptions = {}) =>
+    context({ ...opts, source: { kind: 'drop', after_import } });
+
+  /** `stat` reports a `dev` per path: the card folder and the destination root are on different devices when `apart`. */
+  function devices(apart: boolean): void {
+    const real = fs.promises.stat.bind(fs.promises);
+    vi.spyOn(fs.promises, 'stat').mockImplementation((async (p: fs.PathLike, o?: unknown) => {
+      const st = await real(p, o as never);
+      return Object.assign(st, { dev: apart && !String(p).startsWith(root) ? 1 : 2 });
+    }) as never);
+  }
+
+  describe.each(['move', 'delete'] as const)('a drop card with after_import %s', (policy) => {
+    it('on one device renames the file into place: hashes recorded, the source gone, the result as for a copy', async () => {
+      devices(false);
+      const file = await dropFile(ARW, 'raw bytes');
+      const src = file.path;
+      const expected = await hashFile(src, { sha1: true });
+      const ctx = dropCtx(policy, { wantSha1: true });
+      const [result] = await runExport({}, [file], ctx);
+      const dest = dated('DSC04512.ARW');
+      expect(result).toMatchObject({ status: 'done', location: dest, verified: true });
+      expect(await text(dest)).toBe('raw bytes');
+      expect(existsSync(src)).toBe(false);
+      expect(file.path).toBe(dest);
+      expect(file.sourcePath).toBe(src);
+      expect([file.checksum, file.sha1]).toEqual([expected.xxh128, expected.sha1]);
+      expect(Math.round((await stat(dest)).mtimeMs)).toBe(MTIME);
+      expect(await readdir(dated())).toEqual(['DSC04512.ARW']);
+      expect(ctx.progressCalls.reduce((sum, [n]) => sum + n, 0)).toBe(file.size);
+    });
+
+    it('on different devices copies: the source stays', async () => {
+      devices(true);
+      const file = await dropFile(ARW, 'raw bytes');
+      const src = file.path;
+      const [result] = await runExport({}, [file], dropCtx(policy));
+      expect(result).toMatchObject({ status: 'done', location: dated('DSC04512.ARW') });
+      expect(await text(src)).toBe('raw bytes');
+      expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
+    });
+  });
+
+  it('copies with after_import keep on one device', async () => {
+    devices(false);
+    const file = await dropFile(ARW, 'raw bytes');
+    const [result] = await runExport({}, [file], dropCtx('keep'));
+    expect(result).toMatchObject({ status: 'done' });
+    expect(await text(file.sourcePath!)).toBe('raw bytes');
+    expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
+  });
+
+  it('copies for a card that is no drop folder (the context has no source) even on one device', async () => {
+    devices(false);
+    const file = await dropFile(ARW, 'raw bytes');
+    await runExport({}, [file]);
+    expect(await text(file.sourcePath!)).toBe('raw bytes');
+  });
+
+  it('falls back to the copy when the rename says EXDEV: the file lands, the source stays', async () => {
+    devices(false);
+    // The link fails, the reserved name is renamed and that rename fails: once each, so the copy that follows places normally.
+    vi.spyOn(fs.promises, 'link').mockRejectedValueOnce(Object.assign(new Error('EXDEV'), { code: 'EXDEV' }));
+    vi.spyOn(fs.promises, 'rename').mockRejectedValueOnce(Object.assign(new Error('EXDEV'), { code: 'EXDEV' }));
+    const file = await dropFile(ARW, 'raw bytes');
+    const ctx = dropCtx('move');
+    const [result] = await runExport({}, [file], ctx);
+    expect(result).toMatchObject({ status: 'done', location: dated('DSC04512.ARW'), verified: true });
+    expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
+    expect(await text(file.sourcePath!)).toBe('raw bytes');
+    expect(await readdir(dated())).toEqual(['DSC04512.ARW']);
+    // The hashing read counted the bytes; the copy after it does not count them again.
+    expect(ctx.progressCalls.reduce((sum, [n]) => sum + n, 0)).toBe(file.size);
+  });
+
+  it('renames only for the first instance that makes a local copy: a second instance copies from the first copy', async () => {
+    devices(false);
+    const file = await dropFile(ARW, 'raw bytes');
+    const src = file.path;
+    const second = path.join(dir, 'second');
+    const ctx = dropCtx('move');
+    const [first] = await runExport({}, [file], ctx);
+    expect(existsSync(src)).toBe(false);
+    const [again] = await runExport({ root: second }, [file], ctx);
+    expect(first).toMatchObject({ status: 'done', location: dated('DSC04512.ARW') });
+    expect(again).toMatchObject({ status: 'done', location: path.join(second, '2026', '2026-10-23', 'DSC04512.ARW') });
+    // The first instance's copy is still there: the second one copied it.
+    expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
+    expect(await text(again!.location!)).toBe('raw bytes');
+  });
+
+  it('does not rename a file an earlier instance already copied (its path is no longer the source)', async () => {
+    devices(false);
+    const file = await dropFile(ARW, 'raw bytes');
+    const copy = path.join(dir, 'earlier', 'DSC04512.ARW');
+    await mkdir(path.dirname(copy), { recursive: true });
+    await writeFile(copy, 'raw bytes');
+    file.path = copy;
+    await runExport({}, [file], dropCtx('move'));
+    expect(await text(copy)).toBe('raw bytes');
+    expect(await text(file.sourcePath!)).toBe('raw bytes');
+  });
+
+  it('gives a name that is taken the next free _n, as a copy does', async () => {
+    devices(false);
+    await mkdir(dated(), { recursive: true });
+    await writeFile(dated('DSC04512.ARW'), 'someone else');
+    const file = await dropFile(ARW, 'raw bytes');
+    const [result] = await runExport({}, [file], dropCtx('move'));
+    expect(result).toMatchObject({ status: 'done', location: dated('DSC04512_1.ARW') });
+    expect(await text(dated('DSC04512.ARW'))).toBe('someone else');
+    expect(await text(dated('DSC04512_1.ARW'))).toBe('raw bytes');
+  });
+
+  it('re-reads the renamed file under verify reread, and puts it back for the second try when the first read-back differs', async () => {
+    devices(false);
+    const file = await dropFile(ARW, 'raw bytes');
+    // The first read-back of the file at its destination hashes differently: that rename is undone, the second try renames again.
+    vi.mocked(hashFile).mockResolvedValueOnce({ xxh128: '0'.repeat(32) });
+    const ctx = dropCtx('move');
+    const [result] = await runExport({ verify: 'reread' }, [file], ctx);
+    const dest = dated('DSC04512.ARW');
+    expect(result).toMatchObject({ status: 'done', location: dest, verified: true });
+    expect(vi.mocked(hashFile)).toHaveBeenCalledWith(dest);
+    expect(ctx.logs.some((l) => l.startsWith('warn: Checksum mismatch copying'))).toBe(true);
+    expect(await text(dest)).toBe('raw bytes');
+    expect(existsSync(file.sourcePath!)).toBe(false);
+  });
+
+  it('leaves a source it cannot read where it is and fails the file with a read error', async () => {
+    devices(false);
+    const file = await dropFile(ARW, 'raw bytes');
+    const gone = { ...file, path: path.join(card, 'missing.ARW'), sourcePath: path.join(card, 'missing.ARW') };
+    const [result] = await runExport({}, [gone], dropCtx('move'));
+    expect(result).toMatchObject({ status: 'failed' });
+    expect(result!.error).toMatch(/^read error: /);
+  });
+
+  describe('sidecars follow their clip decision', () => {
+    const withXmp = async () => {
+      const xmp = await dropFile(XMP, '<xmp/>');
+      return { xmp, file: await dropFile(ARW, 'raw', { sidecars: [xmp.relpath] }) };
+    };
+
+    it('renames the sidecar with the clip', async () => {
+      devices(false);
+      const { xmp, file } = await withXmp();
+      await runExport({ sidecars: true }, [file], dropCtx('move'));
+      expect(await text(dated('DSC04512.xmp'))).toBe('<xmp/>');
+      expect(existsSync(xmp.path)).toBe(false);
+      expect(existsSync(file.sourcePath!)).toBe(false);
+      expect(Math.round((await stat(dated('DSC04512.xmp'))).mtimeMs)).toBe(MTIME);
+    });
+
+    it('copies the sidecar with the clip when the clip is copied', async () => {
+      devices(true);
+      const { xmp, file } = await withXmp();
+      await runExport({ sidecars: true }, [file], dropCtx('move'));
+      expect(await text(dated('DSC04512.xmp'))).toBe('<xmp/>');
+      expect(await text(xmp.path)).toBe('<xmp/>');
+    });
+  });
+});

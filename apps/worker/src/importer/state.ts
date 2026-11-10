@@ -4,7 +4,7 @@ import type { Db, ExportResultRow, JobRow, VolumeRow } from '@aim/core/db';
 import type { JobPhase } from '@aim/core/events';
 import type { WallClock } from '@aim/core/layout';
 import type { NotifyEvent, NotifyEventName } from '@aim/core/notifications';
-import type { MediaFile, SourceFile, SourceSession } from '@aim/core/plugins';
+import type { ExportContext, MediaFile, SourceFile, SourceSession } from '@aim/core/plugins';
 import type { ResolvedSettings } from '@aim/core/rules';
 import type { ExporterInstance } from '@aim/core/settings';
 import type { Bus } from '../bus.ts';
@@ -152,6 +152,8 @@ export interface MountedCard {
   readonly instances: ExporterInstance[];
   /** An uploader follows, so local copies compute SHA-1 on their read pass. */
   readonly wantSha1: boolean;
+  /** What the exporters are told of the card's source (`ExportContext.source`, R668): set for a drop folder card only. */
+  readonly source?: ExportContext['source'];
   /** A retry job's plan, read from its original job at mount. */
   readonly retry?: RetryPlan;
 }

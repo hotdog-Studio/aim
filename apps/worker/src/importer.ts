@@ -18,7 +18,7 @@ import { parseRules } from './devices.ts';
 import { messageOf } from './errors.ts';
 import { freeBytes } from './fsutil.ts';
 import { duplicatesPhase } from './importer/duplicates.ts';
-import { bytesOf, exportPhase, jobContext, sidecarCounter } from './importer/export.ts';
+import { bytesOf, exportPhase, exportSourceOf, jobContext, sidecarCounter } from './importer/export.ts';
 import { finishPhase } from './importer/finish.ts';
 import { JobProgress, transformPassBytes } from './importer/progress.ts';
 import { retriedGroupWarnings } from './importer/regroup.ts';
@@ -124,7 +124,9 @@ async function mountPhase(st: JobState): Promise<MountedCard> {
   const wantSha1 = instances.some((i) => deps.plugins.exporters.get(i.type)?.wantsSha1 === true);
   // Only a source that has camera folders is held to them: a drop folder, an upload or a drop-in source that says otherwise is scanned whole.
   const cameraFolders = deps.devices.get(job.volumeId)?.entry.capabilities.cameraFolders === true;
-  return { volume, resolved: await ruleForStore(resolved, session, cameraFolders), session, cameraFolders, instances, wantSha1, retry };
+  // A drop folder card tells its exporters the policy for its originals (R668): a Folder exporter renames them into place when they are moved or deleted anyway.
+  const source = exportSourceOf(deps.devices.get(job.volumeId)?.entry.source, parseRules(volume.rules));
+  return { volume, resolved: await ruleForStore(resolved, session, cameraFolders), session, cameraFolders, instances, wantSha1, source, retry };
 }
 
 /** One `job_files` row per listed file: the job's full inventory of the card. */

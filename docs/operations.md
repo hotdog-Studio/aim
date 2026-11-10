@@ -954,6 +954,15 @@ These apply to the folder exporter. rclone's rules are under [rclone](#copies).
   never sends the exporters after it to that file: they read the card's.
 - A name that another export in the worker has claimed, this job's earlier files included, always
   takes `_n`, whatever `collision` says. A claim lasts until that exporter has finished its job.
+- A file from a [drop folder](#after-import-move-or-delete) card whose "After import" is `move` or
+  `delete` is renamed into the destination instead of copied when the drop folder and the
+  destination folder are on one device and this is the first Folder instance to make a local copy of
+  it. AIM reads the file once to hash it (`verify` and `sha1` work as for a copy, and `reread` reads
+  the file again where it landed), then renames it to its final name, with the collision rules above,
+  and sets its modified time. The result is `done` at the destination, and the instances after this one
+  copy from there. Its sidecars are renamed with it. Nothing else changes: `keep`, a card that is no
+  drop folder, a second instance, two devices, and a rename the system refuses with `EXDEV` (a bind
+  mount of one device) all copy as before.
 - Finding a free `_n` reads every existing candidate of the same size in full, unless `verify` is
   `off`. Uncompressed RAW files of one camera are often all the same size, so a folder holding many
   `_n` copies of one name makes each new copy read them all first.
@@ -2361,6 +2370,13 @@ the check records.
 - `move` renames `<card>/<path>` to `<drop folder>/<done folder>/<card>/<path>` (files at the top of
   the drop folder go to `<done folder>/<path>`), making folders as needed. A name already there gets
   `_1`, `_2` before the extension, as the Folder exporter does. `delete` removes the file.
+- When the drop folder and a Folder destination are on one device, the Folder exporter renames the
+  file into the destination instead of copying it (see [Destinations](#destinations)), so the step
+  finds it gone and has nothing to move or delete. This is the whole point of `move` and `delete`
+  there: no second copy of the bytes. It also means a `move` leaves nothing in the done folder for
+  those files, and the file exists only at the destination, so a Retry (which reads the drop folder
+  again) cannot find the original of a file that a later destination refused. Keep "After import" at
+  `keep` if you rely on Retry.
 - Folders the step emptied are removed, and the card's own folder too when nothing is left in it
   and the source is not one that keeps receiving files (such a folder stays, since a camera may
   push into it again). A folder holding only hidden files, such as the `.aim-ready` marker or a

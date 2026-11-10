@@ -4,11 +4,13 @@ import path from 'node:path';
 import { exportResults } from '@aim/core/db';
 import type { ExportResultRow } from '@aim/core/db';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
-import type { EarlierResult, ExportContext, Exporter, FileResult, MediaFile } from '@aim/core/plugins';
+import type { EarlierResult, ExportContext, Exporter, FileResult, MediaFile, Source } from '@aim/core/plugins';
+import type { CardRules } from '@aim/core/rules';
 import type { ExporterInstance } from '@aim/core/settings';
 import { makeExportContext } from '../context.ts';
 import { invalidSettings, messageOf } from '../errors.ts';
 import { isEssentialSidecar } from '../scan-pairing.ts';
+import { hasAfterImport } from '../sources/after-import.ts';
 import {
   cardName,
   landed,
@@ -358,6 +360,15 @@ function earlierResultsFor(st: JobState, instanceId?: string): (file: MediaFile)
   };
 }
 
+/**
+ * What the exporters are told of a card's source (R668): for a drop folder card, its effective `after_import` (the card's rule over
+ * the instance's setting, asked of the source itself); nothing for any other source, so no other exporter sees a `source`.
+ */
+export function exportSourceOf(source: Source | undefined, rules: CardRules | null): ExportContext['source'] {
+  if (source === undefined || !hasAfterImport(source)) return undefined;
+  return { kind: 'drop', after_import: source.afterImportFor(rules) };
+}
+
 /** The context a plugin gets in this job: an exporter instance (`instanceId`, whose own results `earlierResults` leaves out), or the transform stage. */
 export function jobContext(
   st: JobState,
@@ -381,6 +392,7 @@ export function jobContext(
     tz: st.deps.tz,
     host: st.deps.host ?? hostname(),
     appVersion: st.deps.appVersion ?? 'dev',
+    source: card.source,
     seqOf: (file) => seqs.get(file.fileRowId) ?? 0,
     earlierResults: earlierResultsFor(st, instanceId),
     onProgress,
