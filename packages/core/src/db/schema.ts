@@ -115,8 +115,8 @@ export const exportResults = sqliteTable(
     location: text('location'),
     verified: integer('verified'),
     error: text('error'),
-    // The variant of the derived file the result is about (`proxy`); null for the original (and for rows from before migration 0014,
-    // whose derived files are told apart by the `<variant>:` prefix their location carries).
+    // The variant of the derived file the result is about (`proxy`); '' for an original (R733), null only for rows from before
+    // migration 0014, whose derived files are told apart by the `<variant>:` prefix their location carries.
     variant: text('variant'),
   },
   (t) => [index('ix_export_results_job_file').on(t.job_id, t.file_rowid)],

@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { eq } from 'drizzle-orm';
-import { exportResults, importedFileExporters, importedFiles, jobs, settings } from '@aim/core/db';
+import { and, eq } from 'drizzle-orm';
+import { exportResults, importedFileExporters, importedFiles, jobFiles, jobs, settings } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import type { EarlierResult, ExporterType, MediaFile, TransformerType } from '@aim/core/plugins';
 import { z } from 'zod';
@@ -248,5 +248,18 @@ describe('earlierResults in a Retry that derives a different set of variants (R6
     await retryWith(original, [{ id: 'proxies', type: 'proxies' }]);
     expect(viewOf('second', 'DSC00001.JPG')?.earlier).toEqual([FIRST_ORIGINAL]);
     expect(viewOf('second', 'DSC00001.JPG', 'proxy')?.earlier).toEqual([{ ...FIRST_ORIGINAL, location: 'first://proxy/DSC00001.JPG' }]);
+  });
+
+  it('classifies one chain that mixes null (pre-0014), empty and named variants, each by its own rule (R733)', async () => {
+    const original = await proxiedImport();
+    // One file's rows read as written before 0014 (null); the other files' keep the '' and 'proxy' the importer wrote.
+    const legacy = worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, original.id)).all().find((f) => f.relpath.endsWith('DSC00001.JPG'));
+    expect(legacy).toBeDefined();
+    worker.db.update(exportResults).set({ variant: null }).where(and(eq(exportResults.job_id, original.id), eq(exportResults.file_rowid, legacy!.id))).run();
+    await retryWith(original, [{ id: 'proxies', type: 'proxies' }]);
+    for (const relpath of ['DSC00001.JPG', 'DSC00002.JPG']) {
+      expect(viewOf('second', relpath)?.earlier).toEqual([{ ...FIRST_ORIGINAL, location: `first://original/${relpath}` }]);
+      expect(viewOf('second', relpath, 'proxy')?.earlier).toEqual([{ ...FIRST_ORIGINAL, location: `first://proxy/${relpath}` }]);
+    }
   });
 });

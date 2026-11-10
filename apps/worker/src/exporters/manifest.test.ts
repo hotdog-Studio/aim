@@ -208,6 +208,7 @@ describe('the manifest exporter: a second export', () => {
     const before = { bytes: await readFile(at(`${NAME}.json`), 'utf8'), ino: (await stat(at(`${NAME}.json`))).ino };
     await run({}, contextOf({ earlierResults: earlier }), files);
     expect(await readFile(at(`${NAME}.json`), 'utf8')).toBe(before.bytes);
+    // The inode half is conditional: some filesystems (Windows ones) report 0 for it; the bytes check runs everywhere.
     if (before.ino > 0) expect((await stat(at(`${NAME}.json`))).ino).toBe(before.ino);
     await run({}, contextOf(), files);
     expect((await jsonOf()).files[0]?.locations).toEqual([nas]);
