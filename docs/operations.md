@@ -431,7 +431,8 @@ takes **videos only** by default, and photos too when **Photos too** is on (a ph
     folders (/data/photos): Plex will not index it` (the library's folders joined with commas), and a job writes the same sentence
     to its log as a warning, once per job, before the first scan. Either warning is advice, not a refusal: the scans still run,
     since the Plex server may map paths AIM cannot see (a Docker mount, a share under another name). A Test with no library
-    chosen has nothing to compare and says nothing about the folder. A layout that files by date makes one folder per day, so a
+    chosen has nothing to compare and says nothing about the folder. A root that holds a template is checked at its fixed part, cut
+    at the segment with the first `{` on either `/` or `\`, so a Windows-style root such as `D:\Photos\{YYYY}` is checked as `D:\Photos`. A layout that files by date makes one folder per day, so a
     card that spans many days makes many calls, one after the other.
   - The rescan runs when the job has at least one file at the destination, copied now or already there (a second export that skips
     every file still asks, which is cheap and makes a Retry heal a rescan that failed the first time), and not when every file
@@ -677,9 +678,13 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
   wherever the key did not change on the server; a key the server changed shows the server's value.
   The section you saved says "Settings changed elsewhere; reloaded", the save did not happen, and
   the section stays unsaved so you can look and save again.
-- A save without a `revision` (the Dashboard's toggle, scripts) is not checked: it writes the
+- A save without a `revision` (scripts) is not checked: it writes the
   document it sends, over whatever is stored. It still raises the revision, so an open Settings
-  page finds out on its next save.
+  page finds out on its next save. The Dashboard's auto-import toggle sends the revision it read with the document. If that answers
+  409 it reads the settings again and applies its one change once more; a second 409 shows `Auto-import not saved: settings
+  changed elsewhere; try again.` and puts the toggle back.
+- When the merge keeps your edits to a list of exporters, transforms or notifiers, their order numbers are renumbered 0, 1, 2, … in
+  the merged list's order, so two people adding or moving instances at once never leave two with the same position.
 - The layout preview of an rclone instance starts at `/<path>`, its path under the remote. A folder
   instance's starts at its `root`, `/import` while unset.
 - The Settings page still renders when the worker's state cannot be read.
@@ -741,8 +746,8 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
   (nothing else changes: the rows, the indexes and `job_files.job_id`'s reference to `jobs` stay). It is what lets
   the Cards page delete a card while its jobs stay: with the key in place no card that ever had a job could be removed.
   It runs at the first start of the worker and needs no backfill.
-- Migration `0014` adds `export_results.variant`, the variant of the derived file a result is about (`proxy`), null for the
-  original. A Retry reads it to tell a derived file's earlier results from the original's, so the results of a variant the Retry no
+- Migration `0014` adds `export_results.variant`, the variant of the derived file a result is about (`proxy`), empty (an
+  empty string) for the original and null only on rows from before `0014`. A Retry reads it to tell a derived file's earlier results from the original's, so the results of a variant the Retry no
   longer derives (its transform was removed) are left out. Rows from before `0014` have it null; for those a Retry still goes
   by the `proxy:` prefix of the location, and only for a variant it derives itself. It runs at the first start of the worker and
   needs no backfill.
@@ -2130,7 +2135,8 @@ the check records.
 - Drag and drop: the whole panel is a drop zone. Drop photos, or a whole folder from the file manager, and
   a blue ring shows while they are over the panel. A dropped folder is walked into its sub-folders and
   keeps its paths (`Trip/100CANON/IMG_0001.CR3`), exactly as "Choose a folder…" does; hidden files and
-  folders (a name starting with `.`) are left out. A drop is a pick: it resumes a paused upload that
+  folders (a name starting with `.`) are left out. Two folders dropped together with the same name, compared without regard to
+  case, stay apart: the second goes under `Trip (2)/`, the third under `Trip (3)/`, each keeping its own spelling. A drop is a pick: it resumes a paused upload that
   waits for its photos, and it is ignored while an upload runs. Browsers that cannot walk a dropped
   folder (no `webkitGetAsEntry`; all current desktop browsers have it) take dropped files but ignore a
   dropped folder and say `Dropped folders are not supported in this browser; use the folder button
@@ -2390,10 +2396,15 @@ the check records.
 - Dedupe keys on each file's path, size and modified time, so whatever writes the folder must keep
   modified times. Syncthing and `rsync -a` do. A tool that rewrites them makes AIM import the files
   again, as a camera with a reset clock does.
-- In a drop folder a file with the size and modified time of a file the card already imported under
-  another path counts as already imported, so a file renamed or moved within its card folder is
-  never imported again. A different file with the same size and the same modified time, to the
-  millisecond, would be taken for it; camera files practically never collide like that. Such a file is not
+- In a drop folder a file counts as a copy of one the card already imported when it has the same name, size and modified time in
+  another folder (a move), or another name but the same bytes: AIM reads it once and compares its checksum with the one recorded
+  for an imported file of that size and modified time. The size and modified time alone are never enough, so the second shot of a
+  burst of fixed-size files with one-second times imports. An imported file AIM has no checksum for (no exporter hashed it, for
+  example rclone or Immich alone) is matched only by its name, so a renamed copy of it imports again. A file AIM cannot read for
+  the comparison imports as new, with one warning in the job log, `Could not compare <path> with an earlier import: …; it is
+  imported as new`. AIM reads a renamed copy once per run of the worker (a restart reads it once more) and keeps the checksums of
+  up to 50,000 of them; with more renamed copies than that, the oldest are read again on later jobs. A different shot with the same
+  name, size and modified time in two folders (two camera bodies with a reset counter) is taken for a move. A file taken for a copy is not
   handed to After import under any policy: it stays in its card folder, so under `move` or `delete` a folder
   holding one is not emptied or removed until you clear it.
 

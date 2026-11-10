@@ -351,8 +351,8 @@ The Settings form for an instance is generated from the input JSON Schema of `co
   unless you pass `earlierResults` (a function of the file, or a Map by `fileRowId`).
 - `ctx.sameShot` (a transform that takes single files; absent on a group call and on a context you build yourself) lists the job's
   other ORIGINAL files that share the file's folder and name, in the job's order: the RAW of a camera JPEG, the JPEG of a RAW, a
-  Live Photo's clip. It is empty when the file has no twin, and a derived file gets the originals of its shot (found by its parent's
-  relpath, `derivedFrom`, whatever name the plugin gave the derived file) but not its own source. They are copies: changing them changes nothing. A transform that wants the best metadata of a shot reads the
+  Live Photo's clip. It is empty when the file has no twin, and a derived file gets the originals of its ROOT original's shot: `derivedFrom` followed through the
+  derived files in between to the first original, whatever name the plugin gave any of them. The root itself is never among them (no file is its own twin). When two derived files of one job share a relpath, the lookup follows the one derived first (an original wins over a derived file with the same relpath), so only in that case can the list name another shot's files. They are copies: changing them changes nothing. A transform that wants the best metadata of a shot reads the
   twin's file from it (AIM's own metadata stamp copies a RAW's tags into the JPEG's sidecar this way). To test such a
   transform, call it with `{ ...makeTestContext(), sameShot: [...] }`.
 - `ctx.source` is set by AIM for the files of a drop folder card and absent for every other source (and on a context you build
