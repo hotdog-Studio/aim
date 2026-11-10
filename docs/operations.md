@@ -2384,12 +2384,25 @@ the check records.
   destinations the Folder copies, and the step moves or deletes the original at the job's end.
 - Folders the step emptied are removed, and the card's own folder too when nothing is left in it
   and the source is not one that keeps receiving files (such a folder stays, since a camera may
-  push into it again). A folder holding only hidden files, such as the `.aim-ready` marker or a
-  `.DS_Store`, counts as empty and goes with them. A folder removed leaves the dashboard as any
-  deleted folder does.
-- The job log gets one line saying what was moved or deleted, and one `warn` line when some files
-  stayed, with the first error. A step that fails never fails the job. AIM then looks at the folder
-  again and stores what is left as the fingerprint, so those files are not imported again.
+  push into it again). A folder holding nothing but the `.aim-ready` marker and known junk
+  (`.DS_Store`, AppleDouble `._*` files, `Thumbs.db`, `desktop.ini`) counts as empty and goes with
+  them. Any other file, hidden or not, keeps its folder and is never touched: a sync tool's
+  half-written `.syncthing.*.tmp` or an FTP server's `.pureftpd-upload.*` is not AIM's to remove. A
+  folder removed leaves the dashboard as any deleted folder does.
+- The job log gets one line saying what was moved or deleted, and how many files were already gone
+  (the Folder exporter renames a file out of the drop folder into its destination when it can, so the
+  step often finds them gone); when some files stayed it gets one `warn` line instead, with the
+  count and the first error. A step that fails never fails the job.
+  AIM then looks at the folder again and, when nothing arrived while the job and the step ran,
+  stores what is left as the fingerprint, so those files are not imported again (the folder must now
+  hold exactly what the job opened it with, less the files the step took or found gone). A file that
+  arrived meanwhile is not stored as seen: the folder reads as changed and the next job imports it.
+- The step refuses to run (one `warn` line, the files stay) when the card's folder or the done
+  folder leads outside the drop folder through a symbolic link, and AIM does not move or delete a
+  file found under a folder that does. Never a link out.
+- The card's rule is read when the job ends, so a rule edited while a job runs applies to that
+  job's step. The step runs at the end of the job and holds the card's place in the queue until it
+  is done: on a network mount that has stopped answering, that card's next job waits for the mount.
 - Move and delete write into the drop folder, so it must not be mounted read-only. Saving a source
   with them on a read-only folder is refused with `The drop folder is read-only; mount it
   read-write, or keep "after import" at keep`. A card's rule gets the same refusal while the card

@@ -2045,7 +2045,7 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
     id: ID, sourceKind: 'drop', sourceInstance: 'drop', label: 'phone', model: 'Drop folder', fstype: 'drop', size: Number(revision.split(':')[1]), revision,
   });
 
-  interface Call { id: string; relpaths: Array<string | null>; policy: string }
+  interface Call { id: string; relpaths: Array<string | null>; policy: string; jobRevision: string | undefined }
 
   /** A drop source with the after-import hook: the instance's policy, and what the step answers. */
   function source(instance: AfterImport, answer: () => AfterImportOutcome | Promise<AfterImportOutcome>) {
@@ -2058,8 +2058,8 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
       poll: async () => (src.gone ? [] : [src.info]),
       open: async () => ({ ...okSession(ID), kind: 'drop' as const }),
       afterImportFor: (rules: { after_import?: AfterImport } | null | undefined) => effectiveAfterImport(instance, rules?.after_import),
-      afterImport: async (i: DeviceInfo, rows: readonly AfterImportRow[], policy: string) => {
-        calls.push({ id: i.id, relpaths: rows.map((r) => r.relpath), policy });
+      afterImport: async (i: DeviceInfo, rows: readonly AfterImportRow[], policy: string, jobRevision?: string) => {
+        calls.push({ id: i.id, relpaths: rows.map((r) => r.relpath), policy, jobRevision });
         return answer();
       },
     };
@@ -2067,7 +2067,7 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
   }
 
   const outcome = (over: Partial<AfterImportOutcome> = {}): AfterImportOutcome => ({
-    handled: 2, stayed: 0, done: ['a.jpg', 'b.jpg'], cardRemoved: false, revision: AFTER, summary: 'After import: 2 files moved to .aim-done/phone', ...over,
+    handled: 2, stayed: 0, done: ['a.jpg', 'b.jpg'], cardRemoved: false, taken: { count: 2, bytes: 6 }, takenFiles: { count: 2, bytes: 6 }, gone: 0, revision: AFTER, summary: 'After import: 2 files moved to .aim-done/phone', ...over,
   });
 
   const storedRevision = (): string | undefined => {
@@ -2112,7 +2112,7 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
     const src = source('move', () => outcome());
     const dm = await running(src);
     await dm.jobFinished(ID, 'success');
-    expect(src.calls).toEqual([{ id: ID, relpaths: ['a.jpg', 'b.jpg', 'c.jpg', 'notes.txt'], policy: 'move' }]);
+    expect(src.calls).toEqual([{ id: ID, relpaths: ['a.jpg', 'b.jpg', 'c.jpg', 'notes.txt'], policy: 'move', jobRevision: A }]);
     expect(storedRevision()).toBe(AFTER);
     expect(dm.get(ID)).toMatchObject({ state: 'done', jobId: undefined });
     expect(jobLines(1)).toEqual([['info', 'After import: 2 files moved to .aim-done/phone']]);
@@ -2155,6 +2155,37 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
     await dm.jobFinished(ID, 'success', undefined, { retryOf: 1 });
     expect(src.calls).toHaveLength(2);
     expect(jobLines(2)).toHaveLength(1);
+  });
+
+  it("keeps the job's own revision when the source vouches for none: something arrived during the job (R699)", async () => {
+    const src = source('move', () => outcome({ revision: undefined }));
+    const dm = await running(src);
+    await dm.jobFinished(ID, 'success');
+    expect(storedRevision()).toBe(A);
+    // The folder polled at the changed fingerprint is a new revision: admitted again, a second job.
+    src.info = info('2:20:2000');
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 2 });
+  });
+
+  it("stores nothing for a retry of a job that is not the folder's latest, whatever the source says (R312)", async () => {
+    let answer = outcome();
+    const src = source('move', () => answer);
+    const dm = await running(src);
+    await dm.jobFinished(ID, 'success');
+    jobRows(2);
+    dm.jobStarted(ID, 2);
+    await dm.openSession(ID);
+    await dm.jobFinished(ID, 'success');
+    expect(storedRevision()).toBe(AFTER);
+    // Job 3 retries job 1, but job 2 is the latest: no revision is stored, and the source is told so.
+    answer = outcome({ revision: '9:9:9' });
+    jobRows(3);
+    dm.jobStarted(ID, 3);
+    await dm.openSession(ID);
+    await dm.jobFinished(ID, 'success', undefined, { retryOf: 1 });
+    expect(src.calls.at(-1)?.jobRevision).toBeUndefined();
+    expect(storedRevision()).toBe(AFTER);
   });
 
   it.each(['failed', 'cancelled'] as const)('does not run for a %s job', async (status) => {

@@ -76,8 +76,10 @@ describe('drop folder', () => {
   });
 
   it('imports a folder holding .aim-ready at once, with an hour of settle wait, and does not list the marker', () => {
+    // Its own export folder: the first case's REC001.MP4 is at `out`'s nas, and the same file there would read as skipped.
+    const own = exportRoot('15-drop-marked');
     cy.readSettings().then((settings) => cy.saveSettings({ ...settings, general: { ...settings.general, drop_settle_s: 3600, drop_rescan_s: 30 } }));
-    cy.addFolderExporter('nas', `${out.stack}/nas`);
+    cy.addFolderExporter('nas', `${own.stack}/nas`);
     cy.visit('/');
     cy.contains('Plug in a camera or card reader, or upload photos.').should('be.visible');
 
@@ -90,13 +92,15 @@ describe('drop folder', () => {
       .should('include', { status: 'success', volume_id: 'drop-marked', files_done: 1, files_skipped: 0 });
     cy.get<JobItem>('@job').then((job) => cy.visit(`/jobs/${job.id}`));
     cy.get('tr[id^="file-"]').should('have.length', 1).and('contain.text', 'REC001.MP4').and('not.contain.text', '.aim-ready');
-    cy.task('readTree', `${out.repo}/nas`).should('deep.equal', ['2026/2026-10-23/REC001.MP4']);
+    cy.task('readTree', `${own.repo}/nas`).should('deep.equal', ['2026/2026-10-23/REC001.MP4']);
   });
 
   it("moves a folder into .aim-done once it is imported, when the card's rule says move, and removes the folder it emptied", () => {
+    // Its own export folder, for the same reason.
+    const own = exportRoot('15-drop-moved');
     // An hour of settle wait: the folder stays "Settling…" while its rule is set, then Import ▾ imports it at once.
     cy.readSettings().then((settings) => cy.saveSettings({ ...settings, general: { ...settings.general, drop_settle_s: 3600, drop_rescan_s: 30 } }));
-    cy.addFolderExporter('nas', `${out.stack}/nas`);
+    cy.addFolderExporter('nas', `${own.stack}/nas`);
     cy.visit('/');
     cy.contains('Plug in a camera or card reader, or upload photos.').should('be.visible');
 
@@ -109,6 +113,6 @@ describe('drop folder', () => {
     // The folder is gone from the dashboard once the step has emptied and removed it; the file is in the done folder.
     cy.contains('li span', /^moved$/).should('not.exist');
     cy.task('readTree', 'e2e/drop').should('deep.equal', ['.aim-done/moved/REC001.MP4']);
-    cy.task('readTree', `${out.repo}/nas`).should('deep.equal', ['2026/2026-10-23/REC001.MP4']);
+    cy.task('readTree', `${own.repo}/nas`).should('deep.equal', ['2026/2026-10-23/REC001.MP4']);
   });
 });

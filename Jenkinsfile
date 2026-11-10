@@ -219,7 +219,8 @@ node {
         // worker project's globalSetup (a no-op when they exist).
         sh 'node scripts/make-fixture-cards.mjs'
         sh "${e2eCompose} down -v --remove-orphans || true"
-        // The stack's read-only /drop (flow 9), which the Cypress tasks write as this user: made
+        // The stack's /drop (flow 9; read-write here for the After import lane case, read-only by default in
+        // production), which the Cypress tasks write as this user: made
         // here, before `up`, since Docker would make a missing bind source owned by root (R290).
         sh 'mkdir -p e2e/drop'
         runGated("${e2eCompose} up -d --wait")

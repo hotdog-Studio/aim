@@ -1,7 +1,7 @@
 import type { Dirent, Stats } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { DROP_ROOT_VOLUME_ID, DROP_VOLUME_PREFIX, dropVolumeId, revisionOf } from '@aim/core/drop';
+import { DROP_ROOT_VOLUME_ID, DROP_VOLUME_PREFIX, dropVolumeId, parseRevision, revisionOf } from '@aim/core/drop';
 import type { AfterImport, DropFingerprint, DropState } from '@aim/core/drop';
 import type { JobStatus } from '@aim/core/events';
 import type { DeviceInfo, Source, SourceCapabilities, SourceFile } from '@aim/core/plugins';
@@ -93,6 +93,15 @@ type Listing = { kind: 'cards'; cards: Card[] } | { kind: 'keep' } | { kind: 'no
  * taken, and the relpaths the walk could not read (in code-unit order).
  */
 interface Walked { card: Card; fp: DropFingerprint; heldSince: number; walkedAt: number; unreadable: readonly string[]; receiving?: Receiving; marked?: boolean }
+
+/**
+ * Whether `fp` is the folder as the job opened it (`jobRevision`) minus `taken`: the same count and bytes. A file that arrived
+ * raises the count, one that left without the step taking it lowers it, so either is caught (R703).
+ */
+function isOpenedMinus(fp: DropFingerprint, jobRevision: string | undefined, taken: { count: number; bytes: number }): boolean {
+  const opened = jobRevision === undefined ? undefined : parseRevision(jobRevision);
+  return opened !== undefined && fp.count === opened.count - taken.count && fp.bytes === opened.bytes - taken.bytes;
+}
 
 /**
  * What continuous mode knows of a card's files: `seen`, each file's size and mtime at the last
@@ -347,11 +356,14 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
 
   /**
    * The after-import step for a card whose job `rows` say what landed: moves or deletes those files
-   * under the card's folder and the emptied folders with them, then walks what is left, so the folder's
-   * new state is the one its job stores and is not imported again. A card folder removed leaves the
-   * dashboard at the next poll. Never rejects.
+   * under the card's folder and the emptied folders with them, then walks what is left. The outcome's
+   * `revision`, the fingerprint of what is left, is set only when nothing arrived meanwhile: the folder
+   * now holds exactly what the job opened (`jobRevision`) minus what the step took, files already gone
+   * included (R703). Otherwise the job's own revision stands, so the next walk sees the change and a new
+   * job imports the newcomer; with no `jobRevision` (R312) nothing may be stored. A card folder removed
+   * leaves the dashboard at the next poll. Never rejects.
    */
-  async afterImport(info: DeviceInfo, rows: readonly AfterImportRow[], policy: Exclude<AfterImport, 'keep'>): Promise<AfterImportOutcome> {
+  async afterImport(info: DeviceInfo, rows: readonly AfterImportRow[], policy: Exclude<AfterImport, 'keep'>, jobRevision?: string): Promise<AfterImportOutcome> {
     const root = info.id === DROP_ROOT_VOLUME_ID;
     const outcome = await runAfterImport({
       dropDir: this.deps.dir,
@@ -363,11 +375,14 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
       removeCardFolder: !root && this.deps.continuousMs === undefined,
     });
     if (outcome.handled === 0) return outcome;
-    return { ...outcome, revision: await this.walkedAfter(info.id, outcome) };
+    return { ...outcome, revision: await this.walkedAfter(info.id, outcome, jobRevision) };
   }
 
-  /** The card's revision once the step has changed its folder, and the walker's record of it made to match; undefined when the card is gone. */
-  private async walkedAfter(id: string, outcome: AfterImportOutcome): Promise<string | undefined> {
+  /**
+   * The walker's record of the card made to match the folder once the step has changed it, and the
+   * revision to store when nothing arrived (see `afterImport`); undefined when the card is gone.
+   */
+  private async walkedAfter(id: string, outcome: AfterImportOutcome, jobRevision: string | undefined): Promise<string | undefined> {
     const last = this.walked.get(id);
     if (last === undefined) return undefined;
     if (outcome.cardRemoved) {
@@ -375,9 +390,11 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
       return undefined;
     }
     try {
-      const next = last.receiving === undefined ? await this.walkFolder(last.card, last) : this.pollAfter(last, new Set(outcome.done));
+      const continuous = last.receiving !== undefined;
+      const next = continuous ? this.pollAfter(last, new Set(outcome.done)) : await this.walkFolder(last.card, last);
       this.walked.set(id, next);
-      return revisionOf(next.fp);
+      // A continuous card's fingerprint counts its ready files only, so only the files taken count against it.
+      return isOpenedMinus(next.fp, jobRevision, continuous ? outcome.takenFiles : outcome.taken) ? revisionOf(next.fp) : undefined;
     } catch (e) {
       if (isMissing(e)) this.forget(id);
       else this.deps.log(`drop: cannot walk ${last.card.folder} after the import: ${messageOf(e)}`);

@@ -1,5 +1,5 @@
 import type { PathLike } from 'node:fs';
-import { appendFile, chmod, lstat, mkdir, mkdtemp, readdir, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DROP_ROOT_VOLUME_ID, DropStateSchema, revisionOf } from '@aim/core/drop';
@@ -1166,21 +1166,35 @@ describe('DropSource after import (Task 137)', () => {
     return src;
   }
 
+  /** The step for the one card, told the revision its job opened it at (what the poll reports now). */
+  async function step(src: DropSource, rows: AfterImportRow[], policy: 'move' | 'delete' = 'move') {
+    const info = await only(src);
+    return src.afterImport(info, rows, policy, info.revision);
+  }
+
   it('moves what the job landed, and answers the revision of what is left, which the poll now reports', async () => {
     await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'defg', 'cam1/notes.txt': 'n' });
     const src = await settledSource();
-    const out = await src.afterImport(await only(src), [row('A.JPG', 3), row('B.JPG', 4)], 'move');
-    expect(out).toMatchObject({ handled: 2, stayed: 0, cardRemoved: false });
+    const out = await step(src, [row('A.JPG', 3), row('B.JPG', 4)]);
+    expect(out).toMatchObject({ handled: 2, stayed: 0, cardRemoved: false, taken: { count: 2, bytes: 7 } });
     expect(await treeOf()).toEqual(['.aim-done/cam1/A.JPG', '.aim-done/cam1/B.JPG', 'cam1/notes.txt']);
     const left = await fingerprintDir(path.join(dir, 'cam1'), {});
     expect(out.revision).toBe(revisionOf(left));
     expect((await only(src)).revision).toBe(out.revision);
   });
 
+  it('counts the folders and the junk it removes among what it took, so the revision still matches', async () => {
+    await put({ 'cam1/DCIM/100/A.JPG': 'abc', 'cam1/DCIM/100/.DS_Store': 'xx', 'cam1/B.JPG': 'd' });
+    const src = await settledSource();
+    const out = await step(src, [row('DCIM/100/A.JPG', 3)]);
+    expect(out).toMatchObject({ handled: 1, taken: { count: 4, bytes: 5 } });
+    expect(out.revision).toBe(revisionOf(await fingerprintDir(path.join(dir, 'cam1'), {})));
+  });
+
   it('removes the card folder it emptied, and the card leaves the poll at once', async () => {
     await put({ 'cam1/DCIM/A.JPG': 'abc', 'cam1/.aim-ready': '' });
     const src = await settledSource();
-    const out = await src.afterImport(await only(src), [row('DCIM/A.JPG', 3)], 'delete');
+    const out = await step(src, [row('DCIM/A.JPG', 3)], 'delete');
     expect(out).toMatchObject({ handled: 1, cardRemoved: true, revision: undefined });
     expect(await src.poll()).toEqual([]);
     expect(await readdir(dir)).toEqual([]);
@@ -1189,7 +1203,7 @@ describe('DropSource after import (Task 137)', () => {
   it("uses the instance's done folder name", async () => {
     await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'x' });
     const src = await settledSource({ doneDir: '.imported' });
-    await src.afterImport(await only(src), [row('A.JPG', 3)], 'move');
+    await step(src, [row('A.JPG', 3)]);
     expect(await treeOf()).toEqual(['.imported/cam1/A.JPG', 'cam1/B.JPG']);
   });
 
@@ -1197,8 +1211,9 @@ describe('DropSource after import (Task 137)', () => {
     await put({ 'top.JPG': 'abc', 'cam1/B.JPG': 'x' });
     const src = await settledSource();
     const rootInfo = (await src.poll()).find((d) => d.id === DROP_ROOT_VOLUME_ID)!;
-    const out = await src.afterImport(rootInfo, [row('top.JPG', 3)], 'move');
+    const out = await src.afterImport(rootInfo, [row('top.JPG', 3)], 'move', rootInfo.revision);
     expect(out).toMatchObject({ handled: 1, cardRemoved: false });
+    expect(out.revision).toBeDefined();
     expect(await treeOf()).toEqual(['.aim-done/top.JPG', 'cam1/B.JPG']);
     await walkAfter(src, 1);
     expect(await ids(src)).toEqual(['drop-cam1']);
@@ -1207,10 +1222,75 @@ describe('DropSource after import (Task 137)', () => {
   it('touches nothing for a job whose rows landed no file', async () => {
     await put({ 'cam1/A.JPG': 'abc' });
     const src = await settledSource();
-    const out = await src.afterImport(await only(src), [row('A.JPG', 3, 'failed')], 'delete');
+    const out = await step(src, [row('A.JPG', 3, 'failed')], 'delete');
     expect(out).toMatchObject({ handled: 0, stayed: 0 });
     expect(out.revision).toBeUndefined();
     expect(await treeOf()).toEqual(['cam1/A.JPG']);
+  });
+
+  describe.each(['move', 'delete'] as const)('a file that arrives (%s, R699)', (policy) => {
+    it('while the job runs is not stored as seen: no revision is vouched for, and the walker reports the folder as changed', async () => {
+      await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'x' });
+      const src = await settledSource();
+      const info = await only(src);
+      await put({ 'cam1/NEW.JPG': 'newcomer' });
+      const out = await src.afterImport(info, [row('A.JPG', 3)], policy, info.revision);
+      expect(out.handled).toBe(1);
+      expect(out.revision).toBeUndefined();
+      expect((await only(src)).revision).not.toBe(info.revision);
+    });
+
+    it('during the step itself is not vouched for either', async () => {
+      await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'x' });
+      let armed = false;
+      let calls = 0;
+      const src = await settledSource({
+        fingerprint: async (folder, opts) => {
+          if (armed) calls += 1;
+          // The walk after the step (the first since arming) finds a file that was not there when the job opened the folder.
+          if (calls === 1) await put({ 'cam1/LATE.JPG': 'late' });
+          return fingerprintDir(folder, opts);
+        },
+      });
+      const info = await only(src);
+      armed = true;
+      const out = await src.afterImport(info, [row('A.JPG', 3)], policy, info.revision);
+      expect(out.handled).toBe(1);
+      expect(out.revision).toBeUndefined();
+    });
+  });
+
+  describe.each(['move', 'delete'] as const)('a file already gone at the step, renamed into the export by the exporter (%s, R703)', (policy) => {
+    it('is counted as taken at the size the job read, so the revision is still vouched for: no second job', async () => {
+      await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'defg', 'cam1/notes.txt': 'n' });
+      const src = await settledSource();
+      const info = await only(src);
+      await rm(path.join(dir, 'cam1', 'A.JPG'));
+      const out = await src.afterImport(info, [row('A.JPG', 3), row('B.JPG', 4)], policy, info.revision);
+      expect(out).toMatchObject({ handled: 2, gone: 1, taken: { count: 2, bytes: 7 } });
+      expect(out.summary).toContain('1 file already gone');
+      expect(out.revision).toBe(revisionOf(await fingerprintDir(path.join(dir, 'cam1'), {})));
+      expect((await only(src)).revision).toBe(out.revision);
+    });
+
+    it('still catches a file that arrived during the job', async () => {
+      await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'defg' });
+      const src = await settledSource();
+      const info = await only(src);
+      await rm(path.join(dir, 'cam1', 'A.JPG'));
+      await put({ 'cam1/NEW.JPG': 'newcomer' });
+      const out = await src.afterImport(info, [row('A.JPG', 3), row('B.JPG', 4)], policy, info.revision);
+      expect(out.handled).toBe(2);
+      expect(out.revision).toBeUndefined();
+    });
+  });
+
+  it('is not vouched for when the job had no revision to store (R312): the outcome carries none', async () => {
+    await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'x' });
+    const src = await settledSource();
+    const out = await src.afterImport(await only(src), [row('A.JPG', 3)], 'move', undefined);
+    expect(out.handled).toBe(1);
+    expect(out.revision).toBeUndefined();
   });
 
   describe('a card that keeps receiving files', () => {
@@ -1225,7 +1305,8 @@ describe('DropSource after import (Task 137)', () => {
 
     it('keeps the card folder when it empties, and answers the revision the poll then reports, with no "already imported" line', async () => {
       const src = await opened();
-      const out = await src.afterImport(await only(src), [row('A.JPG', 3), row('B.JPG', 3)], 'delete');
+      const info = await only(src);
+      const out = await src.afterImport(info, [row('A.JPG', 3), row('B.JPG', 3)], 'delete', info.revision);
       expect(out).toMatchObject({ handled: 2, cardRemoved: false, revision: '0:0:0' });
       expect(await readdir(path.join(dir, 'cam1'))).toEqual([]);
       await walkAfter(src, INTERVAL_MS);
@@ -1235,12 +1316,75 @@ describe('DropSource after import (Task 137)', () => {
 
     it('offers the card again for a file that arrives afterwards', async () => {
       const src = await opened();
-      await src.afterImport(await only(src), [row('A.JPG', 3), row('B.JPG', 3)], 'move');
+      const info = await only(src);
+      await src.afterImport(info, [row('A.JPG', 3), row('B.JPG', 3)], 'move', info.revision);
       const newest = clock - WRITTEN_AGO;
       await put({ 'cam1/C.JPG': 'ghi' });
       await walkAfter(src, INTERVAL_MS);
       await walkAfter(src, INTERVAL_MS);
       expect((await only(src)).revision).toBe(`1:3:${newest}`);
+    });
+
+    it.each(['move', 'delete'] as const)('does not store a file that became ready during the job as seen (%s): the next poll offers it', async (policy) => {
+      const src = await opened();
+      const info = await only(src);
+      // C arrives and is ready (two polls) while the job still runs.
+      const newest = clock - WRITTEN_AGO;
+      await put({ 'cam1/C.JPG': 'ghi' });
+      await walkAfter(src, INTERVAL_MS);
+      await walkAfter(src, INTERVAL_MS);
+      expect((await only(src)).revision).not.toBe(info.revision);
+      const out = await src.afterImport(info, [row('A.JPG', 3), row('B.JPG', 3)], policy, info.revision);
+      expect(out.handled).toBe(2);
+      expect(out.revision).toBeUndefined();
+      expect((await only(src)).revision).toBe(`1:3:${newest}`);
+    });
+  });
+
+  describe('a link out of the drop folder', () => {
+    // A directory junction on Windows (a symbolic link needs a privilege there); the type is ignored elsewhere.
+    const link = (target: string, at: string): Promise<void> => symlink(target, at, 'junction');
+    let outside: string;
+
+    beforeEach(async () => {
+      outside = await mkdtemp(path.join(tmpdir(), 'aim-drop-outside-'));
+    });
+    afterEach(async () => {
+      await rm(outside, { recursive: true, force: true });
+    });
+
+    it('leaves the files and warns when the done folder is a link to somewhere else', async () => {
+      await put({ 'cam1/A.JPG': 'abc' });
+      await link(outside, path.join(dir, '.aim-done'));
+      const src = await settledSource();
+      const out = await step(src, [row('A.JPG', 3)]);
+      expect(out).toMatchObject({ handled: 0, stayed: 1 });
+      expect(out.summary).toContain('leads outside the drop folder');
+      expect(await treeOf()).toEqual(['cam1/A.JPG']);
+      expect(await readdir(outside)).toEqual([]);
+    });
+
+    it('does not move into the card\'s folder in the done folder when that is a link out', async () => {
+      await put({ 'cam1/A.JPG': 'abc' });
+      await mkdir(path.join(dir, '.aim-done'));
+      await link(outside, path.join(dir, '.aim-done', 'cam1'));
+      const src = await settledSource();
+      const out = await step(src, [row('A.JPG', 3)]);
+      expect(out).toMatchObject({ handled: 0, stayed: 1 });
+      expect(await readdir(outside)).toEqual([]);
+      expect(await treeOf()).toEqual(['cam1/A.JPG']);
+    });
+
+    it('never deletes through a subfolder that has become a link out of the card', async () => {
+      await put({ 'cam1/B.JPG': 'x' });
+      const victim = path.join(outside, 'A.JPG');
+      await writeFile(victim, 'abc');
+      await utimes(victim, new Date(T0 - WRITTEN_AGO), new Date(T0 - WRITTEN_AGO));
+      await link(outside, path.join(dir, 'cam1', 'DCIM'));
+      const src = await settledSource();
+      const out = await step(src, [row('DCIM/A.JPG', 3)], 'delete');
+      expect(out).toMatchObject({ handled: 0, stayed: 1 });
+      expect(await readFile(victim, 'utf8')).toBe('abc');
     });
   });
 });

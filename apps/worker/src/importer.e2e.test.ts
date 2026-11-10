@@ -360,7 +360,8 @@ describe('drop folder', () => {
       expect(job).toMatchObject({ status: 'success', files_done: 2 });
       expect(await tree(nas)).toEqual(['2026/2026-10-23/REC001.MP4', '2026/2026-10-23/REC002.MP4']);
       expect(await readdir(dropDir)).toEqual([]);
-      expect(logOf(job.id)).toContain('After import: 2 files deleted, the emptied folder removed');
+      // The Folder exporter may already have renamed the originals into the destination (Task 138): then the step finds them gone.
+      expect(logOf(job.id).filter((line) => /^After import: .*, the emptied folder removed$/.test(line))).toHaveLength(1);
       await walk();
       expect(await deviceOf('drop-deleted')).toBeUndefined();
     });

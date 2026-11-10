@@ -164,11 +164,12 @@ describe('runAfterImport: what stays', () => {
     expect(await tree()).toEqual(['phone/A.JPG']);
   });
 
-  it('counts a file that is already gone as handled', async () => {
-    const entries = [await put('phone/A.JPG')];
+  it('counts a file that is already gone as handled, apart from the ones it moved or deleted', async () => {
+    const entries = [await put('phone/A.JPG'), await put('phone/B.JPG', 'bb')];
     await rm(path.join(drop, 'phone', 'A.JPG'));
     const out = await runAfterImport(plan({ entries, policy: 'delete' }));
-    expect(out).toMatchObject({ handled: 1, stayed: 0, cardRemoved: true });
+    expect(out).toMatchObject({ handled: 2, stayed: 0, gone: 1, cardRemoved: true, taken: { count: 2, bytes: 13 } });
+    expect(out.summary).toBe('After import: 1 file deleted, 1 file already gone, the emptied folder removed');
   });
 
   it('keeps the card folder when the plan says so (a continuous card), but removes the folders inside it', async () => {
@@ -185,6 +186,35 @@ describe('runAfterImport: what stays', () => {
     const out = await runAfterImport(plan({ entries }));
     expect(out).toMatchObject({ handled: 1, cardRemoved: true });
     expect(await tree()).toEqual(['.aim-done/phone/DCIM/A.JPG']);
+  });
+
+  it.each(['.syncthing.A.JPG.tmp', '.pureftpd-upload.1f2e', '.hidden-by-the-user', 'notes.txt'])(
+    'never unlinks %s, a file AIM does not know: the emptied folder and the card folder stay with it (R700)',
+    async (name) => {
+      const entries = [await put('phone/DCIM/100/A.JPG')];
+      await put(`phone/DCIM/100/${name}`, 'in flight');
+      const out = await runAfterImport(plan({ entries }));
+      expect(out).toMatchObject({ handled: 1, cardRemoved: false });
+      expect(await tree()).toEqual([`phone/DCIM/100/${name}`, '.aim-done/phone/DCIM/100/A.JPG'].sort((a, b) => (a < b ? -1 : 1)));
+      expect(await readFile(path.join(drop, 'phone', 'DCIM', '100', name), 'utf8')).toBe('in flight');
+    },
+  );
+
+  it('removes the marker and the known junk with an emptied folder: .DS_Store, AppleDouble, Thumbs.db, desktop.ini', async () => {
+    const entries = [await put('phone/DCIM/A.JPG')];
+    for (const junk of ['.aim-ready', 'DCIM/.DS_Store', 'DCIM/._A.JPG', 'DCIM/Thumbs.db', 'DCIM/desktop.ini', '.DS_Store']) await put(`phone/${junk}`, 'j');
+    const out = await runAfterImport(plan({ entries }));
+    expect(out).toMatchObject({ handled: 1, cardRemoved: true });
+    expect(await tree()).toEqual(['.aim-done/phone/DCIM/A.JPG']);
+  });
+
+  it('counts what it takes out of the card as the folder fingerprint does: files, removed folders and junk files, with their bytes', async () => {
+    const entries = [await put('phone/DCIM/100/A.JPG', 'abcd')];
+    await put('phone/DCIM/100/.DS_Store', 'xy');
+    await put('phone/B.JPG', 'keep');
+    const out = await runAfterImport(plan({ entries }));
+    // A.JPG, .DS_Store, and the folders 100 and DCIM.
+    expect(out.taken).toEqual({ count: 4, bytes: 6 });
   });
 
   it('keeps a card folder that holds a hidden folder, and the hidden files with it', async () => {

@@ -153,7 +153,8 @@ async function resetWorker(deps: TestHookDeps): Promise<void> {
   await Promise.all(ids.map((id) => queue.cancel(id, RESET).catch(() => undefined)));
   await queue.drain();
   await emptyDir(fake);
-  // The rows and the settings go before the poll (R311): the drop folder is read-only here, so a
+  // The rows and the settings go before the poll (R311): the drop folder is not emptied here (it is read-only by default, and a
+  // test may have written into it), so a
   // folder still in it comes back as a first start sees it, a new card with a row under the seeded
   // settings, never as "Imported" from a fingerprint about to be deleted.
   db.transaction((tx) => {

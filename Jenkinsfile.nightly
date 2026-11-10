@@ -70,7 +70,7 @@ def passed(String cmd) {
 }
 
 // A lane's stack from an empty ./e2e: a leftover stack down; the drop folder made as this user (the
-// stack mounts it read-only at /drop, and the specs' reset empties it from here, R290), first,
+// stack mounts it at /drop, read-write, and the specs' reset empties it from here, R290), first,
 // because ./e2e is not there yet and the image's bind below would make it, root-owned; ./e2e
 // emptied through the image (what a container wrote there is root-owned; the drop folder stays);
 // then `up --wait`, which waits for every healthcheck (Immich's pings /api/server/ping). True when

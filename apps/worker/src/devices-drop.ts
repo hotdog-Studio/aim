@@ -315,17 +315,19 @@ export class DropFolders {
    * that never opened it counts as acting on the revision polled. A retry (`retried`, the job it
    * retries) walked nothing, so it leaves the revision acted on, and a cancelled one the stored
    * state, as they were. A success or partial runs the source's after-import step first (Task 137),
-   * and what the step changed in the folder is the revision that is stored and acted on.
+   * and what the step left in the folder is the revision stored and acted on when nothing arrived meanwhile (R699).
    */
   async finish(device: Device, end: DropJobEnd): Promise<void> {
     const { status, retried } = end;
     const memory = this.memoryOf(device);
     let revision = this.jobRevisionOf(device, retried, status);
     if (retried === undefined) memory.actedRevision = memory.jobRevision ?? device.info.revision;
-    const moved = await this.afterImport(device, end);
-    if (moved !== undefined) {
+    const moved = await this.afterImport(device, end, revision);
+    if (moved?.cardRemoved === true) revision = undefined;
+    else if (revision !== undefined && moved?.revision !== undefined) {
+      // The source vouches that nothing arrived during the job or the step (R699): the folder as it is now is what the job imported.
       revision = moved.revision;
-      if (revision !== undefined) this.followStep(device, revision);
+      this.followStep(device, revision);
     }
     if (status === 'success' || status === 'partial') this.storeFingerprint(device.info.id, revision, 'imported');
     else if (status === 'cancelled' && retried === undefined) this.storeFingerprint(device.info.id, memory.actedRevision, 'cancelled');
@@ -341,10 +343,12 @@ export class DropFolders {
   /**
    * The source's after-import step for a job that ended well: the files it landed are moved or deleted
    * as the card's rule, else the instance's setting, says (`keep` runs nothing). Written to the job's
-   * log, one line; a step that fails leaves the files and the job as they were. Returns the outcome
-   * only when it changed the folder.
+   * log, one line; a step that fails leaves the files and the job as they were. `jobRevision` is the
+   * revision the job's files stand for (undefined when nothing may be stored, R312). The card's rule is
+   * read here, when the job ends, so a rule edited while the job ran applies to its step. Returns the
+   * outcome only when it changed the folder.
    */
-  private async afterImport(device: Device, end: DropJobEnd): Promise<AfterImportOutcome | undefined> {
+  private async afterImport(device: Device, end: DropJobEnd, jobRevision: string | undefined): Promise<AfterImportOutcome | undefined> {
     const { jobId, status } = end;
     const source = device.entry.source;
     if (jobId === undefined || (status !== 'success' && status !== 'partial') || !hasAfterImport(source)) return undefined;
@@ -352,7 +356,7 @@ export class DropFolders {
     if (policy === 'keep') return undefined;
     try {
       const rows = this.host.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
-      const outcome = await source.afterImport(device.info, rows, policy);
+      const outcome = await source.afterImport(device.info, rows, policy, jobRevision);
       if (outcome.handled > 0 || outcome.stayed > 0) this.host.log(jobId, outcome.stayed > 0 ? 'warn' : 'info', outcome.summary);
       return outcome.handled > 0 ? outcome : undefined;
     } catch (e) {

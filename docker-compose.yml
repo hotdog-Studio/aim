@@ -57,5 +57,5 @@ services:
   #     # TLS_ORG: AIM
   #     # TLS_C: GB
   #   volumes:
-  #     - /srv/photos/drop:/home/ftpusers # the folder AIM mounts read-only at /drop
+  #     - /srv/photos/drop:/home/ftpusers # the folder AIM mounts at /drop (read-only unless After import moves or deletes)
   #     # - ./ftp-tls:/etc/ssl/private # keeps the FTPS certificate across restarts

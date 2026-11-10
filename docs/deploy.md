@@ -93,7 +93,7 @@ If a camera logs in and the transfer then hangs, the passive ports are the first
 | `30000-30009:30000-30009` and `FTP_PASSIVE_PORTS: 30000:30009` | the data connections of passive mode. Both sides have to name the same range, and the host's firewall has to let it through. The image allows 5 clients at once (`FTP_MAX_CLIENTS`); a bigger number needs a bigger range. |
 | `PUBLICHOST` | the address the server tells a camera to connect to for data. A wrong address connects and then hangs. |
 | `FTP_USER_NAME`, `FTP_USER_PASS`, `FTP_USER_HOME` | one user, locked into its home folder. |
-| `/srv/photos/drop:/home/ftpusers` | the shared folder: the image makes each user's home inside it, and AIM mounts the same folder read-only. See "Folder ownership" below. |
+| `/srv/photos/drop:/home/ftpusers` | the shared folder: the image makes each user's home inside it, and AIM mounts the same folder (read-only, unless After import moves or deletes). See "Folder ownership" below. |
 
 ### Folder ownership
 

@@ -166,8 +166,9 @@ The end-to-end tests run against the image itself, started by `docker-compose.e2
 - the fixture `rclone.conf` (`apps/worker/test/fixtures/rclone/`) at
   `/config/rclone/rclone.conf`, with two remotes for the Settings rclone form to list;
 - `./e2e/config`, `./e2e/fake` and `./e2e/import` bound to the container's `/config`, `/fake` and
-  `/import`, and `./e2e/drop` bound read-only to `/drop`, the drop folder (`AIM_DROP_DIR=/drop`),
-  which only the Cypress tasks write;
+  `/import`, and `./e2e/drop` bound read-write to `/drop`, the drop folder (`AIM_DROP_DIR=/drop`; production mounts it
+  read-only by default, but the lane case for After import moves a folder), which the Cypress tasks write and,
+  for that case, the worker too (what it writes is root-owned and removed through the container);
 - the web published on `127.0.0.1:8000`, or on the port `AIM_E2E_PORT` names.
 
 The test hooks are `POST /api/test/plug`, `/api/test/unplug` and `/api/test/reset`. They need a

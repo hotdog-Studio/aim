@@ -1,4 +1,4 @@
-import { access, constants, lstat, mkdir, readdir, rename, rmdir, unlink } from 'node:fs/promises';
+import { access, constants, lstat, mkdir, readdir, realpath, rename, rmdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { AFTER_IMPORT } from '@aim/core/drop';
 import type { AfterImport } from '@aim/core/drop';
@@ -16,6 +16,8 @@ export const READ_ONLY_MESSAGE = 'The drop folder is read-only; mount it read-wr
 
 /** The most `_n` names tried for a file in the done folder before it is given up as taken. */
 const DONE_SUFFIXES = 999;
+/** The marker a sync script puts in a finished card folder (`sources/drop.ts` `DROP_READY_MARKER`). */
+const DROP_MARKER = '.aim-ready';
 
 /** What a job's row says of one file, as `job_files` holds it: enough to decide it landed and to check it is still the file the job read. */
 export interface AfterImportRow {
@@ -35,7 +37,7 @@ export interface AfterImportEntry {
 
 /** What the step did for a card. */
 export interface AfterImportOutcome {
-  /** Files moved or deleted (a file already gone counts as handled). */
+  /** Files moved or deleted, and files already gone when the step came to them (an exporter renamed them away, or someone removed them). */
   handled: number;
   /** Files that stayed because they could not be moved or deleted, or are no longer the file the job read. */
   stayed: number;
@@ -43,9 +45,26 @@ export interface AfterImportOutcome {
   error?: string;
   /** The relpaths handled, in order. */
   done: string[];
-  /** Whether the card's folder was removed (it held nothing but hidden files afterwards). */
+  /** Whether the card's folder was removed (it held only the marker and known junk afterwards). */
   cardRemoved: boolean;
-  /** The card's revision after the step (the walker's fingerprint of what is left); undefined once the card folder is gone. */
+  /**
+   * What the step took out of the card folder, as the folder fingerprint counts it: the files it moved or
+   * deleted or found already gone (each at the size the job read), the folders it removed and the junk files
+   * removed with them (count, and the bytes of the files).
+   */
+  taken: { count: number; bytes: number };
+  /** How many of `handled` were already gone, so nothing was moved or deleted for them. */
+  gone: number;
+  /**
+   * What the step took out of the card folder, files only, counted as the job read them (a file already gone
+   * at the size its row says; NaN when a row has no size): for a card whose fingerprint is that of its ready files.
+   */
+  takenFiles: { count: number; bytes: number };
+  /**
+   * The card's revision after the step, set only when its fingerprint is exactly the one the job opened it
+   * at minus what the step took (R703): nothing arrived during the job or the step. Undefined otherwise, and
+   * once the card folder is gone: the job's own revision then stands.
+   */
   revision?: string;
   /** The line the job log gets. */
   summary: string;
@@ -61,8 +80,12 @@ export interface AfterImportHook {
    * setting (`keep` by default). Task 138's rename fast path reads it too.
    */
   afterImportFor(rules: { after_import?: AfterImport } | null | undefined): AfterImport;
-  /** Moves or deletes the files the job `rows` say landed; never rejects. */
-  afterImport(info: DeviceInfo, rows: readonly AfterImportRow[], policy: Exclude<AfterImport, 'keep'>): Promise<AfterImportOutcome>;
+  /**
+   * Moves or deletes the files the job `rows` say landed; never rejects. `jobRevision` is the revision the
+   * job's files stand for (undefined: nothing may be stored, R312); the outcome's `revision` is set only
+   * when the folder now holds exactly that revision minus what the step took.
+   */
+  afterImport(info: DeviceInfo, rows: readonly AfterImportRow[], policy: Exclude<AfterImport, 'keep'>, jobRevision?: string): Promise<AfterImportOutcome>;
 }
 
 /** Whether `source` runs the after-import step. */
@@ -142,18 +165,18 @@ function under(root: string, relpath: string): string | undefined {
 const isMissing = (e: unknown): boolean => (e as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
 
 /** Whether the file on disk is still the one the job read: a regular file of the same size and mtime (a missing size or mtime is not compared). */
-async function unchanged(abs: string, entry: AfterImportEntry): Promise<'same' | 'gone' | 'changed'> {
+async function unchanged(abs: string, entry: AfterImportEntry): Promise<{ state: 'same' | 'gone' | 'changed'; bytes: number }> {
   let st;
   try {
     st = await lstat(abs);
   } catch (e) {
-    if (isMissing(e)) return 'gone';
+    if (isMissing(e)) return { state: 'gone', bytes: 0 };
     throw e;
   }
-  if (!st.isFile()) return 'changed';
-  if (entry.size !== null && st.size !== entry.size) return 'changed';
-  if (entry.mtime !== null && Math.round(st.mtimeMs) !== entry.mtime) return 'changed';
-  return 'same';
+  if (!st.isFile()) return { state: 'changed', bytes: 0 };
+  if (entry.size !== null && st.size !== entry.size) return { state: 'changed', bytes: 0 };
+  if (entry.mtime !== null && Math.round(st.mtimeMs) !== entry.mtime) return { state: 'changed', bytes: 0 };
+  return { state: 'same', bytes: st.size };
 }
 
 /** The first free name for `target` in the done folder: itself, else `_1`, `_2`, … before the extension (R666). */
@@ -161,7 +184,7 @@ async function freeName(target: string): Promise<string> {
   for (let n = 0; n <= DONE_SUFFIXES; n += 1) {
     const candidate = n === 0 ? target : withSuffix(target, n);
     try {
-      await lstat(candidate);
+      await lstat(candidate); // NOSONAR S9382 an intentional sequential probe: the first free name wins
     } catch (e) {
       if (isMissing(e)) return candidate;
       throw e;
@@ -192,55 +215,128 @@ function chainTo(folder: string, abs: string): string[] {
   return chain;
 }
 
+/** What AIM removes with an emptied folder besides its own marker: the junk a desktop or a file manager leaves, never a sync tool's or an FTP server's in-flight file (R700). */
+export function isJunkName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return name === DROP_MARKER || name === '.DS_Store' || name.startsWith('._') || lower === 'thumbs.db' || lower === 'desktop.ini';
+}
+
+/** What removing a folder took out of the card, as the folder fingerprint counts: entries and file bytes. */
+interface Taken { count: number; bytes: number }
+
 /**
- * Removes `dir` when it holds nothing but hidden files (the `.aim-ready` marker, a `.DS_Store`: R656),
- * those with it. A folder, or any other kind of entry, means it is not empty. True when it was removed.
+ * Removes `dir` when it holds nothing but the AIM marker and known junk (R656, R700), those with it. Any
+ * other entry, hidden or not, keeps the folder and is never touched. Answers what it took out, undefined when
+ * the folder stayed.
  */
-async function removeIfEmpty(dir: string): Promise<boolean> {
+async function removeIfEmpty(dir: string): Promise<Taken | undefined> {
   let entries;
   try {
     entries = await readdir(dir, { withFileTypes: true });
   } catch {
-    return false;
+    return undefined;
   }
-  if (!entries.every((e) => e.isFile() && e.name.startsWith('.'))) return false;
-  await Promise.all(entries.map((e) => unlink(path.join(dir, e.name))));
+  if (!entries.every((e) => e.isFile() && isJunkName(e.name))) return undefined;
+  const sizes = await Promise.all(
+    entries.map(async (e) => {
+      const file = path.join(dir, e.name);
+      const { size } = await lstat(file);
+      await unlink(file);
+      return size;
+    }),
+  );
   await rmdir(dir);
-  return true;
+  return { count: entries.length + 1, bytes: sizes.reduce((sum, n) => sum + n, 0) };
 }
 
-/** The folders the step emptied, deepest first; a folder that still holds something keeps its parents. True when the card's own folder was removed. */
-async function pruneFolders(folder: string, touched: ReadonlySet<string>, removeCardFolder: boolean): Promise<boolean> {
+/**
+ * The folders the step emptied, deepest first; a folder that still holds something keeps its parents.
+ * Answers whether the card's own folder was removed, and what was taken out of it besides the files.
+ */
+async function pruneFolders(folder: string, touched: ReadonlySet<string>, removeCardFolder: boolean): Promise<{ cardRemoved: boolean; taken: Taken }> {
   const dirs = [...new Set([...touched].flatMap((abs) => chainTo(folder, abs)))].filter((d) => removeCardFolder || d !== folder);
   dirs.sort((a, b) => b.length - a.length);
   const blocked = new Set<string>();
+  const taken = { count: 0, bytes: 0 };
   let cardRemoved = false;
   for (const dir of dirs) {
     if (blocked.has(dir)) continue;
     // Sequential, deepest first: a parent is judged only after its children are gone.
-    const removed = await removeIfEmpty(dir).catch(() => false); // NOSONAR S9382 deepest first, each folder judged after its children
-    if (removed) cardRemoved ||= dir === folder;
-    else blocked.add(path.dirname(dir));
+    const removed = await removeIfEmpty(dir).catch(() => undefined); // NOSONAR S9382 deepest first, each folder judged after its children
+    if (removed === undefined) {
+      blocked.add(path.dirname(dir));
+      continue;
+    }
+    cardRemoved ||= dir === folder;
+    // The card folder is the walk's root: it is not one of the entries the fingerprint counts.
+    taken.count += dir === folder ? removed.count - 1 : removed.count;
+    taken.bytes += removed.bytes;
   }
-  return cardRemoved;
+  return { cardRemoved, taken };
+}
+
+/** Whether `inner` is `outer` or lies under it, both already real paths. */
+function within(outer: string, inner: string): boolean {
+  const back = path.relative(outer, inner);
+  return back === '' || !(back === '..' || back.startsWith(`..${path.sep}`) || path.isAbsolute(back));
+}
+
+/** The real path of `p`, undefined while it does not exist. */
+async function realOrUndefined(p: string): Promise<string | undefined> {
+  try {
+    return await realpath(p);
+  } catch (e) {
+    if (isMissing(e)) return undefined;
+    throw e;
+  }
+}
+
+/**
+ * Why the step must not run: the card folder or the done folder (itself or the card's folder in it) is,
+ * through a symbolic link, somewhere outside the drop folder. Undefined when all is contained.
+ */
+async function containmentProblem(plan: AfterImportPlan, folder: string, doneRoot: string): Promise<string | undefined> {
+  const real = await realpath(plan.dropDir);
+  for (const p of [folder, path.join(plan.dropDir, plan.doneDir), doneRoot]) {
+    const resolved = await realOrUndefined(p); // NOSONAR S9382 three paths, checked in turn
+    if (resolved !== undefined && !within(real, resolved)) return `${p} leads outside the drop folder`;
+  }
+  return undefined;
 }
 
 /** One file: moved to the done folder, deleted, or left. Rejects with the file system's error; the caller counts it as staying. */
-async function handleOne(plan: AfterImportPlan, folder: string, doneRoot: string, entry: AfterImportEntry): Promise<'handled' | 'stayed'> {
-  const src = under(folder, entry.relpath);
-  if (src === undefined) return 'stayed';
-  const state = await unchanged(src, entry);
-  if (state === 'changed') return 'stayed';
-  if (state === 'gone') return 'handled';
+async function handleOne(plan: AfterImportPlan, where: Where, entry: AfterImportEntry): Promise<{ result: 'handled' | 'stayed'; bytes: number; counted: boolean }> {
+  const stays = { result: 'stayed', bytes: 0, counted: false } as const;
+  const src = under(where.folder, entry.relpath);
+  if (src === undefined || !(await contained(where, path.dirname(src), where.realFolder))) return stays;
+  const { state, bytes } = await unchanged(src, entry);
+  if (state === 'changed') return stays;
+  if (state === 'gone') return { result: 'handled', bytes: 0, counted: false };
   if (plan.policy === 'delete') {
     await unlink(src);
-    return 'handled';
+    return { result: 'handled', bytes, counted: true };
   }
-  const target = under(doneRoot, entry.relpath);
-  if (target === undefined) return 'stayed';
+  const target = under(where.doneRoot, entry.relpath);
+  if (target === undefined) return stays;
   await mkdir(path.dirname(target), { recursive: true });
+  // A done folder of the card that is a link out of the drop folder is not written through.
+  if (!(await contained(where, path.dirname(target), where.realDrop))) return stays;
   await rename(src, await freeName(target));
-  return 'handled';
+  return { result: 'handled', bytes, counted: true };
+}
+
+/** The folders a step works in, and their real paths. */
+interface Where { folder: string; doneRoot: string; realDrop: string; realFolder: string; checked: Map<string, boolean> }
+
+/** Whether the real path of folder `dir` lies under `realRoot`: a folder that is, or sits under, a link out is not worked in. Answers are kept per folder. */
+async function contained(where: Where, dir: string, realRoot: string): Promise<boolean> {
+  const key = `${realRoot}|${dir}`;
+  const known = where.checked.get(key);
+  if (known !== undefined) return known;
+  const resolved = await realOrUndefined(dir);
+  const ok = resolved === undefined || within(realRoot, resolved);
+  where.checked.set(key, ok);
+  return ok;
 }
 
 /**
@@ -253,21 +349,40 @@ export async function runAfterImport(plan: AfterImportPlan): Promise<AfterImport
   const doneRoot = plan.card === '' ? path.join(plan.dropDir, plan.doneDir) : path.join(plan.dropDir, plan.doneDir, plan.card);
   const touched = new Set<string>();
   const done: string[] = [];
+  const taken = { count: 0, bytes: 0 };
+  const takenFiles = { count: 0, bytes: 0 };
+  let gone = 0;
   let handled = 0;
   let stayed = 0;
   let error: string | undefined;
+  const refused = (why: string, summary: string): AfterImportOutcome => ({ handled: 0, stayed: plan.entries.length, error: why, done: [], cardRemoved: false, taken, takenFiles, gone: 0, summary });
   if (!isDoneDirName(plan.doneDir)) {
-    return { handled: 0, stayed: plan.entries.length, error: DONE_DIR_MESSAGE, done: [], cardRemoved: false, summary: `After import: the done folder name "${plan.doneDir}" is not usable; ${plan.entries.length} files stay` };
+    return refused(DONE_DIR_MESSAGE, `After import: the done folder name "${plan.doneDir}" is not usable; ${filesText(plan.entries.length)} stay`);
+  }
+  let where: Where;
+  try {
+    const problem = await containmentProblem(plan, folder, doneRoot);
+    if (problem !== undefined) return refused(problem, `After import: ${problem}; ${filesText(plan.entries.length)} stay`);
+    where = { folder, doneRoot, realDrop: await realpath(plan.dropDir), realFolder: await realpath(folder), checked: new Map() };
+  } catch (e) {
+    return refused(messageOf(e), `After import: ${messageOf(e)}; ${filesText(plan.entries.length)} stay`);
   }
   for (const entry of plan.entries) {
     try {
       // One file at a time, on purpose: the done folder's `_n` names follow file order.
-      const result = await handleOne(plan, folder, doneRoot, entry); // NOSONAR S9382 sequential, the suffixes follow file order
+      const { result, bytes, counted } = await handleOne(plan, where, entry); // NOSONAR S9382 sequential, the suffixes follow file order
       if (result === 'handled') {
         handled += 1;
         done.push(entry.relpath);
         const abs = under(folder, entry.relpath);
         if (abs !== undefined) touched.add(abs);
+        // A file already gone left the folder before the step (an exporter renamed it away): it counts as taken, at the size the job read.
+        const size = counted ? bytes : (entry.size ?? Number.NaN);
+        if (!counted) gone += 1;
+        taken.count += 1;
+        taken.bytes += size;
+        takenFiles.count += 1;
+        takenFiles.bytes += size;
       } else {
         stayed += 1;
       }
@@ -276,16 +391,23 @@ export async function runAfterImport(plan: AfterImportPlan): Promise<AfterImport
       error ??= `${entry.relpath}: ${messageOf(e)}`;
     }
   }
-  const cardRemoved = handled > 0 ? await pruneFolders(folder, touched, plan.removeCardFolder) : false;
-  return { handled, stayed, error, done, cardRemoved, summary: summaryOf(plan, handled, stayed, error, cardRemoved) };
+  let cardRemoved = false;
+  if (handled > 0) {
+    const pruned = await pruneFolders(folder, touched, plan.removeCardFolder);
+    cardRemoved = pruned.cardRemoved;
+    taken.count += pruned.taken.count;
+    taken.bytes += pruned.taken.bytes;
+  }
+  return { handled, stayed, error, done, cardRemoved, taken, takenFiles, gone, summary: summaryOf(plan, handled - gone, gone, stayed, error, cardRemoved) };
 }
 
 const filesText = (n: number): string => (n === 1 ? '1 file' : `${n} files`);
 
 /** The one job-log line for the step. */
-function summaryOf(plan: AfterImportPlan, handled: number, stayed: number, error: string | undefined, cardRemoved: boolean): string {
+function summaryOf(plan: AfterImportPlan, moved: number, gone: number, stayed: number, error: string | undefined, cardRemoved: boolean): string {
   const verb = plan.policy === 'move' ? `moved to ${plan.doneDir}${plan.card === '' ? '' : `/${plan.card}`}` : 'deleted';
-  const base = `After import: ${filesText(handled)} ${verb}${cardRemoved ? ', the emptied folder removed' : ''}`;
+  const already = gone > 0 ? `, ${filesText(gone)} already gone` : '';
+  const base = `After import: ${filesText(moved)} ${verb}${already}${cardRemoved ? ', the emptied folder removed' : ''}`;
   if (stayed === 0) return base;
   const why = error === undefined ? 'changed since the job read them' : `first error ${error}`;
   return `${base}; ${filesText(stayed)} stay (${why})`;

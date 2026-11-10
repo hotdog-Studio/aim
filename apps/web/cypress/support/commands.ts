@@ -153,7 +153,7 @@ Cypress.Commands.add('testHook', (hook, body) => {
 });
 
 Cypress.Commands.add('resetAim', () => {
-  // The stack's /drop is read-only: what a spec dropped would import again after every later reset
+  // What a spec dropped into the stack's /drop (or the worker moved there, root-owned) would import again after every later reset
   // (whose rows hold no fingerprint any more), so it goes first; the reset's walk then sees the
   // folder empty (R291, R305).
   cy.task('dropClear', undefined, { log: false });
