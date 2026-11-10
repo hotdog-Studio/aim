@@ -130,6 +130,29 @@ const countStateFetches = (): void => {
   }) as typeof window.fetch;
 };
 
+/**
+ * The hub's 1 s reconnect backoff is the page's own setTimeout: faked, so a retry comes when the spec ticks it, not
+ * when the box lets it. Returns the delays of the timers the page has started since, for `backoffsArmed`.
+ */
+function fakeBackoff(): number[] {
+  const delays: number[] = [];
+  cy.clock(Date.now(), ['setTimeout', 'clearTimeout']);
+  cy.window({ log: false }).then((win) => {
+    const set = win.setTimeout;
+    win.setTimeout = ((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
+      delays.push(delay ?? 0);
+      return Reflect.apply(set, win, [handler, delay, ...args]);
+    }) as typeof win.setTimeout;
+  });
+  return delays;
+}
+
+/** Retries until the page has armed exactly `n` backoff timers in all: the error probe's answer has come and been acted on. */
+const backoffsArmed = (delays: number[], n: number) =>
+  cy.wrap(delays, { log: false }).should((started) => {
+    expect(started.filter((ms) => ms === 1_000)).to.have.length(n);
+  });
+
 describe('EventsProvider', () => {
   installFakeEventSource();
 
@@ -331,16 +354,7 @@ describe('EventsProvider', () => {
 
   it('reconnects after an error and fetches /api/state again, for every hook at once', () => {
     cy.intercept('GET', '/api/state', { body: emptyState }).as('state');
-    // The 1 s backoff is the page's own setTimeout: faked, so the retry comes when the spec ticks it, not when the box lets it.
-    cy.clock(Date.now(), ['setTimeout', 'clearTimeout']);
-    const delays: number[] = [];
-    cy.window({ log: false }).then((win) => {
-      const set = win.setTimeout;
-      win.setTimeout = ((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
-        delays.push(delay ?? 0);
-        return Reflect.apply(set, win, [handler, delay, ...args]);
-      }) as typeof win.setTimeout;
-    });
+    const delays = fakeBackoff();
     mountWith(0, <Consumer key="a" name="a" />, <Consumer key="b" name="b" />);
     open();
     cy.wait('@state');
@@ -351,9 +365,7 @@ describe('EventsProvider', () => {
     // The error's session probe is the second request; its answer is what arms the one backoff timer, and a tick
     // before that would move a clock with nothing on it.
     cy.wait('@state');
-    cy.wrap(delays, { log: false }).should((started) => {
-      expect(started.filter((ms) => ms === 1_000)).to.have.length(1);
-    });
+    backoffsArmed(delays, 1);
     cy.tick(1_000);
     streamsOpened(2).then(() => FakeEventSource.latest().open());
     cy.get('[data-cy=a-connected]').should('have.text', 'connected');
@@ -383,14 +395,20 @@ describe('EventsProvider', () => {
 
   it('tells a reconnect subscriber when the stream comes back after a drop, not on the first open (R372)', () => {
     cy.intercept('GET', '/api/state', { body: emptyState }).as('state');
+    const delays = fakeBackoff();
     mountWith(0, <Reconnects />);
     open();
     cy.wait('@state');
     cy.get('[data-cy=reconnects]').should('have.text', '0');
     cy.then(() => FakeEventSource.latest().fail());
+    // The probe's answer arms the backoff; a tick before that would move a clock with nothing on it.
+    backoffsArmed(delays, 1);
+    cy.tick(1_000);
     streamsOpened(2).then(() => FakeEventSource.latest().open());
     cy.get('[data-cy=reconnects]').should('have.text', '1');
     cy.then(() => FakeEventSource.latest().fail());
+    backoffsArmed(delays, 2); // the open reset the backoff to 1 s: the second timer is the same length
+    cy.tick(1_000);
     streamsOpened(3).then(() => FakeEventSource.latest().open());
     cy.get('[data-cy=reconnects]').should('have.text', '2');
   });
