@@ -102,14 +102,15 @@ describe('<SettingsUsed>', () => {
     cy.get('table').should('not.exist');
   });
 
-  it('lists the snapshot’s keys with their values as stored, nested ones as compact JSON', () => {
+  it('lists the snapshot’s keys with their values as stored, nested ones as an indented block', () => {
+    const exporters = [{ id: 'photos', type: 'immich', config: { api_key: '••••' } }];
     cy.mount(
       <SettingsUsed
         snapshot={{
           extensions: 'jpg,arw',
           clockOffsetMs: 0,
           rules: null,
-          exporters: [{ id: 'photos', type: 'immich', config: { api_key: '••••' } }],
+          exporters,
         }}
       />,
     );
@@ -118,9 +119,9 @@ describe('<SettingsUsed>', () => {
         ['extensions', 'jpg,arw'],
         ['clockOffsetMs', '0'],
         ['rules', 'null'],
-        ['exporters', '[{"id":"photos","type":"immich","config":{"api_key":"••••"}}]'],
+        ['exporters', JSON.stringify(exporters, null, 2)],
       ]);
     });
-    cy.contains('td', '[{"id"').should('have.class', 'font-mono');
+    cy.contains('td', '"id": "photos"').should('have.class', 'font-mono').find('pre').should('exist');
   });
 });
