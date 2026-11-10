@@ -198,6 +198,16 @@ describe('hdr transformer', () => {
     expect(written).toEqual([{ file: merged.path, args: copyArgs(group[0]!.path) }]);
   });
 
+  it('copies the metadata from the RAW of the first shot, though its JPEG sorts first and gives the pixels (R687)', async () => {
+    const jpegs = await bracket(3);
+    const nef = await rawOf(jpegs[0]!, 'NEF');
+    const group = [jpegs[0]!, nef, jpegs[1]!, await rawOf(jpegs[1]!, 'NEF'), jpegs[2]!, await rawOf(jpegs[2]!, 'NEF')];
+    const merged = (await run(make(), group)).at(-1)!;
+    expect(written).toEqual([{ file: merged.path, args: copyArgs(nef.path) }]);
+    // The pixels stay the camera JPEGs' (R539).
+    expect(calls[0]!.args.slice(calls[0]!.args.indexOf('16') + 1)).toEqual(jpegs.map((f) => f.path));
+  });
+
   it('takes one picture per stem: the JPEG of a RAW+JPEG pair, the RAW left out, and says so in the log', async () => {
     const jpegs = await bracket(3);
     const pairs = [jpegs[0]!, await rawOf(jpegs[0]!), jpegs[1]!, await rawOf(jpegs[1]!), jpegs[2]!, await rawOf(jpegs[2]!)];

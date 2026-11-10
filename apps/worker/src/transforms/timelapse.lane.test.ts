@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { MediaFile } from '@aim/core/plugins';
-import { makeFrames, videoFacts } from '../../../../test/helpers/transform-media.ts';
+import { containerTags, makeFrames, videoFacts } from '../../../../test/helpers/transform-media.ts';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
 import { commandExists } from '../sys.ts';
@@ -57,6 +57,14 @@ describe.skipIf(!HAS_FFMPEG)('the timelapse transform against the real ffmpeg', 
     expect(video).toBeDefined();
     expect(path.extname(video!.path!)).toBe('.mp4');
     expect(await videoFacts(video!.path!)).toMatchObject({ codec_name: 'h264', pix_fmt: 'yuv420p', r_frame_rate: '24/1', nb_read_frames: 30, width: 640, height: 480 });
+  });
+
+  it('dates the container at the first frame and names its camera (R688)', async () => {
+    const frames = (await group(await makeFrames(path.join(dir, 'tags'), 30))).map((f) => ({ ...f, taken_at: '2026-05-01T10:00:00', make: 'Canon', camera: 'EOS R5' }));
+    const tags = await containerTags((await timelapse(frames)).video!.path!);
+    expect(tags['creation_time']).toMatch(/^2026-05-01T10:00:00/);
+    expect(tags['com.apple.quicktime.make']).toBe('Canon');
+    expect(tags['com.apple.quicktime.model']).toBe('EOS R5');
   });
 
   it('follows the frame rate, one video frame per picture', async () => {

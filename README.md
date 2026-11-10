@@ -27,8 +27,8 @@ Before the first start, edit `docker-compose.yml`:
 - `~/.config/rclone`: the host folder that holds your `rclone.conf`. Delete the line if you do not use
   rclone.
 - `/srv/photos/drop`: optional, a folder that Syncthing, an SMB share, rsync or a script fills, which
-  AIM imports from. Uncomment its line and `AIM_DROP_DIR` together; see
-  [Drop folder](docs/operations.md#drop-folder).
+  AIM imports from. Uncomment its line and `AIM_DROP_DIR` together; a script can touch `.aim-ready` in a
+  finished folder to skip the settle wait; see [Drop folder](docs/operations.md#drop-folder).
 - the commented `ftp` service: optional, an FTP server for cameras that push their pictures over
   FTP into the drop folder; see [FTP push from cameras](docs/deploy.md#ftp-push-from-cameras).
 
@@ -401,7 +401,7 @@ which means the first start; after that Settings wins and they are ignored. Bool
 | `AIM_THUMBNAILS` | `true` | Keep small previews of imported photos for the job page |
 | `AIM_THUMB_SIZE` | `160` | Thumbnail size in pixels, 64 to 512 |
 | `AIM_UPLOAD_RESUME_WINDOW_S` | `1800` | Seconds a browser upload waits for a quiet browser before it goes on without the rest, 60 to 86400 |
-| `AIM_DROP_SETTLE_S` | `60` | Seconds a drop folder must stay unchanged before it is offered, 5 to 3600 |
+| `AIM_DROP_SETTLE_S` | `60` | Seconds a drop folder must stay unchanged before it is offered, 5 to 3600; a `.aim-ready` file in the folder skips the wait |
 | `AIM_DROP_RESCAN_S` | `300` | Seconds between walks of an imported drop folder, looking for new files, 30 to 86400 |
 | `AIM_INBOX_EVENTS` | `job.finished,job.problem,system.error` | The events the Notifications page keeps, comma-separated, from `job.finished`, `job.problem`, `card.detected`, `card.removable` and `system.error`. One unknown name rejects the whole value. An empty value keeps nothing, so do not interpolate an unset variable into it in a compose file |
 

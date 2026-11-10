@@ -3,7 +3,9 @@ import { access, mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
-import { onePerStem } from './frames.ts';
+import { wallClockToIso } from '@aim/core/layout';
+import { onePerStem, stemKey } from './frames.ts';
+import { bestSourceOf } from './merge-common.ts';
 import { bytesReporter, ffmpegLines, runTool } from './tools.ts';
 import { derivedPath } from './paths.ts';
 import { onceKey, sayOnce } from './say-once.ts';
@@ -58,8 +60,42 @@ export function concatList(frames: readonly string[], fps: number): string {
 /** The scale filter: never taller than `maxHeight`, an even width and height (yuv420p needs both), the aspect kept. */
 export const scaleFilter = (maxHeight: number): string => String.raw`scale=-2:trunc(min(ih\,${maxHeight})/2)*2`;
 
-/** ffmpeg's arguments: the list in, an H.264 MP4 at a constant `fps` out, progress on stdout. */
-export const ffmpegArgs = (list: string, out: string, config: TimelapseConfig): string[] => [
+/** What the container says about the shot (R688): when the first frame was taken and by which camera. */
+export interface ContainerTags {
+  creation_time?: string;
+  make?: string;
+  model?: string;
+}
+
+/**
+ * The container tags of a timelapse (R688): the first frame's capture time as the camera recorded it (wall clock, no zone: ffmpeg
+ * reads it as UTC, as a camera's own clips are) and its make and model. The first frame's own Make and Model win; a JPEG that has
+ * none (a phone export, a program's JPEG) takes them from the best source of its shot (R687), the RAW among `group`.
+ */
+export function containerTagsOf(frames: readonly MediaFile[], group: readonly MediaFile[]): ContainerTags {
+  const start = frames[0];
+  if (start === undefined) return {};
+  const shot = group.filter((f) => stemKey(f.relpath) === stemKey(start.relpath));
+  const members = [start, bestSourceOf(shot.length > 0 ? shot : [start]), ...shot];
+  const make = members.find((f) => f.make !== undefined)?.make;
+  const model = members.find((f) => f.camera !== undefined)?.camera;
+  const when = start.taken_at ?? (start.taken === undefined ? undefined : wallClockToIso(start.taken));
+  return { ...(when === undefined ? {} : { creation_time: when }), ...(make === undefined ? {} : { make }), ...(model === undefined ? {} : { model }) };
+}
+
+/**
+ * The `-metadata` arguments for the container tags. Make and model go under the QuickTime keys a phone or a camera writes (exiftool
+ * reads them as `Keys:Make` and `Keys:Model`); the MP4 muxer writes a key of its own only under `use_metadata_tags` (proven with
+ * Debian's ffmpeg 5.1: a bare `make=` is dropped).
+ */
+const metadataArgs = (tags: ContainerTags): string[] => [
+  ...(tags.creation_time === undefined ? [] : ['-metadata', `creation_time=${tags.creation_time}`]),
+  ...(tags.make === undefined ? [] : ['-metadata', `com.apple.quicktime.make=${tags.make}`]),
+  ...(tags.model === undefined ? [] : ['-metadata', `com.apple.quicktime.model=${tags.model}`]),
+];
+
+/** ffmpeg's arguments: the list in, an H.264 MP4 at a constant `fps` out, the container dated and attributed (R688), progress on stdout. */
+export const ffmpegArgs = (list: string, out: string, config: TimelapseConfig, tags: ContainerTags = {}): string[] => [
   '-hide_banner',
   '-loglevel',
   'error',
@@ -87,8 +123,9 @@ export const ffmpegArgs = (list: string, out: string, config: TimelapseConfig): 
   'medium',
   '-crf',
   '18',
+  ...metadataArgs(tags),
   '-movflags',
-  '+faststart',
+  tags.make === undefined && tags.model === undefined ? '+faststart' : '+faststart+use_metadata_tags',
   out,
 ];
 
@@ -107,13 +144,14 @@ const relpathOf = (first: MediaFile): string => `${stemKeyOf(first.relpath)}.tim
 const stemKeyOf = (relpath: string): string => relpath.slice(0, relpath.length - path.posix.extname(relpath).length);
 
 /** Runs ffmpeg over the frames into `out`; a cancel or a failure leaves nothing behind. */
-async function encode(job: Job, frames: readonly MediaFile[], list: string, out: string, ctx: ExportContext): Promise<void> {
+async function encode(job: Job, frames: readonly MediaFile[], tags: ContainerTags, paths: { list: string; out: string }, ctx: ExportContext): Promise<void> {
+  const { list, out } = paths;
   await writeFile(list, concatList(frames.map((f) => f.path), job.config.fps));
   const bytes = frames.reduce((sum, f) => sum + f.size, 0);
   const durationMs = (frames.length / job.config.fps) * 1000;
   let finished = false;
   try {
-    await runTool('ffmpeg', ffmpegArgs(list, out, job.config), { ctx, onProgress: ffmpegLines(bytesReporter(ctx, bytes, durationMs, frames[0]!.relpath)) });
+    await runTool('ffmpeg', ffmpegArgs(list, out, job.config, tags), { ctx, onProgress: ffmpegLines(bytesReporter(ctx, bytes, durationMs, frames[0]!.relpath)) });
     finished = true;
   } finally {
     await rm(list, { force: true });
@@ -135,7 +173,7 @@ async function derive(job: Job, group: readonly MediaFile[], ctx: ExportContext)
   const out = derivedPath(ctx, TIMELAPSE_TYPE, job.instanceId, first, '.timelapse.mp4');
   await mkdir(path.dirname(out), { recursive: true });
   await rm(out, { force: true });
-  await encode(job, frames, out.replace(/\.mp4$/, '.txt'), out, ctx);
+  await encode(job, frames, containerTagsOf(frames, group), { list: out.replace(/\.mp4$/, '.txt'), out }, ctx);
   // The stage counts every file of the group as input: what the video is not made of (a RAW, a clip, a picture ffmpeg cannot decode) is counted here (ledger 328).
   const used = new Set<MediaFile>(frames);
   for (const file of group) if (!used.has(file)) ctx.progress(file.size, file.relpath);

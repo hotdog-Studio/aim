@@ -1,7 +1,8 @@
 // Flow 9 (spec "E2E", core flows): a fixture card copied into the stack's drop folder (`e2e/drop`,
 // its read-only `/drop`) settles into a job without DCIM; one more file lands and a second job
 // imports only it, counting the rest as skipped without listing them; a file at the drop folder's
-// top level imports as its own card, named after the drop folder.
+// top level imports as its own card, named after the drop folder; a folder holding `.aim-ready` is
+// imported on the tick that sees it, however long the settle wait is.
 import type { JobItem } from '../support/commands.ts';
 import { exportRoot } from '../support/stack.ts';
 
@@ -71,5 +72,23 @@ describe('drop folder', () => {
     // A folder deleted on the sending side leaves the dashboard.
     cy.dropRemove({ folder: 'phone' });
     cy.contains('li span', /^phone$/).should('not.exist');
+  });
+
+  it('imports a folder holding .aim-ready at once, with an hour of settle wait, and does not list the marker', () => {
+    cy.readSettings().then((settings) => cy.saveSettings({ ...settings, general: { ...settings.general, drop_settle_s: 3600, drop_rescan_s: 30 } }));
+    cy.addFolderExporter('nas', `${out.stack}/nas`);
+    cy.visit('/');
+    cy.contains('Plug in a camera or card reader, or upload photos.').should('be.visible');
+
+    // The marker arrives with the folder: the first walk sees it, and the 3600 s settle never applies.
+    cy.dropCard({ name: 'nodcim', folder: 'marked', marked: true });
+    cy.contains('li span', /^marked$/).closest('li').as('row');
+    cy.get('@row').contains('[data-tone="ok"]', 'Imported', { timeout: 30_000 }).should('be.visible');
+    cy.waitForJob()
+      .as('job', { type: 'static' })
+      .should('include', { status: 'success', volume_id: 'drop-marked', files_done: 1, files_skipped: 0 });
+    cy.get<JobItem>('@job').then((job) => cy.visit(`/jobs/${job.id}`));
+    cy.get('tr[id^="file-"]').should('have.length', 1).and('contain.text', 'REC001.MP4').and('not.contain.text', '.aim-ready');
+    cy.task('readTree', `${out.repo}/nas`).should('deep.equal', ['2026/2026-10-23/REC001.MP4']);
   });
 });

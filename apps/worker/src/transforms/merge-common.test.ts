@@ -12,8 +12,10 @@ import {
   advance,
   alignArgs,
   barOf,
+  bestSourceOf,
   copyArgs,
   copyMetadata,
+  firstShotSource,
   incompleteBracket,
   mergeDeps,
   mergeInto,
@@ -56,10 +58,11 @@ describe('the arguments', () => {
     expect(alignArgs('/w/aligned-', ['/c/a.jpg'], true)).toEqual(['-m', '-a', '/w/aligned-', '-C', '-c', '16', '/c/a.jpg']);
   });
 
-  it('copies everything but the embedded images and the pixel dimensions, keeping the orientation unless told to write it upright', () => {
+  it('copies everything but the embedded images and the stale pixel sizes, keeping the orientation unless told to write it upright', () => {
     const kept = copyArgs('/c/a.jpg');
     expect(kept.slice(0, 3)).toEqual(['-TagsFromFile', '/c/a.jpg', '-all:all']);
-    expect(kept.slice(-5)).toEqual(['-x', 'ExifImageWidth', '-x', 'ExifImageHeight', '-overwrite_original']);
+    // R689: the four stale size tags, PixelXDimension and PixelYDimension too (the merge is cropped).
+    expect(kept.slice(-9)).toEqual(['-x', 'ExifImageWidth', '-x', 'ExifImageHeight', '-x', 'PixelXDimension', '-x', 'PixelYDimension', '-overwrite_original']);
     expect(kept.join(' ')).toMatch(/-x PreviewImage/);
     expect(kept.join(' ')).not.toMatch(/Orientation/);
     expect(copyArgs('/c/a.jpg', 1)).toEqual([...kept.slice(0, -1), '-Orientation#=1', '-overwrite_original']);
@@ -121,6 +124,29 @@ describe('the bar and the log', () => {
 
   it('names the output by the first file\'s folder and stem', async () => {
     expect(relpathWith(await photo('DCIM/100/IMG_1.CR3'), '.hdr.jpg')).toBe('DCIM/100/IMG_1.hdr.jpg');
+  });
+});
+
+describe('the best source of a shot (R687)', () => {
+  it('is the RAW member, though its JPEG sorts first by relpath', async () => {
+    const shot = [await photo('A/1.JPG'), await photo('A/1.NEF')];
+    expect(bestSourceOf(shot).relpath).toBe('A/1.NEF');
+    expect(bestSourceOf([...shot].reverse()).relpath).toBe('A/1.NEF');
+  });
+
+  it('is the first by relpath when no member is a RAW, and the only member of a lone file', async () => {
+    expect(bestSourceOf([await photo('A/1.JPG'), await photo('A/1.HEIC')]).relpath).toBe('A/1.HEIC');
+    expect(bestSourceOf([await photo('A/2.JPG')]).relpath).toBe('A/2.JPG');
+  });
+
+  it('is the first RAW by relpath of a shot with two', async () => {
+    expect(bestSourceOf([await photo('A/1.NEF'), await photo('A/1.DNG'), await photo('A/1.JPG')]).relpath).toBe('A/1.DNG');
+  });
+
+  it('is taken from the first shot of a group, whichever member opens the group', async () => {
+    const group = [await photo('A/1.JPG'), await photo('A/1.NEF'), await photo('A/2.JPG'), await photo('A/2.NEF')];
+    expect(firstShotSource(group).relpath).toBe('A/1.NEF');
+    expect(firstShotSource(group.slice(2)).relpath).toBe('A/2.NEF');
   });
 });
 

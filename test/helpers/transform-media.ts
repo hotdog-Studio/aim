@@ -144,6 +144,12 @@ export async function videoFacts(file: string): Promise<VideoFacts> {
   return { ...stream, nb_read_frames: Number(stream.nb_read_frames) } as unknown as VideoFacts;
 }
 
+/** The container's own tags (ffprobe's `format_tags`): the creation time and the QuickTime keys a camera or phone writes. */
+export async function containerTags(file: string): Promise<Record<string, string>> {
+  const { stdout } = await execFileAsync('ffprobe', ['-v', 'error', '-show_entries', 'format_tags', '-of', 'json', file], { maxBuffer: MAX_BUFFER });
+  return (JSON.parse(stdout) as { format: { tags?: Record<string, string> } }).format.tags ?? {};
+}
+
 /** A `.cube` that changes nothing (a 2x2x2 identity table). */
 export async function writeIdentityLut(file: string): Promise<void> {
   const rows = [0, 1].flatMap((b) => [0, 1].flatMap((g) => [0, 1].map((r) => `${r} ${g} ${b}`)));

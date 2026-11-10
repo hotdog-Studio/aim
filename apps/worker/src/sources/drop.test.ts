@@ -757,6 +757,102 @@ describe('DropSource walker', () => {
   });
 });
 
+describe('DropSource marker file (.aim-ready)', () => {
+  it('settles a marked folder on the first tick, before settleMs', async () => {
+    await put({ 'phone/A.JPG': 'abc', 'phone/.aim-ready': '' });
+    const src = make();
+    await src.walkNow();
+    expect('settling' in (await only(src))).toBe(false);
+  });
+
+  it('settles a marked folder whose fingerprint differs at every walk', async () => {
+    await put({ 'phone/A.JPG': 'abc', 'phone/.aim-ready': '' });
+    let bytes = 0;
+    const src = make({ fingerprint: () => Promise.resolve({ count: 2, bytes: (bytes += 100), newest: T0 - WRITTEN_AGO }) });
+    await src.walkNow();
+    const first = await only(src);
+    await walkAfter(src, RESCAN_MS);
+    const second = await only(src);
+    expect({ settling: [first.settling, second.settling], sizes: [first.size, second.size] }).toEqual({ settling: [undefined, undefined], sizes: [100, 200] });
+  });
+
+  it('keeps an unmarked folder settling in the same situation', async () => {
+    await put({ 'phone/A.JPG': 'abc' });
+    const src = make();
+    await src.walkNow();
+    await put({ 'phone/B.JPG': 'new' });
+    await walkAfter(src, 2_000);
+    expect((await only(src)).settling).toBe(true);
+  });
+
+  it('settles a folder on the tick that sees the marker, whatever it held before', async () => {
+    await put({ 'phone/A.JPG': 'abc' });
+    const src = make();
+    await src.walkNow();
+    const before = (await only(src)).settling;
+    await put({ 'phone/.aim-ready': '' });
+    await walkAfter(src, 2_000);
+    expect({ before, after: 'settling' in (await only(src)) }).toEqual({ before: true, after: false });
+  });
+
+  it('is not fooled by a marker in a folder below the top, a marker folder or a name that only starts with it', async () => {
+    await put({ 'phone/A.JPG': 'abc', 'phone/DCIM/.aim-ready': '', 'phone/.aim-ready.tmp': '', 'phone/.aim-ready-not/x': 'y' });
+    const src = make();
+    await src.walkNow();
+    expect((await only(src)).settling).toBe(true);
+  });
+
+  it('settles the drop folder root card by a marker beside its files', async () => {
+    await put({ 'a.jpg': 'abc', '.aim-ready': '' });
+    const src = make();
+    await src.walkNow();
+    const root = (await src.poll()).find((d) => d.id === DROP_ROOT_VOLUME_ID)!;
+    expect('settling' in root).toBe(false);
+  });
+
+  it('never makes a card of the marker itself, in the drop folder', async () => {
+    await put({ '.aim-ready': '' });
+    const src = make();
+    await src.walkNow();
+    expect(await ids(src)).toEqual([]);
+  });
+
+  it('does not list the marker as a file of the job, at the top of a folder card or of the root card', async () => {
+    await put({ 'phone/DCIM/A.JPG': 'abc', 'phone/.aim-ready': '', 'phone/DCIM/.aim-ready': '', 'a.jpg': 'z', '.aim-ready': '' });
+    const src = make();
+    await src.walkNow();
+    const devices = await src.poll();
+    const files = await Promise.all(devices.map(async (d) => [d.id, await listed(await src.open(d))] as const));
+    expect(Object.fromEntries(files)).toEqual({
+      [DROP_ROOT_VOLUME_ID]: ['a.jpg'],
+      'drop-phone': ['DCIM/.aim-ready', 'DCIM/A.JPG'],
+    });
+  });
+
+  it('never removes the marker, and settles each rescan of a marked folder at once', async () => {
+    await put({ 'phone/A.JPG': 'abc', 'phone/.aim-ready': '' });
+    await storeFingerprintOf('drop-phone', path.join(dir, 'phone'));
+    const src = make();
+    await src.walkNow();
+    await put({ 'phone/B.JPG': 'new' });
+    await walkAfter(src, RESCAN_MS);
+    const info = await only(src);
+    expect({ settled: !('settling' in info), marker: await readdir(path.join(dir, 'phone')) }).toEqual({
+      settled: true,
+      marker: expect.arrayContaining(['.aim-ready']) as string[],
+    });
+  });
+
+  it('is ignored in continuous mode: the card settles by its polls', async () => {
+    await put({ 'cam1/A.JPG': 'abc', 'cam1/.aim-ready': '' });
+    const src = make({ continuousMs: 60_000 });
+    await src.walkNow();
+    const first = (await only(src)) as DropDeviceInfo;
+    const files = await listed(await src.open(first));
+    expect({ settling: first.settling, note: first.note, files }).toEqual({ settling: true, note: undefined, files: [] });
+  });
+});
+
 describe('DropSource open', () => {
   it('reads a folder card in place as a drop session, never gated by DCIM', async () => {
     await put({ 'phone/DCIM/A.JPG': 'abc', 'phone/notes.txt': 'n' });

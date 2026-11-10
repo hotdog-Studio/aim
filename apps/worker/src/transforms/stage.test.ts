@@ -475,6 +475,87 @@ describe('runTransforms', () => {
     expect(files).toEqual(before);
   });
 
+  it('hands a single-file transform the other originals of its shot as sameShot, and none to a lone file or a group (R686)', async () => {
+    const seen = new Map<string, string[] | undefined>();
+    const key = (f: MediaFile): string => (f.variant === undefined ? f.relpath : `${f.relpath}|${f.variant}`);
+    registry.register({
+      pluginKind: 'transformer',
+      typeId: 'same-shot-reader',
+      displayName: 'Same shot reader',
+      config: z.object({}),
+      create: () => ({
+        transform: async function* (files, c) {
+          yield* files;
+          seen.set(key(files[0]!), c.sameShot?.map((f) => f.relpath));
+        },
+      }),
+    });
+    const base = cardFiles();
+    const at = (relpath: string, fileRowId: number, patch: Partial<MediaFile> = {}): MediaFile => ({ ...base[0]!, relpath, path: path.join(card, 'A.JPG'), fileRowId, ...patch });
+    const files = [at(`${DCIM}/A.JPG`, 1), at(`${DCIM}/A.NEF`, 2), at(`${DCIM}/B.JPG`, 3), at(`${DCIM}/a.heic`, 4), at('DCIM/101MSDCF/A.JPG', 5)];
+    const out = await runTransforms([transform({ id: 'same-shot-reader', type: 'same-shot-reader', apply_to: { kinds: ['photo'] } })], registry, files, ctx);
+    expect(out.failures).toEqual([]);
+    expect(Object.fromEntries(seen)).toEqual({
+      [`${DCIM}/A.JPG`]: [`${DCIM}/A.NEF`, `${DCIM}/a.heic`],
+      [`${DCIM}/A.NEF`]: [`${DCIM}/A.JPG`, `${DCIM}/a.heic`],
+      [`${DCIM}/B.JPG`]: [],
+      [`${DCIM}/a.heic`]: [`${DCIM}/A.JPG`, `${DCIM}/A.NEF`],
+      'DCIM/101MSDCF/A.JPG': [],
+    });
+  });
+
+  it('gives a derived file the originals of its shot but its own source, and a copy of each (R686)', async () => {
+    const seen = new Map<string, string[] | undefined>();
+    let twin: MediaFile | undefined;
+    registry.register({
+      pluginKind: 'transformer',
+      typeId: 'same-shot-copier',
+      displayName: 'Same shot copier',
+      config: z.object({}),
+      create: () => ({
+        transform: async function* (files, c) {
+          yield* files;
+          seen.set(files[0]!.variant === undefined ? files[0]!.relpath : `${files[0]!.relpath}|${files[0]!.variant}`, c.sameShot?.map((f) => f.relpath));
+          twin = c.sameShot?.[0];
+          if (twin !== undefined) twin.relpath = 'meddled';
+        },
+      }),
+    });
+    const base = cardFiles()[0]!;
+    const files = [{ ...base, relpath: `${DCIM}/A.JPG`, fileRowId: 1 }, { ...base, relpath: `${DCIM}/A.NEF`, fileRowId: 2 }];
+    const instances = [
+      transform({ id: 'still', type: 'still', apply_to: { kinds: ['photo'], extensions: ['jpg'] } }),
+      transform({ id: 'same-shot-copier', type: 'same-shot-copier', apply_to: { kinds: ['photo'], extensions: ['jpg'] } }),
+    ];
+    const out = await runTransforms(instances, registry, files, ctx);
+    expect(out.failures).toEqual([]);
+    // The still of A.JPG sits beside A.JPG; its shot-mate is the NEF, never its own source.
+    expect(seen.get(`${DCIM}/A.JPG|still`)).toEqual([`${DCIM}/A.NEF`]);
+    expect(seen.get(`${DCIM}/A.JPG`)).toEqual([`${DCIM}/A.NEF`]);
+    expect(files.map((f) => f.relpath)).toEqual([`${DCIM}/A.JPG`, `${DCIM}/A.NEF`]);
+    expect(twin?.relpath).toBe('meddled');
+  });
+
+  it('leaves sameShot off the call of a grouped type', async () => {
+    let said: unknown = 'unset';
+    registry.register({
+      pluginKind: 'transformer',
+      typeId: 'same-shot-grouped',
+      displayName: 'Same shot grouped',
+      config: z.object({}),
+      groups: { by: 'sequence', min_files: 2 },
+      create: () => ({
+        transform: async function* (files, c) {
+          yield* files;
+          said = c.sameShot;
+        },
+      }),
+    });
+    const base = cardFiles();
+    await runTransforms([transform({ id: 'same-shot-grouped', type: 'same-shot-grouped', apply_to: { kinds: ['photo'] } })], registry, [base[0]!, base[1]!], ctx);
+    expect(said).toBeUndefined();
+  });
+
   it('names the variant of a derived file a later transform failed for', async () => {
     const out = await runTransforms(
       [

@@ -57,6 +57,11 @@ describe('the drop folder (flow 9, R291)', () => {
     expect(await tasks.readTree('e2e/drop')).toEqual(['phone/REC001.MP4']);
   });
 
+  it('puts the .aim-ready marker beside the files of a marked card, in the same rename', async () => {
+    await tasks.dropCard({ name: 'nodcim', folder: 'phone', marked: true });
+    expect({ tree: await tasks.readTree('e2e/drop'), top: await readdir(drop) }).toEqual({ tree: ['phone/.aim-ready', 'phone/REC001.MP4'], top: ['phone'] });
+  });
+
   it("keeps the card's mtimes, the dedupe key", async () => {
     await tasks.dropCard({ name: 'nodcim', folder: 'phone' });
     expect(await mtimeOf('phone', 'REC001.MP4')).toBe(OCT_23.getTime());

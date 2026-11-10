@@ -312,6 +312,13 @@ describe('panorama transformer', () => {
     expect(written).toEqual([{ file: stitched.path, args: copyArgs(group[0]!.path) }]);
   });
 
+  it('copies the metadata from the RAW of the first picture, though its JPEG sorts first (R687)', async () => {
+    const jpegs = await sequence(3);
+    const nef = await rawOf(jpegs[0]!, 'NEF');
+    const stitched = (await run(make(), [jpegs[0]!, nef, jpegs[1]!, jpegs[2]!])).at(-1)!;
+    expect(written).toEqual([{ file: stitched.path, args: copyArgs(nef.path) }]);
+  });
+
   it('keeps a panorama whose metadata cannot be copied, with a warning that says why', async () => {
     deps.exiftoolWrite = async () => {
       throw new Error('exiftool: disk full');

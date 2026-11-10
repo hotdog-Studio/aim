@@ -6,6 +6,7 @@ import type { ExportContext, MediaFile, Transformer, TransformerType } from '@ai
 import type { TransformInstance } from '@aim/core/settings';
 import { invalidSettings, messageOf } from '../errors.ts';
 import type { PluginRegistry } from '../plugins/registry.ts';
+import { stemKey } from './frames.ts';
 import { formGroups } from './groups.ts';
 
 /** A file one instance could not transform: it flows on to the exporters as it was. */
@@ -74,9 +75,10 @@ export async function runTransforms(
   originalOnly: ReadonlySet<number> = new Set(),
 ): Promise<TransformOutcome> {
   const outcome: TransformOutcome = { files, failures: [], broken: [] };
+  const originals = files.filter((f) => f.derivedFrom === undefined);
   for (const instance of instances) {
     if (ctx.cancelled()) break;
-    if (instance.enabled) outcome.files = await runInstance(instance, registry, outcome, ctx, originalOnly); // NOSONAR: instances run in order, each over what the earlier ones derived
+    if (instance.enabled) outcome.files = await runInstance(instance, registry, outcome, ctx, { originalOnly, originals }); // NOSONAR: instances run in order, each over what the earlier ones derived
   }
   return outcome;
 }
@@ -93,6 +95,8 @@ interface InstanceRun {
   dropped: Set<MediaFile>;
   /** The members a group call yielded back (R570): the group's consumed set. A member it did not yield is left as it is. */
   consumed: Set<MediaFile>;
+  /** The job's originals: the other files of a single file's shot (`ExportContext.sameShot`, R686). */
+  originals: readonly MediaFile[];
   /** The variant of a derived file that named none. */
   fallback: string;
   warned: boolean;
@@ -105,7 +109,7 @@ async function runInstance(
   registry: PluginRegistry,
   outcome: TransformOutcome,
   ctx: ExportContext,
-  originalOnly: ReadonlySet<number>,
+  { originalOnly, originals }: { originalOnly: ReadonlySet<number>; originals: readonly MediaFile[] },
 ): Promise<MediaFile[]> {
   const { files } = outcome;
   const input = files.filter((f) => appliesTo(instance, f));
@@ -125,6 +129,7 @@ async function runInstance(
     derived: new Map(),
     dropped: new Set(),
     consumed: new Set(),
+    originals,
     fallback: variantOfId(instance.id),
     warned: false,
     grouped: groups !== undefined,
@@ -194,7 +199,7 @@ async function runUnit(run: InstanceRun, unit: MediaFile[]): Promise<boolean> {
   ctx.progress(0, first.relpath);
   if (run.grouped) ctx.log('info', groupLine(instance, unit));
   try {
-    const { derived: made, yielded } = await transformFiles(run.transformer, unit, ctx);
+    const { derived: made, yielded } = await transformFiles(run.transformer, unit, run.grouped ? ctx : { ...ctx, sameShot: sameShotOf(first, run.originals) });
     for (const member of yielded) run.consumed.add(member);
     if (nameUnnamed(made, run.fallback) && !run.warned) {
       run.warned = true;
@@ -208,6 +213,15 @@ async function runUnit(run: InstanceRun, unit: MediaFile[]): Promise<boolean> {
     for (const file of unit) failFile(run.outcome, instance, file, messageOf(e));
   }
   return true;
+}
+
+/**
+ * R686: the other originals that share `file`'s folder and stem (`stemKey`, as the pairing of a RAW+JPEG groups them), copies the
+ * plugin may not change. A derived file's own source is not among them: it is the file itself, not a twin.
+ */
+function sameShotOf(file: MediaFile, originals: readonly MediaFile[]): MediaFile[] {
+  const key = stemKey(file.relpath);
+  return originals.filter((o) => o.relpath !== file.relpath && o.relpath !== file.derivedFrom && stemKey(o.relpath) === key).map((o) => structuredClone(o));
 }
 
 /**

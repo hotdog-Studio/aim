@@ -2229,6 +2229,17 @@ the check records.
   transit as a hidden `.syncthing.*.tmp`, which changes the fingerprint as it grows, so a folder
   mid-sync keeps settling.
 - Import ▾ on a settling row imports at once, without waiting.
+- A script can say a folder is complete: a file named exactly `.aim-ready` at the top level of a
+  card folder (or of the drop folder, for the root card) settles it on the walk that sees it,
+  whatever its fingerprint and however short the time it has held. A sync script or tool touches
+  it when its last file is in place (`touch /srv/photos/drop/phone/.aim-ready`), so the folder is
+  offered within one walk instead of after `drop_settle_s`. The marker is a hidden file: it is not
+  a card, it is not listed in the job, and AIM never removes it (the drop folder is read-only), so
+  a folder that keeps its marker is settled at every walk. A folder that receives files after its
+  import is rescanned every `drop_rescan_s` as before and each rescan finds it settled at once, so
+  remove the marker, or do not write one, for a folder that is still filling. A marker in a
+  subfolder, or a folder named `.aim-ready`, does nothing. Folders that keep receiving files
+  (continuous mode) ignore it.
 - Once a new or changed folder has settled, it is handled as a card just plugged in: with
   auto-import on its job starts, and `card.detected` goes out.
 - The walks read sizes and times only, on the drop folder's own schedule, so a slow walk of a large

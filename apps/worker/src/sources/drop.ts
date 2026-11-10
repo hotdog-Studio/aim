@@ -25,6 +25,12 @@ const WALK_LANES = 16;
  * its cards go; until then they stay as their last walks left them (R349).
  */
 const FAILED_LISTINGS_KEPT = 3;
+/**
+ * The marker file: a card folder holding it at its top level is complete, said by whatever put the
+ * files there (a sync script, a tool), and is settled on the tick that sees it. Hidden, so it is
+ * never a card and never a file of a job; AIM never removes it.
+ */
+export const DROP_READY_MARKER = '.aim-ready';
 /** How long `stop()` waits for a walk in flight (a hung network share) before it resolves anyway (R353). */
 const WALK_STOP_CAP_MS = 10_000;
 
@@ -78,7 +84,7 @@ type Listing = { kind: 'cards'; cards: Card[] } | { kind: 'keep' } | { kind: 'no
  * What the walker last learnt of a card: its fingerprint, since when that has held, when it was
  * taken, and the relpaths the walk could not read (in code-unit order).
  */
-interface Walked { card: Card; fp: DropFingerprint; heldSince: number; walkedAt: number; unreadable: readonly string[]; receiving?: Receiving }
+interface Walked { card: Card; fp: DropFingerprint; heldSince: number; walkedAt: number; unreadable: readonly string[]; receiving?: Receiving; marked?: boolean }
 
 /**
  * What continuous mode knows of a card's files: `seen`, each file's size and mtime at the last
@@ -192,6 +198,15 @@ export async function listFiles(dir: string, opts: { maxDepth?: number }): Promi
   return files;
 }
 
+/** Whether the card's folder holds the marker file at its top level: a regular file, not a folder or a link; unreadable counts as absent. */
+async function hasMarker(folder: string): Promise<boolean> {
+  try {
+    return (await lstat(path.join(folder, DROP_READY_MARKER))).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /** What a poll saw of a file: held for two polls, it is ready. */
 const stampOf = (f: SourceFile): string => `${f.size}:${f.mtime}`;
 
@@ -294,7 +309,9 @@ export class DropSource implements Source, ManagerHooks {
   open(dev: DeviceInfo): Promise<DirSession> {
     const root = dev.id === DROP_ROOT_VOLUME_ID;
     const folder = root ? this.deps.dir : path.join(this.deps.dir, dev.id.slice(DROP_VOLUME_PREFIX.length));
-    const include = this.deps.continuousMs === undefined ? undefined : this.readyOnly(dev.id);
+    const ready = this.deps.continuousMs === undefined ? undefined : this.readyOnly(dev.id);
+    // The marker is no file of the job, wherever the card's top level is.
+    const include = (file: SourceFile): boolean => file.relpath !== DROP_READY_MARKER && (ready === undefined || ready(file));
     return Promise.resolve(new DirSession(dev.id, folder, () => Promise.resolve(), { kind: 'drop', maxDepth: root ? 1 : undefined, include }));
   }
 
@@ -432,7 +449,7 @@ export class DropSource implements Source, ManagerHooks {
     const { fp, unreadable } = await this.measure(card, last?.unreadable ?? []);
     const at = this.now();
     const heldSince = last !== undefined && revisionOf(last.fp) === revisionOf(fp) ? last.heldSince : at;
-    return { card, fp, heldSince, walkedAt: at, unreadable };
+    return { card, fp, heldSince, walkedAt: at, unreadable, marked: await hasMarker(card.folder) };
   }
 
   /**
@@ -507,12 +524,14 @@ export class DropSource implements Source, ManagerHooks {
   }
 
   /**
-   * Settled: its fingerprint is the one its last job imported (R279), or a walk found it unchanged
-   * `settleMs` after it was first seen so. A continuous card is settled once it has been polled
+   * Settled: the folder holds the marker file (`.aim-ready`), whatever its fingerprint and however
+   * long it has been held; its fingerprint is the one its last job imported (R279); or a walk found
+   * it unchanged `settleMs` after it was first seen so. A continuous card is settled once it has been polled
    * twice: what is not ready is settled file by file.
    */
   private settled(w: Walked): boolean {
     if (w.receiving !== undefined) return w.receiving.compared;
+    if (w.marked === true) return true;
     const stored = this.deps.storedState(w.card.id);
     if (stored !== undefined && revisionOf(stored.fingerprint) === revisionOf(w.fp)) return true;
     return w.walkedAt - w.heldSince >= this.deps.settleMs();

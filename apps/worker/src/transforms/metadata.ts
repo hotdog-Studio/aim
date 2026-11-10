@@ -9,6 +9,9 @@ import { getExiftool } from '../dates.ts';
 import { instantOf } from '../exporters/immich.ts';
 import { existingSource, sidecarSources } from '../exporters/sidecar-paths.ts';
 import { allowedRoots, underAllowedRoots } from '../fsdirs.ts';
+import { PREVIEW_TAGS } from '../previews.ts';
+import { exclude, STALE_SIZE_TAGS } from './copy-tags.ts';
+import { bestSourceOf, isRaw } from './merge-common.ts';
 import { derivedPath } from './paths.ts';
 import { onceKey, sayOnce } from './say-once.ts';
 
@@ -19,6 +22,10 @@ import { onceKey, sayOnce } from './say-once.ts';
  * full`, R602) and writes nothing to the file itself; `write: copy` stamps a copy instead (variant `stamped`, or
  * `<variant>-stamped` for a derived file). A camera's own `.xmp` is copied first and the stamp merged into the copy, so what
  * Lightroom keeps in it survives. The original is never written to. What it writes is in `docs/operations.md`.
+ *
+ * The files of one shot are one picture (R687): a JPEG whose RAW twin is in the job (`ctx.sameShot`, R686) starts its sidecar, or its
+ * stamped copy, from the RAW's tags (the lens, the position, the maker's notes the camera wrote only into the RAW), and a card `.xmp`
+ * the scan attached to the twin seeds it too. Only originals: a derived file (a share copy that dropped the position) takes nothing.
  */
 
 export const METADATA_TYPE = 'metadata';
@@ -246,6 +253,32 @@ const EMPTY_XMP = `<?xpacket begin="\uFEFF" id="W5M0MpCehiHzreSzNTczkc9d"?>
 <?xpacket end="w"?>
 `;
 
+// --- The RAW twin ------------------------------------------------------------------------------------------
+
+/** What a JPEG's own pixels contradict: the previews and sizes of the RAW (R689's list) and its orientation. */
+const NOT_FROM_THE_TWIN = [...PREVIEW_TAGS, ...STALE_SIZE_TAGS, 'Orientation'];
+
+/**
+ * exiftool's arguments to start a sidecar from the RAW `twin`: every tag XMP can hold (`-xmp:all<all` maps the EXIF lens, camera and
+ * GPS tags to their XMP names; `-all:all` would skip them, they have no home in an `.xmp`), without the previews, the sizes and the
+ * orientation. `-wm cg` creates tags and never overwrites one: the sidecar already holds the camera's own `.xmp`, which wins.
+ */
+export const twinSidecarArgs = (twin: string): string[] => ['-wm', 'cg', '-TagsFromFile', twin, '-xmp:all<all', ...exclude([...NOT_FROM_THE_TWIN, 'ImageWidth', 'ImageHeight']), '-overwrite_original'];
+
+/** exiftool's arguments to give the copy of a JPEG the RAW `twin`'s tags: the RAW's value wins a conflict, the JPEG keeps its own orientation and sizes. */
+export const twinCopyArgs = (twin: string): string[] => ['-TagsFromFile', twin, '-all:all', ...exclude(NOT_FROM_THE_TWIN), '-overwrite_original'];
+
+/** The other originals of `file`'s shot, for an original (R686); a derived file has none, it must not take back what its maker dropped. */
+const shotOf = (file: MediaFile, ctx: ExportContext): readonly MediaFile[] => (file.derivedFrom === undefined ? (ctx.sameShot ?? []) : []);
+
+/** The RAW of a photo's shot (R687), or undefined: the file is no photo, is a RAW itself, or has no RAW twin. */
+function rawTwin(file: MediaFile, shot: readonly MediaFile[]): MediaFile | undefined {
+  const photos = shot.filter((f) => f.kind === 'photo');
+  if (file.kind !== 'photo' || isRaw(file.relpath) || photos.length === 0) return undefined;
+  const best = bestSourceOf(photos);
+  return isRaw(best.relpath) ? best : undefined;
+}
+
 // --- The transformer ---------------------------------------------------------------------------------------
 
 /** The things tests replace: the exiftool write. */
@@ -365,13 +398,17 @@ async function fixFor(job: Job, file: MediaFile, ctx: ExportContext): Promise<Fi
 
 /**
  * The track's position, unless the file has one of its own and `gpx_overwrite` is off (R565). The file is read only when the track
- * covers it. In sidecar mode the `.xmp` the sidecar starts from is read too, as part of what the file already says.
+ * covers it. In sidecar mode the `.xmp` the sidecar starts from is read too, as part of what the file already says, and so is its RAW twin.
  */
 async function ownOrTrackFix(job: Job, file: MediaFile, ctx: ExportContext): Promise<Fix | undefined> {
   const fix = await fixFor(job, file, ctx);
   if (fix === undefined || job.config.gpx_overwrite) return fix;
-  const seed = job.config.write === 'copy' ? undefined : await seedXmp(file, sidecarOut(job, ctx, file));
-  if (!(await job.deps.hasPosition(seed === undefined ? [file.path] : [file.path, seed]))) return fix;
+  const shot = shotOf(file, ctx);
+  const seed = job.config.write === 'copy' ? undefined : await seedXmp(file, sidecarOut(job, ctx, file), shot);
+  // The RAW twin's position is the file's own too: the sidecar or the copy carries it.
+  const twin = rawTwin(file, shot);
+  const own = [file.path, ...(twin === undefined ? [] : [twin.path]), ...(seed === undefined ? [] : [seed])];
+  if (!(await job.deps.hasPosition(own))) return fix;
   sayOnce(job, ctx, onceKey('own-position'), 'A file that already has a GPS position keeps it; the track geotags only the others (turn on "Let a track replace the camera’s position" to change that)');
   return undefined;
 }
@@ -401,11 +438,23 @@ function isXmpOf(file: MediaFile, xmp: string, parse: typeof path.parse): boolea
   return ext.toLowerCase() === '.xmp' && [stem, base].some((owner) => owner.toLowerCase() === name.toLowerCase());
 }
 
-/** The `.xmp` the camera (or another program) made for `file`, under its stem or its whole name, found beside it or on the card, or undefined. */
-async function cameraXmp(file: MediaFile): Promise<string | undefined> {
-  const listed = (file.sidecars ?? []).find((relpath) => isXmpOf(file, relpath, path.posix.parse));
+/** The `.xmp` listed among `holder`'s sidecars that belongs to `file` (under its stem or its whole name), found on the card or beside the copy, or undefined. */
+async function xmpHeldBy(holder: MediaFile, file: MediaFile): Promise<string | undefined> {
+  const listed = (holder.sidecars ?? []).find((relpath) => isXmpOf(file, relpath, path.posix.parse));
   if (listed === undefined) return undefined;
-  return (await existingSource(sidecarSources(file, listed)))?.path;
+  return (await existingSource(sidecarSources(holder, listed)))?.path;
+}
+
+/**
+ * The `.xmp` the camera (or another program) made for `file`, under its stem or its whole name, found beside it or on the card, or
+ * undefined. The scan gives a card's `IMG_0001.xmp` to ONE member of a RAW+JPEG pair (the first by relpath), so a member without one
+ * reads it from the twin that holds it (R687): both members start from it.
+ */
+async function cameraXmp(file: MediaFile, shot: readonly MediaFile[]): Promise<string | undefined> {
+  const own = await xmpHeldBy(file, file);
+  if (own !== undefined) return own;
+  const held = await Promise.all(shot.map((twin) => xmpHeldBy(twin, file)));
+  return held.find((found) => found !== undefined);
 }
 
 /**
@@ -413,10 +462,10 @@ async function cameraXmp(file: MediaFile): Promise<string | undefined> {
  * `derivedSidecars`; a second instance's sidecar replaces the first's under that name, so it must carry what the first said,
  * whichever of the two names it has), else the camera's. Not `out` itself: that is this instance's own sidecar from an earlier run.
  */
-async function seedXmp(file: MediaFile, out: string): Promise<string | undefined> {
+async function seedXmp(file: MediaFile, out: string, shot: readonly MediaFile[]): Promise<string | undefined> {
   const earlier = (file.derivedSidecars ?? []).find((made) => made !== out && isXmpOf(file, made, path.parse));
   if (earlier !== undefined && (await existingSource([earlier])) !== undefined) return earlier;
-  return cameraXmp(file);
+  return cameraXmp(file, shot);
 }
 
 /** Runs `body`, removing `out` unless it returned true: a cancel or a failure leaves a half-made file that is never offered. */
@@ -430,6 +479,27 @@ async function removingUnlessFinished(out: string, body: () => Promise<void>): P
   }
 }
 
+/** What starting a sidecar or a copy from the RAW twin takes. */
+interface TwinCopy {
+  file: MediaFile;
+  twin: MediaFile | undefined;
+  /** The sidecar or the copy being made. */
+  out: string;
+  args(twin: string): string[];
+  into: 'sidecar' | 'copy';
+}
+
+/** Gives `out` the RAW twin's tags; exiftool failing is a warning, and the stamp goes on without them (the merges' rule). */
+async function copyTwinTags(job: Job, copy: TwinCopy, ctx: ExportContext): Promise<void> {
+  const { file, twin, out } = copy;
+  if (twin === undefined) return;
+  try {
+    await job.deps.exiftoolWrite(out, copy.args(twin.path));
+  } catch (error) {
+    ctx.log('warn', `Metadata stamp: the tags of ${twin.relpath} could not be copied into the ${copy.into} of ${file.relpath}, which has only the stamp: ${messageOf(error)}`);
+  }
+}
+
 /** The sidecar of `file`: the `.xmp` it starts from copied (or an empty packet) with the stamp written into it. */
 async function makeSidecar(job: Job, file: MediaFile, stamp: Stamp, ctx: ExportContext): Promise<SidecarOutput> {
   // The sidecar never reads the file, but a file the card no longer has (a pulled card) is that file's failure, not a stamp for nothing.
@@ -437,9 +507,12 @@ async function makeSidecar(job: Job, file: MediaFile, stamp: Stamp, ctx: ExportC
   const out = sidecarOut(job, ctx, file);
   await mkdir(path.dirname(out), { recursive: true });
   await removingUnlessFinished(out, async () => {
-    const seed = await seedXmp(file, out);
+    const shot = shotOf(file, ctx);
+    const seed = await seedXmp(file, out, shot);
     if (seed === undefined) await writeFile(out, EMPTY_XMP);
     else await copyFile(seed, out);
+    checkCancelled(ctx);
+    await copyTwinTags(job, { file, twin: rawTwin(file, shot), out, args: twinSidecarArgs, into: 'sidecar' }, ctx);
     checkCancelled(ctx);
     await job.deps.exiftoolWrite(out, stampArgs(stamp, false));
     checkCancelled(ctx);
@@ -454,6 +527,8 @@ async function makeCopy(job: Job, file: MediaFile, stamp: Stamp, ctx: ExportCont
   await rm(out, { force: true });
   await removingUnlessFinished(out, async () => {
     await copyFile(file.path, out);
+    checkCancelled(ctx);
+    await copyTwinTags(job, { file, twin: rawTwin(file, shotOf(file, ctx)), out, args: twinCopyArgs, into: 'copy' }, ctx);
     checkCancelled(ctx);
     // EXIF is for stills: a video (MP4, MOV) has no EXIF block, so it gets the XMP fields alone.
     await job.deps.exiftoolWrite(out, stampArgs(stamp, file.kind === 'photo'));

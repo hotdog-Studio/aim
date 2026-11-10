@@ -9,7 +9,7 @@ import type { TestExportContext } from '../../test/helpers/context.ts';
 import { setStreamRunner, SysError } from '../sys.ts';
 import type { StreamOptions, StreamResult } from '../sys.ts';
 import { formGroups } from './groups.ts';
-import { concatList, ffmpegArgs, framesOf, scaleFilter, TimelapseConfigSchema, timelapseTransformer } from './timelapse.ts';
+import { concatList, containerTagsOf, ffmpegArgs, framesOf, scaleFilter, TimelapseConfigSchema, timelapseTransformer } from './timelapse.ts';
 
 const config = (given: Record<string, unknown> = {}) => TimelapseConfigSchema.parse(given);
 
@@ -54,6 +54,40 @@ describe('the arguments', () => {
       '-fps_mode', 'cfr', '-r', '30', '-an',
       '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-movflags', '+faststart', '/work/a.mp4',
     ]);
+  });
+
+  it('dates and attributes the container (R688): creation_time, then the camera as QuickTime keys, which needs use_metadata_tags', () => {
+    const args = ffmpegArgs('/work/a.txt', '/work/a.mp4', config(), { creation_time: '2026-05-01T10:00:00', make: 'Canon', model: 'EOS R5' });
+    expect(args.slice(-9)).toEqual([
+      '-metadata', 'creation_time=2026-05-01T10:00:00',
+      '-metadata', 'com.apple.quicktime.make=Canon',
+      '-metadata', 'com.apple.quicktime.model=EOS R5',
+      '-movflags', '+faststart+use_metadata_tags', '/work/a.mp4',
+    ]);
+    // Without a camera there is nothing for the QuickTime keys: plain +faststart, only the date.
+    const dated = ffmpegArgs('/work/a.txt', '/work/a.mp4', config(), { creation_time: '2026-05-01T10:00:00' });
+    expect(dated.slice(-5)).toEqual(['-metadata', 'creation_time=2026-05-01T10:00:00', '-movflags', '+faststart', '/work/a.mp4']);
+  });
+});
+
+describe('containerTagsOf (R688)', () => {
+  const at = (relpath: string, patch: Partial<MediaFile> = {}): MediaFile => shot(relpath, { taken_at: '2026-05-01T10:00:00', camera: 'EOS R5', make: 'Canon', ...patch });
+
+  it("takes the first frame's capture time and camera", () => {
+    const frames = [at('D/A.JPG'), at('D/B.JPG', { taken_at: '2026-05-01T10:00:10', camera: 'Other' })];
+    expect(containerTagsOf(frames, frames)).toEqual({ creation_time: '2026-05-01T10:00:00', make: 'Canon', model: 'EOS R5' });
+  });
+
+  it('writes the time from the wall-clock parts when only they are known, and nothing for what is unknown', () => {
+    const frame = shot('D/A.JPG', { taken: { year: 2026, month: 5, day: 1, hour: 9, minute: 8, second: 7 } });
+    expect(containerTagsOf([frame], [frame])).toEqual({ creation_time: '2026-05-01T09:08:07' });
+    expect(containerTagsOf([shot('D/A.JPG')], [shot('D/A.JPG')])).toEqual({});
+  });
+
+  it("fills the camera from the RAW of the first frame's shot when its JPEG carries none (R687)", () => {
+    const jpg = at('D/A.JPG', { camera: undefined, make: undefined });
+    const raw = at('D/A.NEF', { camera: 'Z 6', make: 'NIKON' });
+    expect(containerTagsOf([jpg], [jpg, raw, at('D/B.NEF', { camera: 'Else', make: 'Else' })])).toEqual({ creation_time: '2026-05-01T10:00:00', make: 'NIKON', model: 'Z 6' });
   });
 });
 
@@ -155,7 +189,10 @@ describe('timelapse transformer', () => {
     expect(entries).toHaveLength(30);
     expect(entries).toEqual(group.map((f) => `file '${f.path.replaceAll('\\', '/')}'`));
     expect(calls[0]!.list.match(/^duration 0\.041667$/gm)).toHaveLength(30);
-    expect(calls[0]!.args).toEqual(ffmpegArgs(calls[0]!.args[calls[0]!.args.indexOf('-i') + 1]!, calls[0]!.args.at(-1)!, config()));
+    // The first frame dates the container and names the camera (R688).
+    const tags = { creation_time: '2026-05-01T10:00:00', make: 'Canon', model: 'EOS R5' };
+    expect(calls[0]!.args).toEqual(ffmpegArgs(calls[0]!.args[calls[0]!.args.indexOf('-i') + 1]!, calls[0]!.args.at(-1)!, config(), tags));
+    expect(calls[0]!.args).toContain('creation_time=2026-05-01T10:00:00');
   });
 
   it('yields every original first, then one video named after the first frame, dated at it, with the timelapse variant', async () => {

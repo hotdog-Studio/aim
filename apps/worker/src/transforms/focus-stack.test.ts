@@ -200,6 +200,13 @@ describe('focus-stack transformer', () => {
     expect(written[0]!.args.join(' ')).not.toMatch(/Orientation/);
   });
 
+  it('copies the metadata from the RAW of the first shot, though its JPEG sorts first (R687)', async () => {
+    const jpegs = await bracket(3);
+    const nef = await rawOf(jpegs[0]!, 'NEF');
+    const stacked = (await run(make(), [jpegs[0]!, nef, jpegs[1]!, jpegs[2]!])).at(-1)!;
+    expect(written).toEqual([{ file: stacked.path, args: copyArgs(nef.path) }]);
+  });
+
   it('takes one picture per stem: the JPEG of a RAW+JPEG pair, the RAW left out, and says so in the log', async () => {
     const jpegs = await bracket(3);
     const pairs = [jpegs[0]!, await rawOf(jpegs[0]!), jpegs[1]!, await rawOf(jpegs[1]!), jpegs[2]!, await rawOf(jpegs[2]!)];

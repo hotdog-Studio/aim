@@ -9,7 +9,7 @@
 // lanes' services are driven from here as well (plan Task 60): Immich's first admin and API key,
 // ntfy's cached messages, and the loop helper that plugs a card image in as a loop device.
 import { execFile } from 'node:child_process';
-import { cp, mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
+import { cp, mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -86,10 +86,15 @@ export interface LoopCard {
   uuid: string;
 }
 
-/** Fixture card `name` (`test/fixtures/cards/<name>`) dropped whole as the drop folder's `folder`. */
+/**
+ * Fixture card `name` (`test/fixtures/cards/<name>`) dropped whole as the drop folder's `folder`;
+ * `marked` puts the `.aim-ready` marker file beside its files, in the same rename, so the walker's
+ * first sight of the folder already holds it (a sync script saying the folder is complete).
+ */
 export interface DropCard {
   name: string;
   folder: string;
+  marked?: boolean;
 }
 
 /**
@@ -319,7 +324,7 @@ export function e2eTasks(repoRoot: string, baseUrl: string): E2eTasks {
    * new folder with the folders under it, or `to` itself), so the walker sees all of it or none:
    * never a new card still empty.
    */
-  async function dropCopy(from: string, to: string): Promise<void> {
+  async function dropCopy(from: string, to: string, marker?: string): Promise<void> {
     const segments = path.relative(dropDir, to).split(path.sep);
     const ways = segments.map((_, i) => path.join(dropDir, ...segments.slice(0, i + 1)));
     const missing = (await Promise.all(ways.map(existsAt))).indexOf(false);
@@ -330,6 +335,7 @@ export function e2eTasks(repoRoot: string, baseUrl: string): E2eTasks {
     await rm(staging, RM);
     await mkdir(path.dirname(staged), { recursive: true });
     await cp(from, staged, { recursive: true, preserveTimestamps: true });
+    if (marker !== undefined) await writeFile(path.join(staged, marker), '');
     await rename(stagedHead, head);
     await rm(staging, RM);
   }
@@ -441,10 +447,10 @@ export function e2eTasks(repoRoot: string, baseUrl: string): E2eTasks {
       await inLoopHelper('losetup', '--detach', dev);
       return null;
     },
-    async dropCard({ name, folder }) {
+    async dropCard({ name, folder, marked = false }) {
       const to = dropFolder(folder);
       if (await existsAt(to)) throw new Error(`e2e/drop/${folder} is there already`);
-      await dropCopy(cardDir(name), to);
+      await dropCopy(cardDir(name), to, marked ? '.aim-ready' : undefined);
       return null;
     },
     async dropFile({ name, relpath, folder, as = relpath }) {

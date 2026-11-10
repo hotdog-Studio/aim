@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -701,6 +701,182 @@ describe('write: copy', () => {
     const type = createMetadataTransformer({ exiftoolWrite: () => Promise.reject(new Error('cannot write this format')) });
     await expect(run(await photo(), { write: 'copy', artist: 'Jane' }, type)).rejects.toThrow('cannot write');
     expect(existsSync(path.join(ctx.workDir, 'metadata-stamp', 'DCIM', '100MSDCF', 'JPG', 'original', 'IMG_0001.JPG'))).toBe(false);
+  });
+});
+
+describe('the best metadata of the shot (R687)', () => {
+  const RAW_TAGS = ['-Make=NIKON', '-Model=Z 6', '-LensModel=NIKKOR Z 24-70', '-Artist=Raw Artist', '-GPSLatitude=51.5', '-GPSLatitudeRef=N', '-GPSLongitude=0.1', '-GPSLongitudeRef=W', '-Orientation#=6', '-ExifImageWidth=6000'];
+  const CARD_XMP = `<?xpacket begin="\uFEFF" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:tiff="http://ns.adobe.com/tiff/1.0/" crs:Exposure2012="+0.65" tiff:Make="Photographer's Make">
+<dc:creator><rdf:Seq><rdf:li>Camera maker</rdf:li></rdf:Seq></dc:creator>
+</rdf:Description></rdf:RDF></x:xmpmeta>
+<?xpacket end="w"?>
+`;
+
+  /** The RAW of the shot of IMG_0001.JPG: exiftool needs a real picture to write tags into, so it is a JPEG's bytes under a RAW name. */
+  async function raw(tags: readonly string[] = RAW_TAGS, relpath = 'DCIM/100MSDCF/IMG_0001.NEF', extra: Partial<MediaFile> = {}): Promise<MediaFile> {
+    const file = await photo(relpath.replace(/\.[^.]+$/, '.tmp.jpg'));
+    await writeTags(file.path, tags);
+    const final = path.join(path.dirname(file.path), path.basename(relpath));
+    await rename(file.path, final);
+    return { ...file, path: final, relpath, fileRowId: 2, ...extra };
+  }
+
+  /** What the transform yields for `file` when the stage hands it `sameShot`. */
+  async function runShot(file: MediaFile, sameShot: MediaFile[] | undefined, config: Partial<MetadataConfig> = {}, type = metadataTransformer): Promise<Out[]> {
+    const transformer = type.create('stamp', type.config.parse(config));
+    const outputs: Out[] = [];
+    for await (const out of transformer.transform([structuredClone(file)], { ...ctx, sameShot })) outputs.push(out);
+    return outputs;
+  }
+
+  it('seeds the sidecar of a JPEG from its RAW twin: the lens, the position and the camera, before the stamp\'s own fields', async () => {
+    const [jpg, nef] = [await photo(), await raw()];
+    const [sidecar] = sidecarsOf(await runShot(jpg, [nef], { artist: 'Jane Doe' }));
+    const tags = await tagsOf(sidecar!.path);
+    expect(tags['XMP-exifEX:LensModel']).toBe('NIKKOR Z 24-70');
+    expect(tags['XMP-tiff:Make']).toBe('NIKON');
+    expect(tags['XMP-tiff:Model']).toBe('Z 6');
+    expect(tags['XMP-exif:GPSLatitude']).toBe(51.5);
+    expect(tags['XMP-exif:GPSLongitude']).toBe(-0.1);
+    // The stamp's own field replaces the RAW's artist; the RAW's pixel size and orientation describe the RAW, not the JPEG.
+    expect(tags['XMP-dc:Creator']).toBe('Jane Doe');
+    expect(tags['XMP-tiff:Orientation']).toBeUndefined();
+    expect(tags['XMP-exif:PixelXDimension']).toBeUndefined();
+    expect(tags['XMP-exif:ExifImageWidth']).toBeUndefined();
+  });
+
+  it('lets the camera\'s own .xmp win over the RAW\'s tags, and fills what it lacks from the RAW', async () => {
+    const nef = await raw();
+    await writeFile(path.join(dir, 'card', 'DCIM', '100MSDCF', 'IMG_0001.xmp'), CARD_XMP);
+    const jpg = await photo(RELPATH, { sidecars: ['DCIM/100MSDCF/IMG_0001.xmp'] });
+    const [sidecar] = sidecarsOf(await runShot(jpg, [nef], { keywords: ['k'] }));
+    const tags = await tagsOf(sidecar!.path);
+    expect(tags['XMP-crs:Exposure2012']).toBe('+0.65');
+    expect(tags['XMP-dc:Creator']).toBe('Camera maker');
+    expect(tags['XMP-tiff:Make']).toBe("Photographer's Make");
+    expect(tags['XMP-tiff:Model']).toBe('Z 6');
+    expect(tags['XMP-exifEX:LensModel']).toBe('NIKKOR Z 24-70');
+  });
+
+  it('leaves a JPEG without a RAW twin as it was: no twin, an empty shot, a twin that is no RAW, a video', async () => {
+    const jpg = await photo();
+    const heic = await photo('DCIM/100MSDCF/IMG_0001.HEIC');
+    const clip = await raw(RAW_TAGS, 'DCIM/100MSDCF/IMG_0001.NEF', { kind: 'video' });
+    for (const shot of [undefined, [], [heic], [clip]]) {
+      const [sidecar] = sidecarsOf(await runShot(jpg, shot, { artist: 'Jane' }));
+      const tags = await tagsOf(sidecar!.path);
+      expect(Object.keys(tags).filter((k) => k.startsWith('XMP-') && k !== 'XMP-x:XMPToolkit').sort((a, b) => a.localeCompare(b))).toEqual(['XMP-dc:Creator']);
+    }
+  });
+
+  it('takes nothing from a RAW twin for a derived file: a share copy that dropped the position must not get it back', async () => {
+    const [jpg, nef] = [await photo(), await raw()];
+    const share: MediaFile = { ...jpg, variant: 'share', derivedFrom: jpg.relpath };
+    delete share.sidecars;
+    const [sidecar] = sidecarsOf(await runShot(share, [nef], { artist: 'Jane' }));
+    const tags = await tagsOf(sidecar!.path);
+    expect(tags['XMP-exif:GPSLatitude']).toBeUndefined();
+    expect(tags['XMP-exifEX:LensModel']).toBeUndefined();
+    const [, copy] = filesOf(await runShot(share, [nef], { artist: 'Jane', write: 'copy' }));
+    expect((await tagsOf(copy!.path))['ExifIFD:LensModel']).toBeUndefined();
+  });
+
+  it('stamps a copy of a JPEG with the RAW\'s tags, the RAW winning a conflict, the JPEG keeping its own orientation and pixel size', async () => {
+    const nef = await raw();
+    const jpg = await photo();
+    await writeTags(jpg.path, ['-Artist=Jpeg Artist', '-LensModel=Jpeg lens', '-Orientation#=1', '-ExifImageWidth=64']);
+    const before = await sha(jpg.path);
+    const [, copy] = filesOf(await runShot(jpg, [nef], { write: 'copy', copyright: 'Mine' }));
+    const tags = await tagsOf(copy!.path);
+    expect(tags['ExifIFD:LensModel']).toBe('NIKKOR Z 24-70');
+    expect(tags['IFD0:Artist']).toBe('Raw Artist');
+    expect(tags['IFD0:Make']).toBe('NIKON');
+    expect(tags['GPS:GPSLatitude']).toBe(51.5);
+    expect(tags['GPS:GPSLongitudeRef']).toBe('W');
+    expect(tags['IFD0:Orientation']).toBe(1);
+    expect(tags['ExifIFD:ExifImageWidth']).toBe(64);
+    expect(tags['XMP-dc:Rights']).toBe('Mine');
+    expect(copy).toMatchObject({ variant: 'stamped', relpath: jpg.relpath });
+    // The camera's JPEG itself is never rewritten.
+    expect(await sha(jpg.path)).toBe(before);
+  });
+
+  it('seeds both members of a pair from the one card .xmp, whichever member the scan gave it to', async () => {
+    const [jpg, nef] = [await photo(), await raw()];
+    await writeFile(path.join(dir, 'card', 'DCIM', '100MSDCF', 'IMG_0001.xmp'), CARD_XMP);
+    // The scan gives the card's IMG_0001.xmp to ONE member: here the RAW, there the JPEG.
+    const onRaw = { ...nef, sidecars: ['DCIM/100MSDCF/IMG_0001.xmp'] };
+    const onJpg = { ...jpg, sidecars: ['DCIM/100MSDCF/IMG_0001.xmp'] };
+    const [fromRaw] = sidecarsOf(await runShot(jpg, [onRaw], { keywords: ['k'] }));
+    const [forRaw] = sidecarsOf(await runShot(nef, [onJpg], { keywords: ['k'] }));
+    const [own] = sidecarsOf(await runShot(onRaw, [jpg], { keywords: ['k'] }));
+    for (const sidecar of [fromRaw, forRaw, own]) {
+      const tags = await tagsOf(sidecar!.path);
+      expect(tags['XMP-crs:Exposure2012']).toBe('+0.65');
+      expect(tags['XMP-dc:Creator']).toBe('Camera maker');
+    }
+    expect(await readFile(path.join(dir, 'card', 'DCIM', '100MSDCF', 'IMG_0001.xmp'), 'utf8')).toBe(CARD_XMP);
+  });
+
+  it('does not seed from a card .xmp the twin holds under its own full name', async () => {
+    const [jpg, nef] = [await photo(), await raw()];
+    await writeFile(path.join(dir, 'card', 'DCIM', '100MSDCF', 'IMG_0001.NEF.xmp'), CARD_XMP);
+    const [sidecar] = sidecarsOf(await runShot(jpg, [{ ...nef, sidecars: ['DCIM/100MSDCF/IMG_0001.NEF.xmp'] }], { keywords: ['k'] }));
+    expect((await tagsOf(sidecar!.path))['XMP-crs:Exposure2012']).toBeUndefined();
+  });
+
+  it('counts the RAW\'s position as the file\'s own: a track does not replace it unless gpx_overwrite is on', async () => {
+    const tracks = await gpxDir('day.gpx', [['2026-10-23T14:30:00Z', 40, 10], ['2026-10-23T14:31:00Z', 41, 11]]);
+    const [jpg, nef] = [await photo(), await raw()];
+    const [kept] = sidecarsOf(await runShot(jpg, [nef], { gpx_dir: tracks, keywords: ['k'] }));
+    expect((await tagsOf(kept!.path))['XMP-exif:GPSLatitude']).toBe(51.5);
+    const [replaced] = sidecarsOf(await runShot(jpg, [nef], { gpx_dir: tracks, gpx_overwrite: true }));
+    expect((await tagsOf(replaced!.path))['XMP-exif:GPSLatitude']).toBeCloseTo(40.2, 5);
+  });
+
+  it('passes exiftool the RAW\'s tags minus the previews, the stale sizes and the orientation, as a tags-from-file copy', async () => {
+    const calls: Array<{ file: string; args: string[] }> = [];
+    const type = createMetadataTransformer({ exiftoolWrite: (file, args) => Promise.resolve(void calls.push({ file, args })) });
+    const [jpg, nef] = [await photo(), await raw()];
+    await runShot(jpg, [nef], { artist: 'Jane' }, type);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.args.slice(0, 5)).toEqual(['-wm', 'cg', '-TagsFromFile', nef.path, '-xmp:all<all']);
+    for (const tag of ['PreviewImage', 'JpgFromRaw', 'ExifImageWidth', 'PixelYDimension', 'ImageWidth', 'Orientation']) expect(calls[0]!.args.join(' ')).toContain(`-x ${tag}`);
+    expect(calls[0]!.args.at(-1)).toBe('-overwrite_original');
+    expect(calls[1]!.args).toContain('-XMP-dc:Creator=Jane');
+    calls.length = 0;
+    await runShot(jpg, [nef], { artist: 'Jane', write: 'copy' }, type);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.args.slice(0, 3)).toEqual(['-TagsFromFile', nef.path, '-all:all']);
+    expect(calls[0]!.args.join(' ')).toContain('-x Orientation');
+    expect(calls[0]!.args.join(' ')).toContain('-x PixelXDimension');
+    expect(calls[0]!.args.join(' ')).not.toContain('-wm');
+    expect(calls[0]!.file).toBe(calls[1]!.file);
+    expect(calls[0]!.file.startsWith(ctx.workDir)).toBe(true);
+  });
+
+  it('warns, and still stamps, when exiftool cannot read the RAW', async () => {
+    const calls: string[][] = [];
+    const type = createMetadataTransformer({
+      exiftoolWrite: (_file, args) => (args.includes('-TagsFromFile') ? Promise.reject(new Error('File format error')) : Promise.resolve(void calls.push(args))),
+    });
+    const [jpg, nef] = [await photo(), await raw()];
+    const outputs = await runShot(jpg, [nef], { artist: 'Jane' }, type);
+    expect(sidecarsOf(outputs)).toHaveLength(1);
+    expect(calls).toHaveLength(1);
+    expect(ctx.logs).toEqual([`warn: Metadata stamp: the tags of ${nef.relpath} could not be copied into the sidecar of ${jpg.relpath}, which has only the stamp: File format error`]);
+  });
+
+  it('says so for a stamped copy too, and keeps the copy', async () => {
+    const type = createMetadataTransformer({
+      exiftoolWrite: (_file, args) => (args.includes('-TagsFromFile') ? Promise.reject(new Error('File format error')) : Promise.resolve()),
+    });
+    const [jpg, nef] = [await photo(), await raw()];
+    const outputs = await runShot(jpg, [nef], { artist: 'Jane', write: 'copy' }, type);
+    expect(filesOf(outputs)).toHaveLength(2);
+    expect(ctx.logs).toEqual([`warn: Metadata stamp: the tags of ${nef.relpath} could not be copied into the copy of ${jpg.relpath}, which has only the stamp: File format error`]);
   });
 });
 
