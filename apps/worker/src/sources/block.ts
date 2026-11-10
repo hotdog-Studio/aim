@@ -2,7 +2,7 @@ import { mkdir, readdir, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { DeviceInfo, Source, SourceCapabilities } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
-import { LSBLK_ARGS, LSBLK_ARGS_NO_MOUNTS, parseBlkidExport, parseLsblk, volumeIdFor } from '../lsblk.ts';
+import { LSBLK_ARGS, LSBLK_ARGS_NO_MOUNTS, LSBLK_ARGS_ONE_MOUNT, parseBlkidExport, parseLsblk, volumeIdFor } from '../lsblk.ts';
 import type { BlockCandidate } from '../lsblk.ts';
 import type { Runner } from '../sys.ts';
 import { DirSession } from './dir-session.ts';
@@ -17,6 +17,14 @@ const MOUNT_TIMEOUT_MS = 30_000;
 const SETRO_TIMEOUT_MS = 10_000;
 /** `umount -l` detaches at once; a hang here is a wedged kernel or reader, not a busy card. */
 const UMOUNT_TIMEOUT_MS = 30_000;
+
+/** lsblk's mount column, as far as this lsblk knows it: the plural (util-linux 2.37+), the singular, or none. */
+type MountColumn = 'plural' | 'singular' | 'none';
+const LSBLK_ARGS_BY_COLUMN: Record<MountColumn, string[]> = { plural: LSBLK_ARGS, singular: LSBLK_ARGS_ONE_MOUNT, none: LSBLK_ARGS_NO_MOUNTS };
+/** What to try when lsblk says "unknown column" for the current one. */
+const NEXT_MOUNT_COLUMN: Partial<Record<MountColumn, MountColumn>> = { plural: 'singular', singular: 'none' };
+/** lsblk's complaint about a column it lacks is matched in English, so lsblk runs in the C locale. */
+const LSBLK_ENV = { LC_ALL: 'C' };
 
 /** What `lsblk` and `blkid` (util-linux 2.38: `TYPE=apfs`) call an APFS volume. */
 const APFS_FSTYPE = 'apfs';
@@ -98,8 +106,8 @@ export class BlockSource implements Source {
   private probeFailing = new Set<string>();
   /** Device paths already logged as the worker's own disks, so the line comes once per run and not on every poll. */
   private readonly skippedOwn = new Set<string>();
-  /** lsblk does not list mount points (util-linux before 2.37): the own-disk skip is off, and this was said once. */
-  private mountsKnown = true;
+  /** The mount column lsblk knows; narrowed when it answers "unknown column". */
+  private mountColumn: MountColumn = 'plural';
   private noMountsLogged = false;
 
   constructor(deps: { run: Runner; mountRoot: string; allowLoop?: boolean; log?: (line: string) => void; instance?: string }) {
@@ -130,19 +138,19 @@ export class BlockSource implements Source {
   }
 
   /**
-   * lsblk's output. A lsblk that does not know the `MOUNTPOINTS` column (util-linux before 2.37) is asked again without it, and
-   * without it from then on: the own-disk skip is off (every device is a card, as before C2-03), never a poll that fails.
+   * lsblk's output. A lsblk that does not know the `MOUNTPOINTS` column (util-linux before 2.37) is asked again with the singular
+   * `MOUNTPOINT` (a partial own-disk skip), and when it does not know that either, without a mount column: the skip is off
+   * then (every device is a card, as before C2-03), never a poll that fails. What it learns it keeps for the next polls.
    */
   private async lsblk(): Promise<string> {
-    if (this.mountsKnown) {
-      try {
-        return (await this.run('lsblk', LSBLK_ARGS, { timeoutMs: LSBLK_TIMEOUT_MS })).stdout;
-      } catch (e) {
-        if (!messageOf(e).includes('unknown column')) throw e;
-        this.mountsKnown = false;
-      }
+    try {
+      return (await this.run('lsblk', LSBLK_ARGS_BY_COLUMN[this.mountColumn], { timeoutMs: LSBLK_TIMEOUT_MS, env: LSBLK_ENV })).stdout;
+    } catch (e) {
+      const next = NEXT_MOUNT_COLUMN[this.mountColumn];
+      if (next === undefined || !messageOf(e).includes('unknown column')) throw e;
+      this.mountColumn = next;
+      return this.lsblk();
     }
-    return (await this.run('lsblk', LSBLK_ARGS_NO_MOUNTS, { timeoutMs: LSBLK_TIMEOUT_MS })).stdout;
   }
 
   /** The one line that says the own-disk skip cannot work here (C2-03 fails safe). */

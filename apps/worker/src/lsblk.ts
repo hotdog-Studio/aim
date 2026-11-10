@@ -7,9 +7,11 @@ export const LSBLK_ARGS = [
 ];
 
 /**
- * The same without `MOUNTPOINTS`, which needs util-linux 2.37: what the block source asks when lsblk does not know the column.
- * The own-disk skip is off then (C2-03 fails safe: every device is a card, as before).
+ * `MOUNTPOINTS` needs util-linux 2.37. What the block source asks when lsblk does not know it: the singular `MOUNTPOINT` (one mount
+ * per device, which `parseLsblk` reads too: a partial own-disk skip), and when it does not know that either, neither. The own-disk
+ * skip is off then (C2-03 fails safe: every device is a card, as before).
  */
+export const LSBLK_ARGS_ONE_MOUNT = LSBLK_ARGS.map((arg) => arg.replace(',MOUNTPOINTS', ',MOUNTPOINT'));
 export const LSBLK_ARGS_NO_MOUNTS = LSBLK_ARGS.map((arg) => arg.replace(',MOUNTPOINTS', ''));
 
 export interface BlockCandidate {

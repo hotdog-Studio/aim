@@ -208,24 +208,53 @@ describe('BlockSource.poll', () => {
     expect(lines).toEqual([expect.stringMatching(/^lsblk lists no mount points \(util-linux older than 2\.37\?\)/)]);
   });
 
-  it('asks lsblk again without MOUNTPOINTS when it does not know the column, and fails safe with one line', async () => {
-    const calls: string[][] = [];
-    const runner: Runner = async (cmd, args) => {
+  /** An lsblk that knows only the columns in `known`; a column it does not know is "unknown column", as util-linux says it. */
+  function oldLsblk(known: string, output: string) {
+    const calls: Array<{ args: string[]; env?: Record<string, string | undefined> }> = [];
+    const runner: Runner = async (cmd, args, opts) => {
       if (cmd !== 'lsblk') return { stdout: '', stderr: '', code: 0 };
-      calls.push(args);
-      if (args.join(' ').includes('MOUNTPOINTS')) throw new Error('lsblk -J -b -o ...: lsblk: unknown column: MOUNTPOINTS');
-      return { stdout: fixtureText('card-reader'), stderr: '', code: 0 };
+      calls.push({ args, env: opts?.env });
+      const columns = args.at(-1)!.split(',');
+      const unknown = columns.find((c) => c.startsWith('MOUNTPOINT') && c !== known);
+      if (unknown !== undefined) throw new Error(`lsblk -J -b -o ...: lsblk: unknown column: ${unknown}`);
+      return { stdout: output, stderr: '', code: 0 };
     };
+    return { calls, runner };
+  }
+
+  it('asks lsblk for the singular MOUNTPOINT when it does not know MOUNTPOINTS, and keeps the own-disk skip (util-linux 2.34)', async () => {
+    const { calls, runner } = oldLsblk('MOUNTPOINT', mountedDisk(['/import']).replace('"mountpoints"', '"mountpoint"').replace('["/import"]', '"/import"'));
+    const lines: string[] = [];
+    const src = new BlockSource({ run: runner, mountRoot, log: (l) => lines.push(l) });
+    expect(await src.poll()).toEqual([]);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.args).toEqual(LSBLK_ARGS.map((a) => a.replace('MOUNTPOINTS', 'MOUNTPOINT')));
+    // Once it is known, later polls ask for the singular column at once.
+    await src.poll();
+    expect(calls).toHaveLength(3);
+    expect(calls[2]!.args).toEqual(calls[1]!.args);
+    expect(lines).toEqual(['skipping /dev/sda1: it is on a disk behind /import, a mount of the worker itself (not a card)']);
+  });
+
+  it('asks without any mount column when lsblk knows neither, and fails safe with one line', async () => {
+    const { calls, runner } = oldLsblk('none', fixtureText('card-reader'));
     const lines: string[] = [];
     const src = new BlockSource({ run: runner, mountRoot, log: (l) => lines.push(l) });
     expect((await src.poll()).map((d) => d.devPath)).toEqual(['/dev/sdb1']);
-    expect(calls).toHaveLength(2);
-    expect(calls[1]).toEqual(LSBLK_ARGS.map((a) => a.replace(',MOUNTPOINTS', '')));
-    // Once it is known the column is missing, later polls ask without it at once.
+    expect(calls.map((c) => c.args.at(-1)!.split(',').filter((col) => col.startsWith('MOUNT')))).toEqual([['MOUNTPOINTS'], ['MOUNTPOINT'], []]);
+    expect(calls[2]!.args).toEqual(LSBLK_ARGS.map((a) => a.replace(',MOUNTPOINTS', '')));
+    // Once it is known the columns are missing, later polls ask without them at once.
     await src.poll();
+    expect(calls).toHaveLength(4);
+    expect(calls[3]!.args).toEqual(calls[2]!.args);
+    expect(lines).toEqual([expect.stringMatching(/^lsblk lists no mount points/)]);
+  });
+
+  it('runs lsblk in the C locale, so "unknown column" is the words the fallback looks for', async () => {
+    const { calls, runner } = oldLsblk('none', fixtureText('card-reader'));
+    await new BlockSource({ run: runner, mountRoot, log: () => {} }).poll();
     expect(calls).toHaveLength(3);
-    expect(calls[2]).toEqual(calls[1]);
-    expect(lines).toHaveLength(1);
+    for (const call of calls) expect(call.env).toEqual({ LC_ALL: 'C' });
   });
 
   it('does not hide another lsblk failure behind the fallback', async () => {

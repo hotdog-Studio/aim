@@ -116,7 +116,13 @@ async function loopsOf(img: string): Promise<string[]> {
  */
 async function attach(img: string): Promise<string> {
   const dev = (await run('losetup', ['--find', '--partscan', '--show', img])).stdout.trim();
-  await run('blockdev', ['--setrw', dev]);
+  try {
+    await run('blockdev', ['--setrw', dev]);
+  } catch (e) {
+    // The loop is attached and nobody holds its name yet: it would stay attached for good.
+    await run('losetup', ['--detach', dev], { allowNonZero: true });
+    throw e;
+  }
   return dev;
 }
 
