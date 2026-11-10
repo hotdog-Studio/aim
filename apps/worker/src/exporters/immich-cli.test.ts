@@ -2,6 +2,8 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { http, HttpResponse } from 'msw';
+import { setupServer } from 'msw/node';
 import { wallClockToIso } from '@aim/core/layout';
 import type { WallClock } from '@aim/core/layout';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
@@ -79,6 +81,25 @@ const uploadsAll = (call: Call): Promise<RunResult> =>
       ? { ...OK, stdout: uploadStdout(pathsOf(call.args).map((p) => ({ id: idOf(p), filepath: asCli(p) }))), stderr: PROGRESS_STDERR }
       : OK,
   );
+
+/** The server's ping, which the exporter asks once per job and per Test before the CLI gets the key (R756): one entry per request, key header included. */
+const server = setupServer();
+let pings: string[];
+const answerPing = (response: () => Response): void => {
+  server.use(
+    http.get(`${BASE}/api/server/ping`, ({ request }) => {
+      pings.push(`${request.method} ${request.url} key=${request.headers.get('x-api-key') ?? ''}`);
+      return response();
+    }),
+  );
+};
+beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
+afterAll(() => server.close());
+beforeEach(() => {
+  pings = [];
+  server.resetHandlers();
+  answerPing(() => HttpResponse.json({ res: 'pong' }));
+});
 
 /** The `IMMICH_*` variables of the host running the tests. */
 const immichEnv = (): Record<string, string | undefined> =>
@@ -637,6 +658,42 @@ describe('validate', () => {
     expect(problems[0]).toContain('not a url');
     expect(problems[1]).toContain('API key');
     expect(problems[2]).toBe('immich CLI not found on PATH');
+  });
+});
+
+describe('a redirect from the server (R756, C3-02)', () => {
+  const redirect = (): Response => new HttpResponse(null, { status: 301, statusText: 'Moved Permanently', headers: { location: 'https://elsewhere.test/final' } });
+  const MESSAGE = '301 Moved Permanently — set the final address';
+
+  it('pings the server once per job, without the key, and runs the CLI after it', async () => {
+    const calls = stubCli();
+    await exportAll(cardFiles(250));
+    expect(pings).toEqual([`GET ${BASE}/api/server/ping key=`]);
+    expect(calls.map((c) => c.args[0])).toEqual(['upload', 'upload', 'upload']);
+  });
+
+  it('fails every file and never starts the CLI, which would send the key to the redirect target', async () => {
+    answerPing(redirect);
+    const calls = stubCli();
+    const results = await exportAll(cardFiles(3));
+    expect(results.map((r) => [r.status, r.error])).toEqual([['failed', MESSAGE], ['failed', MESSAGE], ['failed', MESSAGE]]);
+    expect(calls).toEqual([]);
+    expect(pings).toHaveLength(1);
+  });
+
+  it('is reported by test() before server-info runs', async () => {
+    answerPing(redirect);
+    const calls = stubCli();
+    expect(await exporterWith().test!()).toEqual({ ok: false, message: MESSAGE });
+    expect(calls).toEqual([]);
+  });
+
+  it('leaves an unreachable ping to the CLI, which says what it sees', async () => {
+    answerPing(() => HttpResponse.error());
+    const calls = stubCli();
+    const results = await exportAll(cardFiles(1));
+    expect(results.map((r) => r.status)).toEqual(['done']);
+    expect(calls).toHaveLength(1);
   });
 });
 

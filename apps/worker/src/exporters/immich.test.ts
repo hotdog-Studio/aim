@@ -637,6 +637,45 @@ describe('test()', () => {
   });
 });
 
+describe('a redirect (R756, C3-02)', () => {
+  const ELSEWHERE = 'https://elsewhere.test';
+  let reached: string[];
+  beforeEach(() => {
+    reached = [];
+    // Followed, the redirect would carry x-api-key to another origin.
+    server.use(
+      http.all(`${BASE}/*`, () => new HttpResponse(null, { status: 302, statusText: 'Found', headers: { location: `${ELSEWHERE}/final` } })),
+      http.all(`${ELSEWHERE}/*`, ({ request }) => {
+        reached.push(`${request.method} ${request.url} ${request.headers.get('x-api-key') ?? ''}`);
+        return HttpResponse.json({});
+      }),
+    );
+  });
+
+  it('is not followed by test(): not ok, telling the user to set the final address', async () => {
+    expect(await exporterWith().test!()).toEqual({ ok: false, message: '302 Found — set the final address' });
+    expect(reached).toEqual([]);
+  });
+
+  it('fails every file of the instance with that text, and the key never reaches the other origin', async () => {
+    const results = await run(await cardFiles(2));
+    expect([...results.values()].map((r) => [r.status, r.error])).toEqual([
+      ['failed', '302 Found — set the final address'],
+      ['failed', '302 Found — set the final address'],
+    ]);
+    expect(reached).toEqual([]);
+  });
+});
+
+describe('an upload that is answered with a redirect (R756)', () => {
+  it('fails the file with the same text and sends nothing on to the other origin', async () => {
+    const [file] = await cardFiles(1);
+    server.use(http.post(`${BASE}/api/assets`, () => new HttpResponse(null, { status: 307, statusText: 'Temporary Redirect', headers: { location: 'https://elsewhere.test/final' } })));
+    const results = await run([file!]);
+    expect([...results.values()].map((r) => [r.status, r.error])).toEqual([['failed', '307 Temporary Redirect — set the final address']]);
+  });
+});
+
 describe('majorOf', () => {
   it.each([
     ['2.3.1', 2],

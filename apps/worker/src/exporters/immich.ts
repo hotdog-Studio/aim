@@ -14,6 +14,7 @@ import {
   getMyUser,
   getServerVersion,
   isHttpError,
+  isMalformedResponseError,
   uploadAsset,
 } from '@immich/sdk';
 import type { AssetMediaCreateDto } from '@immich/sdk';
@@ -142,10 +143,18 @@ export function fileModifiedAt(file: MediaFile, tz?: string, imported?: WallCloc
 
 type RequestOpts = NonNullable<Parameters<typeof getServerVersion>[0]>;
 
-/** Per-call options: the SDK's process-wide `init()` would let two instances clobber each other (R92). */
+/**
+ * Per-call options: the SDK's process-wide `init()` would let two instances clobber each other (R92). The SDK hands `redirect` on to
+ * fetch: a redirect is not followed, since `x-api-key` would go to another origin (R756, C3-02); describeError turns the 3xx into the
+ * message the notifiers give.
+ */
 function requestOpts(cfg: ImmichConfig): RequestOpts {
-  return { baseUrl: immichApiUrl(cfg.url), headers: { 'x-api-key': cfg.api_key } };
+  return { baseUrl: immichApiUrl(cfg.url), headers: { 'x-api-key': cfg.api_key }, redirect: 'manual' };
 }
+
+/** The text of a 3xx answer, which is not followed (R756): the status line and where to go from here, the notifiers' wording. */
+export const redirectMessage = (status: number): string => `${status} ${STATUS_CODES[status] ?? 'Redirect'} — set the final address`;
+export const isRedirect = (status: number): boolean => status >= 300 && status < 400;
 
 const isUnauthorized = (err: unknown): boolean => isHttpError(err) && err.status === 401;
 
@@ -163,6 +172,9 @@ function describeError(err: unknown): string {
 
 function describedError(err: unknown): string {
   if (isUnauthorized(err)) return INVALID_KEY;
+  // The SDK reads a redirect as a body that is not the JSON it expected; a 3xx handler it has none for is an HttpError.
+  const status = isHttpError(err) || isMalformedResponseError(err) ? err.status : undefined;
+  if (status !== undefined && isRedirect(status)) return redirectMessage(status);
   if (isHttpError(err)) {
     const head = `HTTP ${err.status} ${STATUS_CODES[err.status] ?? 'Error'}`;
     const detail = serverMessage(err.data);

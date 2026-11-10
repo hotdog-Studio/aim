@@ -9,13 +9,15 @@ import { hashingCopy, isSourceError } from '../hash.ts';
 import { commandExists, run, SysError } from '../sys.ts';
 import type { RunResult } from '../sys.ts';
 import { cliFailure, findJson, meaningful, rawLines } from './cli-output.ts';
-import { ImmichConfigSchema, instantOf, needsJobStartMtime, validateImmich } from './immich.ts';
+import { ImmichConfigSchema, instantOf, isRedirect, needsJobStartMtime, redirectMessage, validateImmich } from './immich.ts';
 import type { ImmichConfig } from './immich.ts';
 import { albumOf, immichApiUrl } from './immich-shared.ts';
 
 const IMMICH = 'immich';
 /** Files per `immich upload` call, which keeps its argv short. */
 const CHUNK = 100;
+/** The ping before a job gives up after this long; a server that does not answer it is the CLI's to report. */
+const PING_TIMEOUT_MS = 10_000;
 /** `test()` gives up on a server that accepts the connection and never answers. */
 const TEST_TIMEOUT_MS = 30_000;
 const NO_JSON = 'immich-cli gave no JSON result';
@@ -99,7 +101,24 @@ async function validateCli(cfg: ImmichConfig): Promise<string[]> {
   return problems;
 }
 
+/**
+ * The redirect text when the server answers its public ping (`GET /api/server/ping`, sent without the key) with a 3xx, else undefined.
+ * The CLI is an external program that follows redirects with `x-api-key` (R756, C3-02): it must not start against an address that
+ * redirects. A ping that fails or times out says nothing here; the CLI reports what it sees.
+ */
+async function redirectProblem(cfg: ImmichConfig): Promise<string | undefined> {
+  try {
+    const res = await fetch(`${immichApiUrl(cfg.url)}/server/ping`, { redirect: 'manual', signal: AbortSignal.timeout(PING_TIMEOUT_MS) });
+    void res.body?.cancel().catch(() => undefined);
+    return isRedirect(res.status) ? redirectMessage(res.status) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function testCli(cfg: ImmichConfig): Promise<TestResult> {
+  const redirected = await redirectProblem(cfg);
+  if (redirected !== undefined) return { ok: false, message: redirected };
   const ran = await runCli(['server-info'], cliEnv(cfg), TEST_TIMEOUT_MS);
   if (!ran.ok) return { ok: false, message: ran.error };
   return { ok: true, message: meaningful(ran.stdout)[0] ?? 'immich CLI reachable' };
@@ -269,6 +288,12 @@ async function* exportFiles(cfg: ImmichConfig, files: MediaFile[], ctx: ExportCo
   // `immich upload` takes files only (R537): the sidecars a transform made are not sent; the API exporter sends them as `sidecarData`.
   if (files.some((file) => (file.derivedSidecars ?? []).length > 0)) {
     ctx.log('info', 'Sidecars made by a transform (a metadata stamp) are not sent by the Immich (CLI) exporter; the Immich exporter sends them with the asset');
+  }
+  // Once per job: the CLI would follow a redirect with the key, so no file goes to it behind one.
+  const redirected = await redirectProblem(cfg);
+  if (redirected !== undefined) {
+    for (const file of files) yield failure(file, redirected);
+    return;
   }
   for (const [album, group] of byAlbum(cfg.album_template, files, ctx)) {
     for (let at = 0; at < group.length; at += CHUNK) {
