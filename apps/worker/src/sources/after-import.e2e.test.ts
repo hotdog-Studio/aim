@@ -1,11 +1,11 @@
 // A file that arrives while a drop folder's job runs is never stored as already seen by the after-import
-// step (R699): with `move` or `delete` the next job imports it, for a folder that settles and for one that
-// keeps receiving files.
-import { appendFile, copyFile, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+// step (R703, which amends R699; R721 adds that the folder's newest mtime has not risen): with `move` or
+// `delete` the next job imports it, for a folder that settles and for one that keeps receiving files.
+import { appendFile, copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { importedFiles, volumes } from '@aim/core/db';
+import { importedFiles, jobFiles, jobLog, volumes } from '@aim/core/db';
 import { dropVolumeId } from '@aim/core/drop';
 import type { ExporterType } from '@aim/core/plugins';
 import { fixtureCard, stageCard } from '../../../../test/helpers/cards.ts';
@@ -43,10 +43,10 @@ function hooked(folder: ExporterType, next: () => (() => Promise<void>) | undefi
   };
 }
 
-/** `REC002.MP4`: a second clip, other content than the first, written at `file`. */
-async function writeNewcomer(file: string): Promise<void> {
+/** `REC002.MP4`: a second clip, other content than the first, written at `file`; `salt` makes it differ from the same clip written on another card (the same-body duplicate rule). */
+async function writeNewcomer(file: string, salt = ''): Promise<void> {
   await copyFile(OTHER_VIDEO, file);
-  await appendFile(file, Buffer.concat([Buffer.from([0, 0, 0, 14]), Buffer.from('freesecond')]));
+  await appendFile(file, Buffer.concat([Buffer.from([0, 0, 0, 14]), Buffer.from(`freesecond${salt}`)]));
   await utimes(file, NEWCOMER_AT, NEWCOMER_AT);
 }
 
@@ -192,5 +192,179 @@ describe.each(['move', 'delete'] as const)('a file that arrives while a continuo
     expect(await worker.finishedJob(id, 2)).toMatchObject({ status: 'success', files_done: 1 });
     expect(await tree(path.join(worker.configDir, 'nas'))).toEqual(NAS_FILES);
     expect(importedOf(worker, id)).toEqual(['REC001.MP4', 'REC002.MP4']);
+  });
+});
+
+describe.each(['move', 'delete'] as const)('the step takes the files imported before (after_import %s, R719, R720)', (policy) => {
+  let worker: TestWorker;
+  let dropDir: string;
+  let skew = 0;
+
+  async function walk(): Promise<void> {
+    await worker.drop!.walkNow();
+    await worker.drop!.walkNow();
+    await worker.devices.pollNow();
+  }
+
+  /** The folder as it stands settles and is imported (the walker admits it once `settle_s` has passed twice). */
+  async function settle(): Promise<void> {
+    skew += SETTLE_MS;
+    await walk();
+    skew += SETTLE_MS;
+    await walk();
+  }
+
+  /** An imported folder is walked again only after the rescan interval: then a change in it settles and is imported. */
+  async function rescanAndSettle(): Promise<void> {
+    skew += RESCAN_MS;
+    await walk();
+    await settle();
+  }
+
+  const rowsOf = (jobId: number): Array<{ relpath: string | null; status: string | null; reason: string | null }> =>
+    worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all().map((r) => ({ relpath: r.relpath, status: r.status, reason: r.reason }));
+
+  /** `<name>/REC001.MP4` with its `REC001.xmp`, imported by a first job under the default `keep`; then the card's rule becomes the policy. */
+  async function importedThenSwitched(name: string, extra = 0): Promise<string> {
+    const id = dropVolumeId(name);
+    const plug = await stageCard(fixtureCard('nodcim'), path.join(dropDir, name), async (dir) => {
+      await writeFile(path.join(dir, 'REC001.xmp'), '<x:xmpmeta/>');
+      // Other bytes than the first card's clip, or the duplicate rule (same body) skips this card's first import.
+      if (extra > 0) await appendFile(path.join(dir, 'REC001.MP4'), Buffer.alloc(extra, 0x42));
+    });
+    await plug();
+    await walk();
+    await settle();
+    expect(await worker.finishedJob(id, 1)).toMatchObject({ status: 'success', files_done: 1 });
+    expect(await tree(path.join(dropDir, name))).toEqual(['REC001.MP4', 'REC001.xmp']);
+    const patched = await worker.send('PATCH', `/volumes/${id}`, { rules: { after_import: policy } });
+    expect(patched.status, await patched.clone().text()).toBe(200);
+    return id;
+  }
+
+  beforeAll(async () => {
+    worker = await startWorker({ dropDir: true, sources: [], dropNow: () => Date.now() + skew });
+    dropDir = worker.dropDir!;
+    const root = path.join(worker.configDir, 'nas');
+    worker.writeSettings({ version: 1, general: GENERAL, exporters: [{ id: 'nas', type: 'folder', name: 'nas', order: 0, enabled: true, config: { root } }] });
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+  });
+
+  it('takes the clip imported before with the newcomer, and leaves the sidecar no job exported with it (R724, R725)', { timeout: 40_000 }, async () => {
+    const id = await importedThenSwitched('before');
+    await writeNewcomer(path.join(dropDir, 'before', 'REC002.MP4'));
+    await rescanAndSettle();
+    const job = await worker.finishedJob(id, 2);
+    // The clip is listed (skipped); the sidecar job 1 listed is not listed again: it is attached to no clip pending in this job.
+    expect(job).toMatchObject({ status: 'success', files_done: 1, files_skipped: 2 });
+
+    const rows = rowsOf(job.id);
+    expect(rows).toContainEqual({ relpath: 'REC001.MP4', status: 'skipped', reason: 'already_imported' });
+    expect(rows.map((r) => r.relpath)).not.toContain('REC001.xmp');
+
+    // The clips are out of the card folder; the sidecar stays, so the folder does too. A move keeps the clip this job did not link into the destination.
+    const left = await tree(dropDir);
+    expect(left.filter((f) => f.startsWith('before/'))).toEqual(['before/REC001.xmp']);
+    if (policy === 'move') expect(left).toContain('.aim-done/before/REC001.MP4');
+    const line = worker.db.select().from(jobLog).where(eq(jobLog.job_id, job.id)).all().map((r) => r.line ?? '').find((l) => l.startsWith('After import: '));
+    const [moved, gone] = [/After import: (\d+) files?/.exec(line ?? '')?.[1], /, (\d+) files? already gone/.exec(line ?? '')?.[1]];
+    expect(Number(moved) + Number(gone ?? 0), line).toBe(2);
+  });
+
+  it('lists a sidecar an earlier job listed again when its clip is new in this job, and takes both (R725, M-2)', { timeout: 40_000 }, async () => {
+    const id = await importedThenSwitched('recopied', 11);
+    const card = path.join(dropDir, 'recopied');
+    // The clip is re-copied with other bytes and a new mtime: a new file for job 2, whose sidecar job 1 already listed.
+    await appendFile(path.join(card, 'REC001.MP4'), Buffer.alloc(5, 0x43));
+    await rescanAndSettle();
+    const job = await worker.finishedJob(id, 2);
+    expect(job).toMatchObject({ status: 'success', files_done: 1 });
+
+    const rows = rowsOf(job.id);
+    expect(rows).toContainEqual({ relpath: 'REC001.MP4', status: 'imported', reason: null });
+    expect(rows).toContainEqual({ relpath: 'REC001.xmp', status: 'ignored', reason: 'sidecar' });
+    // Both left the card folder and the emptied folder was removed (a move keeps the sidecar in the done folder).
+    expect((await tree(dropDir)).filter((f) => f.startsWith('recopied/'))).toEqual([]);
+    expect(await readdir(dropDir)).not.toContain('recopied');
+    if (policy === 'move') expect(await tree(dropDir)).toContain('.aim-done/recopied/REC001.xmp');
+  });
+
+  it('leaves a file the scan only took for a renamed copy, and takes the rest (R720)', { timeout: 40_000 }, async () => {
+    const id = await importedThenSwitched('renamed', 7);
+    const card = path.join(dropDir, 'renamed');
+    // The same bytes and mtime under a new name: R345 reads it as REC001.MP4 renamed, which a delete step must not remove unseen.
+    const original = await stat(path.join(card, 'REC001.MP4'));
+    await copyFile(path.join(card, 'REC001.MP4'), path.join(card, 'COPY.MP4'));
+    await utimes(path.join(card, 'COPY.MP4'), original.atime, original.mtime);
+    await writeNewcomer(path.join(card, 'REC002.MP4'), 'renamed');
+    await rescanAndSettle();
+    const job = await worker.finishedJob(id, 2);
+    expect(job).toMatchObject({ status: 'success', files_done: 1 });
+
+    expect(rowsOf(job.id).map((r) => r.relpath)).not.toContain('COPY.MP4');
+    // The copy stays (and the sidecar no job exported with the clip, R725), so the card folder does too: it is not emptied until the user clears them.
+    expect((await tree(dropDir)).filter((f) => f.startsWith('renamed/'))).toEqual(['renamed/COPY.MP4', 'renamed/REC001.xmp']);
+  });
+});
+
+describe('a file found at the destination is not taken by a later job (after_import delete, R724, R697)', () => {
+  let worker: TestWorker;
+  let dropDir: string;
+  let skew = 0;
+
+  async function walk(): Promise<void> {
+    await worker.drop!.walkNow();
+    await worker.drop!.walkNow();
+    await worker.devices.pollNow();
+  }
+
+  async function settle(): Promise<void> {
+    skew += SETTLE_MS;
+    await walk();
+    skew += SETTLE_MS;
+    await walk();
+  }
+
+  beforeAll(async () => {
+    worker = await startWorker({ dropDir: true, sources: [], dropNow: () => Date.now() + skew });
+    dropDir = worker.dropDir!;
+    const root = path.join(worker.configDir, 'nas');
+    // `verify: off` takes a same-size file at the destination for the clip (R39): it may be another file of that size.
+    worker.writeSettings({ version: 1, general: GENERAL, exporters: [{ id: 'nas', type: 'folder', name: 'nas', order: 0, enabled: true, config: { root, verify: 'off' } }] });
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+  });
+
+  it('keeps the original whose bytes never reached the destination, and takes the newcomer', { timeout: 40_000 }, async () => {
+    const id = dropVolumeId('atdest');
+    // Another file of the clip's size already sits at the clip's destination.
+    const clipSize = (await stat(REC001)).size;
+    const there = path.join(worker.configDir, 'nas', '2026', '2026-10-23', 'REC001.MP4');
+    await mkdir(path.dirname(there), { recursive: true });
+    await writeFile(there, Buffer.alloc(clipSize, 0x41));
+    const plug = await stageCard(fixtureCard('nodcim'), path.join(dropDir, 'atdest'));
+    await plug();
+    await walk();
+    const patched = await worker.send('PATCH', `/volumes/${id}`, { rules: { after_import: 'delete' } });
+    expect(patched.status, await patched.clone().text()).toBe(200);
+    await settle();
+    const first = await worker.finishedJob(id, 1);
+    expect(first).toMatchObject({ status: 'success', files_done: 0 });
+    expect(worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, first.id)).all().map((r) => `${r.relpath}:${r.status}:${r.reason}`)).toEqual(['REC001.MP4:skipped:at_destination']);
+    expect(await tree(path.join(dropDir, 'atdest'))).toEqual(['REC001.MP4']);
+
+    // A newcomer makes a second job; the clip it skips as already imported was never imported: it stays.
+    await writeNewcomer(path.join(dropDir, 'atdest', 'REC002.MP4'));
+    skew += RESCAN_MS;
+    await walk();
+    await settle();
+    expect(await worker.finishedJob(id, 2)).toMatchObject({ status: 'success', files_done: 1 });
+    expect(await tree(path.join(dropDir, 'atdest'))).toEqual(['REC001.MP4']);
+    expect(await readFile(there)).toEqual(Buffer.alloc(clipSize, 0x41));
   });
 });

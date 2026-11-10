@@ -118,6 +118,28 @@ export function loadListedIgnored(db: Db, volumeId: string, jobId: number): Set<
 }
 
 /**
+ * The dedupe keys of the files some job of the volume IMPORTED (R724): a `job_files` row with status `imported`,
+ * or `skipped` as a `duplicate` (its twin landed: the same bytes). Every job counts, retries included, and no
+ * history floor applies. Being in the dedupe index is not enough: a member a merge replaced (`skipped` / `merged`)
+ * and a file found at the destination (`skipped` / `at_destination`) are indexed without their own bytes reaching a
+ * destination, so the after-import step must not take them.
+ */
+export function loadImportedRows(db: Db, volumeId: string): Set<string> {
+  const rows = db
+    .select({ relpath: jobFiles.relpath, size: jobFiles.size, mtime: jobFiles.mtime })
+    .from(jobFiles)
+    .innerJoin(jobs, eq(jobFiles.job_id, jobs.id))
+    .where(
+      and(
+        eq(jobs.volume_id, volumeId),
+        or(eq(jobFiles.status, 'imported'), and(eq(jobFiles.status, 'skipped'), eq(jobFiles.reason, 'duplicate'))),
+      ),
+    )
+    .all();
+  return new Set(rows.map((r) => dedupeKey(volumeId, r.relpath ?? '', r.size ?? 0, r.mtime ?? 0)));
+}
+
+/**
  * Every XXH128 a card's job rows carry, mapped to each dedupe key it was imported under, in job
  * order and once each (R253): a phone hands over the same bytes with a new modified time on every
  * pick, and each instance's record sits under the key of the upload that exported it. Only

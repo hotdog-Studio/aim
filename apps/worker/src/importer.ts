@@ -28,7 +28,7 @@ import type { ImportDeps, JobState, MountedCard, PendingFile } from './importer/
 import type { CancelToken, QueuedJob } from './jobs.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
 import { planRetry, retryInstances, retryInventory } from './retry.ts';
-import { dedupeKey, loadImportedHashes, loadImportedIndex, loadListedIgnored, scanVolume } from './scan.ts';
+import { dedupeKey, loadImportedHashes, loadImportedIndex, loadImportedRows, loadListedIgnored, scanVolume } from './scan.ts';
 import type { ScannedFile } from './scan.ts';
 import { UploadSession } from './sources/upload.ts';
 import { runTransforms } from './transforms/stage.ts';
@@ -181,27 +181,67 @@ function scanSummary(scanned: ScannedFile[], pending: PendingFile[]): string {
  * The files that get a row: every one listed, except in a drop folder, whose job lists only the
  * files it acts on (R245), and an ignored file once (R347): there the ones already imported, and
  * the ignored ones an earlier job of the card listed, are counted as skipped instead (R285).
+ *
+ * A drop card whose after-import policy was `move` or `delete` when the job started
+ * (`card.source.after_import`) also lists what its step takes with the new files: (a) a file the scan
+ * skipped as already imported when some job of the card IMPORTED it under its own relpath, size and
+ * mtime (`loadImportedRows`, R724: a re-delivered file, a card switched from `keep`, the walker's job
+ * over leftovers; being in the dedupe index is not enough, a merged member or a file found at the
+ * destination is indexed too and stays) and (b) a sidecar an earlier job listed, again, when it is
+ * attached to a clip pending in this job (R719, R725: a re-copied RAW's `.xmp`). A file the scan took
+ * for a RENAMED copy of an imported one (R345: size and mtime alone) has no imported row under its own
+ * key, so it is never listed for the step, under any policy (R720). A `keep` card, an upload and every
+ * other card list as before (R245, R347).
  */
 function rowsToList(st: JobState, card: MountedCard, scanned: ScannedFile[]): ScannedFile[] {
   if (card.session.kind !== 'drop') return scanned;
   const { volumeId, id } = st.job;
   const listedEarlier = loadListedIgnored(st.deps.db, volumeId, id);
-  // A support file an instance still has to copy is listed again, whatever an earlier job did with it.
-  const listedBefore = (s: ScannedFile): boolean =>
-    (s.support?.due.length ?? 0) === 0 && listedEarlier.has(dedupeKey(volumeId, s.relpath, s.size, s.mtime));
-  // A file no exporter takes is listed once, like an ignored one (406); a skipped one already imported has no row.
-  const onlyOnce = (c: ScannedFile['classification']): boolean =>
-    c.status === 'ignored' || (c.status === 'skipped' && c.reason === 'not_taken');
-  const listed = scanned.filter((s) => (onlyOnce(s.classification) ? !listedBefore(s) : s.classification.status !== 'skipped'));
+  const policy = card.source?.after_import;
+  const step: StepListing | undefined =
+    policy === 'move' || policy === 'delete'
+      ? {
+          volumeId,
+          importedBefore: loadImportedRows(st.deps.db, volumeId),
+          // The sidecars of the clips this job imports (`attachSidecars` lists them on a pending clip only).
+          attached: new Set(scanned.filter((s) => s.classification.status === 'pending').flatMap((s) => s.sidecars)),
+        }
+      : undefined;
+  const listed = scanned.filter((s) => (step !== undefined && listedForStep(s, step)) || listedByRule(s, volumeId, listedEarlier));
   st.unlistedSkipped = scanned.length - listed.length;
   return listed;
 }
 
+/** What a move or delete card's after-import step needs listed beyond the job's new files (R719). */
+interface StepListing {
+  volumeId: string;
+  /** The keys some job of the card imported (`loadImportedRows`, R724). */
+  importedBefore: ReadonlySet<string>;
+  /** The sidecars attached to a clip pending in this job (R725). */
+  attached: ReadonlySet<string>;
+}
+
+/** Whether the step takes `s` with the new files: an already-imported file some job imported (R724), or a sidecar of a clip new in this job (R725). */
+function listedForStep(s: ScannedFile, step: StepListing): boolean {
+  const c = s.classification;
+  if (c.status === 'ignored') return c.reason === 'sidecar' && step.attached.has(s.relpath);
+  return c.status === 'skipped' && c.reason === 'already_imported' && step.importedBefore.has(dedupeKey(step.volumeId, s.relpath, s.size, s.mtime));
+}
+
+/** A drop job's own rule (R245, R347): no skipped file; an ignored or untaken one (406) only once per card. */
+function listedByRule(s: ScannedFile, volumeId: string, listedEarlier: ReadonlySet<string>): boolean {
+  const c = s.classification;
+  if (c.status !== 'ignored' && !(c.status === 'skipped' && c.reason === 'not_taken')) return c.status !== 'skipped';
+  // A support file an instance still has to copy is listed again, whatever an earlier job did with it.
+  const listedBefore = (s.support?.due.length ?? 0) === 0 && listedEarlier.has(dedupeKey(volumeId, s.relpath, s.size, s.mtime));
+  return !listedBefore;
+}
+
 /**
  * The full scan: every listed file gets a row (a drop folder's already imported and once-ignored
- * ones aside); the new ones, and the known ones an instance lacks, are the job's work. A drop
- * folder or an upload is scanned whole (`scanVolume`), and a drop folder's renamed files are
- * already imported (R345).
+ * ones aside, unless its after-import step takes them, R719/R724/R725); the new ones, and the known
+ * ones an instance lacks, are the job's work. A drop folder or an upload is scanned whole
+ * (`scanVolume`), and a drop folder's renamed files are already imported (R345).
  */
 async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]> {
   const { db } = st.deps;

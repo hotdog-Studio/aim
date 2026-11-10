@@ -142,14 +142,21 @@ function followsParent(relpath: string, parents: ReadonlySet<string>): boolean {
 
 /**
  * The files to move or delete from a job's rows (R664): every file it landed, and the sidecars of
- * those (an `ignored` row with reason `sidecar` whose clip landed). Failed, ignored (extension,
- * hidden), merged and never-listed files are left.
+ * the clips it IMPORTED (R725: an `ignored` row with reason `sidecar` whose clip row has status
+ * `imported`, this job's own export; a clip taken because it was imported before or is a duplicate
+ * carries no sidecar, which the job may never have offered to an exporter). A sidecar also stays
+ * while any clip of the job it pairs with stays: a non-ignored row the step does not take (failed,
+ * partial, pending, merged, at the destination, untaken). Failed, ignored (extension, hidden),
+ * merged and never-listed files are left.
  */
 export function entriesToHandle(rows: readonly AfterImportRow[]): AfterImportEntry[] {
   const named = rows.filter((row): row is AfterImportRow & { relpath: string } => row.relpath !== null && row.relpath !== '');
   const landedRows = named.filter(landed);
-  const parents = new Set(landedRows.map((row) => stemKey(row.relpath)));
-  const sidecars = named.filter((row) => row.status === 'ignored' && row.reason === 'sidecar' && followsParent(row.relpath, parents));
+  const parents = new Set(named.filter((row) => row.status === 'imported').map((row) => stemKey(row.relpath)));
+  const staying = new Set(named.filter((row) => row.status !== 'ignored' && !landed(row)).map((row) => stemKey(row.relpath)));
+  const sidecars = named.filter(
+    (row) => row.status === 'ignored' && row.reason === 'sidecar' && followsParent(row.relpath, parents) && !followsParent(row.relpath, staying),
+  );
   return [...landedRows, ...sidecars].map(({ relpath, size, mtime }) => ({ relpath, size, mtime }));
 }
 

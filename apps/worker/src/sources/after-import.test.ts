@@ -78,7 +78,7 @@ describe('entriesToHandle', () => {
     expect(entriesToHandle(rows).map((e) => e.relpath)).toEqual(['a.jpg', 'b.jpg', 'c.jpg']);
   });
 
-  it('lets a sidecar row follow its clip when the clip landed (R664), and only then', () => {
+  it('lets a sidecar row follow a clip the job IMPORTED (R664, R725), and only then', () => {
     const rows = [
       row('DCIM/IMG_1.CR3', 'imported'),
       row('DCIM/IMG_1.xmp', 'ignored', 'sidecar'),
@@ -89,7 +89,25 @@ describe('entriesToHandle', () => {
       row('DCIM/IMG_4.XMP', 'ignored', 'sidecar'),
       row('DCIM/notes.txt', 'ignored', 'file_type'),
     ];
-    expect(entriesToHandle(rows).map((e) => e.relpath)).toEqual(['DCIM/IMG_1.CR3', 'DCIM/IMG_4.CR3', 'DCIM/IMG_1.xmp', 'DCIM/IMG_4.XMP']);
+    // IMG_4.CR3 is taken (imported before), but its sidecar may never have been offered to an exporter: it stays (R725).
+    expect(entriesToHandle(rows).map((e) => e.relpath)).toEqual(['DCIM/IMG_1.CR3', 'DCIM/IMG_4.CR3', 'DCIM/IMG_1.xmp']);
+  });
+
+  it('keeps a sidecar that also pairs with a clip the step does not take (R725)', () => {
+    const rows = [
+      row('DCIM/A.CR3', 'imported'),
+      row('DCIM/A.JPG', 'failed', 'read_error'),
+      row('DCIM/A.xmp', 'ignored', 'sidecar'),
+      row('DCIM/B.CR3', 'imported'),
+      row('DCIM/B.JPG', 'skipped', 'at_destination'),
+      row('DCIM/B.xmp', 'ignored', 'sidecar'),
+      row('DCIM/C.CR3', 'imported'),
+      row('DCIM/C.JPG', 'skipped', 'merged'),
+      row('DCIM/C.xmp', 'ignored', 'sidecar'),
+      row('DCIM/D.CR3', 'imported'),
+      row('DCIM/D.xmp', 'ignored', 'sidecar'),
+    ];
+    expect(entriesToHandle(rows).map((e) => e.relpath)).toEqual(['DCIM/A.CR3', 'DCIM/B.CR3', 'DCIM/C.CR3', 'DCIM/D.CR3', 'DCIM/D.xmp']);
   });
 
   it('carries the size and mtime the job saw, and ignores rows with no relpath', () => {

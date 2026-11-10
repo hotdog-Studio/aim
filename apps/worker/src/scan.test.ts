@@ -11,6 +11,7 @@ import {
   loadImportedHashes,
   loadImportedIndex,
   loadImportedKeys,
+  loadImportedRows,
   loadListedIgnored,
   scanVolume,
   sizeMtimeKey,
@@ -609,6 +610,45 @@ describe('loadListedIgnored', () => {
       .run();
     expect(loadListedIgnored(db, 'v1', 4)).toEqual(new Set([dedupeKey('v1', 'after.LRV', 3, 20)]));
     expect(loadListedIgnored(db, 'v2', 6)).toEqual(new Set([dedupeKey('v2', 'other.LRV', 4, 20)]));
+  });
+});
+
+describe('loadImportedRows', () => {
+  let db: Db | undefined;
+  afterEach(() => {
+    db?.sqlite.close();
+    db = undefined;
+  });
+
+  it("keys the files some job of the volume imported, or skipped as the duplicate of one that landed (R724), and no other", () => {
+    db = openDb(':memory:');
+    migrateDb(db);
+    db.insert(volumes).values([{ id: 'v1', history_floor: 5 }, { id: 'v2' }]).run();
+    db.insert(jobs)
+      .values([
+        { id: 1, volume_id: 'v1', status: 'success' },
+        { id: 2, volume_id: 'v2', status: 'success' },
+        { id: 7, volume_id: 'v1', status: 'failed', retry_of: 1 },
+      ])
+      .run();
+    db.insert(jobFiles)
+      .values([
+        { job_id: 1, relpath: 'A.JPG', size: 1, mtime: 20, status: 'imported' },
+        { job_id: 1, relpath: 'TWIN.JPG', size: 2, mtime: 20, status: 'skipped', reason: 'duplicate' },
+        // Indexed without their own bytes reaching a destination, or not landed at all: not counted.
+        { job_id: 1, relpath: 'MEMBER.JPG', size: 3, mtime: 20, status: 'skipped', reason: 'merged' },
+        { job_id: 1, relpath: 'THERE.JPG', size: 4, mtime: 20, status: 'skipped', reason: 'at_destination' },
+        { job_id: 1, relpath: 'AGAIN.JPG', size: 5, mtime: 20, status: 'skipped', reason: 'already_imported' },
+        { job_id: 1, relpath: 'BAD.JPG', size: 6, mtime: 20, status: 'failed', reason: 'read_error' },
+        { job_id: 1, relpath: 'X.XMP', size: 7, mtime: 20, status: 'ignored', reason: 'sidecar' },
+        // A retry job's row counts, and so does a job at or below the history floor; another volume's does not.
+        { job_id: 7, relpath: 'RETRIED.JPG', size: 8, mtime: 20, status: 'imported' },
+        { job_id: 2, relpath: 'OTHER.JPG', size: 9, mtime: 20, status: 'imported' },
+      ])
+      .run();
+    expect(loadImportedRows(db, 'v1')).toEqual(
+      new Set([dedupeKey('v1', 'A.JPG', 1, 20), dedupeKey('v1', 'TWIN.JPG', 2, 20), dedupeKey('v1', 'RETRIED.JPG', 8, 20)]),
+    );
   });
 });
 
