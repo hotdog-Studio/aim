@@ -8,12 +8,15 @@ import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 import { allowedRoots, underAllowedRoots } from '../fsdirs.ts';
 import { commandExists, run, stream, SysError } from '../sys.ts';
+import { REMOTE_NAME } from './rclone.ts';
 
 const RESTIC = 'restic';
 export const NOT_INSTALLED = 'restic is not installed';
 const OUTSIDE_ROOTS = 'A local repository must be under AIM_ALLOWED_ROOTS';
 const SHAPES = 'Use an absolute folder path, or s3:, b2:, rest: or rclone:<remote>:<path>';
 export const SFTP_REFUSED = 'sftp: repositories need an ssh client the image does not have — use an rclone: repository over an rclone sftp remote';
+export const RCLONE_REMOTE_REFUSED =
+  'An rclone: repository is rclone:<remote>:<path> with the name of a remote from rclone.conf; a connection string (rclone:name,option=value: or rclone::backend:) is not accepted';
 export const USERINFO_REFUSED = 'put REST credentials in the REST user and password fields';
 /**
  * The most `restic cat config` may take to answer (a repository that does not answer in this time is not reachable) and the most
@@ -44,7 +47,9 @@ export function setCommandExists(fn: Lookup | null): void {
 const resticInstalled = (): Promise<boolean> => (lookup ?? commandExists)(RESTIC);
 
 /** The repositories restic can open that AIM accepts: a local folder, or one of these backends (rclone's needs `<remote>:<path>`). */
-const REMOTE_REPOSITORY = /^(?:(?:s3|b2|rest):\S+|rclone:[^:\s]+:\S+)$/;
+const REMOTE_REPOSITORY = /^(?:(?:s3|b2|rest):\S+|rclone:[^:]*:\S+)$/;
+/** The part of `rclone:<remote>:<path>` before its second colon: `REMOTE_NAME` judges it, so no connection string gets through (C3-01). */
+const RCLONE_REPOSITORY = /^rclone:([^:]*):/;
 /** A `rest:`, `s3:` or `b2:` URL whose authority (right after the scheme's `//`) carries `user:pass@`; an `@` further on is just part of a path or a key. */
 const USERINFO = /^(?:rest|s3|b2):(?:[a-z][a-z0-9+.-]*:)?\/\/[^/@\s]*@/i;
 const isLocalRepository = (repository: string): boolean => path.isAbsolute(repository) || /^[A-Za-z]:[\\/]/.test(repository);
@@ -55,6 +60,7 @@ export function repositoryProblem(repository: string): string | undefined {
   if (repository.startsWith('sftp:')) return SFTP_REFUSED;
   if (isLocalRepository(repository)) return undefined;
   if (!isRemoteRepository(repository)) return SHAPES;
+  if (repository.startsWith('rclone:') && !REMOTE_NAME.test(RCLONE_REPOSITORY.exec(repository)?.[1] ?? '')) return RCLONE_REMOTE_REFUSED;
   return USERINFO.test(repository) ? USERINFO_REFUSED : undefined;
 }
 

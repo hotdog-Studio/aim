@@ -13,6 +13,7 @@ import { BUILTIN_EXPORTERS } from './index.ts';
 import {
   NOT_INSTALLED,
   ResticConfigSchema,
+  RCLONE_REMOTE_REFUSED,
   SFTP_REFUSED,
   STAT_CONCURRENCY,
   USERINFO_REFUSED,
@@ -138,6 +139,28 @@ describe('restic config', () => {
     }
     expect(locationProblem('sftp:host:/x')).toBe(SFTP_REFUSED);
     expect(locationProblem('rest:https://u:p@host/r')).toBe(USERINFO_REFUSED);
+  });
+
+  it('takes rclone:<name>:<path> with a bare remote name and refuses rclone connection strings (C3-01, R105, R115)', () => {
+    const message = (repository: string): string | undefined =>
+      ResticConfigSchema.safeParse({ repository, password: 'x' }).error?.issues.map((issue) => issue.message).join('; ');
+    // A name the rclone exporter takes: word characters, spaces, dots, @, + and -.
+    for (const fine of ['rclone:nas:repo', 'rclone:my nas.2:repo/sub', 'rclone:nas:repo,with=odd:chars']) expect(message(fine), fine).toBeUndefined();
+    // A connection string overrides options of the stored remote (nas,host=evil.example), or builds a backend on the fly.
+    const refused = ['rclone:nas,host=evil.example:repo', 'rclone:nas,env_auth=true:repo', 'rclone::sftp,host=evil.example:repo', 'rclone:nas,x:repo', 'rclone:na=s:repo', 'rclone: nas:repo', 'rclone:-nas:repo'];
+    for (const repository of refused) expect(message(repository), repository).toBe(RCLONE_REMOTE_REFUSED);
+    expect(locationProblem('rclone:nas,host=evil.example:repo')).toBe(RCLONE_REMOTE_REFUSED);
+    expect(locationProblem('rclone:nas:repo')).toBeUndefined();
+  });
+
+  it('refuses an rclone connection string at Test and at job start, before any restic call (C3-01)', async () => {
+    const calls = scriptRuns([]);
+    const config = { repository: 'rclone:nas,host=evil.example:repo', password: PASSWORD } as ResticConfig;
+    const tested = await resticExporter.create('t', config).test!();
+    expect(tested).toEqual({ ok: false, message: RCLONE_REMOTE_REFUSED });
+    expect(await resticExporter.create('t', config).validate(contextOf())).toEqual([RCLONE_REMOTE_REFUSED]);
+    expect(await resticExporter.validate!(config, AppSettingsSchema.parse({}))).toEqual([{ path: 'repository', message: RCLONE_REMOTE_REFUSED }]);
+    expect(calls).toHaveLength(0);
   });
 
   it('takes an optional REST user and a secret REST password', () => {
