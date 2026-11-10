@@ -45,15 +45,15 @@ Set `TZ` to an IANA zone name such as `Europe/London`. When it is unset, AIM use
 - A client's failures are forgotten 15 minutes after its last one. Idle clients are dropped from
   memory, at most once every 15 minutes, when the next login fails.
 - A session lasts 12 hours, or 30 days with "Remember me". The UI's requests extend it, at most
-  once every 5 minutes. The page's live update stream does not extend it: a tab left open and idle
-  expires like any other session.
+  once every 5 minutes. An open live update stream does not extend it (connecting or reconnecting is a request like any other): a tab
+  left open and idle expires like any other session.
 - Each login, and the first-run setup, deletes every expired session of every user.
 - When a session has ended, every app page, Settings and Cards included, returns to the login page:
   the page's event stream finds the session gone and sends the tab there. The stream ends with its
   session, whether you sign out, use "Log out everywhere" or the session expires. AIM checks every
   15 seconds, so a stream never outlives its session by more than one check.
-- Request bodies must be `application/json`. A request whose body has another type answers 415, and an
-  empty body is read as no body, whatever its type.
+- JSON request bodies must be `application/json` (the upload chunk route takes `application/octet-stream`). A
+  request whose body has another type answers 415, and an empty body is read as no body, whatever its type.
 - When `AIM_USERNAME` and `AIM_PASSWORD` are both set, the web creates that user, or resets its
   password to `AIM_PASSWORD`, once per start, before it answers the first login or page.
 - An `AIM_PASSWORD` shorter than 8 characters creates and changes nothing. The web logs
@@ -71,8 +71,10 @@ Set `TZ` to an IANA zone name such as `Europe/London`. When it is unset, AIM use
   own pages. A form on another site, or a script with no `Origin` header, gets 403
   `Origin not allowed`; a script adds `-H 'Origin: http://<host>:8090'` as well as `X-AIM-CSRF: off`.
   **This does not protect against DNS rebinding:** a page that rebinds its own name to your server is
-  same-origin with that name, so it passes both checks. For any exposure beyond a trusted home
-  network, set `AIM_PUBLIC_URL` or turn the login on.
+  same-origin with that name, so it passes both checks. Any web page opened in a browser that can reach
+  AIM, one on your own home network included, can then change settings and start imports. Set
+  `AIM_PUBLIC_URL` (a full address with its scheme, such as `http://aim.lan:8090`; a value that is not one
+  counts as unset) or turn the login on.
 - With the login off and `AIM_PUBLIC_URL` set, AIM answers only that address. The `Host` must be its
   host (anything else gets 403 `Host not allowed`, also for a LAN address you used before) and the
   `Origin` of a change its origin. Behind a reverse proxy the proxy must pass the original `Host`
@@ -494,7 +496,7 @@ of the job in it. It takes photos, videos and audio, keeps no copy of its own, a
   Test) because it needs an `ssh` client the image does not have: use an `rclone:` repository over an rclone `sftp` remote. A
   repository address that carries `user:pass@` is refused as well: put a REST server's login in the **REST user** and **REST
   password** fields. An `rclone:` repository is `rclone:<remote>:<path>`, where `<remote>` is the name of a remote in
-  AIM's `/config/rclone/rclone.conf` (letters, digits, `_`, spaces, `.`, `@`, `+` and `-`, as for the rclone exporter), and
+  AIM's `/config/rclone/rclone.conf` (starting with a letter, digit or `_`, then also spaces, `.`, `@`, `+` and `-`, as for the rclone exporter), and
   uses it through the image's rclone. rclone connection strings (`rclone:nas,host=other.example:repo`,
   `rclone::sftp,host=…:repo`) are refused, as they are for the rclone exporter and source: an option appended to a
   remote's name could send that remote's stored password to another host. `s3:` and `b2:` repositories take their credentials (`AWS_ACCESS_KEY_ID`,
@@ -534,13 +536,13 @@ of the job in it. It takes photos, videos and audio, keeps no copy of its own, a
   between mounts), so a file still unchanged is `skipped`. A drop folder has its folder as the path. In the repository, `restic
   snapshots --host <volume id>` lists a card's snapshots, and `--tag job-<n>` finds a job.
 - **Derived files.** A snapshot of a derived file (a share copy, a conversion, a merge, a sidecar the stamp made) carries AIM's
-  work path as the file's path, because restic backs up the file where AIM made it. In that path a folder or file name with a
-  character outside letters, digits, `.`, `_` and `-` is written as its cleaned name followed by `~` and eight hex digits
-  (`Zo_~1a2b3c4d`), and a name over 240 bytes is cut and ends in the same hash. On a `/config` whose file system ignores
-  case (a Windows or macOS volume, never an ordinary Linux install), a folder with a capital letter gets the hash too
-  (`DCIM~363284b0`) and a file name with a capital gets a folder of its own; the file keeps its name. AIM checks this once when
-  it starts. If it cannot tell (the probe fails), it assumes the file system ignores case, so names with capitals get the
-  hash, and the job log says so.
+  work path as the file's path, because restic backs up the file where AIM made it. In that path a folder (or source-extension)
+  name with a character outside letters, digits, `.`, `_` and `-` is written as its cleaned name followed by `~` and eight hex
+  digits (`Zo_~1a2b3c4d`). A file name keeps its name unless it passes 240 bytes, when it is cut and ends in the same kind of
+  hash. On a `/config` whose file system ignores case (a Windows or macOS volume, never an ordinary Linux install), a folder
+  with a capital letter gets the hash too (`DCIM~363284b0`) and a file name with a capital gets a folder of its own; the file
+  keeps its name. AIM checks this once when it starts. If it cannot tell (the probe fails), it assumes the file system ignores
+  case, so names with capitals get the hash, and the worker's log says so.
 - **Retention is yours.** AIM makes one snapshot per job and never runs `restic forget` or `prune`. Thin the repository on your own
   schedule, with `restic forget --keep-… --prune` against it.
 - **Error text.** A password or REST password is masked in error text and the job log only when it is at least four characters; a
@@ -950,8 +952,8 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
 
 - Every system command for cards has a time limit: `lsblk` 5 s, `blkid` 10 s, `blockdev` 10 s,
   `mount` 30 s, `umount` 30 s. A command that runs out of time fails only that step.
-- AIM reads a card's filesystem type and UUID with `blkid -p`, which probes the device itself. The
-  plain `blkid` keeps a cache and can return the previous card's identity for a device name reused
+- When `lsblk` does not report a card's filesystem type or UUID, AIM falls back to `blkid -p`, which probes the device
+  itself. The plain `blkid` keeps a cache and can return the previous card's identity for a device name reused
   within two seconds, which would give a card swapped into the same slot the old card's volume id.
 - When `blkid` fails for a card, the poll keeps what it last knew about that card, or skips a card it
   has never seen. It is not treated as pulled.
@@ -966,7 +968,8 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
   f2fs and anything else read `Unsupported filesystem <type>` on the card row and are never mounted,
   because a journaled Linux filesystem replays its log on mount, which writes to the drive. See
   [Drives and filesystems](#drives-and-filesystems) for HFS+ and APFS.
-- **Read-only means read-only.** Before every mount AIM runs `blockdev --setro` on the partition, then
+- **Read-only means read-only.** Before every mount (except of a partition something outside AIM holds, below) AIM runs
+  `blockdev --setro` on the partition, then
   `mount -o ro`. If the partition cannot be made read-only the card is not mounted, and its row says
   `Cannot make <device> read-only, so it is not mounted: <reason>`. AIM does not set the flag back after it
   unmounts: the partition stays read-only to the host until it is plugged in again (for a card in a
@@ -979,7 +982,7 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
   once per device per run. A partition the other side mounted read-write cannot be shared read-only by
   the kernel, so the card reads `<device> is in use (outside AIM, or an earlier mount is still releasing)
   and cannot be mounted read-only: …`. AIM does not try that card again on the next poll: it is tried
-  again when the card is unplugged and plugged in again, or when the worker restarts.
+  again when the card is unplugged and plugged in again, when the worker restarts, or when you press Import on it.
 - **A short window remains.** Between AIM's in-use check and `blockdev --setro` there is the time between
   two system calls. If the host mounts the card read-write in that instant, the flag flips under it: the
   host's writes to the card fail until the card is re-plugged, and AIM's own mount then fails as busy.
@@ -1446,8 +1449,8 @@ copy of an iPhone shot and of a RAW. Placed before them, it sees only the origin
 
 **Location and the metadata stamp.** A share copy whose place was removed (the default, or with "Remove all metadata") is never
 geotagged by the metadata stamp's GPX folder, whichever of the two runs first: the stamp skips a copy marked as
-location-removed, also with "Let a track replace the camera’s position" on. Turn off "Remove location" on the share copy if
-you want the track to place it.
+location-removed, also with "Let a track replace the camera’s position" on. Turn off "Remove location" and "Remove all metadata" on the
+share copy if you want the track to place it.
 
 **Naming and layout.** A share copy of `IMG_0001.JPG` is again `IMG_0001.jpg`, with the same name as the original, so a layout
 such as `{YYYY}/{date}/{variant|default:originals}/{filename}` keeps them apart; tick only Photos under "Applies to". Keep
@@ -1592,7 +1595,7 @@ transform that takes groups (see Transforms above): the files of a run are hande
 the row of the run's first picture, named `<first name>.timelapse.mp4` with the variant `timelapse`, dated at its first frame.
 The MP4's container says so too: its `creation_time` is the first frame's capture time as the true UTC instant. The wall
 clock the camera recorded is read in the worker's time zone (`TZ`; the process zone when it is unset) and written as an
-ISO-8601 time ending in `Z`. QuickTime stores creation times in UTC, and AIM, Immich and players show them in your zone, so the
+ISO-8601 time ending in `Z`. QuickTime stores creation times in UTC, and AIM shows them in your zone, so the
 first frame's own time reads back (a 10:00 frame in Europe/London in summer is stored as 09:00Z and shows as 10:00). Its make and model are the first frame's camera, written as the QuickTime keys a phone or camera
 writes (`com.apple.quicktime.make` and `.model`, `Keys:Make` and `Keys:Model` in exiftool). A JPEG with no make or model takes
 them from the RAW of its shot. A frame that knows neither leaves that tag out.
@@ -2191,7 +2194,7 @@ on; the sections it links to hold the detail: [Pro cameras](#pro-cameras-sidecar
 ### Drives and filesystems
 
 - AIM mounts every drive read-only, as `exfat`, `vfat` (FAT32), `ntfs3` (NTFS), `hfsplus`, `udf` or `iso9660`, after
-  `blockdev --setro` ([Mounting](#mounting)). Any other filesystem reads `Unsupported filesystem <type>` and is never
+  `blockdev --setro` (unless something outside AIM holds the partition; [Mounting](#mounting)). Any other filesystem reads `Unsupported filesystem <type>` and is never
   mounted. It never writes to a card.
 - A Mac-formatted drive from a Blackmagic camera or an Atomos recorder is HFS+ (Mac OS Extended) when it was formatted
   in the recorder or in Disk Utility as such. It mounts as `hfsplus`, **read-only**, and only where the host's kernel

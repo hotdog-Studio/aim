@@ -14,8 +14,10 @@ docker compose up -d --build
 
 Then open `http://<host>:8090`. As shipped, `docker-compose.yml` has `AIM_USERNAME=` empty, which
 turns the login off: every request runs as an anonymous user, which suits a home network only. A page on another
-site cannot change anything (a change needs a same-origin `Origin`), but AIM does not guard against DNS rebinding with the login
-off: set `AIM_PUBLIC_URL` to the address you use, or turn the login on, if the machine is reachable beyond your home network. To
+site that simply posts to AIM cannot change anything (a change needs a same-origin `Origin`). A DNS-rebinding page can: with the
+login off and `AIM_PUBLIC_URL` unset, any web page opened in a browser that can reach AIM, one on your own home network included,
+can change settings and start imports. Set `AIM_PUBLIC_URL` to the address you use (a full address with its scheme, such as
+`http://aim.lan:8090`), or turn the login on. To
 have a login, delete that line and create it on `/setup`, or set `AIM_USERNAME` to a name and
 uncomment `AIM_PASSWORD` (8 characters or more): that user is created or reset on every start, and
 `/setup` is closed.

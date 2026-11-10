@@ -671,7 +671,7 @@ There is one admin account. Login uses a username and password, with a server-si
 
 - Generate a random 32-byte token. Store only its SHA-256 hash in the `sessions` table.
 - Cookie: `aim_session`, `HttpOnly`, `SameSite=Lax`, and `Secure` when the request came over HTTPS (honour `X-Forwarded-Proto`).
-- Lifetime: 30 days with "remember me", 12 h without. Slide the expiry on activity. The live event stream does not count as activity; it ends within 15 s of its session ending (sign-out, "Log out everywhere", expiry).
+- Lifetime: 30 days with "remember me", 12 h without. Slide the expiry on activity. An open live event stream does not count as activity; it ends within 15 s of its session ending (sign-out, "Log out everywhere", expiry).
 - Logout deletes the session row. "Log out everywhere" deletes all of them.
 
 **Hardening**
