@@ -490,6 +490,58 @@ describe('export', () => {
       expect(Math.round((await stat(dated('20261023_DSC04512.xmp'))).mtimeMs)).toBe(MTIME);
     });
 
+    describe('reports the sidecars it placed (D1, R745, C1-01)', () => {
+      const VOICE = 'DCIM/100MSDCF/DSC04512.WAV';
+      const XMP = 'DCIM/100MSDCF/DSC04512.xmp';
+
+      it('lists every sidecar it copied when the option is on', async () => {
+        await Promise.all([XMP, VOICE].map((s) => cardFile(s, s)));
+        const [result] = await runExport({ sidecars: true }, [await cardFile(ARW, 'raw', { sidecars: [XMP, VOICE] })]);
+        expect(result?.sidecars?.toSorted((a, b) => a.localeCompare(b))).toEqual([VOICE, XMP]);
+      });
+
+      it('lists none with the option off: the exporter declined them, so the clip is done and they are not at the destination', async () => {
+        await Promise.all([XMP, VOICE].map((s) => cardFile(s, s)));
+        const [result] = await runExport({ sidecars: false }, [await cardFile(ARW, 'raw', { sidecars: [XMP, VOICE] })]);
+        expect(result?.status).toBe('done');
+        expect(result?.sidecars ?? []).toEqual([]);
+      });
+
+      it('lists a sidecar that cannot be copied no more (an optional one is a warning, the clip still done)', async () => {
+        await cardFile(XMP, XMP);
+        // The voice memo is on no disk: copying it fails.
+        const [result] = await runExport({ sidecars: true }, [await cardFile(ARW, 'raw', { sidecars: [XMP, VOICE] })]);
+        expect(result?.status).toBe('done');
+        expect(result?.sidecars).toEqual([XMP]);
+      });
+
+      it('lists the essential files it copies with the option off, and not the optional ones', async () => {
+        const essential = 'CONTENTS/AUDIO/0001AB00.MXF';
+        const optional = 'CONTENTS/CLIP/0001AB.XML';
+        await Promise.all([essential, optional].map((s) => cardFile(s, s)));
+        const [result] = await runExport({ sidecars: false }, [await cardFile('CONTENTS/VIDEO/0001AB.MXF', 'video', { kind: 'video', sidecars: [essential, optional] })]);
+        expect(result?.sidecars).toEqual([essential]);
+      });
+
+      it('does not list a sidecar a transform made: those are other bytes than the card sidecar of the name', async () => {
+        const made = path.join(dir, 'work', 'DSC04512.xmp');
+        await mkdir(path.dirname(made), { recursive: true });
+        await writeFile(made, '<stamp/>');
+        const [result] = await runExport({ sidecars: true }, [await cardFile(ARW, 'raw', { derivedSidecars: [made] })]);
+        expect(await text(dated('DSC04512.xmp'))).toBe('<stamp/>');
+        expect(result?.sidecars ?? []).toEqual([]);
+      });
+
+      it('lists none when the file was imported before and the sidecar is found there (only a copy this run made counts)', async () => {
+        await cardFile(XMP, XMP);
+        const file = await cardFile(ARW, 'raw', { sidecars: [XMP] });
+        await runExport({ sidecars: true }, [file]);
+        const [again] = await runExport({ sidecars: true }, [{ ...file, path: path.join(card, ...ARW.split('/')) }]);
+        expect(again?.status).toBe('skipped');
+        expect(again?.sidecars ?? []).toEqual([]);
+      });
+    });
+
     it('finds the sidecar under the stem of a local copy an earlier exporter renamed (R17)', async () => {
       const prev = path.join(dir, 'prev', '2026');
       await mkdir(prev, { recursive: true });

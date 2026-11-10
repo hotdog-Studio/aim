@@ -311,6 +311,7 @@ export const mediaServerExporter: ExporterType<typeof MediaServerConfigSchema> =
   displayName: 'Media server (Jellyfin, Emby, Plex)',
   config: MediaServerConfigSchema,
   producesLocalCopy: true,
+  keepsBytes: true,
   takes: kindsOf,
   supportsTest: true,
   validate: rootFieldProblems,

@@ -336,31 +336,38 @@ class RcloneExport {
     const location = locationOf(this.dstFs, target.remote);
     if (target.present) {
       // A retry finds the clip already there: its essential files that did not land the first time follow it now (R520).
-      const lost = await this.copySidecars(file, target.remote, collisionSuffix(remote, target.remote), true);
-      if (lost !== undefined) return { file, status: 'failed', location, error: lost };
-      return { file, status: 'skipped', location, verified: false };
+      const placed: string[] = [];
+      const lost = await this.copySidecars(file, target.remote, collisionSuffix(remote, target.remote), true, placed);
+      const sidecars = placed.length > 0 ? { sidecars: placed } : {};
+      if (lost !== undefined) return { file, status: 'failed', location, error: lost, ...sidecars };
+      return { file, status: 'skipped', location, verified: false, ...sidecars };
     }
     // A cancel that landed during the stat starts no copy.
     if (this.isStopped()) return failure(file, CANCELLED);
     const result = await this.copy(file, target.remote, location);
     if (result.status !== 'done') return result;
     // The clip landed but is incomplete without its essential files: failed for this instance, and a retry copies them (R520).
-    const lost = await this.copySidecars(file, target.remote, collisionSuffix(remote, target.remote), false);
-    return lost === undefined ? result : { file, status: 'failed', location, error: lost };
+    const placed: string[] = [];
+    const lost = await this.copySidecars(file, target.remote, collisionSuffix(remote, target.remote), false, placed);
+    const sidecars = placed.length > 0 ? { sidecars: placed } : {};
+    return lost === undefined ? { ...result, ...sidecars } : { file, status: 'failed', location, error: lost, ...sidecars };
   }
 
   /**
    * Sidecars are auxiliary: one that cannot be copied is a warning and never fails the file (R477). With `sidecars` off
    * the clip's essential files (a P2 clip's audio channels, R517) are still copied, and one that cannot be copied
    * fails the clip (R520): the first such failure comes back as the message. `again`: the clip was already there (a
-   * retry), so only its essential files are wanted.
+   * retry), so only its essential files are wanted. `placed` collects the relpaths this run copied to the remote (`FileResult.sidecars`, D1, R745).
    */
-  private async copySidecars(file: MediaFile, remote: string, suffix: string, again: boolean): Promise<string | undefined> {
+  private async copySidecars(file: MediaFile, remote: string, suffix: string, again: boolean, placed: string[]): Promise<string | undefined> {
     const wanted = (file.sidecars ?? []).filter((relpath) => isEssentialSidecar(relpath) || (this.cfg.sidecars && !again));
     const lost = await Promise.all(
       wanted.map((relpath) =>
         this.copySidecar(file, relpath, remote, suffix).then(
-          () => undefined,
+          (copied) => {
+            if (copied) placed.push(relpath);
+            return undefined;
+          },
           (err: unknown) => {
             const message = `Sidecar ${relpath} not copied: ${err instanceof SidecarProblem ? err.message : rcError(err)}`;
             this.ctx.log('warn', message);
@@ -415,10 +422,10 @@ class RcloneExport {
   /**
    * One sidecar to beside the clip's remote, named as the folder exporter names it (`sidecarName`), from where it is
    * read (`sidecarSources`: the card's own folder for it, or beside a copy an earlier exporter moved). A different file
-   * under that name is never overwritten; the same one is left as it is.
+   * under that name is never overwritten; the same one is left as it is. True when this run copied it.
    */
-  private async copySidecar(file: MediaFile, relpath: string, remote: string, suffix: string): Promise<void> {
-    if (this.isStopped()) return;
+  private async copySidecar(file: MediaFile, relpath: string, remote: string, suffix: string): Promise<boolean> {
+    if (this.isStopped()) return false;
     const from = await existingSource(sidecarSources(file, relpath));
     if (from === undefined) throw new SidecarProblem('not found on the card');
     // Beside the clip, unless the layout keeps the card's tree (`{card_path}`): then the sidecar lands at its own folder on the card.
@@ -426,8 +433,9 @@ class RcloneExport {
     const named = path.posix.join(folder, sidecarName(file.relpath, relpath, path.posix.basename(remote), suffix));
     // An essential file whose name another file of a different size holds takes the next free `_n`, as the clip does (M9).
     const dstRemote = await this.sidecarRemote(named, from.size, isEssentialSidecar(relpath), 0);
-    if (dstRemote === undefined) return;
+    if (dstRemote === undefined) return false;
     await this.copySidecarFile(from.path, dstRemote);
+    return true;
   }
 
   /**
@@ -571,6 +579,7 @@ export const rcloneExporter: ExporterType<typeof RcloneConfigSchema> = {
   typeId: 'rclone',
   displayName: 'rclone',
   config: RcloneConfigSchema,
+  keepsBytes: true,
   // A remote path takes any file the layout names, audio included.
   takes: ['photo', 'video', 'audio'],
   supportsTest: true,

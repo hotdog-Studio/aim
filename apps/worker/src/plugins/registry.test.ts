@@ -357,6 +357,14 @@ describe('builtinRegistry', () => {
     expect(declaring('sendsDerivedXmp')).toEqual(['immich']);
   });
 
+  it('declares keepsBytes on the exporters that keep a copy of the file, and on Manifest, Webhook and Script none (D1, C2-01)', () => {
+    const { exporters } = builtinRegistry();
+    const keeping = [...exporters.values()].filter((t) => t.keepsBytes === true).map((t) => t.typeId);
+    expect(keeping).toEqual(['folder', 'immich', 'immich-cli', 'rclone', 'media_server', 'restic']);
+    const silent = [...exporters.values()].filter((t) => t.keepsBytes !== true).map((t) => t.typeId);
+    expect(silent).toEqual(['webhook', 'script', 'manifest']);
+  });
+
   it('describes the manifest with its hint and no other built-in exporter with one (R596)', () => {
     const exporters = builtinRegistry().describe().filter((d) => d.kind === 'exporter');
     expect(exporters.filter((d) => d.hint !== undefined).map((d) => [d.typeId, d.hint])).toEqual([

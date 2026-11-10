@@ -112,10 +112,10 @@ function jobFilesIndexes(db: ReturnType<typeof openDb>): Record<string, string[]
   );
 }
 
-test('migrateDb indexes job_files by job, and by relpath then job', () => {
+test('migrateDb indexes job_files by job, by relpath then job, and by checksum (D1)', () => {
   const db = openDb(':memory:');
   migrateDb(db);
-  expect(jobFilesIndexes(db)).toEqual({ ix_job_files_job: ['job_id'], ix_job_files_relpath_job: ['relpath', 'job_id'] });
+  expect(jobFilesIndexes(db)).toEqual({ ix_job_files_checksum: ['checksum'], ix_job_files_job: ['job_id'], ix_job_files_relpath_job: ['relpath', 'job_id'] });
 });
 
 /**
@@ -141,7 +141,7 @@ test('the newest migration applies to a database at the version before it, keepi
     migrateDb(db);
 
     expect(schemaVersion(db)).toBe(EXPECTED_SCHEMA_VERSION);
-    expect(jobFilesIndexes(db)).toEqual({ ix_job_files_job: ['job_id'], ix_job_files_relpath_job: ['relpath', 'job_id'] });
+    expect(jobFilesIndexes(db)).toEqual({ ix_job_files_checksum: ['checksum'], ix_job_files_job: ['job_id'], ix_job_files_relpath_job: ['relpath', 'job_id'] });
     expect(db.sqlite.prepare('select id, job_id, relpath from job_files').all()).toEqual([{ id: 10, job_id: 1, relpath: 'DCIM/A.JPG' }]);
   } finally {
     db.sqlite.close();

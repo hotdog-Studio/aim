@@ -603,6 +603,8 @@ export const immichExporter: ExporterType<typeof ImmichConfigSchema> = {
   config: ImmichConfigSchema,
   // It copies no sidecar files, but sends a transform's `.xmp` as the asset's `sidecarData`: the live byte total counts that file (291).
   sendsDerivedXmp: true,
+  // Immich keeps the uploaded bytes as an asset (D1).
+  keepsBytes: true,
   // `checkBulkUpload` asks for each file's SHA-1: the Folder exporter's pass over the bytes gives it for free (R657).
   wantsSha1: true,
   // Immich holds photos and videos; an audio recorder's take is not an asset it can show (R474).

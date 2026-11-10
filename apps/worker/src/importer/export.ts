@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs';
 import { hostname } from 'node:os';
 import path from 'node:path';
-import { exportResults } from '@aim/core/db';
+import { exportResults, sidecarCopies } from '@aim/core/db';
 import type { ExportResultRow } from '@aim/core/db';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import type { EarlierResult, ExportContext, Exporter, FileResult, MediaFile, Source } from '@aim/core/plugins';
@@ -370,13 +370,15 @@ export function exportSourceOf(source: Source | undefined, rules: CardRules | nu
 }
 
 /**
- * `ExportContext.source` for one instance: the card's source plus the kinds this instance is the only destination of (R704).
- * The transform stage (no instance) is the sole destination of nothing.
+ * `ExportContext.source` for one instance: the card's source plus the kinds this instance is the only destination of (R704). "Only"
+ * is over the card's ENABLED instances (`resolved.exporters`), never the job's own list: an Import ▾ to some instances or a Retry
+ * of the failed ones narrows the job, not the card's destinations, and a file an enabled instance outside the job has not received
+ * must stay in the drop folder (D1, C1-05). The transform stage (no instance) is the sole destination of nothing.
  */
 function sourceFor(st: JobState, card: MountedCard, instanceId: string | undefined): ExportContext['source'] {
   if (card.source === undefined) return undefined;
   const instance = card.instances.find((i) => i.id === instanceId);
-  return { ...card.source, only: instance === undefined ? [] : soleTakerKinds(instance, card.instances, st.deps.plugins) };
+  return { ...card.source, only: instance === undefined ? [] : soleTakerKinds(instance, card.resolved.exporters, st.deps.plugins) };
 }
 
 /** The context a plugin gets in this job: an exporter instance (`instanceId`, whose own results `earlierResults` leaves out), or the transform stage. */
@@ -485,6 +487,7 @@ function recordResult(
   const row = resultRow(st, item, instance.id, r);
   st.deps.db.insert(exportResults).values(row).run();
   p.results.push(row);
+  recordSidecars(st, instance.id, r);
   if (hasEveryFile(p, instance.id)) recordInstanceHas(st, p, instance.id);
   // Later instances read each file's own local copy (the folder exporter already moved `path` on the object it was given).
   if (local && r.status !== 'failed') {
@@ -494,6 +497,29 @@ function recordResult(
   st.progress.reported(instance.id, fileBytes(st, file, sidecarCount(st, instance)), r.status !== 'failed');
   if (isCardReadError(item, instance.id, r)) markReadError(st, p, r.error ?? READ_ERROR_PREFIX);
   else settleIfComplete(st, card, p);
+}
+
+/**
+ * The sidecars of the card this instance itself placed for the file (`FileResult.sidecars`, D1, R745), one `sidecar_copies` row each by
+ * the sidecar's own key under the card. Written whatever the file's status: a clip that failed after its sidecars landed leaves them
+ * there, and a Retry copies only the clip's essential files. It changes no row status, counter or job outcome. A name the scan did not
+ * list as a sidecar of this job (an exporter reporting what it was not given) records nothing.
+ */
+function recordSidecars(st: JobState, instanceId: string, r: FileResult): void {
+  const placed = (r.sidecars ?? []).flatMap((relpath) => {
+    const sidecar = st.sidecarSources.get(relpath);
+    return sidecar === undefined ? [] : [sidecar];
+  });
+  if (placed.length === 0) return;
+  const at = st.now().toISOString();
+  st.deps.db.transaction((tx) => {
+    for (const { relpath, size, mtime } of placed) {
+      tx.insert(sidecarCopies)
+        .values({ volume_id: st.job.volumeId, relpath, size, mtime, exporter_id: instanceId, job_id: st.job.id, copied_at: at })
+        .onConflictDoNothing()
+        .run();
+    }
+  });
 }
 
 /**

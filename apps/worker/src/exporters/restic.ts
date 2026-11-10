@@ -487,6 +487,8 @@ export const resticExporter: ExporterType<typeof ResticConfigSchema> = {
   typeId: 'restic',
   displayName: 'Restic',
   config: ResticConfigSchema,
+  // A snapshot holds the file's bytes (D1), though Restic makes no local copy.
+  keepsBytes: true,
   takes: ['photo', 'video', 'audio'],
   supportsTest: true,
   validate: problemsOf,

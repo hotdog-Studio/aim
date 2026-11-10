@@ -697,6 +697,32 @@ describe('sidecars through a stand-in rcd (R477)', () => {
     ]);
   });
 
+  describe('reports the sidecars it placed (D1, R745, C1-01)', () => {
+    it('lists each sidecar it copied when the option is on', async () => {
+      const clip = await sonyClip();
+      installed().serve(clip);
+      const [result] = await runExport({ sidecars: true }, [clip]);
+      expect(result?.sidecars?.toSorted((a, b) => a.localeCompare(b))).toEqual(SONY);
+    });
+
+    it('lists none with the option off: it declined them', async () => {
+      const clip = await sonyClip();
+      installed().serve(clip);
+      const [result] = await runExport({ sidecars: false }, [clip]);
+      expect(result?.status).toBe('done');
+      expect(result?.sidecars ?? []).toEqual([]);
+    });
+
+    it('lists neither a sidecar it left alone because a file of that size was there, nor one it could not copy', async () => {
+      const clip = await sonyClip({ sidecars: [...SONY, 'PRIVATE/M4ROOT/SUB/C0001S09.MP4'] });
+      const fake = installed().serve(clip);
+      fake.objects.set(at(DST_FS, `${DATED}/C0001M01.XML`), 100);
+      const [result] = await runExport({ sidecars: true }, [clip]);
+      expect(result?.status).toBe('done');
+      expect(result?.sidecars).toEqual(['PRIVATE/M4ROOT/SUB/C0001S03.MP4']);
+    });
+  });
+
   describe('sidecars a transform made (R537)', () => {
     /** A stamp's `.xmp` in a work dir beside the clip's folder, for a clip at the card's `C0001`. */
     async function stamped(extra: Partial<MediaFile> = {}): Promise<MediaFile> {

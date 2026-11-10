@@ -30,7 +30,13 @@ export interface MediaBracket { kind?: 'exposure' | 'focus'; index?: number; siz
  * "Remove all metadata"): the metadata stamp does not geotag such a file from a GPX track, and a plugin that copies it with `{ ...file }` keeps it.
  */
 export interface MediaFile { path: string; sourcePath?: string; relpath: string; size: number; mtime: number; taken_at?: string; taken?: WallClock; camera?: string; make?: string; body?: string; kind: MediaKind; checksum?: string; sha1?: string; fileRowId: number; sidecars?: string[]; derivedSidecars?: string[]; cameraProxy?: string; support?: true; derivedFrom?: string; variant?: string; locationRemoved?: true; bracket?: MediaBracket }
-export interface FileResult { file: MediaFile; status: 'done' | 'skipped' | 'failed'; location?: string; verified?: boolean; error?: string }
+/**
+ * `sidecars` (D1, R745): the relpaths, from the `MediaFile.sidecars` the exporter was given, whose bytes it itself placed at the destination
+ * for this file. An exporter reports only what it placed: a sidecar it declined, could not copy, or found already there stays unlisted. The
+ * after-import step takes a sidecar from a drop folder only when every enabled destination that keeps bytes listed it. An exporter that copies
+ * no sidecar leaves the field out.
+ */
+export interface FileResult { file: MediaFile; status: 'done' | 'skipped' | 'failed'; location?: string; verified?: boolean; error?: string; sidecars?: readonly string[] }
 /**
  * A `failed` result whose `error` starts with this was caused by reading the source (the card),
  * not by the destination: the importer records the file as `failed` / `read_error`.
@@ -143,6 +149,13 @@ export interface ExporterType<C extends z.ZodType = z.ZodType> { pluginKind: 'ex
    * SHA-1 from the importer (it may still hash a file itself).
    */
   wantsSha1?: true;
+  /**
+   * Set by a type whose instances keep a copy of the file's own bytes (Folder, Media server, rclone, restic, Immich, Immich (CLI)): the
+   * after-import step of a drop folder takes a file away only when every enabled instance that keeps bytes and takes its kind has it
+   * (D1, R744). A type that only describes the job (Manifest, Webhook, Script) leaves it out, and so does any type that does not
+   * declare it: undeclared means no copy, and a file only such instances handled stays in the drop folder.
+   */
+  keepsBytes?: boolean;
   /**
    * Set by a type that sends a transform's `.xmp` itself though it copies no sidecar files (Immich's `sidecarData`): the importer
    * then counts that sidecar once in the job's bytes and the free-space check (291).
@@ -271,7 +284,7 @@ function isPluginOfKind(x: unknown, kind: string): boolean {
     && typeof o.create === 'function';
 }
 /** An exporter type may also have a `validate` hook, a function when present (R588), and a `hint`, a string when present (R596). */
-export function isExporterType(x: unknown): x is ExporterType { return isPluginOfKind(x, 'exporter') && hasOptionalFunction(x, 'validate') && hasOptionalString(x, 'hint'); }
+export function isExporterType(x: unknown): x is ExporterType { return isPluginOfKind(x, 'exporter') && hasOptionalFunction(x, 'validate') && hasOptionalString(x, 'hint') && hasOptionalBoolean(x, 'keepsBytes'); }
 /** A transformer type may also have a `validate` hook, a function when present. */
 export function isTransformerType(x: unknown): x is TransformerType {
   return isPluginOfKind(x, 'transformer') && hasOptionalFunction(x, 'validate') && hasValidGroups(x);
@@ -284,6 +297,10 @@ function hasValidGroups(x: unknown): boolean {
 function hasOptionalString(x: unknown, key: string): boolean {
   const value = (x as Record<string, unknown>)[key];
   return value === undefined || typeof value === 'string';
+}
+function hasOptionalBoolean(x: unknown, key: string): boolean {
+  const value = (x as Record<string, unknown>)[key];
+  return value === undefined || typeof value === 'boolean';
 }
 function hasOptionalFunction(x: unknown, key: string): boolean {
   const value = (x as Record<string, unknown>)[key];

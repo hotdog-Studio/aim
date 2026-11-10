@@ -311,6 +311,7 @@ export const immichCliExporter: ExporterType<typeof ImmichConfigSchema> = {
   typeId: 'immich-cli',
   displayName: 'Immich (CLI)',
   config: ImmichConfigSchema,
+  keepsBytes: true,
   takes: ['photo', 'video'],
   supportsTest: true,
   create: (_instanceId, config) => ({

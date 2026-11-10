@@ -102,7 +102,12 @@ export const jobFiles = sqliteTable(
   // By relpath then job: the web finds an already-imported file's row in its importing job, so a
   // filename every card repeats is no walk through every job that imported one (relpath alone
   // still uses its prefix).
-  (t) => [index('ix_job_files_job').on(t.job_id), index('ix_job_files_relpath_job').on(t.relpath, t.job_id)],
+  (t) => [
+    index('ix_job_files_job').on(t.job_id),
+    index('ix_job_files_relpath_job').on(t.relpath, t.job_id),
+    // By content: a duplicate or a renamed copy finds the rows holding its bytes (the after-import step, D1, D2).
+    index('ix_job_files_checksum').on(t.checksum),
+  ],
 );
 
 export const exportResults = sqliteTable(
@@ -201,6 +206,28 @@ export const importedFileExporters = sqliteTable(
   ],
 );
 
+/**
+ * The sidecars an exporter instance itself placed at its destination (D1, R745): one row per sidecar file (by its dedupe key under the
+ * card) and instance, written when the exporter reports it in `FileResult.sidecars`. The after-import step of a drop folder takes a
+ * sidecar only when every enabled instance that keeps bytes has a row. No counter, row status or job outcome reads this table.
+ */
+export const sidecarCopies = sqliteTable(
+  'sidecar_copies',
+  {
+    volume_id: text('volume_id').notNull(),
+    relpath: text('relpath').notNull(),
+    size: integer('size').notNull(),
+    mtime: integer('mtime').notNull(),
+    exporter_id: text('exporter_id').notNull(),
+    job_id: integer('job_id'),
+    copied_at: text('copied_at'),
+  },
+  (t) => [
+    primaryKey({ columns: [t.volume_id, t.relpath, t.size, t.mtime, t.exporter_id] }),
+    index('ix_sidecar_copies_volume').on(t.volume_id),
+  ],
+);
+
 export const jobLog = sqliteTable(
   'job_log',
   {
@@ -220,6 +247,7 @@ export type JobFileRow = typeof jobFiles.$inferSelect;
 export type ExportResultRow = typeof exportResults.$inferSelect;
 export type ImportedFileRow = typeof importedFiles.$inferSelect;
 export type ImportedFileExporterRow = typeof importedFileExporters.$inferSelect;
+export type SidecarCopyRow = typeof sidecarCopies.$inferSelect;
 export type JobLogRow = typeof jobLog.$inferSelect;
 export type NotificationLogRow = typeof notificationLog.$inferSelect;
 export type NotificationRow = typeof notifications.$inferSelect;

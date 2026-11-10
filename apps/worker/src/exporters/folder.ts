@@ -241,13 +241,14 @@ async function addManifestLine(dest: string, xxh128: string, replacing: boolean)
 
 /**
  * Copies the sidecar at `from` to `to` with its own time. `verify` (an essential file under a verifying exporter): the
- * copy is read back before it takes its name and must hash as the stream did, else it never reaches `to`.
+ * copy is read back before it takes its name and must hash as the stream did, else it never reaches `to`. `placed` is false for a
+ * copy a retry found already there: this run placed nothing (D1, R745).
  */
-async function copySidecarFrom(from: string, to: string, how: SidecarHow, linked?: Removal[]): Promise<string> {
+async function copySidecarFrom(from: string, to: string, how: SidecarHow, linked?: Removal[]): Promise<{ path: string; placed: boolean }> {
   const st = await fs.promises.stat(from);
   const dest = await sidecarTarget(to, st.size, how);
   // A retry leaves a copy that landed the first time as it is.
-  if (dest.present) return dest.path;
+  if (dest.present) return { path: dest.path, placed: false };
   // The sidecar's own folder on the card (a layout that keeps the card's tree) may not be there yet; made only now that
   // the source exists, so a sidecar found nowhere leaves no empty folder.
   await fs.promises.mkdir(path.dirname(dest.path), { recursive: true });
@@ -260,7 +261,7 @@ async function copySidecarFrom(from: string, to: string, how: SidecarHow, linked
   const placed = await placeFile(from, dest.path, { mtime: st.mtimeMs, place: how.place, verify: check }, expect);
   // Linked into place: its source name goes with the clip's, once the clip's export has succeeded (`removeSources`).
   if (placed.linked) linked?.push({ name: from, dest: dest.path, size: st.size, mtime: Math.round(st.mtimeMs) });
-  return dest.path;
+  return { path: dest.path, placed: true };
 }
 
 /**
@@ -390,6 +391,8 @@ interface SidecarCopy {
   readonly linked: boolean;
   /** Collects the source names of what was linked into place; they are removed once the whole export of the file has succeeded. */
   readonly removals: Removal[];
+  /** Collects the relpaths of the card's sidecars this export placed at the destination (`FileResult.sidecars`, D1, R745). */
+  readonly placed: string[];
 }
 
 type CopyTarget = { kind: 'copy'; dest: string; replacing: boolean };
@@ -456,9 +459,11 @@ class FolderExport {
         // A hash match is this very file, so later instances read it there. A size-only match
         // (`verify: off`) may be another photo of that size: they keep reading the card's (R39).
         if (target.verified) file.path = target.dest;
-        const lost = await this.copySidecars({ file, src, dest: target.dest, suffix: collisionSuffix(dest, target.dest), place: 'exclusive', linked: false, removals: [] }, true);
-        if (lost !== undefined) return { file, status: 'failed', location: target.dest, error: lost };
-        return { file, status: 'skipped', location: target.dest, verified: target.verified };
+        const placed: string[] = [];
+        const lost = await this.copySidecars({ file, src, dest: target.dest, suffix: collisionSuffix(dest, target.dest), place: 'exclusive', linked: false, removals: [], placed }, true);
+        const sidecars = placed.length > 0 ? { sidecars: placed } : {};
+        if (lost !== undefined) return { file, status: 'failed', location: target.dest, error: lost, ...sidecars };
+        return { file, status: 'skipped', location: target.dest, verified: target.verified, ...sidecars };
       }
       case 'copy':
         return this.copyOrMove(file, dest, target, attempt);
@@ -577,13 +582,15 @@ class FolderExport {
     fillHashes(file, hashes);
     file.path = dest;
     const removals: Removal[] = [];
-    const lost = await this.copySidecars({ file, src, dest, suffix, place, linked, removals });
+    const placed: string[] = [];
+    const lost = await this.copySidecars({ file, src, dest, suffix, place, linked, removals, placed });
     if (this.cfg.write_manifest) await this.writeManifest(dest, hashes.xxh128, replacing);
+    const sidecars = placed.length > 0 ? { sidecars: placed } : {};
     // The clip is on disk but incomplete without its essential files: failed for this instance, and a retry copies them (R520).
-    if (lost !== undefined) return { file, status: 'failed', location: dest, error: lost };
+    if (lost !== undefined) return { file, status: 'failed', location: dest, error: lost, ...sidecars };
     // Everything of this file's export has succeeded: only now does the drop folder lose the names it linked from (R706).
     await this.removeSources(linked ? [...removals, { name: src, dest, size: file.size, mtime: file.mtime }] : removals);
-    return { file, status: 'done', location: dest, verified: this.cfg.verify !== 'off' };
+    return { file, status: 'done', location: dest, verified: this.cfg.verify !== 'off', ...sidecars };
   }
 
   /**
@@ -718,7 +725,7 @@ class FolderExport {
     this.derivedPlaced.add(claim);
     try {
       const how: SidecarHow = { place: at.place, verify: this.cfg.verify !== 'off', again, essential: false, link: false };
-      const landedAt = await copySidecarFrom(from, to, how);
+      const { path: landedAt } = await copySidecarFrom(from, to, how);
       this.sidecarCopies?.set(landedAt, at.file);
     } catch (err) {
       this.derivedPlaced.delete(claim);
@@ -741,10 +748,12 @@ class FolderExport {
     try {
       const how: SidecarHow = { place: at.place, verify: this.cfg.verify !== 'off' && essential, again, essential, link: at.linked };
       let landedAt = to;
+      let wasPlaced = false;
       await firstPresent(sidecarSources(clip, relpath), async (from) => {
-        landedAt = await copySidecarFrom(from, to, how, at.removals);
+        ({ path: landedAt, placed: wasPlaced } = await copySidecarFrom(from, to, how, at.removals));
       });
       this.sidecarCopies?.set(landedAt, at.file);
+      if (wasPlaced) at.placed.push(relpath);
       return undefined;
     } catch (err) {
       const message = `Sidecar ${relpath} not copied: ${messageOf(err)}`;
@@ -846,6 +855,8 @@ export const folderExporter: ExporterType<typeof FolderConfigSchema> = {
   displayName: 'Folder',
   config: FolderConfigSchema,
   producesLocalCopy: true,
+  // The copy is the file's own bytes (D1): the after-import step may take the original once every such destination has it.
+  keepsBytes: true,
   takes: ['photo', 'video', 'audio'],
   supportsTest: true,
   validate: rootFieldProblems,
