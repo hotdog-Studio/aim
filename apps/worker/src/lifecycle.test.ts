@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -6,6 +7,7 @@ import { jobFiles, jobLog, jobs, migrateDb, notificationLog, openDb, volumes } f
 import type { Db } from '@aim/core/db';
 import {
   cleanWorkDirs,
+  sweepAliasFolders,
   failUnfinished,
   installSignalHandlers,
   markInterruptedJobs,
@@ -151,6 +153,40 @@ describe('cleanWorkDirs', () => {
 
   it('is fine without a work dir', async () => {
     await expect(cleanWorkDirs(dir)).resolves.toBeUndefined();
+  });
+});
+
+describe('sweepAliasFolders (C4-05)', () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'aim-alias-'));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('removes the alias folders a killed worker left in the thumbs dir, its job folders and the temp dir, and nothing else', async () => {
+    const tmp = path.join(dir, 'tmp');
+    const stale = [
+      path.join(dir, 'thumbs', '.aim-out-AbC123'),
+      path.join(dir, 'thumbs', '7', '.aim-tags-XyZ789'),
+      path.join(dir, 'thumbs', '7', '.aim-out-QqQ456'),
+      path.join(tmp, '.aim-tags-Old000'),
+    ];
+    const kept = [path.join(dir, 'thumbs', '7', '1.webp'), path.join(dir, 'thumbs', '7', 'keep'), path.join(tmp, 'aim-other'), path.join(dir, 'thumbs', '7', '1.webp.preview')];
+    await Promise.all(stale.map(async (folder) => { await mkdir(folder, { recursive: true }); await writeFile(path.join(folder, 'src.jpg'), 'x'); }));
+    await mkdir(path.join(dir, 'thumbs', '7', 'keep'));
+    await mkdir(path.join(tmp, 'aim-other'));
+    await Promise.all(kept.filter((f) => f.endsWith('.webp') || f.endsWith('.preview')).map((f) => writeFile(f, 'x')));
+    const lines: string[] = [];
+    expect(await sweepAliasFolders(dir, (line) => lines.push(line), tmp)).toBe(4);
+    expect(stale.some((folder) => existsSync(folder))).toBe(false);
+    expect(kept.every((entry) => existsSync(entry))).toBe(true);
+    expect(lines).toEqual([]);
+  });
+
+  it('is fine without a thumbs dir or a temp dir', async () => {
+    expect(await sweepAliasFolders(dir, () => undefined, path.join(dir, 'missing'))).toBe(0);
   });
 });
 

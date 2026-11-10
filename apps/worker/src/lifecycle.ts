@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { inspect } from 'node:util';
 import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
@@ -62,6 +63,40 @@ export function markInterruptedJobs(db: Db, now: Date = new Date()): number[] {
 /** Removes every per-job work dir left behind by a crash; a missing `work` dir is fine. */
 export function cleanWorkDirs(configDir: string): Promise<void> {
   return emptyDir(path.join(configDir, 'work'));
+}
+
+/**
+ * Start-up recovery for the `%`-free alias folders of `exiftool-fmt.ts` (`.aim-tags-*`, `.aim-out-*`). Those made in a job's work dir
+ * go with `cleanWorkDirs`; the preview extraction of the thumbnailer makes its own beside the thumb (`<configDir>/thumbs/<job>/`), and
+ * the fallback is the temp dir, so a killed worker's leftovers are removed from the thumbs dir, its job folders and the temp dir.
+ * Returns how many were removed; a folder that cannot be listed or removed is skipped.
+ */
+export async function sweepAliasFolders(configDir: string, log: (line: string) => void, tmp: string = os.tmpdir()): Promise<number> {
+  const thumbs = path.join(configDir, 'thumbs');
+  const inThumbs = await fs.promises.readdir(thumbs, { withFileTypes: true }).catch(() => []);
+  const roots = [thumbs, tmp, ...inThumbs.filter((e) => e.isDirectory()).map((e) => path.join(thumbs, e.name))];
+  const removals = await Promise.all(roots.map((root) => sweepAliasesIn(root, log)));
+  return removals.reduce((sum, n) => sum + n, 0);
+}
+
+const isAliasFolder = (name: string): boolean => name.startsWith('.aim-tags-') || name.startsWith('.aim-out-');
+
+/** Removes the alias folders directly under `root`. */
+async function sweepAliasesIn(root: string, log: (line: string) => void): Promise<number> {
+  const entries = await fs.promises.readdir(root, { withFileTypes: true }).catch(() => []);
+  const stale = entries.filter((e) => e.isDirectory() && isAliasFolder(e.name));
+  const done = await Promise.all(
+    stale.map((e) =>
+      fs.promises.rm(path.join(root, e.name), { recursive: true, force: true }).then(
+        () => true,
+        (error: unknown) => {
+          log(`Could not remove the stale alias folder ${path.join(root, e.name)}: ${messageOf(error)}`);
+          return false;
+        },
+      ),
+    ),
+  );
+  return done.filter(Boolean).length;
 }
 
 /** The `.part` files under `root`; a missing root has none, one that cannot be walked is logged. */

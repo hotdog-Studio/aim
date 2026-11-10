@@ -13,6 +13,7 @@ import { endExiftool } from '../dates.ts';
 import { builtinRegistry } from '../plugins/load.ts';
 import { MetadataConfigSchema, createMetadataTransformer, locate, metadataTransformer, parseGpx, stampArgs } from './metadata.ts';
 import type { MetadataConfig, TrackPoint } from './metadata.ts';
+import { derivedPath } from './paths.ts';
 
 afterAll(async () => {
   await endExiftool();
@@ -209,7 +210,7 @@ describe('a sidecar stamp', () => {
     expect(outputs).toHaveLength(2);
     expect(outputs[0]).toMatchObject({ relpath: file.relpath, path: file.path });
     const [sidecar] = sidecarsOf(outputs);
-    expect(sidecar).toEqual({ path: path.join(ctx.workDir, 'metadata-stamp', 'DCIM', '100MSDCF', 'JPG', 'original', 'IMG_0001.xmp'), role: 'sidecar' });
+    expect(sidecar).toEqual({ path: derivedPath(ctx, 'metadata', 'stamp', { relpath: 'DCIM/100MSDCF/IMG_0001.JPG' }, '.xmp'), role: 'sidecar' });
     expect(filesOf(outputs)).toHaveLength(1);
     expect(await sha(file.path)).toBe(before);
     expect(ctx.progressCalls).toEqual([[file.size, file.relpath]]);
@@ -278,8 +279,9 @@ describe('a sidecar stamp', () => {
       ...sidecarsOf(await run(jpg, { artist: 'a' })),
       ...sidecarsOf(await run(other, { artist: 'a' })),
       ...sidecarsOf(await run(raw, { artist: 'a' })),
-    ].map((s) => path.relative(ctx.workDir, s.path).split(path.sep).join('/'));
-    expect(paths).toEqual(['metadata-stamp/DCIM/100/JPG/original/IMG_1.xmp', 'metadata-stamp/DCIM/101/JPG/original/IMG_1.xmp', 'metadata-stamp/DCIM/100/CR3/original/IMG_1.xmp']);
+    ].map((s) => s.path);
+    expect(paths).toEqual(['DCIM/100/IMG_1.JPG', 'DCIM/101/IMG_1.JPG', 'DCIM/100/IMG_1.CR3'].map((relpath) => derivedPath(ctx, 'metadata', 'stamp', { relpath }, '.xmp')));
+    expect(new Set(paths).size).toBe(3);
     const second = metadataTransformer.create('other', MetadataConfigSchema.parse({ artist: 'a' }));
     const out: Out[] = [];
     for await (const o of second.transform([structuredClone(jpg)], ctx)) out.push(o);
@@ -310,7 +312,7 @@ describe('a sidecar stamp', () => {
     const type = createMetadataTransformer({ exiftoolWrite: () => Promise.reject(new Error('exiftool: boom')) });
     const file = await photo();
     await expect(run(file, { artist: 'Jane' }, type)).rejects.toThrow('boom');
-    expect(existsSync(path.join(ctx.workDir, 'metadata-stamp', 'DCIM', '100MSDCF', 'JPG', 'original', 'IMG_0001.xmp'))).toBe(false);
+    expect(existsSync(derivedPath(ctx, 'metadata', 'stamp', { relpath: 'DCIM/100MSDCF/IMG_0001.JPG' }, '.xmp'))).toBe(false);
   });
 
   it('fails a template the file cannot render (a date token on an undated file)', async () => {
@@ -332,7 +334,7 @@ describe('a sidecar stamp', () => {
       },
     });
     await expect(run(await photo(), { artist: 'Jane' }, type)).rejects.toThrow('cancelled');
-    expect(existsSync(path.join(ctx.workDir, 'metadata-stamp', 'DCIM', '100MSDCF', 'JPG', 'original', 'IMG_0001.xmp'))).toBe(false);
+    expect(existsSync(derivedPath(ctx, 'metadata', 'stamp', { relpath: 'DCIM/100MSDCF/IMG_0001.JPG' }, '.xmp'))).toBe(false);
   });
 });
 
@@ -343,18 +345,21 @@ describe('sidecar_naming (R602)', () => {
 
   it('writes <stem>.xmp by default and when asked for stem', async () => {
     const file = await photo('DCIM/100/IMG_0001.CR3');
-    expect(where(sidecarsOf(await run(file, { artist: 'Jane' }))[0]!)).toBe('metadata-stamp/DCIM/100/CR3/original/IMG_0001.xmp');
-    expect(where(sidecarsOf(await run(file, { artist: 'Jane', sidecar_naming: 'stem' }))[0]!)).toBe('metadata-stamp/DCIM/100/CR3/original/IMG_0001.xmp');
+    const expected = derivedPath(ctx, 'metadata', 'stamp', { relpath: file.relpath }, '.xmp');
+    expect(sidecarsOf(await run(file, { artist: 'Jane' }))[0]!.path).toBe(expected);
+    expect(sidecarsOf(await run(file, { artist: 'Jane', sidecar_naming: 'stem' }))[0]!.path).toBe(expected);
+    expect(path.basename(expected)).toBe('IMG_0001.xmp');
   });
 
   it('writes <file>.<ext>.xmp, as darktable does, with full, keeping the extension as the card spells it', async () => {
     const raw = await photo('DCIM/100/IMG_0001.CR3');
     const [sidecar] = sidecarsOf(await run(raw, { artist: 'Jane Doe', sidecar_naming: 'full' }));
-    expect(where(sidecar!)).toBe('metadata-stamp/DCIM/100/CR3/original/IMG_0001.CR3.xmp');
+    expect(sidecar!.path).toBe(derivedPath(ctx, 'metadata', 'stamp', { relpath: raw.relpath }, '.CR3.xmp'));
     expect(sidecar).toMatchObject({ role: 'sidecar' });
     expect((await tagsOf(sidecar!.path))['XMP-dc:Creator']).toBe('Jane Doe');
     const lower = await photo('DCIM/100/IMG_0002.jpg');
-    expect(where(sidecarsOf(await run(lower, { artist: 'Jane', sidecar_naming: 'full' }))[0]!)).toBe('metadata-stamp/DCIM/100/jpg@lll/original/IMG_0002.jpg.xmp');
+    expect(sidecarsOf(await run(lower, { artist: 'Jane', sidecar_naming: 'full' }))[0]!.path).toBe(derivedPath(ctx, 'metadata', 'stamp', { relpath: lower.relpath }, '.jpg.xmp'));
+    expect(where(sidecarsOf(await run(lower, { artist: 'Jane', sidecar_naming: 'full' }))[0]!)).toContain('/jpg@lll/');
   });
 
   it('gives a RAW+JPEG pair two sidecars of different names with full, where stem makes both IMG_0001.xmp', async () => {
@@ -665,7 +670,7 @@ describe('write: copy', () => {
     expect(outputs).toHaveLength(2);
     const copy = filesOf(outputs)[1]!;
     expect(copy).toMatchObject({ relpath: file.relpath, variant: 'stamped', kind: 'photo' });
-    expect(copy.path).toBe(path.join(ctx.workDir, 'metadata-stamp', 'DCIM', '100MSDCF', 'JPG', 'original', 'IMG_0001.JPG'));
+    expect(copy.path).toBe(derivedPath(ctx, 'metadata', 'stamp', { relpath: 'DCIM/100MSDCF/IMG_0001.JPG' }, '.JPG'));
     expect(copy.size).toBe((await stat(copy.path)).size);
     expect(await sha(file.path)).toBe(before);
     const tags = await tagsOf(copy.path);
@@ -730,7 +735,7 @@ describe('write: copy', () => {
   it('removes a half-made copy when the write fails', async () => {
     const type = createMetadataTransformer({ exiftoolWrite: () => Promise.reject(new Error('cannot write this format')) });
     await expect(run(await photo(), { write: 'copy', artist: 'Jane' }, type)).rejects.toThrow('cannot write');
-    expect(existsSync(path.join(ctx.workDir, 'metadata-stamp', 'DCIM', '100MSDCF', 'JPG', 'original', 'IMG_0001.JPG'))).toBe(false);
+    expect(existsSync(derivedPath(ctx, 'metadata', 'stamp', { relpath: 'DCIM/100MSDCF/IMG_0001.JPG' }, '.JPG'))).toBe(false);
   });
 });
 

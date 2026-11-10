@@ -8,19 +8,25 @@ const MAX_SEGMENT_BYTES = 240;
 /** A path segment safe inside the work dir. */
 export const slug = (text: string): string => text.replaceAll(/[^\w.-]+/g, '_');
 
+/** `~` and 8 hex digits of `text`: the suffix that tells a changed, cut or case-folded name from every other. */
+const hashSuffix = (text: string): string => `~${createHash('sha256').update(text).digest('hex').slice(0, 8)}`;
+
+/** `clean` (the slug of `text`, all ASCII, so a character is a byte) cut so it and the suffix of `text` stay within the cap. */
+const hashed = (clean: string, text: string): string => {
+  const suffix = hashSuffix(text);
+  return `${clean.slice(0, MAX_SEGMENT_BYTES - suffix.length)}${suffix}`;
+};
+
 /**
- * An INJECTIVE path segment for a name that came from a card (C4-02): `slug` is lossy (`Zoë` and `Zoé` are both `Zo_`, every
- * all-CJK name is `_`), so a segment with anything replaced also carries `~` and 8 hex digits of the original text. `~` is outside
- * the kept set, so a name that was already clean can never read as a hashed one, and two names differing only outside
- * `[A-Za-z0-9._-]` (or in case, where slug keeps it) get different segments. A clean name is written as it is, unless it is longer
- * than 240 bytes: that one is cut and hashed too, so the segment (suffix included) never passes the cap.
+ * An INJECTIVE path segment for a folder name that came from a card (C4-02, R775): `slug` is lossy (`Zoë` and `Zoé` are both `Zo_`,
+ * every all-CJK name is `_`), and the work dir may sit on a file system that ignores case (`DCIM` and `dcim` are one folder there). So a
+ * segment that had a character replaced, holds an upper-case ASCII letter or is over 240 bytes also carries `~` and 8 hex digits of the
+ * original text (the slug is cut so the whole stays within 240 bytes). `~` is outside the kept set, so a name that was already clean
+ * can never read as a hashed one. A lower-case clean name is written as it is.
  */
 export function safeSegment(text: string): string {
   const clean = slug(text);
-  if (clean === text && clean.length <= MAX_SEGMENT_BYTES) return clean;
-  // `slug` leaves only ASCII, so a character is a byte and any cut is on a code-point boundary: slug and suffix stay within the cap.
-  const suffix = `~${createHash('sha256').update(text).digest('hex').slice(0, 8)}`;
-  return `${clean.slice(0, MAX_SEGMENT_BYTES - suffix.length)}${suffix}`;
+  return clean === text && clean.length <= MAX_SEGMENT_BYTES && !/[A-Z]/.test(clean) ? clean : hashed(clean, text);
 }
 
 /** A relpath's folders (no empty, `.` or `..` parts, so nothing climbs out of the work dir), its stem and its extension (no dot). */
@@ -40,8 +46,8 @@ export const NO_EXTENSION = '@none';
  */
 function extensionSegment(ext: string): string {
   if (ext === '') return NO_EXTENSION;
-  const segment = safeSegment(ext);
-  if (segment.includes('~')) return segment; // had a character replaced: already told apart by its hash
+  const segment = slug(ext);
+  if (segment !== ext || segment.length > MAX_SEGMENT_BYTES) return hashed(segment, ext); // had a character replaced: told apart by its hash
   if (segment === segment.toUpperCase()) return segment;
   const mask = [...segment].filter((c) => c.toLowerCase() !== c.toUpperCase()).map((c) => (c === c.toUpperCase() ? 'u' : 'l'));
   return `${segment}@${mask.join('')}`;
@@ -49,8 +55,8 @@ function extensionSegment(ext: string): string {
 
 /**
  * Where a file derived from `file` goes inside the job's work dir (R564), the one computation every built-in transform shares:
- * `<workDir>/<typeId>-<instanceId>/<file's folders>/<SOURCE EXT>/<file's variant or 'original'>/<stem><ext>` (`<SOURCE EXT>` as
- * `extensionSegment` writes it).
+ * `<workDir>/<typeId>-<instanceId>/<file's folders>/<SOURCE EXT>/<file's variant or 'original'>/[<~stem hash>/]<stem><ext>` (`<SOURCE EXT>`
+ * as `extensionSegment` writes it; the stem's own folder only when the stem holds a cased letter, `stemParts`).
  *
  * `ext` is the whole suffix appended to the stem, dot included (`.mp4`, `.xmp`, `.right.jpg`, `.timelapse.mp4`), so the derived
  * name stays `<stem>.<ext>` and editing software relinks. The path is the same every run (the caller overwrites, never
@@ -64,7 +70,36 @@ function extensionSegment(ext: string): string {
  * Every part but the stem and `ext` is slugged (a folder or an extension that had a character replaced also carries a short hash of
  * its original text, `safeSegment`, so two names that differ only outside ASCII never share a path, C4-02); the caller creates the folder (`mkdir(path.dirname(out), { recursive: true })`).
  */
+/** The UTF-8 prefix of `text` of at most `bytes` bytes, cut on a code-point boundary. */
+function cutBytes(text: string, bytes: number): string {
+  let used = 0;
+  let kept = '';
+  for (const char of text) {
+    used += Buffer.byteLength(char);
+    if (used > bytes) break;
+    kept += char;
+  }
+  return kept;
+}
+
+/**
+ * The file name a derived file gets, and a folder in front of it when needed. The name stays `<stem><ext>` (the exporters and the
+ * Immich CLI name the asset by it, and editing software relinks by it) unless it passes 240 bytes: then the stem is cut on a code-point
+ * boundary and ends in the hash suffix of the whole stem, extension included in the budget. A stem with a cased letter (R775: two stems
+ * that differ only in case are one file on a file system that ignores case) goes in a folder named by the hash suffix of the stem, so
+ * its own name is not changed.
+ */
+function stemParts(stem: string, ext: string): { folder: string[]; name: string } {
+  if (Buffer.byteLength(stem) + Buffer.byteLength(ext) > MAX_SEGMENT_BYTES) {
+    const suffix = hashSuffix(stem);
+    const room = Math.max(0, MAX_SEGMENT_BYTES - Buffer.byteLength(ext) - suffix.length);
+    return { folder: [], name: `${cutBytes(stem, room)}${suffix}${ext}` };
+  }
+  return { folder: stem === stem.toLowerCase() ? [] : [hashSuffix(stem)], name: `${stem}${ext}` };
+}
+
 export function derivedPath(ctx: Pick<ExportContext, 'workDir'>, typeId: string, instanceId: string, file: Pick<MediaFile, 'relpath' | 'variant'>, ext: string): string {
   const { folders, stem, ext: sourceExt } = splitRelpath(file.relpath);
-  return path.join(ctx.workDir, `${typeId}-${slug(instanceId)}`, ...folders.map(safeSegment), extensionSegment(sourceExt), slug(file.variant ?? '') || 'original', `${stem}${ext}`);
+  const { folder, name } = stemParts(stem, ext);
+  return path.join(ctx.workDir, `${typeId}-${slug(instanceId)}`, ...folders.map(safeSegment), extensionSegment(sourceExt), slug(file.variant ?? '') || 'original', ...folder, name);
 }

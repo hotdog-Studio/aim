@@ -159,7 +159,8 @@ describe.skipIf(!HAS_HUGIN)('the panorama against the real Hugin chain', { timeo
     expect(ctx.logs[0]).toMatch(/: .*(unconnected image|at least 3 control point)/);
     expect(made).toEqual([]);
     expect((await Promise.all(paths.map((p) => stat(p)))).every((s) => s.size > 0)).toBe(true);
-    const work = path.join(ctx.workDir, 'panorama-lane', 'DCIM', '100CANON', 'JPG', 'original');
-    expect(await readdir(work)).toEqual([]);
+    // Nothing is left under the instance's work folder (each upper-case stem has a folder of its own, R775).
+    const left = (await readdir(path.join(ctx.workDir, 'panorama-lane'), { recursive: true, withFileTypes: true })).filter((e) => e.isFile());
+    expect(left).toEqual([]);
   });
 });

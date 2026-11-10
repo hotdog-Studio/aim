@@ -14,6 +14,7 @@ import type { TestExportContext } from '../../test/helpers/context.ts';
 import { endExiftool, getExiftool, readDates } from '../dates.ts';
 import { commandExists } from '../sys.ts';
 import { dngTransformer } from './dng.ts';
+import { derivedPath } from './paths.ts';
 
 /**
  * The DNG transform against the real dnglab, the release the Dockerfile pins (R541, R534). It runs where dnglab is
@@ -77,7 +78,7 @@ describe.skipIf(!HAS_DNGLAB)('the DNG transform against the real dnglab', { time
     expect(made).toHaveLength(1);
     expect(made[0]!.path).toBe(source);
     expect(ctx.logs).toEqual([expect.stringMatching(/^info: dnglab cannot convert DCIM\/100\/DSC_0001\.NEF, the original goes on unconverted: No decoder found, model '/)]);
-    await expect(stat(path.join(ctx.workDir, 'dng-lane', 'DCIM', '100', 'NEF', 'original', 'DSC_0001.dng'))).rejects.toThrow();
+    await expect(stat(derivedPath(ctx, 'dng', 'lane', { relpath: 'DCIM/100/DSC_0001.NEF' }, '.dng'))).rejects.toThrow();
   });
 
   it('fails a file that is not there, as dnglab does (exit 5), rather than passing it through', async () => {

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { derivedPath, slug, splitRelpath } from './paths.ts';
@@ -5,17 +6,29 @@ import { derivedPath, slug, splitRelpath } from './paths.ts';
 const ctx = { workDir: path.join('/work', 'job-1') };
 const under = (...parts: string[]): string => path.join(ctx.workDir, ...parts);
 
+/** `~` and the first 8 hex digits of the SHA-256 of `text`: the suffix a changed, cut or case-folded name carries. */
+const tilde = (text: string): string => `~${createHash('sha256').update(text).digest('hex').slice(0, 8)}`;
+/** A folder as the work path writes it when it holds an upper-case letter (R775). */
+const upperFolder = (name: string): string => `${name}${tilde(name)}`;
+
 describe('derivedPath', () => {
-  it('puts an original source at <type>-<instance>/<folders>/<SOURCE EXT>/original/<stem><ext>', () => {
+  it('puts an original source at <type>-<instance>/<folders>/<SOURCE EXT>/original/<stem folder>/<stem><ext>', () => {
     expect(derivedPath(ctx, 'share', 'a1', { relpath: 'DCIM/100CANON/IMG_0001.JPG' }, '.jpg')).toBe(
-      under('share-a1', 'DCIM', '100CANON', 'JPG', 'original', 'IMG_0001.jpg'),
+      under('share-a1', upperFolder('DCIM'), upperFolder('100CANON'), 'JPG', 'original', tilde('IMG_0001'), 'IMG_0001.jpg'),
     );
+    // Pinned: the hashes are of the original names (sha256, 8 hex).
+    expect(upperFolder('DCIM')).toBe('DCIM~363284b0');
+    expect(tilde('IMG_0001')).toBe('~e8a142c7');
   });
 
   it('puts a derived source apart by its variant segment', () => {
     expect(derivedPath(ctx, 'share', 'a2', { relpath: 'DCIM/100CANON/IMG_0001.JPG', variant: 'share' }, '.jpg')).toBe(
-      under('share-a2', 'DCIM', '100CANON', 'JPG', 'share', 'IMG_0001.jpg'),
+      under('share-a2', upperFolder('DCIM'), upperFolder('100CANON'), 'JPG', 'share', tilde('IMG_0001'), 'IMG_0001.jpg'),
     );
+  });
+
+  it('writes lower-case names as they are: no hash in a lower-case clean folder, and no stem folder for a lower-case stem', () => {
+    expect(derivedPath(ctx, 'share', 'a', { relpath: 'dcim/100canon/img_0001.jpg' }, '.jpg')).toBe(under('share-a', 'dcim', '100canon', 'jpg@lll', 'original', 'img_0001.jpg'));
   });
 
   it('keeps an original and a same-extension derived file of one stem apart', () => {
@@ -39,12 +52,12 @@ describe('derivedPath', () => {
   it('slugs the instance id, the folders and the variant, and keeps spaces and unicode out of the segments', () => {
     const out = derivedPath(ctx, 'video', 'my inst/ance', { relpath: 'Mon été/Clips 2026/ÀB 01.MOV', variant: 'pro xy' }, '.mp4');
     const parts = path.relative(ctx.workDir, out).split(path.sep);
-    // A folder that had a character replaced ends in `~<8 hex of the original>` (C4-02); a clean one is as it was.
-    expect(parts).toHaveLength(6);
+    // A folder that had a character replaced or holds an upper-case letter ends in `~<8 hex of the original>` (C4-02, R775).
+    expect(parts).toHaveLength(7);
     expect(parts[0]).toBe('video-my_inst_ance');
-    expect(parts[1]).toMatch(/^Mon_t_~[0-9a-f]{8}$/);
-    expect(parts[2]).toMatch(/^Clips_2026~[0-9a-f]{8}$/);
-    expect(parts.slice(3)).toEqual(['MOV', 'pro_xy', 'ÀB 01.mp4']);
+    expect(parts[1]).toBe(`Mon_t_${tilde('Mon été')}`);
+    expect(parts[2]).toBe(`Clips_2026${tilde('Clips 2026')}`);
+    expect(parts.slice(3)).toEqual(['MOV', 'pro_xy', tilde('ÀB 01'), 'ÀB 01.mp4']);
   });
 
   it('keeps two relpaths that differ only outside [A-Za-z0-9._-] apart (C4-02)', () => {
@@ -52,9 +65,21 @@ describe('derivedPath', () => {
     const paths = folders.map((folder) => derivedPath(ctx, 'share', 'a', { relpath: `${folder}/IMG_0001.JPG`, variant: undefined }, '.jpg'));
     expect(new Set(paths).size).toBe(folders.length);
     expect(new Set(paths.map((p) => p.toLowerCase())).size).toBe(folders.length);
-    // The same relpath is the same path every run, and a clean folder carries no hash.
+    // The same relpath is the same path every run.
     expect(derivedPath(ctx, 'share', 'a', { relpath: '東京/IMG_0001.JPG' }, '.jpg')).toBe(paths[7]);
-    expect(derivedPath(ctx, 'share', 'a', { relpath: 'DCIM/100CANON/IMG_0001.JPG' }, '.jpg')).toBe(under('share-a', 'DCIM', '100CANON', 'JPG', 'original', 'IMG_0001.jpg'));
+  });
+
+  it('keeps DCIM/IMG.JPG and dcim/img.jpg apart on a file system that ignores case (R775)', () => {
+    const upper = derivedPath(ctx, 'share', 'a', { relpath: 'DCIM/IMG.JPG' }, '.jpg');
+    const lower = derivedPath(ctx, 'share', 'a', { relpath: 'dcim/img.jpg' }, '.jpg');
+    expect(upper.toLowerCase()).not.toBe(lower.toLowerCase());
+    // Also two stems, and two folders, that differ only in case.
+    const stems = ['IMG_1', 'img_1', 'Img_1'].map((stem) => derivedPath(ctx, 'share', 'a', { relpath: `D/${stem}.JPG` }, '.jpg'));
+    const folders = ['Photos', 'photos', 'PHOTOS'].map((folder) => derivedPath(ctx, 'share', 'a', { relpath: `${folder}/x.JPG` }, '.jpg'));
+    expect(new Set(stems.map((p) => p.toLowerCase())).size).toBe(3);
+    expect(new Set(folders.map((p) => p.toLowerCase())).size).toBe(3);
+    // The derived file keeps its stem's name, whatever the case.
+    expect(stems.map((p) => path.basename(p))).toEqual(['IMG_1.jpg', 'img_1.jpg', 'Img_1.jpg']);
   });
 
   it('keeps a long folder name inside the 240-byte segment cap, suffix included, and apart (C4-02)', () => {
@@ -68,6 +93,19 @@ describe('derivedPath', () => {
     expect(segments[4]).toMatch(/^y{231}~[0-9a-f]{8}$/);
   });
 
+  it('caps a long file stem: stem, hash suffix and extension stay within 240 bytes, cut on a code-point boundary', () => {
+    const names = ['a'.repeat(300), `${'a'.repeat(299)}b`, '日'.repeat(100), '😀'.repeat(70), 'a'.repeat(234)];
+    const out = names.map((stem) => path.basename(derivedPath(ctx, 'timelapse', 'a', { relpath: `D/${stem}.jpg` }, '.timelapse.mp4')));
+    for (const name of out) expect(Buffer.byteLength(name)).toBeLessThanOrEqual(240);
+    expect(new Set(out).size).toBe(names.length);
+    for (const name of out.slice(0, 4)) expect(name).toMatch(/~[0-9a-f]{8}\.timelapse\.mp4$/);
+    // Whole code points only: no lone surrogate is left by a cut.
+    for (const name of out) expect(name.isWellFormed()).toBe(true);
+    // 234 + ".timelapse.mp4" (14) = 248 > 240 is cut too; one that fits is not.
+    const fits = path.basename(derivedPath(ctx, 'timelapse', 'a', { relpath: `D/${'a'.repeat(220)}.jpg` }, '.timelapse.mp4'));
+    expect(fits).toBe(`${'a'.repeat(220)}.timelapse.mp4`);
+  });
+
   it('never lets a literal folder name pass for a hashed one, and keeps an extension with non-ASCII letters apart (C4-02)', () => {
     const hashed = path.relative(ctx.workDir, derivedPath(ctx, 'share', 'a', { relpath: 'a b/X.JPG' }, '.jpg')).split(path.sep)[1]!;
     const literal = derivedPath(ctx, 'share', 'a', { relpath: `${hashed}/X.JPG` }, '.jpg');
@@ -78,14 +116,14 @@ describe('derivedPath', () => {
   });
 
   it('keeps every dot of a stem and appends the whole suffix', () => {
-    expect(derivedPath(ctx, 'timelapse', 'a', { relpath: 'Sky/frame.0001.final.JPG' }, '.timelapse.mp4')).toBe(
-      under('timelapse-a', 'Sky', 'JPG', 'original', 'frame.0001.final.timelapse.mp4'),
+    expect(derivedPath(ctx, 'timelapse', 'a', { relpath: 'sky/frame.0001.final.JPG' }, '.timelapse.mp4')).toBe(
+      under('timelapse-a', 'sky', 'JPG', 'original', 'frame.0001.final.timelapse.mp4'),
     );
-    expect(derivedPath(ctx, 'preview-jpeg', 'a', { relpath: 'A.RW2' }, '.right.jpg')).toBe(under('preview-jpeg-a', 'RW2', 'original', 'A.right.jpg'));
+    expect(derivedPath(ctx, 'preview-jpeg', 'a', { relpath: 'a.RW2' }, '.right.jpg')).toBe(under('preview-jpeg-a', 'RW2', 'original', 'a.right.jpg'));
   });
 
   it('uses "@none" for a source without an extension and never climbs out of the work dir', () => {
-    expect(derivedPath(ctx, 'metadata', 'a', { relpath: '../../x/./README' }, '.xmp')).toBe(under('metadata-a', 'x', '@none', 'original', 'README.xmp'));
+    expect(derivedPath(ctx, 'metadata', 'a', { relpath: '../../x/./readme' }, '.xmp')).toBe(under('metadata-a', 'x', '@none', 'original', 'readme.xmp'));
   });
 
   it('keeps a file without an extension apart from one whose extension is "noext" (ledger 205)', () => {
@@ -93,7 +131,7 @@ describe('derivedPath', () => {
     const named = derivedPath(ctx, 'metadata', 'a', { relpath: 'D/README.noext' }, '.xmp');
     const upper = derivedPath(ctx, 'metadata', 'a', { relpath: 'D/README.NOEXT' }, '.xmp');
     expect(new Set([bare, named, upper].map((p) => p.toLowerCase())).size).toBe(3);
-    expect(path.basename(path.dirname(path.dirname(bare)))).toBe('@none');
+    expect(path.basename(path.dirname(path.dirname(path.dirname(bare))))).toBe('@none');
   });
 
   it('falls back to a stem of "file" for an empty relpath', () => {
@@ -101,18 +139,18 @@ describe('derivedPath', () => {
   });
 
   it('keeps IMG_1.JPG and IMG_1.jpg apart on a file system that ignores case, and writes an upper-case extension as it is (ledger 270)', () => {
-    const upper = derivedPath(ctx, 'video', 'a', { relpath: 'D/IMG_1.JPG' }, '.mp4');
-    const lower = derivedPath(ctx, 'video', 'a', { relpath: 'D/IMG_1.jpg' }, '.mp4');
-    const mixed = derivedPath(ctx, 'video', 'a', { relpath: 'D/IMG_1.Jpg' }, '.mp4');
-    const other = derivedPath(ctx, 'video', 'a', { relpath: 'D/IMG_1.jPg' }, '.mp4');
+    const upper = derivedPath(ctx, 'video', 'a', { relpath: 'd/img_1.JPG' }, '.mp4');
+    const lower = derivedPath(ctx, 'video', 'a', { relpath: 'd/img_1.jpg' }, '.mp4');
+    const mixed = derivedPath(ctx, 'video', 'a', { relpath: 'd/img_1.Jpg' }, '.mp4');
+    const other = derivedPath(ctx, 'video', 'a', { relpath: 'd/img_1.jPg' }, '.mp4');
     expect(new Set([upper, lower, mixed, other].map((p) => p.toLowerCase())).size).toBe(4);
-    expect(upper).toBe(under('video-a', 'D', 'JPG', 'original', 'IMG_1.mp4'));
-    expect(lower).toBe(under('video-a', 'D', 'jpg@lll', 'original', 'IMG_1.mp4'));
+    expect(upper).toBe(under('video-a', 'd', 'JPG', 'original', 'img_1.mp4'));
+    expect(lower).toBe(under('video-a', 'd', 'jpg@lll', 'original', 'img_1.mp4'));
   });
 
   it('leaves an extension of digits alone and masks only its letters', () => {
-    expect(derivedPath(ctx, 'video', 'a', { relpath: 'D/CLIP.360' }, '.mp4')).toBe(under('video-a', 'D', '360', 'original', 'CLIP.mp4'));
-    expect(derivedPath(ctx, 'video', 'a', { relpath: 'D/CLIP.3gp' }, '.mp4')).toBe(under('video-a', 'D', '3gp@ll', 'original', 'CLIP.mp4'));
+    expect(derivedPath(ctx, 'video', 'a', { relpath: 'd/clip.360' }, '.mp4')).toBe(under('video-a', 'd', '360', 'original', 'clip.mp4'));
+    expect(derivedPath(ctx, 'video', 'a', { relpath: 'd/clip.3gp' }, '.mp4')).toBe(under('video-a', 'd', '3gp@ll', 'original', 'clip.mp4'));
   });
 });
 

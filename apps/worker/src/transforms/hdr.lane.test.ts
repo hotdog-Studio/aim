@@ -163,7 +163,8 @@ describe.skipIf(!HAS_HUGIN)('the HDR merge against the real align_image_stack an
     const { merged, ctx } = await merge(files);
     expect(merged).toBeUndefined();
     expect(ctx.logs.some((l) => l.includes('left as they are: align_image_stack exited with code'))).toBe(true);
-    const work = path.join(ctx.workDir, 'hdr-lane', 'DCIM', '100CANON', 'JPG', 'original');
-    expect(await readdir(work)).toEqual([]);
+    // Nothing is left under the instance's work folder (each upper-case stem has a folder of its own, R775).
+    const left = (await readdir(path.join(ctx.workDir, 'hdr-lane'), { recursive: true, withFileTypes: true })).filter((e) => e.isFile());
+    expect(left).toEqual([]);
   });
 });

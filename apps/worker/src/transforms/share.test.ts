@@ -9,6 +9,7 @@ import type { TestExportContext } from '../../test/helpers/context.ts';
 import { makerNoteJpeg, p3Jpeg, PHONE_TAGS, PLACE_KEYS, png, quadrantJpeg, srgbJpeg, tagsOf, writeTags } from '../../test/helpers/share-fixtures.ts';
 import { endExiftool } from '../dates.ts';
 import { createShareTransformer, isTakenFormat, reasonKey, shareCopyArgs, ShareConfigSchema, shareTransformer } from './share.ts';
+import { derivedPath } from './paths.ts';
 
 let dir: string;
 let ctx: TestExportContext;
@@ -507,7 +508,10 @@ describe('outputs and failures', () => {
     const first = await copyOf(file);
     const second = await copyOf(file);
     expect(first.path).toBe(second.path);
-    expect(path.relative(ctx.workDir, first.path!).split(path.sep)).toEqual(['share-share-1', 'DCIM', '100CANON', 'JPG', 'original', 'IMG_0007.jpg']);
+    expect(first.path).toBe(derivedPath(ctx, 'share', 'share-1', { relpath: file.relpath }, '.jpg'));
+    // The folders hold upper-case letters (R775), so each carries a hash; the file keeps its own name.
+    const parts = path.relative(ctx.workDir, first.path!).split(path.sep);
+    expect([parts[0], parts.at(-3), parts.at(-1)]).toEqual(['share-share-1', 'original', 'IMG_0007.jpg']);
     expect(first.size).toBe((await stat(first.path!)).size);
   });
 
@@ -515,7 +519,8 @@ describe('outputs and failures', () => {
     const file = await photoAt('DCIM/100CANON/IMG_0007.JPG', await srgbJpeg());
     const fromOriginal = await copyOf(file);
     const fromDerived = await copyOf({ ...file, variant: 'share' });
-    expect(path.relative(ctx.workDir, fromDerived.path!).split(path.sep)).toEqual(['share-share-1', 'DCIM', '100CANON', 'JPG', 'share', 'IMG_0007.jpg']);
+    expect(fromDerived.path).toBe(derivedPath(ctx, 'share', 'share-1', { relpath: file.relpath, variant: 'share' }, '.jpg'));
+    expect(path.relative(ctx.workDir, fromDerived.path!).split(path.sep).at(-3)).toBe('share');
     expect(fromDerived.path).not.toBe(fromOriginal.path);
   });
 
@@ -547,7 +552,7 @@ describe('outputs and failures', () => {
       })(),
     ).rejects.toThrow('exiftool broke');
     expect(seen).toHaveLength(1);
-    const expected = path.join(ctx.workDir, 'share-share-1', 'DCIM', 'JPG', 'original', 'IMG_0010.jpg');
+    const expected = derivedPath(ctx, 'share', 'share-1', { relpath: 'DCIM/IMG_0010.JPG' }, '.jpg');
     await expect(stat(expected)).rejects.toThrow();
   });
 
@@ -576,7 +581,7 @@ describe('outputs and failures', () => {
       expect(ctx.cancelled()).toBe(true);
     }
     expect(seen.map((f) => f.path)).toEqual([file.path]);
-    await expect(stat(path.join(ctx.workDir, 'share-share-1', 'DCIM', 'JPG', 'original', 'IMG_0012.jpg'))).rejects.toThrow();
+    await expect(stat(derivedPath(ctx, 'share', 'share-1', { relpath: 'DCIM/IMG_0012.JPG' }, '.jpg'))).rejects.toThrow();
   });
 
   it('reports the file size once as progress', async () => {

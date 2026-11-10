@@ -26,6 +26,7 @@ import type { QueuedJob } from './jobs.ts';
 import {
   INTERRUPTED,
   cleanWorkDirs,
+  sweepAliasFolders,
   failUnfinished,
   markInterruptedJobs,
   pruneJobLog,
@@ -217,6 +218,8 @@ async function recover(
     await sweepPartFiles(folderRoots(app.exporters), log);
   }
   await cleanWorkDirs(configDir);
+  const aliases = await sweepAliasFolders(configDir, log);
+  if (aliases > 0) log(`${aliases} stale exiftool alias folders removed`);
   const pruned = pruneJobLog(db);
   if (pruned > 0) log(`${pruned} job log lines older than 90 days pruned`);
   // Settled first: the notifications dispatched after this start with deliveries of their own.

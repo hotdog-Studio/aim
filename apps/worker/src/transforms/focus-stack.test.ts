@@ -12,6 +12,7 @@ import { alignArgs, createFocusStackTransformer, enfuseArgs, FocusStackConfigSch
 import type { FocusStackDeps } from './focus-stack.ts';
 import { formGroups } from './groups.ts';
 import { copyArgs } from './hdr.ts';
+import { derivedPath } from './paths.ts';
 
 const config = (given: Record<string, unknown> = {}) => FocusStackConfigSchema.parse(given);
 
@@ -128,8 +129,8 @@ async function run(transformer: Transformer, group: MediaFile[]): Promise<Array<
 
 const make = (given: Record<string, unknown> = {}, instance = 'fs-1'): Transformer => createFocusStackTransformer(deps).create(instance, config(given));
 
-const workOf = (...parts: string[]): string => path.join(ctx.workDir, 'focus-stack-fs-1', ...parts);
-const outDirOf = (): string => workOf('DCIM', '100OLYMP', 'JPG', 'original');
+/** The folder the first shot's stack goes in (its own stem folder, R775). */
+const outDirOf = (): string => path.dirname(derivedPath(ctx, 'focus-stack', 'fs-1', { relpath: 'DCIM/100OLYMP/P0001.JPG' }, '.stacked.jpg'));
 
 beforeEach(async () => {
   dir = await mkdtemp(path.join(os.tmpdir(), 'aim-focus-stack-'));
@@ -168,7 +169,7 @@ describe('focus-stack transformer', () => {
     expect(out).toHaveLength(5);
     const stacked = out[4]!;
     expect(stacked).toMatchObject({ relpath: 'DCIM/100OLYMP/P0001.stacked.jpg', variant: 'stacked', kind: 'photo', taken: group[0]!.taken, taken_at: group[0]!.taken_at });
-    expect(stacked.path).toBe(workOf('DCIM', '100OLYMP', 'JPG', 'original', 'P0001.stacked.jpg'));
+    expect(stacked.path).toBe(derivedPath(ctx, 'focus-stack', 'fs-1', { relpath: 'DCIM/100OLYMP/P0001.JPG' }, '.stacked.jpg'));
     expect(await readFile(stacked.path!, 'utf8')).toBe('stacked');
     expect(stacked.size).toBe('stacked'.length);
   });
@@ -253,7 +254,7 @@ describe('focus-stack transformer', () => {
     const stacked = out.at(-1)!;
     expect(out.slice(0, -1).map((f) => f.path)).toEqual(jpegs.map((f) => f.path));
     expect(stacked.relpath).toBe('DCIM/100OLYMP/P0001.stacked.jpg');
-    expect(stacked.path).toBe(workOf('DCIM', '100OLYMP', 'ORF', 'original', 'P0001.stacked.jpg'));
+    expect(stacked.path).toBe(derivedPath(ctx, 'focus-stack', 'fs-1', { relpath: 'DCIM/100OLYMP/P0001.ORF' }, '.stacked.jpg'));
     expect(written[0]!.args[1]).toBe(group[0]!.path);
   });
 

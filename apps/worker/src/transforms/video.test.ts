@@ -10,6 +10,7 @@ import type { TestExportContext } from '../../test/helpers/context.ts';
 import { createVideoTransformer, videoTransformer, VideoConfigSchema } from './video.ts';
 import { canCopyVideo, ffmpegArgs, filterPathOf, HDR_CHAIN, HDR_FALLBACK_CHAIN, isRawVideo, parseProbe, QUALITIES, RENDER_NODE } from './video-args.ts';
 import type { ArgsInput, VideoInfo } from './video-args.ts';
+import { derivedPath } from './paths.ts';
 
 /** One ffprobe answer: an H.264 1080p30 clip with stereo AAC, changed by `over`. */
 function probeJson(over: { video?: Record<string, unknown>; audio?: Record<string, unknown> | null; format?: Record<string, unknown>; extra?: unknown[] } = {}): string {
@@ -312,7 +313,7 @@ describe('video transformer', () => {
     const [original, proxy] = await run(make(), file);
     expect(original!.path).toBe(file.path);
     expect(proxy).toMatchObject({ relpath: file.relpath, variant: 'proxy', kind: 'video' });
-    expect(proxy!.path).toBe(path.join(ctx.workDir, 'video-video-1', 'DCIM', '100', 'MP4', 'original', 'C0001.mp4'));
+    expect(proxy!.path).toBe(derivedPath(ctx, 'video', 'video-1', { relpath: 'DCIM/100/C0001.MP4' }, '.mp4'));
     expect((await stat(proxy!.path!)).size).toBe(proxy!.size);
     expect(encodes()).toHaveLength(1);
     expect(encodes()[0]!.args.at(-1)).toBe(proxy!.path);
@@ -322,7 +323,7 @@ describe('video transformer', () => {
     const file = await clip('DCIM/100/C0001.MP4');
     const [, fromOriginal] = await run(make(), file);
     const [, fromDerived] = await run(make(), { ...file, variant: 'mp4' });
-    expect(fromDerived!.path).toBe(path.join(ctx.workDir, 'video-video-1', 'DCIM', '100', 'MP4', 'mp4', 'C0001.mp4'));
+    expect(fromDerived!.path).toBe(derivedPath(ctx, 'video', 'video-1', { relpath: 'DCIM/100/C0001.MP4', variant: 'mp4' }, '.mp4'));
     expect(fromDerived!.path).not.toBe(fromOriginal!.path);
   });
 
@@ -392,7 +393,7 @@ describe('video transformer', () => {
       throw new SysError('ffmpeg', call.args, 1, 'Invalid data found');
     };
     const file = await clip('DCIM/100/C0001.MP4');
-    const target = path.join(ctx.workDir, 'video-video-1', 'DCIM', '100', 'MP4', 'original', 'C0001.mp4');
+    const target = derivedPath(ctx, 'video', 'video-1', { relpath: 'DCIM/100/C0001.MP4' }, '.mp4');
     await expect(run(make(), file)).rejects.toThrow('ffmpeg exited with code 1: Invalid data found');
     await expect(stat(target)).rejects.toThrow();
   });

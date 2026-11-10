@@ -12,6 +12,7 @@ import { setStreamRunner, SysError } from '../sys.ts';
 import type { StreamOptions, StreamResult } from '../sys.ts';
 import { formGroups } from './groups.ts';
 import { concatList, containerTagsOf, ffmpegArgs, framesOf, scaleFilter, TimelapseConfigSchema, timelapseTransformer } from './timelapse.ts';
+import { derivedPath } from './paths.ts';
 
 const config = (given: Record<string, unknown> = {}) => TimelapseConfigSchema.parse(given);
 
@@ -254,7 +255,7 @@ describe('timelapse transformer', () => {
       taken: group[0]!.taken,
       taken_at: group[0]!.taken_at,
     });
-    expect(video.path).toBe(path.join(ctx.workDir, 'timelapse-tl-1', 'DCIM', '100CANON', 'JPG', 'original', 'IMG_0001.timelapse.mp4'));
+    expect(video.path).toBe(derivedPath(ctx, 'timelapse', 'tl-1', { relpath: 'DCIM/100CANON/IMG_0001.JPG' }, '.timelapse.mp4'));
     expect(video.size).toBe('mp4 bytes'.length);
     expect(await readFile(video.path!, 'utf8')).toBe('mp4 bytes');
   });
@@ -370,7 +371,7 @@ describe('timelapse transformer', () => {
       (await run(make(), c)).at(-1)!.path,
     ];
     expect(new Set(paths).size).toBe(4);
-    expect(paths[3]).toBe(path.join(ctx.workDir, 'timelapse-tl-1', 'DCIM', '100CANON', 'JPG', 'stamped', 'IMG_0001.timelapse.mp4'));
+    expect(paths[3]).toBe(derivedPath(ctx, 'timelapse', 'tl-1', { relpath: 'DCIM/100CANON/IMG_0001.JPG', variant: 'stamped' }, '.timelapse.mp4'));
   });
 
   it('removes the half-written video and the list when ffmpeg fails, and says why', async () => {
@@ -380,7 +381,7 @@ describe('timelapse transformer', () => {
     };
     const group = await frames(30);
     await expect(run(make(), group)).rejects.toThrow(/ffmpeg exited with code 1: Invalid data found/);
-    const out = path.join(ctx.workDir, 'timelapse-tl-1', 'DCIM', '100CANON', 'JPG', 'original', 'IMG_0001.timelapse.mp4');
+    const out = derivedPath(ctx, 'timelapse', 'tl-1', { relpath: 'DCIM/100CANON/IMG_0001.JPG' }, '.timelapse.mp4');
     await expect(stat(out)).rejects.toThrow();
     await expect(stat(out.replace(/\.mp4$/, '.txt'))).rejects.toThrow();
   });

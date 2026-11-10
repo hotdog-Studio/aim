@@ -246,7 +246,8 @@ describe.skipIf(!HAS_HUGIN)('the focus stack against the real align_image_stack 
     const { stacked, ctx } = await stackOf(await group(made.files));
     expect(stacked).toBeUndefined();
     expect(ctx.logs.some((l) => l.includes('left as they are: align_image_stack exited with code'))).toBe(true);
-    const work = path.join(ctx.workDir, 'focus-stack-lane', 'DCIM', '100OLYMP', 'JPG', 'original');
-    expect(await readdir(work)).toEqual([]);
+    // Nothing is left under the instance's work folder (each upper-case stem has a folder of its own, R775).
+    const left = (await readdir(path.join(ctx.workDir, 'focus-stack-lane'), { recursive: true, withFileTypes: true })).filter((e) => e.isFile());
+    expect(left).toEqual([]);
   });
 });

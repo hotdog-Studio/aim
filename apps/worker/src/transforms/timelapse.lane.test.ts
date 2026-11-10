@@ -9,6 +9,7 @@ import type { TestExportContext } from '../../test/helpers/context.ts';
 import { endExiftool, readDates } from '../dates.ts';
 import { commandExists } from '../sys.ts';
 import { timelapseTransformer } from './timelapse.ts';
+import { derivedPath } from './paths.ts';
 
 /**
  * The timelapse against the real ffmpeg (Debian's 5.1, the image's own). It runs where ffmpeg is (preflight:linux installs it
@@ -137,6 +138,6 @@ describe.skipIf(!HAS_FFMPEG)('the timelapse transform against the real ffmpeg', 
         for await (const out of transformer.transform(frames, ctx)) void out;
       })(),
     ).rejects.toThrow(/ENOENT|no such file/i);
-    await expect(stat(path.join(ctx.workDir, 'timelapse-lane', 'DCIM', '100CANON', 'JPG', 'original', 'IMG_0001.timelapse.mp4'))).rejects.toThrow();
+    await expect(stat(derivedPath(ctx, 'timelapse', 'lane', { relpath: 'DCIM/100CANON/IMG_0001.JPG' }, '.timelapse.mp4'))).rejects.toThrow();
   });
 });

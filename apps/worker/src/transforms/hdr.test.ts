@@ -11,6 +11,7 @@ import type { StreamOptions, StreamResult } from '../sys.ts';
 import { formGroups } from './groups.ts';
 import { alignArgs, copyArgs, createHdrTransformer, enfuseArgs, HdrConfigSchema, hdrTransformer } from './hdr.ts';
 import type { HdrDeps } from './hdr.ts';
+import { derivedPath } from './paths.ts';
 
 const config = (given: Record<string, unknown> = {}) => HdrConfigSchema.parse(given);
 
@@ -129,7 +130,8 @@ async function run(transformer: Transformer, group: MediaFile[]): Promise<Array<
 
 const make = (given: Record<string, unknown> = {}, instance = 'hdr-1'): Transformer => createHdrTransformer(deps).create(instance, config(given));
 
-const workOf = (...parts: string[]): string => path.join(ctx.workDir, 'hdr-hdr-1', ...parts);
+/** The folder the first shot's merge goes in (its own stem folder, R775). */
+const outDirOf = (): string => path.dirname(derivedPath(ctx, 'hdr', 'hdr-1', { relpath: 'DCIM/100CANON/IMG_0001.JPG' }, '.hdr.jpg'));
 
 beforeEach(async () => {
   dir = await mkdtemp(path.join(os.tmpdir(), 'aim-hdr-'));
@@ -168,7 +170,7 @@ describe('hdr transformer', () => {
     expect(out).toHaveLength(4);
     const merged = out[3]!;
     expect(merged).toMatchObject({ relpath: 'DCIM/100CANON/IMG_0001.hdr.jpg', variant: 'hdr', kind: 'photo', taken: group[0]!.taken, taken_at: group[0]!.taken_at });
-    expect(merged.path).toBe(workOf('DCIM', '100CANON', 'JPG', 'original', 'IMG_0001.hdr.jpg'));
+    expect(merged.path).toBe(derivedPath(ctx, 'hdr', 'hdr-1', { relpath: 'DCIM/100CANON/IMG_0001.JPG' }, '.hdr.jpg'));
     expect(await readFile(merged.path!, 'utf8')).toBe('merged');
     expect(merged.size).toBe('merged'.length);
   });
@@ -258,7 +260,7 @@ describe('hdr transformer', () => {
     // The JPEG of the first pair was used, not its RAW; the merge is still the first file's (the RAW's) and named after it.
     expect(out.slice(0, -1).map((f) => f.path)).toEqual(jpegs.map((f) => f.path));
     expect(merged.relpath).toBe('DCIM/100CANON/IMG_0001.hdr.jpg');
-    expect(merged.path).toBe(workOf('DCIM', '100CANON', 'CR3', 'original', 'IMG_0001.hdr.jpg'));
+    expect(merged.path).toBe(derivedPath(ctx, 'hdr', 'hdr-1', { relpath: 'DCIM/100CANON/IMG_0001.CR3' }, '.hdr.jpg'));
     expect(written[0]!.args[1]).toBe(group[0]!.path);
   });
 
@@ -283,7 +285,7 @@ describe('hdr transformer', () => {
     expect(calls).toEqual([]);
     expect(ctx.logs).toEqual([expect.stringMatching(/^info: HDR merge: DCIM\/100CANON\/IMG_0001\.JPG and 2 more are left as they are: DCIM\/100CANON\/IMG_0002\.CR3 gives no picture/)]);
     expect(ctx.progressCalls.reduce((sum, [bytes]) => sum + bytes, 0)).toBe(group.reduce((sum, f) => sum + f.size, 0));
-    await expect(readdir(workOf('DCIM', '100CANON', 'JPG', 'original'))).resolves.toEqual([]);
+    await expect(readdir(outDirOf())).resolves.toEqual([]);
   });
 
   it('leaves a bracket the camera says is bigger than what is here, an incomplete one, alone', async () => {
@@ -347,7 +349,7 @@ describe('hdr transformer', () => {
     expect(calls.map((c) => c.cmd)).toEqual(['align_image_stack']);
     expect(ctx.logs).toHaveLength(1);
     expect(ctx.logs[0]).toMatch(/left as they are: align_image_stack exited with code 1: Error: could not find any control points/);
-    await expect(readdir(workOf('DCIM', '100CANON', 'JPG', 'original'))).resolves.toEqual([]);
+    await expect(readdir(outDirOf())).resolves.toEqual([]);
   });
 
   it('treats an alignment that ran out of time as one that failed', async () => {
@@ -390,7 +392,7 @@ describe('hdr transformer', () => {
       })(),
     ).rejects.toThrow(/enfuse exited with code 1: enfuse: error: unsupported image/);
     expect(out).toHaveLength(0);
-    await expect(readdir(workOf('DCIM', '100CANON', 'JPG', 'original'))).resolves.toEqual([]);
+    await expect(readdir(outDirOf())).resolves.toEqual([]);
   });
 
   it('fails the bracket when a tool is missing, saying so', async () => {
@@ -398,7 +400,7 @@ describe('hdr transformer', () => {
       throw new Error(`${call.cmd} not found`);
     };
     await expect(run(make(), await bracket(3))).rejects.toThrow('align_image_stack not found');
-    await expect(readdir(workOf('DCIM', '100CANON', 'JPG', 'original'))).resolves.toEqual([]);
+    await expect(readdir(outDirOf())).resolves.toEqual([]);
   });
 
   it('fails the bracket when a shot is gone, without running a tool', async () => {
@@ -421,7 +423,7 @@ describe('hdr transformer', () => {
       })(),
     ).rejects.toThrow(/cancelled/);
     expect(out).toHaveLength(0);
-    await expect(readdir(workOf('DCIM', '100CANON', 'JPG', 'original'))).resolves.toEqual([]);
+    await expect(readdir(outDirOf())).resolves.toEqual([]);
   });
 
   it('hands back no merge, and removes it, when the job is cancelled as the merge finishes', async () => {
@@ -432,7 +434,7 @@ describe('hdr transformer', () => {
     };
     const out = await run(make(), await bracket(3));
     expect(out.every((f) => f.variant === undefined)).toBe(true);
-    await expect(readdir(workOf('DCIM', '100CANON', 'JPG', 'original'))).resolves.toEqual([]);
+    await expect(readdir(outDirOf())).resolves.toEqual([]);
   });
 
   it('makes nothing when the job was cancelled before it started', async () => {

@@ -31,6 +31,7 @@ import {
 } from './panorama.ts';
 import type { PanoramaDeps } from './panorama.ts';
 import { runTransforms } from './stage.ts';
+import { derivedPath } from './paths.ts';
 
 const config = (given: Record<string, unknown> = {}) => PanoramaConfigSchema.parse(given);
 
@@ -236,8 +237,8 @@ async function run(transformer: Transformer, group: MediaFile[]): Promise<Array<
 const make = (given: Record<string, unknown> = {}, instance = 'pano-1', group?: ResolvedGroup): Transformer =>
   createPanoramaTransformer(deps).create(instance, config(given), group);
 
-const workOf = (...parts: string[]): string => path.join(ctx.workDir, 'panorama-pano-1', ...parts);
-const outputDirOf = (): string => workOf('DCIM', '100CANON', 'JPG', 'original');
+/** The folder the first picture's panorama goes in (its own stem folder, R775). */
+const outputDirOf = (): string => path.dirname(derivedPath(ctx, 'panorama', 'pano-1', { relpath: 'DCIM/100CANON/IMG_0001.JPG' }, '.panorama.jpg'));
 
 beforeEach(async () => {
   dir = await mkdtemp(path.join(os.tmpdir(), 'aim-panorama-'));
@@ -277,7 +278,7 @@ describe('panorama transformer', () => {
     expect(out).toHaveLength(4);
     const stitched = out[3]!;
     expect(stitched).toMatchObject({ relpath: 'DCIM/100CANON/IMG_0001.panorama.jpg', variant: 'panorama', kind: 'photo', taken: group[0]!.taken, taken_at: group[0]!.taken_at });
-    expect(stitched.path).toBe(workOf('DCIM', '100CANON', 'JPG', 'original', 'IMG_0001.panorama.jpg'));
+    expect(stitched.path).toBe(derivedPath(ctx, 'panorama', 'pano-1', { relpath: 'DCIM/100CANON/IMG_0001.JPG' }, '.panorama.jpg'));
     expect(await readFile(stitched.path!, 'utf8')).toBe('a stub panorama');
     expect(stitched.size).toBe('a stub panorama'.length);
   });
@@ -367,7 +368,7 @@ describe('panorama transformer', () => {
     const out = await run(make(), group);
     expect(out.slice(0, -1).map((f) => f.path)).toEqual(jpegs.map((f) => f.path));
     expect(out.at(-1)!.relpath).toBe('DCIM/100CANON/IMG_0001.panorama.jpg');
-    expect(out.at(-1)!.path).toBe(workOf('DCIM', '100CANON', 'CR3', 'original', 'IMG_0001.panorama.jpg'));
+    expect(out.at(-1)!.path).toBe(derivedPath(ctx, 'panorama', 'pano-1', { relpath: 'DCIM/100CANON/IMG_0001.CR3' }, '.panorama.jpg'));
     expect(written[0]!.args[1]).toBe(group[0]!.path);
   });
 
