@@ -1,13 +1,12 @@
 import { publicUrl } from './env.ts';
 
 // With the login off (AIM_AUTH=off, or an empty AIM_USERNAME) every request is the anonymous session
-// and its CSRF token is the public constant `off`, so the only thing that keeps a web page the owner
-// visits from driving AIM is the request's own Host and Origin (D9, C5-07): a DNS-rebinding page
-// arrives with the attacker's host name, a cross-site form with a foreign Origin.
+// and its CSRF token is the public constant `off`, so what keeps a web page the owner visits from
+// driving AIM is the request itself (D9, D45, C5-07): a mutation's Origin must be the app's own, and
+// with AIM_PUBLIC_URL set the Host must be its host too (a DNS-rebinding page arrives with the
+// attacker's host name).
 
-const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
-
-/** AIM_PUBLIC_URL as a URL; undefined when unset or not a URL (then the localhost rule applies). */
+/** AIM_PUBLIC_URL as a URL; undefined when unset or not a URL (then it counts as unset). */
 function publicOrigin(): URL | undefined {
   const raw = publicUrl();
   if (raw === undefined) return undefined;
@@ -18,28 +17,22 @@ function publicOrigin(): URL | undefined {
   }
 }
 
-/** The host name of a `Host` header or URL host, lower-cased and without its port; `[::1]` keeps its brackets. */
-function hostnameOf(host: string): string {
-  const lower = host.toLowerCase();
-  const end = lower.startsWith('[') ? lower.indexOf(']') + 1 : lower.indexOf(':');
-  return end > 0 ? lower.slice(0, end) : lower;
-}
-
 /**
- * Whether a request's `Host` may reach the app with the login off: AIM_PUBLIC_URL's host (with its
- * port when it has one), or, with that unset, `localhost`, `127.0.0.1` or `[::1]` on any port.
+ * Whether a request's `Host` may reach the app with the login off. With AIM_PUBLIC_URL set only its
+ * host (with its port when it has one); unset, any host (D45: a LAN address or a name behind a
+ * proxy is the owner's own, and the mutation rule below carries the cross-site defence).
  */
 export function hostAllowed(host: string): boolean {
   const expected = publicOrigin();
-  if (expected !== undefined) return host.toLowerCase() === expected.host;
-  return LOCAL_HOSTNAMES.has(hostnameOf(host));
+  return expected === undefined || host.toLowerCase() === expected.host;
 }
 
 /**
- * Whether a mutating request's `Origin` is the accepted origin: AIM_PUBLIC_URL's own origin, or,
- * with that unset, a localhost origin on any port. A missing or `null` Origin is refused.
+ * Whether a mutating request's `Origin` is the accepted origin: with AIM_PUBLIC_URL set, its own
+ * origin; unset, an http(s) origin whose host:port equals the request's `Host` (same-origin). A
+ * missing or `null` Origin is refused.
  */
-export function originAllowed(origin: string | null): boolean {
+export function originAllowed(origin: string | null, host: string): boolean {
   if (!origin) return false;
   let url: URL;
   try {
@@ -50,5 +43,5 @@ export function originAllowed(origin: string | null): boolean {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
   const expected = publicOrigin();
   if (expected !== undefined) return url.origin === expected.origin;
-  return LOCAL_HOSTNAMES.has(hostnameOf(url.host));
+  return url.host === host.toLowerCase();
 }

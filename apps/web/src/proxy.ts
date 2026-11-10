@@ -4,8 +4,8 @@ import { authDisabled } from './server/env.ts';
 import { hostAllowed } from './server/host-guard.ts';
 
 // Cookie presence only: validity is checked by requireSession / requireSessionRSC, never here.
-// With the login off the page's Host must be the accepted one (D9, C5-07; the API routes check it in
-// requireSession), so a DNS-rebinding page cannot read AIM's pages either.
+// With the login off and AIM_PUBLIC_URL set, the page's Host must be its host (D9, D45, C5-07; the API
+// routes check it in requireSession), so a DNS-rebinding page cannot read AIM's pages either.
 export function proxy(req: NextRequest): NextResponse {
   if (authDisabled()) {
     const host = req.headers.get('host') ?? req.nextUrl.host;

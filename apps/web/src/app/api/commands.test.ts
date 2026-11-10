@@ -199,7 +199,8 @@ describe('command routes', () => {
       expect(await res.json()).toEqual({ error: 'Origin not allowed' });
     }
     expect(s.calls).toEqual([]);
-    expect((await send('http://localhost:8090')).status).toBe(202);
+    expect((await send('http://localhost:8090')).status).toBe(403); // the Host is localhost, not localhost:8090
+    expect((await send('http://localhost')).status).toBe(202);
   });
 
   it('sends the slid session its refresh cookie on an error answer too', async () => {

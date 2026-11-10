@@ -135,24 +135,23 @@ describe('readJson', () => {
     const withType = (type: string | undefined, body = '{"name":"nas"}') =>
       new Request('http://localhost/api/x', { method: 'POST', body, headers: type ? { 'content-type': type } : {} });
 
-    it('answers 415 unless the type is application/json, before the body is read', async () => {
+    it('answers 415 for a body with bytes unless the type is application/json, and stops reading it', async () => {
       for (const type of ['text/plain', 'text/plain;charset=UTF-8', 'application/x-www-form-urlencoded', 'multipart/form-data; boundary=x', 'application/jsonx', 'application/json-seq']) {
-        const req = withType(type);
-        const err = await readJson(req, Body).catch((e: unknown) => e);
+        const err = await readJson(withType(type), Body).catch((e: unknown) => e);
         expect(err, type).toBeInstanceOf(HttpError);
         expect(err, type).toMatchObject({ status: 415, message: 'Content-Type must be application/json' });
-        expect(req.bodyUsed, type).toBe(false);
       }
     });
 
-    it('answers 415 for a body with no Content-Type at all', async () => {
+    it('answers 415 for a body with bytes and no Content-Type at all, without reading an endless one', async () => {
       // A string body gets text/plain from fetch; a stream body has none.
       const req = withType(undefined);
       expect(req.headers.get('content-type')).toBe('text/plain;charset=UTF-8');
       await expect(readJson(req, Body)).rejects.toMatchObject({ status: 415 });
-      const { req: streamed } = endless();
+      const { req: streamed, pulled } = endless();
       streamed.headers.delete('content-type');
       await expect(readJson(streamed, Body)).rejects.toMatchObject({ status: 415 });
+      expect(pulled()).toBeLessThanOrEqual(2);
     });
 
     it('accepts parameters and any letter case', async () => {
@@ -167,12 +166,35 @@ describe('readJson', () => {
       expect(await res.json()).toEqual({ error: 'Content-Type must be application/json' });
     });
 
-    it('has nothing to type-check in a request with no body: {} when optional, else the 400 for an empty body', async () => {
+    // R759: an empty body has no type to check, whatever the Content-Type says (or does not).
+    describe('an empty body', () => {
       const Optional = z.object({ exporters: z.array(z.string()).optional() });
-      const bodiless = new Request('http://localhost/api/x', { method: 'POST' });
-      await expect(readJson(bodiless, Optional, { optional: true })).resolves.toEqual({});
-      await expect(readJson(withType('text/plain', '{}'), Optional, { optional: true })).rejects.toMatchObject({ status: 415 });
-      await expect(readJson(bodiless, Body)).rejects.toMatchObject({ status: 400, message: 'Invalid JSON body' });
+      const emptyStream = (type?: string) =>
+        new Request('http://localhost/api/x', {
+          method: 'POST',
+          body: new ReadableStream<Uint8Array>({ start: (c) => c.close() }),
+          headers: type ? { 'content-type': type } : {},
+          duplex: 'half',
+        } as RequestInit);
+      const bodiless = (type?: string) =>
+        new Request('http://localhost/api/x', { method: 'POST', headers: type ? { 'content-type': type } : {} });
+      const emptyString = (type?: string) => withType(type, '');
+
+      it('is {} for an optional route with no Content-Type, or any other', async () => {
+        for (const req of [bodiless(), bodiless('text/plain'), emptyStream(), emptyStream('text/plain'), emptyString(), emptyString('application/x-www-form-urlencoded'), emptyString('application/json')]) {
+          await expect(readJson(req, Optional, { optional: true })).resolves.toEqual({});
+        }
+      });
+
+      it('is the 400 for a required body, never a 415, with no Content-Type or any other', async () => {
+        for (const req of [bodiless(), bodiless('text/plain'), emptyStream(), emptyStream('text/plain'), emptyString('text/plain')]) {
+          await expect(readJson(req, Body)).rejects.toMatchObject({ status: 400, message: 'Invalid JSON body' });
+        }
+      });
+
+      it('still 415s the moment a byte arrives on a non-JSON stream', async () => {
+        await expect(readJson(withType('text/plain', '{}'), Optional, { optional: true })).rejects.toMatchObject({ status: 415 });
+      });
     });
   });
 

@@ -353,32 +353,46 @@ describe('requireSession', () => {
   describe('with the login off', () => {
     const at = (url: string, init: RequestInit = {}) => new Request(url, init);
 
-    it.each([
+    const login = [
       ['AIM_AUTH=off', { AIM_AUTH: 'off' }],
       ['an empty AIM_USERNAME', { AIM_USERNAME: '' }],
-    ])('answers 403 for a Host that is not localhost, with %s', async (_name, env) => {
+    ] as const;
+
+    it.each(login)('accepts any Host when AIM_PUBLIC_URL is unset, with %s (D45)', async (_name, env) => {
       for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v);
       vi.stubEnv('AIM_PUBLIC_URL', '');
-      for (const host of ['192.168.1.20:8090', 'rebind.evil.example']) {
+      for (const host of ['nas.lan:8090', '192.168.1.20:8090', 'localhost:8000']) {
         const req = at('http://localhost/api/x', { headers: { host } });
-        await expect(requireSession(req), host).rejects.toMatchObject({ status: 403, message: 'Host not allowed' });
+        expect((await requireSession(req)).user.username, host).toBe('anonymous');
       }
-      const ok = at('http://localhost/api/x', { headers: { host: 'localhost:8000' } });
-      expect((await requireSession(ok)).user.username).toBe('anonymous');
+    });
+
+    it.each(login)('refuses a cross-site POST and passes a same-origin one when AIM_PUBLIC_URL is unset, with %s (D45)', async (_name, env) => {
+      for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v);
+      vi.stubEnv('AIM_PUBLIC_URL', '');
+      const post = (origin?: string) =>
+        at('http://localhost/api/x', { method: 'POST', headers: { host: 'nas.lan:8090', ...(origin ? { origin } : {}) } });
+      for (const origin of [undefined, 'null', 'http://evil.example', 'http://nas.lan', 'http://localhost:8090']) {
+        await expect(requireSession(post(origin)), String(origin)).rejects.toMatchObject({ status: 403, message: 'Origin not allowed' });
+      }
+      await expect(requireSession(post('http://nas.lan:8090'))).resolves.toMatchObject({ csrf: 'off' });
     });
 
     it("takes the Host from the request URL when there is no Host header (Request objects in tests, HTTP/1.0)", async () => {
       vi.stubEnv('AIM_AUTH', 'off');
       vi.stubEnv('AIM_PUBLIC_URL', '');
-      await expect(requireSession(at('http://192.168.1.20:8090/api/x'))).rejects.toMatchObject({ status: 403 });
-      await expect(requireSession(at('http://127.0.0.1:8090/api/x'))).resolves.toMatchObject({ csrf: 'off' });
+      const post = (origin: string) => at('http://nas.lan:8090/api/x', { method: 'POST', headers: { origin } });
+      await expect(requireSession(post('http://nas.lan:8090'))).resolves.toMatchObject({ csrf: 'off' });
+      await expect(requireSession(post('http://evil.example'))).rejects.toMatchObject({ status: 403 });
     });
 
-    it("accepts only AIM_PUBLIC_URL's host when it is set", async () => {
+    it("accepts only AIM_PUBLIC_URL's host when it is set, answering 403 to a foreign Host", async () => {
       vi.stubEnv('AIM_AUTH', 'off');
       vi.stubEnv('AIM_PUBLIC_URL', 'http://192.168.1.20:8090');
       await expect(requireSession(at('http://x/api/x', { headers: { host: '192.168.1.20:8090' } }))).resolves.toBeDefined();
-      await expect(requireSession(at('http://x/api/x', { headers: { host: 'localhost:8090' } }))).rejects.toMatchObject({ status: 403 });
+      for (const host of ['localhost:8090', 'nas.lan:8090']) {
+        await expect(requireSession(at('http://x/api/x', { headers: { host } }))).rejects.toMatchObject({ status: 403, message: 'Host not allowed' });
+      }
     });
 
     it('refuses a mutation whose Origin is missing or foreign, and passes GET, HEAD and OPTIONS without one', async () => {
@@ -397,15 +411,6 @@ describe('requireSession', () => {
       for (const method of ['GET', 'HEAD', 'OPTIONS']) {
         await expect(requireSession(at('https://aim.example.com/api/x', { method, headers: headers() }))).resolves.toBeDefined();
       }
-    });
-
-    it('accepts a localhost Origin on a mutation when AIM_PUBLIC_URL is unset', async () => {
-      vi.stubEnv('AIM_AUTH', 'off');
-      vi.stubEnv('AIM_PUBLIC_URL', '');
-      const post = (origin: string) =>
-        at('http://localhost:8000/api/x', { method: 'POST', headers: { host: 'localhost:8000', origin } });
-      await expect(requireSession(post('http://localhost:8000'))).resolves.toBeDefined();
-      await expect(requireSession(post('http://evil.example'))).rejects.toMatchObject({ status: 403 });
     });
 
     it('is not applied when the login is on', async () => {

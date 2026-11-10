@@ -167,14 +167,16 @@ export function anonymousSession(): SessionInfo {
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 /**
- * With the login off (D9, R750, C5-07) every request is the anonymous session, so the request itself
- * must say it is meant for this app: its Host is AIM_PUBLIC_URL's host (localhost when unset), and a
- * mutation also carries an Origin that is the accepted origin. A DNS-rebinding page and a cross-site
- * form fail one of the two. A request with no Host header is judged by its URL's host.
+ * With the login off (D9, D45, R750, C5-07) every request is the anonymous session, so the request
+ * itself must say it is meant for this app. A mutation carries an Origin that is the app's own: with
+ * AIM_PUBLIC_URL unset the Origin's host:port equals the request's Host (same-origin), so a
+ * cross-site form or a rebinding page fails; with it set the Host is its host and the Origin its
+ * origin. A request with no Host header is judged by its URL's host.
  */
 function requireLoginOffOrigin(req: Request): void {
-  if (!hostAllowed(req.headers.get('host') ?? new URL(req.url).host)) throw new HttpError(403, 'Host not allowed');
-  if (!SAFE_METHODS.has(req.method.toUpperCase()) && !originAllowed(req.headers.get('origin'))) {
+  const host = req.headers.get('host') ?? new URL(req.url).host;
+  if (!hostAllowed(host)) throw new HttpError(403, 'Host not allowed');
+  if (!SAFE_METHODS.has(req.method.toUpperCase()) && !originAllowed(req.headers.get('origin'), host)) {
     throw new HttpError(403, 'Origin not allowed');
   }
 }

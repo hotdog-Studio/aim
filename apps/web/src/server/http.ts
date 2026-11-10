@@ -83,15 +83,20 @@ async function readChunk(reader: ReadableStreamDefaultReader<Uint8Array>): Promi
 
 /**
  * The body as text, read no further than `maxBytes`: a larger declared Content-Length is
- * refused before reading, a longer stream as soon as it passes the cap.
+ * refused before reading, a longer stream as soon as it passes the cap. Unless `json`, the first
+ * chunk that holds a byte is 415 (the stream is cancelled): an empty body has no type to check (R759).
  */
-async function readBodyText(req: Request, maxBytes: number): Promise<string> {
+async function readBodyText(req: Request, maxBytes: number, json: boolean): Promise<string> {
   if (Number(req.headers.get('content-length')) > maxBytes) throw tooLarge();
   if (req.body === null) return '';
   const reader = req.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
   for (let r = await readChunk(reader); !r.done; r = await readChunk(reader)) {
+    if (!json && r.value.byteLength > 0) {
+      await reader.cancel().catch(() => undefined);
+      throw new HttpError(415, 'Content-Type must be application/json');
+    }
     size += r.value.byteLength;
     if (size > maxBytes) {
       await reader.cancel().catch(() => undefined);
@@ -115,18 +120,16 @@ function isJson(req: Request): boolean {
 /**
  * Parses the JSON body (at most `maxBytes`, MAX_BODY_BYTES by default; the upload manifest routes
  * allow MAX_MANIFEST_BYTES) against `schema`; a schema failure throws the ZodError for `handle`.
- * With `optional`, an empty body parses as `{}`. The request must say `Content-Type: application/json`
- * (415 otherwise) unless there is no body at all (that is 400, or `{}` when `optional`).
+ * With `optional`, an empty body parses as `{}`. A body with bytes in it must come with
+ * `Content-Type: application/json` (415 otherwise); an empty one (no body, or a stream that reads zero
+ * bytes) is bodiless whatever its Content-Type: 400, or `{}` when `optional` (R759).
  */
 export async function readJson<T>(
   req: Request,
   schema: z.ZodType<T>,
   opts: { optional?: boolean; maxBytes?: number } = {},
 ): Promise<T> {
-  if (req.body !== null && !isJson(req)) {
-    throw new HttpError(415, 'Content-Type must be application/json');
-  }
-  const text = await readBodyText(req, opts.maxBytes ?? MAX_BODY_BYTES);
+  const text = await readBodyText(req, opts.maxBytes ?? MAX_BODY_BYTES, isJson(req));
   if (text === '' && opts.optional) return schema.parse({});
   let body: unknown;
   try {

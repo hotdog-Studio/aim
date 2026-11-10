@@ -27,22 +27,24 @@ describe('proxy', () => {
     expect(proxy(req()).status).toBe(200);
   });
 
-  // D9, R750, C5-07: a page asked for under another Host (a DNS-rebinding page, a LAN address nobody named) is refused.
+  // D9, D45, R750, C5-07: with AIM_PUBLIC_URL set, a page asked for under another Host (a DNS-rebinding page, a LAN address nobody named) is refused.
   it.each([
     ['AIM_AUTH=off', 'AIM_AUTH', 'off'],
     ['an empty AIM_USERNAME', 'AIM_USERNAME', ''],
-  ])('answers 403 for a foreign Host with %s, and passes the public one', async (_name, key, value) => {
+  ])('answers 403 for a foreign Host with %s once AIM_PUBLIC_URL is set, and passes any Host while it is unset', async (_name, key, value) => {
     vi.stubEnv(key, value);
-    vi.stubEnv('AIM_PUBLIC_URL', '');
     const at = (url: string, host?: string) => new NextRequest(url, host ? { headers: { host } } : {});
-    for (const foreign of [at('http://192.168.1.20:8090/library'), at('http://localhost/library', 'rebind.evil.example')]) {
+    vi.stubEnv('AIM_PUBLIC_URL', '');
+    for (const anyHost of [at('http://192.168.1.20:8090/library'), at('http://localhost/library', 'nas.lan:8090')]) {
+      expect(proxy(anyHost).status).toBe(200);
+    }
+    vi.stubEnv('AIM_PUBLIC_URL', 'http://192.168.1.20:8090');
+    expect(proxy(at('http://192.168.1.20:8090/library')).status).toBe(200);
+    for (const foreign of [at('http://localhost:8090/library'), at('http://localhost/library', 'rebind.evil.example')]) {
       const res = proxy(foreign);
       expect(res.status).toBe(403);
       expect(await res.text()).toBe('Host not allowed');
     }
-    vi.stubEnv('AIM_PUBLIC_URL', 'http://192.168.1.20:8090');
-    expect(proxy(at('http://192.168.1.20:8090/library')).status).toBe(200);
-    expect(proxy(at('http://localhost:8090/library')).status).toBe(403);
   });
 
   it('matches pages but not api, login, setup or assets', () => {
