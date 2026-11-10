@@ -41,6 +41,49 @@ export interface KeptFoldersApi {
   forget(folder: KeptFolder): Promise<void>;
 }
 
+type Notes = Pick<KeptFoldersOptions, 'onNote' | 'onLanded'>;
+
+/** Walks a kept folder's handle and picks what it holds; the user has already allowed the read. */
+async function pickFolder({ onNote, onLanded }: Notes, handle: DirectoryHandle, from: string | undefined, notKept = false): Promise<void> {
+  onNote(undefined);
+  let dropped: Dropped;
+  try {
+    dropped = await walkDirectoryHandle(handle);
+  } catch {
+    onNote(folderNotOpened(handle.name));
+    return;
+  }
+  const notes = [notKept ? folderNotKept(handle.name) : undefined, keptNoteOf(handle.name, dropped)].filter((n) => n !== undefined);
+  onLanded(dropped, notes.length === 0 ? undefined : notes.join(' '), from);
+}
+
+/** Closing the browser's picker is an AbortError, and no error to show. */
+const isAbort = (err: unknown): boolean => err instanceof DOMException && err.name === 'AbortError';
+
+/** The browser's folder picker: the handle, or nothing (a note says why, unless the picker was only closed). */
+async function chooseFolder(onNote: KeptFoldersOptions['onNote']): Promise<DirectoryHandle | undefined> {
+  try {
+    return await pickDirectory();
+  } catch (err) {
+    if (!isAbort(err)) onNote('The folder could not be opened.');
+    return undefined;
+  }
+}
+
+/** Asks the browser to read `folder` again for this session; a note says when it cannot be asked or says no. */
+async function mayRead(folder: KeptFolder, onNote: KeptFoldersOptions['onNote']): Promise<boolean> {
+  onNote(undefined);
+  let permission: string;
+  try {
+    permission = await folder.handle.requestPermission({ mode: 'read' });
+  } catch {
+    onNote(folderNotOpened(folder.name));
+    return false;
+  }
+  if (permission !== 'granted') onNote(permissionRefused(folder.name));
+  return permission === 'granted';
+}
+
 /** The folders kept in this browser, and the actions on them (keep, send what's new, forget). */
 export function useKeptFolders({ engine, enabled, ended, onNote, onLanded }: KeptFoldersOptions): KeptFoldersApi {
   const kept = engine.keptFolders;
@@ -50,44 +93,16 @@ export function useKeptFolders({ engine, enabled, ended, onNote, onLanded }: Kep
     if (enabled) void reload();
   }, [enabled, ended, reload]);
 
-  /** Walks a kept folder's handle and picks what it holds; the user has already allowed the read. */
-  async function pickFolder(handle: DirectoryHandle, from: string | undefined, notKept = false): Promise<void> {
-    onNote(undefined);
-    let dropped: Dropped;
-    try {
-      dropped = await walkDirectoryHandle(handle);
-    } catch {
-      onNote(folderNotOpened(handle.name));
-      return;
-    }
-    const notes = [notKept ? folderNotKept(handle.name) : undefined, keptNoteOf(handle.name, dropped)].filter((n) => n !== undefined);
-    onLanded(dropped, notes.length === 0 ? undefined : notes.join(' '), from);
-  }
-
   async function keep(): Promise<void> {
-    let handle: DirectoryHandle;
-    try {
-      handle = await pickDirectory();
-    } catch (err) {
-      if (!(err instanceof DOMException && err.name === 'AbortError')) onNote('The folder could not be opened.');
-      return;
-    }
+    const handle = await chooseFolder(onNote);
+    if (handle === undefined) return;
     const record = await kept.keep(handle).catch(() => undefined);
     if (record !== undefined) void reload();
-    await pickFolder(handle, record?.id, record === undefined);
+    await pickFolder({ onNote, onLanded }, handle, record?.id, record === undefined);
   }
 
   async function sendNew(folder: KeptFolder): Promise<void> {
-    onNote(undefined);
-    let permission: string;
-    try {
-      permission = await folder.handle.requestPermission({ mode: 'read' });
-    } catch {
-      onNote(folderNotOpened(folder.name));
-      return;
-    }
-    if (permission === 'granted') await pickFolder(folder.handle, folder.id);
-    else onNote(permissionRefused(folder.name));
+    if (await mayRead(folder, onNote)) await pickFolder({ onNote, onLanded }, folder.handle, folder.id);
   }
 
   async function forget(folder: KeptFolder): Promise<void> {
@@ -97,3 +112,4 @@ export function useKeptFolders({ engine, enabled, ended, onNote, onLanded }: Kep
 
   return { folders, keep, sendNew, forget };
 }
+

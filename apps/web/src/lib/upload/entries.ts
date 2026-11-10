@@ -86,15 +86,19 @@ async function walk(entry: FileSystemEntry, prefix: string, found: Dropped, name
   for (const child of await entriesOf(entry as FileSystemDirectoryEntry, found)) await walk(child, `${relpath}/`, found); // NOSONAR S9382: the files keep the order they are read in
 }
 
-/** The name a dropped folder is sent under: its own, else "<name> (2)", "(3)"… the first that no other folder of the drop has taken (R738). */
+/**
+ * The name a dropped folder is sent under: its own, else "<name> (2)", "(3)"… the first that no other folder of the drop has
+ * taken (R738). Names compare without regard to case (`taken` holds them lower-case), as Windows and macOS destinations do;
+ * each folder keeps its own spelling.
+ */
 function rootName(name: string, taken: Set<string>): string {
   let unique = name;
   let n = 1;
-  while (taken.has(unique)) {
+  while (taken.has(unique.toLowerCase())) {
     n += 1;
     unique = `${name} (${n})`;
   }
-  taken.add(unique);
+  taken.add(unique.toLowerCase());
   return unique;
 }
 
