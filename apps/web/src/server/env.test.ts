@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { authDisabled, configDir, publicUrl, timeZone, workerUrl } from './env.ts';
+import { authDisabled, configDir, ignoredPublicUrl, parsePublicUrl, publicOrigin, publicUrl, timeZone, workerUrl } from './env.ts';
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -48,5 +48,32 @@ describe('env', () => {
     vi.stubEnv('AIM_PUBLIC_URL', '');
     expect(authDisabled()).toBe(false);
     expect(publicUrl()).toBeUndefined();
+  });
+
+  // R792: one parser for AIM_PUBLIC_URL; anything but a full http(s) address with a host counts as unset.
+  describe('AIM_PUBLIC_URL', () => {
+    const BAD = ['aim.lan:8090', 'localhost:8090', 'ftp://x', 'http://', 'aim.lan', 'not a url', 'mailto:me@aim.lan'];
+
+    it.each(BAD)('ignores %s: unset to every reader, reported by ignoredPublicUrl', (bad) => {
+      vi.stubEnv('AIM_PUBLIC_URL', bad);
+      expect(parsePublicUrl(bad)).toBeUndefined();
+      expect(publicOrigin()).toBeUndefined();
+      expect(publicUrl()).toBeUndefined();
+      expect(ignoredPublicUrl()).toBe(bad);
+    });
+
+    it.each(['http://aim.lan:8090', 'https://aim.example.com/', 'HTTP://Aim.Lan'])('accepts %s', (good) => {
+      vi.stubEnv('AIM_PUBLIC_URL', good);
+      expect(publicOrigin()?.host).toBe(new URL(good).host);
+      expect(publicUrl()).toBe(good);
+      expect(ignoredPublicUrl()).toBeUndefined();
+    });
+
+    it('reports nothing when unset or empty', () => {
+      vi.stubEnv('AIM_PUBLIC_URL', '');
+      expect(ignoredPublicUrl()).toBeUndefined();
+      expect(publicOrigin()).toBeUndefined();
+      expect(parsePublicUrl(undefined)).toBeUndefined();
+    });
   });
 });

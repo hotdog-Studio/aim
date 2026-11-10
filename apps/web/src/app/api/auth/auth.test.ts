@@ -258,6 +258,28 @@ describe('auth routes', { timeout: 20_000 }, () => {
       expect(warn).toHaveBeenCalledTimes(1);
       expect(String(warn.mock.calls[0]![0])).toContain('AIM_AUTH=off');
     });
+
+    it.each(['aim.lan:8090', 'localhost:8090', 'ftp://x', 'http://', 'aim.lan'])(
+      "warns once that AIM_PUBLIC_URL '%s' is ignored (R792)",
+      async (bad) => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        vi.stubEnv('AIM_PUBLIC_URL', bad);
+        await bootstrap();
+        await bootstrap();
+        const messages = warn.mock.calls.map((c) => String(c[0]));
+        expect(messages).toEqual([`AIM_PUBLIC_URL '${bad}' is not a full http(s) address; it is ignored`]);
+      },
+    );
+
+    it('does not warn about a good or an unset AIM_PUBLIC_URL', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      vi.stubEnv('AIM_PUBLIC_URL', 'http://aim.lan:8090');
+      await bootstrap();
+      resetBootstrapForTests();
+      vi.stubEnv('AIM_PUBLIC_URL', '');
+      await bootstrap();
+      expect(warn).not.toHaveBeenCalled();
+    });
   });
 
   describe('logout', () => {

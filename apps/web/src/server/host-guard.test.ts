@@ -25,9 +25,22 @@ describe('hostAllowed', () => {
     expect(hostAllowed('localhost:8090')).toBe(false);
   });
 
-  it('treats an AIM_PUBLIC_URL that is not a URL as unset', () => {
-    vi.stubEnv('AIM_PUBLIC_URL', 'not a url');
-    expect(hostAllowed('nas.lan:8090')).toBe(true);
+  // R792: `aim.lan:8090` parses with protocol `aim.lan:` and an empty host; it must not lock every request out.
+  it.each(['aim.lan:8090', 'localhost:8090', 'ftp://x', 'http://', 'aim.lan', 'not a url'])(
+    'treats AIM_PUBLIC_URL %s as unset: any Host, same-origin mutations',
+    (bad) => {
+      vi.stubEnv('AIM_PUBLIC_URL', bad);
+      expect(hostAllowed('nas.lan:8090')).toBe(true);
+      expect(hostAllowed('')).toBe(true);
+      expect(originAllowed('http://nas.lan:8090', 'nas.lan:8090')).toBe(true);
+      expect(originAllowed('http://evil.example', 'nas.lan:8090')).toBe(false);
+    },
+  );
+
+  it('still pins to a good http://aim.lan:8090', () => {
+    vi.stubEnv('AIM_PUBLIC_URL', 'http://aim.lan:8090');
+    expect(hostAllowed('aim.lan:8090')).toBe(true);
+    expect(hostAllowed('nas.lan:8090')).toBe(false);
   });
 });
 
