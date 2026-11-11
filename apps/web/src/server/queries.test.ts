@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { eq } from 'drizzle-orm';
 import { exportResults, importedFileExporters, importedFiles, jobFiles, jobLog, jobs, migrateDb, settings, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { JobFilesQuery, JobsQuery } from '@aim/core/events';
@@ -24,6 +25,7 @@ import {
   parseCardRules,
   readStoredSettings,
   recentJobs,
+  retriedAs,
   thumbSource,
   thumbStripFiles,
   thumbStripReady,
@@ -420,6 +422,45 @@ describe('countRetryableFiles (R141)', () => {
       ])
       .run();
     expect(countRetryableFiles(db, 3)).toBe(2);
+  });
+});
+
+describe('retriedAs (D7, C1-09)', () => {
+  /** A retry of `of` on v1, ending `status`; `retryable` gives it a failed file. */
+  function retry(id: number, of: number, status: string, retryable = false): void {
+    db.insert(jobs).values({ id, volume_id: 'v1', status, retry_of: of }).run();
+    db.insert(jobFiles).values({ id: id * 10, job_id: id, relpath: 'A.ARW', size: 1, status: retryable ? 'failed' : 'imported' }).run();
+  }
+
+  it('is null for a job nobody retried, and getJob carries it', () => {
+    expect(retriedAs(db, 2)).toBeNull();
+    expect(getJob(db, 2)!.retried_as).toBeNull();
+  });
+
+  it('is the latest retry of the chain, from any job in it', () => {
+    retry(4, 2, 'partial', true);
+    retry(5, 4, 'success');
+    expect(retriedAs(db, 2)).toBe(5);
+    expect(getJob(db, 2)!.retried_as).toBe(5);
+    expect(getJob(db, 4)!.retried_as).toBe(5);
+    expect(getJob(db, 5)!.retried_as).toBeNull();
+  });
+
+  it("counts a retry that is queued, running, successful or partial", () => {
+    for (const status of ['queued', 'running', 'success', 'partial']) {
+      db.delete(jobFiles).where(eq(jobFiles.job_id, 4)).run();
+      db.delete(jobs).where(eq(jobs.id, 4)).run();
+      retry(4, 2, status);
+      expect(retriedAs(db, 2), status).toBe(4);
+    }
+  });
+
+  it('does not count a cancelled retry, nor a failed one with nothing left to retry, as the worker does not (apps/worker/src/retry.ts)', () => {
+    retry(4, 2, 'cancelled', true);
+    retry(5, 2, 'failed');
+    expect(retriedAs(db, 2)).toBeNull();
+    retry(6, 2, 'failed', true);
+    expect(retriedAs(db, 2)).toBe(6);
   });
 });
 

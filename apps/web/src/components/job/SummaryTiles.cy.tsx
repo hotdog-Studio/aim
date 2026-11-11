@@ -35,6 +35,7 @@ const job = (o: Partial<JobDetail> = {}): JobDetail => ({
   ],
   files_verified: 118,
   files_retryable: 0,
+  retried_as: null,
   snapshot: null,
   ...o,
 });

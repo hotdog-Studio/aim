@@ -51,6 +51,8 @@ export interface JobDetail extends Omit<JobListItem, 'exporter_summary'> {
   files_verified: number;
   /** Files a retry would take (`countRetryableFiles`); Retry is disabled at zero (R141). */
   files_retryable: number;
+  /** The latest retry of this job's chain (`retriedAs`), or null when none retried it; Retry is disabled, linking it (D7). */
+  retried_as: number | null;
   snapshot: Record<string, unknown> | null;
 }
 
@@ -170,6 +172,31 @@ export function countRetryableFiles(db: Db, jobId: number): number {
     )
     .get(jobId) as { n: number };
   return row.n;
+}
+
+/**
+ * The latest retry of `jobId`'s chain, the job to retry instead, or null when none retried it (D7, C1-09): the worker answers 409
+ * "Retried as #N" for a Retry of any older job. Walks from the job to its retry and that one's, to the end. A retry that was
+ * cancelled, or that failed with nothing left to retry, does not count: the worker's rule (`retriedAs`, apps/worker/src/retry.ts).
+ */
+export function retriedAs(db: Db, jobId: number): number | null {
+  const children = db.sqlite.prepare('SELECT id, status FROM jobs WHERE retry_of = ? ORDER BY id DESC');
+  const seen = new Set<number>([jobId]);
+  let latest: number | null = null;
+  for (let id = jobId; ; ) {
+    const rows = children.all(id) as Array<{ id: number; status: string | null }>;
+    const next = rows.find((j) => !seen.has(j.id) && countsAsRetry(db, j));
+    if (next === undefined) return latest;
+    seen.add(next.id);
+    latest = next.id;
+    id = next.id;
+  }
+}
+
+/** A retry job stands for its original unless it was cancelled, or failed leaving nothing to retry. */
+function countsAsRetry(db: Db, job: { id: number; status: string | null }): boolean {
+  if (job.status === 'cancelled') return false;
+  return job.status !== 'failed' || countRetryableFiles(db, job.id) > 0;
 }
 
 /** Every jobs column except the settings snapshot, which only `getJob` reads. */
@@ -318,6 +345,7 @@ export function getJob(db: Db, id: number): JobDetail | null {
     exporter_summary,
     files_verified: countVerifiedFiles(db, row.id),
     files_retryable: countRetryableFiles(db, row.id),
+    retried_as: retriedAs(db, row.id),
     snapshot,
   };
 }

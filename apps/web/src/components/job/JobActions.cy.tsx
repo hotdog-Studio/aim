@@ -65,6 +65,26 @@ describe('<JobActions>', () => {
     cy.get('@retried').should('not.have.been.called');
   });
 
+  it('disables Retry for a job that was already retried and links the latest retry (D7)', () => {
+    cy.intercept('POST', '/api/jobs/9/retry', cy.spy().as('retry'));
+    cy.mount(<JobActions job={{ ...job, retried_as: 12 }} />);
+    cy.contains('button', 'Retry failed').should('be.disabled').and('have.attr', 'title', 'Already retried: retry the latest one');
+    cy.contains('Retried as').find('a').should('have.text', '#12').and('have.attr', 'href', '/jobs/12');
+    cy.get('@retry').should('not.have.been.called');
+    // The upload hint still wins for an upload's job.
+    cy.mount(<JobActions job={{ ...job, retried_as: 12, volume_id: 'upload-0f1e2d3c4b5a69788796a5b4c3d2e1f0' }} />);
+    cy.contains('button', 'Retry failed').should('have.attr', 'title', 'Upload the files again');
+  });
+
+  it("keeps Retry enabled with no retry of the job, and shows the worker's 409 for a retry it refuses as older (D7)", () => {
+    cy.intercept('POST', '/api/jobs/9/retry', { statusCode: 409, body: { error: 'Retried as #12' } }).as('retry');
+    cy.mount(<JobActions job={{ ...job, retried_as: null }} />);
+    cy.contains('Retried as').should('not.exist');
+    cy.contains('button', 'Retry failed').should('be.enabled').click();
+    cy.wait('@retry');
+    cy.get('[role=alert]').should('have.text', 'Retried as #12');
+  });
+
   it('offers no destination folder when no folder exporter wrote one', () => {
     cy.mount(<JobActions job={job} />);
     cy.contains('Open destination folder').should('not.exist');

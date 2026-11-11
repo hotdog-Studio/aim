@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import { exportResults, importedFileExporters, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { Db, ExportResultRow, JobFileRow } from '@aim/core/db';
 import { extOf, mediaKindOf } from '@aim/core/media';
@@ -349,9 +349,40 @@ export function planRetry(db: Db, jobId: number, app?: AppSettings): RetryPlan {
   };
 }
 
+/** Whether retry job `id` stands for its original: not cancelled, and not a failure that left nothing to retry (the worker's and the web's one rule, D7). */
+function countsAsRetry(db: Db, id: number, status: string | null): boolean {
+  if (status === 'cancelled') return false;
+  return status !== 'failed' || retryableRows(db, id).length > 0;
+}
+
+/**
+ * The latest retry of `jobId`'s chain, the job to retry instead, or undefined when none retried it (D7, C1-09): a Retry of an older job
+ * would run again the files its retry already landed, and on a move/delete drop card find them taken. Walks from the job to its retry,
+ * and that one's, to the end. A retry that was cancelled, or that failed with nothing left to retry (every file cancelled by a restart,
+ * say), does not count: the job it retried stays the one to retry. Its web twin is `retriedAs` in `apps/web/src/server/queries.ts`.
+ */
+export function retriedAs(db: Db, jobId: number): number | undefined {
+  const seen = new Set<number>([jobId]);
+  let latest: number | undefined;
+  for (let id = jobId; ; ) {
+    const next = db
+      .select({ id: jobs.id, status: jobs.status })
+      .from(jobs)
+      .where(eq(jobs.retry_of, id))
+      .orderBy(desc(jobs.id))
+      .all()
+      .find((j) => !seen.has(j.id) && countsAsRetry(db, j.id, j.status));
+    if (next === undefined) return latest;
+    seen.add(next.id);
+    latest = next.id;
+    id = next.id;
+  }
+}
+
 /**
  * Queues a retry of `jobId` on its card and returns the new job's id. NotFoundError for an
- * unknown job; ConflictError for an upload's job ("Upload the files again"), when the card is not
+ * unknown job; ConflictError for an upload's job ("Upload the files again"), for a job that was already retried
+ * ("Retried as #N", the latest retry of its chain, D7), when the card is not
  * connected, when it is ignored (as for an import), when nothing is retryable, or (from the
  * queue) when the card is busy.
  */
@@ -369,6 +400,9 @@ export async function requestRetry(
   const { volumeId } = job;
   // An upload's files come from the browser, which sends them again with its next upload.
   if (volumeId !== null && isUploadVolume(volumeId)) throw new ConflictError('Upload the files again');
+  // The job's retry already took its files; the latest of the chain is the one to retry (D7).
+  const later = retriedAs(deps.db, jobId);
+  if (later !== undefined) throw new ConflictError(`Retried as #${later}`);
   if (volumeId === null || deps.devices.get(volumeId) === undefined) throw new ConflictError('Card not connected');
   if (job.ignored) throw new ConflictError('Card is ignored');
   // The plan's files, without resolving their instances.

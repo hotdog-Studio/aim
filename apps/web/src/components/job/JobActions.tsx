@@ -6,10 +6,11 @@ import { isUploadVolume } from '@aim/core/upload';
 import { ApiError, api } from '../../lib/api.ts';
 import type { DestinationFolder, JobDetail } from '../../server/queries.ts';
 import { Button } from '../ui/Button.tsx';
+import { Link } from '../ui/Link.ts';
 import { ERROR, MUTED } from '../ui/text.ts';
 
 export interface JobActionsProps {
-  job: Pick<JobDetail, 'id' | 'files_failed' | 'files_retryable' | 'volume_id'>;
+  job: Pick<JobDetail, 'id' | 'files_failed' | 'files_retryable' | 'volume_id'> & { retried_as?: JobDetail['retried_as'] };
   /** Where the job's files landed, one entry per folder exporter that wrote any; without one there is no folder to open. */
   destinations?: readonly DestinationFolder[];
   /** Runs once the worker accepts the retry, with the new job's id. Default: open that job, or reload. */
@@ -25,11 +26,13 @@ function openRetry(jobId: number | undefined): void {
 
 /**
  * Why Retry is disabled, or undefined when it is not: an upload's source is the browser that sent
- * it, so its files are uploaded again (R242); any other job's failures are all card read errors,
+ * it, so its files are uploaded again (R242); a job that has a retry already (`retried_as`) hands its files over to that one, and
+ * Retry is for the latest of the chain (D7); any other job's failures are all card read errors,
  * which the worker never retries, or it has none.
  */
 function retryRefusal(job: JobActionsProps['job']): string | undefined {
   if (job.volume_id !== null && isUploadVolume(job.volume_id)) return 'Upload the files again';
+  if (job.retried_as !== null && job.retried_as !== undefined) return 'Already retried: retry the latest one';
   if (job.files_retryable > 0) return undefined;
   return (job.files_failed ?? 0) > 0 ? 'Nothing to retry: card read errors are not retryable' : 'No failed or partial files to retry';
 }
@@ -42,7 +45,7 @@ function retryRefusal(job: JobActionsProps['job']): string | undefined {
  * (R242). "Open destination folder" shows the folder's path inline to copy (a browser cannot
  * open a folder on the server), falling back to selecting the text when the clipboard refuses.
  * A job with several folder exporters has one per exporter, named after it; one folder shows at
- * a time.
+ * a time. A job that was retried says "Retried as #N", linking the latest retry, and its Retry is disabled (D7).
  */
 export function JobActions({ job, destinations = NO_DESTINATIONS, onRetried = openRetry }: Readonly<JobActionsProps>): ReactElement {
   const [busy, setBusy] = useState(false);
@@ -92,6 +95,11 @@ export function JobActions({ job, destinations = NO_DESTINATIONS, onRetried = op
         >
           Retry failed
         </Button>
+        {job.retried_as !== null && job.retried_as !== undefined && (
+          <span className={MUTED}>
+            Retried as <Link href={`/jobs/${job.retried_as}`}>#{job.retried_as}</Link>
+          </span>
+        )}
         {destinations.map((d) => (
           <Button
             key={d.exporterId}
