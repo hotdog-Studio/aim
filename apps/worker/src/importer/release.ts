@@ -41,14 +41,13 @@ const released = new WeakSet<JobState>();
 /**
  * Tells the device manager that the job reads nothing more from the mounted card (R6): no unsettled or finishing file needs it
  * (`readsCard`), or, with `finished`, the finish phase's reads are done. Pulling the card then lets the job finish. A camera (no
- * root) is released once its downloads end instead, and a drop folder never by the importer: its After import step reads the folder
- * after the job has ended (R801), so the job's end is its release. True once released.
+ * root) is released once its downloads end instead. A drop folder is released like any card (R824): its After import step runs after
+ * the job, and a folder that is gone by then only leaves its files. True once released.
  */
 export function releaseCard(st: JobState, card: MountedCard, finished = false): boolean {
   if (released.has(st)) return true;
   const { root } = card.session;
-  // `source` is set for a drop folder card only.
-  if (root === undefined || card.source !== undefined) return false;
+  if (root === undefined) return false;
   const reads: ReleaseReads = { finishReads: st.deps.afterExport !== undefined };
   if (!finished && st.pending.some((p) => readsCard(p, root, reads))) return false;
   st.deps.devices.cardReleased(st.job.volumeId, st.job.id);

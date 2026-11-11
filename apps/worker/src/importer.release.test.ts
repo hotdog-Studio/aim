@@ -17,7 +17,7 @@ import type { FolderConfigSchema } from './exporters/folder.ts';
 /**
  * When the importer tells the device manager a card is released (R6): only once the job reads nothing more from it, the finish
  * phase's checksum and thumbnail reads included (C1-07), a file's sidecars read from the card by a later instance included
- * (SW-B-03), and never for a drop folder, whose After import step comes after the job (R801).
+ * (SW-B-03), and a drop folder like any card (R824, which amends R801: its After import step runs after the job and a missing folder only leaves its files).
  */
 
 const DCIM = 'DCIM/100MSDCF';
@@ -160,7 +160,7 @@ describe('a card read by the job', () => {
   }, 20_000);
 });
 
-describe('a drop folder (R801)', () => {
+describe('a drop folder (R824)', () => {
   const SETTLE_MS = 5000;
   let worker: TestWorker;
   let skew = 0;
@@ -173,7 +173,7 @@ describe('a drop folder (R801)', () => {
     await worker?.stop();
   });
 
-  it('is never released by its job: the After import step reads the folder after the job, and the job end is its release', async () => {
+  it('is released like any card, once the finish phase has read it, and the job is not failed by the folder being pulled afterwards', async () => {
     worker.writeSettings({
       version: 1,
       general: { auto_import: true, poll_interval_s: 1, drop_settle_s: SETTLE_MS / 1000 },
@@ -194,7 +194,7 @@ describe('a drop folder (R801)', () => {
       const job = await worker.finishedJob(dropVolumeId('phone'), 1);
 
       expect(job).toMatchObject({ status: 'success', files_done: 1 });
-      expect(spy.mock.calls).toEqual([]);
+      expect(spy.mock.calls).toEqual([[dropVolumeId('phone'), job.id]]);
     } finally {
       spy.mockRestore();
       await rm(path.join(worker.dropDir!, 'phone'), { recursive: true, force: true, maxRetries: 5 });

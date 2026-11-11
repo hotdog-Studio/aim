@@ -4,7 +4,7 @@ import type { Db } from '@aim/core/db';
 import { ConflictError } from './errors.ts';
 import { requestRetry, retriedAs } from './retry.ts';
 
-/** D7, C1-09: a Retry of a job that already has a retry is refused, naming the latest retry of its chain. */
+/** D7, C1-09, R823: a Retry of a job that already has a retry is refused, naming the latest retry of its chain, whatever its outcome. */
 
 function memoryDb(): Db {
   const db = openDb(':memory:');
@@ -50,8 +50,8 @@ describe('retriedAs', () => {
     expect(retriedAs(db, third)).toBeUndefined();
   });
 
-  it('counts a retry that is queued or running, one that succeeded or ended partial', () => {
-    for (const status of ['queued', 'running', 'success', 'partial']) {
+  it('counts a retry whatever its outcome: queued, running, success, partial, cancelled, or failed with nothing left to retry (R823)', () => {
+    for (const status of ['queued', 'running', 'success', 'partial', 'cancelled', 'failed']) {
       const db = memoryDb();
       const first = job(db, 'partial');
       const retry = job(db, status, { retryOf: first, retryable: false });
@@ -59,13 +59,14 @@ describe('retriedAs', () => {
     }
   });
 
-  it('does not count a retry that was cancelled, nor a failed one with nothing left to retry: the older job can be retried again', () => {
+  it('names the latest retry when the latest was cancelled: every older job of the chain points at it', () => {
     const db = memoryDb();
     const first = job(db, 'partial');
-    job(db, 'cancelled', { retryOf: first });
-    // Interrupted by a restart: every file cancelled, none retryable.
-    job(db, 'failed', { retryOf: first, retryable: false });
-    expect(retriedAs(db, first)).toBeUndefined();
+    const second = job(db, 'partial', { retryOf: first });
+    const third = job(db, 'cancelled', { retryOf: second, retryable: false });
+    expect(retriedAs(db, first)).toBe(third);
+    expect(retriedAs(db, second)).toBe(third);
+    expect(retriedAs(db, third)).toBeUndefined();
   });
 
   it('counts a failed retry that can itself be retried: it is the one to retry', () => {
@@ -108,10 +109,11 @@ describe('requestRetry of a job that was retried (D7)', () => {
     expect(enqueued).toEqual([['v1', 'manual', { retryOf: second }]]);
   });
 
-  it('retries a job whose only retry was cancelled', async () => {
+  it('answers 409 for the older job when the latest retry was cancelled, and for the latest with nothing retryable it says so (R823)', async () => {
     const db = memoryDb();
     const first = job(db, 'partial');
-    job(db, 'cancelled', { retryOf: first });
-    await expect(requestRetry(deps(db), first)).resolves.toBe(99);
+    const second = job(db, 'cancelled', { retryOf: first, retryable: false });
+    await expect(requestRetry(deps(db), first)).rejects.toThrow(`Retried as #${second}`);
+    await expect(requestRetry(deps(db), second)).rejects.toThrow('Nothing to retry');
   });
 });

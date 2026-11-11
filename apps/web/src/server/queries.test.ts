@@ -446,21 +446,17 @@ describe('retriedAs (D7, C1-09)', () => {
     expect(getJob(db, 5)!.retried_as).toBeNull();
   });
 
-  it("counts a retry that is queued, running, successful or partial", () => {
-    for (const status of ['queued', 'running', 'success', 'partial']) {
+  it('counts a retry whatever its outcome, so every older job of the chain points at the latest (R823)', () => {
+    for (const status of ['queued', 'running', 'success', 'partial', 'cancelled', 'failed']) {
       db.delete(jobFiles).where(eq(jobFiles.job_id, 4)).run();
       db.delete(jobs).where(eq(jobs.id, 4)).run();
       retry(4, 2, status);
       expect(retriedAs(db, 2), status).toBe(4);
     }
-  });
-
-  it('does not count a cancelled retry, nor a failed one with nothing left to retry, as the worker does not (apps/worker/src/retry.ts)', () => {
-    retry(4, 2, 'cancelled', true);
-    retry(5, 2, 'failed');
-    expect(retriedAs(db, 2)).toBeNull();
-    retry(6, 2, 'failed', true);
-    expect(retriedAs(db, 2)).toBe(6);
+    retry(5, 4, 'cancelled');
+    expect(retriedAs(db, 2)).toBe(5);
+    expect(getJob(db, 4)!.retried_as).toBe(5);
+    expect(getJob(db, 5)!.retried_as).toBeNull();
   });
 });
 

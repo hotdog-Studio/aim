@@ -253,6 +253,15 @@ describe('runAfterImport: what stays', () => {
     expect(await tree()).toEqual(['phone/A.JPG']);
   });
 
+  it('does nothing when the card folder is gone by the time the step runs: its files stay, the outcome says why, and it never rejects (R824)', async () => {
+    const entries = [await put('phone/A.JPG')];
+    await rm(path.join(drop, 'phone'), { recursive: true, force: true });
+    const out = await runAfterImport(plan({ entries, policy: 'delete' }));
+    expect(out).toMatchObject({ handled: 0, stayed: 1, cardRemoved: false, done: [] });
+    expect(out.error).toMatch(/ENOENT|no such file/i);
+    expect(out.summary).toContain('1 file stay');
+  });
+
   it('counts a file that is already gone as handled, apart from the ones it moved or deleted', async () => {
     const entries = [await put('phone/A.JPG'), await put('phone/B.JPG', 'bb')];
     await rm(path.join(drop, 'phone', 'A.JPG'));

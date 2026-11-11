@@ -349,29 +349,24 @@ export function planRetry(db: Db, jobId: number, app?: AppSettings): RetryPlan {
   };
 }
 
-/** Whether retry job `id` stands for its original: not cancelled, and not a failure that left nothing to retry (the worker's and the web's one rule, D7). */
-function countsAsRetry(db: Db, id: number, status: string | null): boolean {
-  if (status === 'cancelled') return false;
-  return status !== 'failed' || retryableRows(db, id).length > 0;
-}
-
 /**
- * The latest retry of `jobId`'s chain, the job to retry instead, or undefined when none retried it (D7, C1-09): a Retry of an older job
- * would run again the files its retry already landed, and on a move/delete drop card find them taken. Walks from the job to its retry,
- * and that one's, to the end. A retry that was cancelled, or that failed with nothing left to retry (every file cancelled by a restart,
- * say), does not count: the job it retried stays the one to retry. Its web twin is `retriedAs` in `apps/web/src/server/queries.ts`.
+ * The latest retry of `jobId`'s chain, the job to retry instead, or undefined when none retried it (D7, C1-09, R823): Retry is offered
+ * only on the latest job of a chain, whatever its outcome (cancelled, failed, partial), because re-running an older job would run again
+ * the files its retry already landed, and on a move/delete drop card find them taken. Walks from the job to its retry, and that
+ * one's, to the end. When the latest has nothing retryable, no job of the chain can be retried. Its web twin is `retriedAs` in
+ * `apps/web/src/server/queries.ts`.
  */
 export function retriedAs(db: Db, jobId: number): number | undefined {
   const seen = new Set<number>([jobId]);
   let latest: number | undefined;
   for (let id = jobId; ; ) {
     const next = db
-      .select({ id: jobs.id, status: jobs.status })
+      .select({ id: jobs.id })
       .from(jobs)
       .where(eq(jobs.retry_of, id))
       .orderBy(desc(jobs.id))
       .all()
-      .find((j) => !seen.has(j.id) && countsAsRetry(db, j.id, j.status));
+      .find((j) => !seen.has(j.id));
     if (next === undefined) return latest;
     seen.add(next.id);
     latest = next.id;
