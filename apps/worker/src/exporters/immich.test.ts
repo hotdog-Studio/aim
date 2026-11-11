@@ -715,12 +715,11 @@ describe('test()', () => {
     expect(await exporterWith().test!()).toEqual({ ok: true, message: `Immich ${IMMICH_SDK_MAJOR}.3.1 as tom` });
   });
 
-  it('warns when the server major differs from the SDK major', async () => {
+  it("fails with the job's own sentence when the server major differs from the SDK major (R819)", async () => {
     state.serverVersion = `${IMMICH_SDK_MAJOR + 1}.0.0`;
     expect(await exporterWith().test!()).toEqual({
-      ok: true,
-      message: `Immich ${IMMICH_SDK_MAJOR + 1}.0.0 as tom`,
-      warning: `Server major ${IMMICH_SDK_MAJOR + 1} differs from SDK major ${IMMICH_SDK_MAJOR}`,
+      ok: false,
+      message: `Immich server major ${IMMICH_SDK_MAJOR + 1} differs from AIM's SDK major ${IMMICH_SDK_MAJOR}; use the Immich (CLI) exporter`,
     });
   });
 

@@ -328,9 +328,9 @@ async function testImmich(cfg: ImmichConfig): Promise<TestResult> {
   const opts = requestOpts(cfg);
   try {
     const [version, user] = await Promise.all([getServerVersion(opts), getMyUser(opts)]);
-    const message = `Immich ${version.major}.${version.minor}.${version.patch} as ${user.name}`;
-    if (version.major === IMMICH_SDK_MAJOR) return { ok: true, message };
-    return { ok: true, message, warning: `Server major ${version.major} differs from SDK major ${IMMICH_SDK_MAJOR}` };
+    // A server every job would fail is not a green Test (R819): the sentence is the job's (D19).
+    if (version.major !== IMMICH_SDK_MAJOR) return { ok: false, message: majorMismatch(version.major) };
+    return { ok: true, message: `Immich ${version.major}.${version.minor}.${version.patch} as ${user.name}` };
   } catch (err) {
     return { ok: false, message: describeError(err) };
   }
