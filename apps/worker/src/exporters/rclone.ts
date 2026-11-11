@@ -205,6 +205,14 @@ const failure = (file: MediaFile, error: string): FileResult => ({ file, status:
 /** Why a sidecar was not copied, in words that need no rc wrapper. */
 class SidecarProblem extends Error {}
 
+type SidecarPlaced = 'placed' | 'left' | 'claimed' | 'held';
+
+/** An optional sidecar whose name is taken is refused (`held` by another import, else `claimed` by a sidecar of this run); an essential one tries the next name. */
+function refusedSidecar(essential: boolean, elsewhere: boolean): SidecarPlaced | 'next' {
+  if (essential) return 'next';
+  return elsewhere ? 'held' : 'claimed';
+}
+
 /** A sidecar's claim on a destination name (R787): `placed` settles with whether the claimant put its bytes there; `settle` is idempotent. */
 interface SidecarClaim {
   pending: boolean;
@@ -482,34 +490,42 @@ class RcloneExport {
    * same size already there is left as it is (`left`). A name another import running now holds (R791) is never written either: refused for
    * an optional sidecar (`held`), skipped for an essential one.
    */
-  private async placeSidecar(named: string, size: number, essential: boolean, label: string, copy: (dst: string) => Promise<void>): Promise<'placed' | 'left' | 'claimed' | 'held'> {
+  private async placeSidecar(named: string, size: number, essential: boolean, label: string, copy: (dst: string) => Promise<void>): Promise<SidecarPlaced> {
     for (let n = 0; ; n += 1) {
-      const candidate = n === 0 ? named : withSuffix(named, n);
-      const claim = await this.claimSidecarName(candidate, label); // NOSONAR S9382 the names are tried in turn, each after the one before was refused
-      const elsewhere = claim !== undefined && !this.claims.claimShared(locationOf(this.dstFs, candidate));
-      if (elsewhere) claim.settle(false);
-      if (claim === undefined || elsewhere) {
-        if (!essential) return elsewhere ? 'held' : 'claimed';
-      } else {
-        try {
-          const found = await this.rcd.stat(this.dstFs, candidate); // NOSONAR S9382 in turn
-          if (found === null) {
-            // A cancel that landed while this claimant waited for another's outcome, or during the stat, starts no copy.
-            if (this.isStopped()) throw new SidecarProblem(CANCELLED);
-            await copy(candidate); // NOSONAR S9382 in turn
-            claim.settle(true);
-            return 'placed';
-          }
-          claim.settle(false);
-          if (!found.IsDir && found.Size === size) return 'left';
-          if (!essential) throw new SidecarProblem(`${candidate} already holds a different file`);
-        } catch (err) {
-          claim.settle(false);
-          throw err;
-        }
-      }
+      const outcome = await this.placeSidecarAt(n === 0 ? named : withSuffix(named, n), size, essential, label, copy); // NOSONAR S9382 the names are tried in turn, each after the one before was refused
+      if (outcome !== 'next') return outcome;
       if (n >= SIDECAR_SUFFIXES) throw new SidecarProblem(`${named} and its _1 to _${SIDECAR_SUFFIXES} names already hold different files`);
     }
+  }
+
+  /** One name of `placeSidecar`'s walk: the outcome, or `next` when an essential sidecar is to try the next `_n`. */
+  private async placeSidecarAt(candidate: string, size: number, essential: boolean, label: string, copy: (dst: string) => Promise<void>): Promise<SidecarPlaced | 'next'> {
+    const claim = await this.claimSidecarName(candidate, label);
+    const elsewhere = claim !== undefined && !this.claims.claimShared(locationOf(this.dstFs, candidate));
+    if (elsewhere) claim.settle(false);
+    if (claim === undefined || elsewhere) return refusedSidecar(essential, elsewhere);
+    try {
+      return await this.placeClaimed(claim, candidate, size, essential, copy);
+    } catch (err) {
+      claim.settle(false);
+      throw err;
+    }
+  }
+
+  /** The name is ours: put the sidecar there when it is free, leave a file of the same size, else refuse (optional) or go on to the next name (essential). */
+  private async placeClaimed(claim: SidecarClaim, candidate: string, size: number, essential: boolean, copy: (dst: string) => Promise<void>): Promise<SidecarPlaced | 'next'> {
+    const found = await this.rcd.stat(this.dstFs, candidate);
+    if (found === null) {
+      // A cancel that landed while this claimant waited for another's outcome, or during the stat, starts no copy.
+      if (this.isStopped()) throw new SidecarProblem(CANCELLED);
+      await copy(candidate);
+      claim.settle(true);
+      return 'placed';
+    }
+    claim.settle(false);
+    if (!found.IsDir && found.Size === size) return 'left';
+    if (!essential) throw new SidecarProblem(`${candidate} already holds a different file`);
+    return 'next';
   }
 
   /**
