@@ -176,7 +176,7 @@ describe('placeBesideClip (D15, R876)', () => {
 
   /** The real file operations, `over` replacing some: a file system without hard links answers `link` with an error. */
   const fsWith = (over: Partial<PlaceFs>): PlaceFs => ({ link, copyFile, stat, utimes, rm: (file) => rm(file), ...over });
-  const refusing = (code: string) => (): Promise<void> => Promise.reject(Object.assign(new Error(`${code}: no hard links here`), { code }));
+  const refusing = (code: string) => (): Promise<never> => Promise.reject(Object.assign(new Error(`${code}: no hard links here`), { code }));
 
   it.each(['EPERM', 'ENOTSUP', 'EXDEV', 'ENOSYS'])('copies the sidecar when the file system answers %s to a hard link, then removes the arrived file', async (code) => {
     const clip = await clipAt(0, 'Trip/IMG_5.CR2');
@@ -314,6 +314,52 @@ describe('placeBesideClip (D15, R876)', () => {
 
     expect(await readFile(taken, 'utf8')).toBe('the one already there');
     expect(await readFile(arrived, 'utf8')).toBe('edits');
+  });
+
+  it('leaves a file it cannot tell is there alone when the copy then fails (R902: an unknown state is never removed)', async () => {
+    const clip = await clipAt(0, 'Trip/IMG_14.CR2');
+    const there = await put(work('0', 'Trip', 'IMG_14.xmp'), 'the one already there');
+    const arrived = await put(work('1', 'Trip', 'IMG_14.xmp'), 'edits');
+
+    // The file system will not say whether the name is taken (EACCES), and the copy fails with something other than EEXIST.
+    await expect(
+      placeBesideClip(
+        arrived,
+        clip,
+        'Trip/IMG_14.xmp',
+        fsWith({ link: refusing('EPERM'), stat: refusing('EACCES'), copyFile: refusing('EBUSY') }),
+      ),
+    ).rejects.toThrow('EBUSY');
+
+    expect(await readFile(there, 'utf8')).toBe('the one already there');
+    expect(await readFile(arrived, 'utf8')).toBe('edits');
+  });
+
+  it('still takes back its own copy that is not whole when the name could not be read beforehand', async () => {
+    const clip = await clipAt(0, 'Trip/IMG_15.CR2');
+    const arrived = await put(work('1', 'Trip', 'IMG_15.xmp'), 'edits that are long');
+    let first = true;
+
+    await expect(
+      placeBesideClip(
+        arrived,
+        clip,
+        'Trip/IMG_15.xmp',
+        fsWith({
+          link: refusing('EPERM'),
+          // Only the look at the destination before the copy is refused; the size check afterwards reads.
+          stat: (file) => {
+            if (!first) return stat(file);
+            first = false;
+            return refusing('EACCES')();
+          },
+          copyFile: async (_from, to) => writeFile(to, 'edi'),
+        }),
+      ),
+    ).rejects.toThrow('is not whole');
+
+    expect(existsSync(work('0', 'Trip', 'IMG_15.xmp'))).toBe(false);
+    expect(await readFile(arrived, 'utf8')).toBe('edits that are long');
   });
 
   it('says what was left, and does not throw, when the sidecar is in place but the arrived file cannot be removed', async () => {

@@ -3,8 +3,8 @@ import type { UploadOffsets } from '@aim/core/upload';
 import { ApiError } from '../api.ts';
 import { forgetJob } from './browser.ts';
 import type { EngineState } from './state.ts';
-import { SIGNED_OUT, conflictOf, isQueued, isTransient, messageOf, refusedOffset, signedOut, waiting } from './transport.ts';
-import type { ChunkAnswer, UploadTransport } from './transport.ts';
+import { SIGNED_OUT, chunkTimeoutMs, conflictOf, isQueued, isTransient, messageOf, refusedOffset, signedOut, waiting } from './transport.ts';
+import type { Chunk, ChunkAnswer, UploadTransport } from './transport.ts';
 import { filesWord, sleep, sumOf } from './util.ts';
 
 /** One `PUT` carries at most this much of a file (the server accepts up to 16 MiB). */
@@ -50,6 +50,9 @@ export async function finishWithRetry(
   }
   return live() ? { refusal } : undefined;
 }
+
+/** The chunk got no answer in time (the transport's own abort, not the transfer's Cancel). */
+const isTimeout = (err: unknown): boolean => err instanceof DOMException && err.name === 'TimeoutError';
 
 /** Whether the chunk's bytes can still be read (a `File` removed or locked after the pick cannot). */
 async function readable(bytes: Blob): Promise<boolean> {
@@ -108,6 +111,8 @@ export class Transfer {
   private readonly controller = new AbortController();
   /** n → the lost answers and 5xx its chunks have met since one was last accepted: its next resync waits RETRY_MS[count] (the last one from then on). Another file's chunk landing does not start it over. */
   private readonly failures = new Map<number, number>();
+  /** n → the time (the host's clock) until which a 409 for it may be the worker still holding a chunk the browser gave up on (R907). */
+  private readonly abandoned = new Map<number, number>();
   private queue: number[] = [];
   /** Σ offsets. */
   private sent = 0;
@@ -228,12 +233,13 @@ export class Transfer {
       return;
     }
     const end = Math.min(start + CHUNK_BYTES, file.size);
-    const chunk = { bytes: file.slice(start, end), range: `bytes ${start}-${end - 1}/${file.size}` };
+    const chunk: Chunk = { bytes: file.slice(start, end), range: `bytes ${start}-${end - 1}/${file.size}` };
+    if (end >= file.size) chunk.whole = file.size; // answered only once the worker has hashed the whole file (R906)
     let answer: ChunkAnswer;
     try {
       answer = await this.host.transport.chunk(this.jobId, n, chunk, this.controller.signal);
     } catch (err) {
-      await this.chunkRefused(n, start, err, chunk.bytes);
+      await this.chunkRefused(n, start, err, chunk);
       return;
     }
     await this.chunkAccepted(n, answer);
@@ -245,6 +251,7 @@ export class Transfer {
     this.refused.delete(n);
     this.conflicts.delete(n);
     this.failures.delete(n);
+    this.abandoned.delete(n);
     if (answer.mismatch === true && this.resent.has(n)) {
       this.skip(n);
       return;
@@ -261,12 +268,14 @@ export class Transfer {
    * a 401 or 403 pauses signed out; a 404 or anything else fails. A chunk that got no answer at all for a file whose
    * bytes can no longer be read (removed, locked or changed after the pick) is no lost connection: the file is skipped.
    */
-  private async chunkRefused(n: number, start: number, err: unknown, bytes: Blob): Promise<void> {
+  private async chunkRefused(n: number, start: number, err: unknown, chunk: Chunk): Promise<void> {
     if (!this.live()) return;
+    // R907: the worker may still hold the request the browser abandoned; its 409s are waited out for twice the chunk's window.
+    if (isTimeout(err)) this.abandoned.set(n, this.host.now() + 2 * chunkTimeoutMs(chunk.bytes.size, chunk.whole));
     const offset = refusedOffset(err);
     const conflict = conflictOf(err);
     if (offset !== undefined) await this.resyncFile(n, start, offset);
-    else if (isTransient(err)) await this.afterLoss(n, err, bytes);
+    else if (isTransient(err)) await this.afterLoss(n, err, chunk.bytes);
     else if (isQueued(err)) await this.afterResync(n, () => this.receivingOffsets(0));
     else if (conflict !== undefined) await this.conflicted(n, conflict);
     else this.stop(err);
@@ -274,7 +283,9 @@ export class Transfer {
 
   /** R260: a 409 is never the end by itself; the file's row decides. Five in a row for one file and it is skipped. */
   private async conflicted(n: number, conflict: ApiError): Promise<void> {
-    const count = (this.conflicts.get(n) ?? 0) + 1;
+    // Inside the window the worker may still hold the abandoned chunk: wait and look at the offsets, without counting (R907).
+    const held = this.host.now() < (this.abandoned.get(n) ?? 0);
+    const count = (this.conflicts.get(n) ?? 0) + (held ? 0 : 1);
     this.conflicts.set(n, count);
     if (count >= MAX_CONFLICTS) {
       this.skip(n);

@@ -192,10 +192,10 @@ class FakeAim {
 
 const isPut = (n?: number) => (c: Call): boolean => c.method === 'PUT' && (n === undefined || c.path.endsWith(`/files/${n}`));
 
-/** An answer that never comes until the request is aborted. */
+/** An answer that never comes until the request is aborted; fetch then rejects with the abort's reason (a timeout's, or the default AbortError). */
 const stalled = (c: Call): Promise<Response> =>
   new Promise((_resolve, reject) => {
-    c.signal?.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')));
+    c.signal?.addEventListener('abort', () => reject(c.signal?.reason ?? new DOMException('The operation was aborted.', 'AbortError')));
   });
 
 /** Every engine a test made, disposed after it so no watch (R269) polls on in the background. */
@@ -938,7 +938,7 @@ describe('UploadEngine: sending', () => {
 
     const started = engine.start();
     await until(() => aim.calls.some((c) => c.method === 'PUT'));
-    await vi.advanceTimersByTimeAsync(chunkTimeoutMs(10) - 1);
+    await vi.advanceTimersByTimeAsync(chunkTimeoutMs(10, 10) - 1);
     expect(engine.state.phase).toBe('receiving');
     await vi.advanceTimersByTimeAsync(1);
     await until(() => engine.state.phase === 'paused');
@@ -949,6 +949,44 @@ describe('UploadEngine: sending', () => {
     expect(aim.ranges(0)).toEqual(['bytes 0-9/10', 'bytes 0-9/10']);
     expect(aim.log().filter((line) => line === OFFSETS)).toHaveLength(2);
     expect(engine.state.phase).toBe('done');
+  });
+
+  describe('a 409 "already arriving" after a chunk timed out (R907)', () => {
+    const arriving = { when: isPut(0), answer: () => reply(409, { error: 'A chunk of a.jpg is already arriving' }) };
+
+    /** A 10-byte file whose first chunk stalls and times out, then meets `conflicts` 409s; `clock.t` is the engine's own clock. */
+    async function afterTimeout(conflicts: number, laterClock: number): Promise<{ aim: FakeAim; engine: UploadEngine }> {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const aim = new FakeAim();
+      const clock = { t: 0 };
+      aim.once.push({ when: isPut(0), answer: stalled });
+      for (let i = 0; i < conflicts; i++) aim.once.push({ ...arriving });
+      const engine = engineOf(aim, memoryStorage(), { now: () => clock.t });
+      await engine.pick(picked([photo('a.jpg', 10)]));
+      const started = engine.start();
+      await until(() => aim.calls.some((c) => c.method === 'PUT'));
+      await vi.advanceTimersByTimeAsync(chunkTimeoutMs(10, 10));
+      clock.t = laterClock; // the engine's own clock, read when a 409 comes
+      await vi.advanceTimersByTimeAsync(120_000);
+      await started;
+      return { aim, engine };
+    }
+
+    it('waits and asks for the offsets again instead of counting them, while the worker may still hold the old request', async () => {
+      const { aim, engine } = await afterTimeout(6, 1000);
+
+      // Six 409s are more than the five that skip a file, but they came inside twice the chunk's window.
+      expect(aim.ranges(0)).toHaveLength(8);
+      expect(engine.state).toMatchObject({ phase: 'done', filesDone: 1 });
+      expect(engine.state.message).toBeUndefined();
+    });
+
+    it('counts them again once the chunk’s window has passed twice, and skips the file after five', async () => {
+      const { aim, engine } = await afterTimeout(6, 2 * chunkTimeoutMs(10, 10) + 1);
+
+      expect(aim.ranges(0)).toHaveLength(6); // the stalled one and five 409s
+      expect(engine.state).toMatchObject({ phase: 'done', filesDone: 0, message: '1 file could not be sent; the import goes on without it.' });
+    });
   });
 
   it('skips a file that can no longer be read after the pick instead of reconnecting for ever (SW-B-12)', async () => {

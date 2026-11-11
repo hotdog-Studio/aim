@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api.ts';
-import { MIN_CHUNK_BYTES_PER_S, UploadTransport, chunkTimeoutMs, messageOf } from './transport.ts';
+import { UploadTransport, chunkTimeoutMs, messageOf } from './transport.ts';
 
 const answering = (res: Response): UploadTransport => new UploadTransport(() => Promise.resolve(res));
 
@@ -38,9 +38,15 @@ describe('UploadTransport chunk timeout (SW-B-12)', () => {
     });
   };
 
-  it('allows a base wait plus the time the bytes need at the slowest rate worth waiting for', () => {
+  it('allows 30 s plus the bytes at 32 KiB/s: 8 MiB get 286 s', () => {
     expect(chunkTimeoutMs(0)).toBe(30_000);
-    expect(chunkTimeoutMs(8 * 1024 * 1024)).toBe(30_000 + (8 * 1024 * 1024 * 1000) / MIN_CHUNK_BYTES_PER_S);
+    expect(chunkTimeoutMs(8 * 1024 * 1024)).toBe(286_000);
+  });
+
+  it('gives the chunk that completes a file the time to hash the whole file as well, at 16 MiB/s (R906)', () => {
+    // A 100 KiB last chunk of a 1 GiB file: 30 s, 3.125 s for its bytes, 64 s for the hash.
+    expect(chunkTimeoutMs(100 * 1024, 1024 * 1024 * 1024)).toBe(97_125);
+    expect(chunkTimeoutMs(100 * 1024)).toBe(33_125);
   });
 
   it('abandons a chunk that gets no answer in time, with an error that is no ApiError', async () => {
@@ -56,6 +62,20 @@ describe('UploadTransport chunk timeout (SW-B-12)', () => {
     expect(err).toBeInstanceOf(DOMException);
     expect(err).toMatchObject({ name: 'TimeoutError' });
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('waits the hashing time out as well for the chunk that completes a file (R906)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const transport = new UploadTransport(silent());
+    // 160 MiB is ten seconds of hashing.
+    const last = { ...chunk, whole: 160 * 1024 * 1024 };
+    const outcome = transport.chunk(1, 0, last, new AbortController().signal).catch((e: unknown) => e);
+
+    await vi.advanceTimersByTimeAsync(chunkTimeoutMs(6) + 9_999);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(2);
+
+    expect(await outcome).toMatchObject({ name: 'TimeoutError' });
   });
 
   it('still stops at once when the caller aborts, and clears its timer', async () => {

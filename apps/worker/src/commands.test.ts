@@ -1109,6 +1109,7 @@ describe('upload commands (R238, R244, R248a)', () => {
     named: '4'.repeat(32),
     ignored: '5'.repeat(32),
     concurrent: '6'.repeat(32),
+    giveup: '8'.repeat(32),
     rules: '7'.repeat(32),
   };
   let scratch: string;
@@ -1324,6 +1325,21 @@ describe('upload commands (R238, R244, R248a)', () => {
     expect(deviceIn(await stateOf(worker), volumeId)).toMatchObject({ state: 'importing', jobId });
 
     await finishUpload(jobId);
+  });
+
+  it('stores the line for files the browser never sent in the job_log table, not only on the event stream (R904)', async () => {
+    const jobId = await createUpload(BROWSERS.giveup);
+    await vi.waitFor(async () => expect((await offsetsOf(jobId)).phase).toBe('receiving'), { timeout: 10_000, interval: 50 });
+
+    // The patience window ends (its real timer is 30 minutes): the registry the worker built gives up.
+    const held = worker.uploads as unknown as { byJob: Map<number, { giveUp(): void }> };
+    held.byJob.get(jobId)!.giveUp();
+
+    await finishUpload(jobId);
+    const rows = worker.db.select().from(jobLog).where(eq(jobLog.job_id, jobId)).all();
+    expect(rows.filter((r) => r.line?.startsWith('No chunk for '))).toEqual([
+      expect.objectContaining({ level: 'warn', line: 'No chunk for 30 min; going on without the files not received' }),
+    ]);
   });
 
   describe("the card's own rules in the check (R248a)", () => {

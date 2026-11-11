@@ -250,10 +250,14 @@ export function DeviceCard({
             </Button>
           )}
           {canFinish && onFinishUpload && (
-            <Button size="sm" loading={busy === 'finish'} onClick={() => {
+            <Button
+              size="sm"
+              loading={busy === 'finish'}
+              onClick={() => {
                 pressedFinish.current = true;
                 void run('finish', onFinishUpload);
-              }}>
+              }}
+            >
               Go on without the rest
             </Button>
           )}

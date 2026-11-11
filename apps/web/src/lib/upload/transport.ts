@@ -13,8 +13,16 @@ export const CHUNK_BASE_TIMEOUT_MS = 30_000;
 /** The slowest rate a chunk is waited for: 32 KiB/s, so an 8 MiB chunk gets about five minutes. */
 export const MIN_CHUNK_BYTES_PER_S = 32 * 1024;
 
-/** How long a chunk of `bytes` may go unanswered: a base wait, plus the time its bytes need at `MIN_CHUNK_BYTES_PER_S`. */
-export const chunkTimeoutMs = (bytes: number): number => CHUNK_BASE_TIMEOUT_MS + (bytes * 1000) / MIN_CHUNK_BYTES_PER_S;
+/** The rate the worker is allowed to hash a finished file at when it answers the chunk that completed it: 16 MiB/s (R906). */
+export const HASH_BYTES_PER_S = 16 * 1024 * 1024;
+
+/**
+ * How long a chunk of `bytes` may go unanswered: a base wait, plus the time its bytes need at `MIN_CHUNK_BYTES_PER_S`.
+ * The chunk that completes a file (`whole` is the file's size) is answered only after the worker has hashed the whole
+ * file, so it also gets `whole` at `HASH_BYTES_PER_S` (R906). Whole milliseconds.
+ */
+export const chunkTimeoutMs = (bytes: number, whole = 0): number =>
+  Math.ceil(CHUNK_BASE_TIMEOUT_MS + (bytes * 1000) / MIN_CHUNK_BYTES_PER_S + (whole * 1000) / HASH_BYTES_PER_S);
 
 /** What the check and the create are sent: the card, any exporter override, and the manifest. */
 export interface ManifestBody {
@@ -36,10 +44,11 @@ export interface ChunkAnswer {
   mismatch?: boolean;
 }
 
-/** A chunk of a file: its bytes and their `Content-Range`. */
+/** A chunk of a file: its bytes and their `Content-Range`; `whole` is the file's size when this chunk completes it. */
 export interface Chunk {
   bytes: Blob;
   range: string;
+  whole?: number;
 }
 
 interface Request {
@@ -114,7 +123,7 @@ export class UploadTransport {
     const stop = (): void => own.abort(signal.reason);
     if (signal.aborted) stop();
     else signal.addEventListener('abort', stop, { once: true });
-    const timer = setTimeout(() => own.abort(new DOMException('The chunk got no answer in time.', 'TimeoutError')), chunkTimeoutMs(chunk.bytes.size));
+    const timer = setTimeout(() => own.abort(new DOMException('The chunk got no answer in time.', 'TimeoutError')), chunkTimeoutMs(chunk.bytes.size, chunk.whole));
     try {
       return await this.call(`/api/uploads/${jobId}/files/${n}`, { method: 'PUT', chunk, signal: own.signal });
     } finally {

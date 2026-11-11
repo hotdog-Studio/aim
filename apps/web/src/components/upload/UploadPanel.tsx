@@ -176,7 +176,7 @@ function CardChooser({
     <label className="flex flex-wrap items-center gap-2">
       <span className={MUTED}>Upload as</span>
       <select value={shown} onChange={choose} disabled={disabled}>
-        {unlisted && <option value={card.id}>{`${card.name} (this device)`}</option>}
+        {unlisted && <option value={card.id}>{card.id === engine.identity.cardId ? `${card.name} (this device)` : card.name}</option>}
         {options.map((o) => (
           <option key={o.id} value={o.id}>
             {o.own ? `${o.label} (this device)` : o.label}

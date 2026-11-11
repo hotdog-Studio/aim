@@ -13,6 +13,7 @@ import { resolveSettings } from '@aim/core/rules';
 import type { AppSettings } from '@aim/core/settings';
 import { buildApi } from './api.ts';
 import { Bus } from './bus.ts';
+import { jobLogger } from './context.ts';
 import { makeCommands } from './commands.ts';
 import { endExiftool } from './dates.ts';
 import { DEVICE_REMOVED, DeviceManager } from './devices.ts';
@@ -352,7 +353,8 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       updateView: (id, patch) => queue.updateView(id, patch),
       jobView: (id) => queue.view(id),
       log,
-      jobLog: (id, level, line) => bus.log(id, level, line),
+      // Stored in job_log as well as sent on the bus: the job page and its download read the table (R904).
+      jobLog: (id, level, line) => jobLogger(db, bus, id)(level, line),
     });
     // The create command attaches each upload's card with this same source, the one polled.
     const uploadSource = new UploadSource(uploads);

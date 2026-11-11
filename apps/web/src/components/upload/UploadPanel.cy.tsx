@@ -660,6 +660,33 @@ describe('<UploadPanel>', () => {
     cy.contains(KEEP_OPEN).should('be.visible');
   });
 
+  it('names a missing card plainly, not "(this device)", when it is another browser’s card that left the list (SW-B-12)', () => {
+    localStorage.setItem(KEY, JSON.stringify({ id: OWN, cardId: KITCHEN }));
+    const engine = new UploadEngine({ fetch: stubAim().fetch });
+    const panel = (cards: Array<{ id: string; label: string }>) => (
+      <UploadProvider engine={engine}>
+        <UploadPanel cards={cards} exporters={exporters} />
+      </UploadProvider>
+    );
+    const both = [
+      { id: `upload-${KITCHEN}`, label: 'Kitchen iPad' },
+      { id: `upload-${PIXEL}`, label: 'Pixel · Chrome' },
+    ];
+    cy.mount(panel(both)).then(({ rerender }) => {
+      cy.contains('label', 'Upload as').find('select').select('Pixel · Chrome');
+      cy.wrap(engine).its('state.card').should('deep.equal', { id: PIXEL, name: 'Pixel · Chrome', isNew: false });
+      // The Pixel card is deleted on Cards while the panel is open.
+      rerender(panel([both[0]!]));
+    });
+    cy.contains('label', 'Upload as').find('select').should('have.value', PIXEL);
+    cy.contains('label', 'Upload as')
+      .find('option')
+      .should(($options) => {
+        expect($options.toArray().map((o) => o.textContent)).to.deep.equal(['Pixel · Chrome', 'Kitchen iPad (this device)']);
+      });
+    cy.contains(KEEP_OPEN).should('be.visible');
+  });
+
   it('leaves an ended upload as it is when the card it made shows up in the list afterwards', () => {
     const aim = stubAim({ chunk: () => reply(200, { offset: 4, done: true }) });
     const engine = new UploadEngine({ fetch: aim.fetch });

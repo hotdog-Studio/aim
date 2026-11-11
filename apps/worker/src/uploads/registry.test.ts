@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
 import type { JobView } from '@aim/core/events';
-import { MAX_CHUNK_BYTES, uploadVolumeId } from '@aim/core/upload';
+import { MAX_CHUNK_BYTES, safeRelpath, uploadVolumeId } from '@aim/core/upload';
 import type { ManifestFile, UploadManifest } from '@aim/core/upload';
 import { ChunkRangeError, ConflictError, NotFoundError, TooLargeError } from '../errors.ts';
 import { hashFile } from '../hash.ts';
@@ -458,8 +458,11 @@ describe('UploadRegistry', () => {
 
 describe.runIf(process.platform === 'linux')('UploadRegistry on Linux', () => {
   it('marks a file whose path is too long for the filesystem as that error (ENAMETOOLONG)', async () => {
-    // SW-B-11 (a): no segment can pass 255 bytes now (the cap is 240 bytes), so it is the whole path: 18 × 231 > PATH_MAX (4096).
-    const relpath = `${Array.from({ length: 18 }, () => 'a'.repeat(230)).join('/')}/x.JPG`;
+    // SW-B-11 (a): no segment can pass 255 bytes now (the cap is 240), so it is the whole path: 17 segments of 239 characters make a
+    // relpath of 4085 (inside the manifest's 4096), and the work dir in front of it passes PATH_MAX (4096).
+    const relpath = `${Array.from({ length: 17 }, () => 'a'.repeat(239)).join('/')}/x.JPG`;
+    expect(relpath.length).toBeLessThan(4096);
+    expect(safeRelpath(relpath)).toBe(relpath);
     const { registry, results } = await receiving([{ relpath, bytes: 'hello' }]);
 
     expect(await registry.appendChunk(JOB, 0, range(0, 4, 5), body('hello'))).toEqual({ offset: 5, done: true });
