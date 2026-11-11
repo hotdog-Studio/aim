@@ -143,7 +143,7 @@ describe('<NotifierInstanceForm>', () => {
     lastChange().its('config.priority_by_event').should('deep.equal', {});
     perEvent().contains('label', 'Card detected').find('input').type('3');
     lastChange().its('config.priority_by_event').should('deep.equal', { 'card.detected': 3 });
-    lastChange().its('config').should('include', { server: 'https://gotify.lan', app_token: '••••wxyz' });
+    cy.get('@change').its('lastCall.args.0.config').should('include', { server: 'https://gotify.lan', app_token: '••••wxyz' });
   });
 
   it('shows Apprise’s config key and URLs masked as secrets, and an edit of the address keeps both masks (G-010)', () => {

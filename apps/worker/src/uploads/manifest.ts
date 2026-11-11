@@ -14,16 +14,8 @@ export interface AmbiguousSidecars {
   essential: string[];
 }
 
-/**
- * Takes back the sidecars that cannot be told apart (R255: two picked files with one path, the second `IMG_0001.xmp` of a
- * flat pick from two folders): a sidecar whose own path the pick holds more than once, and every sidecar of a clip whose path
- * it holds more than once (D50: the pairing gives them all to the first of the twin clips, which may be the wrong one).
- * Everything after the pairing names a sidecar by its path, so the first clip would otherwise get the last one's bytes: they pair with no clip (their rows
- * stay `ignored` / `sidecar`) and are not sent (D50, R881). An ESSENTIAL one (a P2 audio channel, R860) stays listed once on
- * its clip, and on every clip of the same path, instead, though it is not sent: its exporter then finds no file and fails the clip with the essential error,
- * where dropping it from the list would import the clip without its audio.
- */
-export function unpairAmbiguous(files: readonly ScannedFile[]): AmbiguousSidecars {
+/** Every sidecar path the pick lists twice: its own path, or its clip's, held more than once (R255, D50). */
+function sidecarsListedTwice(files: readonly ScannedFile[]): Set<string> {
   // Every picked file of a path counts, an already imported one too (R882): the pending twin would take its sidecar.
   const picked = new Map<string, number>();
   for (const f of files) picked.set(f.relpath, (picked.get(f.relpath) ?? 0) + 1);
@@ -36,14 +28,35 @@ export function unpairAmbiguous(files: readonly ScannedFile[]): AmbiguousSidecar
       once.add(relpath);
     }
   }
-  const essential = [...twice].filter(isEssentialSidecar);
-  // Every file of the clip's path pairs through one stem, so the first of them owns the sidecars; its twins (another card's
-  // clip of the same path) are owed the essential ones too, or they would import as a clip with no audio.
+  return twice;
+}
+
+/**
+ * The essential sidecars each clip path lists. Every file of the clip's path pairs through one stem, so the first of them owns the sidecars; its twins
+ * (another card's clip of the same path) are owed the essential ones too, or they would import as a clip with no audio.
+ */
+function essentialsOwed(files: readonly ScannedFile[], essential: readonly string[]): Map<string, string[]> {
   const owed = new Map<string, string[]>();
   for (const f of files) {
     const mine = f.sidecars.filter((relpath) => essential.includes(relpath));
     if (mine.length > 0) owed.set(f.relpath, mine);
   }
+  return owed;
+}
+
+/**
+ * Takes back the sidecars that cannot be told apart (R255: two picked files with one path, the second `IMG_0001.xmp` of a
+ * flat pick from two folders): a sidecar whose own path the pick holds more than once, and every sidecar of a clip whose path
+ * it holds more than once (D50: the pairing gives them all to the first of the twin clips, which may be the wrong one).
+ * Everything after the pairing names a sidecar by its path, so the first clip would otherwise get the last one's bytes: they pair with no clip (their rows
+ * stay `ignored` / `sidecar`) and are not sent (D50, R881). An ESSENTIAL one (a P2 audio channel, R860) stays listed once on
+ * its clip, and on every clip of the same path, instead, though it is not sent: its exporter then finds no file and fails the clip with the essential error,
+ * where dropping it from the list would import the clip without its audio.
+ */
+export function unpairAmbiguous(files: readonly ScannedFile[]): AmbiguousSidecars {
+  const twice = sidecarsListedTwice(files);
+  const essential = [...twice].filter(isEssentialSidecar);
+  const owed = essentialsOwed(files, essential);
   for (const f of files) {
     const wanted = f.classification.status === 'pending' ? (owed.get(f.relpath) ?? []) : [];
     f.sidecars = [...new Set([...f.sidecars, ...wanted])].filter((relpath) => !twice.has(relpath) || essential.includes(relpath));
@@ -54,7 +67,10 @@ export function unpairAmbiguous(files: readonly ScannedFile[]): AmbiguousSidecar
 
 /** The reason the check gives for an ignored file: a sidecar that cannot be told apart has its own (D50), and says if its clips will fail. */
 function ignoredReason(reason: string, ambiguous: boolean, essential: boolean): UploadCheck['ignored'][number]['reason'] {
-  if (reason === 'sidecar') return ambiguous ? (essential ? 'same_path_essential' : 'same_path') : 'sidecar';
+  if (reason === 'sidecar') {
+    if (!ambiguous) return 'sidecar';
+    return essential ? 'same_path_essential' : 'same_path';
+  }
   return reason === 'hidden' ? 'hidden' : 'file_type';
 }
 

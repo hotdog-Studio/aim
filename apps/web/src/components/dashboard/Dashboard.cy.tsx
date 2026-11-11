@@ -302,7 +302,9 @@ describe('<Dashboard>', () => {
       cy.contains(RESUME).should('be.visible');
       cy.contains(WAITING).should('not.exist');
       cy.wrap(null).should(() => {
-        expect(sessionStorage.getItem(CLOSED)).to.equal(null);
+        // Chai property assertion (Sonar S5906 asks for .to.be.null); the rule below flags every such property.
+        // eslint-disable-next-line @typescript-eslint/no-unused-expressions
+        expect(sessionStorage.getItem(CLOSED)).to.be.null;
       });
     });
 

@@ -41,16 +41,16 @@ export function UploadProvider({ engine: given, children }: Readonly<{ engine?: 
     () => engine.state,
     () => engine.state,
   );
-  const [open, setOpenFlag] = useState(false);
+  const [open, setOpen] = useState(false);
   // False on the server and where sessionStorage is blocked; no markup depends on it before a job is found waiting.
   const [closed, setClosed] = useState(() => closedForSession());
-  const setOpen = useCallback((next: boolean) => {
-    setOpenFlag(next);
+  const changeOpen = useCallback((next: boolean) => {
+    setOpen(next);
     setClosed(!next);
     if (next) forgetClose();
     else rememberClose();
   }, []);
-  const value = useMemo(() => ({ state, engine, open, closed, setOpen }), [state, engine, open, closed, setOpen]);
+  const value = useMemo(() => ({ state, engine, open, closed, setOpen: changeOpen }), [state, engine, open, closed, changeOpen]);
   return <UploadContext.Provider value={value}>{children}</UploadContext.Provider>;
 }
 

@@ -307,11 +307,16 @@ export class Landing {
       const now = this.keepers.destination(id);
       const mine = proofs.filter((p) => p.exporter === id);
       if (now.kind !== 'local' || mine.some((p) => p.job === recheck.job)) continue;
-      for (const p of mine) {
-        if (p.location === null || p.checksum === null || p.checksum === '') continue;
-        if (now.roots !== undefined && !underRoots(now.roots, p.location)) continue;
-        if (await this.lookAt(p.location, f.size, { xxh128: p.checksum })) this.confirmed.add(Landing.confirmedKey('original', key, p.job, id)); // NOSONAR S9382 one destination at a time, hashing is the cost
-      }
+      await this.confirmProofs(id, key, f, now.roots, mine); // NOSONAR S9382 one destination at a time, hashing is the cost
+    }
+  }
+
+  /** `confirm` for one instance: looks at each of its earlier proofs `mine` (a file of the recorded size whose hash equals the checksum) and keeps the ones that stand. */
+  private async confirmProofs(id: string, key: string, f: LandingFile, roots: readonly string[] | undefined, mine: readonly Proof[]): Promise<void> {
+    for (const p of mine) {
+      if (p.location === null || p.checksum === null || p.checksum === '') continue;
+      if (roots !== undefined && !underRoots(roots, p.location)) continue;
+      if (await this.lookAt(p.location, f.size, { xxh128: p.checksum })) this.confirmed.add(Landing.confirmedKey('original', key, p.job, id)); // NOSONAR S9382 one proof at a time, hashing is the cost
     }
   }
 

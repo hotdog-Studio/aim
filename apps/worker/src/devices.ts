@@ -221,7 +221,7 @@ export class DeviceManager {
    */
   holdsJob(volumeId: string, jobId: number): boolean {
     const device = this.get(volumeId);
-    return device !== undefined && device.entry.flow === 'drop' && this.drops.holdsAuto(device, jobId);
+    return device?.entry.flow === 'drop' && this.drops.holdsAuto(device, jobId);
   }
 
   /** Waiting for its volume's previous job, and not in a gate: it starts when that job is gone (C2-04). */
@@ -277,13 +277,17 @@ export class DeviceManager {
     await this.gate.admitted();
   }
 
+  /** A source that failed and was then retired (its instance removed or rebuilt) is not kept in the failing set or the pending polls (196). */
+  private forgetRetiredSources(entries: readonly SourceEntry[]): void {
+    for (const source of this.failingSources) if (!entries.some((e) => e.source === source)) this.failingSources.delete(source);
+    for (const source of this.pendingPolls.keys()) if (!entries.some((e) => e.source === source)) this.pendingPolls.delete(source);
+  }
+
   /** Polls the sources and reconciles the map; returns the admissions it queued. */
   private async poll(): Promise<Array<Promise<void>>> {
     const present = new Map<string, PolledDevice>();
     const entries = this.entries();
-    // A source that failed and was then retired (its instance removed or rebuilt) is not kept in the set (196).
-    for (const source of this.failingSources) if (!entries.some((e) => e.source === source)) this.failingSources.delete(source);
-    for (const source of this.pendingPolls.keys()) if (!entries.some((e) => e.source === source)) this.pendingPolls.delete(source);
+    this.forgetRetiredSources(entries);
     // In turn by design (R494), so S9382 (await in a loop) is waived: block and PTP both touch USB, and `present` fills in order.
     for (const entry of entries) await this.pollSource(entry, present); // NOSONAR
 

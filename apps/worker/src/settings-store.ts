@@ -8,6 +8,12 @@ const KEY = 'app';
 const LABELS: Record<InstanceListName, string> = { exporters: 'Destination', transforms: 'Transform', notifiers: 'Notifier', sources: 'Source' };
 const MAX_NAME = 60;
 
+/** An instance's stored name cut to `MAX_NAME` characters, "..." after a cut one; undefined when it has none. */
+function shortName(name: string | undefined): string | undefined {
+  if (name === undefined) return undefined;
+  return name.slice(0, MAX_NAME) + (name.length > MAX_NAME ? '...' : '');
+}
+
 /**
  * One repair of the lenient read in short words for the owner (SW-A-01), worded here from the structured repair, not from core's log
  * line: an invalid instance is not in use at all ("Destination 'NAS' (folder) was not in use: ..."), any other invalid field falls
@@ -16,7 +22,7 @@ const MAX_NAME = 60;
 export function describeRepair(repair: SettingsRepair): string {
   if (repair.kind === 'unreadable') return repair.message;
   if (repair.kind === 'default_used') return `${repair.path}: ${repair.message}; the default is used`;
-  const name = repair.name === undefined ? undefined : repair.name.slice(0, MAX_NAME) + (repair.name.length > MAX_NAME ? '...' : '');
+  const name = shortName(repair.name);
   const who = name === undefined ? `number ${repair.index + 1}` : `'${name}'`;
   const type = repair.type === undefined ? '' : ` (${repair.type.slice(0, MAX_NAME)})`;
   return `${LABELS[repair.list]} ${who}${type} was not in use: ${repair.message}`;

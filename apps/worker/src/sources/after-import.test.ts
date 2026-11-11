@@ -539,6 +539,18 @@ describe('runAfterImport: a clip and its sidecars are one group at run time (R89
     expect(await tree()).toEqual(['.aim-done/phone/private/M4ROOT/CLIP/C0001.MP4', 'phone/private/M4ROOT/SUB/C0001S03.MP4']);
   });
 
+  it('logs no split when the member that was gone is the only one that "went": nothing was physically moved, so a stay behind it is not a split', async () => {
+    const clip = await put('phone/A.CR3', 'raw');
+    const xmp = side(await put('phone/A.xmp', '<x/>'));
+    // An exporter linked the clip away before the step: it is already gone. The sidecar's rename fails, so it stays.
+    await rm(path.join(drop, 'phone', 'A.CR3'));
+    broken.rename = 'A.xmp';
+    const out = await runAfterImport(plan({ entries: [clip, xmp] }));
+    expect(out).toMatchObject({ handled: 1, gone: 1, stayed: 1, split: [] });
+    expect(out.summary).not.toContain('left behind');
+    expect(await tree()).toEqual(['phone/A.xmp']);
+  });
+
   it.each(['move', 'delete'] as const)('keeps the whole group in place when a sidecar changed since the job read it (%s): the clip does not go first (N-8)', async (policy) => {
     const clip = await put('phone/A.CR3', 'raw');
     const xmp = side(await put('phone/A.xmp', '<x/>'));

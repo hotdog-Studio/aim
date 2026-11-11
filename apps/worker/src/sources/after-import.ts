@@ -536,21 +536,24 @@ function groupsOf(entries: readonly AfterImportEntry[]): Group[] {
   return groups.filter((g) => g.clips.length > 0 || g.sidecars.length > 0);
 }
 
-/** One entry handled: counted when it went, counted as staying when it did not or its file system call failed (the first error is kept). */
-async function attempt(plan: AfterImportPlan, where: Where, tally: Tally, entry: AfterImportEntry, suffix: number): Promise<boolean> {
+/**
+ * One entry handled: counted when it went, counted as staying when it did not or its file system call failed (the first error is kept). Says which:
+ * AIM moved or deleted it, it was already gone (nothing physically happened, so a stay behind it is no split), or it stayed.
+ */
+async function attempt(plan: AfterImportPlan, where: Where, tally: Tally, entry: AfterImportEntry, suffix: number): Promise<'moved' | 'gone' | 'stayed'> {
   try {
     // One file at a time, on purpose: the group's members are moved in order, clip first.
     const { result, bytes, counted } = await handleOne(plan, where, entry, suffix); // NOSONAR S9382 sequential, the clip goes before its sidecars
     if (result === 'handled') {
       countHandled(tally, where.folder, entry, { bytes, counted });
-      return true;
+      return counted ? 'moved' : 'gone';
     }
     tally.stayed += 1;
   } catch (e) {
     tally.stayed += 1;
     tally.error ??= `${entry.relpath}: ${messageOf(e)}`;
   }
-  return false;
+  return 'stayed';
 }
 
 /**
@@ -638,20 +641,28 @@ async function handleEntries(plan: AfterImportPlan, where: Where, tally: Tally):
     }
     const suffix = await suffixOf(plan, where, tally, members); // NOSONAR S9382 sequential, the suffixes follow group order
     if (suffix === undefined) continue;
-    const left: string[] = [];
-    let moved = 0;
-    for (const member of members) {
-      if (left.length > 0) {
-        tally.stayed += 1;
-        left.push(member.relpath);
-      } else if (await attempt(plan, where, tally, member, suffix)) { // NOSONAR S9382 sequential, see attempt
-        moved += 1;
-      } else {
-        left.push(member.relpath);
-      }
-    }
-    if (moved > 0) tally.split.push(...left);
+    await moveGroup(plan, where, tally, members, suffix); // NOSONAR S9382 sequential, one group at a time
   }
+}
+
+/**
+ * Moves or deletes one group's members in order. The first that stays stops the group (the rest stay with it). What stayed is a split only when AIM
+ * itself moved or deleted a member before it: a member that was already gone (nothing physically happened) does not make one.
+ */
+async function moveGroup(plan: AfterImportPlan, where: Where, tally: Tally, members: readonly AfterImportEntry[], suffix: number): Promise<void> {
+  const left: string[] = [];
+  let moved = 0;
+  for (const member of members) {
+    if (left.length > 0) {
+      tally.stayed += 1;
+      left.push(member.relpath);
+      continue;
+    }
+    const outcome = await attempt(plan, where, tally, member, suffix); // NOSONAR S9382 sequential, see attempt
+    if (outcome === 'moved') moved += 1;
+    else if (outcome === 'stayed') left.push(member.relpath);
+  }
+  if (moved > 0) tally.split.push(...left);
 }
 
 /** The places the step works in, or why it must not run. */

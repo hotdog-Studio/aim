@@ -266,6 +266,40 @@ function contentHashes(db: object): ContentHashes {
   return hashes;
 }
 
+/** One warning per sidecar an upload's pick holds more than once under one path (D50): it is not sent. */
+function warnAmbiguousSidecars(st: JobState, listed: ScannedFile[]): void {
+  const { paths, essential } = unpairAmbiguous(listed);
+  for (const relpath of paths) {
+    const fails = essential.includes(relpath) ? ' and its clips fail without it' : '';
+    st.log('warn', `Sidecar ${relpath} or its file was picked more than once under one path; it is not sent${fails}`);
+  }
+}
+
+/** Inserts the scan's rows and returns the job's work: the pending media files, then the support files only some instances take. */
+function pendingOf(st: JobState, card: MountedCard, scanned: ScannedFile[]): PendingFile[] {
+  const pending: PendingFile[] = [];
+  let media = 0;
+  for (const { s, rowId } of insertInventory(st.deps.db, st.job.id, rowsToList(st, card, scanned))) {
+    if (s.classification.status === 'pending') {
+      const { only } = s.classification;
+      const takers = instancesTaking(card.instances, st.deps.plugins, s.kind);
+      pending.push({
+        scanned: s,
+        rowId,
+        seq: ++media,
+        localPath: '',
+        results: [],
+        only,
+        takers: takers.length === card.instances.length ? undefined : takers,
+      });
+    } else if (s.support !== undefined && s.support.due.length > 0) {
+      // A support file for the instances that copy every file: it takes no `{seq}` of the job's media, and only they run for it.
+      pending.push({ scanned: s, rowId, seq: 0, localPath: '', results: [], takers: s.support.due });
+    }
+  }
+  return pending;
+}
+
 /**
  * The full scan: every listed file gets a row (a drop folder's already imported and once-ignored
  * ones aside, unless its after-import step takes them, R719/R724/R725); the new ones, and the known
@@ -295,34 +329,9 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
     hashes: card.session.kind === 'upload' ? loadImportedHashes(db, st.job.volumeId) : undefined,
     instances: card.instances.map((i) => i.id),
   });
-  if (card.session.kind === 'upload') {
-    const { paths, essential } = unpairAmbiguous(listed);
-    for (const relpath of paths) {
-      const fails = essential.includes(relpath) ? ' and its clips fail without it' : '';
-      st.log('warn', `Sidecar ${relpath} or its file was picked more than once under one path; it is not sent${fails}`);
-    }
-  }
+  if (card.session.kind === 'upload') warnAmbiguousSidecars(st, listed);
   const scanned = skipUntaken(listed, card.instances, st.deps.plugins);
-  const pending: PendingFile[] = [];
-  let media = 0;
-  for (const { s, rowId } of insertInventory(db, st.job.id, rowsToList(st, card, scanned))) {
-    if (s.classification.status === 'pending') {
-      const { only } = s.classification;
-      const takers = instancesTaking(card.instances, st.deps.plugins, s.kind);
-      pending.push({
-        scanned: s,
-        rowId,
-        seq: ++media,
-        localPath: '',
-        results: [],
-        only,
-        takers: takers.length === card.instances.length ? undefined : takers,
-      });
-    } else if (s.support !== undefined && s.support.due.length > 0) {
-      // A support file for the instances that copy every file: it takes no `{seq}` of the job's media, and only they run for it.
-      pending.push({ scanned: s, rowId, seq: 0, localPath: '', results: [], takers: s.support.due });
-    }
-  }
+  const pending = pendingOf(st, card, scanned);
   keepSidecarSources(st, scanned);
   st.log('info', scanSummary(scanned, pending));
   logLeftSupport(st, card, scanned, index.keys);
