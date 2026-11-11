@@ -647,7 +647,7 @@ of the job in it. It takes photos, videos and audio, keeps no copy of its own, a
 Every instance (Settings, Notifications) has a name, an enabled switch, the **Events** it receives, a **Title** and a **Body**, then the
 fields of its type. **Send test** sends a fixed test message and shows the answer.
 
-- The **Title** and **Body** are templates. Their tokens, each empty when the event has no value for it:
+- The **Title** and **Body** are templates. Their tokens; one the event has no value for is empty, except the two counts, which are `0`:
 
   | Token | Value |
   | --- | --- |
@@ -663,7 +663,7 @@ fields of its type. **Send test** sends a fixed test message and shows the answe
   | `{message}` | The text of a `system.error`; empty for other events |
   | `{event}` | The event's name (`job.finished`) |
 
-  A name that is not on the list stays as written, and the filters of a layout (`{card|upper}`) work. The defaults are the title
+  A name that is not on the list stays as written, and so does a date or file token of a layout (`{YYYY}`, `{filename}`), which has no value here. The layout's other tokens render (`{import_date}` is today's date, `{camera}` is empty), and its filters (`{card|upper}`) work. The defaults are the title
   `AIM: {card} imported` and the body `{files_done} files ({size}) in {duration}. {files_failed} failed.`; the other events
   use their own while an instance keeps them (see above).
 - **ntfy** takes `server` (the server's root; `https://ntfy.sh` unless you run your own), `topic` (required) and an optional `token`,
@@ -950,7 +950,7 @@ A job's page (`/jobs/<n>`) reads from the top:
 - The summary tiles: **Files to import**, **Imported**, **Skipped**, **Ignored**, **Failed**, **Verified** (files verified at a
   destination, each counted once however many destinations verified it), **Bytes**, **Photos / videos / audio**, **Duration** and
   **Average speed**. Under them, in amber, the suspicious-dates note (see [Dates in a layout](#dates-in-a-layout)).
-- The thumbnail strip: the first 60 tiles, then the rest as you scroll to its end or press **Load more**. A tile is a link to its
+- The thumbnail strip: the first 60 tiles, then the rest as you scroll to its end or press **Load more (N more)**, which a keyboard can reach. A tile is a link to its
   file's row below.
 - **Settings used**: the settings the job ran with, one row per key (`general`, `exporters`, `transforms`, `extensions`,
   `clockOffsetMs`, `rules`), as they were when it started. Secrets are masked.
@@ -980,7 +980,7 @@ The state and the reason of a file:
 | `ignored` | `sidecar` | A file that belongs to a clip (an `.xmp`, a camera's proxy); copied with the clip by a destination whose `sidecars` option is on. |
 | `ignored` | `support` | A file of a camera folder that is neither media nor a sidecar; copied only by `copy_all_files`. |
 | `ignored` | `hidden` | A hidden or system file (`._*`, `.Trashes`). |
-| `skipped` | `merged` | A transform with **Keep original** off replaced the file with a merged one; the row names it (`Merged into …`). |
+| `skipped` | `merged` | A transform with **Keep the original** off replaced the file with a merged one; the row names it (`Merged into …`). |
 | `cancelled` | | Not reached before the job was cancelled. |
 
 ### The Dashboard's card rows
@@ -1000,12 +1000,12 @@ id), a `rules` tag when the card has [rules](#a-cards-rules), what it is, its si
 
 - A note under the name says more when there is more (`Unmounted`, `Settling…`). After a job the row says `N new files`: how many files that
   job's scan found to import.
-- The buttons: **Import ▾** (see below), **Set rules first** (a new card held by **Ask on new card**), **Unmount** (a card that is mounted and
+- The buttons: **Import ▾** (see below), **Set rules first** (a link to Cards, on every card that waits, such as a new card held by **Ask on new card**), **Unmount** (a card that is mounted and
   idle), **Ignore**, and **Cancel** while it imports.
 
 ### Importing by hand, and Cancel
 
-- A card's Dashboard row shows **Import ▾** while the card waits, is done or has failed (a card still being detected answers `Card is still being detected`). It opens a panel on the
+- A card's Dashboard row shows **Import ▾** while the card waits, is done or has failed, and while it is detected (a drop folder still settling is imported at once; any other card still being detected answers `Card is still being detected`). It opens a panel on the
   same line: an **Import** button, then one tick box for each enabled destination, all ticked. Import with all ticked runs the
   destinations the card has (its rules apply); untick some and only the ticked ones run for this job. A disabled destination is
   not offered, and with none enabled the panel points to Settings.
@@ -1028,8 +1028,8 @@ id), a `rules` tag when the card has [rules](#a-cards-rules), what it is, its si
 - The jobs list reloads itself when a job it shows as queued or running ends.
 - A job's results show a location of the form `<scheme>://…` whole, never as a derived file's
   variant.
-- The job page's thumbnail strip shows the job's first 60 tiles; the rest load as you scroll to the end of the strip, or with
-  "Load more (N more)", which a keyboard can reach. A running job's strip updates when the page refreshes at the job's end.
+- The job page's thumbnail strip is described under [The Jobs page and a job's page](#the-jobs-page-and-a-jobs-page). A running job's strip updates when the page
+  refreshes at the job's end.
 - Retry needs the card plugged in (`Card not connected`), and is refused for an ignored card
   (`Card is ignored`). Its webhook, script and manifest instances report the destinations the earlier jobs landed, each once.
 - Files that ended `partial`, or `failed` without a card read error, can be retried, and so can the cancelled files of a
@@ -1053,7 +1053,7 @@ id), a `rules` tag when the card has [rules](#a-cards-rules), what it is, its si
 - A drop job cut by a restart keeps its skipped count (the files of the folder that were already imported) and the bytes of the
   sidecars and support files it had copied.
 - A Retry of a merged file that failed at a destination exports every original of the group to that destination. This
-  applies when the transform's "Keep original" is off: the group's other members were settled "skipped, merged" and
+  applies when the transform's "Keep the original" is off: the group's other members were settled "skipped, merged" and
   exported nowhere, so the retry plans each of them as a file of its own, right after the group's first file, for the
   instances that failed the merged file. The merge is not made again: a transform that takes groups is not called for the
   first file or its members (a transform of single files still is). The job log says so with one line per such transform,
@@ -1599,7 +1599,7 @@ takes what an earlier one made.
 - **Applies to.** Each instance has an "Applies to" filter (Photos, Videos, Audio and an optional
   list of extensions). A new instance applies to photos and videos, so tick only Videos for the video
   transform; it ignores a photo that reaches it anyway.
-- **Keep original.** On by default: the original goes on to the exporters beside the new file. Turn
+- **Keep the original.** On by default: the original goes on to the exporters beside the new file. Turn
   it off and the new file replaces the original for the exporters (the card is never touched either
   way).
 - **Where the new file lands.** A derived file keeps its source's name and capture time and gets a
@@ -1624,7 +1624,7 @@ takes what an earlier one made.
 - **Groups.** A few transforms work on several files at once (the timelapse, the HDR merge, the panorama and the focus stack).
   For those the instance has a "Groups" box in Settings: "Group by" (Consecutive shots, Bracketed shots or One card folder),
   "Largest gap" (seconds), "Fewest files" and "Same camera only". The merged file is exported on the row of the
-  group's first file; the other members keep their originals when "Keep original" is on. With it off, the files the merge
+  group's first file; the other members keep their originals when "Keep the original" is on. With it off, the files the merge
   used are replaced by the merged file: their rows read "skipped, merged" with the merged file's name, and nothing of them is
   exported. A file of the run the transform had no use for (a RAW, a clip) is never replaced: it goes on as it was. A group
   that fails fails all its files, and their originals go on.
@@ -1649,7 +1649,7 @@ takes what an earlier one made.
   "compatible MP4" wants about 130 GB free. When the estimate does not fit in the free space less 1 GiB, the job skips ALL its
   transforms, exports the originals and logs one warning: `Transforms skipped: they need about X, Y free in /config/work/<job id>
   beyond the 1 GiB reserve; the originals are exported. Free space, then Forget history on the card and import again to make
-  them`. The job still succeeds; a transform with "Keep original" off exports the original instead. Free room on the volume (or
+  them`. The job still succeeds; a transform with "Keep the original" off exports the original instead. Free room on the volume (or
   point `/config` at a larger disk), then Forget history on the card and import again to get the derived files: the job
   succeeded, so every file is imported and neither Retry (which offers only files that failed) nor a plain import offers it
   again; the destinations that already hold the originals skip them and the transforms run. Inside it each transform instance has a folder; in that the file's own folders follow,
@@ -1754,7 +1754,7 @@ gets from Debian's `libheif-examples` (sharp's libvips cannot decode HEVC), and 
 
 The copy has the variant `jpeg` and keeps the photo's name with `.jpg` (`IMG_0001.HEIC` gives `IMG_0001.jpg`). Only
 `.heic`, `.heif` and `.hif` files are converted, in any letter case; every other file reaches the exporters as it was.
-Tick only Photos under "Applies to". Keep original stays on unless you want the exporters to get the JPEG alone. A card
+Tick only Photos under "Applies to". Keep the original stays on unless you want the exporters to get the JPEG alone. A card
 that holds both `IMG_0001.HEIC` and `IMG_0001.JPG` would put the JPEG copy and the camera's own JPEG at one destination: use a
 layout such as `{YYYY}/{date}/{variant|default:originals}/{filename}` so the copies get a folder of their own.
 
@@ -1853,7 +1853,7 @@ line in the job log. The preview-size setting does not apply to an MPO.
 **Naming and layout.** A JPEG made from `DSC00001.ARW` is `DSC00001.jpg`, and a JPEG made from `IMG_0001.DNG` is
 `IMG_0001.jpg`. A card that holds both `DSC00001.ARW` and a camera JPEG named `DSC00001.JPG` (RAW+JPEG) would put the two
 JPEGs at one destination: use a layout such as `{YYYY}/{date}/{variant|default:originals}/{filename}`, and tick only Photos
-under "Applies to". Keep original stays on unless you want the exporters to get the JPEG alone.
+under "Applies to". Keep the original stays on unless you want the exporters to get the JPEG alone.
 
 **Failures** are per file, like every transform's: a RAW exiftool cannot open fails that file, the original still goes on and
 the job ends `partial`; the new JPEG is removed when anything goes wrong.
@@ -2019,12 +2019,12 @@ the colour matrices) stay as dnglab wrote them, since the original holds none of
 nothing is copied; if the copy fails the job log says so in one warning and the DNG goes on with dnglab's tags. The tests cannot
 show it on a real RAW (see "What to check on your own files" below), so confirm it with one of yours before relying on it.
 
-**Turning "Keep original" off discards the camera's own file.** Each transform instance has a "Keep original" setting. With it
+**Turning "Keep the original" off discards the camera's own file.** Each transform instance has a "Keep the original" setting. With it
 off, the exporters receive the DNG and the camera's RAW is not copied anywhere: AIM never writes to the card, so the RAW then
 exists only on the card until you format it, and nowhere in your library. A DNG is a conversion made by a program written
 without the camera makers' help, not the camera's file: the metadata is copied from the original, but the picture itself is
 dnglab's reading of the sensor data, and what dnglab does not understand (an in-camera setting that changes the processing, a
-maker's own embedded images) may not come across. Leave "Keep original" on unless you have compared DNGs from your cameras with their
+maker's own embedded images) may not come across. Leave "Keep the original" on unless you have compared DNGs from your cameras with their
 RAWs and want to give up the originals; **Embed the original RAW** is the middle way when you want one file that still holds
 the camera's own.
 
@@ -2033,7 +2033,7 @@ in its repository, or `docker exec aim dnglab cameras` for the release in your i
 of a known camera it cannot read (its message names the model and the mode), is not a failure. The original goes on to the
 exporters, there is no DNG, and the job log says so once with dnglab's own words, for example
 `dnglab cannot convert DCIM/100NIKON/DSC_0001.NEF, the original goes on unconverted: No decoder found, model 'Z 9', make: 'NIKON CORPORATION', mode: ''`.
-Because the file is not converted, "Keep original" off does not discard it either: only the original is there to export.
+Because the file is not converted, "Keep the original" off does not discard it either: only the original is there to export.
 dnglab adds cameras with each release; moving the pin is in [deploy.md](deploy.md#dnglab).
 
 **Failures** are per file, like every transform's: a RAW dnglab cannot read (a truncated copy, a missing file) fails that file,
@@ -2071,13 +2071,13 @@ them from the RAW of its shot. A frame that knows neither leaves that tag out.
 **Set "Applies to" to Photos.** A new instance applies to photos and videos; a video shot in the middle of the run would break
 its rhythm. Frames are the run's JPEG, PNG, TIFF, BMP and WebP files, one per name: of a RAW+JPEG pair the JPEG is the frame. A run
 of RAW files with no JPEGs has no frames (ffmpeg cannot decode RAW) and is left as it is; so are a RAW, a clip or a picture ffmpeg
-cannot decode inside a run, even with "Keep original" off (only the pictures the video is made of are replaced by it); shoot RAW+JPEG, or make JPEGs with a
+cannot decode inside a run, even with "Keep the original" off (only the pictures the video is made of are replaced by it); shoot RAW+JPEG, or make JPEGs with a
 RAW to JPEG transform and run the timelapse on those cards in a second pass. Frames are taken to be of one size and
 orientation (one camera, one framing): a mix is scaled to the first frame's size by ffmpeg, and ffmpeg 5.1 may ignore the camera's rotation flag, so a portrait
 frame can come out sideways (check yours, below). The video has no sound.
 
 **Capture time has one-second resolution.** A timelapse faster than one frame per second repeats seconds, which the automatic gap
-ignores; set the gap by hand for those. **Keep original** is on by default and should stay on until you have looked at a result:
+ignores; set the gap by hand for those. **Keep the original** is on by default and should stay on until you have looked at a result:
 off, the frames are replaced for the exporters by the video (their rows read "skipped, merged") and the pictures exist only on the
 card.
 
@@ -2137,7 +2137,7 @@ does not have yet. A repeated compensation (the usual 0) never does. Set a small
 JPEG of a RAW+JPEG pair, or, for a RAW with no JPEG beside it, the largest JPEG embedded in the RAW (the same extraction as the
 RAW/MPO to JPEG transform; its size is whatever the maker embeds, see that section). The job log says which were used, for
 example `HDR merge: DCIM/100CANON/IMG_0001.CR3 from 3 shots (2 camera JPEGs and 1 RAW preview)`. **Only the files that were
-used count as merged:** with "Keep original" off, the JPEGs (or the RAWs whose previews were used) are replaced by the merge,
+used count as merged:** with "Keep the original" off, the JPEGs (or the RAWs whose previews were used) are replaced by the merge,
 while the RAW beside a used JPEG is left as it is and goes on to the exporters. The merge carries the metadata of the best
 source of the bracket's first shot (its RAW, else its first file), whichever of the pair sorts first, without the stale pixel
 sizes and embedded thumbnails. Neither
@@ -2156,7 +2156,7 @@ orientation tag, which turns it upright in viewers (the Linux lane checks this).
   20 minutes; the log carries the tool's own words. A tripod bracket that does not align is therefore not merged unaligned; the
   originals are there to merge by hand.
 
-Because nothing is consumed in those cases, "Keep original" off does not discard them either.
+Because nothing is consumed in those cases, "Keep the original" off does not discard them either.
 
 **The metadata copy** is the last step: if ExifTool cannot copy the metadata of the first shot's best source onto the merge (a RAW it cannot read), it tries the shot's other file, the JPEG, and the job log says which one was used; if none of them can be copied, the job log gets a warning naming the best source and ExifTool's message, and the merge is kept without that metadata (it is a good picture).
 
@@ -2210,7 +2210,7 @@ before and after, so a neighbouring sequence is not pulled in.
 of a RAW+JPEG pair, or, for a RAW with no JPEG beside it, the largest JPEG embedded in the RAW (the same extraction as the
 RAW/MPO to JPEG transform; its size is whatever the maker embeds, see that section), given the RAW's lens and orientation tags so
 Hugin can place it. The job log says which were used, for example `Panorama: DCIM/100CANON/IMG_0001.CR3 from 5 pictures (4
-camera JPEGs and 1 RAW preview)`. **Only the files that were used count as merged:** with "Keep original" off, the pictures
+camera JPEGs and 1 RAW preview)`. **Only the files that were used count as merged:** with "Keep the original" off, the pictures
 that went into the panorama are replaced by it, while a RAW beside a used JPEG is left as it is and goes on to the exporters.
 The panorama carries the metadata of the best source of the sequence's first shot (its RAW, else its first file), without the
 stale pixel sizes and embedded thumbnails; if ExifTool cannot read that RAW the shot's JPEG gives it instead (the log says so), and if no file of the shot can be copied the job log gets a warning and the panorama is kept without it.
@@ -2243,7 +2243,7 @@ RAW+JPEG pair counts as one, and a sequence in which a file gives no picture Hug
 a format it cannot decode; the log names the file), and a sequence with a **double quote or a line break in a file's path** (a
 Hugin project holds picture names between double quotes, so such a name would corrupt it; spaces, `#`, `'` and the like are
 fine, and the Linux lane stitches a sequence named `Pano #1 it's.JPG` in `My card (2)/DCIM/100 CANON`; the log says so, and the
-panorama does not support such names). Because nothing is consumed then, "Keep original" off does not discard them.
+panorama does not support such names). Because nothing is consumed then, "Keep the original" off does not discard them.
 
 **Time and memory.** Three small pictures take a few seconds. The time grows with the pixel count and the number of pictures:
 `cpfind` and the blend are the long parts. Nothing here is measured on a real card, so expect minutes for a dozen 24-megapixel
@@ -2311,7 +2311,7 @@ spacing inside a bracket and smaller than the pause between two brackets.
 
 **RAW+JPEG and RAW.** As for the HDR merge: each shot contributes one picture, the camera's JPEG of a RAW+JPEG pair or, for a
 RAW with no JPEG beside it, the largest JPEG embedded in the RAW. The job log says which were used, for example `Focus stack:
-DCIM/100OLYMP/P0001.ORF from 4 shots (4 camera JPEGs)`. **Only the files that were used count as stacked:** with "Keep original"
+DCIM/100OLYMP/P0001.ORF from 4 shots (4 camera JPEGs)`. **Only the files that were used count as stacked:** with "Keep the original"
 off, those are replaced by the stack, while the RAW beside a used JPEG is left as it is and goes on to the exporters. The stack
 has the resolution and the JPEG quality of the pictures it was made from, not of the RAW. It carries the metadata of the
 best source of the bracket's first shot (its RAW, else its first file; without the stale pixel sizes and embedded thumbnails) and,
@@ -2328,7 +2328,7 @@ as the HDR merge does, that file's orientation tag: neither tool turns a picture
   minutes; the log carries the tool's own words. A tripod bracket that does not align is not stacked unaligned; the originals
   are there to stack by hand.
 
-Because nothing is consumed in those cases, "Keep original" off does not discard them either. The metadata copy is the last
+Because nothing is consumed in those cases, "Keep the original" off does not discard them either. The metadata copy is the last
 step: if ExifTool cannot copy the first shot's best source onto the stack, the shot's JPEG gives it instead (the log says so), and
 if no file of the shot can be copied the job log gets a warning and the stack is kept without it.
 
@@ -3042,7 +3042,7 @@ the check records.
   job; it is not a place the file is safe), and neither does a destination you disabled or one whose type is not installed.
   The destinations counted are the card's own enabled instances (its per-card exporter choice applied), not just the ones the
   job ran. A file stays in the folder when it failed anywhere; when only some destinations received it (an Import ▾ to some
-  destinations, or a Retry that has not yet landed the others); when a transform with "Keep original" off replaced it (the RAW
+  destinations, or a Retry that has not yet landed the others); when a transform with "Keep the original" off replaced it (the RAW
   behind a DNG, the first file of a panorama, HDR or timelapse, and its other frames); when a destination found it already
   there without copying it; and when only a no-copy destination handled it (an audio file when only Manifest takes audio). A
   card with no destination that keeps a copy for a kind keeps all files of that kind. A destination that found the file

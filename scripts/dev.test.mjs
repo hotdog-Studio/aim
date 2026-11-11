@@ -12,7 +12,7 @@ import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { devCommands, devDefaults } from './dev.mjs';
+import { devCommands, devDefaults, makeDefaultDirs } from './dev.mjs';
 
 const DEV = join(import.meta.dirname, 'dev.mjs');
 const ROOT = resolve(import.meta.dirname, '..');
@@ -92,6 +92,23 @@ async function waitFor(file, ms = 8000) {
   }
 }
 
+async function waitUntil(check, ms = 8000) {
+  const deadline = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error('timed out');
+    await sleep(20);
+  }
+}
+
+function isRunning(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const readyOf = async (name) => JSON.parse(await readFile(join(dir, `${name}.ready`), 'utf8'));
 
 describe('devCommands', () => {
@@ -116,6 +133,16 @@ describe('devCommands', () => {
 });
 
 describe('devDefaults', () => {
+  it('chooses folders that makeDefaultDirs then makes, and only those', async () => {
+    const root = join(dir, 'checkout');
+    const defaults = devDefaults({ AIM_FAKE_DEVICES: join(dir, 'mine') }, root);
+    makeDefaultDirs(defaults);
+    assert.ok(existsSync(join(root, '.aim', 'dev', 'config')));
+    assert.ok(existsSync(join(root, '.aim', 'dev', 'import')));
+    assert.equal(existsSync(join(root, '.aim', 'dev', 'devices')), false);
+    assert.equal(existsSync(join(dir, 'mine')), false);
+  });
+
   it('puts the config folder, the fake devices and the picker’s roots under .aim/dev', () => {
     assert.deepEqual(devDefaults({}, '/repo'), {
       AIM_CONFIG_DIR: join('/repo', '.aim', 'dev', 'config'),
@@ -145,12 +172,22 @@ describe('dev.mjs', () => {
     assert.notEqual((await readyOf('worker')).pid, (await readyOf('web')).pid);
   });
 
-  it('makes the folders it defaults and leaves a named one alone', { timeout: 15_000 }, async () => {
+  it('leaves a folder you named alone', { timeout: 15_000 }, async () => {
     const root = join(dir, 'named');
     startDev([standin('worker'), standin('web')], { AIM_CONFIG_DIR: root, AIM_FAKE_DEVICES: join(dir, 'f'), AIM_ALLOWED_ROOTS: join(dir, 'r') });
     await waitFor(join(dir, 'worker.ready'));
     assert.equal(existsSync(root), false, 'a folder you name is yours to create');
     assert.equal((await readyOf('worker')).env.AIM_CONFIG_DIR, root);
+  });
+
+  it('prints the three folders it uses on its first line, the allowed roots included', { timeout: 15_000 }, async () => {
+    const sup = startDev([standin('worker'), standin('web')]);
+    await waitFor(join(dir, 'worker.ready'));
+    await waitUntil(() => sup.stderr().includes('allowed roots'));
+    const first = sup.stderr().split('\n')[0];
+    assert.ok(first.includes(`config ${join(dir, 'config')};`), first);
+    assert.ok(first.includes(`fake devices ${join(dir, 'devices')} `), first);
+    assert.ok(first.includes(`allowed roots ${join(dir, 'import')} `), first);
   });
 
   it('ends with the worker, stopping the web app', { timeout: 15_000 }, async () => {
@@ -159,6 +196,9 @@ describe('dev.mjs', () => {
     const result = await exited;
     assert.equal(result.code, 37);
     assert.ok(result.stderr.includes('exited with 37; stopping the rest'), result.stderr);
+    // The stand-in web app was stopped with the worker, not left running.
+    const { pid } = await readyOf('web');
+    await waitUntil(() => !isRunning(pid));
   });
 
   it('stops both on Ctrl-C (SIGINT) and exits 0', { skip: POSIX_ONLY, timeout: 15_000 }, async () => {

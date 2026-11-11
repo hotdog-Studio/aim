@@ -527,7 +527,7 @@ Each folder exporter has a root directory plus a layout, which is a folder templ
 
 - `root`: any path inside the container, normally a bind mount such as `/import` or `/backup`.
 - Directory picker in the UI: `GET /api/fs/dirs?path=` lists subfolders, restricted to the paths in `AIM_ALLOWED_ROOTS` (default `/import`).
-- Options: `create_root` (create if missing); `min_free_gb`, a refusal floor (shown as "Refuse below (GB free)"): a job whose root has less free space than that, or than the job's own size, is refused for that destination, and the status strip's low-disk alert is a separate fixed 5 GiB; `require_mountpoint`, which refuses to run if the root is not a mountpoint. That last one catches a NAS that failed to mount and stops files filling the container's disk; the hourly health check raises the same fault as a `system.error` ("Destination not mounted"), once an hour per root, without waiting for a job.
+- Options: `create_root` (create if missing); `min_free_gb`, a refusal floor (shown as "Refuse below (GB free)"): a job whose root has less free space than that, or than the job's own size, is refused for that destination, and the status strip's low-disk alert is a separate fixed 5 GiB; `require_mountpoint`, which refuses to run if the root is not a mountpoint. That last one catches a NAS that failed to mount and stops files filling the container's disk; the health check (every minute) raises the same fault as a `system.error` ("Destination not mounted"), at most once an hour per root, without waiting for a job.
 - `videos_root` (optional): send videos to a different root, e.g. a faster disk for editing.
 - `audio_root` (optional): send audio to a different root. With none, audio goes under `root`, in an `Audio/` folder when `split_kind` is on.
 
@@ -1161,7 +1161,7 @@ There are four layers. Vitest (one workspace config across core, worker and web)
 
 - Every push: lint and typecheck, Vitest unit and integration, the real-tool tests (rclone, restic, ffmpeg and the rest in a cached image; they fail rather than skip when a tool is missing), the Linux loop suite in a privileged container on an agent that allows one (a releasing build that skipped it is UNSTABLE and does not release), the Docker build, a smoke test of the image, Cypress component and e2e (core, with a fake camera), then the SonarQube gate.
 - Nightly (`Jenkinsfile.nightly`): e2e against real Immich, and the loop-device e2e.
-- Coverage gate: SonarQube's new-code coverage (80% of new lines, from the Vitest report) and no new issues. UI coverage comes from the component layer.
+- Coverage gates: Vitest fails `test:ci` under 80% lines for `apps/web/src/server/**`, and SonarQube's new-code gate wants 80% of new lines (from the Vitest report) and no new issues. UI coverage comes from the component layer.
 - Tests the existing repos already have (auth, sessions, form helpers) drop straight into layers 1 and 2 if they're Vitest or Jest. Vitest runs most Jest suites with `globals: true`.
 
 ## Edge cases, risks and future ideas

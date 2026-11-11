@@ -274,7 +274,7 @@ The `Restic` exporter backs a job's files up into a [restic](https://restic.net)
 
 A transform runs before the destinations and makes another file from an original. Each is off until you add it under Settings →
 Pipeline, which is one ordered list: the transforms in the order you give them, then the destinations. The original goes on to the
-destinations beside the new file unless the transform's **Keep original** is off; the card is never touched. The ten that ship:
+destinations beside the new file unless the transform's **Keep the original** is off; the card is never touched. The ten that ship:
 
 | Transform | What it makes |
 | --- | --- |

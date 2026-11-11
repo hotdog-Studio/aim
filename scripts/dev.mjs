@@ -3,7 +3,8 @@
 // (`next dev`) side by side, with a throwaway config folder and a folder of fake devices under `.aim/dev/` so a
 // checkout runs without Docker, cards or `/config`. It is the container supervisor (scripts/start.mjs) with the
 // development commands: the first command is the worker (its end ends the run), the second is the web app, started
-// again if it dies. Ctrl-C (SIGINT) and SIGTERM stop both and the run ends 0 when they stopped cleanly.
+// again if it dies. Ctrl-C (SIGINT) and SIGTERM stop both and the run ends 0 when they stopped cleanly (on Windows a stop is a kill, and a child that was
+// asked to stop counts as clean).
 //
 //   corepack pnpm dev                  # web on http://localhost:3000, worker on 127.0.0.1:8001
 //   PORT=3100 corepack pnpm dev        # another web port (Next reads PORT)
@@ -49,6 +50,11 @@ export function devDefaults(env, root = ROOT) {
  * `pnpm --filter @aim/web dev` ran them (`node --watch src/main.ts` in apps/worker, `next dev` in apps/web), without a
  * package manager in between, so pnpm need not be on the PATH and a signal reaches the process itself.
  */
+/** Makes the folders `defaults` names (the ones `devDefaults` chose), and nothing else. */
+export function makeDefaultDirs(defaults) {
+  for (const dir of Object.values(defaults)) mkdirSync(dir, { recursive: true });
+}
+
 export function devCommands(root = ROOT) {
   const next = createRequire(join(root, 'apps', 'web', 'package.json')).resolve('next/dist/bin/next');
   return [
@@ -71,9 +77,12 @@ function launch({ argv: [command, ...args], cwd }, env) {
   const child = spawn(command, args, { cwd, env, stdio: 'inherit' });
   const handle = new EventEmitter();
   child.on('error', (err) => handle.emit('error', err));
-  child.on('exit', (code, signal) => handle.emit('exit', code, signal));
+  // taskkill /F ends a process with code 1, which is not a failure of the run: a child that was asked to stop reports 0.
+  let stopping = false;
+  child.on('exit', (code, signal) => handle.emit('exit', stopping ? 0 : code, signal));
   handle.kill = (signal) => {
     if (process.platform === 'win32' && child.pid !== undefined) {
+      stopping = true;
       // eslint-disable-next-line sonarjs/no-os-command-from-path -- taskkill from the system PATH; a development script, never run by the product
       spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); // NOSONAR S4036: development script run by hand on a developer machine
     } else {
@@ -87,11 +96,14 @@ if (import.meta.main) {
   const defaults = devDefaults(process.env);
   const env = { ...process.env, ...defaults };
   // Only the folders made up here: a folder you named yourself is yours to create.
-  for (const dir of Object.values(defaults)) mkdirSync(dir, { recursive: true });
+  makeDefaultDirs(defaults);
   const commands = commandsFrom(env, ROOT);
   const byArgv = new Map(commands.map((command) => [command.argv, command]));
   const [workerCmd, ...webCmds] = commands.map((command) => command.argv);
-  console.error(`dev: config ${env.AIM_CONFIG_DIR}; fake devices ${env.AIM_FAKE_DEVICES} (a folder with a DCIM folder inside is a card); Ctrl-C stops both`);
+  console.error(
+    `dev: config ${env.AIM_CONFIG_DIR}; fake devices ${env.AIM_FAKE_DEVICES} (a folder with a DCIM folder inside is a card); ` +
+      `allowed roots ${env.AIM_ALLOWED_ROOTS} (a Folder destination's root goes here); Ctrl-C stops both`,
+  );
 
   const supervisor = createSupervisor({
     spawnChild: (argv) => launch(byArgv.get(argv), env),
