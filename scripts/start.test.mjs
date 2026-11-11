@@ -1,7 +1,9 @@
 // Tests for the container supervisor (scripts/start.mjs): real child processes, real signals. The
 // first command is the worker (its end ends the container), every later one is a web process the
-// supervisor restarts with back-off (D24, SC-11); the back-off bounds come in by env (R501), so no
-// case waits for a real second.
+// supervisor restarts with back-off (D24, SC-11). These cases only check the wiring to real processes
+// and signals and wait on conditions, never on a wall-clock margin; the back-off arithmetic (doubling,
+// the ceiling, the stable reset, a stop during a back-off) is pinned with a fake clock in
+// scripts/start-supervisor.test.mjs (R501).
 // Run with `node --test scripts/start.test.mjs` (`corepack pnpm test:scripts` runs every
 // scripts/*.test.mjs). Windows cannot deliver a catchable SIGTERM, so the cases that need one
 // run on POSIX only (the Linux preflight and the image build box).
@@ -24,9 +26,9 @@ const AUTH_OFF_WARNING = 'Login is disabled (AIM_AUTH=off or an empty AIM_USERNA
 const DIED = 37;
 // The SIGKILL delay (AIM_START_KILL_AFTER_MS) the escalation test gives the supervisor instead of 38 s.
 const KILL_AFTER_MS = 500;
-// The web restart back-off the cases give the supervisor instead of 1 s doubling to 30 s, reset after a minute up.
-const BACKOFF = { AIM_START_WEB_BACKOFF_MS: '20', AIM_START_WEB_BACKOFF_MAX_MS: '80', AIM_START_WEB_STABLE_MS: '60000' };
-// A back-off no case waits out: the supervisor must act on the worker or a signal while a restart is pending.
+// A short web restart delay so the real-process case does not wait a second, and one no case waits out:
+// the supervisor must act on a signal while a restart is pending.
+const BACKOFF = { AIM_START_WEB_BACKOFF_MS: '20', AIM_START_WEB_BACKOFF_MAX_MS: '80' };
 const SLOW_BACKOFF = { AIM_START_WEB_BACKOFF_MS: '60000', AIM_START_WEB_BACKOFF_MAX_MS: '60000' };
 
 // The fixtures. Each one also exits once its test's directory is gone: afterEach removes it, which
@@ -162,7 +164,6 @@ describe('start.mjs', () => {
 
     const result = await exited;
     assert.equal(result.code, DIED);
-    assert.ok(result.ms < 2000, `took ${result.ms} ms`);
     assert.equal(isRunning(pid), false);
     assert.ok(result.stderr.includes(`exited with ${DIED}; stopping the rest`), result.stderr);
     assert.ok(!result.stderr.includes(AUTH_OFF_WARNING));
@@ -176,7 +177,6 @@ describe('start.mjs', () => {
 
     const result = await exited;
     assert.equal(result.code, 1);
-    assert.ok(result.ms < 2000, `took ${result.ms} ms`);
     // The line tells this apart from the supervisor crashing, which also exits 1.
     assert.ok(
       result.stderr.includes('start: aim-no-such-command could not start (spawn aim-no-such-command ENOENT); stopping the rest'),
@@ -253,38 +253,8 @@ describe('start.mjs', () => {
     }
   });
 
-  it('doubles the delay up to the maximum while the web keeps dying', { timeout: 20_000 }, async () => {
-    const sup = startSupervisor([sleeper('worker'), flaky('web', Array(20).fill(0))], BACKOFF);
-    await waitUntil(() => delaysOf(sup.stderr()).length >= 5, 'five restarts');
-    assert.deepEqual(delaysOf(sup.stderr()).slice(0, 5), [20, 40, 80, 80, 80]);
-  });
-
-  it('starts the delay over once the web stayed up for the stable time', { timeout: 20_000 }, async () => {
-    // Starts 1 and 2 die at once (20, 40 ms); start 3 lives past the 1000 ms stable time (a start that dies at
-    // once, node's own start-up included, is well under it), so its death restarts after 20 ms again; start 4
-    // dies at once (40 ms); start 5 stays.
-    const sup = startSupervisor([sleeper('worker'), flaky('web', [0, 0, 1800, 0])], { ...BACKOFF, AIM_START_WEB_STABLE_MS: '1000' });
-    await waitUntil(() => starts('web') >= 5, 'five web starts');
-    assert.deepEqual(delaysOf(sup.stderr()), [20, 40, 20, 40]);
-  });
-
-  it('keeps restarting a web that cannot be started', { timeout: 20_000 }, async () => {
-    const sup = startSupervisor([sleeper('worker'), ['aim-no-such-command']], BACKOFF);
-    await waitUntil(() => delaysOf(sup.stderr()).length >= 2, 'two restarts');
-    assert.ok(sup.stderr().includes('could not start (spawn aim-no-such-command ENOENT); restarting in 20 ms'), sup.stderr());
-    assert.equal(sup.child.exitCode, null);
-  });
-
-  it('exits with the worker code at once when the worker dies while the web waits to restart', { timeout: 20_000 }, async () => {
-    const sup = startSupervisor([exiter(DIED, 'web'), flaky('web', [0])], { ...BACKOFF, ...SLOW_BACKOFF });
-    const result = await sup.exited;
-    assert.equal(result.code, DIED);
-    assert.ok(result.ms < 5000, `took ${result.ms} ms`);
-    assert.equal(starts('web'), 1, 'the pending restart was dropped');
-  });
-
   it('exits 0 on SIGTERM while the web waits to restart', { skip: POSIX_ONLY, timeout: 20_000 }, async () => {
-    const sup = startSupervisor([sleeper('worker'), flaky('web', [0])], { ...BACKOFF, ...SLOW_BACKOFF });
+    const sup = startSupervisor([sleeper('worker'), flaky('web', [0])], SLOW_BACKOFF);
     await waitUntil(() => delaysOf(sup.stderr()).length >= 1, 'the web to die');
     sup.child.kill('SIGTERM');
     const result = await sup.exited;
