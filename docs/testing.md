@@ -241,7 +241,7 @@ The end-to-end tests run against the image itself, started by `docker-compose.e2
 - the web published on `127.0.0.1:8000`, or on the port `AIM_E2E_PORT` names.
 
 The test hooks are `POST /api/test/plug`, `/api/test/unplug`, `/api/test/reset` and `/api/test/seed` (the worker has the same four
-at `/test/<hook>`; both are in [the API reference](api.md)). They need a session and the CSRF header like any other command, and they
+at `/test/<hook>`; the web ones are in [the API reference](api.md), the worker's in [`openapi-worker.yaml`](openapi-worker.yaml)). They need a session and the CSRF header like any other command, and they
 answer 404 unless `AIM_TEST_HOOKS=1`. `plug` copies a fixture card into the fake devices folder, `unplug` removes it, and `reset`
 takes the stack back to its first start: no user, no jobs, no cards, default settings. `plug` and `unplug` need
 `AIM_FAKE_DEVICES` (and `plug` `AIM_TEST_CARDS`) and answer 409 without it. `reset` works without `AIM_FAKE_DEVICES`: it empties the fake
@@ -250,12 +250,12 @@ table, `sidecar_copies` included.
 
 `seed` writes history that would otherwise take hundreds of real jobs. The body is `{ at, step_min?, volumes?, jobs?, notifications? }`.
 `at` is required: a UTC ISO-8601 instant, and every time is counted back from it (jobs and notifications are `step_min` minutes apart,
-10 by default; a job lasts two minutes), so two seeds of one body write the same rows. `jobs` entries are `{ volume, status, count, files,
-message? }` with `status` one of `success`, `partial`, `failed`, `cancelled` and `interrupted` (what a restart leaves); each job gets
-files, one export result per file (exporter `seed-folder`) and two log lines, and a seed holds at most 2000 jobs, 20,000 files in all, and
+10 by default; a job lasts two minutes), so two seeds of one body write the same rows. `jobs` entries are `{ volume, status?, count?, files?,
+message? }` (only `volume` is required; the defaults are `success`, 1 job and 3 files) with `status` one of `success`, `partial`, `failed`, `cancelled` and `interrupted` (what a restart leaves); each job gets
+files, one export result for each file that was not cancelled (exporter `seed-folder`) and two log lines, and a seed holds at most 2000 jobs, 20,000 files in all, and
 a `partial` job needs 2 files or more. `volumes` entries are `{ id, label?, nickname?, vendor?, model?, fstype?, size? }`; a volume a job
-names alone gets a plain row, and a volume row that exists is left as it is. `notifications` entries are `{ count, event, read, level?,
-title?, body?, job_id? }`, at most 1000 in all, unread unless `read` is true. It answers 200 with
+names alone gets a plain row, and a volume row that exists is left as it is. `notifications` entries are `{ count?, event?, read?, level?,
+title?, body?, job_id? }` (defaults: 1, `job.finished`, unread), at most 1000 in all. It answers 200 with
 `{ jobs: { count, first_id, last_id }, notifications: { … } }`, and 400 with the field paths, nothing written, for a body it refuses. It
 adds to what the database holds; `reset` clears it. Count `at` back from today: the seed answers 400 (path `at`) when its oldest row is
 more than 90 days before the worker's clock, because the worker would delete it. Every notification AIM raises prunes the notifications

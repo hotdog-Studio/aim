@@ -1,9 +1,11 @@
 import type { FastifyServerOptions } from 'fastify';
 import { Validator } from '@seriousme/openapi-schema-validator';
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { WEB_DOC, WORKER_DOC, loadYaml, operationKeys, operationsOf, refsOf, resolveRef, sprintVersion } from '../../../test/helpers/openapi-docs.ts';
 import type { Json } from '../../../test/helpers/openapi-docs.ts';
 import { startWorker } from '../test/harness.ts';
+import { SeedBodySchema } from './test-seed.ts';
 import type { TestWorker } from '../test/harness.ts';
 
 // docs/openapi-worker.yaml is the worker's loopback API (D23, Task 175). Every route the worker
@@ -40,6 +42,28 @@ function bundled(doc: Json, web: Json): Json {
 }
 
 let worker: TestWorker | undefined;
+
+/** The bounds zod puts on every integer that has none of its own (the safe-integer range); the hand-written copy leaves them out. */
+const SAFE = Number.MAX_SAFE_INTEGER;
+
+/**
+ * A JSON Schema with what the hand-written `TestSeedBody` deliberately differs in taken out of both sides: prose (`description`), the
+ * regular expression zod writes for `z.iso.datetime()` (the document says `format: date-time`), the safe-integer bounds, and `$ref`s,
+ * which are replaced by the component they name (the document points the notification event at `NotifyEvent`; zod inlines the enum).
+ */
+function normalised(node: unknown, web: Json): unknown {
+  if (Array.isArray(node)) return node.map((item) => normalised(item, web));
+  if (typeof node !== 'object' || node === null) return node;
+  const entries = Object.entries(node as Json);
+  const ref = entries.find(([key]) => key === '$ref')?.[1];
+  const base = typeof ref === 'string' ? (resolveRef(web, web, ref) as Json) : {};
+  const merged: Json = { ...base, ...Object.fromEntries(entries.filter(([key]) => key !== '$ref')) };
+  return Object.fromEntries(
+    Object.entries(merged)
+      .filter(([key, value]) => key !== 'description' && key !== 'pattern' && !((key === 'minimum' && value === -SAFE) || (key === 'maximum' && value === SAFE)))
+      .map(([key, value]) => [key, normalised(value, web)]),
+  );
+}
 
 afterAll(async () => {
   await worker?.stop();
@@ -82,5 +106,17 @@ describe('docs/openapi-worker.yaml', () => {
     const open = operationsOf(doc).filter((o) => o.op.security !== undefined).map((o) => o.key);
     expect(doc.security).toEqual([{ bearer: [] }]);
     expect(open).toEqual([]);
+  });
+
+  // TestSeedBody is written by hand in docs/openapi.yaml (the web does not import the worker, so its generator cannot reach SeedBodySchema). This
+  // keeps the copy equal to the schema in everything a JSON Schema can say: the properties, their types, enums, bounds, defaults and required
+  // lists. The limits SeedBodySchema's superRefine adds cannot be expressed in the schema and are not compared: at most 2000 jobs, 1000
+  // notifications and 20,000 file rows (jobs times files) in one seed, a `partial` job needs 2 files or more, and the oldest row must be no more
+  // than 90 days before the worker's clock. The document's description says them in prose.
+  it('has a TestSeedBody in docs/openapi.yaml equal to the SeedBodySchema the worker parses with', () => {
+    const web = loadYaml(WEB_DOC);
+    // The `$schema` marker is dropped as `jsonSchemaOf` does.
+    const schema = Object.fromEntries(Object.entries(z.toJSONSchema(SeedBodySchema, { io: 'input', unrepresentable: 'any' })).filter(([key]) => key !== '$schema'));
+    expect(normalised(web.components.schemas.TestSeedBody, web)).toEqual(normalised(schema, web));
   });
 });

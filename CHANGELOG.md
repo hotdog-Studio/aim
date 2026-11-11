@@ -16,11 +16,11 @@ The sprint's fourth wave, planned as `v1.17.3`, not tagged yet.
   other way round, and a request body that has a zod schema is generated from it.
 - The open-source set: `LICENSE` (MIT), `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, this changelog, `THIRD-PARTY-NOTICES.md` (generated, and
   checked by `test:scripts`), `docs/architecture.md`, and issue and pull request templates.
-- A demo: `node scripts/demo.mjs up` starts AIM on any machine that runs Docker, with a stand-in card reader, a fake camera, two drop folders, an rclone
+- A demo: `node scripts/demo.mjs up` starts AIM from a checkout with Docker and Node 24, with a stand-in card reader, a fake camera, two drop folders, an rclone
   remote and stand-in destination servers, and `history` plays a tour of jobs ([`docs/demo.md`](docs/demo.md)).
 - `corepack pnpm dev` starts the worker and the web app together, with a config folder, fake devices and allowed roots under `.aim/dev/`.
-- Test hooks for any stack: `POST /api/test/seed` writes finished jobs, volumes and notifications at fixed times, `reset` works without
-  `AIM_FAKE_DEVICES`, and two drop-in plugins hold the `transforming` and `uploading` phases for a screenshot.
+- Test hooks: `POST /api/test/seed` writes finished jobs, volumes and notifications at fixed times, `seed` and `reset` work on a stack without
+  `AIM_FAKE_DEVICES` (`plug` and `unplug` still need it), and two drop-in plugins hold the `transforming` and `uploading` phases for a screenshot.
 - A card that shows "No camera folders" offers **Import ▾** on the Dashboard. A manual Import of it reads the whole card for that one job; an automatic
   import still skips it, and the card's rules are not changed.
 - New sections in the operations guide for a card's rules, destination layout, notifier settings, destination fields, the Jobs page and a job's page,
@@ -32,7 +32,7 @@ The sprint's fourth wave, planned as `v1.17.3`, not tagged yet.
   in `TZ` (there is no `{mtime}` token), `AIM_EXTENSIONS` only seeds the first start, the shipped compose file has the login off, the Jobs page is not an
   "Activity list", and the CI description is Jenkins' stages.
 - The operations guide says what a worker restart does to an rclone remote's folders: they are listed and offered again, and with auto-import on the
-  job skips every file already imported (a drop folder keeps a stored fingerprint, so it shows as Imported without a job).
+  job skips the files already imported (a destination that lacks one still gets it); a drop folder keeps a stored fingerprint, so it shows as Imported without a job.
 
 ## [1.17.x] - 2026-11-11
 

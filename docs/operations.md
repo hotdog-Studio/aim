@@ -3293,9 +3293,10 @@ the check records.
   dedupe by card, path, size and time; the remote's modification times have to stay put).
 - After a worker restart or an upgrade every folder is listed again and offered once it has settled, like a card that was just
   plugged in: unlike a [drop folder](#the-stored-fingerprint), an rclone source keeps no fingerprint of what it last showed, so
-  the Dashboard does not remember the folder as Imported. With auto-import on, a job starts for each folder; dedupe finds every
-  file already imported and the job ends `success` with all of them skipped and nothing copied again (a folder waiting for
-  Import ▾ waits as a new card does).
+  the Dashboard does not remember the folder as Imported. With auto-import on, a job starts for each folder; dedupe skips the
+  files already imported, so a folder every enabled destination holds completely ends `success` with all of them skipped and nothing
+  copied again (a destination that lacks a file, one added since or one that failed, still gets it). With auto-import off the folder
+  waits for Import ▾.
 - A job reading a folder keeps its card until it lets go, so a folder that changes during its own
   import does not fail the job.
 

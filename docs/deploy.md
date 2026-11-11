@@ -285,7 +285,7 @@ yours does, disable automounting or stop the gvfs monitor.
 Cameras (PTP/MTP over USB, via `gphoto2`) are on by default in the image. Two switches exist for
 special cases:
 
-- `AIM_PTP=1` keeps cameras on even when `AIM_FAKE_DEVICES` is set (the end-to-end stack); [the demo](demo.md) runs with it and the fake `gphoto2`.
+- `AIM_PTP=1` keeps cameras on even when `AIM_FAKE_DEVICES` is set (the end-to-end stack); [the demo](demo.md) sets it too, for its fake `gphoto2`, and has no `AIM_FAKE_DEVICES`.
 - `AIM_ALLOW_LOOP=1` treats loop devices as cards, for importing from a disk image you attach with
   `losetup`.
 

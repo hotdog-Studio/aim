@@ -12,7 +12,7 @@ notifier.
 ## Quick start
 
 **Try it without hardware.** `node scripts/demo.mjs up` starts AIM with a stand-in card reader, a fake camera, drop folders and fake
-destination servers on any machine that runs Docker; see [the demo](docs/demo.md).
+destination servers, from a checkout with Docker and Node 24; see [the demo](docs/demo.md).
 
 You need a Linux host with Docker Engine and Docker Compose v2, and a card reader or a camera on its
 USB ports. AIM mounts cards itself, so the container runs privileged and uses the host's `/dev`.

@@ -271,7 +271,7 @@ the worker validates the body and answers 400 with the field paths.
   shapes of the answers (which are TypeScript types, not zod), are written by hand; the test checks
   that the row-shaped ones name every database column and that the enumerations equal the code's.
   One zod body is also written by hand: `TestSeedBody` (`POST /api/test/seed`), because its schema lives in
-  the worker (`apps/worker/src/test-seed.ts`) and the web does not import the worker. Change the two together.
+  the worker (`apps/worker/src/test-seed.ts`) and the web does not import the worker. A test in `apps/worker/src/openapi.test.ts` compares the two (all but the limits a schema cannot say), so change them together.
 - The worker's routes are checked the same way by `apps/worker/src/openapi.test.ts` against
   `openapi-worker.yaml`; the shapes it shares with the web API are referenced from `openapi.yaml`.
 - Keep examples free of anything that looks like a credential. Describe the token and the cookie; do

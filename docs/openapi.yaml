@@ -2278,9 +2278,10 @@ components:
         - name
     TestSeedBody:
       description: >-
-        Not generated from a zod schema (the schema lives in the worker, `apps/worker/src/test-seed.ts`, which the web does not import);
-        keep it equal to `SeedBodySchema` by hand. Every time is counted back from `at`: job i of n starts at `at` minus (n - i) times `step_min`
-        minutes and takes two minutes; notifications are spaced the same way. At most 2000 jobs, 1000 notifications and 20000 job files
+        Not generated from a zod schema (the schema lives in the worker, `apps/worker/src/test-seed.ts`, which the web does not import), so it is
+        written by hand and `apps/worker/src/openapi.test.ts` compares it with `SeedBodySchema`. Every time is counted back from `at`: of n jobs
+        (counted oldest first, i from 1), job i starts at `at` minus (n + 1 - i) times `step_min` minutes, so the last starts one step before `at`,
+        and takes two minutes; notifications are spaced the same way. At most 2000 jobs, 1000 notifications and 20000 job files
         (jobs times files) in one seed.
       type: object
       required: [at]
@@ -2337,7 +2338,7 @@ components:
             additionalProperties: false
             properties:
               count: {type: integer, minimum: 1, maximum: 1000, default: 1}
-              event: {$ref: '#/components/schemas/NotifyEvent'}
+              event: {$ref: '#/components/schemas/NotifyEvent', default: job.finished}
               read: {type: boolean, default: false}
               level: {type: string, enum: [info, warn, error]}
               title: {type: string}
