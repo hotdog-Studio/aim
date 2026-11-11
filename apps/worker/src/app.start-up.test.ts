@@ -2,7 +2,6 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { eq } from 'drizzle-orm';
 import { settings } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
@@ -196,33 +195,57 @@ describe('start-up sweep of partial copies after a forced shutdown (C1-06, C3-04
 });
 
 describe('the job log prune on the health timer (GC8)', () => {
-  it('prunes again a day after start-up, by the health clock, and says how many', async () => {
+  const DAY = 86_400_000;
+
+  /**
+   * A worker whose health interval never fires in the test (an hour) and whose health clock the test moves. The first check, at start,
+   * records the day; a settings reload then runs the next check at once, so no real timer decides anything. `heard(line)` resolves when
+   * the worker logs a line containing `text`.
+   */
+  async function workerOnTheHealthClock() {
     const lines: string[] = [];
-    let offset = 0;
-    worker = await startWorker({
-      log: (line) => lines.push(line),
-      healthIntervalMs: 50,
-      healthNow: () => new Date(Date.now() + offset),
-    });
-    const { db } = worker;
-    // A job that finished 100 days ago, after the start-up prune had run, and one that finished just now.
+    const waiting: Array<{ text: string; resolve: () => void }> = [];
+    const clock = { offset: 0 };
+    const hear = (line: string) => {
+      lines.push(line);
+      for (const w of waiting.filter((x) => line.includes(x.text))) w.resolve();
+    };
+    const heard = (text: string) => new Promise<void>((resolve) => waiting.push({ text, resolve }));
+    const w = await startWorker({ log: hear, healthIntervalMs: 3_600_000, healthNow: () => new Date(Date.now() + clock.offset) });
+    worker = w;
+    w.db.insert(volumes).values({ id: 'gone' }).run();
     const add = (ago: number) => {
-      const at = new Date(Date.now() - ago * 86_400_000).toISOString();
-      const job = db.insert(jobs).values({ volume_id: 'gone', status: 'done', started_at: at, finished_at: at }).returning().get();
-      db.insert(jobLog).values({ job_id: job.id, ts: at, level: 'info', line: `job ${job.id}` }).run();
+      const at = new Date(Date.now() - ago * DAY).toISOString();
+      const job = w.db.insert(jobs).values({ volume_id: 'gone', status: 'done', started_at: at, finished_at: at }).returning().get();
+      w.db.insert(jobLog).values({ job_id: job.id, ts: at, level: 'info', line: `job ${job.id}` }).run();
       return job.id;
     };
-    db.insert(volumes).values({ id: 'gone' }).run();
+    const logged = (): Array<number | null> => w.db.select().from(jobLog).all().map((r) => r.job_id);
+    return { w, lines, clock, heard, add, logged };
+  }
+
+  it('prunes again a day after start-up, by the health clock, and says how many', async () => {
+    const { w, clock, heard, add, logged } = await workerOnTheHealthClock();
+    // A job that finished 100 days ago, after the start-up prune had run, and one that finished just now.
     const old = add(100);
     const recent = add(1);
-    const logged = (): Array<number | null> => db.select().from(jobLog).all().map((r) => r.job_id);
-    await delay(200); // several health checks, none a day on
-    expect(logged()).toEqual([old, recent]);
-
-    offset = 86_400_000;
-    const deadline = Date.now() + 10_000;
-    while (logged().includes(old) && Date.now() < deadline) await delay(25); // NOSONAR S9382: polling for the next health check
+    const said = heard('1 job log lines older than 90 days pruned');
+    clock.offset = DAY;
+    w.settings.reload(); // the next health check, now
+    await said;
     expect(logged()).toEqual([recent]);
-    expect(lines).toContain('1 job log lines older than 90 days pruned');
+    expect(logged()).not.toContain(old);
+  }, 20_000);
+
+  it('logs a prune that fails and goes on', async () => {
+    const { w, lines, clock, heard, add, logged } = await workerOnTheHealthClock();
+    const old = add(100);
+    w.db.sqlite.exec("create trigger no_prune before delete on job_log begin select raise(abort, 'locked'); end");
+    const said = heard('job log prune failed: ');
+    clock.offset = DAY;
+    w.settings.reload();
+    await said;
+    expect(lines.filter((l) => l.startsWith('job log prune failed: ') && l.includes('locked'))).toHaveLength(1);
+    expect(logged()).toEqual([old]);
   }, 20_000);
 });

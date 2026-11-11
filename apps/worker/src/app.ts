@@ -414,8 +414,12 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       now: opts.healthNow,
       // The job log's 90 days are kept daily as well as at start-up (GC8).
       daily: () => {
-        const pruned = pruneJobLog(db, undefined, opts.healthNow?.());
-        if (pruned > 0) log(`${pruned} job log lines older than 90 days pruned`);
+        try {
+          const pruned = pruneJobLog(db, undefined, opts.healthNow?.());
+          if (pruned > 0) log(`${pruned} job log lines older than 90 days pruned`);
+        } catch (e) {
+          log(`job log prune failed: ${messageOf(e)}`);
+        }
       },
       onChange: pushState,
     });

@@ -38,7 +38,7 @@ const folderSchema = {
     audio_root: { widget: 'dir', type: 'string' },
     create_root: { default: true, type: 'boolean' },
     require_mountpoint: { default: false, type: 'boolean' },
-    min_free_gb: { default: 0, type: 'number', minimum: 0, title: 'Refuse below (GB free)' },
+    min_free_gb: { default: 0, type: 'number', minimum: 0, title: 'Refuse below (GB free)', description: 'A job that would start with less free space than this, or than its own size, is refused. 0 checks the job size only.' },
     collision: { default: 'suffix', type: 'string', enum: ['suffix', 'skip', 'overwrite'] },
     verify: { default: 'stream', type: 'string', enum: ['off', 'stream', 'reread'] },
     write_manifest: { default: false, type: 'boolean' },

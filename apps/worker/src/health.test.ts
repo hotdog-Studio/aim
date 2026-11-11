@@ -408,6 +408,36 @@ describe('HealthMonitor', () => {
       expect(m.view().roots.nas?.free_bytes).toBeGreaterThan(0);
     });
 
+    it('an async rejection is swallowed too, and the next day still runs it', async () => {
+      const ran: number[] = [];
+      const m = monitorWith([nas(dir)], {
+        daily: () => {
+          ran.push(clock);
+          return Promise.reject(new Error('db busy'));
+        },
+      });
+      await m.check();
+      clock = T0 + DAY;
+      await m.check();
+      clock = T0 + 2 * DAY;
+      await m.check();
+      expect(ran).toEqual([T0 + DAY, T0 + 2 * DAY]);
+    });
+
+    it('start() begins a new day: a restart long after the last run does not run it at once', async () => {
+      const daily = vi.fn();
+      const m = monitorWith([nas(dir)], { daily });
+      await m.check();
+      m.stop();
+      clock = T0 + 5 * DAY;
+      m.start();
+      await m.check();
+      expect(daily).not.toHaveBeenCalled();
+      clock = T0 + 6 * DAY;
+      await m.check();
+      expect(daily).toHaveBeenCalledTimes(1);
+    });
+
     it('is not run once stop() was called', async () => {
       const daily = vi.fn();
       const m = monitorWith([nas(dir)], { daily });

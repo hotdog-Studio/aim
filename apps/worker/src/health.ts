@@ -121,8 +121,8 @@ export class HealthMonitor {
   private readonly isMountpoint: (p: string) => Promise<boolean>;
   /** Instance id → the root of its last low-disk alert and when it went out (epoch ms). */
   private readonly alerted = new Map<string, { root: string; at: number }>();
-  /** `<instance id>\0<root>` → when its last "Destination not mounted" alert went out (epoch ms). */
-  private readonly unmountedAlerted = new Map<string, number>();
+  /** Instance id → root → when its last "Destination not mounted" alert went out (epoch ms). */
+  private readonly unmountedAlerted = new Map<string, Map<string, number>>();
   /** When `daily` last ran, or the time of the first check after `start()` (epoch ms). */
   private dailyAt: number | undefined;
   private last: Checked = { immich: {}, roots: {} };
@@ -230,8 +230,8 @@ export class HealthMonitor {
     for (const id of this.alerted.keys()) {
       if (!(id in this.last.roots)) this.alerted.delete(id);
     }
-    for (const key of this.unmountedAlerted.keys()) {
-      if (!(key.slice(0, key.indexOf('\0')) in this.last.roots)) this.unmountedAlerted.delete(key);
+    for (const id of this.unmountedAlerted.keys()) {
+      if (!(id in this.last.roots)) this.unmountedAlerted.delete(id);
     }
   }
 
@@ -304,10 +304,11 @@ export class HealthMonitor {
   private alertUnmounted(id: string, root: string): void {
     if (this.stopped) return;
     const at = this.now();
-    const key = `${id}\0${root}`;
-    const previous = this.unmountedAlerted.get(key);
+    const roots = this.unmountedAlerted.get(id) ?? new Map<string, number>();
+    this.unmountedAlerted.set(id, roots);
+    const previous = roots.get(root);
     if (previous !== undefined && at.getTime() - previous < ALERT_GAP_MS) return;
-    this.unmountedAlerted.set(key, at.getTime());
+    roots.set(root, at.getTime());
     try {
       this.deps.notify.dispatch({
         name: 'system.error',
