@@ -6,6 +6,18 @@
 export const USERNAME = 'tom';
 export const PASSWORD = 'change-me-1';
 
+/** The header that carries a session's CSRF token (the web's csrf check, R153). */
+export const CSRF_HEADER = 'x-aim-csrf';
+
+/**
+ * The headers of a request that needs the session's CSRF token: the token first, then `extra`, so a
+ * caller's own headers add to it and can never drop it (SW-A-13).
+ */
+export const csrfHeaders = (token: string, extra: object = {}): Record<string, string> => ({
+  [CSRF_HEADER]: token,
+  ...extra,
+});
+
 /** How long one request to the stack may take (the web gives a test hook's worker call 30 s). */
 export const REQUEST_TIMEOUT_MS = 45_000;
 
@@ -14,6 +26,13 @@ export const REQUEST_TIMEOUT_MS = 45_000;
  * finishes the request in flight, then fails with its own message, which this leaves room for.
  */
 export const taskTimeout = (pollMs: number): number => pollMs + REQUEST_TIMEOUT_MS + 5_000;
+
+/**
+ * How long Immich may take to answer its ping (`up --wait` has normally seen it already): the node-side
+ * poll's bound (tasks.ts `immichBootstrap`) and, through taskTimeout, the nightly spec's `cy.task` timeout, so
+ * the two cannot drift apart (SW-A-19).
+ */
+export const IMMICH_START_MS = 120_000;
 
 /** The fixture card `basic`'s five importable files, all in `DCIM/100MSDCF/`; it has two more the import ignores. */
 export const BASIC_MEDIA: readonly string[] = [

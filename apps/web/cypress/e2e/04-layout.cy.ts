@@ -19,7 +19,7 @@ describe('layout', () => {
     cy.get('@nas').contains('label', 'Folder template').find('input').should('have.value', '{YYYY}/{MM}');
     cy.contains('h2', 'Pipeline').closest('section').as('pipeline');
     cy.get('@pipeline').contains('button', 'Save').click();
-    cy.get('@pipeline').contains('output', 'Saved').should('be.visible');
+    cy.get('@pipeline').contains('output', /^Saved$/).should('be.visible');
     cy.readSettings()
       .its('exporters')
       .should('have.length', 1)

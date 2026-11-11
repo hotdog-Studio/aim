@@ -291,7 +291,8 @@ describe('the palette’s contrast (WCAG 1.4.3, 1.4.11)', () => {
       cy.get('[data-page]').then(($page) => {
         const page = $page[0] as HTMLElement;
         const measured = [...page.querySelectorAll<HTMLElement>('[data-sample]')].map((s) => measure(s, page));
-        Cypress.log({ name: 'contrast', message: measured.map((m) => m.line).join('\n') });        const under = measured.filter((m) => m.ratio < m.min).map((m) => m.line);
+        Cypress.log({ name: 'contrast', message: measured.map((m) => m.line).join('\n') });
+        const under = measured.filter((m) => m.ratio < m.min).map((m) => m.line);
         expect(under, `pairs under their minimum in ${scheme}`).to.deep.equal([]);
       });
     });
@@ -299,15 +300,16 @@ describe('the palette’s contrast (WCAG 1.4.3, 1.4.11)', () => {
 });
 
 describe('the copied samples, as their components write them', () => {
-  it('hovers each Button variant to the sampled background, its text the sampled colour throughout', () => {
+  it('writes each Button variant’s hovered background and text as the sampled classes', () => {
     for (const variant of Object.keys(HOVERED) as Variant[]) {
       cy.mount(<Button variant={variant}>Save</Button>);
       cy.get('button').should(($button) => {
-        expect(classesUnder($button, ['enabled', 'hover'], 'bg-'), `${variant}: hovered background`).to.deep.equal(
+        // have.members: the order a component writes its classes in is no part of what the sample paints.
+        expect(classesUnder($button, ['enabled', 'hover'], 'bg-'), `${variant}: hovered background`).to.have.members(
           HOVERED[variant].bg,
         );
-        expect(classesUnder($button, [], 'text-'), `${variant}: text`).to.deep.equal(HOVERED[variant].text);
-        expect(classesUnder($button, ['enabled', 'hover'], 'text-'), `${variant}: hovered text`).to.deep.equal([]);
+        expect(classesUnder($button, [], 'text-'), `${variant}: text`).to.have.members(HOVERED[variant].text);
+        expect(classesUnder($button, ['enabled', 'hover'], 'text-'), `${variant}: hovered text`).to.have.members([]);
       });
     }
   });
@@ -323,8 +325,8 @@ describe('the copied samples, as their components write them', () => {
       cy.get(pick)
         .first()
         .should(($control) => {
-          expect(classesUnder($control, ['focus-visible'], 'outline'), `${owner}: ring`).to.deep.equal(RING);
-          expect(classesUnder($control, [], 'outline'), `${owner}: ring at rest`).to.deep.equal([]);
+          expect(classesUnder($control, ['focus-visible'], 'outline'), `${owner}: ring`).to.have.members(RING);
+          expect(classesUnder($control, [], 'outline'), `${owner}: ring at rest`).to.have.members([]);
         });
     }
   });
@@ -332,10 +334,10 @@ describe('the copied samples, as their components write them', () => {
   it('paints the progress bar with the sampled track and fill, in Chromium and in Firefox', () => {
     cy.mount(<ProgressBar value={1} max={2} label="Import of basic" />);
     cy.get('progress').should(($bar) => {
-      expect(classesUnder($bar, ['[&::-webkit-progress-value]'], 'bg-'), 'fill').to.deep.equal(FILL);
-      expect(classesUnder($bar, ['[&::-moz-progress-bar]'], 'bg-'), 'fill (Firefox)').to.deep.equal(FILL);
-      expect(classesUnder($bar, ['[&::-webkit-progress-bar]'], 'bg-'), 'track').to.deep.equal(TRACK);
-      expect(classesUnder($bar, [], 'bg-'), 'track (Firefox: the element)').to.deep.equal(TRACK);
+      expect(classesUnder($bar, ['[&::-webkit-progress-value]'], 'bg-'), 'fill').to.have.members(FILL);
+      expect(classesUnder($bar, ['[&::-moz-progress-bar]'], 'bg-'), 'fill (Firefox)').to.have.members(FILL);
+      expect(classesUnder($bar, ['[&::-webkit-progress-bar]'], 'bg-'), 'track').to.have.members(TRACK);
+      expect(classesUnder($bar, [], 'bg-'), 'track (Firefox: the element)').to.have.members(TRACK);
     });
   });
 });

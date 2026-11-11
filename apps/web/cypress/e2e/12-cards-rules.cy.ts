@@ -1,6 +1,7 @@
 // A card's rules in the browser (Sprint 6 carry-over, R124): an override set on the Cards page tags
 // the card on the dashboard and files its next import; the form refuses a template that cannot
 // render, and the API a key the form never offers.
+import { byCodePoint } from '../support/code-point.ts';
 import type { JobItem } from '../support/commands.ts';
 import { BASIC_DATED, BASIC_MEDIA, exportRoot } from '../support/stack.ts';
 
@@ -50,7 +51,7 @@ describe('cards and rules', () => {
     });
     cy.task('readTree', `${out.repo}/nas`).should(
       'deep.equal',
-      [...BASIC_MEDIA.map((name) => `basic/2026/${name}`), ...BASIC_DATED].toSorted((a, b) => a.localeCompare(b)),
+      [...BASIC_MEDIA.map((name) => `basic/2026/${name}`), ...BASIC_DATED].toSorted(byCodePoint),
     );
   });
 

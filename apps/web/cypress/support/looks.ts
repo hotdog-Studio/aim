@@ -119,6 +119,8 @@ function visualPass(options?: { disabledRules?: string[] }): void {
     cy.document({ log: false }).then((reduced) =>
       record({ state, motion: { normal, reduced: moving(reduced), rules: motionRules(reduced) } }),
     );
+    // The rest of the test sees the page as the browser has it, not as reduced.
+    cy.restoreMotion();
   });
   showLook(LOOKS[0]!);
 }

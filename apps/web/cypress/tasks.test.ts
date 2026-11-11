@@ -163,3 +163,18 @@ describe('the drop folder (flow 9, R291)', () => {
     await expect(tasks.dropClear()).resolves.toBeNull();
   });
 });
+
+describe('readTree order (SW-A-10)', () => {
+  it('lists the files by code point: capitals before lower case, as the specs write their expected lists', async () => {
+    const root = path.join(repoRoot, 'e2e', 'import', 'order');
+    await mkdir(path.join(root, 'b'), { recursive: true });
+    await Promise.all(['a.txt', 'B.txt', 'b/z.txt', 'b/A.txt', '2026.txt'].map((name) => writeFile(path.join(root, name), '')));
+    expect(await e2eTasks(repoRoot, '').readTree('e2e/import/order')).toEqual([
+      '2026.txt',
+      'B.txt',
+      'a.txt',
+      'b/A.txt',
+      'b/z.txt',
+    ]);
+  });
+});

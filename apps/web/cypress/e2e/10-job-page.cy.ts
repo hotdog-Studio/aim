@@ -189,7 +189,17 @@ describe('job page', () => {
           ['web', 'done', 'proxy', `${WEB_BASE}proxy/${ON_CARD}/MOV00004.MP4`, `${WEB_BASE}proxy/${ON_CARD}/MOV00004.MP4`],
         ]);
       });
-    cy.get('@row').find('a[href^="https://"]').should('have.length', 2).and('have.attr', 'target', '_blank');
+    // Both links, not the first alone (chai-jquery's `attr` reads only the first element).
+    cy.get('@row')
+      .find('a[href^="https://"]')
+      .should(($links) => {
+        expect($links).to.have.length(2);
+        $links.each((_, link) => {
+          const href = link.getAttribute('href');
+          expect(link.getAttribute('target'), `${href}: target`).to.equal('_blank');
+          expect(link.getAttribute('rel'), `${href}: rel`).to.equal('noreferrer');
+        });
+      });
     cy.task<string[]>('readTree', `${out.repo}/nas`).should('include', 'proxy/2026/2026-10-23/MOV00004.MP4');
   });
 

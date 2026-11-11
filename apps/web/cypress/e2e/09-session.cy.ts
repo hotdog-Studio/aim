@@ -55,6 +55,18 @@ describe('session', () => {
       });
   });
 
+  it('keeps the CSRF token on an apiRequest that brings headers of its own (SW-A-13)', () => {
+    cy.readSettings().then((settings) => {
+      // Without the token a mutating request is refused: the proof that the next one is sent with it.
+      cy.request({ method: 'PUT', url: '/api/settings', body: settings, failOnStatusCode: false })
+        .its('status')
+        .should('eq', 403);
+      cy.apiRequest('PUT', '/api/settings', settings, { headers: { accept: 'application/json' } })
+        .its('body')
+        .should('deep.include', { ok: true });
+    });
+  });
+
   it("sends the open page to /login when its touch finds the session gone", () => {
     // Hold the page's touch until the session has ended elsewhere ("log out everywhere"), so the
     // page itself rendered signed in and only the touch's 401 can send it away.

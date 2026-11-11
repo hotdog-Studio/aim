@@ -156,6 +156,28 @@ describe('the accessibility commands', () => {
     failIfReached();
   });
 
+  it('tabThrough fails a control whose only outline is transparent: it draws nothing a person can see (SW-A-17)', () => {
+    visitSetup();
+    addProbe(`<button id="${PROBE}" type="button" style="outline: 2px solid transparent">Invisible ring</button>`);
+    // The outline has a style and a width: only its colour makes it no ring.
+    cy.get(`#${PROBE}`)
+      .should('have.css', 'outline-style', 'solid')
+      .and('have.css', 'outline-width', '2px')
+      .and('have.css', 'outline-color', 'rgba(0, 0, 0, 0)');
+    expectFailure(['stop 6 <button> "Invisible ring": no focus indicator']);
+    cy.tabThrough({ atLeast: 6 });
+    failIfReached();
+  });
+
+  it('tabThrough fails a control that looks the same focused and unfocused', () => {
+    visitSetup();
+    addProbe(`<button id="${PROBE}" type="button" style="outline: 3px solid rgb(255, 0, 0)">Always ringed</button>`);
+    cy.get(`#${PROBE}`).should('have.css', 'outline-color', 'rgb(255, 0, 0)');
+    expectFailure(['stop 6 <button> "Always ringed": looks the same unfocused']);
+    cy.tabThrough({ atLeast: 6 });
+    failIfReached();
+  });
+
   it('tabThrough fails a control Tab never reaches', () => {
     visitSetup();
     addProbe(`<button id="${PROBE}" type="button">Unreachable</button>`);
@@ -169,5 +191,36 @@ describe('the accessibility commands', () => {
     expectFailure(['never reached: <button> "Unreachable"']);
     cy.tabThrough({ atLeast: 5 });
     failIfReached();
+  });
+
+  describe('the media emulation', () => {
+    const REDUCE = '(prefers-reduced-motion: reduce)';
+    /** What the browser says before any emulation, read by the first test: the one the pair below compares with. */
+    let ownMotion: boolean | undefined;
+
+    it('emulateReducedMotion turns reduced motion on, and restoreMotion gives the browser its own back', () => {
+      visitSetup();
+      cy.window().then((win) => {
+        ownMotion = win.matchMedia(REDUCE).matches;
+      });
+      cy.emulateReducedMotion();
+      cy.window().should((win) => expect(win.matchMedia(REDUCE).matches, 'emulated').to.equal(true));
+      cy.restoreMotion();
+      cy.window().should((win) => expect(win.matchMedia(REDUCE).matches, 'restored').to.equal(ownMotion));
+    });
+
+    // The afterEach in a11y.ts is untested by one test alone: these two are a pair. The first ends with
+    // reduced motion emulated, and the second asks the browser what it has once the afterEach has run.
+    it('(1 of 2) ends with reduced motion emulated', () => {
+      visitSetup();
+      cy.emulateReducedMotion();
+      cy.window().should((win) => expect(win.matchMedia(REDUCE).matches, 'emulated').to.equal(true));
+    });
+
+    it('(2 of 2) starts on the browser’s own reduced motion: the afterEach cleared the emulation', () => {
+      expect(ownMotion, 'read by the first test of the group').to.be.a('boolean');
+      visitSetup();
+      cy.window().should((win) => expect(win.matchMedia(REDUCE).matches, 'after the afterEach').to.equal(ownMotion));
+    });
   });
 });

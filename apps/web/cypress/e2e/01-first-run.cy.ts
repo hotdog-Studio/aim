@@ -35,27 +35,38 @@ describe('first run', () => {
     signedIn();
   });
 
-  it('refuses the fifth wrong password with "Too many attempts", until a reset (R179, D10)', () => {
-    // The session the reset at the end needs: once locked out, no login could get one. /login
-    // still shows its form to a signed-in browser.
-    cy.setupAndLogin();
-    cy.intercept('POST', '/api/auth/login').as('login');
-    cy.visit('/login');
-    cy.get('input[name=username]').type(USERNAME);
-    cy.get('input[name=password]').type('not-the-password');
-    for (let attempt = 1; attempt <= 4; attempt++) {
-      cy.contains('button', 'Sign in').click();
-      cy.wait('@login').its('response.statusCode').should('eq', 401);
-      cy.get('p[role=alert]').should('have.text', 'Invalid username or password');
-    }
-    cy.contains('button', 'Sign in').click();
-    cy.wait('@login').its('response.statusCode').should('eq', 429);
-    cy.get('p[role=alert]').should('contain.text', 'Too many attempts');
+  describe('the login rate limit', () => {
+    // The lockout is per address and only a reset lifts it (R179): a failure between the fifth wrong
+    // password and the test's own reset must not leave every later spec's login at 429. A cookie in the
+    // jar means setupAndLogin got in, so the reset has its session and its CSRF token.
+    afterEach(() => {
+      cy.getCookie('aim_session', { log: false }).then((cookie) => {
+        if (cookie !== null) cy.testHook('reset');
+      });
+    });
 
-    // The reset forgets every failed login, so the next login (this spec's and the next spec's) gets in.
-    cy.testHook('reset');
-    cy.setupAndLogin();
-    cy.visit('/');
-    signedIn();
+    it('refuses the fifth wrong password with "Too many attempts", until a reset (R179, D10)', () => {
+      // The session the reset at the end needs: once locked out, no login could get one. /login
+      // still shows its form to a signed-in browser.
+      cy.setupAndLogin();
+      cy.intercept('POST', '/api/auth/login').as('login');
+      cy.visit('/login');
+      cy.get('input[name=username]').type(USERNAME);
+      cy.get('input[name=password]').type('not-the-password');
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        cy.contains('button', 'Sign in').click();
+        cy.wait('@login').its('response.statusCode').should('eq', 401);
+        cy.get('p[role=alert]').should('have.text', 'Invalid username or password');
+      }
+      cy.contains('button', 'Sign in').click();
+      cy.wait('@login').its('response.statusCode').should('eq', 429);
+      cy.get('p[role=alert]').should('contain.text', 'Too many attempts');
+
+      // The reset forgets every failed login, so the next login (this spec's and the next spec's) gets in.
+      cy.testHook('reset');
+      cy.setupAndLogin();
+      cy.visit('/');
+      signedIn();
+    });
   });
 });

@@ -23,6 +23,12 @@ export function Table({
   className,
   label,
 }: Readonly<{ children: ReactNode; className?: string; label?: string }>): ReactElement {
+  // tabIndex 0 on purpose: the wrapper scrolls (overflow-auto, capped at 80vh), and a scrollable region
+  // with nothing focusable in it is out of a keyboard's reach unless it is a Tab stop (WCAG 2.1.1; axe's
+  // scrollable-region-focusable). It is a stop even while the content happens to fit: whether it scrolls
+  // depends on the viewport and the font, which a render cannot know, and a stop that does nothing costs
+  // less than rows no keyboard can reach. Only a table without a link or button gets a `label`, so only
+  // that table is a stop (SettingsUsed, the one such table).
   const region = label === undefined ? {} : { role: 'region', 'aria-label': label, tabIndex: 0 };
   return (
     <div className="relative max-h-[80vh] overflow-auto" {...region}>

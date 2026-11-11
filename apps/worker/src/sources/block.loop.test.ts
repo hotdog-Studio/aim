@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
@@ -17,7 +17,7 @@ import {
 import type { LoopFs, LoopImage } from '../../../../test/helpers/loop.ts';
 import { startWorker } from '../../test/harness.ts';
 import type { TestWorker } from '../../test/harness.ts';
-import { tree } from '../../test/helpers/tree.ts';
+import { partFilesSync, tree } from '../../test/helpers/tree.ts';
 import { folderExporter } from '../exporters/folder.ts';
 import type { FolderConfigSchema } from '../exporters/folder.ts';
 import { deviceHeld, run } from '../sys.ts';
@@ -96,14 +96,6 @@ async function mountAt(mountpoint: string): Promise<Mount | undefined> {
   });
   if (res.code !== 0) return undefined;
   return (JSON.parse(res.stdout) as { filesystems: Mount[] }).filesystems[0];
-}
-
-/** The `.part` files under `root` right now; for a check inside a copy's progress callback. */
-function partFilesSync(root: string): string[] {
-  if (!existsSync(root)) return [];
-  return readdirSync(root, { recursive: true, withFileTypes: true })
-    .filter((e) => e.isFile() && e.name.endsWith('.part'))
-    .map((e) => path.join(e.parentPath, e.name));
 }
 
 interface Pull {

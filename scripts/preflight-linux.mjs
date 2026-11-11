@@ -10,13 +10,18 @@
 //
 //   corepack pnpm preflight:linux            # uses node:24-bookworm-slim
 //   PREFLIGHT_IMAGE=node:24-bookworm corepack pnpm preflight:linux
-import { spawn } from 'node:child_process';
 import console from 'node:console';
 import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import process from 'node:process';
 import { URL } from 'node:url';
+import { runner } from './run.mjs';
 
 const image = process.env.PREFLIGHT_IMAGE ?? 'node:24-bookworm-slim';
+
+// Both children start through run.mjs's `start`, like every other runner's commands: a bare command name
+// in a literal spawn call is Sonar's S4036 (SW-A-19).
+const { start } = runner(path.join(import.meta.dirname, '..'), process.env);
 
 // The reference ASC MHL tool (PyPI `ascmhl`) and its dependencies are pinned, with hashes, in
 // scripts/ascmhl-requirements.txt (R506), whose top pin is the release whose schemas are vendored under
@@ -123,10 +128,8 @@ const inContainer = [
   'su node -c "cd /w && HOME=/home/node pnpm test:ci"',
 ].join(' && ');
 
-const archive = spawn('git', ['archive', '--format=tar', 'HEAD'], {
-  stdio: ['ignore', 'pipe', 'inherit'],
-});
-const docker = spawn('docker', ['run', '--rm', '-i', image, 'sh', '-c', inContainer], {
+const archive = start('git', ['archive', '--format=tar', 'HEAD'], { stdio: ['ignore', 'pipe', 'inherit'] });
+const docker = start('docker', ['run', '--rm', '-i', image, 'sh', '-c', inContainer], {
   stdio: ['pipe', 'inherit', 'inherit'],
 });
 

@@ -76,13 +76,18 @@ async function cypress() {
   return exitCode(process.execPath, ['scripts/cypress.mjs', 'e2e'], { env: { CYPRESS_BASE_URL: started.url } });
 }
 
-/** What the Report stage keeps, whatever happened: the stack's log, the exported tree; then down, ./e2e emptied. */
+/**
+ * What the Report stage keeps, whatever happened: the stack's log, the exported tree; then down, ./e2e emptied.
+ * Answers the exit code of that last down and clear: a stack left up or a root-owned ./e2e would break the
+ * next run, so a run whose suites passed but whose clean-up failed is no PASSED (SW-A-19).
+ */
 async function report(failed) {
   await exitCode('docker', LOGS, { toFile: path.join(RESULTS, 'e2e-stack.log') });
   if (failed) await exitCode('docker', [...LOGS, '--tail', '200']);
   await exitCode('docker', LIST_IMPORT, { toFile: path.join(RESULTS, 'e2e-import.txt') });
-  await exitCode('docker', DOWN);
-  await exitCode('docker', clearE2e('config', 'fake', 'import', 'drop'));
+  const down = await exitCode('docker', DOWN);
+  const cleared = await exitCode('docker', clearE2e('config', 'fake', 'import', 'drop'));
+  return down || cleared;
 }
 
 async function preflight() {
@@ -97,8 +102,9 @@ async function preflight() {
   if (code !== 0) return code;
   code = await smoke();
   if (code === 0) code = await cypress();
-  await report(code !== 0);
-  return code;
+  const cleanup = await report(code !== 0);
+  if (code === 0 && cleanup !== 0) console.log('preflight:image: the suites passed, but the final down or clear of ./e2e failed');
+  return code || cleanup;
 }
 
 const code = await preflight();

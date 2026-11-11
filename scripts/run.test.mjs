@@ -32,7 +32,7 @@ describe('run.mjs run()', () => {
     assert.equal((await pending).code, 1);
   });
 
-  it('resolves with code 1 when the command cannot start', async () => {
+  it('resolves with code 1 and logs one "could not start" line when the command cannot start', async () => {
     const lines = [];
     const { run } = runner(dir, process.env, { log: (line) => lines.push(line) });
     assert.equal((await run('aim-no-such-command', [], { toFile: join(dir, 'out.log') })).code, 1);

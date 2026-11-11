@@ -38,7 +38,8 @@ const DELIVERY_TIMEOUT_MS = 60_000;
 function lastDelivery(id: string): Cypress.Chainable<NotifierDelivery> {
   return cy.stackSession().then((session) => {
     const poll = { session, intervalMs: DELIVERY_POLL_MS, timeoutMs: DELIVERY_TIMEOUT_MS, id };
-    return cy.task<NotifierDelivery>('lastDelivery', poll, { timeout: taskTimeout(DELIVERY_TIMEOUT_MS) });
+    // log: false, as for resetStack and waitForJob: the poll's argument carries the session's cookie and CSRF token.
+    return cy.task<NotifierDelivery>('lastDelivery', poll, { log: false, timeout: taskTimeout(DELIVERY_TIMEOUT_MS) });
   });
 }
 

@@ -33,6 +33,11 @@ declare global {
        */
       emulateReducedMotion(): Chainable<void>;
       /**
+       * Gives the browser its own `prefers-reduced-motion` back, for a test that emulated it only to
+       * read what moves (the afterEach does the same at the end of every test).
+       */
+      restoreMotion(): Chainable<void>;
+      /**
        * Tabs through the page from its top. Every stop must show on screen, have an accessible name
        * and a focus indicator (an outline or box-shadow it does not have unfocused), every control
        * on the page must be among the stops, and no stop may come round again before
@@ -148,6 +153,14 @@ Cypress.Commands.add('emulateColorScheme', (scheme) => emulateFeature('prefers-c
 
 Cypress.Commands.add('emulateReducedMotion', () => emulateFeature('prefers-reduced-motion', 'reduce'));
 
+Cypress.Commands.add('restoreMotion', () => {
+  cy.then(() => {
+    // An empty value is the browser's own again; the entry stays so that the afterEach sees one to clear.
+    emulated.set('prefers-reduced-motion', '');
+    return sendEmulatedMedia();
+  });
+});
+
 // The emulation outlives the test otherwise; an empty value is the browser's own again.
 afterEach(() => {
   if (emulated.size === 0) return;
@@ -182,13 +195,22 @@ function styleOf(el: Element): CSSStyleDeclaration {
   return win.getComputedStyle(el);
 }
 
-/** An element's focus ring as computed: its outline (none when it draws nothing) and box-shadow. */
+/**
+ * A colour as the browser computes it that paints nothing: `rgba(r, g, b, 0)`, or the keyword. A
+ * `2px solid transparent` outline is the forced-colors idiom, not a ring a person can see.
+ */
+const isTransparent = (color: string): boolean =>
+  color === 'transparent' || (color.startsWith('rgba(') && color.endsWith(', 0)'));
+
+/**
+ * An element's focus ring as computed: its outline (none when it draws nothing, in no style, no
+ * width or no colour) and box-shadow.
+ */
 function ringOf(el: Element): string {
   const style = styleOf(el);
-  const outline =
-    style.outlineStyle === 'none' || Number.parseFloat(style.outlineWidth) === 0
-      ? 'none'
-      : `${style.outlineStyle} ${style.outlineWidth} ${style.outlineColor}`;
+  const drawsNothing =
+    style.outlineStyle === 'none' || Number.parseFloat(style.outlineWidth) === 0 || isTransparent(style.outlineColor);
+  const outline = drawsNothing ? 'none' : `${style.outlineStyle} ${style.outlineWidth} ${style.outlineColor}`;
   return `outline ${outline}, box-shadow ${style.boxShadow}`;
 }
 

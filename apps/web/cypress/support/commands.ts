@@ -8,7 +8,7 @@
 import type { FolderLayout } from '@aim/core/layout';
 import type { AppSettings } from '@aim/core/settings';
 import type { DropCard, DropFile, JobItem, StackAnswer, StackSession } from '../tasks.ts';
-import { PASSWORD, USERNAME, taskTimeout } from './stack.ts';
+import { PASSWORD, USERNAME, csrfHeaders, taskTimeout } from './stack.ts';
 
 export type { JobItem } from '../tasks.ts';
 
@@ -98,7 +98,6 @@ declare global {
 }
 
 const SESSION_COOKIE = 'aim_session';
-const CSRF_HEADER = 'x-aim-csrf';
 const JOB_POLL_MS = 500;
 const JOB_TIMEOUT_MS = 60_000;
 /** How long a reset waits for the worker to listen (smoke.mjs gives it as long), and how often it asks. */
@@ -147,7 +146,7 @@ Cypress.Commands.add('stackSession', () =>
 );
 
 Cypress.Commands.add('testHook', (hook, body) => {
-  cy.request({ method: 'POST', url: `/api/test/${hook}`, headers: { [CSRF_HEADER]: csrfToken() }, body })
+  cy.request({ method: 'POST', url: `/api/test/${hook}`, headers: csrfHeaders(csrfToken()), body })
     .its('status')
     .should('eq', 204);
 });
@@ -197,7 +196,7 @@ Cypress.Commands.add('dropRemove', (target) => {
 });
 
 Cypress.Commands.add('apiRequest', (method, path, body, options = {}) =>
-  cy.request({ method, url: path, body, headers: { [CSRF_HEADER]: csrfToken() }, ...options }),
+  cy.request({ method, url: path, body, ...options, headers: csrfHeaders(csrfToken(), options.headers) }),
 );
 
 Cypress.Commands.add('apiPut', (path, body) => cy.apiRequest('PUT', path, body));

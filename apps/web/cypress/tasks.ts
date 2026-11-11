@@ -17,7 +17,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import type { JobRow } from '@aim/core/db';
 import type { HealthView, JobStatus } from '@aim/core/events';
-import { REQUEST_TIMEOUT_MS } from './support/stack.ts';
+import { byCodePoint } from './support/code-point.ts';
+import { CSRF_HEADER, IMMICH_START_MS, REQUEST_TIMEOUT_MS } from './support/stack.ts';
 
 const isNotFound = (e: unknown): boolean => (e as NodeJS.ErrnoException).code === 'ENOENT';
 const execFileAsync = promisify(execFile);
@@ -175,11 +176,7 @@ const composeProject = (): string => process.env.AIM_E2E_ALIAS ?? 'aim-e2e';
 const IMMICH_ADMIN = { email: 'admin@aim.test', password: 'aim-e2e-admin', name: 'AIM e2e' };
 /** Immich 3.3.5's answer (a 400) to an admin sign-up once it has an admin. */
 const ADMIN_EXISTS = 'Admin setup is not available';
-/**
- * How long Immich may take to answer its ping (`up --wait` has normally seen it already), and how
- * often it is asked.
- */
-const IMMICH_START_MS = 120_000;
+/** How often Immich is asked for its ping (IMMICH_START_MS in support/stack.ts is how long it may take). */
 const IMMICH_PING_MS = 1_000;
 /** Where the loop helper keeps the card's image (docker-compose.e2e.loop.yml). */
 const LOOP_CARD_IMAGE = '/loop/card.img';
@@ -356,7 +353,7 @@ export function e2eTasks(repoRoot: string, baseUrl: string, inStack: (name: stri
   }
 
   function ask(method: 'GET' | 'POST', route: string, { cookie, csrf }: StackSession): Promise<StackAnswer> {
-    const headers: Record<string, string> = csrf === undefined ? { cookie } : { cookie, 'x-aim-csrf': csrf };
+    const headers: Record<string, string> = csrf === undefined ? { cookie } : { cookie, [CSRF_HEADER]: csrf };
     return send(new URL(route, baseUrl).href, { method, headers });
   }
 
@@ -375,7 +372,7 @@ export function e2eTasks(repoRoot: string, baseUrl: string, inStack: (name: stri
         return entries
           .filter((e) => e.isFile())
           .map((e) => path.relative(root, path.join(e.parentPath, e.name)).split(path.sep).join('/'))
-          .sort((a, b) => a.localeCompare(b));
+          .sort(byCodePoint);
       } catch (e) {
         if (isNotFound(e)) return [];
         throw e;

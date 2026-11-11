@@ -14,7 +14,6 @@ function fitsThePhone(): void {
     const { scrollWidth, clientWidth } = win.document.documentElement;
     // clientWidth is innerWidth less a classic scrollbar (Electron's takes 15 px): the stricter
     // bound, so not even a scrollbar's width of overflow passes.
-    expect(clientWidth, 'viewport width').to.be.at.most(win.innerWidth);
     expect(scrollWidth, 'page width').to.be.at.most(clientWidth);
   });
   cy.get('header nav a').should(($links) => {

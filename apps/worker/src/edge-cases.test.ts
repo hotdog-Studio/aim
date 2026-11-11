@@ -1,4 +1,4 @@
-import fs, { existsSync, readdirSync } from 'node:fs';
+import fs, { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { copyCard, fixtureCard } from '../../../test/helpers/cards.ts';
 import { startWorker } from '../test/harness.ts';
 import { declared } from '../test/helpers/entries.ts';
+import { partFilesSync } from '../test/helpers/tree.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { folderExporter } from './exporters/folder.ts';
 import type { FolderConfigSchema } from './exporters/folder.ts';
@@ -76,14 +77,6 @@ async function tree(root: string): Promise<string[]> {
 }
 
 const partFiles = async (root: string): Promise<string[]> => (await tree(root)).filter((f) => f.endsWith('.part'));
-
-/** The `.part` files under `root` right now, as POSIX paths; for a check inside a copy's progress callback. */
-function partFilesSync(root: string): string[] {
-  if (!existsSync(root)) return [];
-  return readdirSync(root, { recursive: true, withFileTypes: true })
-    .filter((e) => e.isFile() && e.name.endsWith('.part'))
-    .map((e) => path.join(e.parentPath, e.name).split(path.sep).join('/'));
-}
 
 describe('edge cases of an import', () => {
   const CARDS = ['full', 'shared', 'unusable', 'big', 'noexif', 'twin', 'retry'];

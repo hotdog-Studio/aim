@@ -1,5 +1,6 @@
 // Flow 3 (spec "E2E", core flows): plug the same card again: zero new files. The spec runs flow
 // 2's import itself (R184), then pulls the card and plugs it back in.
+import { byCodePoint } from '../support/code-point.ts';
 import type { JobItem } from '../support/commands.ts';
 import { BASIC_DATED, BASIC_MEDIA, exportRoot } from '../support/stack.ts';
 
@@ -50,7 +51,7 @@ describe('re-insert', () => {
       .should('have.attr', 'aria-pressed', 'true');
     // The filtered list: the five files, each skipped as already imported.
     cy.get('tr[id^="file-"]').should(($rows) => {
-      expect(column($rows, 0).toSorted((a, b) => a.localeCompare(b))).to.deep.equal(ON_CARD);
+      expect(column($rows, 0).toSorted(byCodePoint)).to.deep.equal(ON_CARD);
       expect(column($rows, 2)).to.deep.equal(ON_CARD.map(() => 'skipped'));
       expect(column($rows, 3)).to.deep.equal(ON_CARD.map(() => 'already_imported'));
     });

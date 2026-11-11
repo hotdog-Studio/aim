@@ -22,8 +22,24 @@ const topBar = (bell = 'Notifications'): string[] => [
 ];
 /** The bell with some entries unread: the count is the notifications' business, not this page's. */
 const UNREAD_BELL = /^Notifications, \d+ unread$/;
-/** The filter form's controls. axe names the empty Filename field after its label and its placeholder. */
-const FILTERS = ['Status', 'Card', 'Exporter', 'From', 'To', 'Filename Filename contains…', 'Apply', 'Reset'];
+/**
+ * The Filename field's name as axe computes it for an input inside its label: the label's text, then the
+ * input's own placeholder (JobFilters.tsx). The two parts are named here so a changed label or
+ * placeholder reads as that, not as a doubled word in a pinned string.
+ */
+const FILENAME_LABEL = 'Filename';
+const FILENAME_PLACEHOLDER = 'Filename contains…';
+/** The filter form's controls. */
+const FILTERS = [
+  'Status',
+  'Card',
+  'Exporter',
+  'From',
+  'To',
+  `${FILENAME_LABEL} ${FILENAME_PLACEHOLDER}`,
+  'Apply',
+  'Reset',
+];
 
 describe('accessibility: jobs', () => {
   beforeEach(() => {

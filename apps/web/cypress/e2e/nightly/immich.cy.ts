@@ -5,7 +5,7 @@
 // from a real ntfy server as it decoded it. Runs on a fresh stack (scripts/preflight-nightly.mjs).
 import type { NotifierInstance } from '@aim/core/settings';
 import type { JobItem } from '../../support/commands.ts';
-import { taskTimeout } from '../../support/stack.ts';
+import { IMMICH_START_MS, taskTimeout } from '../../support/stack.ts';
 import type { ImmichKey, NtfyMessage, NtfyPoll } from '../../tasks.ts';
 
 /** Where AIM, inside the stack, reaches Immich and ntfy: by their service names. */
@@ -28,7 +28,7 @@ const TOPIC = `aim-nightly-${Date.now().toString(36)}`;
 const NTFY_POLL_MS = 500;
 const NTFY_TIMEOUT_MS = 60_000;
 /** How long immichBootstrap may wait for Immich's ping, and its requests after that. */
-const BOOTSTRAP_TIMEOUT_MS = taskTimeout(120_000);
+const BOOTSTRAP_TIMEOUT_MS = taskTimeout(IMMICH_START_MS);
 
 interface ImmichAlbum {
   id: string;
