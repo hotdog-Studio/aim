@@ -317,6 +317,15 @@ describe('normaliseSettings', () => {
       expect(repairs.find((r) => r.kind === 'instance_dropped' && r.index === 2)).toMatchObject({ type: 'ntfy' });
     });
 
+    it('gives the index in the stored list even when an earlier round already dropped entries before it', () => {
+      // Round one drops entries 0 and 2; the duplicate id of entry 4 only shows in round two, when the list has shifted to three.
+      const named = (id: string, name: string) => ({ id, type: 'folder', name, config: {} });
+      const { repairs } = normaliseSettings({ version: 1, exporters: [{ id: 'first' }, named('dup', 'Keep'), { id: 'third' }, named('ok', 'OK'), named('dup', 'Twin')] });
+      const dropped = repairs.filter((r) => r.kind === 'instance_dropped');
+      expect([...new Set(dropped.map((r) => r.index))].toSorted()).toEqual([0, 2, 4]);
+      expect(dropped.find((r) => r.message.startsWith('Duplicate instance id'))).toMatchObject({ index: 4, name: 'Twin' });
+    });
+
     it('is a default_used for a field of general, and for a list that is not a list', () => {
       const { repairs } = normaliseSettings({ version: 1, general: { poll_interval_s: 99 }, exporters: 'nope' });
       expect(repairs).toEqual([

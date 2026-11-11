@@ -276,12 +276,14 @@ function instanceAt(path: string[]): { list: InstanceListName; index: number } |
 }
 
 /** What one schema issue is, read from `doc` before the issue is applied: the same split as `applyIssue`. */
-function repairOf(doc: Json, path: string[], message: string): SettingsRepair {
+function repairOf(doc: Json, path: string[], message: string, origins: Map<string, number[]>): SettingsRepair {
   const at = instanceAt(path);
   if (at !== undefined) {
-    const { list, index } = at;
+    const { list } = at;
     const items = doc[list];
-    const raw: unknown = Array.isArray(items) ? items[index] : undefined;
+    const raw: unknown = Array.isArray(items) ? items[at.index] : undefined;
+    // The entry's place in the STORED list: earlier rounds may already have removed entries before it.
+    const index = origins.get(list)?.[at.index] ?? at.index;
     const name = isObject(raw) ? textOf(raw.name) : undefined;
     const type = isObject(raw) ? textOf(raw.type) : undefined;
     return { kind: 'instance_dropped', list, index, message, ...(name === undefined ? {} : { name }), ...(type === undefined ? {} : { type }) };
@@ -293,6 +295,8 @@ function repairOf(doc: Json, path: string[], message: string): SettingsRepair {
 function repair(doc: Json): NormalisedSettings {
   const replaced: string[] = [];
   const repairs: SettingsRepair[] = [];
+  /** Per instance list, each entry still in `doc`'s place in the stored list; absent while nothing was dropped from it. */
+  const origins = new Map<string, number[]>();
   for (let round = 0; round < MAX_REPAIR_ROUNDS; round++) {
     const result = AppSettingsSchema.safeParse(doc);
     if (result.success) return { settings: result.data, replaced, repairs };
@@ -301,10 +305,10 @@ function repair(doc: Json): NormalisedSettings {
     for (const issue of result.error.issues) {
       const path = issue.path.map(String);
       replaced.push(`replaced ${path.join('.')} (${issue.message}) with default`);
-      repairs.push(repairOf(doc, path, issue.message));
+      repairs.push(repairOf(doc, path, issue.message, origins));
       changed = applyIssue(doc, path, dropped) || changed;
     }
-    dropFlagged(doc, dropped);
+    dropFlagged(doc, dropped, origins);
     if (!changed) break;
   }
   replaced.push('stored document could not be repaired; using defaults');
@@ -337,10 +341,13 @@ function applyIssue(doc: Json, path: string[], dropped: Map<string, Set<number>>
 }
 
 /** Drops the flagged entries of each instance list in one pass, so the indexes stay valid. */
-function dropFlagged(doc: Json, dropped: Map<string, Set<number>>): void {
+function dropFlagged(doc: Json, dropped: Map<string, Set<number>>, origins: Map<string, number[]>): void {
   for (const [list, indexes] of dropped) {
     const items = doc[list];
-    if (Array.isArray(items)) doc[list] = items.filter((_, i) => !indexes.has(i));
+    if (!Array.isArray(items)) continue;
+    const was = origins.get(list) ?? items.map((_, i) => i);
+    origins.set(list, was.filter((_, i) => !indexes.has(i)));
+    doc[list] = items.filter((_, i) => !indexes.has(i));
   }
 }
 

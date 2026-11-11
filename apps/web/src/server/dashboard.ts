@@ -51,13 +51,3 @@ export async function settingsHealth(): Promise<SettingsHealth> {
     repairs: Array.isArray(repairs) ? repairs.filter((line): line is string => typeof line === 'string') : [],
   };
 }
-
-/** The last delivery per notifier alone: `settingsHealth().deliveries`. */
-export async function notifierHealth(): Promise<HealthView['notifiers'] | undefined> {
-  return (await settingsHealth()).deliveries;
-}
-
-/** The settings repairs alone: `settingsHealth().repairs`. */
-export async function settingsRepairs(): Promise<string[]> {
-  return (await settingsHealth()).repairs;
-}

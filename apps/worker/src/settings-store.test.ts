@@ -300,6 +300,16 @@ describe('SettingsStore.repairs (SW-A-01)', () => {
     expect(repairs.every((r) => r.startsWith('Notifier number 1 was not in use: '))).toBe(true);
   });
 
+  it('numbers each nameless dropped entry by its place in the stored list, whatever stays between them', () => {
+    writeRow({ version: 1, exporters: [{ id: 'a' }, { id: 'ok', type: 'folder', name: 'OK', config: {} }, { id: 'c' }] });
+    const store = new SettingsStore(db, {}, { log });
+    store.load();
+    const repairs = store.repairs();
+    expect(repairs.some((r) => r.startsWith('Destination number 1 was not in use: '))).toBe(true);
+    expect(repairs.some((r) => r.startsWith('Destination number 3 was not in use: '))).toBe(true);
+    expect(repairs.some((r) => r.startsWith('Destination number 2 '))).toBe(false);
+  });
+
   it('follows the stored document: a reload after the owner fixed it clears them', () => {
     writeRow({ version: 1, exporters: [{ id: 'bad', name: 'x' }] });
     const store = new SettingsStore(db, {}, { log });
