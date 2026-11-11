@@ -86,9 +86,12 @@ declare global {
        */
       uploadFiles(files: readonly FileReferenceObject[]): Chainable<JQuery<HTMLElement>>;
       /**
-       * Holds the uploader's first look at its job's offsets (`GET /api/uploads/<job>`), so it
-       * sends no byte until `cy.releaseUpload()`: a few small files otherwise arrive within a frame
-       * of the job starting to receive, and its row would never be seen `receiving`.
+       * Holds the uploader's chunks (`PUT /api/uploads/<job>/files/<n>`), so it sends no byte until
+       * `cy.releaseUpload()`: a few small files otherwise arrive within a frame of the job starting to
+       * receive, and its row would never be seen `receiving`. The offsets (`GET /api/uploads/<job>`) are
+       * answered: the engine reads `queued` until that answer, so holding it would keep the panel itself
+       * queued while the job's row already receives. Cypress fails a held request after `defaultCommandTimeout`
+       * (10 s) and the browser abandons a chunk after 30 s, so a hold is for the few seconds of a few checks.
        */
       holdUpload(): Chainable<void>;
       /** Lets the upload `cy.holdUpload()` held go on. */
@@ -104,8 +107,8 @@ const JOB_TIMEOUT_MS = 60_000;
 const WORKER_START_MS = 30_000;
 const WORKER_RETRY_MS = 250;
 
-/** The uploader's offsets: `GET /api/uploads/<job>`, which it asks before it sends a byte. */
-const UPLOAD_OFFSETS = /\/api\/uploads\/\d+$/;
+/** The uploader's chunks: `PUT /api/uploads/<job>/files/<n>`, which it sends once its job receives. */
+const UPLOAD_CHUNKS = /\/api\/uploads\/\d+\/files\/\d+$/;
 
 /** The CSRF token of the session the commands use; none before a login and after a reset. */
 let csrf: string | undefined;
@@ -231,7 +234,7 @@ Cypress.Commands.add('holdUpload', () => {
     releaseHeld = resolve;
   });
   // A route handler's promise is awaited before the request goes on to the stack.
-  cy.intercept('GET', UPLOAD_OFFSETS, () => held);
+  cy.intercept('PUT', UPLOAD_CHUNKS, () => held);
 });
 
 Cypress.Commands.add('releaseUpload', () => {

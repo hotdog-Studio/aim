@@ -8,6 +8,7 @@
 import 'cypress-axe';
 import type { NodeResult, Result } from 'axe-core';
 import { isTransparent } from './transparent.ts';
+import { visibleCentre } from './visible-part.ts';
 
 export type ColorScheme = 'light' | 'dark';
 
@@ -210,13 +211,19 @@ function ringOf(el: Element): string {
 
 const NO_RING = 'outline none, box-shadow none';
 
-/** Whether the element shows: a box of some size, painted, and on top at its middle on screen. */
+/**
+ * Whether the element shows: a box of some size, painted, and on top at the middle of its part on screen
+ * (a control the browser left half scrolled off is judged by the half that shows, see visibleCentre).
+ */
 function showsOnScreen(el: Element): boolean {
   const box = el.getClientRects()[0];
   const style = styleOf(el);
   if (box === undefined || box.width < 2 || box.height < 2) return false;
   if (style.visibility !== 'visible' || Number(style.opacity) === 0) return false;
-  const hit = el.ownerDocument.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+  const root = el.ownerDocument.documentElement;
+  const at = visibleCentre(box, root.clientWidth, root.clientHeight);
+  if (at === undefined) return false;
+  const hit = el.ownerDocument.elementFromPoint(at.x, at.y);
   return hit !== null && el.contains(hit);
 }
 
