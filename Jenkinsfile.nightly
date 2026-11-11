@@ -12,7 +12,8 @@
 //               image started privileged with AIM_ALLOW_LOOP=1 and no fake devices
 //               (docker-compose.e2e.loop.yml, cypress/e2e/nightly/loop-import.cy.ts; R197)
 //
-// Each lane runs whatever the other did, and a failure in either fails the build. Locally:
+// Each lane runs whatever the other did, and a failure in either (or the lane's 60-minute timeout) fails
+// the build; the loop lane holds the Lockable Resources lock 'aim-loop-host' while it runs. Locally:
 // `corepack pnpm preflight:nightly` (scripts/preflight-nightly.mjs).
 //
 // Globals, shared with the push job (Jenkinsfile), all optional:
@@ -98,9 +99,24 @@ def reportLane(String lane, String compose) {
     sh 'rm -rf e2e results/cypress-e2e apps/web/cypress/screenshots'
 }
 
-// One build at a time, and the nightly trigger: properties() replaces every job property, so both
-// sit in this one call.
-properties([disableConcurrentBuilds(), pipelineTriggers([cron('H 3 * * *')])])
+// A lane that hangs (a stack that never gets healthy, a Cypress spec stuck on a request) must not hold
+// the agent and the loop host for ever: each lane's work gets this long. A timeout is a failure of
+// that lane under catchError, so the other lane still runs; a user's abort still aborts.
+def timedLane(Closure body) {
+    catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+        timeout(time: 60, unit: 'MINUTES') {
+            body()
+        }
+    }
+}
+
+// One build at a time, the nightly trigger and a build discarder (fourteen nights; each build archives
+// screenshots and stack logs): properties() replaces every job property, so all of them sit in this one call.
+properties([
+    buildDiscarder(logRotator(numToKeepStr: '14')),
+    disableConcurrentBuilds(),
+    pipelineTriggers([cron('H 3 * * *')])
+])
 
 node {
   try {
@@ -140,12 +156,14 @@ node {
 
     stage('Immich E2E') {
         withEnv(["AIM_E2E_ALIAS=${immichStack}"]) {
-            if (stackUp(immichCompose)) {
-                // AIM reaches Immich and ntfy by service name inside the stack; Cypress by this lane's
-                // names on nginx_net.
-                withEnv(['AIM_E2E_NIGHTLY=1', "CYPRESS_BASE_URL=http://${immichStack}:8000",
-                         "AIM_E2E_IMMICH_URL=http://${immichStack}-immich:2283", "AIM_E2E_NTFY_URL=http://${immichStack}-ntfy"]) {
-                    runGated('pnpm --filter @aim/web cypress:e2e --spec cypress/e2e/nightly/immich.cy.ts')
+            timedLane {
+                if (stackUp(immichCompose)) {
+                    // AIM reaches Immich and ntfy by service name inside the stack; Cypress by this lane's
+                    // names on nginx_net.
+                    withEnv(['AIM_E2E_NIGHTLY=1', "CYPRESS_BASE_URL=http://${immichStack}:8000",
+                             "AIM_E2E_IMMICH_URL=http://${immichStack}-immich:2283", "AIM_E2E_NTFY_URL=http://${immichStack}-ntfy"]) {
+                        runGated('pnpm --filter @aim/web cypress:e2e --spec cypress/e2e/nightly/immich.cy.ts')
+                    }
                 }
             }
             reportLane('immich', immichCompose)
@@ -160,18 +178,27 @@ node {
             // AIM_LOOP_SKIP is a developer machine's opt-out for a kernel without a driver, never CI's:
             // cleared here, and the script refuses it on CI anyway. It also builds the loop helper's
             // image, aim-loop-test.
-            withEnv(['AIM_LOOP_SKIP=']) {
-                runGated('node scripts/preflight-loop.mjs')
-            }
-            junit testResults: 'results/vitest-loop/test-results.xml', skipPublishingChecks: true, allowEmptyResults: true
-            withEnv(["AIM_E2E_ALIAS=${loopStack}"]) {
-                if (stackUp(loopCompose)) {
-                    // AIM_E2E_ALIAS also names the stack whose `loop` helper the spec's tasks docker-exec into.
-                    withEnv(['AIM_E2E_NIGHTLY=1', "CYPRESS_BASE_URL=http://${loopStack}:8000"]) {
-                        runGated('pnpm --filter @aim/web cypress:e2e --spec cypress/e2e/nightly/loop-import.cy.ts')
+            // The lock is the loop host's: the suite and the stack both bind loop devices, which a
+            // second run on the same Docker host (the push job's loop stage) would trip over. Needs the
+            // Lockable Resources plugin; the resource is created on first use.
+            lock('aim-loop-host') {
+                withEnv(['AIM_LOOP_SKIP=']) {
+                    timedLane {
+                        runGated('node scripts/preflight-loop.mjs')
                     }
                 }
-                reportLane('loop', loopCompose)
+                junit testResults: 'results/vitest-loop/test-results.xml', skipPublishingChecks: true, allowEmptyResults: true
+                withEnv(["AIM_E2E_ALIAS=${loopStack}"]) {
+                    timedLane {
+                        if (stackUp(loopCompose)) {
+                            // AIM_E2E_ALIAS also names the stack whose `loop` helper the spec's tasks docker-exec into.
+                            withEnv(['AIM_E2E_NIGHTLY=1', "CYPRESS_BASE_URL=http://${loopStack}:8000"]) {
+                                runGated('pnpm --filter @aim/web cypress:e2e --spec cypress/e2e/nightly/loop-import.cy.ts')
+                            }
+                        }
+                    }
+                    reportLane('loop', loopCompose)
+                }
             }
         } else {
             echo 'Skipping the loop lane — the Jenkins global AIM_ALLOW_LOOP is not 1 (it needs a host that allows privileged containers)'

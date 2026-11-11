@@ -5,7 +5,7 @@
   "type": "module",
   "packageManager": "pnpm@10.34.8",
   "engines": {
-    "node": ">=24"
+    "node": ">=24.2"
   },
   "scripts": {
     "dev": "pnpm --filter @aim/worker dev",
@@ -16,6 +16,7 @@
     "test:coverage": "vitest run --project web --coverage --coverage.include=apps/web/src/server/** --coverage.reportsDirectory=coverage/server",
     "test:scripts": "node --test scripts/*.test.mjs",
     "lint": "eslint .",
+    "format": "prettier --write",
     "lint:report": "eslint . -f json -o results/eslint/eslint-report.json",
     "typecheck": "pnpm -r --if-present typecheck",
     "cypress:component": "node scripts/cypress.mjs component",

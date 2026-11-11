@@ -11,11 +11,12 @@ import { closeSync, openSync } from 'node:fs';
  * its stdout comes back as `output`, and with `toFile` both streams go to that file. `env` is laid
  * over `baseEnv`. `exitCode` resolves with the code alone. For a caller that pipes one command into
  * another or signals it, `start` hands back the child process itself; `runSync` waits for the command
- * and returns spawnSync's result, its output as text. Both take `stdio` as spawn does.
+ * and returns spawnSync's result, its output as text. Both take `stdio` as spawn does. The third argument
+ * is for the tests: `{ spawn }` replaces child_process.spawn.
  */
-export function runner(cwd, baseEnv) {
+export function runner(cwd, baseEnv, { spawn: spawnChild = spawn } = {}) {
   const start = (command, args, { env = {}, stdio } = {}) =>
-    spawn(command, args, { cwd, env: { ...baseEnv, ...env }, stdio });
+    spawnChild(command, args, { cwd, env: { ...baseEnv, ...env }, stdio });
   const runSync = (command, args, { env = {}, stdio } = {}) =>
     spawnSync(command, args, { cwd, env: { ...baseEnv, ...env }, stdio, encoding: 'utf8' });
   function run(command, args, { env = {}, capture = false, toFile } = {}) {
@@ -25,7 +26,11 @@ export function runner(cwd, baseEnv) {
       const child = start(command, args, { env, stdio: ['inherit', out, fd ?? 'inherit'] });
       const chunks = [];
       child.stdout?.on('data', (chunk) => chunks.push(chunk));
+      // `error` and `exit` can both arrive for one child; the first settles it, so the file closes once (SW-A-11).
+      let settled = false;
       const done = (code) => {
+        if (settled) return;
+        settled = true;
         if (fd !== undefined) closeSync(fd);
         resolve({ code, output: Buffer.concat(chunks).toString().trim() });
       };

@@ -262,6 +262,13 @@ describe('start.mjs', () => {
     assert.equal(starts('web'), 1);
   });
 
+  it('warns about an AIM_START_KILL_AFTER_MS it cannot use and still supervises', { timeout: 10_000 }, async () => {
+    const { exited } = startSupervisor([exiter(DIED, 'a'), sleeper('a')], { AIM_START_KILL_AFTER_MS: '-5' });
+    const result = await exited;
+    assert.equal(result.code, DIED);
+    assert.ok(result.stderr.includes('AIM_START_KILL_AFTER_MS=-5 is not a positive whole number of milliseconds; using 38000'), result.stderr);
+  });
+
   it('warns at start that AIM_AUTH=off disables login', { timeout: 10_000 }, async () => {
     const { exited } = startSupervisor([exiter(DIED, 'a'), sleeper('a')], { AIM_AUTH: 'off' });
     const result = await exited;

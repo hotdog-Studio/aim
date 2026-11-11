@@ -32,10 +32,23 @@ import { clearTimeout, setTimeout } from 'node:timers';
 /** The longest delay setTimeout takes: a larger one fires after 1 ms, which would be a tight crash loop. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
-/** A positive whole number of milliseconds (at most MAX_TIMER_MS) from `env[name]`, else the fallback. */
-export function envMs(env, name, fallback) {
-  const value = Number(env[name]);
-  return Number.isSafeInteger(value) && value > 0 ? Math.min(value, MAX_TIMER_MS) : fallback;
+/**
+ * A positive whole number of milliseconds from `env[name]`: a larger one is cut to MAX_TIMER_MS, and anything
+ * else that is set (not missing, not empty) gives the fallback. Each of those two calls `warn(message)` (SW-A-14).
+ */
+export function envMs(env, name, fallback, warn = () => undefined) {
+  const raw = env[name];
+  if (raw === undefined || raw === '') return fallback;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    warn(`start: ${name}=${raw} is not a positive whole number of milliseconds; using ${fallback}`);
+    return fallback;
+  }
+  if (value > MAX_TIMER_MS) {
+    warn(`start: ${name}=${raw} is more than a timer takes; using ${MAX_TIMER_MS}`);
+    return MAX_TIMER_MS;
+  }
+  return value;
 }
 
 /**
@@ -154,7 +167,8 @@ if (import.meta.main) {
     console.warn('Login is disabled (AIM_AUTH=off or an empty AIM_USERNAME): every request runs as an anonymous user');
   }
 
-  const backoffMs = envMs(process.env, 'AIM_START_WEB_BACKOFF_MS', 1000);
+  const ms = (name, fallback) => envMs(process.env, name, fallback, (line) => console.warn(line));
+  const backoffMs = ms('AIM_START_WEB_BACKOFF_MS', 1000);
   const supervisor = createSupervisor({
     spawnChild: ([command, ...args]) => spawn(command, args, { cwd: import.meta.dirname, stdio: 'inherit' }),
     now: () => performance.now(),
@@ -162,10 +176,10 @@ if (import.meta.main) {
     clearTimer: clearTimeout,
     log: (line) => console.error(line),
     exit: (code) => process.exit(code),
-    killAfterMs: Number(process.env.AIM_START_KILL_AFTER_MS) || 38_000,
+    killAfterMs: ms('AIM_START_KILL_AFTER_MS', 38_000),
     backoffMs,
-    backoffMaxMs: Math.max(backoffMs, envMs(process.env, 'AIM_START_WEB_BACKOFF_MAX_MS', 30_000)),
-    stableMs: envMs(process.env, 'AIM_START_WEB_STABLE_MS', 60_000),
+    backoffMaxMs: Math.max(backoffMs, ms('AIM_START_WEB_BACKOFF_MAX_MS', 30_000)),
+    stableMs: ms('AIM_START_WEB_STABLE_MS', 60_000),
   });
   supervisor.start(workerCmd, webCmds);
 

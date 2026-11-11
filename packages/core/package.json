@@ -19,15 +19,15 @@
     "./drop": "./src/drop.ts"
   },
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json"
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json"
   },
   "dependencies": {
-    "@types/better-sqlite3": "^9.6.0",
     "better-sqlite3": "^12.11.1",
     "drizzle-orm": "^0.45.4",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
     "drizzle-kit": "^0.31.11"
   }
 }

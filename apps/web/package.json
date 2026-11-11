@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "typecheck": "tsc -p tsconfig.json && tsc -p cypress/tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json && tsc -p cypress/tsconfig.json",
     "cypress:component": "cypress run --component",
     "cypress:e2e": "cypress run --e2e"
   },

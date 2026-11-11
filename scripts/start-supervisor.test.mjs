@@ -282,4 +282,19 @@ describe('envMs', () => {
     assert.equal(envMs({ X: '3000000000' }, 'X', 7), 2_147_483_647);
     assert.equal(envMs({ X: '2147483647' }, 'X', 7), 2_147_483_647);
   });
+
+  it('warns once, naming the variable, for a set value it cannot use, and stays silent for a missing or empty one', () => {
+    const warned = [];
+    const warn = (line) => warned.push(line);
+    assert.equal(envMs({}, 'X', 7, warn), 7);
+    assert.equal(envMs({ X: '' }, 'X', 7, warn), 7);
+    assert.deepEqual(warned, []);
+    for (const value of ['-1', '0', '1.5', 'abc']) assert.equal(envMs({ X: value }, 'X', 7, warn), 7);
+    assert.equal(warned.length, 4);
+    assert.ok(warned[0].includes('X=-1') && warned[0].includes('using 7'), warned[0]);
+    assert.equal(envMs({ X: '3000000000' }, 'X', 7, warn), 2_147_483_647);
+    assert.ok(warned[4].includes('X=3000000000') && warned[4].includes('using 2147483647'), warned[4]);
+    assert.equal(envMs({ X: '500' }, 'X', 7, warn), 500);
+    assert.equal(warned.length, 5, 'a good value does not warn');
+  });
 });

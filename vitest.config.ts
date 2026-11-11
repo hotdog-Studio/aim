@@ -1,9 +1,12 @@
 import { fileURLToPath } from 'node:url';
 import { configDefaults, defineConfig } from 'vitest/config';
 
-const project = (dir: string, globalSetup: string[] = [], exclude: string[] = configDefaults.exclude) => ({
+// Each project is named outright (`--project core`), not by a slice of its path. There is no `passWithNoTests`:
+// vitest reads it only from the root config (a project's own value is ignored, checked on 3.2), and a run that finds
+// no test at all is a misconfigured filter or glob that should fail, not pass (SW-A-09).
+const project = (name: string, dir: string, globalSetup: string[] = [], exclude: string[] = configDefaults.exclude) => ({
   extends: true as const,
-  test: { name: dir.split('/')[1], root: dir, globalSetup, exclude },
+  test: { name, root: dir, globalSetup, exclude },
 });
 
 // The web project also runs the e2e suite's node-side tests (apps/web/cypress/*.test.ts, R182), so
@@ -16,11 +19,10 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
-    passWithNoTests: true,
     projects: [
-      project('packages/core'),
-      project('apps/worker', ['../../test/global-setup.ts']),
-      project('apps/web', [], WEB_EXCLUDE),
+      project('core', 'packages/core'),
+      project('worker', 'apps/worker', ['../../test/global-setup.ts']),
+      project('web', 'apps/web', [], WEB_EXCLUDE),
     ],
     reporters: process.env.CI
       ? ['default', ['junit', { outputFile: 'results/vitest/test-results.xml' }]]
