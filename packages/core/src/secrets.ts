@@ -20,8 +20,9 @@ export function maskSecret(v: string): string {
   return v.length > 4 ? MASK_PREFIX + v.slice(-4) : MASK_PREFIX;
 }
 
+/** The exact shape `maskSecret` writes: the prefix plus at most the last four characters (UTF-16 units, as `slice(-4)` counts). */
 export function isMasked(v: unknown): v is string {
-  return typeof v === 'string' && v.startsWith(MASK_PREFIX);
+  return typeof v === 'string' && v.startsWith(MASK_PREFIX) && v.length <= MASK_PREFIX.length + 4;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {

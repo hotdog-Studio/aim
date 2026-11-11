@@ -1,8 +1,8 @@
 import { constants, readFileSync } from 'node:fs';
-import { access, mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { commandExists, descendantsOf, deviceHeld, run, setProcessTable, setRunner, setStreamRunner, stream, SysError } from './sys.ts';
 
 const node = process.execPath;
@@ -193,6 +193,30 @@ describe('commandExists', () => {
       vi.unstubAllEnvs();
       await rm(empty, { recursive: true, force: true });
     }
+  });
+  describe('on a PATH holding a directory and a non-executable file (SW-A-04)', () => {
+    let dir = '';
+    let savedPath: string | undefined;
+    beforeEach(async () => {
+      dir = await mkdtemp(path.join(tmpdir(), 'aim-cmd-'));
+      await mkdir(path.join(dir, 'a-directory'));
+      await writeFile(path.join(dir, 'not-executable'), 'x', { mode: 0o644 });
+      await writeFile(path.join(dir, 'runnable'), 'x', { mode: 0o755 });
+      savedPath = process.env.PATH;
+      process.env.PATH = dir;
+    });
+    afterEach(async () => {
+      process.env.PATH = savedPath;
+      await rm(dir, { recursive: true, force: true });
+    });
+    it('is false for a directory', async () => {
+      expect(await commandExists('a-directory')).toBe(false);
+      expect(await commandExists(path.join(dir, 'a-directory'))).toBe(false);
+    });
+    it.skipIf(process.platform === 'win32')('is false for a file without the execute bit, true with it', async () => {
+      expect(await commandExists('not-executable')).toBe(false);
+      expect(await commandExists('runnable')).toBe(true);
+    });
   });
 });
 

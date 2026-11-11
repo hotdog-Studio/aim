@@ -187,6 +187,33 @@ describe('health and state', () => {
     await expect(worker.waitFor(() => true)).rejects.toThrow(/GET \/state answered 500.*Internal error/);
   });
 
+  it('relays only Fastify’s own 4xx: an error with a 4xx statusCode from anywhere else is a 500 that leaks nothing (SW-A-05)', async () => {
+    worker = await startWorker();
+    vi.spyOn(worker.devices, 'list').mockImplementation(() => {
+      throw Object.assign(new Error('ENOENT /srv/aim/secret/path'), { statusCode: 404 });
+    });
+    const res = await worker.get('/state');
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: 'Internal error' });
+  });
+
+  it('still relays Fastify’s own malformed-body 400 and its 413', async () => {
+    worker = await startWorker();
+    const malformed = await fetch(`${worker.url}/notifications/read`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${worker.token}`, 'Content-Type': 'application/json' },
+      body: '{not json',
+    });
+    expect(malformed.status).toBe(400);
+    expect(await malformed.json()).toEqual({ error: expect.stringContaining('JSON') });
+    const huge = await fetch(`${worker.url}/notifications/read`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${worker.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: [1], pad: 'x'.repeat(2 * 1024 * 1024) }),
+    });
+    expect(huge.status).toBe(413);
+  });
+
   it('lists the running job and the queued ones from the job queue', async () => {
     worker = await startWorker({
       fakeCards: { a: { 'DCIM/100X/A.JPG': 'x' }, b: { 'DCIM/100X/B.JPG': 'y' } },

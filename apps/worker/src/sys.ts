@@ -2,7 +2,7 @@ import { execFile, execFileSync, spawn } from 'node:child_process';
 import type { ChildProcess, ChildProcessByStdio } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
 import { constants, readdirSync, readFileSync } from 'node:fs';
-import { access, open } from 'node:fs/promises';
+import { access, open, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 export interface RunResult {
@@ -411,9 +411,11 @@ export function setStreamRunner(fn: StreamRunner | null): void {
   streamRunner = fn;
 }
 
+/** A regular file the process may run: `stat().isFile()`, plus `X_OK` off win32 (where PATHEXT decides). */
 async function isFile(p: string): Promise<boolean> {
   try {
-    await access(p);
+    if (!(await stat(p)).isFile()) return false;
+    if (process.platform !== 'win32') await access(p, constants.X_OK);
     return true;
   } catch {
     return false;
@@ -439,7 +441,7 @@ export async function deviceHeld(
   }
 }
 
-/** True if `cmd` resolves to an existing file, directly or via PATH (and PATHEXT on Windows). */
+/** True if `cmd` resolves to an executable regular file, directly or via PATH (and PATHEXT on Windows). */
 export async function commandExists(cmd: string): Promise<boolean> {
   const exts =
     process.platform === 'win32'

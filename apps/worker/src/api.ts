@@ -149,10 +149,14 @@ function fieldErrorsOf(e: unknown): FieldError[] | undefined {
   return undefined;
 }
 
-/** Fastify's own client errors (a body that is not JSON, say) carry a 4xx `statusCode`. */
+/**
+ * Fastify's own client errors (a body that is not JSON, one too large, an unsupported media type) carry an `FST_ERR_*` code and
+ * a 4xx `statusCode`. Anything else with a `statusCode`, a library's error or a thrown object, is not the client's and stays a 500.
+ */
 function clientStatusOf(e: unknown): number | undefined {
-  const code = (e as { statusCode?: unknown } | undefined)?.statusCode;
-  return typeof code === 'number' && code >= 400 && code < 500 ? code : undefined;
+  const { code, statusCode } = (e ?? {}) as { code?: unknown; statusCode?: unknown };
+  const fastify = typeof code === 'string' && code.startsWith('FST_ERR_');
+  return fastify && typeof statusCode === 'number' && statusCode >= 400 && statusCode < 500 ? statusCode : undefined;
 }
 
 /** The status and body for a route error, or undefined for an unexpected one. */
