@@ -16,6 +16,51 @@ const ntfy: PluginDescription = {
   builtin: true,
 };
 
+const EVENT_PRIORITIES = ['job.finished', 'job.problem', 'card.removable', 'card.detected', 'system.error'];
+
+/** The worker's Gotify schema as the plugin list serves it: `priority_by_event` an object with one integer per event. */
+const gotify: PluginDescription = {
+  kind: 'notifier',
+  typeId: 'gotify',
+  displayName: 'Gotify',
+  schema: {
+    type: 'object',
+    properties: {
+      server: { type: 'string' },
+      app_token: { type: 'string', secret: true },
+      priority_default: { type: 'integer', default: 5 },
+      priority_problem: { type: 'integer', default: 8 },
+      priority_by_event: {
+        type: 'object',
+        title: 'Priority per event',
+        properties: Object.fromEntries(EVENT_PRIORITIES.map((event) => [event, { type: 'integer' }])),
+        additionalProperties: false,
+      },
+    },
+  },
+  producesLocalCopy: false,
+  supportsTest: true,
+  builtin: true,
+};
+
+/** The worker's Apprise schema: the config key and the URLs are secrets, the address is not. */
+const apprise: PluginDescription = {
+  kind: 'notifier',
+  typeId: 'apprise',
+  displayName: 'Apprise',
+  schema: {
+    type: 'object',
+    properties: {
+      url: { type: 'string', title: 'Apprise API address' },
+      key: { type: 'string', secret: true, title: 'Config key', default: '' },
+      urls: { type: 'string', secret: true, title: 'Apprise URLs', default: '' },
+    },
+  },
+  producesLocalCopy: false,
+  supportsTest: true,
+  builtin: true,
+};
+
 const phone: NotifierInstance = {
   id: 'phone',
   type: 'ntfy',
@@ -117,6 +162,41 @@ describe('<NotifierInstanceForm>', () => {
     lastChange().its('name').should('equal', 'Pager');
     cy.contains('label', 'Enabled').find('input').uncheck();
     lastChange().its('enabled').should('equal', false);
+  });
+
+  it('edits Gotify’s priority per event as one integer field per event, and saves an emptied one as an absent key (G-006)', () => {
+    const desk: NotifierInstance = {
+      ...phone,
+      id: 'desk',
+      type: 'gotify',
+      name: 'Desk',
+      config: { server: 'https://gotify.lan', app_token: '••••wxyz', priority_by_event: { 'job.problem': 10 } },
+    };
+    mount(desk, gotify);
+    const perEvent = () => cy.contains('fieldset', 'Priority per event');
+    for (const label of ['Job finished', 'Job problem', 'Card removable', 'Card detected', 'System error']) {
+      perEvent().contains('label', label).find('input').should('have.attr', 'type', 'number');
+    }
+    perEvent().contains('label', 'Job problem').find('input').should('have.value', '10').clear();
+    lastChange().its('config.priority_by_event').should('deep.equal', {});
+    perEvent().contains('label', 'Card detected').find('input').type('3');
+    lastChange().its('config.priority_by_event').should('deep.equal', { 'card.detected': 3 });
+    lastChange().its('config').should('include', { server: 'https://gotify.lan', app_token: '••••wxyz' });
+  });
+
+  it('shows Apprise’s config key and URLs masked as secrets, and an edit of the address keeps both masks (G-010)', () => {
+    const relay: NotifierInstance = {
+      ...phone,
+      id: 'relay',
+      type: 'apprise',
+      name: 'Relay',
+      config: { url: 'http://apprise:8000', key: '••••_key', urls: '••••.com' },
+    };
+    mount(relay, apprise);
+    cy.contains('label', 'Apprise URLs').find('input').should('have.attr', 'type', 'password').and('have.value', '••••.com');
+    cy.contains('label', 'Config key').find('input').should('have.attr', 'type', 'password').and('have.value', '••••_key');
+    cy.contains('label', 'Apprise API address').find('input').should('not.have.attr', 'type', 'password').and('have.value', 'http://apprise:8000').type('/x');
+    lastChange().its('config').should('deep.equal', { url: 'http://apprise:8000/x', key: '••••_key', urls: '••••.com' });
   });
 
   it('sends a test with the instance id, type and config as held (R66)', () => {

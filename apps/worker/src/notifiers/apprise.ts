@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { NotifyMessage } from '@aim/core/plugins';
-import { httpUrl } from '../http-url.ts';
+import { messageOf } from '../errors.ts';
+import { httpUrl, scrubUserinfo } from '../http-url.ts';
 import { httpNotifier, joinUrl, sendJson } from './http.ts';
 
 /** An Apprise API configuration key: letters, digits, `_` and `-`, at most `KEY_MAX`. */
@@ -17,6 +18,8 @@ export const AppriseConfigSchema = z
       .refine((key) => key === '' || KEY_CHARS.test(key), 'Letters, digits, _ and - only')
       .default('')
       .meta({
+        // Whoever holds the key can send through the configuration saved under it, as with a token.
+        secret: true,
         title: 'Config key',
         description: 'A configuration saved on the Apprise server (POST /notify/<key>); leave empty to send to the Apprise URLs below instead',
       }),
@@ -40,6 +43,22 @@ export type AppriseConfig = z.infer<typeof AppriseConfigSchema>;
  * (`sendRequest`): the URLs hold the credentials of the services behind them.
  */
 async function post(cfg: AppriseConfig, msg: NotifyMessage): Promise<void> {
+  try {
+    await send(cfg, msg);
+  } catch (e) {
+    // The key is part of the address and the URLs hold other services' logins: whatever an error quotes of them goes.
+    throw new Error(withoutSecrets(scrubUserinfo(messageOf(e)), [cfg.key, cfg.urls, ...cfg.urls.split(/[s,]+/)]));
+  }
+}
+
+/** `text` with every occurrence of each non-empty `secrets` entry removed, longest first (the whole list before its parts). */
+function withoutSecrets(text: string, secrets: readonly string[]): string {
+  let out = text;
+  for (const secret of secrets.filter((s) => s !== '').toSorted((a, b) => b.length - a.length)) out = out.split(secret).join('…');
+  return out;
+}
+
+async function send(cfg: AppriseConfig, msg: NotifyMessage): Promise<void> {
   const body = msg.url === undefined ? msg.body : `${msg.body}\n${msg.url}`;
   const message = { title: msg.title, body, type: msg.priority === 'high' ? 'failure' : 'info', format: 'text' };
   if (cfg.key === '') {

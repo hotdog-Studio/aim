@@ -2,12 +2,13 @@ import { copyFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { delay, http, HttpResponse } from 'msw';
-import { setupServer } from 'msw/node';
 import { migrateDb, openDb, settings } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import type { NotifyMessage } from '@aim/core/plugins';
 import { startWorker } from '../../test/harness.ts';
 import type { TestWorker } from '../../test/harness.ts';
+import { notifierMock } from '../../test/msw/notifier.ts';
+import type { Captured } from '../../test/msw/notifier.ts';
 import { builtinRegistry } from '../plugins/load.ts';
 import { GotifyConfigSchema, gotifyNotifier } from './gotify.ts';
 import { sendRequest } from './http.ts';
@@ -18,48 +19,7 @@ const NTFY = 'https://ntfy.test';
 const GOTIFY = 'https://gotify.test';
 const HOOK = 'https://hooks.test/api/webhook/aim';
 
-/** One request as the mock server received it; header names are lower case. */
-interface Captured {
-  method: string;
-  url: string;
-  headers: Record<string, string>;
-  body: string;
-}
-
-const server = setupServer();
-beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
-afterAll(() => server.close());
-
-let requests: Captured[];
-/** The mock server's answer; with `brokenBody` its body breaks off before the first byte. */
-let answer: { status: number; statusText: string; brokenBody?: boolean; headers?: Record<string, string> };
-
-/** A body whose read fails, as a connection reset after the status line would. */
-const brokenBody = () =>
-  new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.error(new Error('socket reset'));
-    },
-  });
-
-beforeEach(() => {
-  requests = [];
-  answer = { status: 200, statusText: 'OK' };
-  server.resetHandlers(
-    ...['https://ntfy.sh', NTFY, GOTIFY, 'https://hooks.test'].map((origin) =>
-      http.all(`${origin}/*`, async ({ request }) => {
-        requests.push({
-          method: request.method,
-          url: request.url,
-          headers: Object.fromEntries(request.headers),
-          body: await request.text(),
-        });
-        const { brokenBody: broken, ...init } = answer;
-        return new HttpResponse(broken ? brokenBody() : '{}', init);
-      }),
-    ),
-  );
-});
+const mock = notifierMock(['https://ntfy.sh', NTFY, GOTIFY, 'https://hooks.test']);
 
 const AT = '2026-10-29T10:00:00.000Z';
 
@@ -116,8 +76,8 @@ const webhook = (config: Record<string, unknown> = {}) =>
   webhookNotifier.create('ha', WebhookConfigSchema.parse({ url: HOOK, ...config }));
 
 const only = (): Captured => {
-  expect(requests).toHaveLength(1);
-  return requests[0]!;
+  expect(mock.requests).toHaveLength(1);
+  return mock.requests[0]!;
 };
 
 describe('built-in notifiers', () => {
@@ -199,7 +159,7 @@ describe('built-in notifiers', () => {
     for (const notifier of [ntfy({ topic: 'aim' }), gotify(), webhook()]) {
       await expect(notifier.validate()).resolves.toEqual([]);
     }
-    expect(requests).toEqual([]);
+    expect(mock.requests).toEqual([]);
   });
 
   it.each([
@@ -207,9 +167,9 @@ describe('built-in notifiers', () => {
     ['gotify', () => gotify()],
     ['webhook', () => webhook()],
   ])('%s: a 500 answer rejects with its status, after one request', async (_name, make) => {
-    answer = { status: 500, statusText: 'Internal Server Error' };
+    mock.answer = { status: 500, statusText: 'Internal Server Error' };
     await expect(make().send(PROBLEM)).rejects.toThrow(new Error('500 Internal Server Error'));
-    expect(requests).toHaveLength(1);
+    expect(mock.requests).toHaveLength(1);
   });
 
   it.each([
@@ -217,7 +177,7 @@ describe('built-in notifiers', () => {
     ['gotify', () => gotify()],
     ['webhook', () => webhook()],
   ])('%s: test() reports a refused message as not ok', async (_name, make) => {
-    answer = { status: 401, statusText: 'Unauthorized' };
+    mock.answer = { status: 401, statusText: 'Unauthorized' };
     await expect(make().test()).resolves.toEqual({ ok: false, message: '401 Unauthorized' });
   });
 
@@ -226,9 +186,9 @@ describe('built-in notifiers', () => {
     ['gotify', () => gotify()],
     ['webhook', () => webhook()],
   ])('%s: a 2xx whose body breaks off resolves after one request: delivered, not a failure', async (_name, make) => {
-    answer = { status: 200, statusText: 'OK', brokenBody: true };
+    mock.answer = { status: 200, statusText: 'OK', brokenBody: true };
     await expect(make().send(PROBLEM)).resolves.toBeUndefined();
-    expect(requests).toHaveLength(1);
+    expect(mock.requests).toHaveLength(1);
   });
 
   it.each([
@@ -237,26 +197,26 @@ describe('built-in notifiers', () => {
     ['webhook', () => webhook()],
   ])('%s: a redirect is a failure that names the final address, and is never followed (C3-02)', async (_name, make) => {
     // Followed, a 301 would turn the POST into a body-less GET that counts as delivered, and a custom header would go to the other origin.
-    server.use(
+    mock.server.use(
       http.all('https://elsewhere.test/*', async ({ request }) => {
-        requests.push({ method: request.method, url: request.url, headers: Object.fromEntries(request.headers), body: await request.text() });
+        mock.requests.push({ method: request.method, url: request.url, headers: Object.fromEntries(request.headers), body: await request.text() });
         return new HttpResponse('{}');
       }),
     );
-    answer = { status: 301, statusText: 'Moved Permanently', headers: { location: 'https://elsewhere.test/final' } };
+    mock.answer = { status: 301, statusText: 'Moved Permanently', headers: { location: 'https://elsewhere.test/final' } };
     await expect(make().send(PROBLEM)).rejects.toThrow(new Error('301 Moved Permanently — set the final address'));
-    expect(requests.map((r) => r.url)).not.toContain('https://elsewhere.test/final');
-    expect(requests).toHaveLength(1);
+    expect(mock.requests.map((r) => r.url)).not.toContain('https://elsewhere.test/final');
+    expect(mock.requests).toHaveLength(1);
     await expect(make().test()).resolves.toEqual({ ok: false, message: '301 Moved Permanently — set the final address' });
   });
 
   it.each([302, 303, 307, 308])('a %i answer fails the same way', async (status) => {
-    answer = { status, statusText: 'Redirect', headers: { location: 'https://elsewhere.test/final' } };
+    mock.answer = { status, statusText: 'Redirect', headers: { location: 'https://elsewhere.test/final' } };
     await expect(webhook().send(PROBLEM)).rejects.toThrow(new Error(`${status} Redirect — set the final address`));
   });
 
   it('a non-2xx whose body breaks off still rejects with its status', async () => {
-    answer = { status: 502, statusText: 'Bad Gateway', brokenBody: true };
+    mock.answer = { status: 502, statusText: 'Bad Gateway', brokenBody: true };
     await expect(webhook().send(PROBLEM)).rejects.toThrow(new Error('502 Bad Gateway'));
   });
 });
@@ -265,7 +225,7 @@ describe('sendRequest', () => {
   const POST = { method: 'POST', headers: {}, body: 'x' };
 
   it('aborts a request still unanswered at its timeout', async () => {
-    server.use(http.post(`${NTFY}/hang`, () => delay('infinite')));
+    mock.server.use(http.post(`${NTFY}/hang`, () => delay('infinite')));
     const started = Date.now();
     await expect(sendRequest(`${NTFY}/hang`, { ...POST, timeoutMs: 50 })).rejects.toMatchObject({ name: 'TimeoutError' });
     expect(Date.now() - started).toBeLessThan(5_000);
@@ -308,7 +268,7 @@ describe('ntfy', () => {
     const notifier = ntfyNotifier.create('phone', { server: NTFY, topic: 'aim', token: 'tk\nsecret' });
     await expect(notifier.send(DETECTED)).rejects.toThrow(new Error('Header "Authorization" has an invalid value'));
     await expect(notifier.test()).resolves.toEqual({ ok: false, message: 'Header "Authorization" has an invalid value' });
-    expect(requests).toEqual([]);
+    expect(mock.requests).toEqual([]);
   });
 
   it('sends no Authorization for an empty token', async () => {
@@ -351,13 +311,13 @@ describe('gotify', () => {
   it('puts message under a server path that ends in a slash, and keeps a query string the server has', async () => {
     await gotify({ server: `${GOTIFY}/gotify/` }).send(DETECTED);
     await gotify({ server: `${GOTIFY}/gotify?via=proxy` }).send(DETECTED);
-    expect(requests.map((r) => r.url)).toEqual([`${GOTIFY}/gotify/message`, `${GOTIFY}/gotify/message?via=proxy`]);
+    expect(mock.requests.map((r) => r.url)).toEqual([`${GOTIFY}/gotify/message`, `${GOTIFY}/gotify/message?via=proxy`]);
   });
 
   it('fails an app token that skipped the schema with a control character, naming the header but never the token', async () => {
     const notifier = gotifyNotifier.create('desk', { server: GOTIFY, app_token: 'app\ntoken', priority_default: 5, priority_problem: 8 });
     await expect(notifier.test()).resolves.toEqual({ ok: false, message: 'Header "X-Gotify-Key" has an invalid value' });
-    expect(requests).toEqual([]);
+    expect(mock.requests).toEqual([]);
   });
 
   it('gives an event its own priority from priority_by_event, over both levels; an event not named keeps its level (G-006)', async () => {
@@ -366,7 +326,7 @@ describe('gotify', () => {
     await notifier.send(DETECTED);
     await notifier.send({ ...DETECTED, event: { ...DETECTED.event, name: 'system.error' }, priority: 'high' });
     await notifier.send({ ...DETECTED, event: { ...DETECTED.event, name: 'job.finished' } });
-    expect(requests.map((r) => (JSON.parse(r.body) as { priority: number }).priority)).toEqual([10, 1, 8, 5]);
+    expect(mock.requests.map((r) => (JSON.parse(r.body) as { priority: number }).priority)).toEqual([10, 1, 8, 5]);
   });
 
   it('keeps priority_by_event out of a default config, and refuses an event it does not know or a priority that is no integer', () => {
@@ -446,7 +406,7 @@ describe('webhook', () => {
     }).not.toThrow();
     await expect(sending).rejects.toThrow(new Error('Header "Bad Header" has an invalid value'));
     await expect(notifier.test()).resolves.toMatchObject({ ok: false });
-    expect(requests).toEqual([]);
+    expect(mock.requests).toEqual([]);
   });
 
   it('fails a header value that skipped the schema with a newline inside naming the header, never echoing the value', async () => {
@@ -455,21 +415,21 @@ describe('webhook', () => {
     const result = await notifier.test();
     expect(result).toEqual({ ok: false, message: 'Header "X-Token" has an invalid value' });
     expect(JSON.stringify(result)).not.toContain('def-secret');
-    expect(requests).toEqual([]);
+    expect(mock.requests).toEqual([]);
   });
 
   it('test() sends the fixed test message as a summary, or as a system.error event with raw_json', async () => {
     await expect(webhook().test()).resolves.toMatchObject({ ok: true });
     await expect(webhook({ raw_json: true }).test()).resolves.toMatchObject({ ok: true });
-    expect(requests).toHaveLength(2);
-    expect(JSON.parse(requests[0]!.body)).toEqual({
+    expect(mock.requests).toHaveLength(2);
+    expect(JSON.parse(mock.requests[0]!.body)).toEqual({
       title: TEST_TITLE,
       body: TEST_BODY,
       event: 'system.error',
       job_url: null,
       job: null,
     });
-    const event = JSON.parse(requests[1]!.body) as Record<string, unknown>;
+    const event = JSON.parse(mock.requests[1]!.body) as Record<string, unknown>;
     expect(event).toEqual({ name: 'system.error', at: expect.any(String), message: TEST_TITLE });
     expect(Number.isNaN(Date.parse(event.at as string))).toBe(false);
   });
