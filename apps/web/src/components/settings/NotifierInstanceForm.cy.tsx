@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { DEFAULT_BODY, DEFAULT_TITLE } from '@aim/core/notifications';
 import type { PluginDescription } from '@aim/core/plugins';
 import type { NotifierInstance } from '@aim/core/settings';
+import served from '../../../../../test/fixtures/notifier-schemas.json' with { type: 'json' };
 import type { FieldError } from '../../lib/api.ts';
 import { NotifierInstanceForm } from './NotifierInstanceForm.tsx';
 import type { NotifierDelivery } from './NotifierInstanceForm.tsx';
@@ -16,50 +17,11 @@ const ntfy: PluginDescription = {
   builtin: true,
 };
 
-const EVENT_PRIORITIES = ['job.finished', 'job.problem', 'card.removable', 'card.detected', 'system.error'];
-
-/** The worker's Gotify schema as the plugin list serves it: `priority_by_event` an object with one integer per event. */
-const gotify: PluginDescription = {
-  kind: 'notifier',
-  typeId: 'gotify',
-  displayName: 'Gotify',
-  schema: {
-    type: 'object',
-    properties: {
-      server: { type: 'string' },
-      app_token: { type: 'string', secret: true },
-      priority_default: { type: 'integer', default: 5 },
-      priority_problem: { type: 'integer', default: 8 },
-      priority_by_event: {
-        type: 'object',
-        title: 'Priority per event',
-        properties: Object.fromEntries(EVENT_PRIORITIES.map((event) => [event, { type: 'integer' }])),
-        additionalProperties: false,
-      },
-    },
-  },
-  producesLocalCopy: false,
-  supportsTest: true,
-  builtin: true,
-};
-
-/** The worker's Apprise schema: the config key and the URLs are secrets, the address is not. */
-const apprise: PluginDescription = {
-  kind: 'notifier',
-  typeId: 'apprise',
-  displayName: 'Apprise',
-  schema: {
-    type: 'object',
-    properties: {
-      url: { type: 'string', title: 'Apprise API address' },
-      key: { type: 'string', secret: true, title: 'Config key', default: '' },
-      urls: { type: 'string', secret: true, title: 'Apprise URLs', default: '' },
-    },
-  },
-  producesLocalCopy: false,
-  supportsTest: true,
-  builtin: true,
-};
+/**
+ * The Gotify and Apprise descriptions exactly as the worker serves them: `test/fixtures/notifier-schemas.json`, which a worker test
+ * keeps equal to the live output (apps/worker/src/notifiers/schemas.fixture.test.ts).
+ */
+const [gotify, apprise] = served as unknown as PluginDescription[];
 
 const phone: NotifierInstance = {
   id: 'phone',
@@ -172,7 +134,7 @@ describe('<NotifierInstanceForm>', () => {
       name: 'Desk',
       config: { server: 'https://gotify.lan', app_token: '••••wxyz', priority_by_event: { 'job.problem': 10 } },
     };
-    mount(desk, gotify);
+    mount(desk, gotify!);
     const perEvent = () => cy.contains('fieldset', 'Priority per event');
     for (const label of ['Job finished', 'Job problem', 'Card removable', 'Card detected', 'System error']) {
       perEvent().contains('label', label).find('input').should('have.attr', 'type', 'number');
@@ -192,7 +154,7 @@ describe('<NotifierInstanceForm>', () => {
       name: 'Relay',
       config: { url: 'http://apprise:8000', key: '••••_key', urls: '••••.com' },
     };
-    mount(relay, apprise);
+    mount(relay, apprise!);
     cy.contains('label', 'Apprise URLs').find('input').should('have.attr', 'type', 'password').and('have.value', '••••.com');
     cy.contains('label', 'Config key').find('input').should('have.attr', 'type', 'password').and('have.value', '••••_key');
     cy.contains('label', 'Apprise API address').find('input').should('not.have.attr', 'type', 'password').and('have.value', 'http://apprise:8000').type('/x');

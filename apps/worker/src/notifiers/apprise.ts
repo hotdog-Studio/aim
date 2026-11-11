@@ -47,8 +47,23 @@ async function post(cfg: AppriseConfig, msg: NotifyMessage): Promise<void> {
     await send(cfg, msg);
   } catch (e) {
     // The key is part of the address and the URLs hold other services' logins: whatever an error quotes of them goes.
-    throw new Error(withoutSecrets(scrubUserinfo(messageOf(e)), [cfg.key, cfg.urls, ...cfg.urls.split(/[s,]+/)]));
+    // The secrets first: the login scrub would cut the front off a URL and leave a remainder no secret matches.
+    throw new Error(scrubUserinfo(withoutSecrets(messageOf(e), [cfg.key, ...urlSecrets(cfg.urls)])));
   }
+}
+
+/** Parts shorter than this are never removed: a one-letter fragment of a URL would eat letters out of every message. */
+const MIN_PART = 4;
+
+/**
+ * What of the Apprise URLs an error must not repeat: the whole text, each URL, and what follows each URL's `scheme://` (the account
+ * and token), but no fragment under `MIN_PART` characters and never a bare scheme name.
+ */
+function urlSecrets(urls: string): string[] {
+  const each = urls.split(/[\s,]+/).filter((url) => url !== '');
+  const afterScheme = each.map((url) => url.slice(url.indexOf('://') + 3));
+  const logins = afterScheme.filter((rest) => rest.includes('@')).map((rest) => rest.slice(0, rest.lastIndexOf('@')));
+  return [urls, ...each, ...afterScheme, ...logins].filter((part) => part.length >= MIN_PART);
 }
 
 /** `text` with every occurrence of each non-empty `secrets` entry removed, longest first (the whole list before its parts). */

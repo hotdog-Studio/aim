@@ -13,6 +13,8 @@ const PriorityByEventSchema = z
   .strictObject(
     Object.fromEntries(NOTIFY_EVENTS.map((name) => [name, z.number().int().optional()])) as Record<NotifyEventName, z.ZodOptional<z.ZodNumber>>,
   )
+  // After `optional()`: a title set before it is not on the optional wrapper the field is, and Settings would label the field by its key.
+  .optional()
   .meta({
     title: 'Priority per event',
     description: 'Gotify priority of each event; an event left empty uses Priority default, or Priority problem for a job with problems',
@@ -23,7 +25,7 @@ export const GotifyConfigSchema = z.object({
   app_token: HeaderValueSchema.min(1).meta({ secret: true }),
   priority_default: z.number().int().default(5),
   priority_problem: z.number().int().default(8),
-  priority_by_event: PriorityByEventSchema.optional(),
+  priority_by_event: PriorityByEventSchema,
 });
 export type GotifyConfig = z.infer<typeof GotifyConfigSchema>;
 

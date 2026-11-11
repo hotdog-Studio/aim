@@ -177,4 +177,30 @@ describe('apprise failures never repeat the key or the URLs', () => {
       quoting.mockRestore();
     }
   });
+
+  it('keeps the words of a message that hold a letter or two of a short URL: sms and discord URLs change nothing but themselves', async () => {
+    const urls = 'sms://acct:tok@+15551234, discord://id/tok';
+    const notifier = apprise({ urls });
+    const exact = [
+      [424, 'Failed Dependency', '424 Failed Dependency'],
+      [301, 'Moved Permanently', '301 Moved Permanently — set the final address'],
+      [302, 'Found', '302 Found — set the final address'],
+      [503, 'Service Unavailable', '503 Service Unavailable'],
+    ] as const;
+    for (const [status, statusText, message] of exact) {
+      mock.answer = { status, statusText, headers: { location: `${APPRISE}/elsewhere` } };
+      await expect(notifier.send(DETECTED)).rejects.toThrow(new Error(message));
+      await expect(notifier.test()).resolves.toEqual({ ok: false, message });
+    }
+    // An error that does quote them loses exactly the URLs, and keeps every other word, `m` and `di` included.
+    const quoting = vi.spyOn(globalThis, 'fetch').mockImplementation((address) =>
+      Promise.reject(new TypeError(`fetch failed: Permanently dismissed ${String(address)} for sms://acct:tok@+15551234 discord://id/tok (${urls})`)),
+    );
+    try {
+      const err = (await notifier.send(DETECTED).catch((e: unknown) => e)) as Error;
+      expect(err.message).toBe(`fetch failed: Permanently dismissed ${APPRISE}/notify for … … (…)`);
+    } finally {
+      quoting.mockRestore();
+    }
+  });
 });

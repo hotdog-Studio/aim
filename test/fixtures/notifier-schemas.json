@@ -1,0 +1,113 @@
+[
+  {
+    "kind": "notifier",
+    "typeId": "gotify",
+    "displayName": "Gotify",
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "server": {
+          "type": "string",
+          "format": "uri"
+        },
+        "app_token": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[\\t\\x20-\\x7e\\u0080-\\u00ff]*$",
+          "secret": true
+        },
+        "priority_default": {
+          "default": 5,
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "priority_problem": {
+          "default": 8,
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "priority_by_event": {
+          "title": "Priority per event",
+          "description": "Gotify priority of each event; an event left empty uses Priority default, or Priority problem for a job with problems",
+          "type": "object",
+          "properties": {
+            "job.finished": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "job.problem": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "card.removable": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "card.detected": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "system.error": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "server",
+        "app_token"
+      ]
+    },
+    "producesLocalCopy": false,
+    "supportsTest": true,
+    "builtin": true
+  },
+  {
+    "kind": "notifier",
+    "typeId": "apprise",
+    "displayName": "Apprise",
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "title": "Apprise API address",
+          "description": "Where the Apprise API server answers, such as http://apprise:8000"
+        },
+        "key": {
+          "default": "",
+          "secret": true,
+          "title": "Config key",
+          "description": "A configuration saved on the Apprise server (POST /notify/<key>); leave empty to send to the Apprise URLs below instead",
+          "type": "string",
+          "maxLength": 64
+        },
+        "urls": {
+          "default": "",
+          "secret": true,
+          "title": "Apprise URLs",
+          "description": "The services to notify, separated by commas or spaces, such as ntfys://ntfy.sh/aim; ignored when a config key is set",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ]
+    },
+    "producesLocalCopy": false,
+    "supportsTest": true,
+    "builtin": true
+  }
+]
