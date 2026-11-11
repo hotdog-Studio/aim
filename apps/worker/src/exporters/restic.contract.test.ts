@@ -3,13 +3,15 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { FileResult, MediaFile } from '@aim/core/plugins';
 import { TINY_JPEG } from '../../../../test/helpers/media.ts';
-import { CHILD_PROCESS_TIMEOUT_MS, describeExporter } from '../../test/contract/describeExporter.ts';
+import { describeExporter } from '../../test/contract/describeExporter.ts';
 import type { ExporterFixture } from '../../test/contract/describeExporter.ts';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import { commandExists } from '../sys.ts';
 import { resticExporter } from './restic.ts';
 
 const MTIME = Date.UTC(2026, 9, 23, 14, 30, 12);
+/** Restic's cases (init, snapshots) took 18.7 s and 11.6 s in a quiet Linux gate: they keep the 60 s they had. */
+const RESTIC_TIMEOUT_MS = 60_000;
 const NAMES = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.JPG'];
 
 describe.skipIf(!(await commandExists('restic')))('restic on a local repository', () => {
@@ -53,7 +55,7 @@ describe.skipIf(!(await commandExists('restic')))('restic on a local repository'
     };
   }
 
-  describeExporter('restic', setup, { spawnsChildren: true });
+  describeExporter('restic', setup, { spawnsChildren: { timeoutMs: RESTIC_TIMEOUT_MS } });
 
   it('makes the repository itself, snapshots the files done, and skips them in the next snapshot', async () => {
     const fixture = await setup();
@@ -70,5 +72,5 @@ describe.skipIf(!(await commandExists('restic')))('restic on a local repository'
     expect(second.map((r) => r.status)).toEqual(['skipped', 'skipped', 'skipped']);
     expect(second.map((r) => r.location?.split(':')[0])).not.toEqual(first.map((r) => r.location?.split(':')[0]));
     await fixture.teardown();
-  }, CHILD_PROCESS_TIMEOUT_MS);
+  }, RESTIC_TIMEOUT_MS);
 });

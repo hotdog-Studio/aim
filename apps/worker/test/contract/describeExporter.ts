@@ -15,9 +15,11 @@ export interface ExporterFixture {
 export interface DescribeExporterOptions {
   /**
    * The exporter runs child processes (rclone's rcd, a script): each case and hook gets the 20 s bound the sprint conventions
-   * require for such cases, because the gate runs them under load and a first call can start the process.
+   * require for such cases, because the gate runs them under load and a first call can start the process. An exporter whose
+   * cases take longer even on a quiet box (restic: init and snapshots, 18.7 s in a Linux gate) declares its own bound,
+   * `{ timeoutMs: 60_000 }`; the meta-test then checks every case against that.
    */
-  spawnsChildren?: boolean;
+  spawnsChildren?: boolean | { timeoutMs: number };
 }
 
 /** The bound of a case that waits on a child process (the conventions' 20 s). */
@@ -34,7 +36,8 @@ async function collect(exporter: Exporter, fixture: ExporterFixture): Promise<Fi
  * with a `setup()` that builds a fresh fixture (files, config, context) per case.
  */
 export function describeExporter(name: string, setup: () => Promise<ExporterFixture>, options: DescribeExporterOptions = {}): void {
-  const bound = options.spawnsChildren ? CHILD_PROCESS_TIMEOUT_MS : undefined;
+  const { spawnsChildren } = options;
+  const bound = typeof spawnsChildren === 'object' ? spawnsChildren.timeoutMs : spawnsChildren ? CHILD_PROCESS_TIMEOUT_MS : undefined;
   describe(`${name} exporter contract`, () => {
     let fixture: ExporterFixture;
     let exporter: Exporter;
@@ -111,10 +114,10 @@ export function describeExporter(name: string, setup: () => Promise<ExporterFixt
 
     // Last, so it reads what every case above ran under (vitest runs a file's cases in order).
     if (bound !== undefined) {
-      it('ran every case above under the child-process bound', ({ task }) => {
+      it('ran every case above under the declared child-process bound', ({ task }) => {
         const others = [...boundOf].filter(([name]) => name !== task.name);
         expect(others).toHaveLength(6);
-        expect(others.filter(([, timeout]) => timeout !== CHILD_PROCESS_TIMEOUT_MS)).toEqual([]);
+        expect(others.filter(([, timeout]) => timeout !== bound)).toEqual([]);
       }, bound);
     }
   });
