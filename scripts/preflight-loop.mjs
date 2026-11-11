@@ -28,11 +28,11 @@
 // Jenkins 'Run Loop Tests' runs this script when the global AIM_ALLOW_LOOP is 1.
 import console from 'node:console';
 import { randomBytes } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
-import os from 'node:os';
+import { mkdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { runner } from './run.mjs';
+import { workingTree } from './working-tree.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 // Every command runs from the repo root with this process's environment.
@@ -113,31 +113,6 @@ const IN_CONTAINER = [
   `pnpm exec vitest run --project worker ${SUITE} --passWithNoTests=false --reporter=default --reporter=junit --outputFile.junit=${RESULTS}/test-results.xml &`,
   'wait $!',
 ].join('\n');
-
-/** `git` in the repo root with `env` laid over this process's; its trimmed stdout. Throws when it fails. */
-function git(args, env = {}) {
-  const res = runSync('git', args, { env });
-  if (res.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${res.stderr || res.error?.message}`);
-  return res.stdout.trim();
-}
-
-/**
- * The tree the next commit would hold: tracked changes and new files, .gitignore and the clean
- * filters applied. It is written through a throwaway copy of the index, so the real index, the
- * working tree and the refs stay as they are (only loose objects are added).
- */
-function workingTree() {
-  const index = path.join(os.tmpdir(), `aim-loop-index-${RUN_ID}`);
-  const real = path.resolve(ROOT, git(['rev-parse', '--git-path', 'index']));
-  if (existsSync(real)) copyFileSync(real, index);
-  try {
-    const env = { GIT_INDEX_FILE: index };
-    git(['add', '--all'], env);
-    return git(['write-tree'], env);
-  } finally {
-    rmSync(index, { force: true });
-  }
-}
 
 /**
  * Where the Docker daemon finds `dir` of this checkout: the path itself, except inside a container
@@ -231,7 +206,7 @@ async function preflight() {
   if (SKIP !== '') warnSkip();
   const built = await exitCode('docker', ['build', '-t', IMAGE, '-'], DOCKERFILE);
   if (built !== 0) return built;
-  const tree = workingTree();
+  const tree = workingTree(runSync, ROOT);
   const results = path.join(ROOT, RESULTS);
   mkdirSync(results, { recursive: true });
   // A report left by an earlier run must not pass for this one's.

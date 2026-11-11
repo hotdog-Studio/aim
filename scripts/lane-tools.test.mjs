@@ -1,0 +1,173 @@
+// Tests for the real-tool lane's tool list and loud assert (Task 171, R534): scripts/lane-tools.mjs, scripts/assert-lane-tools.mjs and
+// scripts/lane-image.mjs. The docker side (building and running the image) is proven by `corepack pnpm preflight:lane` and Jenkins.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import process from 'node:process';
+import { after, before, describe, it } from 'node:test';
+import { checkTools, pinsOf } from './assert-lane-tools.mjs';
+import { CONTEXT_FILES, KEEP_TAGS, laneDockerfile, laneTag, staleTags } from './lane-image.mjs';
+import { ascmhlVersion, dockerfilePin, probesFor, toolSteps } from './lane-tools.mjs';
+
+const ROOT = join(import.meta.dirname, '..');
+const dockerfile = readFileSync(join(ROOT, 'Dockerfile'), 'utf8');
+const requirements = readFileSync(join(ROOT, 'scripts', 'ascmhl-requirements.txt'), 'utf8');
+const PINS = pinsOf(dockerfile, requirements);
+
+/** A tool that answers `stdout` and exits 0. */
+const answers = (stdout, status = 0) => ({ status, stdout, stderr: '' });
+const NOT_FOUND = { error: Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }), status: null, stdout: '', stderr: '' };
+
+/** What a healthy image answers to every probe, by command. */
+const HEALTHY = {
+  rclone: `rclone v${PINS.rclone}\n- os/version: debian`,
+  restic: `restic ${PINS.restic} compiled with go`,
+  dnglab: `dnglab ${PINS.dnglab}`,
+  immich: `${PINS.immich}\n`,
+  ffmpeg: 'ffmpeg version 5.1.6',
+  ffprobe: 'ffprobe version 5.1.6',
+  'heif-convert': 'libde265 HEVC decoder',
+  'heif-enc': 'x265 HEVC encoder',
+  align_image_stack: 'align_image_stack: align overlapping images',
+  enfuse: 'enfuse 4.2',
+  enblend: 'enblend 4.2',
+  pto_gen: 'pto_gen: generate project file from images',
+  cpfind: "Hugin's cpfind 2022.0.0",
+  cpclean: 'cpclean: remove wrong control points',
+  autooptimiser: 'autooptimiser: optimize image positions',
+  pano_modify: 'pano_modify: change output parameters',
+  hugin_executor: 'usage',
+  ascmhl: `ascmhl, version ${PINS.ascmhl}`,
+  'ascmhl-debug': 'usage',
+};
+const healthy = (cmd) => answers(HEALTHY[cmd] ?? '');
+
+describe('the lane tools', () => {
+  it('reads every pin the install steps and the probes need from the repo (a missing pin would make a step test an empty string)', () => {
+    for (const [name, value] of Object.entries(PINS)) assert.ok(value !== undefined && value !== '', `${name} has no pin`);
+    for (const name of ['RCLONE_VERSION', 'DNGLAB_VERSION', 'DNGLAB_SHA256_AMD64', 'RESTIC_VERSION', 'RESTIC_SHA256_AMD64', 'IMMICH_CLI_VERSION']) {
+      assert.ok(dockerfilePin(dockerfile, name), `the Dockerfile has no ARG ${name}=`);
+    }
+    // The image installs the same CLI release the lane tests.
+    assert.ok(dockerfile.includes('@immich/cli@${IMMICH_CLI_VERSION}'));
+  });
+
+  it('installs the Immich CLI at its pin, and fails the install when it is not that version', () => {
+    const steps = toolSteps(PINS.ascmhl).join('\n');
+    assert.ok(steps.includes('npm install -g "@immich/cli@$IMMICH_CLI_VERSION"'));
+    assert.ok(steps.includes('immich --version | grep -qx "$IMMICH_CLI_VERSION"'));
+    assert.ok(steps.includes(`Version: ${PINS.ascmhl}`));
+  });
+
+  it('has a probe for every command the suites need, each answering on a healthy image', () => {
+    const probes = probesFor(PINS);
+    assert.deepEqual(
+      checkTools(probes, (cmd) => healthy(cmd)).filter((r) => !r.ok),
+      [],
+    );
+    for (const tool of ['rclone', 'restic', 'dnglab', 'immich', 'ffmpeg', 'ffprobe', 'heif-convert', 'heif-enc', 'enfuse', 'enblend', 'hugin_executor', 'ascmhl-debug']) {
+      assert.ok(probes.some((p) => p.cmd === tool), `no probe for ${tool}`);
+    }
+  });
+});
+
+describe('assert-lane-tools (R534: a missing tool is a red build, never a skip)', () => {
+  it('fails for each tool that is missing, naming exactly that tool', () => {
+    for (const probe of probesFor(PINS)) {
+      const results = checkTools(probesFor(PINS), (cmd) => (cmd === probe.cmd ? NOT_FOUND : healthy(cmd)));
+      const bad = results.filter((r) => !r.ok);
+      assert.deepEqual(
+        bad.map((r) => r.name),
+        [probe.name],
+        `with only ${probe.name} missing`,
+      );
+      assert.match(bad[0].problem, /not found/);
+    }
+  });
+
+  it('fails a tool that is there but not the pinned release, or that answers something else', () => {
+    const wrongRclone = checkTools(probesFor(PINS), (cmd) => (cmd === 'rclone' ? answers('rclone v1.0.0') : healthy(cmd)));
+    assert.deepEqual(wrongRclone.filter((r) => !r.ok).map((r) => r.name), ['rclone']);
+    const wrongImmich = checkTools(probesFor(PINS), (cmd) => (cmd === 'immich' ? answers('2.0.0\n') : healthy(cmd)));
+    assert.deepEqual(wrongImmich.filter((r) => !r.ok).map((r) => r.name), ['immich']);
+    const crashing = checkTools(probesFor(PINS), (cmd) => (cmd === 'ffmpeg' ? answers('ffmpeg version 5', 1) : healthy(cmd)));
+    assert.match(crashing.find((r) => r.name === 'ffmpeg').problem, /exited 1/);
+  });
+
+  it('fails a probe whose pin is not there instead of passing it', () => {
+    const noPins = checkTools(probesFor({}), (cmd) => healthy(cmd));
+    assert.deepEqual(
+      noPins.filter((r) => !r.ok).map((r) => r.name),
+      ['rclone', 'restic', 'dnglab', 'immich', 'ascmhl'],
+    );
+  });
+
+  describe('as a program, on a machine with none of the tools', () => {
+    let empty;
+    before(async () => {
+      empty = await mkdtemp(join(tmpdir(), 'aim-lane-path-'));
+    });
+    after(async () => {
+      await rm(empty, { recursive: true, force: true });
+    });
+
+    it('exits 1 and lists every tool', { timeout: 30_000 }, async () => {
+      // PATH under every spelling Windows may give it, so the one set below is the only one.
+      const base = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'PATH'));
+      const child = spawn(process.execPath, [join(ROOT, 'scripts', 'assert-lane-tools.mjs')], { env: { ...base, PATH: empty }, stdio: ['ignore', 'pipe', 'pipe'] });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.setEncoding('utf8').on('data', (c) => (stdout += c));
+      child.stderr.setEncoding('utf8').on('data', (c) => (stderr += c));
+      const code = await new Promise((resolve, reject) => {
+        child.on('error', reject);
+        child.on('exit', resolve);
+      });
+      assert.equal(code, 1, stderr);
+      for (const { name } of probesFor(PINS)) assert.ok(stdout.includes(`MISSING  ${name}:`), `${name} not reported: ${stdout}`);
+      assert.match(stderr, /never skips a tool, it fails/);
+    });
+  });
+});
+
+describe('the lane image', () => {
+  const files = (over = {}) => new Map(CONTEXT_FILES.map((f) => [f, `content of ${f}`]).concat(Object.entries(over)));
+
+  it('is built from the tools, then the dependencies, and runs as the unprivileged node user', () => {
+    const text = laneDockerfile('1.2');
+    assert.ok(text.startsWith('FROM node:24-bookworm-slim\n'));
+    assert.ok(text.indexOf('apt-get install') < text.indexOf('USER node'));
+    assert.ok(text.indexOf('USER node') < text.indexOf('pnpm install --frozen-lockfile'));
+    assert.ok(text.includes('rm -rf /w/Dockerfile /w/scripts'), 'the files the tool steps read must not stay in /w');
+    assert.ok(text.includes("Version: 1.2'"));
+    assert.ok(text.endsWith('\n'));
+  });
+
+  it('is tagged by a hash of the lane Dockerfile and every file it is built from: any change is a new image, nothing else is', () => {
+    const docker = laneDockerfile('1.2');
+    const base = laneTag(docker, files());
+    assert.match(base, /^aim-lane-test:[0-9a-f]{12}$/);
+    assert.equal(laneTag(docker, files()), base);
+    for (const file of CONTEXT_FILES) {
+      assert.notEqual(laneTag(docker, files({ [file]: 'changed' })), base, `${file} is not in the hash`);
+    }
+    assert.notEqual(laneTag(laneDockerfile('1.3'), files()), base);
+    assert.equal(laneTag(docker, files({ 'README.md': 'unrelated' })), base);
+  });
+
+  it('removes all but the newest tags of its own repository, and no other image', () => {
+    const listing = ['aim-lane-test:d', 'aim:latest', 'aim-lane-test:c', 'aim-lane-test:b', 'aim-lane-test:a', 'aim-lane-test:<none>', ''].join('\n');
+    assert.equal(KEEP_TAGS, 3);
+    assert.deepEqual(staleTags(listing), ['aim-lane-test:a']);
+    assert.deepEqual(staleTags(listing, 1), ['aim-lane-test:c', 'aim-lane-test:b', 'aim-lane-test:a']);
+    assert.deepEqual(staleTags('aim:latest\n'), []);
+  });
+
+  it('reads the ASC MHL pin like the lane always did', () => {
+    assert.equal(ascmhlVersion(requirements), PINS.ascmhl);
+    assert.equal(ascmhlVersion('# nothing'), undefined);
+  });
+});

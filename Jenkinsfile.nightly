@@ -211,7 +211,7 @@ node {
                 reportLane('loop', loopCompose)
             }
         } else {
-            echo 'Skipping the loop lane — the Jenkins global AIM_ALLOW_LOOP is not 1 (it needs a host that allows privileged containers)'
+            unstable('loop lane skipped: the Jenkins global AIM_ALLOW_LOOP is not 1 (it needs a host that allows privileged containers)')
         }
     }
 

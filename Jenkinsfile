@@ -13,7 +13,9 @@
 //   AIM_GIT_CREDENTIALS_ID fallback for the checkout credential when scm.userRemoteConfigs
 //                          is not script-approved (the Version/Release stages push tags with it)
 //   AIM_ALLOW_LOOP         '1' runs 'Run Loop Tests' (needs a Docker host that allows --privileged
-//                          and a kernel with the exfat and ntfs3 drivers); anything else skips it
+//                          and a kernel with the exfat and ntfs3 drivers); anything else skips it, and a
+//                          skip on a releasing branch (or a loop case that skipped itself, HFS+ without
+//                          a driver) makes the build UNSTABLE, which also holds back the release (D26)
 // Credentials: Secret text `ntfy-ci-token` (shared with the other jobs).
 //
 // VERSIONING + RELEASE (docs/versioning.md). scripts/ci-version.sh derives 1.<sprint>.<patch>:
@@ -28,11 +30,12 @@
 // the deploy.
 //
 // STAGES, in order: Checkout → Version → Install → Lint → Typecheck → Unit & Integration (+ report)
-// → Loop (only with AIM_ALLOW_LOOP=1) → Build image → Component (+ report) → E2E, the smoke and
+// → Real-Tool (+ report; rclone, restic, ascmhl, the transforms' tools, ffmpeg and the Immich CLI
+// in a cached lane image, D25) → Loop (only with AIM_ALLOW_LOOP=1) → Build image → Component (+ report) → E2E, the smoke and
 // then Cypress against the image (+ report) → SonarQube analysis → quality gate → Release (main
 // and the current sprint's branch only) → Cleanup. Every stage's inputs are in the repo, so none
 // is skipped for a missing file: the only conditions left are Checkout's recovery from an aborted
-// E2E stage, the AIM_ALLOW_LOOP switch and Release's. Local mirrors and the nightly job (Jenkinsfile.nightly): docs/testing.md.
+// E2E stage, the AIM_ALLOW_LOOP switch (UNSTABLE when it skips a releasing build) and Release's. Local mirrors and the nightly job (Jenkinsfile.nightly): docs/testing.md.
 
 // Push the build outcome to ntfy (topic `ci`). Missing credential → a log line,
 // never a failed build. Only failures/aborts and the first green after a
@@ -62,6 +65,12 @@ def runGated(String cmd) {
     catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
         sh cmd
     }
+}
+
+// Does this branch release? scripts/ci-release.mjs --check decides (exit 0 for main and the current sprint's branch, 3 for any
+// other), the same call the Release stage makes.
+def releasingBranch(String version) {
+    return sh(returnStatus: true, script: "VERSION='${version}' node scripts/ci-release.mjs --check") == 0
 }
 
 def stopIfFailed(String what) {
@@ -163,22 +172,60 @@ node {
         stopIfFailed('Unit/integration tests')
     }
 
+    stage('Run Real-Tool Tests') {
+        // The suites that run against real binaries (scripts/lane-suites.mjs: rclone, restic, ascmhl-debug, dnglab, ffmpeg, libheif,
+        // Hugin, enfuse, enblend and the real immich CLI against a fake Immich server) skip themselves where a binary is missing, so the
+        // unit stage above runs them skipped. This stage runs them in a cached lane image built from the repo's Dockerfile pins
+        // (aim-lane-test:<hash of the lane Dockerfile + lockfile>; the first build downloads the tools, later builds find it) as the
+        // unprivileged node user, and FAILS, never skips: scripts/assert-lane-tools.mjs asks every tool for its pinned version before a
+        // suite starts, and scripts/junit-skips.mjs --lane fails the run when a suite skipped a case it should have run (R534, D25). The
+        // tree goes in over stdin and the report comes back with docker cp, so no bind mount needs a host path on this DooD agent.
+        // The stage binds no loop device, so it takes no loop lock.
+        timeout(time: 60, unit: 'MINUTES') {
+            runGated('node scripts/preflight-lane.mjs')
+        }
+    }
+
+    stage('Report Real-Tool Tests') {
+        junit testResults: 'results/vitest-lane/test-results.xml', skipPublishingChecks: true, allowEmptyResults: true
+        stopIfFailed('Real-tool tests')
+    }
+
     stage('Run Loop Tests') {
         // The Linux loop-image suite (apps/worker/src/sources/block.loop.test.ts, R191): exFAT, FAT32
         // and NTFS images through the worker's real lsblk → blkid → mount -o ro path, as root in a
         // privileged throwaway container (scripts/preflight-loop.mjs, as `corepack pnpm
         // preflight:loop` locally). This agent is a DooD container, so sudo here would give neither
         // CAP_SYS_ADMIN nor /dev/loop-control. The owner turns it on with the global (R176).
+        //
+        // D26: a skipped loop stage on a releasing branch makes the build UNSTABLE (and the Release stage then pushes nothing): a host
+        // that dropped the global, or a kernel that lost a driver, must not read as a green build. The same for a case the suite
+        // skipped itself (HFS+ without mkfs.hfsplus or a driver, R771), read from its JUnit report.
+        def loopSkipped = null    // why the loop suite did not cover everything, or null
         if (env.AIM_ALLOW_LOOP == '1') {
             // AIM_LOOP_SKIP is a developer machine's opt-out for a kernel without a driver, never CI's:
-            // cleared here, and the script refuses it on CI anyway.
+            // cleared here, and the script refuses it on CI anyway. The suite attaches loop devices, so it holds the loop host
+            // lock (scripts/with-loop-lock.sh, R839: a flock on a file under JENKINS_HOME, shared with Jenkinsfile.nightly's loop lane).
             withEnv(['AIM_LOOP_SKIP=']) {
-                runGated('node scripts/preflight-loop.mjs')
+                runGated('sh scripts/with-loop-lock.sh node scripts/preflight-loop.mjs')
             }
             junit testResults: 'results/vitest-loop/test-results.xml', skipPublishingChecks: true, allowEmptyResults: true
             stopIfFailed('Loop tests')
+            // The suite passed, so its report must be there: a missing one fails this step (exit 2) and so the stage.
+            def skippedCases = sh(returnStdout: true, script: 'node scripts/junit-skips.mjs results/vitest-loop/test-results.xml').trim()
+            if (skippedCases) {
+                def lines = skippedCases.split('\n')
+                loopSkipped = "${lines.size()} case(s) skipped by the suite itself, such as ${lines[0]}"
+            }
         } else {
-            echo 'Skipping loop tests — the Jenkins global AIM_ALLOW_LOOP is not 1 (it needs a host that allows privileged containers)'
+            loopSkipped = 'AIM_ALLOW_LOOP is not 1 (the host needs to allow privileged containers)'
+        }
+        if (loopSkipped != null) {
+            if (releasingBranch(version)) {
+                unstable("loop tests skipped: ${loopSkipped}")
+            } else {
+                echo "loop tests skipped: ${loopSkipped} (this branch does not release, so the build stays as it is)"
+            }
         }
     }
 
@@ -253,7 +300,7 @@ node {
         // the exported tree's listing below), so an ./e2e at the next checkout means an aborted
         // build. The image is already here; nothing to pull. The bind source is the HOST path
         // (AIM_E2E_ROOT, set in 'Run E2E Tests').
-        sh 'docker run --rm --pull never --entrypoint chown -v "${AIM_E2E_ROOT:-$PWD}/e2e:/e2e" "$APP_IMAGE" -R "$(id -u):$(id -g)" /e2e'
+        sh 'docker run --rm --pull never --entrypoint chown -v "${AIM_E2E_ROOT:-$PWD}/e2e:/e2e" "$APP_IMAGE" -R "$(id -u):$(id -g)" /e2e || true'
         sh 'ls -lR e2e/import > results/e2e-import.txt 2>&1 || true'
         archiveArtifacts artifacts: 'results/e2e-import.txt', allowEmptyArchive: true
         sh 'rm -rf e2e'

@@ -62,6 +62,8 @@ export function immichState(overrides: Partial<ImmichState> = {}): ImmichState {
   };
 }
 
+const ISO = '2026-01-01T00:00:00.000Z';
+
 /** How long one upload stays in flight, so concurrent uploads overlap. */
 const UPLOAD_MS = 10;
 
@@ -196,6 +198,19 @@ export function immichHandlers(state: ImmichState): RequestHandler[] {
     http.get('*/api/server/version', () => {
       state.versionCalls++;
       return HttpResponse.json(serverVersion(state));
+    }),
+    // What the real `immich` CLI asks before it uploads (the real-tool lane, immich-cli.lane.test.ts): its liveness ping, its own API
+    // key's permissions, and the file types the server takes.
+    http.get('*/api/server/ping', () => HttpResponse.json({ res: 'pong' })),
+    http.get('*/api/api-keys/me', ({ request }) => {
+      return denied(state, request) ?? HttpResponse.json({ id: randomUUID(), name: 'aim', permissions: ['all'], createdAt: ISO, updatedAt: ISO });
+    }),
+    http.get('*/.well-known/immich', () => HttpResponse.json({ api: { endpoint: '/api' } })),
+    http.get('*/api/assets/statistics', ({ request }) => {
+      return denied(state, request) ?? HttpResponse.json({ images: state.assets.size, videos: 0, total: state.assets.size });
+    }),
+    http.get('*/api/server/media-types', () => {
+      return HttpResponse.json({ image: ['.jpg', '.jpeg', '.png', '.heic', '.dng'], video: ['.mp4', '.mov'], sidecar: ['.xmp'] });
     }),
     http.get('*/api/users/me', ({ request }) => {
       return denied(state, request) ?? HttpResponse.json({ id: randomUUID(), name: 'tom', email: 'tom@example.com' });

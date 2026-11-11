@@ -1,0 +1,119 @@
+// Tests for scripts/junit-skips.mjs (Task 171, D26, R771): the skipped cases of a Vitest JUnit report, for the loop stage (UNSTABLE on a
+// releasing branch) and the real-tool lane (a skipped suite is a red build).
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import process from 'node:process';
+import { after, before, describe, it } from 'node:test';
+import { laneProblems, skippedCases, testCases } from './junit-skips.mjs';
+
+const SCRIPT = join(import.meta.dirname, 'junit-skips.mjs');
+
+/** A report in the shape vitest's junit reporter writes: a passing case self-closed, a skipped one with a <skipped/> child. */
+const report = (cases) =>
+  `<?xml version="1.0" encoding="UTF-8" ?>\n<testsuites>\n${cases
+    .map(({ file, name, skipped }) =>
+      skipped
+        ? `<testsuite name="${file}"><testcase classname="${file}" name="${name}" time="0"><skipped/></testcase></testsuite>`
+        : `<testsuite name="${file}"><testcase classname="${file}" name="${name}" time="0.01"></testcase></testsuite>`,
+    )
+    .join('\n')}\n</testsuites>\n`;
+
+const LOOP = report([
+  { file: 'src/sources/block.loop.test.ts', name: 'exfat > imports the card', skipped: false },
+  { file: 'src/sources/block.loop.test.ts', name: 'hfsplus (SKIPPED: this image has no mkfs.hfsplus (Debian hfsprogs)) > imports &amp; unmounts', skipped: true },
+]);
+
+describe('testCases', () => {
+  it('reads a name with entities, and tells a skipped case from a passing one', () => {
+    const cases = testCases(LOOP);
+    assert.equal(cases.length, 2);
+    assert.deepEqual(
+      skippedCases(LOOP).map((c) => c.name),
+      ['hfsplus (SKIPPED: this image has no mkfs.hfsplus (Debian hfsprogs)) > imports & unmounts'],
+    );
+    assert.equal(cases[0].file, 'src/sources/block.loop.test.ts');
+    assert.equal(cases[0].skipped, false);
+  });
+
+  it('reads a self-closed passing case and a skipped one that spells <skipped></skipped>', () => {
+    const xml = '<testcase classname="a.ts" name="one" time="0"/>\n<testcase classname="b.ts" name="two"><skipped></skipped></testcase>';
+    assert.deepEqual(
+      testCases(xml).map((c) => [c.file, c.name, c.skipped]),
+      [['a.ts', 'one', false], ['b.ts', 'two', true]],
+    );
+  });
+});
+
+describe('laneProblems', () => {
+  const suites = ['src/a.lane.test.ts', 'src/b.test.ts'];
+  const allowed = [/the owner's files/];
+
+  it('is clean when every suite ran and the only skips are the allowed ones', () => {
+    const xml = report([
+      { file: 'src/a.lane.test.ts', name: 'x', skipped: false },
+      { file: 'src/a.lane.test.ts', name: "the owner's files > y", skipped: true },
+      { file: 'src/b.test.ts', name: 'z', skipped: false },
+    ]);
+    assert.deepEqual(laneProblems(xml, suites, allowed), { unexpected: [], empty: [] });
+  });
+
+  it('fails a case that skipped itself and a suite that ran nothing (a tool its own probe could not find)', () => {
+    const xml = report([
+      { file: 'src/a.lane.test.ts', name: 'x', skipped: true },
+      { file: 'src/b.test.ts', name: 'z', skipped: true },
+    ]);
+    const { unexpected, empty } = laneProblems(xml, suites, allowed);
+    assert.equal(unexpected.length, 2);
+    assert.deepEqual(empty, suites);
+  });
+
+  it('fails a suite that is not in the report at all (renamed, or the filter matched nothing)', () => {
+    const xml = report([{ file: 'src/a.lane.test.ts', name: 'x', skipped: false }]);
+    assert.deepEqual(laneProblems(xml, suites, allowed).empty, ['src/b.test.ts']);
+  });
+});
+
+describe('as a program', () => {
+  let dir;
+  before(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'aim-junit-skips-'));
+  });
+  after(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const run = (args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' });
+
+  it('prints each skipped case for the loop stage and exits 0, also when there are none', async () => {
+    const withSkip = join(dir, 'loop.xml');
+    await writeFile(withSkip, LOOP);
+    const out = run([withSkip]);
+    assert.equal(out.status, 0, out.stderr);
+    assert.match(out.stdout, /hfsplus \(SKIPPED: this image has no mkfs\.hfsplus/);
+    const none = join(dir, 'none.xml');
+    await writeFile(none, report([{ file: 'a.ts', name: 'x', skipped: false }]));
+    const clean = run([none]);
+    assert.equal(clean.status, 0);
+    assert.equal(clean.stdout, '');
+  });
+
+  it('exits 2 for a report that is missing, empty or not given, so a stage that needs it fails', async () => {
+    assert.equal(run([join(dir, 'absent.xml')]).status, 2);
+    const empty = join(dir, 'empty.xml');
+    await writeFile(empty, '<testsuites></testsuites>');
+    assert.equal(run([empty]).status, 2);
+    assert.equal(run([]).status, 2);
+  });
+
+  it('exits 1 in lane mode for a skipped case the lane does not allow', async () => {
+    const xml = join(dir, 'lane.xml');
+    await writeFile(xml, report([{ file: 'apps/worker/src/exporters/restic.lane.test.ts', name: 'is the release', skipped: true }]));
+    const out = run(['--lane', xml]);
+    assert.equal(out.status, 1);
+    assert.match(out.stderr, /SKIPPED in the real-tool lane/);
+    assert.match(out.stderr, /NO CASE RAN in the real-tool lane: apps\/worker\/src\/exporters\/ascmhl\.test\.ts/);
+  });
+});

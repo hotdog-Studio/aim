@@ -42,9 +42,15 @@ services:
       - /dev:/dev
       - ${AIM_E2E_ROOT:-.}/test/fixtures/cards:/cards:ro
       - loop-images:/loop
+    # `down` sends SIGTERM and waits this long before SIGKILL: the trap below detaches the loops, which docker's default 10 s can cut
+    # short on a busy host (a SIGKILLed helper leaves its loop bound to a deleted image, which the next start sweeps, below).
+    stop_grace_period: 30s
     # The card's image at /loop/card.img, populated through a mount nobody else can see yet, then
     # detached; /loop/ready says so. Whatever the stop, the loop devices backed by it are detached
-    # on the way out (their mounts lazily first, or the detach would only set AUTOCLEAR).
+    # on the way out (their mounts lazily first, or the detach would only set AUTOCLEAR). At the start,
+    # a loop an earlier helper left bound to an image that has since been deleted (losetup lists its
+    # backing file as "<path> (deleted)": a SIGKILL skipped the trap, and the volume's image was removed
+    # with `down -v`) is detached too: nothing live has a deleted image, so only dead ones are swept (R856).
     command:
       - sh
       - -c
@@ -61,6 +67,15 @@ services:
             esac
           done
         }
+        sweep_deleted() {
+          losetup --list --noheadings --output NAME,BACK-FILE | while read -r dev file; do
+            case "$$file" in /loop/*"(deleted)")
+              findmnt --raw --noheadings --source "$$dev" --output TARGET | while read -r target; do umount -l "$$target"; done
+              losetup --detach "$$dev" && echo "loop: detached $$dev, left bound to a deleted image by an earlier run ($$file)" ;;
+            esac
+          done
+        }
+        sweep_deleted || true
         trap detach_own EXIT
         trap 'exit 143' TERM
         trap 'exit 130' INT

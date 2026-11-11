@@ -1,0 +1,143 @@
+// The real-tool lane's tools (Task 171, D25; R534, R535, R541, R598): the one place that says how every external binary the
+// worker's real-tool suites run against gets installed (`TOOL_STEPS`) and how to ask each one whether it answers (`probesFor`).
+//
+// - scripts/preflight-linux.mjs runs TOOL_STEPS in a fresh container, as it always did.
+// - scripts/lane-image.mjs bakes the same steps into the cached lane image (`aim-lane-test:<hash>`), which scripts/preflight-lane.mjs
+//   (Jenkins' "Run Real-Tool Tests" stage) runs the suites in.
+// - scripts/assert-lane-tools.mjs asks every probe before the suites start, so a tool that is missing is a red build and never a
+//   skipped suite: the suites skip themselves when a binary is absent (`describe.skipIf(!HAS_X)`), which is right on a developer's
+//   machine and wrong on CI.
+//
+// The steps run in /w, whose Dockerfile (the repo's) holds the pins they read with sed: RCLONE_VERSION, DNGLAB_VERSION and its
+// SHA-256s, RESTIC_VERSION and its SHA-256s, IMMICH_CLI_VERSION. scripts/ascmhl-requirements.txt holds the ASC MHL pin.
+import { readFileSync } from 'node:fs';
+import { URL } from 'node:url';
+
+/** The `ascmhl==<version>` pin of scripts/ascmhl-requirements.txt (R506), or undefined when the file has none. */
+export function ascmhlVersion(text = readFileSync(new URL('ascmhl-requirements.txt', import.meta.url), 'utf8')) {
+  return /^ascmhl==(\d[\w.]{0,15}) /m.exec(text)?.[1];
+}
+
+/** The value of the Dockerfile's `ARG <name>=<value>` line, or undefined when there is none. */
+export function dockerfilePin(dockerfile, name) {
+  const prefix = `ARG ${name}=`;
+  const line = dockerfile.split('\n').find((l) => l.startsWith(prefix));
+  const value = line?.slice(prefix.length).trim();
+  return value === '' ? undefined : value;
+}
+
+/**
+ * The shell steps that install every tool, in order, to be joined with ` && ` (the caller starts with `set -eu` and a cwd holding
+ * the Dockerfile). Each step that checks a version fails the run when the tool is missing or is not the pinned release.
+ *
+ * perl: exiftool-vendored runs the Perl exiftool on Linux and slim ships perl-base only.
+ * rclone: official download, the release the Dockerfile's `ARG RCLONE_VERSION=` pins (R166).
+ * python3 + a venv at /opt/ascmhl: the ASC MHL writer's tests run the reference tool's `ascmhl-debug verify` (the PyPI package has no
+ * `ascmhl verify`; the command is on its debug entry point). Debian's python3 is externally managed, so the package goes into a venv and
+ * its entry points are linked into PATH; it installs from the hashed requirements file (`--require-hashes`), then the version is checked.
+ * ffmpeg, libheif-examples (heif-convert and heif-enc), hugin-tools, enfuse, enblend: Debian bookworm's, the image's own (R534, R535).
+ * dnglab and restic: the releases the image ships (R541, R598), the .deb / .bz2 checked against the Dockerfile's SHA-256 before use.
+ * @immich/cli: the release the Dockerfile's `ARG IMMICH_CLI_VERSION=` pins (SC-04): the immich-cli exporter's lane runs the real CLI
+ * against a fake Immich server.
+ * make g++ (python3 is above): the toolchain node-gyp falls back to when better-sqlite3's prebuilt download fails (R554).
+ */
+export function toolSteps(ascmhlPin) {
+  return [
+    'apt-get update -qq >/dev/null',
+    'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends perl ca-certificates curl unzip git python3 python3-venv ffmpeg libheif-examples hugin-tools enfuse enblend bzip2 make g++ >/dev/null',
+    'RCLONE_VERSION=$(sed -n "s/^ARG RCLONE_VERSION=//p" Dockerfile)',
+    'test -n "$RCLONE_VERSION"',
+    'curl -fsSL -o /tmp/rclone.zip "https://downloads.rclone.org/v$RCLONE_VERSION/rclone-v$RCLONE_VERSION-linux-$(dpkg --print-architecture).zip"',
+    'unzip -q -j -o /tmp/rclone.zip "*/rclone" -d /usr/local/bin',
+    'chmod 755 /usr/local/bin/rclone',
+    'rclone version | head -n 1',
+    // dnglab, by the Dockerfile's pin (the same download the image's `dnglab` stage makes). A version or hash that is not there fails the lane.
+    'DNGLAB_VERSION=$(sed -n "s/^ARG DNGLAB_VERSION=//p" Dockerfile)',
+    'DNGLAB_ARCH=$(dpkg --print-architecture)',
+    'DNGLAB_SHA256=$(sed -n "s/^ARG DNGLAB_SHA256_$(echo $DNGLAB_ARCH | tr a-z A-Z)=//p" Dockerfile)',
+    'test -n "$DNGLAB_VERSION" && test -n "$DNGLAB_SHA256"',
+    'curl -fsSL -o /tmp/dnglab.deb "https://github.com/dnglab/dnglab/releases/download/v$DNGLAB_VERSION/dnglab_$DNGLAB_VERSION-1_$DNGLAB_ARCH.deb"',
+    'echo "$DNGLAB_SHA256  /tmp/dnglab.deb" | sha256sum -c -',
+    'dpkg-deb -x /tmp/dnglab.deb /tmp/dnglab',
+    'install -m 755 /tmp/dnglab/usr/bin/dnglab /usr/local/bin/dnglab',
+    // The DNG lane skips without dnglab: fail the lane loudly instead, on the pinned version.
+    'dnglab --version | grep -qx "dnglab $DNGLAB_VERSION"',
+    // restic, by the Dockerfile's pin (the same release the image copies from restic/restic). A version or hash that is not there fails the lane.
+    'RESTIC_VERSION=$(sed -n "s/^ARG RESTIC_VERSION=//p" Dockerfile)',
+    'RESTIC_ARCH=$(dpkg --print-architecture)',
+    'RESTIC_SHA256=$(sed -n "s/^ARG RESTIC_SHA256_$(echo $RESTIC_ARCH | tr a-z A-Z)=//p" Dockerfile)',
+    'test -n "$RESTIC_VERSION" && test -n "$RESTIC_SHA256"',
+    'curl -fsSL -o /tmp/restic.bz2 "https://github.com/restic/restic/releases/download/v$RESTIC_VERSION/restic_${RESTIC_VERSION}_linux_$RESTIC_ARCH.bz2"',
+    'echo "$RESTIC_SHA256  /tmp/restic.bz2" | sha256sum -c -',
+    'bzip2 -dc /tmp/restic.bz2 > /usr/local/bin/restic',
+    'chmod 755 /usr/local/bin/restic',
+    // The restic lane skips without restic: fail the lane loudly instead, on the pinned version.
+    'restic version | grep -q "^restic $RESTIC_VERSION "',
+    // The video lane skips without ffmpeg: fail the lane loudly instead.
+    'ffmpeg -version | head -n 1',
+    'ffprobe -version >/dev/null',
+    // The HEIC lane skips without heif-convert and heif-enc: fail the lane loudly instead. libheif 1.15's tools have no
+    // --version (they print their usage and exit 0), so ask what the lane relies on: an HEVC decoder and encoder.
+    'dpkg-query -W libheif-examples',
+    'heif-convert --list-decoders | grep -q libde265',
+    'heif-enc --list-encoders | grep -q x265',
+    // The HDR lane skips without align_image_stack and enfuse: fail the lane loudly instead. align_image_stack has no --version
+    // (it prints its usage with -h and exits 0), so ask for that and for its name; enfuse prints "enfuse x.y".
+    'align_image_stack -h | grep -q "align_image_stack: align overlapping images"',
+    'enfuse --version | head -n 1 | grep -q "^enfuse "',
+    // The panorama lane skips without Hugin's chain and enblend: fail the lane loudly instead. hugin_executor exits 255 for its help
+    // (it wants a project), so only its presence is asked; the others print their usage with -h and exit 0.
+    'command -v hugin_executor',
+    'pto_gen -h | grep -q "pto_gen: generate project file from images"',
+    'cpfind --version | head -n 1 | grep -q "^Hugin.s cpfind "',
+    'cpclean -h | grep -q "cpclean: remove wrong control points"',
+    'autooptimiser -h | grep -q "autooptimiser: optimize image positions"',
+    'pano_modify -h | grep -q "pano_modify: change output parameters"',
+    'enblend --version | head -n 1 | grep -q "^enblend "',
+    'python3 -m venv /opt/ascmhl',
+    '/opt/ascmhl/bin/pip install -q --disable-pip-version-check --require-hashes -r scripts/ascmhl-requirements.txt',
+    `/opt/ascmhl/bin/pip show ascmhl | grep -qx 'Version: ${ascmhlPin}'`,
+    'ln -s /opt/ascmhl/bin/ascmhl /opt/ascmhl/bin/ascmhl-debug /usr/local/bin/',
+    'ascmhl --version',
+    // The writer's reference cases skip without `ascmhl-debug`: fail the lane loudly instead of skipping them.
+    'ascmhl-debug verify --help >/dev/null',
+    // The immich-cli lane skips without `immich`: fail the lane loudly instead, on the pinned version (npm's global bin is on PATH).
+    'IMMICH_CLI_VERSION=$(sed -n "s/^ARG IMMICH_CLI_VERSION=//p" Dockerfile)',
+    'test -n "$IMMICH_CLI_VERSION"',
+    'npm install -g "@immich/cli@$IMMICH_CLI_VERSION" >/dev/null 2>&1 && npm cache clean --force >/dev/null 2>&1',
+    'immich --version | grep -qx "$IMMICH_CLI_VERSION"',
+  ];
+}
+
+/**
+ * What each tool must answer, for scripts/assert-lane-tools.mjs: `{ name, cmd, args, expect }`, `expect` a function over the
+ * command's stdout and stderr together (or undefined: the command only has to start and exit 0 or 255). `pins` holds the Dockerfile's
+ * `rclone`, `restic`, `dnglab` and `immich` versions and the `ascmhl` pin; an unset pin makes that tool's probe fail, saying so.
+ */
+export function probesFor(pins) {
+  const has = (text) => (out) => out.includes(text);
+  const pinned = (pin, prefix) => (out) => pin !== undefined && out.startsWith(`${prefix}${pin}`);
+  const tool = (name, cmd, args, expect) => ({ name, cmd, args, expect });
+  return [
+    tool('rclone', 'rclone', ['version'], pinned(pins.rclone, 'rclone v')),
+    tool('restic', 'restic', ['version'], pinned(pins.restic, 'restic ')),
+    tool('dnglab', 'dnglab', ['--version'], pinned(pins.dnglab, 'dnglab ')),
+    tool('immich', 'immich', ['--version'], (out) => pins.immich !== undefined && out.trim() === pins.immich),
+    tool('ffmpeg', 'ffmpeg', ['-version'], has('ffmpeg version')),
+    tool('ffprobe', 'ffprobe', ['-version'], has('ffprobe version')),
+    tool('heif-convert', 'heif-convert', ['--list-decoders'], has('libde265')),
+    tool('heif-enc', 'heif-enc', ['--list-encoders'], has('x265')),
+    tool('align_image_stack', 'align_image_stack', ['-h'], has('align_image_stack: align overlapping images')),
+    tool('enfuse', 'enfuse', ['--version'], has('enfuse ')),
+    tool('enblend', 'enblend', ['--version'], has('enblend ')),
+    tool('pto_gen', 'pto_gen', ['-h'], has('pto_gen: generate project file from images')),
+    tool('cpfind', 'cpfind', ['--version'], has('cpfind ')),
+    tool('cpclean', 'cpclean', ['-h'], has('cpclean: remove wrong control points')),
+    tool('autooptimiser', 'autooptimiser', ['-h'], has('autooptimiser: optimize image positions')),
+    tool('pano_modify', 'pano_modify', ['-h'], has('pano_modify: change output parameters')),
+    // hugin_executor exits 255 for its help (it wants a project): only that it starts is asked.
+    tool('hugin_executor', 'hugin_executor', ['--help'], undefined),
+    tool('ascmhl', 'ascmhl', ['--version'], (out) => pins.ascmhl !== undefined && out.includes(pins.ascmhl)),
+    tool('ascmhl-debug', 'ascmhl-debug', ['verify', '--help'], undefined),
+  ];
+}
