@@ -74,6 +74,14 @@ describe('check', () => {
     assert.deepEqual(refusals('// R7 names no number to cite instead'), ['1:R7']);
   });
 
+  it('skips a quoted camera model only on a line that names a camera or a model, and still checks any other quoted R number', () => {
+    assert.deepEqual(refusals("const camera = 'R2';"), []);
+    assert.deepEqual(refusals("{ Model: 'R2' }"), []);
+    assert.deepEqual(refusals("const x = 'R2';"), ['1:R2']);
+    assert.deepEqual(refusals('expect(id).toBe("R4");'), ['1:R4']);
+    assert.deepEqual(refusals('it("keeps `R2` quoted", () => {});'), ['1:R2']);
+  });
+
   it('lists a retired or unused number as history without refusing it', () => {
     const { refused, history } = check(entries, [{ file: 'x.ts', text: 'R5\nR6' }]);
     assert.deepEqual(refused, []);
