@@ -20,6 +20,9 @@ vi.mock('./fsutil.ts', async (importOriginal) => {
   return { ...real, freeBytes: (dir: string) => (space.free !== undefined && isWorkDir(dir) ? Promise.resolve(space.free) : real.freeBytes(dir)) };
 });
 
+/** Room for any job: no case reads the real disk's free space, which a nearly full runner could not give. */
+const PLENTY = 1024 ** 4;
+
 let worker: TestWorker;
 /** What the recording exporter was handed, per job: `relpath` and `variant` of each file. */
 const received: string[] = [];
@@ -82,7 +85,7 @@ afterAll(async () => {
 beforeEach(() => {
   received.length = 0;
   transformCalls = 0;
-  space.free = undefined;
+  space.free = PLENTY;
 });
 
 function configure(keepOriginal: boolean): void {

@@ -25,6 +25,9 @@ vi.mock('../fsutil.ts', async (importOriginal) => {
 const SETTLE_MS = 5000;
 const GENERAL = { auto_import: true, poll_interval_s: 1, drop_settle_s: SETTLE_MS / 1000, drop_rescan_s: 30 };
 
+/** Room for any job: no case reads the real disk's free space, which a nearly full runner could not give. */
+const PLENTY = 1024 ** 4;
+
 let transformCalls = 0;
 /** Replaces each clip by a copy of it under the variant `copy`: with `keep_original` off only the copy is exported, unless the phase is skipped. */
 const replacer: TransformerType = {
@@ -106,7 +109,7 @@ describe('after_import delete under a skipped transform phase (D5, D1)', () => {
 
   beforeEach(() => {
     transformCalls = 0;
-    space.free = undefined;
+    space.free = PLENTY;
   });
 
   it('exports the original of a clip whose keep_original-off transform was skipped and removes it from the drop folder on its own done row', { timeout: 40_000 }, async () => {
