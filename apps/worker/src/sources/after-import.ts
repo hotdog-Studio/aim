@@ -1,4 +1,4 @@
-import { access, constants, lstat, mkdir, readdir, realpath, rename, rmdir, unlink } from 'node:fs/promises';
+import { access, constants, lstat, mkdir, readdir, realpath, rename, rmdir, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { AFTER_IMPORT } from '@aim/core/drop';
 import type { AfterImport } from '@aim/core/drop';
@@ -553,14 +553,26 @@ async function attempt(plan: AfterImportPlan, where: Where, tally: Tally, entry:
   return false;
 }
 
-/** Whether the nearest folder at or above `dir` that exists can be written to (a done folder that is not made yet takes its parent's rights). */
-async function writableFolder(dir: string): Promise<boolean> {
+/**
+ * Why the done folder `dir` cannot be made and written, or undefined when it can: the nearest folder at or above it that exists must be a folder
+ * (a file in the way, or in a segment above, is the same on every platform: Linux answers ENOTDIR for a path through a file, Windows may answer "not
+ * there") that can be written to. A done folder that is not made yet takes its parent's rights.
+ */
+async function doneFolderProblem(dir: string): Promise<string | undefined> {
   for (let at = dir; ; at = path.dirname(at)) {
     try {
-      await access(at, constants.W_OK); // NOSONAR S9382 up one folder at a time, until one exists
-      return true;
+      if (!(await stat(at)).isDirectory()) return `is not a folder: ${at} is a file`; // NOSONAR S9382 up one folder at a time, until one exists
     } catch (e) {
-      if (!isMissing(e) || path.dirname(at) === at) return false;
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === 'ENOTDIR') return `is not a folder: a part of ${dir} is a file`;
+      if (code === 'ENOENT' && path.dirname(at) !== at) continue;
+      return `cannot be looked at: ${messageOf(e)}`;
+    }
+    try {
+      await access(at, constants.W_OK); // NOSONAR S9382 the folder that exists
+      return undefined;
+    } catch {
+      return 'is not writable';
     }
   }
 }
@@ -574,8 +586,10 @@ async function memberProblem(plan: AfterImportPlan, where: Where, entry: AfterIm
   if (plan.policy !== 'move') return undefined;
   const target = under(where.doneRoot, entry.relpath);
   if (target === undefined) return `${entry.relpath}: not a plain path in the done folder`;
-  if (!(await contained(where, path.dirname(target), where.realDrop))) return `${entry.relpath}: its done folder leads outside the drop folder`;
-  return (await writableFolder(path.dirname(target))) ? undefined : `${entry.relpath}: its done folder is not writable`;
+  // A file in the way is said first, in the same words on every platform: realpath of a path through a file is ENOTDIR on Linux and "not there" on Windows.
+  const problem = await doneFolderProblem(path.dirname(target));
+  if (problem !== undefined) return `${entry.relpath}: its done folder ${problem}`;
+  return (await contained(where, path.dirname(target), where.realDrop)) ? undefined : `${entry.relpath}: its done folder leads outside the drop folder`;
 }
 
 /**

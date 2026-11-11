@@ -530,13 +530,13 @@ describe('runAfterImport: a clip and its sidecars are one group at run time (R89
   it('logs a split when a sidecar fails after its clip went: the clip is gone, the sidecar stays, and the summary names it', async () => {
     const clip = await put('phone/private/M4ROOT/CLIP/C0001.MP4', 'clip');
     const proxy = side(await put('phone/private/M4ROOT/SUB/C0001S03.MP4', 'proxy'));
-    // The done folder for the SUB folder is a file: the proxy cannot be moved, the clip's folder is fine.
-    await put('.aim-done/phone/private/M4ROOT/SUB', 'blocked');
+    // The proxy's rename itself fails (the seam is the mocked rename): nothing before the move could have told, so the clip is gone and the proxy stays.
+    broken.rename = 'C0001S03.MP4';
     const out = await runAfterImport(plan({ entries: [clip, proxy] }));
     expect(out).toMatchObject({ handled: 1, stayed: 1, split: ['private/M4ROOT/SUB/C0001S03.MP4'] });
     expect(out.error).toContain('C0001S03.MP4');
     expect(out.summary).toContain('left behind a moved file of its group: private/M4ROOT/SUB/C0001S03.MP4');
-    expect(await tree()).toEqual(['.aim-done/phone/private/M4ROOT/CLIP/C0001.MP4', '.aim-done/phone/private/M4ROOT/SUB', 'phone/private/M4ROOT/SUB/C0001S03.MP4']);
+    expect(await tree()).toEqual(['.aim-done/phone/private/M4ROOT/CLIP/C0001.MP4', 'phone/private/M4ROOT/SUB/C0001S03.MP4']);
   });
 
   it.each(['move', 'delete'] as const)('keeps the whole group in place when a sidecar changed since the job read it (%s): the clip does not go first (N-8)', async (policy) => {
@@ -676,6 +676,19 @@ describe('runAfterImport: the whole group is judged before its first member move
     expect(out).toMatchObject({ handled: 0, stayed: 2, split: [] });
     expect(out.error).toContain('not writable');
     expect(await tree()).toEqual([`phone/${CLIP}`, `phone/${PROXY}`]);
+  });
+
+  it.each([
+    ['the proxy’s own done folder', '.aim-done/phone/private/M4ROOT/SUB'],
+    ['a folder above both done folders', '.aim-done/phone/private/M4ROOT'],
+    ['a folder above that', '.aim-done/phone/private'],
+  ])('keeps the group before any move when %s cannot be made because a segment of it is a file, on every platform', async (_label, blocker) => {
+    const entries = await pair();
+    await put(blocker, 'blocked');
+    const out = await runAfterImport(plan({ entries }));
+    expect(out).toMatchObject({ handled: 0, stayed: 2, split: [] });
+    expect(out.error).toContain('not a folder');
+    expect(await tree()).toEqual([blocker, `phone/${CLIP}`, `phone/${PROXY}`].toSorted((x, y) => (x < y ? -1 : 1)));
   });
 
   it('has no done folder under delete: a done folder that is a link out does not keep a group that is deleted (R928)', async () => {
