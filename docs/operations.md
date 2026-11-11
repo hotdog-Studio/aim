@@ -991,7 +991,7 @@ id), a `rules` tag when the card has [rules](#a-cards-rules), what it is, its si
 | Badge | The card is |
 | --- | --- |
 | `Detected` | Being opened and checked, or a drop folder still settling |
-| `No camera folders (DCIM, PRIVATE/M4ROOT, …)` | Mounted but holds none of the known camera folders while **Only camera folders** is on. It is left alone and unmounted |
+| `No camera folders (DCIM, PRIVATE/M4ROOT, …)` | Mounted but holds none of the known camera folders while **Only camera folders** is on. Auto-import leaves it alone and it is unmounted; **Import ▾** on the row imports the whole card for that one job |
 | `Ignored` | Marked Ignored on Cards |
 | `Waiting` | Ready but not importing: auto-import is off (`Auto-import is off`), it is new and **Ask on new card** is on, or no destination is enabled (`No exporters enabled`) |
 | `Importing` | Running a job, with its progress |
@@ -1307,7 +1307,7 @@ Cards and on the Dashboard. A job's **Settings used** shows the rules it ran wit
 | `transforms` | Transforms | The same for transforms; the box shows only when transforms exist. |
 | `exporter_overrides` | Per-exporter overrides | One setting for a destination of these types, with the global value as the placeholder: **Folder template** for a Folder or a Media server, **Album template** for Immich and Immich (CLI), **Path** for rclone. Nothing else of a destination (a root, an address, a key) is a card's to change: `Override "<key>" is not allowed for exporter "<id>"`. A drop-in destination type offers none. A template that cannot render is refused as it is in Settings. |
 | `auto_import` | Auto-import | `on` or `off` for this card. Off, the card waits (`Auto-import is off`) until you press Import ▾. |
-| `require_dcim` | Only camera folders | `on` or `off` for this card. Off is how a Tascam recorder's takes in `MUSIC`, or a stick with none of the known camera folders, are imported (see [Audio recorders](#audio-recorders)). |
+| `require_dcim` | Only camera folders | `on` or `off` for this card. Off is how every import of a Tascam recorder's takes in `MUSIC`, or of a stick with none of the known camera folders, reads the whole card (see [Audio recorders](#audio-recorders)); for one import, **Import ▾** on its Dashboard row does the same. |
 | `extensions` | Extensions | The comma-separated list of file types for this card, instead of Settings'. It is not updated when the default list grows, and has no hint about it. |
 | `clock_offset` | Clock offset | `+1h`, `-30m` or `+90s` (a sign, up to three digits, then `h`, `m` or `s`). It moves the capture date AIM works out for every file of the card, for a camera whose clock is wrong: the dated folders, and the capture time the destinations get, follow. The copied files are not changed. |
 | `after_import` | After import | A drop folder's card only; see [After import: move or delete](#after-import-move-or-delete). |
@@ -1318,9 +1318,10 @@ Cards and on the Dashboard. A job's **Settings used** shows the rules it ran wit
 - A rule that names a destination or transform since deleted shows in the form as `removed on save`, and the card is
   flagged `rules invalid` with `Exporter "<id>" no longer exists`; the card imports to the destinations of its list that
   remain, and waits with `No exporters enabled` when none does. A save drops the dead names.
-- A card judged "No camera folders" has no Import ▾ on the Dashboard (only Unmount and Ignore). The worker still takes an
-  import sent for it over the API, but that job applies the same **Only camera folders** rule and finds nothing, so it ends
-  `success` with no files. The way past the rule for one card is to turn it off in the card's rules.
+- A card judged "No camera folders" is left alone by auto-import, and its Dashboard row offers **Import ▾**: each manual Import
+  of it runs with **Only camera folders** off for that job (the job log says `Camera-folders rule off for this manual import`),
+  and a Retry of that job reads the card the same way. Turning the rule off in the card's rules makes every import, automatic
+  ones included, read the whole card.
 
 ## Destination layout
 

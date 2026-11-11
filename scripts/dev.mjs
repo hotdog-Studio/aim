@@ -45,16 +45,16 @@ export function devDefaults(env, root = ROOT) {
   return Object.fromEntries(Object.entries(defaults).filter(([name]) => env[name] === undefined || env[name] === ''));
 }
 
-/**
- * The worker's command, then the web app's: `{argv, cwd}` each, as `pnpm --filter @aim/worker dev` and
- * `pnpm --filter @aim/web dev` ran them (`node --watch src/main.ts` in apps/worker, `next dev` in apps/web), without a
- * package manager in between, so pnpm need not be on the PATH and a signal reaches the process itself.
- */
 /** Makes the folders `defaults` names (the ones `devDefaults` chose), and nothing else. */
 export function makeDefaultDirs(defaults) {
   for (const dir of Object.values(defaults)) mkdirSync(dir, { recursive: true });
 }
 
+/**
+ * The worker's command, then the web app's: `{argv, cwd}` each, as `pnpm --filter @aim/worker dev` and
+ * `pnpm --filter @aim/web dev` ran them (`node --watch src/main.ts` in apps/worker, `next dev` in apps/web), without a
+ * package manager in between, so pnpm need not be on the PATH and a signal reaches the process itself.
+ */
 export function devCommands(root = ROOT) {
   const next = createRequire(join(root, 'apps', 'web', 'package.json')).resolve('next/dist/bin/next');
   return [
