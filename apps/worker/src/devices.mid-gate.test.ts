@@ -94,8 +94,11 @@ function make(source: Source): DeviceManager {
 }
 
 /** Lets pending callbacks run until `pred` holds. */
-async function until(pred: () => boolean): Promise<void> {
-  while (!pred()) await new Promise((r) => setImmediate(r)); // NOSONAR S9382: a polling wait, one turn at a time by design
+async function until(pred: () => boolean, turns = 1000): Promise<void> {
+  for (let turn = 0; !pred(); turn++) {
+    if (turn >= turns) throw new Error(`until: the condition did not hold after ${turns} turns`);
+    await new Promise((r) => setImmediate(r)); // NOSONAR S9382: a polling wait, one turn at a time by design
+  }
 }
 
 beforeEach(async () => {

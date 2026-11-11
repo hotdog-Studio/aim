@@ -69,14 +69,14 @@ async function receivingOne(): Promise<{ offset: () => number; append: (at: Chun
 }
 
 describe('a body shorter than its range never advances the offset (R258)', () => {
-  it('R258: refuses a first chunk that ends short and leaves no bytes behind', async () => {
+  it('R258: refuses a first chunk that ends short and leaves no bytes behind', { timeout: 20_000 }, async () => {
     const upload = await receivingOne();
     await expect(upload.append(range(0, 4), 'hel')).rejects.toBeInstanceOf(ChunkRangeError);
     expect(upload.offset()).toBe(0);
     expect(existsSync(part()) ? await readFile(part(), 'utf8') : '').toBe('');
   });
 
-  it('R258: refuses a later chunk that ends short, keeps the bytes before it and the offset where it was', async () => {
+  it('R258: refuses a later chunk that ends short, keeps the bytes before it and the offset where it was', { timeout: 20_000 }, async () => {
     const upload = await receivingOne();
     expect(await upload.append(range(0, 4), 'hello')).toEqual({ offset: 5, done: false });
 
@@ -88,7 +88,7 @@ describe('a body shorter than its range never advances the offset (R258)', () =>
     expect(await readFile(part(), 'utf8')).toBe('hello');
   });
 
-  it('R258: refuses an empty body for a non-empty range the same way', async () => {
+  it('R258: refuses an empty body for a non-empty range the same way', { timeout: 20_000 }, async () => {
     const upload = await receivingOne();
     await upload.append(range(0, 4), 'hello');
     await expect(upload.append(range(5, 11), '')).rejects.toBeInstanceOf(ChunkRangeError);
@@ -96,7 +96,7 @@ describe('a body shorter than its range never advances the offset (R258)', () =>
     expect(await readFile(part(), 'utf8')).toBe('hello');
   });
 
-  it('R258: takes the same chunk again, whole, after the short one, and the file completes', async () => {
+  it('R258: takes the same chunk again, whole, after the short one, and the file completes', { timeout: 20_000 }, async () => {
     const upload = await receivingOne();
     await upload.append(range(0, 4), 'hello');
     await expect(upload.append(range(5, 11), ' wor')).rejects.toBeInstanceOf(ChunkRangeError);

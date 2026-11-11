@@ -50,7 +50,7 @@ const recorder: ExporterType = {
         yield { file, status: 'done' as const, location: `record://${file.relpath}` };
         if (got.length === 1 && gate !== undefined) {
           gate.reached();
-          await gate.open;
+          await gate.open; // NOSONAR S9382: the job waits at the gate after its first file, by design
         }
       }
     },
@@ -102,9 +102,10 @@ describe('a Settings change applies to the next job, not to a running one (SC-05
     expect(job.exporters).toBe(before.exporters);
     expect(JSON.parse(job.exporters!)).toEqual(['rec', 'nas']);
     // The recorder, disabled meanwhile, ran for all twenty; the Folder exporter, not started when the settings changed, used the old layout.
-    expect(seen.get('fake-big')).toHaveLength(20);
     const landed = await tree(nas);
     expect(landed).toHaveLength(20);
+    // ...and for the very files that landed under the old layout.
+    expect(seen.get('fake-big')!.map((f) => path.posix.basename(f)).sort((a, b) => a.localeCompare(b))).toEqual(landed.map((f) => path.posix.basename(f)));
     expect(landed.every((f) => f.startsWith('2026/2026-10-23/BIG_'))).toBe(true);
 
     // The next job reads the settings of the moment.

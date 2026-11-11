@@ -1,7 +1,6 @@
 import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { dropVolumeId } from '@aim/core/drop';
 import type { ExporterType } from '@aim/core/plugins';
@@ -21,7 +20,7 @@ import type { DropSource } from './sources/drop.ts';
 const SETTLE_MS = 5000;
 const GENERAL = { auto_import: true, poll_interval_s: 1, drop_settle_s: SETTLE_MS / 1000, drop_rescan_s: 30 };
 
-/** Holds its job in the export until the job is cancelled. */
+/** Holds its job in the export until the job is cancelled (its abort signal). */
 const held: ExporterType = {
   pluginKind: 'exporter',
   typeId: 'held',
@@ -30,7 +29,9 @@ const held: ExporterType = {
   create: () => ({
     validate: async () => [],
     export: async function* (_files, ctx) {
-      while (!ctx.cancelled()) await delay(20);
+      // The job's cancel (R531) ends the wait: an event, not a poll.
+      const { signal } = ctx;
+      if (signal !== undefined && !signal.aborted) await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
       yield* []; // cancelled: it reports no file
     },
   }),

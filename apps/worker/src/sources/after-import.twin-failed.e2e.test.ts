@@ -55,7 +55,7 @@ describe('the step and a duplicate whose twin did not land (after_import delete,
     await writeTinyJpeg(path.join(src, 'slot1', 'IMG_0001.JPG'), { ...BODY, ImageDescription: `pair ${cards}` });
     await copyFile(path.join(src, 'slot1', 'IMG_0001.JPG'), path.join(src, 'slot2', 'IMG_0001.JPG'));
     await writeTinyJpeg(path.join(src, 'other', 'IMG_0002.JPG'), { ...BODY, DateTimeOriginal: '2026:10:23 10:00:05', ImageDescription: `solo ${cards}` });
-    for (const file of ['slot1/IMG_0001.JPG', 'slot2/IMG_0001.JPG', 'other/IMG_0002.JPG']) await utimes(path.join(src, ...file.split('/')), SHOT_AT, SHOT_AT);
+    for (const file of ['slot1/IMG_0001.JPG', 'slot2/IMG_0001.JPG', 'other/IMG_0002.JPG']) await utimes(path.join(src, ...file.split('/')), SHOT_AT, SHOT_AT); // NOSONAR S9382: three small files, one after another by design
     const plug = await stageCard(src, path.join(dropDir, name));
     await plug();
     await walk();

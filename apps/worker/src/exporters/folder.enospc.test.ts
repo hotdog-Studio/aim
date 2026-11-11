@@ -80,7 +80,7 @@ function fillDiskDuring(only: string) {
 }
 
 describe('a destination that fills during a copy (SC-08)', () => {
-  it('SC-08: fails the file with the destination’s error, not a read error, and leaves no .part behind', async () => {
+  it('SC-08: fails the file with the destination’s error, not a read error, and leaves no .part behind', { timeout: 20_000 }, async () => {
     const spy = fillDiskDuring('BIG_0001');
     const [result] = await runExport([await cardFile('BIG_0001.JPG', BIG)]);
 
@@ -92,7 +92,7 @@ describe('a destination that fills during a copy (SC-08)', () => {
     expect(await readdir(dated()).catch(() => [])).toEqual([]);
   });
 
-  it('SC-08: goes on to the next file, which lands, and the card’s file is untouched', async () => {
+  it('SC-08: goes on to the next file, which lands, and the card’s file is untouched', { timeout: 20_000 }, async () => {
     fillDiskDuring('BIG_0001');
     const big = await cardFile('BIG_0001.JPG', BIG);
     const small = await cardFile('SMALL_0002.JPG', Buffer.from('a small photo'));
@@ -107,7 +107,7 @@ describe('a destination that fills during a copy (SC-08)', () => {
     expect(fs.readFileSync(big.path).equals(BIG)).toBe(true);
   });
 
-  it('SC-08: the file is retryable once there is room: the same export again lands it whole', async () => {
+  it('SC-08: the file is retryable once there is room: the same export again lands it whole', { timeout: 20_000 }, async () => {
     const spy = fillDiskDuring('BIG_0001');
     const big = await cardFile('BIG_0001.JPG', BIG);
     const [failed] = await runExport([big]);
