@@ -14,7 +14,7 @@
     "test:unit": "vitest run",
     "test:ci": "vitest run --coverage",
     "test:coverage": "vitest run --project web --coverage --coverage.include=apps/web/src/server/** --coverage.reportsDirectory=coverage/server",
-    "test:scripts": "node --test scripts/*.test.mjs",
+    "test:scripts": "node --test scripts/*.test.mjs scripts/sdd/*.test.mjs",
     "lint": "eslint .",
     "format": "prettier --write",
     "lint:report": "eslint . -f json -o results/eslint/eslint-report.json",
