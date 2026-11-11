@@ -10,6 +10,8 @@ import type { CardRules } from '@aim/core/rules';
 import type { Device } from './devices.ts';
 import { withVerifiedLanding } from './importer/landing.ts';
 import type { Keepers } from './importer/landing.ts';
+import { ClaimKeys, DestinationClaims } from './exporters/claims.ts';
+import path from 'node:path';
 import type { DropDeviceInfo } from './sources/drop.ts';
 import type { SourceEntry } from './sources/entries.ts';
 import { parseDropState } from './drop-state.ts';
@@ -99,6 +101,8 @@ export interface DropHost {
   gate: DropGate;
   /** The card's keepers (D1, R744): the enabled instances that keep bytes, per kind, by the card's rules. */
   keepers(rules: CardRules | null): Keepers;
+  /** The cancel signal of a running job (R871). */
+  jobSignal(jobId: number): AbortSignal | undefined;
 }
 
 /**
@@ -411,7 +415,21 @@ export class DropFolders {
       const jobRows = this.host.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
       // Each row is proven against the destinations that keep bytes before the source sees it: a file whose own bytes are not at every one stays (D1).
       // An earlier job's proof for a destination that may overwrite is looked at again first (R794 1).
-      const rows = await withVerifiedLanding(this.host.db, device.info.id, jobRows, this.host.keepers(rules), { job: jobId });
+      // Each location it looks at is claimed for the job before it is read, so a job running now that renders the same path takes `_n` instead of
+      // replacing a copy the step has just confirmed (R871); the claims go with the job. A cancel of the job stops the reads (R871).
+      const signal = this.host.jobSignal(jobId);
+      const keys = new ClaimKeys();
+      const claims = new DestinationClaims(keys.keyOf, signal);
+      const claim = async (location: string): Promise<boolean> => {
+        await keys.resolve(path.dirname(location));
+        return claims.claimShared(location);
+      };
+      let rows;
+      try {
+        rows = await withVerifiedLanding(this.host.db, device.info.id, jobRows, this.host.keepers(rules), { job: jobId, claim, signal });
+      } finally {
+        claims.release();
+      }
       const outcome = await source.afterImport(device.info, rows, policy, jobRevision);
       if (outcome.handled > 0 || outcome.stayed > 0 || outcome.kept > 0) this.host.log(jobId, outcome.stayed > 0 ? 'warn' : 'info', outcome.summary);
       return outcome.handled > 0 ? outcome : undefined;

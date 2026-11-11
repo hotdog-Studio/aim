@@ -33,6 +33,11 @@ export interface AfterImportRow {
    * instance placed it. Undefined is not proven: the file stays.
    */
   landed?: boolean;
+  /**
+   * For a sidecar (D48, R869): whether it is owed, i.e. some enabled destination that keeps the clip and can place the sidecar exists. An owed
+   * sidecar that is not `landed` keeps its clips in the folder with it; a sidecar nobody can place stays alone and holds nothing back.
+   */
+  owed?: boolean;
 }
 
 /** A file the step handles: its relpath under the card, and the size and mtime the job saw (null: not checked). */
@@ -162,7 +167,14 @@ type NamedRow = AfterImportRow & { relpath: string };
  */
 function selectRows(rows: readonly AfterImportRow[], proven: boolean): NamedRow[] {
   const named = rows.filter((row): row is NamedRow => row.relpath !== null && row.relpath !== '');
-  const taken = (row: AfterImportRow): boolean => reached(row) && (!proven || row.landed === true);
+  // A sidecar that is owed (some destination can place it) and is not proven keeps the clips it pairs with in the folder with it: a clip never
+  // goes while one of its sidecars stays (D48, R869). A sidecar nobody can place holds nothing back (D47, R744).
+  const heldBack = new Set(
+    proven
+      ? named.filter((row) => row.status === 'ignored' && row.reason === 'sidecar' && row.owed === true && row.landed !== true).flatMap((row) => parentKeysOf(row.relpath))
+      : [],
+  );
+  const taken = (row: AfterImportRow): boolean => reached(row) && (!proven || (row.landed === true && !heldBack.has(stemKey(row.relpath ?? ''))));
   const landedRows = named.filter(taken);
   const parents = new Set(named.filter((row) => row.status === 'imported' && taken(row)).map((row) => stemKey(row.relpath)));
   const staying = new Set(named.filter((row) => row.status !== 'ignored' && !taken(row)).map((row) => stemKey(row.relpath)));

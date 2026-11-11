@@ -463,6 +463,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       log: opts.log && ((_level, line) => opts.log?.(line)),
       // The after-import step proves a drop file against the card's enabled exporters that keep bytes, by the settings of the moment (D1, R744).
       keepers: (rules) => keepersOf(resolveSettings(settings.get(), rules).exporters, plugins),
+      jobSignal: (jobId) => queue.signalOf(jobId),
     });
     const queue: JobQueue = new JobQueue({
       db,

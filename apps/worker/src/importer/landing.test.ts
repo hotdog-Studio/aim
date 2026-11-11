@@ -1,10 +1,11 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { exportResults, jobFiles, jobs, migrateDb, openDb, sidecarCopies } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { ExporterInstance } from '@aim/core/settings';
 import { hashFile } from '../hash.ts';
+import { entriesToHandle } from '../sources/after-import.ts';
 import { builtinRegistry } from '../plugins/load.ts';
 import { Landing, keepersOf, withLanding, withVerifiedLanding } from './landing.ts';
 import type { Recheck } from './landing.ts';
@@ -38,7 +39,7 @@ afterEach(() => {
 /** A `job_files` row of job `job`, and the results the given instances reported for it (`done` with variant '' unless said). */
 function row(
   relpath: string,
-  opts: { job?: number; status?: string; reason?: string; size?: number; mtime?: number; checksum?: string; volume?: string; results?: Array<{ id: string; status?: string; variant?: string | null; location?: string }> } = {},
+  opts: { job?: number; status?: string; reason?: string; size?: number; mtime?: number; checksum?: string; volume?: string; results?: Array<{ id: string; status?: string; variant?: string | null; location?: string; destination?: string }> } = {},
 ): number {
   const job = opts.job ?? 1;
   if (job !== 1 && db.select().from(jobs).all().every((j) => j.id !== job)) db.insert(jobs).values({ id: job, volume_id: opts.volume ?? VOLUME, status: 'success' }).run();
@@ -48,7 +49,7 @@ function row(
     .run();
   for (const r of opts.results ?? []) {
     db.insert(exportResults)
-      .values({ job_id: job, file_rowid: id, exporter_id: r.id, status: r.status ?? 'done', location: r.location ?? null, variant: r.variant === undefined ? '' : r.variant })
+      .values({ job_id: job, file_rowid: id, exporter_id: r.id, status: r.status ?? 'done', location: r.location ?? null, destination: r.destination ?? null, variant: r.variant === undefined ? '' : r.variant })
       .run();
   }
   return id;
@@ -288,11 +289,14 @@ describe('withLanding: the rows the step is handed', () => {
   });
 });
 
-describe('an earlier job’s proof under an overwrite destination is looked at again (R794 1)', () => {
+describe('an earlier job’s proof at a local destination is looked at again, whatever its collision rule says (R794 1, R868)', () => {
   let dir: string;
   let seq = 0;
-  const overwrite = keepersOf([instance('nas', 'folder', { collision: 'overwrite', sidecars: true })], plugins);
-  const keep = keepersOf([instance('nas', 'folder', { collision: 'suffix', sidecars: true })], plugins);
+  /** A Folder instance `nas` under `dir` (sidecars on), with `cfg` over it. */
+  const folderAt = (cfg: Record<string, unknown> = {}, id = 'nas') => instance(id, 'folder', { root: dir, sidecars: true, ...cfg });
+  const keepersFor = (...instances: ExporterInstance[]) => keepersOf(instances, plugins);
+  const overwrite = () => keepersFor(folderAt({ collision: 'overwrite' }));
+  const suffix = () => keepersFor(folderAt({ collision: 'suffix' }));
   const asRow = (id: number) => db.select().from(jobFiles).all().find((r) => r.id === id)!;
 
   beforeEach(async () => {
@@ -302,10 +306,10 @@ describe('an earlier job’s proof under an overwrite destination is looked at a
     await rm(dir, { recursive: true, force: true });
   });
 
-  /** A destination file holding `content`; the proof row records the size and hash of `recorded`. */
-  async function destination(content: string, recorded = content): Promise<{ at: string; size: number; checksum: string }> {
+  /** A destination file holding `content` under `dir`; the proof row records the size and hash of `recorded`. */
+  async function destination(content: string, recorded = content, under = dir): Promise<{ at: string; size: number; checksum: string }> {
     seq += 1;
-    const at = path.join(dir, `dest${seq}`, 'A.JPG');
+    const at = path.join(under, `dest${seq}`, 'A.JPG');
     await mkdir(path.dirname(at), { recursive: true });
     await writeFile(at, content);
     const probe = path.join(dir, `probe${seq}`);
@@ -314,13 +318,13 @@ describe('an earlier job’s proof under an overwrite destination is looked at a
   }
 
   /** Job 2 imported the file earlier (its proof, at `at`); job 3 is the step's job, which found it already imported. */
-  function earlier(d: { at: string; size: number; checksum: string }, job = 2): number {
-    row('A.JPG', { job, size: d.size, checksum: d.checksum, results: [{ id: 'nas', location: d.at }] });
+  function earlier(d: { at: string; size: number; checksum: string }, job = 2, id = 'nas'): number {
+    row('A.JPG', { job, size: d.size, checksum: d.checksum, results: [{ id, location: d.at }] });
     return row('A.JPG', { job: 3, size: d.size, status: 'skipped', reason: 'already_imported' });
   }
 
-  const landed = async (rowId: number, keepers = overwrite, job = 3, holds?: Recheck['holds']): Promise<boolean | undefined> =>
-    (await withVerifiedLanding(db, VOLUME, [asRow(rowId)], keepers, { job, holds })).map((r) => r.landed)[0];
+  const landed = async (rowId: number, keepers = overwrite(), job = 3, extra: Partial<Recheck> = {}): Promise<boolean | undefined> =>
+    (await withVerifiedLanding(db, VOLUME, [asRow(rowId)], keepers, { job, ...extra })).map((r) => r.landed)[0];
 
   it('takes the file when the destination still holds its size and hash', async () => {
     const d = await destination('the same bytes');
@@ -361,7 +365,7 @@ describe('an earlier job’s proof under an overwrite destination is looked at a
   it('keeps the file when the check itself throws', async () => {
     const d = await destination('the same bytes');
     const id = earlier(d);
-    expect(await landed(id, overwrite, 3, () => Promise.reject(new Error('EIO')))).toBe(false);
+    expect(await landed(id, overwrite(), 3, { holds: () => Promise.reject(new Error('EIO')) })).toBe(false);
   });
 
   it('needs no look at a proof of the step’s own job: its destinations are claimed until the job ends (R791)', async () => {
@@ -369,10 +373,29 @@ describe('an earlier job’s proof under an overwrite destination is looked at a
     expect(await landed(id)).toBe(true);
   });
 
-  it('needs no look under a collision rule that never replaces a file', async () => {
-    row('A.JPG', { job: 2, results: [{ id: 'nas', location: path.join(dir, 'never-made.JPG') }] });
-    const again = row('A.JPG', { job: 3, status: 'skipped', reason: 'already_imported' });
-    expect(await landed(again, keep)).toBe(true);
+  it('looks at the destination under EVERY collision rule: an instance switched from overwrite to suffix since a later job replaced the file stays refused (R868)', async () => {
+    const replaced = await destination('another bytes!', 'the same bytes');
+    expect(await landed(earlier(replaced), suffix())).toBe(false);
+    const intact = await destination('the same bytes');
+    expect(await landed(earlier(intact, 4), suffix())).toBe(true);
+    expect(await landed(earlier(await destination('y', 'x'), 5), keepersFor(folderAt({ collision: 'skip' })))).toBe(false);
+  });
+
+  it('looks at an instance whose own rule never replaces when ANOTHER instance on its root may have (R868)', async () => {
+    const both = keepersFor(folderAt({ collision: 'suffix' }, 'nas'), folderAt({ collision: 'overwrite' }, 'also'));
+    const d = await destination('another bytes!', 'the same bytes');
+    row('A.JPG', { job: 2, size: d.size, checksum: d.checksum, results: [{ id: 'nas', location: d.at }, { id: 'also', location: d.at }] });
+    const again = row('A.JPG', { job: 3, size: d.size, status: 'skipped', reason: 'already_imported' });
+    expect(await landed(again, both)).toBe(false);
+  });
+
+  it('looks at a Folder whose config cannot be read, and at a Media server', async () => {
+    const d = await destination('another bytes!', 'the same bytes');
+    expect(await landed(earlier(d), keepersFor(folderAt({ collision: 123 })))).toBe(false);
+    const server = keepersFor(instance('plex', 'media_server', { server: 'plex', url: 'http://plex.lan:32400', api_key: 'k', library: '1', photos: true, root: dir }));
+    expect(await landed(earlier(await destination('another bytes!', 'the same bytes'), 4, 'plex'), server)).toBe(false);
+    const intact = await destination('the same bytes');
+    expect(await landed(earlier(intact, 5, 'plex'), server)).toBe(true);
   });
 
   it('counts an earlier proof once any of the instance’s results for the file still holds its bytes', async () => {
@@ -384,12 +407,12 @@ describe('an earlier job’s proof under an overwrite destination is looked at a
     expect(await landed(again)).toBe(true);
   });
 
-  it('looks at each instance that may overwrite and at none of the others, and one lost copy keeps the file', async () => {
-    const mixed = keepersOf([instance('nas', 'folder', { collision: 'overwrite' }), instance('backup', 'folder', { collision: 'suffix' })], plugins);
+  it('looks at each Folder instance, and one lost copy keeps the file', async () => {
+    const mixed = keepersFor(folderAt({}, 'nas'), folderAt({}, 'backup'));
     const nas = await destination('the same bytes');
     const lost = await destination('another bytes!', 'the same bytes');
     const unread = path.join(dir, 'unread.JPG');
-    row('A.JPG', { job: 2, size: nas.size, checksum: nas.checksum, results: [{ id: 'nas', location: nas.at }, { id: 'backup', location: unread }] });
+    row('A.JPG', { job: 2, size: nas.size, checksum: nas.checksum, results: [{ id: 'nas', location: nas.at }, { id: 'backup', location: nas.at }] });
     const ok = row('A.JPG', { job: 3, size: nas.size, status: 'skipped', reason: 'already_imported' });
     expect(await landed(ok, mixed)).toBe(true);
     row('B.JPG', { job: 2, size: lost.size, checksum: lost.checksum, results: [{ id: 'nas', location: lost.at }, { id: 'backup', location: unread }] });
@@ -402,23 +425,229 @@ describe('an earlier job’s proof under an overwrite destination is looked at a
     row('T.JPG', { job: 2, size: d.size, checksum: d.checksum, results: [{ id: 'nas', location: d.at }] });
     const dup = row('T2.JPG', { job: 3, size: d.size, status: 'skipped', reason: 'duplicate', checksum: d.checksum });
     const renamed = row('T3.JPG', { job: 3, size: d.size, status: 'skipped', reason: 'already_imported', checksum: d.checksum });
-    expect((await withVerifiedLanding(db, VOLUME, [asRow(dup), asRow(renamed)], overwrite, { job: 3 })).map((r) => r.landed)).toEqual([true, true]);
+    expect((await withVerifiedLanding(db, VOLUME, [asRow(dup), asRow(renamed)], overwrite(), { job: 3 })).map((r) => r.landed)).toEqual([true, true]);
     await writeFile(d.at, 'another bytes!');
-    expect((await withVerifiedLanding(db, VOLUME, [asRow(dup), asRow(renamed)], overwrite, { job: 3 })).map((r) => r.landed)).toEqual([false, false]);
+    expect((await withVerifiedLanding(db, VOLUME, [asRow(dup), asRow(renamed)], overwrite(), { job: 3 })).map((r) => r.landed)).toEqual([false, false]);
   });
 
   it('leaves the scan’s listing trusting results: only the step looks again', async () => {
     const d = await destination('another bytes!', 'the same bytes');
     const id = earlier(d);
-    expect(withLanding(db, VOLUME, [asRow(id)], overwrite).map((r) => r.landed)).toEqual([true]);
+    expect(withLanding(db, VOLUME, [asRow(id)], overwrite()).map((r) => r.landed)).toEqual([true]);
   });
 
-  it('trusts a sidecar record of the step’s own job and refuses one of an earlier job where the instance may overwrite: a record has no destination to look at', async () => {
-    const clip = row('A.RAF', { job: 3, results: [{ id: 'nas' }] });
-    const xmp = row('A.xmp', { job: 3, status: 'ignored', reason: 'sidecar', size: 5, mtime: 7 });
-    db.insert(sidecarCopies).values({ volume_id: VOLUME, relpath: 'A.xmp', size: 5, mtime: 7, exporter_id: 'nas', job_id: 3 }).run();
-    expect((await withVerifiedLanding(db, VOLUME, [asRow(clip), asRow(xmp)], overwrite, { job: 3 })).map((r) => r.landed)).toEqual([true, true]);
-    expect((await withVerifiedLanding(db, VOLUME, [asRow(clip), asRow(xmp)], overwrite, { job: 5 })).map((r) => r.landed)[1]).toBe(false);
-    expect((await withVerifiedLanding(db, VOLUME, [asRow(clip), asRow(xmp)], keep, { job: 5 })).map((r) => r.landed)[1]).toBe(true);
+  describe('a proof stands only for the destination the instance has now (D49, R870)', () => {
+    it('refuses an earlier job’s proof whose location is no longer under a root of the instance, though the file is intact', async () => {
+      const a = path.join(dir, 'a');
+      const b = path.join(dir, 'b');
+      const d = await destination('the same bytes', 'the same bytes', a);
+      const id = earlier(d);
+      expect(await landed(id, keepersFor(folderAt({ root: b })))).toBe(false);
+      expect(await landed(id, keepersFor(folderAt({ root: a })))).toBe(true);
+    });
+
+    it('counts the videos root and the audio root as roots of the instance', async () => {
+      const videos = path.join(dir, 'videos');
+      const d = await destination('the same bytes', 'the same bytes', videos);
+      expect(await landed(earlier(d), keepersFor(folderAt({ root: path.join(dir, 'elsewhere'), videos_root: videos })))).toBe(true);
+    });
+
+    it('does not ask the step’s own job: a settings change applies to the next job', async () => {
+      const id = row('A.JPG', { job: 3, results: [{ id: 'nas', location: path.join(dir, 'a', 'x.JPG') }] });
+      expect(await landed(id, keepersFor(folderAt({ root: path.join(dir, 'b') })))).toBe(true);
+    });
+
+    it.each([
+      ['rclone', { remote: 'nas', path: 'photos' }, { remote: 'nas', path: '/photos/' }, { remote: 'nas', path: 'videos' }, 'nas:photos'],
+      ['restic', { repository: '/backups/repo', password: 'pw' }, { repository: '/backups/repo', password: 'pw' }, { repository: '/backups/other', password: 'pw' }, '/backups/repo'],
+      ['immich', { url: 'http://immich.lan:2283/', api_key: 'k' }, { url: 'http://immich.lan:2283', api_key: 'k' }, { url: 'http://other.lan:2283', api_key: 'k' }, 'http://immich.lan:2283'],
+      ['immich-cli', { url: 'http://immich.lan:2283', api_key: 'k' }, { url: 'http://immich.lan:2283/', api_key: 'k' }, { url: 'https://immich.lan:2283', api_key: 'k' }, 'http://immich.lan:2283'],
+    ])('%s: an earlier job’s proof stands while the destination is the same one, and not after it changed', async (type, was, same, other, identity) => {
+      const id = row('A.JPG', { job: 2, results: [{ id: 'dest', destination: identity }] });
+      expect(id).toBeGreaterThan(0);
+      const again = row('A.JPG', { job: 3, status: 'skipped', reason: 'already_imported' });
+      expect(await landed(again, keepersFor(instance('dest', type, was)))).toBe(true);
+      expect(await landed(again, keepersFor(instance('dest', type, same)))).toBe(true);
+      expect(await landed(again, keepersFor(instance('dest', type, other)))).toBe(false);
+    });
+
+    it.each([
+      ['rclone', { remote: 'nas', path: 'photos' }],
+      ['restic', { repository: '/backups/repo', password: 'pw' }],
+      ['immich', { url: 'http://immich.lan:2283', api_key: 'k' }],
+    ])('%s: a result from before the identity was recorded is refused', async (type, config) => {
+      row('A.JPG', { job: 2, results: [{ id: 'dest' }] });
+      const again = row('A.JPG', { job: 3, status: 'skipped', reason: 'already_imported' });
+      expect(await landed(again, keepersFor(instance('dest', type, config)))).toBe(false);
+    });
+
+    it('does not ask the step’s own job for an identity either', async () => {
+      const id = row('A.JPG', { job: 3, results: [{ id: 'dest' }] });
+      expect(await landed(id, keepersFor(instance('dest', 'rclone', { remote: 'nas', path: 'x' })))).toBe(true);
+    });
+
+    it('refuses a remote instance whose config cannot be read', async () => {
+      row('A.JPG', { job: 2, results: [{ id: 'dest', destination: 'nas:x' }] });
+      const again = row('A.JPG', { job: 3, status: 'skipped', reason: 'already_imported' });
+      expect(await landed(again, keepersFor(instance('dest', 'rclone', { remote: 5 })))).toBe(false);
+    });
+  });
+
+  describe('a sidecar is judged like a clip, and a clip goes only with its owed sidecars (D48, R869)', () => {
+    /** The clip A.RAF (job 3, own proof) and its A.xmp row, with the sidecar record `record` placed by job `job`. */
+    async function pair(record: { job?: number; location?: string | null; xxh128?: string | null; destination?: string | null; mtime?: number } | undefined) {
+      const clip = row('A.RAF', { job: 3, results: [{ id: 'nas', location: path.join(dir, 'A.RAF') }] });
+      const xmp = row('A.xmp', { job: 3, status: 'ignored', reason: 'sidecar', size: 5, mtime: record?.mtime ?? 7 });
+      if (record !== undefined) {
+        db.insert(sidecarCopies)
+          .values({ volume_id: VOLUME, relpath: 'A.xmp', size: 5, mtime: record.mtime ?? 7, exporter_id: 'nas', job_id: record.job ?? 3, location: record.location ?? null, xxh128: record.xxh128 ?? null, destination: record.destination ?? null })
+          .run();
+      }
+      return [clip, xmp] as const;
+    }
+    const judged = async (rows: readonly (readonly [number, number])[], keepers: ReturnType<typeof overwrite>, job: number) => {
+      const [clip, xmp] = rows[0]!;
+      return (await withVerifiedLanding(db, VOLUME, [asRow(clip), asRow(xmp)], keepers, { job })).map((r) => [r.landed, r.owed]);
+    };
+
+    async function sidecarFile(content: string, name = 'A.xmp'): Promise<{ at: string; xxh128: string }> {
+      const at = path.join(dir, 'side', name);
+      await mkdir(path.dirname(at), { recursive: true });
+      await writeFile(at, content);
+      return { at, xxh128: (await hashFile(at)).xxh128 };
+    }
+
+    it('trusts a record of the step’s own job', async () => {
+      const rows = await pair({ job: 3, location: path.join(dir, 'never-made.xmp') });
+      expect(await judged([rows], suffix(), 3)).toEqual([[true, undefined], [true, true]]);
+    });
+
+    it('takes an earlier record whose destination still holds the sidecar (size and hash)', async () => {
+      const s = await sidecarFile('12345');
+      const rows = await pair({ job: 2, location: s.at, xxh128: s.xxh128 });
+      expect((await judged([rows], suffix(), 5)).at(1)).toEqual([true, true]);
+    });
+
+    it('checks a record with no hash by its size and time', async () => {
+      const s = await sidecarFile('12345');
+      await utimes(s.at, 7 / 1000, 7 / 1000);
+      const rows = await pair({ job: 2, location: s.at, xxh128: null, mtime: 7 });
+      expect((await judged([rows], suffix(), 5)).at(1)).toEqual([true, true]);
+      await utimes(s.at, 9000, 9000);
+      expect((await judged([rows], suffix(), 5)).at(1)).toEqual([false, true]);
+    });
+
+    it('refuses an earlier record whose destination was replaced, is gone, or has another size', async () => {
+      const s = await sidecarFile('12345');
+      const rows = await pair({ job: 2, location: s.at, xxh128: s.xxh128 });
+      await writeFile(s.at, '54321');
+      expect((await judged([rows], suffix(), 5)).at(1)).toEqual([false, true]);
+      await writeFile(s.at, '123456');
+      expect((await judged([rows], suffix(), 5)).at(1)).toEqual([false, true]);
+      await rm(s.at);
+      expect((await judged([rows], suffix(), 5)).at(1)).toEqual([false, true]);
+    });
+
+    it('refuses an old record with no location', async () => {
+      const rows = await pair({ job: 2, location: null });
+      expect((await judged([rows], suffix(), 5)).at(1)).toEqual([false, true]);
+    });
+
+    it('refuses an earlier record whose location is not under a root of the instance now', async () => {
+      const s = await sidecarFile('12345');
+      const rows = await pair({ job: 2, location: s.at, xxh128: s.xxh128 });
+      expect((await judged([rows], keepersFor(folderAt({ root: path.join(dir, 'else') })), 5)).at(1)).toEqual([false, true]);
+    });
+
+    it('does not owe a sidecar no instance can place: it stays alone and holds nothing back', async () => {
+      const rows = await pair({ job: 3, location: null });
+      const none = keepersFor(folderAt({ sidecars: false }));
+      expect(await judged([rows], none, 3)).toEqual([[true, undefined], [false, false]]);
+    });
+
+    /** What the step would take from the rows `pair` made, as relpaths. */
+    const taken = async (rows: readonly (readonly [number, number])[], job: number, keepers = suffix()): Promise<string[]> => {
+      const [clip, xmp] = rows[0]!;
+      const handed = await withVerifiedLanding(db, VOLUME, [asRow(clip), asRow(xmp)], keepers, { job });
+      return entriesToHandle(handed).map((e) => e.relpath);
+    };
+
+    it('takes a verified pair together', async () => {
+      const s = await sidecarFile('12345');
+      const verified = await pair({ job: 2, location: s.at, xxh128: s.xxh128 });
+      expect(await taken([verified], 3)).toEqual(['A.RAF', 'A.xmp']);
+    });
+
+    it('keeps both the clip and the sidecar when the sidecar’s record is an old row with no location', async () => {
+      const rows = await pair({ job: 2, location: null });
+      expect(await taken([rows], 3)).toEqual([]);
+    });
+
+    it('keeps both when the sidecar’s destination was replaced since', async () => {
+      const s = await sidecarFile('12345');
+      const rows = await pair({ job: 2, location: s.at, xxh128: s.xxh128 });
+      await writeFile(s.at, '54321');
+      expect(await taken([rows], 3)).toEqual([]);
+    });
+
+    it('still takes the clip alone when no destination can place the sidecar', async () => {
+      const rows = await pair({ job: 3, location: null });
+      expect(await taken([rows], 3, keepersFor(folderAt({ sidecars: false })))).toEqual(['A.RAF']);
+    });
+
+    it('judges a remote record by its identity', async () => {
+      const rclone = (path_: string) => keepersFor(instance('nas', 'rclone', { remote: 'r', path: path_, sidecars: true }));
+      const rows = await pair({ job: 2, destination: 'r:x' });
+      expect((await judged([rows], rclone('x'), 5)).at(1)).toEqual([true, true]);
+      expect((await judged([rows], rclone('y'), 5)).at(1)).toEqual([false, true]);
+    });
+  });
+
+  describe('the step claims each destination it looks at before it reads it, and stops when the job is cancelled (R871)', () => {
+    it('asks the claim for the location first, and refuses the proof when another job holds it', async () => {
+      const d = await destination('the same bytes');
+      const calls: string[] = [];
+      const holds = vi.fn(() => Promise.resolve(true));
+      const claim = (location: string) => {
+        calls.push(`claim ${location}`);
+        return Promise.resolve(true);
+      };
+      expect(await landed(earlier(d), overwrite(), 3, { claim, holds })).toBe(true);
+      expect(calls).toEqual([`claim ${d.at}`]);
+      expect(holds).toHaveBeenCalledOnce();
+
+      const held = await destination('the same bytes');
+      const inner = vi.fn(() => Promise.resolve(true));
+      expect(await landed(earlier(held, 4), overwrite(), 3, { claim: () => Promise.resolve(false), holds: inner })).toBe(false);
+      expect(inner).not.toHaveBeenCalled();
+    });
+
+    it('reads nothing once the job is cancelled: every proof not yet confirmed stays refused', async () => {
+      const d = await destination('the same bytes');
+      const controller = new AbortController();
+      controller.abort();
+      const holds = vi.fn(() => Promise.resolve(true));
+      expect(await landed(earlier(d), overwrite(), 3, { signal: controller.signal, holds })).toBe(false);
+      expect(holds).not.toHaveBeenCalled();
+    });
+
+    it('hands the signal to the hash, so a cancel in the middle of a large file stops it', async () => {
+      const d = await destination('the same bytes');
+      const controller = new AbortController();
+      const seen: Array<AbortSignal | undefined> = [];
+      const holds = vi.fn((_location: string, _size: number, _expect: unknown, signal?: AbortSignal) => {
+        seen.push(signal);
+        controller.abort();
+        return Promise.reject(new Error('aborted'));
+      });
+      expect(await landed(earlier(d), overwrite(), 3, { signal: controller.signal, holds })).toBe(false);
+      expect(seen).toEqual([controller.signal]);
+      // The real check passes it to hashFile.
+      const real = await destination('the same bytes');
+      vi.mocked(hashFile).mockClear();
+      const live = new AbortController();
+      expect(await landed(earlier(real, 4), overwrite(), 3, { signal: live.signal })).toBe(true);
+      expect(vi.mocked(hashFile).mock.calls.at(-1)?.[1]).toMatchObject({ signal: live.signal });
+    });
   });
 });

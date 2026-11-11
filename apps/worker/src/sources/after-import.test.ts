@@ -118,6 +118,38 @@ describe('entriesToHandle', () => {
   });
 });
 
+describe('entriesToHandle: a clip goes only together with its owed sidecars (D48, R869)', () => {
+  /** A sidecar row; `owed`: some destination can place it, `landed`: every such destination holds it as recorded. */
+  const sidecar = (relpath: string, landed: boolean, owed: boolean): AfterImportRow => ({ ...row(relpath, 'ignored', 'sidecar', landed), owed });
+
+  it('takes the clip and its sidecar together when the sidecar is proven', () => {
+    const rows = [row('DCIM/A.CR3', 'imported'), sidecar('DCIM/A.xmp', true, true)];
+    expect(entriesToHandle(rows).map((e) => e.relpath)).toEqual(['DCIM/A.CR3', 'DCIM/A.xmp']);
+  });
+
+  it('keeps the clip too when a sidecar that is owed is not proven (a refused record, a failed look): neither goes', () => {
+    const rows = [row('DCIM/A.CR3', 'imported'), sidecar('DCIM/A.xmp', false, true), row('DCIM/B.CR3', 'imported'), sidecar('DCIM/B.xmp', true, true)];
+    expect(entriesToHandle(rows).map((e) => e.relpath)).toEqual(['DCIM/B.CR3', 'DCIM/B.xmp']);
+  });
+
+  it('holds back every clip of the stem the sidecar pairs with, and counts them as kept', () => {
+    const rows = [row('DCIM/A.CR3', 'imported'), row('DCIM/A.JPG', 'imported'), sidecar('DCIM/A.xmp', false, true)];
+    expect(entriesToHandle(rows)).toEqual([]);
+    expect(keptRows(rows)).toBe(3);
+  });
+
+  it('leaves a sidecar nobody can place alone: it stays and the clip goes (D47, R744)', () => {
+    const rows = [row('DCIM/A.CR3', 'imported'), sidecar('DCIM/A.xmp', false, false)];
+    expect(entriesToHandle(rows).map((e) => e.relpath)).toEqual(['DCIM/A.CR3']);
+    expect(keptRows(rows)).toBe(1);
+  });
+
+  it('does not let a sidecar of another stem hold a clip back', () => {
+    const rows = [row('DCIM/A.CR3', 'imported'), sidecar('DCIM/B.xmp', false, true)];
+    expect(entriesToHandle(rows).map((e) => e.relpath)).toEqual(['DCIM/A.CR3']);
+  });
+});
+
 describe('entriesToHandle: only a file whose own bytes landed at every destination that keeps them (D1, R724)', () => {
   it('leaves a row the worker did not prove, whatever its status (C1-04, C2-01, C2-06, C4-01, C1-05)', () => {
     const rows = [

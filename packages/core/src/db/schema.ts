@@ -123,6 +123,10 @@ export const exportResults = sqliteTable(
     // The variant of the derived file the result is about (`proxy`); '' for an original (R733), null only for rows from before
     // migration 0014, whose derived files are told apart by the `<variant>:` prefix their location carries.
     variant: text('variant'),
+    // Which destination the result landed at, for the instances whose id does not name it: rclone `remote:path`, the restic repository, the
+    // Immich server's URL (R870). The after-import step takes an earlier job's result as proof only while this is the instance's destination
+    // now. Null for a Folder or Media server (its `location` is under the root), for a failed result, and for rows from before migration 0016.
+    destination: text('destination'),
   },
   (t) => [index('ix_export_results_job_file').on(t.job_id, t.file_rowid)],
 );
@@ -221,6 +225,11 @@ export const sidecarCopies = sqliteTable(
     exporter_id: text('exporter_id').notNull(),
     job_id: integer('job_id'),
     copied_at: text('copied_at'),
+    // Where the copy landed and the XXH3-128 it was written with, when the exporter reported them (R869); null in a row from before migration
+    // 0016, which the step refuses. `destination` as on `export_results` (R870).
+    location: text('location'),
+    xxh128: text('xxh128'),
+    destination: text('destination'),
   },
   (t) => [
     primaryKey({ columns: [t.volume_id, t.relpath, t.size, t.mtime, t.exporter_id] }),

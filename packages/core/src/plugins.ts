@@ -40,7 +40,13 @@ export interface MediaFile { path: string; sourcePath?: string; relpath: string;
  * `aborted` (SW-A-06): set on a `failed` result that is the job's cancel ending the file, not the destination's verdict. The importer drops
  * such a result once the job is cancelled, so the file stays unreported and ends cancelled; a `failed` result without it is recorded.
  */
-export interface FileResult { file: MediaFile; status: 'done' | 'skipped' | 'failed'; location?: string; verified?: boolean; error?: string; sidecars?: readonly string[]; aborted?: true }
+/**
+ * Where an exporter placed one card sidecar (`FileResult.sidecarAt`, R869): its destination, and the XXH3-128 the copy was written with when the
+ * exporter computed one. The after-import step looks at a Folder-like destination again with them before it takes the sidecar from the drop folder.
+ */
+export interface SidecarPlacement { location: string; xxh128?: string }
+/** `sidecarAt` (R869): for each relpath in `sidecars`, where it was placed (and its hash when known). An exporter that reports `sidecars` should report where. */
+export interface FileResult { file: MediaFile; status: 'done' | 'skipped' | 'failed'; location?: string; verified?: boolean; error?: string; sidecars?: readonly string[]; sidecarAt?: Readonly<Record<string, SidecarPlacement>>; aborted?: true }
 /**
  * A `failed` result whose `error` starts with this was caused by reading the source (the card),
  * not by the destination: the importer records the file as `failed` / `read_error`.

@@ -113,6 +113,13 @@
       "when": 1794345667487,
       "tag": "0015_sidecar_copies",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1794385649541,
+      "tag": "0016_sidecar_locations_destinations",
+      "breakpoints": true
     }
   ]
 }

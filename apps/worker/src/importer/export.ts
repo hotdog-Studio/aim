@@ -12,6 +12,7 @@ import { invalidSettings, messageOf } from '../errors.ts';
 import { isEssentialSidecar } from '../scan-pairing.ts';
 import { hasAfterImport } from '../sources/after-import.ts';
 import { releaseCard } from './release.ts';
+import { identityOf } from './destination.ts';
 import {
   cardName,
   landed,
@@ -221,7 +222,7 @@ async function runInstance(st: JobState, card: MountedCard, { instance, ready }:
   }
   // The sidecars the instance placed are recorded once its export has ended, not as each result arrives (R787): the exporter has settled its
   // writes by now, so a card sidecar it reported is what its destination holds. Recorded for a cancelled job too: the bytes are there.
-  for (const r of results) recordSidecars(st, instance.id, r);
+  for (const r of results) recordSidecars(st, instance, r);
   // Under a cancel, an abort the exporter raised is the cancel itself, and unreported files are cancelled.
   if (st.token.cancelled) return;
   if (thrown !== undefined) st.log('error', `Exporter "${instance.name}" (${instance.id}) stopped: ${thrown}`);
@@ -448,13 +449,13 @@ async function consume(
  * The row of `item`'s result; a derived file's location carries its variant (`proxy:/photos/…`,
  * R127), and a failed one's is the variant alone (`proxy:`, R143), so it never reads as the original's.
  */
-function resultRow(st: JobState, item: Item, instanceId: string, r: Omit<FileResult, 'file'>): ExportResultRow {
+function resultRow(st: JobState, item: Item, instance: ExporterInstance, r: Omit<FileResult, 'file'>): ExportResultRow {
   const { variant } = item.file;
   const location = variant === undefined ? r.location : `${variant}:${r.location ?? ''}`;
   const row: ExportResultRow = {
     job_id: st.job.id,
     file_rowid: item.p.rowId,
-    exporter_id: instanceId,
+    exporter_id: instance.id,
     status: r.status,
     location: location ?? null,
     verified: r.verified === undefined ? null : Number(r.verified),
@@ -462,6 +463,9 @@ function resultRow(st: JobState, item: Item, instanceId: string, r: Omit<FileRes
     // Named in its own column, an original's as an empty one, so a Retry tells a derived file's results from the original's without
     // reading the location (R636 b); null is left to the rows from before migration 0014 (R733).
     variant: variant ?? '',
+    // Where a done result landed, for the destinations a path does not name (rclone, restic, Immich): a later job's step trusts this result
+    // only while the instance still goes there (D49, R870).
+    destination: r.status === 'failed' ? null : (identityOf(instance, st.deps.plugins) ?? null),
   };
   rowFiles.set(row, item.file);
   return row;
@@ -478,7 +482,7 @@ function recordResult(
   // An abort the exporter marked, reported after the cancel, is the cancel's doing: the file stays unreported, so it ends cancelled.
   if (st.token.cancelled && r.status === 'failed' && r.aborted === true) return;
   const { p, file } = item;
-  const row = resultRow(st, item, instance.id, r);
+  const row = resultRow(st, item, instance, r);
   st.deps.db.insert(exportResults).values(row).run();
   p.results.push(row);
   if (hasEveryFile(p, instance.id)) recordInstanceHas(st, p, instance.id);
@@ -498,18 +502,26 @@ function recordResult(
  * there, and a Retry copies only the clip's essential files. It changes no row status, counter or job outcome. A name the scan did not
  * list as a sidecar of this job (an exporter reporting what it was not given) records nothing.
  */
-function recordSidecars(st: JobState, instanceId: string, r: FileResult): void {
+function recordSidecars(st: JobState, instance: ExporterInstance, r: FileResult): void {
+  const instanceId = instance.id;
   const placed = (r.sidecars ?? []).flatMap((relpath) => {
     const sidecar = st.sidecarSources.get(relpath);
     return sidecar === undefined ? [] : [sidecar];
   });
   if (placed.length === 0) return;
   const at = st.now().toISOString();
+  const destination = identityOf(instance, st.deps.plugins) ?? null;
   st.deps.db.transaction((tx) => {
     for (const { relpath, size, mtime } of placed) {
+      const where = r.sidecarAt?.[relpath];
+      const row = { volume_id: st.job.volumeId, relpath, size, mtime, exporter_id: instanceId, job_id: st.job.id, copied_at: at, location: where?.location ?? null, xxh128: where?.xxh128 ?? null, destination };
+      // The latest placement is the one that stands: a file placed again by a later job replaced the earlier copy.
       tx.insert(sidecarCopies)
-        .values({ volume_id: st.job.volumeId, relpath, size, mtime, exporter_id: instanceId, job_id: st.job.id, copied_at: at })
-        .onConflictDoNothing()
+        .values(row)
+        .onConflictDoUpdate({
+          target: [sidecarCopies.volume_id, sidecarCopies.relpath, sidecarCopies.size, sidecarCopies.mtime, sidecarCopies.exporter_id],
+          set: { job_id: row.job_id, copied_at: at, location: row.location, xxh128: row.xxh128, destination },
+        })
         .run();
     }
   });
@@ -546,7 +558,7 @@ function recordFailures(
   error: string,
 ): void {
   if (items.length === 0) return;
-  const failures = items.map((item) => ({ p: item.p, row: resultRow(st, item, instance.id, { status: 'failed', error }) }));
+  const failures = items.map((item) => ({ p: item.p, row: resultRow(st, item, instance, { status: 'failed', error }) }));
   st.deps.db.transaction((tx) => {
     for (const { row } of failures) tx.insert(exportResults).values(row).run();
   });

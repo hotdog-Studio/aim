@@ -42,6 +42,7 @@ const result = (o: Partial<ExportResult>): ExportResult => ({
   verified: 0,
   error: null,
   variant: null,
+  destination: null,
   ...o,
 });
 const page = (items: JobFileItem[], o: Record<string, unknown> = {}) => ({

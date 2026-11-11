@@ -18,6 +18,8 @@ import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { declared } from '../test/helpers/entries.ts';
 import { Bus } from './bus.ts';
+import { ClaimKeys, DestinationClaims, holdClaimsUntilJobEnds, releaseJobClaims } from './exporters/claims.ts';
+import { hashFile } from './hash.ts';
 import { ConflictError, DeviceManager, POLL_DEADLINE_MS } from './devices.ts';
 import type { DeviceManagerDeps } from './devices.ts';
 import { NotFoundError } from './errors.ts';
@@ -2121,7 +2123,7 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
   it('proves each row against the destinations that keep bytes before the source sees it: only a file with its own result at every one is landed (D1, C1-05)', async () => {
     const src = source('delete', () => outcome());
     db.insert(volumes).values({ id: ID }).run();
-    const dm = make([src], { keepers: () => ({ kinds: new Map([['photo', ['nas', 'backup']]]), places: () => true, replaces: () => false }) });
+    const dm = make([src], { keepers: () => ({ kinds: new Map([['photo', ['nas', 'backup']]]), places: () => true, destination: () => ({ kind: 'other' }) }) });
     await dm.tick();
     await dm.openSession(ID);
     db.insert(jobs).values({ id: 1, volume_id: ID, status: 'success' }).run();
@@ -2138,11 +2140,58 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
     expect(src.calls.map((c) => c.landed)).toEqual([[true, false]]);
   });
 
+  it('claims each destination it looks at again for the job before it reads it, and reads nothing once the job is cancelled (R871)', async () => {
+    const mine = await mkdtemp(path.join(tmpdir(), 'aim-step-'));
+    try {
+      const dest = path.join(mine, 'A.JPG');
+      await writeFile(dest, 'abc');
+      const checksum = (await hashFile(dest)).xxh128;
+      const local = { kinds: new Map([['photo' as const, ['nas']]]), places: () => false, destination: () => ({ kind: 'local' as const, roots: [mine] }) };
+      const step = async (signal: AbortSignal, other?: AbortSignal): Promise<boolean | undefined> => {
+        const src = source('delete', () => outcome());
+        db.delete(volumes).run();
+        db.delete(jobFiles).run();
+        db.delete(exportResults).run();
+        db.delete(jobs).run();
+        db.insert(volumes).values({ id: ID }).run();
+        // The job the folder starts next is `nextJob`; an earlier job (100) landed the file.
+        db.insert(jobs).values([{ id: 100, volume_id: ID, status: 'success' }, { id: nextJob, volume_id: ID, status: 'success' }]).run();
+        db.insert(jobFiles).values([
+          { id: 1, job_id: 100, relpath: 'a.jpg', size: 3, mtime: 1, status: 'imported', checksum },
+          { id: 2, job_id: nextJob, relpath: 'a.jpg', size: 3, mtime: 1, status: 'skipped', reason: 'already_imported' },
+        ]).run();
+        db.insert(exportResults).values({ job_id: 100, file_rowid: 1, exporter_id: 'nas', status: 'done', variant: '', location: dest }).run();
+        // Another job running now holds the destination.
+        const keys = new ClaimKeys();
+        await keys.resolve(mine);
+        const holder = other === undefined ? undefined : new DestinationClaims(keys.keyOf, other);
+        if (other !== undefined) holdClaimsUntilJobEnds(other);
+        holder?.tryClaim(dest);
+        const dm = make([src], { keepers: () => local, jobSignal: () => signal });
+        await dm.tick();
+        await dm.openSession(ID);
+        await dm.jobFinished(ID, 'success');
+        if (other !== undefined) releaseJobClaims(other);
+        return src.calls[0]?.landed[0];
+      };
+      // Free: the proof stands.
+      expect(await step(new AbortController().signal)).toBe(true);
+      // Another running job holds the file: the proof is refused, nothing is read.
+      expect(await step(new AbortController().signal, new AbortController().signal)).toBe(false);
+      // The job was cancelled: nothing is read, the proof is refused.
+      const cancelled = new AbortController();
+      cancelled.abort();
+      expect(await step(cancelled.signal)).toBe(false);
+    } finally {
+      await rm(mine, { recursive: true, force: true });
+    }
+  });
+
   it('asks the keepers of the card by its rules at the end of the job', async () => {
     const src = source('delete', () => outcome());
     const asked: unknown[] = [];
     db.insert(volumes).values({ id: ID, rules: JSON.stringify({ require_dcim: false }) }).run();
-    const dm = make([src], { keepers: (rules) => { asked.push(rules); return { kinds: new Map(), places: () => false, replaces: () => false }; } });
+    const dm = make([src], { keepers: (rules) => { asked.push(rules); return { kinds: new Map(), places: () => false, destination: () => ({ kind: 'other' }) }; } });
     await dm.tick();
     await dm.openSession(ID);
     jobRows(1);

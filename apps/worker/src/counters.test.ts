@@ -25,7 +25,7 @@ function row(relpath: string, status: string, extra: Partial<JobFileRow> = {}): 
 }
 
 function result(fileRowId: number, exporterId: string, status: string, verified: number | null = 1): ExportResultRow {
-  return { job_id: 1, file_rowid: fileRowId, exporter_id: exporterId, status, location: '/x', verified, error: null, variant: null };
+  return { job_id: 1, file_rowid: fileRowId, exporter_id: exporterId, status, location: '/x', verified, error: null, variant: null, destination: null };
 }
 
 const zero: Counts = {

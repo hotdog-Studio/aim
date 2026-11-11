@@ -459,6 +459,7 @@ export function failedResult(jobId: number, rowId: number, instanceId: string, e
     verified: null,
     error,
     variant: '',
+    destination: null,
   };
 }
 

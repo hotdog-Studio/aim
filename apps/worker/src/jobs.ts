@@ -284,6 +284,11 @@ export class JobQueue {
     for (const resolve of waiters) resolve();
   }
 
+  /** The cancel signal of the running job `jobId` (its after-import step stops on it, R871); undefined when it is not running. */
+  signalOf(jobId: number): AbortSignal | undefined {
+    return this.active.get(jobId)?.token.signal;
+  }
+
   /** Starts the queued jobs that are no longer held, if there is room (a job the `held` hook released calls this). */
   wake(): void {
     this.pump();

@@ -10,6 +10,8 @@ import type { PluginRegistry } from '../plugins/registry.ts';
 import { stemKey } from '../scan-pairing.ts';
 import { parentKeysOf } from '../sources/after-import.ts';
 import type { AfterImportRow } from '../sources/after-import.ts';
+import { destinationOf, underRoots } from './destination.ts';
+import type { Destination } from './destination.ts';
 import { instancesTaking } from './takes.ts';
 
 /**
@@ -21,19 +23,19 @@ import { instancesTaking } from './takes.ts';
 /**
  * The card's destinations that keep bytes. `kinds`: for each media kind, the ids of the enabled instances of the card whose type keeps
  * bytes and takes the kind. `places`: whether an instance, by its config, places the card's sidecar `relpath` (`ExporterType.placesSidecar`,
- * D47); false for a type that does not declare it. `replaces`: whether a later job may replace a file this instance placed (its collision rule is
- * `overwrite`, R794 1); true for an instance whose config cannot be read, so its proof is checked.
+ * D47); false for a type that does not declare it. `destination`: where an instance puts its files now (`destinationOf`, D49, R868): what the
+ * step compares an earlier job's result against.
  */
 export interface Keepers {
   readonly kinds: ReadonlyMap<MediaKind, readonly string[]>;
   places(instanceId: string, relpath: string): boolean;
-  replaces(instanceId: string): boolean;
+  destination(instanceId: string): Destination;
 }
 
 const MEDIA_KINDS: readonly MediaKind[] = ['photo', 'video', 'audio'];
 
 /** No instance keeps anything: every file stays. */
-export const NO_KEEPERS: Keepers = { kinds: new Map(), places: () => false, replaces: () => false };
+export const NO_KEEPERS: Keepers = { kinds: new Map(), places: () => false, destination: () => ({ kind: 'other' }) };
 
 /**
  * The card's keepers (R744): of its resolved enabled exporters (the per-card exporter selection applied, never the job's own list, which
@@ -51,11 +53,9 @@ export function keepersOf(instances: readonly ExporterInstance[], plugins: Plugi
       const config = type?.config.safeParse(instance?.config);
       return config?.success === true && type?.placesSidecar?.(config.data, relpath) === true;
     },
-    replaces: (instanceId) => {
+    destination: (instanceId) => {
       const instance = byId.get(instanceId);
-      const config = instance === undefined ? undefined : plugins.exporters.get(instance.type)?.config.safeParse(instance.config);
-      // Only the collision rule `overwrite` (Folder, Media server) lets a later job replace a file; a config nobody can read is not trusted.
-      return config?.success !== true || (config.data as { collision?: unknown }).collision === 'overwrite';
+      return instance === undefined ? { kind: 'identified', identity: undefined } : destinationOf(instance, plugins);
     },
   };
 }
@@ -69,29 +69,36 @@ export interface LandingFile {
 
 const keyOf = (volumeId: string, f: LandingFile): string => [volumeId, f.relpath, f.size, f.mtime].join('\0');
 
+/** What a destination file must still be: a regular file of the recorded size and this hash, or (a record that has none) this modified time. */
+export type Expected = { readonly xxh128: string } | { readonly mtime: number };
+
 /**
- * Whether the destination file at `location` still holds the bytes a result recorded: a regular file of exactly `size` bytes whose
- * XXH3-128 is `checksum` (read only when the sizes match). Any error, a missing file, a link or a directory is "no": the proof is refused
- * and the file stays (R794 1).
+ * Whether the destination file at `location` still is what a record says: a regular file of exactly `size` bytes whose XXH3-128 is `expect.xxh128`
+ * (read only when the sizes match), else whose rounded modified time is `expect.mtime`. Any error, a missing file, a link, a folder or a
+ * cancelled read is "no": the proof is refused and the file stays (R794 1, R869). `signal` stops the hash (R871).
  */
-export async function destinationHolds(location: string, size: number, checksum: string): Promise<boolean> {
+export async function destinationHolds(location: string, size: number, expect: Expected, signal?: AbortSignal): Promise<boolean> {
   try {
     const found = await lstat(location);
     if (!found.isFile() || found.size !== size) return false;
-    return (await hashFile(location)).xxh128 === checksum;
+    if ('mtime' in expect) return Math.round(found.mtimeMs) === expect.mtime;
+    return (await hashFile(location, { signal })).xxh128 === expect.xxh128;
   } catch {
     return false;
   }
 }
 
 /**
- * How the proofs of EARLIER jobs are trusted (R794 1). `job` is the job whose after-import step this is: its own results stand (the
- * destinations it wrote are claimed until the job ends, R791), while another job's result for an instance whose collision rule is
- * `overwrite` counts only after `Landing.confirm` found the destination still holding the file's bytes. `holds` replaces the file
- * check (a test).
+ * How the proofs of EARLIER jobs are trusted (R794 1, D48, D49). `job` is the job whose after-import step this is: its own results stand (the
+ * destinations it wrote are claimed until the job ends, R791; a settings change applies to the next job), while an earlier job's result stands
+ * only for the destination the instance has now (`Keepers.destination`) and, at a local one (Folder, Media server), only after
+ * `Landing.confirm` found the file still there. `claim` takes a location for the step's job before it is read (R871): false when another job
+ * holds it, and the proof is refused. `signal` is the job's cancel signal (R871). `holds` replaces the file check (a test).
  */
 export interface Recheck {
   readonly job: number;
+  readonly claim?: (location: string) => Promise<boolean>;
+  readonly signal?: AbortSignal;
   readonly holds?: typeof destinationHolds;
 }
 
@@ -100,14 +107,25 @@ interface Proof {
   readonly job: number;
   readonly exporter: string;
   readonly location: string | null;
+  /** `export_results.destination`: where the result landed, for the destinations a path does not name (R870). */
+  readonly destination: string | null;
   /** The XXH3-128 the proof's own job row recorded for the file; null when it holds none. */
   readonly checksum: string | null;
 }
 
-/** A record that an instance placed a card sidecar, and the job that did (null in a row from before the column). */
+/** A record that an instance placed a card sidecar (`sidecar_copies`), and the job that did (null in a row from before the column). */
 interface SidecarRecord {
   readonly exporter: string;
   readonly job: number | null;
+  readonly location: string | null;
+  readonly xxh128: string | null;
+  readonly destination: string | null;
+}
+
+/** Whether a sidecar must go with its clips: some instance can place it (`owed`), and whether every such instance's record stands (`landed`). */
+export interface SidecarVerdict {
+  readonly owed: boolean;
+  readonly landed: boolean;
 }
 
 /**
@@ -119,7 +137,7 @@ export class Landing {
   private readonly recheck: Recheck | undefined;
   private readonly proofs = new Map<string, readonly Proof[]>();
   private readonly sidecars = new Map<string, readonly SidecarRecord[]>();
-  /** The earlier jobs' proofs (by file key, job and instance) whose destination was found holding the file's bytes. */
+  /** The earlier jobs' records (proofs and sidecars, by file key, job and instance) whose destination was found as recorded. */
   private readonly confirmed = new Set<string>();
 
   /** `recheck`: set by an after-import step (it knows its job); a scan's listing leaves it out and trusts every result as before. */
@@ -144,7 +162,7 @@ export class Landing {
     const known = this.proofs.get(key);
     if (known !== undefined) return known;
     const found = this.db
-      .select({ exporter: exportResults.exporter_id, job: exportResults.job_id, location: exportResults.location, checksum: jobFiles.checksum })
+      .select({ exporter: exportResults.exporter_id, job: exportResults.job_id, location: exportResults.location, destination: exportResults.destination, checksum: jobFiles.checksum })
       .from(exportResults)
       .innerJoin(jobFiles, and(eq(jobFiles.id, exportResults.file_rowid), eq(jobFiles.job_id, exportResults.job_id)))
       .innerJoin(jobs, eq(jobs.id, jobFiles.job_id))
@@ -159,27 +177,42 @@ export class Landing {
         ),
       )
       .all();
-    const proofs = found.flatMap((r) => (r.exporter === null || r.job === null ? [] : [{ job: r.job, exporter: r.exporter, location: r.location, checksum: r.checksum }]));
+    const proofs = found.flatMap((r) => (r.exporter === null || r.job === null ? [] : [{ job: r.job, exporter: r.exporter, location: r.location, destination: r.destination, checksum: r.checksum }]));
     this.proofs.set(key, proofs);
     return proofs;
   }
 
-  /** The proof's identity for `confirmed`. */
-  private static proofKey(key: string, p: Proof): string {
-    return [key, p.job, p.exporter].join('\0');
+  /** The record's identity for `confirmed`. */
+  private static confirmedKey(kind: string, key: string, job: number | null, exporter: string): string {
+    return [kind, key, job, exporter].join('\0');
   }
 
   /**
-   * Whether an instance's results for the file (`mine`, all of one instance) still stand: any `done` original, and where an earlier job's
-   * result is all there is for an instance whose collision rule is `overwrite`, one whose destination was confirmed (R794 1). A step that
-   * never called `confirm` for the file refuses such a result.
+   * Whether an earlier job's record at instance `id` stands for the destination the instance has now (D49, R870): a local one when its
+   * `location` lies under a root of the instance (and, after `confirm`, still holds the file); a named one (rclone, restic, Immich) when the
+   * recorded destination is the instance's identity now; an instance of a type that names nothing is trusted. `confirmedAs` tells whether the
+   * file was found as recorded.
+   */
+  private standsNow(id: string, where: { location: string | null; destination: string | null }, confirmedAs: boolean): boolean {
+    const now = this.keepers.destination(id);
+    if (now.kind === 'other') return true;
+    if (now.kind === 'identified') return now.identity !== undefined && where.destination === now.identity;
+    if (where.location === null) return false;
+    if (now.roots !== undefined && !underRoots(now.roots, where.location)) return false;
+    return confirmedAs;
+  }
+
+  /**
+   * Whether the instance's results for the file (`mine`, all of one instance) still stand: any `done` original; and, for a step (`recheck`),
+   * where only an earlier job's result is there, one that stands for the destination now (`standsNow`) and was found as recorded (R794 1,
+   * R868). A step that never called `confirm` for the file refuses such a result at a local destination.
    */
   private stands(key: string, mine: readonly Proof[]): boolean {
     const [first] = mine;
     if (first === undefined) return false;
     const recheck = this.recheck;
-    if (recheck === undefined || !this.keepers.replaces(first.exporter)) return true;
-    return mine.some((p) => p.job === recheck.job || this.confirmed.has(Landing.proofKey(key, p)));
+    if (recheck === undefined) return true;
+    return mine.some((p) => p.job === recheck.job || this.standsNow(p.exporter, p, this.confirmed.has(Landing.confirmedKey('original', key, p.job, p.exporter))));
   }
 
   /** Whether the file's own bytes are at every instance that keeps bytes and takes `kind`. */
@@ -197,23 +230,40 @@ export class Landing {
   }
 
   /**
-   * Looks again at the destinations of the EARLIER jobs' proofs for the file, for each instance of `kind` whose collision rule is
-   * `overwrite` and that has no result of this job (R794 1): a later job under `overwrite` may have replaced the file there. The proof
-   * stands only if the destination is a regular file of the recorded size whose hash equals the checksum the proof's job row recorded;
-   * no checksum, a missing file or a read error refuses it. Sequential: hashing is the cost, and one file at a time keeps the step quiet.
+   * Looks at `location` once more for a record of an earlier job: claims it for the step's job first (R871), then compares the file with what
+   * was recorded. False (and nothing read) when the job was cancelled, another job holds the location, or the file differs.
+   */
+  private async lookAt(location: string, size: number, expect: Expected): Promise<boolean> {
+    const recheck = this.recheck;
+    if (recheck === undefined || recheck.signal?.aborted === true) return false;
+    try {
+      if (recheck.claim !== undefined && !(await recheck.claim(location))) return false;
+      return await (recheck.holds ?? destinationHolds)(location, size, expect, recheck.signal);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Looks again, at each local instance (Folder, Media server) of `kind`, at the destinations of the EARLIER jobs' proofs for the file (R794 1,
+   * R868): a later job, another instance on the same root or a person may have replaced the file there, whatever the instance's own collision
+   * rule says. The proof stands only if the destination is a regular file of the recorded size whose hash equals the checksum the proof's job
+   * row recorded; no checksum, a missing file, a location outside the instance's roots, a read error or a cancel refuses it. Sequential:
+   * hashing is the cost, and one file at a time keeps the step quiet.
    */
   async confirm(volumeId: string, f: LandingFile, kind: MediaKind): Promise<void> {
     const recheck = this.recheck;
     if (recheck === undefined) return;
     const key = keyOf(volumeId, f);
-    const holds = recheck.holds ?? destinationHolds;
     const proofs = this.proofsOf(volumeId, f);
     for (const id of this.required(kind)) {
+      const now = this.keepers.destination(id);
       const mine = proofs.filter((p) => p.exporter === id);
-      if (!this.keepers.replaces(id) || mine.some((p) => p.job === recheck.job)) continue;
+      if (now.kind !== 'local' || mine.some((p) => p.job === recheck.job)) continue;
       for (const p of mine) {
         if (p.location === null || p.checksum === null || p.checksum === '') continue;
-        if (await holds(p.location, f.size, p.checksum).catch(() => false)) this.confirmed.add(Landing.proofKey(key, p)); // NOSONAR S9382 one destination at a time, hashing is the cost; a failed look refuses the proof
+        if (now.roots !== undefined && !underRoots(now.roots, p.location)) continue;
+        if (await this.lookAt(p.location, f.size, { xxh128: p.checksum })) this.confirmed.add(Landing.confirmedKey('original', key, p.job, id)); // NOSONAR S9382 one destination at a time, hashing is the cost
       }
     }
   }
@@ -250,7 +300,7 @@ export class Landing {
     const known = this.sidecars.get(key);
     if (known !== undefined) return known;
     const found = this.db
-      .select({ exporter: sidecarCopies.exporter_id, job: sidecarCopies.job_id })
+      .select({ exporter: sidecarCopies.exporter_id, job: sidecarCopies.job_id, location: sidecarCopies.location, xxh128: sidecarCopies.xxh128, destination: sidecarCopies.destination })
       .from(sidecarCopies)
       .where(and(eq(sidecarCopies.volume_id, volumeId), eq(sidecarCopies.relpath, f.relpath), eq(sidecarCopies.size, f.size), eq(sidecarCopies.mtime, f.mtime)))
       .all();
@@ -258,19 +308,69 @@ export class Landing {
     return found;
   }
 
-  /**
-   * Whether every instance that keeps bytes, takes any of the clips' `kinds` and can place this sidecar under its config (D47) did place it
-   * (R745). An instance that cannot (Immich, restic, a Folder with `sidecars` off for a non-essential file, a drop-in that does not declare
-   * `placesSidecar`) does not count. No such instance, or no clip kind: the sidecar stays. A record has no destination to look at again, so
-   * where the instance's collision rule is `overwrite` only a record of this very job stands (R794 1): a later job may have replaced it.
-   */
-  sidecar(volumeId: string, f: LandingFile, kinds: readonly MediaKind[]): boolean {
-    const required = new Set(kinds.flatMap((kind) => this.required(kind)).filter((id) => this.keepers.places(id, f.relpath)));
-    if (required.size === 0) return false;
-    const placed = this.placedSidecar(volumeId, f);
-    const recheck = this.recheck;
-    return [...required].every((id) => placed.some((p) => p.exporter === id && (recheck === undefined || !this.keepers.replaces(id) || p.job === recheck.job)));
+  /** The instances that keep bytes, take any of the clips' `kinds` and can place the sidecar under their config (D47). */
+  private capable(f: LandingFile, kinds: readonly MediaKind[]): string[] {
+    return [...new Set(kinds.flatMap((kind) => this.required(kind)).filter((id) => this.keepers.places(id, f.relpath)))];
   }
+
+  /**
+   * Looks again at the destinations of the EARLIER jobs' records of a card sidecar at each capable local instance, as `confirm` does for a
+   * clip (D48, R869): a regular file of the recorded size and hash, or (a record without a hash) the recorded size and the sidecar's own time.
+   * A record without a location is not looked at and stays refused.
+   */
+  async confirmSidecar(volumeId: string, f: LandingFile, kinds: readonly MediaKind[]): Promise<void> {
+    const recheck = this.recheck;
+    if (recheck === undefined) return;
+    const key = keyOf(volumeId, f);
+    const records = this.placedSidecar(volumeId, f);
+    for (const id of this.capable(f, kinds)) {
+      const now = this.keepers.destination(id);
+      const mine = records.filter((r) => r.exporter === id);
+      if (now.kind !== 'local' || mine.some((r) => r.job === recheck.job)) continue;
+      for (const r of mine) {
+        if (r.location === null || (now.roots !== undefined && !underRoots(now.roots, r.location))) continue;
+        const expect: Expected = r.xxh128 === null || r.xxh128 === '' ? { mtime: f.mtime } : { xxh128: r.xxh128 };
+        if (await this.lookAt(r.location, f.size, expect)) this.confirmed.add(Landing.confirmedKey('sidecar', key, r.job, id)); // NOSONAR S9382 one destination at a time, hashing is the cost
+      }
+    }
+  }
+
+  /**
+   * Whether the sidecar is owed (some instance that keeps bytes, takes any of the clips' `kinds` and can place it under its config did or was to,
+   * D47) and whether every such instance placed it (R745): an instance that cannot (Immich, restic, a Folder with `sidecars` off for a
+   * non-essential file, a drop-in that does not declare `placesSidecar`) does not count. No such instance: not owed, the sidecar stays alone and
+   * holds nothing back. For a step, an earlier job's record stands only as an earlier job's proof does (`standsNow`), a local one after
+   * `confirmSidecar`; a record without a location is refused (D48, R869).
+   */
+  sidecarVerdict(volumeId: string, f: LandingFile, kinds: readonly MediaKind[]): SidecarVerdict {
+    const required = this.capable(f, kinds);
+    if (required.length === 0) return { owed: false, landed: false };
+    const key = keyOf(volumeId, f);
+    const records = this.placedSidecar(volumeId, f);
+    const recheck = this.recheck;
+    const landed = required.every((id) =>
+      records.some(
+        (r) => r.exporter === id && (recheck === undefined || r.job === recheck.job || this.standsNow(id, r, this.confirmed.has(Landing.confirmedKey('sidecar', key, r.job, id)))),
+      ),
+    );
+    return { owed: true, landed };
+  }
+
+  /** Whether the sidecar is owed and every instance that must hold it does (`sidecarVerdict`). */
+  sidecar(volumeId: string, f: LandingFile, kinds: readonly MediaKind[]): boolean {
+    return this.sidecarVerdict(volumeId, f, kinds).landed;
+  }
+}
+
+/** For each stem key, the kinds of the (non-ignored) rows' files with that stem: the clips a sidecar pairs with. */
+function clipKinds(rows: readonly JobFileRow[]): Map<string, MediaKind[]> {
+  const clips = new Map<string, MediaKind[]>();
+  for (const r of rows) {
+    if (r.relpath === null || r.status === 'ignored') continue;
+    const key = stemKey(r.relpath);
+    clips.set(key, [...(clips.get(key) ?? []), mediaKindOf(r.relpath)]);
+  }
+  return clips;
 }
 
 /** The kinds of the clips of `rows` a sidecar pairs with (the pairing table's stem keys). */
@@ -282,15 +382,10 @@ function parentKinds(relpath: string, clips: ReadonlyMap<string, MediaKind[]>): 
  * The rows the after-import step is handed: each job row with whether its own bytes are proven at every destination that keeps them
  * (`AfterImportRow.landed`). An `imported` row by its original's results; a skipped row already imported by its own key's results, else
  * by a twin of its bytes (a renamed copy matched by content, RX-11); a duplicate by a twin (C1-03); a sidecar by the records of the
- * instances that placed it, for the kinds of the clips it pairs with in the rows. Any other row is not proven.
+ * instances that placed it, for the kinds of the clips it pairs with in the rows, with whether it is `owed` (D48). Any other row is not proven.
  */
 export function withLanding(db: Db, volumeId: string, rows: readonly JobFileRow[], keepers: Keepers, landing: Landing = new Landing(db, keepers)): AfterImportRow[] {
-  const clips = new Map<string, MediaKind[]>();
-  for (const r of rows) {
-    if (r.relpath === null || r.status === 'ignored') continue;
-    const key = stemKey(r.relpath);
-    clips.set(key, [...(clips.get(key) ?? []), mediaKindOf(r.relpath)]);
-  }
+  const clips = clipKinds(rows);
   return rows.map((r) => {
     const { relpath, size, mtime, status, reason, checksum } = r;
     const base = { relpath, size, mtime, status, reason };
@@ -302,18 +397,19 @@ export function withLanding(db: Db, volumeId: string, rows: readonly JobFileRow[
       return { ...base, landed: landing.original(volumeId, file, kind) || landing.twin(checksum, kind) };
     }
     if (status === 'skipped' && reason === 'duplicate') return { ...base, landed: landing.twin(checksum, kind) };
-    if (status === 'ignored' && reason === 'sidecar') return { ...base, landed: landing.sidecar(volumeId, file, parentKinds(relpath, clips)) };
+    if (status === 'ignored' && reason === 'sidecar') return { ...base, ...landing.sidecarVerdict(volumeId, file, parentKinds(relpath, clips)) };
     return { ...base, landed: false };
   });
 }
 
 /**
- * `withLanding` for the step of the job `recheck.job` (R794 1): before the rows are judged, the destinations behind an EARLIER job's proof
- * for an instance that may replace files (collision `overwrite`) are looked at again (`Landing.confirm`), so a file whose copy a later job
- * replaced stays. A proof of the step's own job needs no look.
+ * `withLanding` for the step of the job `recheck.job` (R794 1, R868, R869): before the rows are judged, the destinations behind an EARLIER
+ * job's proof or sidecar record at a local instance are looked at again (`Landing.confirm`, `confirmSidecar`), so a file whose copy was
+ * replaced stays. A proof of the step's own job needs no look; an earlier one also has to be for the destination the instance has now.
  */
 export async function withVerifiedLanding(db: Db, volumeId: string, rows: readonly JobFileRow[], keepers: Keepers, recheck: Recheck): Promise<AfterImportRow[]> {
   const landing = new Landing(db, keepers, recheck);
+  const clips = clipKinds(rows);
   for (const r of rows) {
     const { relpath, size, mtime, status, reason, checksum } = r;
     if (relpath === null || size === null || mtime === null) continue;
@@ -323,6 +419,7 @@ export async function withVerifiedLanding(db: Db, volumeId: string, rows: readon
     const reImported = status === 'skipped' && reason === 'already_imported';
     if (imported || reImported) await landing.confirm(volumeId, file, kind); // NOSONAR S9382 one file at a time, hashing is the cost
     if ((reImported && !landing.original(volumeId, file, kind)) || (status === 'skipped' && reason === 'duplicate')) await landing.confirmTwins(checksum, kind); // NOSONAR S9382 same
+    if (status === 'ignored' && reason === 'sidecar') await landing.confirmSidecar(volumeId, file, parentKinds(relpath, clips)); // NOSONAR S9382 same
   }
   return withLanding(db, volumeId, rows, keepers, landing);
 }

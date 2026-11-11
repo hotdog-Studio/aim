@@ -6,7 +6,7 @@ import { FolderLayoutSchema, cardRootFor, keepsCardTree, refineLayout, resolvePa
 import type { MediaKind } from '@aim/core/media';
 import { formatBytes } from '@aim/core/notifications';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
-import type { ExportContext, ExporterType, FileResult, MediaFile, SourceConfigProblem, TestResult } from '@aim/core/plugins';
+import type { ExportContext, ExporterType, FileResult, MediaFile, SidecarPlacement, SourceConfigProblem, TestResult } from '@aim/core/plugins';
 import type { ExporterInstance } from '@aim/core/settings';
 import { messageOf } from '../errors.ts';
 import { underConfigDir } from '../fsdirs.ts';
@@ -14,7 +14,7 @@ import { freeBytes, isMountpoint } from '../fsutil.ts';
 import { hashFile, hashingCopy, hashingLink, isDestinationTaken, isLinkRefused, isSourceError, markSourceError, partPathFor } from '../hash.ts';
 import type { CopyHashes, CopyOptions, LinkOptions } from '../hash.ts';
 import { isEssentialSidecar } from '../scan-pairing.ts';
-import { DestinationClaims, claimKey, foldCase } from './claims.ts';
+import { ClaimKeys, DestinationClaims, foldCase } from './claims.ts';
 import { writeProofs } from './folder-ascmhl.ts';
 import type { ProofFile } from './folder-ascmhl.ts';
 import { SIDECAR_SUFFIXES, collisionSuffix, firstPresent, sidecarName, sidecarSources } from './sidecar-paths.ts';
@@ -41,7 +41,7 @@ export const FolderConfigSchema = FolderLayoutSchema.extend({
 }).superRefine(refineLayout);
 export type FolderConfig = z.infer<typeof FolderConfigSchema>;
 
-const FOLDER_TYPE = 'folder';
+export const FOLDER_TYPE = 'folder';
 /** The Media server type copies through the Folder exporter's code, into roots of the same three fields (`media-server.ts`). */
 const MEDIA_SERVER_TYPE = 'media_server';
 const MANIFEST = '.aim-manifest.xxh128';
@@ -101,7 +101,7 @@ function labelledRoots(cfg: FolderConfig): Array<{ root: string; label?: 'videos
   return [{ root: cfg.root }, ...extra];
 }
 
-const rootsOf = (cfg: FolderConfig): string[] => labelledRoots(cfg).map((r) => r.root);
+export const rootsOf = (cfg: FolderConfig): string[] => labelledRoots(cfg).map((r) => r.root);
 
 /** What a root under the config folder is told (D12, C3-08): the files beside `aim.db` and `scripts/` are AIM's own. */
 export const CONFIG_DIR_REFUSED = "Must not be inside AIM's config folder (AIM_CONFIG_DIR), which holds the database, the settings and the scripts";
@@ -253,7 +253,7 @@ async function addManifestLine(dest: string, xxh128: string, replacing: boolean)
  * copy is read back before it takes its name and must hash as the stream did, else it never reaches `to`. `placed` is false for a
  * copy a retry found already there: this run placed nothing (D1, R745).
  */
-async function copySidecarFrom(from: string, to: string, how: SidecarHow, linked?: Removal[]): Promise<{ path: string; placed: boolean }> {
+async function copySidecarFrom(from: string, to: string, how: SidecarHow, linked?: Removal[]): Promise<{ path: string; placed: boolean; xxh128?: string }> {
   const st = await fs.promises.stat(from);
   const dest = await sidecarTarget(to, st.size, how);
   // A retry leaves a copy that landed the first time as it is.
@@ -270,7 +270,7 @@ async function copySidecarFrom(from: string, to: string, how: SidecarHow, linked
   const placed = await placeFile(from, dest.path, { mtime: st.mtimeMs, place: how.place, verify: check }, expect);
   // Linked into place: its source name goes with the clip's, once the clip's export has succeeded (`removeSources`).
   if (placed.linked) linked?.push({ name: from, dest: dest.path, size: st.size, mtime: Math.round(st.mtimeMs) });
-  return { path: dest.path, placed: true };
+  return { path: dest.path, placed: true, xxh128: placed.hashes.xxh128 };
 }
 
 /**
@@ -291,10 +291,10 @@ async function placeFile(from: string, to: string, options: CopyOptions, expect:
 
 /**
  * What `removal.name` is now, against the file that was linked into `removal.dest`: `held` when it is that file, still as the job read it
- * (the same inode on the same device, else, for a file system that reports no inode, the size and rounded mtime the job read, and in both
- * cases the size and mtime of the name are those the job read); `changed` when it is that very inode but its size or time moved, so it
- * was rewritten in place after the link (R799) and the destination, which shares it, holds other bytes than the job read; `other` for a
- * name that is another file, is gone, or whose destination cannot be examined.
+ * (the same inode on the same device, and the size and mtime of the name are those the job read); `changed` when it is that very inode but
+ * its size or time moved, so it was rewritten in place after the link (R799) and the destination, which shares it, holds other bytes than the
+ * job read; for a file system that reports no inode a moved size or time is `changed` as well (R873); `other` for a name that is another
+ * file, is gone, or whose destination cannot be examined.
  */
 async function linkState({ name, dest, size, mtime }: Removal): Promise<'held' | 'changed' | 'other'> {
   try {
@@ -307,7 +307,8 @@ async function linkState({ name, dest, size, mtime }: Removal): Promise<'held' |
       if (held.ino !== linked.ino || held.dev !== linked.dev) return 'other';
       return asRead ? 'held' : 'changed';
     }
-    return asRead ? 'held' : 'other';
+    // No inode: nothing tells a rewritten file from another one under the name, so a moved size or time fails the file too (R873).
+    return asRead ? 'held' : 'changed';
   } catch {
     return 'other';
   }
@@ -438,6 +439,11 @@ async function firstFreeSidecarName(to: string, size: number, how: SidecarHow, n
   return firstFreeSidecarName(to, size, how, n + 1);
 }
 
+/** The result fields for the card sidecars an export placed: their relpaths and where each landed (`FileResult.sidecars`, `sidecarAt`; D1, R745, R869). */
+function placementsOf(placed: ReadonlyMap<string, SidecarPlacement>): Pick<FileResult, 'sidecars' | 'sidecarAt'> {
+  return placed.size > 0 ? { sidecars: [...placed.keys()], sidecarAt: Object.fromEntries(placed) } : {};
+}
+
 /** Fills in hashes the file does not carry yet; a known checksum is compared, never replaced. */
 function fillHashes(file: MediaFile, hashes: CopyHashes): void {
   file.checksum ??= hashes.xxh128;
@@ -478,7 +484,7 @@ interface SidecarCopy {
   /** Collects the source names of what was linked into place; they are removed once the whole export of the file has succeeded. */
   readonly removals: Removal[];
   /** Collects the card's sidecars this export placed at the destination, by relpath, with where each landed (`FileResult.sidecars`, D1, R745). */
-  readonly placed: Map<string, string>;
+  readonly placed: Map<string, SidecarPlacement>;
 }
 
 type CopyTarget = { kind: 'copy'; dest: string; replacing: boolean };
@@ -497,6 +503,8 @@ function freeOrSame(found: Probe, dest: string): Target | undefined {
  */
 class FolderExport {
   private readonly claims: DestinationClaims;
+  /** The roots resolved through links, once each (R794 2); the claims' keys are built from them. */
+  private readonly keys = new ClaimKeys();
   private readonly rootChecks = new Map<string, Promise<string | undefined>>();
   private readonly cfg: FolderConfig;
   private readonly ctx: ExportContext;
@@ -512,7 +520,7 @@ class FolderExport {
     this.ctx = ctx;
     this.sidecarCopies = sidecarCopies;
     // Keyed by the job's signal, so what an earlier instance of the job placed is never replaced by this one (R789).
-    this.claims = new DestinationClaims(claimKey, ctx.signal);
+    this.claims = new DestinationClaims(this.keys.keyOf, ctx.signal);
   }
 
   release(): void {
@@ -537,6 +545,7 @@ class FolderExport {
 
   private async place(file: MediaFile): Promise<FileResult> {
     const { root, dest } = this.destination(file);
+    await this.keys.resolve(root);
     const problem = await this.checkRoot(root);
     if (problem !== undefined) return { file, status: 'failed', error: problem };
     return this.placeAt(file, dest, 1);
@@ -558,9 +567,9 @@ class FolderExport {
         // A hash match is this very file, so later instances read it there. A size-only match
         // (`verify: off`) may be another photo of that size: they keep reading the card's (R39).
         if (target.verified) file.path = target.dest;
-        const placed = new Map<string, string>();
+        const placed = new Map<string, SidecarPlacement>();
         const lost = await this.copySidecars({ file, src, dest: target.dest, suffix: collisionSuffix(dest, target.dest), place: 'exclusive', linked: false, removals: [], placed }, true);
-        const sidecars = placed.size > 0 ? { sidecars: [...placed.keys()] } : {};
+        const sidecars = placementsOf(placed);
         if (lost !== undefined) return { file, status: 'failed', location: target.dest, error: lost, ...sidecars };
         return { file, status: 'skipped', location: target.dest, verified: target.verified, ...sidecars };
       }
@@ -691,7 +700,7 @@ class FolderExport {
     file.path = dest;
     const removals: Removal[] = [];
     const clip: Removal = { name: src, dest, size: file.size, mtime: file.mtime, xxh128: hashes.xxh128 };
-    const placed = new Map<string, string>();
+    const placed = new Map<string, SidecarPlacement>();
     let lost: string | undefined;
     try {
       lost = await this.copySidecars({ file, src, dest, suffix, place, linked, removals, placed });
@@ -701,7 +710,7 @@ class FolderExport {
       if (linked) await this.detachLinks([...removals, clip]);
       throw err;
     }
-    const placedList = (): { sidecars?: string[] } => (placed.size > 0 ? { sidecars: [...placed.keys()] } : {});
+    const placedList = () => placementsOf(placed);
     // The clip is on disk but incomplete without its essential files: failed for this instance, and a retry copies them (R520).
     if (lost !== undefined) {
       if (linked) await this.detachLinks([...removals, clip]);
@@ -713,7 +722,7 @@ class FolderExport {
     // A name that was rewritten in place after the link, or while its link was turned into a copy: the destination is not what the job read,
     // and the drop folder keeps the file (R797, R799). A sidecar that changed is not reported placed.
     if (changed !== undefined) {
-      for (const [relpath, landedAt] of placed) if (changed.dests.includes(landedAt)) placed.delete(relpath);
+      for (const [relpath, at] of placed) if (changed.dests.includes(at.location)) placed.delete(relpath);
       return { file, status: 'failed', location: dest, error: changed.message, ...placedList() };
     }
     return { file, status: 'done', location: dest, verified: this.cfg.verify !== 'off', ...placedList() };
@@ -782,7 +791,12 @@ class FolderExport {
     for (const [i, link] of links.entries()) {
       const outcome = await this.removeSource(link); // NOSONAR S9382 sequential: the clip's name goes first, its sidecars' after it
       if (outcome === 'shared') shared.push(link);
-      if (outcome === 'changed') changed.push({ message: new LinkChangedError(path.basename(link.name)).message, dests: [link.dest] });
+      if (outcome === 'changed') {
+        changed.push({ message: new LinkChangedError(path.basename(link.name)).message, dests: [link.dest] });
+        // The clip's destination name is this job's own link to the rewritten inode: it goes, so no later edit of the drop file reaches a
+        // destination and a Retry lands a verified copy (R872). The bytes stay under the drop name.
+        if (i === 0) await fs.promises.unlink(link.dest).catch(() => undefined); // NOSONAR S9382 the clip first, as its removal is
+      }
       if (i === 0 && outcome !== 'removed') {
         // The clip stays: so do its sidecars' names, still one file with their destinations.
         shared.push(...links.slice(1));
@@ -914,7 +928,7 @@ class FolderExport {
     ]);
     // A card sidecar and a transform's sidecar written to one name (collision overwrite writes both, the last rename wins): the card's bytes
     // may be gone from the destination, so it is not reported placed and stays in the drop folder (M3, D1).
-    for (const [relpath, landedAt] of at.placed) {
+    for (const [relpath, { location: landedAt }] of at.placed) {
       if (!this.derivedPlaced.has(foldCase(landedAt))) continue;
       at.placed.delete(relpath);
       this.cardPlaced.delete(foldCase(landedAt));
@@ -968,12 +982,13 @@ class FolderExport {
       const how: SidecarHow = { place: at.place, verify: this.cfg.verify !== 'off' && essential, again, essential, link: at.linked, claim: this.claimSidecar, earlier: this.claimedEarlier };
       let landedAt = to;
       let wasPlaced = false;
+      let xxh128: string | undefined;
       await firstPresent(sidecarSources(clip, relpath), async (from) => {
-        ({ path: landedAt, placed: wasPlaced } = await copySidecarFrom(from, to, how, at.removals));
+        ({ path: landedAt, placed: wasPlaced, xxh128 } = await copySidecarFrom(from, to, how, at.removals));
       });
       this.sidecarCopies?.set(landedAt, at.file);
       if (wasPlaced) {
-        at.placed.set(relpath, landedAt);
+        at.placed.set(relpath, xxh128 === undefined ? { location: landedAt } : { location: landedAt, xxh128 });
         this.cardPlaced.add(foldCase(landedAt));
       }
       return undefined;

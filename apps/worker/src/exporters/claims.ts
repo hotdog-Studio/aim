@@ -1,4 +1,4 @@
-import { realpathSync } from 'node:fs';
+import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 
 /**
@@ -33,28 +33,49 @@ export function foldCase(key: string): string {
   return key.toLowerCase().normalize('NFC');
 }
 
-/**
- * `p` with its deepest existing folder resolved through links (R794 2): a root reached through a symbolic link, a bind mount's link or
- * an 8.3 short name is the same destination as its target. The part below that folder does not exist yet and is kept as written.
- */
-function resolvedPath(p: string): string {
-  const absolute = path.resolve(p);
-  const rest: string[] = [];
-  for (let dir = absolute; ; dir = path.dirname(dir)) {
-    try {
-      return path.join(realpathSync.native(dir), ...rest);
-    } catch {
-      // Not there yet (or not readable): look one folder up, and keep this name as written.
-    }
-    const parent = path.dirname(dir);
-    if (parent === dir) return absolute;
-    rest.unshift(path.basename(dir));
-  }
+/** The registry key of a folder path that is not resolved through links: absolute, case-folded and normalised (`foldCase`). */
+export function claimKey(p: string): string {
+  return foldCase(path.resolve(p));
 }
 
-/** The registry key of a folder path: absolute, the existing part of its folder resolved through links, case-folded and normalised (`foldCase`). */
-export function claimKey(p: string): string {
-  return foldCase(resolvedPath(p));
+/**
+ * Registry keys that see through links (R794 2): a root reached through a symbolic link (or an 8.3 short name) is the same destination as
+ * its target. Each root is resolved once, asynchronously (`resolve`: its deepest existing folder through `realpath`, the rest as written, so the
+ * answer is the same before and after the folder is made), and `keyOf` then builds every key from the cached prefix, with no file system call:
+ * a claim is taken on the worker's event loop, and a hung network mount must not stop it.
+ */
+export class ClaimKeys {
+  private readonly resolved = new Map<string, string>();
+
+  /** Resolves `dir` (and so everything under it) once. A folder that cannot be resolved at all is keyed as written. */
+  async resolve(dir: string): Promise<void> {
+    const absolute = path.resolve(dir);
+    if (this.resolved.has(absolute)) return;
+    const rest: string[] = [];
+    for (let at = absolute; ; at = path.dirname(at)) {
+      try {
+        this.resolved.set(absolute, path.join(await realpath(at), ...rest)); // NOSONAR S9382 one folder up at a time, until one exists
+        return;
+      } catch {
+        // Not there yet (or not readable): look one folder up, and keep this name as written.
+      }
+      if (path.dirname(at) === at) {
+        this.resolved.set(absolute, absolute);
+        return;
+      }
+      rest.unshift(path.basename(at));
+    }
+  }
+
+  /** The key of `p`: its longest resolved folder replaced by what it resolved to, then case-folded and normalised. */
+  readonly keyOf = (p: string): string => {
+    const absolute = path.resolve(p);
+    for (let at = absolute; ; at = path.dirname(at)) {
+      const real = this.resolved.get(at);
+      if (real !== undefined) return foldCase(path.join(real, path.relative(at, absolute)));
+      if (path.dirname(at) === at) return foldCase(absolute);
+    }
+  };
 }
 
 /** Keeps every claim of the job `job` (its signal) held until `releaseJobClaims(job)` (R791): the job queue calls it when the job starts. */
