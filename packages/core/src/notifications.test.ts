@@ -54,6 +54,10 @@ describe('jobTokens', () => {
     // Parses as http://aim.lan/ : the link must come from the parse, not the raw string (`http:aim.lan/jobs/42`).
     ['http:aim.lan', 'http://aim.lan'],
     ['https:aim.lan:8443/aim/', 'https://aim.lan:8443/aim'],
+    // Any number of trailing slashes goes; the path prefix and the port stay.
+    ['https://aim.lan/aim///', 'https://aim.lan/aim'],
+    ['https://aim.lan:8443///', 'https://aim.lan:8443'],
+    ['http://aim.lan/a/b/?q=1', 'http://aim.lan/a/b'],
   ])('parses %s and builds every link from the parsed base %s', (good, base) => {
     expect(parsePublicUrl(good)?.host).toBe(new URL(good).host);
     expect(publicBase(good)).toBe(base);

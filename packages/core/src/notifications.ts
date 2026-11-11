@@ -75,7 +75,11 @@ export function parsePublicUrl(raw: string | undefined): URL | undefined {
  */
 export function publicBase(raw: string | undefined): string | undefined {
   const url = parsePublicUrl(raw);
-  return url === undefined ? undefined : `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
+  if (url === undefined) return undefined;
+  // Plain string handling, not a regex: every trailing slash goes, however many.
+  let end = url.pathname.length;
+  while (end > 0 && url.pathname[end - 1] === '/') end -= 1;
+  return `${url.origin}${url.pathname.slice(0, end)}`;
 }
 
 /** The warning for an AIM_PUBLIC_URL that is set but ignored. It never echoes the value: it may carry a password (`user:pw@host`). */
